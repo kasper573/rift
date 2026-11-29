@@ -1,4 +1,16 @@
 {
   "name": "status_pop",
-  "stage": "text"
+  "stage": "text",
+  "params": [
+    {
+      "name": "tint",
+      "kind": "color",
+      "default": [
+        255,
+        255,
+        255,
+        255
+      ]
+    }
+  ]
 }

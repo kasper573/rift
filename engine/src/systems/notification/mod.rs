@@ -7,7 +7,7 @@ pub mod pop;
 mod rows;
 
 pub use intro::IntroAppearance;
-pub use pop::{pop, pop_about, pop_as};
+pub use pop::{pop, pop_about, pop_as, pop_status};
 pub use rows::{NotificationRow, NotificationRows};
 
 use crate::core::script::Fill;

@@ -27,7 +27,6 @@ use crate::systems::item::{Inventory, ItemId, ItemKind};
 use crate::systems::mount::{MountId, RiderAct, Riding};
 use crate::systems::notification;
 use crate::systems::notification::Audience;
-use crate::systems::notification::pop::PopShader;
 use crate::systems::skill::{self, Learned, Rank, SkillId, SkillKind, SkillSet};
 
 /// Where the aspects of an actor or an object come from: a status it carries, an item it wears or
@@ -359,8 +358,8 @@ fn activate(world: &mut World, actor: Entity, Wanted { source, since }: Wanted) 
         if let Some(heard) = def.sfx.on_activate {
             sound(world, actor, heard);
         }
-        if def.pops {
-            notification::pop_as(world, actor, def.name.clone(), PopShader::StatusPop);
+        if let Some(color) = def.pop_color {
+            notification::pop_status(world, actor, def.name.clone(), color);
         }
         stay(world, actor, effect, now);
     }

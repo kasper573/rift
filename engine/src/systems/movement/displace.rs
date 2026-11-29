@@ -451,7 +451,7 @@ impl Taking {
             }
         } else if traits::exempting(world, mover, Exemption::Displacement).is_some() {
             let unmoved = PopSubject::Unmoved(self.skill);
-            notification::pop_about(world, mover, "", PopShader::StatusPop, unmoved);
+            notification::pop_about(world, mover, "", PopShader::ImmunePop, unmoved);
             return None;
         }
         let landing = landing(world, mover, self.to, way)?;

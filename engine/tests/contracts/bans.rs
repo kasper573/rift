@@ -491,7 +491,6 @@ fn yard() -> (Sim, Entity, Entity) {
             }),
         )
         .npc("dummy", 100.0, json!([]))
-        .shader("status_pop")
         .sfx("ui_refuse")
         .default_card_style();
     let spell = json!({ "skills": { "of": [path("skill_type", "spell")] } });

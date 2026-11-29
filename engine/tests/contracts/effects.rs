@@ -5,7 +5,7 @@ use bevy_replication::Interest;
 use engine::core::content::Content;
 use engine::core::math::{Offset, Pos};
 use engine::core::units::{Meters, Seconds};
-use engine::core::vfx::{VfxDef, VfxInstance, VfxSite};
+use engine::core::vfx::{VfxDef, VfxInstance, VfxShaderDef, VfxShaderId, VfxSite};
 use engine::systems::actor;
 use engine::systems::actor::stance::HandIndex;
 use engine::systems::area::AreaDef;
@@ -167,19 +167,22 @@ fn a_status_is_refused_by_a_ward_its_target_holds() {
         "a ward against a category"
     );
     assert_eq!(put(&mut sim, guarded), Applied::Took);
-    let told: Vec<(Option<Entity>, PopSubject)> = sim
+    let told: Vec<(Option<Entity>, PopSubject, Option<VfxShaderId>)> = sim
         .notified(1)
         .into_iter()
         .filter_map(|sent| match sent.notification.kind {
-            NotificationKind::Pop { subject, .. } => Some((sent.actor, subject)),
+            NotificationKind::Pop {
+                subject, shader, ..
+            } => Some((sent.actor, subject, shader)),
             _ => None,
         })
-        .filter(|(_, subject)| *subject != PopSubject::Words)
+        .filter(|(_, subject, _)| *subject != PopSubject::Words)
         .collect();
+    let look = Some(sim.id::<VfxShaderDef>("immune_pop"));
     assert_eq!(
         told,
-        [(Some(player), PopSubject::Warded(slowed))],
-        "whoever sees a status kept off is told which"
+        [(Some(player), PopSubject::Warded(slowed), look)],
+        "whoever sees a status kept off is told which, in the look of what could not touch"
     );
 
     use_item(&mut sim, player, "frost_vial");
@@ -887,7 +890,7 @@ fn clinic() -> (Sim, Entity) {
         .shader("damage_pop")
         .vfx("healed")
         .shader("heal_pop")
-        .shader("status_pop")
+        .shader("immune_pop")
         .vfx("defeated")
         .sfx("ui_refuse")
         .default_card_style()

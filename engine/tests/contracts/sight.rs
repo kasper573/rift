@@ -380,7 +380,6 @@ fn hiding() -> Server {
                 "singe": marks("singed", "skill_targets"),
             }),
         )
-        .shader("status_pop")
         .sfx("ui_refuse")
         .default_card_style()
         .edit_settings(|settings| {

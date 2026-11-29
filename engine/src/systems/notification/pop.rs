@@ -194,6 +194,7 @@ pub enum PopShader {
     DamagePop,
     HealPop,
     StatusPop,
+    ImmunePop,
     LevelPop,
     FailurePop,
 }
@@ -213,10 +214,10 @@ impl Fixture for PopShader {
 
 impl PopShader {
     /// What the engine fills in of the shader's parameters: for a blow, the colour of the style
-    /// the game gives one of its size, the shader's own for a blow that could not touch.
+    /// the game gives one of its size, and for a status, the colour the status pops in.
     fn params(self) -> Vec<ShaderParam> {
         match self {
-            PopShader::DamagePop => vec![ShaderParam {
+            PopShader::DamagePop | PopShader::StatusPop => vec![ShaderParam {
                 name: TINT.to_owned(),
                 kind: ParamKind::Color,
                 default: ParamValue::Color(Rgba::WHITE),
@@ -232,6 +233,18 @@ impl PopShader {
 pub fn pop_as(world: &mut World, actor: Entity, text: impl Into<String>, look: PopShader) {
     let shader = look.id(world.resource::<Content>());
     pop(world, actor, text, Some(shader), VfxParams::default());
+}
+
+/// The name of a status its bearer has just gained, in the colour the status pops in.
+pub fn pop_status(world: &mut World, actor: Entity, name: impl Into<String>, color: Rgb) {
+    let shader = PopShader::StatusPop.id(world.resource::<Content>());
+    pop(
+        world,
+        actor,
+        name,
+        Some(shader),
+        VfxParams(vec![tinted(color)]),
+    );
 }
 
 pub struct PopPlugin;
@@ -269,11 +282,7 @@ pub fn show(world: &mut World, sent: NotificationSent) {
     let said = sent.notification.text.plain_words(&content);
     let texture = text_texture(world, &said, &dress);
     let mut params = params;
-    if let Some(tint) = dress.tint {
-        let [r, g, b] = tint.0;
-        let tint = ParamValue::Color(Rgba::from([r, g, b, 255]));
-        params.0.push((TINT.to_owned(), tint));
-    }
+    params.0.extend(dress.tint.map(tinted));
     let born = time::uptime(world);
     let mut piece = || {
         let piece = screen_piece(world);
@@ -304,7 +313,6 @@ pub fn show(world: &mut World, sent: NotificationSent) {
         body,
         start,
         launch,
-        lands: over_plate > 0.0,
     });
 }
 
@@ -407,8 +415,16 @@ impl PopDress {
     }
 }
 
-/// The parameter the pop shader of a blow takes the colour of its style in.
+/// The parameter a pop shader takes the colour of its words in, where the engine gives it one.
 pub const TINT: &str = "tint";
+
+fn tinted(color: Rgb) -> (String, ParamValue) {
+    let [r, g, b] = color.0;
+    (
+        TINT.to_owned(),
+        ParamValue::Color(Rgba::from([r, g, b, 255])),
+    )
+}
 
 #[derive(Resource)]
 struct Pops {
@@ -490,7 +506,6 @@ impl LivePop {
     /// How far it has flown from where it started at `age`, in window pixels.
     fn flown(&self, age: f32) -> Vec2 {
         let risen = self.launch.y * age - 0.5 * FALL * age * age;
-        let risen = if self.lands { risen.max(0.0) } else { risen };
         Vec2::new(self.launch.x * age, -risen)
     }
 }
@@ -511,9 +526,6 @@ struct LivePop {
     start: Vec2,
     /// How it was thrown, in pixels a second: to the right, and upward.
     launch: Vec2,
-    /// Whether it falls no lower than it started: one that started over its actor's plate
-    /// would fall back onto the name.
-    lands: bool,
 }
 
 #[derive(Clone)]

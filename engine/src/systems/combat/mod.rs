@@ -589,10 +589,10 @@ pub fn tell_blows(world: &mut World) {
             continue;
         }
         let took: f32 = told.blows.iter().map(|blow| blow.amount).sum();
-        let number = if took > 0.0 {
-            stat::whole(took).to_string()
+        let (number, look) = if took > 0.0 {
+            (stat::whole(took).to_string(), PopShader::DamagePop)
         } else {
-            String::new()
+            (String::new(), PopShader::ImmunePop)
         };
         let subject = PopSubject::Blows {
             blows: told.blows,
@@ -601,7 +601,6 @@ pub fn tell_blows(world: &mut World) {
                 _ => None,
             },
         };
-        let look = PopShader::DamagePop;
         notification::pop_about(world, told.target, number, look, subject);
     }
 }

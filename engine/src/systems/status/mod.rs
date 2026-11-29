@@ -27,9 +27,9 @@ use strum::{IntoStaticStr, VariantArray};
 use crate::core::audio::playback::SfxId;
 use crate::core::content::ImageRef;
 use crate::core::content::{
-    Content, ContentFile, ContentId, Loading, ModuleRule, ModuleSet, NamedContent, Nearby,
-    RowCheck, serial,
+    Content, ContentFile, ContentId, Loading, ModuleRule, ModuleSet, NamedContent, Nearby, RowCheck,
 };
+use crate::core::math::Rgb;
 use crate::core::script::{RunnerKind, ScriptModule, ScriptedRow};
 use crate::core::time::{UnixMillis, WallClock};
 use crate::core::units::Seconds;
@@ -87,9 +87,9 @@ pub struct StatusEffectDef {
     pub vfx: Phased<VfxPlay>,
     #[serde(default, skip_serializing_if = "Phased::is_empty")]
     pub sfx: Phased<SfxId>,
-    /// Whether its name pops over whoever gains it.
-    #[serde(default = "serial::yes", skip_serializing_if = "serial::is_true")]
-    pub pops: bool,
+    /// The colour its name pops in over whoever gains it. With none, it doesn't pop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pop_color: Option<Rgb>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modules: Vec<StatusModule>,
 }
@@ -311,7 +311,7 @@ pub fn apply_by(
     }
     if let Some(ward) = traits::warding(world, actor, effect) {
         let kept_off = PopSubject::Warded(effect);
-        notification::pop_about(world, actor, "", PopShader::StatusPop, kept_off);
+        notification::pop_about(world, actor, "", PopShader::ImmunePop, kept_off);
         return Applied::Warded(ward);
     }
     let now = world.resource::<WallClock>().now;
@@ -462,7 +462,7 @@ impl ContentFile for StatusEffectDef {
             description: String::new(),
             vfx: Phased::default(),
             sfx: Phased::default(),
-            pops: true,
+            pop_color: Some(Rgb::WHITE),
             modules: Vec::new(),
         })
     }

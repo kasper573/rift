@@ -426,6 +426,7 @@ fn yard() -> (Sim, Entity, Entity) {
         .row("damage_type", "slashing", damage_type(true))
         .npc("dummy", 10_000.0, json!([]))
         .shader("damage_pop")
+        .shader("immune_pop")
         .vfx("struck_weak")
         .vfx("struck_resisted")
         .vfx("struck_immune")
@@ -529,7 +530,6 @@ fn effect(script: &str) -> Value {
         "name": "Effect",
         "icon": "icons/status.png",
         "category": "debuff",
-        "pops": false,
         "modules": [{ "type": "script", "script": path("script", script) }],
     })
 }

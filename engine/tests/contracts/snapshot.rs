@@ -559,7 +559,6 @@ fn returning_to(area: &str) -> Sim {
                 "beat": { "type": "items", "give": [{ "item": "beat.item.json" }] },
             }),
         )
-        .shader("status_pop")
         .load();
     let mut sim = Sim::new(content);
     sim.serve(area)
