@@ -151,7 +151,9 @@ pub fn carried(world: &World, actor: Entity) -> CarriedStatuses {
     )
 }
 
-type Stirred = Or<(
+/// Actors whose aspects may no longer be the ones they should have: those new to the world, and
+/// those whose statuses, gear, bag or learning changed.
+pub type Stirred = Or<(
     Added<Actor>,
     Changed<Equipment>,
     Changed<Inventory>,
@@ -579,14 +581,18 @@ pub struct Cast {
 }
 
 /// What a blow hands the flow it starts and the tests judged on it, each by the name a script
-/// reads it by: who dealt it and who took it, the health it took, and whether a status's script
-/// or a skill's dealt it.
+/// reads it by: who dealt it and who took it, what it came to (the health it took and the part
+/// of it shields took), whether a status's script or a skill's dealt it, the points of shield it
+/// took, and whether it spent the last shield its target held. A test judged as the blow lands
+/// reads it whole, before shields took any of it.
 pub const BLOW_FIELDS: &[(&str, ValueType)] = &[
     ("attacker", ValueType::Actor),
     ("target", ValueType::Actor),
     ("amount", ValueType::Number),
     ("by_status", ValueType::Boolean),
     ("by_skill", ValueType::Boolean),
+    ("absorbed", ValueType::Number),
+    ("broke_shield", ValueType::Boolean),
 ];
 
 /// Raises an event of the kind `E` on every aspect active on `actor` whose scripts answer one

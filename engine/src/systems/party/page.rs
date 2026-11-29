@@ -23,6 +23,7 @@ use crate::systems::item::inline;
 use crate::systems::mention::Mention;
 use crate::systems::messages;
 use crate::systems::screen::ClientScreen;
+use crate::systems::shield::{self, widget::Stripe};
 use crate::systems::social_request::card::time_left;
 use crate::systems::social_request::{AnswerSocialRequest, RequestAnswer, SocialRequestId};
 use crate::systems::society::tab::{CharacterAction, SocialPage};
@@ -331,8 +332,9 @@ fn member_row(
     let shown = controls::row(ui, look, |ui| {
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Standing::Seen { health } = standing {
-                    health_bar(ui, health, BAR_WIDTH);
+                if let Standing::Seen { health, laps, .. } = standing {
+                    let id = ui.id().with(("member health", member.character.account));
+                    health_bar(ui, health, laps, BAR_WIDTH, id);
                 }
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
                     self::name(
@@ -567,13 +569,16 @@ fn caption(ui: &mut Ui, text: &str) {
 }
 
 const PARTY_WIDTH: f32 = 520.0;
-/// A bar as full of health as `health` says, from none to all.
-fn health_bar(ui: &mut Ui, health: f32, width: f32) {
+/// A bar as full of health as `health` says, from none to all, with a shield of `laps` of the
+/// most health along its top, kept from frame to frame under `id`.
+fn health_bar(ui: &mut Ui, health: f32, laps: f32, width: f32, id: egui::Id) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, BAR_HEIGHT), Sense::hover());
     let painter = ui.painter();
     painter.rect_filled(rect, BAR_HEIGHT / 2.0, ink::ink_wash(0.25));
     let full = Rect::from_min_size(rect.min, Vec2::new(rect.width() * health, rect.height()));
     painter.rect_filled(full, BAR_HEIGHT / 2.0, ink::WAX);
+    let stripe = Stripe::glide(ui.ctx(), id, laps);
+    shield::widget::stripe_on_bar(painter, rect, stripe);
 }
 
 const BAR_WIDTH: f32 = 110.0;

@@ -21,7 +21,8 @@ use serde::{Deserialize, Serialize};
 use snapshot::{CharacterSnapshot, JoinAs, JoinOrigin, KeptAside, SavedCharacter};
 
 use crate::core::content::{
-    Content, ContentFile, ContentId, FolderReader, ModuleRule, ModuleSet, Nearby, Unreadable,
+    Content, ContentFile, ContentId, FolderReader, ModuleRule, ModuleSet, Nearby, RowCheck,
+    Unreadable,
 };
 use crate::core::math::{Offset, Pos, Rect, Rng};
 use crate::core::script::{EventKind, GlobalPlayerId, PlayerHost, Vocabulary};
@@ -222,6 +223,10 @@ impl ContentFile for CharacterDef {
             stats: Stats::default(),
             modules: Vec::new(),
         })
+    }
+
+    fn check(&self, check: &mut RowCheck) {
+        self.stats.check_base("/stats", check);
     }
 }
 
@@ -855,6 +860,11 @@ messages! {
         vital_amount(name: Text, now: Number, most: Number),
         /// The figures on a globe, `{now}` held of `{most}`.
         vital_figures(now: Number, most: Number),
+        /// The same figures of health, with the shield the player holds, `{shield}`, over them.
+        vital_figures_shielded(now: Number, most: Number, shield: Number),
+        /// What a screen reader says of the health globe while the player holds a shield:
+        /// `{name}`, the health they hold, `{now}`, of `{most}`, and the shield, `{shield}`.
+        vital_amount_shielded(name: Text, now: Number, most: Number, shield: Number),
         /// The player's level `{level}`, on the experience bar.
         level_of(level: Number),
         /// How far the player is toward the next level: `{had}` of `{needed}` experience to level `{next}`.

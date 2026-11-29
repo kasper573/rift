@@ -12,6 +12,7 @@ use crate::systems::hud::{self, HudWidget};
 use crate::systems::messages::{self, Messages};
 use crate::systems::player::{ClientId, PlayedBy, session};
 use crate::systems::settings::UserSettings;
+use crate::systems::shield::{self, widget::Stripe};
 use crate::systems::social_request::card::time_left;
 use crate::systems::society::SocietyView;
 use crate::systems::stat::{self, Vital};
@@ -90,8 +91,9 @@ struct Folded(bool);
 /// How a member of the party stands, as the frames and the Party page say it.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Standing {
-    /// In sight: how much of their health they hold, from none to all of it.
-    Seen { health: f32 },
+    /// In sight: how much of their health they hold, from none to all of it, and the shield they
+    /// hold in points and in laps of the health they have at most.
+    Seen { health: f32, shield: f32, laps: f32 },
     /// Playing out of sight, in the area called this.
     Elsewhere(String),
     /// Their player is gone, and they leave the party then unless they are back.
@@ -107,12 +109,15 @@ pub(super) fn standing(world: &mut World, member: &PartyMemberRow) -> Standing {
         Some(character) => {
             let most = stat::most(world, character, Vital::Health);
             let now = stat::current(world, character, Vital::Health);
+            let shield = shield::widget::shown(world, character);
             Standing::Seen {
                 health: if most > 0.0 {
                     (now / most).clamp(0.0, 1.0)
                 } else {
                     0.0
                 },
+                shield,
+                laps: shield::widget::laps(shield, most),
             }
         }
         None => Standing::Elsewhere(area.get(world.resource::<Content>()).name.clone()),
@@ -132,7 +137,14 @@ pub(super) fn character_of(world: &mut World, client: ClientId) -> Option<Entity
 pub(super) fn said(messages: &Messages, standing: &Standing, now: Option<UnixMillis>) -> String {
     let words = &messages.party;
     match standing {
-        Standing::Seen { health } => words.health_percent((health * 100.0).round()),
+        Standing::Seen { health, shield, .. } => {
+            let health = words.health_percent((health * 100.0).round());
+            if *shield > 0.0 {
+                words.health_and_shield(health, stat::whole(*shield))
+            } else {
+                health
+            }
+        }
         Standing::Elsewhere(area) => area.clone(),
         Standing::Away(leaves_at) => match leaves_at.zip(now) {
             Some((leaves_at, now)) => words.away_leaves(time_left(&messages.time, leaves_at, now)),
@@ -186,8 +198,11 @@ fn frame(
         .bottom()
     };
     foot = match &standing {
-        Standing::Seen { health } => {
-            let bar = health_over_the_world(ui, Pos2::new(rows.x, foot + BAR_GAP), *health);
+        Standing::Seen { health, laps, .. } => {
+            let at = Pos2::new(rows.x, foot + BAR_GAP);
+            let bar = health_over_the_world(ui, at, *health);
+            let stripe = Stripe::glide(ui.ctx(), id.with("health"), *laps);
+            shield::widget::stripe_on_bar(ui.painter(), bar, stripe);
             let strip = member
                 .client
                 .and_then(|client| character_of(world, client))

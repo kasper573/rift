@@ -15,6 +15,7 @@ use crate::core::units::Meters;
 use crate::systems::combat::damage_type::DamageTypeId;
 use crate::systems::messages::{self, Direction, Messages, messages};
 use crate::systems::mount::RiderAct;
+use crate::systems::shield;
 use crate::systems::skill::{SkillDef, SkillSet, SkillTypeId};
 use crate::systems::stat::StatBoost;
 
@@ -56,9 +57,34 @@ pub enum Trait {
     Might {
         damage: Option<DamageTypeId>,
         skill_type: Option<SkillTypeId>,
+        /// What the might counts against: the whole blow, or only what shields take of it.
+        to: MightTo,
         by: f32,
         when: Option<ConditionId>,
     },
+    /// A pool that takes blows before the actor's health does: what is left of it.
+    Shield {
+        left: f32,
+    },
+    /// Shields the actor gains are larger by a share of them, or smaller by a negative one.
+    ShieldGain {
+        by: f32,
+    },
+}
+
+/// What might counts against: a blow as a whole, or only what shields take of it.
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MightTo {
+    #[default]
+    Blows,
+    Shields,
+}
+
+impl MightTo {
+    pub fn is_blows(&self) -> bool {
+        *self == MightTo::Blows
+    }
 }
 
 /// How much of a blow a resistance takes off: a part of it, or all of it whatever else is held.
@@ -178,17 +204,23 @@ impl Trait {
                 Trait::Might {
                     damage,
                     skill_type,
+                    to,
                     when,
                     ..
                 },
                 Trait::Might {
                     damage: held_damage,
                     skill_type: held_skill_type,
+                    to: held_to,
                     when: held_when,
                     ..
                 },
-            ) => (damage, skill_type, when) == (held_damage, held_skill_type, held_when),
-            (Trait::Perception { .. }, Trait::Perception { .. }) => true,
+            ) => {
+                (damage, skill_type, to, when) == (held_damage, held_skill_type, held_to, held_when)
+            }
+            (Trait::Perception { .. }, Trait::Perception { .. })
+            | (Trait::Shield { .. }, Trait::Shield { .. })
+            | (Trait::ShieldGain { .. }, Trait::ShieldGain { .. }) => true,
             _ => false,
         }
     }
@@ -296,11 +328,12 @@ pub fn resisted(
 }
 
 /// The share `attacker`'s blows of the damage type `of`, dealt by a skill of the types
-/// `skill_types`, are raised by: every might that matches, each counted while its test holds for
-/// `blow`, added up.
+/// `skill_types`, are raised by against what they count against, `against`: every might that
+/// matches, each counted while its test holds for `blow`, added up.
 pub fn might(
     world: &World,
     attacker: Entity,
+    against: MightTo,
     of: Option<DamageTypeId>,
     skill_types: &[SkillTypeId],
     blow: &[Value],
@@ -315,10 +348,12 @@ pub fn might(
             Trait::Might {
                 damage,
                 skill_type,
+                to,
                 by,
                 when,
             } => {
-                let matches = damage.is_none_or(|damage| Some(damage) == of)
+                let matches = to == against
+                    && damage.is_none_or(|damage| Some(damage) == of)
                     && skill_type.is_none_or(|kind| skill_types.contains(&kind))
                     && holds(world, attacker, held.source, when, blow);
                 matches.then_some(by)
@@ -465,8 +500,8 @@ pub fn warding(world: &World, actor: Entity, effect: StatusEffectId) -> Option<A
 }
 
 /// What the aspect whose scripts are `row`'s holds on its actor, a line a trait, as its tooltip
-/// lists them: bans, exemptions, concealment and perception, stat boosts, resistances and
-/// weaknesses, wards, then might.
+/// lists them: bans, exemptions, concealment and perception, its shield and shield gain, stat
+/// boosts, resistances and weaknesses, wards, then might.
 pub fn lines(content: &Content, row: OwnerRow) -> Vec<LineText> {
     let messages = messages::of(content);
     let may = content.built::<Scripts>().may_do(row);
@@ -498,7 +533,9 @@ pub fn lines(content: &Content, row: OwnerRow) -> Vec<LineText> {
         None => messages.control.perceives().into(),
     });
     let exemptions = exemptions.chain(hides).chain(sight);
-    let held = boosts
+    let held = shield::effects::held_lines(content, row)
+        .into_iter()
+        .chain(boosts)
         .chain(resistances)
         .chain(wards)
         .chain(might)
@@ -577,6 +614,9 @@ fn might_line(content: &Content, messages: &Messages, empower: &Empowers) -> Opt
     let words = &messages.combat;
     let by = empower.by?;
     let (direction, share) = (Direction::of(by), by.abs());
+    if empower.to == MightTo::Shields {
+        return Some(words.might_to_shields(direction, share));
+    }
     let damage = empower
         .damage
         .map(|damage| damage.get(content).name.as_str());

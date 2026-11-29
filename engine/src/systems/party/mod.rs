@@ -86,6 +86,9 @@ messages! {
         tracker_hide,
         /// What a member's frame says of their health, `{percent}` the share they hold.
         health_percent(percent: Number),
+        /// What a member's frame says of a member who holds a shield: what it says of their
+        /// health, `{health}`, and the shield they hold, `{shield}`.
+        health_and_shield(health: Text, shield: Number),
         /// What a member's frame says of a member whose player is gone, `{time}` until they leave the party.
         away_leaves(time: Text),
         /// What a member's frame says of a member whose player is gone.
@@ -386,6 +389,16 @@ pub fn companions(world: &World, character: Entity) -> Vec<ClientId> {
         .and_then(|view| view.party.as_ref())
         .map(|party| party.clients().collect())
         .unwrap_or_default()
+}
+
+/// Whether `client` plays `character` or a character of its party.
+pub fn accompanies(world: &World, character: Entity, client: ClientId) -> bool {
+    let plays = |played: &PlayedBy| played.client == client;
+    world.get::<PlayedBy>(character).is_some_and(plays)
+        || world
+            .get::<SocietyView>(character)
+            .and_then(|view| view.party.as_ref())
+            .is_some_and(|party| party.clients().any(|member| member == client))
 }
 
 /// The characters who share in what `character` did at `at`: `character` alone, or with a party

@@ -1,6 +1,6 @@
 {
   "name": "New Game",
-  "content_version": "9fa2e0f3",
+  "content_version": "dab1f9a7",
   "initial_spawn": {
     "area": "start.area",
     "x": 8.0,
@@ -84,6 +84,17 @@
           226,
           60,
           52
+        ]
+      }
+    ],
+    "shields": [
+      {
+        "from": 0.0,
+        "size": 30.0,
+        "color": [
+          200,
+          208,
+          220
         ]
       }
     ]

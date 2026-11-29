@@ -271,6 +271,7 @@ impl Game {
                         { "from": 25.0, "size": 40.0, "color": [255, 200, 60] },
                     ],
                     "damage_to_allies": [{ "from": 0.0, "size": 30.0, "color": [226, 60, 52] }],
+                    "shields": [{ "from": 0.0, "size": 30.0, "color": [200, 208, 220] }],
                 },
                 "armor": { "half_at": 50.0 },
                 "slots": { "bag": 25, "hotbar": 40, "quest_log": 20 },

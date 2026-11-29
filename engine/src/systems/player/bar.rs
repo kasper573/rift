@@ -7,15 +7,18 @@ use ui::{controls, globe, ink, paint, slip};
 use crate::core::content::Content;
 use crate::core::gui::{self, Tier};
 use crate::core::stage::globe::{self as lit_globe, Globe};
+use crate::core::text::LineText;
+use crate::core::time;
 use crate::systems::dialogue::stage;
 use crate::systems::hud::menu::{self, MenuTabName};
 use crate::systems::hud::{self, HudWidget};
 use crate::systems::player::PlayerMessages;
 use crate::systems::player::session;
 use crate::systems::settings::UserSettings;
+use crate::systems::shield::widget::Stripe;
 use crate::systems::skill::bar::{self, BarSlots};
 use crate::systems::stat::{self, Vital};
-use crate::systems::{class, messages, status};
+use crate::systems::{class, messages, shield, status};
 
 pub const PLAYER_BAR: &str = "player_bar";
 
@@ -52,9 +55,17 @@ impl HudWidget for PlayerBarWidget {
             slots.show(ui, world);
         });
         bar::reshape_grip(ui, world, layout.held);
-        vital_globe(ui, world, layout.health, Vital::Health, sheet.health, now);
+        vital_globe(
+            ui,
+            world,
+            layout.health,
+            Vital::Health,
+            sheet.health,
+            sheet.shield,
+            now,
+        );
         if let (Some(at), Some(mana)) = (layout.mana, sheet.mana) {
-            vital_globe(ui, world, at, Vital::Mana, mana, now);
+            vital_globe(ui, world, at, Vital::Mana, mana, 0.0, now);
         }
         let outside = RowOutside::of(ui.ctx(), &layout);
         if let Some(gain) = sheet.gain {
@@ -198,6 +209,8 @@ struct LastSheet(Option<CharacterSheet>);
 struct CharacterSheet {
     who: Entity,
     health: Held,
+    /// How much shield the character holds in all, round its health globe.
+    shield: f32,
     /// None for a character that has no mana to its name.
     mana: Option<Held>,
     xp: u32,
@@ -277,6 +290,7 @@ fn character_sheet(world: &World) -> Option<CharacterSheet> {
     Some(CharacterSheet {
         who: me,
         health: Held::of(world, me, Vital::Health),
+        shield: shield::widget::shown(world, me),
         mana: Some(Held::of(world, me, Vital::Mana)).filter(|mana| mana.most > 0.0),
         xp,
         experience,
@@ -285,9 +299,18 @@ fn character_sheet(world: &World) -> Option<CharacterSheet> {
     })
 }
 
-/// The globe of one of the character's vitals, as full as the character is of it. It says how
-/// much it holds in numbers under the pointer, or always when the player's settings ask for it.
-fn vital_globe(ui: &mut Ui, world: &mut World, center: Pos2, vital: Vital, held: Held, now: f64) {
+/// The globe of one of the character's vitals, as full as the character is of it, with the
+/// `shield` it holds round its rim. It says how much it holds in numbers under the pointer, or
+/// always when the player's settings ask for it.
+fn vital_globe(
+    ui: &mut Ui,
+    world: &mut World,
+    center: Pos2,
+    vital: Vital,
+    held: Held,
+    shield: f32,
+    now: f64,
+) {
     let full = if held.most > 0.0 {
         (held.now / held.most).clamp(0.0, 1.0)
     } else {
@@ -300,14 +323,24 @@ fn vital_globe(ui: &mut Ui, world: &mut World, center: Pos2, vital: Vital, held:
         Vital::Mana => (words.mana(), ink::AZURE, false),
     };
     let (now_held, most_held) = (held.now.max(0.0).ceil(), held.most.round());
-    let amount = words.vital_figures(now_held, most_held);
+    let shielded = shield > 0.0;
+    let shield_held = stat::whole(shield);
+    let amount = if shielded {
+        words.vital_figures_shielded(now_held, most_held, shield_held)
+    } else {
+        words.vital_figures(now_held, most_held)
+    };
     let rect = Rect::from_center_size(center, Vec2::splat(globe::SIZE));
     let response = ui.interact(
         rect,
         ui.id().with(("vital", vital.is_health())),
         Sense::hover(),
     );
-    let said = words.vital_amount(name, now_held, most_held);
+    let said = if shielded {
+        words.vital_amount_shielded(name, now_held, most_held, shield_held)
+    } else {
+        words.vital_amount(name, now_held, most_held)
+    };
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, said.clone()));
     let painter = ui.painter();
     globe::socket(painter, center);
@@ -326,10 +359,27 @@ fn vital_globe(ui: &mut Ui, world: &mut World, center: Pos2, vital: Vital, held:
         globe::flat(painter, center, full, liquid);
     }
     globe::rim(painter, center, warns, now);
+    let stripe = Stripe::glide(
+        ui.ctx(),
+        response.id,
+        shield::widget::laps(shield, held.most),
+    );
+    globe::shield(painter, center, stripe.laps, stripe.flare);
+    if warns && stripe.laps > 0.0 {
+        globe::warning(painter, center, now);
+    }
     if response.hovered() || world.resource::<UserSettings>().globe_amounts_shown() {
         globe::amount(painter, center, &amount);
     }
-    hud::tooltip(&response, world, name, &[], None);
+    let me = session::me(world);
+    let told = match me.filter(|_| shielded) {
+        Some(me) => shield::widget::held_told(world, &content, me, time::server_now(world)),
+        None => Vec::new(),
+    };
+    let hint = (!told.is_empty()).then(|| {
+        LineText::plain(messages::of(&content).combat.shield_before_health()).styled(&content)
+    });
+    hud::tooltip(&response, world, name, &told, hint.as_ref());
 }
 
 fn experience_row(ui: &mut Ui, world: &World, row: Rect, experience: &Experience) {

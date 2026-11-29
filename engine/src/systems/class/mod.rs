@@ -115,6 +115,9 @@ impl ContentFile for ClassDef {
         check.text("/name", &self.name, 1, 40);
         check.count("/levels", self.levels.len(), 1, 200, "levels");
         for (index, level) in self.levels.iter().enumerate() {
+            level
+                .stats
+                .check_base(&format!("/levels/{index}/stats"), check);
             let before = index.checked_sub(1).map(|earlier| self.levels[earlier].xp);
             match before {
                 None if level.xp != 0 => check.error(

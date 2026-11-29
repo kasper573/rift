@@ -167,6 +167,10 @@ impl Level for ClassLevel {
         stat.unit()
     }
 
+    fn settable(stat: StatKind) -> bool {
+        stat.is_own()
+    }
+
     fn next(last: Option<&ClassLevel>) -> ClassLevel {
         ClassLevel {
             xp: last.map_or(0, |level| level.xp + FIRST_LEVEL_UP),

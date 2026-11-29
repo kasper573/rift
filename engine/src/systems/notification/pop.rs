@@ -95,25 +95,41 @@ pub enum PopSubject {
     /// that would have moved it, when one would.
     Unmoved(Option<SkillId>),
     /// The blows one effect landed on the actor at one moment, told as one number: what they
-    /// took together, which the pop's text says, in the game's style for a blow of that size.
-    /// When none of them could touch the actor, it says so instead, with the word for it after
-    /// the icon of the damage that could not.
+    /// took together of the part the pop tells of, which the pop's text says, in the game's
+    /// style for a blow of that size. What shields took is told apart from what health took, with
+    /// the word for it after. When none of them could touch the actor, it says so instead, with
+    /// the word for it after the icon of the damage that could not.
     Blows {
         blows: Vec<PoppedBlow>,
         /// The status whose script dealt them, when one did.
         tick: Option<StatusEffectId>,
+        part: PoppedPart,
     },
+    /// Shield a strip took off the actor, `points` of it, which the pop's text says, with the
+    /// word for it after.
+    Stripped { points: f32 },
 }
 
-/// One of the blows a pop totals: what it took, of what, and what it came to.
+/// One of the blows a pop totals: the health it took, the points of shield it took, of what,
+/// and what it came to.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
 pub struct PoppedBlow {
     pub amount: f32,
+    pub absorbed: f32,
     pub of: Option<DamageTypeId>,
     pub verdict: Verdict,
 }
 
-/// How the game draws the number a blow pops, by whom it struck.
+/// Which of what blows took a pop of them tells.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PoppedPart {
+    Health,
+    Shields,
+}
+
+/// How the game draws the number a blow pops, by whom it struck, and the number of what shields
+/// lost.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct DamageNotificationStyles {
@@ -121,6 +137,8 @@ pub struct DamageNotificationStyles {
     pub damage_to_enemies: DamageStyles,
     /// For a blow that struck the player's character, or anyone else it is no enemy of.
     pub damage_to_allies: DamageStyles,
+    /// For what shields took of a blow, or what a strip took of them, whoever held them.
+    pub shields: DamageStyles,
 }
 
 impl DamageNotificationStyles {
@@ -129,6 +147,7 @@ impl DamageNotificationStyles {
             .check(&format!("{pointer}/damage_to_enemies"), check);
         self.damage_to_allies
             .check(&format!("{pointer}/damage_to_allies"), check);
+        self.shields.check(&format!("{pointer}/shields"), check);
     }
 
     fn toward(&self, enemy: bool) -> &DamageStyles {
@@ -349,7 +368,10 @@ pub fn warded_off(world: &World, actor: Entity) -> Vec<StatusEffectId> {
         .filter(|pop| pop.actor == actor)
         .filter_map(|pop| match pop.subject {
             PopSubject::Warded(status) => Some(status),
-            PopSubject::Words | PopSubject::Unmoved(_) | PopSubject::Blows { .. } => None,
+            PopSubject::Words
+            | PopSubject::Unmoved(_)
+            | PopSubject::Blows { .. }
+            | PopSubject::Stripped { .. } => None,
         })
         .collect()
 }
@@ -390,6 +412,17 @@ impl PopDress {
                 word: Some(words.immune().to_owned()),
                 ..PopDress::default()
             },
+            &PopSubject::Stripped { points } => {
+                PopDress::of_shields(content, points, words.stripped())
+            }
+            PopSubject::Blows {
+                blows,
+                part: PoppedPart::Shields,
+                ..
+            } => {
+                let points: f32 = blows.iter().map(|blow| blow.absorbed).sum();
+                PopDress::of_shields(content, points, words.absorbed())
+            }
             PopSubject::Blows { blows, .. } => {
                 let amount: f32 = blows.iter().map(|blow| blow.amount).sum();
                 if amount <= 0.0 {
@@ -411,6 +444,21 @@ impl PopDress {
                     ..PopDress::default()
                 }
             }
+        }
+    }
+}
+
+impl PopDress {
+    /// The dress of a number of `points` of shield lost, in the game's style for shields, with
+    /// `word` after it.
+    fn of_shields(content: &Content, points: f32, word: &str) -> PopDress {
+        let styles = &content.built::<GameSettings>().damage_notification_styles;
+        let style = styles.shields.of(points);
+        PopDress {
+            word: Some(word.to_owned()),
+            scale: style.map_or(1.0, |style| style.size / SIZE),
+            tint: style.map(|style| style.color),
+            ..PopDress::default()
         }
     }
 }

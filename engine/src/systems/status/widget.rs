@@ -19,6 +19,7 @@ use crate::systems::hud;
 use crate::systems::messages::{self, Messages};
 use crate::systems::notification::pop;
 use crate::systems::player::session;
+use crate::systems::{shield, stat};
 
 const ICON: f32 = 24.0;
 const GAP: f32 = 5.0;
@@ -35,6 +36,7 @@ pub fn row(ui: &mut Ui, world: &mut World, width: f32, first_row: Align) {
         return;
     };
     let statuses = me.get::<Statuses>().cloned().unwrap_or_default();
+    let shields = shield::held(world, me.id());
     if statuses.0.is_empty() {
         return;
     }
@@ -61,7 +63,11 @@ pub fn row(ui: &mut Ui, world: &mut World, width: f32, first_row: Align) {
         let response = ui.interact(rect, ui.id().with(("status", index)), Sense::hover());
         icon(ui, world, rect, def, false);
         name(&response, messages, def);
-        tooltip(&response, world, status, now);
+        let shield_left = shields
+            .iter()
+            .find(|shield| shield.status == status.effect)
+            .map(|shield| shield.left);
+        tooltip(&response, world, status, now, shield_left);
     }
 }
 
@@ -138,7 +144,7 @@ impl StatusStrip {
                     .text(at, Align2::RIGHT_CENTER, left, font.clone(), Color32::WHITE);
             }
             name(&response, messages, def);
-            tooltip(&response, world, status, self.now);
+            tooltip(&response, world, status, self.now, None);
         }
         if !self.more.is_empty() {
             let (rect, response) = chip(ui, self.listed.len());
@@ -257,27 +263,32 @@ pub fn icon(ui: &mut Ui, world: &mut World, rect: Rect, def: &StatusEffectDef, m
 }
 
 /// What a status says of itself to the pointer: its types, what it holds on its carrier, its
-/// description, who put it there and how long it has left.
+/// description, who put it there and how long it has left. On the player's own statuses, it also
+/// says what is left of a shield it holds, `shield_left`.
 pub fn tooltip(
     response: &Response,
     world: &mut World,
     status: &StatusInstance,
     now: Option<UnixMillis>,
+    shield_left: Option<f32>,
 ) {
-    told(
-        response,
-        world,
-        status,
-        Some(time_left(
-            messages::of(world.resource::<Content>()),
-            status,
-            now,
-        )),
-    );
+    let messages = messages::of(world.resource::<Content>());
+    let carried = Carried {
+        left: time_left(messages, status.until, now),
+        shield_left,
+    };
+    told(response, world, status, Some(carried));
 }
 
-/// The tooltip of a status, with how long it has `left` when it is one someone carries.
-fn told(response: &Response, world: &mut World, status: &StatusInstance, left: Option<String>) {
+/// What a carried status's tooltip says beside what the status is: how long it has `left`, and
+/// what is left of its shield where its carrier's player is the one told.
+struct Carried {
+    left: String,
+    shield_left: Option<f32>,
+}
+
+/// The tooltip of a status, with what it is to its carrier when someone carries it.
+fn told(response: &Response, world: &mut World, status: &StatusInstance, carried: Option<Carried>) {
     float::tooltip(response, |ui| {
         let content = world.resource::<Content>().clone();
         let messages = messages::of(&content);
@@ -302,6 +313,15 @@ fn told(response: &Response, world: &mut World, status: &StatusInstance, left: O
         for held in traits::lines(&content, OwnerRow::of_row(status.effect)) {
             line(ui, &held, TextLook::role(TextRole::Tooltip, ink::INK2));
         }
+        let shield_left = carried.as_ref().and_then(|carried| carried.shield_left);
+        if let Some(shield_left) = shield_left {
+            let said = messages.combat.shield_left(stat::whole(shield_left));
+            line(
+                ui,
+                &said.into(),
+                TextLook::role(TextRole::Tooltip, ink::INK2),
+            );
+        }
         if !def.description.is_empty() {
             let look = TextLook::role(TextRole::Tooltip, ink::INK3);
             line(ui, &def.description.as_str().into(), look);
@@ -313,6 +333,7 @@ fn told(response: &Response, world: &mut World, status: &StatusInstance, left: O
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
             let look = TextLook::new(TextRole::Small.size(), ink::INK3);
+            let left = carried.map(|carried| carried.left);
             for said in [from, left].into_iter().flatten() {
                 text::show(
                     ui,
@@ -333,8 +354,13 @@ fn name(response: &Response, messages: &Messages, def: &StatusEffectDef) {
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label.clone()));
 }
 
-fn time_left(messages: &Messages, status: &StatusInstance, now: Option<UnixMillis>) -> String {
-    match (status.until, now) {
+/// How long something that ends `until`, or never, lasts from `now`, as a status's tooltip says it.
+pub fn time_left(
+    messages: &Messages,
+    until: Option<UnixMillis>,
+    now: Option<UnixMillis>,
+) -> String {
+    match (until, now) {
         (Some(until), Some(now)) => messages.time.left(messages.time.rough(until.since(now))),
         (Some(_), None) => messages.time.ending().to_owned(),
         (None, _) => messages.status.until_removed().to_owned(),

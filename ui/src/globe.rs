@@ -1,5 +1,6 @@
 //! The seat a globe of liquid sits in on the interface: the dark socket behind its glass, the
-//! rim round it, the amount written over it, and the liquid drawn flat for when nothing lights it.
+//! rim round it, a shield laid over the rim, the amount written over it, and the liquid drawn
+//! flat for when nothing lights it.
 
 use egui::{Align2, Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, Vec2};
 
@@ -23,16 +24,52 @@ pub fn socket(painter: &Painter, center: Pos2) {
 
 /// The rim round a globe, over the globe itself. One that warns beats in the warning's colour.
 pub fn rim(painter: &Painter, center: Pos2, warns: bool, seconds: f64) {
-    let beat = if warns {
-        0.5 + 0.5 * (seconds * std::f64::consts::TAU / PULSE_SECONDS).sin() as f32
-    } else {
-        0.0
-    };
+    let beat = if warns { beat(seconds) } else { 0.0 };
     painter.circle_stroke(
         center,
         SIZE / 2.0 - 2.0,
         Stroke::new(2.0 + beat, ink::on(ink::GOLD, WARNING, beat)),
     );
+}
+
+/// A shield round a globe's rim, over the rim: an arc clockwise from the top, a full turn for each
+/// of `laps`. Each lap lies over the one before it, in the other of two tones, and the arc's
+/// leading end carries a bright tip. As the last of a shield goes, the stripe `flare`s toward the
+/// tip's brightness, from none to all.
+pub fn shield(painter: &Painter, center: Pos2, laps: f32, flare: f32) {
+    if laps <= 0.0 {
+        return;
+    }
+    let (whole, part) = (laps.floor(), laps.fract());
+    if whole >= 1.0 {
+        let under = Stroke::new(STRIPE, flared(lap_tone(whole - 1.0), flare));
+        painter.circle_stroke(center, STRIPE_AT, under);
+    }
+    if part > 0.0 {
+        let turned: Vec<Pos2> = (0..=ARC_STEPS)
+            .map(|step| turn(center, part * step as f32 / ARC_STEPS as f32))
+            .collect();
+        let over = Stroke::new(STRIPE, flared(lap_tone(whole), flare));
+        painter.add(Shape::line(turned, over));
+    }
+    painter.circle_filled(turn(center, part), STRIPE / 2.0, ink::STEEL_TIP);
+}
+
+/// The beat of a low warning along the inside of a shield's stripe, which a shield over the rim
+/// would hide otherwise.
+pub fn warning(painter: &Painter, center: Pos2, seconds: f64) {
+    let beat = beat(seconds);
+    let stroke = Stroke::new(1.0 + beat, WARNING.gamma_multiply(0.5 + 0.5 * beat));
+    painter.circle_stroke(center, GLASS + 0.5, stroke);
+}
+
+/// The tone of the lap `lap` of a shield, counting from none: the laps alternate between two.
+pub fn lap_tone(lap: f32) -> Color32 {
+    if (lap as u32).is_multiple_of(2) {
+        ink::STEEL
+    } else {
+        ink::STEEL2
+    }
 }
 
 /// How much a globe holds, written across its middle.
@@ -72,7 +109,25 @@ pub fn flat(painter: &Painter, center: Pos2, full: f32, liquid: Color32) {
     painter.add(Shape::convex_polygon(rim, liquid, Stroke::NONE));
 }
 
+fn flared(tone: Color32, flare: f32) -> Color32 {
+    ink::on(tone, ink::STEEL_TIP, flare)
+}
+
+/// Where on a turn of the rim `share` of it lies, clockwise from the top, on the shield's stripe.
+fn turn(center: Pos2, share: f32) -> Pos2 {
+    let angle = share * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+    center + Vec2::new(angle.cos(), angle.sin()) * STRIPE_AT
+}
+
+/// How far a warning has swollen, from none to all, at `seconds`.
+fn beat(seconds: f64) -> f32 {
+    0.5 + 0.5 * (seconds * std::f64::consts::TAU / PULSE_SECONDS).sin() as f32
+}
+
 const RIM: f32 = 5.0;
+/// How wide a shield's stripe is, and how far from a globe's middle it runs: over the rim.
+const STRIPE: f32 = RIM - 1.0;
+const STRIPE_AT: f32 = GLASS + RIM / 2.0;
 const AMOUNT: f32 = 15.0;
 const PULSE_SECONDS: f64 = 1.1;
 const HOLLOW: Color32 = Color32::from_rgb(0x1C, 0x13, 0x10);

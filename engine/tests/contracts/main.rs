@@ -60,6 +60,7 @@ mod scenery_chunks;
 mod scenery_picture;
 mod server;
 mod settings;
+mod shields;
 mod shop;
 mod sight;
 mod skills;

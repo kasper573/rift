@@ -7,7 +7,7 @@ pub use vital::{
     drain, heal, is_dead, max_health, most, refill, restore, revive, stands, whole,
 };
 
-use crate::core::content::SchemaMark;
+use crate::core::content::{RowCheck, SchemaMark};
 use crate::core::script::Vocabulary;
 use std::collections::BTreeMap;
 
@@ -37,6 +37,7 @@ use strum::{IntoStaticStr, VariantArray};
 pub enum StatKind {
     Health,
     MaxHealth,
+    Shield,
     Mana,
     MaxMana,
     Damage,
@@ -57,6 +58,7 @@ impl StatKind {
         match self {
             StatKind::Health => words.health(),
             StatKind::MaxHealth => words.max_health(),
+            StatKind::Shield => words.shield(),
             StatKind::Mana => words.mana(),
             StatKind::MaxMana => words.max_mana(),
             StatKind::Damage => words.damage(),
@@ -76,6 +78,12 @@ impl StatKind {
         Stat { kind: self, value }
     }
 
+    /// Whether anyone holds the stat of their own, among their base stats: every stat but the
+    /// shield, which only statuses hold.
+    pub const fn is_own(self) -> bool {
+        !matches!(self, StatKind::Shield)
+    }
+
     pub const fn unit(self) -> Option<&'static str> {
         match self {
             StatKind::AttackDelay => Some("ms"),
@@ -84,6 +92,7 @@ impl StatKind {
             StatKind::GatheringEfficiency | StatKind::CraftingSpeed => Some("%"),
             StatKind::Health
             | StatKind::MaxHealth
+            | StatKind::Shield
             | StatKind::Mana
             | StatKind::MaxMana
             | StatKind::Damage
@@ -100,6 +109,7 @@ messages! {
     pub struct StatMessages {
         health,
         max_health,
+        shield,
         mana,
         max_mana,
         damage,
@@ -171,12 +181,29 @@ pub struct Stat {
 
 #[derive(Component, JsonSchema, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(transparent)]
-#[schemars(transform = schema_with_units)]
+#[schemars(transform = base_stats_schema)]
 pub struct Stats(pub BTreeMap<StatKind, f32>);
 
 impl Stats {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    /// Refuses, at `pointer` of a row, base stats that state what nobody has of their own: a
+    /// shield.
+    pub fn check_base(&self, pointer: &str, check: &mut RowCheck) {
+        for (kind, amount) in self.0.iter().filter(|(kind, _)| !kind.is_own()) {
+            let name = serde_json::to_value(kind)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            check.error(
+                format!("{pointer}/{name}"),
+                "shield among base stats",
+                amount,
+                "no shield: nobody has a shield of their own, only statuses hold one",
+            );
+        }
     }
 
     pub fn get(&self, kind: StatKind) -> f32 {
@@ -297,7 +324,8 @@ impl Boosted {
     }
 }
 
-fn schema_with_units(schema: &mut schemars::Schema) {
+/// Marks each stat's unit, and leaves out the stats nobody holds of their own.
+fn base_stats_schema(schema: &mut schemars::Schema) {
     let Some(properties) = schema.get_mut("properties").and_then(|v| v.as_object_mut()) else {
         return;
     };
@@ -306,6 +334,10 @@ fn schema_with_units(schema: &mut schemars::Schema) {
             .ok()
             .and_then(|v| v.as_str().map(str::to_owned))
             .unwrap_or_default();
+        if !kind.is_own() {
+            properties.remove(&name);
+            continue;
+        }
         if let (Some(unit), Some(property)) = (
             kind.unit(),
             properties.get_mut(&name).and_then(|v| v.as_object_mut()),

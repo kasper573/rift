@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 use super::aspect::BLOW_FIELDS;
-use super::traits::BlowCondition;
+use super::traits::{BlowCondition, MightTo};
 use super::{
     Applied, AspectSource, Ban, ConditionId, Exemption, Share, StatusEffectDef, StatusEffectId,
     StatusFilter, Trait, traits,
@@ -176,7 +176,8 @@ pub enum Immunity {
 
 /// Might held on the subject for as long as the aspect whose script this is stays active on it:
 /// the blows it deals land for more by a share of them, or for less by a negative one. Those of
-/// one damage type, those of skills of one type, or all of them when neither is named.
+/// one damage type, those of skills of one type, or all of them when neither is named; against
+/// the whole blow, or with `to: shields` only against what shields take of it.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[schemars(transform = SchemaMark::System.with("combat"))]
 pub struct Empower {
@@ -184,6 +185,9 @@ pub struct Empower {
     pub damage: Option<DamageTypeId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill_type: Option<SkillTypeId>,
+    /// What the might counts against: the whole blow, or only what shields take of it.
+    #[serde(default, skip_serializing_if = "MightTo::is_blows")]
+    pub to: MightTo,
     #[schemars(extend("default" = 0.25))]
     pub by: Expr,
     /// A test judged on each blow, which reads the blow through `event`: the might counts only
@@ -268,16 +272,18 @@ impl EffectDef for Empower {
         cx.reaching(Reach::new(Empowers {
             damage: self.damage,
             skill_type: self.skill_type,
+            to: self.to,
             by: constant(&self.by),
             conditional: when.is_some(),
         }));
-        let (damage, skill_type) = (self.damage, self.skill_type);
+        let (damage, skill_type, to) = (self.damage, self.skill_type, self.to);
         Ok(Box::new(move |world, _, cx| {
             if let Some(subject) = cx.subject {
                 let by = by(world, cx).as_num() as f32;
                 let held = Trait::Might {
                     damage,
                     skill_type,
+                    to,
                     by,
                     when,
                 };
@@ -291,7 +297,10 @@ impl EffectDef for Empower {
 /// Compiles the test a trait is held under, to be judged on each blow with the blow's fields in
 /// reach and the trait's holder as its subject, and notes it among what the script reaches so
 /// the trait finds it again.
-fn blow_condition<'c>(cx: &mut Compiler<'c>, when: &'c Expr) -> Result<ConditionId, ScriptFault> {
+pub fn blow_condition<'c>(
+    cx: &mut Compiler<'c>,
+    when: &'c Expr,
+) -> Result<ConditionId, ScriptFault> {
     let mut of_the_flow = None;
     when.visit(&mut |expr| {
         if matches!(expr, Expr::Local { .. } | Expr::State { .. }) {
@@ -560,6 +569,13 @@ impl EffectDef for Boost {
     crate::outputs!(NEXT => next);
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let source = source_of(cx)?;
+        if self.stat == StatKind::Shield {
+            return Err(ScriptFault::new(
+                "boost of shield",
+                "another stat: the shield effect holds a shield, and shield_gain scales the ones \
+                 an actor gains",
+            ));
+        }
         let by = effects::number(cx, &self.by)?;
         let (stat, share) = (self.stat, self.share);
         Ok(Box::new(move |world, _, cx| {
@@ -681,7 +697,8 @@ pub fn source_of(cx: &Compiler) -> Result<AspectSource, ScriptFault> {
     }
 }
 
-fn constant(expr: &Expr) -> Option<f32> {
+/// The number `expr` is when the script states it outright.
+pub fn constant(expr: &Expr) -> Option<f32> {
     match expr {
         Expr::Num(value) => Some(*value as f32),
         Expr::Int(value) => Some(*value as f32),
@@ -718,6 +735,7 @@ impl ReachDef for Resists {}
 pub struct Empowers {
     pub damage: Option<DamageTypeId>,
     pub skill_type: Option<SkillTypeId>,
+    pub to: MightTo,
     pub by: Option<f32>,
     pub conditional: bool,
 }

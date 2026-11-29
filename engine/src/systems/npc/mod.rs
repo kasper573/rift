@@ -296,6 +296,7 @@ impl ContentFile for NpcDef {
     }
 
     fn check(&self, check: &mut RowCheck) {
+        self.stats.check_base("/stats", check);
         let mut seen = std::collections::BTreeSet::new();
         for (index, known) in self.skills.iter().enumerate() {
             if !seen.insert(known.skill) {

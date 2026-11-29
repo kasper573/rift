@@ -53,6 +53,10 @@ impl Level for SkillLevel {
         }
     }
 
+    fn settable(_: SkillStat) -> bool {
+        true
+    }
+
     fn next(_: Option<&SkillLevel>) -> SkillLevel {
         SkillLevel {
             cost: SkillPoints(1),
