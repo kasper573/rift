@@ -1,3 +1,4 @@
+pub mod bars;
 pub mod query;
 mod vital;
 pub mod widget;

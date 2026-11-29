@@ -27,9 +27,6 @@ pub trait AppReplicationExt {
     /// `C` goes only to the clients the interest says own its entity, and only while the entity
     /// has an `M` too.
     fn replicate_private_while<C: Replicable, M: Component>(&mut self) -> &mut Self;
-
-    /// `C` goes only to the clients the interest says its entity trusts.
-    fn replicate_trusted<C: Replicable>(&mut self) -> &mut Self;
 }
 
 /// The messages a server and its clients exchange, declared alike on both, in the same order:
@@ -163,16 +160,6 @@ impl AppReplicationExt for App {
             Rule {
                 private: true,
                 requires: Some(requires),
-                ..Rule::default()
-            },
-        )
-    }
-
-    fn replicate_trusted<C: Replicable>(&mut self) -> &mut Self {
-        add_component::<C>(
-            self,
-            Rule {
-                trusted: true,
                 ..Rule::default()
             },
         )
@@ -365,7 +352,6 @@ pub(crate) struct ComponentRule {
     pub id: ComponentId,
     pub once: bool,
     pub private: bool,
-    pub trusted: bool,
     pub requires: Option<ComponentId>,
     pub serialize: fn(EntityRef, &mut Vec<u8>),
     pub write: fn(&mut World, &mut ServerEntities, Entity, &[u8]) -> postcard::Result<()>,
@@ -392,7 +378,6 @@ pub(crate) type Addressed = (Entity, Vec<u8>);
 struct Rule {
     once: bool,
     private: bool,
-    trusted: bool,
     requires: Option<ComponentId>,
 }
 
@@ -408,7 +393,6 @@ fn add_component<C: Replicable>(app: &mut App, rule: Rule) -> &mut App {
         id,
         once: rule.once,
         private: rule.private,
-        trusted: rule.trusted,
         requires: rule.requires,
         serialize: serialize_component::<C>,
         write: write_component::<C>,

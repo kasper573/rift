@@ -1040,8 +1040,6 @@
     "snapping": "UI snapping",
     "show_fps": "Show FPS",
     "show_time_of_day": "Show the time of day",
-    "globe_amounts": "Show health and mana in numbers",
-    "globe_amounts_hint": "A globe under the pointer says how much it holds either way",
     "quick_cast": "Quick cast skills",
     "quick_cast_hint": "A skill is cast the moment it is used, at what the pointer rests on",
     "confirm_crafts": "Confirm crafts that may fail",
@@ -1265,7 +1263,8 @@
     "trade_walks": "Trade · walks within {reach, number} m first",
     "add_friend": "Add friend",
     "block": "Block",
-    "name_and_level": "{name} · level {level, number}"
+    "name_and_level": "{name} · level {level, number}",
+    "plate_level": "{level, number}"
   },
   "player": {
     "unnamed": "player {id, number}",
@@ -1273,7 +1272,7 @@
     "mana": "Mana",
     "vital_amount": "{name} {now, number}/{most, number}",
     "vital_figures": "{now, number}/{most, number}",
-    "vital_figures_shielded": "{now, number}/{most, number} + {shield, number}",
+    "vital_shield": "+{shield, number}",
     "vital_amount_shielded": "{name} {now, number}/{most, number}, shield {shield, number}",
     "level_of": "Level {level, number}",
     "toward": "{had, number} of {needed, number} to level {next, number}",
@@ -1323,8 +1322,6 @@
     "might_with": "{direction, select, down {−} other {+}}{share, number, percent} damage dealt by {kind} skills",
     "might_of_with": "{direction, select, down {−} other {+}}{share, number, percent} {damage} damage dealt by {kind} skills",
     "might_to_shields": "{direction, select, down {−} other {+}}{share, number, percent} damage to shields",
-    "absorbed": "Absorbed",
-    "stripped": "Stripped",
     "shield_before_health": "A shield takes blows before your health does.",
     "shield_order": "The shield that ends soonest is spent first.",
     "shield_held": "{source} · {left, number} · {time}",

@@ -94,7 +94,7 @@ let mut shown = client
 assert_eq!(shown.single(client.world()).unwrap(), &Health(10));
 ```
 
-Components replicate in four ways, each declared once in the protocol:
+Components replicate in three ways, each declared once in the protocol:
 
 - `replicate` sends a component as the entity comes into sight, and again whenever it changes.
 - `replicate_once` sends it only as the entity comes into sight; later changes stay on the server.
@@ -102,9 +102,6 @@ Components replicate in four ways, each declared once in the protocol:
   `replicate_private_while::<C, M>` only while the entity also has an `M`, which itself need not be
   replicated. A client that stops owning the entity, or an entity that loses its `M`, has the
   component removed on the client.
-- `replicate_trusted` sends it only to the clients the interest says the entity trusts: by default its
-  owners, and whoever else the interest's `trusted` names, such as the owner's allies. A client the
-  entity stops trusting has the component removed.
 
 A client puts a received component on its entity in place when the component is mutable, so change
 detection sees an update, and inserts it anew when it is immutable.
@@ -120,15 +117,14 @@ server has shown the client.
 
 ## Interest
 
-`Interest` decides what each client sees, which entities it owns and which trust it. The default, `Everyone`, shows
+`Interest` decides what each client sees and which entities it owns. The default, `Everyone`, shows
 every replicated entity to every client and gives none of them to anyone. An app replaces it through
 the `ReplicationInterest` resource.
 
-Every send calls `prepare` once with the world mutable, then `seen_by`, `owns` and `trusted` for all
-clients at once, on every core, with the world shared. `prepare` is where an interest indexes the
-world, so that each client's question is a lookup rather than a scan. `seen_by` may list an entity
-more than once, or one that isn't replicated: duplicates count once, and what isn't replicated is not
-shown.
+Every send calls `prepare` once with the world mutable, then `seen_by` and `owns` for all clients at
+once, on every core, with the world shared. `prepare` is where an interest indexes the world, so that
+each client's question is a lookup rather than a scan. `seen_by` may list an entity more than once, or
+one that isn't replicated: duplicates count once, and what isn't replicated is not shown.
 
 A spatial grid is the usual interest: `prepare` files every replicated entity by its cell, and a client
 sees the cells around the entity it plays.

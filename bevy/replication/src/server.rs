@@ -8,7 +8,7 @@ use bevy_ecs::component::ComponentId;
 use bevy_ecs::prelude::*;
 use rayon::prelude::*;
 
-use crate::protocol::{ComponentRule, Kinds, Protocol};
+use crate::protocol::{Kinds, Protocol};
 use crate::wire::{
     Change, ClientFrame, EntityChangesOut, Part, ServerFrameOut, WireEntity, write_patch,
 };
@@ -123,12 +123,6 @@ pub trait Interest: Send + Sync + 'static {
 
     /// Whether `client` is told the private components of `entity`, which it sees.
     fn owns(&self, world: &World, client: Entity, entity: Entity) -> bool;
-
-    /// Whether `client` is told the trusted components of `entity`, which it sees. Whoever owns
-    /// an entity is trusted by it.
-    fn trusted(&self, world: &World, client: Entity, entity: Entity) -> bool {
-        self.owns(world, client, entity)
-    }
 }
 
 /// The interest the server replicates by.
@@ -310,16 +304,12 @@ impl Sender {
                 .map(|archetype| archetype_kinds(archetype, protocol, replicated)),
         );
         let archetype_kinds = &self.archetype_kinds;
-        let kinds_where = |rule_holds: fn(&ComponentRule) -> bool| {
-            protocol
-                .components
-                .iter()
-                .enumerate()
-                .filter(|(_, rule)| rule_holds(rule))
-                .fold(0, |mask, (kind, _)| mask | bit(kind))
-        };
-        let private = kinds_where(|rule| rule.private);
-        let trusted = kinds_where(|rule| rule.trusted);
+        let private = protocol
+            .components
+            .iter()
+            .enumerate()
+            .filter(|(_, rule)| rule.private)
+            .fold(0, |mask, (kind, _)| mask | bit(kind));
 
         let indices = world.entities().len() as usize;
         self.last_sent.resize_with(indices, || None);
@@ -382,9 +372,6 @@ impl Sender {
                     let mut want = subject.summary.present;
                     if want & private != 0 && !interest.owns(world, held.client, entity) {
                         want &= !private;
-                    }
-                    if want & trusted != 0 && !interest.trusted(world, held.client, entity) {
-                        want &= !trusted;
                     }
                     known.push((entity, want));
                     let told = match holds {

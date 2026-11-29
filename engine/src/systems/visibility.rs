@@ -501,13 +501,6 @@ impl Interest for ClientSight {
             .get::<PlayedBy>(entity)
             .is_some_and(|played| world.get::<ClientId>(client) == Some(&played.client))
     }
-
-    /// A character trusts its own player and the players of its party.
-    fn trusted(&self, world: &World, client: Entity, entity: Entity) -> bool {
-        world
-            .get::<ClientId>(client)
-            .is_some_and(|&client| party::accompanies(world, entity, client))
-    }
 }
 
 /// The clients that see `entity`: those whose characters stand in the chunks around it, as the

@@ -5,9 +5,11 @@ use ui::egui;
 use bevy::prelude::*;
 use bevy_egui::EguiPrimaryContextPass;
 use ui::egui::emath::{GuiRounding, TSTransform};
-use ui::egui::{Align, Color32, FontId, Layout, Sense, UiBuilder};
+use ui::egui::{Align, Align2, Color32, CornerRadius, FontId, Layout, Sense, Stroke, UiBuilder};
 use ui::face::Face;
+use ui::glyph::{self, Halo};
 use ui::ink::{Ground, Prose};
+use ui::vitals::{self, Held, Shown};
 
 use crate::core::content::Content;
 use crate::core::gui::{self, Band, GuiImage};
@@ -17,18 +19,21 @@ use crate::core::render::world::opacity::Opacity;
 use crate::core::render::{self, window_point};
 use crate::core::units::Meters;
 use crate::systems::GameSettings;
-use crate::systems::actor::{Action, Actor, Hitbox, Name};
+use crate::systems::actor::{Action, Actor, ActorMessages, Hitbox, Name};
 use crate::systems::area::{self, AreaObject};
 use crate::systems::attention;
-use crate::systems::combat::Attitude;
+use crate::systems::class;
+use crate::systems::combat::{self, Attitude};
 use crate::systems::messages;
 use crate::systems::movement::{Position, RenderPosition};
-use crate::systems::npc::{NameplateShown, Npc};
+use crate::systems::npc::{NameplateShown, Npc, PlatePart};
 use crate::systems::player::{Away, PlayedBy, session};
 use crate::systems::reach::Engaged;
 use crate::systems::resource::{self, ResourceMessages};
 use crate::systems::screen::ClientScreen;
 use crate::systems::settings::UserSettings;
+use crate::systems::stat::Vital;
+use crate::systems::stat::bars::{self, PlateRelation, VitalBarStyles};
 use crate::systems::visibility::Perceivers;
 use ui::glyph::Mark;
 use ui::{ink, paint};
@@ -57,6 +62,24 @@ const MARK_SHADOW: Color32 = Color32::from_black_alpha(130);
 const EYE: f32 = 18.0;
 const EYE_GAP: f32 = 2.0;
 const HOSTILE: Color32 = Prose::Danger.on(Ground::Dusk);
+/// How wide a plate's bars are, and how tall its health and mana bars stand, at its size.
+const BARS_WIDTH: f32 = 92.0;
+const HEALTH_HEIGHT: f32 = 10.0;
+const MANA_HEIGHT: f32 = 3.0;
+const BAR_GAP: f32 = 1.0;
+/// The dark frame round a plate's bars.
+const FRAME: f32 = 1.0;
+/// How far a plate's level box reaches past its bars, above and below.
+const LEVEL_OVERHANG: f32 = 2.0;
+const LEVEL_TEXT: f32 = 12.0;
+/// How much darker than its health a plate's level box is, and the edge round it.
+const LEVEL_DARK: f32 = 0.78;
+const LEVEL_EDGE_DARK: f32 = 0.2;
+/// The gap between a plate's name and its bars.
+const BLOCK_GAP: f32 = 2.0;
+const BLOCK_GROUND: Color32 = Color32::from_rgb(0x0C, 0x0C, 0x0F);
+const BLOCK_SHADOW: Color32 = Color32::from_black_alpha(90);
+const BAR_EMPTY: Color32 = Color32::from_rgb(0x1A, 0x1A, 0x1F);
 
 pub struct PlatePlugin;
 
@@ -163,6 +186,128 @@ impl PlateLabel {
     }
 }
 
+/// What a plate shows of its wearer beside its name: its level, its health with the shield laid
+/// over it, and its mana, each where it shows them, coloured by how it stands to the player's
+/// character.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlateVitals {
+    pub level: Option<u32>,
+    pub health: Option<Held>,
+    pub mana: Option<Held>,
+    pub relation: PlateRelation,
+}
+
+impl PlateVitals {
+    /// What `actor`'s plate shows of it, as the player's character sees it.
+    pub fn of(world: &World, actor: Entity) -> Option<PlateVitals> {
+        let content = world.resource::<Content>();
+        vitals_of(world, content, session::me(world), actor)
+    }
+
+    /// How large its level box and bars are, `scale` times their size.
+    pub fn size(&self, scale: f32) -> egui::Vec2 {
+        let bars = self.bars_height();
+        let level = self.level.map_or(0.0, |_| bars + 2.0 * LEVEL_OVERHANG);
+        egui::vec2(level + BARS_WIDTH, bars.max(level)) * scale
+    }
+
+    /// Draws its level box and bars from `min`, `scale` times their size, the bars kept from
+    /// frame to frame under `id`.
+    pub fn draw(
+        &self,
+        ui: &egui::Ui,
+        min: egui::Pos2,
+        id: egui::Id,
+        scale: f32,
+        styles: &VitalBarStyles,
+        words: &ActorMessages,
+    ) -> egui::Rect {
+        let painter = ui.painter();
+        let colors = styles.toward(self.relation);
+        let size = self.size(scale);
+        let whole = egui::Rect::from_min_size(min, size);
+        let block_height = self.bars_height() * scale;
+        let level = self.level.map(|level| {
+            let side = size.y;
+            (
+                level,
+                egui::Rect::from_min_size(min, egui::Vec2::splat(side)),
+            )
+        });
+        let bars_from = level.map_or(min.x, |(_, rect)| rect.max.x - FRAME * scale);
+        let block = egui::Rect::from_min_max(
+            egui::pos2(bars_from, whole.center().y - block_height / 2.0),
+            egui::pos2(whole.max.x, whole.center().y + block_height / 2.0),
+        );
+        painter.rect_filled(block.expand(scale), CornerRadius::same(2), BLOCK_SHADOW);
+        painter.rect_filled(block, CornerRadius::same(1), BLOCK_GROUND);
+        let mut top = block.min.y + FRAME * scale;
+        let left = block.min.x + FRAME * scale;
+        let width = block.max.x - FRAME * scale - left;
+        for (vital, held, height) in [
+            (Vital::Health, self.health, HEALTH_HEIGHT),
+            (Vital::Mana, self.mana, MANA_HEIGHT),
+        ] {
+            let Some(held) = held else {
+                continue;
+            };
+            let rect =
+                egui::Rect::from_min_size(egui::pos2(left, top), egui::vec2(width, height * scale));
+            painter.rect_filled(rect, CornerRadius::ZERO, BAR_EMPTY);
+            let shown = Shown::ease(ui.ctx(), id.with(vital.is_health()), held);
+            let ticks = vital.is_health().then(|| styles.ticks());
+            vitals::paint(painter, rect, &shown, &colors.look(vital), ticks);
+            top = rect.max.y + BAR_GAP * scale;
+        }
+        if let Some((level, rect)) = level {
+            let tone: Color32 = colors.health.from.into();
+            painter.rect_filled(rect.expand(scale), CornerRadius::same(2), BLOCK_SHADOW);
+            painter.rect_filled(rect, CornerRadius::same(1), BLOCK_GROUND);
+            painter.rect_filled(
+                rect.shrink(scale),
+                CornerRadius::ZERO,
+                ui::ink::on(tone, Color32::BLACK, LEVEL_DARK),
+            );
+            painter.rect_stroke(
+                rect.shrink(1.5 * scale),
+                CornerRadius::ZERO,
+                Stroke::new(scale, ui::ink::on(tone, Color32::BLACK, LEVEL_EDGE_DARK)),
+                egui::StrokeKind::Middle,
+            );
+            glyph::haloed(
+                painter,
+                rect.center() + egui::vec2(0.0, 0.5 * scale),
+                Align2::CENTER_CENTER,
+                &words.plate_level(level),
+                Face::BookBold.id(LEVEL_TEXT * scale),
+                ui::ink::LIGHT,
+                Halo {
+                    color: Color32::from_black_alpha(200),
+                    width: scale,
+                },
+            );
+        }
+        whole
+    }
+
+    /// The room it takes on a plate: its size, and the gap over it.
+    fn room(&self, scale: f32) -> egui::Vec2 {
+        self.size(scale) + egui::vec2(0.0, BLOCK_GAP * scale)
+    }
+
+    /// How tall its bars stand together, frame and all.
+    fn bars_height(&self) -> f32 {
+        let bars: Vec<f32> = [
+            self.health.map(|_| HEALTH_HEIGHT),
+            self.mana.map(|_| MANA_HEIGHT),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        2.0 * FRAME + bars.iter().sum::<f32>() + bars.len().saturating_sub(1) as f32 * BAR_GAP
+    }
+}
+
 /// The plate `actor` wears in `world`, if it wears one.
 pub fn label_of(world: &World, content: &Content, actor: Entity) -> Option<PlateLabel> {
     label(
@@ -198,11 +343,13 @@ pub fn draw_marked(
             actor: Entity::PLACEHOLDER,
             label: label.clone(),
             marks: marks.to_vec(),
+            vitals: None,
             rect: plate_rect(ui.ctx(), top, size),
             scale,
             shown: 1.0,
             sees_me: None,
         },
+        None,
     );
 }
 
@@ -211,6 +358,7 @@ struct Plate {
     label: PlateLabel,
     /// The marks it wears, most pressing first.
     marks: Vec<Option<GuiImage>>,
+    vitals: Option<PlateVitals>,
     rect: egui::Rect,
     /// How many times its size it is drawn.
     scale: f32,
@@ -264,7 +412,6 @@ pub fn draw_plates(world: &mut World) {
             Option<&Actor>,
         ), Or<(With<Actor>, With<AreaObject>)>>()
         .iter(world)
-        .filter(|(actor, ..)| viewer != Some(*actor))
         .filter(|(.., body)| body.is_none_or(|body| body.action != Action::Dead))
         .filter_map(
             |(actor, name, npc, owner, away, attitude, object, rendered, at, hitbox, _)| {
@@ -292,6 +439,7 @@ pub fn draw_plates(world: &mut World) {
                 .map(|mark| gui::image(world, &mark.get(&content).icon))
                 .collect();
             let sees_me = seers.contains(&actor).then(|| seen.to_owned());
+            let vitals = vitals_of(world, &content, viewer, actor);
             let bare = label.name.is_none() && label.state.is_none() && marks.is_empty();
             if bare && sees_me.is_none() {
                 return None;
@@ -300,11 +448,15 @@ pub fn draw_plates(world: &mut World) {
             let far = (away / sight.0.max(f32::EPSILON)).clamp(0.0, 1.0);
             let near = 1.0 - (1.0 - FARTHEST) * far;
             let scale = stepped(sized * near * if pointed == Some(actor) { POINTED } else { 1.0 });
-            let size = plate_size(&gui, &label, &marks, scale);
+            let size = plate_size(&gui, &label, &marks, scale)
+                + vitals.map_or(egui::Vec2::ZERO, |vitals| vitals.room(scale));
             let rect = plate_rect(&gui, egui::pos2(top.x, top.y), size);
-            // Far plates first and the pointed one last, so the nearer is whole where two meet.
+            // Far plates first and the singled out last, the pointed one over the engaged one,
+            // so where two meet the one the player looks at is whole.
             let order = if pointed == Some(actor) {
-                f32::NEG_INFINITY
+                f32::INFINITY
+            } else if engaged == Some(actor) {
+                f32::MAX
             } else {
                 -away
             };
@@ -312,6 +464,7 @@ pub fn draw_plates(world: &mut World) {
                 actor,
                 label,
                 marks,
+                vitals,
                 rect,
                 scale,
                 shown: Opacity::of(world, actor),
@@ -322,11 +475,13 @@ pub fn draw_plates(world: &mut World) {
         .collect();
     plates.sort_by(|(a, ..), (b, ..)| a.total_cmp(b));
     let plates: Vec<Plate> = plates.into_iter().map(|(_, plate)| plate).collect();
+    let styles = content.built::<GameSettings>().vital_bars.clone();
+    let words = &messages::of(&content).actor;
     gui::world_area(world, "plates")
         .fixed_pos(egui::Pos2::ZERO)
         .show(&gui, |ui| {
             for plate in &plates {
-                draw_plate(ui, plate);
+                draw_plate(ui, plate, Some((&styles, words)));
             }
         });
     world.resource_mut::<Plates>().0 = plates
@@ -335,8 +490,9 @@ pub fn draw_plates(world: &mut World) {
         .collect();
 }
 
-// The most pressing mark stands over the name, the others follow it as pips.
-fn draw_plate(ui: &mut egui::Ui, plate: &Plate) {
+// The most pressing mark stands over the name, the others follow it as pips, and the bars hang
+// under the name.
+fn draw_plate(ui: &mut egui::Ui, plate: &Plate, bars: Option<(&VitalBarStyles, &ActorMessages)>) {
     let scale = plate.scale;
     let mut column = ui.new_child(
         UiBuilder::new()
@@ -399,6 +555,13 @@ fn draw_plate(ui: &mut egui::Ui, plate: &Plate) {
                 }
             }
         });
+    }
+    if let (Some(vitals), Some((styles, words))) = (&plate.vitals, bars) {
+        let (room, _) = column.allocate_exact_size(vitals.room(scale), Sense::hover());
+        let block = vitals.size(scale);
+        let at = egui::pos2(room.center().x - block.x / 2.0, room.max.y - block.y);
+        let id = column.id().with(("vitals", plate.actor));
+        vitals.draw(&column, at, id, scale, styles, words);
     }
     if let Some(state) = &plate.label.state {
         dusk::label(
@@ -522,4 +685,51 @@ fn name_font(scale: f32) -> FontId {
 
 fn state_font(scale: f32) -> FontId {
     Face::Book.id(TEXT_SIZE * scale)
+}
+
+/// What `actor`'s plate shows of it beside its name, as `viewer` sees it: everything of a
+/// player's character, and of an npc what its plate does not leave out. Nothing of what has no
+/// health or mana to show.
+fn vitals_of(
+    world: &World,
+    content: &Content,
+    viewer: Option<Entity>,
+    actor: Entity,
+) -> Option<PlateVitals> {
+    let player = world.get::<PlayedBy>(actor).is_some();
+    let hides: &[PlatePart] = if player {
+        &[]
+    } else {
+        &world.get::<Npc>(actor)?.def.get(content).plate()?.hides
+    };
+    let shows = |part: PlatePart| !hides.contains(&part);
+    let bar = |part: PlatePart, vital: Vital| {
+        Some(bars::held(world, actor, vital)).filter(|held| shows(part) && held.most > 0.0)
+    };
+    let health = bar(PlatePart::Health, Vital::Health);
+    let mana = bar(PlatePart::Mana, Vital::Mana);
+    if health.is_none() && mana.is_none() {
+        return None;
+    }
+    let level = shows(PlatePart::Level).then(|| {
+        if player {
+            class::level(world, actor)
+        } else {
+            // Npcs have no levels yet: their plates say 1 until npc levels are made.
+            1
+        }
+    });
+    let relation = match viewer {
+        Some(viewer) if viewer == actor => PlateRelation::Own,
+        Some(viewer) if combat::relation(world, viewer, actor) == combat::Relation::Enemy => {
+            PlateRelation::Enemy
+        }
+        _ => PlateRelation::Ally,
+    };
+    Some(PlateVitals {
+        level,
+        health,
+        mana,
+        relation,
+    })
 }

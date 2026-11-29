@@ -6,7 +6,7 @@ use engine::systems::combat::damage_type::DamageTypeDef;
 use engine::systems::combat::{self, Attackers, Attitude, Blow, Landed, Verdict};
 use engine::systems::movement::{self, position};
 use engine::systems::notification::NotificationKind;
-use engine::systems::notification::pop::{PopSubject, PoppedBlow, PoppedPart};
+use engine::systems::notification::pop::{PopSubject, PoppedBlow};
 use engine::systems::npc::{self, NpcDef};
 use engine::systems::stat::{self, StatKind};
 use engine::systems::status::traits::Traits;
@@ -489,17 +489,17 @@ fn the_blows_one_effect_lands_at_once_pop_as_one_number() {
         sim.run(0.1);
         sim.forget_notified();
         sim.run(1.0);
-        let pops: Vec<(String, PoppedPart, Vec<PoppedBlow>)> = sim
+        let pops: Vec<(String, Vec<PoppedBlow>)> = sim
             .notified(1)
             .into_iter()
             .filter_map(|sent| match sent.notification.kind {
                 NotificationKind::Pop {
-                    subject: PopSubject::Blows { blows, tick, part },
+                    subject: PopSubject::Blows { blows, tick },
                     ..
                 } => {
                     assert_eq!(tick, Some(searing), "told as the status's own");
                     let text = sent.notification.text.plain_words(sim.content());
-                    Some((text, part, blows))
+                    Some((text, blows))
                 }
                 _ => None,
             })
@@ -508,51 +508,36 @@ fn the_blows_one_effect_lands_at_once_pop_as_one_number() {
     };
     let blow = |amount, of, verdict| PoppedBlow {
         amount,
-        absorbed: 0.0,
         of: Some(of),
         verdict,
     };
-    let shielded = |amount, absorbed, of| PoppedBlow {
-        absorbed,
-        ..blow(amount, of, Verdict::Plain)
-    };
-    let health = PoppedPart::Health;
+    let plain = vec![
+        blow(3.0, fire, Verdict::Plain),
+        blow(2.0, slashing, Verdict::Plain),
+    ];
     status::apply_by(&mut sim.world, dummy, Some(player), searing, 1.0, None);
 
     assert_eq!(
         popped(&mut sim, None),
-        [(
-            "5".to_owned(),
-            health,
-            vec![
-                blow(3.0, fire, Verdict::Plain),
-                blow(2.0, slashing, Verdict::Plain)
-            ]
-        )],
+        [("5".to_owned(), plain.clone())],
         "two blows of one script's run, as their total"
     );
     status::apply_by(&mut sim.world, dummy, None, shelled, 10.0, None);
-    let taken_whole = vec![shielded(0.0, 3.0, fire), shielded(0.0, 2.0, slashing)];
     assert_eq!(
         popped(&mut sim, None),
-        [("5".to_owned(), PoppedPart::Shields, taken_whole)],
-        "what shields took whole pops as theirs alone"
+        [("5".to_owned(), plain.clone())],
+        "blows a shield takes whole pop as any blows do"
     );
     status::apply_by(&mut sim.world, dummy, None, shelled, 4.0, None);
-    let broken = vec![shielded(0.0, 3.0, fire), shielded(1.0, 1.0, slashing)];
     assert_eq!(
         popped(&mut sim, None),
-        [
-            ("4".to_owned(), PoppedPart::Shields, broken.clone()),
-            ("1".to_owned(), health, broken)
-        ],
-        "a shield broken pops what it took, then what health took"
+        [("5".to_owned(), plain)],
+        "and so do blows that break it, as one number"
     );
     assert_eq!(
         popped(&mut sim, Some(fireproof)),
         [(
             "2".to_owned(),
-            health,
             vec![
                 blow(0.0, fire, Verdict::Immune),
                 blow(2.0, slashing, Verdict::Plain)
@@ -564,7 +549,6 @@ fn the_blows_one_effect_lands_at_once_pop_as_one_number() {
         popped(&mut sim, Some(icebound)),
         [(
             String::new(),
-            health,
             vec![
                 blow(0.0, fire, Verdict::Immune),
                 blow(0.0, slashing, Verdict::Immune)

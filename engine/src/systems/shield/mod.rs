@@ -26,17 +26,13 @@ use effects::Shields;
 
 pub fn register(app: &mut App) {
     use bevy_replication::AppReplicationExt;
-    app.replicate::<Shielded>()
-        .replicate_trusted::<ShieldShown>();
+    app.replicate::<Shielded>();
 }
 
-/// Whether the actor holds any shield: all anyone outside its party is told.
-#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Shielded;
-
-/// How much shield the actor holds in all: what its owner's client and its party's are told.
+/// How much shield the actor holds in all, which everyone who sees it is told: absent while it
+/// holds none.
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
-pub struct ShieldShown(pub f32);
+pub struct Shielded(pub f32);
 
 /// The look a shielded actor wears for as long as it is shielded.
 #[derive(Component, Clone, Copy, Debug)]
@@ -348,9 +344,7 @@ fn judge(world: &World, actor: Entity, new: bool) -> Option<Judged> {
     let shielded = world.get::<Shielded>(actor).is_some();
     let unshown = fallen && held > 0.0;
     let marked = world.get::<UnshownShield>(actor).is_some();
-    let settled = shielded == shown.is_some()
-        && world.get::<ShieldShown>(actor).map(|shown| shown.0) == shown
-        && marked == unshown;
+    let settled = world.get::<Shielded>(actor).map(|shown| shown.0) == shown && marked == unshown;
     (!settled).then_some(Judged {
         actor,
         total,
@@ -372,11 +366,11 @@ fn settle(world: &mut World, judged: Judged) {
         return;
     };
     if total > 0.0 {
-        if entity.get::<ShieldShown>() != Some(&ShieldShown(total)) {
-            entity.insert(ShieldShown(total));
+        if entity.get::<Shielded>() != Some(&Shielded(total)) {
+            entity.insert(Shielded(total));
         }
     } else {
-        entity.remove::<ShieldShown>();
+        entity.remove::<Shielded>();
     }
     if unshown {
         entity.insert(UnshownShield);
@@ -385,7 +379,6 @@ fn settle(world: &mut World, judged: Judged) {
     }
     match (total > 0.0, shielded) {
         (true, false) => {
-            world.entity_mut(actor).insert(Shielded);
             let content = world.resource::<Content>().clone();
             let lasting = VfxPlay::of(ShieldVfx::Shielded.id(&content));
             if let Some(sheen) = vfx::show_lasting(world, &lasting, VfxSite::Actor(actor)) {
@@ -398,7 +391,6 @@ fn settle(world: &mut World, judged: Judged) {
         }
         (false, true) => {
             let sheen = world.entity_mut(actor).take::<ShieldSheen>();
-            world.entity_mut(actor).remove::<Shielded>();
             if let Some(ShieldSheen(sheen)) = sheen
                 && world.get_entity(sheen).is_ok()
             {

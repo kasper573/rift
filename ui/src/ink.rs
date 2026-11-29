@@ -19,11 +19,6 @@ pub const TYRIAN: Color32 = Color32::from_rgb(0x6B, 0x3A, 0x7A);
 pub const WAX: Color32 = Color32::from_rgb(0xA8, 0x26, 0x1F);
 pub const VERMILION: Color32 = Color32::from_rgb(0xC2, 0x1A, 0x14);
 pub const SPRING: Color32 = Color32::from_rgb(0x7E, 0xE8, 0x8F);
-/// The two tones of steel a shield is drawn in, each lap of it over the last in the other.
-pub const STEEL: Color32 = Color32::from_rgb(0xD3, 0xDB, 0xE4);
-pub const STEEL2: Color32 = Color32::from_rgb(0x7E, 0x8B, 0x9B);
-/// The bright tip at the leading end of a shield's stripe.
-pub const STEEL_TIP: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
 
 /// What a conversation is set in over the world, each outlined in black: its line and the choices
 /// in plain white, and what stands out from them in colour, its speaker's name, the choice the

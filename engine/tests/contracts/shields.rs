@@ -10,8 +10,7 @@ use engine::core::vfx::{VfxDef, VfxInstance, VfxSite};
 use engine::systems::area::{AreaDef, Place, vfx};
 use engine::systems::combat::{self, Attitude, Blow};
 use engine::systems::movement::{self, position};
-use engine::systems::notification::pop::PopSubject;
-use engine::systems::notification::{NotificationKind, SoundPlayed};
+use engine::systems::notification::SoundPlayed;
 use engine::systems::npc::{self, NpcDef};
 use engine::systems::player::snapshot::{CharacterSnapshot, JoinAs, JoinOrigin};
 use engine::systems::shield::{self, Shielded};
@@ -160,18 +159,12 @@ fn a_strip_takes_a_share_of_every_shield_or_points_in_the_order_blows_spend_them
     put(&mut sim, dummy, "warded", 20.0, Some(10.0));
     put(&mut sim, dummy, "ironbark", 1.0, Some(20.0));
     put(&mut sim, dummy, "stoneshell", 1.0, None);
-    sim.forget_notified();
 
     put(&mut sim, dummy, "stripping_half", 1.0, None);
     assert_eq!(
         left(&sim, dummy),
         [("warded", 10.0), ("ironbark", 15.0), ("stoneshell", 30.0)],
         "a share strips that much of every shield"
-    );
-    assert_eq!(
-        stripped(&mut sim),
-        ["55"],
-        "and pops all it took as one number"
     );
 
     put(&mut sim, dummy, "stripping_thirty", 1.0, None);
@@ -184,7 +177,6 @@ fn a_strip_takes_a_share_of_every_shield_or_points_in_the_order_blows_spend_them
         !carries(&sim, dummy, "warded") && !carries(&sim, dummy, "ironbark"),
         "and a shield stripped bare ends its status"
     );
-    assert_eq!(stripped(&mut sim), ["30"]);
     assert_eq!(
         stat::current(&sim.world, dummy, Vital::Health),
         100.0,
@@ -568,21 +560,6 @@ fn left(sim: &Sim, who: Entity) -> Vec<(&'static str, f32)> {
                 .find(|name| content.by_path(&path("status_effect", name)) == Some(held.status))
                 .expect("a shield of the yard's");
             (name, held.left)
-        })
-        .collect()
-}
-
-/// The numbers strips popped since this was last asked, as client 1 is told them.
-fn stripped(sim: &mut Sim) -> Vec<String> {
-    let told = sim.notified(1);
-    sim.forget_notified();
-    told.into_iter()
-        .filter_map(|sent| match sent.notification.kind {
-            NotificationKind::Pop {
-                subject: PopSubject::Stripped { .. },
-                ..
-            } => Some(sent.notification.text.plain_words(sim.content())),
-            _ => None,
         })
         .collect()
 }

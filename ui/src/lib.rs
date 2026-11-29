@@ -15,7 +15,6 @@ pub mod face;
 pub mod float;
 mod fonts;
 pub mod form;
-pub mod globe;
 pub mod glyph;
 pub mod ink;
 pub mod input;
@@ -33,6 +32,7 @@ pub mod theme;
 pub mod timespans;
 pub mod tracker;
 pub mod tree;
+pub mod vitals;
 pub mod wheel;
 pub mod words;
 

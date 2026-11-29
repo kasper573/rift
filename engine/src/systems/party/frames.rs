@@ -8,15 +8,18 @@ use ui::tracker::{self, INDENT, ROW_GAP, TrackerHeading, TrackerLine, TrackerTon
 use super::{PartyMemberRow, PartyShown};
 use crate::core::content::Content;
 use crate::core::time::{self, UnixMillis};
+use crate::systems::GameSettings;
+use crate::systems::actor::plate::PlateVitals;
 use crate::systems::hud::{self, HudWidget};
 use crate::systems::messages::{self, Messages};
 use crate::systems::player::{ClientId, PlayedBy, session};
 use crate::systems::settings::UserSettings;
-use crate::systems::shield::{self, widget::Stripe};
 use crate::systems::social_request::card::time_left;
 use crate::systems::society::SocietyView;
+use crate::systems::stat::bars::{self, VitalBarStyles};
 use crate::systems::stat::{self, Vital};
 use crate::systems::status::widget::StatusStrip;
+use ui::vitals::Held;
 
 pub const PARTY_FRAMES: &str = "party";
 
@@ -91,9 +94,8 @@ struct Folded(bool);
 /// How a member of the party stands, as the frames and the Party page say it.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Standing {
-    /// In sight: how much of their health they hold, from none to all of it, and the shield they
-    /// hold in points and in laps of the health they have at most.
-    Seen { health: f32, shield: f32, laps: f32 },
+    /// In sight: how much of their health they hold, and the shield they hold over it.
+    Seen { health: Held },
     /// Playing out of sight, in the area called this.
     Elsewhere(String),
     /// Their player is gone, and they leave the party then unless they are back.
@@ -106,20 +108,9 @@ pub(super) fn standing(world: &mut World, member: &PartyMemberRow) -> Standing {
     };
     let seen = member.client.and_then(|client| character_of(world, client));
     match seen {
-        Some(character) => {
-            let most = stat::most(world, character, Vital::Health);
-            let now = stat::current(world, character, Vital::Health);
-            let shield = shield::widget::shown(world, character);
-            Standing::Seen {
-                health: if most > 0.0 {
-                    (now / most).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                },
-                shield,
-                laps: shield::widget::laps(shield, most),
-            }
-        }
+        Some(character) => Standing::Seen {
+            health: bars::held(world, character, Vital::Health),
+        },
         None => Standing::Elsewhere(area.get(world.resource::<Content>()).name.clone()),
     }
 }
@@ -137,12 +128,17 @@ pub(super) fn character_of(world: &mut World, client: ClientId) -> Option<Entity
 pub(super) fn said(messages: &Messages, standing: &Standing, now: Option<UnixMillis>) -> String {
     let words = &messages.party;
     match standing {
-        Standing::Seen { health, shield, .. } => {
-            let health = words.health_percent((health * 100.0).round());
-            if *shield > 0.0 {
-                words.health_and_shield(health, stat::whole(*shield))
+        Standing::Seen { health } => {
+            let share = if health.most > 0.0 {
+                (health.now / health.most).clamp(0.0, 1.0)
             } else {
-                health
+                0.0
+            };
+            let said = words.health_percent((share * 100.0).round());
+            if health.shield > 0.0 {
+                words.health_and_shield(said, stat::whole(health.shield))
+            } else {
+                said
             }
         }
         Standing::Elsewhere(area) => area.clone(),
@@ -198,24 +194,28 @@ fn frame(
         .bottom()
     };
     foot = match &standing {
-        Standing::Seen { health, laps, .. } => {
+        Standing::Seen { .. } => {
+            let character = member.client.and_then(|client| character_of(world, client));
+            let content = world.resource::<Content>().clone();
+            let styles: &VitalBarStyles = &content.built::<GameSettings>().vital_bars;
+            let vitals = character.and_then(|character| PlateVitals::of(world, character));
             let at = Pos2::new(rows.x, foot + BAR_GAP);
-            let bar = health_over_the_world(ui, at, *health);
-            let stripe = Stripe::glide(ui.ctx(), id.with("health"), *laps);
-            shield::widget::stripe_on_bar(ui.painter(), bar, stripe);
-            let strip = member
-                .client
-                .and_then(|client| character_of(world, client))
-                .and_then(|character| {
-                    Some((character, StatusStrip::of(world, character, STATUS)?))
-                });
+            let foot = vitals.map_or(foot, |vitals| {
+                let words = &messages.actor;
+                vitals
+                    .draw(ui, at, id.with("vitals"), 1.0, styles, words)
+                    .bottom()
+            });
+            let strip = character.and_then(|character| {
+                Some((character, StatusStrip::of(world, character, STATUS)?))
+            });
             match strip {
                 Some((character, strip)) => {
-                    let min = Pos2::new(rows.x, bar.bottom() + BAR_GAP);
+                    let min = Pos2::new(rows.x, foot + BAR_GAP);
                     strip.show(ui, world, min, id.with(("statuses", character)));
                     min.y + STATUS
                 }
-                None => bar.bottom(),
+                None => foot,
             }
         }
         Standing::Elsewhere(_) => row(
@@ -243,19 +243,6 @@ fn frame(
     foot
 }
 
-/// A bar as full of health as `health` says, edged to read over whatever the world shows.
-fn health_over_the_world(ui: &Ui, at: Pos2, health: f32) -> Rect {
-    let rect = Rect::from_min_size(at, Vec2::new(BAR_WIDTH, BAR_HEIGHT));
-    let painter = ui.painter();
-    painter.rect_filled(rect.expand(1.5), BAR_HEIGHT, Color32::BLACK);
-    painter.rect_filled(rect, BAR_HEIGHT / 2.0, Color32::from_gray(60));
-    let full = Rect::from_min_size(rect.min, Vec2::new(rect.width() * health, rect.height()));
-    painter.rect_filled(full, BAR_HEIGHT / 2.0, ink::VERMILION);
-    rect
-}
-
-const BAR_WIDTH: f32 = 120.0;
-const BAR_HEIGHT: f32 = 6.0;
 const BAR_GAP: f32 = 5.0;
 /// How tall the statuses under a member's health are drawn.
 const STATUS: f32 = 16.0;

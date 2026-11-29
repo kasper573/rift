@@ -4,7 +4,7 @@ use bevy_app::App;
 use bevy_ecs::entity::MapEntities;
 use bevy_ecs::message::Messages;
 use bevy_ecs::prelude::*;
-use bevy_platform::collections::{HashMap, HashSet};
+use bevy_platform::collections::HashMap;
 use bevy_replication::{
     AppMessageExt, AppReplicationExt, ClientLink, ClientMessageRefusal, ClientReplicationPlugin,
     FromClient, Interest, Remote, Replicated, ReplicationInterest, ServerEntities, ServerLink,
@@ -128,40 +128,22 @@ fn a_client_holds_only_what_the_interest_lets_it_see() {
 }
 
 #[test]
-fn private_components_go_only_to_the_owner_and_trusted_ones_to_whom_it_trusts() {
+fn private_components_go_only_to_the_owner() {
     let mut net = Net::new();
     let owner = net.connect();
     let other = net.connect();
-    let ally = net.connect();
     let hero = net
         .server
         .world_mut()
-        .spawn((Replicated, Health(30), Gold(7), Target(5), Wounds(2)))
+        .spawn((Replicated, Health(30), Gold(7), Target(5)))
         .id();
     net.sight(owner, &[hero]);
     net.sight(other, &[hero]);
-    net.sight(ally, &[hero]);
     net.own(owner, hero);
-    net.trust(ally, hero);
     net.step();
     assert_eq!(net.shown::<Health>(other, hero), Some(Health(30)));
     assert_eq!(net.shown::<Gold>(other, hero), None);
     assert_eq!(net.shown::<Gold>(owner, hero), Some(Gold(7)));
-    assert_eq!(net.shown::<Gold>(ally, hero), None, "trusted is not owned");
-    assert_eq!(
-        net.shown::<Wounds>(owner, hero),
-        Some(Wounds(2)),
-        "whoever owns an entity is trusted by it"
-    );
-    assert_eq!(net.shown::<Wounds>(ally, hero), Some(Wounds(2)));
-    assert_eq!(net.shown::<Wounds>(other, hero), None);
-
-    net.server.world_mut().entity_mut(hero).insert(Wounds(3));
-    net.distrust(ally, hero);
-    net.trust(other, hero);
-    net.step();
-    assert_eq!(net.shown::<Wounds>(ally, hero), None, "trusted no more");
-    assert_eq!(net.shown::<Wounds>(other, hero), Some(Wounds(3)));
     assert_eq!(
         net.shown::<Target>(owner, hero),
         None,
@@ -391,9 +373,6 @@ struct Target(u32);
 struct Hunting;
 
 #[derive(Component, Serialize, Deserialize, Clone, Debug, PartialEq)]
-struct Wounds(u32);
-
-#[derive(Component, Serialize, Deserialize, Clone, Debug, PartialEq)]
 struct Follows(#[entities] Entity);
 
 #[derive(Message, MapEntities, Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -413,7 +392,6 @@ fn protocol(app: &mut App) {
         .replicate::<Follows>()
         .replicate_private::<Gold>()
         .replicate_private_while::<Target, Hunting>()
-        .replicate_trusted::<Wounds>()
         .add_mapped_server_message::<Pointed>()
         .add_mapped_client_message::<Pick>();
 }
@@ -469,24 +447,6 @@ impl Net {
             .insert(entity, link);
     }
 
-    fn trust(&mut self, client: usize, entity: Entity) {
-        let link = self.links[client];
-        self.server
-            .world_mut()
-            .resource_mut::<Sights>()
-            .trusted
-            .insert((entity, link));
-    }
-
-    fn distrust(&mut self, client: usize, entity: Entity) {
-        let link = self.links[client];
-        self.server
-            .world_mut()
-            .resource_mut::<Sights>()
-            .trusted
-            .remove(&(entity, link));
-    }
-
     /// One round: every client sends what it wrote, the server updates, and every client takes
     /// in what the server sent.
     fn step(&mut self) {
@@ -540,13 +500,12 @@ impl Net {
     }
 }
 
-/// What each client sees, which client owns what and which clients each entity trusts beside its
-/// owner, as a test lays it out; a client nobody laid out sees everything replicated.
+/// What each client sees and which client owns what, as a test lays it out; a client nobody
+/// laid out sees everything replicated.
 #[derive(Resource, Default, Clone)]
 struct Sights {
     seen: HashMap<Entity, Vec<Entity>>,
     owners: HashMap<Entity, Entity>,
-    trusted: HashSet<(Entity, Entity)>,
 }
 
 #[derive(Default)]
@@ -573,9 +532,5 @@ impl Interest for ByTable {
 
     fn owns(&self, _: &World, client: Entity, entity: Entity) -> bool {
         self.sights.owners.get(&entity) == Some(&client)
-    }
-
-    fn trusted(&self, world: &World, client: Entity, entity: Entity) -> bool {
-        self.owns(world, client, entity) || self.sights.trusted.contains(&(entity, client))
     }
 }

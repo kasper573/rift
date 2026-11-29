@@ -1,11 +1,11 @@
 //! The stage the interface shows its lit things on: a small scene in front of the window, under
 //! one lamp, where each thing is drawn by a camera of its own into a picture the interface shows
-//! where the thing belongs. Cards lie on it, and globes stand on it.
+//! where the thing belongs. Cards lie on it.
 
 use std::f32::consts::PI;
 
 use bevy::camera::visibility::RenderLayers;
-use bevy::camera::{Exposure, RenderTarget, ScalingMode, SubCameraView};
+use bevy::camera::{Exposure, RenderTarget, SubCameraView};
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::image::ImageSampler;
 use bevy::light::AmbientLight;
@@ -22,7 +22,6 @@ use crate::core::render::world::{DRAWN_FRAMES_AFTER, RenderProgress, lights};
 use crate::core::units::Degrees;
 
 pub mod card;
-pub mod globe;
 pub mod still;
 
 /// The light of the sky over the player, where one stands. Whatever shows the sky tells it, and
@@ -54,7 +53,7 @@ impl Plugin for StagePlugin {
                     .before(TransformSystems::Propagate)
                     .before(bevy::camera::CameraUpdateSystems),
             )
-            .add_plugins((card::CardStagePlugin, globe::GlobeStagePlugin));
+            .add_plugins(card::CardStagePlugin);
     }
 }
 
@@ -120,24 +119,12 @@ impl Lamp {
     }
 }
 
-/// How a picture of the stage is drawn: through which lens, how its edges are smoothed, and how
-/// much light falls on what it shows from everywhere at once.
+/// How a picture of the stage is drawn: how its edges are smoothed, and how much light falls on
+/// what it shows from everywhere at once.
 #[derive(Clone, Copy)]
 struct PictureLook {
-    lens: Lens,
     smoothing: Msaa,
     even: f32,
-}
-
-/// How a picture's camera looks at the stage.
-#[derive(Clone, Copy)]
-enum Lens {
-    /// From the stage's eye right in front of the middle of what it shows, with perspective: a
-    /// thing turned as far one way as another is seen turned alike, wherever in the window it is.
-    FromTheEye,
-    /// Straight on from right in front of what it shows, with no perspective: what lies level
-    /// there is seen exactly edge-on.
-    StraightOn,
 }
 
 /// The picture the stage takes of one thing on it: the image the interface shows, the camera
@@ -164,8 +151,10 @@ impl Picture {
         self.texture
     }
 
-    /// Points the camera at the part of the window `view` covers, through the look's lens, into
-    /// a picture of that size, with the lamp where the scene hangs it.
+    /// Points the camera at the part of the window `view` covers from the stage's eye, with
+    /// perspective, into a picture of that size, with the lamp where the scene hangs it. From
+    /// there a thing turned as far one way as another is seen turned alike, wherever in the
+    /// window it is.
     fn frame(&mut self, world: &mut World, view: &SubCameraView, scene: &Scene, look: PictureLook) {
         let layer = self.layer(world);
         let lamp = scene.lamp;
@@ -195,24 +184,13 @@ impl Picture {
             (view.offset + view.size.as_vec2() / 2.0 - view.full_size.as_vec2() / 2.0) / pixels;
         let span = view.size.as_vec2() / pixels;
         let stands = Transform::from_xyz(middle.x, -middle.y, scene.eye);
-        let lens = match look.lens {
-            Lens::FromTheEye => Projection::Perspective(PerspectiveProjection {
-                fov: 2.0 * (0.5 * span.y / scene.eye).atan(),
-                aspect_ratio: span.x / span.y,
-                near,
-                far,
-                ..default()
-            }),
-            Lens::StraightOn => Projection::Orthographic(OrthographicProjection {
-                near,
-                far,
-                scaling_mode: ScalingMode::Fixed {
-                    width: span.x,
-                    height: span.y,
-                },
-                ..OrthographicProjection::default_3d()
-            }),
-        };
+        let lens = Projection::Perspective(PerspectiveProjection {
+            fov: 2.0 * (0.5 * span.y / scene.eye).atan(),
+            aspect_ratio: span.x / span.y,
+            near,
+            far,
+            ..default()
+        });
         let camera = *self.camera.get_or_insert_with(|| {
             world
                 .spawn((

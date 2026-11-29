@@ -391,16 +391,6 @@ pub fn companions(world: &World, character: Entity) -> Vec<ClientId> {
         .unwrap_or_default()
 }
 
-/// Whether `client` plays `character` or a character of its party.
-pub fn accompanies(world: &World, character: Entity, client: ClientId) -> bool {
-    let plays = |played: &PlayedBy| played.client == client;
-    world.get::<PlayedBy>(character).is_some_and(plays)
-        || world
-            .get::<SocietyView>(character)
-            .and_then(|view| view.party.as_ref())
-            .is_some_and(|party| party.clients().any(|member| member == client))
-}
-
 /// The characters who share in what `character` did at `at`: `character` alone, or with a party
 /// every member of it who stands in this world within the game's range of `at`, alive and with
 /// their player at them. `character` shares from however far they did it.

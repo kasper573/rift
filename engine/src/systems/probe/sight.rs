@@ -50,7 +50,7 @@ use crate::systems::prompt::{self, PromptKind, PromptView};
 use crate::systems::quest::{Parties, QuestId, QuestLog, QuestResult};
 use crate::systems::reach::Engaged;
 use crate::systems::resource::{self, Left, Resource, ResourceId, Working};
-use crate::systems::shield::{ShieldShown, Shielded};
+use crate::systems::shield::Shielded;
 use crate::systems::shop::{self, ShopId};
 use crate::systems::skill::client::ShownCast;
 use crate::systems::skill::{self, Rank, SkillId};
@@ -179,10 +179,7 @@ pub struct ProbeBody {
     pub max_health: f32,
     pub mana: f32,
     pub max_mana: f32,
-    /// Whether it holds any shield.
-    pub shielded: bool,
-    /// How much shield it holds, in points: told only of the client's own character and its
-    /// party.
+    /// How much shield it holds, in points, while it holds any.
     pub shield: Option<f32>,
     pub npc: Option<NpcId>,
     pub friendly: bool,
@@ -601,8 +598,7 @@ fn body(world: &World, entity: Entity) -> Option<ProbeBody> {
         max_health: stat::most(world, entity.id(), Vital::Health),
         mana: stat::current(world, entity.id(), Vital::Mana),
         max_mana: stat::most(world, entity.id(), Vital::Mana),
-        shielded: entity.contains::<Shielded>(),
-        shield: entity.get::<ShieldShown>().map(|shown| shown.0),
+        shield: entity.get::<Shielded>().map(|shown| shown.0),
         npc: entity.get::<Npc>().map(|npc| npc.def),
         friendly: entity.get::<Attitude>() == Some(&Attitude::Friendly),
         locked,

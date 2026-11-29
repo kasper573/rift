@@ -10,9 +10,8 @@ use crate::core::script::{
 };
 use crate::systems::aim::{self, AimedAll, Reaching, actor};
 use crate::systems::messages::{self, Direction};
-use crate::systems::notification::pop::{self, PopShader, PopSubject};
 use crate::systems::npc;
-use crate::systems::stat::{self, BoostBy};
+use crate::systems::stat::BoostBy;
 use crate::systems::status::AspectSource;
 use crate::systems::status::effects::{constant, doer, held_status, source_of};
 use crate::systems::status::traits::{self, Trait};
@@ -212,19 +211,13 @@ impl QueryDef for IsShielded {
     }
 }
 
-/// Strips `actor`'s shields as `doer`'s doing, which is a hostile act on an npc, pops what went
-/// and ends the statuses it spent.
+/// Strips `actor`'s shields as `doer`'s doing, which is a hostile act on an npc, and ends the
+/// statuses it spent.
 fn strip_from(world: &mut World, actor: Entity, doer: Option<Entity>, by: BoostBy) {
     if let Some(doer) = doer.filter(|doer| *doer != actor) {
         npc::attacked(world, actor, doer);
     }
-    let Absorbed { points, spent, .. } = strip(world, actor, by);
-    if points <= 0.0 {
-        return;
-    }
-    let shown = stat::whole(points).to_string();
-    let subject = PopSubject::Stripped { points };
-    pop::pop_about(world, actor, shown, PopShader::DamagePop, subject);
+    let Absorbed { spent, .. } = strip(world, actor, by);
     for status in spent {
         end_spent(world, actor, status);
     }

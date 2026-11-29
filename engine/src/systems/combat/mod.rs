@@ -23,7 +23,7 @@ use crate::systems::actor::{self, Actor};
 use crate::systems::area;
 use crate::systems::messages::messages;
 use crate::systems::mount;
-use crate::systems::notification::pop::{PopShader, PopSubject, PoppedBlow, PoppedPart};
+use crate::systems::notification::pop::{PopShader, PopSubject, PoppedBlow};
 use crate::systems::notification::{self};
 use crate::systems::npc::Pack;
 use crate::systems::player::RequestNeeds;
@@ -118,11 +118,7 @@ messages! {
         /// Might that counts only against what shields take of a blow: raising it or lowering
         /// it by `{share}` as `{direction}` is `up` or `down`.
         might_to_shields(direction: Text, share: Number),
-        /// The word after the number of what shields took of a blow.
-        absorbed,
-        /// The word after the number of what a strip took of someone's shields.
-        stripped,
-        /// What a tooltip of the health globe and the Shield stat says a shield is.
+        /// What the Shield stat's tooltip says a shield is.
         shield_before_health,
         /// What the Shield stat's tooltip says of which shield a blow spends first.
         shield_order,
@@ -611,8 +607,7 @@ pub fn strike(world: &mut World, blow: Blow) -> Landed {
     }
     if took || landed.verdict == Verdict::Immune {
         let popped = PoppedBlow {
-            amount: landed.dealt,
-            absorbed: landed.absorbed,
+            amount: mitigated.dealt,
             of: blow.of,
             verdict: landed.verdict,
         };
@@ -669,34 +664,20 @@ pub fn tell_blows(world: &mut World) {
         if world.get_entity(told.target).is_err() {
             continue;
         }
-        let tick = match told.from {
-            Some(BlowSource::Status(status)) => Some(status),
-            _ => None,
-        };
-        let absorbed: f32 = told.blows.iter().map(|blow| blow.absorbed).sum();
         let took: f32 = told.blows.iter().map(|blow| blow.amount).sum();
-        if absorbed > 0.0 {
-            let subject = PopSubject::Blows {
-                blows: told.blows.clone(),
-                tick,
-                part: PoppedPart::Shields,
-            };
-            let number = stat::whole(absorbed).to_string();
-            notification::pop_about(world, told.target, number, PopShader::DamagePop, subject);
-        }
-        if took > 0.0 || absorbed <= 0.0 {
-            let (number, look) = if took > 0.0 {
-                (stat::whole(took).to_string(), PopShader::DamagePop)
-            } else {
-                (String::new(), PopShader::ImmunePop)
-            };
-            let subject = PopSubject::Blows {
-                blows: told.blows,
-                tick,
-                part: PoppedPart::Health,
-            };
-            notification::pop_about(world, told.target, number, look, subject);
-        }
+        let (number, look) = if took > 0.0 {
+            (stat::whole(took).to_string(), PopShader::DamagePop)
+        } else {
+            (String::new(), PopShader::ImmunePop)
+        };
+        let subject = PopSubject::Blows {
+            blows: told.blows,
+            tick: match told.from {
+                Some(BlowSource::Status(status)) => Some(status),
+                _ => None,
+            },
+        };
+        notification::pop_about(world, told.target, number, look, subject);
     }
 }
 

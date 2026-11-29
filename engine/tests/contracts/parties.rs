@@ -1,6 +1,5 @@
 use bevy_ecs::message::MessageCursor;
 use bevy_ecs::prelude::*;
-use bevy_replication::Interest;
 use bevy_terminal::{LineKind, TerminalInput};
 use engine::core::script::run::FlowRunner;
 use engine::core::units::Seconds;
@@ -20,7 +19,6 @@ use engine::systems::quest::{self, QuestDef, QuestLog};
 use engine::systems::region;
 use engine::systems::reward;
 use engine::systems::social_request::RequestAnswer;
-use engine::systems::visibility::ClientSight;
 use engine::systems::{GameSettings, combat, request_sources, stat};
 use serde_json::json;
 use testkit::{Game, Map, Sim, path};
@@ -165,33 +163,6 @@ fn a_party_is_made_by_an_invitation_and_run_by_its_leader() {
     assert_eq!(
         server.told(2).last().map(String::as_str),
         Some("Wren disbanded the party")
-    );
-}
-
-#[test]
-fn how_much_shield_a_character_holds_is_told_to_its_player_and_its_party_alone() {
-    let mut server = Server::of(game(), request_sources());
-    let wren = server.sign_in(1, "Wren", "village");
-    server.sign_in(2, "Hale", "village");
-    server.sign_in(3, "Marrow", "village");
-    let trusted = |server: &mut Server, client: u32| {
-        let conn = server.village.conn(client);
-        let mut sight = ClientSight::default();
-        sight.prepare(&mut server.village.world);
-        sight.trusted(&server.village.world, conn, wren)
-    };
-    assert_eq!(
-        [1, 2, 3].map(|client| trusted(&mut server, client)),
-        [true, false, false],
-        "outside a party, only its own player"
-    );
-    invite(&mut server, 1, "Hale");
-    server.answer(2, RequestAnswer::Accept);
-    server.step();
-    assert_eq!(
-        [1, 2, 3].map(|client| trusted(&mut server, client)),
-        [true, true, false],
-        "in one, its party too, and still nobody else"
     );
 }
 

@@ -3,9 +3,10 @@
 
 use super::{invitations, invited, society};
 use bevy::prelude::*;
-use ui::egui::{self, Align, Layout, Rect, Sense, Ui, Vec2};
+use ui::egui::{self, Align, Layout, Sense, Ui, Vec2};
 use ui::face::TextRole;
 use ui::glyph::{self, Mark};
+use ui::vitals::{self, BarLook, Held, Shown};
 use ui::{controls, face, form, ink, input, sheet};
 
 use super::frames::{self, Standing};
@@ -23,11 +24,11 @@ use crate::systems::item::inline;
 use crate::systems::mention::Mention;
 use crate::systems::messages;
 use crate::systems::screen::ClientScreen;
-use crate::systems::shield::{self, widget::Stripe};
 use crate::systems::social_request::card::time_left;
 use crate::systems::social_request::{AnswerSocialRequest, RequestAnswer, SocialRequestId};
 use crate::systems::society::tab::{CharacterAction, SocialPage};
 use crate::systems::society::{AccountNumber, RequestCard, SocietyMember, SocietyView};
+use crate::systems::stat::Vital;
 
 pub struct PartyPage;
 
@@ -332,9 +333,14 @@ fn member_row(
     let shown = controls::row(ui, look, |ui| {
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Standing::Seen { health, laps, .. } = standing {
+                if let Standing::Seen { health } = standing {
                     let id = ui.id().with(("member health", member.character.account));
-                    health_bar(ui, health, laps, BAR_WIDTH, id);
+                    let look = content
+                        .built::<GameSettings>()
+                        .vital_bars
+                        .allies
+                        .look(Vital::Health);
+                    health_bar(ui, health, &look, id);
                 }
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
                     self::name(
@@ -568,19 +574,17 @@ fn caption(ui: &mut Ui, text: &str) {
     form::caption(ui, text, ink::INK2);
 }
 
-const PARTY_WIDTH: f32 = 520.0;
-/// A bar as full of health as `health` says, from none to all, with a shield of `laps` of the
-/// most health along its top, kept from frame to frame under `id`.
-fn health_bar(ui: &mut Ui, health: f32, laps: f32, width: f32, id: egui::Id) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, BAR_HEIGHT), Sense::hover());
+/// A bar as full of `health` as a member is, with the shield they hold after it, kept from frame
+/// to frame under `id`.
+fn health_bar(ui: &mut Ui, health: Held, look: &BarLook, id: egui::Id) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(BAR_WIDTH, BAR_HEIGHT), Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, BAR_HEIGHT / 2.0, ink::ink_wash(0.25));
-    let full = Rect::from_min_size(rect.min, Vec2::new(rect.width() * health, rect.height()));
-    painter.rect_filled(full, BAR_HEIGHT / 2.0, ink::WAX);
-    let stripe = Stripe::glide(ui.ctx(), id, laps);
-    shield::widget::stripe_on_bar(painter, rect, stripe);
+    painter.rect_filled(rect, 0.0, ink::ink_wash(0.25));
+    let shown = Shown::ease(ui.ctx(), id, health);
+    vitals::paint(painter, rect, &shown, look, None);
 }
 
+const PARTY_WIDTH: f32 = 520.0;
 const BAR_WIDTH: f32 = 110.0;
 const GAP: f32 = 8.0;
 const LINE_HEIGHT: f32 = 28.0;

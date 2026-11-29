@@ -852,17 +852,17 @@ messages! {
     pub struct PlayerMessages {
         /// The name a player gets when their sign-in carries none, `{id}` being their connection's number.
         unnamed(id: Number),
-        /// What the globe of the player's health is called.
+        /// What the bar of the player's health is called.
         health,
-        /// What the globe of the player's mana is called.
+        /// What the bar of the player's mana is called.
         mana,
-        /// How a screen reader says a globe `{name}` holds `{amount}`.
+        /// How a screen reader says a bar `{name}` holds `{now}` of `{most}`.
         vital_amount(name: Text, now: Number, most: Number),
-        /// The figures on a globe, `{now}` held of `{most}`.
+        /// The figures on a bar, `{now}` held of `{most}`.
         vital_figures(now: Number, most: Number),
-        /// The same figures of health, with the shield the player holds, `{shield}`, over them.
-        vital_figures_shielded(now: Number, most: Number, shield: Number),
-        /// What a screen reader says of the health globe while the player holds a shield:
+        /// The shield the player holds, `{shield}`, on the health bar after its figures.
+        vital_shield(shield: Number),
+        /// What a screen reader says of the health bar while the player holds a shield:
         /// `{name}`, the health they hold, `{now}`, of `{most}`, and the shield, `{shield}`.
         vital_amount_shielded(name: Text, now: Number, most: Number, shield: Number),
         /// The player's level `{level}`, on the experience bar.

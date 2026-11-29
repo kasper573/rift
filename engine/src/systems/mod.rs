@@ -283,6 +283,7 @@ pub struct GameSettings {
     pub resistance: combat::ResistanceSettings,
     pub armor: combat::ArmorSettings,
     pub damage_notification_styles: notification::pop::DamageNotificationStyles,
+    pub vital_bars: stat::bars::VitalBarStyles,
     pub slots: SlotCounts,
     pub drops: DroppedItems,
     /// The colour behind the picture on an item's card, by the item's type.
@@ -1025,6 +1026,7 @@ fn check_settings(loading: &mut Loading) {
     settings
         .damage_notification_styles
         .check("/damage_notification_styles", &mut check);
+    settings.vital_bars.check("/vital_bars", &mut check);
     for (field, slots) in [
         ("bag", settings.slots.bag),
         ("hotbar", settings.slots.hotbar),
