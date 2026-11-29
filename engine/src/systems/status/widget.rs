@@ -219,7 +219,7 @@ pub fn applied(ui: &mut Ui, world: &mut World, row: OwnerRow) {
     if applied.is_empty() {
         return;
     }
-    ui.horizontal_wrapped(|ui| {
+    controls::worded_row(ui, |ui| {
         ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
         let heading = messages::of(&content).combat.applies_heading();
         ui.label(TextRole::CardBody.rich(heading).color(ink::INK2));
@@ -284,7 +284,7 @@ fn told(response: &Response, world: &mut World, status: &StatusInstance, left: O
         let def = status.effect.get(&content);
         ui.set_max_width(hud::TOOLTIP_WIDTH);
         ui.spacing_mut().item_spacing.y = 2.0;
-        ui.horizontal_wrapped(|ui| {
+        controls::worded_row(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
             if let Some(image) = gui::image(world, &def.icon) {
                 ui.add(image.widget(Vec2::splat(TextRole::Tooltip.size())));

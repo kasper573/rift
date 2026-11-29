@@ -184,7 +184,7 @@ impl HudWidget for CallCardWidget {
             }
             ui.add_space(4.0);
             let (pill, note) = state(messages, &row, &leader);
-            ui.horizontal_wrapped(|ui| {
+            controls::worded_row(ui, |ui| {
                 if let Some((said, look)) = pill {
                     controls::pill(ui, said, look);
                 }
