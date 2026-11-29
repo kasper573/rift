@@ -53,8 +53,6 @@ messages! {
 /// How far apart the points of a move's line lie that it is tried to land on, and that its line
 /// is tested over.
 const STEP: Meters = Meters(0.25);
-/// The least a move may cover and still count.
-const SHORTEST: Meters = Meters(0.5);
 
 /// The output a script takes when nobody could be moved at all.
 pub const BLOCKED: &str = "blocked";
@@ -188,14 +186,10 @@ pub fn landing(world: &World, mover: Entity, to: Pos<Meters>, way: &Way) -> Opti
     let from = standing(world, mover)?;
     let start = ground_pos(from);
     let reach = start.distance(to);
-    if reach < SHORTEST {
-        return None;
-    }
     let steps = (reach.0 / STEP.0).ceil().max(1.0) as usize;
     let stride = reach.0 / steps as f32;
     let point = |step: usize| start.toward(to, Meters(stride * step as f32));
     let lands = |step: usize| mesh.island(point(step)) == Some(island);
-    let nearest = (SHORTEST.0 / stride).ceil().max(1.0) as usize;
     let landed = match *way {
         Way::Dash { .. } => (1..=steps).take_while(|&step| lands(step)).last(),
         Way::Blink { clear: false, .. } | Way::Leap { clear: false, .. } => {
@@ -215,7 +209,7 @@ pub fn landing(world: &World, mover: Entity, to: Pos<Meters>, way: &Way) -> Opti
             })
         }
     };
-    landed.filter(|&step| step >= nearest).map(point)
+    landed.map(point)
 }
 
 /// Whether the line of sight between two ends of `area` is clear: nothing as tall as the line

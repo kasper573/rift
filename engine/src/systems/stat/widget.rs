@@ -23,8 +23,6 @@ const ROW_PADDING: f32 = 2.0;
 const ICON: f32 = 14.0;
 const SECTION_GAP: f32 = 12.0;
 const BAR: Vec2 = Vec2::new(64.0, 5.0);
-/// The Armor a worked case of Armor Penetration is told against.
-const CASE_ARMOR: f32 = 100.0;
 
 pub fn pane(ui: &mut Ui, world: &World) {
     ui.spacing_mut().item_spacing.y = 0.0;
@@ -130,13 +128,16 @@ fn stat_rows(world: &World, content: &Content, held: &Traits) -> Vec<StatRow> {
             }
             StatKind::ArmorPenetration => {
                 let ignores = messages.combat.armor_ignored(armor.ignored(stat.value));
-                let kept = |penetration| 1.0 - armor.stopped(CASE_ARMOR, penetration);
+                let kept = |penetration| 1.0 - armor.stopped(armor.half_at, penetration);
                 let harder = kept(stat.value) / kept(0.0) - 1.0;
                 row.told = sources()
                     .into_iter()
                     .chain([
                         ignores.clone().into(),
-                        messages.combat.penetration_case(CASE_ARMOR, harder).into(),
+                        messages
+                            .combat
+                            .penetration_case(armor.half_at, harder)
+                            .into(),
                         messages.combat.penetration_spares().into(),
                     ])
                     .collect();
