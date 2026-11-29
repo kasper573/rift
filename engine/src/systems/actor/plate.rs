@@ -5,7 +5,7 @@ use ui::egui;
 use bevy::prelude::*;
 use bevy_egui::EguiPrimaryContextPass;
 use ui::egui::emath::{GuiRounding, TSTransform};
-use ui::egui::{Align, Align2, Color32, CornerRadius, FontId, Layout, Sense, Stroke, UiBuilder};
+use ui::egui::{Align, Color32, CornerRadius, FontId, Layout, Sense, Stroke, UiBuilder};
 use ui::face::Face;
 use ui::glyph::{self, Halo};
 use ui::ink::{Ground, Prose};
@@ -274,10 +274,9 @@ impl PlateVitals {
                 Stroke::new(scale, ui::ink::on(tone, Color32::BLACK, LEVEL_EDGE_DARK)),
                 egui::StrokeKind::Middle,
             );
-            glyph::haloed(
+            glyph::haloed_ink_centered(
                 painter,
-                rect.center() + egui::vec2(0.0, 0.5 * scale),
-                Align2::CENTER_CENTER,
+                rect.center(),
                 &words.plate_level(level),
                 Face::BookBold.id(LEVEL_TEXT * scale),
                 ui::ink::LIGHT,

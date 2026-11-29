@@ -370,16 +370,44 @@ pub fn haloed(
 ) -> Rect {
     let galley = painter.layout_no_wrap(text.to_owned(), font, color);
     let rect = anchor.anchor_size(at, galley.size());
-    for offset in [
-        Vec2::new(-halo.width, 0.0),
-        Vec2::new(halo.width, 0.0),
-        Vec2::new(0.0, -halo.width),
-        Vec2::new(0.0, halo.width),
-    ] {
-        painter.galley_with_override_text_color(rect.min + offset, galley.clone(), halo.color);
-    }
-    painter.galley(rect.min, galley, color);
+    paint_haloed(painter, rect.min, galley, color, halo);
     rect
+}
+
+/// Haloed text whose ink, rather than its line, is centred on `center`: a short figure in a box
+/// stands in its middle whether the font sets it on the baseline or lets it hang below.
+pub fn haloed_ink_centered(
+    painter: &Painter,
+    center: Pos2,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    halo: Halo,
+) {
+    let galley = painter.layout_no_wrap(text.to_owned(), font, color);
+    let ink = galley
+        .rows
+        .iter()
+        .flat_map(|row| {
+            row.glyphs
+                .iter()
+                .filter(|glyph| !glyph.uv_rect.is_nothing())
+                .map(move |glyph| {
+                    Rect::from_min_size(
+                        row.pos + glyph.pos.to_vec2() + glyph.uv_rect.offset,
+                        glyph.uv_rect.size,
+                    )
+                })
+        })
+        .reduce(Rect::union)
+        .unwrap_or(galley.rect);
+    paint_haloed(
+        painter,
+        center - ink.center().to_vec2(),
+        galley,
+        color,
+        halo,
+    );
 }
 
 /// Faint diagonal hatching over a rect, for something held out of use.
@@ -467,4 +495,22 @@ fn load(ctx: &egui::Context, name: &str, png: &[u8]) -> TextureHandle {
     let size = [decoded.width() as usize, decoded.height() as usize];
     let pixels = ColorImage::from_rgba_unmultiplied(size, decoded.as_raw());
     ctx.load_texture(format!("kind glyph {name}"), pixels, TextureOptions::LINEAR)
+}
+
+fn paint_haloed(
+    painter: &Painter,
+    min: Pos2,
+    galley: std::sync::Arc<egui::Galley>,
+    color: Color32,
+    halo: Halo,
+) {
+    for offset in [
+        Vec2::new(-halo.width, 0.0),
+        Vec2::new(halo.width, 0.0),
+        Vec2::new(0.0, -halo.width),
+        Vec2::new(0.0, halo.width),
+    ] {
+        painter.galley_with_override_text_color(min + offset, galley.clone(), halo.color);
+    }
+    painter.galley(min, galley, color);
 }
