@@ -37,7 +37,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, EnumString, VariantArray};
 
-use crate::core::content::{ContentRegistry, LoadStep};
+use crate::core::content::{Content, ContentRegistry, LoadStep};
 use crate::core::geometry::Capsule;
 use crate::core::math::Pos;
 use crate::core::render::{Pointed, capsule_hit, ground_height, world_point};
@@ -46,9 +46,10 @@ use crate::systems::area::AreaObject;
 use crate::systems::dialogue;
 use crate::systems::messages::messages;
 use crate::systems::movement::{self, Path, Position, RenderPosition};
+use crate::systems::npc::Npc;
 use crate::systems::skill::Cooldowns;
 use crate::systems::stat::{self, Stats};
-use crate::systems::status::{ActiveAspects, Boosts, Statuses};
+use crate::systems::status::{ActiveAspects, Statuses, Traits};
 
 pub fn register(app: &mut App) {
     use bevy_replication::AppReplicationExt;
@@ -58,6 +59,7 @@ pub fn register(app: &mut App) {
         .replicate::<Playing>()
         .replicate::<Held>()
         .replicate::<HandsAtWork>()
+        .replicate::<held::Wielded>()
         .replicate::<held::ScriptedStance>()
         .replicate::<Hitbox>()
         .replicate::<Hurt>()
@@ -171,7 +173,7 @@ pub enum Pose {
 /// One live character or npc: where it faces, what it does, how it stands and how fast it moves. Its
 /// statuses, boosts, aspects and cooldowns start empty with it.
 #[derive(Component, Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[require(Statuses, Boosts, ActiveAspects, Cooldowns)]
+#[require(Statuses, Traits, ActiveAspects, Cooldowns)]
 pub struct Actor {
     pub facing: Radians,
     pub action: Action,
@@ -245,6 +247,15 @@ pub fn target_at(
 #[derive(Component, Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Name {
     pub name: String,
+}
+
+/// What `actor` is called in what the game tells of it: a townsperson or a creature by the name
+/// of what it is, a character by its own.
+pub fn called(world: &World, actor: Entity) -> Option<String> {
+    if let Some(npc) = world.get::<Npc>(actor) {
+        return Some(npc.def.get(world.resource::<Content>()).name.clone());
+    }
+    world.get::<Name>(actor).map(|name| name.name.clone())
 }
 
 pub fn face_toward(world: &mut World, actor: Entity, toward: Pos<Meters>) {
@@ -380,5 +391,6 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
         .effect::<playing::SetStance>("set_stance")
         .effect::<playing::SetPose>("set_pose")
         .effect::<appearance::SetAppearance>("set_appearance")
-        .effect::<held::SetHeld>("set_held");
+        .effect::<held::SetHeld>("set_held")
+        .effect::<held::Wield>("wield");
 }

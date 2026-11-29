@@ -17,6 +17,7 @@ use crate::core::render::Look;
 use crate::core::render::transition::WorldViewSystems;
 use crate::core::time;
 use crate::core::units::Seconds;
+use crate::core::vfx::VfxInstance;
 use crate::systems::movement::Position;
 use crate::systems::player::session;
 use crate::systems::player::{ARRIVAL_PATIENCE, PlayedBy};
@@ -185,24 +186,29 @@ fn settle(
 }
 
 /// Lets every stand-in go that no entity came back for: at once, or fading out where it stood
-/// when the world is drawn with a look that gives what leaves it a fade.
+/// when the world is drawn with a look that gives what leaves it a fade. A vfx goes at once: it
+/// is over when its server ends it, as the stars of a stun are when the stun is.
 fn let_go(world: &mut World) {
     let fades = world
         .get_resource::<Look>()
         .is_some_and(|look| !look.presence_fades.is_zero());
     let now = time::uptime(world);
     let gone: Vec<(Entity, bool)> = world
-        .query_filtered::<(Entity, Has<Position>), (With<Lingering>, Without<PresenceFade>)>()
+        .query_filtered::<(Entity, Has<Position>, Has<VfxInstance>), Left>()
         .iter(world)
+        .map(|(entity, placed, effect)| (entity, placed && !effect))
         .collect();
-    for (entity, placed) in gone {
-        if fades && placed {
+    for (entity, present) in gone {
+        if fades && present {
             world.entity_mut(entity).insert(PresenceFade::Out(now));
         } else {
             world.despawn(entity);
         }
     }
 }
+
+/// The stand-ins nothing has been done about yet.
+type Left = (With<Lingering>, Without<PresenceFade>);
 
 /// Lets every stand-in go that has faded out. Whoever draws the world thins it meanwhile; a
 /// client that draws nothing still sees it go.

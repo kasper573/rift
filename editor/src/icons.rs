@@ -23,6 +23,7 @@ use engine::systems::area::world_map::WorldMapDef;
 use engine::systems::attention::AttentionDef;
 use engine::systems::chat::ChatChannelDef;
 use engine::systems::class::ClassDef;
+use engine::systems::combat::damage_type::DamageTypeDef;
 use engine::systems::command::TerminalCommandDef;
 use engine::systems::crafting::RecipeBookDef;
 use engine::systems::emote::EmoteDef;
@@ -41,8 +42,8 @@ use engine::systems::player::snapshot::CharacterSnapshot;
 use engine::systems::quest::QuestDef;
 use engine::systems::resource::ResourceDef;
 use engine::systems::shop::ShopDef;
-use engine::systems::skill::SkillDef;
-use engine::systems::status::StatusEffectDef;
+use engine::systems::skill::{SkillDef, SkillTypeDef};
+use engine::systems::status::{StatusEffectDef, StatusTypeDef};
 use engine::systems::water::WaterDef;
 use ui::egui;
 use ui::egui::{Color32, Painter, Rect, TextureId, Vec2};
@@ -193,7 +194,10 @@ impl KindFamily {
             | EquipmentCategoryDef::TABLE
             | ItemRarityDef::TABLE => KindFamily::Items,
             SkillDef::TABLE
+            | SkillTypeDef::TABLE
+            | DamageTypeDef::TABLE
             | StatusEffectDef::TABLE
+            | StatusTypeDef::TABLE
             | MountDef::TABLE
             | VfxDef::TABLE
             | VfxShaderDef::TABLE => KindFamily::Abilities,
@@ -255,7 +259,10 @@ pub fn of_table(table: &str) -> KindIcon {
         ResourceDef::TABLE => KindIcon::plain(phosphor::DIAMOND).unpictured(),
         SpawnableDef::TABLE => KindIcon::plain(phosphor::TENT),
         SkillDef::TABLE => KindIcon::plain(phosphor::LIGHTNING),
+        SkillTypeDef::TABLE => KindIcon::badged(phosphor::LIGHTNING, phosphor::TAG),
+        DamageTypeDef::TABLE => KindIcon::plain(phosphor::FIRE),
         StatusEffectDef::TABLE => KindIcon::plain(phosphor::HEARTBEAT),
+        StatusTypeDef::TABLE => KindIcon::badged(phosphor::HEARTBEAT, phosphor::TAG),
         MountDef::TABLE => KindIcon::plain(phosphor::HORSE).unpictured(),
         QuestDef::TABLE => KindIcon::plain(phosphor::SCROLL),
         ShopDef::TABLE => KindIcon::plain(phosphor::STOREFRONT),

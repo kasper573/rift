@@ -4,29 +4,40 @@ use bevy_time::Time;
 use crate::core::content::Content;
 use crate::core::interpolate::{Jumps, Predicted};
 use crate::core::math::{Offset, Pos};
+use crate::core::text::LineText;
 use crate::core::units::{Meters, Radians, Seconds};
 use crate::systems::actor::render::RenderActor;
 use crate::systems::actor::{Action, Actor};
+use crate::systems::movement::displace::Displacement;
 use crate::systems::movement::{
     HeardMove, MoveRequest, MoveSeq, MoveTarget, NavMesh, Path, Position, RenderPosition, gait_of,
     mesh_of, plan_on, speed_of, walk,
 };
 use crate::systems::player::{commands_locked, session};
 use crate::systems::stat;
+use crate::systems::status::{Attempt, traits};
 
 /// Asks the server to walk the client's own character to `goal`, and sets off on screen at once
 /// rather than a round trip later, when the server's walk shows up. A goal the walk already passes
 /// carries the walk on to its end: asking again along the way keeps a walk going, so asking for
 /// every point of a line as the walk crosses them walks it exactly as asking once for its end does.
-pub fn request_walk(world: &mut World, goal: Pos<Meters>) {
+/// Refused, in the game's words, while a ban the character holds stops it moving: nothing is
+/// asked then, and nothing either while a dash or a leap is taking the character.
+pub fn request_walk(world: &mut World, goal: Pos<Meters>) -> Result<(), LineText> {
     let Some(me) = predicted_character(world) else {
-        return;
+        return Ok(());
     };
+    if world.get::<Displacement>(me).is_some() {
+        return Ok(());
+    }
+    if let Some(refusal) = traits::refused(world, me, Attempt::Move) {
+        return Err(refusal);
+    }
     let free = !stat::is_dead(world, me) && !commands_locked(world, me);
     let content = world.resource::<Content>().clone();
     let mesh = mesh_of(&content, world, me);
     let Some(mut stride) = world.get_mut::<Stride>(me) else {
-        return;
+        return Ok(());
     };
     let goal = stride.end_through(goal);
     stride.sent = MoveSeq(stride.sent.0 + 1);
@@ -35,6 +46,7 @@ pub fn request_walk(world: &mut World, goal: Pos<Meters>) {
         stride.head_for(&mesh, goal);
     }
     world.write_message(MoveRequest { pos: goal, seq });
+    Ok(())
 }
 
 /// The client's own character as it walks on screen. It runs ahead of the server, which hears of
@@ -72,7 +84,9 @@ pub fn walk_ahead(world: &mut World) {
         .get::<HeardMove>(me)
         .map_or(MoveSeq::default(), |heard| heard.0);
     let server_goal = world.get::<MoveTarget>(me).map(|target| target.pos);
-    let alive = !stat::is_dead(world, me);
+    let alive = !stat::is_dead(world, me)
+        && world.get::<Displacement>(me).is_none()
+        && traits::barring(world, me, Attempt::Move).is_none();
     let speed = speed_of(world, me);
     let gait = gait_of(world, me, speed);
     let dt = Seconds(world.resource::<Time>().delta_secs());

@@ -521,6 +521,10 @@ pub struct CameraPreferences {
     /// How long the camera takes to catch up with a turn or a tilt, when the player chose rather
     /// than keep the game's own [`CameraFraming::turn_ease`].
     pub turn_ease: Option<Seconds>,
+    /// Whether the player likes less motion: no [`CameraShake`] throws the camera off where its
+    /// rig places it, and a view that follows someone cuts to where they were put rather than
+    /// sweeps there.
+    pub steady: bool,
 }
 
 impl CameraRig {
@@ -1154,6 +1158,7 @@ type PlacedCamera = (
 pub(super) fn place(
     rig: Option<Res<CameraRig>>,
     shake: Res<CameraShake>,
+    preferences: Res<CameraPreferences>,
     mut camera: Query<PlacedCamera, With<WorldCamera>>,
     mut commands: Commands,
 ) {
@@ -1161,7 +1166,9 @@ pub(super) fn place(
         && let Ok((camera, mut transform, focus)) = camera.single_mut()
     {
         *transform = rig.transform();
-        transform.translation += shake.0;
+        if !preferences.steady {
+            transform.translation += shake.0;
+        }
         match focus {
             Some(mut focus) => focus.0 = rig.target(),
             None => {

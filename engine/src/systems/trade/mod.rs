@@ -8,6 +8,7 @@ pub mod window;
 use crate::core::time;
 use crate::systems::item::ItemId;
 use crate::systems::player::session;
+use crate::systems::status::{AspectSource, Attempt};
 use bevy_app::App;
 use bevy_ecs::entity::MapEntities;
 use bevy_ecs::prelude::*;
@@ -23,7 +24,6 @@ use crate::systems::actor::Name;
 use crate::systems::item::deliver::{self, DeliveryReason};
 use crate::systems::item::{Inventory, ItemStack};
 use crate::systems::messages::{self, messages};
-use crate::systems::mount::RiderAct;
 use crate::systems::notification::{self, Notification, NotificationKind};
 use crate::systems::player::{self, PlayedBy, Players, RequestNeeds};
 use crate::systems::reach::{self, Lapse, Pursuit, ReachAct, ReachTarget, Tether};
@@ -207,7 +207,7 @@ pub fn request_source() -> SocialRequestSource {
 pub fn requests(world: &mut World) {
     player::player_requests::<TradeAsk>(
         world,
-        RequestNeeds::Seat(RiderAct::Interact),
+        RequestNeeds::Free(Attempt::Interact),
         |world, player, TradeAsk { with }| ask(world, player, with),
     );
     player::player_requests::<TradeRequest>(
@@ -295,6 +295,8 @@ enum TradeEnd {
     Fell(Entity),
     Left(Entity),
     Mounted(Entity),
+    /// Something a trader holds bars them from interacting.
+    Barred(Entity),
     ItemGone(Entity),
 }
 
@@ -569,6 +571,7 @@ fn end(world: &mut World, index: usize, why: TradeEnd) {
             TradeEnd::Fell(who) => ("fell", named(who)),
             TradeEnd::Left(who) => ("left", named(who)),
             TradeEnd::Mounted(who) => ("mounted", named(who)),
+            TradeEnd::Barred(who) => ("barred", named(who)),
             TradeEnd::ItemGone(who) => ("item_gone", named(who)),
         };
         let said = words.ended(&other.name, who, reason);
@@ -590,7 +593,10 @@ fn broken(world: &World, trade: &Trade, reach: Meters) -> Option<TradeEnd> {
         match reach::lapse(world, trader, tether.as_ref()) {
             Some(Lapse::Fell) => return Some(TradeEnd::Fell(trader)),
             Some(Lapse::Crossing) => return Some(TradeEnd::Left(trader)),
-            Some(Lapse::Mounted) => return Some(TradeEnd::Mounted(trader)),
+            Some(Lapse::Barred(AspectSource::Mount(_))) => {
+                return Some(TradeEnd::Mounted(trader));
+            }
+            Some(Lapse::Barred(_)) => return Some(TradeEnd::Barred(trader)),
             Some(Lapse::OutOfReach) => apart = true,
             None => {}
         }

@@ -20,6 +20,7 @@ use crate::core::script::Scripts;
 use crate::core::script::Value;
 use crate::core::script::ValueType;
 use crate::core::script::Vocabulary;
+use crate::systems::combat::damage_type::DamageTypeId;
 use crate::systems::equipment::category::EquipmentCategoryId;
 use crate::systems::skill::SKILL_RUNNER;
 use std::borrow::Cow;
@@ -63,7 +64,7 @@ use crate::systems::item::deliver::Delivered;
 use crate::systems::item::rarity::ItemRarityId;
 use crate::systems::mention::Mention;
 use crate::systems::messages::{self, messages};
-use crate::systems::mount::{self, RiderAct};
+use crate::systems::mount;
 use crate::systems::movement::{Position, position};
 use crate::systems::npc::Npc;
 use crate::systems::party;
@@ -71,6 +72,7 @@ use crate::systems::player::RequestNeeds;
 use crate::systems::player::{ClientId, PlayedBy, player_requests};
 use crate::systems::reach::{self, Pursuit, ReachAct, ReachTarget};
 use crate::systems::skill::{self, CastAim, SkillId};
+use crate::systems::status::Attempt;
 use crate::systems::visibility::{self, Presence, seen_by};
 
 messages! {
@@ -166,6 +168,9 @@ messages! {
         /// What an item does to the stat `{stat}` while it is in the bag: `{by}`, raising it or
         /// lowering it as `{direction}` is `up` or `down`.
         carried_boost_by(by: Number, direction: Text, stat: Text),
+        /// What an item does to the stat `{stat}` while it is in the bag, by a share of it,
+        /// `{share}`: raising it or lowering it as `{direction}` is `up` or `down`.
+        carried_boost_share(direction: Text, share: Number, stat: Text),
         /// What an item does to the stat `{stat}` without a fixed amount while it is in the bag.
         carried_boosts(stat: Text),
         /// What a card says of an item that stacks without limit.
@@ -1256,6 +1261,10 @@ pub enum Wear {
         stance: StanceId,
         #[serde(default, skip_serializing_if = "Grip::is_identity")]
         grip: Grip,
+        /// The damage type the blows of whoever holds it are made of, where a skill deals what
+        /// the weapon held does.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        damage: Option<DamageTypeId>,
     },
     Worn {
         slot: EquipmentSlot,
@@ -1389,7 +1398,9 @@ impl Wear {
     /// when a hand can show it.
     pub fn grasp(&self) -> Option<(StanceId, &Grip)> {
         match self {
-            Wear::Held { stance, grip } | Wear::Tool { stance, grip, .. } => Some((*stance, grip)),
+            Wear::Held { stance, grip, .. } | Wear::Tool { stance, grip, .. } => {
+                Some((*stance, grip))
+            }
             Wear::Worn { .. } => None,
         }
     }
@@ -1540,17 +1551,7 @@ pub struct ItemSfx {
 
 pub fn use_item(world: &mut World) {
     player_requests::<UseItemRequest>(world, RequestNeeds::Command, |world, player, request| {
-        let slot = request.slot as usize;
-        let content = world.resource::<Content>().clone();
-        let leaves = world
-            .get::<Inventory>(player)
-            .and_then(|bag| bag.at(slot))
-            .and_then(|stack| skill::cast_by(&content, stack.item))
-            .is_some_and(|skill| mount::left_by(world, player, skill));
-        if !leaves {
-            mount::seat::act(world, player, RiderAct::Items)?;
-        }
-        use_slot(world, player, slot)
+        use_slot(world, player, request.slot as usize)
     });
 }
 
@@ -1577,6 +1578,11 @@ fn use_slot(world: &mut World, actor: Entity, slot: usize) -> Result<(), LineTex
         .get::<Inventory>(actor)
         .and_then(|inventory| inventory.at(slot).map(|stack| stack.item))
         .ok_or_else(|| LineText::from(messages::of(&content).item.nothing_there()))?;
+    let leaves =
+        skill::cast_by(&content, item).is_some_and(|skill| mount::left_by(world, actor, skill));
+    if !leaves {
+        mount::seat::act(world, actor, Attempt::Item)?;
+    }
     match item.get(&content).kind {
         ItemKind::Equipment { .. } => equipment::equip(world, actor, slot, None),
         ItemKind::Usable { casts: Some(skill) } => {
@@ -1658,7 +1664,7 @@ pub fn arrange_stacks(world: &mut World) {
 pub fn pickup_request(world: &mut World) {
     player_requests::<PickupRequest>(
         world,
-        RequestNeeds::Seat(RiderAct::PickUp),
+        RequestNeeds::Free(Attempt::PickUp),
         |world, player, request| {
             let target = request.target;
             if world.get::<DroppedItem>(target).is_some()
@@ -1882,18 +1888,30 @@ fn added(items: impl Iterator<Item = inline::InlineItem>) -> LineText {
 
 pub const ITEM_RUNNER: RunnerKind = RunnerKind::new("item");
 
-/// What a use hands its script: the aimed actor, the aimed point and the rank used at. An item
-/// raises it with none of them.
+/// What a use hands its script: the aimed actor, the aimed point, the rank used at, and whether
+/// its user was concealed as they used it, which the use itself ended. An item raises it with
+/// none of them.
 const USED_FIELDS: &[(&str, ValueType)] = &[
     ("target", ValueType::Actor),
     ("point", ValueType::Point),
     ("rank", ValueType::Integer),
+    ("concealed", ValueType::Boolean),
 ];
 
-/// The aimed actor, the aimed point and the rank an item or a skill was used at, in the order
-/// the event hands them to its script.
-pub fn used_payload(target: Option<Entity>, point: Option<Pos<Meters>>, rank: i64) -> Vec<Value> {
-    vec![Value::Actor(target), Value::Point(point), Value::Int(rank)]
+/// The aimed actor, the aimed point, the rank a skill was used at and whether its user was
+/// concealed, in the order the event hands them to its script.
+pub fn used_payload(
+    target: Option<Entity>,
+    point: Option<Pos<Meters>>,
+    rank: i64,
+    concealed: bool,
+) -> Vec<Value> {
+    vec![
+        Value::Actor(target),
+        Value::Point(point),
+        Value::Int(rank),
+        Value::Bool(concealed),
+    ]
 }
 
 /// Where a script finds what a use hands it.

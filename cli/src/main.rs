@@ -154,9 +154,19 @@ enum Render {
         #[arg(long)]
         profile: Option<PathBuf>,
     },
-    /// Draws the vfx of a game off screen.
-    #[command(subcommand)]
-    Vfx(RenderVfx),
+    /// Films the vfx SHEET lays out, a JSON file of tiles that each name a vfx of GAME, what
+    /// fills its parameters and what it plays on (a body that holds it or is dealt it, a prop, a
+    /// patch of ground or a path), as the video OUT, through ffmpeg: page after page of tiles,
+    /// each circled by a camera of its own. With every tile filmed, names the vfx of GAME that no
+    /// tile shows.
+    Vfx {
+        game: PathBuf,
+        sheet: PathBuf,
+        out: PathBuf,
+        /// The tiles to film, by patterns their labels match, such as "Hit:*": every tile of the
+        /// sheet when none is given.
+        names: Vec<String>,
+    },
     /// Draws the dialogue of GAME once for every style a line is set in and every state a choice
     /// shows, over grounds from the lightest to the darkest and the busiest, as the pictures of the
     /// folder OUT.
@@ -166,21 +176,6 @@ enum Render {
         /// Pictures to draw the dialogue over too, such as frames of the game.
         #[arg(long)]
         over: Vec<PathBuf>,
-    },
-}
-
-#[derive(Subcommand)]
-enum RenderVfx {
-    /// Films the coats SHEET lays out, a JSON file of tiles that each name a vfx of GAME and what
-    /// it plays on, as the video OUT, through ffmpeg: page after page of tiles, each circled once
-    /// by a camera of its own.
-    Coat {
-        game: PathBuf,
-        sheet: PathBuf,
-        out: PathBuf,
-        /// The tiles to film, by patterns their labels match, such as "Blaze:*": every tile of
-        /// the sheet when none is given.
-        names: Vec<String>,
     },
 }
 
@@ -236,12 +231,12 @@ fn main() {
                 render::area(&game, &shot, &out, profile.as_deref());
             }
         }
-        Command::Render(Render::Vfx(RenderVfx::Coat {
+        Command::Render(Render::Vfx {
             game,
             sheet,
             out,
             names,
-        })) => render::coat::run(&game, &sheet, &out, &names),
+        }) => render::vfx::run(&game, &sheet, &out, &names),
         Command::Render(Render::Dialogue { game, out, over }) => dialogue::run(&game, &out, &over),
         Command::Bake(Bake::Maps { game, profile }) => bake::maps(&game, profile.as_deref()),
         Command::Bench {

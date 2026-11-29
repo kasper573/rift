@@ -1537,11 +1537,11 @@ impl ClipSet {
         attack.chain(moves)
     }
 
-    /// The clips that must land somewhere: the attack and every move but those `sat`, which a
-    /// body makes over and over where it sits and never lands.
+    /// The clips that must land somewhere: the attack and every move but those `repeated`,
+    /// which a body makes over and over for as long as something lasts and never lands.
     pub fn hits<'a>(
         &'a self,
-        sat: &'a BTreeSet<MoveName>,
+        repeated: &'a BTreeSet<MoveName>,
     ) -> impl Iterator<Item = (String, &'a ClipRef)> {
         let attack = self
             .clips
@@ -1551,7 +1551,7 @@ impl ClipSet {
         let moves = self
             .moves
             .iter()
-            .filter(|(name, _)| !sat.contains(*name))
+            .filter(|(name, _)| !repeated.contains(*name))
             .flat_map(|(name, cell)| cell.entries(format!("/moves/{}", name.0)));
         attack.chain(moves)
     }
@@ -1802,9 +1802,9 @@ impl SkeletonDef {
     }
 
     /// What a body needs of the skeleton that it lacks yet, each said of the skeleton: a skeleton
-    /// is made up step by step, and only a finished one may be worn. The moves `sat` are the
-    /// game's mounts' riders, which land nowhere and so need no apex.
-    pub fn unfinished(&self, sat: &BTreeSet<MoveName>) -> Vec<String> {
+    /// is made up step by step, and only a finished one may be worn. The moves `repeated` are
+    /// those the game has a body make over and over, which land nowhere and so need no apex.
+    pub fn unfinished(&self, repeated: &BTreeSet<MoveName>) -> Vec<String> {
         let mut lacking = Vec::new();
         if self.rig.files.is_empty() {
             lacking.push("has no rig".to_owned());
@@ -1816,7 +1816,7 @@ impl SkeletonDef {
         }
         let mut seen = BTreeSet::new();
         for (_, set) in self.sets() {
-            for (_, clip) in set.hits(sat) {
+            for (_, clip) in set.hits(repeated) {
                 let clip = clip.clip();
                 if seen.insert(("apex", clip)) && !self.cues_of(clip).iter().any(|cue| cue.apex) {
                     lacking.push(format!("marks no apex on {clip}, which plays as a hit"));

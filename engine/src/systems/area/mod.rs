@@ -50,6 +50,7 @@ use bevy_app::App;
 use bevy_ecs::component::Component;
 use bevy_ecs::entity::Entity;
 use bevy_ecs::world::World;
+use bevy_math::{Vec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use strum::{EnumString, IntoStaticStr, VariantArray};
@@ -60,6 +61,7 @@ use crate::core::audio::soundscape::{
     SoundscapeChannel, SoundscapeLayer, SoundscapeShape, SoundscapeZone,
 };
 use crate::core::content::ErrorPlace;
+use crate::core::content::media::GltfInfos;
 use crate::core::content::{AssetKind, AudioRef};
 use crate::core::content::{
     Bundle, Content, ContentFile, ContentId, ContentProblem, ContentRegistry, FileShape,
@@ -948,6 +950,13 @@ pub fn warp_at(world: &mut World, at: Pos<Meters>) -> Option<Entity> {
         .map(|(entity, _)| entity)
 }
 
+/// A part of a prop's footprint where it stands, with the placement it came from: its model's
+/// top then says how high it stands over any spot of it.
+pub struct Obstacle {
+    pub outline: Vec<Pos<Meters>>,
+    pub placed: PropPlacement,
+}
+
 /// An area as the game plays it: its ground, where it walks and flies, what stands and shines on
 /// it, and what it sounds like.
 pub struct Area {
@@ -997,7 +1006,7 @@ pub struct Area {
     underfoot: Vec<walk::Underfoot>,
     /// What a step in each of `waters` sounds like.
     wading: Vec<SfxId>,
-    footprints: Vec<Vec<Pos<Meters>>>,
+    footprints: Vec<Obstacle>,
     /// The footprints by the ground they cover, so a tile's mesh takes in only those reaching it.
     footprint_index: SpatialIndex,
     meshes: Arc<walk::Meshes>,
@@ -1083,10 +1092,36 @@ impl Area {
     }
 
     /// Some may lie a little outside `rect`.
-    pub fn footprints_within(&self, rect: Rect<Meters>) -> impl Iterator<Item = &[Pos<Meters>]> {
+    pub fn footprints_within(&self, rect: Rect<Meters>) -> impl Iterator<Item = &Obstacle> {
         self.footprint_index
             .within(rect)
-            .map(|footprint| self.footprints[footprint].as_slice())
+            .map(|footprint| &self.footprints[footprint])
+    }
+
+    /// How high the tallest prop taking up the ground at `at` stands there, as its model tells
+    /// it; none where no footprint covers the point.
+    pub fn top_over(&self, content: &Content, at: Pos<Meters>) -> Option<Meters> {
+        let models = content.built::<GltfInfos>();
+        self.footprints_within(Rect::new(at, Size::zero()))
+            .filter(|obstacle| prop::inside_polygon(&obstacle.outline, at))
+            .filter_map(|obstacle| {
+                let model = models
+                    .0
+                    .get(&obstacle.placed.prop.get(content).model.path())?;
+                let stands = self.snap_surfaces.stand(&self.heights, &obstacle.placed);
+                let local = stands
+                    .compute_affine()
+                    .inverse()
+                    .transform_point3(Vec3::new(at.x, 0.0, at.y))
+                    .xz();
+                let height = model.top.over(local)?;
+                Some(Meters(
+                    stands
+                        .transform_point(Vec3::new(local.x, height, local.y))
+                        .y,
+                ))
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))
     }
 
     /// The tiles holding any ground within `reach` of `at`.
@@ -1736,7 +1771,7 @@ fn build_area(
     footprint_index.refile(
         footprints
             .iter()
-            .map(|outline| Rect::from_points(outline.iter().copied())),
+            .map(|obstacle| Rect::from_points(obstacle.outline.iter().copied())),
     );
     let acting = (0..props.len())
         .filter(|&index| {

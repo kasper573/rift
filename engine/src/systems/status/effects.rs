@@ -9,20 +9,36 @@ use bevy_ecs::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{AspectSource, StatusCategory, StatusEffectId, boost};
+use std::sync::Arc;
+
+use super::aspect::BLOW_FIELDS;
+use super::traits::BlowCondition;
+use super::{
+    Applied, AspectSource, Ban, ConditionId, Exemption, Share, StatusEffectDef, StatusEffectId,
+    StatusFilter, Trait, traits,
+};
 use crate::core::content::Content;
 use crate::core::content::SchemaMark;
+use crate::core::content::serial;
 use crate::core::script::{
-    Arrow, Compiler, EffectDef, EffectStep, Expr, NEXT, ScriptFault, ValueType,
+    Arrow, Compiler, EffectDef, EffectStep, Expr, FlowCx, NEXT, ScriptFault, ValueType,
 };
 use crate::core::script::{EffectCall, OwnerRow, Scripts};
-use crate::core::units::Seconds;
+use crate::core::units::{Meters, Seconds};
 use crate::systems::aim::{self as effects, AimedAll, Reaching};
+use crate::systems::combat::damage_type::DamageTypeId;
 use crate::systems::item::ItemId;
-use crate::systems::skill::{SkillId, SkillKind};
-use crate::systems::stat::{Stat, StatKind};
+use crate::systems::messages;
+use crate::systems::npc::Npc;
+use crate::systems::skill::{SkillId, SkillKind, SkillTypeId};
+use crate::systems::stat::{BoostBy, StatBoost, StatKind};
+
+/// The output `apply_status` takes when a ward kept the status off everyone it was put on.
+pub const WARDED: &str = "warded";
 
 /// Puts a status on actors, at a power and for a time; without seconds it holds until removed.
+/// A ward its target holds keeps the status off: when it took on nobody for that, the flow goes
+/// on along `warded` where that is wired.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[schemars(transform = SchemaMark::System.with("status"))]
 pub struct ApplyStatus {
@@ -38,45 +54,285 @@ pub struct ApplyStatus {
     pub seconds: Option<Expr>,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,
+    #[serde(default, skip_serializing_if = "Arrow::is_none")]
+    pub warded: Arrow,
 }
 
-/// Takes a status off actors: one effect, every status of a category, or every status at all.
+/// Takes statuses off actors: one effect, those of some types, those of a category, or every
+/// status at all; with a count, no more than that many of each actor's, those soonest to end
+/// first.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[schemars(transform = SchemaMark::System.with("status"))]
 pub struct RemoveStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
     pub who: Option<Expr>,
+    #[serde(flatten)]
+    pub statuses: StatusFilter,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effect: Option<StatusEffectId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub category: Option<StatusCategory>,
+    #[schemars(extend("default" = 1))]
+    pub count: Option<Expr>,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,
 }
 
-/// A stat modifier held on the subject for as long as the aspect whose script this is stays
-/// active on it: a status, a worn or carried item, a passive skill.
+/// A ward held on the subject for as long as the aspect whose script this is stays active on it:
+/// no status the filter means can be put on it. What it already carries stays.
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[schemars(transform = SchemaMark::System.with("status"))]
+pub struct Ward {
+    #[serde(flatten)]
+    pub statuses: StatusFilter,
+    #[serde(default, skip_serializing_if = "Arrow::is_none")]
+    pub next: Arrow,
+}
+
+/// Bans held on the subject for as long as the aspect whose script this is stays active on it:
+/// each act listed is one it cannot do of its own will.
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[schemars(transform = SchemaMark::System.with("status"))]
+pub struct BanActs {
+    pub acts: Vec<Ban>,
+    #[serde(default, skip_serializing_if = "Arrow::is_none")]
+    pub next: Arrow,
+}
+
+/// Exemptions held on the subject for as long as the aspect whose script this is stays active on
+/// it: each thing listed is one it is left out of.
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[schemars(transform = SchemaMark::System.with("status"))]
+pub struct Exempt {
+    pub from: Vec<Exemption>,
+    #[serde(default, skip_serializing_if = "Arrow::is_none")]
+    pub next: Arrow,
+}
+
+/// Concealment held on the subject for as long as the aspect whose script this is stays active
+/// on it: only itself, its party and those who perceive it see it, and the world it treads does
+/// not answer it. It ends at once when the subject is harmed or uses a skill.
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[schemars(transform = SchemaMark::System.with("status"))]
+pub struct Conceal {
+    #[serde(default, skip_serializing_if = "Arrow::is_none")]
+    pub next: Arrow,
+}
+
+/// Perception held on the subject for as long as the aspect whose script this is stays active on
+/// it: it sees the concealed within a distance of it, or all of them when none is given.
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[schemars(transform = SchemaMark::System.with("status"))]
+pub struct Perceive {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within: Option<Meters>,
+    #[serde(default, skip_serializing_if = "Arrow::is_none")]
+    pub next: Arrow,
+}
+
+/// A stat boost held on the subject for as long as the aspect whose script this is stays active
+/// on it: a status, a worn or carried item, a passive skill.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[schemars(transform = SchemaMark::System.with("status"))]
 pub struct Boost {
     pub stat: StatKind,
     #[schemars(extend("default" = 1.0))]
     pub by: Expr,
+    /// Whether `by` is a share of the stat, 0.3 raising it by 30%, rather than points of it.
+    #[serde(default, skip_serializing_if = "serial::is_false")]
+    pub share: bool,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,
+}
+
+/// A resistance held on the subject for as long as the aspect whose script this is stays active
+/// on it: blows of one damage type, or of every type when none is named, land for less by a
+/// share of them. A negative share is a weakness, and `immune` stops them whatever else is held.
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[schemars(transform = SchemaMark::System.with("combat"))]
+pub struct Resist {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damage: Option<DamageTypeId>,
+    pub by: ResistBy,
+    /// A test judged on each blow, which reads the blow through `event`: the resistance counts
+    /// only while it holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<Expr>,
+    #[serde(default, skip_serializing_if = "Arrow::is_none")]
+    pub next: Arrow,
+}
+
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ResistBy {
+    Immune(Immunity),
+    #[schemars(extend("default" = 0.25))]
+    Share(Expr),
+}
+
+#[derive(JsonSchema, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Immunity {
+    Immune,
+}
+
+/// Might held on the subject for as long as the aspect whose script this is stays active on it:
+/// the blows it deals land for more by a share of them, or for less by a negative one. Those of
+/// one damage type, those of skills of one type, or all of them when neither is named.
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[schemars(transform = SchemaMark::System.with("combat"))]
+pub struct Empower {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damage: Option<DamageTypeId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_type: Option<SkillTypeId>,
+    #[schemars(extend("default" = 0.25))]
+    pub by: Expr,
+    /// A test judged on each blow, which reads the blow through `event`: the might counts only
+    /// while it holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<Expr>,
+    #[serde(default, skip_serializing_if = "Arrow::is_none")]
+    pub next: Arrow,
+}
+
+impl EffectDef for Resist {
+    fn needs_subject(&self) -> bool {
+        true
+    }
+    crate::outputs!(NEXT => next);
+    fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
+        let source = source_of(cx)?;
+        let by = match &self.by {
+            ResistBy::Immune(_) => None,
+            ResistBy::Share(share) => {
+                if constant(share).is_some_and(|share| !(-1.0..=1.0).contains(&share)) {
+                    return Err(ScriptFault::new(
+                        "share out of range",
+                        "a share of the blow from -1 to 1, or immune",
+                    ));
+                }
+                Some(effects::number(cx, share)?)
+            }
+        };
+        let when = self
+            .when
+            .as_ref()
+            .map(|when| blow_condition(cx, when))
+            .transpose()?;
+        cx.reaching(Reach::new(Resists {
+            damage: self.damage,
+            by: self.stated(),
+            conditional: when.is_some(),
+        }));
+        let damage = self.damage;
+        Ok(Box::new(move |world, _, cx| {
+            if let Some(subject) = cx.subject {
+                let by = match &by {
+                    Some(share) => Share::Part((share(world, cx).as_num() as f32).clamp(-1.0, 1.0)),
+                    None => Share::Immune,
+                };
+                traits::hold(
+                    world,
+                    subject,
+                    source,
+                    Trait::Resistance { damage, by, when },
+                );
+            }
+            EffectStep::Done
+        }))
+    }
+}
+
+impl Resist {
+    /// The share when the script states it outright.
+    fn stated(&self) -> Option<Share> {
+        match &self.by {
+            ResistBy::Immune(_) => Some(Share::Immune),
+            ResistBy::Share(share) => constant(share).map(Share::Part),
+        }
+    }
+}
+
+impl EffectDef for Empower {
+    fn needs_subject(&self) -> bool {
+        true
+    }
+    crate::outputs!(NEXT => next);
+    fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
+        let source = source_of(cx)?;
+        let by = effects::number(cx, &self.by)?;
+        let when = self
+            .when
+            .as_ref()
+            .map(|when| blow_condition(cx, when))
+            .transpose()?;
+        cx.reaching(Reach::new(Empowers {
+            damage: self.damage,
+            skill_type: self.skill_type,
+            by: constant(&self.by),
+            conditional: when.is_some(),
+        }));
+        let (damage, skill_type) = (self.damage, self.skill_type);
+        Ok(Box::new(move |world, _, cx| {
+            if let Some(subject) = cx.subject {
+                let by = by(world, cx).as_num() as f32;
+                let held = Trait::Might {
+                    damage,
+                    skill_type,
+                    by,
+                    when,
+                };
+                traits::hold(world, subject, source, held);
+            }
+            EffectStep::Done
+        }))
+    }
+}
+
+/// Compiles the test a trait is held under, to be judged on each blow with the blow's fields in
+/// reach and the trait's holder as its subject, and notes it among what the script reaches so
+/// the trait finds it again.
+fn blow_condition<'c>(cx: &mut Compiler<'c>, when: &'c Expr) -> Result<ConditionId, ScriptFault> {
+    let mut of_the_flow = None;
+    when.visit(&mut |expr| {
+        if matches!(expr, Expr::Local { .. } | Expr::State { .. }) {
+            of_the_flow.get_or_insert(expr.kind().name());
+        }
+    });
+    if let Some(read) = of_the_flow {
+        return Err(ScriptFault::new(
+            "test reads the flow",
+            format!(
+                "a test judged on each blow, long after this flow ended: it cannot read {read}"
+            ),
+        ));
+    }
+    let test = cx.reading_event(BLOW_FIELDS, |cx| cx.expr(when, ValueType::Boolean))?;
+    let mut stated = blake3::Hasher::new();
+    stated.update(cx.label().as_bytes());
+    stated.update(&[0]);
+    stated.update(cx.node().unwrap_or_default().as_bytes());
+    let mut id = [0; 8];
+    id.copy_from_slice(&stated.finalize().as_bytes()[..8]);
+    let id = ConditionId(u64::from_le_bytes(id));
+    cx.reaching(Reach::new(BlowCondition {
+        id,
+        test: Arc::new(test),
+    }));
+    Ok(id)
 }
 
 impl EffectDef for ApplyStatus {
     fn needs_subject(&self) -> bool {
         self.who.is_none()
     }
-    crate::outputs!(NEXT => next);
+    crate::outputs!(NEXT => next, WARDED => warded);
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let who = effects::aim_all_anywhere(cx, &self.who)?;
         let power = cx.opt_expr(self.power.as_ref(), ValueType::Number)?;
         let seconds = cx.opt_expr(self.seconds.as_ref(), ValueType::Number)?;
         let effect = self.effect;
+        let held = held_status(cx);
+        let reacts = !self.warded.is_none();
         Ok(Box::new(move |world, flow, cx| {
             let strength = |world: &World| {
                 let power = power
@@ -89,12 +345,21 @@ impl EffectDef for ApplyStatus {
             };
             match effects::aimed_all_anywhere(world, cx, &who) {
                 AimedAll::Here(actors) => {
+                    let mut came = Vec::with_capacity(actors.len());
                     for actor in actors {
                         let (power, lasts) = strength(world);
-                        super::apply(world, actor, effect, power, lasts);
+                        let by = doer(world, cx, held, actor);
+                        came.push(super::apply_by(world, actor, by, effect, power, lasts));
                     }
-                    EffectStep::Done
+                    let warded = came.iter().any(|came| matches!(came, Applied::Warded(_)));
+                    if reacts && warded && !came.contains(&Applied::Took) {
+                        EffectStep::Output(WARDED)
+                    } else {
+                        EffectStep::Done
+                    }
                 }
+                // Whoever put it there is an entity of this world: a status carried to another
+                // has nobody to answer for it there, and what came of it is not told back.
                 AimedAll::Elsewhere(client) => {
                     let (power, lasts) = strength(world);
                     effects::carry(
@@ -124,39 +389,167 @@ impl EffectDef for RemoveStatus {
     crate::outputs!(NEXT => next);
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let who = effects::aim_all_anywhere(cx, &self.who)?;
-        let (effect, category) = (self.effect, self.category);
+        let count = cx.opt_expr(self.count.as_ref(), ValueType::Integer)?;
+        let statuses = self.statuses.clone();
         Ok(Box::new(move |world, flow, cx| {
-            let lift = move |world: &mut World, actor: Entity| match effect {
-                Some(effect) => {
-                    super::remove(world, actor, effect);
-                }
-                None => {
-                    super::cleanse(world, actor, category);
-                }
-            };
+            let most = count
+                .as_ref()
+                .map(|count| usize::try_from(count(world, cx).as_int()).unwrap_or(0));
             match effects::aimed_all_anywhere(world, cx, &who) {
                 AimedAll::Here(actors) => {
                     for actor in actors {
-                        lift(world, actor);
+                        super::cleanse(world, actor, &statuses, most);
                     }
                     EffectStep::Done
                 }
-                AimedAll::Elsewhere(client) => effects::carry(
-                    world,
-                    flow,
-                    cx,
-                    client,
-                    Reaching::quietly(NEXT),
-                    move |world, actor| {
-                        lift(world, actor);
-                        Ok(())
-                    },
-                ),
+                AimedAll::Elsewhere(client) => {
+                    let statuses = statuses.clone();
+                    effects::carry(
+                        world,
+                        flow,
+                        cx,
+                        client,
+                        Reaching::quietly(NEXT),
+                        move |world, actor| {
+                            super::cleanse(world, actor, &statuses, most);
+                            Ok(())
+                        },
+                    )
+                }
             }
         }))
     }
     fn reach(&self, _cx: &Compiler) -> Vec<Reach> {
-        vec![Reach::new(Cleanses)]
+        vec![Reach::new(Cleanses(self.statuses.clone()))]
+    }
+}
+
+impl EffectDef for Ward {
+    fn needs_subject(&self) -> bool {
+        true
+    }
+    crate::outputs!(NEXT => next);
+    fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
+        let source = source_of(cx)?;
+        let statuses = self.statuses.clone();
+        Ok(Box::new(move |world, _, cx| {
+            if let Some(subject) = cx.subject {
+                traits::hold(world, subject, source, Trait::Ward(statuses.clone()));
+            }
+            EffectStep::Done
+        }))
+    }
+    fn reach(&self, _cx: &Compiler) -> Vec<Reach> {
+        vec![Reach::new(Wards(self.statuses.clone()))]
+    }
+}
+
+impl EffectDef for BanActs {
+    fn needs_subject(&self) -> bool {
+        true
+    }
+    crate::outputs!(NEXT => next);
+    fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
+        let source = source_of(cx)?;
+        if self.acts.is_empty() {
+            return Err(ScriptFault::new(
+                "ban of nothing",
+                "at least one act to ban; acts lists none",
+            ));
+        }
+        let acts = self.acts.clone();
+        Ok(Box::new(move |world, _, cx| {
+            if let Some(subject) = cx.subject {
+                for act in &acts {
+                    traits::hold(world, subject, source, Trait::Ban(act.clone()));
+                }
+            }
+            EffectStep::Done
+        }))
+    }
+    fn reach(&self, _cx: &Compiler) -> Vec<Reach> {
+        self.acts
+            .iter()
+            .map(|act| Reach::new(Bans(act.clone())))
+            .collect()
+    }
+}
+
+impl EffectDef for Exempt {
+    fn needs_subject(&self) -> bool {
+        true
+    }
+    crate::outputs!(NEXT => next);
+    fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
+        let source = source_of(cx)?;
+        if self.from.is_empty() {
+            return Err(ScriptFault::new(
+                "exempt from nothing",
+                "at least one thing to be exempt from; from lists none",
+            ));
+        }
+        let from = self.from.clone();
+        Ok(Box::new(move |world, _, cx| {
+            if let Some(subject) = cx.subject {
+                for from in &from {
+                    traits::hold(world, subject, source, Trait::Exemption(*from));
+                }
+            }
+            EffectStep::Done
+        }))
+    }
+    fn reach(&self, _cx: &Compiler) -> Vec<Reach> {
+        self.from
+            .iter()
+            .map(|from| Reach::new(Exempts(*from)))
+            .collect()
+    }
+}
+
+impl EffectDef for Conceal {
+    fn needs_subject(&self) -> bool {
+        true
+    }
+    crate::outputs!(NEXT => next);
+    fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
+        let source = source_of(cx)?;
+        Ok(Box::new(move |world, _, cx| {
+            if let Some(subject) = cx.subject {
+                traits::hold(world, subject, source, Trait::Concealment);
+            }
+            EffectStep::Done
+        }))
+    }
+    fn reach(&self, _cx: &Compiler) -> Vec<Reach> {
+        vec![Reach::new(Conceals)]
+    }
+}
+
+impl EffectDef for Perceive {
+    fn needs_subject(&self) -> bool {
+        true
+    }
+    crate::outputs!(NEXT => next);
+    fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
+        let source = source_of(cx)?;
+        let within = self.within;
+        if within.is_some_and(|within| within.0 <= 0.0) {
+            return Err(ScriptFault::new(
+                "sight of no reach",
+                "a distance above 0, or none to see the concealed however far",
+            ));
+        }
+        Ok(Box::new(move |world, _, cx| {
+            if let Some(subject) = cx.subject {
+                traits::hold(world, subject, source, Trait::Perception { within });
+            }
+            EffectStep::Done
+        }))
+    }
+    fn reach(&self, _cx: &Compiler) -> Vec<Reach> {
+        vec![Reach::new(Perceives {
+            within: self.within,
+        })]
     }
 }
 
@@ -168,36 +561,105 @@ impl EffectDef for Boost {
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let source = source_of(cx)?;
         let by = effects::number(cx, &self.by)?;
-        let stat = self.stat;
+        let (stat, share) = (self.stat, self.share);
         Ok(Box::new(move |world, _, cx| {
             if let Some(subject) = cx.subject {
-                let value = by(world, cx).as_num() as f32;
-                boost::hold(world, subject, source, Stat { kind: stat, value });
+                let amount = by(world, cx).as_num() as f32;
+                let by = if share {
+                    BoostBy::Share(amount)
+                } else {
+                    BoostBy::Points(amount)
+                };
+                traits::hold(world, subject, source, Trait::Boost(StatBoost { stat, by }));
             }
             EffectStep::Done
         }))
     }
     fn reach(&self, _cx: &Compiler) -> Vec<Reach> {
-        vec![Reach::new(BoostsStat(self.stat, constant(&self.by)))]
+        vec![Reach::new(BoostsStat {
+            stat: self.stat,
+            amount: constant(&self.by),
+            share: self.share,
+        })]
     }
 }
 
-/// The boosts an item's script holds while worn or carried, as its card lists them: the stat, and
-/// the amount when the script states it outright.
-pub fn boosts_of(content: &Content, item: ItemId) -> Vec<(StatKind, Option<f32>)> {
+/// The statuses a row's scripts may put on someone, each once, in the order the scripts name
+/// them.
+pub fn applied_by(content: &Content, row: OwnerRow) -> Vec<StatusEffectId> {
+    let mut applied = Vec::new();
+    for Applies(status) in content.built::<Scripts>().may_do(row).reaching::<Applies>() {
+        if !applied.contains(status) {
+            applied.push(*status);
+        }
+    }
+    applied
+}
+
+/// What a row's scripts may take off someone, as its card says it without running them.
+pub fn cure_lines(content: &Content, row: OwnerRow) -> Vec<String> {
+    let messages = messages::of(content);
+    let words = &messages.status;
+    let may = content.built::<Scripts>().may_do(row);
+    let mut lines = Vec::new();
+    for Cleanses(cured) in may.reaching::<Cleanses>() {
+        let said: Vec<String> = match (cured.effect, cured.types.as_slice(), cured.category) {
+            (Some(status), ..) => vec![words.cures_status(&status.get(content).name)],
+            (None, [], Some(category)) => vec![words.cures(category.named(words))],
+            (None, [], None) => vec![words.cures_all().to_owned()],
+            (None, types, _) => types
+                .iter()
+                .map(|kind| words.cures(&kind.get(content).name))
+                .collect(),
+        };
+        for line in said {
+            if !lines.contains(&line) {
+                lines.push(line);
+            }
+        }
+    }
+    lines
+}
+
+/// The boosts an item's script holds while worn or carried, as its card lists them.
+pub fn boosts_of(content: &Content, item: ItemId) -> Vec<BoostsStat> {
     content
         .built::<Scripts>()
         .may_do(OwnerRow::of_row(item))
         .reaching::<BoostsStat>()
-        .map(|boosts| (boosts.0, boosts.1))
+        .copied()
         .collect()
 }
 
-/// The aspect a boost belongs to, from the row whose script it is in.
-fn source_of(cx: &Compiler) -> Result<AspectSource, ScriptFault> {
-    let expected = "a status effect's, an item's, a mount's or a passive skill's script";
+/// Whose doing what a flow does to `target` is: the npc whose script it is, else the flow's
+/// subject when that is someone else, else whoever put on `target` the status `held` whose
+/// script it is.
+pub fn doer(
+    world: &World,
+    cx: &FlowCx,
+    held: Option<StatusEffectId>,
+    target: Entity,
+) -> Option<Entity> {
+    cx.owner
+        .filter(|owner| world.get::<Npc>(*owner).is_some())
+        .or_else(|| cx.subject.filter(|subject| *subject != target))
+        .or_else(|| super::source(world, target, held?))
+}
+
+/// The status whose script is being compiled, when it is one's.
+pub fn held_status(cx: &Compiler) -> Option<StatusEffectId> {
+    cx.owner_row()
+        .filter(|row| row.kind == STATUS_EFFECT_RUNNER)
+        .map(|row| row.id::<StatusEffectDef>())
+}
+
+/// The aspect a trait belongs to, from the row whose script it is in. A trait lasts as long as
+/// its aspect, so a script that runs on none has nothing to hold it.
+pub fn source_of(cx: &Compiler) -> Result<AspectSource, ScriptFault> {
+    let expected = "a status effect's, an item's, a mount's or a passive skill's script: \
+                    elsewhere, put a status that holds it on the actor with apply_status";
     let Some(row) = cx.owner_row() else {
-        return Err(ScriptFault::new("boost without an aspect", expected));
+        return Err(ScriptFault::new("trait without an aspect", expected));
     };
     match row.kind {
         STATUS_EFFECT_RUNNER => Ok(AspectSource::Status(row.id())),
@@ -209,12 +671,13 @@ fn source_of(cx: &Compiler) -> Result<AspectSource, ScriptFault> {
                 Ok(AspectSource::Skill(skill))
             } else {
                 Err(ScriptFault::new(
-                    "boost in an active skill",
-                    "a passive skill: an active one's script runs on use, with nothing to hold a boost",
+                    "trait in an active skill",
+                    "a passive skill: an active one's script runs on use, with nothing to hold a \
+                     trait. Put a status that holds it on the actor with apply_status",
                 ))
             }
         }
-        _ => Err(ScriptFault::new("boost without an aspect", expected)),
+        _ => Err(ScriptFault::new("trait without an aspect", expected)),
     }
 }
 
@@ -232,15 +695,76 @@ pub struct Applies(pub StatusEffectId);
 
 impl ReachDef for Applies {}
 
-/// A script that may take statuses off someone.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Cleanses;
+/// A script that may take statuses off someone: those the filter means.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cleanses(pub StatusFilter);
 
 impl ReachDef for Cleanses {}
 
-/// A script that may boost a stat, by the amount when the script states it outright.
+/// A script that may hold a resistance on its holder: by the share when the script states it
+/// outright, and only at times when it is held under a test.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct BoostsStat(pub StatKind, pub Option<f32>);
+pub struct Resists {
+    pub damage: Option<DamageTypeId>,
+    pub by: Option<Share>,
+    pub conditional: bool,
+}
+
+impl ReachDef for Resists {}
+
+/// A script that may hold might on its holder: by the share when the script states it outright,
+/// and only at times when it is held under a test.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Empowers {
+    pub damage: Option<DamageTypeId>,
+    pub skill_type: Option<SkillTypeId>,
+    pub by: Option<f32>,
+    pub conditional: bool,
+}
+
+impl ReachDef for Empowers {}
+
+/// A script that may ward its holder against the statuses the filter means.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Wards(pub StatusFilter);
+
+impl ReachDef for Wards {}
+
+/// A script that may hold a ban on its holder.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bans(pub Ban);
+
+impl ReachDef for Bans {}
+
+/// A script that may hold an exemption on its holder.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Exempts(pub Exemption);
+
+impl ReachDef for Exempts {}
+
+/// A script that may hold concealment on its holder.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Conceals;
+
+impl ReachDef for Conceals {}
+
+/// A script that may hold perception on its holder: of the concealed within a distance, or of
+/// all of them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Perceives {
+    pub within: Option<Meters>,
+}
+
+impl ReachDef for Perceives {}
+
+/// A script that may boost a stat: by the amount when the script states it outright, in points
+/// of the stat or as a share of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoostsStat {
+    pub stat: StatKind,
+    pub amount: Option<f32>,
+    pub share: bool,
+}
 
 impl ReachDef for BoostsStat {}
 
@@ -248,5 +772,12 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
     vocabulary
         .effect::<ApplyStatus>("apply_status")
         .effect::<RemoveStatus>("remove_status")
-        .effect::<Boost>("boost");
+        .effect::<Boost>("boost")
+        .effect::<Ward>("ward")
+        .effect::<BanActs>("ban")
+        .effect::<Exempt>("exempt")
+        .effect::<Conceal>("conceal")
+        .effect::<Perceive>("perceive")
+        .effect::<Resist>("resist")
+        .effect::<Empower>("empower");
 }

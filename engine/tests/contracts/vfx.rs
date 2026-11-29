@@ -6,7 +6,11 @@ use engine::core::geometry::{PlacedShape, Shape};
 use engine::core::math::{Offset, Pos, Rgba};
 use engine::core::time::UnixMillis;
 use engine::core::units::{Degrees, Meters, Radians};
-use engine::core::vfx::{ParamValue, PathStop, VfxDef, VfxInstance, VfxParams, VfxPart, VfxSite};
+use engine::core::vfx::sheet::VfxSheet;
+use engine::core::vfx::{
+    ColorFill, ParamValue, PathStop, SiteKind, VfxColor, VfxDef, VfxInstance, VfxParams, VfxPart,
+    VfxSite,
+};
 use engine::systems::actor;
 use engine::systems::area::AreaDef;
 use engine::systems::area::vfx;
@@ -166,6 +170,42 @@ fn a_bolt_flies_to_where_its_skill_is_aimed_and_its_hit_waits_for_it_to_land() {
     assert_eq!(stat::effective(&sim.world, dummy, StatKind::Health), full);
     sim.run(0.4);
     assert!(stat::effective(&sim.world, dummy, StatKind::Health) < full);
+
+    learn(&mut sim, player, "trace");
+    let from = position(&sim.world, player).expect("position");
+    cast(&mut sim, "trace", at);
+    assert!(sim.run_until(10.0, |world| any_shown(world, "streak")));
+    let streak = instances(&mut sim, "streak");
+    assert!(
+        matches!(
+            &streak[0].site,
+            VfxSite::Path(stops) if matches!(
+                stops[..],
+                [PathStop::Point(start), PathStop::Point(end)]
+                    if start.distance_to(at) < 0.01 && end.distance_to(from) < 0.01
+            )
+        ),
+        "a path told where it starts runs between two points: {:?}",
+        streak[0].site
+    );
+}
+
+#[test]
+fn what_a_script_shows_is_stamped_as_far_apart_as_its_waits_set_it_whatever_ticks_ran_it() {
+    let (mut sim, player) = arena();
+    learn(&mut sim, player, "paced");
+    let at = position(&sim.world, player).expect("position");
+
+    cast(&mut sim, "paced", at);
+    assert!(sim.run_until(10.0, |world| any_shown(world, "early")));
+    let early = instances(&mut sim, "early")[0].started;
+    assert!(sim.run_until(10.0, |world| any_shown(world, "late")));
+    let late = instances(&mut sim, "late")[0].started;
+
+    assert!(
+        (349..=351).contains(&(late.0 - early.0)),
+        "350 ms apart, to the millisecond the clock keeps: {early:?} and {late:?}"
+    );
 }
 
 #[test]
@@ -240,6 +280,8 @@ fn arena() -> (Sim, Entity) {
                 "fireball": { "skill": "fireball.skill.json", "at": { "x": 80.0, "y": 0.0 } },
                 "chain": { "skill": "chain.skill.json", "at": { "x": 160.0, "y": 0.0 } },
                 "bolt": { "skill": "bolt.skill.json", "at": { "x": 240.0, "y": 0.0 } },
+                "trace": { "skill": "trace.skill.json", "at": { "x": 320.0, "y": 0.0 } },
+                "paced": { "skill": "paced.skill.json", "at": { "x": 400.0, "y": 0.0 } },
             });
         })
         .row(
@@ -309,6 +351,40 @@ fn arena() -> (Sim, Entity) {
                 "hit": damage_last(),
             }), "fly"),
         )
+        .row(
+            "skill",
+            "trace",
+            area_skill(json!({ "type": "circle", "radius": 1.0 }), "trace_left"),
+        )
+        .script(
+            "trace_left",
+            "skill",
+            area_nodes(json!({
+                "streak": {
+                    "type": "vfx",
+                    "vfx": "streak.vfx.json",
+                    "on": { "type": "position" },
+                    "site": { "type": "path", "from": { "type": "aimed_point" } },
+                },
+            }), "streak"),
+        )
+        .vfx("streak")
+        .row(
+            "skill",
+            "paced",
+            area_skill(json!({ "type": "circle", "radius": 1.0 }), "paced_beats"),
+        )
+        .script(
+            "paced_beats",
+            "skill",
+            area_nodes(json!({
+                "early": { "type": "vfx", "vfx": "early.vfx.json", "on": { "type": "position" }, "next": "pause" },
+                "pause": { "type": "wait", "seconds": 0.35, "at_most": 0.35, "next": "late" },
+                "late": { "type": "vfx", "vfx": "late.vfx.json", "on": { "type": "position" } },
+            }), "early"),
+        )
+        .vfx("early")
+        .vfx("late")
         .asset("icons/skill.png", testkit::png(1, 1))
         .npc("dummy", 100.0, json!([]))
         .vfx("slash_hit")
@@ -443,4 +519,109 @@ fn dummy_toward(sim: &mut Sim, player: Entity, east: f32) -> Entity {
     sim.world.entity_mut(dummy).insert(Attitude::Hostile);
     sim.tick();
     dummy
+}
+
+#[test]
+fn a_vfx_sheet_is_read_against_the_game_it_films() {
+    let white = VfxColor {
+        color: ColorFill::Value(Rgba::WHITE),
+        brightness: 1.0,
+        alpha: 1.0,
+    };
+    let content = Game::new()
+        .area("field", &Map::open(5, 5), json!([]))
+        .vfx("glow")
+        .vfx("spark")
+        .row(
+            "vfx",
+            "sheen",
+            json!({
+                "name": "sheen",
+                "layers": [{
+                    "type": "surface",
+                    "glow": { "keys": [[0.0, white]] },
+                    "run": { "delay": 0.0, "duration": 1.0 },
+                }],
+            }),
+        )
+        .load();
+    let body = json!({ "model": "hero.model.json" });
+    let tile = |label: &str, vfx: &str, on: Value| json!({ "label": label, "vfx": path("vfx", vfx), "on": on });
+    let sheet = json!({
+        "columns": 2,
+        "rows": 2,
+        "tile": { "width": 320, "height": 240 },
+        "tiles": [
+            tile("Held: glow", "glow", json!({ "type": "body", "model": "hero.model.json" })),
+            tile(
+                "Hit: glow",
+                "glow",
+                json!({ "type": "body", "model": "hero.model.json", "dealer": { "model": "hero.model.json", "away": 4.0 } }),
+            ),
+            tile("Prop: sheen", "sheen", json!({ "type": "prop", "prop": "crate.prop.json" })),
+            tile("Ground: glow", "glow", json!({ "type": "ground", "shape": { "type": "circle", "radius": 2.0 } })),
+            tile("Path: glow", "glow", json!({ "type": "path", "dealer": body, "away": 6.0 })),
+            tile("Path: sheen", "sheen", json!({ "type": "path", "dealer": body, "to": body, "away": 6.0 })),
+            tile("Hit: nothing", "nothing", json!({ "type": "body", "model": "hero.model.json" })),
+        ],
+    });
+    let sheet = VfxSheet::read(sheet.to_string().as_bytes()).expect("a sheet");
+
+    let sites: Vec<SiteKind> = sheet.tiles.iter().map(|tile| tile.on.site()).collect();
+    assert_eq!(
+        sites,
+        [
+            SiteKind::Object,
+            SiteKind::Actor,
+            SiteKind::Object,
+            SiteKind::Area,
+            SiteKind::Path,
+            SiteKind::Path,
+            SiteKind::Object,
+        ],
+        "a vfx held on a body or a prop plays as on an object, one dealt as on an actor"
+    );
+    let refused: Vec<String> = sheet
+        .tiles
+        .iter()
+        .filter_map(|tile| tile.play(&content).err())
+        .collect();
+    assert_eq!(
+        refused,
+        [
+            "Path: sheen: sheen.vfx.json cannot play on a path: its surface layer 0 can't",
+            "Hit: nothing: no vfx nothing.vfx.json",
+        ],
+        "a tile is refused by name when its vfx cannot play on what it stands on, or is not the game's"
+    );
+
+    let picked = |names: &[&str]| {
+        let names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+        sheet
+            .picked(&names)
+            .map(|tiles| tiles.into_iter().map(|tile| tile.label).collect::<Vec<_>>())
+    };
+    assert_eq!(
+        picked(&[]).map(|all| all.len()),
+        Ok(7),
+        "no name picks every tile"
+    );
+    assert_eq!(
+        picked(&["Hit:*", "Ground*"]),
+        Ok(vec![
+            "Hit: glow".to_owned(),
+            "Ground: glow".to_owned(),
+            "Hit: nothing".to_owned()
+        ]),
+        "names pick the tiles whose labels match any of them, in the sheet's order"
+    );
+    assert!(
+        picked(&["Miss*"]).is_err(),
+        "names that match no tile film nothing"
+    );
+    assert_eq!(
+        sheet.unshown(&content),
+        [path("vfx", "spark")],
+        "the vfx of the game that no tile shows are named"
+    );
 }

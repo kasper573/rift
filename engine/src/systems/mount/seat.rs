@@ -3,14 +3,14 @@
 use bevy_ecs::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use super::{BarredAct, RiderAct, Riding, Travels};
+use super::{BarredAct, Travels};
 use crate::core::content::Content;
 use crate::core::math::Pos;
 use crate::core::math::PosSchema;
 use crate::core::text::LineText;
 use crate::core::units::Meters;
-use crate::systems::messages;
 use crate::systems::player::{self, RequestNeeds};
+use crate::systems::status::{AspectSource, Attempt, traits};
 use schemars::JsonSchema;
 
 /// What a player asks of the mount they ride.
@@ -33,43 +33,37 @@ pub fn requests(world: &mut World) {
     );
 }
 
-/// Lets `rider` do `act` from where they sit: at once from a seat that lets them or on foot, and
-/// from one that does not as their mount has it, stepping off first where they can stand or
-/// refused in the game's words.
-pub fn act(world: &mut World, rider: Entity, act: RiderAct) -> Result<(), LineText> {
-    if let Some(refusal) = barred(world, rider, act) {
-        return Err(refusal);
+/// Lets `actor` do what they attempt: at once when nothing they hold bars it, and refused in the
+/// game's words when something does. What only the seat of their mount bars is as the mount has
+/// it: they step off first where they can stand, or are refused.
+pub fn act(world: &mut World, actor: Entity, attempt: Attempt) -> Result<(), LineText> {
+    match barred(world, actor, attempt) {
+        Some(refusal) => Err(refusal),
+        None => match traits::barring(world, actor, attempt) {
+            Some(_) => super::step_off(world, actor, None),
+            None => Ok(()),
+        },
     }
-    if lets(world, rider, act) {
-        return Ok(());
-    }
-    super::step_off(world, rider, None)
 }
 
-/// What the seat `rider` holds has against them doing `act` from it, in the game's words:
-/// nothing on foot, from a seat that lets them, or on a mount that has them step off for it and
-/// walks the ground they would stand on. One that flies or floats refuses in its place.
-pub fn barred(world: &World, rider: Entity, act: RiderAct) -> Option<LineText> {
-    if lets(world, rider, act) {
+/// What `actor` holds against what they attempt, in the game's words: nothing when no ban stops
+/// it, or when only the seat of a mount does that has them step off for it and walks the ground
+/// they would stand on. One that flies or floats refuses in its place.
+pub fn barred(world: &World, actor: Entity, attempt: Attempt) -> Option<LineText> {
+    let steps_off = match traits::barring(world, actor, attempt)? {
+        AspectSource::Mount(mount) => {
+            let def = mount.get(world.resource::<Content>());
+            def.barred == BarredAct::StepOff && matches!(def.travels, Travels::Riding)
+        }
+        AspectSource::Status(_) | AspectSource::Item(_) | AspectSource::Skill(_) => false,
+    };
+    if steps_off {
         return None;
     }
-    let def = world
-        .get::<Riding>(rider)?
-        .mount
-        .get(world.resource::<Content>());
-    let steps_off = match def.barred {
-        BarredAct::StepOff => matches!(def.travels, Travels::Riding),
-        BarredAct::Refuse => false,
-    };
-    let words = &messages::of(world.resource::<Content>()).mount;
-    (!steps_off).then(|| words.not_from_mount(&def.name).into())
+    traits::refused(world, actor, attempt)
 }
 
-/// Whether `rider` may do `act` where they are with no more ado: on foot, or from a seat that
-/// lets them.
-pub fn lets(world: &World, rider: Entity, act: RiderAct) -> bool {
-    world.get::<Riding>(rider).is_none_or(|riding| {
-        let def = riding.mount.get(world.resource::<Content>());
-        def.rider.may.contains(&act)
-    })
+/// Whether `actor` may do what they attempt with no more ado: nothing they hold bars it.
+pub fn lets(world: &World, actor: Entity, attempt: Attempt) -> bool {
+    traits::barring(world, actor, attempt).is_none()
 }

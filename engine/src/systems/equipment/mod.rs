@@ -15,6 +15,7 @@ use crate::systems::actor::held::{self, Held};
 use crate::systems::actor::skeleton::EquipmentSlot;
 use crate::systems::actor::stance::HandIndex;
 use crate::systems::actor::{ActorModel, appearance};
+use crate::systems::combat::damage_type::DamageTypeId;
 use crate::systems::item::{self, Inventory, ItemId, ItemKind, ItemStack, Wear};
 use crate::systems::mention::Mention;
 use crate::systems::messages::{self, messages};
@@ -515,6 +516,21 @@ pub fn worn_slots(equipment: &Equipment) -> impl Iterator<Item = (&EquipmentSlot
         .filter_map(|(place, item)| match place {
             EquipmentPlace::Slot(slot) => Some((slot, item)),
             EquipmentPlace::Hand(_) | EquipmentPlace::Tool => None,
+        })
+}
+
+/// The damage type of the weapon `actor` holds: of the first hand, main hand first, whose item
+/// names one.
+pub fn weapon_damage(world: &World, actor: Entity) -> Option<DamageTypeId> {
+    let content = world.resource::<Content>();
+    hands(world.get::<Equipment>(actor)?)
+        .into_values()
+        .find_map(|item| match &item.get(content).kind {
+            ItemKind::Equipment {
+                wear: Wear::Held { damage, .. },
+                ..
+            } => *damage,
+            _ => None,
         })
 }
 

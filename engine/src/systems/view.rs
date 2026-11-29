@@ -1,12 +1,17 @@
 use bevy::prelude::*;
+use bevy_egui::EguiPrimaryContextPass;
+use ui::egui;
 
 use crate::core::audio::playback::Listener;
+use crate::core::gui::{self, Band};
 use crate::core::interpolate::{Jumps, RenderValueSystems};
 use crate::core::math::Pos;
-use crate::core::render::{CameraRig, CameraRigSystems, GroundHeights};
-use crate::core::units::{Meters, Seconds};
+use crate::core::render::camera::ground_pos;
+use crate::core::render::{CameraPreferences, CameraRig, CameraRigSystems, GroundHeights};
+use crate::core::units::{MeterPos, Meters, Seconds};
 use crate::systems::actor::Aloft;
 use crate::systems::area::{AreaId, AreaTag};
+use crate::systems::movement::displace::Displacement;
 use crate::systems::movement::{Position, RenderPosition};
 use crate::systems::player::session::MyCharacter;
 use crate::systems::screen::ClientScreen;
@@ -16,19 +21,31 @@ use crate::systems::screen::ClientScreen;
 const CAMERA_HALF_LIFE: Seconds = Seconds(0.09);
 /// How high above the player's feet the camera looks: about the chest of a standing character.
 const FOCUS_HEIGHT: Meters = Meters(1.0);
+/// How long the view takes to clear after a cut that stands in for a sweep.
+const FADE: Seconds = Seconds(0.3);
+/// The shortest cut a fade covers: one shorter moves the view too little to need hiding.
+const FADE_FROM: Meters = Meters(1.0);
 
 pub struct CameraFollowPlugin;
 
 impl Plugin for CameraFollowPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<FollowCenter>().add_systems(
-            Update,
-            track_player
-                .after(RenderValueSystems)
-                .in_set(CameraRigSystems)
-                .run_if(in_state(ClientScreen::Area))
-                .run_if(resource_exists::<CameraRig>),
-        );
+        app.init_resource::<FollowCenter>()
+            .init_resource::<ViewFade>()
+            .add_systems(
+                Update,
+                track_player
+                    .after(RenderValueSystems)
+                    .in_set(CameraRigSystems)
+                    .run_if(in_state(ClientScreen::Area))
+                    .run_if(resource_exists::<CameraRig>),
+            )
+            .add_systems(
+                EguiPrimaryContextPass,
+                clear_view
+                    .in_set(Band::World)
+                    .run_if(in_state(ClientScreen::Area)),
+            );
     }
 }
 
@@ -36,7 +53,19 @@ impl Plugin for CameraFollowPlugin {
 /// high the player's feet stand there, eased together, so a player put somewhere higher or lower,
 /// as onto a boat, is followed there as smoothly as along the ground.
 #[derive(Resource, Default)]
-struct FollowCenter(Option<(Followed, Pos<Meters>, Meters)>);
+struct FollowCenter(Option<Follow>);
+
+#[derive(Clone, Copy)]
+struct Follow {
+    followed: Followed,
+    at: Pos<Meters>,
+    feet: Meters,
+    /// The count of times the player was put close by, as it stood when last looked at.
+    hops: Jumps,
+    /// Whether a leap was taking the player when last looked at, for a player who likes less
+    /// motion.
+    leaping: bool,
+}
 
 /// Who the camera follows, where: the camera glides after them only while this stays the same, and
 /// cuts to them when it changes, as they jump, cross into another area, or someone else is followed.
@@ -47,42 +76,95 @@ struct Followed {
     jumps: Jumps,
 }
 
-fn track_player(
-    time: Res<Time>,
-    viewpoint: Res<MyCharacter>,
-    characters: Query<(&RenderPosition, &Position, &AreaTag, Option<&Aloft>)>,
-    ground: Option<Res<GroundHeights>>,
-    mut rig: ResMut<CameraRig>,
-    mut listener: ResMut<Listener>,
-    mut follow: ResMut<FollowCenter>,
-) {
-    let Some(seen) = viewpoint.0 else {
+/// How much longer the view stays covered after a cut, for a player who likes less motion.
+#[derive(Resource, Default)]
+struct ViewFade(Seconds);
+
+fn track_player(world: &mut World) {
+    let Some(seen) = world.resource::<MyCharacter>().0 else {
         return;
     };
-    let Ok((render, server, tag, aloft)) = characters.get(seen) else {
+    let Ok(character) = world.get_entity(seen) else {
         return;
     };
-    let at = render.0;
-    listener.0 = Some(at);
+    let (Some(render), Some(server), Some(tag)) = (
+        character.get::<RenderPosition>(),
+        character.get::<Position>(),
+        character.get::<AreaTag>(),
+    ) else {
+        return;
+    };
+    let (shown, hops) = (render.0, server.hops);
     let followed = Followed {
         entity: seen,
         area: tag.area,
         jumps: server.jumps,
     };
-    let feet = aloft.map_or_else(
-        || ground.map_or(Meters(0.0), |ground| ground.height_at(at)),
-        |aloft| aloft.0,
-    );
-    let (center, underfoot) = match follow.0 {
-        Some((before, prev, prev_feet)) if before == followed => {
-            let caught = 1.0 - 0.5_f32.powf(time.delta_secs() / CAMERA_HALF_LIFE.0);
+    let still = world.resource::<CameraPreferences>().steady;
+    let leap = character
+        .get::<Displacement>()
+        .filter(|taken| still && taken.height.0 > 0.0);
+    let (at, feet) = match (leap, character.get::<Aloft>()) {
+        (Some(leap), _) => (ground_pos(leap.to), Meters(leap.to.y)),
+        (None, Some(aloft)) => (shown, aloft.0),
+        (None, None) => {
+            let ground = world.get_resource::<GroundHeights>();
             (
-                prev.lerp(at, caught),
-                Meters(prev_feet.0 + (feet.0 - prev_feet.0) * caught),
+                shown,
+                ground.map_or(Meters(0.0), |ground| ground.height_at(shown)),
             )
+        }
+    };
+    let leaping = leap.is_some();
+    let caught = 1.0 - 0.5_f32.powf(world.resource::<Time>().delta_secs() / CAMERA_HALF_LIFE.0);
+    let mut cut = None;
+    let (at, feet) = match world.resource::<FollowCenter>().0 {
+        Some(was) if was.followed == followed => {
+            let put = was.hops != hops || (leaping && !was.leaping);
+            if still && put {
+                cut = Some(was.at.distance(at));
+                (at, feet)
+            } else {
+                (
+                    was.at.lerp(at, caught),
+                    Meters(was.feet.0 + (feet.0 - was.feet.0) * caught),
+                )
+            }
         }
         _ => (at, feet),
     };
-    follow.0 = Some((followed, center, underfoot));
-    rig.look_at(center, underfoot + FOCUS_HEIGHT);
+    if cut.is_some_and(|across| across.0 >= FADE_FROM.0) {
+        world.resource_mut::<ViewFade>().0 = FADE;
+    }
+    world.resource_mut::<Listener>().0 = Some(shown);
+    world.resource_mut::<FollowCenter>().0 = Some(Follow {
+        followed,
+        at,
+        feet,
+        hops,
+        leaping,
+    });
+    world
+        .resource_mut::<CameraRig>()
+        .look_at(at, feet + FOCUS_HEIGHT);
+}
+
+/// Covers the world for as long as a cut is still clearing, darkest at the cut.
+fn clear_view(world: &mut World) {
+    let dt = Seconds(world.resource::<Time>().delta_secs());
+    let mut fade = world.resource_mut::<ViewFade>();
+    if fade.0.0 <= 0.0 {
+        return;
+    }
+    let covered = (fade.0.0 / FADE.0).clamp(0.0, 1.0);
+    fade.0 = Seconds((fade.0.0 - dt.0).max(0.0));
+    let Some(gui) = gui::context(world) else {
+        return;
+    };
+    gui::world_area(world, "view fade")
+        .fixed_pos(egui::Pos2::ZERO)
+        .show(&gui, |ui| {
+            let cover = egui::Color32::from_black_alpha((covered * 255.0) as u8);
+            ui.painter().rect_filled(gui.content_rect(), 0.0, cover);
+        });
 }

@@ -8,6 +8,7 @@ use engine::core::units::{MeterPos, Meters, Seconds};
 use engine::systems::area::AreaDef;
 use engine::systems::area::Place;
 use engine::systems::chat::ChatChannel;
+use engine::systems::combat::Blow;
 use engine::systems::npc::{self, NpcDef};
 use engine::systems::player::snapshot::{CharacterSnapshot, JoinAs, JoinOrigin};
 use engine::systems::player::{self, AreaDrawn};
@@ -43,7 +44,7 @@ fn a_command_cools_down_for_its_sender_once_it_runs_and_not_when_it_is_refused()
     movement::relocate(&mut sim.world, me, AFIELD);
     let (dummy, camp_area) = (sim.id::<NpcDef>("dummy"), sim.id::<AreaDef>("camp"));
     let dummy = npc::spawn(&mut sim.world, dummy, Pos::new(9.0, 8.0), camp_area, None);
-    combat::inflict(&mut sim.world, me, Some(dummy), 1.0);
+    combat::strike(&mut sim.world, Blow::plain(me, Some(dummy), 1.0));
     send(&mut sim, "/rest");
     assert_eq!(
         replies(&mut sim).last(),

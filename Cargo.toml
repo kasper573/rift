@@ -82,6 +82,7 @@ minisign-verify = "0.3"
 minisign = "0.10"
 self-replace = "1.5"
 walkdir = "2"
+glob = "0.3"
 image = { version = "0.25", default-features = false, features = ["png"] }
 webp = { version = "0.3", default-features = false }
 contour = "0.13"

@@ -17,11 +17,12 @@ use crate::core::card::CardStyleDef;
 use crate::core::content::Content;
 use crate::core::gui::{self, Band, ImageSource};
 use crate::core::math::ColorGradient;
-use crate::core::script::{Expr, condition};
+use crate::core::script::{Expr, OwnerRow, condition};
 use crate::core::stage::card::HungCardLamp;
 use crate::core::text::LineText;
 use crate::core::text::{self, StyledLine, TextLook};
 use crate::systems::chat::ChatEmbed;
+use crate::systems::combat;
 use crate::systems::hud::{self, Carried, WindowKey};
 use crate::systems::input::map::{self, InputAction};
 use crate::systems::item::ItemMessages;
@@ -35,8 +36,9 @@ use crate::systems::requirement;
 use crate::systems::screen::ClientScreen;
 use crate::systems::settings::Placed;
 use crate::systems::skill::{self, SkillDef, SkillId};
-use crate::systems::stat::StatKind;
 use crate::systems::status;
+use crate::systems::status::effects::BoostsStat;
+use crate::systems::status::traits;
 use crate::systems::terminal::chat;
 use crate::systems::{GameSettings, messages};
 
@@ -573,11 +575,38 @@ fn facts(
 ) {
     let boosts = status::boosts_of(content, item);
     let messages = messages::of(content);
+    let row = OwnerRow::of_row(item);
+    let does = |ui: &mut Ui, row: OwnerRow| {
+        let applies = status::effects::applied_by(content, row);
+        let applies = (!applies.is_empty()).then(|| {
+            let named = applies
+                .iter()
+                .map(|status| status.get(content).name.clone());
+            messages
+                .combat
+                .applies(messages.interface.listed_words(named.collect()))
+        });
+        let lines = combat::effects::dealt_lines(content, row, None)
+            .into_iter()
+            .chain(applies)
+            .chain(status::effects::cure_lines(content, row));
+        for said in lines {
+            card::fact(ui, &said);
+        }
+    };
     match &def.kind {
         ItemKind::Equipment { wear, requires, .. } => {
             card::fact(ui, &worn_as(wear, &messages.item));
-            for boost in &boosts {
-                card::fact(ui, &boost_fact(*boost, false, messages));
+            if let Wear::Held {
+                damage: Some(damage),
+                ..
+            } = wear
+            {
+                let deals = messages.combat.weapon_deals(&damage.get(content).name);
+                card::fact(ui, &deals);
+            }
+            for held in traits::lines(content, row) {
+                card::fact(ui, &held.plain_words(content));
             }
             if let Some(requirement) = requires {
                 let requires =
@@ -587,10 +616,11 @@ fn facts(
                 line(ui, Some(requirement), &requires);
             }
         }
-        ItemKind::Usable { casts: None } => {}
+        ItemKind::Usable { casts: None } => does(ui, row),
         ItemKind::Usable { casts: Some(skill) } => {
             let casts = messages.item.casts(Mention::Skill(*skill).span(content));
             line(ui, None, &casts);
+            does(ui, OwnerRow::of_row(*skill));
         }
         ItemKind::Resource => {
             for boost in &boosts {
@@ -608,17 +638,15 @@ fn facts(
     }
 }
 
-fn boost_fact(
-    (stat, by): (StatKind, Option<f32>),
-    carried: bool,
-    messages: &messages::Messages,
-) -> String {
-    let stat = stat.named(&messages.stat);
+fn boost_fact(boost: BoostsStat, carried: bool, messages: &messages::Messages) -> String {
+    if !carried {
+        return traits::boost_line(messages, boost);
+    }
+    let stat = boost.stat.named(&messages.stat);
     let item = &messages.item;
-    match (by, carried) {
-        (Some(by), false) => item.boost_by(by.abs(), Direction::of(by), stat),
-        (None, false) => item.boosts(stat),
-        (Some(by), true) => item.carried_boost_by(by.abs(), Direction::of(by), stat),
-        (None, true) => item.carried_boosts(stat),
+    match (boost.amount, boost.share) {
+        (Some(share), true) => item.carried_boost_share(Direction::of(share), share.abs(), stat),
+        (Some(by), false) => item.carried_boost_by(by.abs(), Direction::of(by), stat),
+        (None, _) => item.carried_boosts(stat),
     }
 }

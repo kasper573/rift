@@ -334,7 +334,7 @@ fn what_runs_on_the_clock_ran_while_a_saved_character_was_away_and_its_effects_w
                     every: Seconds(2.0),
                     next_in: Seconds(1.0),
                 }],
-                boosts: Vec::new(),
+                traits: Vec::new(),
             }),
         }]
         .into(),
@@ -559,7 +559,6 @@ fn returning_to(area: &str) -> Sim {
                 "beat": { "type": "items", "give": [{ "item": "beat.item.json" }] },
             }),
         )
-        .shader("status_pop")
         .load();
     let mut sim = Sim::new(content);
     sim.serve(area)

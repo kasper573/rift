@@ -4,6 +4,7 @@ use engine::core::math::Pos;
 use engine::core::units::{MeterPos, Meters, Seconds};
 use engine::systems::area::Place;
 use engine::systems::area::{self, AreaDef};
+use engine::systems::combat::Blow;
 use engine::systems::item::{Inventory, ItemDef, ItemStack};
 use engine::systems::mail::InboxView;
 use engine::systems::mount::{self, MountDef};
@@ -188,7 +189,10 @@ fn a_trade_ends_for_both_when_either_cancels_or_can_no_longer_trade() {
             &["The trade with Wren ended: Hale fell."],
             |host| {
                 let hale = host.character(2);
-                combat::inflict(&mut host.server.village.world, hale, None, 1_000_000.0);
+                combat::strike(
+                    &mut host.server.village.world,
+                    Blow::plain(hale, None, 1_000_000.0),
+                );
             },
         ),
         (

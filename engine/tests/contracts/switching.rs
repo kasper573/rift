@@ -1,7 +1,9 @@
 use bevy::prelude::*;
 use engine::core::math::Pos;
 use engine::core::render::Look;
+use engine::core::time::UnixMillis;
 use engine::core::units::{Meters, Seconds};
+use engine::core::vfx::{VfxId, VfxInstance, VfxParams, VfxPart, VfxSite};
 use engine::systems::identity::{self, ClientIdentityPlugin, Lingering, Names};
 use engine::systems::movement::{Position, RenderPosition};
 use engine::systems::player::session::{self, ClientSessionPlugin, MyClient};
@@ -75,6 +77,7 @@ fn what_comes_back_under_its_name_while_the_client_switches_worlds_keeps_its_dep
 /// An area's world names its entities from its own pool, so the character a player arrives as
 /// is no entity of the world they left. What stood for them there fades where it stood, and
 /// is no longer theirs. Once it has faded it is gone, on a client that draws nothing as well.
+/// A vfx never fades so: it is gone when its server ends it.
 #[test]
 fn the_character_a_world_replicates_is_the_clients_own_while_the_one_it_left_fades() {
     let mut app = App::new();
@@ -97,6 +100,23 @@ fn the_character_a_world_replicates_is_the_clients_own_while_the_one_it_left_fad
     assert_eq!(session::me(app.world()), Some(hero));
 
     let world = app.world_mut();
+    let stars = world
+        .spawn((
+            left.give(),
+            Position::at(Pos::new(1.0, 2.0)),
+            VfxInstance {
+                vfx: VfxId::new(0),
+                site: VfxSite::Actor(hero),
+                part: VfxPart::Whole,
+                params: VfxParams::default(),
+                dealer: None,
+                heading: None,
+                started: UnixMillis(0),
+                until: None,
+            },
+        ))
+        .id();
+    vanish(world, stars);
     vanish(world, hero);
     let arrived = world
         .spawn((
@@ -112,7 +132,7 @@ fn the_character_a_world_replicates_is_the_clients_own_while_the_one_it_left_fad
     assert_eq!(
         shown(app.world_mut()),
         1,
-        "what was left behind is still fading where it stood"
+        "what was left behind is still fading where it stood, and the vfx on it is gone"
     );
     app.world_mut()
         .resource_mut::<Time<Virtual>>()

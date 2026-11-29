@@ -11,7 +11,7 @@ use crate::systems::actor::Hurt;
 use crate::systems::area::vfx::play_fixture;
 use crate::systems::notification;
 use crate::systems::notification::pop::PopShader;
-use crate::systems::status::boost::Boosts;
+use crate::systems::status::Traits;
 
 /// The vfx every game provides, played on an actor where a heal lands. Where damage lands, the
 /// blow's own vfx shows it and the actor flinches.
@@ -80,8 +80,6 @@ pub fn apply_damage(world: &mut World, entity: Entity, amount: f32) {
     if amount > 0.0 {
         let blows = world.get::<Hurt>(entity).map_or(0, |hurt| hurt.0);
         world.entity_mut(entity).insert(Hurt(blows + 1));
-        let shown = whole(amount).to_string();
-        notification::pop_as(world, entity, shown, PopShader::DamagePop);
     }
 }
 
@@ -129,7 +127,7 @@ pub fn revive(world: &mut World, entity: Entity) {
 
 /// Holds every actor's health and mana within their maximums: found on every core among the
 /// actors whose share of either could have risen past it, written in the order the actors were
-/// found. A vital passes its maximum when it changes or when a boost comes or goes; what else
+/// found. A vital passes its maximum when it changes or when a trait comes or goes; what else
 /// feeds the maximum only ever raises it.
 #[derive(Default)]
 pub struct SettleVitals {
@@ -138,7 +136,7 @@ pub struct SettleVitals {
 }
 
 /// Actors whose health or mana, or the maximum of either, may have changed.
-type MaximumMoved = Or<(Changed<Stats>, Changed<Boosts>)>;
+type MaximumMoved = Or<(Changed<Stats>, Changed<Traits>)>;
 
 impl Planner for SettleVitals {
     fn prepare(&mut self, world: &mut World) {
@@ -188,6 +186,7 @@ fn set(world: &mut World, entity: Entity, vital: Vital, f: impl Fn(f32, f32) -> 
 }
 
 /// An amount as players read it: whole, and never a zero for something that landed.
-fn whole(amount: f32) -> u32 {
+/// A change of health as a number says it: whole, and never as none of it.
+pub fn whole(amount: f32) -> u32 {
     amount.round().max(1.0) as u32
 }

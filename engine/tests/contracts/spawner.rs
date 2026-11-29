@@ -4,6 +4,7 @@ use bevy_ecs::query::Allow;
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::time::{DayClock, TimeCourse};
 use engine::core::units::{HourOfDay, Meters};
+use engine::systems::combat::Blow;
 use engine::systems::movement::{self, position};
 use engine::systems::npc::{self, Npc, NpcDef};
 use engine::systems::spawner::{self, Spawned};
@@ -111,7 +112,7 @@ fn a_spawner_turns_with_the_sky_from_one_share_to_the_next_over_its_wait_but_for
             .collect()
     };
     let fighting = boars(&mut sim)[0];
-    combat::inflict(&mut sim.world, fighting, Some(player), 1.0);
+    combat::strike(&mut sim.world, Blow::plain(fighting, Some(player), 1.0));
 
     hold(&mut sim, MIDNIGHT);
     sim.run(0.5);

@@ -315,7 +315,6 @@ fn moor() -> Sim {
                 "out": { "type": "remove_status", "effect": path("status_effect", "burning") },
             }),
         )
-        .shader("status_pop")
         .sfx("ui_refuse")
         .default_card_style()
         .load();

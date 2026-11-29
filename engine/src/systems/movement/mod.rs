@@ -1,6 +1,8 @@
 mod berth;
+pub mod displace;
 mod navmesh;
 mod predict;
+pub mod query;
 mod spots;
 
 pub use berth::{
@@ -21,7 +23,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::chunk::{Chunk, InChunk};
 use crate::core::content::{Content, RowCheck};
-use crate::core::interpolate::{Interpolate, InterpolatePlugin, Jumps, RenderValueSystems};
+use crate::core::interpolate::{
+    Interpolate, InterpolatePlugin, Jumps, PlaybackSystems, RenderValueSystems,
+};
 use crate::core::math::PosSchema;
 use crate::core::math::{Offset, Pos};
 use crate::core::par;
@@ -33,12 +37,14 @@ use crate::systems::area::HeldMesh;
 use crate::systems::mount::{self, Travels};
 use crate::systems::player::{conn_player, may_command};
 use crate::systems::stat::{self, StatKind};
-use crate::systems::{GameSettings, area, drain_requests, reach};
+use crate::systems::status::{Attempt, traits};
+use crate::systems::{GameSettings, area, drain_requests, notification, reach};
 
 pub fn register(app: &mut App) {
     use bevy_replication::{AppMessageExt, AppReplicationExt};
 
     app.replicate::<Position>()
+        .replicate::<displace::Displacement>()
         .replicate_private_while::<MoveTarget, HeardMove>()
         .replicate_private::<HeardMove>()
         .add_client_message::<MoveRequest>();
@@ -91,6 +97,11 @@ pub struct MoveSeq(pub u32);
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 pub struct HeardMove(pub MoveSeq);
 
+pub fn scripting(vocabulary: &mut crate::core::script::Vocabulary) {
+    displace::scripting(vocabulary);
+    query::scripting(vocabulary);
+}
+
 pub fn position(world: &World, entity: Entity) -> Option<Pos<Meters>> {
     world.get::<Position>(entity).map(|p| p.pos)
 }
@@ -113,7 +124,13 @@ pub struct MovementRenderPlugin;
 impl Plugin for MovementRenderPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(InterpolatePlugin::<RenderPosition>::default())
-            .add_systems(Update, walk_ahead.in_set(RenderValueSystems));
+            .add_systems(
+                Update,
+                (walk_ahead, displace::draw)
+                    .chain()
+                    .in_set(RenderValueSystems)
+                    .after(PlaybackSystems),
+            );
     }
 }
 
@@ -253,7 +270,11 @@ pub fn move_request(world: &mut World) {
         if let Some(mut heard) = world.get_mut::<HeardMove>(player) {
             heard.0 = heard.0.max(request.message.seq);
         }
-        if !may_command(world, player) {
+        if !may_command(world, player) || world.get::<displace::Displacement>(player).is_some() {
+            continue;
+        }
+        if let Some(refusal) = traits::refused(world, player, Attempt::Move) {
+            notification::error(world, player, refusal);
             continue;
         }
         reach::drop_intent(world, player);
@@ -422,7 +443,10 @@ enum MoverStep {
 }
 
 fn stride(world: &World, id: Entity, dt: Seconds) -> MoverStep {
-    if stat::is_dead(world, id) {
+    if stat::is_dead(world, id)
+        || world.get::<displace::Displacement>(id).is_some()
+        || traits::barring(world, id, Attempt::Move).is_some()
+    {
         return MoverStep::Halt;
     }
     let (Some(goal), Some(mut at)) = (

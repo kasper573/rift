@@ -1,0 +1,285 @@
+//! The points a script works out where to take an actor, and whether one end sees another.
+
+use bevy_ecs::world::World;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::displace::clear_between;
+use super::{mesh_of, position};
+use crate::core::content::Content;
+use crate::core::math::{Offset, Pos};
+use crate::core::script::{
+    Compiler, Eval, Expr, QueryDef, ScriptFault, Value, ValueType, Vocabulary,
+};
+use crate::core::text::LineText;
+use crate::core::units::{Degrees, MeterPos, Meters};
+use crate::systems::actor::{Actor, Hitbox};
+use crate::systems::aim::actor;
+use crate::systems::area;
+use crate::systems::requirement::Describers;
+
+/// Where an actor stands.
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PositionOf {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = {"type": "subject"}))]
+    pub of: Option<Box<Expr>>,
+}
+
+/// The point `by` metres from `from` in the direction of `toward`: past `toward` when that is
+/// nearer, and away from it when `by` is negative. Each is an actor or a point.
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OffsetPoint {
+    pub from: Box<Expr>,
+    pub toward: Box<Expr>,
+    pub by: Box<Expr>,
+}
+
+/// The point `by` metres ahead of where an actor faces, the way it faces turned by `turned`:
+/// behind it when `by` is negative.
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PointAhead {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = {"type": "subject"}))]
+    pub of: Option<Box<Expr>>,
+    pub by: Box<Expr>,
+    #[serde(default, skip_serializing_if = "Degrees::is_zero")]
+    pub turned: Degrees,
+}
+
+/// The nearest ground to `point` that an actor could stand on: on what it moves over, where it
+/// can walk to from where it stands.
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WalkablePoint {
+    pub point: Box<Expr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = {"type": "subject"}))]
+    pub of: Option<Box<Expr>>,
+}
+
+/// Whether the line of sight between two ends is clear: nothing as tall as the line stands under
+/// it. An actor's end is the top of its head, a point's the ground there.
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClearLine {
+    pub from: Box<Expr>,
+    pub to: Box<Expr>,
+}
+
+pub fn scripting(vocabulary: &mut Vocabulary) {
+    vocabulary
+        .query::<PositionOf>("position")
+        .query::<OffsetPoint>("offset")
+        .query::<PointAhead>("ahead_of")
+        .query::<WalkablePoint>("walkable")
+        .query::<ClearLine>("clear_line");
+    vocabulary
+        .extension::<Describers>()
+        .alone::<PositionOf>(|_, d| LineText::plain(d.words().position()))
+        .alone::<OffsetPoint>(|_, d| LineText::plain(d.words().offset()))
+        .alone::<PointAhead>(|_, d| LineText::plain(d.words().ahead_of()))
+        .alone::<WalkablePoint>(|_, d| LineText::plain(d.words().walkable()))
+        .alone::<ClearLine>(|_, d| LineText::plain(d.words().clear_line()));
+}
+
+/// Compiles what `name` gives as a place: an actor, the first of several, a point, or the point
+/// an area is laid at.
+pub(super) fn place<'c>(
+    cx: &mut Compiler<'c>,
+    name: &str,
+    expr: &'c Expr,
+) -> Result<Eval, ScriptFault> {
+    let (eval, ty) = cx.typed(expr)?;
+    match ty {
+        ValueType::Actor | ValueType::Actors | ValueType::Point | ValueType::Area => Ok(eval),
+        other => Err(ScriptFault::new(
+            "wrong type",
+            format!("{name} is {}, not an actor or a point", other.name()),
+        )),
+    }
+}
+
+/// Where the place `value` names is on the ground.
+pub(super) fn placed(world: &World, value: &Value) -> Option<Pos<Meters>> {
+    value.as_point().or_else(|| {
+        value
+            .as_actors()
+            .first()
+            .and_then(|actor| position(world, *actor))
+    })
+}
+
+impl QueryDef for PositionOf {
+    fn static_type(&self) -> Option<ValueType> {
+        Some(ValueType::Point)
+    }
+
+    fn reads_subject(&self) -> bool {
+        self.of.is_none()
+    }
+
+    fn is_shared(&self) -> bool {
+        false
+    }
+
+    fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<Eval, ScriptFault> {
+        let of = match &self.of {
+            Some(of) => place(cx, "of", of)?,
+            None => cx.actor(None)?,
+        };
+        Ok(Box::new(move |world, cx| {
+            Value::Point(placed(world, &of(world, cx)))
+        }))
+    }
+}
+
+impl QueryDef for OffsetPoint {
+    fn static_type(&self) -> Option<ValueType> {
+        Some(ValueType::Point)
+    }
+
+    fn reads_subject(&self) -> bool {
+        false
+    }
+
+    fn is_shared(&self) -> bool {
+        false
+    }
+
+    fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<Eval, ScriptFault> {
+        let from = place(cx, "from", &self.from)?;
+        let toward = place(cx, "toward", &self.toward)?;
+        let by = cx.expr(&self.by, ValueType::Number)?;
+        Ok(Box::new(move |world, cx| {
+            let ends = placed(world, &from(world, cx)).zip(placed(world, &toward(world, cx)));
+            let by = Meters(by(world, cx).as_num() as f32);
+            Value::Point(ends.map(|(from, toward)| {
+                if from.distance(toward) == Meters(0.0) {
+                    from
+                } else {
+                    from.toward(toward, by)
+                }
+            }))
+        }))
+    }
+}
+
+impl QueryDef for PointAhead {
+    fn static_type(&self) -> Option<ValueType> {
+        Some(ValueType::Point)
+    }
+
+    fn reads_subject(&self) -> bool {
+        self.of.is_none()
+    }
+
+    fn is_shared(&self) -> bool {
+        false
+    }
+
+    fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<Eval, ScriptFault> {
+        let of = first(cx, "of", self.of.as_deref())?;
+        let by = cx.expr(&self.by, ValueType::Number)?;
+        let turned = self.turned.radians();
+        Ok(Box::new(move |world, cx| {
+            let by = by(world, cx).as_num() as f32;
+            Value::Point(of(world, cx).as_actors().first().and_then(|&who| {
+                let facing = world.get::<Actor>(who)?.facing.0 + turned.0;
+                let ahead = Offset::new(facing.cos(), facing.sin()) * by;
+                Some(position(world, who)? + ahead)
+            }))
+        }))
+    }
+}
+
+impl QueryDef for WalkablePoint {
+    fn static_type(&self) -> Option<ValueType> {
+        Some(ValueType::Point)
+    }
+
+    fn reads_subject(&self) -> bool {
+        self.of.is_none()
+    }
+
+    fn is_shared(&self) -> bool {
+        false
+    }
+
+    fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<Eval, ScriptFault> {
+        let point = place(cx, "point", &self.point)?;
+        let of = cx.actor(self.of.as_deref())?;
+        Ok(Box::new(move |world, cx| {
+            let content = world.resource::<Content>();
+            Value::Point(actor(world, cx, &of).and_then(|who| {
+                let at = placed(world, &point(world, cx))?;
+                let mesh = mesh_of(content, world, who)?;
+                let island = mesh.island(position(world, who)?);
+                let step = Meters(area::of_in(content, world, who)?.bodies.radius.0 * 2.0);
+                mesh.nearest_where(at, step, |spot| mesh.island(spot) == island)
+            }))
+        }))
+    }
+}
+
+impl QueryDef for ClearLine {
+    fn static_type(&self) -> Option<ValueType> {
+        Some(ValueType::Boolean)
+    }
+
+    fn reads_subject(&self) -> bool {
+        false
+    }
+
+    fn is_shared(&self) -> bool {
+        false
+    }
+
+    fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<Eval, ScriptFault> {
+        let from = place(cx, "from", &self.from)?;
+        let to = place(cx, "to", &self.to)?;
+        Ok(Box::new(move |world, cx| {
+            let content = world.resource::<Content>();
+            let (from, to) = (from(world, cx), to(world, cx));
+            let end = |value: &Value| {
+                let who = value.as_actors().first().copied();
+                let over = who
+                    .and_then(|who| world.get::<Hitbox>(who))
+                    .map_or(Meters(0.0), |hitbox| hitbox.0.height);
+                Some((who, placed(world, value)?, over))
+            };
+            let clear = end(&from).zip(end(&to)).and_then(|(from, to)| {
+                let area = from
+                    .0
+                    .or(to.0)
+                    .and_then(|who| area::of_in(content, world, who))
+                    .or_else(|| cx.subject.and_then(|who| area::of_in(content, world, who)))?;
+                Some(clear_between(content, area, (from.1, from.2), (to.1, to.2)))
+            });
+            Value::Bool(clear.unwrap_or(false))
+        }))
+    }
+}
+
+/// Compiles what `name` gives as one actor: the one named, the first of several, or the subject
+/// when nothing is named.
+fn first<'c>(
+    cx: &mut Compiler<'c>,
+    name: &str,
+    expr: Option<&'c Expr>,
+) -> Result<Eval, ScriptFault> {
+    let Some(expr) = expr else {
+        return cx.actors(None);
+    };
+    let (eval, ty) = cx.typed(expr)?;
+    match ty {
+        ValueType::Actor | ValueType::Actors => Ok(eval),
+        other => Err(ScriptFault::new(
+            "wrong type",
+            format!("{name} is {}, not an actor", other.name()),
+        )),
+    }
+}

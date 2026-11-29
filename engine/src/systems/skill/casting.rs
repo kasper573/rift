@@ -11,7 +11,7 @@ use rayon::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Cooldowns, Rank, SkillId, SkillMessages, Targeting};
+use super::{Cooldowns, Rank, SkillId, SkillKind, SkillMessages, Targeting};
 use crate::core::content::Content;
 use crate::core::content::{SchemaMark, serial};
 use crate::core::math::Pos;
@@ -20,18 +20,21 @@ use crate::core::par;
 use crate::core::script::{
     Arrow, Compiler, EffectDef, EffectStep, Eval, NEXT, REFUSED, ScriptFault, Value, ValueType,
 };
-use crate::core::script::{EffectCall, EventKind, Expr, Instances, Owner};
+use crate::core::script::{EffectCall, EventKind, Expr, Instances, Owner, OwnerRow, Scripts};
 use crate::core::text::LineText;
 use crate::core::tick::{Cached, Planner};
 use crate::core::time::{UnixMillis, WallClock};
 use crate::core::units::{MeterPos, Meters};
-use crate::systems::actor::{self, playing};
+use crate::core::vfx::{VfxPlay, VfxSite};
+use crate::systems::actor::{self, Motion, playing};
 use crate::systems::aim::{self as effects};
+use crate::systems::area::vfx;
 use crate::systems::combat::{self, Relation};
 use crate::systems::item::Inventory;
 use crate::systems::mention::Mention;
 use crate::systems::messages;
-use crate::systems::mount::{self, RiderAct};
+use crate::systems::mount;
+use crate::systems::movement::displace::{self, Displaces, Way};
 use crate::systems::movement::{self, Berths};
 use crate::systems::notification::Audience;
 use crate::systems::player::RequestNeeds;
@@ -39,6 +42,7 @@ use crate::systems::player::{self, player_requests};
 use crate::systems::reach::{self, Pursuit, PursuitPlan, ReachAct, ReachIntent, ReachTarget};
 use crate::systems::requirement;
 use crate::systems::stat::{self, Vital};
+use crate::systems::status::{Exemption, Traits, aspect, traits};
 use crate::systems::{notification, visibility};
 
 #[derive(JsonSchema, Message, Serialize, Deserialize, MapEntities, Clone, Debug, PartialEq)]
@@ -60,6 +64,19 @@ pub enum CastAim {
     Point(#[schemars(with = "PosSchema")] Pos<Meters>),
     None,
 }
+
+/// On an actor readying a skill that has a cast time: which, and when the cast began and
+/// completes by the server's clock.
+#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct Casting {
+    pub skill: SkillId,
+    pub since: UnixMillis,
+    pub until: UnixMillis,
+}
+
+/// On a caster, the vfx its cast shows for as long as it lasts.
+#[derive(Component, Clone, Copy)]
+struct CastVfx(Entity);
 
 /// How a cast is set out on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -105,12 +122,9 @@ pub fn request(world: &mut World) {
                 .into());
         }
         if !mount::left_by(world, caster, request.skill) {
-            let act = if super::carried_as_item(world, caster, request.skill) {
-                RiderAct::Items
-            } else {
-                RiderAct::Skills
-            };
-            mount::seat::act(world, caster, act)?;
+            let content = world.resource::<Content>().clone();
+            let attempt = super::attempt(world, caster, request.skill, &content);
+            mount::seat::act(world, caster, attempt)?;
         }
         cast(world, caster, request.skill, request.aim, CastWay::Once)
     });
@@ -155,6 +169,9 @@ pub fn cast(
     let target = match (def.target, aim) {
         (Targeting::Caster, _) => ReachTarget::Actor(caster),
         (Targeting::Single { .. }, CastAim::Actor(target)) => {
+            if exempt(world, caster, target) {
+                return Err(messages::of(&content).control.untargetable().into());
+            }
             if !fits(world, caster, target, def.target) {
                 return Err(said(&content, SkillMessages::cant_target, skill));
             }
@@ -163,16 +180,17 @@ pub fn cast(
         (Targeting::Single { .. }, _) => {
             return Err(said(&content, SkillMessages::needs_target, skill));
         }
-        (Targeting::RangedArea { .. }, CastAim::Point(point)) => ReachTarget::Point(point),
-        // Only the way to the point counts, so an actor aimed at is taken where it stands now.
-        (Targeting::MeleeArea { .. }, CastAim::Point(point)) => ReachTarget::Point(point),
-        (Targeting::MeleeArea { .. }, CastAim::Actor(toward)) => {
+        (Targeting::RangedArea { .. } | Targeting::MeleeArea { .. }, CastAim::Point(point)) => {
+            ReachTarget::Point(point)
+        }
+        // An area is taken at a point, so an actor aimed at is taken where it stands now.
+        (Targeting::RangedArea { .. } | Targeting::MeleeArea { .. }, CastAim::Actor(toward)) => {
             match movement::position(world, toward) {
                 Some(point) => ReachTarget::Point(point),
                 None => return Err(said(&content, SkillMessages::needs_point, skill)),
             }
         }
-        (Targeting::RangedArea { .. } | Targeting::MeleeArea { .. }, _) => {
+        (Targeting::RangedArea { .. } | Targeting::MeleeArea { .. }, CastAim::None) => {
             return Err(said(&content, SkillMessages::needs_point, skill));
         }
         (Targeting::Spot { .. }, CastAim::Point(spot)) => {
@@ -189,8 +207,74 @@ pub fn cast(
     Ok(())
 }
 
+/// Whether a skill the actor used still has steps of its script to run.
+pub fn in_use(world: &World, caster: Entity) -> bool {
+    !world
+        .resource::<Instances>()
+        .owners_about(SKILL_RUNNER, caster)
+        .is_empty()
+}
+
+/// Cuts short what every actor whose traits changed is in the middle of using, where a ban it
+/// now holds bars the skill. A cast not yet performed is given up and costs nothing. The script
+/// of one performed stops where it is: what it has done stands, an action it waits on is cut and
+/// takes its `interrupted` output, and no other step of it runs.
+pub fn cut_barred(world: &mut World, stirred: &mut QueryState<Entity, Changed<Traits>>) {
+    let casters: Vec<Entity> = stirred.iter(world).collect();
+    let content = world.resource::<Content>().clone();
+    for caster in casters {
+        let barring = |world: &World, skill: SkillId| {
+            let active = skill.get(&content).kind == SkillKind::Active;
+            let barred = active && !mount::left_by(world, caster, skill);
+            barred
+                .then(|| super::attempt(world, caster, skill, &content))
+                .and_then(|attempt| traits::barring(world, caster, attempt))
+        };
+        let meant = world.get::<ReachIntent>(caster).and_then(ReachIntent::cast);
+        if meant.is_some_and(|skill| barring(world, skill).is_some()) {
+            reach::forget(world, caster);
+        }
+        let owners = world
+            .resource::<Instances>()
+            .owners_about(SKILL_RUNNER, caster);
+        for owner in owners {
+            let Owner::Row(_, row) = owner else {
+                continue;
+            };
+            if barring(world, SkillId::new(row)).is_none() {
+                continue;
+            }
+            playing::cut_for(world, caster, owner);
+            world
+                .resource_mut::<Instances>()
+                .cut(owner, caster, playing::INTERRUPTED);
+        }
+    }
+}
+
+/// Ends the cast `caster` is readying, if any: its move is cut and its vfx goes. Nothing was
+/// spent on it.
+pub fn stop(world: &mut World, caster: Entity) {
+    let Ok(mut entity) = world.get_entity_mut(caster) else {
+        return;
+    };
+    let Some(casting) = entity.take::<Casting>() else {
+        return;
+    };
+    if let Some(CastVfx(shown)) = entity.take::<CastVfx>()
+        && let Ok(shown) = world.get_entity_mut(shown)
+    {
+        shown.despawn();
+    }
+    let content = world.resource::<Content>().clone();
+    if let Some(cast) = &casting.skill.get(&content).cast_time {
+        playing::cut(world, caster, &Motion::Move(cast.r#move.clone()));
+    }
+}
+
 /// What `spot` has against `caster` using the skill there, in the game's words: it lies out of
-/// the skill's range of them, or the mount the skill calls may not be called at it. For the
+/// the skill's range of them, a skill that takes them there has nowhere to land them toward it,
+/// or the mount the skill calls may not be called at it. For the
 /// driver of that mount the skill is how they leave it, and the spot is where they would stand.
 /// The server weighs a spot by it as the skill is cast, and a client as the spot is aimed at.
 pub fn spot_refused(
@@ -215,12 +299,32 @@ pub fn spot_refused(
                 .into(),
         );
     }
+    if displaces(world.resource::<Content>(), skill)
+        .is_some_and(|way| displace::landing(world, caster, spot, &way).is_none())
+    {
+        return Some(
+            messages::of(world.resource::<Content>())
+                .movement
+                .no_room()
+                .into(),
+        );
+    }
     mount.and_then(|mount| mount::uncallable(world, caster, mount, CastAim::Point(spot)))
 }
 
+/// The way the skill's script takes its user to the point it is aimed at, when it does.
+pub fn displaces(content: &Content, skill: SkillId) -> Option<Way> {
+    content
+        .built::<Scripts>()
+        .may_do(OwnerRow::of_row(skill))
+        .reaching::<Displaces>()
+        .map(|displaces| displaces.0)
+        .next()
+}
+
 /// Whether a skill may be used at `now`, by the server's wall clock, by someone who knows it: not
-/// cooling down, its requirements holding, the equipment it asks for worn, its mana held and its
-/// cost in the bag.
+/// barred by what its caster holds, not cooling down, its requirements holding, the equipment it
+/// asks for worn, its mana held and its cost in the bag.
 pub fn ready(
     world: &World,
     caster: Entity,
@@ -229,6 +333,10 @@ pub fn ready(
 ) -> Result<(), LineText> {
     let content = world.resource::<Content>();
     let def = skill.get(content);
+    let attempt = super::attempt(world, caster, skill, content);
+    if let Some(refusal) = mount::seat::barred(world, caster, attempt) {
+        return Err(refusal);
+    }
     if world
         .get::<Cooldowns>(caster)
         .is_some_and(|cooldowns| cooldowns.cooling(skill, now))
@@ -281,23 +389,37 @@ fn needs(content: &Content, skill: SkillId, need: LineText) -> LineText {
 }
 
 /// The one rule for whom a skill of a kind may land on: an actor the caster could reach, not held
-/// in an arrival, standing to the caster as the kind wants.
+/// in an arrival, standing to the caster as the kind wants. A skill that singles its target out
+/// lands on nobody else who is exempt from that, and on nobody its caster does not see. One
+/// that lands on whoever stands in an area lands on the unseen too.
 pub fn fits(world: &World, caster: Entity, target: Entity, targeting: Targeting) -> bool {
-    if !reach::pursuable(world, caster, target) || player::arriving(world, target) {
+    if !reach::meetable(world, caster, target) || player::arriving(world, target) {
         return false;
     }
     let relation = combat::relation(world, caster, target);
     match targeting {
         Targeting::Caster => relation == Relation::Own,
         Targeting::Spot { .. } => false,
-        Targeting::Single { affects, .. }
-        | Targeting::RangedArea { affects, .. }
-        | Targeting::MeleeArea { affects, .. } => relation.regarded_as(affects.into()),
+        Targeting::Single { affects, .. } => {
+            relation.regarded_as(affects.into())
+                && !exempt(world, caster, target)
+                && visibility::sees(world, caster, target)
+        }
+        Targeting::RangedArea { affects, .. } | Targeting::MeleeArea { affects, .. } => {
+            relation.regarded_as(affects.into())
+        }
     }
 }
 
+/// Whether `target` is someone `caster` cannot single out: another actor, exempt from targeting.
+fn exempt(world: &World, caster: Entity, target: Entity) -> bool {
+    caster != target && traits::exempting(world, target, Exemption::Targeting).is_some()
+}
+
 /// Walks every caster toward what it aims at and performs the skill on arrival, once ready: the
-/// cost is taken, the cooldown starts and `used` is raised on the skill's script. A caster stands
+/// cost is taken, the cooldown starts and `used` is raised on the skill's script. A skill with a
+/// cast time is readied for that long first, and performed if it may still be used when the time
+/// is up. A caster stands
 /// through what it plays, since a step would cut its swing short of the hit, and between casts it
 /// settles, spreading out from others that crowd its tile. Every caster's step is worked out on every
 /// core from the world as the tick found it, then written in the order the casters were found.
@@ -348,6 +470,11 @@ enum InReach {
     /// Waiting on the delay before the next cast.
     Waiting,
     Settle(Berths),
+    /// Beginning the skill's cast time.
+    Begin {
+        skill: SkillId,
+        rank: Rank,
+    },
     Perform {
         skill: SkillId,
         rank: Rank,
@@ -367,6 +494,26 @@ fn step_of(world: &World, caster: Entity, intent: ReachIntent) -> CastStep {
     };
     if stat::is_dead(world, caster) || rank == Rank::NONE {
         return CastStep::Forget { refused: None };
+    }
+    if let ReachTarget::Actor(target) = target
+        && reach::meetable(world, caster, target)
+        && !visibility::sees(world, caster, target)
+    {
+        let lost = messages::of(world.resource::<Content>())
+            .movement
+            .target_lost();
+        let refused = world.get::<player::PlayedBy>(caster).map(|_| lost.into());
+        return CastStep::Forget { refused };
+    }
+    if let Some(casting) = world.get::<Casting>(caster) {
+        let then = usable(world, caster, target, skill, rank);
+        let readying = matches!(then, InReach::Perform { .. })
+            && world.resource::<WallClock>().now < casting.until;
+        return if readying {
+            CastStep::Wait
+        } else {
+            CastStep::Stand(then)
+        };
     }
     if playing::playing(world, caster) {
         return CastStep::Wait;
@@ -397,6 +544,25 @@ fn in_reach(
             None => InReach::Waiting,
         };
     }
+    match usable(world, caster, target, skill, rank) {
+        InReach::Perform { skill, rank } if timed(world, skill) => InReach::Begin { skill, rank },
+        then => then,
+    }
+}
+
+fn timed(world: &World, skill: SkillId) -> bool {
+    skill.get(world.resource::<Content>()).cast_time.is_some()
+}
+
+/// Performs the skill where it may be used on what it is aimed at right now, and gives it up
+/// where it may not.
+fn usable(
+    world: &World,
+    caster: Entity,
+    target: ReachTarget,
+    skill: SkillId,
+    rank: Rank,
+) -> InReach {
     let targeting = skill.get(world.resource::<Content>()).target;
     if let ReachTarget::Actor(target) = target
         && !fits(world, caster, target, targeting)
@@ -421,7 +587,7 @@ fn apply(world: &mut World, caster: Entity, intent: ReachIntent, step: CastStep)
             then
         }
         CastStep::Stand(then) => {
-            if matches!(then, InReach::Perform { .. }) {
+            if matches!(then, InReach::Perform { .. } | InReach::Begin { .. }) {
                 movement::halt(world, caster);
             }
             then
@@ -431,6 +597,7 @@ fn apply(world: &mut World, caster: Entity, intent: ReachIntent, step: CastStep)
         InReach::Approaching | InReach::Waiting => {}
         InReach::Settle(berths) => berths.settle(world, caster),
         InReach::Forget { refused } => give_up(world, caster, refused),
+        InReach::Begin { skill, rank } => begin(world, caster, skill, rank, intent.target),
         InReach::Perform { skill, rank } => {
             perform(world, caster, skill, rank, intent.target);
             if let ReachAct::Cast {
@@ -451,7 +618,48 @@ fn give_up(world: &mut World, caster: Entity, refused: Option<LineText>) {
     reach::forget(world, caster);
 }
 
+/// Begins the cast time of a skill: its caster turns to what it aims at and makes the cast's move,
+/// the skill sounds and the cast's vfx shows.
+fn begin(world: &mut World, caster: Entity, skill: SkillId, rank: Rank, target: ReachTarget) {
+    let content = world.resource::<Content>().clone();
+    let def = skill.get(&content);
+    let Some(cast) = &def.cast_time else {
+        return;
+    };
+    let now = world.resource::<WallClock>().now;
+    let aimed = target.position(world);
+    if let Some(toward) = aimed {
+        actor::face_toward(world, caster, toward);
+    }
+    if let Some(sfx) = def.sfx {
+        notification::play_sound(world, Some(caster), Some(caster), sfx, Audience::Everyone);
+    }
+    let site = match (def.shape_at(rank), movement::position(world, caster)) {
+        (Some(shape), Some(from)) => {
+            VfxSite::Area(def.target.place(shape, from, aimed.unwrap_or(from)))
+        }
+        _ => VfxSite::Actor(caster),
+    };
+    let shown = cast
+        .vfx
+        .and_then(|shown| vfx::show_lasting(world, &VfxPlay::of(shown), site));
+    let mut entity = world.entity_mut(caster);
+    entity.insert(Casting {
+        skill,
+        since: now,
+        until: now.after(cast.seconds),
+    });
+    if let Some(shown) = shown {
+        entity.insert(CastVfx(shown));
+    }
+    let motion = Motion::Move(cast.r#move.clone());
+    if playing::plays(world, caster, &motion) {
+        playing::hold(world, caster, motion, now.after(cast.seconds));
+    }
+}
+
 fn perform(world: &mut World, caster: Entity, skill: SkillId, rank: Rank, target: ReachTarget) {
+    stop(world, caster);
     let content = world.resource::<Content>().clone();
     let def = skill.get(&content);
     let now = world.resource::<WallClock>().now;
@@ -479,16 +687,23 @@ fn perform(world: &mut World, caster: Entity, skill: SkillId, rank: Rank, target
     world
         .entity_mut(caster)
         .insert(playing::LastAction { at: now });
-    if let Some(sfx) = def.sfx {
+    if let Some(sfx) = def.sfx.filter(|_| def.cast_time.is_none()) {
         notification::play_sound(world, Some(caster), Some(caster), sfx, Audience::Everyone);
     }
+    let concealed = traits::conceals(world, caster);
+    visibility::reveal(world, caster);
+    let rank = i64::from(rank.0);
     world.resource_mut::<Instances>().raise(
         Owner::Row(SKILL_RUNNER, skill.raw()),
         EventKind::of::<Used>(),
         Some(caster),
-        item::used_payload(target.actor(), target.point(), i64::from(rank.0)),
+        item::used_payload(target.actor(), target.point(), rank, concealed),
         |_| true,
     );
+    let types = def.types.clone();
+    aspect::raise(world, caster, Vec::new(), move |cast: &aspect::Cast| {
+        cast.skills.holds(&types)
+    });
 }
 
 impl EffectDef for UseSkill {

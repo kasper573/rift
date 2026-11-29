@@ -1,12 +1,14 @@
 //! A game to bench a server on: one wide area crowded with monsters that hunt whoever comes near
 //! and townsfolk who roam and stop to talk, and the test characters a bench's players join as,
-//! who fight with what they hold, drink potions, and carry gold and goods to the market. Every
-//! file is a placeholder, as a server's cost is in its counts and its simulation.
+//! who fight with what they hold, lunge at what they fight, drink potions, and carry gold and
+//! goods to the market. Monsters and fighters alike are drilled: a status that holds a trait of
+//! every kind, so the crowd pays for all of them. Every file is a placeholder, as a server's cost
+//! is in its counts and its simulation.
 
 use serde_json::json;
 
 use crate::script::{dialogue, hunting, said};
-use crate::{Game, Map, path};
+use crate::{Game, Map, path, png};
 
 /// The area every player of the crowd starts in.
 const CROWD_AREA: &str = "crowd";
@@ -15,6 +17,8 @@ const SIDE: usize = 96;
 const RAIDERS: u32 = 36;
 const TOWNSFOLK: u32 = 18;
 const FIGHTERS: usize = 5;
+/// The status that holds a trait of every kind.
+const DRILLED: &str = "drilled";
 /// What the market trades: names a search finds them by.
 const GOODS: [&str; 12] = [
     "Iron Ore",
@@ -48,12 +52,23 @@ pub fn crowd() -> Game {
         .npc(
             "raider",
             60.0,
-            json!([{ "type": "script", "script": path("script", "raider_hunt") }]),
+            json!([
+                { "type": "script", "script": path("script", "raider_hunt") },
+            ]),
         )
         .edit("npc", "raider", |raider| {
             raider["basic_attack"] = json!(path("skill", "strike"))
         })
         .row("script", "raider_hunt", hunting(10.0))
+        .edit("script", "raider_hunt", |hunt| {
+            hunt["nodes"]["spawned"]["next"] = json!("drill");
+            hunt["nodes"]["drill"] = json!({
+                "type": "apply_status",
+                "who": { "type": "owner" },
+                "effect": path("status_effect", DRILLED),
+                "next": "hostile",
+            });
+        })
         .npc(
             "townsfolk",
             30.0,
@@ -85,6 +100,76 @@ pub fn crowd() -> Game {
             }),
         );
     game = game
+        .edit("item", "sword", |sword| {
+            sword["kind"]["grants"] =
+                json!([path("skill", "strike"), path("skill", "lunge"), path("skill", "drill")]);
+        })
+        .asset("icons/drill.png", png(1, 1))
+        .row(
+            "status_effect",
+            DRILLED,
+            json!({
+                "name": "Drilled",
+                "icon": "icons/drill.png",
+                "category": "buff",
+                "modules": [{ "type": "script", "script": path("script", "drilled_held") }],
+            }),
+        )
+        .script(
+            "drilled_held",
+            "status_effect",
+            json!({
+                "activated": { "type": "on", "event": "activated", "next": "hardy" },
+                "hardy": { "type": "boost", "stat": "max_health", "by": 5.0, "next": "tough" },
+                "tough": { "type": "resist", "by": 0.1, "next": "sure" },
+                "sure": { "type": "ward", "category": "debuff", "next": "idle_hands" },
+                "idle_hands": { "type": "ban", "acts": ["gather"], "next": "planted" },
+                "planted": { "type": "exempt", "from": ["displacement"], "next": "veiled" },
+                "veiled": { "type": "conceal", "next": "keen" },
+                "keen": { "type": "perceive", "next": "fierce" },
+                "fierce": { "type": "empower", "by": 0.1 },
+            }),
+        )
+        .row(
+            "skill",
+            "drill",
+            json!({
+                "name": "Drill",
+                "icon": "icons/drill.png",
+                "target": { "type": "caster" },
+                "cooldown": 20.0,
+                "levels": [{ "cost": 1 }],
+                "modules": [{ "type": "script", "script": path("script", "drill_used") }],
+            }),
+        )
+        .script(
+            "drill_used",
+            "skill",
+            json!({
+                "used": { "type": "on", "event": "used", "next": "drill" },
+                "drill": { "type": "apply_status", "effect": path("status_effect", DRILLED), "seconds": 60.0 },
+            }),
+        )
+        .row(
+            "skill",
+            "lunge",
+            json!({
+                "name": "Lunge",
+                "icon": "icons/drill.png",
+                "target": { "type": "spot", "range": 6.0 },
+                "cooldown": 4.0,
+                "levels": [{ "cost": 1 }],
+                "modules": [{ "type": "script", "script": path("script", "lunge_used") }],
+            }),
+        )
+        .script(
+            "lunge_used",
+            "skill",
+            json!({
+                "used": { "type": "on", "event": "used", "next": "go" },
+                "go": { "type": "displace", "to": { "type": "aimed_point" }, "by": { "type": "dash", "speed": 12.0 } },
+            }),
+        )
         .item(
             "potion",
             json!({
@@ -146,7 +231,11 @@ pub fn crowd() -> Game {
                 "appearance": { "model": path("model", "hero") },
                 "equipped": [path("item", "sword")],
                 "basic_attack": path("skill", "strike"),
-                "hotbar": [{ "slot": 0, "entry": { "skill": path("skill", "strike") } }],
+                "hotbar": [
+                    { "slot": 0, "entry": { "skill": path("skill", "strike") } },
+                    { "slot": 1, "entry": { "skill": path("skill", "lunge") } },
+                    { "slot": 2, "entry": { "skill": path("skill", "drill") } },
+                ],
                 "bag": carried,
                 "start": "initial_spawn",
             }),

@@ -333,7 +333,7 @@ fn compile_modules<'c>(
 ) -> Result<Vec<Arc<Procedure>>, Vec<ModuleError>> {
     let mut procedures = Vec::new();
     let mut errors = Vec::new();
-    let mut answered: HashMap<EventKind, Vec<String>> = HashMap::new();
+    let mut answered: HashMap<(EventKind, String), Vec<String>> = HashMap::new();
     for (index, module) in modules.iter().enumerate() {
         let procedure = match compile_binding(
             content,
@@ -354,7 +354,9 @@ fn compile_modules<'c>(
             }
         };
         for (node, event) in &procedure.entries {
-            let twice = answered.entry(event.kind()).or_default();
+            let twice = answered
+                .entry((event.kind(), event.narrowing()))
+                .or_default();
             if let Some(first) = twice.first() {
                 errors.push(ModuleError {
                     module: index,
@@ -680,6 +682,7 @@ fn compile_written<'c>(
         subject_read: false,
         reached: Vec::new(),
         event_fields: &[],
+        beside: None,
         camera: source.camera,
     };
     let mut steps = Vec::with_capacity(source.nodes.len());
@@ -1335,6 +1338,8 @@ pub struct Compiler<'c> {
     subject_read: bool,
     reached: Vec<(Option<&'c str>, Reach)>,
     event_fields: &'static [(&'static str, ValueType)],
+    /// A value whoever runs what is being compiled tells it beside the event's fields.
+    beside: Option<(&'static str, ValueType)>,
     camera: DialogueCamera,
 }
 
@@ -1356,6 +1361,7 @@ impl<'c> Compiler<'c> {
             subject_read: false,
             reached: Vec::new(),
             event_fields: &[],
+            beside: None,
             camera: DialogueCamera::default(),
         }
     }
@@ -1380,6 +1386,33 @@ impl<'c> Compiler<'c> {
 
     pub fn node(&self) -> Option<&'c str> {
         self.node
+    }
+
+    /// Compiles with `compile` what reads the fields of another event than the one that reaches
+    /// the node: a test that is judged apart from the flow, on a happening of its own.
+    pub fn reading_event<R>(
+        &mut self,
+        fields: &'static [(&'static str, ValueType)],
+        compile: impl FnOnce(&mut Compiler<'c>) -> R,
+    ) -> R {
+        let flows = std::mem::replace(&mut self.event_fields, fields);
+        let compiled = compile(self);
+        self.event_fields = flows;
+        compiled
+    }
+
+    /// Compiles with `compile` what also reads `field` as an event value: one that whoever runs
+    /// it tells it after the fields of the event that reaches the node, at the place this
+    /// returns among a flow's event values.
+    pub fn reading_beside<R>(
+        &mut self,
+        field: (&'static str, ValueType),
+        compile: impl FnOnce(&mut Compiler<'c>) -> R,
+    ) -> (R, usize) {
+        let outer = self.beside.replace(field);
+        let compiled = compile(self);
+        self.beside = outer;
+        (compiled, self.event_fields.len())
     }
 
     /// Notes that what is being compiled reaches `reach`, for what only reads to tell the
@@ -1557,6 +1590,10 @@ impl<'c> Compiler<'c> {
             .iter()
             .position(|(known, _)| *known == name)
             .map(|index| (index, self.event_fields[index].1))
+            .or_else(|| {
+                let (known, ty) = self.beside?;
+                (known == name).then_some((self.event_fields.len(), ty))
+            })
     }
 
     fn local(&self, name: &str) -> Option<(usize, ValueType)> {

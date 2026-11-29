@@ -358,7 +358,6 @@ fn hills(times: Value) -> Sim {
             "lit",
             json!({ "name": "Lit", "icon": "icons/time.png", "category": "buff" }),
         )
-        .shader("status_pop")
         .load();
     let mut sim = Sim::new(content);
     sim.serve("hills")

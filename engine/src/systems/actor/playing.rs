@@ -12,8 +12,10 @@ use crate::core::audio::playback::SfxId;
 use crate::core::content::SchemaMark;
 use crate::core::content::{Content, serial};
 use crate::core::math::Rng;
-use crate::core::script::{Answer, Arrow, Compiler, EffectDef, EffectStep, NEXT, ScriptFault};
-use crate::core::script::{EffectCall, Expr, FlowKey, Instances, RunnerKind};
+use crate::core::script::{self, EffectCall, Expr, FlowKey, RunnerKind};
+use crate::core::script::{
+    Answer, Arrow, Compiler, EffectDef, EffectStep, NEXT, Owner, ScriptFault,
+};
 use crate::core::time::{UnixMillis, WallClock};
 use crate::core::units::{Millis, PlaybackRate, Radians};
 use crate::systems::aim::{self as effects};
@@ -57,6 +59,13 @@ impl Motion {
         }
     }
 
+    /// Whether a body shown doing `action` can show the motion: one covering ground shows none,
+    /// and one lying dead only its fall. A client asks it of the action it shows a body at, which
+    /// runs behind the motion it was told of.
+    pub fn shows_on(&self, action: Action) -> bool {
+        !action.moves() && (action != Action::Dead || self.action() == Action::Dead)
+    }
+
     /// Whether the actor stands at rest while the motion plays: idling, talking, gesturing, and
     /// taking or leaving a pose.
     pub fn rests(&self) -> bool {
@@ -87,6 +96,9 @@ pub struct Playing {
     pub ends: UnixMillis,
     /// What its landing sounds, in place of every sound its clip's cues would make.
     pub sound: Option<SfxId>,
+    /// Whether its clip is made over and over until `ends`, where any other is made once: a move
+    /// held for a time its clip does not set, which lands nowhere.
+    pub repeats: bool,
 }
 
 /// The motion an actor last played and which of its cell's clips played, which the next play
@@ -119,7 +131,8 @@ pub enum Wait {
 }
 
 /// Plays an action, or a move the actor's stance turns into a clip, waiting for its apex or end
-/// when asked. An actor on its way somewhere stops where it is to play it.
+/// when asked. An actor on its way somewhere stops where it is to play it. Played on several,
+/// each plays it, and the wait is for the first of them.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[schemars(transform = SchemaMark::System.with("actor"))]
 pub struct Animate {
@@ -128,8 +141,15 @@ pub struct Animate {
     pub who: Option<Expr>,
     #[serde(flatten)]
     pub motion: Motion,
+    /// Played only by those standing at rest: one walking or in the middle of another motion goes
+    /// on with that, as a bystander does who is given something to do.
+    #[serde(default, skip_serializing_if = "serial::is_false")]
+    pub at_rest: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sfx: Option<SfxId>,
+    /// How fast it plays. Left out, at the actor's attack speed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate: Option<PlaybackRate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<Wait>,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
@@ -140,7 +160,8 @@ pub struct Animate {
     pub interrupted: Arrow,
 }
 
-const INTERRUPTED: &str = "interrupted";
+/// The output a script waiting on an action takes when the action is cut short.
+pub const INTERRUPTED: &str = "interrupted";
 
 impl EffectDef for Animate {
     fn needs_subject(&self) -> bool {
@@ -154,7 +175,7 @@ impl EffectDef for Animate {
         true
     }
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
-        let who = effects::aim(cx, &self.who)?;
+        let who = effects::aim_all(cx, &self.who)?;
         let declared = cx.content.built::<Declared>();
         let undeclared = match &self.motion {
             Motion::Move(name) if !declared.moves.contains(name) => {
@@ -173,21 +194,43 @@ impl EffectDef for Animate {
                 ),
             ));
         }
-        let (motion, sfx, wait) = (self.motion.clone(), self.sfx, self.wait);
+        if self.rate.is_some_and(|rate| rate.0 <= 0.0) {
+            return Err(ScriptFault::new(
+                "out of range",
+                "a motion plays at a rate above 0",
+            ));
+        }
+        let (motion, sfx, rate, wait) = (self.motion.clone(), self.sfx, self.rate, self.wait);
+        let at_rest = self.at_rest;
         Ok(Box::new(move |world, flow, cx| {
-            let Some(actor) = effects::aimed(world, cx, &who) else {
-                return EffectStep::Output(INTERRUPTED);
+            let actors = effects::aimed_all(world, cx, &who);
+            let started = cx.moment(world);
+            let mut cut = actors.is_empty();
+            let mut first = None;
+            for actor in actors {
+                let busy = movement::moving(world, actor) || playing(world, actor);
+                if !plays(world, actor, &motion) || (at_rest && busy) {
+                    continue;
+                }
+                let speed = rate.unwrap_or_else(|| attack_speed(world, actor));
+                if play_from(world, actor, motion.clone(), None, speed, None, started).is_none() {
+                    cut = true;
+                    continue;
+                }
+                movement::halt(world, actor);
+                if let Some(sfx) = sfx {
+                    let all = Audience::Everyone;
+                    notification::play_sound_at(world, Some(actor), cx.subject, sfx, all, started);
+                }
+                first.get_or_insert(actor);
+            }
+            let Some(actor) = first else {
+                return if cut {
+                    EffectStep::Output(INTERRUPTED)
+                } else {
+                    EffectStep::Done
+                };
             };
-            if !plays(world, actor, &motion) {
-                return EffectStep::Done;
-            }
-            if play(world, actor, motion.clone(), None).is_none() {
-                return EffectStep::Output(INTERRUPTED);
-            }
-            movement::halt(world, actor);
-            if let Some(sfx) = sfx {
-                notification::play_sound(world, Some(actor), cx.subject, sfx, Audience::Everyone);
-            }
             let Some(wait) = wait else {
                 return EffectStep::Done;
             };
@@ -213,7 +256,7 @@ pub fn play(
     motion: Motion,
     toward: Option<Radians>,
 ) -> Option<Playing> {
-    let speed = PlaybackRate(stat::effective(world, actor, StatKind::AttackSpeed));
+    let speed = attack_speed(world, actor);
     play_at(world, actor, motion, toward, speed, None)
 }
 
@@ -227,8 +270,37 @@ pub fn play_at(
     speed: PlaybackRate,
     sound: Option<SfxId>,
 ) -> Option<Playing> {
-    let content = world.resource::<Content>().clone();
     let now = world.resource::<WallClock>().now;
+    play_from(world, actor, motion, toward, speed, sound, now)
+}
+
+/// Has an actor make a move over and over until `until`, in place of once: a move held for a
+/// time its clip does not set, as a cast's is. It lands nowhere.
+pub fn hold(world: &mut World, actor: Entity, motion: Motion, until: UnixMillis) {
+    let now = world.resource::<WallClock>().now;
+    let Some(played) = play_from(world, actor, motion, None, PlaybackRate(1.0), None, now) else {
+        return;
+    };
+    world.entity_mut(actor).insert(Playing {
+        apex: until,
+        ends: until,
+        repeats: true,
+        ..played
+    });
+}
+
+/// [`play_at`], begun at `started`: the moment of the script that plays it, which may lie a
+/// little before the tick that runs the script.
+fn play_from(
+    world: &mut World,
+    actor: Entity,
+    motion: Motion,
+    toward: Option<Radians>,
+    speed: PlaybackRate,
+    sound: Option<SfxId>,
+    started: UnixMillis,
+) -> Option<Playing> {
+    let content = world.resource::<Content>().clone();
     let stance = held::stance_of(world, actor);
     let model = ActorModel::get(&content, world.get::<Appearance>(actor)?.model);
     let last = world
@@ -246,10 +318,11 @@ pub fn play_at(
     let playing = Playing {
         motion,
         pick,
-        started: now,
-        apex: now.after(timing.apex),
-        ends: now.after(timing.duration),
+        started,
+        apex: started.after(timing.apex),
+        ends: started.after(timing.duration),
         sound,
+        repeats: false,
     };
     interrupt(world, actor);
     world.entity_mut(actor).insert((
@@ -400,14 +473,14 @@ pub fn progress(world: &mut World, playing: &mut QueryState<Entity, With<Playing
         {
             awaited.apex_answered = true;
             let flow = awaited.flow;
-            answer(world, flow, NEXT);
+            script::answer_at(world, flow, Answer::Output(NEXT), played.apex);
         }
         if now >= played.ends {
             world
                 .entity_mut(actor)
                 .remove::<Playing>()
                 .insert(LastAction { at: played.ends });
-            settle_awaited(world, actor, NEXT);
+            settle_awaited(world, actor, NEXT, played.ends);
         }
     }
 }
@@ -442,6 +515,17 @@ pub fn cut_short(world: &mut World, actor: Entity) {
     }
 }
 
+/// Cuts short what the actor plays for a script of `owner`'s that waits on it, or with no script
+/// waiting on it: what another owner's script waits on plays on.
+pub fn cut_for(world: &mut World, actor: Entity, owner: Owner) {
+    let waited_by = world
+        .get::<Awaited>(actor)
+        .map(|awaited| awaited.flow.owner);
+    if waited_by.is_none_or(|waits| waits == owner) {
+        cut_short(world, actor);
+    }
+}
+
 /// Whether the actor may begin another action: nothing playing, and the attack delay over.
 pub fn ready(world: &World, actor: Entity) -> bool {
     if playing(world, actor) {
@@ -456,23 +540,22 @@ pub fn ready(world: &World, actor: Entity) -> bool {
 
 fn interrupt(world: &mut World, actor: Entity) {
     world.entity_mut(actor).remove::<Playing>();
-    settle_awaited(world, actor, INTERRUPTED);
+    let now = world.resource::<WallClock>().now;
+    settle_awaited(world, actor, INTERRUPTED, now);
 }
 
-/// An action's end answers the script still waiting on it: one that waited for the end, or one
-/// that waited for an apex that never came.
-fn settle_awaited(world: &mut World, actor: Entity, output: &'static str) {
+/// An action's end, at the moment `at`, answers the script still waiting on it: one that waited
+/// for the end, or one that waited for an apex that never came.
+fn settle_awaited(world: &mut World, actor: Entity, output: &'static str, at: UnixMillis) {
     if let Some(awaited) = world.entity_mut(actor).take::<Awaited>()
         && (awaited.wait == Wait::End || !awaited.apex_answered)
     {
-        answer(world, awaited.flow, output);
+        script::answer_at(world, awaited.flow, Answer::Output(output), at);
     }
 }
 
-fn answer(world: &mut World, flow: FlowKey, output: &'static str) {
-    world
-        .resource_mut::<Instances>()
-        .answer(flow, Answer::Output(output));
+fn attack_speed(world: &World, actor: Entity) -> PlaybackRate {
+    PlaybackRate(stat::effective(world, actor, StatKind::AttackSpeed))
 }
 
 /// A script that may play an animation on an actor.

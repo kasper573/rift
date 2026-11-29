@@ -52,6 +52,9 @@ pub struct SiteTexture {
     pub image: Handle<Image>,
     pub rect: Rect,
     pub pixel: Vec2,
+    /// Whether the image is a picture with colours of its own, which a shader leaves it, rather
+    /// than ink the shader colours.
+    pub picture: bool,
 }
 
 /// How a site's body lies on the quad drawn over it: its shape and measures in metres, and where
@@ -223,9 +226,9 @@ impl SiteFrame {
 
     /// The site as the prelude reads it, `run` into its shader's run.
     pub fn uniform(&self, run: Run) -> SiteUniform {
-        let (rect, pixel) = self.texture.as_ref().map_or(
-            (Rect::from_corners(Vec2::ZERO, Vec2::ONE), Vec2::ONE),
-            |texture| (texture.rect, texture.pixel),
+        let (rect, pixel, picture) = self.texture.as_ref().map_or(
+            (Rect::from_corners(Vec2::ZERO, Vec2::ONE), Vec2::ONE, false),
+            |texture| (texture.rect, texture.pixel, texture.picture),
         );
         let metres = self.metres();
         SiteUniform {
@@ -241,6 +244,7 @@ impl SiteFrame {
             shape: self.body.shape as u32,
             point_count: 0,
             image: u32::from(self.texture.is_some()),
+            picture: u32::from(picture),
             faded: 0.0,
             origin: self.body.origin,
             extent: self.body.extent,

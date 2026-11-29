@@ -6,7 +6,7 @@ use engine::systems::area::world_map::WorldMap;
 use engine::systems::attention::AttentionMark;
 use engine::systems::chat::ChatChannel;
 use engine::systems::class::LevelVfx;
-use engine::systems::combat::DefeatVfx;
+use engine::systems::combat::{DefeatVfx, VerdictVfx};
 use engine::systems::input::map::{BoundAction, InputAction, InputBinding, InputDef, InputFixture};
 use engine::systems::interface::{CursorShape, InterfaceIcon, InterfaceSound};
 use engine::systems::notification::pop::PopShader;
@@ -33,6 +33,7 @@ impl Game {
         });
         let game = each::<VitalVfx>(game, |game, key, _| game.vfx(key));
         let game = each::<DefeatVfx>(game, |game, key, _| game.vfx(key));
+        let game = each::<VerdictVfx>(game, |game, key, _| game.vfx(key));
         let game = each::<LevelVfx>(game, |game, key, _| game.vfx(key));
         let game = each::<PopShader>(game, shader_fixture);
         let game = each::<AimVfx>(game, vfx_fixture);

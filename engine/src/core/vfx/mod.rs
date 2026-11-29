@@ -5,6 +5,7 @@ pub mod layer;
 pub mod play;
 pub mod render;
 pub mod shader;
+pub mod sheet;
 pub mod stage;
 pub mod standing;
 pub mod uniform;

@@ -12,6 +12,7 @@ struct Site {
     shape: u32,
     point_count: u32,
     image: u32,
+    picture: u32,
     faded: f32,
     origin: vec2<f32>,
     extent: vec2<f32>,

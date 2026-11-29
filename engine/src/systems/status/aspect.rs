@@ -9,30 +9,30 @@ use bevy_ecs::prelude::*;
 use rayon::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use strum::VariantArray;
 
-use super::{Boosts, StatusEffectId, Statuses, boost};
+use super::{Ban, StatusEffectId, Statuses, Trait, Traits, traits};
 use crate::core::audio::playback::SfxId;
-use crate::core::content::Content;
+use crate::core::content::{Content, ImageRef};
 use crate::core::par;
-use crate::core::script::{EventKind, Instances, Owner, OwnerRow, Scripts};
+use crate::core::script::{EventKind, Instances, Owner, OwnerRow, Scripts, Value, ValueType};
 use crate::core::tick::{Cached, Planner};
 use crate::core::time::{UnixMillis, WallClock};
 use crate::core::units::Seconds;
 use crate::systems::actor::Actor;
 use crate::systems::area::vfx;
+use crate::systems::combat::damage_type::DamageTypeId;
 use crate::systems::equipment::Equipment;
 use crate::systems::item::{Inventory, ItemId, ItemKind};
-use crate::systems::mount::{MountId, Riding};
+use crate::systems::mount::{MountId, RiderAct, Riding};
 use crate::systems::notification;
 use crate::systems::notification::Audience;
-use crate::systems::notification::pop::PopShader;
-use crate::systems::skill::{self, Learned, Rank, SkillId, SkillKind};
-use crate::systems::stat::Stat;
+use crate::systems::skill::{self, Learned, Rank, SkillId, SkillKind, SkillSet};
 
 /// Where the aspects of an actor or an object come from: a status it carries, an item it wears or
 /// carries as a resource, a passive skill it knows, a mount it drives. Each is a scripted row,
 /// active while that holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AspectSource {
     Status(StatusEffectId),
     Item(ItemId),
@@ -44,6 +44,25 @@ impl AspectSource {
     pub fn owner(self) -> Owner {
         let row = self.row();
         Owner::Row(row.kind, row.row)
+    }
+
+    /// What the aspect is called, and the picture it is known by where it has one.
+    pub fn named(self, content: &Content) -> (&str, Option<&ImageRef>) {
+        match self {
+            AspectSource::Status(id) => {
+                let def = id.get(content);
+                (&def.name, Some(&def.icon))
+            }
+            AspectSource::Item(id) => {
+                let def = id.get(content);
+                (&def.name, Some(&def.icon))
+            }
+            AspectSource::Skill(id) => {
+                let def = id.get(content);
+                (&def.name, Some(&def.icon))
+            }
+            AspectSource::Mount(id) => (&id.get(content).name, None),
+        }
     }
 
     pub fn row(self) -> OwnerRow {
@@ -87,8 +106,8 @@ pub struct CarriedStatus {
     /// When the status it belongs to was applied: a status applied since is another.
     pub since: UnixMillis,
     pub beats: Vec<StatusBeat>,
-    /// The stat modifiers its script holds on the actor.
-    pub boosts: Vec<Stat>,
+    /// What its script holds on the actor.
+    pub traits: Vec<Trait>,
 }
 
 /// An interval of a status's script, and when it next fires.
@@ -100,7 +119,7 @@ pub struct StatusBeat {
 
 /// What every status active on `actor` has under way.
 pub fn carried(world: &World, actor: Entity) -> CarriedStatuses {
-    let boosts = world.get::<Boosts>(actor);
+    let traits = world.get::<Traits>(actor);
     let aspects = world.get::<ActiveAspects>(actor);
     CarriedStatuses(
         aspects
@@ -121,11 +140,10 @@ pub fn carried(world: &World, actor: Entity) -> CarriedStatuses {
                             next: cadence.next,
                         })
                         .collect(),
-                    boosts: boosts
+                    traits: traits
                         .iter()
-                        .flat_map(|boosts| &boosts.0)
-                        .filter(|boost| boost.source == aspect.source)
-                        .map(|boost| boost.stat)
+                        .flat_map(|traits| traits.of(aspect.source))
+                        .cloned()
                         .collect(),
                 })
             })
@@ -320,8 +338,10 @@ fn desired(world: &World, actor: Entity) -> Vec<Wanted> {
         wanted.push(held(AspectSource::Mount(riding.mount)));
     }
     wanted.retain(|aspect| {
-        matches!(aspect.source, AspectSource::Status(_))
-            || !scripts.of(aspect.source.row()).is_empty()
+        matches!(
+            aspect.source,
+            AspectSource::Status(_) | AspectSource::Mount(_)
+        ) || !scripts.of(aspect.source.row()).is_empty()
     });
     wanted
 }
@@ -338,10 +358,19 @@ fn activate(world: &mut World, actor: Entity, Wanted { source, since }: Wanted) 
         if let Some(heard) = def.sfx.on_activate {
             sound(world, actor, heard);
         }
-        if def.pops {
-            notification::pop_as(world, actor, def.name.clone(), PopShader::StatusPop);
+        if let Some(color) = def.pop_color {
+            notification::pop_status(world, actor, def.name.clone(), color);
         }
         stay(world, actor, effect, now);
+    }
+    if let AspectSource::Mount(mount) = source {
+        let content = world.resource::<Content>().clone();
+        let seat = &mount.get(&content).rider;
+        for act in RiderAct::VARIANTS {
+            if !seat.may.contains(act) {
+                traits::hold(world, actor, source, Trait::Ban(Ban::from(*act)));
+            }
+        }
     }
     world.resource_mut::<Instances>().raise(
         source.owner(),
@@ -353,14 +382,14 @@ fn activate(world: &mut World, actor: Entity, Wanted { source, since }: Wanted) 
 }
 
 /// Makes the status `carried` describes active on `actor` as it was where the actor came from:
-/// with the boosts it held and its intervals on the beat they kept, and none of what a status
+/// with the traits it held and its intervals on the beat they kept, and none of what a status
 /// shows, sounds and does as it is applied.
 fn take_up(world: &mut World, actor: Entity, carried: &CarriedStatus) {
     let now = world.resource::<WallClock>().now;
     let source = AspectSource::Status(carried.effect);
     hold(world, actor, source, Some(carried.since), &carried.beats);
-    for &stat in &carried.boosts {
-        boost::hold(world, actor, source, stat);
+    for held in &carried.traits {
+        traits::hold(world, actor, source, held.clone());
     }
     stay(world, actor, carried.effect, now);
 }
@@ -438,7 +467,7 @@ fn deactivate(world: &mut World, actor: Entity, source: AspectSource) {
     {
         world.despawn(during);
     }
-    boost::drop(world, actor, source);
+    traits::drop(world, actor, source);
     if let AspectSource::Status(effect) = source {
         let content = world.resource::<Content>().clone();
         let def = effect.get(&content);
@@ -526,6 +555,106 @@ pub struct Interval {
 
 /// An interval fires at most this often, so no script can beat a tick.
 pub const SHORTEST_INTERVAL: Seconds = Seconds(0.1);
+
+/// The aspect's actor took a blow that did something to it: one of the damage type named, or
+/// any.
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+pub struct Struck {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damage: Option<DamageTypeId>,
+}
+
+/// The aspect's actor dealt a blow that did something: one of the damage type named, or any.
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+pub struct Dealt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damage: Option<DamageTypeId>,
+}
+
+/// The aspect's actor used a skill: one of those named, or any.
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
+pub struct Cast {
+    #[serde(default, skip_serializing_if = "SkillSet::is_all")]
+    pub skills: SkillSet,
+}
+
+/// What a blow hands the flow it starts and the tests judged on it, each by the name a script
+/// reads it by: who dealt it and who took it, the health it took, and whether a status's script
+/// or a skill's dealt it.
+pub const BLOW_FIELDS: &[(&str, ValueType)] = &[
+    ("attacker", ValueType::Actor),
+    ("target", ValueType::Actor),
+    ("amount", ValueType::Number),
+    ("by_status", ValueType::Boolean),
+    ("by_skill", ValueType::Boolean),
+];
+
+/// Raises an event of the kind `E` on every aspect active on `actor` whose scripts answer one
+/// that `accept` takes.
+pub fn raise<E: EventDef>(
+    world: &mut World,
+    actor: Entity,
+    values: Vec<Value>,
+    accept: impl Fn(&E) -> bool + Clone + Send + Sync + 'static,
+) {
+    let Some(aspects) = world.get::<ActiveAspects>(actor) else {
+        return;
+    };
+    let owners: Vec<Owner> = aspects
+        .0
+        .iter()
+        .map(|aspect| aspect.source.owner())
+        .collect();
+    let kind = EventKind::of::<E>();
+    let mut instances = world.resource_mut::<Instances>();
+    for owner in owners {
+        if !instances.answers(owner, kind) {
+            continue;
+        }
+        let accept = accept.clone();
+        instances.raise(owner, kind, Some(actor), values.clone(), move |event| {
+            event.downcast_ref::<E>().is_some_and(&accept)
+        });
+    }
+}
+
+impl EventDef for Struck {
+    fn owners(&self) -> &'static [RunnerKind] {
+        ASPECTS
+    }
+
+    fn fields(&self) -> &'static [(&'static str, ValueType)] {
+        BLOW_FIELDS
+    }
+
+    fn narrowing(&self) -> String {
+        format!("{:?}", self.damage)
+    }
+}
+
+impl EventDef for Dealt {
+    fn owners(&self) -> &'static [RunnerKind] {
+        ASPECTS
+    }
+
+    fn fields(&self) -> &'static [(&'static str, ValueType)] {
+        BLOW_FIELDS
+    }
+
+    fn narrowing(&self) -> String {
+        format!("{:?}", self.damage)
+    }
+}
+
+impl EventDef for Cast {
+    fn owners(&self) -> &'static [RunnerKind] {
+        ASPECTS
+    }
+
+    fn narrowing(&self) -> String {
+        format!("{:?}", self.skills)
+    }
+}
 
 impl EventDef for Activated {
     fn owners(&self) -> &'static [RunnerKind] {

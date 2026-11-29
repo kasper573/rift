@@ -42,6 +42,17 @@ fn a_script_makes_an_npc_gesture_where_its_body_names_the_gesture() {
             waves: true,
         },
         Case {
+            case: "a body on its way somewhere walks on past a wave asked only of those at rest",
+            nodes: json!({
+                "started": { "type": "on", "event": "started", "next": "wave" },
+                "wave": { "type": "animate", "who": { "type": "owner" }, "gesture": "wave", "at_rest": true, "wait": "end", "next": "dress" },
+                "dress": { "type": "set_appearance", "appearance": { "model": path("model", "giant") } },
+            }),
+            walking: true,
+            wanders: false,
+            waves: false,
+        },
+        Case {
             case: "a body sent wandering as it waves sets out once the wave is over",
             nodes: json!({
                 "started": { "type": "on", "event": "started", "next": "wave" },
@@ -91,6 +102,11 @@ fn a_script_makes_an_npc_gesture_where_its_body_names_the_gesture() {
             case.waves
                 .then(|| Motion::Gesture(GestureName::new("wave"))),
             "{}",
+            case.case
+        );
+        assert!(
+            case.waves || !case.walking || movement::moving(&sim.world, guard),
+            "{}: it walks on",
             case.case
         );
         if let Some(playing) = playing {

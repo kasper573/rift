@@ -1,4 +1,5 @@
 pub mod credit;
+pub mod damage_type;
 pub mod effects;
 pub mod query;
 pub mod render;
@@ -11,23 +12,110 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use strum::{IntoStaticStr, VariantArray};
 
-use crate::core::content::{Content, Fixture, Loading, serial};
+use crate::core::content::{Content, Fixture, Loading, RowCheck, serial};
 use crate::core::math::Pos;
 use crate::core::render::Pointed;
+use crate::core::script::Value;
 use crate::core::time;
 use crate::core::units::{Meters, Seconds};
 use crate::core::vfx::{SiteKind, VfxDef, VfxSite, check_fixtures_played};
 use crate::systems::actor::{self, Actor};
 use crate::systems::area;
-use crate::systems::mount::RiderAct;
+use crate::systems::messages::messages;
+use crate::systems::mount;
+use crate::systems::notification::pop::{PopShader, PopSubject, PoppedBlow};
+use crate::systems::notification::{self};
 use crate::systems::npc::Pack;
 use crate::systems::player::RequestNeeds;
 use crate::systems::player::{self, PlayedBy, player_requests, session};
 use crate::systems::reach;
-use crate::systems::skill::{self, BasicAttack, CastAim, CastWay, Targeting};
-use crate::systems::stat::{self, Stats, Vital};
+use crate::systems::skill::{self, BasicAttack, CastAim, CastWay, SkillId, SkillTypeId, Targeting};
+use crate::systems::stat::{self, StatKind, Stats, Vital};
+use crate::systems::status::aspect::{self, Dealt, Struck};
+use crate::systems::status::traits::{self, Resisted};
+use crate::systems::status::{Attempt, Exemption, StatusEffectId};
 use crate::systems::visibility;
 use crate::systems::{GameSettings, messages};
+use damage_type::DamageTypeId;
+
+messages! {
+    /// What the game says of blows and of what cannot be done to someone.
+    pub struct CombatMessages {
+        /// What pops over whoever something could not touch: a blow, or a status a ward kept
+        /// off.
+        immune,
+        /// What a skill's card says of the damage it deals, `{damage}` being its type or types.
+        deals(damage: Text),
+        /// What a skill's card says of damage it deals that is of no type.
+        deals_untyped,
+        /// What a card says of the statuses its skill or item may put on someone, `{statuses}`.
+        applies(statuses: Text),
+        /// The word a skill's card puts before the statuses it may put on someone, where it
+        /// shows each by its icon.
+        applies_heading,
+        /// What a weapon's card says of the damage type its blows are made of, `{damage}`.
+        weapon_deals(damage: Text),
+        /// What the stats page says Armor does: the share `{share}` it stops of the damage it
+        /// lowers.
+        armor_stops(share: Number),
+        /// What the Armor tooltip says of what every point of it is worth.
+        armor_worth,
+        /// What the Armor tooltip says over the damage types Armor does nothing against.
+        armor_spares,
+        /// What the stats page says Armor Penetration does: the share `{share}` it ignores of a
+        /// foe's Armor.
+        armor_ignored(share: Number),
+        /// What the Armor Penetration tooltip says of where it does nothing.
+        penetration_spares,
+        /// What the Armor Penetration tooltip says it is worth against a foe of `{armor}` Armor:
+        /// blows land `{harder}` harder.
+        penetration_case(armor: Number, harder: Number),
+        /// An amount `{amount}` of Armor Penetration a blow has of its own.
+        penetrates(amount: Number),
+        /// The heading over a character's resistances on the stats page.
+        resistances,
+        /// What stands under that heading for a character who resists nothing and is weak to
+        /// nothing.
+        no_resistances,
+        /// A resistance `{share}` to the damage type `{damage}`.
+        resistance(damage: Text, share: Number),
+        /// A weakness `{share}` to the damage type `{damage}`.
+        weakness(damage: Text, share: Number),
+        /// Immunity to the damage type `{damage}`.
+        immune_to(damage: Text),
+        /// A resistance `{share}` to damage of every type.
+        resistance_all(share: Number),
+        /// A weakness `{share}` to damage of every type.
+        weakness_all(share: Number),
+        /// Immunity to damage of every type.
+        immune_to_all,
+        /// The damage of every type, as a row of resistances names what covers them all.
+        all_damage,
+        /// A share `{share}` of a blow, as a row of resistances says how much is resisted.
+        share(share: Number),
+        /// A share `{share}` of a blow, as a row of resistances says how much weaker one is.
+        weaker(share: Number),
+        /// What is held, `{held}`, beside the name of what holds it, `{source}`.
+        sourced(held: Text, source: Text),
+        /// What a resistance says when no more of it counts.
+        capped,
+        /// What a capped resistance's tooltip says of all that is held, `{share}`.
+        uncapped(share: Number),
+        /// What is said of a resistance or a weakness that holds only at times.
+        at_times,
+        /// The heading over the wards a character holds on the stats page.
+        wards,
+        /// Might for every blow: raising it or lowering it by `{share}` as `{direction}` is
+        /// `up` or `down`.
+        might(direction: Text, share: Number),
+        /// Might for blows of the damage type `{damage}`.
+        might_of(damage: Text, direction: Text, share: Number),
+        /// Might for the blows of skills of the type `{kind}`.
+        might_with(direction: Text, kind: Text, share: Number),
+        /// Might for blows of the damage type `{damage}` from skills of the type `{kind}`.
+        might_of_with(damage: Text, direction: Text, kind: Text, share: Number),
+    }
+}
 
 /// The vfx every game provides, played on an actor where it is defeated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, VariantArray, IntoStaticStr)]
@@ -43,6 +131,7 @@ impl Fixture for DefeatVfx {
 
 pub fn check_vfx(loading: &mut Loading) {
     check_fixtures_played::<DefeatVfx>(loading, |_| &[SiteKind::Actor]);
+    check_fixtures_played::<VerdictVfx>(loading, |_| &[SiteKind::Actor]);
 }
 
 pub fn register(app: &mut App) {
@@ -225,39 +314,212 @@ pub fn regen(world: &mut World) {
 /// A click on an enemy casts whatever sits in the basic attack slot at it, again and again until
 /// it falls.
 pub fn request(world: &mut World) {
-    player_requests::<AttackRequest>(
-        world,
-        RequestNeeds::Seat(RiderAct::Skills),
-        |world, player, request| {
-            if !visibility::in_sight(world, player, request.target)
-                || !attackable(world, player, request.target)
-            {
-                return Ok(());
-            }
-            let skill = world
-                .get::<BasicAttack>(player)
-                .and_then(|slot| slot.0)
-                .ok_or_else(|| {
-                    messages::of(world.resource::<Content>())
-                        .skill
-                        .nothing_to_attack_with()
-                        .to_owned()
-                })?;
-            skill::cast(
-                world,
-                player,
-                skill,
-                CastAim::Actor(request.target),
-                CastWay::Repeated,
-            )
-        },
-    );
+    player_requests::<AttackRequest>(world, RequestNeeds::Command, |world, player, request| {
+        let content = world.resource::<Content>().clone();
+        if !visibility::in_sight(world, player, request.target) {
+            return Ok(());
+        }
+        if traits::exempting(world, request.target, Exemption::Targeting).is_some() {
+            return Err(messages::of(&content).control.untargetable().into());
+        }
+        if !attackable(world, player, request.target) {
+            return Ok(());
+        }
+        let skill = world
+            .get::<BasicAttack>(player)
+            .and_then(|slot| slot.0)
+            .ok_or_else(|| {
+                messages::of(&content)
+                    .skill
+                    .nothing_to_attack_with()
+                    .to_owned()
+            })?;
+        mount::seat::act(world, player, Attempt::Skill(skill.get(&content)))?;
+        skill::cast(
+            world,
+            player,
+            skill,
+            CastAim::Actor(request.target),
+            CastWay::Repeated,
+        )
+    });
 }
 
-pub fn inflict(world: &mut World, target: Entity, attacker: Option<Entity>, damage: f32) {
-    if !stat::stands(world, target) || player::arriving(world, target) {
-        return;
+/// A blow about to land: who takes it, who dealt it and what it is made of.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Blow {
+    pub target: Entity,
+    pub attacker: Option<Entity>,
+    /// The health it would take with nothing in its way.
+    pub amount: f32,
+    pub of: Option<DamageTypeId>,
+    /// The skill or the status whose script dealt it, when one did.
+    pub from: Option<BlowSource>,
+    /// Armor Penetration this blow has of its own, on top of its attacker's stat.
+    pub penetration: f32,
+    /// Dealt in answer to a blow struck or dealt: it raises neither event again.
+    pub echo: bool,
+}
+
+impl Blow {
+    /// A blow of no damage type that no skill or status dealt.
+    pub fn plain(target: Entity, attacker: Option<Entity>, amount: f32) -> Blow {
+        Blow {
+            target,
+            attacker,
+            amount,
+            of: None,
+            from: None,
+            penetration: 0.0,
+            echo: false,
+        }
     }
+
+    /// The blow as a script reads it through `event`, having taken `amount`.
+    fn fields(&self, amount: f32) -> Vec<Value> {
+        vec![
+            Value::Actor(self.attacker),
+            Value::Actor(Some(self.target)),
+            Value::Num(f64::from(amount)),
+            Value::Bool(matches!(self.from, Some(BlowSource::Status(_)))),
+            Value::Bool(matches!(self.from, Some(BlowSource::Skill(_)))),
+        ]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlowSource {
+    Skill(SkillId),
+    Status(StatusEffectId),
+}
+
+/// What a blow came to against what its target holds, as the game tells it.
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    #[default]
+    Plain,
+    Weak,
+    Resisted,
+    Immune,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Landed {
+    /// The health the blow took.
+    pub dealt: f32,
+    pub verdict: Verdict,
+}
+
+/// The vfx every game provides, played on whoever takes a blow that says what it came to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, VariantArray, IntoStaticStr)]
+#[strum(serialize_all = "snake_case")]
+pub enum VerdictVfx {
+    StruckWeak,
+    StruckResisted,
+    StruckImmune,
+}
+
+impl Fixture for VerdictVfx {
+    type Row = VfxDef;
+    const FOLDER: Option<&'static str> = Some("vfx");
+}
+
+/// How much of a blow resistances may take off and weaknesses add, and when a blow says so.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResistanceSettings {
+    /// The most of a blow that resistances can take off together, as a share of it.
+    pub cap: f32,
+    /// The most that weaknesses can add to a blow together, as a negative share of it.
+    pub floor: f32,
+    /// How large a share the resistances or weaknesses a blow met must come to before the blow
+    /// says so.
+    pub told_from: f32,
+}
+
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArmorSettings {
+    /// The Armor that stops half of a blow of a damage type Armor lowers, when the blow has no
+    /// Armor Penetration.
+    pub half_at: f32,
+}
+
+impl ResistanceSettings {
+    pub fn check(&self, check: &mut RowCheck) {
+        check.range(
+            "/resistance/cap",
+            self.cap,
+            0.0,
+            1.0,
+            "a share of the blow,",
+        );
+        if self.floor > 0.0 {
+            let expected = "a negative share of the blow, or none: what weaknesses add at most";
+            check.error("/resistance/floor", "out of range", self.floor, expected);
+        }
+        check.range(
+            "/resistance/told_from",
+            self.told_from,
+            0.0,
+            1.0,
+            "a share of the blow,",
+        );
+    }
+
+    /// The shares a blow met, as much of them as counts.
+    pub fn clamped(&self, shares: f32) -> f32 {
+        shares.clamp(self.floor.min(0.0), self.cap)
+    }
+
+    /// What a blow that met `share` of resistance says of it.
+    pub fn verdict(&self, share: f32) -> Verdict {
+        if share > 0.0 && share >= self.told_from {
+            Verdict::Resisted
+        } else if share < 0.0 && share <= -self.told_from {
+            Verdict::Weak
+        } else {
+            Verdict::Plain
+        }
+    }
+}
+
+impl ArmorSettings {
+    pub fn check(&self, check: &mut RowCheck) {
+        if self.half_at <= 0.0 {
+            let expected = "more than 0: the Armor that stops half of a blow";
+            check.error("/armor/half_at", "out of range", self.half_at, expected);
+        }
+    }
+
+    /// The share of a blow that `armor` stops when the blow has `penetration`.
+    pub fn stopped(&self, armor: f32, penetration: f32) -> f32 {
+        let armor = armor.max(0.0);
+        armor / (armor + self.half_at + penetration.max(0.0))
+    }
+
+    /// The share of any Armor that blows with `penetration` ignore.
+    pub fn ignored(&self, penetration: f32) -> f32 {
+        let penetration = penetration.max(0.0);
+        penetration / (penetration + self.half_at)
+    }
+}
+
+/// The one way health is taken by a blow: what the attacker's might adds, what the target's
+/// Armor and resistances take off, what the blow says it came to, and what answers it.
+pub fn strike(world: &mut World, blow: Blow) -> Landed {
+    let Blow {
+        target, attacker, ..
+    } = blow;
+    if !stat::stands(world, target) || player::arriving(world, target) {
+        return Landed {
+            dealt: 0.0,
+            verdict: Verdict::Plain,
+        };
+    }
+    let content = world.resource::<Content>().clone();
+    let landed = mitigated(world, &content, &blow);
     let time = time::uptime(world);
     if let Some(attacker) = attacker {
         for fighter in [attacker, target] {
@@ -266,13 +528,131 @@ pub fn inflict(world: &mut World, target: Entity, attacker: Option<Entity>, dama
         add_attacker(world, target, attacker);
         crate::systems::item::reserve(world, target, attacker, time);
         crate::systems::npc::attacked(world, target, attacker);
-        let reason = messages::of(world.resource::<Content>())
-            .skill
-            .under_attack()
-            .to_owned();
+        let reason = messages::of(&content).skill.under_attack().to_owned();
         crate::systems::dialogue::interrupt(world, target, &reason);
     }
-    stat::apply_damage(world, target, damage);
+    stat::apply_damage(world, target, landed.dealt);
+    if landed.dealt > 0.0 {
+        visibility::reveal(world, target);
+    }
+    if landed.dealt > 0.0 || landed.verdict == Verdict::Immune {
+        let popped = PoppedBlow {
+            amount: landed.dealt,
+            of: blow.of,
+            verdict: landed.verdict,
+        };
+        let mut untold = world.get_resource_or_init::<UntoldBlows>();
+        let dealt_alike = |told: &&mut UntoldBlow| {
+            (told.target, told.attacker, told.from) == (target, attacker, blow.from)
+        };
+        match untold.0.iter_mut().find(dealt_alike) {
+            Some(told) => told.blows.push(popped),
+            None => untold.0.push(UntoldBlow {
+                target,
+                attacker,
+                from: blow.from,
+                blows: vec![popped],
+            }),
+        }
+    }
+    let shown = match landed.verdict {
+        Verdict::Plain => None,
+        Verdict::Weak => Some(VerdictVfx::StruckWeak),
+        Verdict::Resisted => Some(VerdictVfx::StruckResisted),
+        Verdict::Immune => Some(VerdictVfx::StruckImmune),
+    };
+    if let Some(shown) = shown {
+        area::vfx::play_fixture(world, shown, VfxSite::Actor(target));
+    }
+    if !blow.echo && landed.verdict != Verdict::Immune {
+        let fields = blow.fields(landed.dealt);
+        let of = blow.of;
+        let narrowed = move |damage: Option<DamageTypeId>| damage.is_none_or(|d| Some(d) == of);
+        aspect::raise(world, target, fields.clone(), move |struck: &Struck| {
+            narrowed(struck.damage)
+        });
+        if let Some(attacker) = attacker {
+            aspect::raise(world, attacker, fields, move |dealt: &Dealt| {
+                narrowed(dealt.damage)
+            });
+        }
+    }
+    landed
+}
+
+/// Pops the blows landed since it last ran: the blows one effect landed on one target as one
+/// number, what they took together.
+pub fn tell_blows(world: &mut World) {
+    let untold = std::mem::take(&mut world.get_resource_or_init::<UntoldBlows>().0);
+    for told in untold {
+        if world.get_entity(told.target).is_err() {
+            continue;
+        }
+        let took: f32 = told.blows.iter().map(|blow| blow.amount).sum();
+        let (number, look) = if took > 0.0 {
+            (stat::whole(took).to_string(), PopShader::DamagePop)
+        } else {
+            (String::new(), PopShader::ImmunePop)
+        };
+        let subject = PopSubject::Blows {
+            blows: told.blows,
+            tick: match told.from {
+                Some(BlowSource::Status(status)) => Some(status),
+                _ => None,
+            },
+        };
+        notification::pop_about(world, told.target, number, look, subject);
+    }
+}
+
+/// The blows landed and not popped yet, those of one effect on one target together.
+#[derive(Resource, Default)]
+struct UntoldBlows(Vec<UntoldBlow>);
+
+struct UntoldBlow {
+    target: Entity,
+    attacker: Option<Entity>,
+    from: Option<BlowSource>,
+    blows: Vec<PoppedBlow>,
+}
+
+/// What `blow` comes to: raised by its attacker's might, stopped outright by an immunity, and
+/// else lowered by its target's Armor where its damage type says so and by its resistances.
+fn mitigated(world: &World, content: &Content, blow: &Blow) -> Landed {
+    let settings = world.resource::<GameSettings>();
+    let fields = blow.fields(blow.amount);
+    let skill_types: &[SkillTypeId] = match blow.from {
+        Some(BlowSource::Skill(skill)) => &skill.get(content).types,
+        _ => &[],
+    };
+    let might = blow.attacker.map_or(0.0, |attacker| {
+        traits::might(world, attacker, blow.of, skill_types, &fields)
+    });
+    let amount = (blow.amount * (1.0 + might)).max(0.0);
+    let shares = match traits::resisted(world, blow.target, blow.of, &fields) {
+        Resisted::Immune => {
+            return Landed {
+                dealt: 0.0,
+                verdict: Verdict::Immune,
+            };
+        }
+        Resisted::Share(shares) => settings.resistance.clamped(shares),
+    };
+    let stopped = match blow.of {
+        Some(of) if of.get(content).armor => {
+            let armor = stat::effective(world, blow.target, StatKind::Armor);
+            let held = blow.attacker.map_or(0.0, |attacker| {
+                stat::effective(world, attacker, StatKind::ArmorPenetration)
+            });
+            let penetration = held + blow.penetration.max(0.0);
+            settings.armor.stopped(armor, penetration)
+        }
+        _ => 0.0,
+    };
+    Landed {
+        dealt: amount * (1.0 - stopped) * (1.0 - shares),
+        verdict: settings.resistance.verdict(shares),
+    }
 }
 
 /// When an actor last struck someone or was struck by someone.

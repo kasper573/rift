@@ -24,6 +24,7 @@ use crate::core::render::video::{
 use crate::core::render::{CameraPreferences, CameraRig};
 use crate::core::text::{CharactersPerSecond, Typing};
 use crate::core::units::{Percent, Seconds, WindowPx};
+use crate::core::vfx::render::FlashStrength;
 use crate::systems::actor::plate;
 use crate::systems::area_map::MapReachStep;
 use crate::systems::attention::AttentionMark;
@@ -80,6 +81,8 @@ pub(crate) struct UserSettings {
     crafting: CraftingSettings,
     #[serde(default)]
     items: ItemSettings,
+    #[serde(default)]
+    combat: CombatSettings,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy)]
@@ -254,6 +257,9 @@ fn show_first_column(ui: &mut Ui, settings: &mut Mut<UserSettings>, game: &GameS
             ui.end_row();
         }
     });
+    ui.add_space(SECTION_GAP);
+    sheet::section(ui, words.section_combat());
+    show_combat(ui, settings, game);
 }
 
 fn show_second_column(
@@ -364,6 +370,47 @@ fn show_interface(ui: &mut Ui, settings: &mut Mut<UserSettings>, game: &GameSide
             settings.set_screen_transition(transition);
         }
         ui.end_row();
+    });
+}
+
+fn show_combat(ui: &mut Ui, settings: &mut Mut<UserSettings>, game: &GameSide) {
+    let words = &game.messages.settings;
+    controls::form(ui, ("settings", "combat"), |ui| {
+        let mut still = settings.reduced_motion();
+        if controls::toggle(ui, words.reduced_motion(), &mut still)
+            .hinted(words.reduced_motion_hint())
+            .changed()
+        {
+            settings.combat.reduced_motion = still;
+        }
+        ui.end_row();
+        let label = ui.label(words.flash_strength());
+        flash_slider(ui, settings, words, label.id);
+        ui.end_row();
+    });
+}
+
+fn flash_slider(
+    ui: &mut Ui,
+    settings: &mut Mut<UserSettings>,
+    words: &SettingsMessages,
+    label: egui::Id,
+) {
+    let mut flash = settings.flash_strength().0;
+    ui.horizontal(|ui| {
+        if controls::slider(ui, &mut flash, 0.0..=Percent::WHOLE.0)
+            .labelled_by(label)
+            .hinted(words.flash_strength_hint())
+            .changed()
+        {
+            settings.combat.flash = Some(Percent((flash / 5.0).round() * 5.0));
+        }
+        let shown = if flash > 0.0 {
+            words.percent_of(settings.flash_strength().0)
+        } else {
+            words.flash_off().to_owned()
+        };
+        slider_says(ui, shown);
     });
 }
 
@@ -1041,6 +1088,18 @@ impl UserSettings {
         self.ui.tracker_backing
     }
 
+    /// Whether the view fades to where its character was put rather than sweeps there, nothing
+    /// shakes it, and what would animate in stands at once.
+    pub(crate) fn reduced_motion(&self) -> bool {
+        self.combat.reduced_motion
+    }
+
+    /// How bright the light of a vfx that plays once is cast, beside how the game made it.
+    pub(crate) fn flash_strength(&self) -> Percent {
+        let flash = self.combat.flash.unwrap_or(Percent::WHOLE);
+        Percent(flash.0.clamp(0.0, Percent::WHOLE.0))
+    }
+
     pub(crate) fn chat_shown(&self) -> bool {
         !self.ui.chat.hidden
     }
@@ -1243,6 +1302,15 @@ struct ItemSettings {
 }
 
 #[derive(Serialize, Deserialize, Default)]
+struct CombatSettings {
+    #[serde(default)]
+    reduced_motion: bool,
+    /// None casts flashes as bright as the game made them.
+    #[serde(default)]
+    flash: Option<Percent>,
+}
+
+#[derive(Serialize, Deserialize, Default)]
 struct SkillSettings {
     #[serde(default)]
     quick_cast: bool,
@@ -1313,6 +1381,7 @@ fn apply(
     mut audio_mix: ResMut<AudioMix>,
     mut transition: ResMut<ScreenTransitionPreference>,
     mut camera: ResMut<CameraPreferences>,
+    mut flash: ResMut<FlashStrength>,
 ) {
     if !settings.is_changed() {
         return;
@@ -1320,6 +1389,8 @@ fn apply(
     *audio_mix = settings.sound;
     transition.0 = settings.screen.transition;
     camera.turn_ease = settings.camera.turn_ease.map(within_smoothings);
+    camera.steady = settings.reduced_motion();
+    flash.0 = settings.flash_strength();
 }
 
 /// Lines type at the game's pace, or the one its player chose within the game's bounds.
@@ -1349,6 +1420,8 @@ messages! {
         section_items,
         /// The heading of the settings page's camera section.
         section_camera,
+        /// The heading of the settings page's section on how a fight is shown.
+        section_combat,
         /// The heading of the settings page's chat section.
         section_chat,
         /// The heading of the settings page's video section.
@@ -1445,6 +1518,16 @@ messages! {
         camera_smoothing,
         /// What the camera smoothing slider says of its value when there is none.
         smoothing_off,
+        /// The label of the settings row for less motion on screen.
+        reduced_motion,
+        /// What the tooltip of the settings row for less motion on screen says.
+        reduced_motion_hint,
+        /// The label of the settings row for how bright flashes are.
+        flash_strength,
+        /// What the tooltip of the settings row for how bright flashes are says.
+        flash_strength_hint,
+        /// What the flash strength slider says of its value when flashes cast no light.
+        flash_off,
         /// The label of the settings row for showing chat.
         show_chat,
         /// What the tooltip of the settings row for showing chat says.

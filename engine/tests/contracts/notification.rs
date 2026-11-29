@@ -2,14 +2,14 @@ use bevy_ecs::prelude::*;
 use bevy_replication::ToClient;
 use bevy_terminal::{TerminalLine, TerminalSaid};
 use engine::core::content::Content;
-use engine::core::math::{Offset, Pos};
+use engine::core::math::{Offset, Pos, Rgba};
 use engine::core::text::LineText;
 use engine::core::units::Meters;
-use engine::core::vfx::{VfxShaderDef, VfxShaderId};
+use engine::core::vfx::{ParamValue, VfxParams, VfxShaderDef, VfxShaderId};
 use engine::systems::area::vfx;
 use engine::systems::area::{self, AreaDef};
 use engine::systems::chat::{ChatChannel, ChatSpeaker};
-use engine::systems::combat::{self, Attitude};
+use engine::systems::combat::{self, Attitude, Blow};
 use engine::systems::dialogue::{self, Conversation, ConversationRequest};
 use engine::systems::history::{History, HistoryTopic, RecordTally};
 use engine::systems::interact::{self, InteractRequest};
@@ -242,7 +242,7 @@ fn what_a_player_is_told_is_throttled_by_line_and_rate_but_every_refusal_and_his
         15,
         "history keeps all of it"
     );
-    sim.later(1.0);
+    sim.later(0.7);
     for line in 15..20 {
         notification::notify(
             &mut sim.world,
@@ -289,13 +289,18 @@ fn a_hit_healing_a_level_and_a_status_pop_with_their_own_look_for_everyone_who_s
     sim.run(0.5);
     sim.forget_notified();
 
-    combat::inflict(&mut sim.world, dummy, Some(player), 4.0);
+    combat::strike(&mut sim.world, Blow::plain(dummy, Some(player), 4.0));
     sim.tick();
     let shader = |sim: &Sim, key: &str| Some(sim.id::<VfxShaderDef>(key));
     for client in [1, 2] {
         assert_eq!(
             pops(&mut sim, client),
-            vec![(Some(dummy), "4".to_owned(), shader(&sim, "damage_pop"))],
+            vec![(
+                Some(dummy),
+                "4".to_owned(),
+                shader(&sim, "damage_pop"),
+                VfxParams::default()
+            )],
             "a hit pops its amount out of the one struck for everyone who sees it"
         );
     }
@@ -309,20 +314,33 @@ fn a_hit_healing_a_level_and_a_status_pop_with_their_own_look_for_everyone_who_s
     status::apply(&mut sim.world, player, kindled, 10.0, None);
     sim.run(0.5);
 
+    let plain = VfxParams::default;
+    let own = ParamValue::Color(Rgba::from([90, 160, 255, 255]));
     let looks = vec![
-        (Some(player), "+3".to_owned(), shader(&sim, "heal_pop")),
+        (
+            Some(player),
+            "+3".to_owned(),
+            shader(&sim, "heal_pop"),
+            plain(),
+        ),
         (
             Some(player),
             "Level 2".to_owned(),
             shader(&sim, "level_pop"),
+            plain(),
         ),
         (
             Some(player),
             "Guarded".to_owned(),
             shader(&sim, "status_pop"),
+            VfxParams(vec![(notification::pop::TINT.to_owned(), own)]),
         ),
     ];
-    assert_eq!(pops(&mut sim, 1), looks, "unless a status keeps quiet");
+    assert_eq!(
+        pops(&mut sim, 1),
+        looks,
+        "a status pops in the colour it names, and one that names none keeps quiet"
+    );
     assert!(
         !recorded(&sim, player)
             .iter()
@@ -483,6 +501,7 @@ fn game() -> Content {
                 "icon": "icons/status.png",
                 "category": "buff",
                 "description": "Guarded.",
+                "pop_color": [90, 160, 255],
                 "vfx": {},
                 "modules": [],
             }),
@@ -494,7 +513,6 @@ fn game() -> Content {
                 "name": "Kindled",
                 "icon": "icons/status.png",
                 "category": "buff",
-                "pops": false,
             }),
         )
         .asset("icons/status.png", testkit::png(1, 1))
@@ -595,6 +613,7 @@ fn area(game: &Content, key: &str) -> Sim {
             movement::AdvanceWalks::default(),
         ))
         .add((
+            combat::tell_blows,
             interact::interactions,
             dialogue::hold,
             dialogue::refresh,
@@ -634,14 +653,17 @@ fn refusal(sim: &Sim) -> Notification {
     )
 }
 
-fn pops(sim: &mut Sim, client: u32) -> Vec<(Option<Entity>, String, Option<VfxShaderId>)> {
+type Popped = (Option<Entity>, String, Option<VfxShaderId>, VfxParams);
+
+fn pops(sim: &mut Sim, client: u32) -> Vec<Popped> {
     sim.notified(client)
         .into_iter()
         .filter_map(|sent| match sent.notification.kind {
-            NotificationKind::Pop { shader, .. } => Some((
+            NotificationKind::Pop { shader, params, .. } => Some((
                 sent.actor,
                 sent.notification.text.plain_words(sim.content()),
                 shader,
+                params,
             )),
             _ => None,
         })

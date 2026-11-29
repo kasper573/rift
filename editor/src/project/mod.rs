@@ -38,7 +38,7 @@ use engine::systems::class::ClassId;
 use engine::systems::memory::MemoryId;
 use engine::systems::mention::Mention;
 use engine::systems::requirement::{self, ConditionNames};
-use engine::systems::status::StatusEffectId;
+use engine::systems::status::{StatusEffectId, StatusTypeId};
 use engine::systems::{self, GameSettings, messages};
 
 use self::files::{Vouched, content_holding};
@@ -1259,6 +1259,10 @@ impl ConditionNames for Project {
 
     fn status_effect(&self, effect: StatusEffectId) -> String {
         self.name_of(effect)
+    }
+
+    fn status_type(&self, kind: StatusTypeId) -> String {
+        self.name_of(kind)
     }
 }
 

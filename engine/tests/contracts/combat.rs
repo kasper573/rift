@@ -6,6 +6,7 @@ use engine::systems::combat::{self, AttackRequest, Attitude};
 use engine::systems::movement::{self, position};
 use engine::systems::npc::{self, NpcDef};
 use engine::systems::stat::{self, StatKind};
+use engine::systems::status::{self, StatusEffectDef};
 use engine::systems::{actor, skill};
 use serde_json::json;
 use strum::VariantArray;
@@ -144,6 +145,80 @@ fn an_attacked_monster_is_fought_until_it_falls() {
 }
 
 #[test]
+fn a_monster_uses_its_skill_on_the_player_it_fights() {
+    for (npc, case) in [
+        ("howler", "a skill that picks the player"),
+        (
+            "wailer",
+            "a skill that takes the ground the player stands on",
+        ),
+    ] {
+        let (mut sim, player) = fight();
+        let full = stat::effective(&sim.world, player, StatKind::Health);
+        monster(&mut sim, npc, player, Offset::new(4.0, 0.0));
+
+        let hexed = sim.id::<StatusEffectDef>("hexed");
+        assert!(
+            sim.run_until(5.0, |world| status::has(world, player, hexed)),
+            "{case}: the skill its script casts lands, though it is coming for the player"
+        );
+        assert!(
+            sim.run_until(10.0, |world| stat::effective(
+                world,
+                player,
+                StatKind::Health
+            ) < full),
+            "{case}: and its blows follow"
+        );
+    }
+}
+
+#[test]
+fn a_monster_answers_whoever_attacks_it() {
+    type Attack = fn(&mut Sim, Entity, Entity);
+    let cases: [(&str, Attack, bool); 4] = [
+        (
+            "a blow",
+            |sim, _, watcher| {
+                let conn = sim.conn(1);
+                sim.send(conn, AttackRequest { target: watcher });
+            },
+            true,
+        ),
+        (
+            "a debuff another puts on it",
+            |sim, player, watcher| hold(sim, watcher, Some(player), "hexed"),
+            true,
+        ),
+        (
+            "a debuff nobody put on it",
+            |sim, _, watcher| hold(sim, watcher, None, "hexed"),
+            false,
+        ),
+        (
+            "a buff another puts on it",
+            |sim, player, watcher| hold(sim, watcher, Some(player), "blessed"),
+            false,
+        ),
+    ];
+    for (case, attack, answers) in cases {
+        let (mut sim, player) = fight();
+        let at: Pos<Meters> =
+            position(&sim.world, player).expect("the player") + Offset::new(1.0, 0.0);
+        let (area, watcher) = (sim.id::<AreaDef>("field"), sim.id::<NpcDef>("watcher"));
+        let watcher = npc::spawn(&mut sim.world, watcher, at, area, None);
+        sim.world.entity_mut(watcher).insert(Attitude::Hostile);
+        sim.run(0.5);
+
+        attack(&mut sim, player, watcher);
+        sim.run(3.0);
+
+        let roused = sim.id::<StatusEffectDef>("roused");
+        assert_eq!(status::has(&sim.world, watcher, roused), answers, "{case}");
+    }
+}
+
+#[test]
 fn an_immortal_player_is_worn_down_but_never_falls_in_any_area() {
     let content = Game::new()
         .area("field", &Map::open(7, 7), json!([]))
@@ -188,9 +263,80 @@ fn fight() -> (Sim, Entity) {
             json!([{ "type": "script", "script": "hunter_hunt.script.json" }]),
         )
         .row("script", "hunter_hunt", hunting(8.0))
+        .npc("howler", 25.0, noticing("howler_noticed"))
+        .npc("wailer", 25.0, noticing("wailer_noticed"))
+        .script("howler_noticed", "npc", using("hex"))
+        .script("wailer_noticed", "npc", using("wail"))
+        .row(
+            "skill",
+            "hex",
+            hexing(json!({ "type": "single", "affects": "enemy", "range": 6.0 })),
+        )
+        .row(
+            "skill",
+            "wail",
+            hexing(json!({
+                "type": "ranged_area",
+                "affects": "enemy",
+                "range": 6.0,
+                "shape": { "type": "circle", "radius": 1.5 },
+            })),
+        )
+        .script(
+            "hex_used",
+            "skill",
+            json!({
+                "used": { "type": "on", "event": "used", "next": "leap" },
+                "leap": {
+                    "type": "displace",
+                    "to": {
+                        "type": "offset",
+                        "from": { "type": "skill_targets" },
+                        "toward": { "type": "subject" },
+                        "by": 1.0,
+                    },
+                    "by": { "type": "leap", "seconds": 0.5, "height": 1.5 },
+                    "next": "wind_up",
+                },
+                "wind_up": { "type": "animate", "action": "attack", "wait": "apex", "next": "hex" },
+                "hex": {
+                    "type": "apply_status",
+                    "who": { "type": "skill_targets" },
+                    "effect": path("status_effect", "hexed"),
+                },
+            }),
+        )
+        .npc(
+            "watcher",
+            100.0,
+            json!([{ "type": "script", "script": "watcher_attacked.script.json" }]),
+        )
+        .script(
+            "watcher_attacked",
+            "npc",
+            json!({
+                "attacked": { "type": "on", "event": "attacked", "next": "rouse" },
+                "rouse": {
+                    "type": "apply_status",
+                    "who": { "type": "owner" },
+                    "effect": path("status_effect", "roused"),
+                },
+            }),
+        )
+        .row("status_effect", "roused", held("Roused", "buff"))
+        .row("status_effect", "blessed", held("Blessed", "buff"))
+        .row("status_effect", "hexed", held("Hexed", "debuff"))
         .edit("npc", "hunter", |hunter| {
             hunter["basic_attack"] = json!(path("skill", "strike"));
             hunter["stats"]["range"] = json!(2.5);
+        })
+        .edit("npc", "howler", |howler| {
+            howler["basic_attack"] = json!(path("skill", "strike"));
+            howler["skills"] = json!([{ "skill": path("skill", "hex") }]);
+        })
+        .edit("npc", "wailer", |wailer| {
+            wailer["basic_attack"] = json!(path("skill", "strike"));
+            wailer["skills"] = json!([{ "skill": path("skill", "wail") }]);
         })
         .shader("damage_pop")
         .vfx("defeated")
@@ -198,11 +344,13 @@ fn fight() -> (Sim, Entity) {
     let mut sim = Sim::new(content);
     sim.serve("field")
         .accept::<AttackRequest>()
+        .add(movement::displace::land)
         .add((combat::request, actor::playing::progress))
         .add(skill::hotbar::settle_basic_attack)
         .plan(skill::casting::StepCasts::default())
         .plan((
             engine::systems::roster::ListRoster::default(),
+            npc::ApproachWatchers::default(),
             engine::core::script::run::FlowRunner::default(),
             npc::body::DriveBodies::default(),
             movement::AdvanceWalks::default(),
@@ -215,6 +363,51 @@ fn fight() -> (Sim, Entity) {
     sim.equip(player, "sword");
     sim.tick();
     (sim, player)
+}
+
+/// The modules of a monster that hunts, and runs the script `noticed` on whoever comes near.
+fn noticing(noticed: &str) -> serde_json::Value {
+    json!([
+        { "type": "script", "script": "hunter_hunt.script.json" },
+        { "type": "script", "script": path("script", noticed) },
+    ])
+}
+
+/// A monster's script that uses `skill` on whoever comes near, trying until it is cast.
+fn using(skill: &str) -> serde_json::Value {
+    json!({
+        "noticed": {
+            "type": "on", "event": "came_near", "within": 8.0, "by": "characters", "fliers": false, "next": "use"
+        },
+        "use": {
+            "type": "use_skill",
+            "who": { "type": "owner" },
+            "skill": path("skill", skill),
+            "at": { "type": "subject" },
+            "refused": "rest",
+        },
+        "rest": { "type": "wait", "seconds": 0.25, "at_most": 0.25, "next": "use" },
+    })
+}
+
+/// A skill that leaps its user at whoever it takes and hexes them.
+fn hexing(target: serde_json::Value) -> serde_json::Value {
+    json!({
+        "name": "Hex",
+        "icon": "icons/strike.png",
+        "target": target,
+        "levels": [{ "cost": 0, "stats": {} }],
+        "modules": [{ "type": "script", "script": path("script", "hex_used") }],
+    })
+}
+
+fn held(name: &str, category: &str) -> serde_json::Value {
+    json!({ "name": name, "icon": "icons/strike.png", "category": category })
+}
+
+fn hold(sim: &mut Sim, on: Entity, by: Option<Entity>, status: &str) {
+    let status = sim.id::<StatusEffectDef>(status);
+    status::apply_by(&mut sim.world, on, by, status, 1.0, None);
 }
 
 /// A monster turned hostile that stands where it's put and never strikes back.
@@ -234,8 +427,12 @@ enum Foe {
 
 /// A monster that comes for the nearest player and strikes from a longer reach than a sword's.
 fn hunter(sim: &mut Sim, player: Entity, offset: Offset<Meters>) -> Entity {
+    monster(sim, "hunter", player, offset)
+}
+
+fn monster(sim: &mut Sim, key: &str, player: Entity, offset: Offset<Meters>) -> Entity {
     let at: Pos<Meters> = position(&sim.world, player).expect("the player") + offset;
     let area = sim.id::<AreaDef>("field");
-    let hunter = sim.id::<NpcDef>("hunter");
-    npc::spawn(&mut sim.world, hunter, at, area, None)
+    let def = sim.id::<NpcDef>(key);
+    npc::spawn(&mut sim.world, def, at, area, None)
 }

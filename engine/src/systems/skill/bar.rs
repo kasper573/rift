@@ -22,6 +22,7 @@ use crate::core::content::ImageRef;
 use crate::core::content::{Content, Fixture};
 use crate::core::geometry::Shape;
 use crate::core::gui::{self, Tier};
+use crate::core::script::{OwnerRow, Scripts};
 use crate::core::text::{self, TextLook};
 use crate::core::text::{LineText, SpanText};
 use crate::core::time;
@@ -40,7 +41,7 @@ use crate::systems::item::rarity::ItemRarityId;
 use crate::systems::item::widget::{ItemSlotLook, SLOT, SlotRarity, slot};
 use crate::systems::item::{self, Inventory, ItemId, ItemKind, UseItemRequest, card as item_card};
 use crate::systems::mention::Mention;
-use crate::systems::mount::{self, RiderAct};
+use crate::systems::mount;
 use crate::systems::movement;
 use crate::systems::player::session;
 use crate::systems::reach::Engaged;
@@ -48,6 +49,8 @@ use crate::systems::requirement;
 use crate::systems::settings::{BarKey, BarShape, UserSettings};
 use crate::systems::skill::{CastAim, aim};
 use crate::systems::stat::{self, Vital};
+use crate::systems::status::effects::Cleanses;
+use crate::systems::status::{AspectSource, Attempt, StatusEffectId, traits};
 use crate::systems::terminal::chat;
 use crate::systems::{GameSettings, messages, notification};
 use ui::paint;
@@ -195,6 +198,8 @@ pub struct SlotReport {
     pub entry: HotbarEntry,
     pub key: Option<String>,
     pub cooling: bool,
+    /// The aspect whose ban keeps the slot from being used.
+    pub barred: Option<AspectSource>,
     pub blocked: bool,
     pub dimmed: bool,
     /// Its skill called the mount the character drives, and pressing it steps off.
@@ -278,11 +283,11 @@ pub fn cancel_rebind(world: &mut World) -> bool {
 }
 
 /// Uses what a slot holds: a skill is cast or aimed, an item is used from the bag. A skill that
-/// isn't ready is refused at once, and nothing is armed. A slot drawn as cooling or blocked counts
-/// its press as denied whatever the use comes to.
+/// isn't ready is refused at once, and nothing is armed. A slot drawn as cooling, blocked or
+/// barred counts its press as denied whatever the use comes to.
 pub fn fire(world: &mut World, entry: HotbarEntry) -> SlotPress {
     let view = SlotView::of(world, entry);
-    let ready = matches!(view.fill, SlotFill::Ready) || view.ridden;
+    let ready = view.barred.is_none() && (matches!(view.fill, SlotFill::Ready) || view.ridden);
     let used = match entry {
         HotbarEntry::Empty => false,
         HotbarEntry::Skill(skill) => use_skill(world, skill),
@@ -352,6 +357,7 @@ pub fn report(world: &World) -> Vec<SlotReport> {
                 entry,
                 key: key_cap(world, slot).map(|cap| cap.name),
                 cooling: matches!(view.fill, SlotFill::Cooling { .. }),
+                barred: view.barred.map(|ban| ban.by),
                 blocked: matches!(view.fill, SlotFill::Blocked(_)),
                 dimmed: view.dimmed,
                 ridden: view.ridden,
@@ -406,9 +412,44 @@ struct SlotView {
     count: u32,
     dimmed: bool,
     fill: SlotFill,
+    barred: Option<SlotBan>,
     name: String,
     /// Its skill called the mount the character drives.
     ridden: bool,
+}
+
+/// The ban that keeps a slot from being used: the aspect to blame, and when several are, how
+/// long the one that lifts last still holds.
+#[derive(Clone, Copy)]
+struct SlotBan {
+    by: AspectSource,
+    left: Option<Seconds>,
+}
+
+impl SlotBan {
+    fn of(world: &World, me: Entity, entry: HotbarEntry) -> Option<SlotBan> {
+        let content = world.resource::<Content>();
+        let uses = match entry {
+            HotbarEntry::Empty => return None,
+            HotbarEntry::Skill(skill) => Some(skill),
+            HotbarEntry::Item(item) => super::cast_by(content, item),
+        };
+        if uses.is_some_and(|skill| mount::left_by(world, me, skill)) {
+            return None;
+        }
+        let attempt = match (entry, uses) {
+            (HotbarEntry::Skill(skill), _) => super::attempt(world, me, skill, content),
+            _ => Attempt::Item,
+        };
+        mount::seat::barred(world, me, attempt)?;
+        let by = traits::barring(world, me, attempt)?;
+        let several = traits::barring_count(world, me, attempt) > 1;
+        let left = traits::lifts(world, me, by)
+            .zip(time::server_now(world))
+            .filter(|_| several)
+            .map(|(lifts, now)| lifts.since(now));
+        Some(SlotBan { by, left })
+    }
 }
 
 impl SlotView {
@@ -419,6 +460,7 @@ impl SlotView {
             count: 0,
             dimmed: false,
             fill: SlotFill::Ready,
+            barred: None,
             name: words.empty().to_owned(),
             ridden: false,
         }
@@ -441,6 +483,7 @@ impl SlotView {
                     count: 0,
                     dimmed: rank == Rank::NONE || shut(world, me, entry).is_some(),
                     fill: skill_fill(world, me, skill, rank),
+                    barred: SlotBan::of(world, me, entry),
                     name: def.name.clone(),
                     ridden: mount::left_by(world, me, skill),
                 }
@@ -461,6 +504,7 @@ impl SlotView {
                     } else {
                         SlotFill::Ready
                     },
+                    barred: SlotBan::of(world, me, entry),
                     name: def.name.clone(),
                     ridden: super::cast_by(content, item)
                         .is_some_and(|skill| mount::left_by(world, me, skill)),
@@ -477,7 +521,7 @@ fn shut(world: &World, me: Entity, entry: HotbarEntry) -> Option<LineText> {
         HotbarEntry::Skill(skill) => mount::shut(world, me, skill),
         HotbarEntry::Item(item) => match super::cast_by(world.resource::<Content>(), item) {
             Some(skill) => mount::shut(world, me, skill),
-            None => mount::seat::barred(world, me, RiderAct::Items),
+            None => mount::seat::barred(world, me, Attempt::Item),
         },
     }
 }
@@ -563,7 +607,11 @@ fn bar_slot(ui: &mut Ui, world: &mut World, index: HotbarSlot) {
             words.bar_slot_named(&view.name, index.number()),
         )
     });
-    overlay(ui, words, response.rect, view.fill);
+    overlay(ui, words, response.rect, &view);
+    if let Some(ban) = view.barred {
+        let shake = denied_shake(ui, world, index);
+        ban_mark(ui, world, response.rect, ban, shake);
+    }
     press_mark(ui, world, index, response.rect);
     if primed(world, index, entry) {
         controls::primed_ring(ui.painter(), response.rect, ui.input(|input| input.time));
@@ -676,7 +724,10 @@ fn basic_attack_slot(ui: &mut Ui, world: &mut World) {
             words.basic_slot_named(&view.name),
         )
     });
-    overlay(ui, words, response.rect, view.fill);
+    overlay(ui, words, response.rect, &view);
+    if let Some(ban) = view.barred {
+        ban_mark(ui, world, response.rect, ban, 0.0);
+    }
     if let Some(pick) =
         drag::dropped::<Carried>(&response).and_then(|dropped| carried_pick(world, dropped))
     {
@@ -873,9 +924,9 @@ fn slot_tooltip(
     }
 }
 
-fn overlay(ui: &Ui, words: &SkillMessages, rect: Rect, fill: SlotFill) {
+fn overlay(ui: &Ui, words: &SkillMessages, rect: Rect, view: &SlotView) {
     let painter = ui.painter();
-    match fill {
+    match view.fill {
         SlotFill::Ready => {}
         SlotFill::Cooling { fraction, left } => {
             let height = rect.height() * fraction;
@@ -893,6 +944,8 @@ fn overlay(ui: &Ui, words: &SkillMessages, rect: Rect, fill: SlotFill) {
                 );
             }
         }
+        // A barred slot is hatched and locked for its ban, whatever else holds it back.
+        SlotFill::Blocked(_) if view.barred.is_some() => {}
         SlotFill::Blocked(blocked) => {
             painter.rect_filled(rect.shrink(1.0), 2.0, ink::wash(ink::CREAM, 0.55));
             glyph::hatch(painter, rect.shrink(1.0), ink::ink_wash(0.3));
@@ -919,6 +972,109 @@ fn overlay(ui: &Ui, words: &SkillMessages, rect: Rect, fill: SlotFill) {
             }
         }
     }
+}
+
+/// A barred slot: hatched under a dashed edge, with a lock beside the picture of the aspect
+/// whose ban bars it, and how long that still holds when several do.
+fn ban_mark(ui: &mut Ui, world: &mut World, rect: Rect, ban: SlotBan, shake: f32) {
+    let content = world.resource::<Content>().clone();
+    let (_, picture) = ban.by.named(&content);
+    let picture = picture.and_then(|picture| gui::image(world, picture));
+    let left = ban.left.map(|left| {
+        messages::of(&content)
+            .control
+            .seconds_left(left.0.ceil().max(1.0))
+    });
+    let painter = ui.painter();
+    painter.rect_filled(rect.shrink(1.0), 2.0, ink::wash(ink::CREAM, 0.55));
+    glyph::hatch(painter, rect.shrink(1.0), ink::ink_wash(0.3));
+    paint::dashed_rect(painter, rect, Stroke::new(1.0, ink::INK2), 4.0, 3.0);
+    let font = TextRole::SlotKey.font_id();
+    let said = left.map(|left| (paint::text_size(ui.ctx(), &left, font.clone()).x, left));
+    let parts = 1.0 + f32::from(u8::from(picture.is_some()));
+    let width = parts * BAN_GLYPH
+        + (parts - 1.0) * BAN_GAP
+        + said.as_ref().map_or(0.0, |(width, _)| BAN_GAP + width)
+        + 2.0 * BAN_PAD;
+    let badge = Rect::from_center_size(
+        Pos2::new(rect.center().x + shake, rect.max.y - BAN_GLYPH / 2.0 - 3.0),
+        Vec2::new(width, BAN_GLYPH + 2.0),
+    );
+    painter.rect(
+        badge,
+        3.0,
+        ink::CREAM,
+        Stroke::new(1.0, ink::INK2),
+        StrokeKind::Inside,
+    );
+    let mut at = badge.min.x + BAN_PAD;
+    let glyph_at = |at: f32| {
+        Rect::from_min_size(
+            Pos2::new(at, badge.center().y - BAN_GLYPH / 2.0),
+            Vec2::splat(BAN_GLYPH),
+        )
+    };
+    Mark::Lock.paint(painter, glyph_at(at), ink::INK);
+    at += BAN_GLYPH + BAN_GAP;
+    if let Some(picture) = picture {
+        picture
+            .widget(Vec2::splat(BAN_GLYPH))
+            .paint_at(ui, glyph_at(at));
+        at += BAN_GLYPH + BAN_GAP;
+    }
+    if let Some((_, left)) = said {
+        ui.painter().text(
+            Pos2::new(at, badge.center().y),
+            Align2::LEFT_CENTER,
+            left,
+            font,
+            ink::INK,
+        );
+    }
+}
+
+const BAN_GLYPH: f32 = 11.0;
+const BAN_GAP: f32 = 2.0;
+const BAN_PAD: f32 = 2.0;
+const SHAKE_SECONDS: f32 = 0.3;
+const SHAKE_REACH: f32 = 2.5;
+
+/// How far aside a slot's ban mark stands this frame, for a moment after a press it denied.
+fn denied_shake(ui: &Ui, world: &World, slot: HotbarSlot) -> f32 {
+    let Some(press) = world.resource::<BarState>().presses.get(&slot) else {
+        return 0.0;
+    };
+    let age = (time::uptime(world) - press.since).0;
+    if press.outcome != SlotPress::Denied || !(0.0..SHAKE_SECONDS).contains(&age) {
+        return 0.0;
+    }
+    ui.ctx().request_repaint();
+    let fades = 1.0 - age / SHAKE_SECONDS;
+    (age * 50.0).sin() * SHAKE_REACH * fades
+}
+
+/// The first slot whose key, pressed now, uses a skill that takes the status `effect` off:
+/// the key and the skill's name.
+pub fn break_out(world: &World, effect: StatusEffectId) -> Option<(KeyCap, String)> {
+    let me = session::me(world)?;
+    let content = world.resource::<Content>();
+    let scripts = content.built::<Scripts>();
+    let hotbar = world.get::<Hotbar>(me)?;
+    (0..shown(world)).map(HotbarSlot).find_map(|slot| {
+        let entry = hotbar.entry(slot);
+        let HotbarEntry::Skill(skill) = entry else {
+            return None;
+        };
+        let frees = scripts
+            .may_do(OwnerRow::of_row(skill))
+            .reaching::<Cleanses>()
+            .any(|cleanses| cleanses.0.passes(content, effect));
+        let view = SlotView::of(world, entry);
+        if !frees || !key_uses(world, entry, &view) {
+            return None;
+        }
+        Some((key_cap(world, slot)?, view.name))
+    })
 }
 
 fn press_mark(ui: &Ui, world: &World, slot: HotbarSlot, rect: Rect) {
@@ -1154,6 +1310,7 @@ fn slot_key(settings: &UserSettings, slot: HotbarSlot) -> Option<SlotKey> {
 /// Whether a press of a slot's key uses what it holds right now, as `fire` would.
 fn key_uses(world: &World, entry: HotbarEntry, view: &SlotView) -> bool {
     entry != HotbarEntry::Empty
+        && view.barred.is_none()
         && (matches!(view.fill, SlotFill::Ready) || view.ridden)
         && !rebinding(world)
         && !session::is_locked(world)

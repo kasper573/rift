@@ -11,8 +11,8 @@ use crate::core::content::{Content, Fixture, Loading, SchemaMark};
 use crate::core::geometry::{PlacedShape, Shape, facing_from};
 use crate::core::math::{Pos, Rgba};
 use crate::core::script::{
-    Answer, Arrow, Compiler, EffectCall, EffectDef, EffectStep, Eval, Expr, FlowCx, FlowKey,
-    Instances, NEXT, Node, Reach, ReachDef, ScriptDef, ScriptFault, ValueType, Vocabulary,
+    self, Answer, Arrow, Compiler, EffectCall, EffectDef, EffectStep, Eval, Expr, FlowCx, FlowKey,
+    NEXT, Node, Reach, ReachDef, ScriptDef, ScriptFault, ValueType, Vocabulary,
 };
 use crate::core::time::{UnixMillis, WallClock};
 use crate::core::units::{Meters, Radians, Seconds};
@@ -21,6 +21,7 @@ use crate::core::vfx::{
     VfxPlay, VfxSite, check_play, check_played,
 };
 use crate::systems::WorldArea;
+use crate::systems::movement::displace::Displace;
 use crate::systems::movement::{Position, position};
 use crate::systems::roster::{Among, TickRoster};
 use crate::systems::skill::{self, SKILL_RUNNER, SkillDef};
@@ -29,17 +30,24 @@ pub fn register(app: &mut App) {
     app.replicate::<VfxInstance>();
 }
 
-/// Refuses a layer that cannot play on the site a script's `vfx` node or a prop plays its vfx
-/// on, and a prop's play that fills what its vfx doesn't declare.
+/// Refuses a layer that cannot play on the site a script's `vfx` node, a move's trail or a prop
+/// plays its vfx on, and a prop's play that fills what its vfx doesn't declare.
 pub fn check_sites(loading: &mut Loading) {
     let content = loading.content();
     for (id, script) in loading.rows::<ScriptDef>(&content) {
         for (key, node) in &script.nodes {
-            if let Node::Effect(effect) = node
-                && let Some(play) = effect.downcast_ref::<PlayVfx>()
-            {
-                let by = format!("{}, node {key}", id.path(&content));
+            let Node::Effect(effect) = node else {
+                continue;
+            };
+            let by = format!("{}, node {key}", id.path(&content));
+            if let Some(play) = effect.downcast_ref::<PlayVfx>() {
                 check_played(loading, play.vfx, play.sites(), &by);
+            }
+            if let Some(trail) = effect
+                .downcast_ref::<Displace>()
+                .and_then(|displace| displace.trail)
+            {
+                check_played(loading, trail.vfx, &[SiteKind::Area], &by);
             }
         }
     }
@@ -63,6 +71,8 @@ const LINGER: Seconds = Seconds(0.25);
 pub struct Delivery {
     pub dealer: Option<Entity>,
     pub struck: Option<Vec<Entity>>,
+    /// The moment it starts, where that isn't now: the moment of the script that plays it.
+    pub started: Option<UnixMillis>,
 }
 
 /// The site a thing is to a vfx played on it: an object of the area as one, anyone else as an
@@ -112,6 +122,9 @@ pub fn spawn(
             .map(|from| facing_from(from, at)),
     };
     let params = play.params();
+    let started = delivery
+        .started
+        .unwrap_or_else(|| world.resource::<WallClock>().now);
     if let VfxSite::Area(footprint) = &site
         && let Some(inner) = play.vfx.get(world.resource::<Content>()).on_actors_inside
     {
@@ -119,7 +132,7 @@ pub fn spawn(
             let instance = VfxInstance {
                 part: VfxPart::Whole,
                 heading: Some(footprint.facing),
-                ..instance(world, inner, VfxSite::Actor(actor), params.clone())
+                ..instance(world, inner, VfxSite::Actor(actor), params.clone(), started)
             };
             spawn_at(world, instance, stood);
         }
@@ -128,7 +141,7 @@ pub fn spawn(
         part: play.part.clone(),
         dealer: delivery.dealer,
         heading,
-        ..instance(world, play.vfx, site, params)
+        ..instance(world, play.vfx, site, params, started)
     };
     Some(spawn_at(world, instance, at))
 }
@@ -157,17 +170,15 @@ fn reached(
 /// it played to land.
 pub fn expire(world: &mut World, instances: &mut QueryState<(Entity, &VfxInstance)>) {
     let now = world.resource::<WallClock>().now;
-    let landed: Vec<(Entity, FlowKey)> = world
+    let landed: Vec<(Entity, Landing)> = world
         .query::<(Entity, &Landing)>()
         .iter(world)
         .filter(|(_, landing)| landing.at <= now)
-        .map(|(entity, landing)| (entity, landing.flow))
+        .map(|(entity, landing)| (entity, *landing))
         .collect();
-    for (entity, flow) in landed {
+    for (entity, landing) in landed {
         world.despawn(entity);
-        world
-            .resource_mut::<Instances>()
-            .answer(flow, Answer::Output(NEXT));
+        script::answer_at(world, landing.flow, Answer::Output(NEXT), landing.at);
     }
     let done: Vec<Entity> = instances
         .iter(world)
@@ -245,15 +256,19 @@ pub enum VfxArg {
     Expr(Expr),
 }
 
-#[derive(JsonSchema, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, Default, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum VfxTarget {
     /// On each actor `on` names, or on the area or point it names.
     #[default]
     Place,
     /// Along a path from the subject: through every actor `on` names, nearest first, or to the
-    /// point it names, or the middle of the area.
-    Path,
+    /// point it names, or the middle of the area. With `from`, the path starts there instead: at
+    /// an actor, or at a point of the ground, so a path may run between two points.
+    Path {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<Expr>,
+    },
 }
 
 impl PlayVfx {
@@ -268,7 +283,7 @@ impl PlayVfx {
                 Some(Some(ValueType::Point | ValueType::Area)) => &[SiteKind::Area],
                 Some(_) => &[SiteKind::Actor, SiteKind::Object, SiteKind::Area],
             },
-            VfxTarget::Path => &[SiteKind::Path],
+            VfxTarget::Path { .. } => &[SiteKind::Path],
         }
     }
 }
@@ -336,7 +351,21 @@ impl EffectDef for PlayVfx {
             };
             fillers.push((name.clone(), filler));
         }
-        let (vfx, target, part, wait) = (self.vfx, self.site.clone(), self.part.clone(), self.wait);
+        let from = match &self.site {
+            VfxTarget::Place => None,
+            VfxTarget::Path { from: None } => Some(None),
+            VfxTarget::Path { from: Some(from) } => {
+                let (eval, ty) = cx.typed(from)?;
+                if !matches!(ty, ValueType::Actor | ValueType::Point) {
+                    return Err(ScriptFault::new(
+                        "wrong type",
+                        format!("from is {}, not an actor or a point", ty.name()),
+                    ));
+                }
+                Some(Some(eval))
+            }
+        };
+        let (vfx, part, wait) = (self.vfx, self.part.clone(), self.wait);
         let lands = def.lands();
         let cast = cx
             .owner_row()
@@ -353,10 +382,11 @@ impl EffectDef for PlayVfx {
             };
             let value = on(world, cx);
             let dealer = cx.subject;
+            let started = Some(cx.moment(world));
             let struck = cast.map(|skill| skill::targets(world, cx, skill));
             let mut played = false;
-            match &target {
-                VfxTarget::Place => {
+            match &from {
+                None => {
                     for actor in value.as_actors() {
                         if world.get_entity(actor).is_err() {
                             continue;
@@ -365,6 +395,7 @@ impl EffectDef for PlayVfx {
                         let dealt = Delivery {
                             dealer,
                             struck: None,
+                            started,
                         };
                         played |= spawn(world, &play, site, dealt).is_some();
                     }
@@ -378,25 +409,34 @@ impl EffectDef for PlayVfx {
                         })
                     });
                     if let Some(footprint) = footprint {
-                        let dealt = Delivery { dealer, struck };
+                        let dealt = Delivery {
+                            dealer,
+                            struck,
+                            started,
+                        };
                         played |= spawn(world, &play, VfxSite::Area(footprint), dealt).is_some();
                     }
                 }
-                VfxTarget::Path => {
+                Some(from) => {
+                    let start = match from {
+                        Some(from) => {
+                            let from = from(world, cx);
+                            from.as_point()
+                                .map(PathStop::Point)
+                                .or_else(|| from.as_actors().first().copied().map(PathStop::Actor))
+                        }
+                        None => cx.subject.map(PathStop::Actor),
+                    };
                     let end = value.as_area().map(|area| area.middle());
                     let stops = match end.or_else(|| value.as_point()) {
-                        Some(point) => cx
-                            .subject
-                            .map(PathStop::Actor)
-                            .into_iter()
-                            .chain([PathStop::Point(point)])
-                            .collect(),
-                        None => chained(world, cx.subject, &value.as_actors()),
+                        Some(point) => start.into_iter().chain([PathStop::Point(point)]).collect(),
+                        None => chained(world, start, &value.as_actors()),
                     };
                     if stops.len() >= 2 {
                         let dealt = Delivery {
                             dealer,
                             struck: None,
+                            started,
                         };
                         played |= spawn(world, &play, VfxSite::Path(stops), dealt).is_some();
                     }
@@ -405,7 +445,7 @@ impl EffectDef for PlayVfx {
             if !(wait && played) {
                 return EffectStep::Done;
             }
-            let at = world.resource::<WallClock>().now.after(lands);
+            let at = cx.moment(world).after(lands);
             world.spawn(Landing { flow, at });
             EffectStep::Pause
         }))
@@ -417,12 +457,12 @@ impl EffectDef for PlayVfx {
 
 impl VfxTarget {
     fn is_place(&self) -> bool {
-        *self == VfxTarget::Place
+        matches!(self, VfxTarget::Place)
     }
 }
 
 /// A script waiting for a vfx it played to land, and when it does.
-#[derive(Component)]
+#[derive(Component, Clone, Copy)]
 struct Landing {
     flow: FlowKey,
     at: UnixMillis,
@@ -445,20 +485,23 @@ impl ParamFiller {
     }
 }
 
-/// Where a path through actors runs: from the subject, when there is one, to the actor nearest it,
-/// then the one nearest that, until every actor is passed.
-fn chained(world: &World, from: Option<Entity>, actors: &[Entity]) -> Vec<PathStop> {
+/// Where a path through actors runs: from `from`, when there is one, to the actor nearest it, then
+/// the one nearest that, until every actor is passed.
+fn chained(world: &World, from: Option<PathStop>, actors: &[Entity]) -> Vec<PathStop> {
     let mut left: Vec<(Entity, Pos<Meters>)> = actors
         .iter()
-        .filter(|actor| Some(**actor) != from)
+        .filter(|actor| Some(PathStop::Actor(**actor)) != from)
         .filter_map(|actor| Some((*actor, position(world, *actor)?)))
         .collect();
-    let start = match from.and_then(|from| Some((from, position(world, from)?))) {
+    let start = match from.and_then(|from| Some((from, stop_at(world, &from)?))) {
         Some(start) => start,
         None if left.is_empty() => return Vec::new(),
-        None => left.remove(0),
+        None => {
+            let (first, at) = left.remove(0);
+            (PathStop::Actor(first), at)
+        }
     };
-    let mut stops = vec![PathStop::Actor(start.0)];
+    let mut stops = vec![start.0];
     let mut here = start.1;
     while !left.is_empty() {
         let (index, _) = left
@@ -481,9 +524,15 @@ fn stop_at(world: &World, stop: &PathStop) -> Option<Pos<Meters>> {
     }
 }
 
-/// A vfx starting now on `site`, ending as its last layer does, dealt by nobody and headed east.
-fn instance(world: &World, vfx: VfxId, site: VfxSite, params: VfxParams) -> VfxInstance {
-    let now = world.resource::<WallClock>().now;
+/// A vfx starting at `started` on `site`, ending as its last layer does, dealt by nobody and
+/// headed east.
+fn instance(
+    world: &World,
+    vfx: VfxId,
+    site: VfxSite,
+    params: VfxParams,
+    started: UnixMillis,
+) -> VfxInstance {
     VfxInstance {
         vfx,
         site,
@@ -491,8 +540,8 @@ fn instance(world: &World, vfx: VfxId, site: VfxSite, params: VfxParams) -> VfxI
         params,
         dealer: None,
         heading: None,
-        started: now,
-        until: Some(now.after(vfx.get(world.resource::<Content>()).lasts())),
+        started,
+        until: Some(started.after(vfx.get(world.resource::<Content>()).lasts())),
     }
 }
 

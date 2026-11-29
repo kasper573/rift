@@ -8,18 +8,20 @@ pub mod learn;
 pub mod prompt;
 pub mod query;
 pub mod reset;
+pub mod skill_type;
 pub mod window;
 
-pub use casting::{CastAim, CastWay, UseSkill, UseSkillRequest, cast};
+pub use casting::{CastAim, CastWay, Casting, UseSkill, UseSkillRequest, cast, in_use};
 pub use hotbar::{AssignBasicAttackRequest, AssignHotbarRequest, BasicAttackPick};
 pub use learn::LearnSkillsRequest;
 pub use reset::{ResetAnswerRequest, ResetPrompt, ResetSkills};
+pub use skill_type::{SkillSet, SkillTypeDef, SkillTypeId};
 
 use crate::core::script::ReachDef;
 use crate::core::script::RunnerSpec;
 use crate::core::script::Vocabulary;
 use std::borrow::Borrow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 
 use bevy_app::App;
@@ -44,6 +46,8 @@ use crate::core::script::{
 use crate::core::text::LineText;
 use crate::core::time::UnixMillis;
 use crate::core::units::{MeterPos, Meters, Seconds};
+use crate::core::vfx::{SiteKind, VfxId, check_played};
+use crate::systems::actor::skeleton::{Declared, MoveName};
 use crate::systems::area::AreaTag;
 use crate::systems::class::{self, NodeKey, SkillPoints, SkillTree};
 use crate::systems::combat::Regard;
@@ -58,7 +62,8 @@ use crate::systems::movement;
 use crate::systems::npc::{Npc, NpcDef};
 use crate::systems::roster::{Among, TickRoster};
 use crate::systems::stat::{self, StatKind};
-use crate::systems::status::aspect::{Activated, Deactivated, Interval};
+use crate::systems::status::Attempt;
+use crate::systems::status::aspect::{Activated, Cast, Deactivated, Dealt, Interval, Struck};
 
 messages! {
     /// What the game says of skills.
@@ -223,6 +228,10 @@ messages! {
         active_band,
         /// The band of a passive skill's card.
         passive_band,
+        /// The band of the card of an active skill that has types, `{types}` being their names.
+        active_band_typed(types: Text),
+        /// The band of the card of a passive skill that has types, `{types}` being their names.
+        passive_band_typed(types: Text),
         /// The heading of a skill card's ranks.
         heading_ranks,
         /// The heading of what a skill card's masteries make.
@@ -277,6 +286,8 @@ messages! {
         range_of(meters: Number),
         /// How a skill's cooldown, `{seconds}`, is described.
         cooldown_of(seconds: Number),
+        /// How a skill's cast time, `{seconds}`, is described.
+        cast_time_of(seconds: Number),
         /// How a rank is introduced on a skill card, `{rank}` being the rank and `{cost}` its cost in points.
         rank_cost(cost: Number, rank: Number),
         /// How a rank is introduced on a skill card when it changes stats: `{rank}`, its cost in points `{cost}` and `{changes}`, the list of the stats it changes.
@@ -287,6 +298,10 @@ messages! {
         spends_mana(mana: Number),
         /// What a skill card says it spends, `{item}`, with `{held}` how many the player holds.
         spends_item[held: Number, item: Line],
+        /// What leads the row of skill types the skill window's tree is read by.
+        filter_show,
+        /// The choice that reads the skill window's tree by no skill type.
+        filter_all,
         /// The hint of the key that raises a rank in the skill window.
         raise,
         /// The hint of the key that lowers a planned rank in the skill window.
@@ -342,7 +357,8 @@ pub fn register(app: &mut App) {
     use bevy_replication::AppMessageExt;
 
     use bevy_replication::AppReplicationExt;
-    app.replicate_private::<Learned>()
+    app.replicate::<Casting>()
+        .replicate_private::<Learned>()
         .replicate_private::<Cooldowns>()
         .replicate_private::<Hotbar>()
         .replicate_private::<BasicAttack>()
@@ -364,17 +380,38 @@ pub fn requests(world: &mut World) {
 
 pub type SkillId = ContentId<SkillDef>;
 
+/// The time a skill's user spends readying it before it is performed. Meanwhile they stand making
+/// `move` over and over, under a bar that fills. Nothing is spent until the time is up, so a cast
+/// cut short before then costs nothing.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CastTime {
+    pub seconds: Seconds,
+    pub r#move: MoveName,
+    /// Shown for as long as the cast lasts and no longer: over the ground the skill would cover
+    /// when it lands on an area, else on its user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vfx: Option<VfxId>,
+}
+
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct SkillDef {
     pub name: String,
     pub icon: ImageRef,
     #[serde(default, skip_serializing_if = "SkillKind::is_active")]
     pub kind: SkillKind,
+    /// What kinds of skill this is: what its card shows, and what a ban, a `cast` event or a
+    /// might can single out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub types: Vec<SkillTypeId>,
+    /// Sounded as its user sets about it: as the cast begins, for a skill with a cast time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sfx: Option<SfxId>,
     pub target: Targeting,
     #[serde(default, skip_serializing_if = "Seconds::is_zero")]
     pub cooldown: Seconds,
+    /// Left out, the skill is performed the moment its user is ready and in reach.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cast_time: Option<CastTime>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requires: Option<Expr>,
     /// The kinds of equipment of which its user must have any one equipped to use it; none
@@ -408,12 +445,14 @@ impl ContentFile for SkillDef {
             name: near.name(),
             icon: near.image()?,
             kind: SkillKind::Active,
+            types: Vec::new(),
             sfx: None,
             target: Targeting::Single {
                 affects: Affects::Enemy,
                 range: None,
             },
             cooldown: Seconds(0.0),
+            cast_time: None,
             requires: None,
             equipment_categories: Vec::new(),
             cost: Vec::new(),
@@ -480,6 +519,24 @@ impl ContentFile for SkillDef {
         }
         if self.cooldown.0 < 0.0 {
             check.error("/cooldown", "out of range", self.cooldown.0, "0 or more");
+        }
+        if let Some(cast) = &self.cast_time {
+            if self.kind == SkillKind::Passive {
+                check.error(
+                    "/cast_time",
+                    "passive with a cast time",
+                    cast.seconds.0,
+                    "nothing: a passive skill is never used, it holds while known",
+                );
+            }
+            if cast.seconds.0 <= 0.0 {
+                check.error(
+                    "/cast_time/seconds",
+                    "out of range",
+                    cast.seconds.0,
+                    "more than 0 s",
+                );
+            }
         }
         if let Some(Some(range)) = self.target.range()
             && range.0 <= 0.0
@@ -1120,6 +1177,16 @@ pub fn unknown(skill: SkillId, content: &Content) -> LineText {
         .unknown_skill(Mention::Skill(skill).span(content))
 }
 
+/// The moves `skills` are readied with over their cast times: made over and over until the cast
+/// ends, where any other move is made once and lands.
+pub fn cast_moves<'a>(skills: impl IntoIterator<Item = &'a SkillDef>) -> BTreeSet<MoveName> {
+    skills
+        .into_iter()
+        .filter_map(|skill| skill.cast_time.as_ref())
+        .map(|cast| cast.r#move.clone())
+        .collect()
+}
+
 pub fn rank_of(world: &World, actor: Entity, skill: SkillId) -> Rank {
     known(world, actor)
         .get(&skill)
@@ -1139,6 +1206,21 @@ pub fn grants_of(content: &Content, item: ItemId) -> &[SkillId] {
     match &item.get(content).kind {
         ItemKind::Equipment { grants, .. } => grants,
         _ => &[],
+    }
+}
+
+/// What `actor` attempts by using `skill`, as its bans are asked: the use of an item when one
+/// they carry casts it, and the skill itself otherwise.
+pub fn attempt<'a>(
+    world: &World,
+    actor: Entity,
+    skill: SkillId,
+    content: &'a Content,
+) -> Attempt<'a> {
+    if carried_as_item(world, actor, skill) {
+        Attempt::Item
+    } else {
+        Attempt::Skill(skill.get(content))
     }
 }
 
@@ -1268,7 +1350,29 @@ fn used_rank(cx: &FlowCx) -> Rank {
 pub fn check_all(loading: &mut Loading) {
     let content = loading.content();
     let scripts = content.built::<Scripts>();
+    let declared = content.built::<Declared>();
     for (id, def) in loading.rows::<SkillDef>(&content) {
+        if let Some(cast) = &def.cast_time {
+            if !declared.moves.contains(&cast.r#move) {
+                loading.row_error(
+                    id,
+                    "/cast_time/move",
+                    ContentProblem::new(
+                        "undeclared move",
+                        cast.r#move.as_str(),
+                        "a move some skeleton's set declares",
+                    ),
+                );
+            }
+            if let Some(vfx) = cast.vfx {
+                let site = match def.target.shape() {
+                    Some(_) => SiteKind::Area,
+                    None => SiteKind::Actor,
+                };
+                let by = format!("{}, as its cast time's vfx", id.path(&content));
+                check_played(loading, vfx, &[site], &by);
+            }
+        }
         for (index, mastery) in def.masteries.iter().enumerate() {
             if let Some(problem) = crafting::mastery_problem(&content, mastery) {
                 loading.row_error(id, &format!("/masteries/{index}"), problem);
@@ -1279,11 +1383,14 @@ pub fn check_all(loading: &mut Loading) {
             EventKind::of::<Activated>(),
             EventKind::of::<Deactivated>(),
             EventKind::of::<Interval>(),
+            EventKind::of::<Struck>(),
+            EventKind::of::<Dealt>(),
+            EventKind::of::<Cast>(),
         ];
         let (rule, expected) = match def.kind {
             SkillKind::Passive if may_do.answers(EventKind::of::<Used>()) => (
                 "passive answers used",
-                "activated, deactivated or interval: a passive skill is never used",
+                "an aspect event, such as activated or struck: a passive skill is never used",
             ),
             SkillKind::Active if aspect_events.into_iter().any(|kind| may_do.answers(kind)) => (
                 "active answers an aspect event",

@@ -717,6 +717,9 @@ catalog! {
     emote: emote::EmoteMessages,
     actor: actor::ActorMessages,
     player: player::PlayerMessages,
+    combat: combat::CombatMessages,
+    control: status::traits::ControlMessages,
+    movement: movement::displace::MovementMessages,
 }
 
 impl ContentFile for Messages {

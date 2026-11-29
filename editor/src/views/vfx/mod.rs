@@ -151,6 +151,7 @@ pub(crate) fn show_shader(editor: &mut Editor, ui: &mut Ui, key: &str) {
                 blend: VfxBlend::Alpha,
                 place: LayerPlace::default(),
                 motion: LayerMotion::default(),
+                faces_viewer: false,
                 run: LayerRun {
                     delay: Seconds(0.0),
                     duration: Seconds(1.0),

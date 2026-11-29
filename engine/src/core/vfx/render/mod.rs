@@ -37,6 +37,7 @@ use crate::core::render::sample::FrameWork;
 use crate::core::render::transition::WorldViewSystems;
 use crate::core::render::world::BodiesPosed;
 use crate::core::render::world::shine::MeshesTagged;
+use crate::core::units::Percent;
 
 /// The materials every shader stage drawn by the engine is drawn with, and the content's shaders
 /// compiled for them: what any world that draws content needs, the client's and the editor's
@@ -63,6 +64,17 @@ impl Plugin for VfxMaterialsPlugin {
     }
 }
 
+/// How bright the light of a vfx that plays once is cast, beside how bright its file makes it:
+/// what a player who wants flashes dimmed chooses.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct FlashStrength(pub Percent);
+
+impl Default for FlashStrength {
+    fn default() -> FlashStrength {
+        FlashStrength(Percent::WHOLE)
+    }
+}
+
 /// The client's vfx: every instance drawn on its site as the game plays it.
 pub struct VfxRenderPlugin;
 
@@ -72,6 +84,7 @@ impl Plugin for VfxRenderPlugin {
             .init_resource::<play::ParticleAssets>()
             .init_resource::<play::Shining>()
             .init_resource::<CameraShake>()
+            .init_resource::<FlashStrength>()
             .add_observer(play::forget)
             .add_systems(
                 Update,

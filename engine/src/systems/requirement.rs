@@ -11,7 +11,7 @@ use crate::systems::memory::MemoryId;
 use crate::systems::mention::Mention;
 use crate::systems::mention::{NameMark, NamedSpan};
 use crate::systems::messages::{self, Messages, messages};
-use crate::systems::status::StatusEffectId;
+use crate::systems::status::{StatusEffectId, StatusTypeId};
 
 /// Where a description of what a script asks finds how what it asks about is named.
 pub trait ConditionNames {
@@ -26,6 +26,8 @@ pub trait ConditionNames {
     fn class(&self, class: ClassId) -> String;
 
     fn status_effect(&self, effect: StatusEffectId) -> String;
+
+    fn status_type(&self, kind: StatusTypeId) -> String;
 }
 
 impl ConditionNames for Content {
@@ -66,6 +68,10 @@ impl ConditionNames for Content {
 
     fn status_effect(&self, effect: StatusEffectId) -> String {
         self.name_of(effect)
+    }
+
+    fn status_type(&self, kind: StatusTypeId) -> String {
+        self.name_of(kind)
     }
 }
 
@@ -321,6 +327,16 @@ messages! {
         clouds,
         /// Having the skill `{skill}` at rank `{rank}` or above.
         skill_rank_of[rank: Number, skill: Line],
+        /// Where someone stands.
+        position,
+        /// A point some way from another.
+        offset,
+        /// A point ahead of where someone faces.
+        ahead_of,
+        /// The nearest ground someone could stand on.
+        walkable,
+        /// A line of sight nothing stands in.
+        clear_line,
         /// Everyone within some distance of a point.
         around,
     }

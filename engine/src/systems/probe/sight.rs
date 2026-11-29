@@ -12,6 +12,7 @@ use crate::core::content::Content;
 use crate::core::geometry::Capsule;
 use crate::core::interpolate::Jumps;
 use crate::core::math::{Pos, PosSchema, Rect, RectSchema};
+use crate::core::render::ground_pos;
 use crate::core::script::Scripts;
 use crate::core::time;
 use crate::core::units::{Meters, Percent, Radians, Seconds};
@@ -41,6 +42,7 @@ use crate::systems::market::{self, ShownMarket};
 use crate::systems::messages;
 use crate::systems::mount::{self, MountId, Riding, ShownMount};
 use crate::systems::movement::Position;
+use crate::systems::movement::displace::Displacement;
 use crate::systems::npc::{Npc, NpcId};
 use crate::systems::party::{self, ShownParty};
 use crate::systems::player::{Away, PlayedBy, commands_locked, session};
@@ -49,12 +51,14 @@ use crate::systems::quest::{Parties, QuestId, QuestLog, QuestResult};
 use crate::systems::reach::Engaged;
 use crate::systems::resource::{self, Left, Resource, ResourceId, Working};
 use crate::systems::shop::{self, ShopId};
+use crate::systems::skill::client::ShownCast;
 use crate::systems::skill::{self, Rank, SkillId};
 use crate::systems::social_request::SocialRequestId;
 use crate::systems::society::AccountNumber;
 use crate::systems::society::view::{CharacterAccountNumber, SocietyView};
 use crate::systems::stat::{self, Vital};
-use crate::systems::status::{self, StatusCategory, StatusEffectId};
+use crate::systems::status::status_type::StatusTypeId;
+use crate::systems::status::{self, HeldTrait, StatusCategory, StatusEffectId, Traits};
 use crate::systems::trade::{self, ShownTrade};
 use crate::systems::window::WindowStep;
 
@@ -87,6 +91,8 @@ pub struct ProbeSight {
     pub bag: Vec<Option<ProbeStack>>,
     pub quests: ProbeQuests,
     pub statuses: Vec<ProbeStatus>,
+    /// What the character's active aspects hold on it, each with the aspect that holds it.
+    pub traits: Vec<HeldTrait>,
     pub basic_attack: Option<SkillId>,
     pub skills: Option<ProbeSkills>,
     /// The conversation the character is in.
@@ -153,8 +159,10 @@ pub struct ProbeBody {
     pub action: Action,
     /// The pose it holds while it idles.
     pub pose: Pose,
-    /// The statuses it carries.
-    pub statuses: Vec<StatusEffectId>,
+    /// The statuses it carries, in the order it took them.
+    pub statuses: Vec<ProbeStatus>,
+    /// The dash or leap that is taking it somewhere.
+    pub displacement: Option<ProbeDisplacement>,
     /// The actor it is casting at, a blow or a bolt alike.
     #[entities]
     #[schemars(with = "Option<u64>")]
@@ -192,6 +200,8 @@ pub struct ProbeBody {
     /// The work it has under way at a resource.
     #[entities]
     pub gathering: Option<ProbeGathering>,
+    /// The skill it is readying, for one with a cast time.
+    pub casting: Option<ProbeCasting>,
 }
 
 /// A hand of a body, as its skeleton declares it.
@@ -273,6 +283,14 @@ pub struct ProbeGathering {
     pub progress: f32,
 }
 
+/// The cast a character has under way.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct ProbeCasting {
+    pub skill: SkillId,
+    /// How far through the cast time it is, from none to all of it.
+    pub progress: f32,
+}
+
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct ProbeWarp {
     pub name: String,
@@ -315,7 +333,21 @@ pub struct ProbeFinishedQuest {
 pub struct ProbeStatus {
     pub effect: StatusEffectId,
     pub category: StatusCategory,
+    pub types: Vec<StatusTypeId>,
     pub left: Option<Seconds>,
+}
+
+/// A dash or a leap under way: from where to where, how long it takes and has left, and how
+/// high over the straight line a leap rises.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct ProbeDisplacement {
+    #[schemars(with = "PosSchema")]
+    pub from: Pos<Meters>,
+    #[schemars(with = "PosSchema")]
+    pub to: Pos<Meters>,
+    pub lasts: Seconds,
+    pub left: Option<Seconds>,
+    pub height: Meters,
 }
 
 /// The character's class, the level it stands at and the skills it has learned.
@@ -482,6 +514,10 @@ pub(super) fn sight_as_held(world: &mut World) -> ProbeSight {
         bag: bag(world),
         quests: me.and_then(|seen| quests(world, seen)).unwrap_or_default(),
         statuses: me.map(|me| statuses(world, me)).unwrap_or_default(),
+        traits: me
+            .and_then(|me| world.get::<Traits>(me))
+            .map(|held| held.0.clone())
+            .unwrap_or_default(),
         basic_attack: me
             .and_then(|me| world.get::<skill::BasicAttack>(me))
             .and_then(|slot| slot.0),
@@ -544,7 +580,14 @@ fn body(world: &World, entity: Entity) -> Option<ProbeBody> {
         facing: actor.facing,
         action: actor.action,
         pose: actor.pose,
-        statuses: carried(world, entity.id()),
+        statuses: statuses(world, entity.id()),
+        displacement: entity.get::<Displacement>().map(|taken| ProbeDisplacement {
+            from: ground_pos(taken.from),
+            to: ground_pos(taken.to),
+            lasts: taken.lasts,
+            left: time::server_now(world).map(|now| taken.ends().since(now)),
+            height: taken.height,
+        }),
         resting: !actor.action.moves(),
         rides: entity.get::<Riding>().map(|riding| riding.mount),
         jumps: position.jumps,
@@ -590,6 +633,13 @@ fn body(world: &World, entity: Entity) -> Option<ProbeBody> {
             resource: working.resource,
             tool: working.tool,
             progress: resource::progress(world, working).unwrap_or(0.0),
+        }),
+        casting: time::shown_now(world).and_then(|now| {
+            let cast = entity.get::<ShownCast>()?.0;
+            (cast.since <= now).then(|| ProbeCasting {
+                skill: cast.skill,
+                progress: time::share_done(now, cast.since, cast.until),
+            })
         }),
         appearance,
     })
@@ -777,6 +827,7 @@ fn statuses(world: &World, me: Entity) -> Vec<ProbeStatus> {
                 .map(|held| ProbeStatus {
                     effect: held.effect,
                     category: held.effect.get(content).category,
+                    types: held.effect.get(content).types.clone(),
                     left: held.until.zip(now).map(|(until, now)| until.since(now)),
                 })
                 .collect()

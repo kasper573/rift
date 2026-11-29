@@ -17,13 +17,13 @@ use crate::core::render::Pointed;
 use crate::core::text::LineText;
 use crate::core::text::{self, StyledLine, TextLook};
 use crate::core::time::{self};
-use crate::core::units::{Meters, Radians};
+use crate::core::units::{MeterPos, Meters, Radians};
 use crate::core::vfx::{
     ParamValue, SiteKind, VfxDef, VfxInstance, VfxParam, VfxParams, VfxPart, VfxSite,
     check_fixtures_played,
 };
 use crate::core::{gui, render};
-use crate::systems::actor::{self, Actor};
+use crate::systems::actor::{self, Actor, Hitbox};
 use crate::systems::input::claims::{Claimant, ClickClaim, Cursor};
 use crate::systems::input::escape::{self, Dismissal};
 use crate::systems::input::map::{self, InputAction};
@@ -32,6 +32,8 @@ use crate::systems::mention::Mention;
 use crate::systems::messages;
 use crate::systems::mount::seat::MountRequest;
 use crate::systems::mount::{self, MountId, Travels};
+use crate::systems::movement::RenderPosition;
+use crate::systems::movement::displace;
 use crate::systems::player::session;
 use crate::systems::{movement, notification};
 
@@ -121,13 +123,16 @@ impl Aimed {
 }
 
 /// The spot an armed aim would take where the pointer points, how far around the character it
-/// reaches, and what the spot has against it, in the game's words.
+/// reaches, where a skill that takes the character there would land them, and what the spot has
+/// against it, in the game's words.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 pub struct SpotAim {
     pub aimed: Aimed,
     #[schemars(with = "PosSchema")]
     pub at: Pos<Meters>,
     pub reach: Meters,
+    #[schemars(with = "Option<PosSchema>")]
+    pub landing: Option<Pos<Meters>>,
     pub refused: Option<String>,
 }
 
@@ -152,11 +157,17 @@ pub fn spot_aim(world: &mut World) -> Option<SpotAim> {
     ) {
         return None;
     }
-    let at = render::pointed(world)?.surface?;
+    let pointed = render::pointed(world)?.surface?;
+    let at = brought_in(world, me, aimed, pointed);
+    let landing = aimed.skill().and_then(|skill| {
+        let way = casting::displaces(world.resource::<Content>(), skill)?;
+        displace::landing(world, me, at, &way)
+    });
     Some(SpotAim {
         aimed,
         at,
         reach: reach_of(world, me, aimed)?,
+        landing,
         refused: spot_refusal(world, me, aimed, at)
             .map(|why| why.plain_words(world.resource::<Content>())),
     })
@@ -168,7 +179,16 @@ pub fn cast_at_pointer(world: &mut World, skill: SkillId) -> bool {
     let content = world.resource::<Content>().clone();
     let def = skill.get(&content);
     let aim = render::pointed(world).and_then(|pointed| aim_at(world, &pointed, def.target));
-    let refusal = match (aim, session::me(world)) {
+    let me = session::me(world);
+    let aim = match (aim, me) {
+        (Some(CastAim::Point(spot)), Some(me)) if matches!(def.target, Targeting::Spot { .. }) => {
+            let rank = super::rank_of(world, me, skill);
+            let aimed = Aimed::Skill { skill, rank };
+            Some(CastAim::Point(brought_in(world, me, aimed, spot)))
+        }
+        (aim, _) => aim,
+    };
+    let refusal = match (aim, me) {
         (Some(CastAim::Point(spot)), Some(me)) if matches!(def.target, Targeting::Spot { .. }) => {
             casting::spot_refused(world, me, skill, spot)
         }
@@ -322,7 +342,7 @@ fn show(
     let started = shown
         .and_then(|entity| world.get::<VfxInstance>(entity))
         .map(|instance| instance.started)
-        .or_else(|| time::server_now(world))?;
+        .or_else(|| time::shown_now(world))?;
     let instance = VfxInstance {
         vfx,
         site,
@@ -374,9 +394,16 @@ impl Claimant for AimClaimant {
             return;
         };
         let targeting = aimed.targeting(world.resource::<Content>());
-        let aim = match claim {
-            Some(ClickClaim::Aim(target)) => CastAim::Actor(target),
-            Some(ClickClaim::AimAt(point)) if targeting.aimed_at_point() => CastAim::Point(point),
+        let aim = match (claim, session::me(world)) {
+            (Some(ClickClaim::Aim(target)), _) => CastAim::Actor(target),
+            (Some(ClickClaim::AimAt(point)), Some(me))
+                if matches!(targeting, Targeting::Spot { .. }) =>
+            {
+                CastAim::Point(brought_in(world, me, aimed, point))
+            }
+            (Some(ClickClaim::AimAt(point)), _) if targeting.aimed_at_point() => {
+                CastAim::Point(point)
+            }
             _ => {
                 disarm(world);
                 return;
@@ -424,6 +451,9 @@ pub fn draw_aim(world: &mut World) {
         return;
     };
     let spot = spot_aim(world);
+    let landing = spot
+        .as_ref()
+        .and_then(|spot| LandingMark::of(world, me, spot));
     let mark = spot.as_ref().and_then(|spot| {
         let shape = Shape::Circle {
             radius: SPOT_RADIUS,
@@ -435,10 +465,16 @@ pub fn draw_aim(world: &mut World) {
         let said = spot.refused.clone().or_else(|| good_spot(world, me, aimed));
         Some((ring, spot.refused.is_some(), said))
     });
+    let displaces = aimed
+        .skill()
+        .is_some_and(|skill| casting::displaces(world.resource::<Content>(), skill).is_some());
     let screen = gui.content_rect();
     let area = gui::world_area(world, "aim preview");
     area.fixed_pos(screen.min).show(&gui, |ui| {
         let painter = ui.painter();
+        if let Some(landing) = &landing {
+            landing.draw(painter);
+        }
         let Some((ring, refused, said)) = mark else {
             return;
         };
@@ -454,6 +490,11 @@ pub fn draw_aim(world: &mut World) {
             ink::wash(ground, SPOT_WASH),
             Stroke::NONE,
         ));
+        if refused && displaces {
+            let stroke = Stroke::new(LANDING_STROKE, ground);
+            painter.line_segment([middle.left_top(), middle.right_bottom()], stroke);
+            painter.line_segment([middle.right_top(), middle.left_bottom()], stroke);
+        }
         if let Some(said) = said {
             let galley =
                 painter.layout_no_wrap(said, Face::BookBold.id(TextRole::Body.size()), words);
@@ -470,6 +511,79 @@ pub fn draw_aim(world: &mut World) {
     }
 }
 
+/// Where a skill that takes the character to the spot it is aimed at would land them, as the
+/// window shows it: the ring of their footprint there, the line from where they stand to it, and
+/// the line on to the spot aimed at where they would land short of it.
+struct LandingMark {
+    ring: Vec<egui::Pos2>,
+    way: [egui::Pos2; 2],
+    short_of: Option<egui::Pos2>,
+}
+
+impl LandingMark {
+    fn of(world: &mut World, me: Entity, spot: &SpotAim) -> Option<LandingMark> {
+        let at = spot.landing?;
+        let radius = world
+            .get::<Hitbox>(me)
+            .map_or(SPOT_RADIUS, |hitbox| hitbox.0.radius);
+        let shape = Shape::Circle { radius };
+        let ring = outline(world, &PlacedShape::centred(shape, at, Radians::default()))?;
+        let from = world
+            .get::<RenderPosition>(me)
+            .map(|drawn| drawn.0)
+            .or_else(|| movement::position(world, me))?;
+        let view = render::view_of(world)?;
+        let seen = |world: &World, point: Pos<Meters>| {
+            let height = render::surface_height(world, point);
+            view.project(render::world_point(point, height))
+                .map(|at| egui::Pos2::new(at.x, at.y))
+        };
+        let short = at.distance(spot.at) > radius;
+        Some(LandingMark {
+            ring,
+            way: [seen(world, from)?, seen(world, at)?],
+            short_of: short.then(|| seen(world, spot.at)).flatten(),
+        })
+    }
+
+    fn draw(&self, painter: &egui::Painter) {
+        painter.line_segment(self.way, Stroke::new(LANDING_STROKE, ink::GOLD2));
+        if let Some(pointed) = self.short_of {
+            let thin = Stroke::new(1.0, ink::wash(ink::GOLD2, SPOT_WASH));
+            painter.line_segment([self.way[1], pointed], thin);
+        }
+        painter.add(egui::Shape::closed_line(
+            self.ring.clone(),
+            Stroke::new(LANDING_STROKE, ink::GOLD2),
+        ));
+    }
+}
+
+/// The spot the pointer picks at `at` for what is armed: no farther from the character than a
+/// skill that takes them there reaches, as an area's aim stops at its range.
+fn brought_in(world: &World, me: Entity, aimed: Aimed, at: Pos<Meters>) -> Pos<Meters> {
+    let Aimed::Skill { skill, rank } = aimed else {
+        return at;
+    };
+    if casting::displaces(world.resource::<Content>(), skill).is_none() {
+        return at;
+    }
+    let (Some(from), Some(range)) = (
+        movement::position(world, me),
+        super::range_of(world, me, skill, rank),
+    ) else {
+        return at;
+    };
+    if from.distance(at) <= range {
+        at
+    } else {
+        // A hair inside, so the server's own measure of the range holds the spot too.
+        from.toward(at, Meters(range.0 * WITHIN))
+    }
+}
+
+const WITHIN: f32 = 0.999;
+const LANDING_STROKE: f32 = 2.0;
 /// How wide a spot is marked.
 const SPOT_RADIUS: Meters = Meters(0.6);
 const SPOT_WASH: f32 = 0.45;

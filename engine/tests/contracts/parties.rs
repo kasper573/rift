@@ -6,6 +6,7 @@ use engine::core::units::Seconds;
 use engine::systems::area::AreaDef;
 use engine::systems::area_map::{self, MapMarkKind};
 use engine::systems::chat::{ChatChannel, ChatChannels, ChatSpeaker};
+use engine::systems::combat::Blow;
 use engine::systems::combat::credit::KillCredited;
 use engine::systems::interact::{self, InteractRequest};
 use engine::systems::item::{self, DropTaker, Reservation};
@@ -263,7 +264,10 @@ fn a_party_shares_what_a_kill_is_worth_and_what_it_drops() {
     let mut credited = MessageCursor::<KillCredited>::default();
     let brute = brute(&mut server, wren);
     item::reserve(&mut server.village.world, brute, wren, Seconds(0.0));
-    combat::inflict(&mut server.village.world, brute, Some(wren), 1_000_000.0);
+    combat::strike(
+        &mut server.village.world,
+        Blow::plain(brute, Some(wren), 1_000_000.0),
+    );
     for _ in 0..3 {
         server.step();
     }
@@ -303,7 +307,10 @@ fn a_party_shares_what_a_kill_is_worth_and_what_it_drops() {
     server.step();
     let brute = self::brute(&mut server, wren);
     item::reserve(&mut server.village.world, brute, wren, Seconds(0.0));
-    combat::inflict(&mut server.village.world, brute, Some(wren), 1_000_000.0);
+    combat::strike(
+        &mut server.village.world,
+        Blow::plain(brute, Some(wren), 1_000_000.0),
+    );
     for _ in 0..3 {
         server.step();
     }
@@ -382,9 +389,15 @@ fn a_task_a_member_does_is_done_for_the_party_members_who_share_a_kill() {
     let area = server.village.id::<AreaDef>("village");
     let warden = npc::spawn(&mut server.village.world, warden, at, area, None);
     item::reserve(&mut server.village.world, warden, wren, Seconds(0.0));
-    combat::inflict(&mut server.village.world, wren, None, 1_000_000.0);
+    combat::strike(
+        &mut server.village.world,
+        Blow::plain(wren, None, 1_000_000.0),
+    );
     server.step();
-    combat::inflict(&mut server.village.world, warden, Some(hale), 1_000_000.0);
+    combat::strike(
+        &mut server.village.world,
+        Blow::plain(warden, Some(hale), 1_000_000.0),
+    );
     for _ in 0..10 {
         server.step();
     }

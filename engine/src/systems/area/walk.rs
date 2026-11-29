@@ -4,9 +4,9 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use arc_swap::{ArcSwap, Guard};
 use rayon::prelude::*;
 
-use super::Area;
 use super::prop::PropPlacement;
 use super::terrain::{TerrainId, Walk};
+use super::{Area, Obstacle};
 use crate::core::audio::playback::SfxId;
 use crate::core::content::Content;
 use crate::core::geometry::corners;
@@ -775,15 +775,21 @@ pub(super) fn underfoot(content: &Content, terrains: &[TerrainId]) -> Vec<Underf
         .collect()
 }
 
-/// The outline of every part of every prop's footprint, where one blocks the ground.
+/// Every part of every prop's footprint, where one blocks the ground.
 pub(super) fn footprints<'a>(
     content: &Content,
     props: impl Iterator<Item = &'a PropPlacement>,
-) -> Vec<Vec<Pos<Meters>>> {
+) -> Vec<Obstacle> {
     props
         .flat_map(|placed| {
             let def = placed.prop.get(content);
-            def.footprint.outlines(placed.at, placed.yaw, placed.scale)
+            def.footprint
+                .outlines(placed.at, placed.yaw, placed.scale)
+                .into_iter()
+                .map(|outline| Obstacle {
+                    outline,
+                    placed: placed.clone(),
+                })
         })
         .collect()
 }
@@ -825,7 +831,7 @@ fn unfloatable(area: &Area, at: TileAt, draught: usize) -> Vec<Vec<Pos<Meters>>>
     let mut outlines: Vec<Vec<Pos<Meters>>> = area
         .footprint_index
         .within(reach)
-        .map(|footprint| area.footprints[footprint].clone())
+        .map(|footprint| area.footprints[footprint].outline.clone())
         .collect();
     outlines.extend(
         size.tiles_within(tile.inflate(TILE_SIDE.0, TILE_SIDE.0))
@@ -897,7 +903,7 @@ impl TileGround {
         let mut ground: Vec<Vec<Pos<Meters>>> = area
             .footprint_index
             .within(reach)
-            .map(|footprint| area.footprints[footprint].clone())
+            .map(|footprint| area.footprints[footprint].outline.clone())
             .collect();
         ground.extend(
             size.tiles_within(tile.inflate(TILE_SIDE.0, TILE_SIDE.0))

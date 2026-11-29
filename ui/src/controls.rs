@@ -25,6 +25,8 @@ pub const FOCUS: Color32 = ink::GOLD;
 pub const SLOT: f32 = 38.0;
 pub const SLOT_ICON: f32 = 32.0;
 const PILL_HEIGHT: f32 = 20.0;
+const PILL_PADDING: Vec2 = Vec2::new(7.0, 2.0);
+const PILL_ICON: f32 = 14.0;
 const NOTICE_PADDING: f32 = 12.0;
 const BEAD: f32 = 6.0;
 
@@ -443,38 +445,65 @@ pub fn pill(ui: &mut Ui, text: &str, pill: Pill) -> Response {
     .response
 }
 
+/// A pill that names one of a kind, by the kind's icon and its name.
+pub fn kind_pill(ui: &mut Ui, icon: Option<egui::TextureId>, text: &str, pill: Pill) -> Response {
+    pill_with(ui, pill, |ui| {
+        if let Some(icon) = icon {
+            ui.add(egui::Image::new((icon, Vec2::splat(PILL_ICON))));
+        }
+        ui.add(egui::Label::new(text).selectable(false));
+    })
+    .response
+}
+
+/// A pill around what `add` sets in it. `add` runs twice: once unseen, to learn how large the
+/// pill is, so that it takes its place in any row as one thing of that size, and once to draw.
 pub fn pill_with<R>(
     ui: &mut Ui,
     pill: Pill,
     mut add: impl FnMut(&mut Ui) -> R,
 ) -> InnerResponse<R> {
     let color = pill.color();
-    let mut framed = |ui: &mut Ui| {
-        egui::Frame::new()
-            .fill(ink::white_wash(0.25))
-            .stroke(Stroke::new(1.0, color))
-            .corner_radius(PILL_HEIGHT / 2.0)
-            .inner_margin(Margin::symmetric(8, 1))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 3.0;
-                    ui.style_mut().override_font_id = Some(TextRole::Pill.font_id());
-                    ui.visuals_mut().override_text_color = Some(color);
-                    add(ui)
-                })
-                .inner
-            })
+    let mut set = |ui: &mut Ui, room: Rect, align: Align, builder: UiBuilder| {
+        let along = Layout::left_to_right(align);
+        let mut row = ui.new_child(builder.max_rect(room).layout(along));
+        row.spacing_mut().item_spacing.x = 3.0;
+        row.style_mut().override_font_id = Some(TextRole::Pill.font_id());
+        row.visuals_mut().override_text_color = Some(color);
+        let inner = add(&mut row);
+        (inner, row.min_rect().size())
     };
-    if !ui.layout().main_wrap {
-        return framed(ui);
-    }
-    // A frame is laid out where its row stands, whatever room is left there, so a row that wraps
-    // is told the pill's size first and takes it to the next row when it doesn't fit.
-    let size = {
-        let measuring = UiBuilder::new().id_salt("pill size").invisible();
-        framed(&mut ui.new_child(measuring)).response.rect.size()
-    };
-    ui.allocate_ui(size, framed).inner
+    let unbounded = Rect::from_min_size(
+        ui.max_rect().min,
+        Vec2::new(ui.ctx().content_rect().width(), 0.0),
+    );
+    let measuring = UiBuilder::new().id_salt("pill size").invisible();
+    let (_, content) = set(ui, unbounded, Align::Min, measuring);
+    let (rect, response) = ui.allocate_exact_size(content + 2.0 * PILL_PADDING, Sense::hover());
+    ui.painter().rect(
+        rect,
+        rect.height() / 2.0,
+        ink::white_wash(0.25),
+        Stroke::new(1.0, color),
+        StrokeKind::Inside,
+    );
+    let (inner, _) = set(
+        ui,
+        rect.shrink2(PILL_PADDING),
+        Align::Center,
+        UiBuilder::new(),
+    );
+    InnerResponse::new(inner, response)
+}
+
+/// A row of words with pills, icons and other small things among them, wrapped as text is. A line
+/// is only as tall as what stands on it, so its words and its things share one middle.
+pub fn worded_row<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 0.0;
+        ui.horizontal_wrapped(add)
+    })
+    .inner
 }
 
 pub fn notice(ui: &mut Ui, text: &str) -> Response {

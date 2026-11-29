@@ -69,6 +69,19 @@ pub fn over_the_wire<C: Replicable>(component: &C) -> Option<C> {
     postcard::from_bytes(&bytes).ok()
 }
 
+/// The components the protocol of `world` replicates, by the names of their types, in the order
+/// that numbers them on the wire: a server and its clients hold the same list, or a client drops
+/// its connection over the first kind it does not know.
+pub fn replicated_components(world: &World) -> Vec<String> {
+    world
+        .get_resource::<Protocol>()
+        .into_iter()
+        .flat_map(|protocol| &protocol.components)
+        .filter_map(|rule| world.components().get_info(rule.id))
+        .map(|component| component.name().to_string())
+        .collect()
+}
+
 /// How a client puts a received component on its entity: a mutable one changes in place, so only
 /// change detection sees an update; an immutable one is inserted anew.
 pub trait Overwrite<C: Component> {
