@@ -362,19 +362,15 @@ pub fn rides_on(world: &World, rider: Entity, mount: MountId) -> bool {
         .is_some_and(|riding| riding.mount == mount)
 }
 
-/// Why `actor` could not use `skill` from where they are, whatever they aim it at, in the game's
-/// words: their seat does not let them, or the mount it calls may not be called here. Nothing for
+/// Why `actor` could not use `skill` as they are, whatever they aim it at, in the game's words:
+/// a ban they hold stops it, or the mount it calls may not be called here. Nothing for
 /// the skill that called the mount they ride, which is how they leave it.
 pub fn shut(world: &World, actor: Entity, skill: SkillId) -> Option<LineText> {
     if left_by(world, actor, skill) {
         return None;
     }
-    let act = if skill::carried_as_item(world, actor, skill) {
-        RiderAct::Items
-    } else {
-        RiderAct::Skills
-    };
-    seat::barred(world, actor, act)
+    let attempt = skill::attempt(world, actor, skill, world.resource::<Content>());
+    seat::barred(world, actor, attempt)
         .or_else(|| called_by(world, skill).and_then(|mount| unwelcome(world, actor, mount)))
 }
 

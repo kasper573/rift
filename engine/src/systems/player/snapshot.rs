@@ -37,9 +37,9 @@ use crate::systems::skill::learn::{PlanRefusal, plan};
 use crate::systems::skill::{
     self, BasicAttack, Cooldowns, Hotbar, HotbarEntry, HotbarSlot, Learned, Rank, SkillId,
 };
-use crate::systems::stat::{self, Stat, Stats};
+use crate::systems::stat::{self, Stats};
 use crate::systems::status::{
-    CarriedStatus, CarriedStatuses, StatusBeat, StatusEffectId, StatusInstance, Statuses,
+    CarriedStatus, CarriedStatuses, StatusBeat, StatusEffectId, StatusInstance, Statuses, Trait,
 };
 use crate::systems::{GameSettings, WorldArea};
 
@@ -337,9 +337,9 @@ pub struct RunningStatus {
     /// When each interval of its script next fires.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub beats: Vec<SnapshotBeat>,
-    /// The stat modifiers its script holds on the character.
+    /// What its script holds on the character.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub boosts: Vec<Stat>,
+    pub traits: Vec<Trait>,
 }
 
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -903,7 +903,7 @@ impl CharacterSnapshot {
                                     next_in: beat.next.since(now),
                                 })
                                 .collect(),
-                            boosts: carried.boosts.clone(),
+                            traits: carried.traits.clone(),
                         }),
                 })
                 .collect(),
@@ -1041,6 +1041,7 @@ fn statuses(snapshot: &CharacterSnapshot, now: UnixMillis) -> (Statuses, Carried
             power: held.power,
             since,
             until: held.left.map(|left| now.after(left)),
+            by: None,
         });
         if let Some(running) = &held.running {
             carried.0.push(CarriedStatus {
@@ -1054,7 +1055,7 @@ fn statuses(snapshot: &CharacterSnapshot, now: UnixMillis) -> (Statuses, Carried
                         next: now.after(beat.next_in),
                     })
                     .collect(),
-                boosts: running.boosts.clone(),
+                traits: running.traits.clone(),
             });
         }
     }

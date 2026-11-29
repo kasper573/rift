@@ -36,7 +36,7 @@ use crate::systems::notification;
 use crate::systems::notification::pop::PopShader;
 use crate::systems::player::Xp;
 use crate::systems::skill::{self, Learned};
-use crate::systems::stat::{Stat, Stats};
+use crate::systems::stat::{BoostBy, Stat, StatBoost, Stats};
 
 pub fn register(app: &mut App) {
     use bevy_replication::AppReplicationExt;
@@ -335,11 +335,14 @@ impl EffectDef for GrantXp {
     }
 }
 
-pub(crate) fn level_stats(world: &World, entity: Entity, into: &mut dyn FnMut(Stat)) {
+pub(crate) fn level_stats(world: &World, entity: Entity, into: &mut dyn FnMut(StatBoost)) {
     let content = world.resource::<Content>();
     if let Some(class) = of(world, entity) {
         for stat in class.get(content).stats_at(xp_of(world, entity)) {
-            into(stat);
+            into(StatBoost {
+                stat: stat.kind,
+                by: BoostBy::Points(stat.value),
+            });
         }
     }
 }

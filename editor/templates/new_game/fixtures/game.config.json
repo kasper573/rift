@@ -1,6 +1,6 @@
 {
   "name": "New Game",
-  "content_version": "48af50da",
+  "content_version": "4b8ca12c",
   "initial_spawn": {
     "area": "start.area",
     "x": 8.0,
@@ -20,6 +20,74 @@
   "map_detail": 2.0,
   "corpses_linger": 5.0,
   "claims_last": 60.0,
+  "resistance": {
+    "cap": 0.75,
+    "floor": -1.0,
+    "told_from": 0.15
+  },
+  "armor": {
+    "half_at": 50.0
+  },
+  "damage_notification_styles": {
+    "damage_to_enemies": [
+      {
+        "from": 0.0,
+        "size": 30.0,
+        "color": [
+          255,
+          255,
+          255
+        ]
+      },
+      {
+        "from": 25.0,
+        "size": 38.0,
+        "color": [
+          255,
+          170,
+          60
+        ]
+      },
+      {
+        "from": 60.0,
+        "size": 46.0,
+        "color": [
+          255,
+          214,
+          64
+        ]
+      }
+    ],
+    "damage_to_allies": [
+      {
+        "from": 0.0,
+        "size": 30.0,
+        "color": [
+          226,
+          60,
+          52
+        ]
+      },
+      {
+        "from": 25.0,
+        "size": 38.0,
+        "color": [
+          226,
+          60,
+          52
+        ]
+      },
+      {
+        "from": 60.0,
+        "size": 46.0,
+        "color": [
+          226,
+          60,
+          52
+        ]
+      }
+    ]
+  },
   "slots": {
     "bag": 25,
     "hotbar": 40,

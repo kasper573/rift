@@ -106,7 +106,7 @@ pub fn holding<R>(
         .fill(fill)
         .stroke(Stroke::new(1.0, border))
         .corner_radius(RADIUS)
-        .inner_margin(egui::Margin::symmetric(6, 2))
+        .inner_margin(egui::Margin::symmetric(5, 1))
         .show(ui, |ui| ui.horizontal(add).inner)
 }
 
@@ -121,7 +121,7 @@ pub fn floating(
     size: f32,
 ) -> Rect {
     let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(size), ink);
-    let rect = anchor.anchor_size(at, galley.size() + Vec2::new(10.0, 4.0));
+    let rect = anchor.anchor_size(at, galley.size() + Vec2::new(8.0, 2.0));
     painter.rect_filled(rect, RADIUS, fill);
     painter.rect_stroke(
         rect,
@@ -129,14 +129,14 @@ pub fn floating(
         Stroke::new(1.0, theme::BORDER),
         egui::StrokeKind::Outside,
     );
-    painter.galley(rect.min + Vec2::new(5.0, 2.0), galley, ink);
+    painter.galley(rect.min + Vec2::new(4.0, 1.0), galley, ink);
     rect
 }
 
 const HEIGHT: f32 = 20.0;
 const EMBLEM: f32 = 16.0;
 const RADIUS: f32 = 3.0;
-const PADDING: f32 = 8.0;
+const PADDING: f32 = 6.0;
 const GAP: f32 = 4.0;
 
 /// Drawn at a fixed height under the controls' own, so a chip appearing in a row of controls

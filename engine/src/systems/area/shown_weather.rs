@@ -19,6 +19,7 @@ use crate::core::render::{CameraRig, GroundHeights, ground_pos};
 use crate::core::vfx::board::{BOARD_WIDTH, ShaderBoardPlugin, ShaderBoardWrites};
 use crate::systems::mount::render::{Stalled, Steed};
 use crate::systems::movement::Position;
+use crate::systems::visibility::Concealed;
 use crate::systems::water::ripples::{RippleField, RippleSource, RipplesPlugin};
 
 /// Lays the weather the world's shaders read on the board they read it from, and the materials
@@ -119,6 +120,7 @@ pub(crate) struct TreadSources<'w, 's> {
     rig: Option<Res<'w, CameraRig>>,
     ground: Option<Res<'w, GroundHeights>>,
     bodies: Query<'w, 's, Treader, (Without<Aboard>, Without<Stalled>)>,
+    concealed: Query<'w, 's, (), With<Concealed>>,
     joints: Query<'w, 's, &'static GlobalTransform>,
     positions: Query<'w, 's, &'static Position>,
     steeds: Query<'w, 's, &'static Steed>,
@@ -132,14 +134,17 @@ pub(crate) fn tread(sources: TreadSources, mut treading: ResMut<Treading>) {
         rig,
         ground,
         bodies,
+        concealed,
         joints,
         positions,
         steeds,
     } = sources;
+    let rider = |body: Entity| steeds.get(body).map_or(body, |steed| steed.rider);
     let subject = rig.map_or(Vec3::ZERO, |rig| rig.target());
     let mut nearest: Vec<(f32, Entity, &GlobalTransform, &Body, Option<&Afloat>)> = bodies
         .iter()
         .filter(|(_, _, body, _)| !body.limbs().is_empty())
+        .filter(|(entity, ..)| !concealed.contains(rider(*entity)))
         .map(|(entity, placed, body, afloat)| {
             (
                 placed.translation().distance_squared(subject),
@@ -169,10 +174,7 @@ pub(crate) fn tread(sources: TreadSources, mut treading: ResMut<Treading>) {
                         .surface_over(&ground.heights, ground_pos(stands));
                     surface.map(|surface| surface.0)
                 }),
-                put: positions
-                    .get(steeds.get(entity).map_or(entity, |steed| steed.rider))
-                    .ok()
-                    .map(Position::put),
+                put: positions.get(rider(entity)).ok().map(Position::put),
             }
         })
         .collect();

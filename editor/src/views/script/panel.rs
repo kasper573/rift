@@ -37,6 +37,7 @@ use engine::systems::item::effects::PaysItems;
 use engine::systems::market::effect::OpensMarket;
 use engine::systems::memory::Remembers;
 use engine::systems::mount::Mounts;
+use engine::systems::movement::displace::{Displaces, Way};
 use engine::systems::notification::{Notifies, Plays};
 use engine::systems::npc::body::{Targets, Walks};
 use engine::systems::npc::summon::{Despawns, Spawns, TurnsFriendly, TurnsHostile};
@@ -45,7 +46,9 @@ use engine::systems::shop::OpensShop;
 use engine::systems::skill::Casts;
 use engine::systems::skill::reset::ResetsSkills;
 use engine::systems::stat::StatKind;
-use engine::systems::status::effects::{Applies, BoostsStat, Cleanses};
+use engine::systems::status::effects::{
+    Applies, Bans, BoostsStat, Cleanses, Conceals, Empowers, Exempts, Perceives, Resists, Wards,
+};
 use ui::egui::{RichText, Ui};
 
 use super::nodes::{self, NodeReads, NodeText};
@@ -765,7 +768,36 @@ fn also_line(content: &Content, reach: &Reach) -> Option<String> {
     if reach.is::<Cleanses>() {
         return Some("removes statuses".to_owned());
     }
-    if let Some(BoostsStat(stat, _)) = reach.downcast_ref() {
+    if reach.is::<Wards>() {
+        return Some("wards off statuses".to_owned());
+    }
+    if reach.is::<Bans>() {
+        return Some("bars acts".to_owned());
+    }
+    if reach.is::<Exempts>() {
+        return Some("exempts".to_owned());
+    }
+    if reach.is::<Resists>() {
+        return Some("resists damage".to_owned());
+    }
+    if reach.is::<Empowers>() {
+        return Some("strengthens blows".to_owned());
+    }
+    if reach.is::<Conceals>() {
+        return Some("conceals".to_owned());
+    }
+    if reach.is::<Perceives>() {
+        return Some("sees the concealed".to_owned());
+    }
+    if let Some(Displaces(way)) = reach.downcast_ref() {
+        let way = match way {
+            Way::Blink { .. } => "a blink",
+            Way::Dash { .. } => "a dash",
+            Way::Leap { .. } => "a leap",
+        };
+        return Some(format!("takes its user to the aimed point by {way}"));
+    }
+    if let Some(BoostsStat { stat, .. }) = reach.downcast_ref() {
         return Some(format!("boosts {}", stat_name(*stat)));
     }
     if reach.is::<GrantsXp>() {

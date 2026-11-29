@@ -1,6 +1,7 @@
 use bevy::prelude::*;
 use bevy_egui::EguiPrimaryContextPass;
 use ui::card::{self, Card, CardResponse, CardTilt};
+use ui::controls::{self, Pill};
 use ui::egui;
 use ui::egui::{Rect, Response, Ui};
 use ui::face::{self, TextRole};
@@ -19,10 +20,11 @@ use crate::systems::chat::ChatEmbed;
 use crate::systems::class::{self, ClassId, NodeKey};
 use crate::systems::messages::{self, Direction, Messages};
 
-use crate::core::script::condition;
+use crate::core::script::{OwnerRow, condition};
 use crate::core::text::LineText;
-use crate::systems::equipment::Equipment;
+use crate::systems::combat;
 use crate::systems::equipment::category;
+use crate::systems::equipment::{self, Equipment};
 use crate::systems::hud::{self, WindowKey};
 use crate::systems::item::card::{self as item_card, CardLook};
 use crate::systems::item::{Inventory, ItemId, ItemStack};
@@ -32,6 +34,7 @@ use crate::systems::requirement;
 use crate::systems::screen::ClientScreen;
 use crate::systems::skill::Learned;
 use crate::systems::stat::{self, Vital};
+use crate::systems::status;
 use crate::systems::terminal::chat;
 
 /// One skill as the player sees it: the row at the rank they hold, with the node that unlocks it
@@ -148,7 +151,11 @@ pub fn tooltip(
         let line = overview(world, &content, def, card);
         ui.set_max_width(hud::TOOLTIP_WIDTH);
         ui.spacing_mut().item_spacing.y = 2.0;
-        ui.label(face::bold(def.name.as_str()).size(TextRole::Tooltip.size()));
+        ui.horizontal(|ui| {
+            ui.label(face::bold(def.name.as_str()).size(TextRole::Tooltip.size()));
+            let aside = egui::Layout::right_to_left(egui::Align::Center);
+            ui.with_layout(aside, |ui| type_pills(ui, world, &content, def));
+        });
         text::show(
             ui,
             world,
@@ -156,6 +163,29 @@ pub fn tooltip(
             TextLook::role(TextRole::Tooltip, ink::INK2),
             None,
         );
+        let applies = status::effects::applied_by(&content, OwnerRow::of_row(card.skill));
+        let applies = (!applies.is_empty()).then(|| {
+            let named = applies
+                .iter()
+                .map(|status| status.get(&content).name.clone());
+            let listed = messages::of(&content)
+                .interface
+                .listed_words(named.collect());
+            messages::of(&content).combat.applies(listed)
+        });
+        for said in deals(world, &content, card.skill)
+            .into_iter()
+            .chain(applies)
+        {
+            let look = TextLook::role(TextRole::Tooltip, ink::INK2);
+            text::show(
+                ui,
+                world,
+                &LineText::plain(said).styled(&content),
+                look,
+                None,
+            );
+        }
         if let Some(hint) = hint {
             let look = TextLook::new(TextRole::Small.size(), ink::INK3);
             text::show(ui, world, hint, look, None);
@@ -178,11 +208,23 @@ pub fn show(ui: &mut Ui, world: &mut World, card: &SkillCard, look: CardLook) ->
     let tally = rank_tally(words, def, card.rank);
     let learned = card.rank > Rank::NONE;
     let icon = gui::image(world, &def.icon).map(|image| image.texture);
-    let band = match def.kind {
-        SkillKind::Active => words.active_band(),
-        SkillKind::Passive => words.passive_band(),
+    let types: Vec<&str> = def
+        .types
+        .iter()
+        .map(|kind| kind.get(&content).name.as_str())
+        .collect();
+    let band = match (def.kind, types.is_empty()) {
+        (SkillKind::Active, true) => words.active_band().to_owned(),
+        (SkillKind::Passive, true) => words.passive_band().to_owned(),
+        (SkillKind::Active, false) => words.active_band_typed(types.join(" · ")),
+        (SkillKind::Passive, false) => words.passive_band_typed(types.join(" · ")),
     };
-    let mut shown = Card::new(kind(def), band, &def.name);
+    let mut shown = Card::new(kind(def), &band, &def.name);
+    shown.insignia = def
+        .types
+        .first()
+        .and_then(|kind| gui::image(world, &kind.get(&content).icon))
+        .map(|image| image.texture);
     shown.dress = CardStyleDef::of(&content, def.card_style).dress(world, None);
     shown.tally = Some(&tally);
     shown.picture = icon;
@@ -200,6 +242,10 @@ pub fn show(ui: &mut Ui, world: &mut World, card: &SkillCard, look: CardLook) ->
             TextLook::role(TextRole::CardBody, ink::INK2),
             None,
         );
+        for said in deals(world, &content, card.skill) {
+            card::fact(ui, &said);
+        }
+        status::widget::applied(ui, world, OwnerRow::of_row(card.skill));
         card::heading(ui, plate, words.heading_ranks());
         for (index, level) in def.levels.iter().enumerate() {
             let rank = Rank(index as u8 + 1);
@@ -252,6 +298,22 @@ pub fn show(ui: &mut Ui, world: &mut World, card: &SkillCard, look: CardLook) ->
     response
 }
 
+/// What a skill's blows are made of, as the player's own character would deal them.
+fn deals(world: &World, content: &Content, skill: SkillId) -> Vec<String> {
+    let weapon = session::me(world).and_then(|me| equipment::weapon_damage(world, me));
+    combat::effects::dealt_lines(content, OwnerRow::of_row(skill), weapon)
+}
+
+/// A skill's types, each a pill, from the right of the row they are set in.
+fn type_pills(ui: &mut Ui, world: &mut World, content: &Content, def: &SkillDef) {
+    ui.spacing_mut().item_spacing.x = 4.0;
+    for kind in def.types.iter().rev() {
+        let kind = kind.get(content);
+        let icon = gui::image(world, &kind.icon).map(|image| image.texture);
+        controls::kind_pill(ui, icon, &kind.name, Pill::Ink);
+    }
+}
+
 /// What a skill's card says under its name. Its band already says its kind and its rank, and
 /// its sections what it still needs.
 fn card_overview(content: &Content, def: &SkillDef, card: &SkillCard) -> LineText {
@@ -281,8 +343,8 @@ fn overview(world: &World, content: &Content, def: &SkillDef, card: &SkillCard) 
     let usage = use_line(words, def, card.rank);
     let (rank, count) = (card.rank.0, def.rank_count());
     LineText::plain(match def.kind {
-        SkillKind::Active => words.tooltip_active(rank, count, usage),
-        SkillKind::Passive => words.tooltip_passive(rank, count, usage),
+        SkillKind::Active => words.tooltip_active(count, rank, usage),
+        SkillKind::Passive => words.tooltip_passive(count, rank, usage),
     })
 }
 
@@ -329,6 +391,9 @@ fn use_line(words: &SkillMessages, def: &SkillDef, rank: Rank) -> String {
     }
     if let Some(Some(range)) = def.target.range() {
         parts.push(words.range_of(range.0 + def.stat(rank, SkillStat::Range)));
+    }
+    if let Some(cast) = &def.cast_time {
+        parts.push(words.cast_time_of(cast.seconds.0));
     }
     let cooldown = def.cooldown_at(rank);
     if cooldown.0 > 0.0 {

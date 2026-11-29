@@ -12,6 +12,7 @@ use engine::core::units::{MeterPos, Meters, Radians};
 use engine::systems::actor::render::RenderActor;
 use engine::systems::actor::{self, Action, Actor};
 use engine::systems::attention::{self, Attention, AttentionId, AttentionMark};
+use engine::systems::combat::Blow;
 use engine::systems::dialogue::{self, Conversation, ConversationRequest};
 use engine::systems::identity::Names;
 use engine::systems::interact::Interacted;
@@ -291,7 +292,7 @@ fn walking_out_of_reach_losing_the_speaker_a_blow_or_death_ends_the_conversation
     assert!(sim.conversation(1).is_some(), "damage from no one keeps it");
 
     let crier = sim.npc("crier");
-    combat::inflict(&mut sim.world, player, Some(crier), 1.0);
+    combat::strike(&mut sim.world, Blow::plain(player, Some(crier), 1.0));
     sim.tick();
     ended(&mut sim, "a blow");
     assert_eq!(action(&sim.world, keeper), Action::Idle);

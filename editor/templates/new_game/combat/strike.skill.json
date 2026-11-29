@@ -1,0 +1,23 @@
+{
+  "name": "Strike",
+  "icon": "blank.png",
+  "types": [
+    "combat/attack.skill_type.json"
+  ],
+  "target": {
+    "type": "single",
+    "affects": "enemy"
+  },
+  "basic_attack": true,
+  "levels": [
+    {
+      "cost": 1
+    }
+  ],
+  "modules": [
+    {
+      "type": "script",
+      "script": "combat/strike_used.script.json"
+    }
+  ]
+}

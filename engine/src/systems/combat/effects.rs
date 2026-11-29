@@ -5,13 +5,22 @@ use bevy_ecs::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::damage_type::DamageTypeId;
+use super::{Blow, BlowSource};
+use crate::core::content::Content;
 use crate::core::content::SchemaMark;
-use crate::core::script::{Arrow, Compiler, EffectDef, EffectStep, FlowCx, NEXT, ScriptFault};
-use crate::core::script::{EffectCall, Expr};
+use crate::core::script::{
+    Arrow, Compiler, EffectDef, EffectStep, EventKind, NEXT, ScriptFault, ValueType,
+};
+use crate::core::script::{EffectCall, Expr, OwnerRow, Scripts};
 use crate::systems::aim::{self as effects, AimedAll, Reaching};
 use crate::systems::combat;
-use crate::systems::npc::Npc;
+use crate::systems::equipment;
+use crate::systems::messages;
+use crate::systems::skill::SKILL_RUNNER;
 use crate::systems::stat::{self, Vital};
+use crate::systems::status;
+use crate::systems::status::aspect::{Dealt, Struck};
 
 /// Restores health, or mana, up to its maximum.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
@@ -41,7 +50,9 @@ pub enum Fully {
     Full,
 }
 
-/// Takes health, credited to an npc owner, or mana, which is a blow to nobody.
+/// Takes health as a blow, or mana, which is a blow to nobody. A blow is of the damage type `of`
+/// names, and is whose doing the flow says: an npc's own, the caster's whose skill ran, or
+/// whoever put on the status whose script it is.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[schemars(transform = SchemaMark::System.with("stat"))]
 pub struct Damage {
@@ -50,10 +61,48 @@ pub struct Damage {
     pub who: Option<Expr>,
     #[serde(default, skip_serializing_if = "Vital::is_health")]
     pub takes: Vital,
+    /// What the blow is made of. Left out, it is of no type: nothing resists it by type and
+    /// Armor does not lower it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<DamageOf>,
     #[schemars(extend("default" = 5.0))]
     pub by: Expr,
+    /// Armor Penetration the blow has of its own, on top of its dealer's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub penetration: Option<Expr>,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,
+}
+
+/// What a blow is made of: a damage type, or one read from whoever deals it.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum DamageOf {
+    Type(DamageTypeId),
+    Read(DamageSource),
+}
+
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum DamageSource {
+    /// The damage type of the weapon the dealer holds, or `otherwise` when it holds none that
+    /// names one.
+    HeldWeapon {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        otherwise: Option<DamageTypeId>,
+    },
+}
+
+impl DamageOf {
+    /// The damage type a blow `dealer` deals is made of.
+    pub fn read(self, world: &World, dealer: Option<Entity>) -> Option<DamageTypeId> {
+        match self {
+            DamageOf::Type(of) => Some(of),
+            DamageOf::Read(DamageSource::HeldWeapon { otherwise }) => dealer
+                .and_then(|dealer| equipment::weapon_damage(world, dealer))
+                .or(otherwise),
+        }
+    }
 }
 
 impl EffectDef for Heal {
@@ -108,21 +157,61 @@ impl EffectDef for Damage {
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let who = effects::aim_all_anywhere(cx, &self.who)?;
         let by = effects::number(cx, &self.by)?;
-        let takes = self.takes;
+        if self
+            .penetration
+            .as_ref()
+            .and_then(constant)
+            .is_some_and(|own| own < 0.0)
+        {
+            return Err(ScriptFault::new(
+                "penetration below zero",
+                "Armor Penetration of none or more: a blow cannot add to its target's Armor",
+            ));
+        }
+        let penetration = cx.opt_expr(self.penetration.as_ref(), ValueType::Number)?;
+        let (takes, of) = (self.takes, self.of);
+        let held = status::effects::held_status(cx);
+        let from = match cx.owner_row() {
+            Some(row) if row.kind == SKILL_RUNNER => Some(BlowSource::Skill(row.id())),
+            _ => held.map(BlowSource::Status),
+        };
         Ok(Box::new(move |world, flow, cx| {
+            let own = |world: &World| {
+                penetration
+                    .as_ref()
+                    .map_or(0.0, |own| own(world, cx).as_num() as f32)
+            };
             match effects::aimed_all_anywhere(world, cx, &who) {
                 AimedAll::Here(actors) => {
+                    let echo = [EventKind::of::<Struck>(), EventKind::of::<Dealt>()]
+                        .iter()
+                        .any(|kind| cx.answers == Some(*kind));
                     for actor in actors {
                         let amount = by(world, cx).as_num() as f32;
-                        let attacker = attacker(world, cx, actor);
-                        take(world, actor, takes, attacker, amount);
+                        if takes == Vital::Mana {
+                            stat::drain(world, actor, Vital::Mana, amount);
+                            continue;
+                        }
+                        let attacker = status::effects::doer(world, cx, held, actor);
+                        let blow = Blow {
+                            target: actor,
+                            attacker,
+                            amount,
+                            of: of.and_then(|of| of.read(world, attacker.or(cx.subject))),
+                            from,
+                            penetration: own(world),
+                            echo,
+                        };
+                        combat::strike(world, blow);
                     }
                     EffectStep::Done
                 }
                 // Whoever is to blame is an entity of this world: hurt carried to another has
-                // no attacker there.
+                // no attacker there, and is of the type the flow's subject would deal here.
                 AimedAll::Elsewhere(client) => {
                     let amount = by(world, cx).as_num() as f32;
+                    let of = of.and_then(|of| of.read(world, cx.subject));
+                    let penetration = own(world);
                     effects::carry(
                         world,
                         flow,
@@ -130,7 +219,18 @@ impl EffectDef for Damage {
                         client,
                         Reaching::quietly(NEXT),
                         move |world, actor| {
-                            take(world, actor, takes, None, amount);
+                            match takes {
+                                Vital::Mana => stat::drain(world, actor, Vital::Mana, amount),
+                                Vital::Health => {
+                                    let blow = Blow {
+                                        of,
+                                        from,
+                                        penetration,
+                                        ..Blow::plain(actor, None, amount)
+                                    };
+                                    combat::strike(world, blow);
+                                }
+                            }
                             Ok(())
                         },
                     )
@@ -139,7 +239,25 @@ impl EffectDef for Damage {
         }))
     }
     fn reach(&self, _cx: &Compiler) -> Vec<Reach> {
-        vec![Reach::new(Damages)]
+        match self.takes {
+            Vital::Health => vec![Reach::new(Damages {
+                of: self.of,
+                penetration: self
+                    .penetration
+                    .as_ref()
+                    .and_then(constant)
+                    .map(|own| own as f32),
+            })],
+            Vital::Mana => Vec::new(),
+        }
+    }
+}
+
+fn constant(expr: &Expr) -> Option<f64> {
+    match expr {
+        Expr::Num(value) => Some(*value),
+        Expr::Int(value) => Some(*value as f64),
+        _ => None,
     }
 }
 
@@ -153,30 +271,55 @@ fn mend(world: &mut World, actor: Entity, restores: Vital, amount: Option<f32>) 
     }
 }
 
-/// Takes `amount` of a vital from `actor`: health as a blow of `attacker`'s, mana quietly.
-fn take(world: &mut World, actor: Entity, takes: Vital, attacker: Option<Entity>, amount: f32) {
-    match takes {
-        Vital::Health => combat::inflict(world, actor, attacker, amount),
-        Vital::Mana => stat::drain(world, actor, Vital::Mana, amount),
-    }
-}
-
-/// Who the hurt actor holds responsible: an npc's own script, or the caster whose skill ran.
-fn attacker(world: &World, cx: &FlowCx, target: Entity) -> Option<Entity> {
-    cx.owner
-        .filter(|owner| world.get::<Npc>(*owner).is_some())
-        .or_else(|| cx.subject.filter(|subject| *subject != target))
-}
-
 /// A script that may heal someone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Heals;
 
 impl ReachDef for Heals {}
 
-/// A script that may hurt someone.
+/// A script that may hurt someone: with a blow of what `of` names, or of no type, and of the
+/// Armor Penetration of its own that the script states outright.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Damages;
+pub struct Damages {
+    pub of: Option<DamageOf>,
+    pub penetration: Option<f32>,
+}
+
+/// What a row's scripts deal, as its card says it without running them: the damage types of the
+/// blows they may deal, a blow that reads its dealer's weapon being of `weapon`, and the Armor
+/// Penetration those blows have of their own.
+pub fn dealt_lines(content: &Content, row: OwnerRow, weapon: Option<DamageTypeId>) -> Vec<String> {
+    let messages = messages::of(content);
+    let may = content.built::<Scripts>().may_do(row);
+    let blows: Vec<&Damages> = may.reaching::<Damages>().collect();
+    if blows.is_empty() {
+        return Vec::new();
+    }
+    let mut types: Vec<DamageTypeId> = Vec::new();
+    for blow in &blows {
+        let of = match blow.of {
+            Some(DamageOf::Type(of)) => Some(of),
+            Some(DamageOf::Read(DamageSource::HeldWeapon { otherwise })) => weapon.or(otherwise),
+            None => None,
+        };
+        if let Some(of) = of.filter(|of| !types.contains(of)) {
+            types.push(of);
+        }
+    }
+    let deals = if types.is_empty() {
+        messages.combat.deals_untyped().to_owned()
+    } else {
+        let named = types.iter().map(|of| of.get(content).name.clone());
+        let listed = messages.interface.listed_words(named.collect());
+        messages.combat.deals(listed)
+    };
+    let own = blows
+        .iter()
+        .filter_map(|blow| blow.penetration)
+        .fold(0.0, f32::max);
+    let penetrates = (own > 0.0).then(|| messages.combat.penetrates(own));
+    std::iter::once(deals).chain(penetrates).collect()
+}
 
 impl ReachDef for Damages {}
 

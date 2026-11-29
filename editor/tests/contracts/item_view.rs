@@ -74,6 +74,7 @@ fn a_held_items_stance_and_grip_land_in_its_file_and_its_pairs_in_the_stances() 
     let Some(Wear::Held {
         stance: held,
         grip: kept,
+        ..
     }) = row.wear()
     else {
         panic!("the item is held");

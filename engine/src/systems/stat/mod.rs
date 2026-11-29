@@ -4,7 +4,7 @@ pub mod widget;
 
 pub use vital::{
     Immortal, SettleVitals, VitalVfx, apply_damage, check_vfx, current, current_health, dead,
-    drain, heal, is_dead, max_health, most, refill, restore, revive, stands,
+    drain, heal, is_dead, max_health, most, refill, restore, revive, stands, whole,
 };
 
 use crate::core::content::SchemaMark;
@@ -44,6 +44,8 @@ pub enum StatKind {
     AttackDelay,
     MovementSpeed,
     Range,
+    Armor,
+    ArmorPenetration,
     GatheringSpeed,
     GatheringEfficiency,
     CraftingSpeed,
@@ -62,6 +64,8 @@ impl StatKind {
             StatKind::AttackDelay => words.attack_delay(),
             StatKind::MovementSpeed => words.movement_speed(),
             StatKind::Range => words.range(),
+            StatKind::Armor => words.armor(),
+            StatKind::ArmorPenetration => words.armor_penetration(),
             StatKind::GatheringSpeed => words.gathering_speed(),
             StatKind::GatheringEfficiency => words.gathering_efficiency(),
             StatKind::CraftingSpeed => words.crafting_speed(),
@@ -84,6 +88,8 @@ impl StatKind {
             | StatKind::MaxMana
             | StatKind::Damage
             | StatKind::AttackSpeed
+            | StatKind::Armor
+            | StatKind::ArmorPenetration
             | StatKind::GatheringSpeed => None,
         }
     }
@@ -101,6 +107,8 @@ messages! {
         attack_delay,
         movement_speed,
         range,
+        armor,
+        armor_penetration,
         gathering_speed,
         gathering_efficiency,
         crafting_speed,
@@ -114,6 +122,9 @@ messages! {
         figure(value: Number),
         /// A number `{value}` the player sheet shows for a stat measured in a unit, `{unit}`.
         figure_with_unit(unit: Text, value: Number),
+        /// What changes the stat `{stat}` by a share of it, `{share}`, says of itself: raising
+        /// it or lowering it as `{direction}` is `up` or `down`.
+        boost_share(direction: Text, share: Number, stat: Text),
     }
 }
 
@@ -177,9 +188,36 @@ impl Stats {
     }
 }
 
+/// Points of a stat, or a share of it.
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum BoostBy {
+    Points(f32),
+    Share(f32),
+}
+
+impl BoostBy {
+    pub fn is_share(self) -> bool {
+        matches!(self, BoostBy::Share(_))
+    }
+
+    pub fn amount(self) -> f32 {
+        match self {
+            BoostBy::Points(amount) | BoostBy::Share(amount) => amount,
+        }
+    }
+}
+
+/// What raises or lowers one of an actor's stats, on top of what the actor has of it.
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct StatBoost {
+    pub stat: StatKind,
+    pub by: BoostBy,
+}
+
 /// A system's say in an actor's effective stats, on top of its own `Stats`, pushed onto the
-/// modifiers gathered so far; registered with `source`.
-pub type StatSource = fn(&World, Entity, &mut dyn FnMut(Stat));
+/// boosts gathered so far; registered with `source`.
+pub type StatSource = fn(&World, Entity, &mut dyn FnMut(StatBoost));
 
 #[derive(Resource, Default)]
 pub struct Sources(Vec<StatSource>);
@@ -193,8 +231,8 @@ pub fn source(world: &mut World, source: StatSource) {
     world.resource_mut::<Sources>().0.push(source);
 }
 
-/// Hands `into` every modifier on the entity's stats, source by source.
-pub fn modifiers(world: &World, entity: Entity, into: &mut dyn FnMut(Stat)) {
+/// Hands `into` every boost of the entity's stats, source by source.
+pub fn boosts(world: &World, entity: Entity, into: &mut dyn FnMut(StatBoost)) {
     for source in &world.resource::<Sources>().0 {
         source(world, entity, into);
     }
@@ -210,32 +248,53 @@ pub fn base(world: &World, entity: Entity, kind: StatKind) -> f32 {
         .map_or(0.0, |stats| stats.get(kind))
 }
 
+/// The base plus every boost in points, times one plus every boost that is a share, and never
+/// below zero.
 pub fn effective(world: &World, entity: Entity, kind: StatKind) -> f32 {
-    let mut delta = 0.0;
-    modifiers(world, entity, &mut |stat| {
-        if stat.kind == kind {
-            delta += stat.value;
+    let mut boosted = Boosted::default();
+    boosts(world, entity, &mut |boost| {
+        if boost.stat == kind {
+            boosted.take(boost.by);
         }
     });
-    base(world, entity, kind) + delta
+    boosted.of(base(world, entity, kind))
 }
 
 pub fn effective_all(world: &World, entity: Entity) -> Stats {
-    let mut modifiers = Vec::new();
-    self::modifiers(world, entity, &mut |stat| modifiers.push(stat));
+    let mut all = Vec::new();
+    boosts(world, entity, &mut |boost| all.push(boost));
     Stats(
         StatKind::VARIANTS
             .iter()
             .map(|&kind| {
-                let delta: f32 = modifiers
-                    .iter()
-                    .filter(|stat| stat.kind == kind)
-                    .map(|stat| stat.value)
-                    .sum();
-                (kind, base(world, entity, kind) + delta)
+                let mut boosted = Boosted::default();
+                for boost in all.iter().filter(|boost| boost.stat == kind) {
+                    boosted.take(boost.by);
+                }
+                (kind, boosted.of(base(world, entity, kind)))
             })
             .collect(),
     )
+}
+
+/// The boosts of one stat, summed kind by kind.
+#[derive(Clone, Copy, Default)]
+struct Boosted {
+    points: f32,
+    shares: f32,
+}
+
+impl Boosted {
+    fn take(&mut self, by: BoostBy) {
+        match by {
+            BoostBy::Points(points) => self.points += points,
+            BoostBy::Share(share) => self.shares += share,
+        }
+    }
+
+    fn of(self, base: f32) -> f32 {
+        ((base + self.points) * (1.0 + self.shares)).max(0.0)
+    }
 }
 
 fn schema_with_units(schema: &mut schemars::Schema) {

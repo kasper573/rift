@@ -42,6 +42,7 @@ use ui::{chip, controls};
 
 use super::grounds::{self, PreviewLight};
 use super::quests::quest_parties_sections;
+use super::reads;
 use super::styles;
 use crate::app::Editor;
 use crate::forms::FormState;
@@ -348,6 +349,7 @@ fn show_status(editor: &mut Editor, ui: &mut Ui, key: &str) {
         applied: state.status_applied,
     });
     stage::show(editor, ui, &format!("status_effect/{key}"), scene);
+    reads::status(ui, &content, effect);
 }
 
 /// A skill cast on a loop by a character set up to cast it, at whatever it targets, in a game
@@ -367,6 +369,7 @@ fn show_skill(editor: &mut Editor, ui: &mut Ui, key: &str) {
     {
         ui.label(theme::muted(report).size(12.0));
     }
+    reads::skill(ui, &content, skill);
 }
 
 /// An sfx played as the game plays it, and the clip it plays put in from a file.
@@ -630,9 +633,7 @@ fn dressed(content: &Content, table: &str, key: &str) -> Option<Dressed> {
                 appearance: npc.appearance.clone(),
                 worn: BTreeMap::new(),
                 hands: held::listed(content, model.hands().len(), &npc.held).hands,
-                plate: npc
-                    .wears_nameplate()
-                    .then(|| PlateLabel::npc(&npc.name, hostile)),
+                plate: npc.nameplate().map(|_| PlateLabel::npc(&npc.name, hostile)),
             })
         }
         CharacterSnapshot::TABLE => {

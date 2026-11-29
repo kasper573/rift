@@ -22,7 +22,7 @@ use crate::systems::npc::{Npc, NpcId, Pack, Packs};
 use crate::systems::player::{ArrivalHold, PlayedBy};
 use crate::systems::requirement::Describers;
 use crate::systems::stat::{self, Stats};
-use crate::systems::visibility::{self, Presence};
+use crate::systems::visibility::{self, Concealed, Presence};
 
 /// Who stood where as the tick began. Every script in a tick counts the same actors, whatever order
 /// the scripts run in. Each is filed by the cell of the ground it stands in, so a query near a spot
@@ -64,6 +64,7 @@ pub struct Listed {
     pub dead: bool,
     pub held: bool,
     pub presence: bool,
+    pub concealed: bool,
 }
 
 impl TickRoster {
@@ -121,6 +122,7 @@ type Listing = (
     Has<PlayedBy>,
     Has<ArrivalHold>,
     Has<Presence>,
+    Has<Concealed>,
 );
 
 impl Planner for ListRoster {
@@ -138,7 +140,7 @@ impl Planner for ListRoster {
         } = &mut self.roster;
         listed.clear();
         npcs.clear();
-        for (entity, at, tag, npc, stats, character, held, presence) in
+        for (entity, at, tag, npc, stats, character, held, presence, concealed) in
             self.query.query(world).iter()
         {
             let entry = Listed {
@@ -150,6 +152,7 @@ impl Planner for ListRoster {
                 dead: stats.is_some_and(stat::dead),
                 held,
                 presence,
+                concealed,
             };
             if character {
                 listed.push(entry);
@@ -238,8 +241,9 @@ fn scanned<'w>(
         }
         let seen = match scan.owner {
             Some(owner) => {
-                !(scan.owner_presence || listed.presence)
-                    || visibility::coexist(world, owner, listed.entity)
+                (!(scan.owner_presence || listed.presence)
+                    || visibility::coexist(world, owner, listed.entity))
+                    && (!listed.concealed || visibility::sees(world, owner, listed.entity))
             }
             None => !listed.presence,
         };

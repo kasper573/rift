@@ -6,7 +6,7 @@ use engine::core::script::Value as Recalled;
 use engine::core::units::{MeterPos, Meters, Seconds};
 use engine::systems::area::Place;
 use engine::systems::area::{self, AreaDef};
-use engine::systems::combat::{self, AttackRequest, Attitude};
+use engine::systems::combat::{self, AttackRequest, Attitude, Blow};
 use engine::systems::item::{self, UseItemRequest};
 use engine::systems::memory::{self, MemoryDef};
 use engine::systems::mount::seat::MountRequest;
@@ -144,6 +144,17 @@ fn a_mount_goes_where_its_kind_travels_and_is_left_through_what_called_it() {
     assert!(
         at(&server, wren).x >= SHORE,
         "a boat goes only where the water floats it, so it is never beached"
+    );
+    let hale = server.sign_in(2, "Hale", "village");
+    stand(&mut server, hale, BEACH);
+    server.village.give(hale, "hook", 1);
+    stand(&mut server, wren, FAR_OUT);
+    cast(&mut server, 2, "tow", CastAim::Actor(wren));
+    run(&mut server, 1.0);
+    let towed = at(&server, wren);
+    assert!(
+        seat(&server, wren) == Some("boat") && towed.x >= SHORE && towed.x < SHORE + 1.5,
+        "a rider someone moves is moved mount and all, as far as the mount goes: {towed:?}"
     );
     stand(&mut server, wren, OFFSHORE);
     cast(
@@ -443,7 +454,10 @@ fn a_rider_leaves_their_mount_only_onto_ground_within_its_reach() {
                 )
             }
             Way::Falls => {
-                combat::inflict(&mut server.village.world, hale, None, 1_000_000.0);
+                combat::strike(
+                    &mut server.village.world,
+                    Blow::plain(hale, None, 1_000_000.0),
+                );
                 run(&mut server, 0.5);
                 (
                     false,
@@ -914,6 +928,7 @@ fn game() -> Game {
         .item("oar", casts("call_boat"))
         .item("raft", casts("call_raft"))
         .item("shell", casts("tide"))
+        .item("hook", casts("tow"))
         .item(
             "tonic",
             json!({
@@ -961,6 +976,24 @@ fn game() -> Game {
             "off": { "type": "dismount" },
         }),
     )])
+    .chain([(
+        json!({
+            "name": "tow",
+            "icon": "icons/skill.png",
+            "target": { "type": "single", "affects": "ally", "range": 20.0 },
+            "levels": [{ "cost": 1, "stats": {} }],
+            "modules": [{ "type": "script", "script": path("script", "tow_used") }],
+        }),
+        json!({
+            "used": { "type": "on", "event": "used", "next": "haul" },
+            "haul": {
+                "type": "displace",
+                "who": { "type": "skill_targets" },
+                "by": { "type": "dash", "speed": 20.0 },
+                "to": { "type": "position" },
+            },
+        }),
+    )])
     .fold(game, |game, (row, script)| {
         let name = row["name"].as_str().expect("a skill's name").to_owned();
         game.row("skill", &name, row)
@@ -988,6 +1021,7 @@ fn server_of(game: Game) -> Server {
             .accept::<StopGathering>()
             .add((
                 player::arrival_holds,
+                movement::displace::land,
                 movement::move_request,
                 resource::gather_request,
                 combat::request,

@@ -418,6 +418,7 @@ fn set_wield_as(
         if let Wear::Held {
             stance: held,
             grip: kept,
+            ..
         }
         | Wear::Tool {
             stance: held,

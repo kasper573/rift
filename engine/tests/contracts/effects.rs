@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use bevy_ecs::prelude::*;
+use bevy_replication::Interest;
 use engine::core::content::Content;
 use engine::core::math::{Offset, Pos};
 use engine::core::units::{Meters, Seconds};
@@ -14,13 +15,19 @@ use engine::systems::combat::{self, Attitude};
 use engine::systems::equipment::{self, EquipmentPlace, UnequipRequest};
 use engine::systems::item::{self, Inventory, ItemDef, ItemStack, UseItemRequest};
 use engine::systems::movement::{self, position};
+use engine::systems::notification::NotificationKind;
+use engine::systems::notification::pop::PopSubject;
 use engine::systems::npc::{self, NpcDef};
+use engine::systems::region;
 use engine::systems::skill::{
     self, AssignBasicAttackRequest, AssignHotbarRequest, CastAim, Hotbar, HotbarEntry, HotbarSlot,
     Rank, SkillDef, UseSkillRequest,
 };
 use engine::systems::stat::{self, StatKind};
-use engine::systems::status::{self, StatusCategory, StatusEffectDef, Statuses};
+use engine::systems::status::{
+    self, Applied, AspectSource, StatusCategory, StatusEffectDef, StatusFilter, Statuses,
+};
+use engine::systems::visibility::ClientSight;
 use serde_json::{Value, json};
 use testkit::{GEAR, Game, Map, Sim, path};
 
@@ -51,23 +58,139 @@ fn a_status_holds_its_boost_until_its_time_runs_out_and_applying_it_again_refres
 }
 
 #[test]
-fn a_cleanse_takes_only_the_category_it_names() {
+fn a_cleanse_takes_only_the_statuses_it_means() {
     let (mut sim, player) = clinic();
-    let guarded = sim.id::<StatusEffectDef>("guarded");
-    let poisoned = sim.id::<StatusEffectDef>("poisoned");
+    let [guarded, poisoned, slowed, hobbled] = ["guarded", "poisoned", "slowed", "hobbled"]
+        .map(|status| sim.id::<StatusEffectDef>(status));
     status::apply(&mut sim.world, player, guarded, 10.0, None);
     status::apply(&mut sim.world, player, poisoned, 1.0, None);
+    status::apply(&mut sim.world, player, slowed, 1.0, Some(Seconds(60.0)));
+    status::apply(&mut sim.world, player, hobbled, 1.0, Some(Seconds(30.0)));
     sim.run(0.5);
 
-    use_item(&mut sim, player, "antidote");
+    use_item(&mut sim, player, "venom_cure");
+    assert!(
+        !status::has(&sim.world, player, poisoned),
+        "a status of the type it names"
+    );
+    assert!(status::has(&sim.world, player, slowed) && status::has(&sim.world, player, hobbled));
 
-    assert!(!status::has(&sim.world, player, poisoned));
+    use_item(&mut sim, player, "sponge");
+    assert!(
+        !status::has(&sim.world, player, hobbled) && status::has(&sim.world, player, slowed),
+        "a counted cleanse takes the soonest to end first"
+    );
+
+    status::apply(&mut sim.world, player, poisoned, 1.0, None);
+    use_item(&mut sim, player, "antidote");
     assert!(status::has(&sim.world, player, guarded));
     assert_eq!(sim.count(player, "antidote"), 0);
-    let content = sim.world.resource::<engine::core::content::Content>();
+    let content = sim.world.resource::<Content>();
+    let debuffs = StatusFilter {
+        category: Some(StatusCategory::Debuff),
+        ..StatusFilter::default()
+    };
+    assert_eq!(statuses(&sim, player).count(content, &debuffs), 0);
+}
+
+#[test]
+fn a_status_is_refused_by_a_ward_its_target_holds() {
+    let (mut sim, player) = clinic();
+    let [
+        stoic,
+        hale,
+        blessed,
+        frozen,
+        poisoned,
+        slowed,
+        guarded,
+        sanctified,
+    ] = [
+        "stoic",
+        "hale",
+        "blessed",
+        "frozen",
+        "poisoned",
+        "slowed",
+        "guarded",
+        "sanctified",
+    ]
+    .map(|status| sim.id::<StatusEffectDef>(status));
+    let put = |sim: &mut Sim, status| {
+        let came = status::apply(&mut sim.world, player, status, 1.0, None);
+        sim.run(0.5);
+        came
+    };
+    let lift = |sim: &mut Sim, lifted: &[_]| {
+        for status in lifted {
+            status::remove(&mut sim.world, player, *status);
+        }
+        sim.run(0.5);
+    };
+
+    assert_eq!(put(&mut sim, frozen), Applied::Took);
+    put(&mut sim, stoic);
+    assert!(
+        status::has(&sim.world, player, frozen),
+        "a ward takes nothing off that was there before it"
+    );
+    lift(&mut sim, &[frozen]);
     assert_eq!(
-        statuses(&sim, player).count(content, Some(StatusCategory::Debuff)),
-        0
+        put(&mut sim, frozen),
+        Applied::Warded(AspectSource::Status(stoic)),
+        "a ward against one status"
+    );
+    assert!(!status::has(&sim.world, player, frozen));
+    assert_eq!(put(&mut sim, slowed), Applied::Took);
+    lift(&mut sim, &[stoic, slowed]);
+    assert_eq!(
+        put(&mut sim, frozen),
+        Applied::Took,
+        "a ward ends with its aspect"
+    );
+    lift(&mut sim, &[frozen]);
+
+    put(&mut sim, hale);
+    assert_eq!(
+        put(&mut sim, poisoned),
+        Applied::Warded(AspectSource::Status(hale)),
+        "a ward against a type of status"
+    );
+    assert_eq!(put(&mut sim, slowed), Applied::Took);
+    lift(&mut sim, &[hale, slowed]);
+
+    put(&mut sim, blessed);
+    sim.forget_notified();
+    assert_eq!(
+        put(&mut sim, slowed),
+        Applied::Warded(AspectSource::Status(blessed)),
+        "a ward against a category"
+    );
+    assert_eq!(put(&mut sim, guarded), Applied::Took);
+    let told: Vec<(Option<Entity>, PopSubject)> = sim
+        .notified(1)
+        .into_iter()
+        .filter_map(|sent| match sent.notification.kind {
+            NotificationKind::Pop { subject, .. } => Some((sent.actor, subject)),
+            _ => None,
+        })
+        .filter(|(_, subject)| *subject != PopSubject::Words)
+        .collect();
+    assert_eq!(
+        told,
+        [(Some(player), PopSubject::Warded(slowed))],
+        "whoever sees a status kept off is told which"
+    );
+
+    use_item(&mut sim, player, "frost_vial");
+    assert!(
+        !status::has(&sim.world, player, frozen) && status::has(&sim.world, player, sanctified),
+        "the script goes on along its warded output"
+    );
+    lift(&mut sim, &[blessed, sanctified]);
+    use_item(&mut sim, player, "frost_vial");
+    assert!(
+        status::has(&sim.world, player, frozen) && !status::has(&sim.world, player, sanctified)
     );
 }
 
@@ -163,6 +286,48 @@ fn an_items_boost_holds_only_while_it_is_worn_or_carried_as_its_script_asks() {
 }
 
 #[test]
+fn a_stat_is_its_base_plus_the_points_times_one_plus_the_shares_and_never_below_zero() {
+    let (mut sim, player) = clinic();
+    let pace = |sim: &Sim| stat::effective(&sim.world, player, StatKind::MovementSpeed);
+    let close = |pace: f32, wanted: f32| (pace - wanted).abs() < 1e-4;
+    let base = pace(&sim);
+    let [slowed, hobbled, frozen] =
+        ["slowed", "hobbled", "frozen"].map(|status| sim.id::<StatusEffectDef>(status));
+
+    status::apply(&mut sim.world, player, slowed, 1.0, None);
+    sim.run(0.5);
+    assert!(close(pace(&sim), base * 0.7), "a share of the stat");
+
+    sim.give(player, "wing", 1);
+    sim.run(0.5);
+    assert!(
+        close(pace(&sim), (base + 0.5) * 0.7),
+        "the points are added before the share is taken"
+    );
+
+    status::apply(&mut sim.world, player, hobbled, 1.0, None);
+    sim.run(0.5);
+    assert!(
+        close(pace(&sim), (base + 0.5) * 0.2),
+        "shares from two sources add before they multiply"
+    );
+
+    status::apply(&mut sim.world, player, frozen, 1.0, None);
+    sim.run(0.5);
+    assert_eq!(
+        pace(&sim),
+        0.0,
+        "shares past the whole stat leave none of it"
+    );
+
+    status::remove(&mut sim.world, player, frozen);
+    status::remove(&mut sim.world, player, hobbled);
+    status::remove(&mut sim.world, player, slowed);
+    sim.run(0.5);
+    assert!(close(pace(&sim), base + 0.5));
+}
+
+#[test]
 fn a_passive_skill_holds_its_boost_while_known_and_cannot_be_cast_or_slotted() {
     let (mut sim, player) = clinic();
     let base = stat::max_health(&sim.world, player);
@@ -235,6 +400,10 @@ fn a_status_plays_its_vfx_coming_staying_and_going() {
 fn an_area_skill_leaves_its_status_on_everyone_it_hit() {
     let (mut sim, player) = clinic();
     knows_fireball(&mut sim, player);
+    for listening in ["attuned", "hushed"] {
+        let listening = sim.id::<StatusEffectDef>(listening);
+        status::apply(&mut sim.world, player, listening, 1.0, None);
+    }
     let aimed = position(&sim.world, player).expect("position") + Offset::new(3.0, 0.0);
     let near = dummy(&mut sim, aimed);
     let far = dummy(&mut sim, aimed + Offset::new(1.0, 0.0));
@@ -257,8 +426,213 @@ fn an_area_skill_leaves_its_status_on_everyone_it_hit() {
             .all(|target| status::has(world, *target, burning))
     }));
     sim.run(0.5);
+    let [guarded, sanctified] =
+        ["guarded", "sanctified"].map(|status| sim.id::<StatusEffectDef>(status));
+    assert!(
+        status::has(&sim.world, player, sanctified) && !status::has(&sim.world, player, guarded),
+        "a skill used is answered by the aspects that listen for skills of its types"
+    );
     for target in hit {
         assert!(playing(&mut sim, "embers", target));
+        assert_eq!(
+            status::source(&sim.world, target, burning),
+            Some(player),
+            "a status knows who put it there"
+        );
+    }
+}
+
+#[test]
+fn a_monsters_kind_is_told_to_nobody() {
+    let (mut sim, player) = clinic();
+    knows_fireball(&mut sim, player);
+    let aimed = position(&sim.world, player).expect("position") + Offset::new(3.0, 0.0);
+    let (golem, area) = (sim.id::<NpcDef>("golem"), sim.id::<AreaDef>("clinic"));
+    let golem = npc::spawn(&mut sim.world, golem, aimed, area, None);
+    let bystander = dummy(&mut sim, aimed + Offset::new(1.0, 0.0));
+    sim.run(0.5);
+    let burning = sim.id::<StatusEffectDef>("burning");
+    sim.forget_notified();
+
+    cast_fireball(&mut sim, aimed);
+    assert!(sim.run_until(10.0, |world| status::has(world, bystander, burning)));
+    sim.run(0.5);
+    assert!(
+        !status::has(&sim.world, golem, burning),
+        "what a monster is by nature holds, and wards what it says"
+    );
+
+    let conn = sim.conn(1);
+    let mut sight = ClientSight::default();
+    sight.prepare(&mut sim.world);
+    let mut shown = Vec::new();
+    sight.seen_by(&sim.world, conn, &mut shown);
+    assert!(
+        shown.contains(&golem) && !sight.owns(&sim.world, conn, golem),
+        "a client is shown the monster and none of what only its own client is told: the skills \
+         it knows and what they hold on it"
+    );
+    assert_eq!(
+        sim.world.get::<Statuses>(golem).map(|held| held.0.len()),
+        Some(0),
+        "what everyone is told it carries holds no kind"
+    );
+    let told: Vec<String> = sim
+        .told(1)
+        .iter()
+        .map(|told| told.text.plain_words(sim.content()))
+        .collect();
+    assert!(
+        told.iter().all(|line| !line.contains("Stoneborn")),
+        "nor is whoever's status it kept off told by what: {told:?}"
+    );
+}
+
+#[test]
+fn the_loader_refuses_a_trait_a_blow_a_move_and_rules_of_blows_that_cannot_be() {
+    let on = |event: &str, node: Value| {
+        json!({
+            "began": { "type": "on", "event": event, "next": "does" },
+            "does": node,
+        })
+    };
+    let held = |node: Value| {
+        move |game: Game| game.script("kindling_held", "status_effect", on("activated", node))
+    };
+    let cast = |node: Value| move |game: Game| game.script("smite_cast", "skill", on("used", node));
+    let settings = |at: &'static str, field: &'static str, to: f32| {
+        move |game: Game| game.edit_settings(|settings| settings[at][field] = json!(to))
+    };
+    let resist = json!({ "type": "resist", "by": 0.5 });
+    let way = |by: Value| json!({ "type": "displace", "to": { "type": "aimed_point" }, "by": by });
+    let blow = json!({ "type": "damage", "who": { "type": "skill_targets" }, "by": 5.0, "penetration": -1.0 });
+    type Mistake<'a> = Box<dyn FnOnce(Game) -> Game + 'a>;
+    let cases: Vec<(&str, &str, Mistake<'_>)> = vec![
+        (
+            "a trait in a skill that is used",
+            "trait in an active skill",
+            Box::new(cast(resist.clone())),
+        ),
+        (
+            "a trait in a script no aspect runs",
+            "trait without an aspect",
+            Box::new(|game: Game| game.script("guard_start", "npc", on("started", resist))),
+        ),
+        (
+            "a resistance of more than the whole blow",
+            "share out of range",
+            Box::new(held(json!({ "type": "resist", "by": 1.5 }))),
+        ),
+        (
+            "a dash at no speed",
+            "out of range",
+            Box::new(cast(way(json!({ "type": "dash", "speed": 0.0 })))),
+        ),
+        (
+            "a leap that takes no time",
+            "out of range",
+            Box::new(cast(way(
+                json!({ "type": "leap", "seconds": 0.0, "height": 2.0 }),
+            ))),
+        ),
+        (
+            "a cap over the whole blow",
+            "out of range",
+            Box::new(settings("resistance", "cap", 1.5)),
+        ),
+        (
+            "a floor that resists",
+            "out of range",
+            Box::new(settings("resistance", "floor", 0.2)),
+        ),
+        (
+            "Armor that halves at none",
+            "out of range",
+            Box::new(settings("armor", "half_at", 0.0)),
+        ),
+        (
+            "a blow that adds to Armor",
+            "penetration below zero",
+            Box::new(cast(blow)),
+        ),
+        (
+            "a catalogue without one of the words for blows",
+            "missing field",
+            Box::new(|game: Game| {
+                game.edit_messages(|messages| {
+                    messages["combat"]
+                        .as_object_mut()
+                        .expect("the section")
+                        .remove("immune");
+                })
+            }),
+        ),
+        (
+            "a style for blows that starts no higher than the one before it",
+            "out of order",
+            Box::new(|game: Game| {
+                game.edit_settings(|settings| {
+                    settings["damage_notification_styles"]["damage_to_enemies"][1]["from"] =
+                        json!(0.0);
+                })
+            }),
+        ),
+    ];
+    for (mistake, rule, mistaken) in cases {
+        let game = Game::new()
+            .area("yard", &Map::open(9, 9), json!([]))
+            .hero("yard", 4.0, 4.0)
+            .asset("icons/status.png", testkit::png(1, 1))
+            .row(
+                "status_effect",
+                "kindling",
+                effect("debuff", json!({}), "kindling_held"),
+            )
+            .script(
+                "kindling_held",
+                "status_effect",
+                on("activated", json!({ "type": "resist", "by": -0.5 })),
+            )
+            .row(
+                "skill",
+                "smite",
+                json!({
+                    "name": "Smite",
+                    "icon": "icons/status.png",
+                    "target": { "type": "spot", "range": 6.0 },
+                    "levels": [{ "cost": 1 }],
+                    "modules": [{ "type": "script", "script": "smite_cast.script.json" }],
+                }),
+            )
+            .script(
+                "smite_cast",
+                "skill",
+                on(
+                    "used",
+                    json!({ "type": "wait", "seconds": 1, "at_most": 1.0 }),
+                ),
+            )
+            .npc(
+                "guard",
+                10.0,
+                json!([{ "type": "script", "script": "guard_start.script.json" }]),
+            )
+            .script(
+                "guard_start",
+                "npc",
+                on(
+                    "started",
+                    json!({ "type": "wait", "seconds": 1, "at_most": 1.0 }),
+                ),
+            );
+        let report = mistaken(game).try_load().err();
+        let rules: Vec<&str> = report
+            .iter()
+            .flat_map(|report| &report.errors)
+            .map(|error| error.problem.rule)
+            .collect();
+        let said = report.as_ref().map(ToString::to_string).unwrap_or_default();
+        assert_eq!(rules, [rule], "{mistake}: {said}");
     }
 }
 
@@ -302,6 +676,26 @@ fn clinic() -> (Sim, Entity) {
             effect("debuff", json!({ "during": { "vfx": "embers.vfx.json" } }), "burning_damage"),
         )
         .script("burning_damage", "status_effect", every(1.0, "damage"))
+        .row("status_effect", "slowed", effect("debuff", json!({}), "slowed_share"))
+        .script("slowed_share", "status_effect", sharing("movement_speed", -0.3))
+        .row("status_effect", "hobbled", effect("debuff", json!({}), "hobbled_share"))
+        .script("hobbled_share", "status_effect", sharing("movement_speed", -0.5))
+        .row("status_effect", "frozen", effect("debuff", json!({}), "frozen_share"))
+        .script("frozen_share", "status_effect", sharing("movement_speed", -0.9))
+        .row(
+            "status_type",
+            "venom",
+            json!({ "name": "Venom", "icon": "icons/status.png", "description": "A poison." }),
+        )
+        .edit("status_effect", "poisoned", |poisoned| {
+            poisoned["types"] = json!([path("status_type", "venom")]);
+        })
+        .row("status_effect", "stoic", effect("buff", json!({}), "stoic_ward"))
+        .script("stoic_ward", "status_effect", warding(json!({ "effect": "frozen.status_effect.json" })))
+        .row("status_effect", "hale", effect("buff", json!({}), "hale_ward"))
+        .script("hale_ward", "status_effect", warding(json!({ "types": [path("status_type", "venom")] })))
+        .row("status_effect", "blessed", effect("buff", json!({}), "blessed_ward"))
+        .script("blessed_ward", "status_effect", warding(json!({ "category": "debuff" })))
         .asset("icons/status.png", testkit::png(1, 1))
         .item("antidote", usable("antidote_drink"))
         .script(
@@ -310,6 +704,34 @@ fn clinic() -> (Sim, Entity) {
             drinking(json!({
                 "drink": { "type": "items", "take": [{ "item": "antidote.item.json" }], "done": "cleanse" },
                 "cleanse": { "type": "remove_status", "category": "debuff" },
+            })),
+        )
+        .item("venom_cure", usable("venom_cure_drink"))
+        .script(
+            "venom_cure_drink",
+            "item",
+            drinking(json!({
+                "drink": { "type": "items", "take": [{ "item": "venom_cure.item.json" }], "done": "cleanse" },
+                "cleanse": { "type": "remove_status", "types": [path("status_type", "venom")] },
+            })),
+        )
+        .item("sponge", usable("sponge_wipe"))
+        .script(
+            "sponge_wipe",
+            "item",
+            drinking(json!({
+                "drink": { "type": "items", "take": [{ "item": "sponge.item.json" }], "done": "cleanse" },
+                "cleanse": { "type": "remove_status", "category": "debuff", "count": 1 },
+            })),
+        )
+        .item("frost_vial", usable("frost_vial_drink"))
+        .script(
+            "frost_vial_drink",
+            "item",
+            drinking(json!({
+                "drink": { "type": "items", "take": [{ "item": "frost_vial.item.json" }], "done": "freeze" },
+                "freeze": { "type": "apply_status", "effect": "frozen.status_effect.json", "warded": "shrug" },
+                "shrug": { "type": "apply_status", "effect": "sanctified.status_effect.json" },
             })),
         )
         .item("bog_water", usable("bog_water_drink"))
@@ -363,11 +785,45 @@ fn clinic() -> (Sim, Entity) {
             }),
         )
         .row(
+            "skill_type",
+            "spell",
+            json!({ "name": "Spell", "icon": "icons/status.png" }),
+        )
+        .row("status_effect", "attuned", effect("buff", json!({}), "attuned_listens"))
+        .script(
+            "attuned_listens",
+            "status_effect",
+            json!({
+                "heard": {
+                    "type": "on",
+                    "event": "cast",
+                    "skills": { "of": [path("skill_type", "spell")] },
+                    "next": "bless",
+                },
+                "bless": { "type": "apply_status", "effect": "sanctified.status_effect.json" },
+            }),
+        )
+        .row("status_effect", "hushed", effect("buff", json!({}), "hushed_listens"))
+        .script(
+            "hushed_listens",
+            "status_effect",
+            json!({
+                "heard": {
+                    "type": "on",
+                    "event": "cast",
+                    "skills": { "but": [path("skill_type", "spell")] },
+                    "next": "guard",
+                },
+                "guard": { "type": "apply_status", "effect": "guarded.status_effect.json" },
+            }),
+        )
+        .row(
             "skill",
             "fireball",
             json!({
                 "name": "Fireball",
                 "icon": "icons/status.png",
+                "types": [path("skill_type", "spell")],
                 "target": {
                     "type": "ranged_area",
                     "affects": "enemy",
@@ -395,6 +851,23 @@ fn clinic() -> (Sim, Entity) {
         )
         .npc("dummy", 100.0, json!([]))
         .npc("roamer", 100.0, json!([{ "type": "script", "script": "roamer_rest.script.json" }]))
+        .npc("golem", 100.0, json!([{ "type": "script", "script": "roamer_rest.script.json" }]))
+        .edit("npc", "golem", |golem| {
+            golem["skills"] = json!([{ "skill": "stoneborn.skill.json" }]);
+        })
+        .row(
+            "skill",
+            "stoneborn",
+            json!({
+                "name": "Stoneborn",
+                "icon": "icons/status.png",
+                "kind": "passive",
+                "target": { "type": "caster" },
+                "levels": [{ "cost": 1 }],
+                "modules": [{ "type": "script", "script": "stoneborn_ward.script.json" }],
+            }),
+        )
+        .script("stoneborn_ward", "skill", warding(json!({ "effect": "burning.status_effect.json" })))
         .script(
             "roamer_rest",
             "npc",
@@ -426,7 +899,7 @@ fn clinic() -> (Sim, Entity) {
         .accept::<UseSkillRequest>()
         .accept::<AssignHotbarRequest>()
         .accept::<AssignBasicAttackRequest>()
-        .add(status::expire)
+        .add((movement::file_by_chunk, status::expire))
         .add((
             vfx::expire,
             item::use_item,
@@ -448,6 +921,7 @@ fn clinic() -> (Sim, Entity) {
         .add(combat::defeats)
         .plan(actor::SettleActions::default());
     engine::systems::spawn_scripts(&mut sim.world);
+    region::hold_whole(&mut sim.world);
     let player = sim.join(1);
     sim.run(0.5);
     (sim, player)
@@ -494,6 +968,21 @@ fn boosting(stat: &str, by: f32) -> Value {
     json!({
         "activated": { "type": "on", "event": "activated", "next": "boost" },
         "boost": { "type": "boost", "stat": stat, "by": by },
+    })
+}
+
+fn warding(mut statuses: Value) -> Value {
+    statuses["type"] = json!("ward");
+    json!({
+        "activated": { "type": "on", "event": "activated", "next": "ward" },
+        "ward": statuses,
+    })
+}
+
+fn sharing(stat: &str, by: f32) -> Value {
+    json!({
+        "activated": { "type": "on", "event": "activated", "next": "boost" },
+        "boost": { "type": "boost", "stat": stat, "by": by, "share": true },
     })
 }
 

@@ -13,6 +13,7 @@ use engine::systems::area_instance::{
     self, AreaInstanceGiven, AreaInstanceShown, AreaInstanceWorld, CallReply, CallRequest,
     LeaveInstance, RosterPlace,
 };
+use engine::systems::combat::Blow;
 use engine::systems::dialogue::{self, ConversationRequest};
 use engine::systems::interact::{self, InteractRequest};
 use engine::systems::item::{self, Inventory, ItemDef, ItemStack, UseItemRequest};
@@ -345,7 +346,7 @@ fn a_leader_gathers_who_joins_within_sight_and_picks_who_goes() {
     );
 
     let hale = host.sim(2).player(2);
-    combat::inflict(&mut host.sim(2).world, hale, None, 1_000_000.0);
+    combat::strike(&mut host.sim(2).world, Blow::plain(hale, None, 1_000_000.0));
     run(&mut host, 0.5);
     let call = host.call(1).expect("the roster");
     assert_eq!(
@@ -368,7 +369,7 @@ fn a_leader_gathers_who_joins_within_sight_and_picks_who_goes() {
     );
 
     let wren = host.sim(1).player(1);
-    combat::inflict(&mut host.sim(1).world, wren, None, 1_000_000.0);
+    combat::strike(&mut host.sim(1).world, Blow::plain(wren, None, 1_000_000.0));
     run(&mut host, 0.5);
     host.ask_call(1, CallRequest::Enter);
     let call = host.call(1).expect("the roster");
@@ -717,7 +718,10 @@ fn clearing_a_copy_rewards_each_of_its_roster_once() {
     let wren = host.sim(1).player(1);
     for fallen in 1..=2 {
         let warden = warden(&mut host, 1);
-        combat::inflict(&mut host.sim(1).world, warden, Some(wren), 1_000_000.0);
+        combat::strike(
+            &mut host.sim(1).world,
+            Blow::plain(warden, Some(wren), 1_000_000.0),
+        );
         run(&mut host, 0.5);
         let plate = host.shown(2).expect("a plate inside");
         assert_eq!(
@@ -727,7 +731,10 @@ fn clearing_a_copy_rewards_each_of_its_roster_once() {
         );
     }
     let corvin = host.sim(5).player(5);
-    combat::inflict(&mut host.sim(5).world, corvin, None, 1_000_000.0);
+    combat::strike(
+        &mut host.sim(5).world,
+        Blow::plain(corvin, None, 1_000_000.0),
+    );
     run(&mut host, 0.5);
     assert!(stat::is_dead(&host.sim(5).world, corvin));
     assert_eq!(host.xp(1), 0, "nothing is given before every goal is met");
@@ -775,7 +782,10 @@ fn clearing_a_copy_rewards_each_of_its_roster_once() {
 
     uses(&mut host, 2, "seal");
     let warden = warden(&mut host, 1);
-    combat::inflict(&mut host.sim(1).world, warden, Some(wren), 1_000_000.0);
+    combat::strike(
+        &mut host.sim(1).world,
+        Blow::plain(warden, Some(wren), 1_000_000.0),
+    );
     run(&mut host, 0.5);
     assert_eq!(
         (host.bag(2), host.xp(2), sent(&mut host, 1).len()),
@@ -1495,11 +1505,9 @@ fn clear_vault(host: &mut Host, client: u32) {
     let character = host.sim(client).player(client);
     for _ in 0..2 {
         let warden = warden(host, client);
-        combat::inflict(
+        combat::strike(
             &mut host.sim(client).world,
-            warden,
-            Some(character),
-            1_000_000.0,
+            Blow::plain(warden, Some(character), 1_000_000.0),
         );
         run(host, 0.5);
     }

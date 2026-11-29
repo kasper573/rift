@@ -29,6 +29,7 @@ pub struct SiteUniform {
     pub(super) shape: u32,
     pub(super) point_count: u32,
     pub(super) image: u32,
+    pub(super) picture: u32,
     pub(super) faded: f32,
     pub(super) origin: Vec2,
     pub(super) extent: Vec2,

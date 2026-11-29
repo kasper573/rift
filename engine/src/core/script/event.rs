@@ -29,6 +29,12 @@ pub trait EventDef: dyn_clone::DynClone + Any + Send + Sync {
     fn check(&self) -> Result<(), ScriptFault> {
         Ok(())
     }
+
+    /// What its fields narrow the event to, when they tell it apart from others of its kind: an
+    /// owner answers each kind once, and a kind that is narrowed once for each narrowing.
+    fn narrowing(&self) -> String {
+        String::new()
+    }
 }
 
 dyn_clone::clone_trait_object!(EventDef);

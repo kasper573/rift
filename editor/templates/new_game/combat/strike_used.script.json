@@ -1,0 +1,27 @@
+{
+  "runs_on": "skill",
+  "nodes": {
+    "hit": {
+      "type": "damage",
+      "who": {
+        "type": "skill_targets"
+      },
+      "of": "combat/slashing.damage_type.json",
+      "by": {
+        "type": "stat",
+        "stat": "damage"
+      }
+    },
+    "swing": {
+      "type": "animate",
+      "action": "attack",
+      "wait": "apex",
+      "next": "hit"
+    },
+    "used": {
+      "type": "on",
+      "event": "used",
+      "next": "swing"
+    }
+  }
+}

@@ -49,6 +49,7 @@ use engine::systems::movement::{Position, RenderPosition};
 use engine::systems::player::session::MyCharacter;
 use engine::systems::screen::ClientScreen;
 use engine::systems::view::CameraFollowPlugin;
+use engine::systems::visibility::Concealed;
 use serde_json::json;
 use testkit::{APEX, BODY, CLIP, GEAR, Game, HEIGHTS, Map, RUN_PACE, WALK_PACE, path, png};
 
@@ -137,6 +138,7 @@ fn the_camera_eases_toward_a_turn_and_comes_to_rest_on_it_at_any_frame_rate() {
 
     let unsmoothed = CameraPreferences {
         turn_ease: Some(Seconds(0.0)),
+        ..CameraPreferences::default()
     };
     let (at_once, _) = turned(&[1.0 / 60.0], &unsmoothed);
     assert!(
@@ -176,6 +178,7 @@ fn the_camera_glides_after_a_player_put_ashore_without_looking_down_into_the_wat
             bounds: size.bounds(),
         })
         .insert_resource(CameraRig::new(testkit::look().camera))
+        .init_resource::<CameraPreferences>()
         .init_resource::<Listener>();
     let afloat = Pos::new(22.0, 16.0);
     let pier = Pos::new(10.0, 16.0);
@@ -229,6 +232,19 @@ fn the_camera_glides_after_a_player_put_ashore_without_looking_down_into_the_wat
     assert!(
         (stands.x - pier.x).abs() < 1e-2 && stands.y > floated.y,
         "given time, it looks at the player on the pier: {stands}"
+    );
+
+    app.world_mut().resource_mut::<CameraPreferences>().steady = true;
+    let mut put = app.world_mut().entity_mut(player);
+    let mut position = put.get_mut::<Position>().expect("a position");
+    position.pos = afloat;
+    position.hops = position.hops.next();
+    put.insert((RenderPosition(afloat), Aloft(Meters(0.0))));
+    app.update();
+    assert!(
+        (looked_at(&app).x - afloat.x).abs() < 1e-2,
+        "for a player who likes less motion it cuts there: {}",
+        looked_at(&app)
     );
 }
 
@@ -1356,6 +1372,7 @@ fn a_body_sounds_the_cues_its_clip_crosses_and_steps_on_the_ground_or_in_the_wat
     let striker = Pos::new(3.5, 3.5);
     let worker = Pos::new(3.5, 1.5);
     let fallen = Pos::new(2.5, 2.5);
+    let sneaker = Pos::new(2.5, 3.5);
     let thud = content
         .by_path::<SfxDef>(&path("sfx", "thud"))
         .expect("the thud sound");
@@ -1363,17 +1380,19 @@ fn a_body_sounds_the_cues_its_clip_crosses_and_steps_on_the_ground_or_in_the_wat
         (walker, Action::Walk, WALK_PACE),
         (hurrier, Action::Walk, WALK_PACE * 2.0),
         (wader, Action::Walk, WALK_PACE),
+        (sneaker, Action::Walk, WALK_PACE),
         (striker, Action::Attack, MetersPerSec::default()),
         (worker, Action::Attack, MetersPerSec::default()),
         (fallen, Action::Dead, MetersPerSec::default()),
     ] {
-        let stroke = (at == worker).then_some(Playing {
+        let stroke = [striker, worker].contains(&at).then_some(Playing {
             motion: Motion::Action(Action::Attack),
             pick: 0,
             started: UnixMillis(0),
             apex: UnixMillis(0),
             ends: UnixMillis(0),
-            sound: Some(thud),
+            sound: (at == worker).then_some(thud),
+            repeats: false,
         });
         let mut body = app.world_mut().spawn((
             Actor {
@@ -1396,6 +1415,9 @@ fn a_body_sounds_the_cues_its_clip_crosses_and_steps_on_the_ground_or_in_the_wat
         }
         if at == fallen {
             body.insert(Names::for_world(0).give());
+        }
+        if at == sneaker {
+            body.insert(Concealed);
         }
     }
 
@@ -1457,6 +1479,11 @@ fn a_body_sounds_the_cues_its_clip_crosses_and_steps_on_the_ground_or_in_the_wat
     assert!(
         of(wader).len() >= 2 && of(wader).iter().all(|id| *id == sfx(testkit::POND)),
         "a wader's feet sound the water they come down in, whatever lies under it: {heard:?}"
+    );
+    assert_eq!(
+        of(sneaker),
+        Vec::new(),
+        "the ground does not sound under the feet of the concealed"
     );
     assert_eq!(
         of(striker),

@@ -189,6 +189,32 @@ pub fn server_now(world: &World) -> Option<UnixMillis> {
         .now(real_uptime(world.get_resource::<Time<Real>>()?))
 }
 
+/// How far behind the server's clock a client shows what the server stamped with a moment: a vfx,
+/// a move, a dash. Word of each reaches a client some time after its moment, later for one than
+/// for another. Shown this far behind, each has arrived before its moment is shown, so it plays
+/// from its beginning and in step with everything else stamped.
+#[derive(Resource, Clone, Copy)]
+pub struct ShownLag(pub Seconds);
+
+/// The moment of the server's clock this client is showing: [`server_now`], behind by the
+/// [`ShownLag`] where one is set.
+pub fn shown_now(world: &World) -> Option<UnixMillis> {
+    let lag = world
+        .get_resource::<ShownLag>()
+        .map_or(Seconds(0.0), |lag| lag.0);
+    server_now(world).map(|now| now.before(lag))
+}
+
+/// How much of the time from `since` to `until` has passed at `now`, from 0 to 1.
+pub fn share_done(now: UnixMillis, since: UnixMillis, until: UnixMillis) -> f32 {
+    let whole = until.since(since).0;
+    if whole > 0.0 {
+        (now.since(since).0 / whole).clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
+}
+
 /// How long the program has really run.
 pub fn real_uptime(time: &Time<Real>) -> Seconds {
     Seconds(time.elapsed_secs())

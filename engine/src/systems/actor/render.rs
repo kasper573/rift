@@ -13,7 +13,7 @@ use bevy::animation::{AnimationTargetId, RepeatAnimation};
 use bevy::prelude::*;
 
 use super::appearance::look;
-use super::held::{self, HandsAtWork, Held, ToolInHand};
+use super::held::{self, HandsAtWork, Held, ToolInHand, Wielded};
 use super::layering::{self, HandHold, Layering};
 use super::model::Resolved;
 use super::rigging::BuiltSkeleton;
@@ -46,6 +46,7 @@ use crate::systems::item::{Grip, ItemId, PropAxis, PropHold, Steady, Wear};
 use crate::systems::mount;
 use crate::systems::movement::RenderPosition;
 use crate::systems::screen::ClientScreen;
+use crate::systems::visibility;
 
 pub struct ActorRenderPlugin;
 
@@ -603,6 +604,49 @@ struct Posed {
     still: bool,
 }
 
+/// On a client, the motion it shows an actor play, and the moment it shows it until.
+#[derive(Component, Clone, PartialEq)]
+struct ShownPlaying {
+    playing: Playing,
+    until: UnixMillis,
+}
+
+/// The motion an actor is shown playing at the moment the client is showing: the one the server
+/// told of once its start is shown, and until then, or once the server has taken it away, the
+/// one shown before, up to its own end, the start of the next or the moment the server took it
+/// away, whichever is first.
+fn shown_playing(world: &mut World, actor: Entity, told: Option<&Playing>) -> Option<Playing> {
+    let (Some(shown_now), Some(server_now)) = (time::shown_now(world), time::server_now(world))
+    else {
+        return told.cloned();
+    };
+    let was = world.get::<ShownPlaying>(actor).cloned();
+    let held = match (told, was.clone()) {
+        (Some(told), _) if told.started <= shown_now => Some(ShownPlaying {
+            playing: told.clone(),
+            until: told.ends,
+        }),
+        (Some(told), Some(held)) => Some(ShownPlaying {
+            until: held.until.min(told.started),
+            ..held
+        }),
+        (None, Some(held)) => Some(ShownPlaying {
+            until: held.until.min(server_now),
+            ..held
+        }),
+        (_, None) => None,
+    }
+    .filter(|held| shown_now < held.until);
+    if held != was {
+        let mut actor = world.entity_mut(actor);
+        match held.clone() {
+            Some(held) => actor.insert(held),
+            None => actor.remove::<ShownPlaying>(),
+        };
+    }
+    held.map(|held| held.playing)
+}
+
 /// Everything a body's pose is made of that can change from one frame to the next.
 #[derive(Clone, PartialEq)]
 struct PoseInputs {
@@ -663,9 +707,10 @@ pub fn pose(world: &mut World) {
         let stance = held::stance_of(world, entity);
         let ground = super::foot_height(world, entity, at.0);
         let seated = world.get::<Seated>(entity).cloned();
+        let playing = shown_playing(world, entity, playing.as_ref());
         let given = playing
             .as_ref()
-            .filter(|playing| playing.motion.shows_over(shown.action));
+            .filter(|playing| playing.motion.shows_on(shown.action));
         let blows = world.get::<Hurt>(entity).map_or(0, |hurt| hurt.0);
         let holding: Vec<HandHold> = world.get::<Puppet>(entity).map_or_else(Vec::new, |puppet| {
             puppet
@@ -741,10 +786,17 @@ pub fn pose(world: &mut World) {
             (None, None, None) if shown.action == Action::Talk && !talks => {
                 (Motion::Action(Action::Idle), false)
             }
+            // An attack shows only as the motion that makes it. Between word of one and its
+            // shown start, a body that began an attack of its own would begin twice.
+            (None, None, None) if shown.action == Action::Attack => {
+                (Motion::Action(Action::Idle), false)
+            }
             (None, None, None) => (Motion::Action(shown.action), false),
         };
-        // A seat's move is made for as long as the body sits, where any other move is made once.
-        let once = motion.once() && !sitting;
+        // A seat's move is made for as long as the body sits and a held one until its end, where
+        // any other move is made once.
+        let held = given.is_some_and(|playing| playing.repeats && playing.motion == motion);
+        let once = motion.once() && !sitting && !held;
         let rate_of = |resolved: &Resolved| {
             if sitting {
                 PlaybackRate(1.0)
@@ -812,7 +864,8 @@ pub fn pose(world: &mut World) {
             let landing = given
                 .filter(|playing| playing.motion == motion)
                 .and_then(|playing| playing.sound);
-            let (sfx, stepped) = cue_sounds(&crossed, landing, area::of(world, entity), at.0);
+            let ground = area::of(world, entity).filter(|_| !visibility::spectral(world, entity));
+            let (sfx, stepped) = cue_sounds(&crossed, landing, ground, at.0);
             sounds.extend(sfx);
             stepped
         };
@@ -1063,7 +1116,7 @@ pub fn cue_sounds(
 /// Hangs from each hand of a dressed rig the prop of what it shows, moved by the hand's and the
 /// prop's grip, and takes it down the frame the hand empties. A two-hander hangs from the first or
 /// the last hand it takes, as its stance holds it. Hands at work show their tool alone, from the
-/// first of them. An item a rider holds hangs from the mount's hand that carries it instead, while
+/// first of them, and so does a body a script put a prop in the hand of. An item a rider holds hangs from the mount's hand that carries it instead, while
 /// a tool at work stays in the rider's hand, being used.
 pub fn hang(world: &mut World) {
     let content = world.resource::<Content>().clone();
@@ -1073,16 +1126,21 @@ pub fn hang(world: &mut World) {
         &'a Body,
         Option<&'a Held>,
         Option<&'a HandsAtWork>,
+        Option<&'a Wielded>,
     );
     let dressed: Vec<(Entity, ModelId, BTreeMap<HandIndex, Hung>)> = world
         .query::<Dressed>()
         .iter(world)
         .filter(|(_, _, body, ..)| body.player().is_some())
-        .map(|(entity, appearance, _, held, at_work)| {
+        .map(|(entity, appearance, _, held, at_work, wielded)| {
             let model = ActorModel::get(&content, appearance.model);
-            let shown = match at_work {
-                Some(at_work) => at_work
-                    .tool
+            let tool = match (wielded, at_work) {
+                (Some(wielded), _) => Some(Some(wielded.tool)),
+                (None, Some(at_work)) => Some(at_work.tool),
+                (None, None) => None,
+            };
+            let shown = match tool {
+                Some(tool) => tool
                     .filter(|_| !model.hands().is_empty())
                     .map(|tool| (HandIndex(0), Hung::Tool(tool)))
                     .into_iter()

@@ -294,7 +294,7 @@ fn a_spreadsheet_names_each_row_by_its_file_and_a_cell_is_edited_from_the_keyboa
         reader.path_of(npc.appearance.model),
         Some(path("model", "bear").as_str())
     );
-    assert_eq!(npc.stats.get(StatKind::AttackDelay), 12.0);
+    assert_eq!(npc.stats.get(StatKind::Armor), 12.0);
 }
 
 #[test]

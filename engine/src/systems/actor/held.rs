@@ -13,8 +13,11 @@ use super::skeleton::{Hand, LocalOffset, LocalTurn};
 use super::stance::{self, HandIndex, HandRole, StanceId};
 use crate::core::content::Content;
 use crate::core::content::SchemaMark;
-use crate::core::script::{Arrow, Compiler, EffectDef, EffectStep, NEXT, ScriptFault};
-use crate::core::script::{EffectCall, RunnerKind};
+use crate::core::script::{
+    Arrow, Compiler, EffectCall, EffectDef, EffectStep, Expr, FlowKey, Instances, NEXT, RunnerKind,
+    ScriptFault,
+};
+use crate::systems::aim;
 use crate::systems::area::PropId;
 use crate::systems::item::{Grip, ItemId, PropAxis, PropHold, Steady};
 use crate::systems::npc::NPC_RUNNER;
@@ -40,6 +43,76 @@ pub struct ToolInHand {
 #[serde(from = "HandsOnTheWire", into = "HandsOnTheWire")]
 pub struct HandsAtWork {
     pub tool: Option<ToolInHand>,
+}
+
+/// A prop a script put in a body's first hand for as long as its run lasts: the hand shows it
+/// alone, in place of what the body holds, and nothing of the body's own changes hands.
+#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(from = "ToolOnTheWire", into = "ToolOnTheWire")]
+pub struct Wielded {
+    pub tool: ToolInHand,
+}
+
+/// The run of a script that put a prop in a body's hand, which the prop leaves with.
+#[derive(Component)]
+pub struct WieldedFor(FlowKey);
+
+/// Shows a prop in the first hand of a body until the run of the script that asked ends: no item
+/// of the body's own, and what it holds is put away for as long.
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = SchemaMark::System.with("actor"))]
+pub struct Wield {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = {"type": "subject"}))]
+    pub who: Option<Expr>,
+    pub prop: PropId,
+    #[serde(default, skip_serializing_if = "Grip::is_identity")]
+    pub grip: Grip,
+    #[serde(default, skip_serializing_if = "Arrow::is_none")]
+    pub next: Arrow,
+}
+
+impl EffectDef for Wield {
+    fn needs_subject(&self) -> bool {
+        self.who.is_none()
+    }
+    crate::outputs!(NEXT => next);
+    fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
+        let who = aim::aim(cx, &self.who)?;
+        let tool = ToolInHand {
+            prop: self.prop,
+            grip: self.grip,
+        };
+        Ok(Box::new(move |world, flow, cx| {
+            if let Some(actor) = aim::aimed(world, cx, &who) {
+                world
+                    .entity_mut(actor)
+                    .insert((Wielded { tool }, WieldedFor(flow)));
+            }
+            EffectStep::Done
+        }))
+    }
+}
+
+/// Takes the prop a script put in a hand out of it once the run that put it there has ended.
+pub fn unwield(world: &mut World) {
+    let over: Vec<Entity> = {
+        let instances = world.resource::<Instances>();
+        world
+            .try_query::<(Entity, &WieldedFor)>()
+            .map(|mut wielding| {
+                wielding
+                    .iter(world)
+                    .filter(|(_, run)| !instances.runs(run.0))
+                    .map(|(actor, _)| actor)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    for actor in over {
+        world.entity_mut(actor).remove::<(Wielded, WieldedFor)>();
+    }
 }
 
 /// A stance a script put a body in with nothing in its hands: it holds until cleared, and gives way
@@ -198,45 +271,70 @@ fn hand_at(index: usize) -> HandIndex {
 // A file leaves out the parts of a grip that are none, which a binary format cannot tell from
 // missing ones, so the wire carries every part.
 #[derive(Serialize, Deserialize)]
-struct HandsOnTheWire(
-    Option<(
-        PropId,
-        LocalOffset,
-        LocalTurn,
-        PropAxis,
-        PropHold,
-        Option<Steady>,
-    )>,
+struct ToolOnTheWire(
+    PropId,
+    LocalOffset,
+    LocalTurn,
+    PropAxis,
+    PropHold,
+    Option<Steady>,
 );
+
+#[derive(Serialize, Deserialize)]
+struct HandsOnTheWire(Option<ToolOnTheWire>);
+
+impl From<ToolInHand> for ToolOnTheWire {
+    fn from(ToolInHand { prop, grip }: ToolInHand) -> ToolOnTheWire {
+        ToolOnTheWire(
+            prop,
+            grip.offset,
+            grip.turn,
+            grip.symmetry,
+            grip.hold,
+            grip.steady,
+        )
+    }
+}
+
+impl From<ToolOnTheWire> for ToolInHand {
+    fn from(
+        ToolOnTheWire(prop, offset, turn, symmetry, hold, steady): ToolOnTheWire,
+    ) -> ToolInHand {
+        ToolInHand {
+            prop,
+            grip: Grip {
+                offset,
+                turn,
+                symmetry,
+                hold,
+                steady,
+            },
+        }
+    }
+}
+
+impl From<Wielded> for ToolOnTheWire {
+    fn from(wielded: Wielded) -> ToolOnTheWire {
+        wielded.tool.into()
+    }
+}
+
+impl From<ToolOnTheWire> for Wielded {
+    fn from(tool: ToolOnTheWire) -> Wielded {
+        Wielded { tool: tool.into() }
+    }
+}
 
 impl From<HandsAtWork> for HandsOnTheWire {
     fn from(hands: HandsAtWork) -> HandsOnTheWire {
-        HandsOnTheWire(hands.tool.map(|ToolInHand { prop, grip }| {
-            (
-                prop,
-                grip.offset,
-                grip.turn,
-                grip.symmetry,
-                grip.hold,
-                grip.steady,
-            )
-        }))
+        HandsOnTheWire(hands.tool.map(ToolOnTheWire::from))
     }
 }
 
 impl From<HandsOnTheWire> for HandsAtWork {
     fn from(HandsOnTheWire(tool): HandsOnTheWire) -> HandsAtWork {
         HandsAtWork {
-            tool: tool.map(|(prop, offset, turn, symmetry, hold, steady)| ToolInHand {
-                prop,
-                grip: Grip {
-                    offset,
-                    turn,
-                    symmetry,
-                    hold,
-                    steady,
-                },
-            }),
+            tool: tool.map(ToolInHand::from),
         }
     }
 }

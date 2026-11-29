@@ -1,4 +1,5 @@
 use bevy_ecs::prelude::*;
+use engine::systems::combat::Blow;
 use engine::systems::dialogue::{self, ConversationPanel, ConversationRequest};
 use engine::systems::interact::{self, InteractRequest};
 use engine::systems::item::{
@@ -145,7 +146,7 @@ fn kills_count_only_for_the_credited_player() {
     let area = sim.world.resource::<engine::systems::WorldArea>().0;
     let bat = sim.id::<npc::NpcDef>("bat");
     let unclaimed = npc::spawn(&mut sim.world, bat, at, area, None);
-    combat::inflict(&mut sim.world, unclaimed, None, 1_000_000.0);
+    combat::strike(&mut sim.world, Blow::plain(unclaimed, None, 1_000_000.0));
     sim.run(0.2);
     assert_eq!(
         (defeated(&sim, hunter), defeated(&sim, bystander)),
@@ -867,7 +868,10 @@ fn slay(sim: &mut Sim, player: Entity, key: &str) {
         player,
         engine::core::units::Seconds(0.0),
     );
-    combat::inflict(&mut sim.world, victim, Some(player), 1_000_000.0);
+    combat::strike(
+        &mut sim.world,
+        Blow::plain(victim, Some(player), 1_000_000.0),
+    );
     sim.run(0.2);
 }
 

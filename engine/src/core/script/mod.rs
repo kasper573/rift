@@ -36,7 +36,7 @@ pub use query::{QueryDef, ScriptQuery};
 pub use reach::{Reach, ReachDef};
 pub use run::{
     Answer, BoxEnding, ChoiceState, FlowCx, FlowKey, FlowSteering, FlowTrace, Instances, Locals,
-    Owner, Pause, TraceStep,
+    Owner, Pause, TraceStep, answer_at,
 };
 pub use runner::{RunnerKind, RunnerSpec};
 pub use value::{GlobalPlayerId, Value, ValueType};

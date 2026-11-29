@@ -1,3 +1,4 @@
+use crate::core::time::ShownLag;
 use crate::core::units::Seconds;
 use std::collections::VecDeque;
 use std::marker::PhantomData;
@@ -54,13 +55,19 @@ pub struct Predicted;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct RenderValueSystems;
 
+/// The systems among them that play render values back from snapshots. Whatever shows an entity
+/// somewhere its snapshots don't have it runs after them, so playback never draws over it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct PlaybackSystems;
+
 pub struct SnapshotPlugin {
     pub period: Seconds,
 }
 
 impl Plugin for SnapshotPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(SnapshotPeriod(self.period));
+        app.insert_resource(SnapshotPeriod(self.period))
+            .insert_resource(ShownLag(self.period));
     }
 }
 
@@ -77,7 +84,12 @@ impl<T> Default for InterpolatePlugin<T> {
 
 impl<T: Interpolate> Plugin for InterpolatePlugin<T> {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, drive::<T>.in_set(RenderValueSystems));
+        app.add_systems(
+            Update,
+            drive::<T>
+                .in_set(RenderValueSystems)
+                .in_set(PlaybackSystems),
+        );
     }
 }
 

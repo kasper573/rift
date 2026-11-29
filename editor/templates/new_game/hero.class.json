@@ -7,5 +7,14 @@
       "xp": 0,
       "skill_points": 1
     }
-  ]
+  ],
+  "tree": {
+    "strike": {
+      "skill": "combat/strike.skill.json",
+      "at": {
+        "x": 0.0,
+        "y": 0.0
+      }
+    }
+  }
 }

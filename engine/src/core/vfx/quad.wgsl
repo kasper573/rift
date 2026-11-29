@@ -21,6 +21,14 @@ fn sample(at: vec2<f32>) -> vec4<f32> {
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    let painted = vfx(in.uv);
+    let painted = quad_pictured(vfx(in.uv), in.uv);
     return vec4<f32>(painted.rgb, painted.a * quad_guard(in.uv) * (1.0 - site.faded));
+}
+
+// What the shader painted on a site whose image is a picture, with colours of its own: the
+// picture keeps those wherever it is drawn, and the shader decides only how much of it shows.
+fn quad_pictured(painted: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {
+    let own = sample(site_uv(uv));
+    let kept = own.a * f32(site.picture != 0u);
+    return vec4<f32>(mix(painted.rgb, own.rgb, kept), painted.a);
 }

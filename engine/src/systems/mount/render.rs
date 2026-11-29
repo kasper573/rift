@@ -25,6 +25,7 @@ use crate::systems::actor::render::{self as bodies, RenderActor, Seated};
 use crate::systems::actor::{Action, Actor, ActorModel, Aloft, Appearance, ModelId, Pose};
 use crate::systems::area::AreaTag;
 use crate::systems::movement::RenderPosition;
+use crate::systems::movement::displace::Displacement;
 use crate::systems::screen::ClientScreen;
 
 pub struct MountRenderPlugin;
@@ -106,7 +107,8 @@ pub fn gear_places(world: &mut World, rider: Entity) -> Option<GearPlaces> {
 }
 
 /// Shows every rider as high as their mount travels: one that flies its height over the land or
-/// water below, risen and sunk to over the time it eases, one that floats on the water.
+/// water below, risen and sunk to over the time it eases, one that floats on the water. A rider a
+/// dash or a leap is taking is shown as high as the move has them.
 fn carry(world: &mut World) {
     let content = world.resource::<Content>().clone();
     let delta = Seconds(world.resource::<Time>().delta_secs());
@@ -116,6 +118,9 @@ fn carry(world: &mut World) {
         .map(|(rider, riding)| (rider, *riding))
         .collect();
     for (rider, riding) in &riders {
+        if world.get::<Displacement>(*rider).is_some() {
+            continue;
+        }
         let Some(at) = world.get::<RenderPosition>(*rider).map(|at| at.0) else {
             continue;
         };
@@ -148,7 +153,13 @@ fn carry(world: &mut World) {
         }
     }
     let landed: Vec<Entity> = world
-        .query_filtered::<Entity, (With<Aloft>, With<Actor>, Without<Riding>, Without<Steed>)>()
+        .query_filtered::<Entity, (
+            With<Aloft>,
+            With<Actor>,
+            Without<Riding>,
+            Without<Steed>,
+            Without<Displacement>,
+        )>()
         .iter(world)
         .collect();
     for landed in landed {

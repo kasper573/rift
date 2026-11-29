@@ -7,10 +7,10 @@ use crate::core::units::{MeterPos, Meters};
 use crate::systems::area;
 use crate::systems::area::transition::Crossing;
 use crate::systems::interact::Interactive;
-use crate::systems::mount::{self, RiderAct};
 use crate::systems::movement::{self, Aim, Approach, ApproachPlan, Berths, position};
 use crate::systems::skill::SkillId;
-use crate::systems::skill::casting::CastWay;
+use crate::systems::skill::casting::{self, CastWay};
+use crate::systems::status::{AspectSource, Attempt, traits};
 use crate::systems::{stat, visibility};
 
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
@@ -121,7 +121,8 @@ impl Tether {
 pub enum Lapse {
     Fell,
     Crossing,
-    Mounted,
+    /// What they hold bars interacting: the seat of a mount, or a status.
+    Barred(AspectSource),
     OutOfReach,
 }
 
@@ -158,7 +159,7 @@ impl ReachIntent {
 }
 
 /// Why `player` can no longer keep a window open, if they can't: they fell, are crossing to
-/// another area, sit a seat that bars interacting, or, when the window has a `tether`, are out of
+/// another area, hold a ban on interacting, or, when the window has a `tether`, are out of
 /// reach of what it ties them to. This is the one rule that closes every window.
 pub fn lapse(world: &World, player: Entity, tether: Option<&Tether>) -> Option<Lapse> {
     if stat::is_dead(world, player) {
@@ -167,8 +168,8 @@ pub fn lapse(world: &World, player: Entity, tether: Option<&Tether>) -> Option<L
     if world.get::<Crossing>(player).is_some() {
         return Some(Lapse::Crossing);
     }
-    if !mount::seat::lets(world, player, RiderAct::Interact) {
-        return Some(Lapse::Mounted);
+    if let Some(by) = traits::barring(world, player, Attempt::Interact) {
+        return Some(Lapse::Barred(by));
     }
     let tether = tether?;
     let within = stat::stands(world, tether.to)
@@ -178,9 +179,15 @@ pub fn lapse(world: &World, player: Entity, tether: Option<&Tether>) -> Option<L
     (!within).then_some(Lapse::OutOfReach)
 }
 
+/// Sets an actor out for something. A cast it was readying for anything else is given up; one
+/// for this very thing goes on.
 pub fn intend(world: &mut World, actor: Entity, target: ReachTarget, act: ReachAct) {
+    let intent = ReachIntent { target, act };
     movement::halt(world, actor);
-    world.entity_mut(actor).insert(ReachIntent { target, act });
+    if world.get::<ReachIntent>(actor) != Some(&intent) {
+        casting::stop(world, actor);
+        world.entity_mut(actor).insert(intent);
+    }
 }
 
 pub type Intents = QueryState<(Entity, &'static ReachIntent)>;
@@ -293,8 +300,14 @@ pub fn settling(world: &World, actor: Entity, range: Meters) -> Option<Berths> {
     Berths::for_settling(world, actor, aim(world, actor, target), range)
 }
 
-/// Whether an actor can still be reached for: alive, in the same area and able to meet.
+/// Whether an actor can still be reached for: one it could meet, there for it to see.
 pub fn pursuable(world: &World, actor: Entity, target: Entity) -> bool {
+    meetable(world, actor, target) && visibility::sees(world, actor, target)
+}
+
+/// Whether two actors could meet: the target alive, in the same area and sharing a world with
+/// the other, whether or not it is there for the other to see.
+pub fn meetable(world: &World, actor: Entity, target: Entity) -> bool {
     stat::stands(world, target)
         && area::same_area(world, actor, target)
         && visibility::coexist(world, actor, target)
@@ -305,9 +318,11 @@ pub fn forget(world: &mut World, actor: Entity) {
     movement::halt(world, actor);
 }
 
-/// Gives up reaching for anything, leaving the actor's walk as it is.
+/// Gives up reaching for anything, and with it a cast being readied, leaving the actor's walk
+/// as it is.
 pub fn drop_intent(world: &mut World, actor: Entity) {
     world.entity_mut(actor).remove::<ReachIntent>();
+    casting::stop(world, actor);
 }
 
 fn pursued(world: &World, actor: Entity) -> Option<ReachTarget> {

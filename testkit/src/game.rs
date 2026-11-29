@@ -264,6 +264,15 @@ impl Game {
                 "map_detail": 2.0,
                 "corpses_linger": 5.0,
                 "claims_last": 60.0,
+                "resistance": { "cap": 0.75, "floor": -1.0, "told_from": 0.15 },
+                "damage_notification_styles": {
+                    "damage_to_enemies": [
+                        { "from": 0.0, "size": 30.0, "color": [255, 255, 255] },
+                        { "from": 25.0, "size": 40.0, "color": [255, 200, 60] },
+                    ],
+                    "damage_to_allies": [{ "from": 0.0, "size": 30.0, "color": [226, 60, 52] }],
+                },
+                "armor": { "half_at": 50.0 },
                 "slots": { "bag": 25, "hotbar": 40, "quest_log": 20 },
                 "mail": {
                     "inbox": 20, "attachments": 6, "title_length": 60, "notice_title_length": 25, "text_length": 1000, "a_minute": 6

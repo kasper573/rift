@@ -10,7 +10,7 @@ use engine::systems::actor::skeleton::{EquipmentSlot, MoveName};
 use engine::systems::actor::stance::{HandIndex, StanceDef};
 use engine::systems::actor::{self, Action, Motion, Playing};
 use engine::systems::area::AreaDef;
-use engine::systems::combat::{self, AttackRequest, Attitude};
+use engine::systems::combat::{self, AttackRequest, Attitude, Blow};
 use engine::systems::equipment::{self, EquipRequest, Equipment, EquipmentPlace};
 use engine::systems::item::{self, DroppedItem, Inventory, ItemDef, ItemId};
 use engine::systems::movement::{self, position};
@@ -258,7 +258,10 @@ fn an_npcs_held_list_puts_it_in_a_stance_and_grants_nothing() {
             "{case}"
         );
 
-        combat::inflict(&mut sim.world, guard, Some(player), 1_000_000.0);
+        combat::strike(
+            &mut sim.world,
+            Blow::plain(guard, Some(player), 1_000_000.0),
+        );
         sim.tick();
         sim.tick();
         let dropped: Vec<ItemId> = sim

@@ -357,11 +357,25 @@ impl ScriptedRow for NpcDef {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum NpcModule {
-    Nameplate,
+    Nameplate(Nameplate),
     Voice(Voice),
     Loot(Reward),
     Script(ScriptModule),
     Absence(Absence),
+}
+
+#[derive(JsonSchema, Clone, Copy, Serialize, Deserialize)]
+pub struct Nameplate {
+    pub shown: NameplateShown,
+}
+
+/// When an npc's nameplate shows.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NameplateShown {
+    Always,
+    /// Only while the pointer is on the npc, or while the player's character is engaged with it.
+    SingledOut,
 }
 
 #[derive(JsonSchema, Clone, Copy, Serialize, Deserialize)]
@@ -370,10 +384,12 @@ pub struct Voice {
 }
 
 impl NpcDef {
-    pub fn wears_nameplate(&self) -> bool {
-        self.modules
-            .iter()
-            .any(|module| matches!(module, NpcModule::Nameplate))
+    /// When the npc's nameplate shows, if it wears one.
+    pub fn nameplate(&self) -> Option<NameplateShown> {
+        self.modules.iter().find_map(|module| match module {
+            NpcModule::Nameplate(plate) => Some(plate.shown),
+            _ => None,
+        })
     }
 
     pub fn voice(&self) -> Option<BabbleId> {
@@ -572,6 +588,8 @@ impl Planner for ApproachWatchers {
                             && !listed.dead
                             && listed.at.distance(watcher.at) <= watcher.reach
                             && visibility::coexist(world, watcher.npc, listed.entity)
+                            && (!listed.concealed
+                                || visibility::sees(world, watcher.npc, listed.entity))
                             && (!dialogue::in_conversation(world, listed.entity)
                                 || was_near(listed.entity))
                     })

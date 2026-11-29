@@ -31,7 +31,7 @@ use crate::systems::item::{
     DropRow, ExchangeRefusal, Inventory, ItemDef, ItemId, ItemStack, ToolTypeDef, ToolTypeId,
 };
 use crate::systems::messages::{self, messages};
-use crate::systems::mount::{self, RiderAct};
+use crate::systems::mount;
 use crate::systems::movement::{self, Bodies, Position, Spot, position};
 use crate::systems::notification;
 use crate::systems::notification::Audience;
@@ -39,6 +39,7 @@ use crate::systems::player::RequestNeeds;
 use crate::systems::player::player_requests;
 use crate::systems::reach::{self, Pursuit, ReachAct, ReachTarget};
 use crate::systems::stat::{self, StatKind};
+use crate::systems::status::Attempt;
 use crate::systems::{area, visibility};
 
 messages! {
@@ -429,7 +430,7 @@ pub fn workable(
 pub fn gather_request(world: &mut World) {
     player_requests::<GatherRequest>(
         world,
-        RequestNeeds::Seat(RiderAct::Gather),
+        RequestNeeds::Free(Attempt::Gather),
         |world, player, request| {
             let target = request.target;
             if world.get::<Resource>(target).is_none()
@@ -775,12 +776,5 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
 
 /// How far through the extraction under way a worker is, from none to all of it.
 pub fn progress(world: &World, working: &Working) -> Option<f32> {
-    let now = time::server_now(world)?;
-    let whole = working.until.since(working.since).0;
-    let done = now.since(working.since).0;
-    Some(if whole > 0.0 {
-        (done / whole).clamp(0.0, 1.0)
-    } else {
-        1.0
-    })
+    time::server_now(world).map(|now| time::share_done(now, working.since, working.until))
 }

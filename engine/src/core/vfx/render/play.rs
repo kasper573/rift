@@ -15,25 +15,25 @@ use super::super::uniform::{EffectFrame, ParamsUniform, ShaderValue};
 use super::super::{
     LayerMotion, LayerPlace, LightLayer, MeshFit, MeshLayer, MeshShape, ModelLayer, ParamFill,
     ParticleLayer, ParticleLook, ParticleSource, ParticleVelocity, ShakeLayer, SurfaceLayer,
-    VfxColor, VfxDef, VfxId, VfxInstance, VfxLayer, VfxPart, VfxShaderId,
+    VfxBlend, VfxColor, VfxDef, VfxId, VfxInstance, VfxLayer, VfxPart, VfxShaderId,
 };
 use super::effect::EffectMaterial;
 use super::particles::{self, AreaKind, SURFACE_POINTS};
 use super::scene::{DrawnElsewhere, PartFrame, Placing, Scene};
-use super::{compiled_shader, repaint, shapes, surface};
+use super::{FlashStrength, compiled_shader, repaint, shapes, surface};
 use crate::core::content::Content;
 use crate::core::geometry::Shape;
 use crate::core::math::Pos;
-use crate::core::render::camera::CameraShake;
+use crate::core::render::camera::{CameraShake, WorldPicture};
 use crate::core::render::world::decal::LIFT;
 use crate::core::render::world::lights;
 use crate::core::render::world::opacity::Opacity;
 use crate::core::render::world::outline::Unoutlined;
 use crate::core::render::world::shine::{SurfaceLook, SurfaceShine};
 use crate::core::render::world::terrain;
-use crate::core::render::{CameraRig, GroundHeights};
-use crate::core::time::server_now;
-use crate::core::units::{Meters, Seconds};
+use crate::core::render::{CameraFocus, CameraRig, GroundHeights};
+use crate::core::time::shown_now;
+use crate::core::units::{Meters, Percent, Seconds};
 
 /// The client's side of an instance: what each of its layers drew, and the seed its shapes and
 /// shaders vary by.
@@ -109,17 +109,31 @@ pub(super) fn recompile(mut assets: ResMut<ParticleAssets>) {
     assets.effects.clear();
 }
 
+/// The share of a paint's colour that is drawn. A layer that covers what is behind it is paint: its
+/// colour is the colour the screen is to show. The world's picture opens all it draws by its
+/// exposure, for the world's lights, so that is taken back out of a paint's colour. A layer that
+/// adds light is opened with the rest.
+fn paint_share(world: &mut World) -> f32 {
+    world
+        .query::<&WorldPicture>()
+        .iter(world)
+        .next()
+        .map_or(1.0, |picture| (-picture.0.exposure.0).exp2())
+}
+
 pub(super) fn play(world: &mut World) {
     let Some(content) = world.get_resource::<Content>().cloned() else {
         return;
     };
-    let Some(now) = server_now(world) else {
+    let Some(now) = shown_now(world) else {
         return;
     };
     lay_particle_meshes(world);
+    let paint = paint_share(world);
     let instances: Vec<(Entity, VfxInstance)> = world
         .query::<(Entity, &VfxInstance)>()
         .iter(world)
+        .filter(|(_, instance)| instance.started <= now)
         .map(|(entity, instance)| (entity, instance.clone()))
         .collect();
     let mut shines: HashMap<Entity, SurfaceShine> = HashMap::default();
@@ -152,6 +166,7 @@ pub(super) fn play(world: &mut World) {
                 scene: &scene,
                 clock,
                 held,
+                paint,
             };
             if let VfxLayer::Particles(layer) = layer {
                 emit(world, &cx, layer);
@@ -252,9 +267,36 @@ struct Cx<'a> {
     scene: &'a Scene,
     clock: Clock,
     held: bool,
+    paint: f32,
 }
 
 impl Cx<'_> {
+    /// The share of a colour blended as `blend` that is drawn.
+    fn share(&self, blend: VfxBlend) -> f32 {
+        match blend {
+            VfxBlend::Alpha => self.paint,
+            VfxBlend::Add => 1.0,
+        }
+    }
+
+    fn material(
+        &self,
+        mut frame: EffectFrame,
+        (shader, fills): (VfxShaderId, &BTreeMap<String, ParamFill>),
+        compiled: Handle<Shader>,
+        blend: VfxBlend,
+        coat: bool,
+    ) -> EffectMaterial {
+        frame.extra.w = self.share(blend);
+        EffectMaterial {
+            frame,
+            params: self.params(shader, fills),
+            shader: compiled,
+            blend,
+            coat,
+        }
+    }
+
     fn placing<'w>(&'w self, world: &'w World) -> Placing<'w> {
         Placing {
             world,
@@ -342,9 +384,19 @@ fn draw_mesh(world: &mut World, cx: &Cx, mesh: &MeshLayer, local: Seconds, life:
         return;
     };
     let seed = cx.seed(world);
+    let viewers = if mesh.faces_viewer {
+        viewers(world)
+    } else {
+        Vec::new()
+    };
     let (placed, scale) = {
         let placing = cx.placing(world);
-        let (placed, mut scale) = moved(&placing, &mesh.place, &mesh.motion, cx.age(local), life);
+        let age = cx.age(local);
+        let (placed, mut scale) = moved(&placing, &mesh.place, &mesh.motion, age, life);
+        let placed = match facing(&viewers, placed.0) {
+            Some(turned) => (placed.0, turned * spun(&mesh.motion, age)),
+            None => placed,
+        };
         let placed = match (mesh.fit, placing.part()) {
             (MeshFit::Wrap, Some(part)) => {
                 let across = part.size.x.max(part.size.z);
@@ -365,14 +417,13 @@ fn draw_mesh(world: &mut World, cx: &Cx, mesh: &MeshLayer, local: Seconds, life:
     };
     let mut frame = cx.frame(placed, scale, seed, life, local);
     frame.life.w = SHAPE_SOFTNESS;
-    let params = cx.params(mesh.shader, &mesh.params);
-    let material = EffectMaterial {
+    let material = cx.material(
         frame,
-        params,
+        (mesh.shader, &mesh.params),
         shader,
-        blend: mesh.blend,
-        coat: false,
-    };
+        mesh.blend,
+        false,
+    );
     if let MeshShape::PathTube {
         radius,
         jitter,
@@ -467,12 +518,7 @@ fn moved(
     age: Seconds,
     life: f32,
 ) -> ((Vec3, Quat), Vec3) {
-    let spun = Quat::from_euler(
-        EulerRot::XYZ,
-        motion.spin[0].0.to_radians() * age.0,
-        motion.spin[1].0.to_radians() * age.0,
-        motion.spin[2].0.to_radians() * age.0,
-    );
+    let spun = spun(motion, age);
     let mut place = place.clone();
     if let Some(drift) = &motion.drift {
         let drifted = drift.at(life, |offset| offset.map(|metres| metres.0));
@@ -490,6 +536,40 @@ fn moved(
         Vec3::from_array(size.at(life, |scale| *scale))
     });
     (placing.place(&place, life, spun), scale)
+}
+
+fn spun(motion: &LayerMotion, age: Seconds) -> Quat {
+    Quat::from_euler(
+        EulerRot::XYZ,
+        motion.spin[0].0.to_radians() * age.0,
+        motion.spin[1].0.to_radians() * age.0,
+        motion.spin[2].0.to_radians() * age.0,
+    )
+}
+
+/// Every camera that looks at a subject of the world, with that subject.
+fn viewers(world: &mut World) -> Vec<(Vec3, Transform)> {
+    world
+        .query::<(&CameraFocus, &Transform)>()
+        .iter(world)
+        .map(|(focus, eye)| (focus.0, *eye))
+        .collect()
+}
+
+/// The turn that faces a layer at `at` toward whoever looks at it, of `viewers` the one whose
+/// subject is nearest: its y axis toward their eye, its x axis to their right.
+fn facing(viewers: &[(Vec3, Transform)], at: Vec3) -> Option<Quat> {
+    let (_, eye) = viewers.iter().min_by(|a, b| {
+        a.0.distance_squared(at)
+            .total_cmp(&b.0.distance_squared(at))
+    })?;
+    let out = (eye.translation - at).normalize_or(Vec3::Y);
+    let right = eye.right().as_vec3();
+    Some(Quat::from_mat3(&Mat3::from_cols(
+        right,
+        out,
+        right.cross(out),
+    )))
 }
 
 /// The frame of a coat over the part of the thing it plays on, or over an area's ground.
@@ -532,7 +612,7 @@ fn draw_coat(
     cx: &Cx,
     shader: VfxShaderId,
     fills: &BTreeMap<String, ParamFill>,
-    blend: super::super::VfxBlend,
+    blend: VfxBlend,
     frame: impl Fn(&Placing) -> Option<EffectFrame>,
 ) {
     let Some(compiled) = compiled_shader(world, shader) else {
@@ -543,13 +623,13 @@ fn draw_coat(
         clear(world, cx.entity, cx.index);
         return;
     };
-    let material = EffectMaterial {
+    let material = cx.material(
         frame,
-        params: cx.params(shader, fills),
-        shader: compiled,
+        (shader, fills),
+        compiled,
         blend,
-        coat: cx.scene.area.is_none(),
-    };
+        cx.scene.area.is_none(),
+    );
     if let Some(area) = cx.scene.area {
         lay_patch(
             world,
@@ -642,13 +722,13 @@ fn draw_ground(
         local,
     );
     frame.extra.y = ON_GROUND;
-    let material = EffectMaterial {
+    let material = cx.material(
         frame,
-        params: cx.params(ground.shader, &ground.params),
-        shader: compiled,
-        blend: ground.blend,
-        coat: false,
-    };
+        (ground.shader, &ground.params),
+        compiled,
+        ground.blend,
+        false,
+    );
     let laid = world
         .get::<VfxView>(cx.entity)
         .and_then(|view| view.layers[cx.index].material.as_ref())
@@ -727,7 +807,11 @@ fn draw_light(world: &mut World, cx: &Cx, light: &LightLayer, life: f32) {
         set_pieces(world, cx, vec![piece], None, None);
     }
     place_all(world, cx, Transform::from_translation(at));
-    let shown_level = Opacity(level * (1.0 - cx.scene.faded));
+    let flash = match cx.instance.until {
+        Some(_) => world.resource::<FlashStrength>().0.0 / Percent::WHOLE.0,
+        None => 1.0,
+    };
+    let shown_level = Opacity(level * flash * (1.0 - cx.scene.faded));
     for piece in shown(world, cx) {
         if world.get::<Opacity>(piece) != Some(&shown_level) {
             world.entity_mut(piece).insert(shown_level);
@@ -999,10 +1083,14 @@ fn compiled_effect(
         }),
         _ => None,
     });
+    let share = cx.share(layer.blend);
     let colors: Vec<(f32, Vec4)> = layer
         .color
         .iter()
-        .map(|(t, color)| (*t, cx.color(color).to_vec4()))
+        .map(|(t, color)| {
+            let drawn = cx.color(color).to_vec4();
+            (*t, (drawn.truncate() * share).extend(drawn.w))
+        })
         .collect();
     let key = ParticleKey {
         vfx: cx.instance.vfx,

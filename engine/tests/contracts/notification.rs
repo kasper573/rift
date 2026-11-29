@@ -9,7 +9,7 @@ use engine::core::vfx::{VfxShaderDef, VfxShaderId};
 use engine::systems::area::vfx;
 use engine::systems::area::{self, AreaDef};
 use engine::systems::chat::{ChatChannel, ChatSpeaker};
-use engine::systems::combat::{self, Attitude};
+use engine::systems::combat::{self, Attitude, Blow};
 use engine::systems::dialogue::{self, Conversation, ConversationRequest};
 use engine::systems::history::{History, HistoryTopic, RecordTally};
 use engine::systems::interact::{self, InteractRequest};
@@ -242,7 +242,7 @@ fn what_a_player_is_told_is_throttled_by_line_and_rate_but_every_refusal_and_his
         15,
         "history keeps all of it"
     );
-    sim.later(1.0);
+    sim.later(0.7);
     for line in 15..20 {
         notification::notify(
             &mut sim.world,
@@ -289,7 +289,7 @@ fn a_hit_healing_a_level_and_a_status_pop_with_their_own_look_for_everyone_who_s
     sim.run(0.5);
     sim.forget_notified();
 
-    combat::inflict(&mut sim.world, dummy, Some(player), 4.0);
+    combat::strike(&mut sim.world, Blow::plain(dummy, Some(player), 4.0));
     sim.tick();
     let shader = |sim: &Sim, key: &str| Some(sim.id::<VfxShaderDef>(key));
     for client in [1, 2] {
@@ -595,6 +595,7 @@ fn area(game: &Content, key: &str) -> Sim {
             movement::AdvanceWalks::default(),
         ))
         .add((
+            combat::tell_blows,
             interact::interactions,
             dialogue::hold,
             dialogue::refresh,

@@ -1,8 +1,13 @@
 use bevy::prelude::{IntoScheduleConfigs, Plugin, Time, Update, in_state};
 use bevy_app::App;
+use bevy_ecs::entity::{EntityMapper, MapEntities};
 use bevy_ecs::message::Message;
 use bevy_ecs::prelude::*;
-use bevy_replication::{Interest, Remote, Replicated, ReplicationInterest, ToClient};
+use bevy_ecs::query::Has;
+use bevy_replication::{
+    AppReplicationExt, Interest, Remote, Replicated, ReplicationInterest, ToClient,
+};
+use serde::{Deserialize, Serialize};
 
 use crate::core::chunk::{CHUNK_SIDE, Chunk, ChunkIndex};
 use crate::core::interpolate::RenderValueSystems;
@@ -13,13 +18,17 @@ use crate::core::render::world::opacity::Opacity;
 use crate::core::script::condition::CompiledCondition;
 use crate::core::tick::Planner;
 use crate::core::units::{MeterPos, Meters, Seconds};
+use crate::core::vfx::{VfxInstance, VfxSite};
 use crate::systems::GameSettings;
 use crate::systems::area::{self, AreaId, AreaTag};
 use crate::systems::identity::{self, Unnamed};
 use crate::systems::movement::{Position, RenderPosition, position};
+use crate::systems::party;
 use crate::systems::player::session::MyCharacter;
 use crate::systems::player::{ClientId, Connected, PlayedBy, Players};
+use crate::systems::roster::{Among, TickRoster};
 use crate::systems::screen::ClientScreen;
+use crate::systems::status::{self, AspectSource, Trait, Traits, traits};
 
 /// How far the game's players see.
 pub fn sight(world: &World) -> Meters {
@@ -27,7 +36,13 @@ pub fn sight(world: &World) -> Meters {
 }
 
 pub fn register(app: &mut App) {
-    app.insert_resource(ReplicationInterest(Box::new(ClientSight::default())));
+    app.replicate::<Concealed>()
+        .replicate_private::<Perceivers>();
+}
+
+/// What a server world sends each client: what its character sees.
+pub fn interest() -> ReplicationInterest {
+    ReplicationInterest(Box::new(ClientSight::default()))
 }
 
 /// Where toward the edge of its character's sight a client starts to fade what stands there, and
@@ -207,11 +222,125 @@ pub fn coexist(world: &World, a: Entity, b: Entity) -> bool {
     present(world, a, b) && present(world, b, a)
 }
 
-/// Whether `subject` is among what `viewer` is shown: present to each other, in the same area
-/// within [`sight`]. What a player may aim at, reach for or pick up, since their client
-/// shows nothing else; a request for anything farther didn't come from what they see.
+/// On an actor that holds concealment, replicated to the clients still sent it.
+#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+pub struct Concealed;
+
+/// Those who see the player's concealed character by their perception of the concealed, told
+/// to its own client alone: a hider is shown who sees through their hiding.
+#[derive(Component, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[component(map_entities)]
+pub struct Perceivers(pub Vec<Entity>);
+
+impl MapEntities for Perceivers {
+    fn map_entities<E: EntityMapper>(&mut self, mapper: &mut E) {
+        for seer in &mut self.0 {
+            *seer = mapper.get_mapped(*seer);
+        }
+    }
+}
+
+/// Whether `subject` is there for `viewer` to see: present for it and, when it is concealed, only
+/// for itself, its party and those who perceive it from near enough. One way, unlike `coexist`.
+pub fn sees(world: &World, viewer: Entity, subject: Entity) -> bool {
+    present(world, subject, viewer)
+        && (world.get::<Concealed>(subject).is_none()
+            || viewer == subject
+            || accompanies(world, viewer, subject)
+            || perceives(world, viewer, subject))
+}
+
+/// Whether `viewer` sees the concealed `subject` by its perception of the concealed.
+fn perceives(world: &World, viewer: Entity, subject: Entity) -> bool {
+    match (position(world, viewer), position(world, subject)) {
+        (Some(at), Some(there)) => traits::perceives(world, viewer, at.distance(there)),
+        _ => false,
+    }
+}
+
+fn accompanies(world: &World, viewer: Entity, subject: Entity) -> bool {
+    world
+        .get::<PlayedBy>(viewer)
+        .is_some_and(|viewer| party::companions(world, subject).contains(&viewer.client))
+}
+
+/// Whether a body leaves no trace where it treads: one that is concealed.
+pub fn spectral(world: &World, body: Entity) -> bool {
+    world.get::<Concealed>(body).is_some()
+}
+
+/// Marks every actor whose traits changed as concealed or no longer so, by whether it holds
+/// concealment.
+pub fn settle_concealed(
+    world: &mut World,
+    stirred: &mut QueryState<(Entity, Has<Concealed>), Changed<Traits>>,
+) {
+    let stirred: Vec<(Entity, bool)> = stirred.iter(world).collect();
+    for (actor, marked) in stirred {
+        match (traits::conceals(world, actor), marked) {
+            (true, false) => {
+                world.entity_mut(actor).insert(Concealed);
+            }
+            (false, true) => {
+                world.entity_mut(actor).remove::<(Concealed, Perceivers)>();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Ends the concealment `actor` holds, whatever gave it: a status that holds it is taken off
+/// them, and anything else holds it no longer. Concealment lasts until its holder is harmed or
+/// uses a skill, and has to be gained anew after.
+pub fn reveal(world: &mut World, actor: Entity) {
+    for source in traits::concealing(world, actor) {
+        match source {
+            AspectSource::Status(effect) => {
+                status::remove(world, actor, effect);
+            }
+            AspectSource::Item(_) | AspectSource::Skill(_) | AspectSource::Mount(_) => {
+                traits::release(world, actor, source, &Trait::Concealment);
+            }
+        }
+    }
+}
+
+/// Keeps every concealed player's character told who sees through its concealment.
+pub fn tell_perceivers(
+    world: &mut World,
+    hidden: &mut QueryState<Entity, (With<Concealed>, With<PlayedBy>)>,
+) {
+    let hidden: Vec<Entity> = hidden.iter(world).collect();
+    for hider in hidden {
+        let mut seers: Vec<Entity> = world
+            .get_resource::<TickRoster>()
+            .zip(position(world, hider))
+            .into_iter()
+            .flat_map(|(roster, at)| roster.near(Among::Anyone, at, sight(world)))
+            .map(|listed| listed.entity)
+            .filter(|&seer| {
+                seer != hider
+                    && !accompanies(world, seer, hider)
+                    && area::same_area(world, seer, hider)
+                    && present(world, hider, seer)
+                    && perceives(world, seer, hider)
+            })
+            .collect();
+        seers.sort_unstable();
+        let known = world.get::<Perceivers>(hider).cloned().unwrap_or_default();
+        if known.0 == seers {
+            continue;
+        }
+        world.entity_mut(hider).insert(Perceivers(seers));
+    }
+}
+
+/// Whether `subject` is among what `viewer` is shown: there for it to see, sharing its world, in
+/// the same area within [`sight`]. What a player may aim at, reach for or pick up, since their
+/// client shows nothing else; a request for anything farther didn't come from what they see.
 pub fn in_sight(world: &World, viewer: Entity, subject: Entity) -> bool {
     coexist(world, viewer, subject)
+        && sees(world, viewer, subject)
         && area::same_area(world, viewer, subject)
         && matches!(
             (position(world, viewer), position(world, subject)),
@@ -274,6 +403,8 @@ enum Shown {
     ToNone,
     /// On a condition of the viewer, asked of the world.
     When,
+    /// To whoever sees the concealed actor it plays on.
+    With(Entity),
 }
 
 impl Interest for ClientSight {
@@ -285,17 +416,27 @@ impl Interest for ClientSight {
             .collect();
         self.standing.clear();
         self.standing.resize(world.entities().len() as usize, None);
-        let mut placed = world.query_filtered::<
-            (Entity, &Position, Option<&AreaTag>, Option<&Presence>),
-            With<Replicated>,
-        >();
-        for (entity, position, tag, presence) in placed.iter(world) {
+        type Placed<'a> = (
+            Entity,
+            &'a Position,
+            Option<&'a AreaTag>,
+            Option<&'a Presence>,
+            Has<Concealed>,
+            Option<&'a VfxInstance>,
+        );
+        let mut placed = world.query_filtered::<Placed, With<Replicated>>();
+        for (entity, position, tag, presence, concealed, vfx) in placed.iter(world) {
+            let played_on = vfx.and_then(|vfx| match &vfx.site {
+                VfxSite::Actor(on) => world.get::<Concealed>(*on).map(|_| *on),
+                VfxSite::Object(_) | VfxSite::Area(_) | VfxSite::Path(_) => None,
+            });
             self.standing[entity.index_u32() as usize] = Some(Standing {
                 entity,
                 at: position.pos,
                 area: tag.map(|tag| tag.area),
                 shown: match presence {
-                    None => Shown::ToAll,
+                    _ if concealed => Shown::When,
+                    None => played_on.map_or(Shown::ToAll, Shown::With),
                     Some(Presence::For(client)) => Shown::To(*client),
                     Some(Presence::When(shown)) => match shown.shared(world) {
                         Some(true) => Shown::ToAll,
@@ -344,7 +485,8 @@ impl Interest for ClientSight {
                                         Shown::ToAll => true,
                                         Shown::To(client) => view.client == client,
                                         Shown::ToNone => false,
-                                        Shown::When => present(world, subject, view.focus),
+                                        Shown::When => sees(world, view.focus, subject),
+                                        Shown::With(on) => sees(world, view.focus, on),
                                     }
                             }
                             _ => view.sees(world, subject),
@@ -425,7 +567,7 @@ impl View {
         if subject == self.focus {
             return true;
         }
-        if world.get::<Replicated>(subject).is_none() || !present(world, subject, self.focus) {
+        if world.get::<Replicated>(subject).is_none() || !sees(world, self.focus, subject) {
             return false;
         }
         let Some(at) = position(world, subject) else {

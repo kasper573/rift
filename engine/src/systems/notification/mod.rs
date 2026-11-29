@@ -7,7 +7,7 @@ pub mod pop;
 mod rows;
 
 pub use intro::IntroAppearance;
-pub use pop::{pop, pop_as};
+pub use pop::{pop, pop_about, pop_as};
 pub use rows::{NotificationRow, NotificationRows};
 
 use crate::core::script::Fill;
@@ -35,7 +35,7 @@ use crate::core::script::{Arrow, Compiler, EffectDef, EffectStep, NEXT, ScriptFa
 use crate::core::script::{EffectCall, Expr, condition};
 use crate::core::text::LineText;
 use crate::core::text::TextMotion;
-use crate::core::time::WallClock;
+use crate::core::time::{UnixMillis, WallClock, shown_now};
 use crate::core::units::{Meters, Seconds};
 use crate::core::vfx::{VfxParams, VfxShaderId};
 use crate::systems::aim::is_character;
@@ -97,6 +97,10 @@ pub enum NotificationKind {
     Pop {
         shader: Option<VfxShaderId>,
         params: VfxParams,
+        subject: pop::PopSubject,
+        /// The moment it tells of, by the server's clock: a client shows it as it shows that
+        /// moment, with the moves and vfx of what happened then.
+        at: UnixMillis,
     },
 }
 
@@ -509,6 +513,9 @@ impl EffectDef for Notify {
 pub struct SoundPlayed {
     pub sfx: SfxId,
     pub at: Option<Pos<Meters>>,
+    /// The moment it sounds, by the server's clock: a client plays it as it shows that moment,
+    /// in step with the moves and vfx stamped with the same.
+    pub sounds: UnixMillis,
 }
 
 pub fn play_sound(
@@ -518,9 +525,22 @@ pub fn play_sound(
     sfx: SfxId,
     audience: Audience,
 ) {
+    let now = world.resource::<WallClock>().now;
+    play_sound_at(world, owner, subject, sfx, audience, now);
+}
+
+/// [`play_sound`], sounding at `sounds`: the moment of the script that plays it.
+pub fn play_sound_at(
+    world: &mut World,
+    owner: Option<Entity>,
+    subject: Option<Entity>,
+    sfx: SfxId,
+    audience: Audience,
+    sounds: UnixMillis,
+) {
     let source = owner.or(subject);
     let at = source.and_then(|source| position(world, source));
-    let played = SoundPlayed { sfx, at };
+    let played = SoundPlayed { sfx, at, sounds };
     match audience {
         Audience::Everyone => {
             let Some(source) = source else {
@@ -642,12 +662,27 @@ fn drawn_besides_feed(world: &World) -> Vec<egui::Rect> {
     .collect()
 }
 
-fn deliver(world: &mut World, mut cursor: Local<MessageCursor<NotificationSent>>) {
-    let fresh: Vec<NotificationSent> = cursor
-        .read(world.resource::<Messages<NotificationSent>>())
-        .cloned()
-        .collect();
-    for notification_sent in fresh {
+/// Shows every notification the server sent, a pop as the client shows its moment and held
+/// until then.
+fn deliver(
+    world: &mut World,
+    mut cursor: Local<MessageCursor<NotificationSent>>,
+    mut held: Local<Vec<NotificationSent>>,
+) {
+    held.extend(
+        cursor
+            .read(world.resource::<Messages<NotificationSent>>())
+            .cloned(),
+    );
+    let now = shown_now(world);
+    let waits = |sent: &NotificationSent| match sent.notification.kind {
+        NotificationKind::Pop { at, .. } => now.is_some_and(|now| now < at),
+        _ => false,
+    };
+    let (later, due): (Vec<NotificationSent>, Vec<NotificationSent>) =
+        held.drain(..).partition(waits);
+    *held = later;
+    for notification_sent in due {
         show(world, notification_sent);
     }
 }
@@ -669,9 +704,25 @@ pub(super) fn window_visible(occlusion: Res<Occlusion>) -> bool {
     !occlusion.occluded
 }
 
-fn deliver_sounds(mut played: MessageReader<SoundPlayed>, mut sfx: MessageWriter<PlaySfx>) {
-    for sound in played.read() {
-        sfx.write(PlaySfx {
+/// Plays every sound the server sent as the client shows its moment, holding it until then.
+fn deliver_sounds(
+    world: &mut World,
+    mut cursor: Local<MessageCursor<SoundPlayed>>,
+    mut held: Local<Vec<SoundPlayed>>,
+) {
+    held.extend(
+        cursor
+            .read(world.resource::<Messages<SoundPlayed>>())
+            .copied(),
+    );
+    let Some(now) = shown_now(world) else {
+        return;
+    };
+    let (due, later): (Vec<SoundPlayed>, Vec<SoundPlayed>) =
+        held.drain(..).partition(|sound| sound.sounds <= now);
+    *held = later;
+    for sound in due {
+        world.write_message(PlaySfx {
             id: sound.sfx,
             place: sound.at.map_or(SfxPlace::Interface, SfxPlace::World),
         });
@@ -760,7 +811,8 @@ impl EffectDef for PlaySound {
         let sfx = cx.audio(&self.sfx)?;
         let audience = self.audience;
         Ok(Box::new(move |world, _, cx| {
-            play_sound(world, cx.owner, cx.subject, sfx, audience);
+            let sounds = cx.moment(world);
+            play_sound_at(world, cx.owner, cx.subject, sfx, audience, sounds);
             EffectStep::Done
         }))
     }

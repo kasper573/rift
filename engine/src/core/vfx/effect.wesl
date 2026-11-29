@@ -67,7 +67,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
     i.pixel = in.position;
     i.size = frame.scale.xyz;
     i.on = frame.extra.y;
-    let c = fx(i);
+    let painted = fx(i);
+    let c = vec4<f32>(painted.rgb * frame.extra.w, painted.a);
     var a = clamp(c.a, 0.0, 1.0) * (1.0 - frame.extra.z);
     if frame.mask.w > 0.0 {
         a = a * smoothstep(frame.mask.w, frame.mask.w * 0.45, distance(i.world, frame.mask.xyz));

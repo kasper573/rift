@@ -15,6 +15,7 @@ use crate::systems::settings::UserSettings;
 use crate::systems::social_request::card::time_left;
 use crate::systems::society::SocietyView;
 use crate::systems::stat::{self, Vital};
+use crate::systems::status::widget::StatusStrip;
 
 pub const PARTY_FRAMES: &str = "party";
 
@@ -186,7 +187,21 @@ fn frame(
     };
     foot = match &standing {
         Standing::Seen { health } => {
-            health_over_the_world(ui, Pos2::new(rows.x, foot + BAR_GAP), *health).bottom()
+            let bar = health_over_the_world(ui, Pos2::new(rows.x, foot + BAR_GAP), *health);
+            let strip = member
+                .client
+                .and_then(|client| character_of(world, client))
+                .and_then(|character| {
+                    Some((character, StatusStrip::of(world, character, STATUS)?))
+                });
+            match strip {
+                Some((character, strip)) => {
+                    let min = Pos2::new(rows.x, bar.bottom() + BAR_GAP);
+                    strip.show(ui, world, min, id.with(("statuses", character)));
+                    min.y + STATUS
+                }
+                None => bar.bottom(),
+            }
         }
         Standing::Elsewhere(_) => row(
             ui,
@@ -227,4 +242,6 @@ fn health_over_the_world(ui: &Ui, at: Pos2, health: f32) -> Rect {
 const BAR_WIDTH: f32 = 120.0;
 const BAR_HEIGHT: f32 = 6.0;
 const BAR_GAP: f32 = 5.0;
+/// How tall the statuses under a member's health are drawn.
+const STATUS: f32 = 16.0;
 const FROM_TOP: f32 = 96.0;

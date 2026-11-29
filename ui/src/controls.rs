@@ -25,6 +25,7 @@ pub const FOCUS: Color32 = ink::GOLD;
 pub const SLOT: f32 = 38.0;
 pub const SLOT_ICON: f32 = 32.0;
 const PILL_HEIGHT: f32 = 20.0;
+const PILL_ICON: f32 = 14.0;
 const NOTICE_PADDING: f32 = 12.0;
 const BEAD: f32 = 6.0;
 
@@ -443,6 +444,17 @@ pub fn pill(ui: &mut Ui, text: &str, pill: Pill) -> Response {
     .response
 }
 
+/// A pill that names one of a kind, by the kind's icon and its name.
+pub fn kind_pill(ui: &mut Ui, icon: Option<egui::TextureId>, text: &str, pill: Pill) -> Response {
+    pill_with(ui, pill, |ui| {
+        if let Some(icon) = icon {
+            ui.add(egui::Image::new((icon, Vec2::splat(PILL_ICON))));
+        }
+        ui.add(egui::Label::new(text).selectable(false));
+    })
+    .response
+}
+
 pub fn pill_with<R>(
     ui: &mut Ui,
     pill: Pill,
@@ -454,8 +466,10 @@ pub fn pill_with<R>(
             .fill(ink::white_wash(0.25))
             .stroke(Stroke::new(1.0, color))
             .corner_radius(PILL_HEIGHT / 2.0)
-            .inner_margin(Margin::symmetric(8, 1))
+            .inner_margin(Margin::symmetric(6, 1))
             .show(ui, |ui| {
+                // A row is as tall as a button at the least: a pill is only as tall as its words.
+                ui.spacing_mut().interact_size.y = 0.0;
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
                     ui.style_mut().override_font_id = Some(TextRole::Pill.font_id());

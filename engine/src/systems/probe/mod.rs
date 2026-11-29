@@ -21,11 +21,11 @@ pub use game::{
 };
 pub use hitches::{SystemTimes, time_systems, timing_layer};
 pub use sight::{
-    ProbeAnswer, ProbeBody, ProbeChatLine, ProbeConversation, ProbeCrafting, ProbeFinishedQuest,
-    ProbeGathering, ProbeGroundItem, ProbeHand, ProbeLetter, ProbeObject, ProbePrompt, ProbeQuest,
-    ProbeQuests, ProbeRank, ProbeRecipe, ProbeRecord, ProbeRequest, ProbeResource, ProbeSaid,
-    ProbeShop, ProbeSight, ProbeSkills, ProbeStack, ProbeStatus, ProbeWare, ProbeWarp, ProbeWorn,
-    sight,
+    ProbeAnswer, ProbeBody, ProbeCasting, ProbeChatLine, ProbeConversation, ProbeCrafting,
+    ProbeFinishedQuest, ProbeGathering, ProbeGroundItem, ProbeHand, ProbeLetter, ProbeObject,
+    ProbePrompt, ProbeQuest, ProbeQuests, ProbeRank, ProbeRecipe, ProbeRecord, ProbeRequest,
+    ProbeResource, ProbeSaid, ProbeShop, ProbeSight, ProbeSkills, ProbeStack, ProbeStatus,
+    ProbeWare, ProbeWarp, ProbeWorn, sight,
 };
 
 use std::collections::HashMap;
@@ -386,6 +386,7 @@ pub struct ProbeSnapshot {
     /// While a spot is aimed at: what asks for it, where the pointer's spot is and what the
     /// spot has against it.
     pub spot_aim: Option<SpotAim>,
+    #[entities]
     pub pops: Vec<pop::ShownPop>,
     pub history_page: ProbeHistoryPage,
     /// What the player has placed on the shop's counter to sell, while the shop is open.

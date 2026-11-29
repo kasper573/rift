@@ -203,6 +203,9 @@ pub enum HaloLook {
 
 pub struct Card<'a> {
     pub kind: CardKind,
+    /// The picture the card wears in its corners in place of its kind's mark, when what it
+    /// shows is of a sort with a picture of its own.
+    pub insignia: Option<TextureId>,
     pub band: &'a str,
     /// What the band counts at its far end: a rank, or how many are held.
     pub tally: Option<&'a str>,
@@ -308,6 +311,7 @@ impl<'a> Card<'a> {
     pub fn new(kind: CardKind, band: &'a str, name: &'a str) -> Card<'a> {
         Card {
             kind,
+            insignia: None,
             band,
             tally: None,
             name,
@@ -804,8 +808,18 @@ impl<'a> Card<'a> {
             outer.max - Vec2::new(9.0, 10.0) - Vec2::splat(GLYPH),
             Vec2::splat(GLYPH),
         );
-        self.kind.paint(painter, top, ink::INK, false);
-        self.kind.paint(painter, bottom, ink::INK, true);
+        match self.insignia {
+            Some(insignia) => {
+                let upright = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+                let turned = Rect::from_min_max(Pos2::new(1.0, 1.0), Pos2::ZERO);
+                painter.add(Shape::image(insignia, top, upright, Color32::WHITE));
+                painter.add(Shape::image(insignia, bottom, turned, Color32::WHITE));
+            }
+            None => {
+                self.kind.paint(painter, top, ink::INK, false);
+                self.kind.paint(painter, bottom, ink::INK, true);
+            }
+        }
         if let (LabelLineLook::Seal, Some(label)) = (self.dress.label_line, self.dress.label) {
             controls::stamp(painter, frame.max - SEAL_IN, label, self.dress.gradient[1]);
         }

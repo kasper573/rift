@@ -1,7 +1,7 @@
 //! A model: a body put together from parts on one skeleton, in one of its builds, with the capsule
 //! it is hit in. What it plays and how it times its hits are its skeleton's.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -14,8 +14,8 @@ use super::part::{MAX_PART_BYTES, ModelPartDef, ModelPartId};
 use super::playing::Motion;
 use super::rigging::BuiltSkeleton;
 use super::skeleton::{
-    self, BuildName, Clip, ClipCell, Colours, Cue, Declared, GroupName, Hand, JointName, Naming,
-    SkeletonDef, SkeletonId,
+    self, BuildName, Clip, ClipCell, Colours, Cue, Declared, GroupName, Hand, JointName, MoveName,
+    Naming, SkeletonDef, SkeletonId,
 };
 use super::stance::StanceId;
 use super::{Action, Pose};
@@ -32,6 +32,7 @@ use crate::core::units::{Meters, MetersPerSec, Millis, PlaybackRate, Seconds};
 use crate::core::vfx::{SiteKind, VfxPlay, check_play, check_played};
 use crate::systems::area::prop::MAX_EFFECTS;
 use crate::systems::mount::{self, MountDef};
+use crate::systems::skill::{self, SkillDef};
 
 pub type ModelId = ContentId<ModelDef>;
 
@@ -88,10 +89,10 @@ impl ContentFile for ModelDef {
     const TABLE: &'static str = "model";
 
     fn fresh(near: &Nearby) -> Result<ModelDef, String> {
-        let sat = mount::sat_moves(&near.all::<MountDef>());
+        let repeated = repeated_moves(&near.all::<MountDef>(), &near.all::<SkillDef>());
         let skeleton: SkeletonId = near
             .file_where("a finished skeleton", |skeleton: &SkeletonDef| {
-                skeleton.unfinished(&sat).is_empty()
+                skeleton.unfinished(&repeated).is_empty()
             })?;
         let part = near.file_where(
             "a part with a mesh on that skeleton",
@@ -353,11 +354,25 @@ fn check_meshes(
     }
 }
 
+/// The moves the game has a body make over and over for as long as something lasts: a rider's
+/// seat on a mount, a caster's cast.
+fn repeated_moves<'a>(
+    mounts: impl IntoIterator<Item = &'a MountDef>,
+    skills: impl IntoIterator<Item = &'a SkillDef>,
+) -> BTreeSet<MoveName> {
+    let mut moves = mount::sat_moves(mounts);
+    moves.extend(skill::cast_moves(skills));
+    moves
+}
+
 /// What a body needs of the skeleton it is made on, which may be unfinished while it is made.
 fn check_finished(content: &Content, skeleton: SkeletonId, cx: &mut RowCheck) {
     let skeleton_path = skeleton.path(content);
-    let sat = mount::sat_moves(content.table::<MountDef>().rows());
-    for lacking in skeleton.get(content).unfinished(&sat) {
+    let repeated = repeated_moves(
+        content.table::<MountDef>().rows(),
+        content.table::<SkillDef>().rows(),
+    );
+    for lacking in skeleton.get(content).unfinished(&repeated) {
         cx.error(
             "/skeleton",
             "unfinished skeleton",

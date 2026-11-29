@@ -70,11 +70,8 @@ impl HudWidget for PlayerBarWidget {
         }
         let points = points_button(ui.ctx(), world, &outside, sheet.points);
         let statuses = status_row(ui.ctx(), world, &outside);
-        bar::rebind_notice(
-            ui.ctx(),
-            world,
-            Pos2::new(layout.paper.center().x, outside.notice_foot),
-        );
+        let notice_foot = Pos2::new(layout.paper.center().x, outside.notice_foot);
+        bar::rebind_notice(ui.ctx(), world, notice_foot);
         match (points, statuses) {
             (Some(points), Some(statuses)) => Some(points.union(statuses)),
             (points, statuses) => points.or(statuses),

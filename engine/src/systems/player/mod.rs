@@ -47,12 +47,13 @@ use crate::systems::history::History;
 use crate::systems::item::Inventory;
 use crate::systems::memory::Memory;
 use crate::systems::messages::{self, messages};
-use crate::systems::mount::{self, RiderAct};
+use crate::systems::mount;
 use crate::systems::movement::{self, HeardMove, Position, Spot};
 use crate::systems::quest::QuestLog;
 use crate::systems::shop::{self, ShopLedger};
 use crate::systems::skill::{BasicAttack, Cooldowns, Hotbar, Learned};
 use crate::systems::stat::{self, Immortal, Stats};
+use crate::systems::status::Attempt;
 use crate::systems::status::{self, CarriedStatuses, Statuses};
 use crate::systems::visibility;
 use crate::systems::{
@@ -316,15 +317,15 @@ pub fn arriving(world: &World, entity: Entity) -> bool {
 }
 
 /// What a kind of request needs of the player who makes it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub enum RequestNeeds {
     /// Answered however the player's character fares.
     Nothing,
     /// Dropped while the player may not command their character.
     Command,
-    /// A command a rider's seat must let them make: from a seat that does not, it is refused or
-    /// made on foot, as their mount has it.
-    Seat(RiderAct),
+    /// A command that is an act a ban may stop: refused while one the player's character holds
+    /// does, or made on foot when it is only the seat of a mount that has them step off for it.
+    Free(Attempt<'static>),
 }
 
 /// Answers every request of a kind for the player who sent it, telling them what refused one,
@@ -338,14 +339,14 @@ pub(crate) fn player_requests<M: Message>(
         let Some(player) = conn_player(world, request.client) else {
             continue;
         };
-        if needs != RequestNeeds::Nothing && !may_command(world, player) {
+        if !matches!(needs, RequestNeeds::Nothing) && !may_command(world, player) {
             continue;
         }
-        let seated = match needs {
-            RequestNeeds::Seat(act) => mount::seat::act(world, player, act),
+        let free = match needs {
+            RequestNeeds::Free(attempt) => mount::seat::act(world, player, attempt),
             RequestNeeds::Nothing | RequestNeeds::Command => Ok(()),
         };
-        let answered = match seated {
+        let answered = match free {
             Ok(()) => answer(world, player, request.message),
             Err(reason) => Err(reason),
         };
@@ -770,7 +771,10 @@ impl CharacterState {
                 .get::<InstanceCooldowns>(entity)
                 .cloned()
                 .unwrap_or_default(),
-            statuses: world.get::<Statuses>(entity).cloned().unwrap_or_default(),
+            statuses: world
+                .get::<Statuses>(entity)
+                .map(Statuses::carried_away)
+                .unwrap_or_default(),
             carried: status::aspect::carried(world, entity),
             kept_aside: world.get::<KeptAside>(entity).cloned().unwrap_or_default(),
         })

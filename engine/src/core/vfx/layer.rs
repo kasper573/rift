@@ -1,6 +1,7 @@
 //! What a vfx row's layers are: shapes drawn with an effect shader, particles, coats over a thing's
 //! surfaces, shaders on the ground, tints of a thing's own surface, lights and camera shake. Every
-//! one stands in the world in three dimensions: none is a picture facing the camera.
+//! one stands in the world in three dimensions, and only a shape told to face its viewer turns
+//! with the camera.
 
 use std::collections::BTreeMap;
 
@@ -60,6 +61,11 @@ pub struct MeshLayer {
     pub place: LayerPlace,
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub motion: LayerMotion,
+    /// Turned toward whoever looks at it, however the thing it plays on stands: its own y axis
+    /// toward their eye and its x axis to their right, so a flat shape laid in its x and z reads
+    /// upright from anywhere, as a sign over a head must. Its spin still turns it.
+    #[serde(default, skip_serializing_if = "serial::is_default")]
+    pub faces_viewer: bool,
     pub run: LayerRun,
 }
 

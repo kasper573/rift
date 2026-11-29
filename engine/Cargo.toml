@@ -118,6 +118,7 @@ glam = "0.32"
 half = "2"
 bytemuck = { version = "1", features = ["derive"] }
 bevy_skeleton_modifiers = { version = "0.1.1", default-features = false }
+glob.workspace = true
 image.workspace = true
 webp.workspace = true
 contour.workspace = true

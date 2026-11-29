@@ -20,6 +20,8 @@ use super::{EventKind, RunnerKind, ScriptEvent};
 use crate::core::math::Rng;
 use crate::core::par;
 use crate::core::tick::Planner;
+use crate::core::time::{UnixMillis, WallClock};
+use crate::core::units::Seconds;
 
 /// Flows that keep waking one another stop for the tick here, so they cannot hold the server.
 const MAX_ROUNDS_PER_TICK: u32 = 100_000;
@@ -86,6 +88,12 @@ pub struct FlowCx {
     pub locals: Locals,
     pub state: Vec<Value>,
     pub event: Vec<Value>,
+    /// The kind of event the flow answers, through whatever scripts it has called since.
+    pub answers: Option<EventKind>,
+    /// How long before the tick it runs on the flow's own moment was. A flow goes on from the end
+    /// of the wait it sat out, or from the moment of what it waited for, and both fall between
+    /// two ticks. An effect that takes time and is over within the tick moves it on.
+    pub late: Seconds,
 }
 
 impl FlowCx {
@@ -97,6 +105,8 @@ impl FlowCx {
             locals: Locals::new(),
             state: Vec::new(),
             event: Vec::new(),
+            answers: None,
+            late: Seconds(0.0),
         }
     }
 
@@ -107,12 +117,45 @@ impl FlowCx {
             locals: Locals::new(),
             state: Vec::new(),
             event: Vec::new(),
+            answers: None,
+            late: Seconds(0.0),
         }
+    }
+
+    /// A reading of the world for `subject` on something that happened, with the fields `event`
+    /// tells of it: what a test held apart from any flow is judged in.
+    pub fn happening(subject: Entity, event: Vec<Value>) -> FlowCx {
+        FlowCx {
+            event,
+            ..FlowCx::standalone(subject)
+        }
+    }
+
+    /// The moment the flow acts at, by the world's clock. What a flow shows is stamped with it,
+    /// so the steps of one flow are seen as far apart as its script sets them, whichever ticks
+    /// ran them.
+    pub fn moment(&self, world: &World) -> UnixMillis {
+        world.resource::<WallClock>().now.before(self.late)
     }
 
     pub fn event_field(&self, index: usize) -> Value {
         self.event[index].clone()
     }
+}
+
+/// Answers a flow with what it waited for, which came at `moment` by the world's clock: the flow
+/// goes on from that moment, not from the tick that noticed it.
+pub fn answer_at(world: &mut World, key: FlowKey, answer: Answer, moment: UnixMillis) {
+    let late = world.resource::<WallClock>().now.since(moment);
+    let at = world
+        .resource::<Time>()
+        .elapsed()
+        .saturating_sub(Duration::from_secs_f32(late.0));
+    world.resource_mut::<Instances>().ops.push_back(Op::Answer {
+        key,
+        answer,
+        at: Some(at),
+    });
 }
 
 type Accept = Box<dyn Fn(&ScriptEvent) -> bool + Send + Sync>;
@@ -135,9 +178,15 @@ enum Op {
     Answer {
         key: FlowKey,
         answer: Answer,
+        at: Option<Duration>,
     },
     BoxClosed {
         key: FlowKey,
+    },
+    Cut {
+        owner: Owner,
+        subject: Entity,
+        output: &'static str,
     },
 }
 
@@ -183,6 +232,8 @@ enum Queued {
     Resume {
         key: FlowKey,
         answer: Answer,
+        /// The moment the answer came by the tick's clock, when it came between two ticks.
+        at: Option<Duration>,
     },
 }
 
@@ -203,6 +254,7 @@ struct Flow {
     entry: StepIndex,
     subject: Option<Entity>,
     event: Vec<Value>,
+    answers: Option<EventKind>,
     frames: SmallVec<[Frame; 1]>,
     pause: Option<Pause>,
     box_open: bool,
@@ -211,6 +263,8 @@ struct Flow {
     /// The flow's own dice, forked from the world's when it started, so its rolls read nothing
     /// but the flow.
     dice: Rng,
+    /// How long before the tick it runs on the flow's own moment was.
+    late: Duration,
 }
 
 struct Frame {
@@ -249,11 +303,64 @@ impl Instances {
     }
 
     pub fn answer(&mut self, key: FlowKey, answer: Answer) {
-        self.ops.push_back(Op::Answer { key, answer });
+        self.ops.push_back(Op::Answer {
+            key,
+            answer,
+            at: None,
+        });
     }
 
     pub fn box_closed(&mut self, key: FlowKey) {
         self.ops.push_back(Op::BoxClosed { key });
+    }
+
+    /// Cuts short what `owner` has under way about `subject`: a flow waiting on an effect goes on
+    /// along that effect's `output` where it has one, and every other flow, waiting or about to
+    /// start, ends where it is.
+    pub fn cut(&mut self, owner: Owner, subject: Entity, output: &'static str) {
+        self.ops.push_back(Op::Cut {
+            owner,
+            subject,
+            output,
+        });
+    }
+
+    /// Every owner of a kind with something under way about `subject`: a flow live, or one
+    /// about to start.
+    pub fn owners_about(&self, kind: RunnerKind, subject: Entity) -> Vec<Owner> {
+        let live = self
+            .flows
+            .values()
+            .flatten()
+            .filter(|flow| flow.subject == Some(subject))
+            .map(|flow| flow.owner);
+        let raised = self.ops.iter().filter_map(|op| match op {
+            Op::Raise {
+                owner,
+                subject: about,
+                ..
+            } if *about == Some(subject) => Some(*owner),
+            _ => None,
+        });
+        let queued = self.queue.iter().filter_map(|queued| match queued {
+            Queued::Start {
+                owner,
+                subject: about,
+                ..
+            } if *about == Some(subject) => Some(*owner),
+            _ => None,
+        });
+        let mut owners: Vec<Owner> = live
+            .chain(raised)
+            .chain(queued)
+            .filter(|owner| owner.kind() == kind)
+            .collect();
+        owners.sort_unstable_by_key(|owner| match owner {
+            Owner::Row(_, row) => (0, u64::from(*row)),
+            Owner::Entity(_, entity) => (1, entity.to_bits()),
+        });
+        owners.dedup();
+        owners
     }
 
     pub fn may_do(&self, owner: Owner) -> Option<&MayDo> {
@@ -302,6 +409,11 @@ impl Instances {
             }
         }
         found
+    }
+
+    /// Whether the flow `key` names has not yet run to its end.
+    pub fn runs(&self, key: FlowKey) -> bool {
+        self.by_id.contains_key(&key.flow)
     }
 
     pub fn pause_of(&self, key: FlowKey) -> Option<Pause> {
@@ -353,6 +465,11 @@ impl Instances {
         let root = instance.procedures[procedure].clone();
         let locals = root.locals.iter().map(|(_, ty)| ty.zero()).collect();
         let event = padded(event, &root, entry);
+        let answers = root
+            .entries
+            .iter()
+            .find(|(node, _)| *node == entry)
+            .map(|(_, event)| event.kind());
         let flow = Flow {
             owner,
             id,
@@ -360,6 +477,7 @@ impl Instances {
             entry,
             subject,
             event,
+            answers,
             frames: smallvec![Frame {
                 procedure: root,
                 node: Some(entry),
@@ -372,6 +490,7 @@ impl Instances {
             box_open: false,
             running: true,
             dice,
+            late: Duration::ZERO,
         };
         let slot = self.flows.insert(Some(Box::new(flow)));
         self.by_id.insert(id, slot);
@@ -437,6 +556,7 @@ pub struct FlowRunner {
     flows: SlotMap<FlowSlot, Option<Box<Flow>>>,
     reads: Vec<Read>,
     clock: Option<TickClock>,
+    last: Duration,
     steering: Steering,
 }
 
@@ -446,6 +566,7 @@ impl Default for FlowRunner {
             flows: SlotMap::with_key(),
             reads: Vec::new(),
             clock: None,
+            last: Duration::ZERO,
             steering: Steering::default(),
         }
     }
@@ -460,10 +581,13 @@ impl Planner for FlowRunner {
         instances.tick += 1;
         let tick = instances.tick;
         self.flows = std::mem::take(&mut instances.flows);
+        let now = world.resource::<Time>().elapsed();
         self.clock = Some(TickClock {
             tick,
-            now: world.resource::<Time>().elapsed(),
+            now,
+            last: self.last,
         });
+        self.last = now;
         self.steering = Steering::of(world);
     }
 
@@ -506,6 +630,8 @@ impl Planner for FlowRunner {
 struct TickClock {
     tick: u64,
     now: Duration,
+    /// When the tick before this one ran.
+    last: Duration,
 }
 
 /// Readies every flow whose wait is over: at the step after its wait, or back at the step it
@@ -542,6 +668,12 @@ fn wake_due(world: &World, flows: &mut SlotMap<FlowSlot, Option<Box<Flow>>>, clo
             (_, Some(Pause::Step { .. })) => {}
             _ => continue,
         }
+        // A wait that an owner slept through ended long ago; the flow goes on no earlier than
+        // the tick before, when it would have woken.
+        flow.late = match flow.pause {
+            Some(Pause::Wait { until }) => clock.now.saturating_sub(until.max(clock.last)),
+            _ => Duration::ZERO,
+        };
         flow.pause = None;
         flow.running = true;
     }
@@ -569,7 +701,7 @@ fn pick_queued(world: &mut World) -> bool {
                     .resource_mut::<Instances>()
                     .start_flow(owner, procedure, entry, subject, event, dice);
             }
-            Queued::Resume { key, answer } => any |= resume(world, key, answer),
+            Queued::Resume { key, answer, at } => any |= resume(world, key, answer, at),
         }
     }
     any
@@ -793,7 +925,8 @@ fn read_ahead(
                     }
                 } else {
                     Pause::Wait {
-                        until: clock.now + Duration::from_secs_f64(seconds),
+                        until: clock.now.saturating_sub(flow.late)
+                            + Duration::from_secs_f64(seconds),
                     }
                 }))
             }
@@ -1222,11 +1355,13 @@ fn cx_of(key: FlowKey, flow: &mut Flow, state: Option<&OwnerState>) -> FlowCx {
         locals: std::mem::take(&mut frame.locals),
         state: state_of(&frame.procedure, state),
         event: std::mem::take(&mut flow.event),
+        answers: flow.answers,
+        late: Seconds(flow.late.as_secs_f32()),
     }
 }
 
-/// Gives the locals and event back to the flow's top frame, where `cx_of` took them from; the
-/// state is the caller's to keep.
+/// Gives the locals and event back to the flow's top frame, where `cx_of` took them from, and
+/// the flow's moment as its steps left it; the state is the caller's to keep.
 fn cx_back(flow: &mut Flow, cx: FlowCx) -> Vec<Value> {
     let frame = flow
         .frames
@@ -1234,6 +1369,7 @@ fn cx_back(flow: &mut Flow, cx: FlowCx) -> Vec<Value> {
         .expect("a flow holds a frame while it runs");
     frame.locals = cx.locals;
     flow.event = cx.event;
+    flow.late = Duration::from_secs_f32(cx.late.0.max(0.0));
     cx.state
 }
 
@@ -1249,6 +1385,8 @@ fn cx_clone(key: FlowKey, flow: &Flow, state: Option<&OwnerState>) -> FlowCx {
         locals: frame.locals.clone(),
         state: state_of(&frame.procedure, state),
         event: flow.event.clone(),
+        answers: flow.answers,
+        late: Seconds(flow.late.as_secs_f32()),
     }
 }
 
@@ -1348,17 +1486,22 @@ fn apply_ops(world: &mut World) {
                         });
                 }
             }
-            Op::Answer { key, answer } => {
+            Op::Answer { key, answer, at } => {
                 world
                     .resource_mut::<Instances>()
                     .queue
-                    .push_back(Queued::Resume { key, answer });
+                    .push_back(Queued::Resume { key, answer, at });
             }
             Op::BoxClosed { key } => {
                 if let Some(flow) = world.resource_mut::<Instances>().flow_mut(key) {
                     flow.box_open = false;
                 }
             }
+            Op::Cut {
+                owner,
+                subject,
+                output,
+            } => cut(world, owner, subject, output),
         }
     }
 }
@@ -1413,7 +1556,8 @@ fn queued_owner(queued: &Queued) -> Owner {
 
 /// Resumes a paused flow in its slot with the answer it waited for, and tells whether it goes
 /// on: an answer that isn't the one it waits for leaves it as it is.
-fn resume(world: &mut World, key: FlowKey, answer: Answer) -> bool {
+fn resume(world: &mut World, key: FlowKey, answer: Answer, at: Option<Duration>) -> bool {
+    let now = world.resource::<Time>().elapsed();
     let instances = world.resource::<Instances>();
     let Some(flow) = instances.flow(key) else {
         return false;
@@ -1473,6 +1617,7 @@ fn resume(world: &mut World, key: FlowKey, answer: Answer) -> bool {
     flow.frames.last_mut().expect("the frame resumed").node = next;
     flow.pause = None;
     flow.running = true;
+    flow.late = at.map_or(Duration::ZERO, |at| now.saturating_sub(at));
     true
 }
 
@@ -1522,6 +1667,61 @@ enum StepOutcome {
         return_to: Option<StepIndex>,
     },
     Return(Option<Value>),
+}
+
+/// Cuts short what `owner` has under way about `subject`, as [`Instances::cut`] has it.
+fn cut(world: &mut World, owner: Owner, subject: Entity, output: &'static str) {
+    let mut instances = world.resource_mut::<Instances>();
+    instances.queue.retain(|queued| match queued {
+        Queued::Start {
+            owner: starts,
+            subject: about,
+            ..
+        } => !(*starts == owner && *about == Some(subject)),
+        Queued::Resume { .. } => true,
+    });
+    let mut ended = Vec::new();
+    let mut resumed = Vec::new();
+    let slots = instances
+        .instances
+        .get(&owner)
+        .map_or_else(Vec::new, |instance| instance.flows.clone());
+    for slot in slots {
+        let Some(flow) = instances.flows.get(slot).and_then(Option::as_deref) else {
+            continue;
+        };
+        if flow.subject != Some(subject) {
+            continue;
+        }
+        let key = FlowKey {
+            owner,
+            flow: flow.id,
+        };
+        let waits_on_effect = matches!(flow.pause, Some(Pause::Effect { .. }));
+        let wired = flow
+            .frames
+            .last()
+            .and_then(|top| Some((top, top.node?)))
+            .is_some_and(|(top, node)| match top.procedure.step(node) {
+                Step::Effect { outputs, .. } => outputs.iter().any(|(name, _)| *name == output),
+                _ => false,
+            });
+        if waits_on_effect && wired {
+            resumed.push(key);
+        } else {
+            ended.push(key);
+        }
+    }
+    for key in resumed {
+        instances.queue.push_back(Queued::Resume {
+            key,
+            answer: Answer::Output(output),
+            at: None,
+        });
+    }
+    for key in ended {
+        end_flow(world, key);
+    }
 }
 
 /// Drops a flow that ran to its end, closing its dialogue box if it left one open.
@@ -1609,5 +1809,7 @@ fn fresh_cx(
             .cloned()
             .unwrap_or_else(|| procedure.state.iter().map(|(_, ty)| ty.zero()).collect()),
         event: Vec::new(),
+        answers: None,
+        late: Seconds(0.0),
     }
 }

@@ -11,6 +11,7 @@ use engine::systems::actor::plate;
 use engine::systems::area::Place;
 use engine::systems::area::{self, AreaDef};
 use engine::systems::class::NodeKey;
+use engine::systems::combat::Blow;
 use engine::systems::history::{History, HistoryNews};
 use engine::systems::item::{Inventory, ItemDef, ItemStack};
 use engine::systems::movement::{self, Position};
@@ -413,7 +414,7 @@ fn a_character_stays_in_the_world_a_while_after_its_player_is_gone() {
     assert_eq!(label.state.as_deref(), Some("Away"), "others see it is");
     let health = |world: &World| stat::effective(world, wren, StatKind::Health);
     let whole = health(world);
-    combat::inflict(world, wren, None, 4.0);
+    combat::strike(world, Blow::plain(wren, None, 4.0));
     assert_eq!(health(world), whole - 4.0, "it is hurt as it was before");
     let clock = *world.resource::<WallClock>();
     let later = WallClock {

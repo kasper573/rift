@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use ui::chip;
 use ui::drag;
 use ui::egui;
 use ui::float;
@@ -13,7 +14,10 @@ use ui::glyph::{self, Mark};
 use ui::ink;
 use ui::sheet::PANE_PAD;
 
-use super::{LearnSkillsRequest, Learned, Rank, SkillId, SkillKind, SkillMessages, card};
+use super::{
+    LearnSkillsRequest, Learned, Rank, SkillId, SkillKind, SkillMessages, SkillTypeDef,
+    SkillTypeId, card,
+};
 use crate::core::content::Content;
 use crate::core::gui;
 use crate::core::text::StyledLine;
@@ -32,6 +36,8 @@ use crate::systems::terminal::chat;
 const NODE_RADIUS: f32 = 24.0;
 const NODE_ICON: f32 = 28.0;
 const NAME_HALO: f32 = 1.0;
+/// How much of a skill shows that lacks the type the tree is read by.
+const UNREAD: f32 = 0.3;
 
 pub struct SkillsMenuTab;
 
@@ -96,7 +102,8 @@ impl MenuTab for SkillsMenuTab {
             });
             return;
         };
-        let view = tree(ui, world, &sheet, room);
+        let viewport = type_filter(ui, world, room);
+        let view = tree(ui, world, &sheet, viewport);
         *world.resource_mut::<TreeView>() = view;
         dock(ui, world, &sheet, room.shrink2(PANE_PAD));
     }
@@ -120,6 +127,10 @@ impl Default for TreeView {
         }
     }
 }
+
+/// The skill type the tree is read by: every skill that lacks it is dimmed.
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq)]
+pub struct ShownSkillType(pub Option<SkillTypeId>);
 
 /// The rank each node is picked up to in the tree, not yet confirmed.
 #[derive(Resource, Default, Clone, Debug, PartialEq)]
@@ -233,6 +244,63 @@ impl NodeInputs {
     }
 }
 
+/// The game's skill types as a row of chips over the head of `room`, one of them or all picked
+/// to read the tree by; what of the room is left under it. A game with no skill types has no
+/// row.
+fn type_filter(ui: &mut Ui, world: &mut World, room: Rect) -> Rect {
+    let content = world.resource::<Content>().clone();
+    let mut types: Vec<SkillTypeId> = content.ids::<SkillTypeDef>().collect();
+    if types.is_empty() {
+        return room;
+    }
+    let all = messages::of(&content);
+    types.sort_by(|a, b| {
+        all.locale
+            .collator()
+            .compare(&a.get(&content).name, &b.get(&content).name)
+    });
+    let strip = Rect::from_min_size(
+        room.min + PANE_PAD,
+        Vec2::new(room.width() - 2.0 * PANE_PAD.x, controls::CONTROL_HEIGHT),
+    );
+    let shown = world.resource::<ShownSkillType>().0;
+    let mut picked = shown;
+    ui.scope_builder(
+        UiBuilder::new()
+            .id_salt("skill types")
+            .max_rect(strip)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        |ui| {
+            ui.set_clip_rect(strip.intersect(ui.clip_rect()));
+            ui.label(
+                TextRole::Section
+                    .rich(all.skill.filter_show())
+                    .color(ink::INK3),
+            );
+            if chip::mode(ui, all.skill.filter_all(), shown.is_none()).clicked() {
+                picked = None;
+            }
+            for kind in types {
+                let def = kind.get(&content);
+                let chip = chip::mode(ui, def.name.as_str(), shown == Some(kind));
+                if chip.clicked() {
+                    picked = Some(kind);
+                }
+                if !def.description.is_empty() {
+                    float::tooltip(&chip, |ui| {
+                        ui.label(def.description.as_str());
+                    });
+                }
+            }
+        },
+    );
+    if picked != shown {
+        world.resource_mut::<ShownSkillType>().0 = picked;
+        InterfaceSound::UiPick.play(world);
+    }
+    Rect::from_min_max(Pos2::new(room.min.x, strip.max.y + PANE_PAD.y), room.max)
+}
+
 /// The designer's canvas at its own scale, panned by dragging its background, and never past
 /// its edges: the viewport is always full of canvas.
 fn tree(ui: &mut Ui, world: &mut World, sheet: &Sheet, viewport: Rect) -> TreeView {
@@ -344,14 +412,23 @@ fn draw_canvas(ui: &mut Ui, world: &mut World, sheet: &Sheet, def: &ClassDef, pl
                 words.node_named(&skill.name, state.named(words)),
             )
         });
-        draw_node(
-            ui,
-            world,
-            &response,
-            node.skill,
-            state,
-            sheet.learned.rank(key),
-        );
+        let read = world
+            .resource::<ShownSkillType>()
+            .0
+            .is_none_or(|kind| skill.types.contains(&kind));
+        ui.scope(|ui| {
+            if !read {
+                ui.set_opacity(UNREAD);
+            }
+            draw_node(
+                ui,
+                world,
+                &response,
+                node.skill,
+                state,
+                sheet.learned.rank(key),
+            );
+        });
         node_input(ui, world, sheet, key, node.skill, state, &response);
     }
 }

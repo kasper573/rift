@@ -54,7 +54,7 @@ use serde::{Deserialize, Serialize};
 use body::{Body, Posed};
 
 mod body;
-pub mod coat;
+pub mod vfx;
 
 /// How far around the target the scenery stands, in times the eye's distance from it: as far as a
 /// lens looking down at the target takes in, and the haze beyond.

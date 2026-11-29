@@ -147,6 +147,7 @@ pub fn protocol(app: &mut App) {
     reach::register(app);
     chat::register(app);
     emote::register(app);
+    visibility::register(app);
     plug_ins(app.world_mut());
 }
 
@@ -168,7 +169,7 @@ pub fn plug_ins(world: &mut World) {
     world.init_resource::<chat::Sources>();
     chat::source(world, chat::area_channel());
     chat::source(world, party::chat_channel());
-    stat::source(world, status::boost::modifiers);
+    stat::source(world, status::traits::boosts);
     stat::source(world, class::level_stats);
     attention::badge_source(world, dialogue::talking);
     attention::mark_source(world, interact::marks);
@@ -276,6 +277,9 @@ pub struct GameSettings {
     /// How long a character's claim on a foe holds after their last hit: whoever holds it when the
     /// foe falls is credited with the fall, and what it drops is theirs.
     pub claims_last: Seconds,
+    pub resistance: combat::ResistanceSettings,
+    pub armor: combat::ArmorSettings,
+    pub damage_notification_styles: notification::pop::DamageNotificationStyles,
     pub slots: SlotCounts,
     pub drops: DroppedItems,
     /// The colour behind the picture on an item's card, by the item's type.
@@ -458,7 +462,7 @@ pub fn server_app(
         sending: Sending::ByHost,
     });
     protocol(&mut app);
-    visibility::register(&mut app);
+    app.insert_resource(visibility::interest());
     area_state(app.world_mut(), content);
     // Seed the phase by the world's ordinal so worlds replicate on different ticks, spreading the
     // serialization load across ticks instead of spiking every Nth tick in lockstep.
@@ -482,6 +486,8 @@ pub fn server_app(
                         area::vfx::expire,
                         area::vfx::follow,
                         area::spawnable::expire,
+                        movement::displace::land,
+                        actor::held::unwield,
                     )
                         .chain(),
                     player::arrival_holds,
@@ -507,7 +513,13 @@ pub fn server_app(
                         skill::hotbar::settle_basic_attack,
                     )
                         .chain(),
-                    skill::reset::expire,
+                    (
+                        skill::reset::expire,
+                        skill::casting::cut_barred,
+                        visibility::settle_concealed,
+                        visibility::tell_perceivers,
+                    )
+                        .chain(),
                     (actor::playing::progress, resource::swings, crafting::moves).chain(),
                     reach::mirror_engaged,
                     (
@@ -519,7 +531,7 @@ pub fn server_app(
                         .chain(),
                 )
                     .chain(),
-                tick::run,
+                (tick::run, combat::tell_blows).chain(),
                 (
                     item::pickups,
                     (resource::gathering, resource::work).chain(),
@@ -863,6 +875,7 @@ pub fn tables() -> ContentRegistry {
         .fixture::<chat::ChatChannel>()
         .fixture::<stat::VitalVfx>()
         .fixture::<combat::DefeatVfx>()
+        .fixture::<combat::VerdictVfx>()
         .fixture::<class::LevelVfx>()
         .fixture::<notification::pop::PopShader>()
         .fixture::<skill::aim::AimVfx>()
@@ -885,6 +898,12 @@ pub fn tables() -> ContentRegistry {
         .named::<item::ToolTypeDef>()
         .file::<equipment::category::EquipmentCategoryDef>()
         .named::<equipment::category::EquipmentCategoryDef>()
+        .file::<combat::damage_type::DamageTypeDef>()
+        .named::<combat::damage_type::DamageTypeDef>()
+        .file::<skill::skill_type::SkillTypeDef>()
+        .named::<skill::skill_type::SkillTypeDef>()
+        .file::<status::status_type::StatusTypeDef>()
+        .named::<status::status_type::StatusTypeDef>()
         .file::<class::ClassDef>()
         .named::<class::ClassDef>()
         .file::<memory::MemoryDef>()
@@ -993,6 +1012,11 @@ fn check_settings(loading: &mut Loading) {
     }
     check.at_least("/corpses_linger", settings.corpses_linger.0, 0.0, "seconds");
     check.at_least("/claims_last", settings.claims_last.0, 0.0, "seconds");
+    settings.resistance.check(&mut check);
+    settings.armor.check(&mut check);
+    settings
+        .damage_notification_styles
+        .check("/damage_notification_styles", &mut check);
     for (field, slots) in [
         ("bag", settings.slots.bag),
         ("hotbar", settings.slots.hotbar),
@@ -1375,6 +1399,7 @@ fn install_vocabulary() {
         party::scripting(vocabulary);
         equipment::scripting(vocabulary);
         roster::scripting(vocabulary);
+        movement::scripting(vocabulary);
         interact::scripting(vocabulary);
         dialogue::scripting(vocabulary);
         player::scripting(vocabulary);

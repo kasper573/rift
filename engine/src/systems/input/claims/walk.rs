@@ -9,7 +9,7 @@ use crate::systems::input::map::{self, InputAction};
 use crate::systems::input::marks;
 use crate::systems::interface::CursorShape;
 use crate::systems::player::session;
-use crate::systems::{area, combat, movement};
+use crate::systems::{area, combat, movement, notification};
 
 pub struct WalkClaimant;
 
@@ -36,9 +36,13 @@ impl Claimant for WalkClaimant {
             return;
         }
         if let Some(ClickClaim::Walk(point)) = claim {
-            movement::request_walk(world, point);
-            marks::walk_to(world, point);
-            stamp(world, point);
+            match movement::request_walk(world, point) {
+                Ok(()) => {
+                    marks::walk_to(world, point);
+                    stamp(world, point);
+                }
+                Err(refusal) => notification::local_error(world, refusal),
+            }
         }
     }
 
@@ -83,8 +87,9 @@ fn repeat(world: &mut World) {
     if !movement::walks_at(world, me, point) || last == Some(point) {
         return;
     }
-    movement::request_walk(world, point);
-    stamp(world, point);
+    if movement::request_walk(world, point).is_ok() {
+        stamp(world, point);
+    }
 }
 
 fn stamp(world: &mut World, point: Pos<Meters>) {

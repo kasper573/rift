@@ -28,6 +28,9 @@ pub fn sent<C: Replicable>(shown: &C) -> C {
 pub struct Sim {
     pub world: World,
     steps: usize,
+    /// The part of a millisecond the wall clock has yet to move on by: it keeps whole
+    /// milliseconds, and a tick is not a whole number of them.
+    owed: f64,
 }
 
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -60,7 +63,11 @@ impl Sim {
                 .in_set(Step(0)),
         );
         world.add_schedule(schedule);
-        Sim { world, steps: 0 }
+        Sim {
+            world,
+            steps: 0,
+            owed: 0.0,
+        }
     }
 
     /// The file of `Row`'s type the test declared as `name`.
@@ -114,8 +121,11 @@ impl Sim {
     /// One tick: the wall clock moves on by the server's tick, then every added system runs
     /// once, the world's time moving on with them.
     pub fn tick(&mut self) {
+        self.owed += TICK_HZ.period().as_secs_f64() * 1000.0;
+        let whole = self.owed.floor();
+        self.owed -= whole;
         let mut clock = self.world.resource_mut::<WallClock>();
-        clock.now = clock.now.after(Seconds(TICK_HZ.period().as_secs_f32()));
+        clock.now = UnixMillis(clock.now.0 + whole as u64);
         self.world.run_schedule(Main);
     }
 

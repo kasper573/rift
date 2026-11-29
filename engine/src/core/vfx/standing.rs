@@ -4,7 +4,7 @@
 use bevy::prelude::*;
 
 use super::{VfxInstance, VfxPlay, VfxSite};
-use crate::core::time::server_now;
+use crate::core::time::shown_now;
 
 /// The vfx a thing plays over and over for as long as it is drawn: the flame of a lantern, the
 /// glow of a crystal. Whoever draws the thing says which, and stands the thing by its transform
@@ -37,7 +37,7 @@ struct StandsOn(Entity);
 /// Starts the vfx of every thing that newly stands or plays others than it did, each playing
 /// over and over, and ends those of a thing that is gone.
 pub(super) fn play(world: &mut World) {
-    let Some(now) = server_now(world) else {
+    let Some(now) = shown_now(world) else {
         return;
     };
     let fresh: Vec<(Entity, StandingVfx)> = world

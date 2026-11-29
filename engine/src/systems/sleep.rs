@@ -26,6 +26,8 @@ pub struct Sleep {
     /// alone decide what is awake.
     reached: Vec<ChunkSpan>,
     awake: HashSet<Chunk>,
+    /// What the last settle found new in a chunk asleep, to sleep from this one.
+    newborn: Vec<Entity>,
 }
 
 impl Sleep {
@@ -40,12 +42,14 @@ impl Sleep {
             stood: Vec::new(),
             reached: Vec::new(),
             awake: HashSet::default(),
+            newborn: Vec::new(),
         }
     }
 }
 
 /// Wakes the chunks a character came within reach of and puts to sleep those every character left, with
-/// whatever walked or was put into a chunk asleep.
+/// whatever walked or was put into a chunk asleep. What is new there sleeps a settle later than the
+/// rest: a mechanic that acts on what was added would never find what slept from its first tick.
 pub fn settle(world: &mut World, players: &mut PlayerPositions, filed: &mut Filed) {
     let reach = world.resource::<Sleep>().reach;
     let (mut stood, mut reached): (Vec<Chunk>, Vec<ChunkSpan>) = players
@@ -84,13 +88,25 @@ pub fn settle(world: &mut World, players: &mut PlayerPositions, filed: &mut File
     if stood != world.resource::<Sleep>().stood {
         world.resource_mut::<Sleep>().stood = stood;
     }
-    let awake = &world.resource::<Sleep>().awake;
+    let sleep = world.resource::<Sleep>();
+    let asleep = |filed: &InChunk| !sleep.awake.contains(&filed.0);
     falling.extend(
-        filed
-            .iter(world)
-            .filter(|(_, filed)| !awake.contains(&filed.0))
-            .map(|(entity, _)| entity),
+        sleep
+            .newborn
+            .iter()
+            .filter(|&&entity| world.get::<InChunk>(entity).is_some_and(asleep)),
     );
+    let mut newborn = Vec::new();
+    for (entity, filed) in filed.iter(world) {
+        if asleep(&filed) {
+            if filed.is_added() {
+                newborn.push(entity);
+            } else {
+                falling.push(entity);
+            }
+        }
+    }
+    world.resource_mut::<Sleep>().newborn = newborn;
     for entity in woken {
         if let Ok(mut entity) = world.get_entity_mut(entity) {
             entity.remove::<Disabled>();
@@ -141,4 +157,4 @@ fn acting_reach(content: &Content) -> Meters {
 type PlayerPositions = QueryState<&'static Position, With<PlayedBy>>;
 
 /// What was filed under a chunk since the last settle, of what may sleep.
-type Filed = QueryState<(Entity, &'static InChunk), (Changed<InChunk>, Without<PlayedBy>)>;
+type Filed = QueryState<(Entity, Ref<'static, InChunk>), (Changed<InChunk>, Without<PlayedBy>)>;

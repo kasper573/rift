@@ -1,13 +1,14 @@
-//! A sheet of vfx coats, drawn off screen by the engine's own renderer into a video: each tile one
-//! vfx played on what it wraps (a body, what the body holds, a prop or a patch of ground), standing
-//! alone under the game's daylight in front of a camera of its own, seen turning round once a page.
-//! The tiles fill a page in rows, and the pages follow each other, as many as the tiles take.
+//! A sheet of vfx, drawn off screen by the engine's own renderer into a video: each tile one vfx
+//! played on what carries it (a body that holds it or is dealt it, a prop, a patch of ground or a
+//! path from one body to another), standing alone under the game's daylight in front of a camera
+//! of its own, seen turning round as its page shows. The tiles fill a page in rows, and the pages
+//! follow each other, as many as the tiles take.
 //!
 //! What a tile shows stands still, as everything in a world does, and its camera and the sun go
 //! round it together: on screen it turns in a light that stays where it is, while the world sees
 //! nothing move, so nothing it does as a thing moves (feet stepping, trails left behind) shows.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::f32::consts::TAU;
 use std::io::Write;
 use std::path::Path;
@@ -26,13 +27,15 @@ use bevy_egui::{EguiPrimaryContextPass, EguiTextureHandle, EguiUserTextures, Pri
 use engine::core::audio::playback::Listener;
 use engine::core::content::media::GltfInfos;
 use engine::core::content::{Content, LoadPurpose};
-use engine::core::geometry::{PlacedShape, Shape};
+use engine::core::geometry::{PlacedShape, Shape, facing_from};
 use engine::core::ground::{GroundSize, HeightRange, Heightfield, WaterSurface};
 use engine::core::gui::{self, Band, GuiPlugin};
 use engine::core::jobs::Handoff;
 use engine::core::math::{Pos, Rng};
 use engine::core::os::Profile;
-use engine::core::render::camera::{self, GroundHeights, ground_height, world_point};
+use engine::core::render::camera::{
+    self, GroundHeights, facing_rotation, ground_height, world_point,
+};
 use engine::core::render::sample::FrameSamplingPlugin;
 use engine::core::render::video::VideoPreferences;
 use engine::core::render::world::shine::drawn_with_in;
@@ -41,98 +44,36 @@ use engine::core::render::{CameraFocus, Look};
 use engine::core::time::{ServerClock, UnixMillis, server_now};
 use engine::core::units::{Degrees, Meters, Radians, Seconds};
 use engine::core::vfx::render::{SiteExtent, VfxHand, VfxRenderPlugin};
+use engine::core::vfx::sheet::{TileSize, VfxCarrier, VfxSheet, VfxTile};
 use engine::core::vfx::standing::StandingVfx;
-use engine::core::vfx::{ParamValue, VfxDef, VfxId, VfxInstance, VfxPart, VfxPlay, VfxSite};
+use engine::core::vfx::{PathStop, VfxInstance, VfxPlay, VfxSite};
 use engine::systems::GameSettings;
 use engine::systems::area::rain::{RainField, Shelter};
 use engine::systems::area::scenery::{self, SceneryPlugin, ShowsProp};
 use engine::systems::area::{PropDef, PropId};
-use serde::Deserialize;
 use ui::egui::{self, Align2, Color32, FontId, LayerId, Pos2, Rect};
 
 use super::body::{self, Body, Posed};
 
-/// A sheet of vfx coats, as its file holds it: how many tiles each page lays out, how big each is
-/// drawn, and every tile, in the order the pages show them.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CoatSheet {
-    /// How many tiles a page lays side by side.
-    pub columns: u32,
-    /// How many rows of them a page holds.
-    pub rows: u32,
-    pub tile: TileSize,
-    pub tiles: Vec<CoatTile>,
-}
-
-/// How big a tile is drawn, in pixels, its label's bar included. A page of the tiles is a
-/// multiple of 64 pixels wide and an even number of pixels high, as it is read back and filmed.
-#[derive(Deserialize, Clone, Copy)]
-#[serde(deny_unknown_fields)]
-pub struct TileSize {
-    pub width: u32,
-    pub height: u32,
-}
-
-/// One vfx on what it wraps, under the label its tile reads.
-#[derive(Deserialize, Clone)]
-#[serde(deny_unknown_fields)]
-pub struct CoatTile {
-    /// What the tile's bar reads, and what a name given to pick tiles by matches.
-    pub label: String,
-    /// The vfx, by its path in the game folder.
-    pub vfx: String,
-    /// Its parameters as its carrier fills them, keyed by those the vfx declares.
-    #[serde(default)]
-    pub fill: BTreeMap<String, ParamValue>,
-    pub on: CoatCarrier,
-}
-
-/// What a tile's vfx plays on.
-#[derive(Deserialize, Clone)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum CoatCarrier {
-    /// A body of `model`, by its path, holding the items `held` in its hands, hand by hand, as a
-    /// shot's body holds them, and standing in its stance's idle; the vfx on `part` of it.
-    Body {
-        model: String,
-        #[serde(default)]
-        held: Vec<Option<String>>,
-        #[serde(default)]
-        part: VfxPart,
-    },
-    /// The model of a prop, by its path, standing alone.
-    Prop { prop: String },
-    /// A patch of ground of `shape`, laid about its point.
-    Ground { shape: Shape },
-}
-
 /// Films the tiles of `sheet` of the game in `folder` whose labels match any of the patterns of
-/// `names`, every tile when none is given, as the video `out`, through `ffmpeg` on the path.
+/// `names`, every tile when none is given, as the video `out`, through `ffmpeg` on the path. With
+/// the whole sheet filmed, names the vfx of the game that no tile of it shows.
 pub fn run(folder: &Path, sheet: &Path, out: &Path, names: &[String]) {
     let folder = std::fs::canonicalize(folder).expect("a game folder");
-    let sheet: CoatSheet = serde_json::from_slice(
-        &std::fs::read(sheet).unwrap_or_else(|error| panic!("{}: {error}", sheet.display())),
-    )
-    .unwrap_or_else(|error| panic!("{} is no coat sheet: {error}", sheet.display()));
+    let bytes = std::fs::read(sheet).unwrap_or_else(|error| panic!("{}: {error}", sheet.display()));
+    let sheet = VfxSheet::read(&bytes)
+        .unwrap_or_else(|error| panic!("{} is no vfx sheet: {error}", sheet.display()));
     let page = Page::of(&sheet);
-    let patterns: Vec<glob::Pattern> = names
-        .iter()
-        .map(|name| {
-            glob::Pattern::new(name).unwrap_or_else(|error| panic!("{name} is no pattern: {error}"))
-        })
-        .collect();
-    let tiles: Vec<CoatTile> = sheet
-        .tiles
-        .iter()
-        .filter(|tile| {
-            patterns.is_empty() || patterns.iter().any(|pattern| pattern.matches(&tile.label))
-        })
-        .cloned()
-        .collect();
-    assert!(!tiles.is_empty(), "no tile's label matches {names:?}");
+    let tiles = sheet
+        .picked(names)
+        .unwrap_or_else(|refusal| panic!("{refusal}"));
     let content = crate::folder::load(&folder, "the game did not load", LoadPurpose::Play)
         .unwrap_or_else(|report| panic!("{report}"));
+    let unshown = if names.is_empty() {
+        sheet.unshown(&content)
+    } else {
+        Vec::new()
+    };
     let tiles: Vec<Staged> = tiles
         .into_iter()
         .map(|tile| Staged::of(&content, tile))
@@ -193,9 +134,13 @@ pub fn run(folder: &Path, sheet: &Path, out: &Path, names: &[String]) {
     .add_systems(Update, step)
     .add_systems(EguiPrimaryContextPass, draw.in_set(Band::Stage))
     .run();
+    for path in unshown {
+        println!("no tile shows {path}");
+    }
 }
 
-/// How long each tile is seen taking to turn round once: how long each page shows.
+/// How long each tile is seen taking to turn round once: how long each page shows, unless a vfx
+/// of it takes longer to play once.
 const REVOLUTION: Seconds = Seconds(4.0);
 const FPS: u32 = 30;
 /// How long a page plays before it is filmed, for what its vfx give off to fill the air round
@@ -239,7 +184,7 @@ struct Page {
 }
 
 impl Page {
-    fn of(sheet: &CoatSheet) -> Page {
+    fn of(sheet: &VfxSheet) -> Page {
         let page = Page {
             columns: sheet.columns.max(1),
             rows: sheet.rows.max(1),
@@ -307,30 +252,25 @@ impl Page {
 struct Staged {
     label: String,
     play: VfxPlay,
-    on: CoatCarrier,
+    /// How long the vfx takes to play once.
+    lasts: Seconds,
+    on: VfxCarrier,
 }
 
 impl Staged {
-    fn of(content: &Content, tile: CoatTile) -> Staged {
-        let vfx: VfxId = content
-            .by_path::<VfxDef>(&tile.vfx)
-            .unwrap_or_else(|| panic!("{}: no vfx {}", tile.label, tile.vfx));
-        let part = match &tile.on {
-            CoatCarrier::Body { part, .. } => part.clone(),
-            CoatCarrier::Prop { .. } | CoatCarrier::Ground { .. } => VfxPart::Whole,
-        };
-        if let CoatCarrier::Prop { prop } = &tile.on {
+    fn of(content: &Content, tile: VfxTile) -> Staged {
+        let play = tile
+            .play(content)
+            .unwrap_or_else(|refusal| panic!("{refusal}"));
+        if let VfxCarrier::Prop { prop } = &tile.on {
             content
                 .by_path::<PropDef>(prop)
                 .unwrap_or_else(|| panic!("{}: no prop {prop}", tile.label));
         }
         Staged {
             label: tile.label,
-            play: VfxPlay {
-                vfx,
-                part,
-                fill: tile.fill,
-            },
+            lasts: play.vfx.get(content).lasts(),
+            play,
             on: tile.on,
         }
     }
@@ -355,8 +295,8 @@ enum Stage {
     Standing(u32),
     /// The page's vfx play on for so many frames before it is filmed.
     WarmingUp(u32),
-    /// So many frames of the page are filmed.
-    Filming(u32),
+    /// So many frames of the page are filmed, of as many as it shows for.
+    Filming(u32, u32),
     /// Every page is filmed, and what is still being read back waits to be.
     Draining,
 }
@@ -369,14 +309,27 @@ struct Slot {
     shown: Option<Shown>,
 }
 
-/// A tile as it stands: the thing its vfx plays on, where it stands before it turns, the body
-/// that thing is, if it is one, and how its camera frames it once it has been measured.
+/// A tile as it stands: everything stood for it, the bodies among that, the vfx it deals over
+/// and over, if it deals one, and how its camera frames it once it has been measured.
 struct Shown {
     label: String,
-    thing: Entity,
-    body: Option<Body>,
+    things: Vec<Entity>,
+    bodies: Vec<Body>,
+    dealt: Option<Dealt>,
+    /// Whether its vfx has played since the tile stood whole. A page waits on what that play
+    /// draws with, and on one play alone: dealing it again while the page waits would put a model
+    /// of the vfx on its way again each time, and a vfx shorter than the wait would hold the page
+    /// for good.
+    played: bool,
+    lasts: Seconds,
     framing: Framing,
     measured: bool,
+}
+
+/// A vfx a tile deals: as it is dealt each time, and the one playing now.
+struct Dealt {
+    instance: VfxInstance,
+    playing: Entity,
 }
 
 /// How a camera frames what it shows: the point it looks at, and from how far in front of it.
@@ -561,7 +514,12 @@ fn step(world: &mut World) {
                     .iter_mut()
                     .filter_map(|slot| slot.shown.as_mut())
                 {
-                    whole &= shown.stood(world, &content);
+                    let stood = shown.stood(world, &content);
+                    if stood && !shown.played {
+                        shown.played = true;
+                        shown.deal(world, true);
+                    }
+                    whole &= stood;
                 }
                 drive(world, &filming.slots);
                 whole &= !engine::core::render::world::readying(world);
@@ -590,16 +548,30 @@ fn step(world: &mut World) {
             Stage::WarmingUp(frames) => {
                 drive(world, &filming.slots);
                 aim(world, filming, 0.0);
-                filming.stage = if frames + 1 >= frames_of(WARM_UP) {
-                    Stage::Filming(0)
+                let filmed = frames + 1 >= frames_of(WARM_UP);
+                let mut longest = REVOLUTION;
+                for shown in filming
+                    .slots
+                    .iter_mut()
+                    .filter_map(|slot| slot.shown.as_mut())
+                {
+                    shown.deal(world, filmed);
+                    longest = Seconds(longest.0.max(shown.lasts.0));
+                }
+                filming.stage = if filmed {
+                    Stage::Filming(0, frames_of(longest))
                 } else {
                     Stage::WarmingUp(frames + 1)
                 };
             }
-            Stage::Filming(frame) if frame >= frames_of(REVOLUTION) => {
+            Stage::Filming(frame, of) if frame >= of => {
                 for slot in &mut filming.slots {
                     if let Some(shown) = slot.shown.take() {
-                        world.despawn(shown.thing);
+                        for thing in shown.things {
+                            if let Ok(thing) = world.get_entity_mut(thing) {
+                                thing.despawn();
+                            }
+                        }
                     }
                 }
                 filming.at += 1;
@@ -609,14 +581,21 @@ fn step(world: &mut World) {
                     Stage::Draining
                 };
             }
-            Stage::Filming(frame) => {
+            Stage::Filming(frame, of) => {
                 drive(world, &filming.slots);
+                for shown in filming
+                    .slots
+                    .iter_mut()
+                    .filter_map(|slot| slot.shown.as_mut())
+                {
+                    shown.deal(world, false);
+                }
                 aim(world, filming, frame as f32 / frames_of(REVOLUTION) as f32);
                 let readback = world
                     .spawn(ReadbackOnce::texture(filming.picture.clone()))
                     .id();
                 filming.film.pending.push_back(readback);
-                filming.stage = Stage::Filming(frame + 1);
+                filming.stage = Stage::Filming(frame + 1, of);
             }
             Stage::Draining => {
                 if filming.film.pending.is_empty() {
@@ -637,26 +616,76 @@ fn stand(world: &mut World, content: &Content, slot: usize, tile: &Staged) -> Sh
     let at = Page::spot(slot);
     let feet = world_point(at, ground_height(world, at));
     let placed = Transform::from_translation(feet);
-    let (thing, body) = match &tile.on {
-        CoatCarrier::Body { model, held, .. } => {
-            let posed = Posed {
-                model,
-                held,
-                clip: None,
-                moment: None,
-            };
-            let body = body::stand(world, content, &posed, placed);
-            let hitbox = body.model(content).hitbox();
-            world.entity_mut(body.rig).insert((
-                SiteExtent {
-                    footprint: Vec2::splat(hitbox.radius.0 * 2.0),
-                    height: hitbox.height.0,
-                },
-                StandingVfx::playing(vec![tile.play.clone()]),
-            ));
-            (body.rig, Some(body))
+    let now = server_now(world).expect("the stage's clock set");
+    let instance = |site: VfxSite| VfxInstance {
+        vfx: tile.play.vfx,
+        site,
+        part: tile.play.part.clone(),
+        params: tile.play.params(),
+        dealer: None,
+        heading: None,
+        started: now,
+        until: None,
+    };
+    let mut shown = Shown {
+        label: tile.label.clone(),
+        things: Vec::new(),
+        bodies: Vec::new(),
+        dealt: None,
+        played: false,
+        lasts: tile.lasts,
+        framing: Framing::round(feet + Vec3::Y * STANDING_IN.0, STANDING_IN.1),
+        measured: false,
+    };
+    match &tile.on {
+        VfxCarrier::Body {
+            model,
+            held,
+            dealer: None,
+            ..
+        } => {
+            let body = shown.body(world, content, model, held, placed);
+            world
+                .entity_mut(body)
+                .insert(StandingVfx::playing(vec![tile.play.clone()]));
         }
-        CoatCarrier::Prop { prop } => {
+        VfxCarrier::Body {
+            model,
+            held,
+            dealer: Some(dealer),
+            ..
+        } => {
+            let (from, to) = apart(at, dealer.away);
+            let (stands, faces) = (facing(world, from, to), facing(world, to, from));
+            let dealer = shown.body(world, content, &dealer.model, &dealer.held, stands);
+            let body = shown.body(world, content, model, held, faces);
+            shown.dealt = Some(Dealt {
+                instance: VfxInstance {
+                    dealer: Some(dealer),
+                    heading: Some(facing_from(from, to)),
+                    ..instance(VfxSite::Actor(body))
+                },
+                playing: Entity::PLACEHOLDER,
+            });
+        }
+        VfxCarrier::Path { dealer, to, away } => {
+            let (from, end) = apart(at, *away);
+            let (stands, faces) = (facing(world, from, end), facing(world, end, from));
+            let dealer = shown.body(world, content, &dealer.model, &dealer.held, stands);
+            let stop = match to {
+                Some(to) => PathStop::Actor(shown.body(world, content, &to.model, &to.held, faces)),
+                None => PathStop::Point(end),
+            };
+            shown.dealt = Some(Dealt {
+                instance: VfxInstance {
+                    dealer: Some(dealer),
+                    heading: Some(facing_from(from, end)),
+                    ..instance(VfxSite::Path(vec![PathStop::Actor(dealer), stop]))
+                },
+                playing: Entity::PLACEHOLDER,
+            });
+        }
+        VfxCarrier::Prop { prop } => {
             let prop: PropId = content.by_path::<PropDef>(prop).expect("a prop found");
             let model = prop.get(content).model.as_str();
             let extent = content.built::<GltfInfos>().0.get(model).map_or(
@@ -675,53 +704,97 @@ fn stand(world: &mut World, content: &Content, slot: usize, tile: &Staged) -> Sh
                     StandingVfx::playing(vec![tile.play.clone()]),
                 ))
                 .id();
-            (thing, None)
+            shown.things.push(thing);
         }
-        CoatCarrier::Ground { shape } => {
-            let now = server_now(world).expect("the stage's clock set");
+        VfxCarrier::Ground { shape } => {
             let thing = world
-                .spawn(VfxInstance {
-                    vfx: tile.play.vfx,
-                    site: VfxSite::Area(PlacedShape {
-                        at,
-                        facing: FRONT,
-                        shape: *shape,
-                    }),
-                    part: VfxPart::Whole,
-                    params: tile.play.params(),
-                    dealer: None,
-                    heading: None,
-                    started: now,
-                    until: None,
-                })
+                .spawn(instance(VfxSite::Area(PlacedShape {
+                    at,
+                    facing: FRONT,
+                    shape: *shape,
+                })))
                 .id();
-            (thing, None)
-        }
-    };
-    let (framing, measured) = match &tile.on {
-        CoatCarrier::Ground { shape } => {
+            shown.things.push(thing);
             let (ahead, radius) = reach(*shape);
-            (Framing::round(feet + Vec3::Z * ahead, radius), true)
+            shown.framing = Framing::round(feet + Vec3::Z * ahead, radius);
+            shown.measured = true;
         }
-        CoatCarrier::Body { .. } | CoatCarrier::Prop { .. } => (
-            Framing::round(feet + Vec3::Y * STANDING_IN.0, STANDING_IN.1),
-            false,
-        ),
-    };
-    Shown {
-        label: tile.label.clone(),
-        thing,
-        body,
-        framing,
-        measured,
     }
+    shown
+}
+
+/// Where a dealer and whoever it deals to stand about `at`, `away` from each other: the dealer to
+/// the left of a camera in front of them, as a page starts.
+fn apart(at: Pos<Meters>, away: Meters) -> (Pos<Meters>, Pos<Meters>) {
+    let half = away.0 / 2.0;
+    (Pos::new(at.x - half, at.y), Pos::new(at.x + half, at.y))
+}
+
+/// Standing on the ground at `at`, turned toward `toward`.
+fn facing(world: &World, at: Pos<Meters>, toward: Pos<Meters>) -> Transform {
+    Transform::from_translation(world_point(at, ground_height(world, at)))
+        .with_rotation(facing_rotation(facing_from(at, toward)))
 }
 
 impl Shown {
-    /// Whether the tile stands whole: its body hung and given the hand it deals from, and every
-    /// model under it shown.
+    /// Stands a body of `model` holding `held` at `placed`, as one of the tile's.
+    fn body(
+        &mut self,
+        world: &mut World,
+        content: &Content,
+        model: &str,
+        held: &[Option<String>],
+        placed: Transform,
+    ) -> Entity {
+        let posed = Posed {
+            model,
+            held,
+            clip: None,
+            moment: None,
+        };
+        let body = body::stand(world, content, &posed, placed);
+        let hitbox = body.model(content).hitbox();
+        world.entity_mut(body.rig).insert(SiteExtent {
+            footprint: Vec2::splat(hitbox.radius.0 * 2.0),
+            height: hitbox.height.0,
+        });
+        let rig = body.rig;
+        self.things.push(rig);
+        self.bodies.push(body);
+        rig
+    }
+
+    /// Deals the tile's vfx again when the one it dealt has ended, or `afresh`: whatever of it
+    /// still plays goes.
+    fn deal(&mut self, world: &mut World, afresh: bool) {
+        let Some(dealt) = &mut self.dealt else {
+            return;
+        };
+        let now = server_now(world).expect("the stage's clock set");
+        let ended = world
+            .get::<VfxInstance>(dealt.playing)
+            .is_none_or(|playing| playing.until.is_some_and(|until| until <= now));
+        if !(ended || afresh) {
+            return;
+        }
+        if let Ok(playing) = world.get_entity_mut(dealt.playing) {
+            playing.despawn();
+        }
+        self.things.retain(|thing| *thing != dealt.playing);
+        dealt.playing = world
+            .spawn(VfxInstance {
+                started: now,
+                until: Some(now.after(self.lasts)),
+                ..dealt.instance.clone()
+            })
+            .id();
+        self.things.push(dealt.playing);
+    }
+
+    /// Whether the tile stands whole: its bodies hung and given the hands they deal from, and
+    /// every model under it shown.
     fn stood(&mut self, world: &mut World, content: &Content) -> bool {
-        if let Some(body) = &mut self.body {
+        for body in &mut self.bodies {
             if !body.hang(world, content) {
                 return false;
             }
@@ -741,7 +814,7 @@ impl Shown {
                 }
             }
         }
-        let mut pending = vec![self.thing];
+        let mut pending = self.things.clone();
         while let Some(at) = pending.pop() {
             if world.get::<ShowsProp>(at).is_some() && world.get::<WorldAssetRoot>(at).is_none() {
                 return false;
@@ -753,8 +826,8 @@ impl Shown {
         true
     }
 
-    /// Frames the camera round the tile's thing as it stands now, turning about the middle of its
-    /// own meshes: everything it is drawn with, what it holds included, whichever way it turns.
+    /// Frames the camera round what the tile stands as it stands now, turning about the middle of
+    /// its own meshes: everything it is drawn with, what it holds included, whichever way it turns.
     fn measure(&mut self, world: &World) {
         if self.measured {
             return;
@@ -762,7 +835,12 @@ impl Shown {
         self.measured = true;
         let mut own = Vec::new();
         let mut held = Vec::new();
-        for (at, in_held) in drawn_with_in(world, self.thing) {
+        let drawn = self
+            .things
+            .iter()
+            .filter(|thing| world.get::<VfxInstance>(**thing).is_none())
+            .flat_map(|thing| drawn_with_in(world, *thing));
+        for (at, in_held) in drawn {
             if let (Some(aabb), Some(global)) =
                 (world.get::<Aabb>(at), world.get::<GlobalTransform>(at))
             {
@@ -782,6 +860,14 @@ impl Shown {
                     own.extend(corners);
                 }
             }
+        }
+        if let Some(Dealt { instance, .. }) = &self.dealt
+            && let VfxSite::Path(stops) = &instance.site
+        {
+            own.extend(stops.iter().filter_map(|stop| match stop {
+                PathStop::Point(at) => Some(world_point(*at, ground_height(world, *at))),
+                PathStop::Actor(_) => None,
+            }));
         }
         let middle = |points: &[Vec3]| {
             let lo = points.iter().copied().reduce(Vec3::min)?;
@@ -817,7 +903,8 @@ fn drive(world: &mut World, slots: &[Slot]) {
         world,
         slots
             .iter()
-            .filter_map(|slot| slot.shown.as_ref()?.body.as_ref()),
+            .filter_map(|slot| slot.shown.as_ref())
+            .flat_map(|shown| &shown.bodies),
     );
 }
 

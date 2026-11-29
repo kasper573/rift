@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use bevy_egui::EguiPrimaryContextPass;
 use ui::egui;
 use ui::face::TextRole;
-use ui::{float, ink, paint, slip};
+use ui::{float, ink, slip};
 
 use super::{
     Left, Resource, ResourceAfloat, ResourceId, ResourceMessages, StopGathering, Working, workers,
@@ -15,22 +15,20 @@ use crate::core::content::Content;
 use crate::core::gui::{self, Band};
 use crate::core::math::Pos;
 use crate::core::render::transition::WorldViewSystems;
-use crate::core::render::{ground_height, surface_height, window_point, world_point};
+use crate::core::render::{ground_height, surface_height, world_point};
 use crate::core::text::{self, LineText, TextLook};
 use crate::core::units::Meters;
-use crate::systems::actor::plate::PlateLabel;
+use crate::systems::actor::plate::{self, PlateLabel};
 use crate::systems::actor::{Aloft, Hitbox};
 use crate::systems::area::scenery::ShowsProp;
 use crate::systems::hud;
 use crate::systems::input::escape::{self, Dismissal};
 use crate::systems::input::map::InputAction;
 use crate::systems::messages;
-use crate::systems::movement::{Position, RenderPosition};
+use crate::systems::movement::Position;
 use crate::systems::player::session;
 use crate::systems::screen::ClientScreen;
 
-const BAR: egui::Vec2 = egui::Vec2::new(56.0, 5.0);
-const BAR_DROP: f32 = 10.0;
 const HINT_GAP: f32 = 8.0;
 
 pub struct ResourceRenderPlugin;
@@ -145,26 +143,15 @@ fn draw_bars(world: &mut World) {
     let Some(gui) = gui::context(world) else {
         return;
     };
-    let workers: Vec<(Entity, Pos<Meters>, Working)> = world
-        .query::<(Entity, &Position, Option<&RenderPosition>, &Working)>()
+    let workers: Vec<(Entity, Working)> = world
+        .query::<(Entity, &Working)>()
         .iter(world)
-        .map(|(entity, at, drawn, working)| {
-            (entity, drawn.map_or(at.pos, |drawn| drawn.0), *working)
-        })
+        .map(|(entity, working)| (entity, *working))
         .collect();
-    for (worker, at, working) in workers {
-        let Some(share) = progress(world, &working) else {
-            continue;
-        };
-        let Some(feet) = window_point(world, at, Meters(0.0)) else {
-            continue;
-        };
-        gui::world_area(world, ("work bar", worker))
-            .pivot(egui::Align2::CENTER_TOP)
-            .fixed_pos(egui::pos2(feet.x, feet.y + BAR_DROP))
-            .show(&gui, |ui| {
-                paint::progress_line(ui, BAR, share, ink::GOLD);
-            });
+    for (worker, working) in workers {
+        if let Some(share) = progress(world, &working) {
+            plate::bar_under(world, &gui, worker, share, ink::GOLD);
+        }
     }
 }
 

@@ -14,7 +14,9 @@ struct Fx {
     // An area's radius, a cone's angle in degrees, its length, and a path's length.
     site: vec4<f32>,
     // x how far a coat stands off its surface, in metres; y what it is drawn on: 0 a shape of its
-    // own, 1 a model's surface, 2 the ground; z how far the thing it plays on has faded from sight.
+    // own, 1 a model's surface, 2 the ground; z how far the thing it plays on has faded from sight;
+    // w the share of its colour that is drawn, under 1 for a paint: what the picture's exposure opens
+    // it back up by.
     extra: vec4<f32>,
     // A sphere the layer is seen within, fading out past it: xyz its centre, w its radius, 0 for
     // none.

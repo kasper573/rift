@@ -5,7 +5,7 @@ use engine::core::units::{MeterPos, Meters};
 use engine::systems::area::Place;
 use engine::systems::area::warp::warp;
 use engine::systems::area::{AreaDef, AreaId};
-use engine::systems::combat::{self, AttackRequest, Attitude};
+use engine::systems::combat::{self, AttackRequest, Attitude, Blow};
 use engine::systems::movement::{self, MoveRequest, MoveSeq, Position, moving, position};
 use engine::systems::npc::body::{self, Act, Priority};
 use engine::systems::npc::{self, Npc, NpcDef};
@@ -449,7 +449,7 @@ fn a_warp_onto_an_occupied_spot_lands_on_the_nearest_free_one() {
 #[test]
 fn a_berth_whose_holder_is_gone_or_fallen_is_free_again() {
     let leave: [fn(&mut World, Entity); 2] = [npc::despawn, |world, holder| {
-        combat::inflict(world, holder, None, 1_000_000.0)
+        combat::strike(world, Blow::plain(holder, None, 1_000_000.0));
     }];
     let berth = {
         let mut control = Arena::new();

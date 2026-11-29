@@ -662,7 +662,7 @@ fn area_of(points: &[Pos<Meters>]) -> f32 {
         / 2.0
 }
 
-fn inside_polygon(points: &[Pos<Meters>], point: Pos<Meters>) -> bool {
+pub(super) fn inside_polygon(points: &[Pos<Meters>], point: Pos<Meters>) -> bool {
     let mut inside = false;
     let mut previous = match points.last() {
         Some(last) => *last,

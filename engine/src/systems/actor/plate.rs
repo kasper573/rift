@@ -23,14 +23,19 @@ use crate::systems::attention;
 use crate::systems::combat::Attitude;
 use crate::systems::messages;
 use crate::systems::movement::{Position, RenderPosition};
-use crate::systems::npc::Npc;
+use crate::systems::npc::{NameplateShown, Npc};
 use crate::systems::player::{Away, PlayedBy, session};
+use crate::systems::reach::Engaged;
 use crate::systems::resource::{self, ResourceMessages};
 use crate::systems::screen::ClientScreen;
 use crate::systems::settings::UserSettings;
-use ui::paint;
+use crate::systems::visibility::Perceivers;
+use ui::glyph::Mark;
+use ui::{ink, paint};
 
 const HEAD_ROOM: f32 = 6.0;
+const BAR: egui::Vec2 = egui::Vec2::new(56.0, 5.0);
+const BAR_DROP: f32 = 10.0;
 /// How large the most pressing mark is drawn, over the name.
 const MARK: f32 = 34.0;
 /// How large each further mark is drawn, after the name.
@@ -48,6 +53,9 @@ const SCALE_STEP: f32 = 0.05;
 /// How far below a mark its shadow falls, so its edge holds on any ground.
 const MARK_DROP: f32 = 1.5;
 const MARK_SHADOW: Color32 = Color32::from_black_alpha(130);
+/// How large the eye over someone who sees through the player's concealment is drawn.
+const EYE: f32 = 18.0;
+const EYE_GAP: f32 = 2.0;
 const HOSTILE: Color32 = Prose::Danger.on(Ground::Dusk);
 
 pub struct PlatePlugin;
@@ -80,6 +88,33 @@ pub fn crown(world: &mut World, actor: Entity) -> Option<Vec2> {
     }
 }
 
+/// Draws under an actor's feet the bar of what it has under way, filled to `share` of it in
+/// `tint`.
+pub fn bar_under(world: &mut World, gui: &egui::Context, actor: Entity, share: f32, tint: Color32) {
+    let Some(at) = world
+        .get::<RenderPosition>(actor)
+        .map(|drawn| drawn.0)
+        .or_else(|| world.get::<Position>(actor).map(|at| at.pos))
+    else {
+        return;
+    };
+    let Some(feet) = window_point(world, at, Meters(0.0)) else {
+        return;
+    };
+    gui::world_area(world, ("bar under", actor))
+        .pivot(egui::Align2::CENTER_TOP)
+        .fixed_pos(egui::pos2(feet.x, feet.y + BAR_DROP))
+        .show(gui, |ui| {
+            paint::progress_line(ui, BAR, share, tint);
+        });
+}
+
+/// How high in the window the plate `actor` wears reaches, if it wears one now.
+pub fn top(world: &World, actor: Entity) -> Option<f32> {
+    let plate = world.resource::<Plates>().0.get(&actor)?;
+    Some(plate.min.y)
+}
+
 #[derive(Resource, Default)]
 struct Plates(HashMap<Entity, egui::Rect>);
 
@@ -93,6 +128,15 @@ pub struct PlateLabel {
 }
 
 impl PlateLabel {
+    /// The plate of one that wears none, kept for what stands over it.
+    fn bare() -> PlateLabel {
+        PlateLabel {
+            name: None,
+            state: None,
+            color: Color32::WHITE,
+        }
+    }
+
     pub fn npc(name: &str, hostile: bool) -> PlateLabel {
         PlateLabel {
             name: Some(name.to_owned()),
@@ -157,6 +201,7 @@ pub fn draw_marked(
             rect: plate_rect(ui.ctx(), top, size),
             scale,
             shown: 1.0,
+            sees_me: None,
         },
     );
 }
@@ -171,6 +216,9 @@ struct Plate {
     scale: f32,
     /// How much of the plate shows: as much as what it is over does.
     shown: f32,
+    /// What a screen reader names the eye over it, when it sees through the concealment of the
+    /// player's character.
+    sees_me: Option<String>,
 }
 
 fn clear_plates(mut plates: ResMut<Plates>) {
@@ -194,6 +242,13 @@ pub fn draw_plates(world: &mut World) {
     let eye = viewer.and_then(|viewer| world.get::<Position>(viewer).map(|at| at.pos));
     let pointed = render::pointed(world)
         .and_then(|pointed| super::target_at(world, &pointed, viewer, |_, _| true));
+    let seers = viewer
+        .and_then(|viewer| world.get::<Perceivers>(viewer))
+        .map(|seers| seers.0.clone())
+        .unwrap_or_default();
+    let seen = messages::of(&content).control.seen();
+    let engaged = viewer.and_then(|viewer| world.get::<Engaged>(viewer).map(|engaged| engaged.0));
+    let singled_out = [pointed, engaged];
     let mut labelled: Vec<(Entity, PlateLabel, Pos<Meters>, Hitbox)> = world
         .query_filtered::<(
             Entity,
@@ -213,7 +268,12 @@ pub fn draw_plates(world: &mut World) {
         .filter(|(.., body)| body.is_none_or(|body| body.action != Action::Dead))
         .filter_map(
             |(actor, name, npc, owner, away, attitude, object, rendered, at, hitbox, _)| {
-                let label = label(&content, name, npc, owner, away, attitude, object)?;
+                let kept_back = !singled_out.contains(&Some(actor))
+                    && npc.and_then(|npc| npc.def.get(&content).nameplate())
+                        == Some(NameplateShown::SingledOut);
+                let label = label(&content, name, npc, owner, away, attitude, object)
+                    .filter(|_| !kept_back)
+                    .or_else(|| seers.contains(&actor).then(PlateLabel::bare))?;
                 let at = rendered.map_or(at.pos, |rendered| rendered.0);
                 Some((actor, label, at, *hitbox))
             },
@@ -231,7 +291,9 @@ pub fn draw_plates(world: &mut World) {
                 .take(1 + MOST_PIPS)
                 .map(|mark| gui::image(world, &mark.get(&content).icon))
                 .collect();
-            if label.name.is_none() && label.state.is_none() && marks.is_empty() {
+            let sees_me = seers.contains(&actor).then(|| seen.to_owned());
+            let bare = label.name.is_none() && label.state.is_none() && marks.is_empty();
+            if bare && sees_me.is_none() {
                 return None;
             }
             let away = eye.map_or(0.0, |eye| eye.distance_to(at));
@@ -253,11 +315,12 @@ pub fn draw_plates(world: &mut World) {
                 rect,
                 scale,
                 shown: Opacity::of(world, actor),
+                sees_me,
             };
             Some((order, plate))
         })
         .collect();
-    plates.sort_by(|(a, _), (b, _)| a.total_cmp(b));
+    plates.sort_by(|(a, ..), (b, ..)| a.total_cmp(b));
     let plates: Vec<Plate> = plates.into_iter().map(|(_, plate)| plate).collect();
     gui::world_area(world, "plates")
         .fixed_pos(egui::Pos2::ZERO)
@@ -282,6 +345,21 @@ fn draw_plate(ui: &mut egui::Ui, plate: &Plate) {
     );
     column.spacing_mut().item_spacing = egui::Vec2::ZERO;
     column.set_opacity(plate.shown);
+    if let Some(said) = &plate.sees_me {
+        let side = EYE * scale;
+        let over = plate.rect.center_top() - egui::vec2(0.0, side / 2.0 + EYE_GAP * scale);
+        let rect = egui::Rect::from_center_size(over, egui::Vec2::splat(side));
+        let dropped = rect.translate(egui::vec2(0.0, MARK_DROP * scale));
+        Mark::Eye.paint(column.painter(), dropped, MARK_SHADOW);
+        Mark::Eye.paint(column.painter(), rect, ink::GOLD2);
+        column
+            .interact(
+                rect,
+                column.id().with(("sees me", plate.actor)),
+                Sense::hover(),
+            )
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, said.clone()));
+    }
     if let Some(mark) = plate.marks.first() {
         let (rect, _) = column.allocate_exact_size(egui::Vec2::splat(MARK * scale), Sense::hover());
         if let Some(mark) = mark {
@@ -424,8 +502,8 @@ fn label(
     match (npc, owner) {
         (Some(npc), _) => {
             let def = npc.def.get(content);
-            def.wears_nameplate()
-                .then(|| PlateLabel::npc(&def.name, matches!(attitude, Some(Attitude::Hostile))))
+            def.nameplate()
+                .map(|_| PlateLabel::npc(&def.name, matches!(attitude, Some(Attitude::Hostile))))
         }
         (None, Some(_)) => {
             let party = &messages::of(content).party;

@@ -1,18 +1,26 @@
 pub mod aspect;
-pub mod boost;
 pub mod effects;
 pub mod query;
+pub mod status_type;
+pub mod traits;
 pub mod widget;
 
 pub use aspect::{ActiveAspects, AspectSource, CarriedStatus, CarriedStatuses, StatusBeat};
-pub use boost::{Boosts, HeldBoost};
-pub use effects::{ApplyStatus, Boost, RemoveStatus, boosts_of};
+pub use effects::{
+    ApplyStatus, BanActs, Boost, Conceal, Empower, Exempt, Perceive, RemoveStatus, Resist, Ward,
+    boosts_of,
+};
+pub use status_type::{StatusTypeDef, StatusTypeId};
+pub use traits::{Attempt, Ban, ConditionId, Exemption, HeldTrait, Share, Trait, Traits};
+
+use std::borrow::Cow;
 
 use crate::core::script::RunnerSpec;
 use crate::core::script::Vocabulary;
 use bevy_app::App;
+use bevy_ecs::entity::{EntityMapper, MapEntities};
 use bevy_ecs::prelude::*;
-use schemars::JsonSchema;
+use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 use strum::{IntoStaticStr, VariantArray};
 
@@ -27,12 +35,15 @@ use crate::core::time::{UnixMillis, WallClock};
 use crate::core::units::Seconds;
 use crate::core::vfx::{SiteKind, VfxPlay, check_play, check_played};
 use crate::systems::messages::messages;
+use crate::systems::notification::pop::{PopShader, PopSubject};
+use crate::systems::notification::{self};
+use crate::systems::npc;
 
 pub type StatusEffectId = ContentId<StatusEffectDef>;
 
 pub fn register(app: &mut App) {
     use bevy_replication::AppReplicationExt;
-    app.replicate::<Statuses>().replicate_private::<Boosts>();
+    app.replicate::<Statuses>().replicate_private::<Traits>();
 }
 
 /// Refuses the stage of a status effect's vfx that an actor or an object, whoever carries the
@@ -66,6 +77,10 @@ pub struct StatusEffectDef {
     pub name: String,
     pub icon: ImageRef,
     pub category: StatusCategory,
+    /// What kinds of status this is: what its tooltip shows, and what a cure, a count or a ward
+    /// can single out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub types: Vec<StatusTypeId>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
     #[serde(default, skip_serializing_if = "Phased::is_empty")]
@@ -122,6 +137,7 @@ pub enum StatusModule {
 /// The statuses a thing carries, one per effect: applying one it has refreshes its power and
 /// clock.
 #[derive(Component, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[component(map_entities)]
 pub struct Statuses(pub Vec<StatusInstance>);
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -131,6 +147,102 @@ pub struct StatusInstance {
     pub since: UnixMillis,
     /// `None` holds until removed.
     pub until: Option<UnixMillis>,
+    /// Who put it there, for as long as both share a world: who its damage is credited to, and
+    /// who `status_source` answers. Not saved, and not carried to another area.
+    pub by: Option<Entity>,
+}
+
+impl MapEntities for Statuses {
+    fn map_entities<E: EntityMapper>(&mut self, mapper: &mut E) {
+        for status in &mut self.0 {
+            status.by = status
+                .by
+                .map(|by| mapper.get_mapped(by))
+                .filter(|by| *by != Entity::PLACEHOLDER);
+        }
+    }
+}
+
+/// Which statuses are meant: one effect, those of any of some types, those of a category. A part
+/// left out lets every status pass.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StatusFilter {
+    pub effect: Option<StatusEffectId>,
+    pub types: Vec<StatusTypeId>,
+    pub category: Option<StatusCategory>,
+}
+
+/// The file form leaves out the parts that let every status pass; the wire form always carries
+/// all three, as a binary format cannot tell an omitted field from a missing one.
+#[derive(JsonSchema, Serialize, Deserialize)]
+struct StatusFilterRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    effect: Option<StatusEffectId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    types: Vec<StatusTypeId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    category: Option<StatusCategory>,
+}
+
+impl Serialize for StatusFilter {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            return StatusFilterRow {
+                effect: self.effect,
+                types: self.types.clone(),
+                category: self.category,
+            }
+            .serialize(serializer);
+        }
+        (self.effect, &self.types, self.category).serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for StatusFilter {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<StatusFilter, D::Error> {
+        let (effect, types, category) = if deserializer.is_human_readable() {
+            let row = StatusFilterRow::deserialize(deserializer)?;
+            (row.effect, row.types, row.category)
+        } else {
+            Deserialize::deserialize(deserializer)?
+        };
+        Ok(StatusFilter {
+            effect,
+            types,
+            category,
+        })
+    }
+}
+
+impl JsonSchema for StatusFilter {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("StatusFilter")
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        StatusFilterRow::json_schema(generator)
+    }
+
+    fn inline_schema() -> bool {
+        true
+    }
+}
+
+impl StatusFilter {
+    pub fn of(effect: StatusEffectId) -> StatusFilter {
+        StatusFilter {
+            effect: Some(effect),
+            ..StatusFilter::default()
+        }
+    }
+
+    /// Whether `effect` is one of the statuses meant.
+    pub fn passes(&self, content: &Content, effect: StatusEffectId) -> bool {
+        let def = effect.get(content);
+        self.effect.is_none_or(|wanted| wanted == effect)
+            && (self.types.is_empty() || self.types.iter().any(|kind| def.types.contains(kind)))
+            && self.category.is_none_or(|wanted| wanted == def.category)
+    }
 }
 
 impl Statuses {
@@ -142,31 +254,65 @@ impl Statuses {
         self.get(effect).is_some()
     }
 
-    /// How many statuses of a category it holds, or of any when none is named.
-    pub fn count(&self, content: &Content, category: Option<StatusCategory>) -> usize {
+    /// The statuses as they arrive in another world, where nobody who put one on stands.
+    pub fn carried_away(&self) -> Statuses {
+        Statuses(
+            self.0
+                .iter()
+                .map(|status| StatusInstance {
+                    by: None,
+                    ..*status
+                })
+                .collect(),
+        )
+    }
+
+    /// How many of the statuses `filter` means it holds.
+    pub fn count(&self, content: &Content, filter: &StatusFilter) -> usize {
         self.0
             .iter()
-            .filter(|status| status.in_category(content, category))
+            .filter(|status| filter.passes(content, status.effect))
             .count()
     }
 }
 
-impl StatusInstance {
-    /// Whether the status falls under a category; every status falls under none named.
-    pub fn in_category(&self, content: &Content, category: Option<StatusCategory>) -> bool {
-        category.is_none_or(|wanted| self.effect.get(content).category == wanted)
-    }
+/// What came of putting a status on someone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Applied {
+    Took,
+    /// A ward the actor holds refused it: the aspect that holds the ward.
+    Warded(AspectSource),
+    /// There was nobody there to carry it.
+    Nobody,
 }
 
+/// Puts a status on `actor` that nobody is to answer for.
 pub fn apply(
     world: &mut World,
     actor: Entity,
     effect: StatusEffectId,
     power: f32,
     lasts: Option<Seconds>,
-) {
-    if world.get_entity(actor).is_err() {
-        return;
+) -> Applied {
+    apply_by(world, actor, None, effect, power, lasts)
+}
+
+/// Puts a status on `actor` as `by`'s doing, unless a ward `actor` holds refuses it.
+pub fn apply_by(
+    world: &mut World,
+    actor: Entity,
+    by: Option<Entity>,
+    effect: StatusEffectId,
+    power: f32,
+    lasts: Option<Seconds>,
+) -> Applied {
+    if world.get::<Statuses>(actor).is_none() {
+        return Applied::Nobody;
+    }
+    if let Some(ward) = traits::warding(world, actor, effect) {
+        let kept_off = PopSubject::Warded(effect);
+        notification::pop_about(world, actor, "", PopShader::StatusPop, kept_off);
+        return Applied::Warded(ward);
     }
     let now = world.resource::<WallClock>().now;
     let fresh = StatusInstance {
@@ -174,6 +320,7 @@ pub fn apply(
         power,
         since: now,
         until: lasts.map(|lasts| now.after(lasts)),
+        by,
     };
     if let Some(mut statuses) = world.get_mut::<Statuses>(actor) {
         match statuses.0.iter_mut().find(|held| held.effect == effect) {
@@ -181,6 +328,12 @@ pub fn apply(
             None => statuses.0.push(fresh),
         }
     }
+    if let Some(by) = by.filter(|by| *by != actor)
+        && effect.get(world.resource::<Content>()).category == StatusCategory::Debuff
+    {
+        npc::attacked(world, actor, by);
+    }
+    Applied::Took
 }
 
 pub fn remove(world: &mut World, actor: Entity, effect: StatusEffectId) -> bool {
@@ -194,20 +347,41 @@ pub fn remove(world: &mut World, actor: Entity, effect: StatusEffectId) -> bool 
     true
 }
 
-/// Takes every status of a category off, or every status at all; how many went.
-pub fn cleanse(world: &mut World, actor: Entity, category: Option<StatusCategory>) -> usize {
+/// Takes the statuses `filter` means off, as many as `most` when it is given, those soonest to
+/// end first; how many went.
+pub fn cleanse(
+    world: &mut World,
+    actor: Entity,
+    filter: &StatusFilter,
+    most: Option<usize>,
+) -> usize {
     let content = world.resource::<Content>().clone();
-    let Some(mut statuses) = world.get_mut::<Statuses>(actor) else {
+    let Some(statuses) = world.get::<Statuses>(actor) else {
         return 0;
     };
-    let before = statuses.0.len();
-    if before == 0 {
+    let mut meant: Vec<StatusInstance> = statuses
+        .0
+        .iter()
+        .filter(|held| filter.passes(&content, held.effect))
+        .copied()
+        .collect();
+    meant.sort_by_key(|held| held.until.unwrap_or(UnixMillis(u64::MAX)));
+    meant.truncate(most.unwrap_or(usize::MAX));
+    if meant.is_empty() {
         return 0;
     }
-    statuses
-        .0
-        .retain(|held| !held.in_category(&content, category));
-    before - statuses.0.len()
+    if let Some(mut statuses) = world.get_mut::<Statuses>(actor) {
+        statuses
+            .0
+            .retain(|held| meant.iter().all(|gone| gone.effect != held.effect));
+    }
+    meant.len()
+}
+
+/// Who put the status `effect` on `actor`, while it holds and they share its world.
+pub fn source(world: &World, actor: Entity, effect: StatusEffectId) -> Option<Entity> {
+    let by = world.get::<Statuses>(actor)?.get(effect)?.by?;
+    world.get_entity(by).is_ok().then_some(by)
 }
 
 pub fn has(world: &World, actor: Entity, effect: StatusEffectId) -> bool {
@@ -284,6 +458,7 @@ impl ContentFile for StatusEffectDef {
             name: near.name(),
             icon: near.image()?,
             category: StatusCategory::Buff,
+            types: Vec::new(),
             description: String::new(),
             vfx: Phased::default(),
             sfx: Phased::default(),
@@ -347,6 +522,19 @@ messages! {
         named(category: Text, name: Text),
         /// How long a status lasts that lasts until something removes it.
         until_removed,
+        /// Who put a status on its carrier, `{who}`, as its tooltip says it.
+        from(who: Text),
+        /// How many more statuses someone carries than their plate lists, `{count}`.
+        more(count: Number),
+        /// What is said of a status, `{name}`, that a ward has just kept off someone.
+        kept_off(name: Text),
+        /// What a card says of a cure for the statuses of one kind, `{kind}`: a status type, or
+        /// those that help or those that hinder.
+        cures(kind: Text),
+        /// What a card says of a cure for one status, `{status}`.
+        cures_status(status: Text),
+        /// What a card says of a cure for every status.
+        cures_all,
     }
 }
 
@@ -364,6 +552,9 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
         .binder(|loading, content, bind| bind.bind_table::<StatusEffectDef>(loading, content))
         .event::<aspect::Activated>("activated")
         .event::<aspect::Deactivated>("deactivated")
-        .event::<aspect::Interval>("interval");
+        .event::<aspect::Interval>("interval")
+        .event::<aspect::Struck>("struck")
+        .event::<aspect::Dealt>("dealt")
+        .event::<aspect::Cast>("cast");
     effects::scripting(vocabulary);
 }
