@@ -48,6 +48,7 @@ pub mod roster;
 pub mod save;
 pub mod screen;
 pub mod settings;
+pub mod shield;
 pub mod shop;
 pub mod skill;
 pub mod sleep;
@@ -120,6 +121,7 @@ pub fn protocol(app: &mut App) {
     dialogue::register(app);
     stat::register(app);
     status::register(app);
+    shield::register(app);
     equipment::register(app);
     history::register(app);
     save::notice::register(app);
@@ -170,6 +172,7 @@ pub fn plug_ins(world: &mut World) {
     chat::source(world, chat::area_channel());
     chat::source(world, party::chat_channel());
     stat::source(world, status::traits::boosts);
+    stat::source(world, shield::source);
     stat::source(world, class::level_stats);
     attention::badge_source(world, dialogue::talking);
     attention::mark_source(world, interact::marks);
@@ -280,6 +283,7 @@ pub struct GameSettings {
     pub resistance: combat::ResistanceSettings,
     pub armor: combat::ArmorSettings,
     pub damage_notification_styles: notification::pop::DamageNotificationStyles,
+    pub vital_bars: stat::bars::VitalBarStyles,
     pub slots: SlotCounts,
     pub drops: DroppedItems,
     /// The colour behind the picture on an item's card, by the item's type.
@@ -616,6 +620,7 @@ fn tick_planners() -> Tick {
     tick.add((
         mount::UnseatFallen::default(),
         stat::SettleVitals::default(),
+        shield::SettleShields::default(),
         actor::SettleActions::default(),
         attention::MarkAttention::default(),
         quest::AnnounceQuests::default(),
@@ -876,6 +881,8 @@ pub fn tables() -> ContentRegistry {
         .fixture::<stat::VitalVfx>()
         .fixture::<combat::DefeatVfx>()
         .fixture::<combat::VerdictVfx>()
+        .fixture::<shield::ShieldVfx>()
+        .fixture::<shield::ShieldSound>()
         .fixture::<class::LevelVfx>()
         .fixture::<notification::pop::PopShader>()
         .fixture::<skill::aim::AimVfx>()
@@ -976,6 +983,8 @@ pub fn tables() -> ContentRegistry {
         .hook(LoadStep::Across, attention::check_icons)
         .hook(LoadStep::Across, stat::check_vfx)
         .hook(LoadStep::Across, combat::check_vfx)
+        .hook(LoadStep::Across, shield::check_vfx)
+        .hook(LoadStep::Across, shield::check_all)
         .hook(LoadStep::Across, status::check_vfx)
         .hook(LoadStep::Across, actor::model::check_vfx)
         .hook(LoadStep::Across, skill::aim::check_vfx)
@@ -1017,6 +1026,7 @@ fn check_settings(loading: &mut Loading) {
     settings
         .damage_notification_styles
         .check("/damage_notification_styles", &mut check);
+    settings.vital_bars.check("/vital_bars", &mut check);
     for (field, slots) in [
         ("bag", settings.slots.bag),
         ("hotbar", settings.slots.hotbar),
@@ -1393,6 +1403,7 @@ fn install_vocabulary() {
         notification::scripting(vocabulary);
         market::effect::scripting(vocabulary);
         combat::scripting(vocabulary);
+        shield::effects::scripting(vocabulary);
         actor::scripting(vocabulary);
         area_instance::scripting(vocabulary);
         stat::scripting(vocabulary);

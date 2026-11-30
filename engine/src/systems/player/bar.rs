@@ -1,19 +1,21 @@
 use bevy::prelude::*;
-use ui::egui::{self, Align, Align2, Id, Order, Pos2, Rect, Sense, Ui, UiBuilder, Vec2};
+use ui::egui::emath::GuiRounding;
+use ui::egui::{self, Align, Align2, Color32, Id, Order, Pos2, Rect, Sense, Ui, UiBuilder, Vec2};
 use ui::face::{Face, TextRole};
 use ui::glyph::{self, Halo};
-use ui::{controls, globe, ink, paint, slip};
+use ui::vitals::{self, Gilding, Held, Shown};
+use ui::{controls, ink, paint, slip};
 
 use crate::core::content::Content;
 use crate::core::gui::{self, Tier};
-use crate::core::stage::globe::{self as lit_globe, Globe};
+use crate::systems::GameSettings;
 use crate::systems::dialogue::stage;
 use crate::systems::hud::menu::{self, MenuTabName};
 use crate::systems::hud::{self, HudWidget};
 use crate::systems::player::PlayerMessages;
 use crate::systems::player::session;
-use crate::systems::settings::UserSettings;
 use crate::systems::skill::bar::{self, BarSlots};
+use crate::systems::stat::bars::{self, VitalBarColors};
 use crate::systems::stat::{self, Vital};
 use crate::systems::{class, messages, status};
 
@@ -25,7 +27,7 @@ impl HudWidget for PlayerBarWidget {
     fn fallback(&self, world: &World, screen: Rect) -> Pos2 {
         let mana = character_sheet(world).is_some_and(|sheet| sheet.mana.is_some());
         let size = Layout::of(Pos2::ZERO, BarSlots::resting_size(), mana)
-            .whole
+            .paper
             .size();
         Pos2::new(
             screen.center().x - size.x / 2.0,
@@ -43,7 +45,7 @@ impl HudWidget for PlayerBarWidget {
         let sheet = current_sheet(world, now)?;
         let slots = BarSlots::shown(world, ui.ctx());
         let layout = Layout::of(ui.cursor().min, slots.size(), sheet.mana.is_some());
-        ui.allocate_rect(layout.whole, Sense::hover());
+        ui.allocate_rect(layout.paper, Sense::hover());
         slip::paint(ui.painter(), layout.paper);
         if let Some(experience) = &sheet.experience {
             experience_row(ui, world, layout.experience, experience);
@@ -51,11 +53,8 @@ impl HudWidget for PlayerBarWidget {
         ui.scope_builder(UiBuilder::new().max_rect(layout.slots), |ui| {
             slots.show(ui, world);
         });
-        bar::reshape_grip(ui, world, layout.held);
-        vital_globe(ui, world, layout.health, Vital::Health, sheet.health, now);
-        if let (Some(at), Some(mana)) = (layout.mana, sheet.mana) {
-            vital_globe(ui, world, at, Vital::Mana, mana, now);
-        }
+        bar::reshape_grip(ui, world, layout.paper);
+        vitals(ui, world, layout.vitals, &sheet);
         let outside = RowOutside::of(ui.ctx(), &layout);
         if let Some(gain) = sheet.gain {
             let content = world.resource::<Content>().clone();
@@ -80,15 +79,22 @@ impl HudWidget for PlayerBarWidget {
 }
 
 const BOTTOM: f32 = 8.0;
-const GLOBE_OVER_PAPER: f32 = 14.0;
-const BESIDE_GLOBE: f32 = 6.0;
 const PADDING: Vec2 = Vec2::new(12.0, 6.0);
 const EXPERIENCE_ROW: f32 = 12.0;
 const EXPERIENCE_BAR: f32 = 7.0;
 const ROW_GAP: f32 = 4.0;
 const LABEL_GAP: f32 = 8.0;
 const TENTHS: u32 = 10;
-const LOW_HEALTH: f32 = 0.25;
+/// How tall the bars of health and mana stand under the slots, and the black outline round them
+/// and between them.
+const HEALTH_BAR: f32 = 19.0;
+const MANA_BAR: f32 = 15.0;
+const OUTLINE: f32 = 1.0;
+/// How large the figures on the bars of health and mana are lettered.
+const HEALTH_FIGURES: f32 = 15.0;
+const MANA_FIGURES: f32 = 13.0;
+/// The gap between a bar's figures and the shield after them.
+const SHIELD_GAP: f32 = 6.0;
 const OUTSIDE_GAP: f32 = 7.0;
 const OUTSIDE_ROW: f32 = 28.0;
 // Kept clear for the points button whether or not it is there, so the status effects never
@@ -97,48 +103,30 @@ const POINTS_ROOM: f32 = 170.0;
 const GAIN_SECONDS: f64 = 1.8;
 const GAIN_RISE: f32 = 14.0;
 
-/// Where the bar's parts lie: the globe of health to the left of the paper, the globe of mana,
-/// for a character that has any, to its right, and what the paper holds between them. The globes
-/// stand beside the paper's lowest row of slots.
+/// Where the bar's parts lie on its paper: the experience row over the skill slots, and under
+/// them the well of the character's vitals, its health and, for a character that has any, its
+/// mana, as wide as the slots.
 struct Layout {
-    whole: Rect,
-    health: Pos2,
-    mana: Option<Pos2>,
     paper: Rect,
-    /// The paper as far as what it holds reaches: under a globe to its right it runs on.
-    held: Rect,
     experience: Rect,
     slots: Rect,
+    vitals: Rect,
 }
 
 impl Layout {
     fn of(origin: Pos2, slots: Vec2, mana: bool) -> Layout {
-        let one_row = 2.0 * PADDING.y + EXPERIENCE_ROW + ROW_GAP + controls::SLOT;
-        let below = ((globe::SIZE - one_row) / 2.0).max(0.0);
-        let rise = (below - (slots.y - controls::SLOT)).max(0.0);
-        let paper_at = origin + Vec2::new(globe::SIZE - GLOBE_OVER_PAPER, rise);
-        let held_at = paper_at + Vec2::new(GLOBE_OVER_PAPER + BESIDE_GLOBE, PADDING.y);
-        let experience = Rect::from_min_size(held_at, Vec2::new(slots.x, EXPERIENCE_ROW));
-        let slots = Rect::from_min_size(held_at + Vec2::new(0.0, EXPERIENCE_ROW + ROW_GAP), slots);
-        let held = Rect::from_min_max(paper_at, slots.max + PADDING);
-        let middle = held.max.y - one_row / 2.0;
-        let health = Pos2::new(origin.x + globe::SIZE / 2.0, middle);
-        let mana = mana.then(|| Pos2::new(slots.max.x + BESIDE_GLOBE + globe::SIZE / 2.0, middle));
-        let paper = match mana {
-            Some(mana) => held.with_max_x(mana.x - globe::SIZE / 2.0 + GLOBE_OVER_PAPER),
-            None => held,
-        };
-        let seat = |at: Pos2| Rect::from_center_size(at, Vec2::splat(globe::SIZE));
+        let experience = Rect::from_min_size(origin + PADDING, Vec2::new(slots.x, EXPERIENCE_ROW));
+        let slots = Rect::from_min_size(experience.left_bottom() + Vec2::new(0.0, ROW_GAP), slots);
+        let bars = HEALTH_BAR + if mana { OUTLINE + MANA_BAR } else { 0.0 };
+        let vitals = Rect::from_min_size(
+            slots.left_bottom() + Vec2::new(0.0, ROW_GAP),
+            Vec2::new(slots.width(), bars + 2.0 * OUTLINE),
+        );
         Layout {
-            whole: mana
-                .map_or(paper, |mana| paper.union(seat(mana)))
-                .union(seat(health)),
-            health,
-            mana,
-            paper,
-            held,
+            paper: Rect::from_min_max(origin, vitals.max + PADDING),
             experience,
             slots,
+            vitals,
         }
     }
 }
@@ -153,7 +141,7 @@ struct RowOutside {
 
 impl RowOutside {
     fn of(gui: &egui::Context, layout: &Layout) -> RowOutside {
-        let (left, right) = (layout.slots.min.x, layout.held.max.x);
+        let (left, right) = (layout.slots.min.x, layout.paper.max.x);
         let over = layout.paper.min.y - OUTSIDE_GAP;
         if over - OUTSIDE_ROW >= gui.content_rect().top() {
             RowOutside {
@@ -169,7 +157,7 @@ impl RowOutside {
                 right,
                 stands_on: layout.paper.max.y + OUTSIDE_GAP,
                 side: Align::Min,
-                notice_foot: layout.whole.min.y,
+                notice_foot: layout.paper.min.y,
             }
         }
     }
@@ -197,6 +185,7 @@ struct LastSheet(Option<CharacterSheet>);
 #[derive(Clone)]
 struct CharacterSheet {
     who: Entity,
+    /// Its health, and the shield it holds over it.
     health: Held,
     /// None for a character that has no mana to its name.
     mana: Option<Held>,
@@ -204,22 +193,6 @@ struct CharacterSheet {
     experience: Option<Experience>,
     points: u32,
     gain: Option<Gain>,
-}
-
-/// How much of a vital a character holds, and how much it holds at most.
-#[derive(Clone, Copy)]
-struct Held {
-    now: f32,
-    most: f32,
-}
-
-impl Held {
-    fn of(world: &World, who: Entity, vital: Vital) -> Held {
-        Held {
-            now: stat::current(world, who, vital),
-            most: stat::most(world, who, vital),
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -276,8 +249,8 @@ fn character_sheet(world: &World) -> Option<CharacterSheet> {
     });
     Some(CharacterSheet {
         who: me,
-        health: Held::of(world, me, Vital::Health),
-        mana: Some(Held::of(world, me, Vital::Mana)).filter(|mana| mana.most > 0.0),
+        health: bars::held(world, me, Vital::Health),
+        mana: Some(bars::held(world, me, Vital::Mana)).filter(|mana| mana.most > 0.0),
         xp,
         experience,
         points: class::points_to_spend(world, me).0,
@@ -285,51 +258,104 @@ fn character_sheet(world: &World) -> Option<CharacterSheet> {
     })
 }
 
-/// The globe of one of the character's vitals, as full as the character is of it. It says how
-/// much it holds in numbers under the pointer, or always when the player's settings ask for it.
-fn vital_globe(ui: &mut Ui, world: &mut World, center: Pos2, vital: Vital, held: Held, now: f64) {
-    let full = if held.most > 0.0 {
-        (held.now / held.most).clamp(0.0, 1.0)
-    } else {
-        0.0
+/// The character's vitals in a black outline: its health bar, and its mana bar under it.
+fn vitals(ui: &mut Ui, world: &World, well: Rect, sheet: &CharacterSheet) {
+    let content = world.resource::<Content>();
+    let colors = &content.built::<GameSettings>().vital_bars.own;
+    let words = &messages::of(content).player;
+    let gilding = Gilding::at(ui.painter(), 1.0);
+    let inner = vitals::outlined(ui.painter(), well, &gilding);
+    let Some(mana) = sheet.mana else {
+        vital_bar(ui, inner, Vital::Health, sheet.health, colors, words);
+        return;
     };
-    let content = world.resource::<Content>().clone();
-    let words = &messages::of(&content).player;
-    let (name, liquid, warns) = match vital {
-        Vital::Health => (words.health(), ink::WAX, full > 0.0 && full < LOW_HEALTH),
-        Vital::Mana => (words.mana(), ink::AZURE, false),
+    let tall = HEALTH_BAR.round_to_pixels(ui.ctx().pixels_per_point());
+    let health = Rect::from_min_size(inner.min, Vec2::new(inner.width(), tall));
+    vital_bar(ui, health, Vital::Health, sheet.health, colors, words);
+    let rect = Rect::from_min_max(
+        Pos2::new(inner.min.x, health.max.y + gilding.line),
+        inner.max,
+    );
+    vital_bar(ui, rect, Vital::Mana, mana, colors, words);
+}
+
+/// The bar of one of the character's vitals, as full as the character is of it, with the
+/// shield it holds after it, and its figures across it.
+fn vital_bar(
+    ui: &mut Ui,
+    rect: Rect,
+    vital: Vital,
+    held: Held,
+    colors: &VitalBarColors,
+    words: &PlayerMessages,
+) {
+    let (name, size) = match vital {
+        Vital::Health => (words.health(), HEALTH_FIGURES),
+        Vital::Mana => (words.mana(), MANA_FIGURES),
     };
-    let (now_held, most_held) = (held.now.max(0.0).ceil(), held.most.round());
-    let amount = words.vital_figures(now_held, most_held);
-    let rect = Rect::from_center_size(center, Vec2::splat(globe::SIZE));
+    let (now, most) = (held.now.ceil(), held.most.round());
+    let shield = (held.shield > 0.0).then(|| stat::whole(held.shield));
     let response = ui.interact(
         rect,
         ui.id().with(("vital", vital.is_health())),
         Sense::hover(),
     );
-    let said = words.vital_amount(name, now_held, most_held);
+    let said = match shield {
+        Some(shield) => words.vital_amount_shielded(name, now, most, shield),
+        None => words.vital_amount(name, now, most),
+    };
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, said.clone()));
     let painter = ui.painter();
-    globe::socket(painter, center);
-    let lit = lit_globe::show(
-        world,
+    let shown = Shown::ease(ui.ctx(), response.id, held);
+    vitals::paint(painter, rect, &shown, &colors.look(vital), None);
+    let font = Face::BookBold.id(size);
+    let halo = Halo {
+        color: Color32::from_black_alpha(220),
+        width: 1.5,
+    };
+    let figures = words.vital_figures(now, most);
+    let Some(shield) = shield.map(|shield| words.vital_shield(shield)) else {
+        let middle = rect.center();
+        glyph::haloed(
+            painter,
+            middle,
+            Align2::CENTER_CENTER,
+            &figures,
+            font,
+            ink::LIGHT,
+            halo,
+        );
+        return;
+    };
+    let width = |text: &str| {
+        painter
+            .layout_no_wrap(text.to_owned(), font.clone(), ink::LIGHT)
+            .size()
+            .x
+    };
+    let (figures_width, shield_width) = (width(&figures), width(&shield));
+    let left = rect.center().x - (figures_width + SHIELD_GAP + shield_width) / 2.0;
+    let y = rect.center().y;
+    let font_again = font.clone();
+    glyph::haloed(
         painter,
-        &Globe {
-            key: response.id,
-            center,
-            radius: globe::GLASS,
-            full,
-            liquid,
-        },
+        Pos2::new(left, y),
+        Align2::LEFT_CENTER,
+        &figures,
+        font,
+        ink::LIGHT,
+        halo,
     );
-    if !lit {
-        globe::flat(painter, center, full, liquid);
-    }
-    globe::rim(painter, center, warns, now);
-    if response.hovered() || world.resource::<UserSettings>().globe_amounts_shown() {
-        globe::amount(painter, center, &amount);
-    }
-    hud::tooltip(&response, world, name, &[], None);
+    let after = Pos2::new(left + figures_width + SHIELD_GAP, y);
+    glyph::haloed(
+        painter,
+        after,
+        Align2::LEFT_CENTER,
+        &shield,
+        font_again,
+        colors.shield_figures(),
+        halo,
+    );
 }
 
 fn experience_row(ui: &mut Ui, world: &World, row: Rect, experience: &Experience) {

@@ -35,6 +35,7 @@
   "stat": {
     "health": "Health",
     "max_health": "Max Health",
+    "shield": "Shield",
     "mana": "Mana",
     "max_mana": "Max Mana",
     "damage": "Damage",
@@ -458,6 +459,7 @@
     "you_left": "You left the party",
     "title": "Party",
     "health_percent": "health {percent, number}%",
+    "health_and_shield": "{health}, shield {shield, number}",
     "away_leaves": "Away · leaves the party in {time}",
     "away_stays": "Away",
     "leader_named": "{name}, leader",
@@ -1033,8 +1035,6 @@
     "snapping": "UI snapping",
     "show_fps": "Show FPS",
     "show_time_of_day": "Show the time of day",
-    "globe_amounts": "Show health and mana in numbers",
-    "globe_amounts_hint": "A globe under the pointer says how much it holds either way",
     "quick_cast": "Quick cast skills",
     "quick_cast_hint": "A skill is cast the moment it is used, at what the pointer rests on",
     "confirm_crafts": "Confirm crafts that may fail",
@@ -1258,7 +1258,8 @@
     "trade_walks": "Trade · walks within {reach, number} m first",
     "add_friend": "Add friend",
     "block": "Block",
-    "name_and_level": "{name} · level {level, number}"
+    "name_and_level": "{name} · level {level, number}",
+    "plate_level": "{level, number}"
   },
   "player": {
     "unnamed": "player {id, number}",
@@ -1277,7 +1278,9 @@
     "open_card": "open the card",
     "stats": "Stats",
     "equipment": "Equipment",
-    "vital_figures": "{now, number}/{most, number}"
+    "vital_figures": "{now, number}/{most, number}",
+    "vital_shield": "+{shield, number}",
+    "vital_amount_shielded": "{name} {now, number}/{most, number}, shield {shield, number}"
   },
   "combat": {
     "immune": "Immune",
@@ -1312,7 +1315,18 @@
     "might": "{direction, select, down {−} other {+}}{share, number, percent} damage dealt",
     "might_of": "{direction, select, down {−} other {+}}{share, number, percent} {damage} damage dealt",
     "might_with": "{direction, select, down {−} other {+}}{share, number, percent} damage dealt by {kind} skills",
-    "might_of_with": "{direction, select, down {−} other {+}}{share, number, percent} {damage} damage dealt by {kind} skills"
+    "might_of_with": "{direction, select, down {−} other {+}}{share, number, percent} {damage} damage dealt by {kind} skills",
+    "might_to_shields": "{direction, select, down {−} other {+}}{share, number, percent} damage to shields",
+    "shield_before_health": "A shield takes blows before your health does.",
+    "shield_order": "The shield that ends soonest is spent first.",
+    "shield_held": "{source} · {left, number} · {time}",
+    "shield_of": "Shield of {amount, number}",
+    "shield_some": "Holds a shield",
+    "shield_left": "{left, number} left",
+    "harder_on_shields": "{share, number, percent} harder on shields",
+    "strips_shields": "Strips {share, number, percent} of shields",
+    "strips_shield_points": "Strips {amount, number} points of shields",
+    "shield_gain": "Shields gained are {share, number, percent} {direction, select, down {weaker} other {stronger}}"
   },
   "control": {
     "warded": "Immune to {status}",

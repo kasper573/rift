@@ -296,6 +296,7 @@ impl ContentFile for NpcDef {
     }
 
     fn check(&self, check: &mut RowCheck) {
+        self.stats.check_base("/stats", check);
         let mut seen = std::collections::BTreeSet::new();
         for (index, known) in self.skills.iter().enumerate() {
             if !seen.insert(known.skill) {
@@ -364,9 +365,22 @@ pub enum NpcModule {
     Absence(Absence),
 }
 
-#[derive(JsonSchema, Clone, Copy, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct Nameplate {
     pub shown: NameplateShown,
+    /// What of the plate the npc leaves out, beside its name, which a plate always shows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hides: Vec<PlatePart>,
+}
+
+/// A part of an actor's plate besides its name.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlatePart {
+    Level,
+    /// Its health, and the shield laid over it.
+    Health,
+    Mana,
 }
 
 /// When an npc's nameplate shows.
@@ -386,8 +400,13 @@ pub struct Voice {
 impl NpcDef {
     /// When the npc's nameplate shows, if it wears one.
     pub fn nameplate(&self) -> Option<NameplateShown> {
+        self.plate().map(|plate| plate.shown)
+    }
+
+    /// The nameplate the npc wears, if it wears one.
+    pub fn plate(&self) -> Option<&Nameplate> {
         self.modules.iter().find_map(|module| match module {
-            NpcModule::Nameplate(plate) => Some(plate.shown),
+            NpcModule::Nameplate(plate) => Some(plate),
             _ => None,
         })
     }

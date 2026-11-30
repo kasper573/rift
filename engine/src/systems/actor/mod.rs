@@ -381,6 +381,8 @@ messages! {
         block,
         /// The heading over the options on a player: their name `{name}` and level `{level}`.
         name_and_level(level: Number, name: Text),
+        /// The level `{level}` in the box beside the bars of an actor's plate.
+        plate_level(level: Number),
     }
 }
 

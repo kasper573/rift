@@ -21,7 +21,8 @@ use serde::{Deserialize, Serialize};
 use snapshot::{CharacterSnapshot, JoinAs, JoinOrigin, KeptAside, SavedCharacter};
 
 use crate::core::content::{
-    Content, ContentFile, ContentId, FolderReader, ModuleRule, ModuleSet, Nearby, Unreadable,
+    Content, ContentFile, ContentId, FolderReader, ModuleRule, ModuleSet, Nearby, RowCheck,
+    Unreadable,
 };
 use crate::core::math::{Offset, Pos, Rect, Rng};
 use crate::core::script::{EventKind, GlobalPlayerId, PlayerHost, Vocabulary};
@@ -222,6 +223,10 @@ impl ContentFile for CharacterDef {
             stats: Stats::default(),
             modules: Vec::new(),
         })
+    }
+
+    fn check(&self, check: &mut RowCheck) {
+        self.stats.check_base("/stats", check);
     }
 }
 
@@ -847,14 +852,19 @@ messages! {
     pub struct PlayerMessages {
         /// The name a player gets when their sign-in carries none, `{id}` being their connection's number.
         unnamed(id: Number),
-        /// What the globe of the player's health is called.
+        /// What the bar of the player's health is called.
         health,
-        /// What the globe of the player's mana is called.
+        /// What the bar of the player's mana is called.
         mana,
-        /// How a screen reader says a globe `{name}` holds `{amount}`.
+        /// How a screen reader says a bar `{name}` holds `{now}` of `{most}`.
         vital_amount(name: Text, now: Number, most: Number),
-        /// The figures on a globe, `{now}` held of `{most}`.
+        /// The figures on a bar, `{now}` held of `{most}`.
         vital_figures(now: Number, most: Number),
+        /// The shield the player holds, `{shield}`, on the health bar after its figures.
+        vital_shield(shield: Number),
+        /// What a screen reader says of the health bar while the player holds a shield:
+        /// `{name}`, the health they hold, `{now}`, of `{most}`, and the shield, `{shield}`.
+        vital_amount_shielded(name: Text, now: Number, most: Number, shield: Number),
         /// The player's level `{level}`, on the experience bar.
         level_of(level: Number),
         /// How far the player is toward the next level: `{had}` of `{needed}` experience to level `{next}`.

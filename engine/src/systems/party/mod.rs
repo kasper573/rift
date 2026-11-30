@@ -86,6 +86,9 @@ messages! {
         tracker_hide,
         /// What a member's frame says of their health, `{percent}` the share they hold.
         health_percent(percent: Number),
+        /// What a member's frame says of a member who holds a shield: what it says of their
+        /// health, `{health}`, and the shield they hold, `{shield}`.
+        health_and_shield(health: Text, shield: Number),
         /// What a member's frame says of a member whose player is gone, `{time}` until they leave the party.
         away_leaves(time: Text),
         /// What a member's frame says of a member whose player is gone.

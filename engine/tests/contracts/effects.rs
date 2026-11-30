@@ -4,6 +4,7 @@ use bevy_ecs::prelude::*;
 use bevy_replication::Interest;
 use engine::core::content::Content;
 use engine::core::math::{Offset, Pos};
+use engine::core::script::OwnerRow;
 use engine::core::units::{Meters, Seconds};
 use engine::core::vfx::{VfxDef, VfxInstance, VfxShaderDef, VfxShaderId, VfxSite};
 use engine::systems::actor;
@@ -11,6 +12,7 @@ use engine::systems::actor::stance::HandIndex;
 use engine::systems::area::AreaDef;
 use engine::systems::area::vfx;
 use engine::systems::class::NodeKey;
+use engine::systems::combat::effects::dealt_lines;
 use engine::systems::combat::{self, Attitude};
 use engine::systems::equipment::{self, EquipmentPlace, UnequipRequest};
 use engine::systems::item::{self, Inventory, ItemDef, ItemStack, UseItemRequest};
@@ -25,7 +27,7 @@ use engine::systems::skill::{
 };
 use engine::systems::stat::{self, StatKind};
 use engine::systems::status::{
-    self, Applied, AspectSource, StatusCategory, StatusEffectDef, StatusFilter, Statuses,
+    self, Applied, AspectSource, StatusCategory, StatusEffectDef, StatusFilter, Statuses, traits,
 };
 use engine::systems::visibility::ClientSight;
 use serde_json::{Value, json};
@@ -559,6 +561,63 @@ fn the_loader_refuses_a_trait_a_blow_a_move_and_rules_of_blows_that_cannot_be() 
             Box::new(cast(blow)),
         ),
         (
+            "a shield in a skill that is used",
+            "shield outside a status",
+            Box::new(cast(json!({ "type": "shield", "by": 5.0 }))),
+        ),
+        (
+            "a shield of nothing",
+            "shield of nothing",
+            Box::new(held(json!({ "type": "shield", "by": 0.0 }))),
+        ),
+        (
+            "two shields in one status",
+            "two shields in one status",
+            Box::new(|game: Game| {
+                let nodes = json!({
+                    "began": { "type": "on", "event": "activated", "next": "does" },
+                    "does": { "type": "shield", "by": 5.0, "next": "again" },
+                    "again": { "type": "shield", "by": 5.0 },
+                });
+                game.script("kindling_held", "status_effect", nodes)
+            }),
+        ),
+        (
+            "a boost of the Shield stat",
+            "boost of shield",
+            Box::new(held(
+                json!({ "type": "boost", "stat": "shield", "by": 5.0 }),
+            )),
+        ),
+        (
+            "a shield of an npc's own",
+            "shield among base stats",
+            Box::new(|game: Game| {
+                game.edit("npc", "guard", |guard| {
+                    guard["stats"]["shield"] = json!(5.0)
+                })
+            }),
+        ),
+        (
+            "a strip of more than every shield",
+            "share out of range",
+            Box::new(cast(
+                json!({ "type": "strip_shield", "by": 1.5, "share": true }),
+            )),
+        ),
+        (
+            "shields gained less than none",
+            "share out of range",
+            Box::new(held(json!({ "type": "shield_gain", "by": -1.5 }))),
+        ),
+        (
+            "a blow that lands softer on shields",
+            "weaker on shields",
+            Box::new(cast(
+                json!({ "type": "damage", "by": 5.0, "to_shields": -1.0 }),
+            )),
+        ),
+        (
             "a catalogue without one of the words for blows",
             "missing field",
             Box::new(|game: Game| {
@@ -637,6 +696,137 @@ fn the_loader_refuses_a_trait_a_blow_a_move_and_rules_of_blows_that_cannot_be() 
         let said = report.as_ref().map(ToString::to_string).unwrap_or_default();
         assert_eq!(rules, [rule], "{mistake}: {said}");
     }
+}
+
+#[test]
+fn a_tooltip_and_a_card_say_what_a_shield_and_its_answers_do() {
+    let held = |game: Game, name: &str, node: Value| {
+        let script = format!("{name}_held");
+        game.row("status_effect", name, effect("buff", json!({}), &script))
+            .script(
+                &script,
+                "status_effect",
+                json!({
+                    "began": { "type": "on", "event": "activated", "next": "does" },
+                    "does": node,
+                }),
+            )
+    };
+    let used = |game: Game, name: &str, nodes: Value| {
+        let script = format!("{name}_used");
+        game.row(
+            "skill",
+            name,
+            json!({
+                "name": name,
+                "icon": "icons/status.png",
+                "target": { "type": "spot", "range": 6.0 },
+                "levels": [{ "cost": 1 }],
+                "modules": [{ "type": "script", "script": path("script", &script) }],
+            }),
+        )
+        .script(&script, "skill", nodes)
+    };
+    let crushing = path("damage_type", "crushing");
+    let blow = |more: Value| {
+        let mut blow = json!({
+            "type": "damage",
+            "who": { "type": "skill_targets" },
+            "of": crushing,
+            "by": 5.0,
+        });
+        for (key, value) in more.as_object().expect("fields") {
+            blow[key] = value.clone();
+        }
+        blow
+    };
+    let game = Game::new()
+        .area("yard", &Map::open(9, 9), json!([]))
+        .hero("yard", 4.0, 4.0)
+        .asset("icons/status.png", testkit::png(1, 1))
+        .row(
+            "damage_type",
+            "crushing",
+            json!({ "name": "Crushing", "icon": "icons/status.png", "armor": true }),
+        );
+    let game = held(game, "ironbark", json!({ "type": "shield", "by": 30.0 }));
+    let game = held(
+        game,
+        "warded",
+        json!({ "type": "shield", "by": { "type": "status_power" } }),
+    );
+    let game = held(
+        game,
+        "corroded",
+        json!({ "type": "shield_gain", "by": -0.5 }),
+    );
+    let game = held(
+        game,
+        "sundering",
+        json!({ "type": "empower", "by": 3.0, "to": "shields" }),
+    );
+    let game = used(
+        game,
+        "shatter",
+        json!({
+            "used": { "type": "on", "event": "used", "next": "hit" },
+            "hit": blow(json!({ "to_shields": 10.0 })),
+        }),
+    );
+    let game = used(
+        game,
+        "breaker",
+        json!({
+            "used": { "type": "on", "event": "used", "next": "hit" },
+            "hit": blow(json!({ "next": "strip" })),
+            "strip": {
+                "type": "strip_shield",
+                "who": { "type": "skill_targets" },
+                "by": 0.1,
+                "share": true,
+            },
+        }),
+    );
+    let content = game.load();
+    let status = |name: &str| -> Vec<String> {
+        let row = OwnerRow::of_row(
+            content
+                .by_path::<StatusEffectDef>(&path("status_effect", name))
+                .expect("the status"),
+        );
+        traits::lines(&content, row)
+            .iter()
+            .map(|line| line.plain_words(&content))
+            .collect()
+    };
+    let card = |name: &str| -> Vec<String> {
+        let skill = content
+            .by_path::<SkillDef>(&path("skill", name))
+            .expect("the skill");
+        dealt_lines(&content, OwnerRow::of_row(skill), None)
+    };
+    assert_eq!(
+        status("ironbark"),
+        ["Shield of 30"],
+        "a shield of a stated size"
+    );
+    assert_eq!(
+        status("warded"),
+        ["Holds a shield"],
+        "a shield its script works out as it is put on, named without a number"
+    );
+    assert_eq!(status("corroded"), ["Shields gained are 50% weaker"]);
+    assert_eq!(status("sundering"), ["+300% damage to shields"]);
+    assert_eq!(
+        card("shatter"),
+        ["Deals Crushing damage", "1,000% harder on shields"],
+        "a blow that lands harder on shields"
+    );
+    assert_eq!(
+        card("breaker"),
+        ["Deals Crushing damage", "Strips 10% of shields"],
+        "a strip of a share of every shield"
+    );
 }
 
 fn clinic() -> (Sim, Entity) {

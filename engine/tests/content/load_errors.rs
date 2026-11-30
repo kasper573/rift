@@ -508,6 +508,34 @@ fn a_days_times_begin_in_the_order_of_their_hours_each_under_its_own_name() {
 }
 
 #[test]
+fn a_shield_on_a_bar_passes_through_two_bands_or_more_from_top_to_bottom() {
+    let band = |at: f32| json!({ "at": at, "color": [220, 227, 234] });
+    for (bands, refused) in [
+        (json!([band(0.0), band(0.5), band(1.0)]), None),
+        (json!([band(0.0), band(0.0)]), None),
+        (json!([band(0.0)]), Some("out of range")),
+        (json!([band(0.6), band(0.4)]), Some("out of range")),
+        (json!([band(0.0), band(1.5)]), Some("out of range")),
+    ] {
+        let loaded = game()
+            .edit_settings(|settings| settings["vital_bars"]["allies"]["shield"] = bands.clone())
+            .try_load();
+        let rules: Vec<&str> = loaded
+            .as_ref()
+            .err()
+            .map(|report| {
+                report
+                    .errors
+                    .iter()
+                    .map(|error| error.problem.rule)
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(rules, Vec::from_iter(refused), "bands {bands}");
+    }
+}
+
+#[test]
 fn what_follows_the_sky_or_is_away_by_it_reads_the_sky_alone_by_times_of_day_the_game_names() {
     let night = json!({ "type": "time_share", "time": "Night" });
     let light = |when: Value| {

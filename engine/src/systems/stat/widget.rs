@@ -7,6 +7,7 @@ use ui::{face, ink, sheet};
 use crate::core::content::Content;
 use crate::core::gui;
 use crate::core::text::LineText;
+use crate::core::time;
 use crate::systems::GameSettings;
 use crate::systems::actor::Name;
 use crate::systems::combat::damage_type::{DamageTypeDef, DamageTypeId};
@@ -17,7 +18,7 @@ use crate::systems::stat::{BoostBy, StatKind, StatMessages};
 use crate::systems::status::effects::{BoostsStat, Resists};
 use crate::systems::status::traits::{self, HeldTrait};
 use crate::systems::status::{Share, Trait, Traits};
-use crate::systems::{class, messages, stat};
+use crate::systems::{class, messages, shield, stat};
 
 const ROW_PADDING: f32 = 2.0;
 const ICON: f32 = 14.0;
@@ -142,6 +143,19 @@ fn stat_rows(world: &World, content: &Content, held: &Traits) -> Vec<StatRow> {
                     ])
                     .collect();
                 row.does = Some(ignores);
+            }
+            StatKind::Shield => {
+                let held = shield::widget::shown(world, entity);
+                let drawn = if held > 0.0 { stat::whole(held) } else { 0 };
+                row.value = words.figure(drawn);
+                let now = time::server_now(world);
+                row.told = shield::widget::held_told(world, content, entity, now)
+                    .into_iter()
+                    .chain([
+                        messages.combat.shield_before_health().into(),
+                        messages.combat.shield_order().into(),
+                    ])
+                    .collect();
             }
             _ => {}
         }

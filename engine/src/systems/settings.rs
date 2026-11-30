@@ -315,14 +315,6 @@ fn show_interface(ui: &mut Ui, settings: &mut Mut<UserSettings>, game: &GameSide
             settings.toggle_day_clock();
         }
         ui.end_row();
-        let mut amounts = settings.globe_amounts_shown();
-        if controls::toggle(ui, words.globe_amounts(), &mut amounts)
-            .hinted(words.globe_amounts_hint())
-            .changed()
-        {
-            settings.toggle_globe_amounts();
-        }
-        ui.end_row();
         let mut quick_cast = settings.quick_cast();
         if controls::toggle(ui, words.quick_cast(), &mut quick_cast)
             .hinted(words.quick_cast_hint())
@@ -990,14 +982,6 @@ impl UserSettings {
         self.screen.day_clock_hidden = !self.screen.day_clock_hidden;
     }
 
-    pub(crate) fn globe_amounts_shown(&self) -> bool {
-        self.screen.globe_amounts
-    }
-
-    pub(crate) fn toggle_globe_amounts(&mut self) {
-        self.screen.globe_amounts = !self.screen.globe_amounts;
-    }
-
     pub(crate) fn item_naming(&self) -> ItemNaming {
         self.items.naming
     }
@@ -1344,8 +1328,6 @@ struct ScreenSettings {
     frame_rate: bool,
     #[serde(default)]
     day_clock_hidden: bool,
-    #[serde(default)]
-    globe_amounts: bool,
 }
 
 /// A saved choice among what the interface offers, which is the default again once the
@@ -1440,10 +1422,6 @@ messages! {
         show_fps,
         /// The label of the settings row for showing the day clock.
         show_time_of_day,
-        /// The label of the settings row for writing health and mana in numbers.
-        globe_amounts,
-        /// What the tooltip of the settings row for writing health and mana in numbers says.
-        globe_amounts_hint,
         /// The label of the settings row for casting skills at once.
         quick_cast,
         /// What the tooltip of the settings row for casting skills at once says.

@@ -10,6 +10,7 @@ use engine::systems::combat::{DefeatVfx, VerdictVfx};
 use engine::systems::input::map::{BoundAction, InputAction, InputBinding, InputDef, InputFixture};
 use engine::systems::interface::{CursorShape, InterfaceIcon, InterfaceSound};
 use engine::systems::notification::pop::PopShader;
+use engine::systems::shield::{ShieldSound, ShieldVfx};
 use engine::systems::skill::aim::AimVfx;
 use engine::systems::stat::VitalVfx;
 use serde_json::{Value, json};
@@ -34,6 +35,8 @@ impl Game {
         let game = each::<VitalVfx>(game, |game, key, _| game.vfx(key));
         let game = each::<DefeatVfx>(game, |game, key, _| game.vfx(key));
         let game = each::<VerdictVfx>(game, |game, key, _| game.vfx(key));
+        let game = each::<ShieldVfx>(game, |game, key, _| game.vfx(key));
+        let game = each::<ShieldSound>(game, |game, key, _| game.sfx(key));
         let game = each::<LevelVfx>(game, |game, key, _| game.vfx(key));
         let game = each::<PopShader>(game, shader_fixture);
         let game = each::<AimVfx>(game, vfx_fixture);

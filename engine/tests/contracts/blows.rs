@@ -1,5 +1,6 @@
 use bevy_ecs::prelude::*;
 use engine::core::math::Offset;
+use engine::systems::actor::Hurt;
 use engine::systems::area::AreaDef;
 use engine::systems::combat::damage_type::DamageTypeDef;
 use engine::systems::combat::{self, Attackers, Attitude, Blow, Landed, Verdict};
@@ -7,11 +8,12 @@ use engine::systems::movement::{self, position};
 use engine::systems::notification::NotificationKind;
 use engine::systems::notification::pop::{PopSubject, PoppedBlow};
 use engine::systems::npc::{self, NpcDef};
-use engine::systems::stat;
+use engine::systems::stat::{self, StatKind};
+use engine::systems::status::traits::Traits;
 use engine::systems::status::{self, StatusEffectDef, StatusEffectId};
 use engine::systems::{actor, region};
 use serde_json::{Value, json};
-use testkit::{Game, Map, Sim, path};
+use testkit::{Game, Map, Sim, path, sent};
 
 #[test]
 fn a_blow_is_mitigated_by_what_its_target_and_its_attacker_hold() {
@@ -288,6 +290,189 @@ fn a_blow_is_mitigated_by_what_its_target_and_its_attacker_hold() {
         (3.0, 10.0),
         "a blow dealt in answer to a blow is answered by none"
     );
+    lift(&mut sim, dummy, &["thorned"]);
+    lift(&mut sim, player, &["thorned"]);
+
+    let shelled = sim.id::<StatusEffectDef>("shelled");
+    let shell = |sim: &mut Sim, points: f32| {
+        status::apply_by(&mut sim.world, dummy, None, shelled, points, None);
+        sim.run(0.5);
+    };
+    let shield_left = |sim: &Sim| stat::effective(&sim.world, dummy, StatKind::Shield);
+    let flinches = |sim: &Sim| sim.world.get::<Hurt>(dummy).map_or(0, |hurt| hurt.0);
+    let took = |landed: Landed, dealt: f32, absorbed: f32, broke: bool, case: &str| {
+        assert!(
+            (landed.dealt - dealt).abs() < 1e-3
+                && (landed.absorbed - absorbed).abs() < 1e-3
+                && landed.broke == broke,
+            "{case}: {landed:?}, not {dealt} to health and {absorbed} to shields"
+        );
+    };
+    let harder = |amount: f32, to_shields: f32| Blow {
+        to_shields,
+        ..blow(amount, Some(slashing))
+    };
+
+    shell(&mut sim, 30.0);
+    let flinched = flinches(&sim);
+    took(
+        came(&mut sim, blow(20.0, None)),
+        0.0,
+        20.0,
+        false,
+        "a shield takes a blow whole",
+    );
+    assert_eq!(
+        flinches(&sim),
+        flinched,
+        "a blow health doesn't feel moves no one"
+    );
+    took(
+        came(&mut sim, blow(20.0, None)),
+        10.0,
+        10.0,
+        true,
+        "and what it can't cover reaches health",
+    );
+    assert_eq!(flinches(&sim), flinched + 1, "which flinches");
+
+    shell(&mut sim, 30.0);
+    hold(&mut sim, dummy, None, &["icebound"]);
+    took(
+        came(&mut sim, blow(20.0, None)),
+        0.0,
+        0.0,
+        false,
+        "an immune blow takes no shield",
+    );
+    assert_eq!(shield_left(&sim), 30.0);
+    lift(&mut sim, dummy, &["icebound"]);
+    hold(&mut sim, dummy, None, &["plated"]);
+    took(
+        came(&mut sim, blow(20.0, Some(slashing))),
+        0.0,
+        10.0,
+        false,
+        "Armor lowers a blow before shields take it",
+    );
+    lift(&mut sim, dummy, &["plated"]);
+
+    shell(&mut sim, 60.0);
+    took(
+        came(&mut sim, harder(20.0, 10.0)),
+        20.0 - 60.0 / 11.0,
+        60.0,
+        true,
+        "a blow harder on shields breaks one, and the rest reaches health at its plain strength",
+    );
+    shell(&mut sim, 300.0);
+    took(
+        came(&mut sim, harder(20.0, 10.0)),
+        0.0,
+        220.0,
+        false,
+        "a large enough shield holds",
+    );
+    lift(&mut sim, dummy, &["shelled"]);
+    took(
+        came(&mut sim, harder(20.0, 10.0)),
+        20.0,
+        0.0,
+        false,
+        "with no shield, nothing more",
+    );
+    shell(&mut sim, 300.0);
+    hold(&mut sim, player, None, &["shield_breaking"]);
+    took(
+        came(&mut sim, harder(20.0, 0.0)),
+        0.0,
+        220.0,
+        false,
+        "might against shields alone",
+    );
+    lift(&mut sim, player, &["shield_breaking"]);
+    hold(&mut sim, player, None, &["soft_on_shields"]);
+    took(
+        came(&mut sim, harder(20.0, 0.0)),
+        0.0,
+        20.0,
+        false,
+        "a blow never lands softer on shields than on health",
+    );
+    lift(&mut sim, player, &["soft_on_shields"]);
+
+    hold(&mut sim, player, None, &["gap_finder"]);
+    let held = sim
+        .world
+        .get::<Traits>(player)
+        .expect("what its statuses hold");
+    assert_eq!(
+        sent(held),
+        *held,
+        "its client is told what it holds, might of every kind, whole"
+    );
+    shell(&mut sim, 10.0);
+    took(
+        came(&mut sim, blow(20.0, None)),
+        15.0,
+        10.0,
+        true,
+        "might against the shielded raises the whole blow",
+    );
+    took(
+        came(&mut sim, blow(20.0, None)),
+        20.0,
+        0.0,
+        false,
+        "and the unshielded take it plain",
+    );
+    lift(&mut sim, player, &["gap_finder"]);
+
+    let felt = |sim: &mut Sim, landing: Blow| {
+        stat::refill(&mut sim.world, player, stat::Vital::Health);
+        let before = stat::current_health(&sim.world, player);
+        came(sim, landing);
+        sim.run(0.5);
+        before - stat::current_health(&sim.world, player)
+    };
+    hold(&mut sim, dummy, None, &["counting"]);
+    shell(&mut sim, 30.0);
+    assert_eq!(
+        felt(&mut sim, blow(4.0, None)),
+        4.0,
+        "a blow its shield takes whole still sets off what answers it, as what it came to"
+    );
+    shell(&mut sim, 10.0);
+    assert_eq!(
+        felt(&mut sim, harder(16.0, 1.0)),
+        16.0,
+        "what it came to counts the part shields covered, never the points they lost"
+    );
+    lift(&mut sim, dummy, &["counting"]);
+    hold(&mut sim, dummy, None, &["absorbing"]);
+    shell(&mut sim, 10.0);
+    assert_eq!(
+        felt(&mut sim, harder(16.0, 1.0)),
+        10.0,
+        "the points shields lost"
+    );
+    lift(&mut sim, dummy, &["absorbing"]);
+    hold(&mut sim, dummy, None, &["stormshell"]);
+    assert_eq!(
+        felt(&mut sim, blow(5.0, None)),
+        0.0,
+        "a shield that holds answers nothing"
+    );
+    assert_eq!(
+        felt(&mut sim, blow(15.0, None)),
+        10.0,
+        "a shield that answers its breaking, on whoever broke it"
+    );
+    sim.run(0.5);
+    assert!(
+        !status::has(&sim.world, dummy, sim.id::<StatusEffectDef>("stormshell")),
+        "and ends once it has"
+    );
 }
 
 #[test]
@@ -295,8 +480,8 @@ fn the_blows_one_effect_lands_at_once_pop_as_one_number() {
     let (mut sim, player, dummy) = yard();
     sim.add(combat::tell_blows);
     let [fire, slashing] = ["fire", "slashing"].map(|of| sim.id::<DamageTypeDef>(of));
-    let [searing, fireproof, icebound] =
-        ["searing", "fireproof", "icebound"].map(|status| sim.id::<StatusEffectDef>(status));
+    let [searing, fireproof, icebound, shelled] = ["searing", "fireproof", "icebound", "shelled"]
+        .map(|status| sim.id::<StatusEffectDef>(status));
     let popped = |sim: &mut Sim, held: Option<StatusEffectId>| {
         if let Some(held) = held {
             status::apply_by(&mut sim.world, dummy, None, held, 1.0, None);
@@ -313,7 +498,8 @@ fn the_blows_one_effect_lands_at_once_pop_as_one_number() {
                     ..
                 } => {
                     assert_eq!(tick, Some(searing), "told as the status's own");
-                    Some((sent.notification.text.plain_words(sim.content()), blows))
+                    let text = sent.notification.text.plain_words(sim.content());
+                    Some((text, blows))
                 }
                 _ => None,
             })
@@ -325,18 +511,28 @@ fn the_blows_one_effect_lands_at_once_pop_as_one_number() {
         of: Some(of),
         verdict,
     };
+    let plain = vec![
+        blow(3.0, fire, Verdict::Plain),
+        blow(2.0, slashing, Verdict::Plain),
+    ];
     status::apply_by(&mut sim.world, dummy, Some(player), searing, 1.0, None);
 
     assert_eq!(
         popped(&mut sim, None),
-        [(
-            "5".to_owned(),
-            vec![
-                blow(3.0, fire, Verdict::Plain),
-                blow(2.0, slashing, Verdict::Plain)
-            ]
-        )],
+        [("5".to_owned(), plain.clone())],
         "two blows of one script's run, as their total"
+    );
+    status::apply_by(&mut sim.world, dummy, None, shelled, 10.0, None);
+    assert_eq!(
+        popped(&mut sim, None),
+        [("5".to_owned(), plain.clone())],
+        "blows a shield takes whole pop as any blows do"
+    );
+    status::apply_by(&mut sim.world, dummy, None, shelled, 4.0, None);
+    assert_eq!(
+        popped(&mut sim, None),
+        [("5".to_owned(), plain)],
+        "and so do blows that break it, as one number"
     );
     assert_eq!(
         popped(&mut sim, Some(fireproof)),
@@ -417,6 +613,26 @@ fn yard() -> (Sim, Entity, Entity) {
             "fed",
             json!({ "type": "boost", "stat": "armor", "by": 1.0 }),
         ),
+        (
+            "shelled",
+            json!({ "type": "shield", "by": { "type": "status_power" } }),
+        ),
+        (
+            "shield_breaking",
+            json!({ "type": "empower", "by": 10.0, "to": "shields" }),
+        ),
+        (
+            "soft_on_shields",
+            json!({ "type": "empower", "by": -20.0, "to": "shields" }),
+        ),
+        (
+            "gap_finder",
+            json!({
+                "type": "empower",
+                "by": 0.25,
+                "when": { "type": "shielded", "actor": { "type": "event", "event": "target" } },
+            }),
+        ),
     ];
     let mut game = Game::new()
         .area("yard", &Map::open(13, 9), json!([]))
@@ -431,6 +647,7 @@ fn yard() -> (Sim, Entity, Entity) {
         .vfx("struck_resisted")
         .vfx("struck_immune")
         .vfx("defeated")
+        .vfx("shield_absorbed")
         .sfx("ui_refuse");
     for (name, node) in held {
         let script = format!("{name}_held");
@@ -482,6 +699,30 @@ fn yard() -> (Sim, Entity, Entity) {
                 "feed": { "type": "apply_status", "effect": path("status_effect", "fed") },
             }),
         )
+        .row("status_effect", "counting", effect("counting_back"))
+        .script("counting_back", "status_effect", back_by("amount"))
+        .row("status_effect", "absorbing", effect("absorbing_back"))
+        .script("absorbing_back", "status_effect", back_by("absorbed"))
+        .row("status_effect", "stormshell", effect("stormshell_back"))
+        .script(
+            "stormshell_back",
+            "status_effect",
+            json!({
+                "activated": { "type": "on", "event": "activated", "next": "hold" },
+                "hold": { "type": "shield", "by": 15.0 },
+                "hurt": { "type": "on", "event": "struck", "next": "broken" },
+                "broken": {
+                    "type": "if",
+                    "test": { "type": "event", "event": "broke_shield" },
+                    "yes": "back",
+                },
+                "back": {
+                    "type": "damage",
+                    "who": { "type": "event", "event": "attacker" },
+                    "by": 10.0,
+                },
+            }),
+        )
         .row("status_effect", "thorned", effect("thorned_back"))
         .script(
             "thorned_back",
@@ -519,6 +760,19 @@ fn yard() -> (Sim, Entity, Entity) {
     sim.world.entity_mut(dummy).insert(Attitude::Hostile);
     sim.run(0.5);
     (sim, player, dummy)
+}
+
+/// A script that answers a blow struck with one back at whoever dealt it, of what the blow's
+/// `field` reads.
+fn back_by(field: &str) -> Value {
+    json!({
+        "hurt": { "type": "on", "event": "struck", "next": "back" },
+        "back": {
+            "type": "damage",
+            "who": { "type": "event", "event": "attacker" },
+            "by": { "type": "event", "event": field },
+        },
+    })
 }
 
 fn damage_type(armor: bool) -> Value {

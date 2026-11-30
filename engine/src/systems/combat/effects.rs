@@ -17,6 +17,7 @@ use crate::systems::aim::{self as effects, AimedAll, Reaching};
 use crate::systems::combat;
 use crate::systems::equipment;
 use crate::systems::messages;
+use crate::systems::shield;
 use crate::systems::skill::SKILL_RUNNER;
 use crate::systems::stat::{self, Vital};
 use crate::systems::status;
@@ -70,6 +71,11 @@ pub struct Damage {
     /// Armor Penetration the blow has of its own, on top of its dealer's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub penetration: Option<Expr>,
+    /// A share the blow lands harder on shields by, on top of its dealer's might against them:
+    /// at 10, each point of it takes eleven points of shield. What passes a spent shield goes on
+    /// at its plain strength.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_shields: Option<Expr>,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,
 }
@@ -168,7 +174,19 @@ impl EffectDef for Damage {
                 "Armor Penetration of none or more: a blow cannot add to its target's Armor",
             ));
         }
+        if self
+            .to_shields
+            .as_ref()
+            .and_then(constant)
+            .is_some_and(|share| share < 0.0)
+        {
+            return Err(ScriptFault::new(
+                "weaker on shields",
+                "a share of none or more: a blow lands on shields at least as hard as on health",
+            ));
+        }
         let penetration = cx.opt_expr(self.penetration.as_ref(), ValueType::Number)?;
+        let to_shields = cx.opt_expr(self.to_shields.as_ref(), ValueType::Number)?;
         let (takes, of) = (self.takes, self.of);
         let held = status::effects::held_status(cx);
         let from = match cx.owner_row() {
@@ -180,6 +198,11 @@ impl EffectDef for Damage {
                 penetration
                     .as_ref()
                     .map_or(0.0, |own| own(world, cx).as_num() as f32)
+            };
+            let on_shields = |world: &World| {
+                to_shields
+                    .as_ref()
+                    .map_or(0.0, |share| share(world, cx).as_num() as f32)
             };
             match effects::aimed_all_anywhere(world, cx, &who) {
                 AimedAll::Here(actors) => {
@@ -200,6 +223,7 @@ impl EffectDef for Damage {
                             of: of.and_then(|of| of.read(world, attacker.or(cx.subject))),
                             from,
                             penetration: own(world),
+                            to_shields: on_shields(world),
                             echo,
                         };
                         combat::strike(world, blow);
@@ -212,6 +236,7 @@ impl EffectDef for Damage {
                     let amount = by(world, cx).as_num() as f32;
                     let of = of.and_then(|of| of.read(world, cx.subject));
                     let penetration = own(world);
+                    let to_shields = on_shields(world);
                     effects::carry(
                         world,
                         flow,
@@ -226,6 +251,7 @@ impl EffectDef for Damage {
                                         of,
                                         from,
                                         penetration,
+                                        to_shields,
                                         ..Blow::plain(actor, None, amount)
                                     };
                                     combat::strike(world, blow);
@@ -247,6 +273,11 @@ impl EffectDef for Damage {
                     .as_ref()
                     .and_then(constant)
                     .map(|own| own as f32),
+                to_shields: self
+                    .to_shields
+                    .as_ref()
+                    .and_then(constant)
+                    .map(|share| share as f32),
             })],
             Vital::Mana => Vec::new(),
         }
@@ -278,22 +309,26 @@ pub struct Heals;
 impl ReachDef for Heals {}
 
 /// A script that may hurt someone: with a blow of what `of` names, or of no type, and of the
-/// Armor Penetration of its own that the script states outright.
+/// Armor Penetration of its own and the share it lands harder on shields by that the script
+/// states outright.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Damages {
     pub of: Option<DamageOf>,
     pub penetration: Option<f32>,
+    pub to_shields: Option<f32>,
 }
 
 /// What a row's scripts deal, as its card says it without running them: the damage types of the
-/// blows they may deal, a blow that reads its dealer's weapon being of `weapon`, and the Armor
-/// Penetration those blows have of their own.
+/// blows they may deal, a blow that reads its dealer's weapon being of `weapon`, the Armor
+/// Penetration those blows have of their own, how much harder they land on shields, and what
+/// they strip of shields.
 pub fn dealt_lines(content: &Content, row: OwnerRow, weapon: Option<DamageTypeId>) -> Vec<String> {
     let messages = messages::of(content);
     let may = content.built::<Scripts>().may_do(row);
     let blows: Vec<&Damages> = may.reaching::<Damages>().collect();
+    let strips = shield::effects::strip_lines(content, row);
     if blows.is_empty() {
-        return Vec::new();
+        return strips;
     }
     let mut types: Vec<DamageTypeId> = Vec::new();
     for blow in &blows {
@@ -318,7 +353,16 @@ pub fn dealt_lines(content: &Content, row: OwnerRow, weapon: Option<DamageTypeId
         .filter_map(|blow| blow.penetration)
         .fold(0.0, f32::max);
     let penetrates = (own > 0.0).then(|| messages.combat.penetrates(own));
-    std::iter::once(deals).chain(penetrates).collect()
+    let harder = blows
+        .iter()
+        .filter_map(|blow| blow.to_shields)
+        .fold(0.0, f32::max);
+    let on_shields = (harder > 0.0).then(|| messages.combat.harder_on_shields(harder));
+    std::iter::once(deals)
+        .chain(penetrates)
+        .chain(on_shields)
+        .chain(strips)
+        .collect()
 }
 
 impl ReachDef for Damages {}

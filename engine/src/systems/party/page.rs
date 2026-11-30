@@ -3,9 +3,10 @@
 
 use super::{invitations, invited, society};
 use bevy::prelude::*;
-use ui::egui::{self, Align, Layout, Rect, Sense, Ui, Vec2};
+use ui::egui::{self, Align, Layout, Sense, Ui, Vec2};
 use ui::face::TextRole;
 use ui::glyph::{self, Mark};
+use ui::vitals::{self, BarLook, Gilding, Held, Shown};
 use ui::{controls, face, form, ink, input, sheet};
 
 use super::frames::{self, Standing};
@@ -27,6 +28,7 @@ use crate::systems::social_request::card::time_left;
 use crate::systems::social_request::{AnswerSocialRequest, RequestAnswer, SocialRequestId};
 use crate::systems::society::tab::{CharacterAction, SocialPage};
 use crate::systems::society::{AccountNumber, RequestCard, SocietyMember, SocietyView};
+use crate::systems::stat::Vital;
 
 pub struct PartyPage;
 
@@ -332,7 +334,13 @@ fn member_row(
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if let Standing::Seen { health } = standing {
-                    health_bar(ui, health, BAR_WIDTH);
+                    let id = ui.id().with(("member health", member.character.account));
+                    let look = content
+                        .built::<GameSettings>()
+                        .vital_bars
+                        .allies
+                        .look(Vital::Health);
+                    health_bar(ui, health, &look, id);
                 }
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
                     self::name(
@@ -566,19 +574,20 @@ fn caption(ui: &mut Ui, text: &str) {
     form::caption(ui, text, ink::INK2);
 }
 
-const PARTY_WIDTH: f32 = 520.0;
-/// A bar as full of health as `health` says, from none to all.
-fn health_bar(ui: &mut Ui, health: f32, width: f32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, BAR_HEIGHT), Sense::hover());
+/// A bar in a black outline as full of `health` as a member is, with the shield they hold after
+/// it, kept from frame to frame under `id`.
+fn health_bar(ui: &mut Ui, health: Held, look: &BarLook, id: egui::Id) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(BAR_WIDTH, BAR_HEIGHT), Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, BAR_HEIGHT / 2.0, ink::ink_wash(0.25));
-    let full = Rect::from_min_size(rect.min, Vec2::new(rect.width() * health, rect.height()));
-    painter.rect_filled(full, BAR_HEIGHT / 2.0, ink::WAX);
+    let inside = vitals::outlined(painter, rect, &Gilding::at(painter, 1.0));
+    let shown = Shown::ease(ui.ctx(), id, health);
+    vitals::paint(painter, inside, &shown, look, None);
 }
 
+const PARTY_WIDTH: f32 = 520.0;
 const BAR_WIDTH: f32 = 110.0;
 const GAP: f32 = 8.0;
 const LINE_HEIGHT: f32 = 28.0;
 /// How long the typing rests before the server is asked, so it is never asked on every key.
 const TYPING_PAUSE: f64 = 0.3;
-const BAR_HEIGHT: f32 = 6.0;
+const BAR_HEIGHT: f32 = 8.0;

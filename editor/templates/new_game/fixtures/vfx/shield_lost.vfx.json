@@ -1,0 +1,141 @@
+{
+  "name": "Shield lost",
+  "layers": [
+    {
+      "type": "surface",
+      "rim": {
+        "keys": [
+          [
+            0.0,
+            {
+              "color": [
+                214,
+                224,
+                236,
+                255
+              ],
+              "brightness": 3.0
+            }
+          ],
+          [
+            1.0,
+            {
+              "color": [
+                0,
+                0,
+                0,
+                255
+              ],
+              "alpha": 0.0
+            }
+          ]
+        ],
+        "ease": "in_out"
+      },
+      "glow": {
+        "keys": [
+          [
+            0.0,
+            {
+              "color": [
+                214,
+                224,
+                236,
+                255
+              ],
+              "brightness": 0.4
+            }
+          ],
+          [
+            1.0,
+            {
+              "color": [
+                0,
+                0,
+                0,
+                255
+              ],
+              "alpha": 0.0
+            }
+          ]
+        ],
+        "ease": "in_out"
+      },
+      "run": {
+        "duration": 0.7
+      }
+    },
+    {
+      "type": "particles",
+      "emit": {
+        "type": "rate",
+        "per_second": 40.0
+      },
+      "from": {
+        "type": "body",
+        "radius": 0.45,
+        "height": 1.6
+      },
+      "velocity": {
+        "type": "swirl",
+        "speed": 0.3,
+        "up": -0.6
+      },
+      "life": [
+        0.4,
+        0.7
+      ],
+      "size": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.2,
+          0.06
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "size_spread": [
+        0.7,
+        1.3
+      ],
+      "color": [
+        [
+          0.0,
+          {
+            "color": [
+              214,
+              224,
+              236,
+              255
+            ],
+            "brightness": 2.5
+          }
+        ],
+        [
+          1.0,
+          {
+            "color": [
+              214,
+              224,
+              236,
+              255
+            ],
+            "brightness": 1.25
+          }
+        ]
+      ],
+      "look": {
+        "type": "glow"
+      },
+      "blend": "add",
+      "run": {
+        "duration": 0.3
+      }
+    }
+  ]
+}

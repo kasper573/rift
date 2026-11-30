@@ -166,8 +166,8 @@ fn reached(
     reached
 }
 
-/// Ends every vfx whose last layer has ended, and goes on with every script that waited for a vfx
-/// it played to land.
+/// Ends every vfx whose last layer has ended, and every lasting one whose actor or object is gone,
+/// and goes on with every script that waited for a vfx it played to land.
 pub fn expire(world: &mut World, instances: &mut QueryState<(Entity, &VfxInstance)>) {
     let now = world.resource::<WallClock>().now;
     let landed: Vec<(Entity, Landing)> = world
@@ -182,10 +182,12 @@ pub fn expire(world: &mut World, instances: &mut QueryState<(Entity, &VfxInstanc
     }
     let done: Vec<Entity> = instances
         .iter(world)
-        .filter(|(_, instance)| {
-            instance
-                .until
-                .is_some_and(|until| until.after(LINGER) <= now)
+        .filter(|(_, instance)| match instance.until {
+            Some(until) => until.after(LINGER) <= now,
+            None => match instance.site {
+                VfxSite::Actor(thing) | VfxSite::Object(thing) => world.get_entity(thing).is_err(),
+                _ => false,
+            },
         })
         .map(|(entity, _)| entity)
         .collect();

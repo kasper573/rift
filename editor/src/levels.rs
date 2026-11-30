@@ -28,6 +28,8 @@ pub trait Level: JsonSchema + Serialize + DeserializeOwned + 'static {
     const STATS: &'static str;
     fn stats(&mut self) -> &mut BTreeMap<Self::Stat, f32>;
     fn unit(stat: Self::Stat) -> Option<&'static str>;
+    /// Whether a level may set `stat` at all.
+    fn settable(stat: Self::Stat) -> bool;
     /// The level added after `last`.
     fn next(last: Option<&Self>) -> Self;
 }
@@ -152,7 +154,7 @@ fn stats<L: Level>(
     let missing: Vec<L::Stat> = L::Stat::VARIANTS
         .iter()
         .copied()
-        .filter(|stat| !stats.contains_key(stat))
+        .filter(|stat| L::settable(*stat) && !stats.contains_key(stat))
         .collect();
     if !missing.is_empty() {
         let mut picked: Option<L::Stat> = None;

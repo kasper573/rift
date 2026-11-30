@@ -23,7 +23,7 @@ use ui::egui::{self, LayerId, Pos2, Rect};
 use ui::motion::{CardPose, LiftedRun};
 
 use super::{
-    DUE_AFTER_A_CHANGE, Lamp, Lens, Picture, PictureLook, Scene, on_stage, rendered, view_about,
+    DUE_AFTER_A_CHANGE, Lamp, Picture, PictureLook, Scene, on_stage, rendered, view_about,
 };
 use crate::core::card::{CardHandling, CardMaterial};
 use crate::core::content::ImageRef;
@@ -451,7 +451,6 @@ const LINGER: f64 = 1.0;
 /// A card's own shader spreads its even light. A card that is turned lays no edge of its
 /// triangles along the pixels, so they are smoothed as they are drawn.
 const PICTURE_LOOK: PictureLook = PictureLook {
-    lens: Lens::FromTheEye,
     smoothing: Msaa::Sample4,
     even: 0.0,
 };

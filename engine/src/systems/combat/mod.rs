@@ -29,10 +29,11 @@ use crate::systems::npc::Pack;
 use crate::systems::player::RequestNeeds;
 use crate::systems::player::{self, PlayedBy, player_requests, session};
 use crate::systems::reach;
+use crate::systems::shield;
 use crate::systems::skill::{self, BasicAttack, CastAim, CastWay, SkillId, SkillTypeId, Targeting};
 use crate::systems::stat::{self, StatKind, Stats, Vital};
 use crate::systems::status::aspect::{self, Dealt, Struck};
-use crate::systems::status::traits::{self, Resisted};
+use crate::systems::status::traits::{self, MightTo, Resisted};
 use crate::systems::status::{Attempt, Exemption, StatusEffectId};
 use crate::systems::visibility;
 use crate::systems::{GameSettings, messages};
@@ -114,6 +115,31 @@ messages! {
         might_with(direction: Text, kind: Text, share: Number),
         /// Might for blows of the damage type `{damage}` from skills of the type `{kind}`.
         might_of_with(damage: Text, direction: Text, kind: Text, share: Number),
+        /// Might that counts only against what shields take of a blow: raising it or lowering
+        /// it by `{share}` as `{direction}` is `up` or `down`.
+        might_to_shields(direction: Text, share: Number),
+        /// What the Shield stat's tooltip says a shield is.
+        shield_before_health,
+        /// What the Shield stat's tooltip says of which shield a blow spends first.
+        shield_order,
+        /// One shield the player holds, on those tooltips: the status that holds it,
+        /// `{source}`, what is left of it, `{left}`, and how long it lasts, `{time}`.
+        shield_held(source: Text, left: Number, time: Text),
+        /// What a status's tooltip says of the shield it holds, of `{amount}` points.
+        shield_of(amount: Number),
+        /// The same, of a shield whose size its script works out as it is put on.
+        shield_some,
+        /// What is left, `{left}`, of the shield a status holds on the player.
+        shield_left(left: Number),
+        /// What a card says of a blow that lands harder on shields by `{share}`.
+        harder_on_shields(share: Number),
+        /// What a card says of a strip of a share `{share}` of every shield.
+        strips_shields(share: Number),
+        /// What a card says of a strip of `{amount}` points of shields.
+        strips_shield_points(amount: Number),
+        /// What is said of shields gained landing larger or smaller by `{share}`, as
+        /// `{direction}` is `up` or `down`.
+        shield_gain(direction: Text, share: Number),
     }
 }
 
@@ -357,6 +383,8 @@ pub struct Blow {
     pub from: Option<BlowSource>,
     /// Armor Penetration this blow has of its own, on top of its attacker's stat.
     pub penetration: f32,
+    /// A share the blow lands harder on shields by, on top of its attacker's might against them.
+    pub to_shields: f32,
     /// Dealt in answer to a blow struck or dealt: it raises neither event again.
     pub echo: bool,
 }
@@ -371,19 +399,31 @@ impl Blow {
             of: None,
             from: None,
             penetration: 0.0,
+            to_shields: 0.0,
             echo: false,
         }
     }
 
-    /// The blow as a script reads it through `event`, having taken `amount`.
-    fn fields(&self, amount: f32) -> Vec<Value> {
+    /// The blow as a script reads it through `event`, having come to `amount`, of which shields
+    /// took `absorbed` points, spending the last of them as `broke` says.
+    fn fields(&self, amount: f32, absorbed: f32, broke: bool) -> Vec<Value> {
         vec![
             Value::Actor(self.attacker),
             Value::Actor(Some(self.target)),
             Value::Num(f64::from(amount)),
             Value::Bool(matches!(self.from, Some(BlowSource::Status(_)))),
             Value::Bool(matches!(self.from, Some(BlowSource::Skill(_)))),
+            Value::Num(f64::from(absorbed)),
+            Value::Bool(broke),
         ]
+    }
+
+    /// The skill types of the skill that dealt it, when one did.
+    fn skill_types<'c>(&self, content: &'c Content) -> &'c [SkillTypeId] {
+        match self.from {
+            Some(BlowSource::Skill(skill)) => &skill.get(content).types,
+            _ => &[],
+        }
     }
 }
 
@@ -408,7 +448,22 @@ pub enum Verdict {
 pub struct Landed {
     /// The health the blow took.
     pub dealt: f32,
+    /// The points of shield it took.
+    pub absorbed: f32,
+    /// Whether it spent the last shield its target held.
+    pub broke: bool,
     pub verdict: Verdict,
+}
+
+impl Landed {
+    fn nothing(verdict: Verdict) -> Landed {
+        Landed {
+            dealt: 0.0,
+            absorbed: 0.0,
+            broke: false,
+            verdict,
+        }
+    }
 }
 
 /// The vfx every game provides, played on whoever takes a blow that says what it came to.
@@ -507,19 +562,17 @@ impl ArmorSettings {
 }
 
 /// The one way health is taken by a blow: what the attacker's might adds, what the target's
-/// Armor and resistances take off, what the blow says it came to, and what answers it.
+/// Armor and resistances take off, what its shields take of the rest, what the blow says it came
+/// to, and what answers it.
 pub fn strike(world: &mut World, blow: Blow) -> Landed {
     let Blow {
         target, attacker, ..
     } = blow;
     if !stat::stands(world, target) || player::arriving(world, target) {
-        return Landed {
-            dealt: 0.0,
-            verdict: Verdict::Plain,
-        };
+        return Landed::nothing(Verdict::Plain);
     }
     let content = world.resource::<Content>().clone();
-    let landed = mitigated(world, &content, &blow);
+    let mitigated = mitigated(world, &content, &blow);
     let time = time::uptime(world);
     if let Some(attacker) = attacker {
         for fighter in [attacker, target] {
@@ -531,13 +584,30 @@ pub fn strike(world: &mut World, blow: Blow) -> Landed {
         let reason = messages::of(&content).skill.under_attack().to_owned();
         crate::systems::dialogue::interrupt(world, target, &reason);
     }
-    stat::apply_damage(world, target, landed.dealt);
-    if landed.dealt > 0.0 {
+    let absorbed = match mitigated.verdict {
+        Verdict::Immune => shield::Absorbed::default(),
+        _ if shield::total(world, target) <= 0.0 => shield::Absorbed::default(),
+        _ => {
+            let harder = harder_on_shields(world, &content, &blow);
+            shield::absorb(world, target, mitigated.dealt, harder)
+        }
+    };
+    let dealt = mitigated.dealt - absorbed.covered;
+    stat::apply_damage(world, target, dealt);
+    let shielded = shield::total(world, target) > 0.0;
+    let landed = Landed {
+        dealt,
+        absorbed: absorbed.points,
+        broke: absorbed.points > 0.0 && !shielded,
+        verdict: mitigated.verdict,
+    };
+    let took = landed.dealt > 0.0 || landed.absorbed > 0.0;
+    if took {
         visibility::reveal(world, target);
     }
-    if landed.dealt > 0.0 || landed.verdict == Verdict::Immune {
+    if took || landed.verdict == Verdict::Immune {
         let popped = PoppedBlow {
-            amount: landed.dealt,
+            amount: mitigated.dealt,
             of: blow.of,
             verdict: landed.verdict,
         };
@@ -564,8 +634,11 @@ pub fn strike(world: &mut World, blow: Blow) -> Landed {
     if let Some(shown) = shown {
         area::vfx::play_fixture(world, shown, VfxSite::Actor(target));
     }
+    if landed.absorbed > 0.0 && shielded {
+        shield::ripple(world, target, attacker);
+    }
     if !blow.echo && landed.verdict != Verdict::Immune {
-        let fields = blow.fields(landed.dealt);
+        let fields = blow.fields(dealt + absorbed.covered, landed.absorbed, landed.broke);
         let of = blow.of;
         let narrowed = move |damage: Option<DamageTypeId>| damage.is_none_or(|d| Some(d) == of);
         aspect::raise(world, target, fields.clone(), move |struck: &Struck| {
@@ -576,6 +649,9 @@ pub fn strike(world: &mut World, blow: Blow) -> Landed {
                 narrowed(dealt.damage)
             });
         }
+    }
+    for status in absorbed.spent {
+        shield::end_spent(world, target, status);
     }
     landed
 }
@@ -620,22 +696,21 @@ struct UntoldBlow {
 /// else lowered by its target's Armor where its damage type says so and by its resistances.
 fn mitigated(world: &World, content: &Content, blow: &Blow) -> Landed {
     let settings = world.resource::<GameSettings>();
-    let fields = blow.fields(blow.amount);
-    let skill_types: &[SkillTypeId] = match blow.from {
-        Some(BlowSource::Skill(skill)) => &skill.get(content).types,
-        _ => &[],
-    };
+    let fields = blow.fields(blow.amount, 0.0, false);
     let might = blow.attacker.map_or(0.0, |attacker| {
-        traits::might(world, attacker, blow.of, skill_types, &fields)
+        let skill_types = blow.skill_types(content);
+        traits::might(
+            world,
+            attacker,
+            MightTo::Blows,
+            blow.of,
+            skill_types,
+            &fields,
+        )
     });
     let amount = (blow.amount * (1.0 + might)).max(0.0);
     let shares = match traits::resisted(world, blow.target, blow.of, &fields) {
-        Resisted::Immune => {
-            return Landed {
-                dealt: 0.0,
-                verdict: Verdict::Immune,
-            };
-        }
+        Resisted::Immune => return Landed::nothing(Verdict::Immune),
         Resisted::Share(shares) => settings.resistance.clamped(shares),
     };
     let stopped = match blow.of {
@@ -652,7 +727,26 @@ fn mitigated(world: &World, content: &Content, blow: &Blow) -> Landed {
     Landed {
         dealt: amount * (1.0 - stopped) * (1.0 - shares),
         verdict: settings.resistance.verdict(shares),
+        ..Landed::nothing(Verdict::Plain)
     }
+}
+
+/// The share `blow` lands harder on shields by: its own, and its attacker's might against
+/// shields that matches it, added up, and never below a plain blow.
+fn harder_on_shields(world: &World, content: &Content, blow: &Blow) -> f32 {
+    let might = blow.attacker.map_or(0.0, |attacker| {
+        let fields = blow.fields(blow.amount, 0.0, false);
+        let skill_types = blow.skill_types(content);
+        traits::might(
+            world,
+            attacker,
+            MightTo::Shields,
+            blow.of,
+            skill_types,
+            &fields,
+        )
+    });
+    (blow.to_shields + might).max(0.0)
 }
 
 /// When an actor last struck someone or was struck by someone.

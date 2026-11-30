@@ -1,0 +1,69 @@
+{
+  "name": "Shield absorbed",
+  "layers": [
+    {
+      "type": "surface",
+      "rim": {
+        "keys": [
+          [
+            0.0,
+            {
+              "color": [
+                214,
+                224,
+                236,
+                255
+              ],
+              "brightness": 2.0
+            }
+          ],
+          [
+            1.0,
+            {
+              "color": [
+                0,
+                0,
+                0,
+                255
+              ],
+              "alpha": 0.0
+            }
+          ]
+        ],
+        "ease": "in_out"
+      },
+      "glow": {
+        "keys": [
+          [
+            0.0,
+            {
+              "color": [
+                214,
+                224,
+                236,
+                255
+              ],
+              "brightness": 0.15
+            }
+          ],
+          [
+            1.0,
+            {
+              "color": [
+                0,
+                0,
+                0,
+                255
+              ],
+              "alpha": 0.0
+            }
+          ]
+        ],
+        "ease": "in_out"
+      },
+      "run": {
+        "duration": 0.3
+      }
+    }
+  ]
+}
