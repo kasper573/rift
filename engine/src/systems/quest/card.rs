@@ -323,10 +323,9 @@ fn show_offer(ui: &mut Ui, world: &mut World, quest: QuestId, moment: QuestMomen
         let shown = match moment {
             QuestMoment::Offer => offer(ui, world, &content, &parties, quest, belongings, plate),
             QuestMoment::TurnIn => turn_in(ui, world, &content, quest, belongings, plate),
-            QuestMoment::Decision => {
-                decision(ui, &content, quest);
-                Vec::new()
-            }
+            // The choices stand in the conversation beside the card, which only says that the
+            // one picked is for good.
+            QuestMoment::Decision => Vec::new(),
         };
         answer_drawn(world, shown);
     });
@@ -421,22 +420,6 @@ fn turn_in(
         card::foot(ui, words.pick_foot());
     }
     shown
-}
-
-fn decision(ui: &mut Ui, content: &Content, quest: QuestId) {
-    let def = quest.get(content);
-    let paths = def.decision().unwrap_or_default();
-    ui.columns(paths.len().max(1), |columns| {
-        for (column, path) in columns.iter_mut().zip(paths) {
-            column.label(face::bold(&path.choice).size(TextRole::CardBody.size()));
-            for mean in &path.means {
-                column.horizontal_wrapped(|ui| {
-                    glyph::show(ui, Mark::Dot, 8.0, ink::INK2);
-                    ui.add(Label::new(TextRole::CardBody.rich(mean.as_str())).wrap());
-                });
-            }
-        }
-    });
 }
 
 fn hand_in_row(

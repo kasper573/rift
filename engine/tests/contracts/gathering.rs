@@ -1,6 +1,7 @@
 use bevy_ecs::message::{MessageCursor, Messages};
 use bevy_ecs::prelude::*;
 use bevy_replication::ToClient;
+use bevy_terminal::{TerminalInput, TerminalLine};
 use engine::core::audio::playback::{SfxDef, SfxId};
 use engine::core::content::Content;
 use engine::core::ground::{GroundSize, WaterSurface};
@@ -10,6 +11,8 @@ use engine::systems::actor::held::Held;
 use engine::systems::actor::skeleton::MoveName;
 use engine::systems::actor::{Motion, Playing};
 use engine::systems::area::{self, AreaDef};
+use engine::systems::chat::{self, ChatChannel};
+use engine::systems::command;
 use engine::systems::item::{ItemDef, ItemId};
 use engine::systems::movement::{self, MoveRequest, Position, position};
 use engine::systems::notification::SoundPlayed;
@@ -380,6 +383,99 @@ fn a_spawner_on_water_keeps_its_resources_afloat_where_water_stands() {
 
 /// A meadow holding one vein of `fields` a walk away from where players start, worked with a
 /// pick for two ore an extraction, in the game `more` adds to.
+#[test]
+fn a_script_finds_the_resources_near_a_place_and_sets_what_they_hold() {
+    let mut sim = deposits();
+    let def = sim.id::<ResourceDef>("vein");
+    let area = sim.id::<AreaDef>("meadow");
+    let mut vein = |x: f32, y: f32| resource::spawn(&mut sim.world, def, Pos::new(x, y), area);
+    let (struck, beside, far) = (vein(6.0, 5.0), vein(6.5, 5.5), vein(18.0, 5.0));
+    sim.join(1);
+
+    command(&mut sim, "/deplete vein, 2, meadow, 6, 5");
+    assert_eq!(
+        [left(&sim, struck), left(&sim, beside), left(&sim, far)],
+        [Some(2), Some(2), Some(5)],
+        "every vein within reach of the place holds what is set, and one out of reach keeps all"
+    );
+
+    command(&mut sim, "/deplete vein, 1, cave, 18, 5");
+    assert_eq!(
+        left(&sim, far),
+        Some(5),
+        "a place in another area finds nothing here"
+    );
+
+    command(&mut sim, "/deplete vein, 0, meadow, 6, 5");
+    assert_eq!(
+        [left(&sim, struck), left(&sim, beside)],
+        [None, None],
+        "set to none, the veins are gone"
+    );
+}
+
+/// A meadow and a cave, veins holding five each, and a command that sets what the veins near a
+/// place hold.
+fn deposits() -> Sim {
+    let content = game(json!({ "quantity": 5 }))
+        .area("cave", &Map::open(20, 10), json!([]))
+        .row(
+            "script",
+            "deplete",
+            json!({
+                "runs_on": "command",
+                "variables": {
+                    "resource": { "type": "row", "table": "resource" },
+                    "left": { "type": "integer" },
+                    "at": { "type": "place" },
+                },
+                "nodes": {
+                    "sent": { "type": "on", "event": "invoked", "next": "deplete" },
+                    "deplete": {
+                        "type": "set_left",
+                        "who": {
+                            "type": "resources",
+                            "resource": { "var": "resource" },
+                            "within": 1.0,
+                            "from": { "var": "at" },
+                        },
+                        "left": { "var": "left" },
+                    },
+                },
+            }),
+        )
+        .row(
+            "command",
+            "deplete",
+            json!({ "script": path("script", "deplete"), "inputs": [{ "name": "resource" }, { "name": "left" }, { "name": "at" }] }),
+        )
+        .load();
+    let mut sim = Sim::new(content);
+    sim.serve("meadow")
+        .accept::<TerminalInput>()
+        .message::<bevy_terminal::TerminalCommanded>()
+        .message::<ToClient<TerminalLine>>()
+        .add((chat::hear, command::run, command::retire))
+        .plan(engine::core::script::run::FlowRunner::default());
+    chat::route_lines(&mut sim.world);
+    engine::systems::spawn_scripts(&mut sim.world);
+    sim
+}
+
+/// The player sends `line` through their terminal, and the server takes it.
+fn command(sim: &mut Sim, line: &str) {
+    let conn = sim.conn(1);
+    sim.send(
+        conn,
+        TerminalInput {
+            text: line.to_owned(),
+            channel: ChatChannel::Area.terminal(),
+            embeds: Vec::new(),
+        },
+    );
+    sim.tick();
+}
+
 fn quarry(fields: Value, more: impl FnOnce(Game) -> Game) -> (Sim, Entity) {
     let mut sim = Sim::new(more(game(fields)).load());
     sim.serve("meadow")

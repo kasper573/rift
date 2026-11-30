@@ -461,7 +461,7 @@ required unless it says otherwise, and a binary refuses to start without one.
 - **`web-server`** reads `RIFT_WEB_SERVER_*`: `BIND`, `PORT`, `REDIRECT_URI`, the game server as
   game clients reach it (`GAME_SERVER_URL`) and as it reaches it itself
   (`GAME_SERVER_INTERNAL_URL`), the release whose game client its downloads offer
-  (`DOWNLOADS_URL`, `RELEASE`), and the video file its landing page plays (`PREVIEW_VIDEO`). Its
+  (`DOWNLOADS_URL`, `RELEASE`), and the folder of videos its landing page shows in a gallery (`PREVIEW_VIDEO_FOLDER`), in the order of their file names, each titled after its name less a leading number. Its
   downloads are each platform's `game-client` archive of that release, remade with a `rift.env`
   beside the client, both in a folder named after the game: extracted, it plays. That `rift.env`
   points the client at its game server, at its releases, and at the sign-in pages in

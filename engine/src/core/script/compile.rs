@@ -222,6 +222,11 @@ pub enum Step {
         pauses: bool,
         keeps_box: bool,
     },
+    /// A node the script's values keep it from ever reaching: an `if` on `given` settled the way
+    /// that leads elsewhere. It is not compiled, and ends a flow that somehow reaches it.
+    Settled {
+        exits: Vec<Option<StepIndex>>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -629,14 +634,6 @@ fn compile_written<'c>(
             .map_err(|fault| at_call(fault.rule, fault.expected))?;
         variables.get_mut(name.as_str()).expect("declared above").1 = Some(bound);
     }
-    for (name, (_, value)) in &variables {
-        if value.is_none() {
-            return Err(at_call(
-                "missing value",
-                format!("{name} has no default and no value"),
-            ));
-        }
-    }
     let names: Vec<&'c str> = source.nodes.keys().map(String::as_str).collect();
     let mut seen = HashSet::new();
     for name in &names {
@@ -691,8 +688,19 @@ fn compile_written<'c>(
     let mut may_do = MayDo::default();
     let mut needs_subject = vec![false; names.len()];
     let mut returns = Vec::new();
+    let settled = settled_live(source.nodes, &cx.variables);
     for (index, (name, node)) in source.nodes.iter().enumerate() {
         let name: &'c str = name.as_str();
+        if !settled[index] {
+            steps.push(Step::Settled {
+                exits: node
+                    .exits()
+                    .into_iter()
+                    .map(|(_, to)| arrow(to, name))
+                    .collect::<Result<_, _>>()?,
+            });
+            continue;
+        }
         cx.node = Some(name);
         cx.event_fields = event_fields.get(name).copied().unwrap_or(&[]);
         let node_fail = |rule: &'static str, expected: String| fail(rule, Some(name), expected);
@@ -1197,6 +1205,63 @@ fn sure_reaches(
     sure
 }
 
+/// Which of `nodes` a flow can reach with the values `variables` hold: every node, but past an
+/// `if` on `given` only the way its variable leads.
+fn settled_live(
+    nodes: &BTreeMap<String, Node>,
+    variables: &HashMap<&str, (VariableType, Option<Bound>)>,
+) -> Vec<bool> {
+    let names: Vec<&str> = nodes.keys().map(String::as_str).collect();
+    let index_of = |name: &str| names.iter().position(|known| *known == name);
+    let mut live = vec![false; names.len()];
+    let mut todo: Vec<usize> = nodes
+        .values()
+        .enumerate()
+        .filter(|(_, node)| matches!(node, Node::On { .. }))
+        .map(|(index, _)| index)
+        .collect();
+    let structural: Vec<bool> = {
+        let mut reached = vec![false; names.len()];
+        let mut todo = todo.clone();
+        while let Some(at) = todo.pop() {
+            if std::mem::replace(&mut reached[at], true) {
+                continue;
+            }
+            let node = &nodes[names[at]];
+            todo.extend(
+                node.exits()
+                    .into_iter()
+                    .filter_map(|(_, to)| index_of(to.to()?)),
+            );
+        }
+        reached
+    };
+    while let Some(at) = todo.pop() {
+        if std::mem::replace(&mut live[at], true) {
+            continue;
+        }
+        let node = &nodes[names[at]];
+        let exits: Vec<&Arrow> = match node {
+            Node::If {
+                test: Expr::Given { var },
+                yes,
+                no,
+            } => match variables.get(var.as_str()) {
+                Some((_, Some(_))) => vec![yes],
+                Some((_, None)) => vec![no],
+                None => vec![yes, no],
+            },
+            _ => node.exits().into_iter().map(|(_, to)| to).collect(),
+        };
+        todo.extend(exits.into_iter().filter_map(|to| index_of(to.to()?)));
+    }
+    // A node no flow reaches at all is the unreachable-node rule's to refuse, so it compiles.
+    live.iter()
+        .zip(structural)
+        .map(|(live, reached)| *live || !reached)
+        .collect()
+}
+
 fn step_successors(step: &Step) -> Vec<StepIndex> {
     let arrows: Vec<Option<StepIndex>> = match step {
         Step::On { next } | Step::Wait { next, .. } | Step::Set { next, .. } => vec![*next],
@@ -1205,6 +1270,7 @@ fn step_successors(step: &Step) -> Vec<StepIndex> {
         Step::Repeat { each, then, .. } => vec![*each, *then],
         Step::Run { next, .. } => vec![*next],
         Step::Return { .. } => vec![],
+        Step::Settled { exits } => exits.clone(),
         Step::Dialogue {
             choices,
             next,
@@ -1632,6 +1698,20 @@ impl<'c> Compiler<'c> {
             Expr::Int(value) => (constant(Value::Int(*value)), ValueType::Integer),
             Expr::Num(value) => (constant(Value::Num(*value)), ValueType::Number),
             Expr::Text(value) => (constant(Value::Text(value.clone())), ValueType::Text),
+            Expr::Given { var: name } => {
+                let Some((name, (_, value))) = self.variables.get_key_value(name.as_str()) else {
+                    return Err(ScriptFault::new(
+                        "unknown variable",
+                        format!(
+                            "{name}{}",
+                            nearest_note(name, self.variables.keys().copied())
+                        ),
+                    ));
+                };
+                let (name, given): (&'c str, bool) = (name, value.is_some());
+                self.used_vars.insert(name);
+                (constant(Value::Bool(given)), ValueType::Boolean)
+            }
             Expr::Var { var: name } => match *self.var(name)? {
                 Bound::Integer(value) => (constant(Value::Int(value)), ValueType::Integer),
                 Bound::Number(value) => (constant(Value::Num(value)), ValueType::Number),
@@ -1673,7 +1753,14 @@ impl<'c> Compiler<'c> {
                         ValueType::GlobalPlayer,
                     )
                 }
-                Bound::Name(_) | Bound::Place(_) | Bound::Row(_) | Bound::Audio(_) => {
+                Bound::Place(ref place) => {
+                    let place = place.clone();
+                    (
+                        Box::new(move |world, _| Value::Point(place.point_in(world))),
+                        ValueType::Point,
+                    )
+                }
+                Bound::Name(_) | Bound::Row(_) | Bound::Audio(_) => {
                     return Err(ScriptFault::new(
                         "wrong type",
                         format!("{name} is not a value an expression can read"),

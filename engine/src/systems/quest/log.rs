@@ -512,8 +512,12 @@ fn plate(ui: &mut Ui, world: &mut World, page: &Page, quest: QuestId) {
     if let Some(paths) = def.decision() {
         sheet::section(ui, words.choices());
         for path in paths {
-            let means = interface.listed_words(path.means.clone());
-            card::fact(ui, &words.choice_means(&path.choice, means));
+            if path.means.is_empty() {
+                card::fact(ui, &path.choice);
+            } else {
+                let means = interface.listed_words(path.means.clone());
+                card::fact(ui, &words.choice_means(&path.choice, means));
+            }
         }
     }
     let handed_in = finished.is_some_and(|finished| finished.result == QuestResult::Completed);

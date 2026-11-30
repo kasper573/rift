@@ -7,6 +7,7 @@ use crate::core::units::{MeterPos, Meters};
 use crate::systems::area;
 use crate::systems::area::transition::Crossing;
 use crate::systems::interact::Interactive;
+use crate::systems::movement::displace::Displacement;
 use crate::systems::movement::{self, Aim, Approach, ApproachPlan, Berths, position};
 use crate::systems::skill::SkillId;
 use crate::systems::skill::casting::{self, CastWay};
@@ -17,6 +18,15 @@ use crate::systems::{stat, visibility};
 pub struct ReachIntent {
     pub target: ReachTarget,
     pub act: ReachAct,
+    /// The basic attack a skill was used in the middle of, taken up again once the skill is.
+    pub resumes: Option<ResumedAttack>,
+}
+
+/// A basic attack set aside for a skill: the skill it swings, and whom at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ResumedAttack {
+    pub skill: SkillId,
+    pub target: Entity,
 }
 
 /// The actor a character is casting at, replicated so its client knows whom a single-target skill
@@ -182,12 +192,74 @@ pub fn lapse(world: &World, player: Entity, tether: Option<&Tether>) -> Option<L
 /// Sets an actor out for something. A cast it was readying for anything else is given up; one
 /// for this very thing goes on.
 pub fn intend(world: &mut World, actor: Entity, target: ReachTarget, act: ReachAct) {
-    let intent = ReachIntent { target, act };
     movement::halt(world, actor);
-    if world.get::<ReachIntent>(actor) != Some(&intent) {
+    let same = world
+        .get::<ReachIntent>(actor)
+        .is_some_and(|now| now.target == target && now.act == act);
+    if !same {
         casting::stop(world, actor);
-        world.entity_mut(actor).insert(intent);
+        world.entity_mut(actor).insert(ReachIntent {
+            target,
+            act,
+            resumes: None,
+        });
     }
+}
+
+/// The basic attack the actor would take up again after a skill used now: the one it is in the
+/// middle of, or the one the skill it is set on already sets aside.
+pub fn attack_to_resume(world: &World, actor: Entity) -> Option<ResumedAttack> {
+    let intent = current(world, actor)?;
+    match (intent.act, intent.target) {
+        (
+            ReachAct::Cast {
+                skill,
+                way: CastWay::Repeated,
+            },
+            ReachTarget::Actor(target),
+        ) => Some(ResumedAttack { skill, target }),
+        _ => intent.resumes,
+    }
+}
+
+/// Has the skill the actor is set on take `attack` up once it is used.
+pub fn resume_after(world: &mut World, actor: Entity, attack: Option<ResumedAttack>) {
+    if let Some(mut intent) = world.get_mut::<ReachIntent>(actor)
+        && matches!(
+            intent.act,
+            ReachAct::Cast {
+                way: CastWay::Once,
+                ..
+            }
+        )
+    {
+        intent.resumes = attack;
+    }
+}
+
+/// Lets a basic attack on `target` wait for the skill the actor is set on, when that skill goes
+/// for `target` too or already sets an attack on it aside: the skill comes first, and the attack
+/// follows it. Whether it waits.
+pub fn attack_after_skill(world: &mut World, actor: Entity, attack: ResumedAttack) -> bool {
+    let Some(intent) = current(world, actor) else {
+        return false;
+    };
+    let using = matches!(
+        intent.act,
+        ReachAct::Cast {
+            way: CastWay::Once,
+            ..
+        }
+    );
+    let toward = intent.target == ReachTarget::Actor(attack.target)
+        || intent
+            .resumes
+            .is_some_and(|resumed| resumed.target == attack.target);
+    if !(using && toward) {
+        return false;
+    }
+    resume_after(world, actor, Some(attack));
+    true
 }
 
 pub type Intents = QueryState<(Entity, &'static ReachIntent)>;
@@ -222,8 +294,10 @@ pub fn attacking(world: &World, actor: Entity) -> Option<Entity> {
 }
 
 /// Walks the actor into reach of what it intends to act on, by way of [`movement::approach`], and
-/// tells whether it's there. Two actors coming for each other meet between them, each covering the
-/// share of the gap its pace allows, rather than both heading for where the other stands.
+/// tells whether it's there. An actor setting out for one coming for it meets it between them,
+/// each covering the share of the gap its pace allows, whether or not the other has set out
+/// already, rather than both heading for where the other stands; one that can't take a step
+/// covers none of it.
 pub fn pursue(world: &mut World, actor: Entity, range: Meters) -> Pursuit {
     PursuitPlan::of(world, actor, range).apply(world, actor)
 }
@@ -232,10 +306,12 @@ pub fn pursue(world: &mut World, actor: Entity, range: Meters) -> Pursuit {
 /// every core and written in order.
 pub enum PursuitPlan {
     Lost,
-    /// Setting out to meet an actor coming for this one, while neither has set out yet.
+    /// Setting out to meet an actor coming for this one.
     Meeting {
         target: Entity,
         at: Pos<Meters>,
+        /// Whether the other had set out already when the meeting was planned.
+        set_out: bool,
     },
     Approaching(ApproachPlan),
 }
@@ -248,7 +324,11 @@ impl PursuitPlan {
         if let ReachTarget::Actor(target) = target
             && let Some(at) = meeting_point(world, actor, target, range)
         {
-            return PursuitPlan::Meeting { target, at };
+            return PursuitPlan::Meeting {
+                target,
+                at,
+                set_out: movement::moving(world, target),
+            };
         }
         PursuitPlan::Approaching(ApproachPlan::of(
             world,
@@ -266,13 +346,18 @@ impl PursuitPlan {
     }
 
     /// A meeting planned while neither actor had set out is kept only while that still holds: the
-    /// other may have set out for it meanwhile, and is then approached where it is going instead,
-    /// from the next plan on.
+    /// other may have set out for the same meeting meanwhile, and is then approached where it is
+    /// going instead, from the next plan on.
     pub fn apply(self, world: &mut World, actor: Entity) -> Pursuit {
         match self {
             PursuitPlan::Lost => Pursuit::Lost,
-            PursuitPlan::Meeting { target, at } => {
-                if !movement::moving(world, actor) && !movement::moving(world, target) {
+            PursuitPlan::Meeting {
+                target,
+                at,
+                set_out,
+            } => {
+                if !movement::moving(world, actor) && (set_out || !movement::moving(world, target))
+                {
                     movement::goto(world, actor, at);
                 }
                 Pursuit::Approaching
@@ -350,18 +435,15 @@ fn coming_for(world: &World, actor: Entity, target: Entity) -> bool {
     current(world, actor).is_some_and(|intent| intent.target.actor() == Some(target))
 }
 
-/// Where an actor out of reach of one coming for it heads while neither has set out yet: the point
-/// on the line between them that each reaches at once, going at their own paces.
+/// Where an actor out of reach of one coming for it heads as it sets out: the point on the line
+/// between them that each reaches at once, going at the paces they can walk at.
 fn meeting_point(
     world: &World,
     actor: Entity,
     target: Entity,
     reach: Meters,
 ) -> Option<Pos<Meters>> {
-    if !coming_for(world, target, actor)
-        || movement::moving(world, actor)
-        || movement::moving(world, target)
-    {
+    if !coming_for(world, target, actor) || movement::moving(world, actor) {
         return None;
     }
     let at = position(world, actor)?;
@@ -369,8 +451,8 @@ fn meeting_point(
     if at.distance(there) <= reach {
         return None;
     }
-    let pace = movement::speed_of(world, actor).0.0;
-    let theirs = movement::speed_of(world, target).0.0;
+    let pace = walking_pace(world, actor);
+    let theirs = walking_pace(world, target);
     if pace + theirs <= 0.0 {
         return None;
     }
@@ -380,4 +462,15 @@ fn meeting_point(
         && meeting.distance(at) > spacing
         && movement::reachable(world, actor, meeting))
     .then_some(meeting)
+}
+
+/// How fast an actor can walk right now: not at all while a move takes it or a ban holds it still.
+fn walking_pace(world: &World, actor: Entity) -> f32 {
+    let held = world.get::<Displacement>(actor).is_some()
+        || traits::barring(world, actor, Attempt::Move).is_some();
+    if held {
+        0.0
+    } else {
+        movement::speed_of(world, actor).0.0
+    }
 }

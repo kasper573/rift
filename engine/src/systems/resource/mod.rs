@@ -4,6 +4,10 @@ use crate::core::script::EventDef;
 use crate::core::script::RunnerSpec;
 use crate::core::script::ValueType;
 use crate::core::script::Vocabulary;
+use crate::core::script::{
+    Arrow, Compiler, EffectCall, EffectDef, EffectStep, Eval, Expr, Fill, NEXT, QueryDef,
+    ScriptFault,
+};
 use crate::core::time;
 use bevy_app::App;
 use bevy_ecs::entity::MapEntities;
@@ -669,21 +673,13 @@ fn extract(world: &mut World, content: &Content, worker: Entity, done: UnixMilli
             world,
             def,
             EventKind::of::<Extracted>(),
-            worker,
+            Some(worker),
             Some(*stack),
         );
     }
     if left == 1 {
-        notification::play_sound(
-            world,
-            Some(resource),
-            Some(worker),
-            row.tool.get(content).sfx.ran_out,
-            Audience::Everyone,
-        );
-        raise(world, def, EventKind::of::<RanOut>(), worker, None);
         stop(world, worker);
-        world.despawn(resource);
+        run_out(world, content, resource, def, Some(worker));
         return;
     }
     match workable(world, worker, resource) {
@@ -695,11 +691,31 @@ fn extract(world: &mut World, content: &Content, worker: Entity, done: UnixMilli
     }
 }
 
+/// The resource has nothing left: its sound plays, its `ran_out` is raised for `by`, who took the
+/// last of it, and it is gone.
+fn run_out(
+    world: &mut World,
+    content: &Content,
+    resource: Entity,
+    def: ResourceId,
+    by: Option<Entity>,
+) {
+    notification::play_sound(
+        world,
+        Some(resource),
+        by,
+        def.get(content).tool.get(content).sfx.ran_out,
+        Audience::Everyone,
+    );
+    raise(world, def, EventKind::of::<RanOut>(), by, None);
+    world.despawn(resource);
+}
+
 fn raise(
     world: &mut World,
     def: ResourceId,
     kind: EventKind,
-    worker: Entity,
+    worker: Option<Entity>,
     stack: Option<ItemStack>,
 ) {
     let fields = stack.map_or_else(Vec::new, |stack| {
@@ -711,7 +727,7 @@ fn raise(
     world.resource_mut::<Instances>().raise(
         Owner::Row(RESOURCE_RUNNER, def.raw()),
         kind,
-        Some(worker),
+        worker,
         fields,
         move |event| match event.downcast_ref::<Extracted>() {
             Some(Extracted { item }) => {
@@ -720,6 +736,103 @@ fn raise(
             None => event.is::<RanOut>(),
         },
     );
+}
+
+/// The resources standing within `within` of the point `from`, or of the owner without one, of
+/// the kind `resource` alone where one is named.
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+pub struct Resources {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<Fill<ResourceId>>,
+    pub within: Box<Expr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<Box<Expr>>,
+}
+
+impl QueryDef for Resources {
+    fn static_type(&self) -> Option<ValueType> {
+        Some(ValueType::Actors)
+    }
+
+    fn reads_subject(&self) -> bool {
+        false
+    }
+
+    fn is_shared(&self) -> bool {
+        false
+    }
+
+    fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<Eval, ScriptFault> {
+        let resource = self
+            .resource
+            .as_ref()
+            .map(|resource| cx.row(resource))
+            .transpose()?;
+        let within = cx.expr(&self.within, ValueType::Number)?;
+        let from = cx.opt_expr(self.from.as_deref(), ValueType::Point)?;
+        Ok(Box::new(move |world, cx| {
+            let within = Meters(within(world, cx).as_num() as f32);
+            let from = match &from {
+                Some(from) => from(world, cx).as_point(),
+                None => cx.owner.and_then(|owner| position(world, owner)),
+            };
+            let Some(from) = from else {
+                return Value::Actors(Vec::new());
+            };
+            let mut standing = world.try_query::<(Entity, &Resource, &Position)>();
+            let found = standing
+                .as_mut()
+                .map(|standing| {
+                    standing
+                        .iter(world)
+                        .filter(|(_, standing, at)| {
+                            resource.is_none_or(|resource| standing.def == resource)
+                                && at.pos.distance(from) <= within
+                        })
+                        .map(|(entity, _, _)| entity)
+                        .collect()
+                })
+                .unwrap_or_default();
+            Value::Actors(found)
+        }))
+    }
+}
+
+/// Sets how many extractions each resource of `who` holds. One left with none runs out as the last
+/// extraction runs it out: its sound plays, its `ran_out` is raised, and it is gone.
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[schemars(transform = SchemaMark::System.with("resource"))]
+pub struct SetLeft {
+    pub who: Expr,
+    pub left: Expr,
+    #[serde(default, skip_serializing_if = "Arrow::is_none")]
+    pub next: Arrow,
+}
+
+impl EffectDef for SetLeft {
+    fn needs_subject(&self) -> bool {
+        false
+    }
+    crate::outputs!(NEXT => next);
+    fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
+        let who = cx.actors(Some(&self.who))?;
+        let left = cx.expr(&self.left, ValueType::Integer)?;
+        Ok(Box::new(move |world, _, cx| {
+            let left = u32::try_from(left(world, cx).as_int()).unwrap_or(0);
+            let content = world.resource::<Content>().clone();
+            for resource in who(world, cx).as_actors() {
+                let Some(def) = world.get::<Resource>(resource).map(|standing| standing.def) else {
+                    continue;
+                };
+                if left == 0 {
+                    run_out(world, &content, resource, def, cx.subject);
+                } else {
+                    world.entity_mut(resource).insert(Left(left));
+                }
+            }
+            EffectStep::Done
+        }))
+    }
 }
 
 /// Brings a worker's tool out into its hands as it begins to work.
@@ -771,7 +884,9 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
         )
         .binder(|loading, content, bind| bind.bind_table::<ResourceDef>(loading, content))
         .event::<Extracted>("extracted")
-        .event::<RanOut>("ran_out");
+        .event::<RanOut>("ran_out")
+        .query::<Resources>("resources")
+        .effect::<SetLeft>("set_left");
 }
 
 /// How far through the extraction under way a worker is, from none to all of it.

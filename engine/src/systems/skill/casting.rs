@@ -126,8 +126,37 @@ pub fn request(world: &mut World) {
             let attempt = super::attempt(world, caster, request.skill, &content);
             mount::seat::act(world, caster, attempt)?;
         }
-        cast(world, caster, request.skill, request.aim, CastWay::Once)
+        use_amid_attack(world, caster, request.skill, request.aim)
     });
+}
+
+/// A player's skill used in the middle of a basic attack cuts its swing short and is used at
+/// once, and the attack goes on after it.
+fn use_amid_attack(
+    world: &mut World,
+    caster: Entity,
+    skill: SkillId,
+    aim: CastAim,
+) -> Result<(), LineText> {
+    let swinging = reach::current(world, caster).is_some_and(|intent| {
+        matches!(
+            intent.act,
+            ReachAct::Cast {
+                way: CastWay::Repeated,
+                ..
+            }
+        )
+    });
+    let resumes = reach::attack_to_resume(world, caster);
+    cast(world, caster, skill, aim, CastWay::Once)?;
+    let set_on = reach::current(world, caster).and_then(|intent| intent.cast()) == Some(skill);
+    if set_on {
+        if swinging {
+            playing::cut_short(world, caster);
+        }
+        reach::resume_after(world, caster, resumes);
+    }
+    Ok(())
 }
 
 /// Sets out to use a skill: refused at once when the caster does not know it and it isn't lent,
@@ -605,7 +634,18 @@ fn apply(world: &mut World, caster: Entity, intent: ReachIntent, step: CastStep)
                 ..
             } = intent.act
             {
-                reach::drop_intent(world, caster);
+                match intent.resumes {
+                    Some(attack) => reach::intend(
+                        world,
+                        caster,
+                        ReachTarget::Actor(attack.target),
+                        ReachAct::Cast {
+                            skill: attack.skill,
+                            way: CastWay::Repeated,
+                        },
+                    ),
+                    None => reach::drop_intent(world, caster),
+                }
             }
         }
     }

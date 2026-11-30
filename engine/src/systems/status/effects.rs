@@ -1,6 +1,8 @@
+use crate::core::script::Fill;
 use crate::core::script::Reach;
 use crate::core::script::ReachDef;
 use crate::core::script::Vocabulary;
+use crate::core::script::compile::Bound;
 use crate::systems::item::ITEM_RUNNER;
 use crate::systems::mount::MOUNT_RUNNER;
 use crate::systems::skill::SKILL_RUNNER;
@@ -17,9 +19,9 @@ use super::{
     Applied, AspectSource, Ban, ConditionId, Exemption, Share, StatusEffectDef, StatusEffectId,
     StatusFilter, Trait, traits,
 };
-use crate::core::content::Content;
 use crate::core::content::SchemaMark;
 use crate::core::content::serial;
+use crate::core::content::{Content, ContentFile};
 use crate::core::script::{
     Arrow, Compiler, EffectDef, EffectStep, Expr, FlowCx, NEXT, ScriptFault, ValueType,
 };
@@ -45,7 +47,7 @@ pub struct ApplyStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
     pub who: Option<Expr>,
-    pub effect: StatusEffectId,
+    pub effect: Fill<StatusEffectId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = 1.0))]
     pub power: Option<Expr>,
@@ -339,7 +341,7 @@ impl EffectDef for ApplyStatus {
         let who = effects::aim_all_anywhere(cx, &self.who)?;
         let power = cx.opt_expr(self.power.as_ref(), ValueType::Number)?;
         let seconds = cx.opt_expr(self.seconds.as_ref(), ValueType::Number)?;
-        let effect = self.effect;
+        let effect = cx.row(&self.effect)?;
         let held = held_status(cx);
         let reacts = !self.warded.is_none();
         Ok(Box::new(move |world, flow, cx| {
@@ -386,8 +388,16 @@ impl EffectDef for ApplyStatus {
             }
         }))
     }
-    fn reach(&self, _cx: &Compiler) -> Vec<Reach> {
-        vec![Reach::new(Applies(self.effect))]
+    fn reach(&self, cx: &Compiler) -> Vec<Reach> {
+        cx.peek(&self.effect, |bound| match bound {
+            Bound::Row(row) if row.table == StatusEffectDef::TABLE => {
+                Some(StatusEffectId::new(row.raw))
+            }
+            _ => None,
+        })
+        .map(|effect| Reach::new(Applies(effect)))
+        .into_iter()
+        .collect()
     }
 }
 

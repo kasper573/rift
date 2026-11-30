@@ -19,7 +19,6 @@ const END_SESSION: &str = "https://provider.test/logout";
 const ACCOUNT_PAGE: &str = "https://provider.test/account";
 const GAME: &str = "Lantern Isle";
 const RELEASE: &str = "2026.10.29-abcdef12";
-const PREVIEW_VIDEO: &str = "a moving picture";
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_visitor_signs_in_as_their_account_and_signs_out() {
@@ -149,24 +148,61 @@ async fn a_download_is_the_releases_game_client_in_a_folder_with_everything_it_n
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_landing_page_plays_the_preview_video_the_site_is_given() {
-    std::fs::write(preview_video(), PREVIEW_VIDEO).expect("a preview video");
+async fn the_landing_page_shows_every_video_in_its_folder_titled_after_its_file() {
+    let folder = preview_videos();
+    std::fs::create_dir_all(&folder).expect("a folder of preview videos");
+    for (file, picture) in PREVIEW_VIDEOS {
+        std::fs::write(folder.join(file), picture).expect("a preview video");
+    }
+    std::fs::write(folder.join("notes.txt"), "not a video").expect("a stray file");
     let provider = start_provider().await;
     let site = site(&provider, None, NO_RELEASES).await;
     let mut visitor = Visitor::default();
 
     let landing = visitor.get(&site, "/").await;
-    let (_, player) = landing.body.split_once("<video").expect("a video player");
-    let (_, source) = player.split_once("src=\"").expect("a source");
-    let (source, _) = source.split_once('"').expect("a source");
-
-    let video = visitor.get(&site, source).await;
-    assert_eq!(video.status, StatusCode::OK);
-    assert_eq!(video.body, PREVIEW_VIDEO);
+    let tiles: Vec<(String, String)> = landing
+        .body
+        .split("class=\"gallery-tile\"")
+        .skip(1)
+        .map(|tile| (attribute(tile, "data-title"), attribute(tile, "data-src")))
+        .collect();
+    let titles: Vec<&str> = tiles.iter().map(|(title, _)| title.as_str()).collect();
+    assert_eq!(
+        titles,
+        [
+            "The Sunken Vault",
+            "Gathering and Crafting",
+            "Combat Basics"
+        ]
+    );
+    for ((_, source), (_, picture)) in tiles.iter().zip(PREVIEW_VIDEOS) {
+        let video = visitor.get(&site, source).await;
+        assert_eq!(video.status, StatusCode::OK, "{source}");
+        assert_eq!(video.body, picture, "{source}");
+    }
 }
 
-fn preview_video() -> PathBuf {
-    Path::new(env!("CARGO_TARGET_TMPDIR")).join("preview.mp4")
+/// The preview videos, in the order the gallery shows them: by file name.
+const PREVIEW_VIDEOS: [(&str, &str); 3] = [
+    ("01-the-sunken-vault.mp4", "the vault"),
+    ("02_gathering and crafting.webm", "logs"),
+    ("combat-basics.mp4", "swords"),
+];
+
+fn preview_videos() -> PathBuf {
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join("preview-videos")
+}
+
+/// The value of the attribute `name` in `html`, the first that follows.
+fn attribute(html: &str, name: &str) -> String {
+    let (_, value) = html
+        .split_once(&format!("{name}=\""))
+        .unwrap_or_else(|| panic!("an attribute {name}"));
+    value
+        .split_once('"')
+        .expect("a closed attribute")
+        .0
+        .to_owned()
 }
 
 #[derive(Default)]
@@ -269,7 +305,7 @@ async fn site(provider: &OAuthTestServer, account_page: Option<&str>, releases: 
             game_server_internal_url: "http://game-server:9998".to_owned(),
             downloads_url: releases.to_owned(),
             release: RELEASE.to_owned(),
-            preview_video: preview_video(),
+            preview_video_folder: preview_videos(),
         },
         sign_in: SignInSettings {
             issuer: IssuerUrl::new(provider.issuer().to_owned()).expect("a url"),

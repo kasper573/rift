@@ -1,6 +1,12 @@
 use bevy_ecs::prelude::*;
+use bevy_replication::ToClient;
+use bevy_terminal::{TerminalInput, TerminalLine};
+use engine::core::math::Pos;
+use engine::core::units::MeterPos;
 use engine::core::units::Meters;
+use engine::systems::chat::{self, ChatChannel};
 use engine::systems::combat::{self, AttackRequest};
+use engine::systems::command;
 use engine::systems::dialogue::{self, ConversationRequest};
 use engine::systems::interact::{self, InteractRequest};
 use engine::systems::memory::{self, MemoryDef};
@@ -9,6 +15,7 @@ use engine::systems::player::ClientId;
 use engine::systems::region;
 use engine::systems::spawner;
 use engine::systems::stat::{self, StatKind};
+use engine::systems::status::{self, StatusEffectDef};
 use engine::systems::visibility;
 use engine::systems::{actor, movement, reward, skill};
 use serde_json::{Value, json};
@@ -356,4 +363,143 @@ fn lose_at_dice(sim: &mut Sim, client: u32) {
         roll = "Roll again.";
     }
     panic!("never lost a roll");
+}
+
+#[test]
+fn a_command_spawns_npcs_where_it_names_carrying_the_status_it_names_if_any_and_none_in_another_area()
+ {
+    let mut sim = yard();
+    sim.join(1);
+    let snared = sim.id::<StatusEffectDef>("snared");
+
+    command(&mut sim, "/spawn hunter, 2, yard, 4, 4, snared");
+    sim.tick();
+    let spawned = sim.npcs("hunter");
+    assert_eq!(spawned.len(), 2, "as many as the command names");
+    for hunter in spawned {
+        let at = movement::position(&sim.world, hunter).expect("a spawned hunter's spot");
+        assert!(
+            at.distance(Pos::new(4.0, 4.0)) < Meters(2.0),
+            "spawned around the place named: {at:?}"
+        );
+        assert!(
+            status::has(&sim.world, hunter, snared),
+            "spawned carrying the status named"
+        );
+    }
+
+    command(&mut sim, "/spawn hunter, 1, yard, 16, 4");
+    sim.tick();
+    let plain = sim
+        .npcs("hunter")
+        .into_iter()
+        .find(|hunter| {
+            movement::position(&sim.world, *hunter)
+                .is_some_and(|at| at.distance(Pos::new(16.0, 4.0)) < Meters(2.0))
+        })
+        .expect("a hunter spawned with the status left out");
+    assert!(
+        !status::has(&sim.world, plain, snared),
+        "the status left out, none is put on it"
+    );
+
+    command(&mut sim, "/spawn hunter, 1, wood, 4, 4, snared");
+    assert_eq!(
+        sim.npcs("hunter").len(),
+        3,
+        "a place in another area spawns nobody here"
+    );
+}
+
+/// An open yard, a wood, and a command to spawn npcs at a place carrying a status: the status put
+/// on every npc around the place once they stand there.
+fn yard() -> Sim {
+    let content = Game::new()
+        .area("yard", &Map::open(20, 9), json!([]))
+        .area("wood", &Map::open(6, 6), json!([]))
+        .hero("yard", 10.0, 4.0)
+        .npc("hunter", 100.0, json!([]))
+        .asset("icons/status.png", testkit::png(1, 1))
+        .row(
+            "status_effect",
+            "snared",
+            json!({ "name": "Snared", "icon": "icons/status.png", "category": "debuff" }),
+        )
+        .row(
+            "script",
+            "spawn",
+            json!({
+                "runs_on": "command",
+                "variables": {
+                    "npc": { "type": "row", "table": "npc" },
+                    "count": { "type": "integer", "default": 1 },
+                    "at": { "type": "place" },
+                    "status": { "type": "row", "table": "status_effect" },
+                },
+                "nodes": {
+                    "sent": { "type": "on", "event": "invoked", "next": "spawn" },
+                    "spawn": {
+                        "type": "spawn_npcs",
+                        "npc": { "var": "npc" },
+                        "count": { "var": "count" },
+                        "spread": 1.5,
+                        "near": { "place": { "var": "at" } },
+                        "shown": "everyone",
+                        "next": "stays",
+                    },
+                    "stays": { "type": "if", "test": { "type": "given", "var": "status" }, "yes": "settle" },
+                    "settle": { "type": "wait", "seconds": 0.0, "at_most": 1.0, "next": "hold" },
+                    "hold": {
+                        "type": "apply_status",
+                        "who": {
+                            "type": "around",
+                            "among": "npcs",
+                            "within": 3.0,
+                            "from": { "var": "at" },
+                        },
+                        "effect": { "var": "status" },
+                        "seconds": 60.0,
+                    },
+                },
+            }),
+        )
+        .row(
+            "command",
+            "spawn",
+            json!({ "script": path("script", "spawn"), "inputs": [
+                    { "name": "npc" },
+                    { "name": "count", "optional": true },
+                    { "name": "at" },
+                    { "name": "status", "optional": true },
+                ] }),
+        )
+        .load();
+    let mut sim = Sim::new(content);
+    sim.serve("yard")
+        .accept::<TerminalInput>()
+        .message::<bevy_terminal::TerminalCommanded>()
+        .message::<ToClient<TerminalLine>>()
+        .add((chat::hear, command::run, command::retire))
+        .plan((
+            engine::systems::roster::ListRoster::default(),
+            engine::core::script::run::FlowRunner::default(),
+        ));
+    chat::route_lines(&mut sim.world);
+    engine::systems::spawn_scripts(&mut sim.world);
+    region::hold_whole(&mut sim.world);
+    sim
+}
+
+/// The player sends `line` through their terminal, and the server takes it.
+fn command(sim: &mut Sim, line: &str) {
+    let conn = sim.conn(1);
+    sim.send(
+        conn,
+        TerminalInput {
+            text: line.to_owned(),
+            channel: ChatChannel::Area.terminal(),
+            embeds: Vec::new(),
+        },
+    );
+    sim.tick();
 }

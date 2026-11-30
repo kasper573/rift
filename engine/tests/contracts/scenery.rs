@@ -7,9 +7,10 @@ use bevy::animation::AnimationPlugin;
 use bevy::asset::AssetPlugin;
 use bevy::camera::visibility::{RenderLayers, VisibilityPlugin};
 use bevy::gltf::{Gltf, GltfPlugin};
+use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats};
 use bevy::light::atmosphere::ScatteringMedium;
 use bevy::prelude::*;
-use bevy::shader::Shader;
+use bevy::shader::{Shader, ShaderLoader};
 use bevy::world_serialization::WorldSerializationPlugin;
 use engine::core::content::Content;
 use engine::core::ground;
@@ -96,7 +97,9 @@ fn client(game: Game, folder: &Path) -> (App, Arc<Area>) {
         TransformPlugin,
         VisibilityPlugin,
     ))
+    .insert_resource(CompressedImageFormatSupport(CompressedImageFormats::NONE))
     .init_asset::<Shader>()
+    .init_asset_loader::<ShaderLoader>()
     .init_asset::<Image>()
     .init_asset::<StandardMaterial>()
     .init_asset::<ScatteringMedium>()

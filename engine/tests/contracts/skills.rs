@@ -1,6 +1,8 @@
 use bevy_ecs::prelude::*;
 use engine::core::math::{Offset, Pos};
+use engine::core::time::{UnixMillis, WallClock};
 use engine::core::units::{MeterPos, Meters};
+use engine::systems::actor::playing::Playing;
 use engine::systems::actor::stance::HandIndex;
 use engine::systems::area::AreaDef;
 use engine::systems::area::vfx;
@@ -438,6 +440,47 @@ fn a_single_target_cast_engages_its_target_while_walking_and_lets_go_after() {
 }
 
 #[test]
+fn a_skill_used_mid_attack_cuts_the_swing_short_and_the_attack_goes_on_after_it() {
+    // Clicking the foe again while the skill is on its way keeps the skill first.
+    for clicked_again in [false, true] {
+        let (mut sim, player) = yard();
+        request(&mut sim, learn(&[("cleave", 1)]));
+        let dummy = dummy(&mut sim, player, Offset::new(1.2, 0.0));
+        let cleave = sim.id::<SkillDef>("cleave");
+        let conn = sim.conn(1);
+        sim.send(conn, AttackRequest { target: dummy });
+        assert!(sim.run_until(5.0, |world| world.get::<Playing>(player).is_some()));
+        let swing_ends = sim.world.get::<Playing>(player).expect("a swing").ends;
+        let stood = position(&sim.world, player).expect("the player");
+        cast(
+            &mut sim,
+            cleave,
+            CastAim::Point(stood + Offset::new(1.0, 0.0)),
+        );
+        if clicked_again {
+            sim.tick();
+            sim.send(conn, AttackRequest { target: dummy });
+        }
+        assert!(
+            sim.run_until(5.0, |world| cooling(world, player, cleave)),
+            "the skill is used (clicked again: {clicked_again})"
+        );
+        assert!(
+            now(&sim) < swing_ends,
+            "the skill is used before the swing it cut would have ended (clicked again: {clicked_again})"
+        );
+        assert!(sim.run_until(5.0, |world| reach::attacking(world, player) == Some(dummy)));
+        let health = stat::effective(&sim.world, dummy, StatKind::Health);
+        assert!(
+            sim.run_until(5.0, |world| {
+                stat::effective(world, dummy, StatKind::Health) < health
+            }),
+            "the attack goes on after the skill (clicked again: {clicked_again})"
+        );
+    }
+}
+
+#[test]
 fn a_reset_asks_first_and_gives_every_point_back() {
     let (mut sim, player) = yard();
     request(&mut sim, learn(&[("cleave", 1)]));
@@ -760,6 +803,15 @@ fn learned(sim: &Sim, player: Entity, node: &str) -> Rank {
     sim.world
         .get::<Learned>(player)
         .map_or(Rank(0), |learned| learned.rank(node))
+}
+
+fn cooling(world: &World, player: Entity, skill: SkillId) -> bool {
+    let now = world.resource::<WallClock>().now;
+    skill::casting::ready(world, player, skill, now).is_err()
+}
+
+fn now(sim: &Sim) -> UnixMillis {
+    sim.world.resource::<WallClock>().now
 }
 
 fn basic_attack(sim: &Sim, player: Entity) -> Option<SkillId> {

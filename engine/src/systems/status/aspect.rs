@@ -187,24 +187,35 @@ impl Planner for SettleAspects {
 
     fn apply(&mut self, world: &mut World) {
         for (actor, wanted, active) in self.changes.drain(..) {
-            for gone in active.iter().filter(|aspect| !wanted.contains(aspect)) {
-                deactivate(world, actor, gone.source);
-            }
-            let carried = world
-                .get_entity_mut(actor)
-                .ok()
-                .and_then(|mut actor| actor.take::<CarriedStatuses>())
-                .unwrap_or_default();
-            for new in wanted.iter().filter(|aspect| !active.contains(aspect)) {
-                let under_way = carried.0.iter().find(|carried| {
-                    new.source == AspectSource::Status(carried.effect)
-                        && new.since == Some(carried.since)
-                });
-                match under_way {
-                    Some(carried) => take_up(world, actor, carried),
-                    None => activate(world, actor, *new),
-                }
-            }
+            bring_about(world, actor, &wanted, &active);
+        }
+    }
+}
+
+/// Brings `actor` to the aspects it should have at once, as [`SettleAspects`] would on the next
+/// tick: what a status newly put on or taken off does takes hold in the very moment it is, so
+/// nothing its holder is in the middle of slips past a ban it brings.
+pub fn settle_now(world: &mut World, actor: Entity) {
+    let (wanted, active) = (desired(world, actor), active(world, actor));
+    bring_about(world, actor, &wanted, &active);
+}
+
+fn bring_about(world: &mut World, actor: Entity, wanted: &[Wanted], active: &[Wanted]) {
+    for gone in active.iter().filter(|aspect| !wanted.contains(aspect)) {
+        deactivate(world, actor, gone.source);
+    }
+    let carried = world
+        .get_entity_mut(actor)
+        .ok()
+        .and_then(|mut actor| actor.take::<CarriedStatuses>())
+        .unwrap_or_default();
+    for new in wanted.iter().filter(|aspect| !active.contains(aspect)) {
+        let under_way = carried.0.iter().find(|carried| {
+            new.source == AspectSource::Status(carried.effect) && new.since == Some(carried.since)
+        });
+        match under_way {
+            Some(carried) => take_up(world, actor, carried),
+            None => activate(world, actor, *new),
         }
     }
 }

@@ -3,23 +3,27 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::Home;
-use crate::core::content::Content;
 use crate::core::content::SchemaMark;
+use crate::core::content::{Content, ContentFile};
 use crate::core::math::{Offset, Pos};
+use crate::core::script::compile::Bound;
 use crate::core::script::{
     Arrow, Compiler, DONE, EffectDef, EffectStep, NEXT, REFUSED, ScriptFault,
 };
 use crate::core::script::{EffectCall, EffectLook, Expr, Reach, ReachDef, RunnerKind, Vocabulary};
+use crate::core::script::{Fill, VariableType};
 use crate::core::text::LineText;
 use crate::core::units::Meters;
+use crate::systems::WorldArea;
 use crate::systems::aim as effects;
 use crate::systems::area::spawnable::SpawnedObject;
 use crate::systems::area::{self, AreaTag, object};
+use crate::systems::area::{AreaId, Place};
 use crate::systems::combat::Attitude;
 use crate::systems::messages;
 use crate::systems::movement::{self, position};
 use crate::systems::npc::NPC_RUNNER;
-use crate::systems::npc::NpcId;
+use crate::systems::npc::{NpcDef, NpcId};
 use crate::systems::player::{ClientId, PlayedBy};
 use crate::systems::stat;
 use crate::systems::visibility::Presence;
@@ -33,14 +37,14 @@ pub struct SetAttitude {
     pub next: Arrow,
 }
 
-/// Spawns a pack of npcs nearby.
+/// Spawns a pack of npcs, in a ring around whom or where they appear.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[schemars(transform = SchemaMark::System.with("npc"))]
 pub struct SpawnNpcs {
-    pub npc: NpcId,
+    pub npc: Fill<NpcId>,
     #[schemars(transform = SchemaMark::Count.with(true))]
-    pub count: u32,
-    /// How far from whom they appear beside the npcs stand, in a ring around them.
+    pub count: Fill<u32>,
+    /// How far from whom or where they appear the npcs stand, in a ring around it.
     #[schemars(extend("default" = 1.5))]
     pub spread: Meters,
     pub near: SpawnNear,
@@ -49,11 +53,14 @@ pub struct SpawnNpcs {
     pub next: Arrow,
 }
 
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Whom or where spawned npcs appear around. A place in another area than the script runs in
+/// spawns nobody.
+#[derive(JsonSchema, Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SpawnNear {
     Owner,
     Subject,
+    Place(Fill<Place>),
 }
 
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,26 +125,28 @@ impl EffectDef for SetAttitude {
 
 impl EffectDef for SpawnNpcs {
     fn needs_subject(&self) -> bool {
-        self.near == SpawnNear::Subject || self.shown == ShownFor::Subject
+        matches!(self.near, SpawnNear::Subject) || self.shown == ShownFor::Subject
     }
     crate::outputs!(NEXT => next);
-    fn compile(&self, _cx: &mut Compiler) -> Result<EffectCall, ScriptFault> {
-        if self.count == 0 {
+    fn compile(&self, cx: &mut Compiler) -> Result<EffectCall, ScriptFault> {
+        let npc = cx.fill(&self.npc, VariableType::Row, npc_bound)?;
+        let count = cx.fill(&self.count, VariableType::Integer, |bound| match bound {
+            Bound::Integer(count) => u32::try_from(*count).ok(),
+            _ => None,
+        })?;
+        if count == 0 {
             return Err(ScriptFault::new(
                 "out of range",
                 "a count of at least 1, not 0",
             ));
         }
-        let (npc, count, spread, near, shown) =
-            (self.npc, self.count, self.spread, self.near, self.shown);
+        let near = match &self.near {
+            SpawnNear::Owner => Around::Owner,
+            SpawnNear::Subject => Around::Subject,
+            SpawnNear::Place(place) => Around::Place(cx.place(place)?),
+        };
+        let (spread, shown) = (self.spread, self.shown);
         Ok(Box::new(move |world, _, cx| {
-            let beside = match near {
-                SpawnNear::Owner => cx.owner.or(cx.subject),
-                SpawnNear::Subject => cx.subject,
-            };
-            let Some(beside) = beside else {
-                return EffectStep::Done;
-            };
             let only_for = match shown {
                 ShownFor::Subject => cx
                     .subject
@@ -145,20 +154,31 @@ impl EffectDef for SpawnNpcs {
                     .map(|owner| owner.client),
                 ShownFor::Everyone => None,
             };
-            summon(
-                world,
-                npc,
-                count,
-                spread,
-                beside,
-                only_for,
-                cx.subject.filter(|_| shown == ShownFor::Subject),
-            );
+            let with = cx.subject.filter(|_| shown == ShownFor::Subject);
+            let beside = match near {
+                Around::Owner => cx.owner.or(cx.subject),
+                Around::Subject => cx.subject,
+                Around::Place(_) => None,
+            };
+            let around = match (near, beside) {
+                (Around::Place(place), _) => Some((place.at, place.area)),
+                (_, Some(beside)) => {
+                    position(world, beside).zip(world.get::<AreaTag>(beside).map(|tag| tag.area))
+                }
+                _ => None,
+            };
+            let Some((at, area)) = around else {
+                return EffectStep::Done;
+            };
+            summon_around(world, npc, count, spread, at, area, only_for, with);
             EffectStep::Done
         }))
     }
-    fn reach(&self, _cx: &Compiler) -> Vec<Reach> {
-        vec![Reach::new(Spawns(self.npc))]
+    fn reach(&self, cx: &Compiler) -> Vec<Reach> {
+        cx.peek(&self.npc, npc_bound)
+            .map(|npc| Reach::new(Spawns(npc)))
+            .into_iter()
+            .collect()
     }
 }
 
@@ -208,24 +228,43 @@ pub fn summon(
     only_for: Option<ClientId>,
     with: Option<Entity>,
 ) -> Vec<Entity> {
-    let content = world.resource::<Content>().clone();
-    let (Some(at), Some(tag), Some(region)) = (
+    let (Some(at), Some(tag)) = (
         position(world, beside),
         world.get::<AreaTag>(beside).cloned(),
-        area::of_in(&content, world, beside),
     ) else {
         return Vec::new();
     };
+    summon_around(world, npc, count, spread, at, tag.area, only_for, with)
+}
+
+/// Spawns `count` npcs of `npc` as one pack in a ring around `at`, in the area `area` when the
+/// world runs it, and none in any other.
+#[allow(clippy::too_many_arguments)]
+fn summon_around(
+    world: &mut World,
+    npc: NpcId,
+    count: u32,
+    spread: Meters,
+    at: Pos<Meters>,
+    area: AreaId,
+    only_for: Option<ClientId>,
+    with: Option<Entity>,
+) -> Vec<Entity> {
+    if world.resource::<WorldArea>().0 != area {
+        return Vec::new();
+    }
+    let content = world.resource::<Content>().clone();
+    let region = area::load(&content, area);
     let pack = super::next_pack(world);
     let mut spawned = Vec::with_capacity(count as usize);
     for index in 0..count {
         let spot = movement::place_beside(
             world,
-            tag.area,
+            area,
             &region.mesh(),
             ring(region, at, spread, index, count),
         );
-        let summon = super::spawn(world, npc, spot, tag.area, Some(pack));
+        let summon = super::spawn(world, npc, spot, area, Some(pack));
         world
             .entity_mut(summon)
             .insert((Summoned { with }, Home(spot)));
@@ -263,6 +302,21 @@ fn ring(
     let angle = std::f32::consts::TAU * index as f32 / count as f32;
     let spot = at + Offset::new(angle.cos() * spread.0, angle.sin() * spread.0);
     region.mesh().nearest(spot).unwrap_or(at)
+}
+
+/// Where spawned npcs appear around, as the script names it.
+#[derive(Clone, Copy)]
+enum Around {
+    Owner,
+    Subject,
+    Place(Place),
+}
+
+fn npc_bound(bound: &Bound) -> Option<NpcId> {
+    match bound {
+        Bound::Row(row) if row.table == NpcDef::TABLE => Some(NpcId::new(row.raw)),
+        _ => None,
+    }
 }
 
 /// A script that may turn an npc hostile.

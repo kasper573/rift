@@ -84,7 +84,11 @@ impl From<Place> for PlaceRow {
     }
 }
 
-impl PlaceDef for Place {}
+impl PlaceDef for Place {
+    fn point_in(&self, world: &World) -> Option<Pos<Meters>> {
+        (world.resource::<WorldArea>().0 == self.area).then_some(self.at)
+    }
+}
 
 /// A script that may send someone to a place.
 #[derive(Clone, Copy, Debug, PartialEq)]

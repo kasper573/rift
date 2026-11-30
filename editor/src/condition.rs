@@ -103,6 +103,7 @@ fn sign(kind: ExprKind) -> Option<&'static str> {
         | ExprKind::Num
         | ExprKind::Text
         | ExprKind::Var
+        | ExprKind::Given
         | ExprKind::Query => return None,
     })
 }
@@ -149,6 +150,7 @@ impl BlockKind {
             | ExprKind::AtMost
             | ExprKind::More
             | ExprKind::AtLeast
+            | ExprKind::Given
             | ExprKind::Bool => Some(ValueType::Boolean),
             ExprKind::Add
             | ExprKind::Subtract
@@ -327,7 +329,7 @@ fn block(
             let response = glyph::button(ui, Mark::CaretDown, 12.0, theme::FAINT, "Pick");
             changed |= picked(ui, cx, &response, condition).unwrap_or_default();
         }
-        Expr::Var { var } => {
+        Expr::Var { var } | Expr::Given { var } => {
             let declared: Vec<(String, &str)> = cx
                 .kept
                 .iter()
@@ -710,6 +712,21 @@ fn picker_body(ui: &mut Ui, cx: &mut FormCx, palette: &Palette, slot: Slot) -> O
                 if chip.clicked() {
                     picked = variable;
                 }
+                let given = kept
+                    .variables
+                    .first()
+                    .map(|(name, _)| Expr::Given { var: name.clone() });
+                let chip = ui
+                    .add_enabled_ui(given.is_some(), |ui| {
+                        chip::colored(ui, "◇ given", theme::INPUT, forms::VARIABLE)
+                    })
+                    .inner
+                    .on_disabled_hover_text(
+                        "The script has no variable yet: make one from a field's ◇ menu",
+                    );
+                if chip.clicked() {
+                    picked = given;
+                }
             });
             ui.add_space(6.0);
             ui.separator();
@@ -805,6 +822,7 @@ pub fn summary(names: &Project, condition: &Expr) -> String {
         };
         match condition {
             Expr::Var { var } => out.push_str(&format!("◇{var}")),
+            Expr::Given { var } => out.push_str(&format!("◇{var} given")),
             Expr::All { of } => joined(of, " and ", out),
             Expr::Any { of } => joined(of, " or ", out),
             Expr::Join { of } => joined(of, " + ", out),

@@ -954,6 +954,7 @@ fn read_ahead(
             Step::Return { value } => Some(StepOutcome::Return(
                 value.as_ref().map(|value| value(world, cx_now)),
             )),
+            Step::Settled { .. } => Some(StepOutcome::Return(None)),
         };
         let Some(outcome) = outcome else {
             if let Some(cx) = cx.take() {

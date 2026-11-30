@@ -28,7 +28,7 @@ use crate::systems::notification::{self};
 use crate::systems::npc::Pack;
 use crate::systems::player::RequestNeeds;
 use crate::systems::player::{self, PlayedBy, player_requests, session};
-use crate::systems::reach;
+use crate::systems::reach::{self, ResumedAttack};
 use crate::systems::shield;
 use crate::systems::skill::{self, BasicAttack, CastAim, CastWay, SkillId, SkillTypeId, Targeting};
 use crate::systems::stat::{self, StatKind, Stats, Vital};
@@ -361,6 +361,13 @@ pub fn request(world: &mut World) {
                     .to_owned()
             })?;
         mount::seat::act(world, player, Attempt::Skill(skill.get(&content)))?;
+        let attack = ResumedAttack {
+            skill,
+            target: request.target,
+        };
+        if reach::attack_after_skill(world, player, attack) {
+            return Ok(());
+        }
         skill::cast(
             world,
             player,

@@ -5,6 +5,7 @@ use engine::systems::area::AreaDef;
 use engine::systems::combat::{self, AttackRequest, Attitude};
 use engine::systems::movement::{self, position};
 use engine::systems::npc::{self, NpcDef};
+use engine::systems::player::{self, RespawnRequest, SpawnPolicy, SpawnRules};
 use engine::systems::stat::{self, StatKind};
 use engine::systems::status::{self, StatusEffectDef};
 use engine::systems::{actor, skill};
@@ -115,6 +116,12 @@ fn an_attacked_monster_is_fought_until_it_falls() {
             Offset::new(4.0, 0.0),
             4.0,
         ),
+        (
+            "a monster already on its way to the player",
+            Foe::Hunter,
+            Offset::new(-4.5, -4.5),
+            0.4,
+        ),
     ];
     for (case, foe, offset, before) in cases {
         let (mut sim, player) = fight();
@@ -128,9 +135,24 @@ fn an_attacked_monster_is_fought_until_it_falls() {
         let conn = sim.conn(1);
         sim.send(conn, AttackRequest { target: foe });
 
+        let reach = stat::effective(&sim.world, player, StatKind::Range);
+        let mut stood_still = 0;
         assert!(
-            sim.run_until(10.0, |world| stat::effective(world, foe, StatKind::Health)
-                < full)
+            sim.run_until(10.0, |world| {
+                let apart = position(world, player)
+                    .zip(position(world, foe))
+                    .map_or(0.0, |(at, there)| at.distance_to(there));
+                if apart > reach + 1.0 && !movement::moving(world, player) {
+                    stood_still += 1;
+                }
+                stat::effective(world, foe, StatKind::Health) < full
+            }),
+            "{case}: the player's blow lands"
+        );
+        assert!(
+            stood_still <= 1,
+            "{case}: the player walks out to the monster, never standing still out of reach \
+             ({stood_still} ticks)"
         );
         assert_eq!(
             sim.world.get::<actor::Hurt>(foe),
@@ -249,6 +271,38 @@ fn an_immortal_player_is_worn_down_but_never_falls_in_any_area() {
     stat::apply_damage(&mut meadow.world, player, full * 10.0);
     meadow.tick();
     assert!(!stat::is_dead(&meadow.world, player));
+}
+
+#[test]
+fn a_fallen_player_who_asks_to_rise_stands_again_where_they_came_into_the_area() {
+    let content = Game::new()
+        .area("field", &Map::open(9, 9), json!([]))
+        .hero("field", 2.0, 2.0)
+        .shader("damage_pop")
+        .vfx("defeated")
+        .load();
+    let mut sim = Sim::new(content);
+    sim.serve("field")
+        .plan(stat::SettleVitals::default())
+        .add((combat::defeats, player::respawn).chain())
+        .accept::<RespawnRequest>();
+    sim.world.insert_resource(SpawnRules {
+        policy: SpawnPolicy::Map,
+        immortal: false,
+    });
+    let player = sim.join(1);
+    let came_in = movement::position(&sim.world, player);
+    movement::hop(&mut sim.world, player, Pos::new(6.0, 6.0));
+    let full = stat::effective(&sim.world, player, StatKind::Health);
+    stat::apply_damage(&mut sim.world, player, full * 10.0);
+    sim.tick();
+    assert!(stat::is_dead(&sim.world, player));
+
+    let conn = sim.conn(1);
+    sim.send(conn, RespawnRequest);
+    sim.run(0.1);
+    assert!(!stat::is_dead(&sim.world, player));
+    assert_eq!(movement::position(&sim.world, player), came_in);
 }
 
 fn fight() -> (Sim, Entity) {

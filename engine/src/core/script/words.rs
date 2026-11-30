@@ -1,8 +1,12 @@
 use std::any::Any;
 
+use bevy_ecs::world::World;
+
 use super::kinds::registered_slot;
 use super::{Expr, ScriptFault};
 use crate::core::content::Content;
+use crate::core::math::Pos;
+use crate::core::units::Meters;
 
 /// What a dialogue node says or labels a choice with, holding the script values the words read.
 pub trait WordsDef: dyn_clone::DynClone + Any + Send + Sync {
@@ -27,7 +31,10 @@ registered_slot! {
 }
 
 /// Where in the game a script sends someone: the one type registered for places.
-pub trait PlaceDef: dyn_clone::DynClone + Any + Send + Sync {}
+pub trait PlaceDef: dyn_clone::DynClone + Any + Send + Sync {
+    /// The point the place stands at in `world`, none for a place in another world.
+    fn point_in(&self, world: &World) -> Option<Pos<Meters>>;
+}
 
 dyn_clone::clone_trait_object!(PlaceDef);
 

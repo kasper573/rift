@@ -26,6 +26,8 @@ use testkit::{APEX, BODY, Game, Map, Sim, path, rig_clips};
 
 const HOME: Pos<Meters> = Pos::new(4.0, 4.0);
 const AWAY: Pos<Meters> = Pos::new(10.0, 4.0);
+/// Where a monster wanders, out of the way of the player's walks.
+const WANDERS_AT: Pos<Meters> = Pos::new(3.0, 7.5);
 
 #[test]
 fn a_ban_stops_what_it_names_for_as_long_as_it_is_held() {
@@ -130,6 +132,32 @@ fn a_ban_stops_what_it_names_for_as_long_as_it_is_held() {
         skill::cast(&mut sim.world, dummy, jab, CastAim::None, CastWay::Lent).is_err(),
         "a ban on every skill stops whoever holds it, a monster as a player"
     );
+
+    let wanderer = wanderer(&sim);
+    hold(&mut sim, wanderer, "rooted", 3.0);
+    sim.run(0.3);
+    let held_at = position(&sim.world, wanderer);
+    let mut shown = Vec::new();
+    for _ in 0..60 {
+        sim.tick();
+        let action = sim
+            .world
+            .get::<actor::Actor>(wanderer)
+            .expect("actor")
+            .action;
+        if !shown.contains(&action) {
+            shown.push(action);
+        }
+    }
+    assert_eq!(
+        (position(&sim.world, wanderer), shown),
+        (held_at, vec![actor::Action::Idle]),
+        "a monster held by a ban on moving stands idle where it is, though it would wander"
+    );
+    assert!(
+        sim.run_until(8.0, |world| position(world, wanderer) != held_at),
+        "a monster wanders again once the ban lifts"
+    );
 }
 
 #[test]
@@ -179,6 +207,33 @@ fn a_ban_cuts_short_the_skill_its_holder_is_using() {
     assert!(
         !carries(&sim, player, "landed"),
         "no later step of a skill cut short runs"
+    );
+
+    lift(&mut sim, player, &["fizzled"]);
+    cast(&mut sim, "bolt");
+    assert!(sim.run_until(2.0, |world| world.get::<Playing>(player).is_some()));
+    let apex = sim.world.get::<Playing>(player).expect("the chant").apex;
+    let two_ticks = Seconds(2.0 * engine::systems::TICK_HZ.period().as_secs_f32());
+    while sim.world.resource::<WallClock>().now.after(two_ticks) < apex {
+        sim.tick();
+    }
+    let hush = sim.id::<SkillDef>("hush");
+    skill::casting::cast(
+        &mut sim.world,
+        dummy,
+        hush,
+        CastAim::Actor(player),
+        skill::CastWay::Lent,
+    )
+    .expect("the dummy hushes the player");
+    sim.run(0.5);
+    assert_eq!(
+        (
+            carries(&sim, player, "landed"),
+            carries(&sim, player, "fizzled")
+        ),
+        (false, true),
+        "a ban another's skill puts on takes hold at once, cutting short a skill about to land"
     );
 
     cast(&mut sim, "jab");
@@ -417,6 +472,30 @@ fn yard() -> (Sim, Entity, Entity) {
                 "invoke": marks("invoked"),
             }),
         )
+        .row(
+            "skill",
+            "hush",
+            json!({
+                "name": "Hush",
+                "icon": "icons/status.png",
+                "target": { "type": "single", "affects": "enemy", "range": 50.0 },
+                "levels": [{ "cost": 1, "stats": {} }],
+                "modules": [{ "type": "script", "script": path("script", "hush_used") }],
+            }),
+        )
+        .script(
+            "hush_used",
+            "skill",
+            json!({
+                "used": { "type": "on", "event": "used", "next": "hush" },
+                "hush": {
+                    "type": "apply_status",
+                    "who": { "type": "skill_targets" },
+                    "effect": path("status_effect", "silenced"),
+                    "seconds": 2.0,
+                },
+            }),
+        )
         .row("skill", "jab", caster("Jab", json!([]), "jab_used"))
         .script(
             "jab_used",
@@ -491,6 +570,21 @@ fn yard() -> (Sim, Entity, Entity) {
             }),
         )
         .npc("dummy", 100.0, json!([]))
+        .npc(
+            "wanderer",
+            100.0,
+            json!([{ "type": "script", "script": path("script", "roam") }]),
+        )
+        .edit("npc", "wanderer", |npc| npc["leash"] = json!(1.0))
+        .script(
+            "roam",
+            "npc",
+            json!({
+                "spawned": { "type": "on", "event": "started", "next": "roam" },
+                "roam": { "type": "wander", "priority": 1, "next": "rest" },
+                "rest": { "type": "wait", "seconds": 0, "at_most": 0.5, "next": "roam" },
+            }),
+        )
         .sfx("ui_refuse")
         .default_card_style();
     let spell = json!({ "skills": { "of": [path("skill_type", "spell")] } });
@@ -584,10 +678,14 @@ fn yard() -> (Sim, Entity, Entity) {
         .plan((
             engine::systems::roster::ListRoster::default(),
             engine::core::script::run::FlowRunner::default(),
+            npc::body::DriveBodies::default(),
             movement::AdvanceWalks::default(),
         ))
         .plan(stat::SettleVitals::default())
         .plan(actor::SettleActions::default());
+    let (area, def) = (sim.id::<AreaDef>("yard"), sim.id::<NpcDef>("wanderer"));
+    let wanderer = npc::spawn(&mut sim.world, def, WANDERS_AT, area, None);
+    sim.world.entity_mut(wanderer).insert(npc::Home(WANDERS_AT));
     engine::systems::spawn_scripts(&mut sim.world);
     region::hold_whole(&mut sim.world);
     let player = sim.join(1);
@@ -601,6 +699,15 @@ fn yard() -> (Sim, Entity, Entity) {
     sim.world.entity_mut(dummy).insert(Attitude::Hostile);
     sim.run(0.5);
     (sim, player, dummy)
+}
+
+fn wanderer(sim: &Sim) -> Entity {
+    let def = sim.id::<NpcDef>("wanderer");
+    let mut npcs = sim.world.try_query::<(Entity, &npc::Npc)>().expect("npcs");
+    npcs.iter(&sim.world)
+        .find(|(_, npc)| npc.def == def)
+        .map(|(entity, _)| entity)
+        .expect("the wanderer")
 }
 
 fn hold(sim: &mut Sim, on: Entity, status: &str, seconds: f32) {

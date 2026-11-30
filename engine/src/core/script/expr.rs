@@ -86,6 +86,10 @@ pub enum Expr {
         a: Box<Expr>,
         b: Box<Expr>,
     },
+    /// Whether the variable `var` holds a value: one a command line left out holds none.
+    Given {
+        var: String,
+    },
     #[serde(untagged)]
     #[strum_discriminants(strum(serialize = "boolean"))]
     Bool(bool),

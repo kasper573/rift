@@ -329,6 +329,7 @@ fn stage(gpu: &Gpu, game: Game, back: f32) -> Staged {
                 ..default()
             })
             .disable::<bevy::winit::WinitPlugin>()
+            .disable::<bevy::log::LogPlugin>()
             .set(gpu.renderer()),
     )
     .insert_resource(Rng::new(testkit::drawn_seed()))

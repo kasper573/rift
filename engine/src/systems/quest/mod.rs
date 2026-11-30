@@ -711,6 +711,7 @@ impl Objective {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct DecisionPath {
     pub choice: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub means: Vec<String>,
 }
 
