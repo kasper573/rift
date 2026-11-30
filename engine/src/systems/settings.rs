@@ -106,6 +106,7 @@ pub enum Placed {
     Crafting,
     Prompt,
     Entrance,
+    LookChange,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]

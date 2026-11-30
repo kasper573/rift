@@ -721,6 +721,7 @@ catalog! {
     control: status::traits::ControlMessages,
     movement: movement::displace::MovementMessages,
     look: actor::model_editor::LookMessages,
+    characters: screen::characters::CharacterMessages,
 }
 
 impl ContentFile for Messages {

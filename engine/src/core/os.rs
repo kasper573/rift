@@ -133,6 +133,51 @@ impl Http {
         }
     }
 
+    /// Fetches `url` as the account `authorization` signs in as.
+    pub fn get_as(
+        &self,
+        url: String,
+        authorization: String,
+    ) -> impl Future<Output = Result<String, FetchFailure>> + Send + use<> {
+        let agent = self.0.clone();
+        blocking::unblock(move || {
+            let mut response = agent
+                .get(&url)
+                .header("Authorization", &authorization)
+                .call()
+                .map_err(|error| FetchFailure::Transport(error.to_string()))?;
+            refused(&mut response)?;
+            response
+                .body_mut()
+                .read_to_string()
+                .map_err(|error| FetchFailure::Transport(error.to_string()))
+        })
+    }
+
+    /// Deletes what `url` names, as the account `authorization` signs in as.
+    pub fn delete(
+        &self,
+        url: String,
+        authorization: String,
+        body: String,
+    ) -> impl Future<Output = Result<String, FetchFailure>> + Send + use<> {
+        let agent = self.0.clone();
+        blocking::unblock(move || {
+            let mut response = agent
+                .delete(&url)
+                .header("Authorization", &authorization)
+                .header("Content-Type", "application/json")
+                .force_send_body()
+                .send(body)
+                .map_err(|error| FetchFailure::Transport(error.to_string()))?;
+            refused(&mut response)?;
+            response
+                .body_mut()
+                .read_to_string()
+                .map_err(|error| FetchFailure::Transport(error.to_string()))
+        })
+    }
+
     pub fn post(
         &self,
         url: String,

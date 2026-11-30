@@ -511,7 +511,13 @@ pub fn server_app(
                         market::requests,
                     ),
                     dialogue::requests,
-                    (shop::requests, prompt::requests, crafting::requests).chain(),
+                    (
+                        shop::requests,
+                        prompt::requests,
+                        crafting::requests,
+                        actor::look_change::requests,
+                    )
+                        .chain(),
                     quest::requests,
                     (emote::requests, emote::rise).chain(),
                     (
@@ -552,6 +558,7 @@ pub fn server_app(
                     (
                         window::hold::<prompt::PromptSession>,
                         window::hold::<crafting::CraftingSession>,
+                        window::hold::<actor::look_change::LookChangeSession>,
                         crafting::work,
                     )
                         .chain(),
@@ -758,6 +765,7 @@ pub fn client_app(
         .add_plugins((
             trade::window::plugin,
             market::window::plugin,
+            actor::look_change_window::LookChangeWindowPlugin,
             actor::options::plugin,
             item::bag_view::BagViewPlugin,
         ));
@@ -877,6 +885,7 @@ pub fn tables() -> ContentRegistry {
     registry
         .fixture::<input::map::InputFixture>()
         .fixture::<area::AreaFixture>()
+        .fixture::<screen::characters::glyph::GlyphFixture>()
         .fixture::<attention::AttentionMark>()
         .fixture::<interface::InterfaceSound>()
         .fixture::<interface::CursorShape>()
@@ -925,6 +934,7 @@ pub fn tables() -> ContentRegistry {
         .modules::<npc::NpcDef>()
         .file::<player::CharacterDef>()
         .file::<player::names::WordListDef>()
+        .file::<screen::characters::glyph::GlyphDef>()
         .modules::<player::CharacterDef>()
         .file::<player::snapshot::CharacterSnapshot>()
         .named::<player::snapshot::CharacterSnapshot>()

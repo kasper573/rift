@@ -8,7 +8,7 @@ use bevy::prelude::*;
 
 use super::scenery::{self, Eyes, Scenery, SceneryPlugin, ShowsProp, Sight};
 use super::shown_weather::ShownWeather;
-use super::{AreaId, AreaObject, AreaTag, PropDef, PropId};
+use super::{AreaId, AreaObject, AreaTag, PropDef, PropId, character_select};
 use crate::core::content::Content;
 use crate::core::content::media::GltfInfos;
 use crate::core::geometry::Capsule;
@@ -28,7 +28,7 @@ use crate::systems::area::rain::RainHeard;
 use crate::systems::area::sky::{self, Sky};
 use crate::systems::movement::{Position, RenderPosition};
 use crate::systems::player::session::MyCharacter;
-use crate::systems::screen::ClientScreen;
+use crate::systems::screen::{self, ClientScreen};
 use crate::systems::water::ripples::RippleSpot;
 
 pub struct AreaRenderPlugin;
@@ -42,7 +42,7 @@ impl Plugin for AreaRenderPlugin {
             .add_systems(
                 Update,
                 (
-                    super::weather::tell_time.run_if(resource_exists::<Content>),
+                    tell_time.run_if(resource_exists::<Content>),
                     show_area,
                     follow_view,
                     follow_daylight,
@@ -51,9 +51,10 @@ impl Plugin for AreaRenderPlugin {
                 )
                     .chain()
                     .in_set(WorldViewSystems)
-                    .run_if(in_state(ClientScreen::Area)),
+                    .run_if(screen::shows_scene),
             )
-            .add_systems(OnExit(ClientScreen::Area), leave_area);
+            .add_systems(OnExit(ClientScreen::Area), leave_area)
+            .add_systems(OnExit(ClientScreen::Characters), leave_area);
     }
 }
 
@@ -76,13 +77,41 @@ pub fn shown(world: &World) -> Option<AreaId> {
         .map(|standing| standing.area)
 }
 
-fn show_area(world: &mut World) {
-    let Some(area_id) = world
+/// The area the view is to show: the character select scene on its screen, and otherwise the
+/// one the player's character stands in.
+fn viewed(world: &World) -> Option<AreaId> {
+    if screen::choosing_character(world) {
+        return character_select::area(world.resource::<Content>());
+    }
+    world
         .resource::<MyCharacter>()
         .0
         .and_then(|seen| world.get::<AreaTag>(seen))
         .map(|tag| tag.area)
-    else {
+}
+
+/// Tells the hour the shown area is lit at: the server's, but in the character select scene,
+/// which no server keeps, the hour its lighting is set at.
+fn tell_time(world: &mut World) {
+    if screen::choosing_character(world) {
+        world.resource_mut::<Daylight>().set_if_neq(Daylight::Fixed);
+    } else {
+        super::weather::tell_time(world);
+    }
+}
+
+/// The weather over `area`: the server's, but over the character select scene, which no server
+/// keeps, its climate's first.
+fn weather(world: &mut World, area: AreaId, climate: &super::Climate) -> super::Weather {
+    if character_select::is_select(world.resource::<Content>(), area) {
+        climate.first()
+    } else {
+        super::weather::weather_now(world, area, climate)
+    }
+}
+
+fn show_area(world: &mut World) {
+    let Some(area_id) = viewed(world) else {
         return;
     };
     if shown(world) == Some(area_id) {
@@ -97,7 +126,7 @@ fn show_area(world: &mut World) {
         bounds: area.size.bounds(),
     });
     world.insert_resource(scenery::grade(&area.lighting));
-    let weather = super::weather::weather_now(world, area_id, &area.climate);
+    let weather = weather(world, area_id, &area.climate);
     world.insert_resource(scenery::shown_weather(&area.climate, &weather, 0.0));
     let stood = scenery::spawn(world, &content, &area, RenderLayers::default());
     world.resource_mut::<ShownArea>().0 = Some(Standing {
@@ -120,10 +149,11 @@ fn follow_view(world: &mut World) {
     else {
         return;
     };
-    let followed = world
-        .resource::<MyCharacter>()
-        .0
-        .is_some_and(|seen| world.get::<RenderPosition>(seen).is_some());
+    let followed = screen::choosing_character(world)
+        || world
+            .resource::<MyCharacter>()
+            .0
+            .is_some_and(|seen| world.get::<RenderPosition>(seen).is_some());
     let Some(lens) = camera::view_of(world)
         .filter(|_| followed)
         .map(|view| view.lens())
@@ -162,7 +192,7 @@ fn follow_daylight(world: &mut World) {
     };
     let content = world.resource::<Content>().clone();
     let area = super::shared(&content, area_id).clone();
-    let weather = super::weather::weather_now(world, area_id, &area.climate);
+    let weather = weather(world, area_id, &area.climate);
     let hour = match *world.resource::<Daylight>() {
         Daylight::Hour(hour) => Some(hour),
         Daylight::Fixed => None,

@@ -5,6 +5,8 @@ pub mod appearance;
 pub mod held;
 pub mod layering;
 pub mod look;
+pub mod look_change;
+pub mod look_change_window;
 pub mod material;
 pub mod model;
 pub mod model_editor;
@@ -67,6 +69,7 @@ pub fn register(app: &mut App) {
         .replicate::<Hitbox>()
         .replicate::<Hurt>()
         .replicate_once::<Name>();
+    look_change::register(app);
 }
 
 pub fn content(registry: &mut ContentRegistry) {
@@ -398,6 +401,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
         .effect::<playing::SetStance>("set_stance")
         .effect::<playing::SetPose>("set_pose")
         .effect::<appearance::SetAppearance>("set_appearance")
+        .effect::<look_change::OpenLookChange>("open_look_change")
         .effect::<held::SetHeld>("set_held")
         .effect::<held::Wield>("wield");
 }

@@ -95,6 +95,16 @@ pub fn trimmed(name: &str) -> &str {
     name.trim()
 }
 
+/// Whether `typed` is `name` typed again, as a reader would take it.
+pub fn typed_again(typed: &str, name: &str) -> bool {
+    let cure = |text: &str| {
+        decancer::cure(trimmed(text), decancer::Options::default())
+            .ok()
+            .map(String::from)
+    };
+    cure(typed).is_some_and(|typed| cure(name) == Some(typed))
+}
+
 /// Screens `name` against the game's rules: its length, its letters, the game's words and the
 /// names of the game's own characters. What claims it once it passes.
 pub fn screen(content: &Content, rules: &NameRules, name: &str) -> Result<CuredName, NameRefusal> {

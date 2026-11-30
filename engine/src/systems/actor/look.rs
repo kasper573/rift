@@ -494,7 +494,8 @@ pub fn models_of(content: &Content, skeleton: SkeletonId) -> Vec<ModelId> {
         .collect()
 }
 
-fn skeleton_of(content: &Content, look: &Appearance) -> SkeletonId {
+/// The skeleton `look` is made on.
+pub fn skeleton_of(content: &Content, look: &Appearance) -> SkeletonId {
     look.model.get(content).skeleton
 }
 

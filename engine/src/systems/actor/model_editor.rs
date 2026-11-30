@@ -1,7 +1,7 @@
 //! The model editor: a look's options in a column, grouped by what they frame, and the open
 //! option's choices as pictures, swatches or a slider. The same component edits a look wherever
-//! one is made or changed: the creator, the mirror and the game editor's views. Whoever holds it
-//! draws the look itself.
+//! one is made or changed: the character creator, the window a script opens a look for change
+//! in, and the game editor's views. Whoever holds it draws the look itself.
 
 use std::collections::BTreeSet;
 
@@ -17,6 +17,7 @@ use super::portrait::ActorPortraits;
 use super::skeleton::LookOptionKey;
 use crate::core::content::Content;
 use crate::core::math::Rng;
+use crate::core::units::Seconds;
 use crate::systems::messages::{self, messages};
 
 messages! {
@@ -60,6 +61,14 @@ messages! {
         drag_to_turn,
         /// A body's size, `{size}` times its model's.
         size(size: Number),
+        /// The title of the window a look is changed in.
+        change_title,
+        /// The button that asks for the look made in the window.
+        apply,
+        /// What the window says when the game refused the look's `{option}`.
+        refused(option: Text),
+        /// What the window says when the game refused the look for what no option offers.
+        refused_look,
     }
 }
 
@@ -552,7 +561,7 @@ impl ModelEditor {
                         .filter_map(|key| offered.iter().find(|option| option.key() == key))
                         .map(|gone| words.went_back(option_label(words, gone), &label))
                         .collect(),
-                    until: now + NOTE_SECONDS,
+                    until: now + f64::from(NOTE_LASTS.0),
                 }
             });
         }
@@ -671,14 +680,13 @@ impl ModelEditor {
     }
 
     fn reset_dialog(&mut self, ctx: &egui::Context, words: &LookMessages, look: &mut Appearance) {
-        let mut answer = None;
-        dialog::card(ctx, "reset look", 420.0, |ui| {
+        let answer = dialog::modal(ctx, "reset look", 420.0, |ui| {
             dialog::title(ui, words.reset_title());
             ui.label(TextRole::Body.rich(words.reset_body()).color(ink::INK2));
             ui.add_space(10.0);
-            answer = dialog::AnswerRow::new(words.reset(), words.cancel())
+            dialog::AnswerRow::new(words.reset(), words.cancel())
                 .danger(true)
-                .show(ui);
+                .show(ui)
         });
         match answer {
             Some(dialog::Answer::Confirm) => {
@@ -773,6 +781,7 @@ const FADE: f32 = 30.0;
 const TILE: f32 = 86.0;
 const TILE_GAP: f32 = 10.0;
 const LABEL_ROOM: f32 = 22.0;
-const NOTE_SECONDS: f64 = 4.5;
+/// How long the note of what a change of body sent back stays.
+const NOTE_LASTS: Seconds = Seconds(4.5);
 const SWATCH: f32 = 40.0;
 const SWATCH_GAP: f32 = 16.0;

@@ -575,6 +575,14 @@ impl CameraRig {
         staging.head_for(shot.unwrap_or(kept));
     }
 
+    /// Puts the camera on `shot` at once, at rest there.
+    pub fn cut_to(&mut self, shot: Shot) {
+        self.staging = Some(Staging {
+            to: Some(shot),
+            ..Staging::resting_on(shot)
+        });
+    }
+
     /// Cuts back to where the player keeps the camera.
     pub fn unstage(&mut self) {
         self.staging = None;
@@ -1152,6 +1160,7 @@ pub struct CameraShake(pub Vec3);
 type PlacedCamera = (
     Entity,
     &'static mut Transform,
+    &'static mut Projection,
     Option<&'static mut CameraFocus>,
 );
 
@@ -1163,9 +1172,15 @@ pub(super) fn place(
     mut commands: Commands,
 ) {
     if let Some(rig) = rig
-        && let Ok((camera, mut transform, focus)) = camera.single_mut()
+        && let Ok((camera, mut transform, mut projection, focus)) = camera.single_mut()
     {
         *transform = rig.transform();
+        let fov = rig.framing().fov.radians().0;
+        if let Projection::Perspective(lens) = &mut *projection
+            && lens.fov != fov
+        {
+            lens.fov = fov;
+        }
         if !preferences.steady {
             transform.translation += shake.0;
         }

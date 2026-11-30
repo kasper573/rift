@@ -1,4 +1,5 @@
 pub mod area;
+pub mod characters;
 pub mod connection;
 pub mod loading;
 pub mod sign_in;
@@ -72,6 +73,8 @@ impl Retry {
 pub enum ClientScreen {
     Loading,
     SigningIn,
+    /// Choosing, making or deleting one of the account's characters, before it joins a world.
+    Characters,
     Connecting,
     Lost,
     Area,
@@ -91,6 +94,7 @@ impl Plugin for ClientScreenPlugin {
         app.add_plugins((
             sign_in::SignInPlugin,
             loading::LoadingPlugin,
+            characters::CharactersPlugin,
             connection::ConnectionPlugin,
             area::AreaScreenPlugin,
         ))
@@ -112,8 +116,10 @@ fn drive(
     scene: Res<State<ClientScreen>>,
     mut next: ResMut<NextState<ClientScreen>>,
 ) {
-    if matches!(scene.get(), ClientScreen::SigningIn | ClientScreen::Loading)
-        || !matches!(*next, NextState::Unchanged)
+    if matches!(
+        scene.get(),
+        ClientScreen::SigningIn | ClientScreen::Loading | ClientScreen::Characters
+    ) || !matches!(*next, NextState::Unchanged)
     {
         return;
     }
@@ -134,6 +140,19 @@ fn drive(
     if *scene.get() != target {
         next.set(target);
     }
+}
+
+/// Whether the screen shows a scene of the world: the area the player's character stands in, or
+/// the character select scene.
+pub fn shows_scene(screen: Res<State<ClientScreen>>) -> bool {
+    matches!(screen.get(), ClientScreen::Area | ClientScreen::Characters)
+}
+
+/// Whether the player is choosing a character, on the character select screen.
+pub fn choosing_character(world: &World) -> bool {
+    world
+        .get_resource::<State<ClientScreen>>()
+        .is_some_and(|screen| *screen.get() == ClientScreen::Characters)
 }
 
 /// What a screen between screens says, always in one panel.
@@ -374,6 +393,8 @@ messages! {
         records_safe,
         /// The button that asks the server again once it could not reach what it has saved.
         try_again,
+        /// The button on the lost connection screen that goes back to the character select screen.
+        character_select,
         /// What the sign-in screen says when the server didn't take the player's sign-in.
         sign_in_refused,
         /// What the sign-in screen says when the player is to sign in again where they started the game.

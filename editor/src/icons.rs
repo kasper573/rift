@@ -43,6 +43,7 @@ use engine::systems::player::names::WordListDef;
 use engine::systems::player::snapshot::CharacterSnapshot;
 use engine::systems::quest::QuestDef;
 use engine::systems::resource::ResourceDef;
+use engine::systems::screen::characters::glyph::GlyphDef;
 use engine::systems::shop::ShopDef;
 use engine::systems::skill::{SkillDef, SkillTypeDef};
 use engine::systems::status::{StatusEffectDef, StatusTypeDef};
@@ -214,6 +215,7 @@ impl KindFamily {
             | InterfaceIconDef::TABLE
             | AttentionDef::TABLE
             | CardStyleDef::TABLE
+            | GlyphDef::TABLE
             | ChatChannelDef::TABLE
             | Messages::TABLE
             | TerminalCommandDef::TABLE => KindFamily::Interface,
@@ -250,6 +252,7 @@ pub fn of_table(table: &str) -> KindIcon {
         CharacterSnapshot::TABLE => KindIcon::badged(phosphor::USER, phosphor::FLASK),
         ClassDef::TABLE => KindIcon::plain(phosphor::SHIELD_STAR),
         WordListDef::TABLE => KindIcon::plain(phosphor::PROHIBIT).unpictured(),
+        GlyphDef::TABLE => KindIcon::plain(phosphor::CIRCLE_DASHED).unpictured(),
         ModelDef::TABLE => KindIcon::plain(phosphor::PERSON_ARMS_SPREAD).unpictured(),
         ModelPresetDef::TABLE => KindIcon::plain(phosphor::COAT_HANGER).unpictured(),
         ModelPartDef::TABLE => KindIcon::plain(phosphor::PUZZLE_PIECE).unpictured(),

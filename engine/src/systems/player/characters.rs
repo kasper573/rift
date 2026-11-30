@@ -411,7 +411,7 @@ impl AccountCharacters {
         if in_world || self.departed.of(id).is_some() {
             return Ok(Err(DeleteRefusal::InWorld));
         }
-        if names::trimmed(&asked.typed_name).to_lowercase() != card.name.to_lowercase() {
+        if !names::typed_again(&asked.typed_name, &card.name) {
             return Ok(Err(DeleteRefusal::WrongName));
         }
         let owner = RecordOwner(account.0.clone());

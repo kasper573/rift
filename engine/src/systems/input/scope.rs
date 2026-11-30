@@ -22,6 +22,8 @@ pub enum InputScope {
     Modal,
     /// Talking, with or without a panel docked.
     Conversation,
+    /// On a screen outside the world, such as choosing a character.
+    Screen,
     Menu,
     #[default]
     World,
@@ -31,7 +33,7 @@ impl InputAction {
     /// Where the action is read as a key or a held button. A click or a drag on a widget is read
     /// wherever the widget is drawn, and a turn of the wheel wherever the pointer is.
     pub fn scopes(self) -> &'static [InputScope] {
-        use InputScope::{Conversation, Menu, Modal, Typing, World};
+        use InputScope::{Conversation, Menu, Modal, Screen, Typing, World};
         match self {
             InputAction::SubmitText
             | InputAction::CompleteText
@@ -42,10 +44,11 @@ impl InputAction {
             | InputAction::RecallEarlier
             | InputAction::RecallLater => &[Typing],
             InputAction::TakeDefault => &[Modal],
+            InputAction::PickChoice | InputAction::ChoosePrevious | InputAction::ChooseNext => {
+                &[Conversation, Screen]
+            }
+            InputAction::Randomize => &[Screen],
             InputAction::Advance
-            | InputAction::PickChoice
-            | InputAction::ChoosePrevious
-            | InputAction::ChooseNext
             | InputAction::Choice1
             | InputAction::Choice2
             | InputAction::Choice3
@@ -103,7 +106,7 @@ impl InputAction {
             | InputAction::InspectSkill
             | InputAction::UseSlot
             | InputAction::SlotOptions
-            | InputAction::AddToChat => &[Typing, Modal, Conversation, Menu, World],
+            | InputAction::AddToChat => &[Typing, Modal, Conversation, Screen, Menu, World],
         }
     }
 }
@@ -125,6 +128,8 @@ fn decide(world: &mut World) {
         InputScope::Typing
     } else if hud::confirming(world) {
         InputScope::Modal
+    } else if crate::systems::screen::choosing_character(world) {
+        InputScope::Screen
     } else if stage::leavable(world) {
         InputScope::Conversation
     } else if hud::menu::is_open(world) {

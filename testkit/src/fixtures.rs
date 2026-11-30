@@ -11,6 +11,7 @@ use engine::systems::combat::{DefeatVfx, VerdictVfx};
 use engine::systems::input::map::{BoundAction, InputAction, InputBinding, InputDef, InputFixture};
 use engine::systems::interface::{CursorShape, InterfaceIcon, InterfaceSound};
 use engine::systems::notification::pop::PopShader;
+use engine::systems::screen::characters::glyph::GlyphFixture;
 use engine::systems::shield::{ShieldSound, ShieldVfx};
 use engine::systems::skill::aim::AimVfx;
 use engine::systems::stat::VitalVfx;
@@ -44,6 +45,17 @@ impl Game {
         let game = each::<WorldMap>(game, |game, key, _| game.row("world_map", key, json!({})));
         let game = each::<AreaFixture>(game, |game, key, _| {
             game.area(key, &Map::open(8, 8), character_select_scene())
+        });
+        let game = each::<GlyphFixture>(game, |game, key, _| {
+            let picture = format!("fixtures/{key}_glyph.png");
+            let shown = json!({ "free": 0.2, "pointed": 0.6, "chosen": 1.0 });
+            let layer = json!({ "picture": picture, "color": [255, 255, 255], "glow": 1.0, "shown": shown });
+            let glyph = json!({
+                "size": 1.5, "layers": [layer], "breath": 3.0, "ease": 0.3, "grow": 0.5,
+                "unchosen_size": 0.9,
+            });
+            game.asset(&picture, crate::art::png(4, 4))
+                .row("glyph", key, glyph)
         });
         each::<CardStyleFixture>(game, |game, key, _| game.card_style(key, json!({})))
     }

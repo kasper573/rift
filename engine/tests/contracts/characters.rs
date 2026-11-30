@@ -20,37 +20,37 @@ use testkit::{BODY, Declared, Game, Map, path};
 fn an_account_makes_characters_at_free_places_each_named_a_name_no_other_has() {
     let desk = Desk::open();
     desk.run(async |characters, content| {
-        let (wren, ivy, hale) = (account("wren"), account("ivy"), account("hale"));
+        let (nell, otto, pia) = (account("nell"), account("otto"), account("pia"));
         let made = characters
-            .create(&wren, desk.ask(1, "Wynn", 0), NOW)
+            .create(&nell, desk.ask(1, "Wynn", 0), NOW)
             .await
             .expect("the store answers")
             .expect("made");
         assert_eq!(made.name, "Wynn");
-        let again = characters.create(&wren, desk.ask(1, "Wynn", 0), NOW).await;
+        let again = characters.create(&nell, desk.ask(1, "Wynn", 0), NOW).await;
         assert_eq!(
             again.expect("the store answers"),
             Ok(made.clone()),
             "a request sent again is answered as it was, not made twice"
         );
         assert_eq!(
-            roster(&characters, &wren).await,
+            roster(&characters, &nell).await,
             std::slice::from_ref(&made)
         );
 
-        let taken = characters.create(&ivy, desk.ask(2, "wynn", 0), NOW).await;
+        let taken = characters.create(&otto, desk.ask(2, "wynn", 0), NOW).await;
         assert_eq!(
             taken.expect("the store answers"),
             Err(name(NameVerdict::Taken))
         );
         let verdict = |name: &'static str| characters.name_verdict(name);
         assert_eq!(verdict("ＷＹＮＮ").await, Ok(NameVerdict::Taken));
-        assert_eq!(verdict("Ellis").await, Ok(NameVerdict::Free));
+        assert_eq!(verdict("Ingo").await, Ok(NameVerdict::Free));
         assert_eq!(verdict("E").await, Ok(NameVerdict::TooShort { min: 2 }));
 
         let (first, second) = tokio::join!(
-            characters.create(&ivy, desk.ask(3, "Ellis", 0), NOW),
-            characters.create(&hale, desk.ask(4, "ellis", 0), NOW),
+            characters.create(&otto, desk.ask(3, "Ingo", 0), NOW),
+            characters.create(&pia, desk.ask(4, "ingo", 0), NOW),
         );
         let mut answers = [first, second].map(|answer| answer.expect("the store answers").is_ok());
         answers.sort();
@@ -63,19 +63,19 @@ fn an_account_makes_characters_at_free_places_each_named_a_name_no_other_has() {
         let refusals = [
             (
                 "a place the account holds",
-                desk.ask(5, "Bram", 0),
+                desk.ask(5, "Fenn", 0),
                 CreateRefusal::PlaceTaken,
             ),
             (
                 "a place the scene lacks",
-                desk.ask(6, "Bram", 3),
+                desk.ask(6, "Fenn", 3),
                 CreateRefusal::PlaceTaken,
             ),
             (
                 "a class the game doesn't offer",
                 CreateCharacter {
                     class: Some(content.declared::<ClassDef>("rogue").expect("declared")),
-                    ..desk.ask(7, "Bram", 1)
+                    ..desk.ask(7, "Fenn", 1)
                 },
                 CreateRefusal::Class,
             ),
@@ -86,7 +86,7 @@ fn an_account_makes_characters_at_free_places_each_named_a_name_no_other_has() {
                         size: BodySize(2.0),
                         ..desk.preset()
                     }),
-                    ..desk.ask(8, "Bram", 1)
+                    ..desk.ask(8, "Fenn", 1)
                 },
                 CreateRefusal::Look {
                     refusal: LookRefusal {
@@ -96,14 +96,14 @@ fn an_account_makes_characters_at_free_places_each_named_a_name_no_other_has() {
             ),
         ];
         for (case, asked, refusal) in refusals {
-            let answer = characters.create(&wren, asked, NOW).await;
+            let answer = characters.create(&nell, asked, NOW).await;
             assert_eq!(answer.expect("the store answers"), Err(refusal), "{case}");
         }
-        for (key, (name, place)) in [("Bram", 1), ("Cole", 2)].into_iter().enumerate() {
-            let answer = characters.create(&wren, desk.ask(10 + key as u64, name, place), NOW);
+        for (key, (name, place)) in [("Fenn", 1), ("Cole", 2)].into_iter().enumerate() {
+            let answer = characters.create(&nell, desk.ask(10 + key as u64, name, place), NOW);
             assert!(answer.await.expect("the store answers").is_ok(), "{name}");
         }
-        let full = characters.create(&wren, desk.ask(20, "Dara", 3), NOW).await;
+        let full = characters.create(&nell, desk.ask(20, "Dara", 3), NOW).await;
         assert_eq!(
             full.expect("the store answers"),
             Err(CreateRefusal::PlaceTaken),
@@ -116,33 +116,33 @@ fn an_account_makes_characters_at_free_places_each_named_a_name_no_other_has() {
 fn a_character_in_a_world_keeps_its_account_from_playing_another_and_from_deleting_it() {
     let desk = Desk::open();
     desk.run(async |characters, _| {
-        let (wren, ivy) = (account("wren"), account("ivy"));
+        let (nell, otto) = (account("nell"), account("otto"));
         let mut made = Vec::new();
-        for (key, (name, place)) in [("Wynn", 0), ("Bram", 1)].into_iter().enumerate() {
-            let answer = characters.create(&wren, desk.ask(key as u64, name, place), NOW);
+        for (key, (name, place)) in [("Wynn", 0), ("Fenn", 1)].into_iter().enumerate() {
+            let answer = characters.create(&nell, desk.ask(key as u64, name, place), NOW);
             made.push(answer.await.expect("the store answers").expect("made"));
         }
-        let (wynn, bram) = (made[0].id.clone(), made[1].id.clone());
+        let (wynn, fenn) = (made[0].id.clone(), made[1].id.clone());
         let leaves = UnixMillis(NOW.0 + 30_000);
         characters.online.held().insert(
-            wren.clone(),
+            nell.clone(),
             InWorld {
                 client: ClientId(1),
                 character: Some(wynn.clone()),
                 leaves: Some(leaves),
             },
         );
-        let session = characters.session(&wren, Some(&bram), false).await;
+        let session = characters.session(&nell, Some(&fenn), false).await;
         assert!(matches!(
             session.expect("the store answers"),
             Err(SessionRefusal::AnotherInWorld { leaves: Some(at) }) if at == leaves
         ));
-        let session = characters.session(&wren, Some(&wynn), false).await;
+        let session = characters.session(&nell, Some(&wynn), false).await;
         assert!(matches!(
             session.expect("the store answers"),
             Ok(SessionCharacter::InPlay)
         ));
-        let lingering = roster(&characters, &wren).await;
+        let lingering = roster(&characters, &nell).await;
         let shown = lingering
             .iter()
             .find(|card| card.id == wynn)
@@ -151,43 +151,43 @@ fn a_character_in_a_world_keeps_its_account_from_playing_another_and_from_deleti
         let typed = |name: &str| DeleteCharacter {
             typed_name: name.to_owned(),
         };
-        let deleted = characters.delete(&wren, &wynn, &typed("Wynn")).await;
+        let deleted = characters.delete(&nell, &wynn, &typed("Wynn")).await;
         assert_eq!(
             deleted.expect("the store answers"),
             Err(DeleteRefusal::InWorld)
         );
 
         characters.online.held().clear();
-        let deleted = characters.delete(&wren, &wynn, &typed("Wyn")).await;
+        let deleted = characters.delete(&nell, &wynn, &typed("Wyn")).await;
         assert_eq!(
             deleted.expect("the store answers"),
             Err(DeleteRefusal::WrongName)
         );
-        let deleted = characters.delete(&wren, &wynn, &typed(" wynn ")).await;
+        let deleted = characters.delete(&nell, &wynn, &typed(" wynn ")).await;
         assert_eq!(deleted.expect("the store answers"), Ok(()));
-        assert_eq!(roster(&characters, &wren).await, [made[1].clone()]);
+        assert_eq!(roster(&characters, &nell).await, [made[1].clone()]);
         assert_eq!(
             characters.name_verdict("Wynn").await,
             Ok(NameVerdict::Free),
             "a deleted character's name is free again"
         );
 
-        let read = characters.session(&wren, Some(&bram), false).await;
+        let read = characters.session(&nell, Some(&fenn), false).await;
         assert!(matches!(
             read.expect("the store answers"),
             Ok(SessionCharacter::Read(_))
         ));
-        let others = characters.session(&ivy, Some(&bram), false).await;
+        let others = characters.session(&otto, Some(&fenn), false).await;
         assert!(matches!(
             others.expect("the store answers"),
             Err(SessionRefusal::Unknown)
         ));
-        let none = characters.session(&wren, None, false).await;
+        let none = characters.session(&nell, None, false).await;
         assert!(matches!(
             none.expect("the store answers"),
             Err(SessionRefusal::NoneChosen)
         ));
-        let staged = characters.session(&wren, None, true).await;
+        let staged = characters.session(&nell, None, true).await;
         assert!(matches!(
             staged.expect("the store answers"),
             Ok(SessionCharacter::InPlay)

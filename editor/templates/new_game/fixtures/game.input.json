@@ -264,6 +264,15 @@
         }
       ]
     },
+    "randomize": {
+      "label": "Randomize a look, keeping what you locked",
+      "bindings": [
+        {
+          "type": "key",
+          "key": "KeyR"
+        }
+      ]
+    },
     "respawn": {
       "label": "Get back up after dying",
       "bindings": [

@@ -9,8 +9,8 @@ use crate::support::game;
 fn a_name_is_screened_as_it_reads_however_its_letters_disguise_it() {
     let content = game()
         .row("word_list", "banned", json!({ "words": ["ogre"] }))
-        .npc("hale", 10.0, json!([]))
-        .edit("npc", "hale", |npc| npc["name"] = json!("Hale"))
+        .npc("pia", 10.0, json!([]))
+        .edit("npc", "pia", |npc| npc["name"] = json!("Pia"))
         .edit_settings(|settings| {
             settings["characters"] = json!({
                 "name": { "min": 3, "max": 16, "banned": path("word_list", "banned") },
@@ -30,7 +30,7 @@ fn a_name_is_screened_as_it_reads_however_its_letters_disguise_it() {
         ("stacked marks", "O\u{334}g\u{334}r\u{334}e\u{334}"),
         ("an invisible letter", "Og\u{200b}re"),
         ("a digit for a letter", "0gre"),
-        ("a name of the game's own", "hale"),
+        ("a name of the game's own", "pia"),
         ("two separators in a row", "Ann--Marie"),
         ("a separator at the end", "Annie-"),
     ];
@@ -42,7 +42,7 @@ fn a_name_is_screened_as_it_reads_however_its_letters_disguise_it() {
         );
     }
     let allowed = [
-        "Ellis",
+        "Ingo",
         "Anne-Marie",
         "O'Brien",
         "Mary Jane",

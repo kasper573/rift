@@ -49,6 +49,8 @@ pub(crate) fn dismisses(world: &World) -> Option<Dismissal> {
             .or_else(|| crafting::panel::making(world).then_some(Dismissal::Crafting))
             .or_else(|| stage::leavable(world).then_some(Dismissal::Conversation)),
         InputScope::Menu => bar().or_else(front),
+        // A screen outside the world steps back by its own reading of the press.
+        InputScope::Screen => None,
         InputScope::World => actor::options::is_open(world)
             .then_some(Dismissal::ActorOptions)
             .or_else(bar)
@@ -115,7 +117,8 @@ fn front_sheet(world: &World) -> Option<WindowKey> {
             | WindowKey::Crafting
             | WindowKey::Prompt
             | WindowKey::Entrance
-            | WindowKey::QuestOffer => false,
+            | WindowKey::QuestOffer
+            | WindowKey::LookChange => false,
         })
 }
 
@@ -148,6 +151,7 @@ fn close(world: &mut World, sheet: WindowKey) {
         | WindowKey::Crafting
         | WindowKey::Prompt
         | WindowKey::Entrance
-        | WindowKey::QuestOffer => {}
+        | WindowKey::QuestOffer
+        | WindowKey::LookChange => {}
     }
 }

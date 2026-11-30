@@ -1,0 +1,90 @@
+{
+  "size": 1.5,
+  "layers": [
+    {
+      "picture": "fixtures/place_glyph/pool.png",
+      "color": [
+        255,
+        188,
+        107
+      ],
+      "glow": 1.5,
+      "pulse": 0.28,
+      "shown": {
+        "free": 0.18,
+        "pointed": 0.5,
+        "chosen": 1.0
+      }
+    },
+    {
+      "picture": "fixtures/place_glyph/runes.png",
+      "color": [
+        255,
+        197,
+        120
+      ],
+      "glow": 3.2,
+      "spin": 6.3,
+      "pulse": 0.14,
+      "phase": 0.1,
+      "shown": {
+        "free": 0.12,
+        "pointed": 0.55,
+        "chosen": 1.0
+      }
+    },
+    {
+      "picture": "fixtures/place_glyph/inner.png",
+      "color": [
+        255,
+        196,
+        119
+      ],
+      "glow": 2.6,
+      "spin": -10.9,
+      "pulse": 0.14,
+      "phase": 0.1,
+      "shown": {
+        "free": 0.5,
+        "pointed": 0.8,
+        "chosen": 1.0
+      }
+    },
+    {
+      "picture": "fixtures/place_glyph/gleam.png",
+      "color": [
+        255,
+        203,
+        126
+      ],
+      "glow": 5.0,
+      "spin": 71.6,
+      "pulse": 0.5,
+      "phase": 0.2,
+      "shown": {
+        "free": 0.0,
+        "pointed": 0.35,
+        "chosen": 1.0
+      }
+    }
+  ],
+  "motes": {
+    "picture": "fixtures/place_glyph/mote.png",
+    "color": [
+      255,
+      203,
+      126
+    ],
+    "glow": 8.0,
+    "count": 14,
+    "size": 0.045,
+    "rise": 1.1,
+    "lasts": 4.1,
+    "nearest": 0.62,
+    "furthest": 0.86
+  },
+  "breath": 3.3,
+  "ease": 0.3,
+  "grow": 0.55,
+  "unchosen_size": 0.86
+}

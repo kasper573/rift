@@ -25,6 +25,7 @@ use crate::core::units::Seconds;
 use crate::core::update::{self, OtherBuildAnswer, ReleaseSource, UpdateFailure, UpdateStep};
 use crate::systems::launch::ClientConfig;
 use crate::systems::messages::{self, Messages};
+use crate::systems::player::characters::ChosenCharacter;
 use crate::systems::{install_content, load_content};
 use futures_util::future::BoxFuture;
 
@@ -260,10 +261,13 @@ fn poll(world: &mut World) {
             if let Some(Brought { synced, content }) = brought {
                 install_content(world, synced, content);
             }
-            let next = if world.contains_resource::<Credentials>() {
-                ClientScreen::Connecting
-            } else {
-                ClientScreen::SigningIn
+            let next = match (
+                world.contains_resource::<Credentials>(),
+                world.contains_resource::<ChosenCharacter>(),
+            ) {
+                (true, true) => ClientScreen::Connecting,
+                (true, false) => ClientScreen::Characters,
+                (false, _) => ClientScreen::SigningIn,
             };
             world.resource_mut::<NextState<ClientScreen>>().set(next);
         }
