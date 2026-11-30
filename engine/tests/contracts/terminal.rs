@@ -140,6 +140,27 @@ fn a_command_runs_its_script_on_what_was_typed_and_says_why_it_cannot() {
 }
 
 #[test]
+fn an_optional_input_without_a_default_is_read_only_where_its_script_asks_whether_it_is_given() {
+    let refused = game()
+        .edit("command", "join", |command| {
+            command["inputs"] = json!([{ "name": "player", "optional": true }]);
+        })
+        .try_load()
+        .err()
+        .expect("refused");
+    let rules: Vec<(&str, &str)> = refused
+        .errors
+        .iter()
+        .map(|error| (error.file.as_str(), error.problem.rule))
+        .collect();
+    assert_eq!(
+        rules,
+        [(path("command", "join").as_str(), "missing value")],
+        "{refused}"
+    );
+}
+
+#[test]
 fn a_global_player_is_handed_only_to_what_reaches_a_player_anywhere() {
     let refused = game()
         .edit("script", "join", |script| {
@@ -415,7 +436,7 @@ fn game() -> Game {
         .row(
             "command",
             "give",
-            json!({ "script": path("script", "give"), "inputs": ["item", "amount", "player"] }),
+            json!({ "script": path("script", "give"), "inputs": [{ "name": "item" }, { "name": "amount", "optional": true }, { "name": "player", "optional": true }] }),
         )
         .row(
             "script",
@@ -440,7 +461,7 @@ fn game() -> Game {
         .row(
             "command",
             "take",
-            json!({ "script": path("script", "take"), "inputs": ["item", "amount", "player"] }),
+            json!({ "script": path("script", "take"), "inputs": [{ "name": "item" }, { "name": "amount", "optional": true }, { "name": "player", "optional": true }] }),
         )
         .row(
             "script",
@@ -457,7 +478,7 @@ fn game() -> Game {
         .row(
             "command",
             "warp",
-            json!({ "script": path("script", "warp"), "inputs": ["to"] }),
+            json!({ "script": path("script", "warp"), "inputs": [{ "name": "to" }] }),
         )
         .row(
             "script",
@@ -474,7 +495,7 @@ fn game() -> Game {
         .row(
             "command",
             "join",
-            json!({ "script": path("script", "join"), "inputs": ["player"] }),
+            json!({ "script": path("script", "join"), "inputs": [{ "name": "player" }] }),
         )
         .row(
             "script",
@@ -491,7 +512,7 @@ fn game() -> Game {
         .row(
             "command",
             "visit",
-            json!({ "script": path("script", "visit"), "inputs": ["player"] }),
+            json!({ "script": path("script", "visit"), "inputs": [{ "name": "player" }] }),
         )
         .script(
             "commands",

@@ -86,7 +86,7 @@ pub struct ContentRegistry {
     settings: Option<Box<dyn SettingsLoader>>,
     writers: Vec<FolderWriter>,
     module_sets: Vec<ModuleSetOf>,
-    named: Vec<(&'static str, ShownNameOf)>,
+    named: Vec<(&'static str, ShownNameOf, ShownNamesOf)>,
     list_kinds: Vec<ListKind>,
     json_parts: Vec<JsonPart>,
     // Working out every shape takes a while, and a registry is read far more often than it
@@ -129,6 +129,9 @@ pub(super) struct ListKind {
 
 /// The name a player reads a file of one type by, from its fields as JSON.
 type ShownNameOf = fn(&serde_json::Value) -> Option<String>;
+
+/// Every loaded file of one type by its path and the name a player reads it by.
+type ShownNamesOf = fn(&Content) -> Vec<(String, String)>;
 
 /// A type of file holding modules, as a tool that edits its files as JSON reaches them: each
 /// function runs in the scope the JSON's references are read in.
@@ -228,17 +231,35 @@ impl ContentRegistry {
 
     /// Marks the files of `Row` as carrying a name, the one `NamedContent` shows.
     pub fn named<Row: NamedContent>(&mut self) -> &mut ContentRegistry {
-        self.named.push((Row::TABLE, |json| {
-            let (parsed, _) = with_content(ContentScope::new(), || parse_value::<Row>(json).ok());
-            parsed.map(|row| row.shown_name().to_owned())
-        }));
+        self.named.push((
+            Row::TABLE,
+            |json| {
+                let (parsed, _) =
+                    with_content(ContentScope::new(), || parse_value::<Row>(json).ok());
+                parsed.map(|row| row.shown_name().to_owned())
+            },
+            |content| {
+                content
+                    .table::<Row>()
+                    .iter()
+                    .map(|(id, row)| (id.path(content).to_owned(), row.shown_name().to_owned()))
+                    .collect()
+            },
+        ));
         self
     }
 
     /// The name `row`, a file of `table` as JSON, shows, when its type carries one and it reads.
     pub fn shown_name(&self, table: &str, row: &serde_json::Value) -> Option<String> {
-        let (_, name) = self.named.iter().find(|(named, _)| *named == table)?;
+        let (_, name, _) = self.named.iter().find(|(named, ..)| *named == table)?;
         name(row)
+    }
+
+    /// Every file of `table` in `content` by its path and the name it shows, when its type
+    /// carries one.
+    pub fn shown_names(&self, content: &Content, table: &str) -> Option<Vec<(String, String)>> {
+        let (.., names) = self.named.iter().find(|(named, ..)| *named == table)?;
+        Some(names(content))
     }
 
     pub fn module_rule(&self, table: &str, json: &serde_json::Value) -> Option<ModuleRule> {

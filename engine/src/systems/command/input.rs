@@ -16,18 +16,9 @@ use crate::core::units::{MeterPos, Meters};
 use crate::systems::actor::Name as ActorName;
 use crate::systems::area::Place;
 use crate::systems::area::{self, AreaDef, AreaId};
-use crate::systems::class::ClassDef;
-use crate::systems::item::ItemDef;
-use crate::systems::memory::MemoryDef;
 use crate::systems::movement::position;
-use crate::systems::notification::NotificationDef;
-use crate::systems::npc::NpcDef;
 use crate::systems::player::Players;
 use crate::systems::player::roster::ServerRoster;
-use crate::systems::quest::QuestDef;
-use crate::systems::shop::ShopDef;
-use crate::systems::skill::SkillDef;
-use crate::systems::status::StatusEffectDef;
 use crate::systems::{GameSettings, messages};
 
 /// A command line as far as it is typed: the command's name, and once a space ends the name,
@@ -64,6 +55,8 @@ pub struct CommandInput<'c> {
     pub name: &'c str,
     pub kind: InputKind<'c>,
     pub optional: bool,
+    /// Whether its variable holds a default, which a line that leaves it out gives it.
+    pub defaulted: bool,
 }
 
 /// What a command line types for an input, by the type of its variable.
@@ -159,12 +152,13 @@ pub fn inputs<'c>(content: &'c Content, command: &'c TerminalCommandDef) -> Vec<
     command
         .inputs
         .iter()
-        .filter_map(|name| {
-            let variable = variables.get(name)?;
+        .filter_map(|input| {
+            let variable = variables.get(&input.name)?;
             Some(CommandInput {
-                name,
+                name: &input.name,
                 kind: InputKind::of(variable)?,
-                optional: variable.default.is_some(),
+                optional: input.optional,
+                defaulted: variable.default.is_some(),
             })
         })
         .collect()
@@ -268,12 +262,17 @@ pub fn bind(
     Ok(values)
 }
 
-/// Values of the right types for every input that needs one, by which the loader checks a
-/// command's script compiles: none where a table an input picks from holds no file.
-pub fn stand_ins(content: &Content, inputs: &[CommandInput]) -> Option<BTreeMap<String, VarValue>> {
+/// Values of the right types for every input without a default that needs one, and for the
+/// optional ones too when `optional_given`, by which the loader checks a command's script
+/// compiles: none where a table an input picks from holds no file.
+pub fn stand_ins(
+    content: &Content,
+    inputs: &[CommandInput],
+    optional_given: bool,
+) -> Option<BTreeMap<String, VarValue>> {
     inputs
         .iter()
-        .filter(|input| !input.optional)
+        .filter(|input| !input.defaulted && (optional_given || !input.optional))
         .map(|input| {
             let value = match input.kind {
                 InputKind::Integer => VarValue::Integer(0),
@@ -403,37 +402,28 @@ fn players_elsewhere(world: &World) -> Vec<InputOption> {
 }
 
 /// The files of `table` a script variable may name, each by the name it shows.
+/// Every file of `table`, by the name it shows where its type carries one and by its file name
+/// where it doesn't.
 fn rows(content: &Content, table: &str) -> Vec<InputOption> {
-    match table {
-        AreaDef::TABLE => shown::<AreaDef>(content),
-        ItemDef::TABLE => shown::<ItemDef>(content),
-        NpcDef::TABLE => shown::<NpcDef>(content),
-        QuestDef::TABLE => shown::<QuestDef>(content),
-        ShopDef::TABLE => shown::<ShopDef>(content),
-        MemoryDef::TABLE => shown::<MemoryDef>(content),
-        ClassDef::TABLE => shown::<ClassDef>(content),
-        SkillDef::TABLE => shown::<SkillDef>(content),
-        StatusEffectDef::TABLE => shown::<StatusEffectDef>(content),
-        NotificationDef::TABLE => content
-            .ids::<NotificationDef>()
-            .map(|id| InputOption {
-                text: name_of(id.path(content)).to_owned(),
-                detail: NotificationDef::TABLE.to_owned(),
-                key: id.path(content).to_owned(),
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-fn shown<Row: NamedContent>(content: &Content) -> Vec<InputOption> {
-    let mut rows: Vec<InputOption> = content
-        .table::<Row>()
-        .iter()
-        .map(|(id, row)| InputOption {
-            text: row.shown_name().to_owned(),
-            detail: Row::TABLE.to_owned(),
-            key: id.path(content).to_owned(),
+    let named = crate::systems::registry()
+        .shown_names(content, table)
+        .unwrap_or_else(|| {
+            content
+                .table_named(table)
+                .map(|rows| {
+                    rows.paths()
+                        .iter()
+                        .map(|path| (path.clone(), name_of(path).to_owned()))
+                        .collect()
+                })
+                .unwrap_or_default()
+        });
+    let mut rows: Vec<InputOption> = named
+        .into_iter()
+        .map(|(path, name)| InputOption {
+            text: name,
+            detail: table.to_owned(),
+            key: path,
         })
         .collect();
     rows.sort_by(|a, b| a.text.cmp(&b.text));

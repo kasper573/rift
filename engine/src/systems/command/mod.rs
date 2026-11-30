@@ -88,10 +88,19 @@ pub struct TerminalCommandDef {
     pub cooldown: Seconds,
     /// What the command does: run with whoever sent it as its subject.
     pub script: ScriptId,
-    /// The script's variables the command line fills, in the order they are typed. One with a
-    /// default may be left out.
+    /// The script's variables the command line fills, in the order they are typed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub inputs: Vec<String>,
+    pub inputs: Vec<CommandInputDef>,
+}
+
+/// One input of a command: the script variable it fills, and whether a command line may leave it
+/// out. One left out takes the variable's default, and without one leaves it without a value,
+/// which the script tells by `given`.
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+pub struct CommandInputDef {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
 }
 
 pub type TerminalCommandId = ContentId<TerminalCommandDef>;
@@ -107,8 +116,10 @@ impl ContentFile for TerminalCommandDef {
             .read(script)?
             .variables
             .into_iter()
-            .filter(|(_, variable)| variable.default.is_none())
-            .map(|(name, _)| name)
+            .map(|(name, variable)| CommandInputDef {
+                name,
+                optional: variable.default.is_some(),
+            })
             .collect();
         Ok(TerminalCommandDef {
             roles: Vec::new(),
@@ -371,7 +382,7 @@ pub fn check_all(loading: &mut Loading) {
             );
         }
         let variables = &def.script.get(&content).variables;
-        for (at, name) in def.inputs.iter().enumerate() {
+        for (at, CommandInputDef { name, .. }) in def.inputs.iter().enumerate() {
             let pointer = format!("/inputs/{at}");
             let Some(variable) = variables.get(name) else {
                 loading.row_error(
@@ -396,7 +407,7 @@ pub fn check_all(loading: &mut Loading) {
                     ),
                 );
             }
-            if def.inputs[..at].contains(name) {
+            if def.inputs[..at].iter().any(|before| before.name == *name) {
                 loading.row_error(
                     command,
                     &pointer,
@@ -405,7 +416,7 @@ pub fn check_all(loading: &mut Loading) {
             }
         }
         for (name, variable) in variables {
-            if variable.default.is_none() && !def.inputs.contains(name) {
+            if variable.default.is_none() && !def.inputs.iter().any(|input| input.name == *name) {
                 loading.row_error(
                     command,
                     "/inputs",
@@ -417,50 +428,67 @@ pub fn check_all(loading: &mut Loading) {
                 );
             }
         }
-        let Some(values) = input::stand_ins(&content, &input::inputs(&content, def)) else {
-            continue;
+        let inputs = input::inputs(&content, def);
+        let compiles = |optional_given: bool, loading: &mut Loading| {
+            input::stand_ins(&content, &inputs, optional_given)
+                .is_none_or(|values| check_compiles(loading, &content, command, def, values))
         };
-        let module = ScriptModule {
-            script: def.script,
-            values,
-        };
-        let row = OwnerRow {
-            kind: COMMAND_RUNNER,
-            row: command.raw(),
-            object: None,
-        };
-        let procedures = match compile_row(&content, row, command.path(&content), &[&module]) {
-            Ok(procedures) => procedures,
-            Err(errors) => {
-                for failed in errors {
-                    let found = failed
-                        .error
-                        .node
-                        .unwrap_or_else(|| failed.error.owner.clone());
-                    loading.row_error(
-                        command,
-                        "/script",
-                        ContentProblem::new(failed.error.rule, found, failed.error.expected),
-                    );
-                }
-                continue;
-            }
-        };
-        let answers = procedures
-            .iter()
-            .any(|procedure| !procedure.entry(EventKind::of::<Invoked>()).is_empty());
-        if !answers {
-            loading.row_error(
-                command,
-                "/script",
-                ContentProblem::new(
-                    "command does nothing",
-                    def.script.path(&content),
-                    "a script that answers the invoked event",
-                ),
-            );
+        if compiles(true, loading) && inputs.iter().any(|input| input.optional) {
+            compiles(false, loading);
         }
     }
+}
+
+/// Refuses `command`'s script where it doesn't compile with `values` filling its inputs, or
+/// answers no invocation: whether it was refused.
+fn check_compiles(
+    loading: &mut Loading,
+    content: &Content,
+    command: TerminalCommandId,
+    def: &TerminalCommandDef,
+    values: BTreeMap<String, crate::core::script::VarValue>,
+) -> bool {
+    let module = ScriptModule {
+        script: def.script,
+        values,
+    };
+    let row = OwnerRow {
+        kind: COMMAND_RUNNER,
+        row: command.raw(),
+        object: None,
+    };
+    let procedures = match compile_row(content, row, command.path(content), &[&module]) {
+        Ok(procedures) => procedures,
+        Err(errors) => {
+            for failed in errors {
+                let found = failed
+                    .error
+                    .node
+                    .unwrap_or_else(|| failed.error.owner.clone());
+                loading.row_error(
+                    command,
+                    "/script",
+                    ContentProblem::new(failed.error.rule, found, failed.error.expected),
+                );
+            }
+            return false;
+        }
+    };
+    let answers = procedures
+        .iter()
+        .any(|procedure| !procedure.entry(EventKind::of::<Invoked>()).is_empty());
+    if !answers {
+        loading.row_error(
+            command,
+            "/script",
+            ContentProblem::new(
+                "command does nothing",
+                def.script.path(content),
+                "a script that answers the invoked event",
+            ),
+        );
+    }
+    answers
 }
 
 pub const COMMAND_RUNNER: RunnerKind = RunnerKind::new("command");
