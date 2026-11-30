@@ -115,6 +115,12 @@ fn an_attacked_monster_is_fought_until_it_falls() {
             Offset::new(4.0, 0.0),
             4.0,
         ),
+        (
+            "a monster already on its way to the player",
+            Foe::Hunter,
+            Offset::new(-4.5, -4.5),
+            0.4,
+        ),
     ];
     for (case, foe, offset, before) in cases {
         let (mut sim, player) = fight();
@@ -128,9 +134,24 @@ fn an_attacked_monster_is_fought_until_it_falls() {
         let conn = sim.conn(1);
         sim.send(conn, AttackRequest { target: foe });
 
+        let reach = stat::effective(&sim.world, player, StatKind::Range);
+        let mut stood_still = 0;
         assert!(
-            sim.run_until(10.0, |world| stat::effective(world, foe, StatKind::Health)
-                < full)
+            sim.run_until(10.0, |world| {
+                let apart = position(world, player)
+                    .zip(position(world, foe))
+                    .map_or(0.0, |(at, there)| at.distance_to(there));
+                if apart > reach + 1.0 && !movement::moving(world, player) {
+                    stood_still += 1;
+                }
+                stat::effective(world, foe, StatKind::Health) < full
+            }),
+            "{case}: the player's blow lands"
+        );
+        assert!(
+            stood_still <= 1,
+            "{case}: the player walks out to the monster, never standing still out of reach \
+             ({stood_still} ticks)"
         );
         assert_eq!(
             sim.world.get::<actor::Hurt>(foe),
