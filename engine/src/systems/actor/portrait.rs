@@ -15,7 +15,7 @@ use crate::core::content::Content;
 use crate::core::content::gltf::MeshBounds;
 use crate::core::content::media::GltfInfos;
 use crate::core::render::world::body::{self, Figure};
-use crate::core::stage::still::{self, StillFrame};
+use crate::core::stage::still::{self, StillFrame, TakenStill};
 
 pub struct PortraitPlugin;
 
@@ -31,7 +31,7 @@ impl Plugin for PortraitPlugin {
 /// one.
 #[derive(Resource, Default)]
 pub struct ActorPortraits {
-    taken: Vec<(Sitter, Option<egui::TextureId>)>,
+    taken: Vec<(Sitter, Option<TakenStill>)>,
     asked: VecDeque<Sitter>,
     sitting: Option<PortraitSitting>,
 }
@@ -76,7 +76,25 @@ impl ActorPortraits {
         self.taken
             .iter()
             .find(|(of, _)| *of == sitter)
-            .and_then(|(_, picture)| *picture)
+            .and_then(|(_, picture)| picture.as_ref())
+            .map(|picture| picture.texture)
+    }
+
+    /// Gives up every still taken and every one asked for: what they were of names files of a
+    /// game that loaded again.
+    pub fn forget(world: &mut World) {
+        let Some(mut portraits) = world.get_resource_mut::<ActorPortraits>() else {
+            return;
+        };
+        let taken = std::mem::take(&mut portraits.taken);
+        portraits.asked.clear();
+        let sitting = portraits.sitting.take();
+        for picture in taken.iter().filter_map(|(_, picture)| picture.as_ref()) {
+            still::discard(world, picture);
+        }
+        if let Some(sitting) = sitting {
+            still::strike(world, sitting.still);
+        }
     }
 
     /// Has the still of `appearance` framed as `framing` asks taken, unless it is taken or on its
@@ -109,7 +127,9 @@ struct PortraitSitting {
 /// Takes the portrait being sat for once its head stands whole, and sits the next one asked for.
 fn sit(world: &mut World) {
     let portraits = world.resource::<ActorPortraits>();
-    if portraits.sitting.is_none() && portraits.asked.is_empty() {
+    if portraits.sitting.is_none() && portraits.asked.is_empty()
+        || !world.contains_resource::<Content>()
+    {
         return;
     }
     world.resource_scope(|world, mut portraits: Mut<ActorPortraits>| {

@@ -60,8 +60,6 @@ messages! {
         drag_to_turn,
         /// A body's size, `{size}` times its model's.
         size(size: Number),
-        /// The menu that fills a look from a model preset.
-        start_from_preset,
     }
 }
 

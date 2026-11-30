@@ -3,9 +3,12 @@ pub mod character;
 pub mod class;
 pub mod cues;
 pub mod item;
+pub mod look;
 pub mod model;
 pub mod model_part;
+pub mod model_preset;
 pub mod navigation;
+pub mod npc;
 pub mod prop;
 pub mod recipe_book;
 pub mod script;
@@ -72,6 +75,7 @@ pub struct EditorViews {
     pub spreadsheet: ViewMap<spreadsheet::SpreadsheetState>,
     pub sound: sound::SoundViews,
     pub character: character::CharacterView,
+    pub look: look::LookViews,
     pub class: class::ClassViews,
     pub item: ViewMap<item::ItemView>,
     pub recipe_book: ViewMap<recipe_book::RecipeBookView>,
@@ -122,6 +126,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
     area::viewport::sync(editor, world);
     crate::thumbs::props::sync(editor, world);
     crate::thumbs::areas::sync(editor, world);
+    look::sync(editor, world);
     pace(editor, world);
 }
 

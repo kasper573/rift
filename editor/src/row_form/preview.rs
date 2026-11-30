@@ -73,6 +73,8 @@ pub struct RowPreviewState {
     pub light: PreviewLight,
     /// The water file a terrain is previewed under, once one is picked.
     pub under: Option<String>,
+    /// Whether a test character is shown in what it wears and holds.
+    pub show_equipment: bool,
 }
 
 impl Default for RowPreviewState {
@@ -86,6 +88,7 @@ impl Default for RowPreviewState {
             stages: HashMap::new(),
             light: PreviewLight::default(),
             under: None,
+            show_equipment: true,
         }
     }
 }
@@ -156,7 +159,11 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     }
     if matches!(
         table,
-        NpcDef::TABLE | CharacterDef::TABLE | ClassDef::TABLE | ModelDef::TABLE
+        NpcDef::TABLE
+            | CharacterDef::TABLE
+            | ClassDef::TABLE
+            | ModelDef::TABLE
+            | ModelPresetDef::TABLE
     ) {
         ui.horizontal(|ui| {
             let state = &mut editor.views.preview;
@@ -550,7 +557,8 @@ fn draw_preview(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, pose: 
         });
         return;
     }
-    let Some(dressed) = dressed(&content, table, key) else {
+    let show_equipment = editor.views.preview.show_equipment;
+    let Some(dressed) = dressed(&content, table, key, show_equipment) else {
         ui.label(theme::muted("the preview stands once the row loads"));
         return;
     };
@@ -632,7 +640,7 @@ fn starting(content: &Content, class: ClassId) -> Option<Dressed> {
     })
 }
 
-fn dressed(content: &Content, table: &str, key: &str) -> Option<Dressed> {
+fn dressed(content: &Content, table: &str, key: &str, show_equipment: bool) -> Option<Dressed> {
     let bare = |model| Dressed {
         appearance: Appearance::of(model),
         worn: BTreeMap::new(),
@@ -668,8 +676,13 @@ fn dressed(content: &Content, table: &str, key: &str) -> Option<Dressed> {
         CharacterSnapshot::TABLE => {
             let snapshot = content.by_path::<CharacterSnapshot>(key)?.get(content);
             let model = ActorModel::loaded(content, snapshot.appearance.resolve(content).model)?;
+            let equipped: &[ItemId] = if show_equipment {
+                &snapshot.equipped
+            } else {
+                &[]
+            };
             let equipment = Equipment {
-                slots: equipment::put_on(content, model, &snapshot.equipped).slots,
+                slots: equipment::put_on(content, model, equipped).slots,
             };
             Some(Dressed {
                 appearance: snapshot.appearance.resolve(content).clone(),

@@ -1386,7 +1386,6 @@
     "cancel": "Cancel",
     "show_equipment": "Show equipment",
     "drag_to_turn": "Drag to turn",
-    "size": "{size, number, ::.00}×",
-    "start_from_preset": "Start from preset…"
+    "size": "{size, number, ::.00}×"
   }
 }

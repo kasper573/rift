@@ -15,11 +15,13 @@ use ui::theme;
 
 use engine::core::content::{ContentFile, LoadReport};
 use engine::core::vfx::{VfxDef, VfxShaderDef};
+use engine::systems::actor::preset::ModelPresetDef;
 use engine::systems::actor::skeleton::SkeletonDef;
 use engine::systems::actor::stance::StanceDef;
 use engine::systems::class::ClassDef;
 use engine::systems::crafting::RecipeBookDef;
 use engine::systems::item::ItemDef;
+use engine::systems::npc::NpcDef;
 use engine::systems::player::snapshot::CharacterSnapshot;
 use ui::controls::{self, Pill};
 use ui::egui::text::{LayoutJob, TextFormat};
@@ -40,8 +42,8 @@ use crate::tabs::active_tab;
 use crate::tabs::{DockRequest, EditorTab};
 use crate::views::script::{self, keys::ScriptKeys};
 use crate::views::{
-    self, area, character, class, item, model, model_part, prop, recipe_book, skeleton,
-    spreadsheet, stance, vfx, world,
+    self, area, character, class, item, model, model_part, model_preset, npc, prop, recipe_book,
+    skeleton, spreadsheet, stance, vfx, world,
 };
 use crate::widgets::VIEW_PADDING;
 use crate::{content_tree, row_form, shown, widgets};
@@ -564,6 +566,12 @@ impl TabViewer for Viewer<'_> {
             }
             EditorTab::Row { table, key } if table == ItemDef::TABLE => {
                 item::show(self.editor, ui, key)
+            }
+            EditorTab::Row { table, key } if table == NpcDef::TABLE => {
+                npc::show(self.editor, ui, key)
+            }
+            EditorTab::Row { table, key } if table == ModelPresetDef::TABLE => {
+                model_preset::show(self.editor, ui, key)
             }
             EditorTab::Row { table, key } if table == SkeletonDef::TABLE => {
                 skeleton::show(self.editor, ui, key)

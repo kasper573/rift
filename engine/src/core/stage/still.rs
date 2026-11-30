@@ -102,7 +102,7 @@ pub fn stand(world: &mut World, frame: StillFrame) -> Option<Entity> {
 /// The picture of the still `still`, for the interface to draw from then on, once the renderer
 /// has drawn what it shows, which `whole` says all stands there: taking it clears the still and
 /// everything under it away.
-pub fn take(world: &mut World, still: Entity, whole: bool) -> Option<egui::TextureId> {
+pub fn take(world: &mut World, still: Entity, whole: bool) -> Option<TakenStill> {
     let progress = world.get_resource::<RenderProgress>()?;
     let (drawn, compiling) = (progress.drawn(), progress.compiling());
     let mut taking = world.get_mut::<StillTaking>(still)?;
@@ -115,8 +115,23 @@ pub fn take(world: &mut World, still: Entity, whole: bool) -> Option<egui::Textu
         return None;
     }
     let texture = taking.texture;
-    clear(world, still);
-    Some(texture)
+    let image = clear(world, still)?;
+    Some(TakenStill { texture, image })
+}
+
+/// A still once taken: the picture the interface draws, and the image it is drawn from, which
+/// `discard` gives up.
+#[derive(Clone, Debug)]
+pub struct TakenStill {
+    pub texture: egui::TextureId,
+    image: Handle<Image>,
+}
+
+/// Gives up a still taken before: the interface can no longer draw it.
+pub fn discard(world: &mut World, taken: &TakenStill) {
+    world
+        .resource_mut::<EguiUserTextures>()
+        .remove_image(&taken.image);
 }
 
 /// Gives up on the still `still`: clears it away, its picture with it.

@@ -16,6 +16,7 @@ use engine::core::render::world::WorldScenePlugin;
 use engine::core::stage::StagePlugin;
 use engine::core::text::StyledTextPlugin;
 use engine::core::vfx::render::VfxMaterialsPlugin;
+use engine::systems::actor::portrait::PortraitPlugin;
 use engine::systems::area::scenery::SceneryPlugin;
 use engine::systems::launch;
 use strum::VariantNames;
@@ -99,7 +100,7 @@ fn main() {
     )
     .add_plugins((SfxPlugin, StyledTextPlugin, BabblePlugin))
     .add_plugins((WorldScenePlugin, VfxMaterialsPlugin, SceneryPlugin))
-    .add_plugins(StagePlugin)
+    .add_plugins((StagePlugin, PortraitPlugin))
     .add_plugins(EditorPlugin { launch })
     .run();
 }

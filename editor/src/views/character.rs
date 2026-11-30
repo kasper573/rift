@@ -18,7 +18,6 @@ use engine::core::script::Scripts;
 use engine::core::script::ValueType;
 use engine::core::units::{MeterPos, Meters, Seconds};
 use engine::field;
-use engine::systems::actor::preset::{LookSource, PresetLook};
 use engine::systems::area::Place;
 use engine::systems::area::{self, AreaDef};
 use engine::systems::class::{ClassDef, NodeKey, SkillTree};
@@ -42,10 +41,12 @@ use ui::glyph::Mark;
 use crate::app::{Editor, PlacePick};
 use crate::browser::BrowserAction;
 use crate::forms::{self, FormAction, FormChange, FormCx};
-use crate::project::ContentEdit;
+use crate::project::{ContentEdit, Project};
 use crate::row_form;
 use crate::tabs::{EditorTab, file_title, shown_path};
 use crate::thumbs::areas::{self, AreaThumbnails};
+use crate::views::EditorViews;
+use crate::views::look;
 use crate::{picker, play, stage};
 use ui::input::{InputField, NumberField};
 
@@ -97,17 +98,13 @@ impl CharacterSection {
     fn page(self) -> (&'static [CharacterSection], &'static [CharacterSection]) {
         match self {
             CharacterSection::Identity
-            | CharacterSection::Appearance
             | CharacterSection::Bag
             | CharacterSection::Equipment
             | CharacterSection::Start => (
                 &[CharacterSection::Bag, CharacterSection::Equipment],
-                &[
-                    CharacterSection::Identity,
-                    CharacterSection::Appearance,
-                    CharacterSection::Start,
-                ],
+                &[CharacterSection::Identity, CharacterSection::Start],
             ),
+            CharacterSection::Appearance => (&[CharacterSection::Appearance], &[]),
             CharacterSection::Stats
             | CharacterSection::AreasKnown
             | CharacterSection::Statuses
@@ -254,6 +251,10 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
                 .editing(CharacterSnapshot::TABLE, Some(key));
             let character = &mut character;
             ui.push_id(("character", key), |ui| {
+                if section == CharacterSection::Appearance {
+                    changed |= appearance(ui, project, &sheet, character, views);
+                    return;
+                }
                 let (left, right) = section.page();
                 ui.with_layout(columns, |ui| {
                     for column in [left, right] {
@@ -265,9 +266,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
                                     CharacterSection::Identity => {
                                         identity(ui, &mut cx, &sheet, character)
                                     }
-                                    CharacterSection::Appearance => {
-                                        appearance(ui, &mut cx, &sheet, character)
-                                    }
+                                    CharacterSection::Appearance => FormChange::default(),
                                     CharacterSection::Stats => section_of(
                                         ui,
                                         &mut cx,
@@ -444,33 +443,34 @@ fn identity(
     changed
 }
 
-/// What the character looks like without its gear, and a way back to how its class starts one.
+/// What the character looks like without its gear, in the model editor, and whether the preview
+/// shows the gear on.
 fn appearance(
     ui: &mut Ui,
-    cx: &mut FormCx,
+    project: &Project,
     sheet: &Sheet,
     character: &mut CharacterSnapshot,
+    views: &mut EditorViews,
 ) -> FormChange {
-    let path = field!(CharacterSnapshot, appearance);
-    let mut changed = FormChange::default();
-    let class_look = sheet.read(cx, character.class).map(|class| {
-        LookSource::Preset(PresetLook {
-            preset: class.preset,
-        })
+    ui.horizontal(|ui| {
+        sheet::section(ui, "Appearance");
+        ui.add_space(12.0);
+        controls::check(ui, &mut views.preview.show_equipment, "Show equipment")
+            .on_hover_text("Show the preview in what the character wears and holds");
     });
-    card(ui, "Appearance", |ui| {
-        changed = forms::of_type(ui, cx, &mut character.appearance, path);
-        if let Some(class_look) = class_look
-            && class_look != character.appearance
-            && controls::button(ui, "copy from class")
-                .on_hover_text("Look as a new character of the class starts")
-                .clicked()
-        {
-            character.appearance = class_look;
-            changed = FormChange::at(path);
-        }
-    });
-    changed
+    let source = &mut character.appearance;
+    if look::source(
+        ui,
+        &mut views.look,
+        project,
+        sheet.reader,
+        sheet.key,
+        source,
+    ) {
+        FormChange::at(field!(CharacterSnapshot, appearance))
+    } else {
+        FormChange::default()
+    }
 }
 
 /// A card of the form of one part of the character, drawn from its type.

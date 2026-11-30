@@ -24,6 +24,7 @@ use engine::core::vfx::VfxShaderDef;
 use engine::systems::actor::ModelDef;
 use engine::systems::class::ClassDef;
 use engine::systems::item::ItemDef;
+use engine::systems::npc::NpcDef;
 use engine::systems::quest::{ObjectiveKind, QuestDef};
 use engine::systems::registry;
 use engine::systems::skill::SkillDef;
@@ -321,6 +322,7 @@ fn row_card(
             VfxShaderDef::TABLE => &["modules", "params"],
             SfxDef::TABLE => &["modules", "volume", "pitch"],
             ModelDef::TABLE => &["modules", "hitbox"],
+            NpcDef::TABLE => &["modules", "appearance"],
             _ => &["modules"],
         };
         changed = forms::object_without(ui, cx, schema, value, "", hidden);
