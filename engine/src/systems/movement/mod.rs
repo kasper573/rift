@@ -320,8 +320,12 @@ pub fn moving(world: &World, entity: Entity) -> bool {
 }
 
 /// Sends the actor walking to `pos`, exactly there, and takes the spot. A walk already headed there
-/// carries on untouched, and one heading elsewhere turns toward it from where it is.
+/// carries on untouched, and one heading elsewhere turns toward it from where it is. An actor
+/// barred from moving sets out on no walk.
 pub fn goto(world: &mut World, entity: Entity, pos: Pos<Meters>) {
+    if traits::barring(world, entity, Attempt::Move).is_some() {
+        return;
+    }
     if world
         .get::<MoveTarget>(entity)
         .is_none_or(|target| target.pos != pos)
