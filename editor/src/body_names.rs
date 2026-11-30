@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 
 use engine::core::content::SchemaMark;
 use engine::core::content::{Content, ContentFile, ContentNames, NamedContent};
+use engine::systems::actor::look;
 use engine::systems::actor::model::Skeletons;
+use engine::systems::actor::preset::ModelPresetDef;
 pub use engine::systems::actor::skeleton::NameKind;
 use engine::systems::actor::skeleton::{ClipSet, MoveName, Rung, SkeletonDef, SkeletonId};
 use engine::systems::actor::{MaterialDef, ModelDef, ModelId, ModelPartDef};
@@ -27,7 +29,7 @@ pub(crate) fn kind_of_schema(schema: &serde_json::Value) -> Option<NameKind> {
 fn listed_by_skeleton(kind: NameKind) -> bool {
     matches!(
         kind,
-        NameKind::Build | NameKind::Region | NameKind::Slot | NameKind::Tint
+        NameKind::Build | NameKind::Region | NameKind::Slot | NameKind::Tint | NameKind::LookOption
     )
 }
 
@@ -193,6 +195,19 @@ pub fn choices(
                     .collect(),
             ));
         }
+        NameKind::LookOption => {
+            return Some(listed(
+                look::offered(def)
+                    .iter()
+                    .map(|option| {
+                        (
+                            option.key().as_str().to_owned(),
+                            format!("a look option of the skeleton: {}", option.label()),
+                        )
+                    })
+                    .collect(),
+            ));
+        }
         _ => {}
     }
     let built = Skeletons::loaded(content, skeleton)?;
@@ -228,7 +243,7 @@ pub fn choices(
             })
             .collect(),
         NameKind::Move | NameKind::Gesture => unreachable!("answered above from every skeleton"),
-        NameKind::Region | NameKind::Slot | NameKind::Tint => {
+        NameKind::Region | NameKind::Slot | NameKind::Tint | NameKind::LookOption => {
             unreachable!("named from the skeleton's file above")
         }
     })
@@ -269,7 +284,7 @@ fn skeleton_of(content: &Content, (table, key): (&str, &str), path: &str) -> Opt
             content
                 .by_path::<NpcDef>(key)?
                 .get(content)
-                .appearance
+                .look(content)
                 .model,
         )),
         CharacterSnapshot::TABLE => Some(model_skeleton(
@@ -277,10 +292,20 @@ fn skeleton_of(content: &Content, (table, key): (&str, &str), path: &str) -> Opt
                 .by_path::<CharacterSnapshot>(key)?
                 .get(content)
                 .appearance
+                .resolve(content)
                 .model,
         )),
         ClassDef::TABLE => Some(model_skeleton(
-            content.by_path::<ClassDef>(key)?.get(content).model,
+            content
+                .by_path::<ClassDef>(key)?
+                .get(content)
+                .preset
+                .get(content)
+                .0
+                .model,
+        )),
+        ModelPresetDef::TABLE => Some(model_skeleton(
+            content.by_path::<ModelPresetDef>(key)?.get(content).0.model,
         )),
         ItemDef::TABLE => {
             let index: usize = path

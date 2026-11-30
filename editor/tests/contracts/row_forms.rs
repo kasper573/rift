@@ -27,7 +27,6 @@ use engine::systems::memory::{MemoryDef, Resets};
 use engine::systems::notification::{NotificationDef, NotificationDefKind};
 use engine::systems::npc::NpcDef;
 use engine::systems::player::snapshot::{CharacterSnapshot, CharacterStart};
-use engine::systems::stat::StatKind;
 use serde_json::{Value, json};
 use testkit::{BODY, GEAR, Game, Map, path};
 
@@ -237,37 +236,38 @@ fn an_edit_to_a_field_the_rows_hold_apart_sets_it_in_every_row_unless_it_holds_m
 #[test]
 fn a_spreadsheet_names_each_row_by_its_file_and_a_cell_is_edited_from_the_keyboard_alone() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game()
-        .npc("wolf", 10.0, json!([]))
-        .model("bear", 1.5, json!([]));
+    let game = with_rogue(support::game()).row("test_character", "juno", juno());
     let mut editor = support::open(game, &scratch);
-    let wolf = path("npc", "wolf");
+    let juno = path("test_character", "juno");
     let mut frames = Frames::new(egui::vec2(1200.0, 900.0));
     let mut press = |editor: &mut Editor, events: Vec<egui::Event>| {
-        frames.run(events, |ui| spreadsheet::show(editor, ui, "npc"))
+        frames.run(events, |ui| spreadsheet::show(editor, ui, "test_character"))
     };
     let enter = || key(egui::Key::Enter, egui::Modifiers::NONE);
     let typed = |text: &str| vec![egui::Event::Text(text.to_owned())];
     let drawn = press(&mut editor, Vec::new());
     assert!(
-        drawn.rect("wolf").is_some(),
+        drawn.rect("juno").is_some(),
         "each row is named by its file: {drawn:?}"
     );
 
     let tab = || key(egui::Key::Tab, egui::Modifiers::NONE);
-    editor.views.spreadsheet.view_or_default("npc").selected =
-        Some((wolf.clone(), "name".to_owned()));
+    editor
+        .views
+        .spreadsheet
+        .view_or_default("test_character")
+        .selected = Some((juno.clone(), "name".to_owned()));
     for events in [
         enter(),
         key(egui::Key::A, egui::Modifiers::COMMAND),
         vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)],
-        typed("Grey wolf"),
+        typed("Tess"),
         enter(),
         tab(),
-        typed("wol"),
+        typed("rog"),
         key(egui::Key::Escape, egui::Modifiers::NONE),
         enter(),
-        typed("bear"),
+        typed("rogue"),
         enter(),
         tab(),
         key(egui::Key::A, egui::Modifiers::COMMAND),
@@ -281,20 +281,44 @@ fn a_spreadsheet_names_each_row_by_its_file_and_a_cell_is_edited_from_the_keyboa
 
     let drawn = press(&mut editor, Vec::new());
     assert!(
-        drawn.rect("Grey wolf").is_some() && drawn.rect("wolf").is_some(),
+        drawn.rect("Tess").is_some() && drawn.rect("juno").is_some(),
         "{drawn:?}"
     );
-    let npc = editor
-        .read::<NpcDef>(&wolf)
+    let character = editor
+        .read::<CharacterSnapshot>(&juno)
         .expect("a project")
-        .expect("the npc reads");
+        .expect("the test character reads");
     let reader = editor.reader().expect("a project");
-    assert_eq!(npc.name, "Grey wolf");
+    assert_eq!(character.name, "Tess");
     assert_eq!(
-        reader.path_of(npc.appearance.model),
-        Some(path("model", "bear").as_str())
+        reader.path_of(character.class),
+        Some(path("class", "rogue").as_str())
     );
-    assert_eq!(npc.stats.get(StatKind::Armor), 12.0);
+    assert_eq!(character.xp, 12);
+}
+
+/// A test character of the hero's class, in the hero's model.
+fn juno() -> Value {
+    json!({
+        "name": "Juno",
+        "class": path("class", "hero"),
+        "appearance": { "model": path("model", "hero") },
+        "start": "initial_spawn",
+    })
+}
+
+/// A second class beside the hero's, starting in the hero's preset.
+fn with_rogue(game: testkit::Game) -> testkit::Game {
+    game.row(
+        "class",
+        "rogue",
+        json!({
+            "name": "Rogue",
+            "icon": "icons/hero.png",
+            "preset": path("model_preset", "hero"),
+            "levels": [{ "xp": 0, "skill_points": 1 }],
+        }),
+    )
 }
 
 #[test]
@@ -400,32 +424,35 @@ fn pasting_into_the_spreadsheet_writes_each_cell_its_column_reads_and_skips_the_
 #[test]
 fn a_cells_picker_makes_a_new_file_beside_the_row_and_names_it_in_the_cell() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game().npc("orc", 10.0, json!([]));
+    let game = support::game().row("test_character", "juno", juno());
     let mut editor = support::open(game, &scratch);
-    let orc = path("npc", "orc");
+    let juno = path("test_character", "juno");
     let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
     let mut sheet = |editor: &mut Editor, events: Vec<egui::Event>| {
-        frames.run(events, |ui| spreadsheet::show(editor, ui, "npc"))
+        frames.run(events, |ui| spreadsheet::show(editor, ui, "test_character"))
     };
     sheet(&mut editor, Vec::new());
-    editor.views.spreadsheet.view_or_default("npc").selected =
-        Some((orc.clone(), "appearance.model".to_owned()));
+    editor
+        .views
+        .spreadsheet
+        .view_or_default("test_character")
+        .selected = Some((juno.clone(), "class".to_owned()));
     sheet(&mut editor, key(egui::Key::Enter, egui::Modifiers::NONE));
     sheet(&mut editor, Vec::new());
     let drawn = sheet(&mut editor, Vec::new());
-    let new = drawn.at("New model beside it");
+    let new = drawn.at("New class beside it");
     for events in click(new) {
         sheet(&mut editor, events);
     }
 
-    let npc = editor
-        .read::<NpcDef>(&orc)
+    let character = editor
+        .read::<CharacterSnapshot>(&juno)
         .expect("a project")
-        .expect("the npc reads");
+        .expect("the test character reads");
     let reader = editor.reader().expect("a project");
     assert_eq!(
-        reader.path_of(npc.appearance.model),
-        Some(path("model", "model").as_str())
+        reader.path_of(character.class),
+        Some(path("class", "class").as_str())
     );
 }
 
@@ -1119,7 +1146,7 @@ fn a_skill_requirement_added_to_a_tree_node_starts_at_a_node_it_may_require() {
             json!({
                 "name": "Hero",
                 "icon": "icons/hero.png",
-                "model": path("model", "hero"),
+                "preset": path("model_preset", "hero"),
                 "levels": [{ "xp": 0, "skill_points": 1 }],
                 "tree": {
                     "guard": { "skill": path("skill", "guard"), "at": { "x": 0.0, "y": 0.0 } },

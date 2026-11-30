@@ -586,7 +586,7 @@ fn tess(content: &Content, start: Place) -> CharacterSnapshot {
     CharacterSnapshot {
         name: "Tess".to_owned(),
         class: id(content, "hero"),
-        appearance: Appearance::of(id(content, "hero")),
+        appearance: Appearance::of(id(content, "hero")).into(),
         xp: 60,
         skills: vec![
             SnapshotSkill {

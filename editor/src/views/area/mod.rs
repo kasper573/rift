@@ -1190,7 +1190,7 @@ fn everyone_standing(
     };
     let stand = |npc: engine::systems::npc::NpcId, at: Pos<Meters>, facing: Degrees, pose| {
         let def = npc.get(content);
-        let model = ActorModel::get(content, def.appearance.model);
+        let model = ActorModel::get(content, def.look(content).model);
         let ground = area.heights.height_at(at);
         let body = model.hitbox();
         let hands = held::listed(content, model.hands().len(), &def.held).hands;
@@ -1203,7 +1203,7 @@ fn everyone_standing(
             middle: world_point(at, ground + Meters(body.height.0 / 2.0)),
             extent: Meters(body.height.0.max(body.radius.0 * 2.0)),
             actor: StandingActor {
-                body: model.dressed(content, &look(content, &def.appearance, &BTreeMap::new())),
+                body: model.dressed(content, &look(content, def.look(content), &BTreeMap::new())),
                 clip: Some(clip),
                 transform: Transform {
                     translation: world_point(at, ground),
@@ -2016,7 +2016,7 @@ fn standing_height(content: &Content, reader: &FolderReader, module: &AreaModule
             .path_of(resident.npc)
             .and_then(|npc| content.by_path::<NpcDef>(npc))
             .map_or(0.0, |npc| {
-                ActorModel::get(content, npc.get(content).appearance.model)
+                ActorModel::get(content, npc.get(content).look(content).model)
                     .hitbox()
                     .height
                     .0

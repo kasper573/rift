@@ -24,7 +24,10 @@ fn a_file_reads_as_its_type_with_its_bundles_parts_and_each_path_it_names_as_an_
         let part: ModelPartDef = reader.read(&path("model_part", "hero")).expect("reads");
 
         assert_eq!(
-            part.mesh.expect("a mesh for every build").as_str(),
+            part.meshes
+                .first()
+                .expect("a mesh for every build")
+                .as_str(),
             testkit::part_file("hero")
         );
     }

@@ -15,18 +15,21 @@ use super::skeleton::{Colours, EquipmentSlot};
 use super::{ActorModel, Hitbox, ModelId};
 use crate::core::content::SchemaMark;
 use crate::core::content::{Content, RowCheck};
+use crate::core::geometry::Capsule;
 use crate::core::script::{Arrow, Compiler, EffectDef, EffectStep, NEXT, ScriptFault};
 use crate::core::script::{EffectCall, RunnerKind};
+use crate::core::units::Meters;
 use crate::systems::item::{ItemId, Wear, WornLook};
 use crate::systems::npc::NPC_RUNNER;
 
 /// An actor's own look without its gear: a model, parts of the model's skeleton laid over the
-/// model's, and colours painted over the model's.
+/// model's, colours painted over the model's, and how much bigger than the model it stands.
 #[derive(Component, Clone, Debug, PartialEq)]
 pub struct Appearance {
     pub model: ModelId,
     pub parts: Vec<ModelPartId>,
     pub colours: Colours,
+    pub size: BodySize,
 }
 
 impl Appearance {
@@ -35,7 +38,37 @@ impl Appearance {
             model,
             parts: Vec::new(),
             colours: Colours::default(),
+            size: BodySize::MODEL,
         }
+    }
+
+    /// The capsule the body is hit in: its model's, grown with it.
+    pub fn hitbox(&self, content: &Content) -> Hitbox {
+        let model = ActorModel::get(content, self.model).hitbox();
+        Hitbox(Capsule {
+            radius: Meters(model.radius.0 * self.size.0),
+            height: Meters(model.height.0 * self.size.0),
+        })
+    }
+}
+
+/// How many times its model's size a body stands, its hitbox grown with it.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct BodySize(pub f32);
+
+impl BodySize {
+    /// The size its model is made at.
+    pub const MODEL: BodySize = BodySize(1.0);
+
+    pub fn is_model(&self) -> bool {
+        *self == BodySize::MODEL
+    }
+}
+
+impl Default for BodySize {
+    fn default() -> BodySize {
+        BodySize::MODEL
     }
 }
 
@@ -49,6 +82,8 @@ struct AppearanceRow {
     parts: Vec<ModelPartId>,
     #[serde(default, skip_serializing_if = "Colours::is_empty")]
     colours: Colours,
+    #[serde(default, skip_serializing_if = "BodySize::is_model")]
+    size: BodySize,
 }
 
 impl Serialize for Appearance {
@@ -58,10 +93,11 @@ impl Serialize for Appearance {
                 model: self.model,
                 parts: self.parts.clone(),
                 colours: self.colours.clone(),
+                size: self.size,
             }
             .serialize(serializer);
         }
-        (self.model, &self.parts, &self.colours).serialize(serializer)
+        (self.model, &self.parts, &self.colours, self.size).serialize(serializer)
     }
 }
 
@@ -72,19 +108,22 @@ impl<'de> Deserialize<'de> for Appearance {
                 model,
                 parts,
                 colours,
+                size,
             } = AppearanceRow::deserialize(deserializer)?;
             return Ok(Appearance {
                 model,
                 parts,
                 colours,
+                size,
             });
         }
-        let (model, parts, colours) =
-            <(ModelId, Vec<ModelPartId>, Colours)>::deserialize(deserializer)?;
+        let (model, parts, colours, size) =
+            <(ModelId, Vec<ModelPartId>, Colours, BodySize)>::deserialize(deserializer)?;
         Ok(Appearance {
             model,
             parts,
             colours,
+            size,
         })
     }
 }
@@ -277,9 +316,8 @@ pub fn change(world: &mut World, actor: Entity, appearance: Appearance) {
         };
         world.entity_mut(actor).insert(shown);
     }
-    world
-        .entity_mut(actor)
-        .insert((Hitbox(model.hitbox()), appearance));
+    let hitbox = appearance.hitbox(&content);
+    world.entity_mut(actor).insert((hitbox, appearance));
 }
 
 /// The model an actor wears, when it has an appearance.

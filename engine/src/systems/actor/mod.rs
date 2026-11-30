@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 pub mod appearance;
 pub mod held;
 pub mod layering;
+pub mod look;
 pub mod material;
 pub mod model;
 pub mod options;
@@ -11,6 +12,7 @@ pub mod part;
 pub mod plate;
 pub mod playing;
 pub mod portrait;
+pub mod preset;
 pub mod query;
 pub mod render;
 pub mod rigging;
@@ -77,8 +79,10 @@ pub fn content(registry: &mut ContentRegistry) {
         .file::<ModelPartDef>()
         .file::<ModelDef>()
         .modules::<ModelDef>()
+        .file::<preset::ModelPresetDef>()
         .hook(LoadStep::Files, model::build_all)
-        .hook(LoadStep::Across, material::check_all);
+        .hook(LoadStep::Across, material::check_all)
+        .hook(LoadStep::Across, preset::check_all);
 }
 
 #[derive(

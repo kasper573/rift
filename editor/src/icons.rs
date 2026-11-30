@@ -10,6 +10,7 @@ use engine::core::script::ScriptDef;
 use engine::core::vfx::VfxDef;
 use engine::core::vfx::shader::VfxShaderDef;
 use engine::systems::account::RoleDef;
+use engine::systems::actor::preset::ModelPresetDef;
 use engine::systems::actor::skeleton::SkeletonDef;
 use engine::systems::actor::stance::StanceDef;
 use engine::systems::actor::{MaterialDef, ModelDef, ModelPartDef};
@@ -181,6 +182,7 @@ impl KindFamily {
             | CharacterSnapshot::TABLE
             | ClassDef::TABLE
             | ModelDef::TABLE
+            | ModelPresetDef::TABLE
             | ModelPartDef::TABLE
             | MaterialDef::TABLE
             | SkeletonDef::TABLE
@@ -246,6 +248,7 @@ pub fn of_table(table: &str) -> KindIcon {
         CharacterSnapshot::TABLE => KindIcon::badged(phosphor::USER, phosphor::FLASK),
         ClassDef::TABLE => KindIcon::plain(phosphor::SHIELD_STAR),
         ModelDef::TABLE => KindIcon::plain(phosphor::PERSON_ARMS_SPREAD).unpictured(),
+        ModelPresetDef::TABLE => KindIcon::plain(phosphor::COAT_HANGER).unpictured(),
         ModelPartDef::TABLE => KindIcon::plain(phosphor::PUZZLE_PIECE).unpictured(),
         MaterialDef::TABLE => KindIcon::plain(phosphor::PALETTE).unpictured(),
         SkeletonDef::TABLE => KindIcon::plain(phosphor::BONE).unpictured(),

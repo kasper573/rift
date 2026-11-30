@@ -30,7 +30,8 @@ use crate::core::text::LineText;
 use crate::core::time::{self, DayClock, TimeCourse, UnixMillis, WallClock, WeatherClock};
 use crate::core::units::{HourOfDay, Meters, MetersPerSec, PlaybackRate, Radians, Seconds};
 use crate::systems::account::{AccountId, AccountIdentity};
-use crate::systems::actor::{Action, Actor, ActorModel, Appearance, Hitbox, ModelDef, Name, Pose};
+use crate::systems::actor::preset::ModelPresetDef;
+use crate::systems::actor::{Action, Actor, Appearance, ModelDef, Name, Pose};
 use crate::systems::area::Place;
 use crate::systems::area::object::Entered;
 use crate::systems::area::transition::{self, Discovered};
@@ -208,7 +209,8 @@ pub type CharacterDefId = ContentId<CharacterDef>;
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct CharacterDef {
-    pub class: ClassId,
+    /// The classes a new character may take, in the order a player is offered them.
+    pub classes: Vec<ClassId>,
     pub stats: Stats,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modules: Vec<CharacterModule>,
@@ -219,13 +221,14 @@ impl ContentFile for CharacterDef {
 
     fn fresh(near: &Nearby) -> Result<CharacterDef, String> {
         Ok(CharacterDef {
-            class: near.file()?,
+            classes: vec![near.file()?],
             stats: Stats::default(),
             modules: Vec::new(),
         })
     }
 
     fn check(&self, check: &mut RowCheck) {
+        check.count("/classes", self.classes.len(), 1, 16, "classes");
         self.stats.check_base("/stats", check);
     }
 }
@@ -253,6 +256,14 @@ pub enum CharacterModule {
 }
 
 impl CharacterDef {
+    /// The class a player is offered first.
+    pub fn first_class(&self) -> ClassId {
+        *self
+            .classes
+            .first()
+            .expect("a character offers at least one class")
+    }
+
     pub fn regen(&self) -> Option<VitalRegen> {
         self.modules
             .iter()
@@ -269,8 +280,14 @@ pub fn def(content: &Content) -> &CharacterDef {
 
 /// How tall the game's character stands: the height of the body they are hit in.
 pub fn stature(content: &Content) -> Meters {
-    ActorModel::get(content, def(content).class.get(content).model)
-        .hitbox()
+    def(content)
+        .first_class()
+        .get(content)
+        .preset
+        .get(content)
+        .0
+        .hitbox(content)
+        .0
         .height
 }
 
@@ -279,9 +296,10 @@ pub fn stature(content: &Content) -> Meters {
 pub fn stature_in_folder(reader: &FolderReader) -> Result<Meters, Unreadable> {
     let settings: GameSettings = reader.settings()?;
     let character: CharacterDef = read_referenced(reader, settings.character)?;
-    let class: ClassDef = read_referenced(reader, character.class)?;
-    let model: ModelDef = read_referenced(reader, class.model)?;
-    Ok(model.hitbox.height)
+    let class: ClassDef = read_referenced(reader, character.first_class())?;
+    let preset: ModelPresetDef = read_referenced(reader, class.preset)?;
+    let model: ModelDef = read_referenced(reader, preset.0.model)?;
+    Ok(Meters(model.hitbox.height.0 * preset.0.size.0))
 }
 
 #[derive(Resource, Default)]
@@ -795,7 +813,7 @@ pub(crate) fn place(
 ) -> Entity {
     let client = played.client;
     let content = world.resource::<Content>().clone();
-    let hitbox = Hitbox(ActorModel::get(&content, state.appearance.model).hitbox());
+    let hitbox = state.appearance.hitbox(&content);
     let entity = world
         .spawn((
             Replicated,

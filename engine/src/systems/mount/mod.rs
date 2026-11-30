@@ -672,7 +672,7 @@ pub(crate) fn unseat(world: &mut World, rider: Entity) {
     let content = world.resource::<Content>().clone();
     let own = world
         .get::<Appearance>(rider)
-        .map(|appearance| Hitbox(ActorModel::get(&content, appearance.model).hitbox()));
+        .map(|appearance| appearance.hitbox(&content));
     let mut seated = world.entity_mut(rider);
     if seated.take::<Riding>().is_none() {
         return;

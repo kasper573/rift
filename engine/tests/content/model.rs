@@ -8,10 +8,10 @@ use engine::core::content::{LoadReport, fields_file};
 use engine::core::math::Rgb;
 use engine::core::render::world::paint::{PaintLayer, bake};
 use engine::core::units::{Degrees, Meters};
-use engine::systems::actor::appearance::look;
+use engine::systems::actor::appearance::{BodySize, look};
 use engine::systems::actor::render;
 use engine::systems::actor::skeleton::{Colours, EquipmentSlot, LocalOffset, LocalTurn, TintName};
-use engine::systems::actor::{ActorModel, Appearance, ModelDef};
+use engine::systems::actor::{ActorModel, Appearance, Hitbox, ModelDef};
 use engine::systems::item::{Grip, ItemDef, PropAxis, PropHold};
 use serde_json::{Value, json};
 use strum::VariantArray;
@@ -272,6 +272,7 @@ fn a_body_looks_as_its_model_its_own_parts_each_cut_for_its_build_and_what_it_we
                 .map(|part| content.declared(part).expect("declared"))
                 .collect(),
             colours: Colours::default(),
+            size: BodySize::MODEL,
         };
         let worn: BTreeMap<EquipmentSlot, _> = case
             .worn
@@ -302,13 +303,19 @@ fn a_body_looks_as_its_model_its_own_parts_each_cut_for_its_build_and_what_it_we
             [
                 mesh("torso", "male"),
                 mesh("cape", "mesh"),
+                mesh("cape", "clasp"),
                 mesh("beard", "male"),
             ],
-            "a part cut for the build, one for every build, and one only the build wears"
+            "a part cut for the build, one of two meshes for every build, and one only the build \
+             wears"
         );
         assert_eq!(
             drawn("woman"),
-            [mesh("torso", "female"), mesh("cape", "mesh")],
+            [
+                mesh("torso", "female"),
+                mesh("cape", "mesh"),
+                mesh("cape", "clasp"),
+            ],
             "a part with no mesh for the build is not drawn"
         );
     }
@@ -319,10 +326,10 @@ fn an_appearance_reaches_the_client_as_the_world_holds_it() {
     let content = dressed(built(game())).load();
     let man = content.declared::<ModelDef>("man").expect("declared");
     let red = Colours([(TintName::new("skin"), Rgb([200, 0, 0]))].into());
-    for (parts, colours) in [
-        (vec![], Colours::default()),
-        (vec!["hair", "tunic"], Colours::default()),
-        (vec!["hair"], red),
+    for (parts, colours, size) in [
+        (vec![], Colours::default(), BodySize::MODEL),
+        (vec!["hair", "tunic"], Colours::default(), BodySize::MODEL),
+        (vec!["hair"], red, BodySize(1.25)),
     ] {
         let sent = Appearance {
             model: man,
@@ -331,10 +338,30 @@ fn an_appearance_reaches_the_client_as_the_world_holds_it() {
                 .map(|part| content.declared(part).expect("declared"))
                 .collect(),
             colours,
+            size,
         };
         let wire = postcard::to_allocvec(&sent).expect("an appearance serializes");
         let received: Appearance = postcard::from_bytes(&wire).expect("it deserializes");
         assert_eq!(received, sent, "{parts:?}");
+    }
+}
+
+#[test]
+fn a_bigger_body_is_hit_in_a_hitbox_bigger_by_as_much() {
+    let content = built(game()).load();
+    let man = content.declared::<ModelDef>("man").expect("declared");
+    let made = ActorModel::get(&content, man).hitbox();
+    for size in [0.8, 1.0, 1.25] {
+        let look = Appearance {
+            size: BodySize(size),
+            ..Appearance::of(man)
+        };
+        let Hitbox(hit) = look.hitbox(&content);
+        assert_eq!(
+            (hit.radius.0, hit.height.0),
+            (made.radius.0 * size, made.height.0 * size),
+            "a body {size} times its model's size"
+        );
     }
 }
 
@@ -395,6 +422,7 @@ fn a_body_is_painted_in_its_skeletons_colours_under_its_models_its_own_and_what_
             model: man,
             parts: Vec::new(),
             colours: serde_json::from_value(case.own.clone()).expect("colours"),
+            size: BodySize::MODEL,
         };
         let mail = content.declared::<ItemDef>("mail").expect("declared");
         let worn = BTreeMap::from([(EquipmentSlot::new("chest"), mail)]);
@@ -580,7 +608,7 @@ fn a_model_is_held_to_its_skeletons_parts_and_builds() {
             case: "a part's mesh for a build its skeleton lacks",
             change: |game| {
                 game.edit("model_part", "cape", |cape| {
-                    cape["builds"] = json!({ "giant": "parts/cape/mesh.glb" })
+                    cape["builds"] = json!({ "giant": ["parts/cape/mesh.glb"] })
                 })
             },
             file: fields_file(&path("model_part", "cape")),
@@ -737,8 +765,12 @@ fn built(game: Game) -> Game {
         let mut game = game;
         for &build in builds {
             match build {
-                "mesh" => fields["mesh"] = json!(file(build)),
-                build => fields["builds"][build] = json!(file(build)),
+                "mesh" | "clasp" => {
+                    let mut meshes = fields["meshes"].as_array().cloned().unwrap_or_default();
+                    meshes.push(json!(file(build)));
+                    fields["meshes"] = json!(meshes);
+                }
+                build => fields["builds"][build] = json!([file(build)]),
             }
             game = game.asset(&file(build), mesh());
         }
@@ -750,7 +782,7 @@ fn built(game: Game) -> Game {
         json!({ "builds": ["male", "female"] }),
     );
     let game = part(game, "torso", &["male", "female"]);
-    let game = part(game, "cape", &["mesh"]);
+    let game = part(game, "cape", &["mesh", "clasp"]);
     let game = part(game, "beard", &["male"]);
     game.row("model", "man", model("male"))
         .row("model", "woman", model("female"))
@@ -782,7 +814,7 @@ fn dressed(game: Game) -> Game {
             game.row(
                 "model_part",
                 name,
-                json!({ "skeleton": path("skeleton", "frame"), "mesh": file }),
+                json!({ "skeleton": path("skeleton", "frame"), "meshes": [file] }),
             )
             .asset(&file, skin_glb(&rig(), &[]))
         };

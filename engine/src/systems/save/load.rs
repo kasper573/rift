@@ -132,7 +132,7 @@ fn settle_start(
 /// Gear the character's body no longer wears, or two pieces that now take one place, goes to the
 /// bag, where the next step keeps what does not fit.
 fn refit_gear(content: &Content, character: &mut CharacterSnapshot) -> Vec<GameChange> {
-    let body = ActorModel::get(content, character.appearance.model);
+    let body = ActorModel::get(content, character.appearance.resolve(content).model);
     let put = equipment::put_on(content, body, &character.equipped);
     let worn: Vec<_> = put.slots.values().copied().collect();
     let (kept, off): (Vec<_>, Vec<_>) = character

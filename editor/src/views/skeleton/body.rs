@@ -371,8 +371,10 @@ fn tints(editor: &mut Editor, ui: &mut Ui, key: &str, def: &SkeletonDef) {
         {
             tints.push(SkeletonTint {
                 name: TintName::new(name),
+                label: String::new(),
                 colour: Rgb([200, 200, 200]),
                 metal: false,
+                swatches: Vec::new(),
             });
             fresh.clear();
         }

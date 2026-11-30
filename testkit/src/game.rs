@@ -232,17 +232,22 @@ impl Game {
         self
     }
 
-    /// A playable character (its class, the model it starts as, and the player file) and settings that start every new
-    /// character at `x`, `y` in `area`.
+    /// A playable character (its class, the preset it starts in, and the player file) and settings
+    /// that start every new character at `x`, `y` in `area`.
     pub fn hero(self, area: &str, x: f32, y: f32) -> Game {
         self.model_of_radius("hero", 0.35, 2.0, json!([]))
+            .row(
+                "model_preset",
+                "hero",
+                json!({ "model": path("model", "hero") }),
+            )
             .row(
                 "class",
                 "hero",
                 json!({
                     "name": "Hero",
                     "icon": "icons/hero.png",
-                    "model": path("model", "hero"),
+                    "preset": path("model_preset", "hero"),
                     "levels": [{ "xp": 0, "skill_points": 1 }],
                 }),
             )
@@ -251,7 +256,7 @@ impl Game {
                 "character",
                 "hero",
                 json!({
-                    "class": path("class", "hero"),
+                    "classes": [path("class", "hero")],
                     "stats": stats(30.0),
                 }),
             )
@@ -776,7 +781,7 @@ impl Game {
         self.row(
             "model_part",
             name,
-            json!({ "skeleton": path("skeleton", skeleton), "mesh": part_file(name) }),
+            json!({ "skeleton": path("skeleton", skeleton), "meshes": [part_file(name)] }),
         )
         .asset(&part_file(name), skin_glb(&rig(), &[]))
     }

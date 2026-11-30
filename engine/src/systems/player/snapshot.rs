@@ -12,6 +12,7 @@ use crate::core::script::{Value, ValueType};
 use crate::core::time::{GameDay, UnixMillis, WallClock};
 use crate::core::units::Seconds;
 use crate::systems::account::AccountId;
+use crate::systems::actor::preset::LookSource;
 use crate::systems::actor::{ActorModel, Appearance, Name, appearance};
 use crate::systems::area::Place;
 use crate::systems::area::{self, AreaId, transition::Discovered};
@@ -50,7 +51,7 @@ use crate::systems::{GameSettings, WorldArea};
 pub struct CharacterSnapshot {
     pub name: String,
     pub class: ClassId,
-    pub appearance: Appearance,
+    pub appearance: LookSource,
     #[serde(default, skip_serializing_if = "serial::is_zero")]
     pub xp: u32,
     #[schemars(transform = SchemaMark::Usage.with("learned ranks, by node of the class tree"))]
@@ -120,7 +121,7 @@ impl ContentFile for CharacterSnapshot {
         Ok(CharacterSnapshot {
             name: near.name(),
             class: near.file()?,
-            appearance: Appearance::of(near.file()?),
+            appearance: LookSource::Own(Appearance::of(near.file()?)),
             xp: 0,
             skills: Vec::new(),
             recipe_masteries: SavedList::default(),
@@ -147,13 +148,19 @@ impl ContentFile for CharacterSnapshot {
 }
 
 impl CharacterSnapshot {
-    /// A character as the player row makes it: of its class, looking as the class's model does,
-    /// with nothing on.
+    /// A character as the player row makes it: of the first class it offers, made as that class
+    /// makes one.
     pub fn of_def(content: &Content, name: &str, def: &CharacterDef) -> CharacterSnapshot {
+        CharacterSnapshot::of_class(content, name, def.first_class())
+    }
+
+    /// A new character of `class`: in the class's preset, with its starting items on.
+    pub fn of_class(content: &Content, name: &str, class: ClassId) -> CharacterSnapshot {
+        let def = class.get(content);
         CharacterSnapshot {
             name: name.to_owned(),
-            class: def.class,
-            appearance: Appearance::of(def.class.get(content).model),
+            class,
+            appearance: LookSource::Own(def.preset.get(content).0.clone()),
             xp: 0,
             skills: Vec::new(),
             recipe_masteries: SavedList::default(),
@@ -161,7 +168,7 @@ impl CharacterSnapshot {
             basic_attack: None,
             stats: Stats::default(),
             bag: SavedList::default(),
-            equipped: SavedList::default(),
+            equipped: def.starting_items.iter().copied().collect(),
             known_areas: SavedList::default(),
             quests: SavedList::default(),
             tracked_quests: None,
@@ -669,7 +676,7 @@ pub fn materialize(
         name: Name {
             name: snapshot.name.clone(),
         },
-        appearance: snapshot.appearance.clone(),
+        appearance: snapshot.appearance.resolve(content).clone(),
         spawn: SpawnPoint(
             snapshot
                 .rises_at
@@ -684,7 +691,7 @@ pub fn materialize(
         equipment: Equipment {
             slots: equipment::put_on(
                 content,
-                ActorModel::get(content, snapshot.appearance.model),
+                ActorModel::get(content, snapshot.appearance.resolve(content).model),
                 &snapshot.equipped,
             )
             .slots,
@@ -816,7 +823,7 @@ impl CharacterSnapshot {
         let mut snapshot = CharacterSnapshot {
             name: state.name.name.clone(),
             class: state.class.def,
-            appearance: state.appearance.clone(),
+            appearance: LookSource::Own(state.appearance.clone()),
             xp: state.xp.amount,
             skills: state
                 .learned
@@ -1186,10 +1193,11 @@ fn check_bag(
 }
 
 fn check_equipment(content: &Content, snapshot: &CharacterSnapshot, check: &mut RowCheck) {
-    let Some(model) = ActorModel::loaded(content, snapshot.appearance.model) else {
+    let look = snapshot.appearance.resolve(content);
+    let Some(model) = ActorModel::loaded(content, look.model) else {
         return;
     };
-    appearance::check(content, &snapshot.appearance, "/appearance", check);
+    appearance::check(content, look, "/appearance", check);
     equipment::check_put_on(content, model, &snapshot.equipped, "/equipped", check);
 }
 

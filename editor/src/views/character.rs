@@ -18,7 +18,7 @@ use engine::core::script::Scripts;
 use engine::core::script::ValueType;
 use engine::core::units::{MeterPos, Meters, Seconds};
 use engine::field;
-use engine::systems::actor::Appearance;
+use engine::systems::actor::preset::{LookSource, PresetLook};
 use engine::systems::area::Place;
 use engine::systems::area::{self, AreaDef};
 use engine::systems::class::{ClassDef, NodeKey, SkillTree};
@@ -453,9 +453,11 @@ fn appearance(
 ) -> FormChange {
     let path = field!(CharacterSnapshot, appearance);
     let mut changed = FormChange::default();
-    let class_look = sheet
-        .read(cx, character.class)
-        .map(|class| Appearance::of(class.model));
+    let class_look = sheet.read(cx, character.class).map(|class| {
+        LookSource::Preset(PresetLook {
+            preset: class.preset,
+        })
+    });
     card(ui, "Appearance", |ui| {
         changed = forms::of_type(ui, cx, &mut character.appearance, path);
         if let Some(class_look) = class_look

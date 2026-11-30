@@ -654,9 +654,16 @@ pub(crate) fn object_without(
         }
         let present = value.get(name).is_some_and(|v| !v.is_null());
         let resolved = schema::resolve(cx.root, field);
+        let chosen_object = match schema::kind(cx.root, resolved) {
+            SchemaKind::Choice(_) => value.get(name).is_some_and(|child| {
+                let settled = schema::settle(cx.root, field, child);
+                matches!(schema::kind(cx.root, settled), SchemaKind::Object)
+            }),
+            _ => false,
+        };
         let nested = present
             && schema::marker(resolved).is_none()
-            && matches!(schema::kind(cx.root, resolved), SchemaKind::Object);
+            && (chosen_object || matches!(schema::kind(cx.root, resolved), SchemaKind::Object));
         if let Some(sibling) = SchemaMark::ParamsOf.text_on(field) {
             changed |= params_map(
                 ui,
@@ -704,7 +711,11 @@ pub(crate) fn object_without(
                 changed = FormChange::at(&field_path);
             }
             if let Some(child) = value.get_mut(name) {
-                changed |= object(ui, cx, field, child, &field_path);
+                changed |= if chosen_object {
+                    self::value(ui, cx, field, child, &field_path)
+                } else {
+                    object(ui, cx, field, child, &field_path)
+                };
             }
             continue;
         }
@@ -2198,6 +2209,7 @@ fn named(
                 NameKind::Region => "not a region of the skeleton",
                 NameKind::Slot => "not a slot of the skeleton",
                 NameKind::Tint => "not a tint of the skeleton",
+                NameKind::LookOption => "not a look option of the skeleton",
             };
             ui.colored_label(theme::DANGER, why);
         }

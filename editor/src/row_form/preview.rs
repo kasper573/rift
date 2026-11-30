@@ -14,10 +14,11 @@ use engine::core::script::Scripts;
 use engine::systems::actor::MaterialDef;
 use engine::systems::actor::model::{ActorModel, ModelDef};
 use engine::systems::actor::plate::{self, PlateLabel};
+use engine::systems::actor::preset::ModelPresetDef;
 use engine::systems::actor::skeleton::{Colours, EquipmentSlot, TintName};
 use engine::systems::actor::stance::{self, HandIndex};
 use engine::systems::actor::{Action, Appearance, Motion, Pose as BodyPose, appearance, held};
-use engine::systems::class::ClassDef;
+use engine::systems::class::{ClassDef, ClassId};
 use engine::systems::equipment::{self, Belongings, Equipment};
 use engine::systems::item::card::CardLook;
 use engine::systems::item::rarity::ItemRarityDef;
@@ -315,8 +316,11 @@ fn show_status(editor: &mut Editor, ui: &mut Ui, key: &str) {
             .built::<GameSettings>()
             .character
             .get(&content)
-            .class
+            .first_class()
             .get(&content)
+            .preset
+            .get(&content)
+            .0
             .model
             .path(&content)
             .to_owned()
@@ -611,6 +615,23 @@ struct Dressed {
     plate: Option<PlateLabel>,
 }
 
+/// A new character of `class` as it starts: in the class's preset, its starting items on.
+fn starting(content: &Content, class: ClassId) -> Option<Dressed> {
+    let appearance = class.get(content).preset.get(content).0.clone();
+    let model = ActorModel::loaded(content, appearance.model)?;
+    let equipment = Equipment {
+        slots: equipment::put_on(content, model, &class.get(content).starting_items).slots,
+    };
+    Some(Dressed {
+        appearance,
+        worn: equipment::worn_slots(&equipment)
+            .map(|(slot, item)| (slot.clone(), *item))
+            .collect(),
+        hands: equipment::hands(&equipment),
+        plate: None,
+    })
+}
+
 fn dressed(content: &Content, table: &str, key: &str) -> Option<Dressed> {
     let bare = |model| Dressed {
         appearance: Appearance::of(model),
@@ -620,17 +641,25 @@ fn dressed(content: &Content, table: &str, key: &str) -> Option<Dressed> {
     };
     match table {
         ModelDef::TABLE => Some(bare(content.by_path::<ModelDef>(key)?)),
-        ClassDef::TABLE => Some(bare(content.by_path::<ClassDef>(key)?.get(content).model)),
+        ClassDef::TABLE => starting(content, content.by_path::<ClassDef>(key)?),
         CharacterDef::TABLE => {
             let player = content.by_path::<CharacterDef>(key)?.get(content);
-            Some(bare(player.class.get(content).model))
+            starting(content, player.first_class())
         }
+        ModelPresetDef::TABLE => Some(Dressed {
+            appearance: content
+                .by_path::<ModelPresetDef>(key)?
+                .get(content)
+                .0
+                .clone(),
+            ..bare(content.by_path::<ModelPresetDef>(key)?.get(content).0.model)
+        }),
         NpcDef::TABLE => {
             let npc = content.by_path::<NpcDef>(key)?.get(content);
-            let model = ActorModel::loaded(content, npc.appearance.model)?;
+            let model = ActorModel::loaded(content, npc.look(content).model)?;
             let hostile = attitude(content, key, npc) == Some(true);
             Some(Dressed {
-                appearance: npc.appearance.clone(),
+                appearance: npc.look(content).clone(),
                 worn: BTreeMap::new(),
                 hands: held::listed(content, model.hands().len(), &npc.held).hands,
                 plate: npc.nameplate().map(|_| PlateLabel::npc(&npc.name, hostile)),
@@ -638,12 +667,12 @@ fn dressed(content: &Content, table: &str, key: &str) -> Option<Dressed> {
         }
         CharacterSnapshot::TABLE => {
             let snapshot = content.by_path::<CharacterSnapshot>(key)?.get(content);
-            let model = ActorModel::loaded(content, snapshot.appearance.model)?;
+            let model = ActorModel::loaded(content, snapshot.appearance.resolve(content).model)?;
             let equipment = Equipment {
                 slots: equipment::put_on(content, model, &snapshot.equipped).slots,
             };
             Some(Dressed {
-                appearance: snapshot.appearance.clone(),
+                appearance: snapshot.appearance.resolve(content).clone(),
                 worn: equipment::worn_slots(&equipment)
                     .map(|(slot, item)| (slot.clone(), *item))
                     .collect(),
