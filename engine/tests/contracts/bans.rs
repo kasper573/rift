@@ -181,6 +181,33 @@ fn a_ban_cuts_short_the_skill_its_holder_is_using() {
         "no later step of a skill cut short runs"
     );
 
+    lift(&mut sim, player, &["fizzled"]);
+    cast(&mut sim, "bolt");
+    assert!(sim.run_until(2.0, |world| world.get::<Playing>(player).is_some()));
+    let apex = sim.world.get::<Playing>(player).expect("the chant").apex;
+    let two_ticks = Seconds(2.0 * engine::systems::TICK_HZ.period().as_secs_f32());
+    while sim.world.resource::<WallClock>().now.after(two_ticks) < apex {
+        sim.tick();
+    }
+    let hush = sim.id::<SkillDef>("hush");
+    skill::casting::cast(
+        &mut sim.world,
+        dummy,
+        hush,
+        CastAim::Actor(player),
+        skill::CastWay::Lent,
+    )
+    .expect("the dummy hushes the player");
+    sim.run(0.5);
+    assert_eq!(
+        (
+            carries(&sim, player, "landed"),
+            carries(&sim, player, "fizzled")
+        ),
+        (false, true),
+        "a ban another's skill puts on takes hold at once, cutting short a skill about to land"
+    );
+
     cast(&mut sim, "jab");
     sim.run(0.2);
     hold(&mut sim, player, "silenced", 2.0);
@@ -415,6 +442,30 @@ fn yard() -> (Sim, Entity, Entity) {
             json!({
                 "used": { "type": "on", "event": "used", "next": "invoke" },
                 "invoke": marks("invoked"),
+            }),
+        )
+        .row(
+            "skill",
+            "hush",
+            json!({
+                "name": "Hush",
+                "icon": "icons/status.png",
+                "target": { "type": "single", "affects": "enemy", "range": 50.0 },
+                "levels": [{ "cost": 1, "stats": {} }],
+                "modules": [{ "type": "script", "script": path("script", "hush_used") }],
+            }),
+        )
+        .script(
+            "hush_used",
+            "skill",
+            json!({
+                "used": { "type": "on", "event": "used", "next": "hush" },
+                "hush": {
+                    "type": "apply_status",
+                    "who": { "type": "skill_targets" },
+                    "effect": path("status_effect", "silenced"),
+                    "seconds": 2.0,
+                },
             }),
         )
         .row("skill", "jab", caster("Jab", json!([]), "jab_used"))

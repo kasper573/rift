@@ -322,11 +322,23 @@ pub fn apply_by(
         until: lasts.map(|lasts| now.after(lasts)),
         by,
     };
-    if let Some(mut statuses) = world.get_mut::<Statuses>(actor) {
-        match statuses.0.iter_mut().find(|held| held.effect == effect) {
-            Some(held) => *held = fresh,
-            None => statuses.0.push(fresh),
-        }
+    let renewed = match world.get_mut::<Statuses>(actor) {
+        Some(mut statuses) => match statuses.0.iter_mut().find(|held| held.effect == effect) {
+            Some(held) => {
+                *held = fresh;
+                true
+            }
+            None => {
+                statuses.0.push(fresh);
+                false
+            }
+        },
+        None => false,
+    };
+    // A status renewed keeps what it holds until the next tick renews it whole; a new one takes
+    // hold at once.
+    if !renewed {
+        aspect::settle_now(world, actor);
     }
     if let Some(by) = by.filter(|by| *by != actor)
         && effect.get(world.resource::<Content>()).category == StatusCategory::Debuff
@@ -344,6 +356,7 @@ pub fn remove(world: &mut World, actor: Entity, effect: StatusEffectId) -> bool 
         return false;
     }
     statuses.0.retain(|held| held.effect != effect);
+    aspect::settle_now(world, actor);
     true
 }
 
@@ -375,6 +388,7 @@ pub fn cleanse(
             .0
             .retain(|held| meant.iter().all(|gone| gone.effect != held.effect));
     }
+    aspect::settle_now(world, actor);
     meant.len()
 }
 
