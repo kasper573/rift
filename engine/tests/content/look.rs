@@ -4,10 +4,12 @@ use engine::systems::actor::appearance::BodySize;
 use engine::systems::actor::look::{
     self, Framing, LookChoice, LookOption, LookRefusal, Picked, offered_for,
 };
+use engine::systems::actor::model_editor::{LookPictures, ModelEditor, ModelEditorCx};
 use engine::systems::actor::skeleton::{Colours, LookOptionKey, TintName};
 use engine::systems::actor::{Appearance, ModelDef, ModelId, ModelPartDef};
 use serde_json::{Value, json};
 use testkit::{Declared, Game, path, png, rig, rig_clips, skin_glb};
+use ui::egui;
 
 use crate::support::game;
 
@@ -475,4 +477,176 @@ fn named(content: &Content, choice: &LookChoice) -> String {
         LookChoice::Part(part) => format!("part {}", part.name(content)),
         LookChoice::Swatch(swatch) => format!("swatch {}", swatch.label),
     }
+}
+
+#[test]
+fn the_model_editor_changes_a_look_choice_by_choice_and_reset_puts_back_the_look_it_opened_on() {
+    let content = looks().load();
+    let opened = dressed_in(&content, "man", &["short_hair"], &[]);
+    let mut look = opened.clone();
+    let mut editor = ModelEditor::new(&look, None);
+    let mut gui = Gui::new();
+    let mut frame = |events: Vec<egui::Event>, editor: &mut ModelEditor, look: &mut Appearance| {
+        gui.frame(events, |ui| {
+            let cx = ModelEditorCx {
+                content: &content,
+                pictures: &mut NoPictures,
+                only: &[],
+                randomize_key: None,
+                randomize_pressed: false,
+            };
+            editor.show(ui, cx, look);
+            editor.show_note(ui, ui.max_rect());
+        })
+    };
+    let click = |drawn: &Drawn,
+                 text: &str,
+                 editor: &mut ModelEditor,
+                 look: &mut Appearance,
+                 frame: &mut dyn FnMut(
+        Vec<egui::Event>,
+        &mut ModelEditor,
+        &mut Appearance,
+    ) -> Drawn| {
+        let at = drawn.at(text);
+        for events in clicked(at) {
+            frame(events, editor, look);
+        }
+        frame(Vec::new(), editor, look)
+    };
+
+    let drawn = frame(Vec::new(), &mut editor, &mut look);
+    assert!(
+        drawn.first("FACE").y < drawn.first("Hair").y
+            && drawn.first("Hair").y < drawn.first("BODY").y
+            && drawn.first("BODY").y < drawn.first("Arms").y,
+        "options are grouped under what they frame: {drawn:?}"
+    );
+    let drawn = click(&drawn, "Hair", &mut editor, &mut look, &mut frame);
+    let drawn = click(&drawn, "Hair 2", &mut editor, &mut look, &mut frame);
+    assert_eq!(
+        part_names(&content, &look),
+        ["long_hair"],
+        "a choice picked"
+    );
+
+    let drawn = click(&drawn, "Hair 3", &mut editor, &mut look, &mut frame);
+    let drawn = click(&drawn, "Body", &mut editor, &mut look, &mut frame);
+    let drawn = click(&drawn, "Body 2", &mut editor, &mut look, &mut frame);
+    assert_eq!(look.model, model(&content, "woman"));
+    assert!(look.parts.is_empty(), "the short hair has no mesh for her");
+    assert!(
+        drawn.any(|text| text.starts_with("Hair went back to its plain choice")),
+        "a note names what went back: {drawn:?}"
+    );
+
+    let drawn = click(&drawn, "Reset", &mut editor, &mut look, &mut frame);
+    assert_ne!(look, opened, "a reset asks first");
+    let at = drawn.last("Reset");
+    for events in clicked(at) {
+        frame(events, &mut editor, &mut look);
+    }
+    assert_eq!(look, opened, "confirmed, the look is back as it opened");
+}
+
+/// No pictures of choices: each tile waits for one.
+struct NoPictures;
+
+impl LookPictures for NoPictures {
+    fn picture(&mut self, _: &Appearance, _: Framing) -> Option<egui::TextureId> {
+        None
+    }
+}
+
+/// An interface drawn frame by frame, as a player's screen is.
+struct Gui {
+    ctx: egui::Context,
+    time: f64,
+}
+
+impl Gui {
+    fn new() -> Gui {
+        let ctx = egui::Context::default();
+        ui::apply(&ctx);
+        Gui { ctx, time: 0.0 }
+    }
+
+    fn frame(&mut self, events: Vec<egui::Event>, mut show: impl FnMut(&mut egui::Ui)) -> Drawn {
+        self.time += 0.05;
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1100.0, 700.0),
+            )),
+            time: Some(self.time),
+            events,
+            ..Default::default()
+        };
+        let mut output = self.ctx.run_ui(input, |ui| show(ui));
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        for clipped in &output.shapes {
+            texts_of(&clipped.shape, &mut texts);
+        }
+        Drawn(texts)
+    }
+}
+
+/// The texts a frame drew, each where it stands.
+#[derive(Debug)]
+struct Drawn(Vec<(String, egui::Pos2)>);
+
+impl Drawn {
+    fn first(&self, text: &str) -> egui::Pos2 {
+        self.find(text, self.0.iter())
+    }
+
+    fn last(&self, text: &str) -> egui::Pos2 {
+        self.find(text, self.0.iter().rev())
+    }
+
+    fn at(&self, text: &str) -> egui::Pos2 {
+        self.first(text)
+    }
+
+    fn any(&self, holds: impl Fn(&str) -> bool) -> bool {
+        self.0.iter().any(|(text, _)| holds(text))
+    }
+
+    fn find<'d>(
+        &self,
+        text: &str,
+        mut among: impl Iterator<Item = &'d (String, egui::Pos2)>,
+    ) -> egui::Pos2 {
+        among
+            .find(|(drawn, _)| drawn == text)
+            .map(|(_, at)| *at)
+            .unwrap_or_else(|| panic!("{text} is drawn: {self:?}"))
+    }
+}
+
+fn texts_of(shape: &egui::Shape, texts: &mut Vec<(String, egui::Pos2)>) {
+    match shape {
+        egui::Shape::Text(text) => texts.push((
+            text.galley.text().to_owned(),
+            text.galley.rect.translate(text.pos.to_vec2()).center(),
+        )),
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts_of(shape, texts)),
+        _ => {}
+    }
+}
+
+/// The frames of a click at `at`: the pointer moving there, pressing, then letting go.
+fn clicked(at: egui::Pos2) -> [Vec<egui::Event>; 3] {
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    [
+        vec![egui::Event::PointerMoved(at)],
+        vec![button(true)],
+        vec![button(false)],
+    ]
 }

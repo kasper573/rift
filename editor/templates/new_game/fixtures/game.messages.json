@@ -1366,5 +1366,27 @@
     "no_room": "There's no room to land there",
     "held_fast": "{status}: you can't be moved",
     "target_lost": "You lost sight of your target"
+  },
+  "look": {
+    "face": "Face",
+    "body": "Body",
+    "body_option": "Body",
+    "choices": "{count, plural, one {# choice} other {# choices}}",
+    "colours": "{count, plural, one {# color} other {# colors}}",
+    "plain": "Plain",
+    "choice": "{option} {number, number}",
+    "body_choice": "Body {number, number}",
+    "custom": "Custom",
+    "keep_option": "Keep {option} when randomizing",
+    "went_back": "{option} went back to its plain choice: {body} has no match for it.",
+    "randomize": "Randomize",
+    "reset": "Reset",
+    "reset_title": "Reset the look?",
+    "reset_body": "Every change made since this opened is lost, and the look goes back to how it was.",
+    "cancel": "Cancel",
+    "show_equipment": "Show equipment",
+    "drag_to_turn": "Drag to turn",
+    "size": "{size, number, ::.00}×",
+    "start_from_preset": "Start from preset…"
   }
 }

@@ -720,6 +720,7 @@ catalog! {
     combat: combat::CombatMessages,
     control: status::traits::ControlMessages,
     movement: movement::displace::MovementMessages,
+    look: actor::model_editor::LookMessages,
 }
 
 impl ContentFile for Messages {

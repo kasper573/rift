@@ -1,5 +1,6 @@
 //! Portraits: a still of an actor's head as its appearance alone makes it, with nothing worn,
-//! for the interface to show beside what the actor says.
+//! for the interface to show beside what the actor says; and stills of a whole body the same way,
+//! for the interface to show a look by.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -8,67 +9,98 @@ use ui::egui;
 
 use super::Appearance;
 use super::appearance::look;
+use super::look::Framing;
 use super::model::ActorModel;
 use crate::core::content::Content;
 use crate::core::content::gltf::MeshBounds;
 use crate::core::content::media::GltfInfos;
 use crate::core::render::world::body::{self, Figure};
 use crate::core::stage::still::{self, StillFrame};
-use crate::systems::screen::ClientScreen;
 
 pub struct PortraitPlugin;
 
 impl Plugin for PortraitPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ActorPortraits>()
-            .add_systems(Update, sit.run_if(in_state(ClientScreen::Area)));
+            .add_systems(Update, sit);
     }
 }
 
-/// The portraits taken so far, by the appearance each is of, and those still to take, one at a
-/// time. An appearance whose skeleton shows nothing in a portrait is kept without one.
+/// The stills taken so far, by the appearance each is of and how it is framed, and those still to
+/// take, one at a time. An appearance whose skeleton shows nothing in a portrait is kept without
+/// one.
 #[derive(Resource, Default)]
 pub struct ActorPortraits {
-    taken: Vec<(Appearance, Option<egui::TextureId>)>,
-    asked: VecDeque<Appearance>,
+    taken: Vec<(Sitter, Option<egui::TextureId>)>,
+    asked: VecDeque<Sitter>,
     sitting: Option<PortraitSitting>,
+}
+
+/// What a still is of: an appearance, and whether it shows the head or the whole body.
+#[derive(Clone, Debug, PartialEq)]
+struct Sitter {
+    appearance: Appearance,
+    framing: Framing,
 }
 
 impl ActorPortraits {
     /// The portrait of an actor looking as `appearance`, once it is taken.
     pub fn of(&self, appearance: &Appearance) -> Option<egui::TextureId> {
-        self.taken
-            .iter()
-            .find(|(of, _)| of == appearance)
-            .and_then(|(_, picture)| *picture)
+        self.framed(appearance, Framing::Face)
     }
 
     /// Whether an actor looking as `appearance` has a portrait, taken or still to take.
     pub fn has(&self, appearance: &Appearance) -> bool {
+        let sitter = Sitter {
+            appearance: appearance.clone(),
+            framing: Framing::Face,
+        };
         !self
             .taken
             .iter()
-            .any(|(of, picture)| of == appearance && picture.is_none())
+            .any(|(of, picture)| *of == sitter && picture.is_none())
     }
 
     /// Has the portrait of an actor looking as `appearance` taken, unless it is taken or on its
     /// way.
     pub fn ask(&mut self, appearance: &Appearance) {
-        let known = self.taken.iter().any(|(of, _)| of == appearance)
-            || self.asked.contains(appearance)
+        self.ask_framed(appearance, Framing::Face);
+    }
+
+    /// The still of `appearance` framed as `framing` asks, once it is taken.
+    pub fn framed(&self, appearance: &Appearance, framing: Framing) -> Option<egui::TextureId> {
+        let sitter = Sitter {
+            appearance: appearance.clone(),
+            framing,
+        };
+        self.taken
+            .iter()
+            .find(|(of, _)| *of == sitter)
+            .and_then(|(_, picture)| *picture)
+    }
+
+    /// Has the still of `appearance` framed as `framing` asks taken, unless it is taken or on its
+    /// way.
+    pub fn ask_framed(&mut self, appearance: &Appearance, framing: Framing) {
+        let sitter = Sitter {
+            appearance: appearance.clone(),
+            framing,
+        };
+        let known = self.taken.iter().any(|(of, _)| *of == sitter)
+            || self.asked.contains(&sitter)
             || self
                 .sitting
                 .as_ref()
-                .is_some_and(|sitting| sitting.of == *appearance);
+                .is_some_and(|sitting| sitting.of == sitter);
         if !known {
-            self.asked.push_back(appearance.clone());
+            self.asked.push_back(sitter);
         }
     }
 }
 
-/// A portrait being taken: the still, and the head standing under it.
+/// A still being taken: the still, and the body standing under it.
 struct PortraitSitting {
-    of: Appearance,
+    of: Sitter,
     still: Entity,
     head: Entity,
     frames: u32,
@@ -97,7 +129,7 @@ fn sit(world: &mut World) {
         let Some(of) = portraits.asked.pop_front() else {
             return;
         };
-        let sat = head(world.resource::<Content>(), &of)
+        let sat = framed(world.resource::<Content>(), &of)
             .and_then(|(figure, frame)| Some((figure, still::stand(world, frame)?)));
         let Some((figure, still)) = sat else {
             portraits.taken.push((of, None));
@@ -116,17 +148,19 @@ fn sit(world: &mut World) {
     });
 }
 
-/// What a portrait of `appearance` shows, and the square it fits from the front: of the parts
-/// the appearance alone lays on its model, those that cover a region its skeleton's portrait
-/// shows.
-fn head(content: &Content, appearance: &Appearance) -> Option<(Figure, StillFrame)> {
-    let model = ActorModel::loaded(content, appearance.model)?;
+/// What a still of `of` shows, and the square it fits from the front: the parts the appearance
+/// alone lays on its model, and of those for a face only the ones that cover a region its
+/// skeleton's portrait shows.
+fn framed(content: &Content, of: &Sitter) -> Option<(Figure, StillFrame)> {
+    let model = ActorModel::loaded(content, of.appearance.model)?;
     let shown = &model.skeleton().def.portrait;
-    let mut bare = look(content, appearance, &BTreeMap::new());
-    bare.parts.retain(|laid| {
-        let covers = &laid.part.get(content).covers;
-        covers.iter().any(|region| shown.contains(region))
-    });
+    let mut bare = look(content, &of.appearance, &BTreeMap::new());
+    if of.framing == Framing::Face {
+        bare.parts.retain(|laid| {
+            let covers = &laid.part.get(content).covers;
+            covers.iter().any(|region| shown.contains(region))
+        });
+    }
     let figure = model.dressed(content, &bare);
     let models = &content.built::<GltfInfos>().0;
     let bounds = figure
