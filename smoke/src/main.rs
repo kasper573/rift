@@ -475,7 +475,7 @@ fn web_server(
         game_server_internal_url: game_server_url,
         downloads_url: releases.to_owned(),
         release: RELEASE.to_owned(),
-        preview_video: PathBuf::from("no-preview-video"),
+        preview_video_folder: PathBuf::from("no-preview-videos"),
     };
     let sign_in = SignInSettings {
         issuer: IssuerUrl::new(provider.issuer().to_owned()).expect("a url"),

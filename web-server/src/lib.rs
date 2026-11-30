@@ -14,7 +14,7 @@ use axum::routing::get;
 use openidconnect::RedirectUrl;
 use serde::{Deserialize, Serialize};
 use service::GameInfo;
-use tower_http::services::ServeFile;
+use tower_http::services::ServeDir;
 
 pub const ENV_PREFIX: &str = "RIFT_WEB_SERVER_";
 
@@ -36,7 +36,9 @@ pub struct WebServerConfig {
     pub downloads_url: String,
     /// The engine release the site serves, whose game client it offers.
     pub release: String,
-    pub preview_video: PathBuf,
+    /// The folder of videos the landing page's gallery shows, in the order of their file names,
+    /// each titled after its file's name.
+    pub preview_video_folder: PathBuf,
 }
 
 /// Everything the site is made from.
@@ -60,7 +62,7 @@ pub async fn router(site: Site) -> Router {
         .host_str()
         .expect("a redirect uri with a host")
         .to_owned();
-    let preview_video = ServeFile::new(&config.preview_video);
+    let preview_videos = ServeDir::new(&config.preview_video_folder);
     let app = Arc::new(App {
         auth: auth::Auth::new(sign_in, config.redirect_uri.clone()).await,
         domain,
@@ -76,8 +78,9 @@ pub async fn router(site: Site) -> Router {
         .route("/auth/sign-in", get(auth::sign_in))
         .route("/auth/sign-out", get(auth::sign_out))
         .route("/auth-callback", get(auth::callback))
-        .route_service("/preview-video", preview_video)
+        .nest_service(pages::VIDEOS_ROUTE, preview_videos)
         .route("/site.css", get(pages::css))
+        .route("/gallery.js", get(pages::gallery_script))
         .route("/favicon.png", get(pages::favicon))
         .with_state(app)
 }

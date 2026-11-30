@@ -4,6 +4,35 @@
 <div class="hero">
   <h1>{{ nav.game }}</h1>
   <p>A work-in-progress MMORPG developed in the open. You can download and play, but expect bugs and frequent breaking changes and data losses.</p>
-  <video src="/preview-video" controls preload="metadata"></video>
+  {% if !videos.is_empty() %}
+  <section class="gallery" data-view="grid">
+    <ul class="gallery-grid">
+      {% for video in videos %}
+      <li>
+        <button class="gallery-tile" data-src="{{ video.url }}" data-title="{{ video.title }}" data-slug="{{ video.slug }}">
+          <video class="tile-picture" src="{{ video.url }}" preload="metadata" muted playsinline tabindex="-1"></video>
+          <span class="tile-play" aria-hidden="true"></span>
+          <span class="tile-title">{{ video.title }}</span>
+        </button>
+      </li>
+      {% endfor %}
+    </ul>
+    <div class="gallery-player" hidden>
+      <div class="player-bar">
+        <button class="player-back subtle" aria-label="Back to all videos" title="Back (Esc)">
+          <span aria-hidden="true">&#x2190;</span> All videos
+        </button>
+        <h2 class="player-title"></h2>
+        <span class="player-count"></span>
+      </div>
+      <div class="player-stage">
+        <button class="player-step player-previous" aria-label="Previous video" title="Previous">&#x2039;</button>
+        <video class="player-picture" controls playsinline></video>
+        <button class="player-step player-next" aria-label="Next video" title="Next">&#x203A;</button>
+      </div>
+    </div>
+  </section>
+  <script src="/gallery.js" defer></script>
+  {% endif %}
 </div>
 {% endblock %}

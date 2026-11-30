@@ -13,8 +13,106 @@ use crate::{App, auth};
 pub(crate) async fn landing(State(app): State<Arc<App>>, jar: CookieJar) -> Response {
     page(Landing {
         nav: app.nav(&jar, "/").await,
+        videos: preview_videos(&app.config.preview_video_folder).await,
     })
 }
+
+/// Where the preview videos are served, each under its file's name.
+pub(crate) const VIDEOS_ROUTE: &str = "/videos";
+
+/// The videos in `folder`, in the order of their file names. A folder that can't be read shows
+/// none, so the rest of the site goes on without them.
+async fn preview_videos(folder: &std::path::Path) -> Vec<PreviewVideo> {
+    let Ok(mut entries) = tokio::fs::read_dir(folder).await else {
+        return Vec::new();
+    };
+    let mut files = Vec::new();
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        // Through any link, as the videos' route serves them.
+        let is_file = tokio::fs::metadata(&path)
+            .await
+            .is_ok_and(|metadata| metadata.is_file());
+        let is_video = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                VIDEO_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str())
+            });
+        if let (true, true, Some(name)) = (is_file, is_video, entry.file_name().to_str()) {
+            files.push(name.to_owned());
+        }
+    }
+    files.sort();
+    files.into_iter().map(PreviewVideo::of).collect()
+}
+
+/// The extensions of the video files a browser plays.
+const VIDEO_EXTENSIONS: [&str; 5] = ["mp4", "m4v", "webm", "ogv", "mov"];
+
+/// A video of the gallery: where it is served and what it is called.
+struct PreviewVideo {
+    url: String,
+    title: String,
+    /// What names it in the page's address once it is opened.
+    slug: String,
+}
+
+impl PreviewVideo {
+    fn of(file: String) -> PreviewVideo {
+        let mut url = openidconnect::url::Url::parse("http://site/").expect("a base url");
+        url.path_segments_mut()
+            .expect("a base url with a path")
+            .push(VIDEOS_ROUTE.trim_start_matches('/'))
+            .push(&file);
+        let stem = file
+            .rsplit_once('.')
+            .map_or(file.as_str(), |(stem, _)| stem);
+        let words = title_words(stem);
+        PreviewVideo {
+            url: url.path().to_owned(),
+            slug: words.join("-").to_lowercase(),
+            title: title_case(&words),
+        }
+    }
+}
+
+/// The words of a file's name, less a number in front that only orders it: `02-the_old_mill`
+/// says `the`, `old`, `mill`.
+fn title_words(stem: &str) -> Vec<&str> {
+    let words: Vec<&str> = stem
+        .split(['-', '_', ' ', '.'])
+        .filter(|word| !word.is_empty())
+        .collect();
+    match words.split_first() {
+        Some((first, rest)) if first.chars().all(|c| c.is_ascii_digit()) && !rest.is_empty() => {
+            rest.to_vec()
+        }
+        _ => words,
+    }
+}
+
+/// `words` as a title: each word capitalized, but for the short joining words inside it.
+fn title_case(words: &[&str]) -> String {
+    words
+        .iter()
+        .enumerate()
+        .map(|(index, word)| {
+            let joining = index > 0 && index + 1 < words.len() && JOINING_WORDS.contains(word);
+            let mut letters = word.chars();
+            match (joining, letters.next()) {
+                (false, Some(first)) => first.to_uppercase().chain(letters).collect(),
+                _ => (*word).to_owned(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The words a title leaves lowercase inside it.
+const JOINING_WORDS: [&str; 11] = [
+    "a", "an", "and", "as", "at", "for", "in", "of", "on", "or", "the",
+];
 
 pub(crate) async fn downloads(State(app): State<Arc<App>>, jar: CookieJar) -> Response {
     page(Downloads {
@@ -59,6 +157,16 @@ pub(crate) async fn favicon() -> impl IntoResponse {
     )
 }
 
+pub(crate) async fn gallery_script() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        include_str!("../static/gallery.js"),
+    )
+}
+
 pub(crate) async fn css() -> impl IntoResponse {
     (
         [
@@ -92,6 +200,7 @@ struct Nav {
 #[template(path = "landing.html")]
 struct Landing {
     nav: Nav,
+    videos: Vec<PreviewVideo>,
 }
 
 #[derive(Template)]

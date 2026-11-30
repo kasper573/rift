@@ -20,7 +20,7 @@ serde.workspace = true
 serde_json.workspace = true
 serde_urlencoded.workspace = true
 service = { path = "../service" }
-tokio.workspace = true
+tokio = { workspace = true, features = ["fs"] }
 tower-http = { workspace = true, features = ["fs"] }
 tar.workspace = true
 flate2.workspace = true

@@ -119,13 +119,284 @@ button.subtle:hover {
   line-height: 1.5;
 }
 
-/* Sized by the page alone, so the picture loading never moves what is around it. */
-.hero video {
+/* The gallery fills what the hero leaves, sized by the page alone, so pictures loading never move
+   what is around them. */
+.gallery {
   flex: 1;
   min-height: 0;
   width: min(100%, 1280px);
-  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+}
+
+.gallery [hidden] {
+  display: none !important;
+}
+
+.gallery-grid {
+  list-style: none;
+  margin: 0;
+  padding: 6px;
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  align-content: start;
+  gap: 20px;
+}
+
+.gallery-tile {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 0 0 1px var(--border);
+  transition: transform 0.25s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.25s ease;
+}
+
+.gallery-tile:hover {
+  background: var(--surface);
+  transform: translateY(-4px) scale(1.02);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.5), 0 0 0 1px var(--primary);
+}
+
+.gallery-tile:focus-visible {
+  outline: 2px solid var(--primary-hover);
+  outline-offset: 3px;
+}
+
+.tile-picture {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  /* A video's foot often carries its subtitles, which a tile crops away first. */
+  object-position: top;
   background: #000;
+  pointer-events: none;
+}
+
+/* A shade under the title, so it reads over any picture. */
+.gallery-tile::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(to top, rgba(8, 10, 14, 0.85) 0%, rgba(8, 10, 14, 0) 55%);
+  transition: opacity 0.25s ease;
+}
+
+.gallery-tile:hover::after {
+  opacity: 0.6;
+}
+
+.tile-title {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 12px;
+  z-index: 1;
+  text-align: left;
+  font-size: 17px;
+  font-weight: 600;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+}
+
+.tile-play {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  z-index: 1;
+  width: 56px;
+  height: 56px;
+  margin: -28px 0 0 -28px;
+  border-radius: 50%;
+  background: rgba(16, 20, 24, 0.55);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.25);
+  opacity: 0;
+  transform: scale(0.8);
+  transition: opacity 0.25s ease, transform 0.25s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.tile-play::before {
+  content: "";
+  position: absolute;
+  top: 18px;
+  left: 22px;
+  border-style: solid;
+  border-width: 10px 0 10px 16px;
+  border-color: transparent transparent transparent #fff;
+}
+
+.gallery-tile:hover .tile-play,
+.gallery-tile:focus-visible .tile-play {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.gallery-player {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.player-bar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.player-title {
+  flex: 1;
+  margin: 0;
+  text-align: left;
+  font-size: 22px;
+  font-weight: 600;
+}
+
+.player-count {
+  color: var(--text-subtle);
+  font-variant-numeric: tabular-nums;
+}
+
+.player-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.player-picture {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: 12px;
+  background: #000;
+}
+
+.player-step {
+  position: absolute;
+  top: 50%;
+  z-index: 1;
+  width: 52px;
+  height: 52px;
+  margin-top: -26px;
+  padding: 0 0 4px;
+  border-radius: 50%;
+  background: rgba(16, 20, 24, 0.55);
+  backdrop-filter: blur(6px);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.2);
+  font-size: 34px;
+  line-height: 1;
+  opacity: 0;
+  transition: opacity 0.2s ease, background 0.2s ease, transform 0.2s ease;
+}
+
+.player-previous {
+  left: 14px;
+}
+
+.player-next {
+  right: 14px;
+}
+
+.player-stage:hover .player-step,
+.player-step:focus-visible {
+  opacity: 1;
+}
+
+.player-step:hover {
+  background: rgba(59, 130, 246, 0.85);
+  transform: scale(1.06);
+}
+
+/* Without a pointer that hovers, the steps stay in sight. */
+@media (hover: none) {
+  .player-step {
+    opacity: 1;
+  }
+}
+
+/* Where the browser has view transitions, the opened tile's picture grows into the player and
+   back, and stepping slides the next video in; elsewhere the player fades in. */
+::view-transition-group(gallery-picture) {
+  animation-duration: 0.45s;
+  animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 0.3s;
+}
+
+:root[data-gallery-step="next"]::view-transition-old(gallery-picture) {
+  animation: 0.35s cubic-bezier(0.4, 0, 0.2, 1) both gallery-out-left;
+}
+
+:root[data-gallery-step="next"]::view-transition-new(gallery-picture) {
+  animation: 0.35s cubic-bezier(0.4, 0, 0.2, 1) both gallery-in-right;
+}
+
+:root[data-gallery-step="previous"]::view-transition-old(gallery-picture) {
+  animation: 0.35s cubic-bezier(0.4, 0, 0.2, 1) both gallery-out-right;
+}
+
+:root[data-gallery-step="previous"]::view-transition-new(gallery-picture) {
+  animation: 0.35s cubic-bezier(0.4, 0, 0.2, 1) both gallery-in-left;
+}
+
+@keyframes gallery-out-left {
+  to {
+    opacity: 0;
+    transform: translateX(-12%);
+  }
+}
+
+@keyframes gallery-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(12%);
+  }
+}
+
+@keyframes gallery-out-right {
+  to {
+    opacity: 0;
+    transform: translateX(12%);
+  }
+}
+
+@keyframes gallery-in-left {
+  from {
+    opacity: 0;
+    transform: translateX(-12%);
+  }
+}
+
+@supports not (view-transition-name: none) {
+  .gallery[data-view="player"] .gallery-player {
+    animation: 0.3s ease both gallery-fade-in;
+  }
+}
+
+@keyframes gallery-fade-in {
+  from {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gallery-tile,
+  .tile-play,
+  .player-step {
+    transition: none;
+  }
 }
 
 .centered {
