@@ -120,6 +120,16 @@ fn a_baked_map_stands_current_in_its_bundle_until_what_a_square_shows_changes() 
         moved.out_of_date > 0 && moved.out_of_date < moved.squares,
         "moving the hut puts the squares it left and came to out of date, and no other: {moved:?}"
     );
+
+    edit_field(folder.path(), |row| {
+        row.map_detail = Some(MapDetail(DETAIL.0 * 2.0))
+    });
+    let sharper = standing_in(folder.path());
+    assert!(
+        sharper.squares > moved.squares && sharper.missing > 0 && !sharper.current(),
+        "an area sharper than the game's maps is drawn in squares of its own, which a map baked \
+         at the game's detail lacks: {sharper:?}"
+    );
 }
 
 /// A field of turf to the west and rock to the east, a pond in its west, and a hut standing at
@@ -169,7 +179,6 @@ fn standing_in(folder: &Path) -> bake::MapStanding {
 /// what each square shows, each picture a stand-in its keys don't read.
 fn bake_keys(folder: &Path) {
     let content = loaded_from(folder);
-    let id = content.declared::<AreaDef>("field").expect("the field");
     let survey = survey_of(&content, &PropPlans::new());
     let map = BakedMap {
         squares: bake::squares_of(loaded(&content), DETAIL)
@@ -183,13 +192,20 @@ fn bake_keys(folder: &Path) {
             })
             .collect(),
     };
+    edit_field(folder, |row| row.map = map);
+}
+
+/// Changes the field's file in the game at `folder` as `edit` changes its row.
+fn edit_field(folder: &Path, edit: impl FnOnce(&mut AreaDef)) {
+    let content = loaded_from(folder);
+    let id = content.declared::<AreaDef>("field").expect("the field");
     let reader = FolderReader::new(
         field_game(0.0).registry(),
         Arc::new(FilesystemFolder(folder.to_path_buf())),
     );
     let path = id.path(&content);
     let mut row: AreaDef = reader.read(path).expect("the field reads");
-    row.map = map;
+    edit(&mut row);
     let written = reader.write(path, &row).expect("the field writes");
     for (file, bytes) in written.files {
         std::fs::create_dir_all(folder.join(&file).parent().expect("a folder")).expect("folders");

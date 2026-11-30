@@ -266,7 +266,8 @@ pub struct GameSettings {
     /// How far a player's map of the ground around them reaches, at each step they may choose.
     pub map_reaches: area_map::MapReaches,
     /// How many pixels a metre of ground spans in the maps' sharpest pictures, as the designer
-    /// bakes them: sharper maps take longer to bake, and more room in the game's files.
+    /// bakes them, where an area names no detail of its own: sharper maps take longer to bake, and
+    /// more room in the game's files.
     pub map_detail: area_map::pictures::MapDetail,
     /// Without it, water slows no one who wades through it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

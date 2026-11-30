@@ -82,6 +82,7 @@ use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::sky::SkyTable;
 use crate::systems::area_instance::AreaInstanceRules;
 use crate::systems::area_map::baked::{self, BakedMap, MAP_KEYS, MAP_PICTURES};
+use crate::systems::area_map::pictures::MapDetail;
 use crate::systems::mount::MountKind;
 use crate::systems::movement::{Bodies, NavMesh};
 use crate::systems::npc::NpcId;
@@ -226,6 +227,11 @@ pub struct AreaDef {
     /// that is one party's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<AreaInstanceRules>,
+    /// How many pixels a metre of the area's ground spans in its maps' sharpest pictures, in place
+    /// of the game's `map_detail`: a small area can afford the sharp maps that would take a vast
+    /// one too long to bake and too much room to keep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map_detail: Option<MapDetail>,
     #[serde(skip)]
     pub scene: Vec<SceneNode>,
     #[serde(skip)]
@@ -266,6 +272,7 @@ impl ContentFile for AreaDef {
             climate: Climate::always(Weather::breezy()),
             bars_mounts: Vec::new(),
             instance: None,
+            map_detail: None,
             scene: vec![SceneNode::Module(scene::ModuleNode::new(AreaModule::Fog(
                 FogBank::light_over(size.bounds()),
             )))],
@@ -301,6 +308,9 @@ impl ContentFile for AreaDef {
         self.climate.check("/climate", cx);
         if let Some(rules) = &self.instance {
             rules.check("/instance", cx);
+        }
+        if let Some(detail) = self.map_detail {
+            cx.at_least("/map_detail", detail.0, f32::EPSILON, "pixels a meter");
         }
     }
 }

@@ -205,7 +205,7 @@ pub(super) fn want_whole(world: &mut World, area: AreaId) {
     let Some(loaded) = area::loaded(&content, area) else {
         return;
     };
-    let detail = detail(world);
+    let detail = detail(world, area);
     let most = most_level(loaded, detail);
     let bounds = loaded.size.bounds();
     let mut map = world.resource_mut::<MapPictures>();
@@ -228,7 +228,7 @@ pub(super) fn want(
     let Some(loaded) = area::loaded(&content, area) else {
         return;
     };
-    let detail = detail(world);
+    let detail = detail(world, area);
     let most = most_level(loaded, detail);
     let level = MapTile::level_for(detail, pixels_per_meter, most);
     let side = MapTile::side(level, detail).0;
@@ -350,13 +350,18 @@ pub(super) fn forget(world: &mut World) {
 }
 
 /// The detail the maps of the game in `world` draw their pictures in.
-pub(super) fn detail(world: &World) -> MapDetail {
-    detail_of(world.resource::<Content>())
+pub(super) fn detail(world: &World, area: AreaId) -> MapDetail {
+    detail_of(world.resource::<Content>(), area)
 }
 
-/// The detail the maps of `content` draw their pictures in.
-pub(super) fn detail_of(content: &Content) -> MapDetail {
-    content.built::<crate::systems::GameSettings>().map_detail
+/// The detail the maps of `area` of `content` draw their pictures in: the area's own, or else the
+/// game's.
+pub(super) fn detail_of(content: &Content, area: AreaId) -> MapDetail {
+    content
+        .table::<AreaDef>()
+        .get(area)
+        .and_then(|def| def.map_detail)
+        .unwrap_or_else(|| content.built::<crate::systems::GameSettings>().map_detail)
 }
 
 /// The highest level a square of `area` is drawn at: the first whose one square covers the
@@ -412,7 +417,6 @@ fn start_reading(world: &mut World, content: &Content, order: &[(Place, Wanted)]
 /// Takes the pictures read, made ready for the renderer; a square with no picture that reads is
 /// noted so it isn't looked for again.
 fn finish_reading(world: &mut World, now: f64) {
-    let detail = detail(world);
     let mut made = Vec::new();
     {
         let mut map = world.resource_mut::<MapPictures>();
@@ -431,6 +435,7 @@ fn finish_reading(world: &mut World, now: f64) {
         map.absent.extend(absent);
     }
     for (place, made) in made {
+        let detail = detail(world, place.0);
         let picture = upload(world, made, place.1.rect(detail), now);
         let replaced = world
             .resource_mut::<MapPictures>()

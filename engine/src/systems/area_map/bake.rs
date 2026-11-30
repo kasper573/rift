@@ -189,7 +189,7 @@ impl MapStanding {
 pub fn standing(content: &Content, area: AreaId) -> Option<MapStanding> {
     let def = content.table::<AreaDef>().get(area)?;
     let loaded = area::loaded(content, area)?;
-    let detail = pictures::detail_of(content);
+    let detail = pictures::detail_of(content, area);
     let survey = Survey::new(content, loaded, detail, &PropPlans::new());
     let squares = squares_of(loaded, detail);
     let mut standing = MapStanding {
@@ -266,8 +266,11 @@ impl MapBake {
                     let total = self
                         .areas
                         .iter()
-                        .filter_map(|id| area::loaded(&self.content, *id))
-                        .map(|area| squares_of(area, pictures::detail_of(&self.content)).len())
+                        .filter_map(|id| {
+                            let loaded = area::loaded(&self.content, *id)?;
+                            Some(squares_of(loaded, pictures::detail_of(&self.content, *id)))
+                        })
+                        .map(|squares| squares.len())
                         .sum::<usize>() as u32;
                     let (content, areas) = (self.content.clone(), self.areas.clone());
                     let task = AsyncComputeTaskPool::get().spawn({
@@ -375,7 +378,7 @@ fn bake_area(
 ) -> Option<BakedArea> {
     let def = content.table::<AreaDef>().get(area)?;
     let loaded = area::loaded(content, area)?;
-    let detail = pictures::detail_of(content);
+    let detail = pictures::detail_of(content, area);
     let survey = Survey::new(content, loaded, detail, plans);
     let squares: BTreeMap<MapTile, (BakedMapSquare, bool)> = squares_of(loaded, detail)
         .par_iter()
