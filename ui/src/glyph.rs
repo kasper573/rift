@@ -1,3 +1,4 @@
+use egui::emath::GuiRounding;
 use egui::{
     Align2, Color32, ColorImage, FontFamily, FontId, Id, Painter, Pos2, Rect, Response, RichText,
     Sense, Shape, Stroke, TextureHandle, TextureId, TextureOptions, Ui, Vec2, WidgetInfo,
@@ -375,7 +376,9 @@ pub fn haloed(
 }
 
 /// Haloed text whose ink, rather than its line, is centred on `center`: a short figure in a box
-/// stands in its middle whether the font sets it on the baseline or lets it hang below.
+/// stands in its middle whether the font sets it on the baseline or lets it hang below. Text is
+/// set on whole pixels, so its ink lands up to half a pixel from `center` unless `center` came
+/// from [`ink_center`].
 pub fn haloed_ink_centered(
     painter: &Painter,
     center: Pos2,
@@ -385,22 +388,7 @@ pub fn haloed_ink_centered(
     halo: Halo,
 ) {
     let galley = painter.layout_no_wrap(text.to_owned(), font, color);
-    let ink = galley
-        .rows
-        .iter()
-        .flat_map(|row| {
-            row.glyphs
-                .iter()
-                .filter(|glyph| !glyph.uv_rect.is_nothing())
-                .map(move |glyph| {
-                    Rect::from_min_size(
-                        row.pos + glyph.pos.to_vec2() + glyph.uv_rect.offset,
-                        glyph.uv_rect.size,
-                    )
-                })
-        })
-        .reduce(Rect::union)
-        .unwrap_or(galley.rect);
+    let ink = ink_rect(&galley, painter.pixels_per_point());
     paint_haloed(
         painter,
         center - ink.center().to_vec2(),
@@ -408,6 +396,34 @@ pub fn haloed_ink_centered(
         color,
         halo,
     );
+}
+
+/// The point nearest `center` where `text`'s ink can stand exactly in the middle, as the text
+/// is set on whole pixels: what a box around the text centres on, so the figure in it sits
+/// neither left nor right, high nor low, of its middle by any fraction of a pixel.
+pub fn ink_center(painter: &Painter, center: Pos2, text: &str, font: FontId) -> Pos2 {
+    let galley = painter.layout_no_wrap(text.to_owned(), font, Color32::WHITE);
+    let pixels = painter.pixels_per_point();
+    let ink = ink_rect(&galley, pixels);
+    (center - ink.center().to_vec2()).round_to_pixels(pixels) + ink.center().to_vec2()
+}
+
+/// Where a galley's glyphs put ink, as they are drawn on whole pixels.
+fn ink_rect(galley: &egui::Galley, pixels: f32) -> Rect {
+    galley
+        .rows
+        .iter()
+        .flat_map(|row| {
+            row.glyphs
+                .iter()
+                .filter(|glyph| !glyph.uv_rect.is_nothing())
+                .map(move |glyph| {
+                    let corner = (glyph.pos + glyph.uv_rect.offset).round_to_pixels(pixels);
+                    Rect::from_min_size(row.pos + corner.to_vec2(), glyph.uv_rect.size)
+                })
+        })
+        .reduce(Rect::union)
+        .unwrap_or(galley.rect)
 }
 
 /// Faint diagonal hatching over a rect, for something held out of use.

@@ -1,10 +1,9 @@
 use bevy::prelude::*;
-use ui::egui::{
-    self, Align, Align2, Color32, CornerRadius, Id, Order, Pos2, Rect, Sense, Ui, UiBuilder, Vec2,
-};
+use ui::egui::emath::GuiRounding;
+use ui::egui::{self, Align, Align2, Color32, Id, Order, Pos2, Rect, Sense, Ui, UiBuilder, Vec2};
 use ui::face::{Face, TextRole};
 use ui::glyph::{self, Halo};
-use ui::vitals::{self, Held, Shown};
+use ui::vitals::{self, Gilding, Held, Shown};
 use ui::{controls, ink, paint, slip};
 
 use crate::core::content::Content;
@@ -86,14 +85,11 @@ const EXPERIENCE_BAR: f32 = 7.0;
 const ROW_GAP: f32 = 4.0;
 const LABEL_GAP: f32 = 8.0;
 const TENTHS: u32 = 10;
-/// How tall the bars of health and mana stand under the slots, the gap between them, and the
-/// dark edge of the well they lie in.
+/// How tall the bars of health and mana stand under the slots, and the black outline round them
+/// and between them.
 const HEALTH_BAR: f32 = 19.0;
 const MANA_BAR: f32 = 15.0;
-const BARS_GAP: f32 = 2.0;
-const WELL_EDGE: f32 = 2.0;
-const WELL: Color32 = Color32::from_rgb(0x14, 0x10, 0x0C);
-const BAR_EMPTY: Color32 = Color32::from_rgb(0x1A, 0x1A, 0x1F);
+const OUTLINE: f32 = 1.0;
 /// How large the figures on the bars of health and mana are lettered.
 const HEALTH_FIGURES: f32 = 15.0;
 const MANA_FIGURES: f32 = 13.0;
@@ -121,10 +117,10 @@ impl Layout {
     fn of(origin: Pos2, slots: Vec2, mana: bool) -> Layout {
         let experience = Rect::from_min_size(origin + PADDING, Vec2::new(slots.x, EXPERIENCE_ROW));
         let slots = Rect::from_min_size(experience.left_bottom() + Vec2::new(0.0, ROW_GAP), slots);
-        let bars = HEALTH_BAR + if mana { BARS_GAP + MANA_BAR } else { 0.0 };
+        let bars = HEALTH_BAR + if mana { OUTLINE + MANA_BAR } else { 0.0 };
         let vitals = Rect::from_min_size(
             slots.left_bottom() + Vec2::new(0.0, ROW_GAP),
-            Vec2::new(slots.width(), bars + 2.0 * WELL_EDGE),
+            Vec2::new(slots.width(), bars + 2.0 * OUTLINE),
         );
         Layout {
             paper: Rect::from_min_max(origin, vitals.max + PADDING),
@@ -262,20 +258,25 @@ fn character_sheet(world: &World) -> Option<CharacterSheet> {
     })
 }
 
-/// The well of the character's vitals: its health bar, and its mana bar under it.
+/// The character's vitals in a black outline: its health bar, and its mana bar under it.
 fn vitals(ui: &mut Ui, world: &World, well: Rect, sheet: &CharacterSheet) {
     let content = world.resource::<Content>();
     let colors = &content.built::<GameSettings>().vital_bars.own;
     let words = &messages::of(content).player;
-    ui.painter().rect_filled(well, CornerRadius::same(2), WELL);
-    let inner = well.shrink(WELL_EDGE);
-    let health = Rect::from_min_size(inner.min, Vec2::new(inner.width(), HEALTH_BAR));
+    let gilding = Gilding::at(ui.painter(), 1.0);
+    let inner = vitals::outlined(ui.painter(), well, &gilding);
+    let Some(mana) = sheet.mana else {
+        vital_bar(ui, inner, Vital::Health, sheet.health, colors, words);
+        return;
+    };
+    let tall = HEALTH_BAR.round_to_pixels(ui.ctx().pixels_per_point());
+    let health = Rect::from_min_size(inner.min, Vec2::new(inner.width(), tall));
     vital_bar(ui, health, Vital::Health, sheet.health, colors, words);
-    if let Some(mana) = sheet.mana {
-        let at = Pos2::new(inner.min.x, health.max.y + BARS_GAP);
-        let rect = Rect::from_min_size(at, Vec2::new(inner.width(), MANA_BAR));
-        vital_bar(ui, rect, Vital::Mana, mana, colors, words);
-    }
+    let rect = Rect::from_min_max(
+        Pos2::new(inner.min.x, health.max.y + gilding.line),
+        inner.max,
+    );
+    vital_bar(ui, rect, Vital::Mana, mana, colors, words);
 }
 
 /// The bar of one of the character's vitals, as full as the character is of it, with the
@@ -305,11 +306,8 @@ fn vital_bar(
     };
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, said.clone()));
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::ZERO, BAR_EMPTY);
     let shown = Shown::ease(ui.ctx(), response.id, held);
-    let look = colors.look(vital);
-    vitals::paint(painter, rect, &shown, &look, None);
-    vitals::edge(painter, rect, &shown);
+    vitals::paint(painter, rect, &shown, &colors.look(vital), None);
     let font = Face::BookBold.id(size);
     let halo = Halo {
         color: Color32::from_black_alpha(220),
@@ -355,7 +353,7 @@ fn vital_bar(
         Align2::LEFT_CENTER,
         &shield,
         font_again,
-        look.shield.top,
+        colors.shield_figures(),
         halo,
     );
 }

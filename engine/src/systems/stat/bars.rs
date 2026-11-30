@@ -5,11 +5,11 @@
 use bevy_ecs::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use ui::vitals::{BarLook, Held, Shade, Ticks};
+use ui::vitals::{Band, BarLook, Held, Shade, Ticks};
 
 use super::{Vital, current, most};
 use crate::core::content::RowCheck;
-use crate::core::math::ColorGradient;
+use crate::core::math::{ColorGradient, Rgb};
 use crate::systems::shield;
 
 /// How the game colours the bars of vitals.
@@ -24,7 +24,7 @@ pub struct VitalBarStyles {
     pub allies: VitalBarColors,
     /// How much health each mark along a plate's health bar stands for.
     pub health_per_mark: f32,
-    /// Every how many marks one runs the bar's whole height.
+    /// Every how many marks one runs the bar's whole height, where the others reach halfway.
     pub marks_per_bold: u32,
 }
 
@@ -36,6 +36,13 @@ impl VitalBarStyles {
             f32::EPSILON,
             "health",
         );
+        for (set, colors) in [
+            ("own", &self.own),
+            ("enemies", &self.enemies),
+            ("allies", &self.allies),
+        ] {
+            colors.check(&format!("{pointer}/{set}"), check);
+        }
     }
 
     /// The colours of the plate of one who stands as `relation` to the player's character.
@@ -70,29 +77,65 @@ pub enum PlateRelation {
 #[serde(deny_unknown_fields)]
 pub struct VitalBarColors {
     pub health: ColorGradient,
-    /// The trail of the health a blow just took.
-    pub health_lost: ColorGradient,
-    pub shield: ColorGradient,
-    /// The trail of the shield a blow just took, or that ran out.
-    pub shield_lost: ColorGradient,
     pub mana: ColorGradient,
-    /// The trail of the mana just spent.
-    pub mana_lost: ColorGradient,
+    /// The trail of what a bar just lost, health, shield or mana alike.
+    pub lost: ColorGradient,
+    /// The bands a shield passes through from its top edge to its bottom, in order.
+    #[schemars(extend("minItems" = 2))]
+    pub shield: Vec<ShieldBand>,
 }
 
 impl VitalBarColors {
     pub fn look(&self, vital: Vital) -> BarLook {
-        let (fill, lost) = match vital {
-            Vital::Health => (&self.health, &self.health_lost),
-            Vital::Mana => (&self.mana, &self.mana_lost),
+        let fill = match vital {
+            Vital::Health => &self.health,
+            Vital::Mana => &self.mana,
         };
         BarLook {
             fill: shade(fill),
-            lost: shade(lost),
-            shield: shade(&self.shield),
-            shield_lost: shade(&self.shield_lost),
+            lost: shade(&self.lost),
+            shield: self
+                .shield
+                .iter()
+                .map(|band| Band {
+                    at: band.at,
+                    color: band.color.into(),
+                })
+                .collect(),
         }
     }
+
+    /// The colour figures of a shield are lettered in: its top band's.
+    pub fn shield_figures(&self) -> ui::egui::Color32 {
+        self.shield
+            .first()
+            .map_or(ui::egui::Color32::WHITE, |band| band.color.into())
+    }
+
+    fn check(&self, pointer: &str, check: &mut RowCheck) {
+        let pointer = format!("{pointer}/shield");
+        check.count(&pointer, self.shield.len(), 2, usize::MAX, "bands");
+        let mut after = 0.0;
+        for (index, band) in self.shield.iter().enumerate() {
+            check.range(
+                format!("{pointer}/{index}/at"),
+                band.at,
+                after,
+                1.0,
+                "share",
+            );
+            after = band.at;
+        }
+    }
+}
+
+/// A colour a shield passes through, `at` its share of the way from its top edge to its bottom.
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ShieldBand {
+    #[schemars(extend("minimum" = 0.0, "maximum" = 1.0))]
+    pub at: f32,
+    pub color: Rgb,
 }
 
 /// How much of `vital` `actor` holds, and of health the shield laid over it, as its bar shows.

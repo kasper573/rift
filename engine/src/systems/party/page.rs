@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use ui::egui::{self, Align, Layout, Sense, Ui, Vec2};
 use ui::face::TextRole;
 use ui::glyph::{self, Mark};
-use ui::vitals::{self, BarLook, Held, Shown};
+use ui::vitals::{self, BarLook, Gilding, Held, Shown};
 use ui::{controls, face, form, ink, input, sheet};
 
 use super::frames::{self, Standing};
@@ -574,14 +574,14 @@ fn caption(ui: &mut Ui, text: &str) {
     form::caption(ui, text, ink::INK2);
 }
 
-/// A bar as full of `health` as a member is, with the shield they hold after it, kept from frame
-/// to frame under `id`.
+/// A bar in a black outline as full of `health` as a member is, with the shield they hold after
+/// it, kept from frame to frame under `id`.
 fn health_bar(ui: &mut Ui, health: Held, look: &BarLook, id: egui::Id) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(BAR_WIDTH, BAR_HEIGHT), Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, 0.0, ink::ink_wash(0.25));
+    let inside = vitals::outlined(painter, rect, &Gilding::at(painter, 1.0));
     let shown = Shown::ease(ui.ctx(), id, health);
-    vitals::paint(painter, rect, &shown, look, None);
+    vitals::paint(painter, inside, &shown, look, None);
 }
 
 const PARTY_WIDTH: f32 = 520.0;
@@ -590,4 +590,4 @@ const GAP: f32 = 8.0;
 const LINE_HEIGHT: f32 = 28.0;
 /// How long the typing rests before the server is asked, so it is never asked on every key.
 const TYPING_PAUSE: f64 = 0.3;
-const BAR_HEIGHT: f32 = 6.0;
+const BAR_HEIGHT: f32 = 8.0;
