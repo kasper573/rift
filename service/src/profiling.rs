@@ -6,8 +6,7 @@ use axum::extract::Query;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use pprof::protos::Message;
-
-use crate::CpuProfileQuery;
+use serde::Deserialize;
 
 pub fn allocated_bytes() -> Option<u64> {
     tikv_jemalloc_ctl::epoch::advance().expect("jemalloc's statistics refresh");
@@ -33,6 +32,17 @@ pub async fn cpu_profile(Query(query): Query<CpuProfileQuery>) -> Response {
         Ok(pprof) => pprof.into_response(),
         Err(error) => (StatusCode::CONFLICT, error).into_response(),
     }
+}
+
+/// How long a CPU profile samples, as pprof's HTTP endpoint is asked.
+#[derive(Deserialize)]
+pub struct CpuProfileQuery {
+    #[serde(default = "pprof_default_seconds")]
+    seconds: u64,
+}
+
+fn pprof_default_seconds() -> u64 {
+    30
 }
 
 // Unwinding through these from the sampling signal can deadlock or read bad unwind tables.

@@ -1,6 +1,7 @@
 use bevy::animation::AnimationPlugin;
 use bevy::anti_alias::smaa::Smaa;
 use bevy::gltf::GltfPlugin;
+use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats};
 use bevy::light::atmosphere::ScatteringMedium;
 use bevy::light::cascade::build_directional_light_cascades;
 use bevy::light::{
@@ -9,7 +10,7 @@ use bevy::light::{
 use bevy::pbr::{ScreenSpaceAmbientOcclusion, ScreenSpaceAmbientOcclusionQualityLevel};
 use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
-use bevy::shader::Shader;
+use bevy::shader::{Shader, ShaderLoader};
 use bevy::world_serialization::WorldSerializationPlugin;
 use engine::core::ground::{GroundSize, Heightfield};
 use engine::core::render::camera;
@@ -361,7 +362,9 @@ fn client() -> App {
             .in_set(SimulationLightSystems::UpdateDirectionalLightCascades)
             .after(TransformSystems::Propagate),
     )
+    .insert_resource(CompressedImageFormatSupport(CompressedImageFormats::NONE))
     .init_asset::<Shader>()
+    .init_asset_loader::<ShaderLoader>()
     .init_asset::<Image>()
     .init_asset::<StandardMaterial>()
     .init_asset::<ScatteringMedium>()

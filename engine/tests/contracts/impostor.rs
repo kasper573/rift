@@ -200,6 +200,7 @@ fn stand(gpu: &Gpu, game: Game, folder: &Path, profile: &Path, eye: Vec3) -> (Ap
                 ..default()
             })
             .disable::<bevy::winit::WinitPlugin>()
+            .disable::<bevy::log::LogPlugin>()
             .set(gpu.renderer()),
     )
     .insert_resource(Rng::new(testkit::drawn_seed()))

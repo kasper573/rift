@@ -5,6 +5,7 @@ use std::time::Duration;
 use bevy::animation::AnimationPlugin;
 use bevy::asset::AssetPlugin;
 use bevy::gltf::GltfPlugin;
+use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats};
 use bevy::prelude::*;
 use bevy::state::app::StatesPlugin;
 use bevy::time::TimeUpdateStrategy;
@@ -1234,6 +1235,7 @@ fn viewer_with(
         BodyPlugin,
         JointLayersPlugin,
     ))
+    .insert_resource(CompressedImageFormatSupport(CompressedImageFormats::NONE))
     .init_asset::<StandardMaterial>()
     .init_asset::<WorldMaterial>()
     .init_asset::<Image>()

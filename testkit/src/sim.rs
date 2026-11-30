@@ -11,6 +11,7 @@ use engine::core::math::Rng;
 use engine::core::tick::{self, Planners, Tick};
 use engine::core::time::{UnixMillis, UtcHour, WallClock};
 use engine::core::units::Seconds;
+use engine::systems::history::HistoryNews;
 use engine::systems::notification::NotificationSent;
 use engine::systems::{TICK_HZ, area_state, plug_ins};
 
@@ -54,6 +55,7 @@ impl Sim {
         plug_ins(&mut world);
         area_state(&mut world, &content);
         MessageRegistry::register_message::<ToClient<NotificationSent>>(&mut world);
+        MessageRegistry::register_message::<ToClient<HistoryNews>>(&mut world);
         world.init_resource::<Notified>();
         let mut schedule = Schedule::new(Main);
         schedule.set_executor(SingleThreadedExecutor::new());

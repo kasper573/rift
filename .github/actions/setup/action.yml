@@ -40,6 +40,12 @@ runs:
         if [ "${{ inputs.deps }}" = dist ]; then
           sudo apt-get install -y xvfb mesa-vulkan-drivers libxkbcommon-x11-0
         fi
+    # The runner has no sound card, so the smoke-tested client plays through ALSA's null device,
+    # which takes the sound and plays it nowhere, rather than finding no device at all.
+    - name: Give the runner speakers that play nowhere
+      if: runner.os == 'Linux' && inputs.deps == 'dist'
+      shell: bash
+      run: echo 'pcm.!default { type null }' | sudo tee /etc/asound.conf
     - name: Key the build cache by the recipes
       id: recipes
       shell: bash

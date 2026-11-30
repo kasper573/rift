@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use bevy::asset::AssetPlugin;
 use bevy::gltf::{Gltf, GltfMaterial, GltfPlugin};
+use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats};
 use bevy::prelude::*;
 use bevy::tasks::futures_lite::future::block_on;
 use bevy::world_serialization::WorldSerializationPlugin;
@@ -384,6 +385,7 @@ fn models_naming_copies_of_one_image_draw_it_from_one_texture() {
         bevy::mesh::MeshPlugin,
         GltfPlugin::default(),
     ))
+    .insert_resource(CompressedImageFormatSupport(CompressedImageFormats::NONE))
     .init_asset::<Image>()
     .register_asset_loader(PngLoader);
     app.finish();

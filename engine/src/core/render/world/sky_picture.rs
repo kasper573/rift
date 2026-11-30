@@ -19,7 +19,7 @@ use bevy::camera::{Hdr, RenderTarget};
 use bevy::core_pipeline::mip_generation::{
     MipGenerationJobs, MipGenerationPhaseId, MipGenerationPipelines, generate_mips_for_phase,
 };
-use bevy::core_pipeline::tonemapping::Tonemapping;
+use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::core_pipeline::upscaling::upscaling;
 use bevy::core_pipeline::{Core3d, Core3dSystems};
 use bevy::image::ImageSampler;
@@ -96,6 +96,7 @@ pub fn camera(images: &mut Assets<Image>, layers: RenderLayers) -> impl Bundle +
     let mut image = Image::new_target_texture(SIDE, SIDE, TextureFormat::Rgba16Float, None);
     image.sampler = ImageSampler::linear();
     image.data = None;
+    image.copy_on_resize = false;
     image.texture_descriptor.mip_level_count = SIDE.ilog2() + 1;
     image.texture_descriptor.usage |= TextureUsages::STORAGE_BINDING;
     image.texture_view_descriptor = Some(TextureViewDescriptor {
@@ -114,6 +115,7 @@ pub fn camera(images: &mut Assets<Image>, layers: RenderLayers) -> impl Bundle +
         Hdr,
         Msaa::Off,
         Tonemapping::None,
+        DebandDither::Disabled,
         Transform::default(),
         layers,
         PropagateOver::<RenderLayers>::default(),
