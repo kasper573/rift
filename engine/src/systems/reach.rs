@@ -18,6 +18,15 @@ use crate::systems::{stat, visibility};
 pub struct ReachIntent {
     pub target: ReachTarget,
     pub act: ReachAct,
+    /// The basic attack a skill was used in the middle of, taken up again once the skill is.
+    pub resumes: Option<ResumedAttack>,
+}
+
+/// A basic attack set aside for a skill: the skill it swings, and whom at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ResumedAttack {
+    pub skill: SkillId,
+    pub target: Entity,
 }
 
 /// The actor a character is casting at, replicated so its client knows whom a single-target skill
@@ -183,12 +192,74 @@ pub fn lapse(world: &World, player: Entity, tether: Option<&Tether>) -> Option<L
 /// Sets an actor out for something. A cast it was readying for anything else is given up; one
 /// for this very thing goes on.
 pub fn intend(world: &mut World, actor: Entity, target: ReachTarget, act: ReachAct) {
-    let intent = ReachIntent { target, act };
     movement::halt(world, actor);
-    if world.get::<ReachIntent>(actor) != Some(&intent) {
+    let same = world
+        .get::<ReachIntent>(actor)
+        .is_some_and(|now| now.target == target && now.act == act);
+    if !same {
         casting::stop(world, actor);
-        world.entity_mut(actor).insert(intent);
+        world.entity_mut(actor).insert(ReachIntent {
+            target,
+            act,
+            resumes: None,
+        });
     }
+}
+
+/// The basic attack the actor would take up again after a skill used now: the one it is in the
+/// middle of, or the one the skill it is set on already sets aside.
+pub fn attack_to_resume(world: &World, actor: Entity) -> Option<ResumedAttack> {
+    let intent = current(world, actor)?;
+    match (intent.act, intent.target) {
+        (
+            ReachAct::Cast {
+                skill,
+                way: CastWay::Repeated,
+            },
+            ReachTarget::Actor(target),
+        ) => Some(ResumedAttack { skill, target }),
+        _ => intent.resumes,
+    }
+}
+
+/// Has the skill the actor is set on take `attack` up once it is used.
+pub fn resume_after(world: &mut World, actor: Entity, attack: Option<ResumedAttack>) {
+    if let Some(mut intent) = world.get_mut::<ReachIntent>(actor)
+        && matches!(
+            intent.act,
+            ReachAct::Cast {
+                way: CastWay::Once,
+                ..
+            }
+        )
+    {
+        intent.resumes = attack;
+    }
+}
+
+/// Lets a basic attack on `target` wait for the skill the actor is set on, when that skill goes
+/// for `target` too or already sets an attack on it aside: the skill comes first, and the attack
+/// follows it. Whether it waits.
+pub fn attack_after_skill(world: &mut World, actor: Entity, attack: ResumedAttack) -> bool {
+    let Some(intent) = current(world, actor) else {
+        return false;
+    };
+    let using = matches!(
+        intent.act,
+        ReachAct::Cast {
+            way: CastWay::Once,
+            ..
+        }
+    );
+    let toward = intent.target == ReachTarget::Actor(attack.target)
+        || intent
+            .resumes
+            .is_some_and(|resumed| resumed.target == attack.target);
+    if !(using && toward) {
+        return false;
+    }
+    resume_after(world, actor, Some(attack));
+    true
 }
 
 pub type Intents = QueryState<(Entity, &'static ReachIntent)>;
