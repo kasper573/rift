@@ -1363,8 +1363,9 @@ fn key_pressed(world: &World, slot: HotbarSlot) -> bool {
     }
 }
 
-/// Takes the next key pressed as the slot's key. A key a fixed action holds is refused; one
-/// another slot holds moves over.
+/// Takes the next key pressed as the slot's key, and the press with it: it does nothing else, not
+/// even what the key is about to stand for. A key a fixed action holds is refused; one another
+/// slot holds moves over.
 fn capture(world: &mut World, slot: HotbarSlot) {
     let keys = world.resource::<ButtonInput<KeyCode>>();
     let Some(&key) = keys
@@ -1374,6 +1375,9 @@ fn capture(world: &mut World, slot: HotbarSlot) {
         return;
     };
     let modifiers = KeyModifiers::held(keys);
+    world
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .clear_just_pressed(key);
     world.resource_mut::<BarState>().rebinding = None;
     let gesture = KeyGesture { key, modifiers };
     let map = world.resource::<InputMap>().clone();
