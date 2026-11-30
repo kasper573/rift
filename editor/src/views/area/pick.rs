@@ -26,7 +26,9 @@ pub(crate) fn named_table(kind: AreaModuleKind) -> Option<&'static str> {
         | AreaModuleKind::SafeZone
         | AreaModuleKind::Fog
         | AreaModuleKind::Soundscape
-        | AreaModuleKind::Light => None,
+        | AreaModuleKind::Light
+        | AreaModuleKind::CharacterPlace
+        | AreaModuleKind::Overlook => None,
     }
 }
 

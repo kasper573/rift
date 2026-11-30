@@ -36,6 +36,8 @@ pub fn bounds(module: &AreaModule, placement_bounds: Option<Rect<Meters>>) -> Op
         AreaModule::Spawner(spawner) => spawner.within,
         AreaModule::Resident(resident) => Some(cell_rect(resident.at)),
         AreaModule::Script(_) => None,
+        AreaModule::CharacterPlace(place) => Some(cell_rect(place.at)),
+        AreaModule::Overlook(overlook) => Some(cell_rect(overlook.eye)),
     }
 }
 
@@ -49,7 +51,11 @@ pub(crate) fn is_ellipse(module: &AreaModule) -> bool {
 pub(crate) fn is_point(module: &AreaModule) -> bool {
     match module {
         AreaModule::Object(object) => matches!(object.shape, ObjectShape::Point(_)),
-        AreaModule::Resident(_) | AreaModule::Prop(_) | AreaModule::Light(_) => true,
+        AreaModule::Resident(_)
+        | AreaModule::Prop(_)
+        | AreaModule::Light(_)
+        | AreaModule::CharacterPlace(_)
+        | AreaModule::Overlook(_) => true,
         _ => false,
     }
 }

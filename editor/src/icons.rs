@@ -39,6 +39,7 @@ use engine::systems::mount::MountDef;
 use engine::systems::notification::NotificationDef;
 use engine::systems::npc::NpcDef;
 use engine::systems::player::CharacterDef;
+use engine::systems::player::names::WordListDef;
 use engine::systems::player::snapshot::CharacterSnapshot;
 use engine::systems::quest::QuestDef;
 use engine::systems::resource::ResourceDef;
@@ -180,6 +181,7 @@ impl KindFamily {
             NpcDef::TABLE
             | CharacterDef::TABLE
             | CharacterSnapshot::TABLE
+            | WordListDef::TABLE
             | ClassDef::TABLE
             | ModelDef::TABLE
             | ModelPresetDef::TABLE
@@ -247,6 +249,7 @@ pub fn of_table(table: &str) -> KindIcon {
         CharacterDef::TABLE => KindIcon::plain(phosphor::USER).unpictured(),
         CharacterSnapshot::TABLE => KindIcon::badged(phosphor::USER, phosphor::FLASK),
         ClassDef::TABLE => KindIcon::plain(phosphor::SHIELD_STAR),
+        WordListDef::TABLE => KindIcon::plain(phosphor::PROHIBIT).unpictured(),
         ModelDef::TABLE => KindIcon::plain(phosphor::PERSON_ARMS_SPREAD).unpictured(),
         ModelPresetDef::TABLE => KindIcon::plain(phosphor::COAT_HANGER).unpictured(),
         ModelPartDef::TABLE => KindIcon::plain(phosphor::PUZZLE_PIECE).unpictured(),

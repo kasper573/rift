@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use bevy_ecs::prelude::*;
 use engine::core::content::Content;
-use engine::core::store::{Record, RecordId, RecordStore, RecordStoreAddress};
+use engine::core::store::{Record, RecordOwner, RecordStore, RecordStoreAddress};
 use engine::core::time::WallClock;
 use engine::core::units::Seconds;
 use engine::systems::player;
@@ -51,11 +51,15 @@ impl Saves {
         }
     }
 
+    /// What the store holds of the character `account` plays, its only one.
     pub fn character(&self, account: &str) -> Option<String> {
-        let id = RecordId(account.to_owned());
-        self.runtime
-            .block_on(self.store.one(SavedCharacter::KIND, &id))
-            .expect("the store is read")
+        let owner = RecordOwner(account.to_owned());
+        let held = self
+            .runtime
+            .block_on(self.store.owned(SavedCharacter::KIND, &owner))
+            .expect("the store is read");
+        assert!(held.len() <= 1, "{account} has one character");
+        held.into_iter().next()
     }
 
     pub fn all(&self, kind: &'static str) -> Vec<String> {

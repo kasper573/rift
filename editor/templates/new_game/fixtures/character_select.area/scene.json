@@ -1,0 +1,43 @@
+[
+  {
+    "type": "character_place",
+    "label": "West",
+    "at": {
+      "x": 6.0,
+      "y": 6.0
+    },
+    "facing": 20.0
+  },
+  {
+    "type": "character_place",
+    "label": "Middle",
+    "at": {
+      "x": 8.0,
+      "y": 5.5
+    }
+  },
+  {
+    "type": "character_place",
+    "label": "East",
+    "at": {
+      "x": 10.0,
+      "y": 6.0
+    },
+    "facing": 340.0
+  },
+  {
+    "type": "overlook",
+    "label": "Overlook",
+    "eye": {
+      "x": 8.0,
+      "y": 11.0
+    },
+    "eye_height": 2.5,
+    "target": {
+      "x": 8.0,
+      "y": 5.75
+    },
+    "target_height": 1.0,
+    "fov": 40.0
+  }
+]

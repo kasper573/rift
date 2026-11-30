@@ -168,6 +168,8 @@ impl Badge {
             AreaModuleKind::Blueprint => ('B', ink::AZURE),
             AreaModuleKind::Spawner | AreaModuleKind::Resident => ('N', ink::OCHRE),
             AreaModuleKind::Script => ('S', ink::TYRIAN),
+            AreaModuleKind::CharacterPlace => ('C', ink::OCHRE),
+            AreaModuleKind::Overlook => ('O', ink::AZURE),
         };
         Badge { letter, color }
     }

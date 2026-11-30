@@ -1,4 +1,5 @@
 pub mod blueprint;
+pub mod character_select;
 pub mod fog;
 pub mod heavens;
 pub mod lighting;
@@ -25,6 +26,7 @@ pub mod weather;
 pub mod world_map;
 
 pub use blueprint::{BlueprintDef, Flattened, PlacedBlueprint, Placement};
+pub use character_select::{AreaFixture, CharacterPlace, CharacterPlaceIndex, Overlook};
 pub use fog::{FogBank, FogShafts, LaidFog};
 
 pub use lighting::{Lighting, PointLightDef};
@@ -595,6 +597,8 @@ pub enum AreaModule {
     Spawner(Spawner),
     Resident(Resident),
     Script(ScriptModule),
+    CharacterPlace(CharacterPlace),
+    Overlook(Overlook),
 }
 
 #[derive(
@@ -625,6 +629,8 @@ pub enum AreaModuleKind {
     Spawner,
     Resident,
     Script,
+    CharacterPlace,
+    Overlook,
 }
 
 impl AreaModuleKind {
@@ -647,6 +653,8 @@ impl AreaModule {
             AreaModule::Spawner(_) => AreaModuleKind::Spawner,
             AreaModule::Resident(_) => AreaModuleKind::Resident,
             AreaModule::Script(_) => AreaModuleKind::Script,
+            AreaModule::CharacterPlace(_) => AreaModuleKind::CharacterPlace,
+            AreaModule::Overlook(_) => AreaModuleKind::Overlook,
         }
     }
 
@@ -676,6 +684,11 @@ impl AreaModule {
             AreaModule::Resident(resident) => resident.at = moved(resident.at),
             AreaModule::Spawner(spawner) => spawner.within = spawner.within.map(moved_rect),
             AreaModule::Script(_) => {}
+            AreaModule::CharacterPlace(place) => place.at = moved(place.at),
+            AreaModule::Overlook(overlook) => {
+                overlook.eye = moved(overlook.eye);
+                overlook.target = moved(overlook.target);
+            }
         }
     }
 
@@ -1872,6 +1885,8 @@ fn check_bounds(content: &Content, size: GroundSize, modules: &[Flattened], chec
             AreaModule::Fog(bank) => corner_outside(bank.rect),
             AreaModule::Light(light) => outside(light.at),
             AreaModule::Resident(resident) => outside(resident.at),
+            AreaModule::CharacterPlace(place) => outside(place.at),
+            AreaModule::Overlook(overlook) => outside(overlook.target),
             AreaModule::Spawner(Spawner {
                 within: Some(within),
                 ..
@@ -1906,6 +1921,7 @@ fn named_warps(content: &Content, area: AreaId) -> Vec<(u32, &ObjectDef, String)
 }
 
 fn check_placed(content: &Content, id: AreaId, modules: &[Flattened], check: &mut RowCheck) {
+    character_select::check_modules(content, id, modules, check);
     let mut names: Vec<(String, String)> = Vec::new();
     let mut seen_residents: Vec<NpcId> = Vec::new();
     for placed in modules {
@@ -2277,6 +2293,13 @@ pub fn standable(content: &Content, place: Place) -> Option<Place> {
 }
 
 pub fn check_place(content: &Content, place: Place) -> Result<(), ContentProblem> {
+    if character_select::is_select(content, place.area) {
+        return Err(ContentProblem::new(
+            "not a world",
+            format!("{} {}", place.area.path(content), describe_point(place.at)),
+            "a place in an area players play in: the character select scene is only seen",
+        ));
+    }
     let Some(area) = loaded(content, place.area) else {
         return Ok(());
     };

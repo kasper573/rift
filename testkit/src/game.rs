@@ -366,6 +366,7 @@ impl Game {
                 "suggestions": 10,
                 "search_letters": 2,
                 "lingers_for": 0.0,
+                "characters": { "name": { "min": 2, "max": 16 } },
                 "requests": { "card_shows": 20.0, "new_accounts_accept": "everyone" },
                 "chat": {
                     "lines": 5,

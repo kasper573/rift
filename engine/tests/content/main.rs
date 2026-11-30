@@ -1,6 +1,7 @@
 mod areas;
 mod blueprints;
 mod card_style;
+mod character_select;
 mod class;
 mod files;
 mod image;
@@ -9,6 +10,7 @@ mod look;
 mod media;
 mod messages;
 mod model;
+mod names;
 mod pictures;
 mod rarity;
 mod reader;

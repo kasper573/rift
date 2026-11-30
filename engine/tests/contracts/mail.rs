@@ -14,6 +14,7 @@ use engine::systems::mail::{
     TakeAttached, TakenStack,
 };
 use engine::systems::notification::{FeedLayout, NotificationKind};
+use engine::systems::player::characters::SavedAs;
 use engine::systems::player::snapshot::{CharacterSnapshot, JoinAs, JoinOrigin};
 use engine::systems::player::{self};
 use engine::systems::save::SavedCharacter;
@@ -334,6 +335,8 @@ fn what_a_bag_has_no_room_for_as_its_character_comes_back_is_sent_by_the_game() 
         item(&before, "rod"),
     );
     let wren = SavedCharacter {
+        id: testkit::saved_as().id,
+        place: testkit::saved_as().place,
         account: AccountId("Wren".to_owned()),
         saved_at: UnixMillis(1_000_000_000),
         character: CharacterSnapshot {
@@ -350,6 +353,10 @@ fn what_a_bag_has_no_room_for_as_its_character_comes_back_is_sent_by_the_game() 
         snapshot: loaded.saved.character,
         start: loaded.start,
         origin: JoinOrigin::Saved {
+            saved: SavedAs {
+                id: loaded.saved.id,
+                place: loaded.saved.place,
+            },
             at: loaded.saved.saved_at,
             told: loaded.saved.told,
         },

@@ -15,6 +15,7 @@ use engine::systems::combat::Blow;
 use engine::systems::history::{History, HistoryNews};
 use engine::systems::item::{Inventory, ItemDef, ItemStack};
 use engine::systems::movement::{self, Position};
+use engine::systems::player::characters::SavedAs;
 use engine::systems::player::snapshot::{
     CharacterSnapshot, CharacterStart, JoinAs, JoinOrigin, QuestState, SnapshotQuest, SnapshotSkill,
 };
@@ -57,24 +58,12 @@ fn what_a_server_saved_as_it_stopped_is_what_the_next_one_plays_on() {
         origin: JoinOrigin::Staged,
     };
     village.sign_in(2, "hale", Some(staged));
-    let kept = JoinAs {
-        snapshot: CharacterSnapshot::of_def(&content, "Kept", player::def(&content)),
-        start: content.built::<GameSettings>().initial_spawn,
-        origin: JoinOrigin::Kept,
-    };
-    let ivy = village.sign_in(3, "ivy", Some(kept));
-    village.world.get_mut::<Xp>(ivy).expect("xp").gain(25);
     let left = state(&village, wren);
 
     let now = village.world.resource::<WallClock>().now;
     save::save_all(&mut [Some(&mut village.world)], &mut above.checkpoints, now)
         .expect("the store takes the game");
     assert_eq!(saves.character("hale"), None, "a stand-in is never saved");
-    let ivy = saves
-        .character("ivy")
-        .expect("a staged character kept as the account's own is saved");
-    let ivy = load::load(&content, &ivy).expect("a character this build saved");
-    assert_eq!(ivy.saved.character.xp, 25);
     let held = saves.character("wren").expect("the account's own is");
 
     let content = game(Some(&Map::open(9, 9))).load();
@@ -182,6 +171,7 @@ fn a_character_that_left_is_read_from_memory_until_the_store_has_it() {
     let mut village = serving(&content, "village");
     let mut above = saves.above(&content);
     let wren = village.sign_in(1, "wren", None);
+    let village_saved_as = village.saved_as(wren);
     let staged = JoinAs {
         snapshot: CharacterSnapshot::of_def(&content, "Stand-in", player::def(&content)),
         start: content.built::<GameSettings>().initial_spawn,
@@ -197,21 +187,24 @@ fn a_character_that_left_is_read_from_memory_until_the_store_has_it() {
     let mut clients: Vec<ClientId> = gone.iter().map(|departure| departure.client).collect();
     clients.sort();
     assert_eq!(clients, [ClientId(1), ClientId(2)]);
-    let account = AccountId("wren".to_owned());
-    let kept = above.checkpoints.departed(&account);
+    let wrens = village_saved_as.clone();
+    let kept = above.checkpoints.departed(&wrens);
     assert_eq!(
         kept.map(|kept| kept.character.xp),
         Some(40),
         "memory holds her as she left"
     );
     assert_eq!(saves.character("wren"), None, "before the store does");
-    let stand_in = AccountId("hale".to_owned());
-    assert!(above.checkpoints.departed(&stand_in).is_none());
+    assert!(
+        gone.iter()
+            .all(|departure| (departure.client == ClientId(2)) == departure.left.is_none()),
+        "a stand-in leaves nothing to save"
+    );
 
     let report = checkpoint(&mut [&mut village], &mut above);
     assert_eq!(report.outcome, Ok(1), "her, and no stand-in");
     assert!(
-        above.checkpoints.departed(&account).is_none(),
+        above.checkpoints.departed(&wrens).is_none(),
         "once written, the store is where she is read from"
     );
     let held = saves.character("wren").expect("saved");
@@ -230,6 +223,8 @@ fn a_character_comes_back_whole_to_a_game_that_changed_and_is_told_once_what_bec
     let token = ItemStack::new(id::<ItemDef>(&before, "token"), 3);
     let plank = |count| ItemStack::new(id::<ItemDef>(&before, "plank"), count);
     let wren = SavedCharacter {
+        id: testkit::saved_as().id,
+        place: testkit::saved_as().place,
         account: AccountId("wren".to_owned()),
         saved_at: UnixMillis(1_000_000_000),
         character: CharacterSnapshot {
@@ -484,6 +479,10 @@ fn joining(loaded: LoadedCharacter) -> JoinAs {
         snapshot: loaded.saved.character,
         start: loaded.start,
         origin: JoinOrigin::Saved {
+            saved: SavedAs {
+                id: loaded.saved.id,
+                place: loaded.saved.place,
+            },
             at: loaded.saved.saved_at,
             told: loaded.saved.told,
         },

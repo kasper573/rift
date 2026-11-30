@@ -59,10 +59,9 @@ pub(crate) fn drive(editor: &mut Editor, world: &mut World) {
     };
     let areas: Vec<AreaId> = if editor.maps.asked {
         editor.maps.asked = false;
-        content.ids::<AreaDef>().collect()
+        bake::mapped(&content).collect()
     } else {
-        content
-            .ids::<AreaDef>()
+        bake::mapped(&content)
             .filter(|area| {
                 content
                     .table::<AreaDef>()

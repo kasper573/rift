@@ -530,6 +530,7 @@ fn rejoin(sim: &mut Sim, snapshot: CharacterSnapshot) -> Entity {
                 at: Pos::new(4.0, 4.0),
             },
             origin: JoinOrigin::Saved {
+                saved: testkit::saved_as(),
                 at: now,
                 told: Vec::new(),
             },

@@ -95,7 +95,7 @@ pub async fn apply(
             }),
         })
         .collect();
-    store.write(writes).await
+    store.write(writes).await.map(|_| ())
 }
 
 /// What a push makes of the record `body` holds, read as `R` in `scope`: each time it doesn't

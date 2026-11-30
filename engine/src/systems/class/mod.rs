@@ -28,8 +28,9 @@ use crate::core::content::{
 use crate::core::script::{Arrow, Compiler, EffectDef, NEXT, ScriptFault, ValueType};
 use crate::core::script::{EffectCall, EventKind, Expr, Instances};
 use crate::core::vfx::{SiteKind, VfxDef, VfxSite, check_fixtures_played};
-use crate::systems::actor::appearance;
+use crate::systems::actor::model::ActorModel;
 use crate::systems::actor::preset::ModelPresetId;
+use crate::systems::actor::{appearance, look};
 use crate::systems::aim::{self as effects, Reaching};
 use crate::systems::area::vfx::play_fixture;
 use crate::systems::item::{ItemId, Wear};
@@ -300,6 +301,7 @@ pub fn check_all(loading: &mut Loading) {
             }
         }
         check_starting_items(&content, def, &mut check);
+        check_preset(&content, def, &mut check);
         loading.row_errors(id, check);
     }
 }
@@ -399,6 +401,27 @@ pub fn min_level(part: &Expr) -> Option<u32> {
             u32::try_from(*level).ok()
         }
         _ => None,
+    }
+}
+
+/// The preset is a look a player may hold, so a new character starts in a look they could have
+/// picked.
+fn check_preset(content: &Content, def: &ClassDef, check: &mut RowCheck) {
+    let preset = &def.preset.get(content).0;
+    if ActorModel::loaded(content, preset.model).is_none() {
+        return;
+    }
+    if let Err(refusal) = look::check(content, preset) {
+        let option = refusal.option.map_or_else(
+            || "a part or colour no option offers".to_owned(),
+            |key| format!("its {key} option"),
+        );
+        check.error(
+            "/preset",
+            "not a player's look",
+            format!("{}: {option}", def.preset.path(content)),
+            "a look of choices its skeleton's look options offer",
+        );
     }
 }
 

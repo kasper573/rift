@@ -1,6 +1,6 @@
 {
   "name": "New Game",
-  "content_version": "ff1ceacb",
+  "content_version": "2fca4353",
   "initial_spawn": {
     "area": "start.area",
     "x": 8.0,
@@ -621,6 +621,12 @@
   "search_letters": 2,
   "unsaved_told_after": 3,
   "lingers_for": 30.0,
+  "characters": {
+    "name": {
+      "min": 3,
+      "max": 16
+    }
+  },
   "requests": {
     "card_shows": 20.0,
     "new_accounts_accept": "everyone"

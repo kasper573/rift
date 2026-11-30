@@ -34,7 +34,7 @@ use crate::core::units::MeterSize;
 use crate::systems::GameSettings;
 use crate::systems::area::prop::Footprint;
 use crate::systems::area::scenery;
-use crate::systems::area::{self, Area, AreaDef, AreaId, PropId};
+use crate::systems::area::{self, Area, AreaDef, AreaId, PropId, character_select};
 
 /// Bakes the maps a [`begin`] asks for. A world that bakes them draws props as the game does.
 pub struct MapBakePlugin;
@@ -184,9 +184,20 @@ impl MapStanding {
     }
 }
 
+/// The areas that have a map a player may open: every one but the character select scene, which
+/// is only seen.
+pub fn mapped(content: &Content) -> impl Iterator<Item = AreaId> + '_ {
+    content
+        .ids::<AreaDef>()
+        .filter(|area| !character_select::is_select(content, *area))
+}
+
 /// How the baked map of `area` of `content` stands, worked out from the area's files alone,
 /// with no bake.
 pub fn standing(content: &Content, area: AreaId) -> Option<MapStanding> {
+    if character_select::is_select(content, area) {
+        return None;
+    }
     let def = content.table::<AreaDef>().get(area)?;
     let loaded = area::loaded(content, area)?;
     let detail = pictures::detail_of(content, area);

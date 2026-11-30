@@ -10,7 +10,6 @@ use crate::core::content::sync::SyncedContent;
 use crate::core::content::{Content, version};
 use crate::core::gui::{self, Band};
 use crate::core::math::Rng;
-use crate::core::net::SessionRequest;
 use crate::core::net::auth::Credentials;
 use crate::core::net::transport::{Connection, read_token};
 use crate::core::os::{FetchFailure, Http, StartParams};
@@ -18,6 +17,7 @@ use crate::core::render::transition::{ActiveTransition, ScreenTransitionPhase};
 use crate::core::time;
 use crate::core::units::Seconds;
 use crate::systems::messages;
+use crate::systems::player::characters::{ChosenCharacter, SessionRequest};
 use crate::systems::player::{JoinRequest, session};
 
 pub struct ConnectionPlugin;
@@ -72,9 +72,13 @@ fn begin_session(world: &mut World) {
     };
     let game_server_url = world.resource::<StartParams>().game_server_url.clone();
     let rows = world.resource::<SyncedContent>().manifest.rows.hash.clone();
+    let character = world
+        .get_resource::<ChosenCharacter>()
+        .and_then(|chosen| chosen.0.clone());
     let body = serde_json::to_string(&SessionRequest {
         build: version::build().to_owned(),
         rows,
+        character,
     })
     .expect("a session request serializes");
     let fetch = world.resource::<Http>().post(

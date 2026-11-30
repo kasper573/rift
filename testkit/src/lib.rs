@@ -24,7 +24,7 @@ pub use game::{
     APEX, BODY, CLIP, Declared, GEAR, Game, HEIGHTS, Map, POND, ROCK, RUN_PACE, TURF, WALK_PACE,
     clip, clip_on, look, part_file, path, rig_clips, rig_file, speech, stats, typing,
 };
-pub use players::confer;
+pub use players::{confer, saved_as};
 pub use script::{dialogue, hunting, said};
 pub use sim::{Sim, drawn_seed, sent};
 pub use wait::until;

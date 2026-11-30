@@ -14,6 +14,7 @@ use crate::core::units::Seconds;
 use crate::systems::account::AccountId;
 use crate::systems::actor::preset::LookSource;
 use crate::systems::actor::{ActorModel, Appearance, Name, appearance};
+use crate::systems::area::CharacterPlaceIndex;
 use crate::systems::area::Place;
 use crate::systems::area::{self, AreaId, transition::Discovered};
 use crate::systems::area_instance::AreaInstanceWorld;
@@ -27,9 +28,8 @@ use crate::systems::history::{History, HistoryEntry};
 use crate::systems::item::{Inventory, ItemId, ItemStack};
 use crate::systems::memory::{Memory, MemoryId};
 use crate::systems::movement::Position;
-use crate::systems::player::{
-    CharacterAccount, CharacterDef, CharacterState, SpawnPoint, StandIn, Xp, def,
-};
+use crate::systems::player::characters::{CharacterId, SavedAs};
+use crate::systems::player::{CharacterAccount, CharacterDef, CharacterState, SpawnPoint, Xp, def};
 use crate::systems::quest::{
     ActiveQuest, FinishedQuest, Objective, QuestId, QuestLog, QuestResult,
 };
@@ -384,12 +384,15 @@ pub struct SnapshotSpot {
     pub y: f32,
 }
 
-/// An account's own character as it is saved: the snapshot, the moment it was taken, and what
-/// its player has been told the game changing did to it.
+/// One of an account's characters as it is saved: its id, the place it waits at on the character
+/// select screen, the snapshot, the moment it was taken, and what its player has been told the
+/// game changing did to it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SavedCharacter {
+    pub id: CharacterId,
     pub account: AccountId,
+    pub place: CharacterPlaceIndex,
     pub saved_at: UnixMillis,
     pub character: CharacterSnapshot,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -397,13 +400,13 @@ pub struct SavedCharacter {
 }
 
 impl SavedCharacter {
-    /// `character` as it stands, when it is an account's own and no stand-in for it.
+    /// `character` as it stands, when it is one of an account's saved characters.
     pub fn of_live(world: &World, character: Entity) -> Option<SavedCharacter> {
-        if world.get::<StandIn>(character).is_some() {
-            return None;
-        }
+        let saved = world.get::<SavedAs>(character)?;
         Some(SavedCharacter {
+            id: saved.id.clone(),
             account: world.get::<CharacterAccount>(character)?.0.clone(),
+            place: saved.place,
             saved_at: world.resource::<WallClock>().now,
             character: CharacterSnapshot::of_live(world, character)?,
             told: world
@@ -598,15 +601,24 @@ pub enum JoinOrigin {
     /// Staged from the game's content: it stands in for the account's own character, its
     /// snapshot counts from the moment it joins, and it is never saved.
     Staged,
-    /// Staged from the game's content to be the account's own character from then on: its
-    /// snapshot counts from the moment it joins, and it is saved as the account's own.
-    Kept,
-    /// The account's own, as it was saved `at` that moment, its player `told` this much of what
-    /// the game changing did to it.
+    /// One of the account's saved characters, as it was saved `at` that moment, its player
+    /// `told` this much of what the game changing did to it.
     Saved {
+        saved: SavedAs,
         at: UnixMillis,
         told: Vec<GameChange>,
     },
+}
+
+impl JoinOrigin {
+    /// When the snapshot of a character joining was taken, and what its player was told of the
+    /// game changing: now and nothing, for one staged.
+    pub fn taken(&self, clock: WallClock) -> (UnixMillis, Vec<GameChange>) {
+        match self {
+            JoinOrigin::Staged => (clock.now, Vec::new()),
+            JoinOrigin::Saved { at, told, .. } => (*at, told.clone()),
+        }
+    }
 }
 
 pub fn start_of(content: &Content, snapshot: &CharacterSnapshot) -> Place {

@@ -612,6 +612,7 @@ fn a_character_saved_where_no_walker_stands_signs_in_where_dying_would_send_them
                 at: saved,
             },
             origin: JoinOrigin::Saved {
+                saved: testkit::saved_as(),
                 at: server.now(),
                 told: Vec::new(),
             },

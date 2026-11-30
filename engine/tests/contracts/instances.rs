@@ -21,6 +21,7 @@ use engine::systems::mail::{InboxSender, InboxView};
 use engine::systems::movement::{self, position};
 use engine::systems::npc::{self, NpcDef};
 use engine::systems::party::PartyRequest;
+use engine::systems::player::characters::{CharacterId, SavedAs};
 use engine::systems::player::snapshot::{CharacterStart, JoinAs, JoinOrigin, SavedCharacter};
 use engine::systems::player::{self, AreaDrawn, ClientId, Players, SpawnPoint, Xp};
 use engine::systems::prompt;
@@ -958,6 +959,8 @@ struct Host {
     content: Content,
     /// The account each client signed in as.
     names: std::collections::BTreeMap<u32, String>,
+    /// The saved character each client plays.
+    characters: std::collections::BTreeMap<u32, CharacterId>,
     /// What the feed told each player in the worlds they have left, by their client.
     told_before: Vec<(u32, String)>,
 }
@@ -974,6 +977,7 @@ impl Host {
             runs: Vec::new(),
             content,
             names: std::collections::BTreeMap::new(),
+            characters: std::collections::BTreeMap::new(),
             told_before: Vec::new(),
         }
     }
@@ -1088,6 +1092,8 @@ impl Host {
     fn sign_in(&mut self, client: u32, name: &str) -> Entity {
         self.names.insert(client, name.to_owned());
         let character = self.server.sign_in(client, name, "village");
+        let saved = self.server.village.saved_as(character);
+        self.characters.insert(client, saved);
         self.step();
         character
     }
@@ -1097,6 +1103,7 @@ impl Host {
     /// was saved.
     fn come_back(&mut self, client: u32, name: &str, saved: &SavedCharacter) {
         self.names.insert(client, name.to_owned());
+        self.characters.insert(client, saved.id.clone());
         let account = engine::systems::account::AccountId(name.to_owned());
         let rejoin = self
             .server
@@ -1117,6 +1124,10 @@ impl Host {
             snapshot: saved.character.clone(),
             start,
             origin: JoinOrigin::Saved {
+                saved: SavedAs {
+                    id: saved.id.clone(),
+                    place: saved.place,
+                },
                 at: saved.saved_at,
                 told: Vec::new(),
             },
@@ -1128,11 +1139,11 @@ impl Host {
 
     /// What was saved of the character of `client` as it left its world, once it has.
     fn saved(&mut self, client: u32) -> SavedCharacter {
-        let account = engine::systems::account::AccountId(self.name(client));
+        let id = self.characters[&client].clone();
         self.server
             .above
             .checkpoints
-            .departed(&account)
+            .departed(&id)
             .map(|saved| (*saved).clone())
             .expect("a character that left its world")
     }

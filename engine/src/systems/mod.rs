@@ -311,6 +311,8 @@ pub struct GameSettings {
     /// How long a character stays in the world once its player is gone, however they left. At
     /// zero it is gone at once.
     pub lingers_for: Seconds,
+    /// What the game asks of its players' characters.
+    pub characters: player::characters::CharacterSettings,
     pub requests: social_request::RequestSettings,
     pub chat: chat::ChatSettings,
     /// How friends work. A game without it has no friends.
@@ -874,6 +876,7 @@ pub fn tables() -> ContentRegistry {
     let mut registry = ContentRegistry::default();
     registry
         .fixture::<input::map::InputFixture>()
+        .fixture::<area::AreaFixture>()
         .fixture::<attention::AttentionMark>()
         .fixture::<interface::InterfaceSound>()
         .fixture::<interface::CursorShape>()
@@ -921,6 +924,7 @@ pub fn tables() -> ContentRegistry {
         .named::<npc::NpcDef>()
         .modules::<npc::NpcDef>()
         .file::<player::CharacterDef>()
+        .file::<player::names::WordListDef>()
         .modules::<player::CharacterDef>()
         .file::<player::snapshot::CharacterSnapshot>()
         .named::<player::snapshot::CharacterSnapshot>()
@@ -1171,6 +1175,10 @@ fn check_settings(loading: &mut Loading) {
     );
     check.at_least("/history/kept", settings.history.kept, 1, "records");
     check_look(&mut check, &settings.look);
+    settings
+        .characters
+        .name
+        .check("/characters/name", &mut check);
     dialogue::camera::check(&mut check, &settings.dialogue_shots);
     for error in check.into_errors() {
         loading.json_error(SETTINGS_FILE, &error.pointer, error.problem);

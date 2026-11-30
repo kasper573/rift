@@ -360,10 +360,10 @@ impl RenderModifier for LookModifier {
             }
             LookKind::Streak => {
                 context.set_needs_uv();
-                context.vertex_code += &format!(
+                context.vertex_code.push_str(&format!(
                     "size.x = size.x + length(particle.velocity) * {:.5}; size.y = size.y * 0.35;\n",
                     self.stretch
-                );
+                ));
                 context.fragment_code += STREAK;
             }
             LookKind::Puff => {

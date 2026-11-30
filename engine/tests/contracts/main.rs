@@ -4,6 +4,7 @@ mod bans;
 mod bindings;
 mod blows;
 mod chains;
+mod characters;
 mod client_update;
 mod climate;
 mod clock;

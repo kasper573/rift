@@ -9,11 +9,13 @@ use engine::core::time::WallClock;
 use engine::core::units::Meters;
 use engine::systems::account::{AccountId, AccountIdentity};
 use engine::systems::area::AreaDef;
+use engine::systems::area::CharacterPlaceIndex;
 use engine::systems::area::transition::{self, Crossing};
 use engine::systems::memory::{self, MemoryDef};
 use engine::systems::npc::{self, Pack};
+use engine::systems::player::characters::{CharacterId, SavedAs};
 use engine::systems::player::roster::ServerRoster;
-use engine::systems::player::snapshot::JoinAs;
+use engine::systems::player::snapshot::{CharacterSnapshot, JoinAs, JoinOrigin};
 use engine::systems::player::{
     self, AreaDrawn, ClientId, JoinRequest, Players, SpawnPolicy, SpawnRules,
 };
@@ -91,10 +93,12 @@ impl Sim {
         self.enter(client, conn)
     }
 
-    /// A client signed in as `account` connected and joined, as the character it brought along
-    /// when it brought one: its character, which a client of the account that connects while it
-    /// is in the world plays on.
+    /// A client signed in as `account` connected and joined, as the character it brought along,
+    /// or else as a saved character just made of the game's character def, named for the
+    /// account: its character, which a client of the account that connects while it is in the
+    /// world plays on.
     pub fn sign_in(&mut self, client: u32, account: &str, join_as: Option<JoinAs>) -> Entity {
+        let join_as = join_as.unwrap_or_else(|| self.made(account));
         let conn = self.connect(client);
         let mut signed_in = self.world.entity_mut(conn);
         signed_in.insert(AccountIdentity {
@@ -102,10 +106,32 @@ impl Sim {
             name: account.to_owned(),
             roles: Vec::new(),
         });
-        if let Some(join_as) = join_as {
-            signed_in.insert(join_as);
-        }
+        signed_in.insert(join_as);
         self.enter(client, conn)
+    }
+
+    /// A character of the game's character def named `name`, just made and saved, at the
+    /// game's initial spawn.
+    pub fn made(&self, name: &str) -> JoinAs {
+        let content = self.world.resource::<Content>();
+        JoinAs {
+            snapshot: CharacterSnapshot::of_def(content, name, player::def(content)),
+            start: content.built::<GameSettings>().initial_spawn,
+            origin: JoinOrigin::Saved {
+                saved: saved_as(),
+                at: self.world.resource::<WallClock>().now,
+                told: Vec::new(),
+            },
+        }
+    }
+
+    /// Which saved character `character` is.
+    pub fn saved_as(&self, character: Entity) -> CharacterId {
+        self.world
+            .get::<SavedAs>(character)
+            .expect("a saved character")
+            .id
+            .clone()
     }
 
     pub fn connect(&mut self, client: u32) -> Entity {
@@ -191,5 +217,13 @@ impl Sim {
         self.send(conn, AreaDrawn);
         player::arrival_holds(&mut self.world);
         self.player(client)
+    }
+}
+
+/// A new saved character's own id, at the first place of the character select scene.
+pub fn saved_as() -> SavedAs {
+    SavedAs {
+        id: CharacterId::draw(),
+        place: CharacterPlaceIndex(0),
     }
 }
