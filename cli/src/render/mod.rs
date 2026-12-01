@@ -1,5 +1,6 @@
-//! A picture of a game's own area with its models standing in it, drawn off screen by the world's
-//! own camera and lights, to compare how the game looks against a reference picture.
+//! A picture of a game's own area with its models standing in it and its props playing their vfx,
+//! drawn off screen by the world's own camera and lights, to compare how the game looks against a
+//! reference picture.
 //!
 //! The shot names its area, the lens the picture is taken through, its eye and target set above the
 //! ground beneath them, and each body standing on the ground in it: its model, where it stands, the
@@ -41,8 +42,9 @@ use engine::core::render::world::WorldScenePlugin;
 use engine::core::render::world::clouds::CloudDrift;
 use engine::core::render::world::sky::Daylight;
 use engine::core::render::{CameraFocus, CameraRig, Look};
+use engine::core::time::{ServerClock, UnixMillis, real_uptime};
 use engine::core::units::{DayHours, Degrees, HourOfDay, Meters, Radians, Seconds};
-use engine::core::vfx::render::VfxMaterialsPlugin;
+use engine::core::vfx::render::VfxRenderPlugin;
 use engine::systems::GameSettings;
 use engine::systems::actor::skeleton::Clip;
 use engine::systems::area::rain::{RainField, Shelter};
@@ -66,6 +68,10 @@ pub const SETTLE: u32 = 180;
 
 /// How long each frame steps time on, so a shot plays out alike from run to run.
 const FRAME_STEP: f64 = 1.0 / 60.0;
+
+/// The moment the world's clock reads as the area stands: any, as long as it is the same each
+/// run.
+const CLOCK_START: UnixMillis = UnixMillis(1_000_000);
 
 /// How far two pictures of one shot may differ, in levels of 255, for the shot to count as drawn
 /// alike: less than the eye can tell.
@@ -451,7 +457,7 @@ pub fn area(folder: &Path, shot: &Path, out: &Path, profile: Option<&Path>) {
     .insert_resource(profile)
     .add_plugins((
         WorldScenePlugin,
-        VfxMaterialsPlugin,
+        VfxRenderPlugin,
         SceneryPlugin,
         FrameSamplingPlugin,
     ))
@@ -614,6 +620,7 @@ fn step(world: &mut World) {
                 {
                     world.resource_mut::<Time<Virtual>>().unpause();
                     world.resource_mut::<FrameCount>().0 = 0;
+                    start_clock(world);
                     camera::forget_history(world);
                     taking.stage = match taking.shot.arrive {
                         Some(_) => {
@@ -912,4 +919,12 @@ fn save(pixels: Vec<u8>, width: u32, height: u32, path: &std::path::Path) {
         .to_rgba8()
         .save(path)
         .expect("a written picture");
+}
+
+/// Starts the world's clock as the area stands, so the vfx its props play all start on that frame,
+/// whatever order their props loaded in, and play out alike from run to run.
+fn start_clock(world: &mut World) {
+    let mut clock = ServerClock::default();
+    clock.record(CLOCK_START, real_uptime(world.resource::<Time<Real>>()));
+    world.insert_resource(clock);
 }

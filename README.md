@@ -138,11 +138,11 @@ where its things are and how its ground walks; a snapshot of what a client shows
 rift render area <game> <shot> <out>
 ```
 
-Draws the picture `<out>` of an area through the world's own camera and lights, to hold how the game
-looks against a reference picture. The shot is a JSON file that names the area, the lens, and the
-bodies standing in it. The same shot draws the same picture every time, and `--check-determinism`
-proves it: it draws the shot twice, each in a process of its own, and fails when the two pictures
-differ by more than the eye can tell.
+Draws the picture `<out>` of an area through the world's own camera and lights, the vfx its props
+play at the shot's hour included, to hold how the game looks against a reference picture. The shot
+is a JSON file that names the area, the lens, and the bodies standing in it. The same shot draws the
+same picture every time, and `--check-determinism` proves it: it draws the shot twice, each in a
+process of its own, and fails when the two pictures differ by more than the eye can tell.
 
 ### Rendering the dialogue
 
