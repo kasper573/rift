@@ -383,6 +383,8 @@ pub struct ProbeSnapshot {
     pub actor_options: Option<crate::systems::actor::options::ShownActorOptions>,
     /// The market's window, while the market is open.
     pub market_window: Option<ShownMarketWindow>,
+    /// The character select screen, while it is up.
+    pub characters: Option<crate::systems::screen::characters::ShownCharacterSelect>,
     /// While a spot is aimed at: what asks for it, where the pointer's spot is and what the
     /// spot has against it.
     pub spot_aim: Option<SpotAim>,
@@ -1169,6 +1171,7 @@ fn snapshot(world: &mut World) -> ProbeSnapshot {
         entrance_panel: area_instance::entrance::shown_panel(world),
         actor_options: crate::systems::actor::options::shown(world),
         market_window: market::window::shown(world),
+        characters: crate::systems::screen::characters::shown(world),
         spot_aim: skill::aim::spot_aim(world),
         pops: pop::shown(world),
         history_page: ProbeHistoryPage {

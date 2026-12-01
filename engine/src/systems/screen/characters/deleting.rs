@@ -4,6 +4,8 @@
 
 use bevy::prelude::*;
 use bevy::tasks::{IoTaskPool, Task};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use ui::egui::{self, Id};
 use ui::face::TextRole;
 use ui::input::InputField;
@@ -29,6 +31,17 @@ pub(crate) struct Deleting {
     sent: Option<Task<Result<String, FetchFailure>>>,
     trouble: Option<Trouble>,
     focused: bool,
+}
+
+/// The dialog deleting a character as the probe reports it: the character, the name typed, whether
+/// it is the character's, and whether the request is under way.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct ShownDeleting {
+    pub id: CharacterId,
+    pub name: String,
+    pub typed: String,
+    pub confirmed: bool,
+    pub sending: bool,
 }
 
 /// What came of deleting the character.
@@ -58,6 +71,17 @@ impl Deleting {
             sent: None,
             trouble: None,
             focused: false,
+        }
+    }
+
+    /// What the probe reports of the dialog.
+    pub fn shown(&self) -> ShownDeleting {
+        ShownDeleting {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            typed: self.typed.clone(),
+            confirmed: self.confirmed(),
+            sending: self.sent.is_some(),
         }
     }
 

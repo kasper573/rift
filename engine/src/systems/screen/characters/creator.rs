@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 use bevy::prelude::*;
 use bevy::tasks::{IoTaskPool, Task};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{read, written};
@@ -58,9 +59,31 @@ pub(crate) struct Creator {
     kept: Option<Draft>,
 }
 
+/// The creator as the probe reports it: the place, the open step, the class and name chosen, what
+/// the name comes to so far, and what it waits on or asks.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct ShownCreator {
+    pub place: CharacterPlaceIndex,
+    pub step: Step,
+    pub class: ClassId,
+    pub name: String,
+    pub verdict: Option<NameVerdict>,
+    pub checking: bool,
+    pub making: bool,
+    /// Whether making the character never reached the server.
+    pub unreachable: bool,
+    /// The option of the look the server refused, by its label.
+    pub refused_option: Option<String>,
+    /// Whether the player is asked before what they made is thrown away.
+    pub discarding: bool,
+    /// Whether the player is asked to carry on with what they made at this place before.
+    pub offered: bool,
+}
+
 /// The steps of making a character, in their order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) enum Step {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Step {
     Class,
     Look,
     Name,
@@ -202,6 +225,26 @@ impl Creator {
 
     pub fn making(&self) -> bool {
         self.making.is_some()
+    }
+
+    /// What the probe reports of the creator.
+    pub fn shown(&self, content: &Content) -> ShownCreator {
+        ShownCreator {
+            place: self.place,
+            step: self.step,
+            class: self.class,
+            name: self.name.clone(),
+            verdict: self.verdict(content),
+            checking: self.checking(content),
+            making: self.making(),
+            unreachable: self.trouble == Some(Trouble::Unreachable),
+            refused_option: match &self.trouble {
+                Some(Trouble::Look(option)) => Some(option.clone()),
+                _ => None,
+            },
+            discarding: self.discarding,
+            offered: self.offered.is_some(),
+        }
     }
 
     /// Notes that the name changed now.

@@ -17,19 +17,21 @@ use bevy::prelude::*;
 use bevy::tasks::{IoTaskPool, Task};
 use bevy::window::{PrimaryWindow, Window};
 use bevy_egui::EguiPrimaryContextPass;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 use super::sign_in::SignInFailure;
 use super::{ClientScreen, Retry};
 use crate::core::content::id::Leaf;
 use crate::core::content::{Content, ContentScope, with_content};
 use crate::core::gui::Band;
-use crate::core::math::Rng;
+use crate::core::math::{Pos, PosSchema, Rect, RectSchema, Rng, Size};
 use crate::core::net::auth::Credentials;
 use crate::core::os::{FetchFailure, Http, StartParams};
 use crate::core::render::CameraRigSystems;
 use crate::core::render::transition::{self, ActiveTransition, ScreenTransitionPhase};
 use crate::core::time::{self, UnixMillis};
-use crate::core::units::{Radians, Seconds};
+use crate::core::units::{Radians, Seconds, WindowPx};
 use crate::systems::actor::look::Framing;
 use crate::systems::area::character_select::CharacterPlaceIndex;
 use crate::systems::input::map::{self, InputAction};
@@ -189,6 +191,92 @@ impl Choosing {
             | Choice::Quit => {}
         }
     }
+}
+
+/// The character select screen as the probe reports it: what the server said of the account's
+/// characters, each place with the character at it, how its glyph shows and where it stands on
+/// the screen, the place chosen and whether the camera is close on it, what the screen tells the
+/// player, and the creator or the dialog deleting a character while either is up.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct ShownCharacterSelect {
+    pub listed: ShownListing,
+    pub revealed: bool,
+    pub places: Vec<ShownPlace>,
+    pub chosen: Option<CharacterPlaceIndex>,
+    pub close: bool,
+    pub notice: Option<String>,
+    pub creator: Option<creator::ShownCreator>,
+    pub deleting: Option<deleting::ShownDeleting>,
+}
+
+/// Whether the server has listed the account's characters.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ShownListing {
+    Asking,
+    /// The server can't reach its records.
+    Unreachable,
+    Listed,
+}
+
+/// A place of the lineup: the character at it, how its glyph shows, and where the place's feet and
+/// the body standing there show on the screen, while they do.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct ShownPlace {
+    pub place: CharacterPlaceIndex,
+    pub character: Option<CharacterCard>,
+    pub glyph: GlyphShow,
+    #[schemars(with = "Option<PosSchema>")]
+    pub feet: Option<Pos<WindowPx>>,
+    #[schemars(with = "Option<RectSchema>")]
+    pub body: Option<Rect<WindowPx>>,
+}
+
+/// What the probe reports of the screen, while it is up.
+pub fn shown(world: &mut World) -> Option<ShownCharacterSelect> {
+    world.get_resource::<Choosing>()?;
+    let content = world.resource::<Content>().clone();
+    let glyphs = lineup::glyphs_shown(world);
+    let spots: Vec<Option<lineup::OnScreen>> = (0..lineup::places(&content))
+        .map(|place| lineup::on_screen(world, CharacterPlaceIndex(place)))
+        .collect();
+    let choosing = world.resource::<Choosing>();
+    let places = spots
+        .into_iter()
+        .enumerate()
+        .map(|(index, spot)| {
+            let place = CharacterPlaceIndex(index as u32);
+            ShownPlace {
+                place,
+                character: choosing.at(place).cloned(),
+                glyph: glyphs.get(index).copied().unwrap_or_default(),
+                feet: spot.map(|spot| Pos::new(spot.feet.x, spot.feet.y)),
+                body: spot.map(|spot| {
+                    Rect::new(
+                        Pos::new(spot.body.min.x, spot.body.min.y),
+                        Size::new(spot.body.width(), spot.body.height()),
+                    )
+                }),
+            }
+        })
+        .collect();
+    Some(ShownCharacterSelect {
+        listed: match choosing.roster {
+            Roster::Asking => ShownListing::Asking,
+            Roster::Unreachable(_) => ShownListing::Unreachable,
+            Roster::Known(_) => ShownListing::Listed,
+        },
+        revealed: choosing.revealed,
+        places,
+        chosen: choosing.chosen,
+        close: choosing.close,
+        notice: choosing.notice.clone(),
+        creator: choosing
+            .creating
+            .as_ref()
+            .map(|creator| creator.shown(&content)),
+        deleting: choosing.deleting.as_ref().map(Deleting::shown),
+    })
 }
 
 /// `body`, an answer of the server's, read as a `T`, naming content by its paths in the game.

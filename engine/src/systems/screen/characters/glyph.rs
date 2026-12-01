@@ -219,13 +219,21 @@ impl GlyphStrengths {
 
 /// How a place's glyph shows: not at all, as a free place, under the pointer, or whole where the
 /// chosen character stands.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
 pub enum GlyphShow {
     #[default]
     Hidden,
     Free,
     Pointed,
     Chosen,
+}
+
+impl LaidGlyph {
+    /// How it was last asked to show.
+    pub fn shown(&self) -> GlyphShow {
+        self.shown
+    }
 }
 
 /// A glyph lying at one place: the entity it hangs under, each layer's material and how strongly
@@ -239,6 +247,7 @@ pub struct LaidGlyph {
     mote_material: Option<Handle<StandardMaterial>>,
     motes_shown: f32,
     grown: f32,
+    shown: GlyphShow,
 }
 
 /// Lays the place glyph at `at`, over the ground as it lies now, dark until shown.
@@ -302,6 +311,7 @@ pub fn lay(world: &mut World, at: Pos<Meters>) -> LaidGlyph {
         mote_material,
         motes_shown: 0.0,
         grown: 0.0,
+        shown: GlyphShow::Hidden,
     }
 }
 
@@ -316,6 +326,7 @@ impl LaidGlyph {
         dt: Seconds,
         eye: Vec3,
     ) {
+        self.shown = show;
         let content = world.resource::<Content>().clone();
         let def = GlyphFixture::Place.get(&content);
         let chosen = if show == GlyphShow::Chosen { 1.0 } else { 0.0 };

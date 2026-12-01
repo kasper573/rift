@@ -1,7 +1,8 @@
 //! The website, the game server and the game client smoke-tested together from a binaries
-//! folder: a player seeded in a stand-in identity provider downloads the game client from the site,
-//! starts it as extracted, and the window must come to look like the trusted snapshot of the
-//! game's first view.
+//! folder: a player seeded in a stand-in identity provider, with a character made for them,
+//! downloads the game client from the site, starts it as extracted, enters the world as that
+//! character from the character select screen, and the window must come to look like the trusted
+//! snapshot of the game's first view.
 
 use std::io::Read;
 use std::net::{IpAddr, Ipv4Addr, TcpListener};
@@ -11,11 +12,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use engine::core::content::{Content, ContentScope, FilesystemFolder, with_content};
+use engine::core::net::auth::Credentials;
 use engine::core::update;
+use engine::systems::area::character_select::CharacterPlaceIndex;
 use engine::systems::launch::{
     self, AuthMode, CLIENT_ENV_PREFIX, ProbeDriver, SERVER_ENV_PREFIX, ServerConfig,
     ServerDaylight, ServerReady, ServerWeather,
 };
+use engine::systems::player::characters::{CHARACTERS_ROUTE, CreateCharacter, RequestKey};
 use engine::systems::probe::{ProbeFrameQuestion, ProbeSnapshot};
 use engine::systems::{GameSettings, load_content};
 use image::imageops::FilterType;
@@ -77,6 +81,7 @@ async fn main() -> ExitCode {
     let releases = releases(&binaries).await;
     let (_game_server, game_server) =
         game_server(&binaries.join("game-server"), &sign_in, scratch.path());
+    make_character(&game_server, &token);
     // Held until now so the servers started before the site's don't take its port for their own.
     drop(reserved);
     let _web_server = web_server(
@@ -109,6 +114,8 @@ async fn main() -> ExitCode {
     );
     let mut probe = Probe::accept(&driver, &mut client);
     let content = game_content();
+    probe.choose_character(&content);
+    enter(&client, &display);
     probe.arrive(&content);
 
     let pictures = scratch.path().join("pictures");
@@ -148,6 +155,7 @@ async fn main() -> ExitCode {
 
 const LOCALHOST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 const PLAYER: &str = "smoke";
+const CHARACTER: &str = "Smoke";
 const SEED: u64 = 7;
 /// "The same picture", tolerant of those around the player moving and of how a rasterizer rounds;
 /// a blank, dark or world-less window falls well short of it.
@@ -186,6 +194,30 @@ impl Probe {
             serde_json::from_str(&answer).expect("a snapshot")
         });
         snapshot
+    }
+
+    /// Waits for the character select screen to show the player's character chosen.
+    fn choose_character(&mut self, content: &Content) {
+        let deadline = Instant::now() + DRAWN_WITHIN;
+        loop {
+            let chosen = self.snapshot(content).characters.is_some_and(|select| {
+                select.revealed
+                    && select.chosen.is_some_and(|place| {
+                        select
+                            .places
+                            .iter()
+                            .any(|shown| shown.place == place && shown.character.is_some())
+                    })
+            });
+            if chosen {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the character select screen never showed the player's character chosen"
+            );
+            std::thread::sleep(Duration::from_millis(500));
+        }
     }
 
     /// Waits for the player to stand in the game's spawn area, which they do once its content is
@@ -252,6 +284,46 @@ impl Probe {
         }
         last
     }
+}
+
+/// Makes the player a character at the first place, in its class's starting look, as the creator
+/// would.
+fn make_character(game_server: &ServerReady, token: &str) {
+    let asked = CreateCharacter {
+        request: RequestKey(1),
+        name: CHARACTER.to_owned(),
+        class: None,
+        place: CharacterPlaceIndex(0),
+        appearance: None,
+    };
+    ureq::post(format!(
+        "http://{LOCALHOST}:{}{CHARACTERS_ROUTE}",
+        game_server.http
+    ))
+    .header(
+        "Authorization",
+        Credentials::from_access_token(token).authorization,
+    )
+    .header("Content-Type", "application/json")
+    .send(serde_json::to_string(&asked).expect("a request serializes"))
+    .expect("the game server makes the player a character");
+}
+
+/// Presses Enter in the client's window, as a player enters the world as the character chosen.
+/// Nothing hands out keyboard focus without a window manager, so the window is given it first.
+fn enter(client: &Running, display: &Display) {
+    let pid = client.0.id().to_string();
+    let pressed = Command::new("xdotool")
+        .env("DISPLAY", format!(":{}", display.number))
+        .args(["search", "--sync", "--onlyvisible", "--pid", &pid, "."])
+        .args(["windowfocus", "--sync", "key", "Return"])
+        .output()
+        .expect("xdotool runs: the smoke test presses keys in the client's window with it");
+    assert!(
+        pressed.status.success(),
+        "xdotool pressed no key: {}",
+        String::from_utf8_lossy(&pressed.stderr)
+    );
 }
 
 /// A private X display for the client's window, gone when dropped.

@@ -181,6 +181,14 @@ pub fn on_screen(world: &mut World, place: CharacterPlaceIndex) -> Option<OnScre
     })
 }
 
+/// How each place's glyph shows, in the places' order.
+pub fn glyphs_shown(world: &World) -> Vec<GlyphShow> {
+    world
+        .get_resource::<Lineup>()
+        .map(|lineup| lineup.glyphs.iter().map(LaidGlyph::shown).collect())
+        .unwrap_or_default()
+}
+
 /// How many places the lineup has.
 pub fn places(content: &Content) -> u32 {
     character_select::places(content).len() as u32
