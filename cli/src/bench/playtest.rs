@@ -8,10 +8,12 @@ use engine::core::content::{Content, ContentId, ContentScope, with_content};
 use engine::core::os::Profile;
 use engine::core::render::video::VideoPreferences;
 use engine::core::units::Bytes;
+use engine::systems::area::character_select::CharacterPlaceIndex;
 use engine::systems::launch::{
     self, AuthMode, CLIENT_ENV_PREFIX, ClientConfig, ProbeDriver, TEST_CHARACTER_ROUTE,
     TestCharacterRequest,
 };
+use engine::systems::player::characters::{AttemptKey, CHARACTERS_ROUTE, CreateCharacter};
 use engine::systems::player::snapshot::CharacterSnapshot;
 use engine::systems::probe::{ProbeFrameQuestion, ProbeSnapshot};
 use engine::systems::staging::{STAGING_ROUTE, Staging};
@@ -25,6 +27,8 @@ use crate::binaries::{self, GAME_CLIENT, GAME_SERVER};
 use crate::server::{Freeing, GameServer, LOCALHOST, bench_config, resident};
 
 const ACCOUNT: &str = "bench";
+/// The name of the character made for the account where the game has no test character.
+const NAME: &str = "Bench";
 const CLIENT_LOG: &str = "client.log";
 const LOG_TAIL: usize = 40;
 
@@ -39,7 +43,9 @@ pub struct Playtest {
 
 impl Playtest {
     /// The test character `character`, else the game's first, at the game's initial spawn, or a
-    /// fresh character where the game has none, in a client on a desktop of the bench's own,
+    /// character made for the account at the first place of character select where the game has
+    /// none, for the client to enter the world as from there, in a client on a desktop of the
+    /// bench's own,
     /// shown as `video` asks, keeping its profile under `profile`: a folder no client has run on
     /// starts cold, and one an earlier client kept its caches under starts warm, both processes
     /// freeing memory as `freeing` asks. Refused when the server or the client doesn't come up.
@@ -56,13 +62,28 @@ impl Playtest {
         let server = GameServer::start(&binaries::beside(GAME_SERVER), freeing, |run| {
             bench_config(game, run)
         });
-        if let Some(character) = character.or_else(|| content.ids::<CharacterSnapshot>().next()) {
-            let request = TestCharacterRequest {
-                test_character: character.path(content).to_owned(),
-                start: Some(content.built::<GameSettings>().initial_spawn),
-            };
-            post(&server, content, TEST_CHARACTER_ROUTE, &request)
-                .map_err(|problem| format!("the server refused the test character: {problem}"))?;
+        match character.or_else(|| content.ids::<CharacterSnapshot>().next()) {
+            Some(character) => {
+                let request = TestCharacterRequest {
+                    test_character: character.path(content).to_owned(),
+                    start: Some(content.built::<GameSettings>().initial_spawn),
+                };
+                post(&server, content, TEST_CHARACTER_ROUTE, &request).map_err(|problem| {
+                    format!("the server refused the test character: {problem}")
+                })?;
+            }
+            None => {
+                let request = CreateCharacter {
+                    request: AttemptKey(1),
+                    name: NAME.to_owned(),
+                    class: None,
+                    place: CharacterPlaceIndex(0),
+                    appearance: None,
+                };
+                post(&server, content, CHARACTERS_ROUTE, &request).map_err(|problem| {
+                    format!("the server refused to make the account's character: {problem}")
+                })?;
+            }
         }
 
         let listener = TcpListener::bind((LOCALHOST, 0)).expect("a probe port");
