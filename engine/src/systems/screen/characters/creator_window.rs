@@ -312,15 +312,11 @@ fn look_step(
     let words = &messages::of(content).characters;
     let mut room = pane;
     if let Some(Trouble::Look(option)) = &creator.trouble {
-        let note = ui.painter().layout(
-            words.look_refused(option.as_str()),
-            TextRole::Small.font_id(),
-            ink::RUBRIC,
-            pane.width(),
-        );
-        let height = note.size().y + 8.0;
-        ui.painter().galley(pane.min, note, ink::RUBRIC);
-        room.min.y += height;
+        let refused = words.look_refused(option.as_str());
+        let note = text_in(ui, pane, |ui| {
+            sheet::label(ui, TextRole::Small, &refused, ink::RUBRIC)
+        });
+        room.min.y += note.height() + 8.0;
     }
     let Some(mut portraits) = world.remove_resource::<ActorPortraits>() else {
         return;
@@ -396,20 +392,24 @@ fn name_step(
         None if creator.checking(content) => (words.name_checking().to_owned(), ink::INK3),
         None => (String::new(), ink::INK3),
     };
-    let line = Pos2::new(field_room.min.x, field_room.max.y + 10.0);
-    ui.painter()
-        .text(line, Align2::LEFT_TOP, said, Face::Book.id(15.0), color);
-    let note = ui.painter().layout(
-        words.name_rules(rules.min, rules.max),
-        TextRole::Small.font_id(),
-        ink::INK3,
-        pane.width(),
+    let line = Rect::from_min_max(
+        Pos2::new(field_room.min.x, field_room.max.y + 10.0),
+        pane.max,
     );
-    ui.painter().galley(
+    text_in(ui, line, |ui| {
+        let said = egui::RichText::new(said)
+            .font(Face::Book.id(15.0))
+            .color(color);
+        ui.add(egui::Label::new(said).selectable(false))
+    });
+    let rules_room = Rect::from_min_max(
         Pos2::new(field_room.min.x, field_room.max.y + 44.0),
-        note,
-        ink::INK3,
+        pane.max,
     );
+    let named_rules = words.name_rules(rules.min, rules.max);
+    text_in(ui, rules_room, |ui| {
+        sheet::label(ui, TextRole::Small, &named_rules, ink::INK3)
+    });
     entered && creator.makeable(content)
 }
 
@@ -477,14 +477,23 @@ fn footing(
     });
 }
 
-fn heading(ui: &egui::Ui, pane: Rect, text: &str) {
-    ui.painter().text(
-        pane.min + Vec2::new(0.0, 4.0),
-        Align2::LEFT_TOP,
-        text,
-        TextRole::NoteTitle.font_id(),
-        ink::INK,
-    );
+fn heading(ui: &mut egui::Ui, pane: Rect, text: &str) {
+    let room = Rect::from_min_max(pane.min + Vec2::new(0.0, 4.0), pane.max);
+    text_in(ui, room, |ui| {
+        sheet::label(ui, TextRole::NoteTitle, text, ink::INK)
+    });
+}
+
+/// The label `add` lays, from the top left of `room` and wrapped at its width, so screen
+/// readers name it as painted text never is: the room it takes.
+fn text_in(
+    ui: &mut egui::Ui,
+    room: Rect,
+    add: impl FnOnce(&mut egui::Ui) -> egui::Response,
+) -> Rect {
+    ui.scope_builder(UiBuilder::new().max_rect(room), add)
+        .inner
+        .rect
 }
 
 fn unit() -> Rect {
