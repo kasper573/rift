@@ -9,7 +9,7 @@ use ui::egui;
 
 use super::Appearance;
 use super::appearance::look;
-use super::look::Framing;
+use super::look::LookFraming;
 use super::model::ActorModel;
 use crate::core::content::Content;
 use crate::core::content::gltf::MeshBounds;
@@ -40,20 +40,20 @@ pub struct ActorPortraits {
 #[derive(Clone, Debug, PartialEq)]
 struct Sitter {
     appearance: Appearance,
-    framing: Framing,
+    framing: LookFraming,
 }
 
 impl ActorPortraits {
     /// The portrait of an actor looking as `appearance`, once it is taken.
     pub fn of(&self, appearance: &Appearance) -> Option<egui::TextureId> {
-        self.framed(appearance, Framing::Face)
+        self.framed(appearance, LookFraming::Face)
     }
 
     /// Whether an actor looking as `appearance` has a portrait, taken or still to take.
     pub fn has(&self, appearance: &Appearance) -> bool {
         let sitter = Sitter {
             appearance: appearance.clone(),
-            framing: Framing::Face,
+            framing: LookFraming::Face,
         };
         !self
             .taken
@@ -64,11 +64,11 @@ impl ActorPortraits {
     /// Has the portrait of an actor looking as `appearance` taken, unless it is taken or on its
     /// way.
     pub fn ask(&mut self, appearance: &Appearance) {
-        self.ask_framed(appearance, Framing::Face);
+        self.ask_framed(appearance, LookFraming::Face);
     }
 
     /// The still of `appearance` framed as `framing` asks, once it is taken.
-    pub fn framed(&self, appearance: &Appearance, framing: Framing) -> Option<egui::TextureId> {
+    pub fn framed(&self, appearance: &Appearance, framing: LookFraming) -> Option<egui::TextureId> {
         let sitter = Sitter {
             appearance: appearance.clone(),
             framing,
@@ -99,7 +99,7 @@ impl ActorPortraits {
 
     /// Has the still of `appearance` framed as `framing` asks taken, unless it is taken or on its
     /// way.
-    pub fn ask_framed(&mut self, appearance: &Appearance, framing: Framing) {
+    pub fn ask_framed(&mut self, appearance: &Appearance, framing: LookFraming) {
         let sitter = Sitter {
             appearance: appearance.clone(),
             framing,
@@ -175,7 +175,7 @@ fn framed(content: &Content, of: &Sitter) -> Option<(Figure, StillFrame)> {
     let model = ActorModel::loaded(content, of.appearance.model)?;
     let shown = &model.skeleton().def.portrait;
     let mut bare = look(content, &of.appearance, &BTreeMap::new());
-    if of.framing == Framing::Face {
+    if of.framing == LookFraming::Face {
         bare.parts.retain(|laid| {
             let covers = &laid.part.get(content).covers;
             covers.iter().any(|region| shown.contains(region))

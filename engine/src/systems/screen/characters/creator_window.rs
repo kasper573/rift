@@ -10,7 +10,7 @@ use ui::keys::KeyCap;
 use ui::sheet::{self, Sheet};
 use ui::{controls, dialog, ink, panel, pick, slip};
 
-use super::creator::{Creator, Draft, Step, Trouble, classes};
+use super::creator::{Creator, CreatorStep, Draft, Trouble, classes};
 use super::{BOTTOM, Choice, MARGIN, NAME_SLACK, TURN_PER_POINT};
 use crate::core::content::Content;
 use crate::core::gui;
@@ -24,7 +24,7 @@ use crate::systems::input::map::{self, InputAction, InputMap};
 use crate::systems::input::scope;
 use crate::systems::item::inline::{self, InlineItem};
 use crate::systems::messages;
-use crate::systems::player::characters::NameVerdict;
+use crate::systems::player::characters::CharacterNameVerdict;
 use crate::systems::player::names;
 
 /// The keys the creator names, each only while pressing it does what its hint says.
@@ -45,12 +45,12 @@ impl CreatorKeys {
                 .flatten()
         };
         let free = !creator.discarding && !creator.editor.asking();
-        let on_look = free && creator.step == Step::Look;
+        let on_look = free && creator.step == CreatorStep::Look;
         CreatorKeys {
             cancel: cap(InputAction::Dismiss).filter(|_| free),
             make: cap(InputAction::PickChoice)
                 .or_else(|| cap(InputAction::SubmitText))
-                .filter(|_| free && creator.step == Step::Name),
+                .filter(|_| free && creator.step == CreatorStep::Name),
             randomize: cap(InputAction::Randomize).filter(|_| on_look),
             randomize_pressed: on_look && map::just_pressed(world, InputAction::Randomize),
             submit: keys.shortcut(InputAction::SubmitText),
@@ -109,9 +109,9 @@ pub(crate) fn draw(
             Pos2::new(body.max.x - 16.0, foot.min.y - 10.0),
         );
         match creator.step {
-            Step::Class => class_step(ui, world, &content, creator, pane),
-            Step::Look => look_step(ui, world, &content, creator, keys, pane),
-            Step::Name => {
+            CreatorStep::Class => class_step(ui, world, &content, creator, pane),
+            CreatorStep::Look => look_step(ui, world, &content, creator, keys, pane),
+            CreatorStep::Name => {
                 if name_step(ui, world, &content, creator, keys, pane) {
                     asked.push(Choice::Make);
                 }
@@ -190,11 +190,11 @@ fn offer(ui: &mut egui::Ui, content: &Content, creator: &mut Creator, draft: Dra
 fn step_bar(ui: &mut egui::Ui, content: &Content, creator: &mut Creator, room: Rect) {
     let words = &messages::of(content).characters;
     let mut steps = vec![
-        (Step::Look, words.step_look()),
-        (Step::Name, words.step_name()),
+        (CreatorStep::Look, words.step_look()),
+        (CreatorStep::Name, words.step_name()),
     ];
     if classes(content).len() > 1 {
-        steps.insert(0, (Step::Class, words.step_class()));
+        steps.insert(0, (CreatorStep::Class, words.step_class()));
     }
     let labels: Vec<&str> = steps.iter().map(|(_, label)| *label).collect();
     let open = steps
@@ -386,11 +386,13 @@ fn name_step(
     let verdict = creator.verdict(content);
     let typed = names::trimmed(&creator.name).to_owned();
     let (said, color) = match verdict {
-        Some(NameVerdict::Free) => (words.name_free().to_owned(), ink::VERDIGRIS),
-        Some(NameVerdict::Taken) => (words.name_taken(typed.as_str()), ink::RUBRIC),
-        Some(NameVerdict::NotAllowed) => (words.name_not_allowed().to_owned(), ink::RUBRIC),
-        Some(NameVerdict::TooShort { min }) => (words.name_too_short(min), ink::RUBRIC),
-        Some(NameVerdict::TooLong { max }) => (words.name_too_long(max), ink::RUBRIC),
+        Some(CharacterNameVerdict::Free) => (words.name_free().to_owned(), ink::VERDIGRIS),
+        Some(CharacterNameVerdict::Taken) => (words.name_taken(typed.as_str()), ink::RUBRIC),
+        Some(CharacterNameVerdict::NotAllowed) => {
+            (words.name_not_allowed().to_owned(), ink::RUBRIC)
+        }
+        Some(CharacterNameVerdict::TooShort { min }) => (words.name_too_short(min), ink::RUBRIC),
+        Some(CharacterNameVerdict::TooLong { max }) => (words.name_too_long(max), ink::RUBRIC),
         None if creator.checking(content) => (words.name_checking().to_owned(), ink::INK3),
         None => (String::new(), ink::INK3),
     };
@@ -424,9 +426,9 @@ fn footing(
     let messages = messages::of(content);
     let words = &messages.characters;
     let first = if classes(content).len() > 1 {
-        Step::Class
+        CreatorStep::Class
     } else {
-        Step::Look
+        CreatorStep::Look
     };
     ui.scope_builder(UiBuilder::new().max_rect(foot), |ui| {
         ui.horizontal_centered(|ui| {
@@ -435,8 +437,8 @@ fn footing(
                     && controls::button(ui, messages.interface.back()).clicked()
                 {
                     creator.step = match creator.step {
-                        Step::Name => Step::Look,
-                        Step::Look | Step::Class => Step::Class,
+                        CreatorStep::Name => CreatorStep::Look,
+                        CreatorStep::Look | CreatorStep::Class => CreatorStep::Class,
                     };
                 }
             });
@@ -446,7 +448,7 @@ fn footing(
             ui.with_layout(
                 egui::Layout::right_to_left(egui::Align::Center),
                 |ui| match creator.step {
-                    Step::Name => {
+                    CreatorStep::Name => {
                         let ready = creator.makeable(content);
                         let label = if creator.trouble == Some(Trouble::Unreachable) {
                             messages.screen.try_again()
@@ -461,13 +463,13 @@ fn footing(
                             ui.spinner();
                         }
                     }
-                    Step::Class | Step::Look => {
+                    CreatorStep::Class | CreatorStep::Look => {
                         if controls::primary(ui, messages.interface.next()).clicked() {
                             creator.step = match creator.step {
-                                Step::Class => Step::Look,
-                                Step::Look | Step::Name => Step::Name,
+                                CreatorStep::Class => CreatorStep::Look,
+                                CreatorStep::Look | CreatorStep::Name => CreatorStep::Name,
                             };
-                            creator.focus_name = creator.step == Step::Name;
+                            creator.focus_name = creator.step == CreatorStep::Name;
                         }
                     }
                 },

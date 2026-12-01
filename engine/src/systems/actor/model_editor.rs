@@ -12,7 +12,7 @@ use ui::keys::KeyCap;
 use ui::{controls, dialog, ink, pick};
 
 use super::appearance::{Appearance, BodySize};
-use super::look::{self, Framing, LookChoice, LookOption, Picked};
+use super::look::{self, LookChoice, LookFraming, LookOption, LookPicked};
 use super::portrait::ActorPortraits;
 use super::skeleton::LookOptionKey;
 use crate::core::content::Content;
@@ -100,11 +100,11 @@ pub struct ModelEditorCx<'a> {
 pub trait LookPictures {
     /// The picture of `look` framed as `framing` asks, once there is one; asking for it has it
     /// made.
-    fn picture(&mut self, look: &Appearance, framing: Framing) -> Option<egui::TextureId>;
+    fn picture(&mut self, look: &Appearance, framing: LookFraming) -> Option<egui::TextureId>;
 }
 
 impl LookPictures for ActorPortraits {
-    fn picture(&mut self, look: &Appearance, framing: Framing) -> Option<egui::TextureId> {
+    fn picture(&mut self, look: &Appearance, framing: LookFraming) -> Option<egui::TextureId> {
         self.ask_framed(look, framing);
         self.framed(look, framing)
     }
@@ -163,10 +163,15 @@ impl ModelEditor {
     }
 
     /// Where the look is framed while the open option is.
-    pub fn framing(&self, content: &Content, look: &Appearance, only: &[LookOptionKey]) -> Framing {
+    pub fn framing(
+        &self,
+        content: &Content,
+        look: &Appearance,
+        only: &[LookOptionKey],
+    ) -> LookFraming {
         let skeleton = look.model.get(content).skeleton;
         self.open_option(content, look, only)
-            .map_or(Framing::Body, |option| {
+            .map_or(LookFraming::Body, |option| {
                 look::framing(content, skeleton, &option)
             })
     }
@@ -248,7 +253,7 @@ impl ModelEditor {
             .filter(|open| offered.contains(open))
             .or(offered.first().cloned());
         let mut entries: Vec<Entry> = Vec::new();
-        for framing in [Framing::Face, Framing::Body] {
+        for framing in [LookFraming::Face, LookFraming::Body] {
             let framed: Vec<&LookOption> = offered
                 .iter()
                 .filter(|option| look::framing(content, skeleton, option) == framing)
@@ -273,8 +278,8 @@ impl ModelEditor {
             let option = match entry {
                 Entry::Heading(framing) => {
                     let heading = match framing {
-                        Framing::Face => words.face(),
-                        Framing::Body => words.body(),
+                        LookFraming::Face => words.face(),
+                        LookFraming::Body => words.body(),
                     };
                     painter.text(
                         Pos2::new(list.min.x + 12.0, at + height - 6.0),
@@ -442,7 +447,7 @@ impl ModelEditor {
         let across = ((rect.width() + TILE_GAP) / (cell.x + TILE_GAP))
             .floor()
             .max(1.0) as usize;
-        let shown = choices.len() + usize::from(picked == Picked::Custom);
+        let shown = choices.len() + usize::from(picked == LookPicked::Custom);
         let rows = shown.div_ceil(across);
         let mut chosen = None;
         ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
@@ -467,7 +472,7 @@ impl ModelEditor {
                         }
                         let choice = choices.get(place);
                         let selected = match choice {
-                            Some(_) => picked == Picked::Choice(place),
+                            Some(_) => picked == LookPicked::Choice(place),
                             None => true,
                         };
                         let label = match choice {
@@ -606,7 +611,7 @@ impl ModelEditor {
                 ui.id().with((option.key(), "swatch", index)),
                 Sense::click(),
             );
-            let selected = picked == Picked::Choice(index);
+            let selected = picked == LookPicked::Choice(index);
             response.widget_info(|| {
                 egui::WidgetInfo::selected(
                     egui::WidgetType::RadioButton,
@@ -631,7 +636,7 @@ impl ModelEditor {
             }
         }
         let mut places = choices.len();
-        if picked == Picked::Custom {
+        if picked == LookPicked::Custom {
             places += 1;
             if let LookOption::Tint { tint, .. } = option
                 && let Some(colour) = look.colours.0.get(tint)
@@ -761,7 +766,7 @@ fn colour32([r, g, b]: [u8; 3]) -> Color32 {
 /// A line of the options list: a heading over the options that frame one part of the body, or an
 /// option.
 enum Entry<'o> {
-    Heading(Framing),
+    Heading(LookFraming),
     Option(&'o LookOption),
 }
 

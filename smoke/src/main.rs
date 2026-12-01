@@ -19,7 +19,7 @@ use engine::systems::launch::{
     self, AuthMode, CLIENT_ENV_PREFIX, ProbeDriver, SERVER_ENV_PREFIX, ServerConfig,
     ServerDaylight, ServerReady, ServerWeather,
 };
-use engine::systems::player::characters::{CHARACTERS_ROUTE, CreateCharacter, RequestKey};
+use engine::systems::player::characters::{AttemptKey, CHARACTERS_ROUTE, CreateCharacter};
 use engine::systems::probe::{ProbeFrameQuestion, ProbeSnapshot};
 use engine::systems::{GameSettings, load_content};
 use image::imageops::FilterType;
@@ -290,7 +290,7 @@ impl Probe {
 /// would.
 fn make_character(game_server: &ServerReady, token: &str) {
     let asked = CreateCharacter {
-        request: RequestKey(1),
+        request: AttemptKey(1),
         name: CHARACTER.to_owned(),
         class: None,
         place: CharacterPlaceIndex(0),

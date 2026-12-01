@@ -25,15 +25,15 @@ use crate::systems::area::character_select::CharacterPlaceIndex;
 use crate::systems::class::ClassId;
 use crate::systems::item::ItemId;
 use crate::systems::player::characters::{
-    CHARACTER_NAME_ROUTE, CHARACTERS_ROUTE, CharacterCard, CreateCharacter, CreateRefusal,
-    NameAsked, NameVerdict, RequestKey,
+    AttemptKey, CHARACTER_NAME_ROUTE, CHARACTERS_ROUTE, CharacterCard, CharacterNameAsked,
+    CharacterNameVerdict, CreateCharacter, CreateRefusal,
 };
 use crate::systems::player::names;
 
 /// A character being made: where, how far, and everything chosen for it so far.
 pub(crate) struct Creator {
     pub place: CharacterPlaceIndex,
-    pub step: Step,
+    pub step: CreatorStep,
     pub class: ClassId,
     pub look: Appearance,
     pub editor: ModelEditor,
@@ -42,11 +42,11 @@ pub(crate) struct Creator {
     pub name: String,
     /// When the name last changed, and the server's word on a name, once it has said it.
     typed: Seconds,
-    heard: Option<(String, NameVerdict)>,
+    heard: Option<(String, CharacterNameVerdict)>,
     checking: Option<(String, Task<Result<String, FetchFailure>>)>,
     /// The key of this attempt at making the character: sent again after a failure to reach the
     /// server, drawn anew after any answer.
-    request: RequestKey,
+    request: AttemptKey,
     making: Option<Task<Result<String, FetchFailure>>>,
     pub trouble: Option<Trouble>,
     /// Whether the player is asked before what they made is thrown away.
@@ -62,12 +62,12 @@ pub(crate) struct Creator {
 /// The creator as the probe reports it: the place, the open step, the class and name chosen, what
 /// the name comes to so far, and what it waits on or asks.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
-pub struct ShownCreator {
+pub struct ShownCharacterCreator {
     pub place: CharacterPlaceIndex,
-    pub step: Step,
+    pub step: CreatorStep,
     pub class: ClassId,
     pub name: String,
-    pub verdict: Option<NameVerdict>,
+    pub verdict: Option<CharacterNameVerdict>,
     pub checking: bool,
     pub making: bool,
     /// Whether making the character never reached the server.
@@ -83,7 +83,7 @@ pub struct ShownCreator {
 /// The steps of making a character, in their order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum Step {
+pub enum CreatorStep {
     Class,
     Look,
     Name,
@@ -114,7 +114,7 @@ pub(crate) enum Making {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Draft {
     place: CharacterPlaceIndex,
-    step: Step,
+    step: CreatorStep,
     class: ClassId,
     look: Appearance,
     name: String,
@@ -128,9 +128,9 @@ impl Creator {
         let class = classes(content)[0];
         let look = starting_look(content, class);
         let step = if classes(content).len() > 1 {
-            Step::Class
+            CreatorStep::Class
         } else {
-            Step::Look
+            CreatorStep::Look
         };
         Creator {
             place,
@@ -144,7 +144,7 @@ impl Creator {
             typed: Seconds(0.0),
             heard: None,
             checking: None,
-            request: RequestKey(getrandom::u64().expect("os entropy")),
+            request: AttemptKey(getrandom::u64().expect("os entropy")),
             making: None,
             trouble: None,
             discarding: false,
@@ -198,7 +198,7 @@ impl Creator {
 
     /// What the name comes to as far as it is known: by the game's rules on this machine at
     /// once, then by the server's word once it has said it.
-    pub fn verdict(&self, content: &Content) -> Option<NameVerdict> {
+    pub fn verdict(&self, content: &Content) -> Option<CharacterNameVerdict> {
         let typed = names::trimmed(&self.name);
         if typed.is_empty() {
             return None;
@@ -220,7 +220,7 @@ impl Creator {
 
     /// Whether the character may be made now: its name passes the checks and nobody claimed it.
     pub fn makeable(&self, content: &Content) -> bool {
-        self.verdict(content) == Some(NameVerdict::Free) && self.making.is_none()
+        self.verdict(content) == Some(CharacterNameVerdict::Free) && self.making.is_none()
     }
 
     pub fn making(&self) -> bool {
@@ -228,8 +228,8 @@ impl Creator {
     }
 
     /// What the probe reports of the creator.
-    pub fn shown(&self, content: &Content) -> ShownCreator {
-        ShownCreator {
+    pub fn shown(&self, content: &Content) -> ShownCharacterCreator {
+        ShownCharacterCreator {
             place: self.place,
             step: self.step,
             class: self.class,
@@ -312,7 +312,7 @@ impl Creator {
             Err(FetchFailure::Status { status: 401, .. }) => Making::SignedOut,
             Err(FetchFailure::Status { body, .. }) => match read::<CreateRefusal>(content, &body) {
                 Ok(refusal) => {
-                    self.request = RequestKey(getrandom::u64().expect("os entropy"));
+                    self.request = AttemptKey(getrandom::u64().expect("os entropy"));
                     self.refused(content, refusal)
                 }
                 Err(_) => {
@@ -369,12 +369,12 @@ impl Creator {
         match refusal {
             CreateRefusal::Name { verdict } => {
                 self.heard = Some((names::trimmed(&self.name).to_owned(), verdict));
-                self.step = Step::Name;
+                self.step = CreatorStep::Name;
                 self.focus_name = true;
                 Making::Going
             }
             CreateRefusal::Look { refusal } => {
-                self.step = Step::Look;
+                self.step = CreatorStep::Look;
                 let option = refusal.option.and_then(|key| {
                     look::offered_for(content, &self.look)
                         .into_iter()
@@ -388,7 +388,7 @@ impl Creator {
                 Making::Going
             }
             CreateRefusal::Class => {
-                self.step = Step::Class;
+                self.step = CreatorStep::Class;
                 Making::Going
             }
             CreateRefusal::PlaceTaken => Making::PlaceTaken,
@@ -400,8 +400,8 @@ impl Creator {
             return;
         };
         let server = &world.resource::<StartParams>().game_server_url;
-        let body =
-            serde_json::to_string(&NameAsked { name: name.clone() }).expect("a name serializes");
+        let body = serde_json::to_string(&CharacterNameAsked { name: name.clone() })
+            .expect("a name serializes");
         let asked = world.resource::<Http>().post(
             format!("{server}{CHARACTER_NAME_ROUTE}"),
             credentials.authorization.clone(),
@@ -418,7 +418,7 @@ impl Creator {
             return;
         };
         self.checking = None;
-        match answer.map(|body| read::<NameVerdict>(content, &body)) {
+        match answer.map(|body| read::<CharacterNameVerdict>(content, &body)) {
             Ok(Ok(verdict)) => self.heard = Some((name, verdict)),
             Ok(Err(unreadable)) => warn!("the server's word on a name doesn't read: {unreadable}"),
             Err(failure) => info!("the name could not be checked: {failure}"),

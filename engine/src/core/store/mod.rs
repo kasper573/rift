@@ -75,7 +75,7 @@ pub enum RecordChange {
 
 /// What a write came to.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Written {
+pub enum RecordsWritten {
     /// Every change is written.
     Whole,
     /// A claim's id is held already, by a record of its kind, and nothing is written.
@@ -103,7 +103,10 @@ impl RecordStore {
 
     /// Every change, in one transaction: all of them are written, or none. Two writes that claim
     /// one id at once, from one server or two, never both write.
-    pub async fn write(&self, changes: Vec<RecordChange>) -> Result<Written, RecordStoreProblem> {
+    pub async fn write(
+        &self,
+        changes: Vec<RecordChange>,
+    ) -> Result<RecordsWritten, RecordStoreProblem> {
         let mut transaction = self.pool.begin().await?;
         for change in changes {
             match change {
@@ -117,7 +120,7 @@ impl RecordStore {
                         .await?;
                     if made.rows_affected() == 0 {
                         transaction.rollback().await?;
-                        return Ok(Written::Taken(row.id));
+                        return Ok(RecordsWritten::Taken(row.id));
                     }
                 }
                 RecordChange::Put(row) => {
@@ -139,7 +142,7 @@ impl RecordStore {
             }
         }
         transaction.commit().await?;
-        Ok(Written::Whole)
+        Ok(RecordsWritten::Whole)
     }
 
     /// The body of the record of `kind` under `id`.

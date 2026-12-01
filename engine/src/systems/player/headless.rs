@@ -21,8 +21,8 @@ use crate::core::net::auth::Credentials;
 use crate::core::net::transport::{ClientTransportPlugin, Connection, read_token};
 use crate::systems::area::CharacterPlaceIndex;
 use crate::systems::player::characters::{
-    BareCard, BareRoster, CHARACTERS_ROUTE, CharacterId, CreateCharacter, CreateRefusal,
-    NameVerdict, RequestKey, SessionRequest,
+    AttemptKey, BareCard, BareRoster, CHARACTERS_ROUTE, CharacterId, CharacterNameVerdict,
+    CreateCharacter, CreateRefusal, SessionRequest,
 };
 use crate::systems::probe::{self, ProbeSight};
 use crate::systems::{insert_content, registry};
@@ -248,7 +248,7 @@ fn character_to_play(http_url: &str, authorization: &str) -> Result<Option<Chara
     let mut letters = NAME_LETTERS;
     for _ in 0..NAMING_TRIES {
         let asked = CreateCharacter {
-            request: RequestKey(getrandom::u64().expect("os entropy")),
+            request: AttemptKey(getrandom::u64().expect("os entropy")),
             name: drawn_name(letters),
             class: None,
             place,
@@ -269,8 +269,8 @@ fn character_to_play(http_url: &str, authorization: &str) -> Result<Option<Chara
         match serde_json::from_str::<CreateRefusal>(&answer) {
             Ok(CreateRefusal::Name { verdict }) => {
                 letters = match verdict {
-                    NameVerdict::TooShort { min } => min as usize,
-                    NameVerdict::TooLong { max } => max as usize,
+                    CharacterNameVerdict::TooShort { min } => min as usize,
+                    CharacterNameVerdict::TooLong { max } => max as usize,
                     _ => letters,
                 };
             }

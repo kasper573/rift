@@ -67,7 +67,7 @@ impl LookOption {
 /// Where the camera looks while an option is open: at the face, or the whole body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum Framing {
+pub enum LookFraming {
     Face,
     Body,
 }
@@ -84,7 +84,7 @@ pub enum LookChoice {
 
 /// Which of an option's choices a look holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Picked {
+pub enum LookPicked {
     Choice(usize),
     /// What no choice is: parts or a colour of a look made by hand.
     Custom,
@@ -150,7 +150,7 @@ pub fn choices(content: &Content, option: &LookOption, look: &Appearance) -> Vec
 }
 
 /// The choice of `option` that `look` holds.
-pub fn picked(content: &Content, option: &LookOption, look: &Appearance) -> Picked {
+pub fn picked(content: &Content, option: &LookOption, look: &Appearance) -> LookPicked {
     let offered = choices(content, option, look);
     let found = match option {
         LookOption::Model { .. } => offered
@@ -171,7 +171,7 @@ pub fn picked(content: &Content, option: &LookOption, look: &Appearance) -> Pick
         }
         LookOption::Size { .. } => Some(0),
     };
-    found.map_or(Picked::Custom, Picked::Choice)
+    found.map_or(LookPicked::Custom, LookPicked::Choice)
 }
 
 /// `look` with `choice` of `option`, and the options a change of body sent back to their plain
@@ -274,7 +274,7 @@ pub fn randomized(
 /// Where the camera looks while `option` is open: at the face for what lies on the skeleton's
 /// portrait regions alone, and for a tint a part lying there alone is painted in; at the whole body
 /// otherwise.
-pub fn framing(content: &Content, skeleton: SkeletonId, option: &LookOption) -> Framing {
+pub fn framing(content: &Content, skeleton: SkeletonId, option: &LookOption) -> LookFraming {
     let def = skeleton.get(content);
     let on_portrait = |regions: &[BodyRegion]| {
         !regions.is_empty() && regions.iter().all(|region| def.portrait.contains(region))
@@ -295,7 +295,11 @@ pub fn framing(content: &Content, skeleton: SkeletonId, option: &LookOption) -> 
             }),
         LookOption::Model { .. } | LookOption::Size { .. } => false,
     };
-    if face { Framing::Face } else { Framing::Body }
+    if face {
+        LookFraming::Face
+    } else {
+        LookFraming::Body
+    }
 }
 
 /// Whether a player may hold `look`: every part it lays is a choice of exactly one option, no
@@ -311,14 +315,14 @@ pub fn check(content: &Content, look: &Appearance) -> Result<(), LookRefusal> {
         match option {
             LookOption::Parts { regions, .. } => {
                 let own = own_parts(content, look, regions);
-                if own.len() > 1 || picked(content, option, look) == Picked::Custom {
+                if own.len() > 1 || picked(content, option, look) == LookPicked::Custom {
                     return Err(refused(option));
                 }
                 claimed.extend(own);
             }
             LookOption::Tint { tint, .. } => {
                 if look.colours.0.contains_key(tint)
-                    && picked(content, option, look) == Picked::Custom
+                    && picked(content, option, look) == LookPicked::Custom
                 {
                     return Err(refused(option));
                 }

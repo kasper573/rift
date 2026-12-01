@@ -46,7 +46,7 @@ impl ContentFile for WordListDef {
 /// What a game asks of a character's name.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct NameRules {
+pub struct CharacterNameRules {
     /// The fewest letters a name has, counted as a reader counts them.
     pub min: u32,
     /// The most letters a name has.
@@ -56,7 +56,7 @@ pub struct NameRules {
     pub banned: Option<WordListId>,
 }
 
-impl NameRules {
+impl CharacterNameRules {
     pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
         cx.at_least(format!("{pointer}/min"), self.min, 1, "letters");
         cx.at_least(format!("{pointer}/max"), self.max, self.min, "letters");
@@ -78,7 +78,7 @@ impl CuredName {
 /// Why a name can't be had, the first rule it breaks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "verdict", rename_all = "snake_case")]
-pub enum NameRefusal {
+pub enum CharacterNameRefusal {
     TooShort {
         min: u32,
     },
@@ -107,27 +107,31 @@ pub fn typed_again(typed: &str, name: &str) -> bool {
 
 /// Screens `name` against the game's rules: its length, its letters, the game's words and the
 /// names of the game's own characters. What claims it once it passes.
-pub fn screen(content: &Content, rules: &NameRules, name: &str) -> Result<CuredName, NameRefusal> {
+pub fn screen(
+    content: &Content,
+    rules: &CharacterNameRules,
+    name: &str,
+) -> Result<CuredName, CharacterNameRefusal> {
     let name = trimmed(name);
     let letters = name.graphemes(true).count() as u32;
     if letters < rules.min {
-        return Err(NameRefusal::TooShort { min: rules.min });
+        return Err(CharacterNameRefusal::TooShort { min: rules.min });
     }
     if letters > rules.max {
-        return Err(NameRefusal::TooLong { max: rules.max });
+        return Err(CharacterNameRefusal::TooLong { max: rules.max });
     }
     if !lettered(name) || !name.is_single_script() {
-        return Err(NameRefusal::NotAllowed);
+        return Err(CharacterNameRefusal::NotAllowed);
     }
-    let cured =
-        decancer::cure(name, decancer::Options::default()).map_err(|_| NameRefusal::NotAllowed)?;
+    let cured = decancer::cure(name, decancer::Options::default())
+        .map_err(|_| CharacterNameRefusal::NotAllowed)?;
     if let Some(banned) = rules.banned
         && !cured.find_multiple(&banned.get(content).words).is_empty()
     {
-        return Err(NameRefusal::NotAllowed);
+        return Err(CharacterNameRefusal::NotAllowed);
     }
     if reserved(content).any(|taken| cured == taken) {
-        return Err(NameRefusal::NotAllowed);
+        return Err(CharacterNameRefusal::NotAllowed);
     }
     Ok(CuredName(cured.into()))
 }

@@ -32,17 +32,17 @@ use crate::core::render::CameraRigSystems;
 use crate::core::render::transition::{self, ActiveTransition, ScreenTransitionPhase};
 use crate::core::time::{self, UnixMillis};
 use crate::core::units::{Radians, Seconds, WindowPx};
-use crate::systems::actor::look::Framing;
+use crate::systems::actor::look::LookFraming;
 use crate::systems::area::character_select::CharacterPlaceIndex;
 use crate::systems::input::map::{self, InputAction};
 use crate::systems::messages::{self, messages};
 use crate::systems::player::characters::{
     CHARACTERS_ROUTE, CharacterCard, CharacterId, CharacterRoster, ChosenCharacter, SessionRefusal,
 };
-use creator::{Creator, Making, Step};
+use creator::{Creator, CreatorStep, Making};
 use deleting::{Deleted, Deleting};
 use glyph::GlyphShow;
-use lineup::{Aim, Staged, Standing};
+use lineup::{LineupAim, LineupStanding, StagedLineup};
 
 pub struct CharactersPlugin;
 
@@ -199,20 +199,20 @@ impl Choosing {
 /// player, and the creator or the dialog deleting a character while either is up.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 pub struct ShownCharacterSelect {
-    pub listed: ShownListing,
+    pub listed: ShownCharacterListing,
     pub revealed: bool,
-    pub places: Vec<ShownPlace>,
+    pub places: Vec<ShownCharacterPlace>,
     pub chosen: Option<CharacterPlaceIndex>,
     pub close: bool,
     pub notice: Option<String>,
-    pub creator: Option<creator::ShownCreator>,
-    pub deleting: Option<deleting::ShownDeleting>,
+    pub creator: Option<creator::ShownCharacterCreator>,
+    pub deleting: Option<deleting::ShownCharacterDeletion>,
 }
 
 /// Whether the server has listed the account's characters.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum ShownListing {
+pub enum ShownCharacterListing {
     Asking,
     /// The server can't reach its records.
     Unreachable,
@@ -222,7 +222,7 @@ pub enum ShownListing {
 /// A place of the lineup: the character at it, how its glyph shows, and where the place's feet and
 /// the body standing there show on the screen, while they do.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
-pub struct ShownPlace {
+pub struct ShownCharacterPlace {
     pub place: CharacterPlaceIndex,
     pub character: Option<CharacterCard>,
     pub glyph: GlyphShow,
@@ -237,7 +237,7 @@ pub fn shown(world: &mut World) -> Option<ShownCharacterSelect> {
     world.get_resource::<Choosing>()?;
     let content = world.resource::<Content>().clone();
     let glyphs = lineup::glyphs_shown(world);
-    let spots: Vec<Option<lineup::OnScreen>> = (0..lineup::places(&content))
+    let spots: Vec<Option<lineup::PlaceOnScreen>> = (0..lineup::places(&content))
         .map(|place| lineup::on_screen(world, CharacterPlaceIndex(place)))
         .collect();
     let choosing = world.resource::<Choosing>();
@@ -246,7 +246,7 @@ pub fn shown(world: &mut World) -> Option<ShownCharacterSelect> {
         .enumerate()
         .map(|(index, spot)| {
             let place = CharacterPlaceIndex(index as u32);
-            ShownPlace {
+            ShownCharacterPlace {
                 place,
                 character: choosing.at(place).cloned(),
                 glyph: glyphs.get(index).copied().unwrap_or_default(),
@@ -262,9 +262,9 @@ pub fn shown(world: &mut World) -> Option<ShownCharacterSelect> {
         .collect();
     Some(ShownCharacterSelect {
         listed: match choosing.roster {
-            Roster::Asking => ShownListing::Asking,
-            Roster::Unreachable(_) => ShownListing::Unreachable,
-            Roster::Known(_) => ShownListing::Listed,
+            Roster::Asking => ShownCharacterListing::Asking,
+            Roster::Unreachable(_) => ShownCharacterListing::Unreachable,
+            Roster::Known(_) => ShownCharacterListing::Listed,
         },
         revealed: choosing.revealed,
         places,
@@ -558,7 +558,9 @@ fn keys(world: &mut World) {
             None
         } else if map::just_pressed(world, InputAction::Dismiss) {
             Some(Choice::LeaveCreator { discard: false })
-        } else if map::just_pressed(world, InputAction::PickChoice) && creator.step == Step::Name {
+        } else if map::just_pressed(world, InputAction::PickChoice)
+            && creator.step == CreatorStep::Name
+        {
             Some(Choice::Make)
         } else {
             None
@@ -678,7 +680,7 @@ fn stage(world: &mut World) {
     let Some(choosing) = world.get_resource::<Choosing>() else {
         return;
     };
-    let mut standing: Vec<Standing> = choosing
+    let mut standing: Vec<LineupStanding> = choosing
         .known()
         .map(|roster| {
             roster
@@ -686,7 +688,7 @@ fn stage(world: &mut World) {
                 .iter()
                 .filter_map(|card| {
                     let sheet = card.sheet.as_ref()?;
-                    Some(Standing {
+                    Some(LineupStanding {
                         place: card.place,
                         appearance: sheet.appearance.clone(),
                         worn: sheet.worn.clone(),
@@ -697,14 +699,14 @@ fn stage(world: &mut World) {
         .unwrap_or_default();
     let content = world.resource::<Content>();
     let made = choosing.creating.as_ref().map(|creator| {
-        standing.push(Standing {
+        standing.push(LineupStanding {
             place: creator.place,
             appearance: creator.look.clone(),
             worn: creator.worn(content),
         });
         let framing = match creator.step {
-            Step::Look => creator.editor.framing(content, &creator.look, &[]),
-            Step::Class | Step::Name => Framing::Body,
+            CreatorStep::Look => creator.editor.framing(content, &creator.look, &[]),
+            CreatorStep::Class | CreatorStep::Name => LookFraming::Body,
         };
         (creator.place, framing, creator.turned)
     });
@@ -712,8 +714,10 @@ fn stage(world: &mut World) {
     let stands = chosen.filter(|place| standing.iter().any(|standing| standing.place == *place));
     let risen = stands.filter(|_| choosing.close || made.is_some());
     let aim = match made {
-        Some((place, framing, _)) => Aim::Close(place, framing),
-        None => risen.map_or(Aim::Overlook, |place| Aim::Close(place, Framing::Body)),
+        Some((place, framing, _)) => LineupAim::Close(place, framing),
+        None => risen.map_or(LineupAim::Overlook, |place| {
+            LineupAim::Close(place, LookFraming::Body)
+        }),
     };
     let known = choosing.known().is_some();
     let close = choosing.close || made.is_some();
@@ -736,7 +740,7 @@ fn stage(world: &mut World) {
     let turned = made.map_or(choosing.turned, |(.., turned)| turned);
     lineup::stage(
         world,
-        Staged {
+        StagedLineup {
             standing: &standing,
             risen,
             turned,

@@ -1,5 +1,5 @@
 use engine::systems::GameSettings;
-use engine::systems::player::names::{self, NameRefusal};
+use engine::systems::player::names::{self, CharacterNameRefusal};
 use serde_json::json;
 use testkit::path;
 
@@ -37,7 +37,7 @@ fn a_name_is_screened_as_it_reads_however_its_letters_disguise_it() {
     for (case, name) in refused {
         assert_eq!(
             screened(name),
-            Err(NameRefusal::NotAllowed),
+            Err(CharacterNameRefusal::NotAllowed),
             "{case}: {name}"
         );
     }
@@ -55,10 +55,13 @@ fn a_name_is_screened_as_it_reads_however_its_letters_disguise_it() {
     for name in allowed {
         assert_eq!(screened(name), Ok(()), "{name}");
     }
-    assert_eq!(screened("Al"), Err(NameRefusal::TooShort { min: 3 }));
+    assert_eq!(
+        screened("Al"),
+        Err(CharacterNameRefusal::TooShort { min: 3 })
+    );
     assert_eq!(
         screened("Bartholomewthegreat"),
-        Err(NameRefusal::TooLong { max: 16 })
+        Err(CharacterNameRefusal::TooLong { max: 16 })
     );
     let claim = |name: &str| names::screen(&content, rules, name).expect("a name");
     assert_eq!(claim("Wynn"), claim("wynn"), "case claims one name");

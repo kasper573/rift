@@ -36,7 +36,7 @@ pub(crate) struct Deleting {
 /// The dialog deleting a character as the probe reports it: the character, the name typed, whether
 /// it is the character's, and whether the request is under way.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
-pub struct ShownDeleting {
+pub struct ShownCharacterDeletion {
     pub id: CharacterId,
     pub name: String,
     pub typed: String,
@@ -75,8 +75,8 @@ impl Deleting {
     }
 
     /// What the probe reports of the dialog.
-    pub fn shown(&self) -> ShownDeleting {
-        ShownDeleting {
+    pub fn shown(&self) -> ShownCharacterDeletion {
+        ShownCharacterDeletion {
             id: self.id.clone(),
             name: self.name.clone(),
             typed: self.typed.clone(),

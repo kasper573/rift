@@ -8,9 +8,9 @@ use engine::systems::area::CharacterPlaceIndex;
 use engine::systems::class::ClassDef;
 use engine::systems::player::ClientId;
 use engine::systems::player::characters::{
-    AccountCharacters, CharacterCard, CreateCharacter, CreateRefusal, DeleteCharacter,
-    DeleteRefusal, InWorld, NameVerdict, OnlineCharacters, RequestKey, SessionCharacter,
-    SessionRefusal,
+    AccountCharacters, AttemptKey, CharacterCard, CharacterInWorld, CharacterNameVerdict,
+    CreateCharacter, CreateRefusal, DeleteCharacter, DeleteRefusal, OnlineCharacters,
+    SessionCharacter, SessionRefusal,
 };
 use engine::systems::save::DepartedCharacters;
 use serde_json::json;
@@ -41,12 +41,15 @@ fn an_account_makes_characters_at_free_places_each_named_a_name_no_other_has() {
         let taken = characters.create(&otto, desk.ask(2, "wynn", 0), NOW).await;
         assert_eq!(
             taken.expect("the store answers"),
-            Err(name(NameVerdict::Taken))
+            Err(name(CharacterNameVerdict::Taken))
         );
         let verdict = |name: &'static str| characters.name_verdict(name);
-        assert_eq!(verdict("ＷＹＮＮ").await, Ok(NameVerdict::Taken));
-        assert_eq!(verdict("Ingo").await, Ok(NameVerdict::Free));
-        assert_eq!(verdict("E").await, Ok(NameVerdict::TooShort { min: 2 }));
+        assert_eq!(verdict("ＷＹＮＮ").await, Ok(CharacterNameVerdict::Taken));
+        assert_eq!(verdict("Ingo").await, Ok(CharacterNameVerdict::Free));
+        assert_eq!(
+            verdict("E").await,
+            Ok(CharacterNameVerdict::TooShort { min: 2 })
+        );
 
         let (first, second) = tokio::join!(
             characters.create(&otto, desk.ask(3, "Ingo", 0), NOW),
@@ -126,7 +129,7 @@ fn a_character_in_a_world_keeps_its_account_from_playing_another_and_from_deleti
         let leaves = UnixMillis(NOW.0 + 30_000);
         characters.online.held().insert(
             nell.clone(),
-            InWorld {
+            CharacterInWorld {
                 client: ClientId(1),
                 character: Some(wynn.clone()),
                 leaves: Some(leaves),
@@ -168,7 +171,7 @@ fn a_character_in_a_world_keeps_its_account_from_playing_another_and_from_deleti
         assert_eq!(roster(&characters, &nell).await, [made[1].clone()]);
         assert_eq!(
             characters.name_verdict("Wynn").await,
-            Ok(NameVerdict::Free),
+            Ok(CharacterNameVerdict::Free),
             "a deleted character's name is free again"
         );
 
@@ -238,7 +241,7 @@ impl Desk {
     /// its class's starting look.
     fn ask(&self, key: u64, name: &str, place: u32) -> CreateCharacter {
         CreateCharacter {
-            request: RequestKey(key),
+            request: AttemptKey(key),
             name: name.to_owned(),
             class: None,
             place: CharacterPlaceIndex(place),
@@ -280,7 +283,7 @@ fn account(name: &str) -> AccountId {
     AccountId(name.to_owned())
 }
 
-fn name(verdict: NameVerdict) -> CreateRefusal {
+fn name(verdict: CharacterNameVerdict) -> CreateRefusal {
     CreateRefusal::Name { verdict }
 }
 

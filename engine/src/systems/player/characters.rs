@@ -10,12 +10,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::ClientId;
-use super::names::{self, CuredName, NameRefusal, NameRules};
+use super::names::{self, CharacterNameRefusal, CharacterNameRules, CuredName};
 use super::snapshot::{CharacterSnapshot, SavedCharacter, start_of};
 use crate::core::content::{Content, ContentScope, with_content};
 use crate::core::store::{
     self, Record, RecordChange, RecordId, RecordOwner, RecordRow, RecordStore, RecordStoreProblem,
-    Written,
+    RecordsWritten,
 };
 use crate::core::time::UnixMillis;
 use crate::systems::GameSettings;
@@ -43,7 +43,7 @@ pub fn character_route(id: &CharacterId) -> String {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CharacterSettings {
-    pub name: NameRules,
+    pub name: CharacterNameRules,
 }
 
 /// A saved character's own id, the same wherever it is played and for as long as it lives.
@@ -155,7 +155,7 @@ pub struct CardSheet {
 /// sent again gets the first one's answer rather than a second character.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 pub struct CreateCharacter {
-    pub request: RequestKey,
+    pub request: AttemptKey,
     pub name: String,
     /// The first class the game offers when none is named.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -169,7 +169,7 @@ pub struct CreateCharacter {
 /// One attempt of a client at something it may send again.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[serde(transparent)]
-pub struct RequestKey(pub u64);
+pub struct AttemptKey(pub u64);
 
 /// Why a character wasn't made, by the field the player puts right.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
@@ -180,7 +180,7 @@ pub enum CreateRefusal {
     /// The place is not one of the scene's, or another of the account's characters holds it.
     PlaceTaken,
     Name {
-        verdict: NameVerdict,
+        verdict: CharacterNameVerdict,
     },
     Look {
         refusal: LookRefusal,
@@ -190,7 +190,7 @@ pub enum CreateRefusal {
 /// What a name comes to.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(tag = "verdict", rename_all = "snake_case")]
-pub enum NameVerdict {
+pub enum CharacterNameVerdict {
     Free,
     /// Another character has it, or a name read as the same.
     Taken,
@@ -203,19 +203,19 @@ pub enum NameVerdict {
     NotAllowed,
 }
 
-impl From<NameRefusal> for NameVerdict {
-    fn from(refusal: NameRefusal) -> NameVerdict {
+impl From<CharacterNameRefusal> for CharacterNameVerdict {
+    fn from(refusal: CharacterNameRefusal) -> CharacterNameVerdict {
         match refusal {
-            NameRefusal::TooShort { min } => NameVerdict::TooShort { min },
-            NameRefusal::TooLong { max } => NameVerdict::TooLong { max },
-            NameRefusal::NotAllowed => NameVerdict::NotAllowed,
+            CharacterNameRefusal::TooShort { min } => CharacterNameVerdict::TooShort { min },
+            CharacterNameRefusal::TooLong { max } => CharacterNameVerdict::TooLong { max },
+            CharacterNameRefusal::NotAllowed => CharacterNameVerdict::NotAllowed,
         }
     }
 }
 
 /// A name a client asks after as the player types it.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
-pub struct NameAsked {
+pub struct CharacterNameAsked {
     pub name: String,
 }
 
@@ -264,7 +264,7 @@ pub enum SessionCharacter {
 /// The account's character in a world, its player there or gone: the client that plays it, which
 /// saved character it is, and when it leaves once its player is gone.
 #[derive(Clone, Debug, PartialEq)]
-pub struct InWorld {
+pub struct CharacterInWorld {
     pub client: ClientId,
     pub character: Option<CharacterId>,
     pub leaves: Option<UnixMillis>,
@@ -272,14 +272,14 @@ pub struct InWorld {
 
 /// The accounts whose character is in a world, to be asked from any thread.
 #[derive(Clone, Default)]
-pub struct OnlineCharacters(Arc<Mutex<HashMap<AccountId, InWorld>>>);
+pub struct OnlineCharacters(Arc<Mutex<HashMap<AccountId, CharacterInWorld>>>);
 
 impl OnlineCharacters {
-    pub fn of(&self, account: &AccountId) -> Option<InWorld> {
+    pub fn of(&self, account: &AccountId) -> Option<CharacterInWorld> {
         self.held().get(account).cloned()
     }
 
-    pub fn held(&self) -> std::sync::MutexGuard<'_, HashMap<AccountId, InWorld>> {
+    pub fn held(&self) -> std::sync::MutexGuard<'_, HashMap<AccountId, CharacterInWorld>> {
         self.0.lock().expect("online characters lock")
     }
 }
@@ -287,13 +287,13 @@ impl OnlineCharacters {
 /// The name a character holds: what claims it, and which character it is.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
-pub struct NameClaim {
+pub struct CharacterNameClaim {
     pub name: CuredName,
     pub account: AccountId,
     pub character: CharacterId,
 }
 
-impl Record for NameClaim {
+impl Record for CharacterNameClaim {
     const KIND: &'static str = "character_name";
 
     fn id(&self) -> RecordId {
@@ -321,7 +321,7 @@ pub struct AccountCharacters {
 /// character, and its answer.
 #[derive(Default)]
 struct AccountDesk {
-    answered: Option<(RequestKey, Result<CharacterCard, CreateRefusal>)>,
+    answered: Option<(AttemptKey, Result<CharacterCard, CreateRefusal>)>,
 }
 
 impl AccountCharacters {
@@ -353,18 +353,24 @@ impl AccountCharacters {
     }
 
     /// What `name` comes to, were a character made with it now.
-    pub async fn name_verdict(&self, name: &str) -> Result<NameVerdict, RecordStoreProblem> {
+    pub async fn name_verdict(
+        &self,
+        name: &str,
+    ) -> Result<CharacterNameVerdict, RecordStoreProblem> {
         let cured = match names::screen(&self.content, self.rules(), name) {
             Ok(cured) => cured,
             Err(refusal) => return Ok(refusal.into()),
         };
         let held = self
             .store
-            .one(NameClaim::KIND, &RecordId(cured.as_str().to_owned()))
+            .one(
+                CharacterNameClaim::KIND,
+                &RecordId(cured.as_str().to_owned()),
+            )
             .await?;
         Ok(match held {
-            Some(_) => NameVerdict::Taken,
-            None => NameVerdict::Free,
+            Some(_) => CharacterNameVerdict::Taken,
+            None => CharacterNameVerdict::Free,
         })
     }
 
@@ -415,7 +421,7 @@ impl AccountCharacters {
             return Ok(Err(DeleteRefusal::WrongName));
         }
         let owner = RecordOwner(account.0.clone());
-        let claims = self.store.owned(NameClaim::KIND, &owner).await?;
+        let claims = self.store.owned(CharacterNameClaim::KIND, &owner).await?;
         let mut changes = vec![RecordChange::Remove {
             kind: SavedCharacter::KIND,
             id: RecordId(id.as_str().to_owned()),
@@ -423,10 +429,10 @@ impl AccountCharacters {
         changes.extend(
             claims
                 .iter()
-                .filter_map(|body| store::read::<NameClaim>(body, &self.scope()).ok())
+                .filter_map(|body| store::read::<CharacterNameClaim>(body, &self.scope()).ok())
                 .filter(|claim| claim.character == *id)
                 .map(|claim| RecordChange::Remove {
-                    kind: NameClaim::KIND,
+                    kind: CharacterNameClaim::KIND,
                     id: claim.id(),
                 }),
         );
@@ -534,7 +540,7 @@ impl AccountCharacters {
             character,
             told: Vec::new(),
         };
-        let claim = NameClaim {
+        let claim = CharacterNameClaim {
             name: cured,
             account: account.clone(),
             character: saved.id.clone(),
@@ -548,9 +554,9 @@ impl AccountCharacters {
             ])
             .await?;
         Ok(match written {
-            Written::Whole => Ok(self.card(&saved, None)),
-            Written::Taken(_) => Err(CreateRefusal::Name {
-                verdict: NameVerdict::Taken,
+            RecordsWritten::Whole => Ok(self.card(&saved, None)),
+            RecordsWritten::Taken(_) => Err(CreateRefusal::Name {
+                verdict: CharacterNameVerdict::Taken,
             }),
         })
     }
@@ -622,7 +628,7 @@ impl AccountCharacters {
         }
     }
 
-    fn rules(&self) -> &NameRules {
+    fn rules(&self) -> &CharacterNameRules {
         &self.content.built::<GameSettings>().characters.name
     }
 

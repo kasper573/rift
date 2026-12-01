@@ -3,7 +3,7 @@
 
 use bevy::prelude::*;
 use engine::core::content::{Content, ContentFile, ContentScope, FolderReader, rescoped, table_of};
-use engine::systems::actor::look::Framing;
+use engine::systems::actor::look::LookFraming;
 use engine::systems::actor::model::ModelDef;
 use engine::systems::actor::model_editor::{LookPictures, ModelEditor, ModelEditorCx};
 use engine::systems::actor::part::ModelPartDef;
@@ -224,12 +224,12 @@ fn pictured(file: &str) -> bool {
 /// The pictures the model editors asked for this frame, and those taken.
 #[derive(Default)]
 struct StagePictures {
-    wanted: Vec<(Appearance, Framing)>,
-    taken: Vec<((Appearance, Framing), egui::TextureId)>,
+    wanted: Vec<(Appearance, LookFraming)>,
+    taken: Vec<((Appearance, LookFraming), egui::TextureId)>,
 }
 
 impl LookPictures for StagePictures {
-    fn picture(&mut self, look: &Appearance, framing: Framing) -> Option<egui::TextureId> {
+    fn picture(&mut self, look: &Appearance, framing: LookFraming) -> Option<egui::TextureId> {
         let sitter = (look.clone(), framing);
         if let Some((_, texture)) = self.taken.iter().find(|(of, _)| *of == sitter) {
             return Some(*texture);

@@ -20,7 +20,7 @@ use crate::core::time::{self, UnixMillis};
 use crate::core::units::{Degrees, Meters, MetersPerSec, PlaybackRate, Radians, Seconds};
 use crate::systems::GameSettings;
 use crate::systems::actor::held::{Held, stance_of};
-use crate::systems::actor::look::Framing;
+use crate::systems::actor::look::LookFraming;
 use crate::systems::actor::render::RenderActor;
 use crate::systems::actor::{Action, Actor, ActorModel, Appearance, Motion, Playing, Pose};
 use crate::systems::area::character_select::{self, CharacterPlace, CharacterPlaceIndex};
@@ -32,7 +32,7 @@ use crate::systems::screen::ClientScreen;
 
 /// One of the account's characters as the lineup stands it: its look and what it wears.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Standing {
+pub struct LineupStanding {
     pub place: CharacterPlaceIndex,
     pub appearance: Appearance,
     /// What it wears and holds, in the order it puts it on.
@@ -42,26 +42,26 @@ pub struct Standing {
 /// Where the camera looks: over the whole lineup, or close on one place, framing the body or the
 /// face of whoever stands there.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Aim {
+pub enum LineupAim {
     Overlook,
-    Close(CharacterPlaceIndex, Framing),
+    Close(CharacterPlaceIndex, LookFraming),
 }
 
 /// How the lineup shows this frame: who stands where, which of them has risen to stand idle and how
 /// far it is turned from its place's facing, how each place's glyph shows, and where the camera
 /// looks.
-pub struct Staged<'a> {
-    pub standing: &'a [Standing],
+pub struct StagedLineup<'a> {
+    pub standing: &'a [LineupStanding],
     pub risen: Option<CharacterPlaceIndex>,
     pub turned: Radians,
     pub glyphs: &'a dyn Fn(CharacterPlaceIndex) -> GlyphShow,
-    pub aim: Aim,
+    pub aim: LineupAim,
 }
 
 /// Where a place shows on the screen: the point over the top of whoever stands there, or of a
 /// body standing there for a free place; under their feet; and the box their body fills.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct OnScreen {
+pub struct PlaceOnScreen {
     pub top: Vec2,
     pub feet: Vec2,
     pub body: Rect,
@@ -122,7 +122,7 @@ pub fn camera_target(world: &World) -> Pos<Meters> {
 }
 
 /// Stands the lineup as `staged` has it.
-pub fn stage(world: &mut World, staged: Staged) {
+pub fn stage(world: &mut World, staged: StagedLineup) {
     let content = world.resource::<Content>().clone();
     let places: Vec<CharacterPlace> = character_select::places(&content)
         .into_iter()
@@ -138,7 +138,7 @@ pub fn stage(world: &mut World, staged: Staged) {
 }
 
 /// Where `place` shows on the screen.
-pub fn on_screen(world: &mut World, place: CharacterPlaceIndex) -> Option<OnScreen> {
+pub fn on_screen(world: &mut World, place: CharacterPlaceIndex) -> Option<PlaceOnScreen> {
     let content = world.resource::<Content>().clone();
     let spot = character_select::places(&content)
         .get(place.0 as usize)
@@ -174,7 +174,7 @@ pub fn on_screen(world: &mut World, place: CharacterPlaceIndex) -> Option<OnScre
             )
         }
     };
-    Some(OnScreen {
+    Some(PlaceOnScreen {
         top: Vec2::new(body.center().x, body.min.y),
         feet,
         body,
@@ -203,7 +203,7 @@ pub struct Lineup {
 
 /// A character standing in the lineup, in what it stood in last.
 #[derive(Component)]
-struct StandIn(Standing);
+struct StandIn(LineupStanding);
 
 /// A pose shift a character of the lineup plays, until when.
 #[derive(Component)]
@@ -260,7 +260,7 @@ fn show_glyphs(world: &mut World, show: &dyn Fn(CharacterPlaceIndex) -> GlyphSho
 
 /// Stands each character at its place as staged, in what it wears; takes away whoever no longer
 /// stands there.
-fn cast(world: &mut World, content: &Content, places: &[CharacterPlace], staged: &Staged) {
+fn cast(world: &mut World, content: &Content, places: &[CharacterPlace], staged: &StagedLineup) {
     let Some(mut lineup) = world.remove_resource::<Lineup>() else {
         return;
     };
@@ -331,7 +331,12 @@ fn cast(world: &mut World, content: &Content, places: &[CharacterPlace], staged:
 
 /// Has the character the camera is close on stand up into idle, turned as dragged, and every
 /// other take its place's pose and facing, each playing what takes it from one to the other.
-fn shift_poses(world: &mut World, content: &Content, places: &[CharacterPlace], staged: &Staged) {
+fn shift_poses(
+    world: &mut World,
+    content: &Content,
+    places: &[CharacterPlace],
+    staged: &StagedLineup,
+) {
     let cast: Vec<(CharacterPlaceIndex, Entity)> = world
         .resource::<Lineup>()
         .cast
@@ -421,10 +426,10 @@ fn moment(world: &World) -> UnixMillis {
     time::shown_now(world).unwrap_or_else(|| UnixMillis::from(SystemTime::now()))
 }
 
-fn aim(world: &mut World, content: &Content, places: &[CharacterPlace], aim: Aim) {
+fn aim(world: &mut World, content: &Content, places: &[CharacterPlace], aim: LineupAim) {
     let shot = match aim {
-        Aim::Overlook => overlook_shot(world, content),
-        Aim::Close(index, framing) => {
+        LineupAim::Overlook => overlook_shot(world, content),
+        LineupAim::Close(index, framing) => {
             let Some(place) = places.get(index.0 as usize) else {
                 return;
             };
@@ -460,15 +465,15 @@ fn overlook_shot(world: &World, content: &Content) -> Shot {
 /// The shot close on `place`, for a body `tall` standing there, framed as `framing` asks: from the
 /// side the place's view comes round to, near enough that what it frames fills most of the frame,
 /// and aside so the body stands left of the middle.
-fn close_shot(world: &World, place: &CharacterPlace, tall: Meters, framing: Framing) -> Shot {
+fn close_shot(world: &World, place: &CharacterPlace, tall: Meters, framing: LookFraming) -> Shot {
     let fov = world.resource::<CameraRig>().framing().fov;
     let feet = world_point(place.at, ground_height(world, place.at));
     let round = Degrees(place.facing.0 + place.view.0).radians();
     let toward = facing_rotation(round) * Vec3::Z;
     let right = Vec3::Y.cross(toward).normalize_or_zero();
     let (span, eye, aim) = match framing {
-        Framing::Body => (1.0, CLOSE_EYE, CLOSE_AIM),
-        Framing::Face => (FACE_SPAN, FACE_EYE, FACE_AIM),
+        LookFraming::Body => (1.0, CLOSE_EYE, CLOSE_AIM),
+        LookFraming::Face => (FACE_SPAN, FACE_EYE, FACE_AIM),
     };
     let away = tall.0 * span / (CLOSE_FILL * 2.0 * (fov.radians().0 / 2.0).tan());
     let aside = right * away * CLOSE_ASIDE;

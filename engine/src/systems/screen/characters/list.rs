@@ -10,7 +10,7 @@ use ui::sheet::{self, Sheet};
 use ui::{controls, ink, paint, panel, slip};
 
 use super::creator_window::{self, CreatorKeys};
-use super::lineup::{self, OnScreen};
+use super::lineup::{self, PlaceOnScreen};
 use super::{BOTTOM, Choice, Choosing, MARGIN, Roster, TURN_PER_POINT, now, playable};
 use crate::core::content::Content;
 use crate::core::gui::{self, Band, GuiImage};
@@ -38,7 +38,7 @@ pub(super) fn draw(world: &mut World) {
     }
     let content = world.resource::<Content>().clone();
     let places = lineup::places(&content);
-    let spots: Vec<Option<OnScreen>> = (0..places)
+    let spots: Vec<Option<PlaceOnScreen>> = (0..places)
         .map(|place| lineup::on_screen(world, CharacterPlaceIndex(place)))
         .collect();
     let rows = rows(world, &content, places);
@@ -225,7 +225,7 @@ fn over_lineup(
     ui: &mut egui::Ui,
     choosing: &Choosing,
     content: &Content,
-    spots: &[Option<OnScreen>],
+    spots: &[Option<PlaceOnScreen>],
     rows: &[Row],
     room: Rect,
     drawn: &mut Drawn,

@@ -2,7 +2,7 @@ use engine::core::content::{Content, fields_file};
 use engine::core::math::{Rgb, Rng};
 use engine::systems::actor::appearance::BodySize;
 use engine::systems::actor::look::{
-    self, Framing, LookChoice, LookOption, LookRefusal, Picked, offered_for,
+    self, LookChoice, LookFraming, LookOption, LookPicked, LookRefusal, offered_for,
 };
 use engine::systems::actor::model_editor::{LookPictures, ModelEditor, ModelEditorCx};
 use engine::systems::actor::skeleton::{Colours, LookOptionKey, TintName};
@@ -76,7 +76,7 @@ fn a_look_reads_back_into_choices_and_a_hand_made_one_as_custom() {
         parts: &'static [&'static str],
         colours: &'static [(&'static str, Rgb)],
         option: &'static str,
-        picked: Picked,
+        picked: LookPicked,
     }
     let cases = [
         Case {
@@ -84,42 +84,42 @@ fn a_look_reads_back_into_choices_and_a_hand_made_one_as_custom() {
             parts: &[],
             colours: &[],
             option: "hair",
-            picked: Picked::Choice(0),
+            picked: LookPicked::Choice(0),
         },
         Case {
             case: "a part that is a choice",
             parts: &["short_hair"],
             colours: &[],
             option: "hair",
-            picked: Picked::Choice(3),
+            picked: LookPicked::Choice(3),
         },
         Case {
             case: "two parts over one option match no choice",
             parts: &["long_hair", "bun"],
             colours: &[],
             option: "hair",
-            picked: Picked::Custom,
+            picked: LookPicked::Custom,
         },
         Case {
             case: "a colour that is a swatch",
             parts: &[],
             colours: &[("skin", DARK)],
             option: "skin",
-            picked: Picked::Choice(1),
+            picked: LookPicked::Choice(1),
         },
         Case {
             case: "a colour off the swatches",
             parts: &[],
             colours: &[("skin", RED)],
             option: "skin",
-            picked: Picked::Custom,
+            picked: LookPicked::Custom,
         },
         Case {
             case: "no colour of its own reads the model's",
             parts: &[],
             colours: &[],
             option: "skin",
-            picked: Picked::Choice(0),
+            picked: LookPicked::Choice(0),
         },
     ];
     let content = looks().load();
@@ -159,13 +159,13 @@ fn an_option_frames_the_face_when_it_changes_only_what_a_portrait_shows() {
     let look = Appearance::of(model(&content, "man"));
     let skeleton = look.model.get(&content).skeleton;
     for (key, framing) in [
-        ("hair", Framing::Face),
-        ("beard", Framing::Face),
-        ("skin", Framing::Face),
-        ("body", Framing::Body),
-        ("arms", Framing::Body),
-        ("cloth", Framing::Body),
-        ("size", Framing::Body),
+        ("hair", LookFraming::Face),
+        ("beard", LookFraming::Face),
+        ("skin", LookFraming::Face),
+        ("body", LookFraming::Body),
+        ("arms", LookFraming::Body),
+        ("cloth", LookFraming::Body),
+        ("size", LookFraming::Body),
     ] {
         let option = option(&content, &look, key);
         assert_eq!(look::framing(&content, skeleton, &option), framing, "{key}");
@@ -553,7 +553,7 @@ fn the_model_editor_changes_a_look_choice_by_choice_and_reset_puts_back_the_look
 struct NoPictures;
 
 impl LookPictures for NoPictures {
-    fn picture(&mut self, _: &Appearance, _: Framing) -> Option<egui::TextureId> {
+    fn picture(&mut self, _: &Appearance, _: LookFraming) -> Option<egui::TextureId> {
         None
     }
 }

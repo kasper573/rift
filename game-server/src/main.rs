@@ -35,8 +35,8 @@ use engine::systems::launch::{
     TestCharacterRequest, build_info_line,
 };
 use engine::systems::player::characters::{
-    AccountCharacters, CHARACTER_NAME_ROUTE, CHARACTERS_ROUTE, CharacterId, CreateCharacter,
-    DeleteCharacter, DeleteRefusal, InWorld, NameAsked, OnlineCharacters, SavedAs,
+    AccountCharacters, CHARACTER_NAME_ROUTE, CHARACTERS_ROUTE, CharacterId, CharacterInWorld,
+    CharacterNameAsked, CreateCharacter, DeleteCharacter, DeleteRefusal, OnlineCharacters, SavedAs,
     SessionCharacter, SessionRefusal, SessionRequest,
 };
 use engine::systems::player::snapshot::{
@@ -364,7 +364,7 @@ impl Lobby {
         self.next_client += 1;
         accounts.insert(
             identity.id.clone(),
-            InWorld {
+            CharacterInWorld {
                 client,
                 character: character.clone(),
                 leaves: None,
@@ -1063,7 +1063,7 @@ async fn character_name(State(http): State<Http>, headers: HeaderMap, body: Stri
     if let Err(status) = resolve(&http, &headers) {
         return status.into_response();
     }
-    let asked: NameAsked = match serde_json::from_str(&body) {
+    let asked: CharacterNameAsked = match serde_json::from_str(&body) {
         Ok(asked) => asked,
         Err(error) => return (StatusCode::BAD_REQUEST, error.to_string()).into_response(),
     };
