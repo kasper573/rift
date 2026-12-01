@@ -195,6 +195,7 @@ fn draw(world: &mut World) {
         of: Placed::Crafting,
         size: tray::making_room(&gui, SHEET),
         min: tray::making_room(&gui, SHEET_LEAST),
+        at: None,
     };
     let open = view(world).and(prompt::view(world)).cloned();
     windows::window(

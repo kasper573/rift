@@ -38,7 +38,7 @@ impl Plugin for LookChangeWindowPlugin {
 }
 
 /// The look being tried on in the open window: its turn, the editor and the look made in it,
-/// whether it shows bare, and the answer a look asked for waits on.
+/// whether it shows bare, the answer a look asked for waits on, and where the window starts.
 #[derive(Resource, Default)]
 struct Trying(Option<Tried>);
 
@@ -48,6 +48,7 @@ struct Tried {
     look: Appearance,
     bare: bool,
     asked: Option<AnswerCount>,
+    at: Option<Pos2>,
 }
 
 /// Opens what is tried on as a window opens, and has the player's character wear it while the
@@ -71,6 +72,7 @@ fn try_on(world: &mut World) {
             look: worn,
             bare: false,
             asked: None,
+            at: None,
         });
     }
     let tried = trying.0.as_mut().expect("tried on above");
@@ -107,11 +109,24 @@ fn draw(world: &mut World) {
         of: Placed::LookChange,
         size: SIZE,
         min: LEAST,
+        at: start(world, &gui),
     };
     let title = |_: &LookChangeView| messages::of(&content).look.change_title().to_owned();
     windows::window(world, &gui, opens, view, title, |ui, world, view| {
         show(ui, world, view);
     });
+}
+
+/// Where the window starts: where it keeps the player's character, who wears the look tried on,
+/// in sight. It is worked out once as the window opens, so it never follows the camera.
+fn start(world: &mut World, gui: &egui::Context) -> Option<Pos2> {
+    let at = world.resource::<Trying>().0.as_ref()?.at;
+    if at.is_some() {
+        return at;
+    }
+    let at = windows::spot_in_sight(world, gui, SIZE);
+    world.resource_mut::<Trying>().0.as_mut()?.at = Some(at);
+    Some(at)
 }
 
 fn show(ui: &mut egui::Ui, world: &mut World, view: &LookChangeView) {
