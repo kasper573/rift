@@ -1,0 +1,43 @@
+{
+  "engine_build": "30f4040c",
+  "game_revision": null,
+  "machine": {
+    "os": "Linux (Ubuntu 26.04)",
+    "cpu": "AMD Ryzen 9 5950X 16-Core Processor",
+    "cores": 32,
+    "memory_gb": 30.243961334228516
+  },
+  "load_average": 8.54,
+  "server": {
+    "areas": 100,
+    "players": 2500,
+    "npcs": 5400,
+    "roles": [
+      {
+        "role": "fighters",
+        "players": 1000
+      },
+      {
+        "role": "walkers",
+        "players": 1000
+      },
+      {
+        "role": "talkers",
+        "players": 500
+      }
+    ],
+    "tick": {
+      "mean": 5.923267,
+      "p50": 5.595858,
+      "p99": 9.826049,
+      "max": 9.993203
+    },
+    "simulation": 3.4858234,
+    "replication": 2.4374435,
+    "runs": 1,
+    "spread": 0.0
+  },
+  "screen": null,
+  "scenarios": [],
+  "overall": "passed"
+}

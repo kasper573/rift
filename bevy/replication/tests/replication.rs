@@ -6,9 +6,10 @@ use bevy_ecs::message::Messages;
 use bevy_ecs::prelude::*;
 use bevy_platform::collections::HashMap;
 use bevy_replication::{
-    AppMessageExt, AppReplicationExt, ClientLink, ClientMessageRefusal, ClientReplicationPlugin,
-    FromClient, Interest, Remote, Replicated, ReplicationInterest, ServerEntities, ServerLink,
-    ServerReplicationPlugin, ToClient, client_message_schema, write_client_message,
+    AppMessageExt, AppReplicationExt, ClientAllowance, ClientLink, ClientMessageRefusal,
+    ClientReplicationPlugin, FromClient, Interest, Remote, Replicated, ReplicationInterest,
+    ServerEntities, ServerLink, ServerReplicationPlugin, ToClient, client_message_schema,
+    write_client_message,
 };
 use schemars::{JsonSchema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
@@ -338,6 +339,33 @@ fn a_client_speaking_outside_the_protocol_is_marked() {
     };
     assert!(!marked(&net, honest));
     assert!(marked(&net, rogue));
+}
+
+#[test]
+fn a_client_sending_more_than_its_allowance_is_marked() {
+    let mut net = Net::new();
+    net.server.insert_resource(ClientAllowance {
+        messages_per_second: 10.0,
+        bytes_per_second: 1024.0 * 1024.0,
+        burst_seconds: 1.0,
+    });
+    let (honest, flooding) = (net.connect(), net.connect());
+    for (client, sends) in [(honest, 5), (flooding, 50)] {
+        for _ in 0..sends {
+            net.clients[client]
+                .world_mut()
+                .write_message(Pick(Entity::PLACEHOLDER));
+        }
+    }
+    net.step();
+    let marked = |client: usize| {
+        net.server
+            .world()
+            .get::<ClientLink>(net.links[client])
+            .unwrap()
+            .misbehaved()
+    };
+    assert_eq!((marked(honest), marked(flooding)), (false, true));
 }
 
 #[derive(Component, Serialize, Deserialize, Clone, Debug, PartialEq)]

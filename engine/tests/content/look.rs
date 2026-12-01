@@ -211,6 +211,13 @@ fn a_players_look_holds_only_what_the_options_offer() {
             refused: Some(Some("size")),
         },
         Case {
+            case: "a size that is no number, which a client can send",
+            parts: &[],
+            colours: &[],
+            size: f32::NAN,
+            refused: Some(Some("size")),
+        },
+        Case {
             case: "a part no option offers",
             parts: &["cloak"],
             colours: &[],

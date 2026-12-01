@@ -328,7 +328,7 @@ pub fn check(content: &Content, look: &Appearance) -> Result<(), LookRefusal> {
                 }
             }
             LookOption::Size { least, most, .. } => {
-                if look.size < *least || look.size > *most {
+                if !(*least..=*most).contains(&look.size) {
                     return Err(refused(option));
                 }
             }

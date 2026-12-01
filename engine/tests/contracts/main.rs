@@ -22,6 +22,7 @@ mod effects;
 mod equipment;
 mod exchange;
 mod feet;
+mod forged;
 mod friends;
 mod gathering;
 mod gestures;

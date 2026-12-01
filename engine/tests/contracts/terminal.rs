@@ -14,6 +14,7 @@ use engine::systems::input::map::InputMap;
 use engine::systems::player::{self, AreaDrawn};
 use engine::systems::terminal::draft::ChatDraft;
 use engine::systems::terminal::history::{InField, SentLines};
+use engine::systems::visibility::Concealed;
 use engine::systems::{chat, command, movement, region};
 use serde_json::{Value, json};
 use testkit::{Game, Map, Sim, path};
@@ -186,7 +187,8 @@ fn a_global_player_is_handed_only_to_what_reaches_a_player_anywhere() {
 }
 
 #[test]
-fn what_is_said_aloud_reaches_every_terminal_with_who_said_it_and_whether_they_typed_it() {
+fn what_is_said_aloud_reaches_a_terminal_with_who_said_it_and_a_scripts_words_only_within_earshot()
+{
     let crier =
         json!([{ "type": "resident", "npc": "crier.npc.json", "at": { "x": 3.0, "y": 2.0 } }]);
     let content = Game::new()
@@ -203,7 +205,7 @@ fn what_is_said_aloud_reaches_every_terminal_with_who_said_it_and_whether_they_t
             "npc",
             json!({
                 "heard": { "type": "on", "event": "heard", "words": ["ahoy"], "within": 4.0, "next": "answer" },
-                "answer": { "type": "say", "text": ["Ahoy yourself."] },
+                "answer": { "type": "say", "text": ["Ahoy yourself."], "within": 2.0 },
             }),
         )
         .load();
@@ -213,20 +215,24 @@ fn what_is_said_aloud_reaches_every_terminal_with_who_said_it_and_whether_they_t
     region::hold_whole(&mut sim.world);
     sim.join(1);
     sim.join(2);
+    let away = sim.join(3);
+    movement::relocate(&mut sim.world, away, engine::core::math::Pos::new(5.5, 5.5));
     sim.run(0.5);
-    let listener = sim.conn(2);
-    let mut heard = Vec::new();
+    let (listener, far) = (sim.conn(2), sim.conn(3));
+    let (mut heard, mut heard_far) = (Vec::new(), Vec::new());
     let mut cursor = MessageCursor::<ToClient<TerminalLine>>::default();
 
     send(&mut sim, 1, "Ahoy there!");
     for _ in 0..10 {
         sim.tick();
-        heard.extend(
-            sim.read(&mut cursor)
-                .into_iter()
-                .filter(|sent| sent.client == listener)
-                .map(|sent| (sent.message.text, sent.message.kind)),
-        );
+        for sent in sim.read(&mut cursor) {
+            let line = (sent.message.text, sent.message.kind);
+            if sent.client == listener {
+                heard.push(line);
+            } else if sent.client == far {
+                heard_far.push(line);
+            }
+        }
     }
 
     let said = |text: &str, name: &str, typist| {
@@ -243,6 +249,11 @@ fn what_is_said_aloud_reaches_every_terminal_with_who_said_it_and_whether_they_t
             said("Ahoy yourself.", "crier", None),
         ],
         "a line names its speaker apart from its words, and only a player's names who typed it"
+    );
+    assert_eq!(
+        heard_far,
+        vec![said("Ahoy there!", "player 1", Some(1))],
+        "a script's words carry only as far as it says them"
     );
 }
 
@@ -387,6 +398,12 @@ fn a_command_being_typed_goes_on_by_name_and_then_by_what_the_input_at_hand_take
         ),
         (Vec::new(), vec!["player 3".to_owned()]),
         "a local player only to those of this area"
+    );
+    sim.world.entity_mut(far).insert(Concealed);
+    assert_eq!(
+        offered(&mut sim, 1, "/visit 3"),
+        [""; 0],
+        "nor to one the caller doesn't see, who stays hidden from them by name and distance"
     );
     assert_eq!(offered(&mut sim, 1, "/warp ca"), ["camp"]);
     assert_eq!(

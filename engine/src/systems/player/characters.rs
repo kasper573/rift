@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use bevy_ecs::prelude::*;
 use schemars::JsonSchema;
@@ -19,7 +20,7 @@ use crate::core::store::{
 };
 use crate::core::time::UnixMillis;
 use crate::systems::GameSettings;
-use crate::systems::account::AccountId;
+use crate::systems::account::{AccountId, AccountIdentity};
 use crate::systems::actor::Appearance;
 use crate::systems::actor::look::{self, LookRefusal};
 use crate::systems::actor::model::ActorModel;
@@ -261,6 +262,63 @@ pub enum SessionCharacter {
     Read(Box<LoadedCharacter>),
 }
 
+/// The number a game server hands a sign-in with its connect token, by which the connection that
+/// token opens is told whom it is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SessionTicket(pub u64);
+
+/// A sign-in handed its connect token, whose connection hasn't come yet: who it is, and what it
+/// was found to play when it asked.
+pub struct PendingSession {
+    pub identity: AccountIdentity,
+    pub found: SessionCharacter,
+    minted: Instant,
+}
+
+/// The sign-ins waiting for their connection, each for as long as its token lasts and at most one
+/// for each account, to be asked from any thread.
+#[derive(Clone)]
+pub struct PendingSessions {
+    held: Arc<Mutex<HashMap<SessionTicket, PendingSession>>>,
+    lasts: Duration,
+}
+
+impl PendingSessions {
+    /// Sign-ins whose tokens last `lasts`.
+    pub fn new(lasts: Duration) -> PendingSessions {
+        PendingSessions {
+            held: Arc::default(),
+            lasts,
+        }
+    }
+
+    /// Holds the sign-in of `identity`, found to play `found`, for the connection `ticket` opens,
+    /// in place of the one its account waited with.
+    pub fn put(&self, ticket: SessionTicket, identity: AccountIdentity, found: SessionCharacter) {
+        let mut held = self.held.lock().expect("pending sessions lock");
+        let now = Instant::now();
+        held.retain(|_, pending| {
+            now.duration_since(pending.minted) < self.lasts && pending.identity.id != identity.id
+        });
+        held.insert(
+            ticket,
+            PendingSession {
+                identity,
+                found,
+                minted: now,
+            },
+        );
+    }
+
+    /// The sign-in the connection `ticket` opens is for, which it no longer waits for.
+    pub fn take(&self, ticket: SessionTicket) -> Option<PendingSession> {
+        self.held
+            .lock()
+            .expect("pending sessions lock")
+            .remove(&ticket)
+    }
+}
+
 /// The account's character in a world, its player there or gone: the client that plays it, which
 /// saved character it is, and when it leaves once its player is gone.
 #[derive(Clone, Debug, PartialEq)]
@@ -315,21 +373,26 @@ pub struct AccountCharacters {
     departed: DepartedCharacters,
     pub online: OnlineCharacters,
     accounts: Arc<Mutex<HashMap<AccountId, Arc<tokio::sync::Mutex<AccountDesk>>>>>,
+    joins_within: Duration,
 }
 
 /// What the server keeps of one account between its requests: the last request to make a
-/// character, and its answer.
+/// character, and its answer, and the saved character it last let a client in to play, and when.
 #[derive(Default)]
 struct AccountDesk {
     answered: Option<(AttemptKey, Result<CharacterCard, CreateRefusal>)>,
+    let_in: Option<(CharacterId, Instant)>,
 }
 
 impl AccountCharacters {
+    /// The characters kept in `store`. A saved character a client is let in to play is held
+    /// `joins_within`, the time its client has to join, and can't be deleted until then.
     pub fn new(
         content: Content,
         store: RecordStore,
         departed: DepartedCharacters,
         online: OnlineCharacters,
+        joins_within: Duration,
     ) -> AccountCharacters {
         AccountCharacters {
             content,
@@ -337,6 +400,7 @@ impl AccountCharacters {
             departed,
             online,
             accounts: Arc::default(),
+            joins_within,
         }
     }
 
@@ -401,7 +465,7 @@ impl AccountCharacters {
         id: &CharacterId,
         asked: &DeleteCharacter,
     ) -> Result<Result<(), DeleteRefusal>, RecordStoreProblem> {
-        let _desk = self.desk(account).await;
+        let desk = self.desk(account).await;
         let Some(card) = self
             .cards(account)
             .await?
@@ -414,7 +478,11 @@ impl AccountCharacters {
             .online
             .of(account)
             .is_some_and(|online| online.character.as_ref() == Some(id));
-        if in_world || self.departed.of(id).is_some() {
+        let joining = desk
+            .let_in
+            .as_ref()
+            .is_some_and(|(let_in, at)| let_in == id && at.elapsed() < self.joins_within);
+        if in_world || joining || self.departed.of(id).is_some() {
             return Ok(Err(DeleteRefusal::InWorld));
         }
         if !names::typed_again(&asked.typed_name, &card.name) {
@@ -448,7 +516,7 @@ impl AccountCharacters {
         named: Option<&CharacterId>,
         staged: bool,
     ) -> Result<Result<SessionCharacter, SessionRefusal>, RecordStoreProblem> {
-        let _desk = self.desk(account).await;
+        let mut desk = self.desk(account).await;
         if staged {
             return Ok(Ok(SessionCharacter::InPlay));
         }
@@ -470,6 +538,7 @@ impl AccountCharacters {
                 return Ok(Err(SessionRefusal::Unknown));
             }
             let loaded = load::unchanged(&self.content, &saved);
+            desk.let_in = Some((id.clone(), Instant::now()));
             return Ok(Ok(SessionCharacter::Read(Box::new(loaded))));
         }
         let body = self
@@ -483,6 +552,7 @@ impl AccountCharacters {
         if loaded.saved.account != *account {
             return Ok(Err(SessionRefusal::Unknown));
         }
+        desk.let_in = Some((id.clone(), Instant::now()));
         Ok(Ok(SessionCharacter::Read(Box::new(loaded))))
     }
 

@@ -296,11 +296,15 @@ fn cookie(name: &'static str, value: &str) -> Cookie<'static> {
         .build()
 }
 
+/// Where a sign-in returns to: `raw` when it is a page of the site, read as a browser reads it,
+/// which drops tabs and line breaks and takes a backslash for a slash, or else the landing page.
 fn sanitize_return(raw: Option<&str>) -> String {
-    match raw {
-        Some(path) if path.starts_with('/') && !path.starts_with("//") && !path.contains('\\') => {
-            path.to_owned()
-        }
-        _ => "/".to_owned(),
-    }
+    let site = openidconnect::url::Url::parse("https://site.invalid/").expect("a well-formed URL");
+    raw.filter(|path| path.starts_with('/'))
+        .and_then(|path| site.join(path).ok())
+        .filter(|joined| joined.origin() == site.origin())
+        .map_or_else(
+            || "/".to_owned(),
+            |joined| joined[openidconnect::url::Position::BeforePath..].to_owned(),
+        )
 }

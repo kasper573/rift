@@ -78,6 +78,16 @@ fn a_player_starts_a_copy_at_an_entrance_panel_alone_or_with_a_party() {
         (true, 2),
         "so is an offer that holds more than the area takes"
     );
+    host.choose_with(
+        4,
+        EntranceAnswer::GoAlone,
+        vec![host.planks(u32::MAX), host.planks(3)],
+    );
+    assert_eq!(
+        (host.run_of(4).is_none(), host.count(4, "plank")),
+        (true, 2),
+        "so is one whose counts add up past the largest count, which a client can send"
+    );
     host.carry(4, &[host.planks(1)]);
     host.choose(4, EntranceAnswer::GoAlone);
     assert_eq!(

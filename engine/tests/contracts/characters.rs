@@ -1,6 +1,6 @@
 use engine::core::store::{RecordStore, RecordStoreAddress};
 use engine::core::time::UnixMillis;
-use engine::systems::account::AccountId;
+use engine::systems::account::{AccountId, AccountIdentity};
 use engine::systems::actor::appearance::BodySize;
 use engine::systems::actor::look::LookRefusal;
 use engine::systems::actor::skeleton::LookOptionKey;
@@ -10,7 +10,7 @@ use engine::systems::player::ClientId;
 use engine::systems::player::characters::{
     AccountCharacters, AttemptKey, CharacterCard, CharacterInWorld, CharacterNameVerdict,
     CreateCharacter, CreateRefusal, DeleteCharacter, DeleteRefusal, OnlineCharacters,
-    SessionCharacter, SessionRefusal,
+    PendingSessions, SessionCharacter, SessionRefusal, SessionTicket,
 };
 use engine::systems::save::DepartedCharacters;
 use serde_json::json;
@@ -180,6 +180,12 @@ fn a_character_in_a_world_keeps_its_account_from_playing_another_and_from_deleti
             read.expect("the store answers"),
             Ok(SessionCharacter::Read(_))
         ));
+        let deleted = characters.delete(&nell, &fenn, &typed("Fenn")).await;
+        assert_eq!(
+            deleted.expect("the store answers"),
+            Err(DeleteRefusal::InWorld),
+            "a character let in to play can't be deleted while its client may still join"
+        );
         let others = characters.session(&otto, Some(&fenn), false).await;
         assert!(matches!(
             others.expect("the store answers"),
@@ -198,7 +204,32 @@ fn a_character_in_a_world_keeps_its_account_from_playing_another_and_from_deleti
     });
 }
 
+#[test]
+fn an_account_waits_with_one_sign_in_at_a_time_however_many_it_asks_for() {
+    let sessions = PendingSessions::new(JOINS_WITHIN);
+    let (nell, otto) = (identity("nell"), identity("otto"));
+    for ticket in 1..=3 {
+        sessions.put(
+            SessionTicket(ticket),
+            nell.clone(),
+            SessionCharacter::InPlay,
+        );
+    }
+    sessions.put(SessionTicket(4), otto.clone(), SessionCharacter::InPlay);
+    let joins = |ticket| {
+        sessions
+            .take(SessionTicket(ticket))
+            .map(|pending| pending.identity.id.0)
+    };
+    assert_eq!(
+        (1..=4).map(joins).collect::<Vec<_>>(),
+        [None, None, Some("nell".to_owned()), Some("otto".to_owned())],
+        "a sign-in takes the place of the one its account waited with, so no client holds the server's memory with sign-ins it never joins"
+    );
+}
+
 const NOW: UnixMillis = UnixMillis(1_000_000_000);
+const JOINS_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The characters of a game whose scene has three places and whose hero's skeleton offers its
 /// bodies and a size, kept in a store of their own.
@@ -223,6 +254,7 @@ impl Desk {
             store,
             DepartedCharacters::default(),
             OnlineCharacters::default(),
+            JOINS_WITHIN,
         );
         Desk {
             runtime,
@@ -281,6 +313,14 @@ fn game() -> Game {
 
 fn account(name: &str) -> AccountId {
     AccountId(name.to_owned())
+}
+
+fn identity(name: &str) -> AccountIdentity {
+    AccountIdentity {
+        id: account(name),
+        name: name.to_owned(),
+        roles: Vec::new(),
+    }
 }
 
 fn name(verdict: CharacterNameVerdict) -> CreateRefusal {

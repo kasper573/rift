@@ -347,6 +347,7 @@ fn every_capability() -> Vec<Value> {
         json!({ "type": "face", "toward": { "type": "subject" } }),
         json!({ "type": "animate", "action": "attack", "wait": "apex" }),
         json!({ "type": "use_skill", "skill": "strike.skill.json", "at": { "type": "subject" } }),
+        json!({ "type": "ask_skill_reset" }),
         json!({ "type": "reset_skills" }),
         json!({ "type": "vfx", "vfx": "fixtures/vfx/healed.vfx.json" }),
         json!({ "type": "set_attitude", "attitude": "hostile" }),

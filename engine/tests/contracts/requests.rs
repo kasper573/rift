@@ -202,6 +202,18 @@ fn every_request_passes_one_gate() {
         "Hale is not here",
         "the player asked is away from their character, and an invitation needs them at it",
     );
+    server.village.forget_notified();
+    server.ask(3, SocialRequestKind::PartyInvitation, "Hale");
+    server.step();
+    assert_eq!(
+        (
+            server.village.errors(3),
+            server.told(3),
+            server.cards(3).len()
+        ),
+        (vec![], vec!["Invite sent to Hale".to_owned()], 1),
+        "only a friend learns that; to anyone else it goes as if they were here, so no stranger finds out who plays"
+    );
     server.later(31.0);
     refused(&mut server, "Hale is not here", "the player asked is gone");
     server.village.forget_notified();

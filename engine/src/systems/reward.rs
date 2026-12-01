@@ -12,7 +12,7 @@ use crate::systems::account::AccountId;
 use crate::systems::class;
 use crate::systems::combat::{self, Died};
 use crate::systems::item::deliver::{self, Delivered, DeliveryReason};
-use crate::systems::item::{DropRow, ItemId, ItemStack, scatter_drop};
+use crate::systems::item::{DropRow, ItemId, ItemStack, merged, scatter_drop};
 use crate::systems::npc::Npc;
 use crate::systems::party;
 use crate::systems::player::ClientId;
@@ -62,14 +62,15 @@ pub enum Where {
 impl Reward {
     /// What the reward comes to for one player this time.
     pub fn roll(&self, rng: &mut Rng) -> Rolled {
-        let mut items: Vec<ItemStack> = Vec::new();
-        for stack in self.items.iter().filter_map(|row| row.rolled(rng)) {
-            match items.iter_mut().find(|held| held.item == stack.item) {
-                Some(held) => held.count += stack.count,
-                None => items.push(stack),
-            }
+        let rolled: Vec<ItemStack> = self
+            .items
+            .iter()
+            .filter_map(|row| row.rolled(rng))
+            .collect();
+        Rolled {
+            xp: self.xp,
+            items: merged(&rolled),
         }
-        Rolled { xp: self.xp, items }
     }
 }
 

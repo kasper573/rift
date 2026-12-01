@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::{Learned, SkillMessages};
 use crate::core::content::{Content, SchemaMark};
 use crate::core::script::{
-    ACCEPTED, Answer, Arrow, Compiler, DECLINED, EffectDef, EffectStep, ScriptFault,
+    ACCEPTED, Answer, Arrow, Compiler, DECLINED, DONE, EffectDef, EffectStep, ScriptFault,
 };
 use crate::core::script::{EffectCall, Expr, FlowKey, Instances};
 use crate::systems::aim as effects;
@@ -22,11 +22,12 @@ use crate::systems::player::RequestNeeds;
 use crate::systems::player::{self, player_requests};
 use crate::systems::stat;
 
-/// Asks the player before forgetting every learned rank and returning the points. The answer
-/// picks the output, so whatever the reset costs is wired after it by the script.
+/// Asks the player whether to forget every learned rank and get the points back, and changes
+/// nothing: the answer picks the output, so a script charges what the reset costs before it
+/// reaches `reset_skills`, and whoever no longer pays gets no reset.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[schemars(transform = SchemaMark::System.with("skill"))]
-pub struct ResetSkills {
+pub struct AskSkillReset {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
     pub who: Option<Expr>,
@@ -35,6 +36,18 @@ pub struct ResetSkills {
     #[schemars(transform = SchemaMark::Fails.with(true))]
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub declined: Arrow,
+}
+
+/// Forgets every learned rank of the player; the points come back as their class level grants
+/// them.
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[schemars(transform = SchemaMark::System.with("skill"))]
+pub struct ResetSkills {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("default" = {"type": "subject"}))]
+    pub who: Option<Expr>,
+    #[serde(default, skip_serializing_if = "Arrow::is_none")]
+    pub done: Arrow,
 }
 
 /// The question put to the player, replicated to them alone while it waits.
@@ -53,7 +66,7 @@ pub struct ResetAnswerRequest {
 #[derive(Resource, Default)]
 pub struct PendingResets(HashMap<Entity, FlowKey>);
 
-impl EffectDef for ResetSkills {
+impl EffectDef for AskSkillReset {
     fn needs_subject(&self) -> bool {
         self.who.is_none()
     }
@@ -78,6 +91,22 @@ impl EffectDef for ResetSkills {
             EffectStep::Pause
         }))
     }
+}
+
+impl EffectDef for ResetSkills {
+    fn needs_subject(&self) -> bool {
+        self.who.is_none()
+    }
+    crate::outputs!(DONE => done);
+    fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
+        let who = effects::aim(cx, &self.who)?;
+        Ok(Box::new(move |world, _, cx| {
+            if let Some(player) = effects::aimed_character(world, cx, &who) {
+                reset(world, player);
+            }
+            EffectStep::Done
+        }))
+    }
     fn reach(&self, _cx: &Compiler) -> Vec<Reach> {
         vec![Reach::new(ResetsSkills)]
     }
@@ -92,12 +121,11 @@ pub fn answers(world: &mut World) {
                 return Ok(());
             };
             world.entity_mut(player).remove::<ResetPrompt>();
-            if request.accepted {
-                reset(world, player);
-                answer(world, flow, ACCEPTED);
-            } else {
-                answer(world, flow, DECLINED);
-            }
+            answer(
+                world,
+                flow,
+                if request.accepted { ACCEPTED } else { DECLINED },
+            );
             Ok(())
         },
     );
@@ -171,5 +199,7 @@ pub struct ResetsSkills;
 impl ReachDef for ResetsSkills {}
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
-    vocabulary.effect::<ResetSkills>("reset_skills");
+    vocabulary
+        .effect::<AskSkillReset>("ask_skill_reset")
+        .effect::<ResetSkills>("reset_skills");
 }

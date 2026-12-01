@@ -33,6 +33,7 @@ use crate::systems::area::{AreaId, AreaModule, AreaTag, PropId};
 use crate::systems::equipment::{self, EquipmentPlace};
 use crate::systems::item::{
     DropRow, ExchangeRefusal, Inventory, ItemDef, ItemId, ItemStack, ToolTypeDef, ToolTypeId,
+    merged,
 };
 use crate::systems::messages::{self, messages};
 use crate::systems::mount;
@@ -207,16 +208,15 @@ impl ResourceDef {
         let whole = efficiency.0.max(0.0) / 100.0;
         let again = Percent(whole.fract() * 100.0).rolled(rng);
         let rolls = 1 + whole.floor() as u32 + u32::from(again);
-        let mut dropped: Vec<ItemStack> = Vec::new();
-        for _ in 0..rolls {
-            for stack in self.drops.iter().filter_map(|drop| drop.rolled(rng)) {
-                match dropped.iter_mut().find(|held| held.item == stack.item) {
-                    Some(held) => held.count += stack.count,
-                    None => dropped.push(stack),
-                }
-            }
-        }
-        dropped
+        let dropped: Vec<ItemStack> = (0..rolls)
+            .flat_map(|_| {
+                self.drops
+                    .iter()
+                    .filter_map(|drop| drop.rolled(rng))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        merged(&dropped)
     }
 }
 

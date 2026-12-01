@@ -19,6 +19,12 @@
 - A key is shown only where pressing it works. A hotkey indicator (a key cap, a hint that names the input that does something) is on screen only while that input, pressed right then, does what the hint says: never on a thing that can't be acted on where it shows, in a view whose inputs another view has taken over, or for a binding that another binding answers first.
 - The engine ships no player-facing words. Everything a player reads or hears from the engine (labels, buttons, headings, hints, refusals, notifications, what a screen reader names) is a message of the game's catalog, `fixtures/game.messages.json`, in ICU MessageFormat, declared in its system's section with the `messages!` macro, which states every argument a message takes and its kind; the loader refuses a message that uses any other. A sentence is always one message with named arguments, never composed in code: no joining messages or a message and literal text, no word order, plurals, articles or casing decided in code, and numbers the player reads are arguments of a message so the locale formats them. Only layout stays in code (a separator between independent things side by side). Logs, panics and what the loader tells a designer stay English.
 
+## Security
+
+Security by obscurity or trusting the client is never allowed. All server features must assume malicious clients exist and will attempt to abuse every vulnerability. The server should be designed in such a way that a malicious client even with perfect knowledge of the entire system is unable to abuse the system. This not only concerns general infrastructure security, but also gameplay security (ie. restricting clients access to resources and features only they should have access to).
+
+Every security concern, whether raised or discovered, is tested: a test that tries the abuse. When the test shows the abuse working, that approves the fix, and the fix then makes the test pass. A fix is never written ahead of its test, which keeps out speculative, bloated safeguards. A concern goes unfixed only when a test tries it and the abuse doesn't work.
+
 ## Code style
 
 - Prioritize simplicity, stability (extensible, not brittle), readability — then performance.

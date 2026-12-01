@@ -36,8 +36,8 @@ use engine::systems::launch::{
 };
 use engine::systems::player::characters::{
     AccountCharacters, CHARACTER_NAME_ROUTE, CHARACTERS_ROUTE, CharacterId, CharacterInWorld,
-    CharacterNameAsked, CreateCharacter, DeleteCharacter, DeleteRefusal, OnlineCharacters, SavedAs,
-    SessionCharacter, SessionRefusal, SessionRequest,
+    CharacterNameAsked, CreateCharacter, DeleteCharacter, DeleteRefusal, OnlineCharacters,
+    PendingSessions, SavedAs, SessionCharacter, SessionRefusal, SessionRequest, SessionTicket,
 };
 use engine::systems::player::snapshot::{
     self, CharacterSnapshot, CharacterStart, JoinAs, JoinOrigin,
@@ -128,7 +128,7 @@ fn main() {
     };
 
     let metrics = service::recorder();
-    let sessions = Sessions::default();
+    let sessions = PendingSessions::new(TOKEN_LIFETIME);
     let online = OnlineCharacters::default();
     let (stage_sender, stages) = channel();
     let (transport, minter) = UdpTransport::bind(udp_bind, config.public_ip, config.max_clients);
@@ -152,6 +152,7 @@ fn main() {
             store,
             above.checkpoints.memory(),
             online.clone(),
+            TOKEN_LIFETIME,
         ),
         game: service::GameInfo {
             name: settings.name.clone(),
@@ -432,7 +433,7 @@ fn simulate(
     mut worlds: AreaWorlds,
     mut above: AboveWorlds,
     mut transport: UdpTransport,
-    sessions: Sessions,
+    sessions: PendingSessions,
     mut lobby: Lobby,
     stages: Receiver<StageAsked>,
     reset: UtcHour,
@@ -458,7 +459,7 @@ fn simulate(
             match event {
                 ServerEvent::ClientConnected { client_id } => {
                     counter!("rift_client_connections_opened_total").increment(1);
-                    let Some(session) = sessions.take(client_id) else {
+                    let Some(session) = sessions.take(SessionTicket(client_id)) else {
                         transport.disconnect(client_id);
                         continue;
                     };
@@ -812,37 +813,6 @@ fn move_client(
     }
 }
 
-#[derive(Resource, Clone, Default)]
-struct Sessions(Arc<Mutex<HashMap<u64, Pending>>>);
-
-/// A sign-in that was handed its connect token: who it is, what it was found to play when it
-/// asked, and when the token was minted.
-struct Pending {
-    identity: AccountIdentity,
-    found: SessionCharacter,
-    minted: Instant,
-}
-
-impl Sessions {
-    fn put(&self, client_id: u64, identity: AccountIdentity, found: SessionCharacter) {
-        let mut map = self.0.lock().expect("sessions lock");
-        let now = Instant::now();
-        map.retain(|_, pending| now.duration_since(pending.minted) < TOKEN_LIFETIME);
-        map.insert(
-            client_id,
-            Pending {
-                identity,
-                found,
-                minted: now,
-            },
-        );
-    }
-
-    fn take(&self, client_id: u64) -> Option<Pending> {
-        self.0.lock().expect("sessions lock").remove(&client_id)
-    }
-}
-
 /// The saved character a connection joins as, and what the game changing did to it.
 fn saved_character(loaded: LoadedCharacter) -> (JoinAs, Vec<GameChange>) {
     let saved = loaded.saved;
@@ -892,7 +862,7 @@ enum Auth {
 
 #[derive(Clone)]
 struct Http {
-    sessions: Sessions,
+    sessions: PendingSessions,
     minter: TokenMinter,
     auth: Auth,
     test_characters: Option<TestCharacters>,
@@ -1018,7 +988,7 @@ async fn session(State(http): State<Http>, headers: HeaderMap, body: String) -> 
     };
 
     let client_id = getrandom::u64().expect("os entropy for a client id");
-    http.sessions.put(client_id, identity, found);
+    http.sessions.put(SessionTicket(client_id), identity, found);
     (
         [
             (header::CONTENT_TYPE, "text/plain"),

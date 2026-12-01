@@ -63,6 +63,12 @@ fn a_name_is_screened_as_it_reads_however_its_letters_disguise_it() {
         screened("Bartholomewthegreat"),
         Err(CharacterNameRefusal::TooLong { max: 16 })
     );
+    let padded = format!("Ann{}", "\u{345}".repeat(100_000));
+    assert_eq!(
+        screened(&padded),
+        Err(CharacterNameRefusal::TooLong { max: 16 }),
+        "a few letters carrying marks without end, which a client can send to claim a name of any size"
+    );
     let claim = |name: &str| names::screen(&content, rules, name).expect("a name");
     assert_eq!(claim("Wynn"), claim("wynn"), "case claims one name");
     assert_eq!(

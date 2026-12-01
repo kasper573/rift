@@ -113,6 +113,13 @@ pub fn screen(
     name: &str,
 ) -> Result<CuredName, CharacterNameRefusal> {
     let name = trimmed(name);
+    if name
+        .chars()
+        .nth(rules.max as usize * MOST_CHARS_PER_LETTER)
+        .is_some()
+    {
+        return Err(CharacterNameRefusal::TooLong { max: rules.max });
+    }
     let letters = name.graphemes(true).count() as u32;
     if letters < rules.min {
         return Err(CharacterNameRefusal::TooShort { min: rules.min });
@@ -163,3 +170,7 @@ fn reserved(content: &Content) -> impl Iterator<Item = &str> {
 }
 
 const SEPARATORS: [char; 4] = [' ', '\'', '\u{2019}', '-'];
+
+/// The most characters one letter of a name is written with: a base and the marks over or under
+/// it. A name of more is refused before it is read at all, as a client can send one of any size.
+const MOST_CHARS_PER_LETTER: usize = 4;

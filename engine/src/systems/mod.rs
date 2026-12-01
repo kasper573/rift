@@ -468,6 +468,8 @@ pub fn server_app(
     app.add_plugins(ServerReplicationPlugin {
         sending: Sending::ByHost,
     });
+    app.insert_resource(client_decode_scope(content));
+    app.insert_resource(CLIENT_ALLOWANCE);
     protocol(&mut app);
     app.insert_resource(visibility::interest());
     area_state(app.world_mut(), content);
@@ -1440,4 +1442,22 @@ fn install_vocabulary() {
 pub fn spawn_scripts(world: &mut World) {
     crate::core::script::spawn_world_owners(world);
     area::script::spawn_area(world);
+}
+
+/// How much one client may send: far more than a player sends, who asks to walk at most once a
+/// frame while holding the pointer down, yet little enough that what a flood asks of the server
+/// stays bounded.
+const CLIENT_ALLOWANCE: bevy_replication::ClientAllowance = bevy_replication::ClientAllowance {
+    messages_per_second: 600.0,
+    bytes_per_second: 256.0 * 1024.0,
+    burst_seconds: 5.0,
+};
+
+/// What a server decodes its clients' messages in: the game's content, so a message naming a file
+/// the game lacks is refused as unreadable, never handed to the game.
+pub fn client_decode_scope(content: &Content) -> bevy_replication::ClientDecodeScope {
+    let scope = crate::core::content::ContentScope::of(content);
+    bevy_replication::ClientDecodeScope(Box::new(move |_| {
+        Box::new(crate::core::content::enter_content(scope.clone()))
+    }))
 }
