@@ -154,9 +154,15 @@ impl Creator {
         }
     }
 
+    /// Opens `step`, its field taking the keyboard when it is the name's.
+    pub fn open(&mut self, step: CreatorStep) {
+        self.focus_name = step == CreatorStep::Name;
+        self.step = step;
+    }
+
     /// Takes up what the player made before, as the draft has it.
     pub fn carry_on(&mut self, draft: Draft) {
-        self.step = draft.step;
+        self.open(draft.step);
         self.class = draft.class;
         self.editor = ModelEditor::new(&draft.look, None);
         self.look = draft.look;
@@ -369,12 +375,11 @@ impl Creator {
         match refusal {
             CreateRefusal::Name { verdict } => {
                 self.heard = Some((names::trimmed(&self.name).to_owned(), verdict));
-                self.step = CreatorStep::Name;
-                self.focus_name = true;
+                self.open(CreatorStep::Name);
                 Making::Going
             }
             CreateRefusal::Look { refusal } => {
-                self.step = CreatorStep::Look;
+                self.open(CreatorStep::Look);
                 let option = refusal.option.and_then(|key| {
                     look::offered_for(content, &self.look)
                         .into_iter()
@@ -388,7 +393,7 @@ impl Creator {
                 Making::Going
             }
             CreateRefusal::Class => {
-                self.step = CreatorStep::Class;
+                self.open(CreatorStep::Class);
                 Making::Going
             }
             CreateRefusal::PlaceTaken => Making::PlaceTaken,

@@ -208,7 +208,7 @@ fn step_bar(ui: &mut egui::Ui, content: &Content, creator: &mut Creator, room: R
         })
         .inner;
     if let Some((step, _)) = clicked.and_then(|index| steps.get(index)) {
-        creator.step = *step;
+        creator.open(*step);
     }
 }
 
@@ -436,10 +436,10 @@ fn footing(
                 if creator.step != first
                     && controls::button(ui, messages.interface.back()).clicked()
                 {
-                    creator.step = match creator.step {
+                    creator.open(match creator.step {
                         CreatorStep::Name => CreatorStep::Look,
                         CreatorStep::Look | CreatorStep::Class => CreatorStep::Class,
-                    };
+                    });
                 }
             });
             if creator.trouble == Some(Trouble::Unreachable) {
@@ -465,11 +465,10 @@ fn footing(
                     }
                     CreatorStep::Class | CreatorStep::Look => {
                         if controls::primary(ui, messages.interface.next()).clicked() {
-                            creator.step = match creator.step {
+                            creator.open(match creator.step {
                                 CreatorStep::Class => CreatorStep::Look,
                                 CreatorStep::Look | CreatorStep::Name => CreatorStep::Name,
-                            };
-                            creator.focus_name = creator.step == CreatorStep::Name;
+                            });
                         }
                     }
                 },
