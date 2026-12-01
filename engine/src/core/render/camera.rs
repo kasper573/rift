@@ -687,6 +687,11 @@ impl CameraRig {
             .unwrap_or_else(|| self.kept())
     }
 
+    /// Where the one the camera follows stands to be looked at, whatever shot it is on.
+    pub fn followed(&self) -> Vec3 {
+        self.target
+    }
+
     /// Where the player keeps the camera, whatever shot it is on.
     pub fn kept(&self) -> Shot {
         let orbit = self.orbit();

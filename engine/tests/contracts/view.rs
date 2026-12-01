@@ -10,6 +10,7 @@ use bevy::prelude::*;
 use bevy::state::app::StatesPlugin;
 use bevy::time::TimeUpdateStrategy;
 use bevy::transform::TransformPlugin;
+use bevy::window::PrimaryWindow;
 use bevy::world_serialization::WorldSerializationPlugin;
 use engine::core::audio::playback::{Listener, PlaySfx, SfxDef, SfxId, SfxPlace};
 use engine::core::content::gltf::PLACEHOLDER_LIFT;
@@ -17,9 +18,11 @@ use engine::core::ground::{
     GroundSize, HeightRange, Heightfield, SAMPLES_PER_METER, TileAt, WaterSurface,
 };
 use engine::core::math::{Pos, Rect};
-use engine::core::render::camera::ground_hit;
+use engine::core::render::camera::{WorldCamera, ground_hit};
 use engine::core::render::transition::WorldViewSystems;
 use engine::core::render::world::body::{Body, BodyPlugin};
+use engine::core::render::world::gpu::clearing::Clearing;
+use engine::core::render::world::gpu::cull::PropCullPlugin;
 use engine::core::render::world::layers::JointLayersPlugin;
 use engine::core::render::world::material::WorldMaterial;
 use engine::core::render::world::shine::{HeldPiece, Holds};
@@ -307,6 +310,42 @@ fn glides_onto_a_shot_and_back(at: Pos<Meters>) {
         rig.settled() && !rig.staged() && rig.transform() == kept,
         "at {at:?} off the shot it is back where the player kept it: {:?}",
         rig.transform()
+    );
+}
+
+/// What stands between the camera and the one it follows clears away round them, whether the
+/// player keeps the camera or it is staged on a shot that frames them off its middle, such as one
+/// that shows them beside someone they talk to.
+#[test]
+fn the_view_clears_round_the_one_the_camera_follows_on_a_shot_as_in_play() {
+    let at = Pos::new(20.0, 30.0);
+    let mut rig = CameraRig::new(testkit::look().camera);
+    rig.look_at(at, Meters(1.0));
+    let followed = world_point(at, Meters(1.0));
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, PropCullPlugin))
+        .insert_resource(testkit::look())
+        .insert_resource(rig);
+    app.world_mut().spawn((Window::default(), PrimaryWindow));
+    app.world_mut().spawn(WorldCamera);
+    let cleared = |app: &mut App| {
+        app.update();
+        app.world()
+            .resource::<Clearing>()
+            .0
+            .expect("a clearing")
+            .target
+    };
+
+    assert_eq!(cleared(&mut app), followed, "in play");
+    app.world_mut().resource_mut::<CameraRig>().cut_to(Shot {
+        eye: followed + Vec3::new(4.0, 1.0, 4.0),
+        target: followed + Vec3::new(1.5, 0.0, -1.5),
+    });
+    assert_eq!(
+        cleared(&mut app),
+        followed,
+        "on a shot that frames them off its middle"
     );
 }
 
