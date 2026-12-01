@@ -36,6 +36,11 @@ impl<V> ViewMap<V> {
         self.0.values_mut()
     }
 
+    /// Keeps the views `keep` says to, given each to change.
+    pub fn retain(&mut self, mut keep: impl FnMut(&mut V) -> bool) {
+        self.0.retain(|_, view| keep(view));
+    }
+
     pub fn clear(&mut self) {
         self.0.clear();
     }

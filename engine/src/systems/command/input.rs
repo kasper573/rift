@@ -19,7 +19,7 @@ use crate::systems::area::{self, AreaDef, AreaId};
 use crate::systems::movement::position;
 use crate::systems::player::Players;
 use crate::systems::player::roster::ServerRoster;
-use crate::systems::{GameSettings, messages};
+use crate::systems::{GameSettings, messages, visibility};
 
 /// A command line as far as it is typed: the command's name, and once a space ends the name,
 /// what follows it cut at each comma.
@@ -346,13 +346,14 @@ fn landing(content: &Content, area: AreaId) -> Pos<Meters> {
     }
 }
 
-/// The players whose characters stand in this world, the nearest to `caller` first.
+/// The players whose characters stand in this world and whom `caller` sees, the nearest first.
 fn players_here(world: &World, caller: Entity) -> Vec<InputOption> {
     let from = position(world, caller);
     let mut near: Vec<(f32, InputOption)> = world
         .resource::<Players>()
         .0
         .values()
+        .filter(|&&character| visibility::sees(world, caller, character))
         .filter_map(|&character| {
             let name = world.get::<ActorName>(character)?.name.clone();
             let away = from

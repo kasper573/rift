@@ -195,6 +195,25 @@ impl Society {
         seen_in(&self.playing, account)
     }
 
+    /// Whether the player of `viewer` may know whether, and where, the player of `account` plays:
+    /// their own, their friends' and their party's, and nobody else's.
+    pub fn knows_presence(&self, viewer: &AccountId, account: &AccountId) -> bool {
+        viewer == account
+            || self.friends.are(viewer, account)
+            || self.parties.together(viewer, account)
+    }
+
+    /// The area the player of `account` plays in, as far as the player of `viewer` may know it.
+    pub fn playing_in_as_known_by(
+        &self,
+        viewer: &AccountId,
+        account: &AccountId,
+    ) -> Option<AreaId> {
+        self.knows_presence(viewer, account)
+            .then(|| self.playing_in(account))
+            .flatten()
+    }
+
     pub(crate) fn source(&self, kind: SocialRequestKind) -> Option<SocialRequestSource> {
         self.sources
             .iter()

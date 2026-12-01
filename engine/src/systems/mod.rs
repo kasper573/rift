@@ -311,6 +311,8 @@ pub struct GameSettings {
     /// How long a character stays in the world once its player is gone, however they left. At
     /// zero it is gone at once.
     pub lingers_for: Seconds,
+    /// What the game asks of its players' characters.
+    pub characters: player::characters::CharacterSettings,
     pub requests: social_request::RequestSettings,
     pub chat: chat::ChatSettings,
     /// How friends work. A game without it has no friends.
@@ -466,6 +468,8 @@ pub fn server_app(
     app.add_plugins(ServerReplicationPlugin {
         sending: Sending::ByHost,
     });
+    app.insert_resource(client_decode_scope(content));
+    app.insert_resource(CLIENT_ALLOWANCE);
     protocol(&mut app);
     app.insert_resource(visibility::interest());
     area_state(app.world_mut(), content);
@@ -509,7 +513,13 @@ pub fn server_app(
                         market::requests,
                     ),
                     dialogue::requests,
-                    (shop::requests, prompt::requests, crafting::requests).chain(),
+                    (
+                        shop::requests,
+                        prompt::requests,
+                        crafting::requests,
+                        actor::look_change::requests,
+                    )
+                        .chain(),
                     quest::requests,
                     (emote::requests, emote::rise).chain(),
                     (
@@ -550,6 +560,7 @@ pub fn server_app(
                     (
                         window::hold::<prompt::PromptSession>,
                         window::hold::<crafting::CraftingSession>,
+                        window::hold::<actor::look_change::LookChangeSession>,
                         crafting::work,
                     )
                         .chain(),
@@ -756,6 +767,7 @@ pub fn client_app(
         .add_plugins((
             trade::window::plugin,
             market::window::plugin,
+            actor::look_change_window::LookChangeWindowPlugin,
             actor::options::plugin,
             item::bag_view::BagViewPlugin,
         ));
@@ -874,6 +886,8 @@ pub fn tables() -> ContentRegistry {
     let mut registry = ContentRegistry::default();
     registry
         .fixture::<input::map::InputFixture>()
+        .fixture::<area::AreaFixture>()
+        .fixture::<screen::characters::glyph::GlyphFixture>()
         .fixture::<attention::AttentionMark>()
         .fixture::<interface::InterfaceSound>()
         .fixture::<interface::CursorShape>()
@@ -921,6 +935,8 @@ pub fn tables() -> ContentRegistry {
         .named::<npc::NpcDef>()
         .modules::<npc::NpcDef>()
         .file::<player::CharacterDef>()
+        .file::<player::names::WordListDef>()
+        .file::<screen::characters::glyph::GlyphDef>()
         .modules::<player::CharacterDef>()
         .file::<player::snapshot::CharacterSnapshot>()
         .named::<player::snapshot::CharacterSnapshot>()
@@ -1171,6 +1187,10 @@ fn check_settings(loading: &mut Loading) {
     );
     check.at_least("/history/kept", settings.history.kept, 1, "records");
     check_look(&mut check, &settings.look);
+    settings
+        .characters
+        .name
+        .check("/characters/name", &mut check);
     dialogue::camera::check(&mut check, &settings.dialogue_shots);
     for error in check.into_errors() {
         loading.json_error(SETTINGS_FILE, &error.pointer, error.problem);
@@ -1422,4 +1442,22 @@ fn install_vocabulary() {
 pub fn spawn_scripts(world: &mut World) {
     crate::core::script::spawn_world_owners(world);
     area::script::spawn_area(world);
+}
+
+/// How much one client may send: far more than a player sends, who asks to walk at most once a
+/// frame while holding the pointer down, yet little enough that what a flood asks of the server
+/// stays bounded.
+const CLIENT_ALLOWANCE: bevy_replication::ClientAllowance = bevy_replication::ClientAllowance {
+    messages_per_second: 600.0,
+    bytes_per_second: 256.0 * 1024.0,
+    burst_seconds: 5.0,
+};
+
+/// What a server decodes its clients' messages in: the game's content, so a message naming a file
+/// the game lacks is refused as unreadable, never handed to the game.
+pub fn client_decode_scope(content: &Content) -> bevy_replication::ClientDecodeScope {
+    let scope = crate::core::content::ContentScope::of(content);
+    bevy_replication::ClientDecodeScope(Box::new(move |_| {
+        Box::new(crate::core::content::enter_content(scope.clone()))
+    }))
 }

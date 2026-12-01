@@ -453,7 +453,7 @@ fn spawn_sturdy(
 ) -> Entity {
     let def = NpcDef {
         name: model.name(content).to_owned(),
-        appearance: Appearance::of(model),
+        appearance: Appearance::of(model).into(),
         stats: Stats(BTreeMap::from([
             (StatKind::MaxHealth, STURDY),
             (StatKind::Health, STURDY),
@@ -528,7 +528,7 @@ fn enemy_model(content: &Content, zone: AreaId) -> ModelId {
             AreaModule::Spawner(spawner) => spawner
                 .npcs()
                 .next()
-                .map(|npc| npc.get(content).appearance.model),
+                .map(|npc| npc.get(content).look(content).model),
             _ => None,
         })
         .or_else(|| {
@@ -536,10 +536,16 @@ fn enemy_model(content: &Content, zone: AreaId) -> ModelId {
                 .table::<NpcDef>()
                 .ids()
                 .next()
-                .map(|npc| npc.get(content).appearance.model)
+                .map(|npc| npc.get(content).look(content).model)
         })
         .unwrap_or_else(|| {
             let player = content.built::<GameSettings>().character.get(content);
-            player.class.get(content).model
+            player
+                .first_class()
+                .get(content)
+                .preset
+                .get(content)
+                .0
+                .model
         })
 }

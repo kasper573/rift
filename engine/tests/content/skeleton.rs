@@ -205,7 +205,7 @@ fn a_skeleton_and_its_parts_are_made_step_by_step_and_worn_once_finished() {
             table: "model_part",
             name: "hero",
             change: |part| {
-                part.as_object_mut().expect("fields").remove("mesh");
+                part.as_object_mut().expect("fields").remove("meshes");
             },
             found: format!("{} has no mesh", path("model_part", "hero")),
         },

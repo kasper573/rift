@@ -30,7 +30,7 @@ fn orc_model(editor: &mut Editor) -> String {
         .expect("the orc reads");
     let reader = editor.reader().expect("a reader");
     reader
-        .path_of(npc.appearance.model)
+        .path_of(npc.appearance.own().expect("its own look").model)
         .expect("a model")
         .to_owned()
 }
@@ -143,7 +143,7 @@ fn a_new_file_of_any_type_names_the_content_nearest_it_and_holds_as_it_is() {
         .expect("a new npc");
     let reader = editor.reader().expect("a reader");
     assert_eq!(
-        reader.path_of(made.appearance.model),
+        reader.path_of(made.appearance.own().expect("its own look").model),
         Some(format!("wilds/{}", path("model", "wolf")).as_str())
     );
 

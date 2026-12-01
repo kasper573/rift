@@ -302,9 +302,6 @@ pub fn say(world: &mut World, speaker: Entity, text: LineText, within: Meters) {
         name: name.clone(),
         typist: None,
     };
-    let everyone = hearers(world, None);
-    let area = ChatChannel::Area.terminal();
-    bevy_terminal::say(world, &everyone, area, voice, words, &[]);
     let kind = match world.get::<Npc>(speaker) {
         Some(npc) => NotificationKind::Speech { speaker: npc.def },
         None => NotificationKind::Narration {
@@ -318,20 +315,30 @@ pub fn say(world: &mut World, speaker: Entity, text: LineText, within: Meters) {
     ) else {
         return;
     };
-    let listeners: Vec<Entity> = world
+    let listeners: Vec<(ClientId, Entity)> = world
         .resource::<Players>()
         .0
-        .values()
-        .copied()
-        .filter(|player| {
+        .iter()
+        .map(|(client, player)| (*client, *player))
+        .filter(|(_, player)| {
             world
                 .get::<AreaTag>(*player)
                 .is_some_and(|tag| tag.area == area)
         })
-        .filter(|player| position(world, *player).is_some_and(|there| there.distance(at) <= within))
-        .filter(|player| visibility::present(world, speaker, *player))
+        .filter(|(_, player)| {
+            position(world, *player).is_some_and(|there| there.distance(at) <= within)
+        })
+        .filter(|(_, player)| visibility::present(world, speaker, *player))
         .collect();
-    for player in listeners {
+    let heard: Vec<Entity> = world
+        .query::<(Entity, &ClientId)>()
+        .iter(world)
+        .filter(|(_, client)| listeners.iter().any(|(listener, _)| listener == *client))
+        .map(|(conn, _)| conn)
+        .collect();
+    let channel = ChatChannel::Area.terminal();
+    bevy_terminal::say(world, &heard, channel, voice, words, &[]);
+    for (_, player) in listeners {
         notification::notify(
             world,
             player,

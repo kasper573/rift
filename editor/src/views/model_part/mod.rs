@@ -5,9 +5,9 @@ pub mod fit;
 
 use std::sync::Arc;
 
-use engine::core::content::FileSize;
 use engine::core::content::media::GltfInfos;
 use engine::core::content::{Content, ContentFile};
+use engine::core::content::{FileSize, ModelRef};
 use engine::core::render::world::body::{Figure, Skin};
 use engine::systems::actor::model::Skeletons;
 use engine::systems::actor::part::{MAX_PART_BYTES, ModelPartDef};
@@ -24,9 +24,27 @@ use crate::row_form;
 use engine::systems::area::Pictured;
 
 pub struct ModelPartView {
-    /// The mesh shown: the one cut for this build, or with `None` the one every build wears.
-    pub mesh: Option<BuildName>,
+    pub mesh: ShownMesh,
     pub stage: stage::StageState,
+}
+
+/// The mesh shown: the `index`th of those cut for `build`, or with `None` of those every build
+/// wears.
+#[derive(Clone, Default, PartialEq)]
+pub struct ShownMesh {
+    pub build: Option<BuildName>,
+    pub index: usize,
+}
+
+impl ShownMesh {
+    /// The mesh of `row` it names, when the row has it.
+    pub fn of<'r>(&self, row: &'r ModelPartDef) -> Option<&'r ModelRef> {
+        let meshes = match &self.build {
+            Some(build) => row.builds.get(build)?,
+            None => &row.meshes,
+        };
+        meshes.get(self.index)
+    }
 }
 
 pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
@@ -54,9 +72,13 @@ pub fn ensure_view(editor: &mut Editor, key: &str, row: &ModelPartDef) {
     if editor.views.model_part.contains(key) {
         return;
     }
-    let mesh = match &row.mesh {
-        Some(_) => None,
-        None => row.builds.keys().next().cloned(),
+    let mesh = ShownMesh {
+        build: if row.meshes.is_empty() {
+            row.builds.keys().next().cloned()
+        } else {
+            None
+        },
+        index: 0,
     };
     editor.views.model_part.insert(
         key,
@@ -93,14 +115,33 @@ fn mesh_bar(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ModelPartDef) {
         &mut editor.views.toggles,
         &[StageToggle::Turning],
         |ui| {
-            row.meshes()
-                .map(|(build, _)| build)
-                .filter(|build| {
-                    let label = build.map_or("every build", BuildName::as_str);
-                    chip::mode(ui, label, shown.as_ref() == *build).clicked()
+            let mut counted: Vec<(Option<&BuildName>, usize)> = Vec::new();
+            row.all_meshes()
+                .map(|(build, _)| {
+                    let index = counted.iter().filter(|(seen, _)| *seen == build).count();
+                    counted.push((build, index));
+                    ShownMesh {
+                        build: build.cloned(),
+                        index,
+                    }
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .filter(|mesh| {
+                    let build = mesh.build.as_ref().map_or("every build", BuildName::as_str);
+                    let several = counted
+                        .iter()
+                        .filter(|(seen, _)| seen.cloned() == mesh.build)
+                        .count()
+                        > 1;
+                    let label = if several {
+                        format!("{build} {}", mesh.index + 1)
+                    } else {
+                        build.to_owned()
+                    };
+                    chip::mode(ui, label, shown == *mesh).clicked()
                 })
                 .last()
-                .map(|build| build.cloned())
         },
     );
     if let Some(mesh) = picked {
@@ -147,7 +188,7 @@ fn inspect(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ModelPartDef) {
         .and_then(|project| project.content.as_ref())
         .map(|content| content.built::<GltfInfos>());
     let meshes: Vec<(String, Option<usize>, Option<FileSize>)> = row
-        .meshes()
+        .all_meshes()
         .map(|(_, mesh)| {
             let triangles = infos
                 .and_then(|infos| infos.0.get(mesh.as_str()))
@@ -182,8 +223,9 @@ fn inspect(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ModelPartDef) {
         ui.add_space(4.0);
         form::hint(
             ui,
-            "Pick each mesh by its path in the form: one every build wears, and one for each build \
-             cut its own way.",
+            "Pick each mesh by its path in the form: those every build wears, and those of each \
+             build cut its own way. Pieces that only go together, such as a pair of sleeves, are \
+             meshes of one part.",
         );
     });
     ui.add_space(8.0);

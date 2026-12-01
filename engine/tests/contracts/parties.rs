@@ -164,6 +164,16 @@ fn a_party_is_made_by_an_invitation_and_run_by_its_leader() {
         server.told(2).last().map(String::as_str),
         Some("Wren disbanded the party")
     );
+
+    server.village.forget_notified();
+    for name in ["Wren", "Hale", "Marrow"] {
+        invite(&mut server, 4, name);
+    }
+    assert_eq!(
+        (server.cards(3), server.village.errors(4)),
+        (Vec::new(), vec!["The party is full".to_owned()]),
+        "invitations that wait count as members, so nobody invites more players than the party has room for"
+    );
 }
 
 #[test]

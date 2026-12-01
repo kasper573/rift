@@ -1085,6 +1085,8 @@ fn module_fields(
         }
         AreaModule::Resident(resident) => forms::of_type(ui, cx, resident, path),
         AreaModule::Script(script) => forms::of_type(ui, cx, script, path),
+        AreaModule::CharacterPlace(place) => forms::of_type(ui, cx, place, path),
+        AreaModule::Overlook(overlook) => forms::of_type(ui, cx, overlook, path),
     }
     .is_some()
 }

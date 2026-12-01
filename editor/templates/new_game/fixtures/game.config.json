@@ -1,6 +1,6 @@
 {
   "name": "New Game",
-  "content_version": "09d8fc65",
+  "content_version": "9598adae",
   "initial_spawn": {
     "area": "start.area",
     "x": 8.0,
@@ -530,12 +530,6 @@
       "bloom": 0.3,
       "saturation": 0.88,
       "exposure": 1.85,
-      "air_glow": 0.04,
-      "air_color": [
-        140,
-        184,
-        255
-      ],
       "void": [
         15,
         17,
@@ -621,6 +615,12 @@
   "search_letters": 2,
   "unsaved_told_after": 3,
   "lingers_for": 30.0,
+  "characters": {
+    "name": {
+      "min": 3,
+      "max": 16
+    }
+  },
   "requests": {
     "card_shows": 20.0,
     "new_accounts_accept": "everyone"

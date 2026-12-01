@@ -39,9 +39,8 @@ use crate::core::tick::Planner;
 use crate::core::time;
 use crate::core::units::{MeterPos, Meters, MetersPerSec, PlaybackRate, Radians, Seconds};
 use crate::systems::actor::held::{self, Held};
-use crate::systems::actor::{
-    self, Action, Actor, ActorModel, Appearance, Hitbox, Pose, appearance,
-};
+use crate::systems::actor::preset::LookSource;
+use crate::systems::actor::{self, Action, Actor, ActorModel, Appearance, Pose, appearance};
 use crate::systems::area::{Area, AreaId, AreaTag, Resident};
 use crate::systems::combat::{self, Attitude, Dead, Died};
 use crate::systems::identity::{GlobalId, Names};
@@ -78,8 +77,8 @@ pub fn check_all(loading: &mut Loading) {
                 listed.rank,
             );
         }
-        if ActorModel::loaded(&content, def.appearance.model).is_some() {
-            appearance::check(&content, &def.appearance, "/appearance", &mut check);
+        if ActorModel::loaded(&content, def.look(&content).model).is_some() {
+            appearance::check(&content, def.look(&content), "/appearance", &mut check);
         }
         check_held(&content, loading, id, def, &mut check);
         let settings = content.try_built::<GameSettings>();
@@ -117,7 +116,7 @@ fn check_held(
             );
         }
     }
-    let Some(model) = ActorModel::loaded(content, def.appearance.model) else {
+    let Some(model) = ActorModel::loaded(content, def.look(content).model) else {
         return;
     };
     let hands = model.hands().len();
@@ -248,7 +247,7 @@ struct Approached {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct NpcDef {
     pub name: String,
-    pub appearance: Appearance,
+    pub appearance: LookSource,
     pub stats: Stats,
     #[schemars(transform = SchemaMark::Usage.with("the skill a click on a target uses"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -284,7 +283,7 @@ impl ContentFile for NpcDef {
     fn fresh(near: &Nearby) -> Result<NpcDef, String> {
         Ok(NpcDef {
             name: near.name(),
-            appearance: Appearance::of(near.file()?),
+            appearance: LookSource::Own(Appearance::of(near.file()?)),
             stats: Stats::default(),
             basic_attack: None,
             skills: Vec::new(),
@@ -398,6 +397,11 @@ pub struct Voice {
 }
 
 impl NpcDef {
+    /// What the npc looks like: its own look, or its preset's.
+    pub fn look<'c>(&'c self, content: &'c Content) -> &'c Appearance {
+        self.appearance.resolve(content)
+    }
+
     /// When the npc's nameplate shows, if it wears one.
     pub fn nameplate(&self) -> Option<NameplateShown> {
         self.plate().map(|plate| plate.shown)
@@ -666,7 +670,8 @@ impl Planner for ApproachWatchers {
 }
 
 fn actor_bundle(content: &Content, def: &NpcDef, at: Pos<Meters>, area: AreaId) -> impl Bundle {
-    let model = ActorModel::get(content, def.appearance.model);
+    let look = def.look(content);
+    let model = ActorModel::get(content, look.model);
     let shown = Held {
         hands: held::listed(content, model.hands().len(), &def.held).hands,
     };
@@ -682,8 +687,8 @@ fn actor_bundle(content: &Content, def: &NpcDef, at: Pos<Meters>, area: AreaId) 
             attack_rate: PlaybackRate::default(),
             speed: MetersPerSec::default(),
         },
-        Hitbox(model.hitbox()),
-        def.appearance.clone(),
+        look.hitbox(content),
+        look.clone(),
         def.stats.clone(),
         shown,
     )

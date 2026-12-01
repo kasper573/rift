@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use bevy_app::App;
 use bevy_ecs::prelude::*;
 use bevy_replication::ClientLink;
@@ -20,27 +20,33 @@ use engine::core::content::{
     Content, ContentScope, FilesystemFolder, LoadPurpose, version, with_content,
 };
 use engine::core::math::Rng;
-use engine::core::net::SessionRequest;
 use engine::core::net::auth::TokenClaims;
 use engine::core::net::transport::{STREAM, token_text};
 use engine::core::os::StdinClosed;
-use engine::core::store::{Record, RecordId, RecordStore, RecordStoreProblem};
-use engine::core::time::{DayClock, TimeCourse, UnixMillis, UtcHour, WallClock};
+use engine::core::store::{RecordStore, RecordStoreProblem};
+use engine::core::time::{
+    DayClock, DayTold, ServedDay, TimeCourse, UnixMillis, UtcHour, WallClock,
+};
 use engine::core::units::HourOfDay;
 use engine::systems::account::{AccountId, AccountIdentity};
-use engine::systems::area::{self, AreaDef, AreaId, transition};
+use engine::systems::area::{self, AreaDef, AreaId, character_select, transition};
 use engine::systems::area_instance::AreaInstanceWorld;
 use engine::systems::launch::{
     AuthMode, BUILD_INFO_FLAG, BuildInfo, LaunchSettings, ReadyLine, SERVER_ENV_PREFIX,
     ServerConfig, ServerDaylight, ServerReady, TEST_CHARACTER_ROUTE, TICK_METRIC,
     TestCharacterRequest, build_info_line,
 };
-use engine::systems::player::snapshot::{self, CharacterSnapshot, JoinAs, JoinOrigin};
+use engine::systems::player::characters::{
+    AccountCharacters, CHARACTER_NAME_ROUTE, CHARACTERS_ROUTE, CharacterId, CharacterInWorld,
+    CharacterNameAsked, CreateCharacter, DeleteCharacter, DeleteRefusal, OnlineCharacters,
+    PendingSessions, SavedAs, SessionCharacter, SessionRefusal, SessionRequest, SessionTicket,
+};
+use engine::systems::player::snapshot::{
+    self, CharacterSnapshot, CharacterStart, JoinAs, JoinOrigin,
+};
 use engine::systems::player::{ClientId, Players, SpawnPolicy, SpawnRules};
 use engine::systems::save::load::{self, LoadedCharacter};
-use engine::systems::save::{
-    self, Checkpoints, DepartedCharacters, GameChange, Returned, SavedCharacter,
-};
+use engine::systems::save::{self, Checkpoints, GameChange, Returned};
 use engine::systems::society::{ServerSociety, Society};
 use engine::systems::staging::{self, STAGING_ROUTE, Staging};
 use engine::systems::worlds::{self, AboveWorlds, WorldName, Worlds};
@@ -123,9 +129,18 @@ fn main() {
         ),
     };
 
+    let reset = config.daily_reset_utc_hour;
+    let day = config.day();
+    assert!(
+        day.daylight != ServerDaylight::Fixed || day.hour.is_some(),
+        "{SERVER_ENV_PREFIX}HOUR: a fixed daylight names the hour it holds at"
+    );
+    let started = wall_clock(reset).now;
+    let served_day = ServedDay::new(day.course(&content, started));
+
     let metrics = service::recorder();
-    let sessions = Sessions::default();
-    let online = Online::default();
+    let sessions = PendingSessions::new(TOKEN_LIFETIME);
+    let online = OnlineCharacters::default();
     let (stage_sender, stages) = channel();
     let (transport, minter) = UdpTransport::bind(udp_bind, config.public_ip, config.max_clients);
     let http = Http {
@@ -143,12 +158,17 @@ fn main() {
         }),
         served: Arc::new(served),
         content: content.clone(),
-        store,
-        online: online.clone(),
-        departed: above.checkpoints.memory(),
+        characters: AccountCharacters::new(
+            content.clone(),
+            store,
+            above.checkpoints.memory(),
+            online.clone(),
+            TOKEN_LIFETIME,
+        ),
         game: service::GameInfo {
             name: settings.name.clone(),
         },
+        day: served_day.clone(),
     };
     let listener = runtime
         .block_on(tokio::net::TcpListener::bind(http_bind))
@@ -159,7 +179,10 @@ fn main() {
         spawn: WorldName::shared(settings.initial_spawn.area),
         dealt: content
             .ids::<AreaDef>()
-            .filter(|area| area.get(&content).instance.is_none())
+            .filter(|area| {
+                area.get(&content).instance.is_none()
+                    && !character_select::is_select(&content, *area)
+            })
             .collect(),
         content: content.clone(),
         policy: config.character_spawn_policy,
@@ -175,18 +198,11 @@ fn main() {
         policy: config.character_spawn_policy,
         immortal: config.characters_immortal,
     };
-    let reset = config.daily_reset_utc_hour;
     let rng_seed = seeded(config.rng_seed);
-    let day = config.day();
-    assert!(
-        day.daylight != ServerDaylight::Fixed || day.hour.is_some(),
-        "{SERVER_ENV_PREFIX}HOUR: a fixed daylight names the hour it holds at"
-    );
-    let started = wall_clock(reset).now;
     let weather = config.weather.course(started);
     let mut worlds = AreaWorlds {
         apps: BTreeMap::new(),
-        day: day.course(&content, started),
+        day: served_day.clone(),
         make: Box::new(move |name, day| {
             let mut app = server_app(
                 name.area,
@@ -227,23 +243,23 @@ struct AreaWorlds {
     apps: BTreeMap<WorldName, App>,
     /// The course of the game's day, one for the whole server: every world runs it, whenever it
     /// was made.
-    day: Option<TimeCourse<HourOfDay>>,
+    day: ServedDay,
     make: Box<dyn Fn(WorldName, Option<TimeCourse<HourOfDay>>) -> App>,
 }
 
 impl AreaWorlds {
     /// The world `name`, made now if it wasn't.
     fn app(&mut self, name: WorldName) -> &mut App {
-        let (make, day) = (&self.make, self.day);
+        let (make, day) = (&self.make, self.day.get());
         self.apps.entry(name).or_insert_with(|| make(name, day))
     }
 
     /// Runs the day on `day` in every world, made or yet to be made.
     fn run_day(&mut self, day: Option<TimeCourse<HourOfDay>>) {
-        if day == self.day {
+        if day == self.day.get() {
             return;
         }
-        self.day = day;
+        self.day.set(day);
         for app in self.apps.values_mut() {
             if app.world().resource::<DayClock>().0 != day {
                 run_day(app.world_mut(), day);
@@ -278,7 +294,7 @@ struct Lobby {
     dealt: Vec<AreaId>,
     content: Content,
     policy: SpawnPolicy,
-    online: Online,
+    online: OnlineCharacters,
     /// The world each character stands in, its player there or gone.
     places: HashMap<ClientId, WorldName>,
     test_characters: Option<TestCharacters>,
@@ -298,10 +314,11 @@ struct Admitted {
 }
 
 impl Lobby {
-    /// Lets in a connection of `identity`. A character it comes back to is the one memory holds,
-    /// newer than anything the store has of it, and only then the one its sign-in read from the
-    /// store. Refused when its sign-in read nothing because the account had a character in play
-    /// that is in play no longer: a fresh character never stands in for one that exists.
+    /// Lets in a connection of `identity` to play what its sign-in `found`. A saved character it
+    /// comes back to is the one memory holds, newer than anything the store has of it, and only
+    /// then the one its sign-in read from the store. Refused when its sign-in read nothing because
+    /// the account had a character in play that is in play no longer, or read another character
+    /// than the one the account has in a world.
     fn admit(
         &mut self,
         identity: &AccountIdentity,
@@ -309,11 +326,20 @@ impl Lobby {
         above: &mut AboveWorlds,
         now: UnixMillis,
     ) -> Option<Admitted> {
-        let mut accounts = self.online.0.lock().expect("online lock");
+        let mut accounts = self.online.held();
+        let chosen = match &found {
+            SessionCharacter::Read(loaded) => Some(loaded.saved.id.clone()),
+            SessionCharacter::InPlay => None,
+        };
         // The account's character is in a world already, its player there or gone: this
         // connection shares its player id and joins it where it stands, so every connection of
         // the account drives the one character (last input wins).
-        if let Some(&client) = accounts.get(&identity.id) {
+        if let Some(online) = accounts.get_mut(&identity.id) {
+            if chosen.is_some() && chosen != online.character {
+                return None;
+            }
+            online.leaves = None;
+            let client = online.client;
             return Some(Admitted {
                 client,
                 world: self.places.get(&client).copied().unwrap_or(self.spawn),
@@ -326,58 +352,84 @@ impl Lobby {
             .test_characters
             .as_ref()
             .and_then(|characters| characters.take(&identity.id));
-        let departed = above.checkpoints.departed(&identity.id);
-        let restores = staged.is_none();
-        let (mut join_as, changes) = match (staged, departed, found) {
-            (Some(join_as), ..) => (Some(join_as), Vec::new()),
-            (None, Some(saved), _) => saved_character(load::unchanged(&self.content, &saved)),
-            (None, None, SessionCharacter::Read(Some(loaded))) => saved_character(*loaded),
-            (None, None, SessionCharacter::Read(None)) => (None, Vec::new()),
-            (None, None, SessionCharacter::InPlay) => return None,
+        let (mut join_as, changes) = match (staged, found) {
+            (Some(join_as), _) => (join_as, Vec::new()),
+            (None, SessionCharacter::Read(loaded)) => {
+                match above.checkpoints.departed(&loaded.saved.id) {
+                    Some(newer) => saved_character(load::unchanged(&self.content, &newer)),
+                    None => saved_character(*loaded),
+                }
+            }
+            (None, SessionCharacter::InPlay) => return None,
+        };
+        let character = match &join_as.origin {
+            JoinOrigin::Saved { saved, .. } => Some(saved.id.clone()),
+            JoinOrigin::Staged => None,
         };
         let client = ClientId(self.next_client);
         self.next_client += 1;
-        accounts.insert(identity.id.clone(), client);
+        accounts.insert(
+            identity.id.clone(),
+            CharacterInWorld {
+                client,
+                character: character.clone(),
+                leaves: None,
+            },
+        );
         above
             .society
             .signed_in(identity, now, &mut above.checkpoints.unwritten);
-        // A character whose player was away from a copy that still lives comes back into it,
-        // where they last stood. A staged character starts where it was staged.
-        let rejoined = join_as.as_mut().filter(|_| restores).and_then(|join_as| {
-            let (run, place) = above.society.read().instances().rejoin(&identity.id)?;
-            join_as.start = place;
-            Some(run)
-        });
-        let world = match (&join_as, self.policy) {
-            (Some(join_as), _) => WorldName {
-                area: join_as.start.area,
-                instance: rejoined.map(|run| run.id),
-            },
-            (None, SpawnPolicy::Dist) => {
+        // A saved character whose player was away from a copy of its area that still lives comes
+        // back into it, where they last stood. A staged character starts where it was staged.
+        let rejoined = character
+            .and_then(|_| above.society.read().instances().rejoin(&identity.id))
+            .filter(|(_, place)| place.area == join_as.start.area)
+            .map(|(run, place)| {
+                join_as.start = place;
+                run
+            });
+        let never_placed = matches!(join_as.snapshot.start, CharacterStart::InitialSpawn(_));
+        let world = match self.policy {
+            SpawnPolicy::Dist if never_placed && rejoined.is_none() => {
                 let area = self.dealt[self.next_dealt % self.dealt.len()];
                 self.next_dealt += 1;
                 WorldName::shared(area)
             }
-            (None, SpawnPolicy::Map) => self.spawn,
+            _ => WorldName {
+                area: join_as.start.area,
+                instance: rejoined.as_ref().map(|run| run.id),
+            },
         };
         self.places.insert(client, world);
         Some(Admitted {
             client,
             world,
             instance: rejoined,
-            join_as,
+            join_as: Some(join_as),
             changes,
         })
+    }
+
+    /// The player of the character `client` plays is gone: it stays in its world as long as
+    /// characters linger.
+    fn left_behind(&mut self, client: ClientId, now: UnixMillis) {
+        let lingers_for = self.content.built::<GameSettings>().lingers_for;
+        if let Some(online) = self
+            .online
+            .held()
+            .values_mut()
+            .find(|online| online.client == client)
+        {
+            online.leaves = Some(now.after(lingers_for));
+        }
     }
 
     /// The character `client` played left its world.
     fn leave(&mut self, client: ClientId) {
         self.places.remove(&client);
         self.online
-            .0
-            .lock()
-            .expect("online lock")
-            .retain(|_, &mut online| online != client);
+            .held()
+            .retain(|_, online| online.client != client);
     }
 }
 
@@ -386,7 +438,7 @@ fn simulate(
     mut worlds: AreaWorlds,
     mut above: AboveWorlds,
     mut transport: UdpTransport,
-    sessions: Sessions,
+    sessions: PendingSessions,
     mut lobby: Lobby,
     stages: Receiver<StageAsked>,
     reset: UtcHour,
@@ -412,7 +464,7 @@ fn simulate(
             match event {
                 ServerEvent::ClientConnected { client_id } => {
                     counter!("rift_client_connections_opened_total").increment(1);
-                    let Some(session) = sessions.take(client_id) else {
+                    let Some(session) = sessions.take(SessionTicket(client_id)) else {
                         transport.disconnect(client_id);
                         continue;
                     };
@@ -463,8 +515,12 @@ fn simulate(
                         let world = worlds.app(conn.world).world_mut();
                         world.despawn(conn.entity);
                         let plays = world.resource::<Players>().0.contains_key(&conn.client);
-                        if !plays && !conns.values().any(|other| other.client == conn.client) {
-                            lobby.leave(conn.client);
+                        if !conns.values().any(|other| other.client == conn.client) {
+                            if plays {
+                                lobby.left_behind(conn.client, wall_clock(reset).now);
+                            } else {
+                                lobby.leave(conn.client);
+                            }
                         }
                     }
                 }
@@ -586,15 +642,12 @@ struct StageAsked {
 fn stage(
     worlds: &mut AreaWorlds,
     conns: &HashMap<u64, Conn>,
-    online: &Online,
+    online: &OnlineCharacters,
     asked: &StageAsked,
 ) -> Result<(), String> {
     let client = online
-        .0
-        .lock()
-        .expect("online lock")
-        .get(&asked.account)
-        .copied()
+        .of(&asked.account)
+        .map(|online| online.client)
         .ok_or("the account is in no world")?;
     let conn = conns
         .values()
@@ -765,74 +818,29 @@ fn move_client(
     }
 }
 
-#[derive(Resource, Clone, Default)]
-struct Sessions(Arc<Mutex<HashMap<u64, Pending>>>);
-
-/// A sign-in that was handed its connect token: who it is, what it was found to play when it
-/// asked, and when the token was minted.
-struct Pending {
-    identity: AccountIdentity,
-    found: SessionCharacter,
-    minted: Instant,
-}
-
-impl Sessions {
-    fn put(&self, client_id: u64, identity: AccountIdentity, found: SessionCharacter) {
-        let mut map = self.0.lock().expect("sessions lock");
-        let now = Instant::now();
-        map.retain(|_, pending| now.duration_since(pending.minted) < TOKEN_LIFETIME);
-        map.insert(
-            client_id,
-            Pending {
-                identity,
-                found,
-                minted: now,
-            },
-        );
-    }
-
-    fn take(&self, client_id: u64) -> Option<Pending> {
-        self.0.lock().expect("sessions lock").remove(&client_id)
-    }
-}
-
-/// What a sign-in was found to play as it was handed its connect token.
-enum SessionCharacter {
-    /// A character already in play, in a world or staged for it: nothing was read.
-    InPlay,
-    /// What is saved of the account's own character: nothing, for one that never played.
-    Read(Option<Box<LoadedCharacter>>),
-}
-
 /// The saved character a connection joins as, and what the game changing did to it.
-fn saved_character(loaded: LoadedCharacter) -> (Option<JoinAs>, Vec<GameChange>) {
+fn saved_character(loaded: LoadedCharacter) -> (JoinAs, Vec<GameChange>) {
+    let saved = loaded.saved;
     let join_as = JoinAs {
-        snapshot: loaded.saved.character,
+        snapshot: saved.character,
         start: loaded.start,
         origin: JoinOrigin::Saved {
-            at: loaded.saved.saved_at,
-            told: loaded.saved.told,
+            saved: SavedAs {
+                id: saved.id,
+                place: saved.place,
+            },
+            at: saved.saved_at,
+            told: saved.told,
         },
     };
-    (Some(join_as), loaded.changes)
-}
-
-/// The accounts whose character is in a world, its player there or gone, and the client that
-/// plays each.
-#[derive(Clone, Default)]
-struct Online(Arc<Mutex<HashMap<AccountId, ClientId>>>);
-
-impl Online {
-    fn plays(&self, account: &AccountId) -> bool {
-        self.0.lock().expect("online lock").contains_key(account)
-    }
+    (join_as, loaded.changes)
 }
 
 #[derive(Clone)]
 struct TestCharacters {
     content: Content,
     pending: Arc<Mutex<HashMap<AccountId, JoinAs>>>,
-    online: Online,
+    online: OnlineCharacters,
     stages: Sender<StageAsked>,
 }
 
@@ -841,11 +849,13 @@ impl TestCharacters {
         self.pending.lock().expect("pending lock").remove(account)
     }
 
-    fn waits_for(&self, account: &AccountId) -> bool {
+    /// The name of the test character staged for `account`, waiting for it to join.
+    fn staged(&self, account: &AccountId) -> Option<String> {
         self.pending
             .lock()
             .expect("pending lock")
-            .contains_key(account)
+            .get(account)
+            .map(|join_as| join_as.snapshot.name.clone())
     }
 }
 
@@ -857,16 +867,15 @@ enum Auth {
 
 #[derive(Clone)]
 struct Http {
-    sessions: Sessions,
+    sessions: PendingSessions,
     minter: TokenMinter,
     auth: Auth,
     test_characters: Option<TestCharacters>,
     served: Arc<ServedContent>,
     content: Content,
-    store: RecordStore,
-    online: Online,
-    departed: DepartedCharacters,
+    characters: AccountCharacters,
     game: service::GameInfo,
+    day: ServedDay,
 }
 
 async fn serve_http(
@@ -876,6 +885,12 @@ async fn serve_http(
 ) {
     let mut router = axum::Router::new()
         .route("/session", post(session))
+        .route(CHARACTERS_ROUTE, get(characters).post(create_character))
+        .route(CHARACTER_NAME_ROUTE, post(character_name))
+        .route(
+            &format!("{CHARACTERS_ROUTE}/{{id}}"),
+            delete(delete_character),
+        )
         .route("/health", get(health))
         .route(service::GAME_INFO_ROUTE, get(game))
         .route(MANIFEST, get(manifest))
@@ -947,17 +962,39 @@ async fn session(State(http): State<Http>, headers: HeaderMap, body: String) -> 
         return (StatusCode::CONFLICT, "the server serves other content").into_response();
     }
 
-    let found = match find_character(&http, &identity.id).await {
-        Ok(found) => found,
-        Err(problem) => {
+    let staged = http.staged(&identity.id).is_some();
+    let found = patient(
+        http.characters
+            .session(&identity.id, request.character.as_ref(), staged),
+    )
+    .await;
+    let found = match found {
+        Ok(Ok(found)) => {
+            let source = match &found {
+                SessionCharacter::InPlay => "in_play",
+                SessionCharacter::Read(_) => "saved",
+            };
+            counter!(SIGN_INS, "character" => source).increment(1);
+            found
+        }
+        Ok(Err(refusal)) => {
             counter!(SIGN_INS, "character" => "refused").increment(1);
+            let status = match refusal {
+                SessionRefusal::NoneChosen => StatusCode::BAD_REQUEST,
+                SessionRefusal::Unknown => StatusCode::NOT_FOUND,
+                SessionRefusal::AnotherInWorld { .. } => StatusCode::CONFLICT,
+            };
+            return json_answer(&http, status, &refusal);
+        }
+        Err(problem) => {
+            counter!(SIGN_INS, "character" => "unreachable").increment(1);
             eprintln!("the sign-in of {} is refused: {problem}", identity.id.0);
             return (StatusCode::SERVICE_UNAVAILABLE, RECORDS_UNREACHABLE).into_response();
         }
     };
 
     let client_id = getrandom::u64().expect("os entropy for a client id");
-    http.sessions.put(client_id, identity, found);
+    http.sessions.put(SessionTicket(client_id), identity, found);
     (
         [
             (header::CONTENT_TYPE, "text/plain"),
@@ -968,41 +1005,116 @@ async fn session(State(http): State<Http>, headers: HeaderMap, body: String) -> 
         .into_response()
 }
 
-/// The character of `account` as it is saved, as the game it is read under takes it: the one
-/// memory holds since it left a world, and only without one what the store holds. An account
-/// about to play a test character plays no character of its own, and one whose character is in
-/// a world plays that, so neither is read. Refused when the store does not answer in time or
-/// holds a character this build cannot read: a saved character that could not be read is never
-/// stood in for by a fresh one.
-async fn find_character(
-    http: &Http,
-    account: &AccountId,
-) -> Result<SessionCharacter, RecordStoreProblem> {
-    let staged = http
-        .test_characters
-        .as_ref()
-        .is_some_and(|characters| characters.waits_for(account));
-    if staged || http.online.plays(account) {
-        counter!(SIGN_INS, "character" => "in_play").increment(1);
-        return Ok(SessionCharacter::InPlay);
+/// The account's characters, the last played first.
+async fn characters(State(http): State<Http>, headers: HeaderMap) -> Response {
+    let identity = match resolve(&http, &headers) {
+        Ok(identity) => identity,
+        Err(status) => return status.into_response(),
+    };
+    let staged = http.staged(&identity.id);
+    let day = DayTold {
+        now: UnixMillis::from(SystemTime::now()),
+        day: http.day.get(),
+    };
+    match patient(http.characters.roster(&identity.id, staged, day)).await {
+        Ok(roster) => json_answer(&http, StatusCode::OK, &roster),
+        Err(problem) => unreachable_records(&problem),
     }
-    if let Some(saved) = http.departed.of(account) {
-        counter!(SIGN_INS, "character" => "memory").increment(1);
-        let loaded = load::unchanged(&http.content, &saved);
-        return Ok(SessionCharacter::Read(Some(Box::new(loaded))));
-    }
-    let id = RecordId(account.0.clone());
-    let held = tokio::time::timeout(READ_PATIENCE, http.store.one(SavedCharacter::KIND, &id))
-        .await
-        .map_err(|_| RecordStoreProblem("the store took too long to answer".to_owned()))??;
-    let loaded = held.map(|body| load::load(&http.content, &body).map(Box::new));
-    let loaded = loaded.transpose()?;
-    counter!(SIGN_INS, "character" => "store").increment(1);
-    Ok(SessionCharacter::Read(loaded))
 }
 
-/// Counts sign-ins by where their `character` was found: `in_play`, in `memory`, in the `store`
-/// (which may hold none yet), or `refused` when the store could not be read.
+async fn create_character(State(http): State<Http>, headers: HeaderMap, body: String) -> Response {
+    let identity = match resolve(&http, &headers) {
+        Ok(identity) => identity,
+        Err(status) => return status.into_response(),
+    };
+    let asked = match parse_in::<CreateCharacter>(&http.content, &body) {
+        Ok(asked) => asked,
+        Err(rejection) => return rejection.into_response(),
+    };
+    let now = UnixMillis::from(SystemTime::now());
+    match patient(http.characters.create(&identity.id, asked, now)).await {
+        Ok(Ok(card)) => json_answer(&http, StatusCode::CREATED, &card),
+        Ok(Err(refusal)) => json_answer(&http, StatusCode::CONFLICT, &refusal),
+        Err(problem) => unreachable_records(&problem),
+    }
+}
+
+async fn character_name(State(http): State<Http>, headers: HeaderMap, body: String) -> Response {
+    if let Err(status) = resolve(&http, &headers) {
+        return status.into_response();
+    }
+    let asked: CharacterNameAsked = match serde_json::from_str(&body) {
+        Ok(asked) => asked,
+        Err(error) => return (StatusCode::BAD_REQUEST, error.to_string()).into_response(),
+    };
+    match patient(http.characters.name_verdict(&asked.name)).await {
+        Ok(verdict) => json_answer(&http, StatusCode::OK, &verdict),
+        Err(problem) => unreachable_records(&problem),
+    }
+}
+
+async fn delete_character(
+    State(http): State<Http>,
+    axum::extract::Path(id): axum::extract::Path<CharacterId>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    let identity = match resolve(&http, &headers) {
+        Ok(identity) => identity,
+        Err(status) => return status.into_response(),
+    };
+    let asked: DeleteCharacter = match serde_json::from_str(&body) {
+        Ok(asked) => asked,
+        Err(error) => return (StatusCode::BAD_REQUEST, error.to_string()).into_response(),
+    };
+    match patient(http.characters.delete(&identity.id, &id, &asked)).await {
+        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
+        Ok(Err(DeleteRefusal::Unknown)) => {
+            json_answer(&http, StatusCode::NOT_FOUND, &DeleteRefusal::Unknown)
+        }
+        Ok(Err(refusal)) => json_answer(&http, StatusCode::CONFLICT, &refusal),
+        Err(problem) => unreachable_records(&problem),
+    }
+}
+
+/// What `asking` comes to, once the store answers in time.
+async fn patient<T>(
+    asking: impl Future<Output = Result<T, RecordStoreProblem>>,
+) -> Result<T, RecordStoreProblem> {
+    tokio::time::timeout(READ_PATIENCE, asking)
+        .await
+        .map_err(|_| RecordStoreProblem("the store took too long to answer".to_owned()))?
+}
+
+/// `answer`, the files it names by their paths, with `status`.
+fn json_answer<T: serde::Serialize>(http: &Http, status: StatusCode, answer: &T) -> Response {
+    (
+        status,
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        http.characters.written(answer),
+    )
+        .into_response()
+}
+
+fn unreachable_records(problem: &RecordStoreProblem) -> Response {
+    eprintln!("an account's characters are not reached: {problem}");
+    (StatusCode::SERVICE_UNAVAILABLE, RECORDS_UNREACHABLE).into_response()
+}
+
+impl Http {
+    /// The name of the test character staged for `account`, which it joins as without choosing.
+    fn staged(&self, account: &AccountId) -> Option<String> {
+        self.test_characters
+            .as_ref()
+            .and_then(|characters| characters.staged(account))
+    }
+}
+
+/// Counts sign-ins by where their `character` was found: `in_play`, `saved`, `refused` as the
+/// account may not play it, or `unreachable` when the store could not be read.
 const SIGN_INS: &str = "rift_sign_ins_total";
 
 /// What a sign-in is told when what is saved of its account cannot be read.
@@ -1038,13 +1150,7 @@ async fn test_character(State(http): State<Http>, headers: HeaderMap, body: Stri
         let refusal = "bad start: an instanced area is entered through what lets players in";
         return (StatusCode::BAD_REQUEST, refusal).into_response();
     }
-    if characters
-        .online
-        .0
-        .lock()
-        .expect("online lock")
-        .contains_key(&identity.id)
-    {
+    if characters.online.of(&identity.id).is_some() {
         return (StatusCode::CONFLICT, "already in a world").into_response();
     }
     characters.pending.lock().expect("pending lock").insert(
@@ -1052,11 +1158,7 @@ async fn test_character(State(http): State<Http>, headers: HeaderMap, body: Stri
         JoinAs {
             snapshot: character.get(content).clone(),
             start,
-            origin: if request.kept {
-                JoinOrigin::Kept
-            } else {
-                JoinOrigin::Staged
-            },
+            origin: JoinOrigin::Staged,
         },
     );
     StatusCode::NO_CONTENT.into_response()

@@ -31,24 +31,19 @@ async fn a_visitor_signs_in_as_their_account_and_signs_out() {
         assert!(landing.body.contains(&format!("<title>{GAME}</title>")));
         assert!(!landing.body.contains(ACCOUNT));
 
-        let asked = visitor.get(&site, "/auth/sign-in?return=/downloads").await;
-        assert_eq!(asked.status, StatusCode::SEE_OTHER);
-        let authorization = asked.location();
-        assert!(authorization.starts_with(&provider.endpoints.authorize));
-        let back = provider
-            .http
-            .get(&authorization)
-            .send()
-            .await
-            .expect("the provider answers");
-        let back = back.headers()[header::LOCATION.as_str()]
-            .to_str()
-            .expect("a redirect back")
-            .to_owned();
-        let callback = back.strip_prefix(SITE).expect("back to the site");
-
-        let signed_in = visitor.get(&site, callback).await;
-        assert_eq!(signed_in.location(), "/downloads");
+        for (asked, lands) in [
+            ("//elsewhere.test/", "/"),
+            ("/%09/elsewhere.test/", "/"),
+            ("/%5C/elsewhere.test/", "/"),
+            ("/downloads", "/downloads"),
+        ] {
+            let signed_in = sign_in(&mut visitor, &site, &provider, asked).await;
+            assert_eq!(
+                signed_in.location(),
+                lands,
+                "a sign-in asked to return to {asked} returns only to a page of the site"
+            );
+        }
 
         let downloads = visitor.get(&site, "/downloads").await;
         assert!(downloads.body.contains(ACCOUNT), "{}", downloads.body);
@@ -277,6 +272,34 @@ struct Registration {
     scope: &'static str,
     redirect_uris: Vec<String>,
     token_endpoint_auth_method: &'static str,
+}
+
+/// Signs `visitor` in through `provider`, asking to come back to `asked`: what the site answers
+/// the provider's redirect back with.
+async fn sign_in(
+    visitor: &mut Visitor,
+    site: &Router,
+    provider: &OAuthTestServer,
+    asked: &str,
+) -> Page {
+    let asked = visitor
+        .get(site, &format!("/auth/sign-in?return={asked}"))
+        .await;
+    assert_eq!(asked.status, StatusCode::SEE_OTHER);
+    let authorization = asked.location();
+    assert!(authorization.starts_with(&provider.endpoints.authorize));
+    let back = provider
+        .http
+        .get(&authorization)
+        .send()
+        .await
+        .expect("the provider answers");
+    let back = back.headers()[header::LOCATION.as_str()]
+        .to_str()
+        .expect("a redirect back")
+        .to_owned();
+    let callback = back.strip_prefix(SITE).expect("back to the site");
+    visitor.get(site, callback).await
 }
 
 async fn start_provider() -> OAuthTestServer {

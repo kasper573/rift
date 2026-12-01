@@ -15,6 +15,6 @@ pub use protocol::{
     over_the_wire, read_client_message, replicated_components, write_client_message,
 };
 pub use server::{
-    ClientLink, Interest, InterestInAll, Replicated, ReplicationInterest, Sender, Sending,
-    ServerReplicationPlugin, ServerSystems,
+    ClientAllowance, ClientDecodeScope, ClientLink, Interest, InterestInAll, Replicated,
+    ReplicationInterest, Sender, Sending, ServerReplicationPlugin, ServerSystems,
 };

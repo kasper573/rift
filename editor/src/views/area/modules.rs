@@ -8,11 +8,10 @@ use crate::widgets::Badge;
 use engine::core::audio::mix::AudioCategory;
 use engine::core::audio::soundscape::SoundscapeShape;
 use engine::core::content::{FolderReader, Nearby};
-use engine::core::math::{Pos, Rect, Rgb, Size};
+use engine::core::math::{Offset, Pos, Rect, Rgb, Size};
 use engine::core::script::ScriptModule;
 use engine::core::units::{Degrees, Meters, Seconds};
 use engine::systems::actor::Pose;
-use engine::systems::area::Place;
 use engine::systems::area::blueprint::Placement;
 use engine::systems::area::lighting::PointLightDef;
 use engine::systems::area::object::{ObjectDef, ObjectShape};
@@ -21,6 +20,7 @@ use engine::systems::area::scene::{ModuleNode, SceneNode};
 use engine::systems::area::{
     AreaModule, AreaModuleKind, FogBank, Resident, SafeZone, SoundChannel, SoundscapeDef,
 };
+use engine::systems::area::{CharacterPlace, Overlook, Place};
 use engine::systems::spawner::Spawner;
 use ui::egui::{Pos2, RichText, Ui, Vec2};
 use ui::menu;
@@ -460,6 +460,22 @@ pub fn module_template(
             seed: 1,
             scale: ScaleRange::default(),
         }),
+        AreaModuleKind::CharacterPlace => AreaModule::CharacterPlace(CharacterPlace {
+            at: at.ok_or_else(placed)?,
+            facing: Degrees::default(),
+            pose: Pose::Idle,
+            view: Degrees::default(),
+        }),
+        AreaModuleKind::Overlook => {
+            let target = at.ok_or_else(placed)?;
+            AreaModule::Overlook(Overlook {
+                eye: target + Offset::new(0.0, 8.0),
+                eye_height: Meters(3.0),
+                target,
+                target_height: Meters(1.0),
+                fov: Degrees(40.0),
+            })
+        }
         AreaModuleKind::Light => AreaModule::Light(PointLightDef {
             at: at.ok_or_else(placed)?,
             color: Rgb::WHITE,

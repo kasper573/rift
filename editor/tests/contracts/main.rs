@@ -11,6 +11,7 @@ mod import;
 mod item_view;
 mod journal;
 mod keymap;
+mod look_views;
 mod model_view;
 mod new_game;
 mod opening;

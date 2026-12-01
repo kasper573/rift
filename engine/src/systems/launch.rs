@@ -144,11 +144,6 @@ pub struct TestCharacterRequest {
     pub test_character: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<Place>,
-    /// Whether the character is kept as the account's own from then on, saved like any played
-    /// one, so later sign-ins play it as it was last saved. Left out, it only stands in for the
-    /// account's own and is never saved.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub kept: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]

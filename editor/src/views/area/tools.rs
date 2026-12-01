@@ -381,7 +381,7 @@ fn flood_input(
     if tool.laying && flood.is_whole() {
         tool.laying = false;
         if let Some(flood) = tool.flood.take() {
-            super::brush::commit(editor, &frame.bundle, &flood.stroke);
+            super::brush::commit(editor, &frame.bundle, flood.stroke);
         }
     }
 }
@@ -458,7 +458,7 @@ fn brush_input(
     if (response.drag_stopped_by(egui::PointerButton::Primary) || response.clicked())
         && let Some(stroke) = view.stroke.take()
     {
-        super::brush::commit(editor, &frame.bundle, &stroke);
+        super::brush::commit(editor, &frame.bundle, stroke);
     }
 }
 

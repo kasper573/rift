@@ -35,7 +35,7 @@ use crate::systems::area::{self, AreaDef, AreaId};
 use crate::systems::combat::Died;
 use crate::systems::history::HistoryTopic;
 use crate::systems::item::deliver::DeliveryReason;
-use crate::systems::item::{Inventory, ItemStack};
+use crate::systems::item::{Inventory, ItemStack, merged};
 use crate::systems::mention::Mention;
 use crate::systems::mount;
 use crate::systems::notification::{self, Notification};
@@ -278,13 +278,7 @@ pub struct InstanceEntry {
 impl InstanceEntry {
     /// Whether `offer` is what it takes: every item it needs, as many of each, and nothing else.
     pub fn takes(&self, offer: &[ItemStack]) -> bool {
-        let mut summed: Vec<ItemStack> = Vec::new();
-        for stack in offer {
-            match summed.iter_mut().find(|held| held.item == stack.item) {
-                Some(held) => held.count += stack.count,
-                None => summed.push(*stack),
-            }
-        }
+        let summed = merged(offer);
         summed.len() == self.needs.len() && self.needs.iter().all(|need| summed.contains(need))
     }
 

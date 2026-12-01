@@ -175,3 +175,65 @@ fn framed(ui: &mut Ui, text: RichText, fill: Color32, ink: Color32, caret: bool)
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
+
+/// The steps of a task in a row, each a chip: the one open inked, those before it lit as done,
+/// those after it plain. Says the step clicked, by its index, while `enabled`.
+pub fn steps(
+    ui: &mut Ui,
+    id: egui::Id,
+    labels: &[&str],
+    open: usize,
+    enabled: bool,
+) -> Option<usize> {
+    let font = crate::face::Face::BookMedium.id(STEP_TEXT);
+    let mut clicked = None;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = STEP_GAP;
+        for (index, label) in labels.iter().enumerate() {
+            let text = ui
+                .painter()
+                .layout_no_wrap((*label).to_owned(), font.clone(), ink::INK);
+            let size = Vec2::new(text.size().x + 2.0 * STEP_PAD, STEP_HEIGHT);
+            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+            let response = ui
+                .interact(rect, id.with(index), Sense::click())
+                .union(response);
+            response.widget_info(|| {
+                egui::WidgetInfo::selected(egui::WidgetType::Button, enabled, index == open, *label)
+            });
+            let (fill, color) = match index.cmp(&open) {
+                std::cmp::Ordering::Equal => (ink::INK, ink::CREAM),
+                std::cmp::Ordering::Less => (ink::HONEY, ink::INK),
+                std::cmp::Ordering::Greater => (ink::LIGHT, ink::INK3),
+            };
+            let painter = ui.painter();
+            painter.rect(
+                rect,
+                STEP_HEIGHT / 2.0,
+                fill,
+                Stroke::new(1.0, ink::ink_wash(0.35)),
+                egui::StrokeKind::Inside,
+            );
+            painter.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                label,
+                font.clone(),
+                color,
+            );
+            if enabled
+                && response
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+            {
+                clicked = Some(index);
+            }
+        }
+    });
+    clicked
+}
+
+const STEP_TEXT: f32 = 14.0;
+const STEP_HEIGHT: f32 = 30.0;
+const STEP_PAD: f32 = 13.0;
+const STEP_GAP: f32 = 8.0;

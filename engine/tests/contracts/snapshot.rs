@@ -278,6 +278,7 @@ fn a_character_keeps_everything_across_a_warp_and_across_being_saved() {
             snapshot: read,
             start: place,
             origin: JoinOrigin::Saved {
+                saved: testkit::saved_as(),
                 at: clock.now,
                 told: Vec::new(),
             },
@@ -349,6 +350,7 @@ fn what_runs_on_the_clock_ran_while_a_saved_character_was_away_and_its_effects_w
             snapshot,
             start,
             origin: JoinOrigin::Saved {
+                saved: testkit::saved_as(),
                 at: now.before(away),
                 told: Vec::new(),
             },
@@ -586,7 +588,7 @@ fn tess(content: &Content, start: Place) -> CharacterSnapshot {
     CharacterSnapshot {
         name: "Tess".to_owned(),
         class: id(content, "hero"),
-        appearance: Appearance::of(id(content, "hero")),
+        appearance: Appearance::of(id(content, "hero")).into(),
         xp: 60,
         skills: vec![
             SnapshotSkill {

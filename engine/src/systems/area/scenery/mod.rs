@@ -13,6 +13,8 @@ mod grass;
 mod instances;
 mod plan;
 mod props;
+
+pub use props::SkyEffects;
 mod waters;
 
 pub use instances::impostor_of;
@@ -125,6 +127,7 @@ impl Plugin for SceneryPlugin {
                     take_down,
                     stream,
                     light_by_sky.run_if(resource_exists::<SkyNow>),
+                    props::play_by_sky.run_if(resource_exists::<SkyNow>),
                 )
                     .chain(),
             )
@@ -179,14 +182,14 @@ pub fn spawn(
     let mut air = None;
     let mut rain = None;
     if area.lighting.sky.is_air() {
-        air = Some(
-            world
-                .spawn((
-                    sky::air(Rect::zero(), Meters(0.0), Meters(0.0), 0.0),
-                    ChildOf(root),
-                ))
-                .id(),
+        let still = sky::air(
+            Rect::zero(),
+            Meters(0.0),
+            Meters(0.0),
+            0.0,
+            world.resource::<sky::AirShape>(),
         );
+        air = Some(world.spawn((still, ChildOf(root))).id());
         dome = area
             .lighting
             .dome
@@ -1418,7 +1421,7 @@ pub fn light(
     });
     if let Some(eye) = eye {
         if let Some(air) = scenery.air {
-            let (volume, placed) = air_round(area, eye.xz(), moist, rains);
+            let (volume, placed) = air_round(world, area, eye.xz(), moist, rains);
             hold_by(world, air, volume, same_air);
             hold(world, air, placed);
         }
@@ -1573,25 +1576,46 @@ fn same_air(a: &FogVolume, b: &FogVolume) -> bool {
 }
 
 /// The low air the sun's shafts show in round `eye` (x east, y south): in the bank of fog the
-/// eye stands in, as far round as the fog leaves what is seen clear, as moist as `moist` while it
-/// `rains` round the eye; none outside every bank.
-fn air_round(area: &Area, eye: Vec2, moist: f32, rains: f32) -> (FogVolume, Transform) {
+/// eye stands in, as thick as the bank lies under the sky now, as far round as the fog leaves what
+/// is seen clear, as moist as `moist` while it `rains` round the eye; none outside every bank
+/// lying now.
+fn air_round(
+    world: &World,
+    area: &Area,
+    eye: Vec2,
+    moist: f32,
+    rains: f32,
+) -> (FogVolume, Transform) {
     let at = Pos::new(eye.x, eye.y);
+    let shape = world.resource::<sky::AirShape>();
     area.fogs
         .iter()
-        .find(|laid| laid.bank.rect.contains(at))
-        .and_then(|laid| {
+        .filter(|laid| laid.bank.rect.contains(at))
+        .map(|laid| {
+            (
+                laid,
+                crate::systems::area::sky::share(world, laid.bank.when.as_ref()),
+            )
+        })
+        .find(|(_, share)| *share > 0.0)
+        .and_then(|(laid, share)| {
             let bank = &laid.bank;
             let reach = (bank.sight_in(moist, rains).0 / SIGHT_LENGTHS).max(1.0);
             let round = Rect::new(
                 Pos::new(eye.x - reach, eye.y - reach),
                 Size::new(reach * 2.0, reach * 2.0),
             );
-            bank.rect
-                .intersection(&round)
-                .map(|within| sky::air(within, laid.floor, bank.depth, bank.shafts.air(moist)))
+            bank.rect.intersection(&round).map(|within| {
+                sky::air(
+                    within,
+                    laid.floor,
+                    bank.depth,
+                    bank.shafts.air(moist) * share,
+                    shape,
+                )
+            })
         })
-        .unwrap_or_else(|| sky::air(Rect::zero(), Meters(0.0), Meters(0.0), 0.0))
+        .unwrap_or_else(|| sky::air(Rect::zero(), Meters(0.0), Meters(0.0), 0.0, shape))
 }
 
 /// The sun and the moon as the fog round `eye` throws their light onward: each as it has

@@ -142,7 +142,15 @@ impl<Row: ContentFile> Serialize for ContentId<Row> {
 impl<'de, Row: ContentFile> Deserialize<'de> for ContentId<Row> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<ContentId<Row>, D::Error> {
         if !deserializer.is_human_readable() {
-            return u32::deserialize(deserializer).map(ContentId::new);
+            let id = ContentId::new(u32::deserialize(deserializer)?);
+            if in_scope(|scope| scope.holds(id)) == Some(false) {
+                return Err(de::Error::custom(format!(
+                    "no {} has the id {}",
+                    Row::TABLE,
+                    id.index()
+                )));
+            }
+            return Ok(id);
         }
         let path = String::deserialize(deserializer)?;
         SCOPE.with(|scope| {
@@ -525,6 +533,22 @@ pub(super) fn forget_missing_since(met: usize) -> Vec<MissingFile> {
         }
         missing
     })
+}
+
+/// Reads in `scope` until what it gives is dropped: `with_content` for a reading that isn't one
+/// closure, such as what another crate decodes.
+pub fn enter_content(scope: ContentScope) -> EnteredContent {
+    EnteredContent(SCOPE.with(|slot| slot.replace(Some(scope))))
+}
+
+/// The scope read in before `enter_content`, put back when this is dropped.
+pub struct EnteredContent(Option<ContentScope>);
+
+impl Drop for EnteredContent {
+    fn drop(&mut self) {
+        let previous = self.0.take();
+        SCOPE.with(|slot| slot.replace(previous));
+    }
 }
 
 pub fn with_content<T>(scope: ContentScope, f: impl FnOnce() -> T) -> (T, ContentScope) {

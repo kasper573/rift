@@ -9,6 +9,7 @@ use crate::core::math::Pos;
 use crate::core::units::{MeterPos, Meters};
 use crate::systems::GameSettings;
 use crate::systems::actor::ModelDef;
+use crate::systems::actor::preset::ModelPresetDef;
 use crate::systems::area::{AreaId, AreaTag};
 use crate::systems::class::ClassDef;
 use crate::systems::player::CharacterDef;
@@ -27,11 +28,12 @@ impl Bodies {
     /// the settings, the character, its class and the model all loaded.
     pub fn of(content: &Content) -> Option<Bodies> {
         let player = content.try_built::<GameSettings>()?.character;
-        let class = content.table::<CharacterDef>().get(player)?.class;
-        let model = content.table::<ClassDef>().get(class)?.model;
-        let hitbox = content.table::<ModelDef>().get(model)?.hitbox;
+        let class = content.table::<CharacterDef>().get(player)?.first_class();
+        let preset = content.table::<ClassDef>().get(class)?.preset;
+        let look = &content.table::<ModelPresetDef>().get(preset)?.0;
+        let hitbox = content.table::<ModelDef>().get(look.model)?.hitbox;
         Some(Bodies {
-            radius: hitbox.radius,
+            radius: Meters(hitbox.radius.0 * look.size.0),
         })
     }
 

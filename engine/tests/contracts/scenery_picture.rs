@@ -79,7 +79,9 @@ const PROP_TALL: f32 = 12.0;
 #[test]
 fn a_picture_of_a_scenery_shows_its_props_names_the_one_pointed_at_and_edges_the_outlined() {
     let gpu = crate::gpu::exclusive();
-    let mut staged = stage(&gpu, field(), EYE_BACK);
+    let middle = Vec3::new(FIELD / 2.0, 0.0, FIELD / 2.0);
+    let eye = Vec3::new(middle.x, EYE_HEIGHT, middle.z + EYE_BACK);
+    let mut staged = stage(&gpu, field(), eye, middle, plain_video());
     let picture = staged.shoot();
 
     let [r, g, b] = picture.around(Vec3::new(BLOCK.x, PROP_HEIGHT, BLOCK.y), 1);
@@ -308,7 +310,59 @@ impl Staged {
     }
 }
 
-fn stage(gpu: &Gpu, game: Game, back: f32) -> Staged {
+/// Air a camera looks through out of a bank of fog shows only what lights it: looking up out of
+/// a bank, past where any sun shaft crosses it, the air above shows as it does with no bank
+/// there, the shafts' air in the bank glowing nowhere of its own.
+#[test]
+fn looking_up_out_of_a_bank_of_fog_shows_the_air_above_as_it_is() {
+    let gpu = crate::gpu::exclusive();
+    let eye = Vec3::new(FIELD / 2.0, 1.0, FIELD / 2.0);
+    let up = eye + Vec3::new(0.0, 1.0, -1.0);
+    let bank = json!({
+        "type": "fog",
+        "rect": { "x": 1.0, "y": 1.0, "w": FIELD - 2.0, "h": FIELD - 2.0 },
+        "sight": 26.0,
+        "depth": 2.0,
+        "edge": 1.0,
+        "moist_closer": 0.0,
+        "rain_closer": 0.0,
+        "shafts": { "dry": 0.02, "moist": 0.02 },
+    });
+    let shafts = VideoPreferences {
+        light_shafts: true,
+        ..plain_video()
+    };
+    let clear = stage(&gpu, open(json!([])), eye, up, shafts)
+        .shoot()
+        .luminance();
+    let misty = stage(&gpu, open(json!([bank])), eye, up, shafts)
+        .shoot()
+        .luminance();
+    assert!(
+        (misty - clear).abs() < 2.0,
+        "the air above the bank shows as it does with none: {misty} against {clear}"
+    );
+}
+
+fn plain_video() -> VideoPreferences {
+    VideoPreferences {
+        shadows: ShadowQuality::Low,
+        grass: GrassQuality::High,
+        detail: PropDetail::High,
+        ..VideoPreferences::default().at(Quality::Lowest)
+    }
+}
+
+/// An open field of turf, of nothing but `modules`.
+fn open(modules: serde_json::Value) -> Game {
+    let row = ".".repeat(32);
+    let rows: Vec<&str> = (0..32).map(|_| row.as_str()).collect();
+    Game::new()
+        .area("field", &Map::of(&rows), modules)
+        .hero("field", 2.0, 2.0)
+}
+
+fn stage(gpu: &Gpu, game: Game, eye: Vec3, toward: Vec3, video: VideoPreferences) -> Staged {
     let folder = tempfile::tempdir().expect("a scratch folder");
     let profile = tempfile::tempdir().expect("a scratch profile");
     game.write_to(folder.path());
@@ -338,12 +392,7 @@ fn stage(gpu: &Gpu, game: Game, back: f32) -> Staged {
     .add_plugins((WorldScenePlugin, VfxMaterialsPlugin, SceneryPlugin))
     .insert_resource(testkit::look())
     .insert_resource(content.clone())
-    .insert_resource(VideoPreferences {
-        shadows: ShadowQuality::Low,
-        grass: GrassQuality::High,
-        detail: PropDetail::High,
-        ..VideoPreferences::default().at(Quality::Lowest)
-    })
+    .insert_resource(video)
     .insert_resource(CloudDrift::carried_for(0.0))
     .insert_resource(Daylight::Fixed)
     .init_resource::<Read>()
@@ -370,8 +419,7 @@ fn stage(gpu: &Gpu, game: Game, back: f32) -> Staged {
     image.sampler = ImageSampler::linear();
     image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
     let image = world.resource_mut::<Assets<Image>>().add(image);
-    let middle = Pos::new(FIELD / 2.0, FIELD / 2.0);
-    let eye = Vec3::new(middle.x, EYE_HEIGHT, middle.y + back);
+    let middle = Pos::new(toward.x, toward.z);
     let look = testkit::look();
     let camera = world
         .spawn((
@@ -383,8 +431,7 @@ fn stage(gpu: &Gpu, game: Game, back: f32) -> Staged {
             RenderTarget::Image(image.clone().into()),
             camera::lens(FOV, SIDE, SIDE),
             camera::picture(look.picture),
-            Transform::from_translation(eye)
-                .looking_at(Vec3::new(middle.x, 0.0, middle.y), Vec3::Y),
+            Transform::from_translation(eye).looking_at(toward, Vec3::Y),
         ))
         .id();
     let stood = scenery::spawn(world, &content, &area, RenderLayers::default());
@@ -576,6 +623,15 @@ impl Picture<'_> {
             }
         }
         sum.map(|sum| sum / count.max(1.0))
+    }
+
+    /// The middle luminance of the whole picture.
+    fn luminance(&self) -> f32 {
+        let all: Vec<f32> = (0..SIDE)
+            .flat_map(|y| (0..SIDE).map(move |x| (x, y)))
+            .map(|(x, y)| luminance(self.at(x, y)))
+            .collect();
+        median(&all)
     }
 
     /// The luminance of every pixel showing the ground between `from` and `to`.

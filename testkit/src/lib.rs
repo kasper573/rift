@@ -15,8 +15,8 @@ mod talk;
 mod wait;
 
 pub use art::{
-    box_glb, glb, glb_naming_image, glb_of, glb_with_image_inside, library_glb, plain_png, png,
-    pose_glb, rig, rig_glb, roof_glb, skin_glb, wav,
+    box_glb, glb, glb_naming_image, glb_of, glb_with_image_inside, library_glb, pixels_png,
+    plain_png, png, pose_glb, rig, rig_glb, roof_glb, skin_glb, skin_glb_at, wav,
 };
 pub use bag::saved_bag;
 pub use crowd::crowd;
@@ -24,7 +24,7 @@ pub use game::{
     APEX, BODY, CLIP, Declared, GEAR, Game, HEIGHTS, Map, POND, ROCK, RUN_PACE, TURF, WALK_PACE,
     clip, clip_on, look, part_file, path, rig_clips, rig_file, speech, stats, typing,
 };
-pub use players::confer;
+pub use players::{confer, saved_as};
 pub use script::{dialogue, hunting, said};
 pub use sim::{Sim, drawn_seed, sent};
 pub use wait::until;

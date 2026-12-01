@@ -14,7 +14,7 @@ pub mod window;
 pub use casting::{CastAim, CastWay, Casting, UseSkill, UseSkillRequest, cast, in_use};
 pub use hotbar::{AssignBasicAttackRequest, AssignHotbarRequest, BasicAttackPick};
 pub use learn::LearnSkillsRequest;
-pub use reset::{ResetAnswerRequest, ResetPrompt, ResetSkills};
+pub use reset::{AskSkillReset, ResetAnswerRequest, ResetPrompt, ResetSkills};
 pub use skill_type::{SkillSet, SkillTypeDef, SkillTypeId};
 
 use crate::core::script::ReachDef;

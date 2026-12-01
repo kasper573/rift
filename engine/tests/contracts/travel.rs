@@ -83,7 +83,7 @@ fn a_client_is_welcomed_by_the_clock_of_the_tick_that_greets_it() {
         panic!("one welcome for the one client: {welcomes:?}");
     };
     assert!(
-        welcome.message.now.since(stood_still) >= Seconds(3600.0),
+        welcome.message.day.now.since(stood_still) >= Seconds(3600.0),
         "a world that stood still for an hour tells the time of the hour after: {welcome:?}"
     );
 }

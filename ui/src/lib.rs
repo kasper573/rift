@@ -24,6 +24,7 @@ pub mod meter;
 pub mod motion;
 pub mod paint;
 pub mod panel;
+pub mod pick;
 pub mod raster;
 pub mod sheet;
 pub mod slip;

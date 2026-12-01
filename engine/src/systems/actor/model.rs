@@ -1,7 +1,7 @@
 //! A model: a body put together from parts on one skeleton, in one of its builds, with the capsule
 //! it is hit in. What it plays and how it times its hits are its skeleton's.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
@@ -96,7 +96,7 @@ impl ContentFile for ModelDef {
             })?;
         let part = near.file_where(
             "a part with a mesh on that skeleton",
-            |part: &ModelPartDef| part.skeleton == skeleton && part.meshes().next().is_some(),
+            |part: &ModelPartDef| part.skeleton == skeleton && part.all_meshes().next().is_some(),
         )?;
         Ok(ModelDef {
             skeleton,
@@ -312,11 +312,14 @@ fn check_meshes(
     hashes: &FileHashes,
     cx: &mut RowCheck,
 ) {
-    for (build, mesh) in part.meshes() {
+    let mut counted: BTreeMap<Option<&BuildName>, usize> = BTreeMap::new();
+    for (build, mesh) in part.all_meshes() {
+        let index = counted.entry(build).or_default();
         let pointer = match build {
-            Some(build) => format!("/builds/{}", build.0),
-            None => "/mesh".to_owned(),
+            Some(build) => format!("/builds/{}/{index}", build.0),
+            None => format!("/meshes/{index}"),
         };
+        *index += 1;
         if let Some(build) = build
             && !skeleton.def.builds.contains(build)
         {
@@ -387,7 +390,7 @@ fn check_finished(content: &Content, skeleton: SkeletonId, cx: &mut RowCheck) {
 /// parts are listed.
 pub fn check_meshed(content: &Content, parts: &[ModelPartId], at: &str, cx: &mut RowCheck) {
     for (index, part) in parts.iter().enumerate() {
-        if part.get(content).meshes().next().is_none() {
+        if part.get(content).all_meshes().next().is_none() {
             cx.error(
                 format!("{at}/{index}"),
                 "unfinished part",
@@ -475,7 +478,7 @@ fn check_model(
     let triangles = appearance::laid(content, def.laid_parts())
         .parts
         .iter()
-        .filter_map(|laid| laid.part.get(content).mesh_for(def.build.as_ref()))
+        .flat_map(|laid| laid.part.get(content).meshes_for(def.build.as_ref()))
         .filter_map(|mesh| infos.0.get(mesh.as_str()))
         .map(|info| info.triangles)
         .sum();
@@ -800,19 +803,22 @@ fn crossed(once: bool, total: Millis, at: Millis, prev: Option<Millis>, now: Mil
     count(now) > prev.map_or(0, count)
 }
 
-/// The skin of each part of `look` that draws on the model's build, painted in the part's colours
+/// The skins of each part of `look` that draws on the model's build, painted in the part's colours
 /// over the skeleton's when the part has a material.
 fn skins(content: &Content, def: &ModelDef, skeleton: &SkeletonDef, look: &BodyLook) -> Vec<Skin> {
     look.parts
         .iter()
-        .filter_map(|laid| {
+        .flat_map(|laid| {
             let part = laid.part.get(content);
-            Some(Skin {
-                mesh: part.mesh_for(def.build.as_ref())?.path(),
-                paint: part
-                    .material
-                    .map(|material| material.get(content).paint(skeleton, &laid.colours)),
-            })
+            let paint = part
+                .material
+                .map(|material| material.get(content).paint(skeleton, &laid.colours));
+            part.meshes_for(def.build.as_ref())
+                .iter()
+                .map(move |mesh| Skin {
+                    mesh: mesh.path(),
+                    paint: paint.clone(),
+                })
         })
         .collect()
 }

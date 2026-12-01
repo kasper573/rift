@@ -28,11 +28,7 @@ enum Fits {
 
 pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ModelPartDef) {
     let shown = editor.views.model_part.view(key).mesh.clone();
-    let Some(mesh) = row
-        .meshes()
-        .find(|(build, _)| *build == shown.as_ref())
-        .map(|(_, mesh)| mesh.clone())
-    else {
+    let Some(mesh) = shown.of(row).cloned() else {
         form::hint(ui, "No mesh yet: pick one by its path in the form.");
         return;
     };

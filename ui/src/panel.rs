@@ -20,6 +20,68 @@ pub fn tile(selected: bool) -> egui::Frame {
         .inner_margin(egui::Margin::symmetric(10, 8))
 }
 
+/// A card of a list the player picks one of, filling `rect`, under the pointer or `lit`, and
+/// picked out by a thicker edge and a bar down its left when `selected`, so the pick never rests
+/// on colour alone. What the card shows is laid over it.
+pub fn choice_card(ui: &mut Ui, rect: Rect, id: Id, selected: bool, lit: bool) -> Response {
+    let response = ui.interact(rect, id, Sense::click());
+    let lit = lit || response.hovered();
+    let fill = if selected {
+        ink::LIGHT
+    } else if lit {
+        ink::ink_wash(0.05)
+    } else {
+        ink::ink_wash(0.02)
+    };
+    let edge = if selected {
+        Stroke::new(2.5, ink::INK)
+    } else {
+        Stroke::new(1.0, ink::ink_wash(0.3))
+    };
+    let painter = ui.painter();
+    painter.rect(rect, RADIUS, fill, edge, egui::StrokeKind::Inside);
+    if selected {
+        let bar = Rect::from_min_size(
+            rect.min + Vec2::new(2.5, 8.0),
+            Vec2::new(4.0, rect.height() - 16.0),
+        );
+        painter.rect_filled(bar, 2.0, ink::OCHRE);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// A place in a list of cards the player may fill, filling `rect`: a dashed outline round
+/// `label`, lit under the pointer or when `lit`.
+pub fn open_card(ui: &mut Ui, rect: Rect, id: Id, label: &str, lit: bool) -> Response {
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label));
+    let lit = lit || response.hovered();
+    let painter = ui.painter();
+    if lit {
+        painter.rect_filled(rect, RADIUS, ink::ink_wash(0.05));
+    }
+    crate::paint::dashed_rect(
+        painter,
+        rect,
+        Stroke::new(1.0, ink::ink_wash(0.4)),
+        5.0,
+        4.0,
+    );
+    let mark = Rect::from_center_size(
+        Pos2::new(rect.min.x + 22.0, rect.center().y),
+        Vec2::splat(10.0),
+    );
+    Mark::Plus.paint(painter, mark, ink::INK2);
+    painter.text(
+        Pos2::new(mark.max.x + 10.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        face::Face::Book.id(16.0),
+        ink::INK2,
+    );
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// A tile across the width available, picked out when it is `selected`.
 pub fn tile_across<R>(
     ui: &mut Ui,

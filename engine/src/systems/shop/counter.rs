@@ -164,6 +164,7 @@ fn draw_counter(world: &mut World) {
         of: Placed::Shop,
         size: COUNTER,
         min: COUNTER_LEAST,
+        at: None,
     };
     let title = |shown: &ShopView| shown.shop.get(&content).title.to_owned();
     windows::window(

@@ -1,4 +1,5 @@
 use std::hash::Hash;
+use std::sync::{Arc, PoisonError, RwLock};
 use std::time::SystemTime;
 
 use bevy_ecs::prelude::{Resource, World};
@@ -29,7 +30,19 @@ impl WallClock {
 const HOUR_MILLIS: u64 = 3_600_000;
 const DAY_MILLIS: u64 = 24 * HOUR_MILLIS;
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Serialize,
+    Deserialize,
+    schemars::JsonSchema,
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+)]
 pub struct UnixMillis(pub u64);
 
 impl UnixMillis {
@@ -165,6 +178,42 @@ impl ServerClock {
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
 pub struct DayClock(pub Option<TimeCourse<HourOfDay>>);
 
+/// The course of the game's day one server runs, shared by all of it that tells the day: every
+/// world it makes, and its answers to a client choosing a character.
+#[derive(Clone, Default)]
+pub struct ServedDay(Arc<RwLock<Option<TimeCourse<HourOfDay>>>>);
+
+impl ServedDay {
+    pub fn new(day: Option<TimeCourse<HourOfDay>>) -> ServedDay {
+        ServedDay(Arc::new(RwLock::new(day)))
+    }
+
+    pub fn get(&self) -> Option<TimeCourse<HourOfDay>> {
+        *self.0.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn set(&self, day: Option<TimeCourse<HourOfDay>>) {
+        *self.0.write().unwrap_or_else(PoisonError::into_inner) = day;
+    }
+}
+
+/// The server's clock as it answered, and how the game's day runs on it: what a client reads the
+/// hour off before it joins a world, whose welcome tells it the same again.
+#[derive(Serialize, Deserialize, schemars::JsonSchema, Clone, Copy, Debug, PartialEq)]
+pub struct DayTold {
+    pub now: UnixMillis,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub day: Option<TimeCourse<HourOfDay>>,
+}
+
+impl DayTold {
+    /// Has the client, `uptime` into its run, read the hour off `self` from now on.
+    pub fn hear(self, uptime: Seconds, clock: &mut ServerClock, day: &mut DayClock) {
+        clock.record(self.now, uptime);
+        day.0 = self.day;
+    }
+}
+
 /// How the weather's course runs on the server the client plays on: since the server started, or
 /// held at one of each area's spells, by its place among them; none before the server has told it.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
@@ -172,7 +221,7 @@ pub struct WeatherClock(pub Option<TimeCourse<usize>>);
 
 /// How a game's own time runs on its server: turning since a moment, or held at a point along
 /// it, as tests and films that compare how the world looks need it to.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, schemars::JsonSchema, Clone, Copy, Debug, PartialEq)]
 pub enum TimeCourse<Held> {
     /// Turning since the moment it began.
     Since(UnixMillis),

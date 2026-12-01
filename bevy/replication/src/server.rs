@@ -1,5 +1,6 @@
 use std::ops::Range;
 use std::sync::OnceLock;
+use std::time::Instant;
 
 use bevy_app::{App, Plugin, PostUpdate, PreUpdate};
 use bevy_ecs::archetype::Archetype;
@@ -49,6 +50,14 @@ impl Plugin for ServerReplicationPlugin {
     }
 }
 
+/// What the server holds in place while it decodes what one client sent, for the fields of its
+/// messages to be read against: what it makes is held until that client's frames are read.
+#[derive(Resource)]
+pub struct ClientDecodeScope(pub Box<DecodeScopeMaker>);
+
+/// What makes the scope a client's frames are decoded in, held while they are.
+pub type DecodeScopeMaker = dyn Fn(&World) -> Box<dyn std::any::Any> + Send + Sync;
+
 /// Where the server reads what clients sent, and where it sends: an app that sends less often than
 /// every update gives `Send` a run condition; messages written in between wait for the next send.
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -80,6 +89,45 @@ pub struct ClientLink {
     known: Vec<(Entity, Kinds)>,
     messages: Vec<(u16, Vec<u8>)>,
     misbehaved: bool,
+    inflow: Inflow,
+}
+
+/// How much a client may send the server, as a steady rate and a burst above it, of messages and
+/// of bytes alike. A client sending more is marked as misbehaving, as no client of this build
+/// does: what the game asks of each message stays bounded however a client floods it.
+#[derive(Resource, Clone, Copy, Debug)]
+pub struct ClientAllowance {
+    /// How many messages a client may send each second, steadily.
+    pub messages_per_second: f32,
+    /// How many bytes a client may send each second, steadily.
+    pub bytes_per_second: f32,
+    /// How many seconds' worth of the rate a client may send at once.
+    pub burst_seconds: f32,
+}
+
+/// What a client has sent lately, draining at its allowance's rate as real time passes, so a
+/// server that stalls holds a client's backlog against nobody.
+#[derive(Default, Clone, Copy)]
+struct Inflow {
+    messages: f32,
+    bytes: f32,
+    at: Option<Instant>,
+}
+
+impl Inflow {
+    /// Counts what arrived, and whether it is more than `allowance` lets the client send.
+    fn exceeds(&mut self, allowance: &ClientAllowance, messages: usize, bytes: usize) -> bool {
+        let now = Instant::now();
+        let passed = self
+            .at
+            .map_or(0.0, |at| now.duration_since(at).as_secs_f32());
+        self.at = Some(now);
+        self.messages =
+            (self.messages - passed * allowance.messages_per_second).max(0.0) + messages as f32;
+        self.bytes = (self.bytes - passed * allowance.bytes_per_second).max(0.0) + bytes as f32;
+        self.messages > allowance.messages_per_second * allowance.burst_seconds
+            || self.bytes > allowance.bytes_per_second * allowance.burst_seconds
+    }
 }
 
 impl ClientLink {
@@ -99,6 +147,7 @@ impl ClientLink {
         ClientLink {
             epoch: self.epoch + 1,
             outgoing: self.outgoing,
+            inflow: self.inflow,
             ..ClientLink::default()
         }
     }
@@ -181,27 +230,45 @@ struct Sent {
 }
 
 fn receive(world: &mut World, links: &mut QueryState<(Entity, &mut ClientLink)>) {
+    let allowance = world.get_resource::<ClientAllowance>().copied();
     let arrived: Vec<(Entity, u32, Vec<Vec<u8>>)> = links
         .iter_mut(world)
         .filter(|(_, link)| !link.received.is_empty())
         .map(|(client, mut link)| (client, link.epoch, std::mem::take(&mut link.received)))
         .collect();
+    if arrived.is_empty() {
+        return;
+    }
     world.resource_scope(|world, protocol: Mut<Protocol>| {
-        for (client, epoch, frames) in arrived {
-            let read = frames.iter().all(|bytes| {
-                let Ok(frame) = postcard::from_bytes::<ClientFrame>(bytes) else {
-                    return false;
-                };
-                if frame.epoch != epoch {
-                    return true;
-                }
-                frame.messages.iter().all(|part| {
-                    protocol
-                        .client_messages
-                        .get(part.kind as usize)
-                        .is_some_and(|rule| (rule.receive)(world, client, part.bytes).is_ok())
+        let _held = world
+            .get_resource::<ClientDecodeScope>()
+            .map(|scope| (scope.0)(world));
+        for (client, epoch, bytes) in arrived {
+            let frames: Option<Vec<ClientFrame>> = bytes
+                .iter()
+                .map(|bytes| postcard::from_bytes::<ClientFrame>(bytes).ok())
+                .collect();
+            let fair = frames.as_ref().is_some_and(|frames| {
+                let messages = frames.iter().map(|frame| frame.messages.len()).sum();
+                let sent = bytes.iter().map(Vec::len).sum();
+                allowance.is_none_or(|allowance| {
+                    world
+                        .get_mut::<ClientLink>(client)
+                        .is_some_and(|mut link| !link.inflow.exceeds(&allowance, messages, sent))
                 })
             });
+            let read = fair
+                && frames
+                    .iter()
+                    .flatten()
+                    .filter(|frame| frame.epoch == epoch)
+                    .flat_map(|frame| &frame.messages)
+                    .all(|part| {
+                        protocol
+                            .client_messages
+                            .get(part.kind as usize)
+                            .is_some_and(|rule| (rule.receive)(world, client, part.bytes).is_ok())
+                    });
             if !read && let Some(mut link) = world.get_mut::<ClientLink>(client) {
                 link.misbehaved = true;
             }

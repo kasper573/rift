@@ -48,12 +48,12 @@ pub struct ParticipantsShot {
     pub pitch: Degrees,
     /// How much of everyone, from their feet up, it leaves under the frame.
     pub cropped: f32,
-    /// How much of the frame it leaves free around them, on every side.
+    /// How much of the room the conversation leaves free it leaves around them, on every side.
     pub margin: f32,
 }
 
-/// The least of the window's height a conversation may leave free for a shot to frame anyone in
-/// it: with less the eye would stand too far off to show them.
+/// The least of the window's width and of its height the room a conversation leaves free may take
+/// for a shot to frame anyone in it: with less the eye would stand too far off to show them.
 const LEAST_FREE: f32 = 0.2;
 /// A margin of half the frame on every side would leave none of it.
 const MOST_MARGIN: f32 = 0.45;
@@ -199,13 +199,9 @@ fn shot(world: &mut World) -> Option<Shot> {
             Some(Vec2::new(heading.x, heading.y))
         })?;
         let window = window_size(world)?;
-        let free = stage::rects(world)
-            .iter()
-            .map(|rect| rect.top())
-            .fold(window.y, f32::min);
         let frame = Frame {
             window,
-            free,
+            free: free_room(window, &stage::rects(world)),
             fov: rig.framing().fov,
         };
         shots.participants.shot(&bodies, player, front, frame, kept)
@@ -260,12 +256,35 @@ impl ShoulderShot {
     }
 }
 
-/// The window a shot is framed in: how much of it, from the top, the conversation leaves free.
+/// The window a shot is framed in, and the room in it the conversation leaves free.
 #[derive(Clone, Copy)]
 struct Frame {
     window: Vec2,
-    free: f32,
+    free: ui::egui::Rect,
     fov: Degrees,
+}
+
+/// The largest room of a window of `size` that none of `covered` stands in: above them all, below
+/// them all, or to their left or right.
+fn free_room(size: Vec2, covered: &[ui::egui::Rect]) -> ui::egui::Rect {
+    use ui::egui::{Pos2, Rect};
+    let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(size.x, size.y));
+    if covered.is_empty() {
+        return whole;
+    }
+    let least = |edge: fn(&Rect) -> f32| covered.iter().map(edge).fold(f32::INFINITY, f32::min);
+    let most = |edge: fn(&Rect) -> f32| covered.iter().map(edge).fold(f32::NEG_INFINITY, f32::max);
+    [
+        Rect::from_min_max(whole.min, Pos2::new(whole.max.x, least(Rect::top))),
+        Rect::from_min_max(Pos2::new(whole.min.x, most(Rect::bottom)), whole.max),
+        Rect::from_min_max(whole.min, Pos2::new(least(Rect::left), whole.max.y)),
+        Rect::from_min_max(Pos2::new(most(Rect::right), whole.min.y), whole.max),
+    ]
+    .into_iter()
+    .map(|room| room.intersect(whole))
+    .filter(|room| room.is_positive())
+    .max_by(|a, b| a.area().total_cmp(&b.area()))
+    .unwrap_or(Rect::NOTHING)
 }
 
 impl ParticipantsShot {
@@ -297,14 +316,18 @@ impl ParticipantsShot {
         let forward = Vec3::new(-heading.x * cos, -sin, -heading.y * cos);
         let right = forward.cross(Vec3::Y).try_normalize()?;
         let up = right.cross(forward);
+        // A thing with no body to stand in, such as a prop, is framed by the spot it stands on, so
+        // it shows beside the others.
         let points: Vec<Vec3> = bodies
             .iter()
-            .filter_map(|body| Some((body.foot, body.capsule?)))
-            .flat_map(|(foot, capsule)| {
-                let low = foot + Vec3::Y * capsule.height.0 * self.cropped;
-                let high = foot + Vec3::Y * capsule.height.0;
-                let wide = right * capsule.radius.0;
-                [low - wide, low + wide, high - wide, high + wide]
+            .flat_map(|body| match body.capsule {
+                Some(capsule) => {
+                    let low = body.foot + Vec3::Y * capsule.height.0 * self.cropped;
+                    let high = body.foot + Vec3::Y * capsule.height.0;
+                    let wide = right * capsule.radius.0;
+                    vec![low - wide, low + wide, high - wide, high + wide]
+                }
+                None => vec![body.foot],
             })
             .map(|point| Vec3::new(point.dot(right), point.dot(up), point.dot(forward)))
             .collect();
@@ -313,15 +336,24 @@ impl ParticipantsShot {
         }
         let tan = (frame.fov.radians().0 / 2.0).tan();
         let spread = Vec2::new(tan * frame.window.x / frame.window.y.max(1.0), tan);
-        let free = frame.free / frame.window.y.max(1.0);
-        if free < LEAST_FREE {
+        let (wide, tall) = (frame.window.x.max(1.0), frame.window.y.max(1.0));
+        let (from_left, to_right) = (frame.free.left() / wide, frame.free.right() / wide);
+        let (from_top, to_bottom) = (frame.free.top() / tall, frame.free.bottom() / tall);
+        let (free_wide, free_tall) = (to_right - from_left, to_bottom - from_top);
+        if free_wide < LEAST_FREE || free_tall < LEAST_FREE {
             return None;
         }
         let margin = self.margin;
-        // What is cropped off everyone's feet meets the frame's lower edge, so the margin is left
-        // on its other sides alone.
-        let low = Vec2::new(-1.0 + 2.0 * margin, 1.0 - 2.0 * free) * spread;
-        let high = Vec2::new(1.0 - 2.0 * margin, 1.0 - 2.0 * free * margin) * spread;
+        // What is cropped off everyone's feet meets the free room's lower edge, so the margin is
+        // left on its other sides alone.
+        let low = Vec2::new(
+            -1.0 + 2.0 * (from_left + margin * free_wide),
+            1.0 - 2.0 * to_bottom,
+        ) * spread;
+        let high = Vec2::new(
+            -1.0 + 2.0 * (to_right - margin * free_wide),
+            1.0 - 2.0 * (from_top + margin * free_tall),
+        ) * spread;
         // Each side of the frame is a plane through the eye; the eye stands where the planes that
         // touch the outermost points on opposite sides meet, as far back as the tighter pair asks.
         let reach = |axis: usize| {

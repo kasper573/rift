@@ -48,6 +48,8 @@ pub enum SchemaMark {
     Group,
     /// The name of one of a skeleton's joints.
     Joint,
+    /// The key of one of a skeleton's look options.
+    LookOption,
     /// The name of one of a skeleton's moves.
     Move,
     /// A name others refer to it by.

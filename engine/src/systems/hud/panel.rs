@@ -53,16 +53,18 @@ pub(crate) enum WindowKey {
     Prompt,
     Entrance,
     QuestOffer,
+    LookChange,
 }
 
 impl WindowKey {
     /// The windows and cards a conversation opens, which close with it.
-    pub(crate) const OF_A_CONVERSATION: [WindowKey; 5] = [
+    pub(crate) const OF_A_CONVERSATION: [WindowKey; 6] = [
         WindowKey::Shop,
         WindowKey::Crafting,
         WindowKey::Prompt,
         WindowKey::Entrance,
         WindowKey::QuestOffer,
+        WindowKey::LookChange,
     ];
 
     /// What names the window where something outside the code holds it: the place a card keeps in
@@ -83,6 +85,7 @@ impl WindowKey {
             WindowKey::Prompt => "prompt",
             WindowKey::Entrance => "entrance",
             WindowKey::QuestOffer => "quest_offer",
+            WindowKey::LookChange => "look_change",
         }
     }
 }

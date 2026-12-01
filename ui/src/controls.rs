@@ -666,6 +666,66 @@ pub fn keyed(ui: &mut Ui, label: &str, keys: Option<&KeyCap>, enabled: bool) -> 
     }
 }
 
+/// The one large button a screen leads the player to, reading `label`, the `keys` that press it
+/// too on a cap beside it while it may be pressed.
+pub fn call_to_action(ui: &mut Ui, label: &str, keys: Option<&KeyCap>, enabled: bool) -> Response {
+    let text = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), Face::BookMedium.id(17.0), ink::CREAM);
+    let cap = keys
+        .filter(|_| enabled)
+        .map(|keys| LaidCap::new(ui, keys, ink::INK));
+    let cap_size = cap.as_ref().map(LaidCap::size);
+    let content = text.size().x + cap_size.map_or(0.0, |size| size.x + KEYED_GAP);
+    let size = Vec2::new(content + 2.0 * CALL_PADDING, CALL_HEIGHT);
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
+    let fill = if !enabled {
+        ink::ink_wash(0.25)
+    } else if response.hovered() {
+        ink::WAX
+    } else {
+        ink::RUBRIC
+    };
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        RADIUS + 1.0,
+        fill,
+        Stroke::new(1.0, ink::FRAME),
+        StrokeKind::Inside,
+    );
+    let left = rect.center().x - content / 2.0;
+    let text_width = text.size().x;
+    painter.galley(
+        Pos2::new(left, rect.center().y - text.size().y / 2.0),
+        text,
+        ink::CREAM,
+    );
+    if let (Some(cap), Some(cap_size)) = (cap, cap_size) {
+        let at = Pos2::new(
+            left + text_width + KEYED_GAP,
+            rect.center().y - cap_size.y / 2.0,
+        );
+        let back = Rect::from_min_size(at, cap_size).expand(2.0);
+        painter.rect_filled(back, RADIUS, ink::CREAM);
+        cap.paint(painter, Rect::from_min_size(at, cap_size), ink::INK);
+    }
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+const CALL_HEIGHT: f32 = 42.0;
+const CALL_PADDING: f32 = 20.0;
+
 /// Buttons moving the row at `index` of `len` earlier or later: the index it is moved to.
 pub fn reorder(ui: &mut Ui, index: usize, len: usize) -> Option<usize> {
     let mut to = None;

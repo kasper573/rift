@@ -15,7 +15,7 @@ use crate::systems::mention::Mention;
 use crate::systems::messages;
 use crate::systems::notification::{self, Notification};
 use crate::systems::player::RequestNeeds;
-use crate::systems::player::player_requests;
+use crate::systems::player::{may_command, player_requests};
 use crate::systems::reach::{self, ReachAct};
 use schemars::JsonSchema;
 
@@ -48,7 +48,14 @@ pub fn requests(world: &mut World) {
     player_requests::<AssignBasicAttackRequest>(
         world,
         RequestNeeds::Nothing,
-        |world, player, request| assign_basic_attack(world, player, request.pick),
+        |world, player, request| {
+            // A weapon picked is put on, which only a player who may command their character does.
+            let equips = matches!(request.pick, BasicAttackPick::Weapon(_));
+            if equips && !may_command(world, player) {
+                return Ok(());
+            }
+            assign_basic_attack(world, player, request.pick)
+        },
     );
 }
 

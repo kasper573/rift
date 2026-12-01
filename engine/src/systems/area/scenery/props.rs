@@ -17,7 +17,8 @@ use crate::core::vfx::render::{self as vfx_render, DrawnElsewhere, SiteExtent};
 use crate::core::vfx::standing::StandingVfx;
 use crate::core::vfx::uniform::{ParamsUniform, ShaderValue};
 use crate::systems::area::PropPlacement;
-use crate::systems::area::prop::{PropDef, PropId};
+use crate::systems::area::prop::{PropDef, PropEffect, PropId};
+use crate::systems::area::sky::SkyNow;
 use crate::systems::area::snap::SnapSurfaces;
 use crate::systems::water::ripples::RippleSpot;
 
@@ -106,16 +107,25 @@ pub(super) fn stand_acting(
             GlobalTransform::from(stands),
             Visibility::default(),
             extent,
-            StandingVfx::playing(def.effects.clone()),
+            StandingVfx::default(),
             ChildOf(root),
         ))
         .id();
+    if !def.effects.is_empty() {
+        world
+            .entity_mut(stood)
+            .insert(SkyEffects(def.effects.clone()));
+    }
     if let Some(ripples) = def.ripples {
         world.entity_mut(stood).insert(RippleSpot(ripples));
     }
     // The arena draws the prop itself, so the model it shows here stands hidden, only for its
     // coats to wrap.
-    if def.effects.iter().any(|play| play.vfx.get(content).coats()) {
+    if def
+        .effects
+        .iter()
+        .any(|effect| effect.play.vfx.get(content).coats())
+    {
         world.entity_mut(stood).insert((
             ShowsProp(placed.prop),
             Visibility::Hidden,
@@ -125,7 +135,7 @@ pub(super) fn stand_acting(
     let sockets = def
         .effects
         .iter()
-        .filter_map(|play| play.vfx.get(content).socket.as_deref());
+        .filter_map(|effect| effect.play.vfx.get(content).socket.as_deref());
     for socket in sockets {
         let rests = info.and_then(|info| {
             let node = info.tree.named(socket)?;
@@ -221,4 +231,18 @@ pub fn compiled_looks(
         })
         .collect();
     looks.into_iter().collect()
+}
+
+/// The vfx a shown prop plays, each under the sky it follows.
+#[derive(Component)]
+pub struct SkyEffects(pub Vec<PropEffect>);
+
+/// Has every shown prop play the vfx the sky holds now, starting and ending them as it turns.
+pub(super) fn play_by_sky(now: Res<SkyNow>, mut shown: Query<(&SkyEffects, &mut StandingVfx)>) {
+    for (effects, mut standing) in &mut shown {
+        let plays = PropEffect::playing(&effects.0, &now);
+        if standing.plays != plays {
+            standing.plays = plays;
+        }
+    }
 }

@@ -67,14 +67,14 @@ fn replies(world: &mut World) -> Vec<(Entity, TerminalLine)> {
 }
 
 #[test]
-fn a_typed_line_is_said_trimmed_on_its_channel_or_run_as_a_command_and_answered_where_it_was_typed()
-{
+fn a_typed_line_is_said_trimmed_on_one_line_on_its_channel_or_run_as_a_command_and_answered_where_it_was_typed()
+ {
     {
         let mut app = server();
         let world = app.world_mut();
         let conn = connect(world);
 
-        send(world, conn, "  hello there  ");
+        send(world, conn, "  hello\nthere  ");
         send(world, conn, "   ");
 
         assert_eq!(

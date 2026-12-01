@@ -9,7 +9,7 @@ use engine::systems::area::vfx;
 use engine::systems::class::{self, NodeKey, SkillPoints};
 use engine::systems::combat::{self, AttackRequest, Attitude};
 use engine::systems::equipment::{self, Equipment, EquipmentPlace, UnequipRequest};
-use engine::systems::item::{self, ItemDef, UseItemRequest};
+use engine::systems::item::{self, DropItemRequest, ItemDef, UseItemRequest};
 use engine::systems::movement::{self, position};
 use engine::systems::npc::{self, NpcDef};
 use engine::systems::skill::{
@@ -17,7 +17,7 @@ use engine::systems::skill::{
     Hotbar, HotbarEntry, HotbarSlot, LearnSkillsRequest, Learned, Rank, ResetAnswerRequest,
     ResetPrompt, SkillDef, SkillId, UseSkillRequest,
 };
-use engine::systems::stat::{self, StatKind, Vital};
+use engine::systems::stat::{self, StatKind, Stats, Vital};
 use engine::systems::{actor, reach};
 use serde_json::{Value, json};
 use testkit::{Game, Map, Sim, path};
@@ -230,6 +230,31 @@ fn a_weapon_put_in_the_basic_attack_slot_is_worn_and_lends_its_attack() {
         sim.errors(1)
             .iter()
             .any(|text| text.contains("no basic attack"))
+    );
+
+    request(
+        &mut sim,
+        UnequipRequest {
+            slot: EquipmentPlace::Hand(HandIndex::MAIN),
+            into: None,
+        },
+    );
+    sim.world
+        .get_mut::<Stats>(player)
+        .expect("stats")
+        .0
+        .insert(StatKind::Health, 0.0);
+    assert!(stat::is_dead(&sim.world, player));
+    request(
+        &mut sim,
+        AssignBasicAttackRequest {
+            pick: BasicAttackPick::Weapon(sword),
+        },
+    );
+    assert_eq!(
+        weapon(&sim),
+        None,
+        "a fallen player puts no weapon on through the slot, as through any other way"
     );
 }
 
@@ -507,6 +532,18 @@ fn a_reset_asks_first_and_gives_every_point_back() {
     assert_eq!(learned(&sim, player, "cleave"), Rank(0));
     assert_eq!(class::points_to_spend(&sim.world, player), SkillPoints(1));
     assert_eq!(sim.count(player, "draught"), 0);
+
+    request(&mut sim, learn(&[("cleave", 1)]));
+    sim.give(player, "draught", 1);
+    let slot = sim.slot_of(player, "draught");
+    request(&mut sim, UseItemRequest { slot });
+    request(&mut sim, DropItemRequest { slot });
+    request(&mut sim, ResetAnswerRequest { accepted: true });
+    assert_eq!(
+        learned(&sim, player, "cleave"),
+        Rank(1),
+        "a draught dropped while the question waits pays for no reset"
+    );
 }
 
 /// A fighter in a yard, wearing a sword whose strike is their basic attack, with a tree of
@@ -687,8 +724,9 @@ fn yard() -> (Sim, Entity) {
             "item",
             json!({
                 "used": { "type": "on", "event": "used", "next": "ask" },
-                "ask": { "type": "reset_skills", "accepted": "drink" },
-                "drink": { "type": "items", "take": [{ "item": "draught.item.json" }] },
+                "ask": { "type": "ask_skill_reset", "accepted": "drink" },
+                "drink": { "type": "items", "take": [{ "item": "draught.item.json" }], "done": "reset" },
+                "reset": { "type": "reset_skills" },
             }),
         )
         .npc("dummy", 100.0, json!([]))
@@ -708,12 +746,14 @@ fn yard() -> (Sim, Entity) {
         .accept::<AssignBasicAttackRequest>()
         .accept::<ResetAnswerRequest>()
         .accept::<UseItemRequest>()
+        .accept::<DropItemRequest>()
         .accept::<UnequipRequest>()
         .add((
             vfx::expire,
             combat::request,
             skill::requests,
             item::use_item,
+            item::drop_item,
             equipment::unequip,
             skill::reset::expire,
             actor::playing::progress,

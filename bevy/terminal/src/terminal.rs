@@ -153,9 +153,14 @@ pub fn command_line(text: &str) -> Option<&str> {
     text.strip_prefix(COMMAND_PREFIX)
 }
 
-/// What a terminal takes of `text`: trimmed, and no longer than a line may be.
+/// What a terminal takes of `text`: one line, trimmed, and no longer than a line may be. A break
+/// typed in it is a space, so one line typed is one line said, however a client sends it.
 fn typed(text: &str) -> String {
-    text.trim().chars().take(MAX_INPUT_LEN).collect()
+    text.trim()
+        .chars()
+        .take(MAX_INPUT_LEN)
+        .map(|letter| if letter.is_control() { ' ' } else { letter })
+        .collect()
 }
 
 pub const MAX_INPUT_LEN: usize = 256;

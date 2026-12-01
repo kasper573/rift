@@ -28,7 +28,8 @@ runs:
       # backend, found through pkg-config; the windowing and graphics libraries load at runtime. The
       # tests run the GPU's kernels on the software Vulkan rasterizer. A dist job also smoke-tests the
       # game client, which draws with it on a virtual display and reads its keyboard through
-      # xkbcommon's X11 library, which the runner image doesn't promise. Drop the runner's
+      # xkbcommon's X11 library, which the runner image doesn't promise, pressing its keys with
+      # xdotool. Drop the runner's
       # microsoft/azure apt sources first — unused, and they 403 intermittently.
       run: |
         sudo rm -f /etc/apt/sources.list.d/microsoft* /etc/apt/sources.list.d/azure*
@@ -38,7 +39,7 @@ runs:
           sudo apt-get install -y mesa-vulkan-drivers
         fi
         if [ "${{ inputs.deps }}" = dist ]; then
-          sudo apt-get install -y xvfb mesa-vulkan-drivers libxkbcommon-x11-0
+          sudo apt-get install -y xvfb xdotool mesa-vulkan-drivers libxkbcommon-x11-0
         fi
     # The runner has no sound card, so the smoke-tested client plays through ALSA's null device,
     # which takes the sound and plays it nowhere, rather than finding no device at all.

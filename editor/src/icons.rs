@@ -10,6 +10,7 @@ use engine::core::script::ScriptDef;
 use engine::core::vfx::VfxDef;
 use engine::core::vfx::shader::VfxShaderDef;
 use engine::systems::account::RoleDef;
+use engine::systems::actor::preset::ModelPresetDef;
 use engine::systems::actor::skeleton::SkeletonDef;
 use engine::systems::actor::stance::StanceDef;
 use engine::systems::actor::{MaterialDef, ModelDef, ModelPartDef};
@@ -38,9 +39,11 @@ use engine::systems::mount::MountDef;
 use engine::systems::notification::NotificationDef;
 use engine::systems::npc::NpcDef;
 use engine::systems::player::CharacterDef;
+use engine::systems::player::names::WordListDef;
 use engine::systems::player::snapshot::CharacterSnapshot;
 use engine::systems::quest::QuestDef;
 use engine::systems::resource::ResourceDef;
+use engine::systems::screen::characters::glyph::GlyphDef;
 use engine::systems::shop::ShopDef;
 use engine::systems::skill::{SkillDef, SkillTypeDef};
 use engine::systems::status::{StatusEffectDef, StatusTypeDef};
@@ -179,8 +182,10 @@ impl KindFamily {
             NpcDef::TABLE
             | CharacterDef::TABLE
             | CharacterSnapshot::TABLE
+            | WordListDef::TABLE
             | ClassDef::TABLE
             | ModelDef::TABLE
+            | ModelPresetDef::TABLE
             | ModelPartDef::TABLE
             | MaterialDef::TABLE
             | SkeletonDef::TABLE
@@ -210,6 +215,7 @@ impl KindFamily {
             | InterfaceIconDef::TABLE
             | AttentionDef::TABLE
             | CardStyleDef::TABLE
+            | GlyphDef::TABLE
             | ChatChannelDef::TABLE
             | Messages::TABLE
             | TerminalCommandDef::TABLE => KindFamily::Interface,
@@ -245,7 +251,10 @@ pub fn of_table(table: &str) -> KindIcon {
         CharacterDef::TABLE => KindIcon::plain(phosphor::USER).unpictured(),
         CharacterSnapshot::TABLE => KindIcon::badged(phosphor::USER, phosphor::FLASK),
         ClassDef::TABLE => KindIcon::plain(phosphor::SHIELD_STAR),
+        WordListDef::TABLE => KindIcon::plain(phosphor::PROHIBIT).unpictured(),
+        GlyphDef::TABLE => KindIcon::plain(phosphor::CIRCLE_DASHED).unpictured(),
         ModelDef::TABLE => KindIcon::plain(phosphor::PERSON_ARMS_SPREAD).unpictured(),
+        ModelPresetDef::TABLE => KindIcon::plain(phosphor::COAT_HANGER).unpictured(),
         ModelPartDef::TABLE => KindIcon::plain(phosphor::PUZZLE_PIECE).unpictured(),
         MaterialDef::TABLE => KindIcon::plain(phosphor::PALETTE).unpictured(),
         SkeletonDef::TABLE => KindIcon::plain(phosphor::BONE).unpictured(),

@@ -1,16 +1,18 @@
+use bevy::app::AppExit;
 use bevy::prelude::*;
 use bevy::tasks::{IoTaskPool, Task};
 use bevy_egui::EguiPrimaryContextPass;
+use bevy_replication::ServerLink;
 use ui::egui;
 use ui::ink;
 
+use super::characters::SessionRefused;
 use super::sign_in::SignInFailure;
 use super::{ClientScreen, Notice, Retry, notice_screen};
 use crate::core::content::sync::SyncedContent;
 use crate::core::content::{Content, version};
 use crate::core::gui::{self, Band};
 use crate::core::math::Rng;
-use crate::core::net::SessionRequest;
 use crate::core::net::auth::Credentials;
 use crate::core::net::transport::{Connection, read_token};
 use crate::core::os::{FetchFailure, Http, StartParams};
@@ -18,6 +20,7 @@ use crate::core::render::transition::{ActiveTransition, ScreenTransitionPhase};
 use crate::core::time;
 use crate::core::units::Seconds;
 use crate::systems::messages;
+use crate::systems::player::characters::{ChosenCharacter, SessionRefusal, SessionRequest};
 use crate::systems::player::{JoinRequest, session};
 
 pub struct ConnectionPlugin;
@@ -38,6 +41,33 @@ impl Plugin for ConnectionPlugin {
                 )
                     .in_set(Band::System),
             );
+    }
+}
+
+/// Where a player leaving the world goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeaveTo {
+    Characters,
+    Desktop,
+}
+
+/// Leaves the world. The connection says goodbye as it closes, so the server lets the character
+/// go as it does any whose player is gone, and everything the server sent is let go of with it.
+pub(crate) fn leave_world(world: &mut World, to: LeaveTo) {
+    world.remove_resource::<PendingSession>();
+    world.remove_resource::<JoinOnWelcome>();
+    world.remove_resource::<Connection>();
+    world.remove_resource::<ServerLink>();
+    match to {
+        LeaveTo::Characters => {
+            world.remove_resource::<ChosenCharacter>();
+            world
+                .resource_mut::<NextState<ClientScreen>>()
+                .set(ClientScreen::Characters);
+        }
+        LeaveTo::Desktop => {
+            world.write_message(AppExit::Success);
+        }
     }
 }
 
@@ -72,9 +102,13 @@ fn begin_session(world: &mut World) {
     };
     let game_server_url = world.resource::<StartParams>().game_server_url.clone();
     let rows = world.resource::<SyncedContent>().manifest.rows.hash.clone();
+    let character = world
+        .get_resource::<ChosenCharacter>()
+        .and_then(|chosen| chosen.0.clone());
     let body = serde_json::to_string(&SessionRequest {
         build: version::build().to_owned(),
         rows,
+        character,
     })
     .expect("a session request serializes");
     let fetch = world.resource::<Http>().post(
@@ -113,6 +147,15 @@ pub(super) fn poll_session(world: &mut World) {
             world
                 .resource_mut::<NextState<ClientScreen>>()
                 .set(ClientScreen::SigningIn);
+        }
+        Err(FetchFailure::Status { body, .. })
+            if let Ok(refusal) = serde_json::from_str::<SessionRefusal>(&body) =>
+        {
+            info!("the server refused the character chosen: {refusal:?}");
+            world.insert_resource(SessionRefused(refusal));
+            world
+                .resource_mut::<NextState<ClientScreen>>()
+                .set(ClientScreen::Characters);
         }
         Err(FetchFailure::Status { status: 503, body }) => {
             info!("the server refused the session: {body}");
@@ -185,15 +228,24 @@ fn connection_lost(world: &mut World) {
         lines: &[line.to_owned()],
         notes: &[],
         progress: None,
-        actions: &[egui::RichText::new(action)],
+        actions: &[
+            egui::RichText::new(action),
+            egui::RichText::new(words.character_select()),
+        ],
     };
-    let retry = notice_screen(&gui, "lost", world.resource::<Backdrop>().0, notice);
-    if retry.is_some() {
-        let held = world.resource::<Retry>().held();
-        world.insert_resource(held);
-        world
-            .resource_mut::<NextState<ClientScreen>>()
-            .set(ClientScreen::Loading);
+    match notice_screen(&gui, "lost", world.resource::<Backdrop>().0, notice) {
+        Some(0) => {
+            let held = world.resource::<Retry>().held();
+            world.insert_resource(held);
+            world
+                .resource_mut::<NextState<ClientScreen>>()
+                .set(ClientScreen::Loading);
+        }
+        Some(_) => {
+            world.insert_resource(Retry::default());
+            leave_world(world, LeaveTo::Characters);
+        }
+        None => {}
     }
 }
 

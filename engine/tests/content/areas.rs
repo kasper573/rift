@@ -697,6 +697,24 @@ fn an_areas_heights_paint_waters_and_rain_write_back_as_they_were_read() {
             },
         )
     };
+    let played = ridge_game().load_to_play();
+    let (west, east) = (TileAt { column: 0, row: 0 }, TileAt { column: 1, row: 0 });
+    let mut edited = area::load(&played, area_id(&played, "ridge"))
+        .heights
+        .clone();
+    let mut whole = ridge.clone();
+    for heights in [&mut edited, &mut whole] {
+        heights.set_sample(520, 8, Meters(4.0));
+    }
+    assert_eq!(
+        overview(&edited),
+        overview(&whole),
+        "an edit writes back the overview of the whole ground"
+    );
+    assert!(
+        !edited.is_loaded(west) && edited.is_loaded(east),
+        "reading only the tile it changed"
+    );
     let content = ridge_game().load();
     let read = area::load(&content, area_id(&content, "ridge"));
     assert_eq!(wide.tiles(), (2, 1));

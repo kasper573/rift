@@ -10,7 +10,9 @@ use super::HudMessages;
 use super::panel::{self, Sizing, WindowFrame, WindowKey};
 use crate::core::content::{Content, Fixture};
 use crate::core::gui;
+use crate::systems::GameSettings;
 use crate::systems::dialogue::stage;
+use crate::systems::hud;
 use crate::systems::input::escape::{self, Dismissal};
 use crate::systems::input::map::{self, InputAction, InputMap};
 use crate::systems::input::scope;
@@ -18,6 +20,7 @@ use crate::systems::interface::{InterfaceIcon, InterfaceSound};
 use crate::systems::messages;
 use crate::systems::player::{self, session};
 use crate::systems::screen::ClientScreen;
+use crate::systems::screen::connection::{LeaveTo, leave_world};
 use crate::systems::settings::{self, Placed, UserSettings};
 use crate::systems::{area_map, history, quest, skill, society};
 
@@ -281,19 +284,64 @@ fn page(ui: &mut Ui, world: &mut World, frame: WindowFrame, shown: MenuTabName) 
             tab.show(ui, world);
         });
     }
-    let hint_room = Rect::from_min_max(
+    let foot_room = Rect::from_min_max(
         foot.min + Vec2::new(pad.x, FOOT_PAD),
         Pos2::new(
             (foot.max.x - pad.x).min(body.max.x - CURL_ROOM),
             foot.max.y - FOOT_PAD,
         ),
     );
+    let quit_room = Rect::from_min_max(
+        Pos2::new(foot_room.max.x - QUIT_ROOM, foot_room.min.y),
+        foot_room.max,
+    );
+    let hint_room = Rect::from_min_max(foot_room.min, Pos2::new(quit_room.min.x, foot_room.max.y));
     ui.scope_builder(UiBuilder::new().max_rect(hint_room), |ui| {
         hints(ui, world, tab);
+    });
+    ui.scope_builder(UiBuilder::new().max_rect(quit_room), |ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let words = &messages::of(world.resource::<Content>()).hud;
+            let arrived = crate::systems::screen::area::settled(world);
+            if controls::button_if(ui, arrived, words.quit()).clicked() {
+                ask_to_quit(world);
+            }
+        });
     });
     ui.allocate_rect(room, Sense::hover());
 }
 
+/// Asks where the player goes as they leave the world, and leaves it once they say.
+fn ask_to_quit(world: &mut World) {
+    let content = world.resource::<Content>().clone();
+    let messages = messages::of(&content);
+    let words = &messages.hud;
+    let lingers_for = content.built::<GameSettings>().lingers_for;
+    hud::choose(
+        world,
+        hud::Choose {
+            title: words.quit_title().into(),
+            body: vec![words.quit_body(messages.time.exact(lingers_for)).into()],
+            ways: vec![
+                words.quit_to_characters().to_owned(),
+                words.quit_to_desktop().to_owned(),
+            ],
+            cancel: messages.interface.cancel().to_owned(),
+            answer: Box::new(|world, way| {
+                let to = match way {
+                    Some(0) => LeaveTo::Characters,
+                    Some(_) => LeaveTo::Desktop,
+                    None => return,
+                };
+                close(world);
+                leave_world(world, to);
+            }),
+        },
+    );
+}
+
+/// How much of the foot's end Quit takes.
+const QUIT_ROOM: f32 = 120.0;
 const STRIP_TOP: f32 = 4.0;
 const SUB_STRIP_TOP: f32 = 8.0;
 const FOOT_PAD: f32 = 8.0;

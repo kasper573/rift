@@ -369,7 +369,7 @@ impl PartyShown {
                     Some(PartyMemberRow {
                         character: society.member(member)?,
                         client: client_of(member),
-                        area: society.playing_in(member),
+                        area: society.playing_in_as_known_by(account, member),
                         leaves_at: society
                             .parties()
                             .absent_since(member)
@@ -724,24 +724,35 @@ fn may_send(
     if society.parties().of_account(asked).is_some() {
         return Err(RequestUnsent::Told(words.in_a_party(name(asked)).into()));
     }
-    let Some(party) = society.parties().of_account(asker) else {
-        return Ok(());
+    let party = society.parties().of_account(asker);
+    let members: Vec<&AccountId> = match party {
+        Some(party) => party.accounts().collect(),
+        None => vec![asker],
     };
-    if party.members.len() >= rules.size as usize {
-        return Err(RequestUnsent::Told(words.full().into()));
-    }
     // There is only ever one invitation from a party to a character.
-    let invited = party.accounts().any(|member| {
+    let invited = members.iter().any(|member| {
         society
             .requests()
             .between(SocialRequestKind::PartyInvitation, member, asked)
             .is_some()
     });
     if invited {
-        Err(RequestUnsent::Quietly)
-    } else {
-        Ok(())
+        return Err(RequestUnsent::Quietly);
     }
+    let invited: usize = members
+        .iter()
+        .map(|member| {
+            society
+                .requests()
+                .asked_by(SocialRequestKind::PartyInvitation, member)
+        })
+        .sum();
+    // Invitations that wait count as members already, so the party never asks in more players
+    // than it has room for.
+    if members.len() + invited >= rules.size as usize {
+        return Err(RequestUnsent::Told(words.full().into()));
+    }
+    Ok(())
 }
 
 fn accepted(

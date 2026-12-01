@@ -1,7 +1,7 @@
 {
   "name": "Hero",
   "icon": "blank.png",
-  "model": "hero.model.json",
+  "preset": "hero.model_preset.json",
   "levels": [
     {
       "xp": 0,

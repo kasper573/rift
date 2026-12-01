@@ -7,6 +7,8 @@
 
 use std::f32::consts::PI;
 
+use bevy::asset::RenderAssetUsages;
+use bevy::image::ImageSampler;
 use bevy::light::atmosphere::{Falloff, PhaseFunction, ScatteringMedium, ScatteringTerm};
 use bevy::light::{
     Atmosphere, AtmosphereEnvironmentMapLight, EnvironmentMapLight, FogVolume,
@@ -14,10 +16,11 @@ use bevy::light::{
 };
 use bevy::pbr::AtmosphereSettings;
 use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{DRAWN_FRAMES_AFTER, RenderProgress, clouds, lights};
+use super::{DRAWN_FRAMES_AFTER, RenderProgress, SIGHT_LENGTHS, clouds, lights};
 use crate::core::math::{Rect, Rgb, smoothstep};
 use crate::core::render::Look;
 use crate::core::units::{Degrees, HourOfDay, Meters, Stops};
@@ -38,6 +41,11 @@ const GAS_THINS: f32 = 8_000.0;
 const DUST_SCATTERS: f32 = 3.996e-6;
 const DUST_SWALLOWS: f32 = 0.444e-6;
 const DUST_THINS: f32 = 1_200.0;
+/// How finely the shafts' air's shape is drawn across its box and up it, and how much of the
+/// box's width it thins out over at each side.
+const AIR_SHAPE_ACROSS: u32 = 32;
+const AIR_SHAPE_UP: u32 = 16;
+const AIR_SIDES: f32 = 0.25;
 const DUST_ONWARD: f32 = 0.8;
 /// What the ozone swallows of each colour a metre where it lies thickest, `OZONE_HIGH` up, in a
 /// layer `OZONE_DEEP` deep: the blue the zenith keeps through twilight.
@@ -496,19 +504,21 @@ pub fn moisten(world: &mut World, atmosphere: Entity, sky: Sky, scattering: f32,
 }
 
 /// The low air the sun's light shafts show in, as thick as `density`, standing `height` deep over
-/// the ground `ground` high, over `within`. The shafts' air lets the sun's light in but no light of
-/// the sky's, so a long way through it would only darken what lies behind: it stands only round
-/// the eye.
+/// the ground `ground` high, over `within`, in `shape`. The shafts' air lets the sun's light in but
+/// no light of the sky's, so a long way through it would only darken what lies behind: it stands
+/// only round the eye.
 pub fn air(
     within: Rect<Meters>,
     ground: Meters,
     height: Meters,
     density: f32,
+    shape: &AirShape,
 ) -> (FogVolume, Transform) {
     let center = within.center();
     (
         FogVolume {
             density_factor: density,
+            density_texture: Some(shape.0.clone()),
             absorption: 0.1,
             scattering: 0.3,
             scattering_asymmetry: 0.7,
@@ -520,6 +530,44 @@ pub fn air(
             within.size.height.max(f32::EPSILON),
         )),
     )
+}
+
+/// How the shafts' air lies within its box: thickest on the ground and thinning upward as a bank
+/// of fog does, to nothing at the box's top, and thinning out toward its sides, so no face of the
+/// box shows as an edge where the air ends.
+#[derive(Resource)]
+pub struct AirShape(pub Handle<Image>);
+
+impl FromWorld for AirShape {
+    fn from_world(world: &mut World) -> AirShape {
+        let [across, up] = [AIR_SHAPE_ACROSS, AIR_SHAPE_UP];
+        let share = |index: u32, count: u32| (index as f32 + 0.5) / count as f32;
+        let side = |at: f32| smoothstep(0.0, AIR_SIDES, at) * smoothstep(0.0, AIR_SIDES, 1.0 - at);
+        let top = (-SIGHT_LENGTHS).exp();
+        let mut data = Vec::with_capacity((across * across * up) as usize);
+        for z in 0..across {
+            for y in 0..up {
+                let fall = ((-SIGHT_LENGTHS * share(y, up)).exp() - top) / (1.0 - top);
+                for x in 0..across {
+                    let thick = fall * side(share(x, across)) * side(share(z, across));
+                    data.push((thick.clamp(0.0, 1.0) * 255.0).round() as u8);
+                }
+            }
+        }
+        let mut image = Image::new(
+            Extent3d {
+                width: across,
+                height: up,
+                depth_or_array_layers: across,
+            },
+            TextureDimension::D3,
+            data,
+            TextureFormat::R8Unorm,
+            RenderAssetUsages::RENDER_WORLD,
+        );
+        image.sampler = ImageSampler::linear();
+        AirShape(world.resource_mut::<Assets<Image>>().add(image))
+    }
 }
 
 /// How moist the air of an area is under `clouds` holding `water`, 0 dry to 1 saturated: the

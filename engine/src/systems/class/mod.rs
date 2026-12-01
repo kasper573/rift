@@ -28,9 +28,12 @@ use crate::core::content::{
 use crate::core::script::{Arrow, Compiler, EffectDef, NEXT, ScriptFault, ValueType};
 use crate::core::script::{EffectCall, EventKind, Expr, Instances};
 use crate::core::vfx::{SiteKind, VfxDef, VfxSite, check_fixtures_played};
-use crate::systems::actor::ModelId;
+use crate::systems::actor::model::ActorModel;
+use crate::systems::actor::preset::ModelPresetId;
+use crate::systems::actor::{appearance, look};
 use crate::systems::aim::{self as effects, Reaching};
 use crate::systems::area::vfx::play_fixture;
+use crate::systems::item::{ItemId, Wear};
 use crate::systems::messages::{self, messages};
 use crate::systems::notification;
 use crate::systems::notification::pop::PopShader;
@@ -51,8 +54,12 @@ pub struct ClassDef {
     pub icon: ImageRef,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub flavour: String,
-    /// What a new character of the class looks like.
-    pub model: ModelId,
+    /// The look a new character of the class starts in.
+    pub preset: ModelPresetId,
+    /// What a new character of the class has on when it is made: at most one item a slot or a
+    /// hand, each with a look on the preset's skeleton.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub starting_items: Vec<ItemId>,
     pub levels: Vec<ClassLevel>,
     #[serde(default, skip_serializing_if = "SkillTree::is_empty")]
     pub tree: SkillTree,
@@ -104,7 +111,8 @@ impl ContentFile for ClassDef {
             name: near.name(),
             icon: near.image()?,
             flavour: String::new(),
-            model: near.file()?,
+            preset: near.file()?,
+            starting_items: Vec::new(),
             levels: vec![first],
             tree: SkillTree::default(),
             backdrop: None,
@@ -292,6 +300,8 @@ pub fn check_all(loading: &mut Loading) {
                 );
             }
         }
+        check_starting_items(&content, def, &mut check);
+        check_preset(&content, def, &mut check);
         loading.row_errors(id, check);
     }
 }
@@ -391,5 +401,68 @@ pub fn min_level(part: &Expr) -> Option<u32> {
             u32::try_from(*level).ok()
         }
         _ => None,
+    }
+}
+
+/// The preset is a look a player may hold, so a new character starts in a look they could have
+/// picked.
+fn check_preset(content: &Content, def: &ClassDef, check: &mut RowCheck) {
+    let preset = &def.preset.get(content).0;
+    if ActorModel::loaded(content, preset.model).is_none() {
+        return;
+    }
+    if let Err(refusal) = look::check(content, preset) {
+        let option = refusal.option.map_or_else(
+            || "a part or colour no option offers".to_owned(),
+            |key| format!("its {key} option"),
+        );
+        check.error(
+            "/preset",
+            "not a player's look",
+            format!("{}: {option}", def.preset.path(content)),
+            "a look of choices its skeleton's look options offer",
+        );
+    }
+}
+
+/// Each starting item is worn or held where no other starting item is, and a worn one shows on
+/// the preset's body, so a new character is seen in everything it starts with.
+fn check_starting_items(content: &Content, def: &ClassDef, check: &mut RowCheck) {
+    let model = def.preset.get(content).0.model;
+    let mut slots = Vec::new();
+    let mut held = 0;
+    for (index, &item) in def.starting_items.iter().enumerate() {
+        let at = format!("/starting_items/{index}");
+        let path = item.path(content);
+        match item.get(content).wear() {
+            None | Some(Wear::Tool { .. }) => {
+                check.error(at, "not equipment", path, "an item worn or held")
+            }
+            Some(Wear::Held { .. }) => {
+                held += 1;
+                if held > 2 {
+                    check.error(at, "hands full", path, "at most two held items");
+                }
+            }
+            Some(Wear::Worn { slot, .. }) => {
+                if slots.contains(slot) {
+                    check.error(
+                        at.clone(),
+                        "slot twice",
+                        path,
+                        format!("one item in {slot}"),
+                    );
+                }
+                slots.push(slot.clone());
+                if appearance::worn_parts(content, item, model).is_empty() {
+                    check.error(
+                        at,
+                        "no worn look",
+                        path,
+                        "an item with a look on the preset's skeleton",
+                    );
+                }
+            }
+        }
     }
 }

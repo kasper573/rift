@@ -212,6 +212,7 @@ fn draw(world: &mut World) {
         of: settings::Placed::Prompt,
         size: making_room(&gui, SHEET),
         min: making_room(&gui, SHEET_LEAST),
+        at: None,
     };
     let open = view(world)
         .filter(|view| view.kind == PromptKind::Offer)

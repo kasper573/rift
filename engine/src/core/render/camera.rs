@@ -266,10 +266,6 @@ pub struct PictureGrade {
     pub saturation: f32,
     /// How far the picture is opened over the light the world's lights are measured in.
     pub exposure: Stops,
-    /// How much the air itself glows, of the sky's light, where no sun shaft crosses it, and in
-    /// what colour.
-    pub air_glow: f32,
-    pub air_color: Rgb,
     /// What shows where nothing of the world is drawn.
     pub void: Rgb,
 }
@@ -425,11 +421,14 @@ fn finish(picture: &mut EntityCommands, video: VideoPreferences, grade: PictureG
         None => picture.remove::<Smaa>(),
     };
     if video.light_shafts {
+        // Bevy's volumetric fog adds its ambient light to every ray that crosses a volume, however
+        // thin the volume is, and most to the shortest rays, so a volume would show as a glowing
+        // box. The air takes no ambient: the haze lights the fog by the sky.
         picture.insert(VolumetricFog {
-            ambient_color: grade.air_color.color(),
-            ambient_intensity: grade.air_glow,
+            ambient_intensity: 0.0,
             jitter: 0.5,
             step_count: AIR_STEPS,
+            ..default()
         });
     } else {
         picture.remove::<VolumetricFog>();
@@ -575,6 +574,14 @@ impl CameraRig {
         staging.head_for(shot.unwrap_or(kept));
     }
 
+    /// Puts the camera on `shot` at once, at rest there.
+    pub fn cut_to(&mut self, shot: Shot) {
+        self.staging = Some(Staging {
+            to: Some(shot),
+            ..Staging::resting_on(shot)
+        });
+    }
+
     /// Cuts back to where the player keeps the camera.
     pub fn unstage(&mut self) {
         self.staging = None;
@@ -678,6 +685,11 @@ impl CameraRig {
         self.staging
             .and_then(|staging| staging.to)
             .unwrap_or_else(|| self.kept())
+    }
+
+    /// Where the one the camera follows stands to be looked at, whatever shot it is on.
+    pub fn followed(&self) -> Vec3 {
+        self.target
     }
 
     /// Where the player keeps the camera, whatever shot it is on.
@@ -1152,6 +1164,7 @@ pub struct CameraShake(pub Vec3);
 type PlacedCamera = (
     Entity,
     &'static mut Transform,
+    &'static mut Projection,
     Option<&'static mut CameraFocus>,
 );
 
@@ -1163,9 +1176,15 @@ pub(super) fn place(
     mut commands: Commands,
 ) {
     if let Some(rig) = rig
-        && let Ok((camera, mut transform, focus)) = camera.single_mut()
+        && let Ok((camera, mut transform, mut projection, focus)) = camera.single_mut()
     {
         *transform = rig.transform();
+        let fov = rig.framing().fov.radians().0;
+        if let Projection::Perspective(lens) = &mut *projection
+            && lens.fov != fov
+        {
+            lens.fov = fov;
+        }
         if !preferences.steady {
             transform.translation += shake.0;
         }

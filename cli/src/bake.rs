@@ -32,7 +32,7 @@ pub fn maps(folder: &Path, profile: Option<&Path>) {
         Profile(profile.map_or_else(|| own_profile.path().to_path_buf(), Path::to_path_buf));
     let content = crate::folder::load(&folder, "the game did not load", LoadPurpose::Play)
         .unwrap_or_else(|report| panic!("{report}"));
-    let mut areas = Some(content.ids::<AreaDef>().collect::<Vec<_>>());
+    let mut areas = Some(bake::mapped(&content).collect::<Vec<_>>());
     let baking = content.clone();
     let written = folder.clone();
     let mut told = Instant::now();

@@ -86,10 +86,27 @@ impl Driver {
             measuring: None,
             steps,
         };
-        let entered = hands::wait_for(&mut driver, "the player in the world", LONG, |snapshot| {
-            (snapshot.sight.me.is_some() && snapshot.transition == ScreenTransitionPhase::Idle)
-                .then_some(snapshot.frame)
-        })?;
+        let arrived = hands::wait_for(
+            &mut driver,
+            "the player in the world or at character select",
+            LONG,
+            |snapshot| {
+                if in_world(snapshot) {
+                    Some(Some(snapshot.frame))
+                } else {
+                    enterable(snapshot).then_some(None)
+                }
+            },
+        )?;
+        let entered = match arrived {
+            Some(frame) => frame,
+            None => {
+                driver.act(InputAction::PickChoice)?;
+                hands::wait_for(&mut driver, "the player in the world", LONG, |snapshot| {
+                    in_world(snapshot).then_some(snapshot.frame)
+                })?
+            }
+        };
         driver.measuring = Some(Measuring::since(entered));
         Ok(driver)
     }
@@ -1086,4 +1103,24 @@ fn button_of(button: bevy::input::mouse::MouseButton) -> Button {
         MouseButton::Forward => Button::Forward,
         MouseButton::Other(number) => Button::Other(number),
     }
+}
+
+/// Whether the player stands in the world, the screen settled.
+fn in_world(snapshot: &ProbeSnapshot) -> bool {
+    snapshot.sight.me.is_some() && snapshot.transition == ScreenTransitionPhase::Idle
+}
+
+/// Whether character select shows the account's character chosen, for the player to enter the
+/// world as.
+fn enterable(snapshot: &ProbeSnapshot) -> bool {
+    snapshot.characters.as_ref().is_some_and(|screen| {
+        screen.revealed
+            && screen.creator.is_none()
+            && screen.chosen.is_some_and(|chosen| {
+                screen
+                    .places
+                    .iter()
+                    .any(|place| place.place == chosen && place.character.is_some())
+            })
+    })
 }

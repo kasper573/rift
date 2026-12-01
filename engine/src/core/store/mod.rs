@@ -64,7 +64,22 @@ pub fn read<R: Record>(body: &str, scope: &ContentScope) -> Result<R, RecordStor
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RecordChange {
     Put(RecordRow),
-    Remove { kind: &'static str, id: RecordId },
+    /// Puts the record under an id no record of its kind holds yet: the write it is part of
+    /// writes nothing when one does.
+    Claim(RecordRow),
+    Remove {
+        kind: &'static str,
+        id: RecordId,
+    },
+}
+
+/// What a write came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RecordsWritten {
+    /// Every change is written.
+    Whole,
+    /// A claim's id is held already, by a record of its kind, and nothing is written.
+    Taken(RecordId),
 }
 
 /// One table of records. The address picks what holds it, and nothing above the store differs.
@@ -86,11 +101,28 @@ impl RecordStore {
         Ok(RecordStore { pool })
     }
 
-    /// Every change, in one transaction: all of them are written, or none.
-    pub async fn write(&self, changes: Vec<RecordChange>) -> Result<(), RecordStoreProblem> {
+    /// Every change, in one transaction: all of them are written, or none. Two writes that claim
+    /// one id at once, from one server or two, never both write.
+    pub async fn write(
+        &self,
+        changes: Vec<RecordChange>,
+    ) -> Result<RecordsWritten, RecordStoreProblem> {
         let mut transaction = self.pool.begin().await?;
         for change in changes {
             match change {
+                RecordChange::Claim(row) => {
+                    let made = sqlx::query(CLAIM)
+                        .bind(row.kind)
+                        .bind(row.id.0.as_str())
+                        .bind(row.owner.map(|owner| owner.0))
+                        .bind(row.body)
+                        .execute(&mut *transaction)
+                        .await?;
+                    if made.rows_affected() == 0 {
+                        transaction.rollback().await?;
+                        return Ok(RecordsWritten::Taken(row.id));
+                    }
+                }
                 RecordChange::Put(row) => {
                     sqlx::query(PUT)
                         .bind(row.kind)
@@ -110,7 +142,7 @@ impl RecordStore {
             }
         }
         transaction.commit().await?;
-        Ok(())
+        Ok(RecordsWritten::Whole)
     }
 
     /// The body of the record of `kind` under `id`.
@@ -125,6 +157,27 @@ impl RecordStore {
             .fetch_optional(&self.pool)
             .await?;
         row.as_ref().map(body).transpose()
+    }
+
+    /// Every record of `kind` that `owner` owns, by its id.
+    pub async fn owned_rows(
+        &self,
+        kind: &'static str,
+        owner: &RecordOwner,
+    ) -> Result<Vec<(RecordId, String)>, RecordStoreProblem> {
+        let rows = sqlx::query(OWNED_ROWS)
+            .bind(kind)
+            .bind(owner.0.as_str())
+            .fetch_all(&self.pool)
+            .await?;
+        rows.iter()
+            .map(|row| {
+                Ok((
+                    RecordId(row.try_get::<String, _>(0)?),
+                    row.try_get::<String, _>(1)?,
+                ))
+            })
+            .collect()
     }
 
     /// The bodies of every record of `kind` that `owner` owns.
@@ -197,8 +250,11 @@ const CREATE_OWNER_INDEX: &str =
     "CREATE INDEX IF NOT EXISTS records_owner ON records (kind, owner)";
 const PUT: &str = "INSERT INTO records (kind, id, owner, body) VALUES ($1, $2, $3, $4) \
     ON CONFLICT (kind, id) DO UPDATE SET owner = excluded.owner, body = excluded.body";
+const CLAIM: &str = "INSERT INTO records (kind, id, owner, body) VALUES ($1, $2, $3, $4) \
+    ON CONFLICT (kind, id) DO NOTHING";
 const REMOVE: &str = "DELETE FROM records WHERE kind = $1 AND id = $2";
 const ONE: &str = "SELECT body FROM records WHERE kind = $1 AND id = $2";
 const OWNED: &str = "SELECT body FROM records WHERE kind = $1 AND owner = $2 ORDER BY id";
+const OWNED_ROWS: &str = "SELECT id, body FROM records WHERE kind = $1 AND owner = $2 ORDER BY id";
 const ALL: &str = "SELECT body FROM records WHERE kind = $1 ORDER BY id";
 const ROWS: &str = "SELECT id, body FROM records WHERE kind = $1 ORDER BY id";

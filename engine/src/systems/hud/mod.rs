@@ -106,6 +106,18 @@ pub(crate) struct Confirm {
 
 pub(crate) type Answer = Box<dyn FnOnce(&mut World, bool) + Send + Sync>;
 
+/// A question put to the player with several ways to answer it, the gentlest first: answered with
+/// the index of the way chosen, and with none for the cancelling button or a dismissal.
+pub(crate) struct Choose {
+    pub title: LineText,
+    pub body: Vec<LineText>,
+    pub ways: Vec<String>,
+    pub cancel: String,
+    pub answer: ChooseAnswer,
+}
+
+pub(crate) type ChooseAnswer = Box<dyn FnOnce(&mut World, Option<usize>) + Send + Sync>;
+
 /// Something the player is told, which they dismiss with `dismiss`.
 pub(crate) struct Tell {
     pub title: LineText,
@@ -162,6 +174,13 @@ pub(crate) fn confirm(world: &mut World, confirm: Confirm) {
     });
 }
 
+pub(crate) fn choose(world: &mut World, choose: Choose) {
+    world.resource_mut::<Confirming>().0 = Some(Pending {
+        asked: Asked::Choose(choose),
+        focused: false,
+    });
+}
+
 pub(crate) fn tell(world: &mut World, tell: Tell) {
     world.resource_mut::<Confirming>().0 = Some(Pending {
         asked: Asked::Tell(tell),
@@ -186,7 +205,7 @@ pub(crate) fn confirming(world: &World) -> bool {
 pub(crate) fn dismiss_confirm(world: &mut World) -> bool {
     match world.resource_mut::<Confirming>().0.take() {
         Some(pending) => {
-            pending.asked.answer(world, false);
+            pending.asked.answer(world, None);
             true
         }
         None => false,
@@ -341,8 +360,8 @@ struct Lifting(Option<NoteText>);
 struct NoteText {
     title: LineText,
     body: Vec<LineText>,
-    /// The confirming button, where the note asks something rather than tells it.
-    confirm: Option<String>,
+    /// The buttons that answer, where the note asks something rather than tells it.
+    ways: Vec<String>,
     cancel: String,
     amount: Option<NoteAmount>,
 }
@@ -359,24 +378,31 @@ impl NoteText {
             Asked::Confirm(confirm) => NoteText {
                 title: confirm.title.clone(),
                 body: confirm.body.clone(),
-                confirm: Some(confirm.confirm.clone()),
+                ways: vec![confirm.confirm.clone()],
                 cancel: confirm.cancel.clone(),
                 amount: None,
             },
             Asked::Amount { question, chosen } => NoteText {
                 title: question.title.clone(),
                 body: vec![(question.says)(*chosen).into()],
-                confirm: Some(messages.hud.confirm().to_owned()),
+                ways: vec![messages.hud.confirm().to_owned()],
                 cancel: messages.interface.cancel().to_owned(),
                 amount: Some(NoteAmount {
                     chosen: *chosen,
                     amounts: question.amounts.clone(),
                 }),
             },
+            Asked::Choose(choose) => NoteText {
+                title: choose.title.clone(),
+                body: choose.body.clone(),
+                ways: choose.ways.clone(),
+                cancel: choose.cancel.clone(),
+                amount: None,
+            },
             Asked::Tell(tell) => NoteText {
                 title: tell.title.clone(),
                 body: tell.body.clone(),
-                confirm: None,
+                ways: Vec::new(),
                 cancel: tell.dismiss.clone(),
                 amount: None,
             },
@@ -395,16 +421,19 @@ enum Asked {
         question: AmountQuestion,
         chosen: u32,
     },
+    Choose(Choose),
     Tell(Tell),
 }
 
 impl Asked {
-    fn answer(self, world: &mut World, confirmed: bool) {
+    /// Answers with the way chosen, by its index among the note's ways, or with none.
+    fn answer(self, world: &mut World, way: Option<usize>) {
         match self {
-            Asked::Confirm(confirm) => (confirm.answer)(world, confirmed),
+            Asked::Confirm(confirm) => (confirm.answer)(world, way.is_some()),
             Asked::Amount { question, chosen } => {
-                (question.answer)(world, confirmed.then_some(chosen));
+                (question.answer)(world, way.map(|_| chosen));
             }
+            Asked::Choose(choose) => (choose.answer)(world, way),
             Asked::Tell(_) => {}
         }
     }
@@ -514,8 +543,8 @@ fn draw_confirm(world: &mut World) {
                 ui.allocate_ui_with_layout(row, across, |ui| {
                     let default_pressed =
                         default_key.is_some_and(|key| ui.input_mut(|i| i.consume_shortcut(&key)));
-                    let (confirm, cancel, first) = match (slid, &text.confirm) {
-                        (Some((slider, chosen)), Some(confirming)) => {
+                    let (clicked, default, first) = match (slid, text.ways.as_slice()) {
+                        (Some((slider, chosen)), [confirming]) => {
                             if let Some(Asked::Amount { chosen: held, .. }) =
                                 pending.as_mut().map(|pending| &mut pending.asked)
                             {
@@ -523,25 +552,32 @@ fn draw_confirm(world: &mut World) {
                             }
                             let confirm = controls::primary(ui, confirming.as_str());
                             let cancel = controls::button(ui, text.cancel.as_str());
-                            if default_pressed {
-                                decided = Some(true);
-                            }
-                            (Some(confirm), cancel, slider)
+                            let clicked = answered(&[confirm], &cancel);
+                            (clicked, Some(Some(0)), slider)
                         }
-                        (_, Some(confirming)) => {
+                        (_, [confirming]) => {
                             let keep = controls::primary(ui, text.cancel.as_str());
                             let confirm = controls::danger(ui, confirming.as_str());
-                            if default_pressed {
-                                decided = Some(false);
-                            }
-                            (Some(confirm), keep.clone(), keep)
+                            (answered(&[confirm], &keep), Some(None), keep)
                         }
-                        (_, None) => {
+                        (_, []) => {
                             let dismiss = controls::primary(ui, text.cancel.as_str());
-                            if default_pressed {
-                                decided = Some(false);
-                            }
-                            (None, dismiss.clone(), dismiss)
+                            (dismiss.clicked().then_some(None), Some(None), dismiss)
+                        }
+                        (_, ways) => {
+                            let cancel = controls::button(ui, text.cancel.as_str());
+                            let mut buttons: Vec<egui::Response> = ways
+                                .iter()
+                                .enumerate()
+                                .rev()
+                                .map(|(index, way)| match index {
+                                    0 => controls::primary(ui, way.as_str()),
+                                    _ => controls::button(ui, way.as_str()),
+                                })
+                                .collect();
+                            buttons.reverse();
+                            let clicked = answered(&buttons, &cancel);
+                            (clicked, Some(Some(0)), buttons.swap_remove(0))
                         }
                     };
                     if let Some(pending) = pending.as_mut()
@@ -550,12 +586,7 @@ fn draw_confirm(world: &mut World) {
                         first.request_focus();
                         pending.focused = true;
                     }
-                    if confirm.is_some_and(|confirm| confirm.clicked()) {
-                        decided = Some(true);
-                    }
-                    if cancel.clicked() {
-                        decided = Some(false);
-                    }
+                    decided = clicked.or(default.filter(|_| default_pressed));
                 });
             });
         });
@@ -563,12 +594,21 @@ fn draw_confirm(world: &mut World) {
         return;
     };
     if modal.should_close() && decided.is_none() {
-        decided = Some(false);
+        decided = Some(None);
     }
     match decided {
-        Some(decided) => pending.asked.answer(world, decided),
+        Some(way) => pending.asked.answer(world, way),
         None => world.resource_mut::<Confirming>().0 = Some(pending),
     }
+}
+
+/// The way answered by a click on one of `ways`' buttons, by its index, or none by a click on
+/// `cancel`.
+fn answered(ways: &[egui::Response], cancel: &egui::Response) -> Option<Option<usize>> {
+    if cancel.clicked() {
+        return Some(None);
+    }
+    ways.iter().position(egui::Response::clicked).map(Some)
 }
 
 /// What letting go of what is carried does where the pointer is, said beside it: what the widget
@@ -685,6 +725,16 @@ messages! {
         menu,
         /// What the key that steps out of the menu does, as the menu's key hints say it.
         closes,
+        /// The button in the menu's foot that leaves the world.
+        quit,
+        /// The title of the question where the player goes as they leave the world.
+        quit_title,
+        /// What leaving the world does: the character stays in it for `{time}`, as on any leave.
+        quit_body(time: Text),
+        /// The way out of the world to the character select screen.
+        quit_to_characters,
+        /// The way out of the world that closes the game.
+        quit_to_desktop,
         /// The title of the menu's tab for the player's character.
         tab_character,
         /// The title of the menu's tab for skills.

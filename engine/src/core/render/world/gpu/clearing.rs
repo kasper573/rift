@@ -54,7 +54,7 @@ pub(crate) fn aim_clearing(
         let (rig, look) = (rig?, look?);
         let window = window.single().ok()?;
         let camera = camera.single().ok()?;
-        let target = rig.target();
+        let target = rig.followed();
         let view = rig.view(Vec2::new(
             window.resolution.width(),
             window.resolution.height(),

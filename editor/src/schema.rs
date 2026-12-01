@@ -7,7 +7,7 @@ use engine::core::content::fixture::FixtureLock;
 use engine::core::content::load::TableShape;
 use engine::core::content::{AssetKind, AudioRef};
 use engine::core::content::{
-    Content, ContentFile, ContentScope, fields_file, locate, with_content,
+    Content, ContentFile, ContentScope, Fixture, fields_file, locate, with_content,
 };
 use engine::core::math::Pos;
 use engine::core::script::Expr;
@@ -17,8 +17,8 @@ use engine::core::script::ScriptQuery;
 use engine::core::script::VariableType;
 use engine::core::script::{Assignment, Target, ValueType};
 use engine::systems::actor::query::Subject;
-use engine::systems::area::Place;
 use engine::systems::area::{self, AreaDef, AreaModule};
+use engine::systems::area::{AreaFixture, Place};
 use engine::systems::registry;
 use serde_json::{Map, Value, json};
 
@@ -746,13 +746,19 @@ impl<'a> Nearby<'a> {
     }
 
     /// A place on the walkable cell nearest the corner of the area written into, or else of the
-    /// area nearest the file written into.
+    /// area nearest the file written into: never in the character select scene, which is no
+    /// place to be.
     fn place(&self) -> Option<Value> {
         let content = self.loaded?;
+        let select = AreaFixture::CharacterSelect.path();
         let area = self
             .from
+            .filter(|from| **from != select)
             .and_then(|from| content.by_path::<AreaDef>(from))
-            .or_else(|| content.by_path::<AreaDef>(&self.content(AreaDef::TABLE)?))?;
+            .or_else(|| {
+                let nearest = self.content_besides(AreaDef::TABLE, &[&select])?;
+                content.by_path::<AreaDef>(&nearest)
+            })?;
         let corner = Pos::new(0.0, 0.0);
         let at = area::load(content, area)
             .mesh_near(corner)

@@ -348,11 +348,7 @@ fn room(society: &Society, settings: &FriendSettings, account: &AccountId) -> us
 fn sent(society: &Society, account: &AccountId) -> usize {
     society
         .requests()
-        .of_account(account)
-        .filter(|request| {
-            request.kind == SocialRequestKind::Friendship && request.asker == *account
-        })
-        .count()
+        .asked_by(SocialRequestKind::Friendship, account)
 }
 
 fn may_send(

@@ -17,13 +17,18 @@ fn game_with_a_stone() -> Game {
     support::game().prop(STONE, json!({ "type": "box", "width": 1.0, "depth": 1.0 }))
 }
 
+/// The area as its files hold it, every tile of its ground read exactly.
 fn terrain(editor: &editor::app::Editor) -> AreaDef {
-    editor
+    let area = editor
         .read::<AreaDef>(&area())
         .expect("the area is in the project")
         .expect("the area reads")
         .as_ref()
-        .clone()
+        .clone();
+    assert!(area.heights.load_all().is_empty(), "the heights load");
+    assert!(area.paint.load_all().is_empty(), "the paint loads");
+    assert!(area.water.load_all().is_empty(), "the water loads");
+    area
 }
 
 #[test]
@@ -35,13 +40,13 @@ fn a_sculpt_stroke_lands_in_the_height_map() {
     let mut stroke =
         Stroke::begin(&before, at, StrokeKind::Sculpt(SculptMode::Raise)).expect("a sculpt stroke");
     stroke.apply(&Brush::default(), at, 0.2, Meters(0.0));
-    assert!(commit(&mut editor, &area(), &stroke));
+    commit(&mut editor, &area(), stroke);
+    support::settled(&mut editor);
     let written = editor.project.as_ref().expect("a project").files.unsaved();
     assert!(
         !written.is_empty() && written.iter().all(|file| file.ends_with(".png")),
         "a stroke writes only the maps of the ground it shapes, never the scene: {written:?}"
     );
-    support::settled(&mut editor);
     let raised = terrain(&editor);
     assert!(
         raised.heights.height_at(at) > before.heights.height_at(at) + Meters(0.1),
@@ -56,7 +61,7 @@ fn a_sculpt_stroke_lands_in_the_height_map() {
     let mut lowered =
         Stroke::begin(&raised, at, StrokeKind::Sculpt(SculptMode::Level)).expect("a sculpt stroke");
     lowered.apply(&Brush::default(), at, 60.0, Meters(0.0));
-    assert!(commit(&mut editor, &area(), &lowered));
+    commit(&mut editor, &area(), lowered);
     support::settled(&mut editor);
     assert!(
         terrain(&editor).heights.height_at(at).0.abs() < 0.05,
@@ -108,7 +113,7 @@ fn a_paint_stroke_lands_in_the_paint_map_on_the_ground_its_mask_lets_it() {
         };
         let mut stroke = Stroke::begin(&before, middle, masked).expect("room for a terrain");
         stroke.apply(&wide, middle, 0.1, Meters(0.0));
-        assert!(commit(&mut editor, &area(), &stroke));
+        commit(&mut editor, &area(), stroke);
         support::settled(&mut editor);
         let after = terrain(&editor);
         for at in painted {
@@ -143,7 +148,7 @@ fn a_flood_fills_a_basin_to_its_rim_and_is_undone_as_one_step() {
         ..Brush::default()
     };
     dug.apply(&small, middle, 0.1, Meters(0.0));
-    assert!(commit(&mut editor, &area(), &dug));
+    commit(&mut editor, &area(), dug);
     support::settled(&mut editor);
     let basin = terrain(&editor);
     let pond = editor
@@ -165,7 +170,7 @@ fn a_flood_fills_a_basin_to_its_rim_and_is_undone_as_one_step() {
         flood.flooded > 1.0 && flood.open == OpenSides::default(),
         "the flood fills the basin and stops at its rim, short of the area's edges"
     );
-    assert!(commit(&mut editor, &area(), &flood.stroke));
+    commit(&mut editor, &area(), flood.stroke);
     support::settled(&mut editor);
     let flooded = terrain(&editor);
     assert!(

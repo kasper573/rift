@@ -77,13 +77,11 @@ fn stage_camera(driver: &mut EditorDriver) -> Result<(), Failure> {
     turn(driver, middle, -ORBIT_DRAG)?;
     let far = driver.stage_at_rest()?.distance;
     hands::move_pointer(driver, middle)?;
-    hands::wheel(driver, -FLICK)?;
-    let near = driver.stage_at_rest()?.distance;
+    let near = driver.leap(-FLICK)?.distance;
     if near.0 >= far.0 {
         return Err(harness("the wheel flicked the camera no nearer"));
     }
-    hands::wheel(driver, FLICK)?;
-    let stage = driver.stage_at_rest()?;
+    let stage = driver.leap(FLICK)?;
     if stage.distance.0 < stage.farthest.0 {
         return Err(harness(&format!(
             "the wheel flicked the camera out only to {:.0} m of the {:.0} m it draws back to",

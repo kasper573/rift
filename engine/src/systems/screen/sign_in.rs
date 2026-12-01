@@ -181,7 +181,7 @@ fn signed_in(world: &mut World, token: &str) {
     world.insert_resource(Credentials::from_access_token(token));
     world
         .resource_mut::<NextState<ClientScreen>>()
-        .set(ClientScreen::Connecting);
+        .set(ClientScreen::Characters);
 }
 
 fn forget(world: &mut World) {

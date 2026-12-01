@@ -110,6 +110,7 @@ fn a_command_cools_down_for_its_sender_once_it_runs_and_not_when_it_is_refused()
                 at: AFIELD,
             },
             origin: JoinOrigin::Saved {
+                saved: testkit::saved_as(),
                 at: now,
                 told: Vec::new(),
             },

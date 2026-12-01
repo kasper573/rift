@@ -253,6 +253,13 @@ impl SocialRequests {
             .filter(move |request| request.kind == kind)
     }
 
+    /// How many requests of `kind` that `asker` asked wait for their answer.
+    pub fn asked_by(&self, kind: SocialRequestKind, asker: &AccountId) -> usize {
+        self.of_account(asker)
+            .filter(|request| request.kind == kind && request.asker == *asker)
+            .count()
+    }
+
     /// The request of `kind` that `asker` has waiting with `asked`.
     pub fn between(
         &self,
@@ -325,7 +332,9 @@ pub enum RequestRefusal {
     NotTaking,
     /// The asker keeps the player asked away.
     YouBlocked,
-    /// The request needs the player asked at their character, and they are not.
+    /// The request needs the player asked at their character, and they are not. Only an asker
+    /// who knows whether they play is told so: anyone else's request goes as if they were, waits
+    /// and lapses unanswered, so nobody learns who plays by asking.
     NotHere,
 }
 
@@ -358,7 +367,7 @@ pub fn may_ask(
         return Err(RequestRefusal::NotTaking);
     }
     let here = roster.account(asked).is_some_and(|enrolled| !enrolled.away);
-    if !source.reaches_offline && !here {
+    if !source.reaches_offline && !here && society.knows_presence(asker, asked) {
         return Err(RequestRefusal::NotHere);
     }
     Ok(())

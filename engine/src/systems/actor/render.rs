@@ -12,9 +12,10 @@ use bevy::animation::graph::{AnimationNodeIndex, AnimationNodeType};
 use bevy::animation::{AnimationTargetId, RepeatAnimation};
 use bevy::prelude::*;
 
-use super::appearance::look;
+use super::appearance::{BodySize, look};
 use super::held::{self, HandsAtWork, Held, ToolInHand, Wielded};
 use super::layering::{self, HandHold, Layering};
+use super::look_change::LookTrial;
 use super::model::Resolved;
 use super::rigging::BuiltSkeleton;
 use super::skeleton::{Cue, GroupName, Hand, LocalOffset, LocalTurn, LoopStart, SkeletonId};
@@ -45,7 +46,7 @@ use crate::systems::equipment::{self, Equipment};
 use crate::systems::item::{Grip, ItemId, PropAxis, PropHold, Steady, Wear};
 use crate::systems::mount;
 use crate::systems::movement::RenderPosition;
-use crate::systems::screen::ClientScreen;
+use crate::systems::screen;
 use crate::systems::visibility;
 
 pub struct ActorRenderPlugin;
@@ -59,7 +60,7 @@ impl Plugin for ActorRenderPlugin {
                 (dress, pose, hang)
                     .chain()
                     .in_set(WorldViewSystems)
-                    .run_if(in_state(ClientScreen::Area)),
+                    .run_if(screen::shows_scene),
             );
     }
 }
@@ -378,9 +379,12 @@ pub fn dress(world: &mut World) {
             &Appearance,
             Option<&Equipment>,
             Option<&Puppet>,
+            Option<&LookTrial>,
         )>()
         .iter(world)
-        .filter_map(|(entity, actor, appearance, equipment, puppet)| {
+        .filter_map(|(entity, actor, appearance, equipment, puppet, trial)| {
+            let appearance = trial.map_or(appearance, |trial| &trial.appearance);
+            let equipment = equipment.filter(|_| !trial.is_some_and(|trial| trial.bare));
             let worn = || equipment.into_iter().flat_map(equipment::worn_slots);
             let same_model =
                 puppet.is_some_and(|puppet| puppet.dressed.appearance.model == appearance.model);
@@ -653,6 +657,7 @@ struct PoseInputs {
     shown: RenderActor,
     at: RenderPosition,
     model: ModelId,
+    size: BodySize,
     pose: Pose,
     attack_rate: PlaybackRate,
     speed: MetersPerSec,
@@ -665,20 +670,24 @@ struct PoseInputs {
     seated: Option<Seated>,
 }
 
+/// An actor as `pose` reads it before posing it.
+type ShownActor = (
+    Entity,
+    RenderActor,
+    RenderPosition,
+    Actor,
+    ModelId,
+    BodySize,
+    Option<Playing>,
+);
+
 /// Places every rig where its actor shows, turned the way it faces, playing the clip its stance
 /// resolves for what it does, and sounds the cues its clip crosses.
 pub fn pose(world: &mut World) {
     let content = world.resource::<Content>().clone();
     let now = time::uptime(world);
     let delta = Seconds(world.resource::<Time>().delta_secs());
-    let shown: Vec<(
-        Entity,
-        RenderActor,
-        RenderPosition,
-        Actor,
-        ModelId,
-        Option<Playing>,
-    )> = world
+    let shown: Vec<ShownActor> = world
         .query::<(
             Entity,
             &RenderActor,
@@ -695,13 +704,14 @@ pub fn pose(world: &mut World) {
                 *at,
                 actor.clone(),
                 appearance.model,
+                appearance.size,
                 playing.cloned(),
             )
         })
         .collect();
     let saying = saying(world);
     let mut sounds = Vec::new();
-    for (entity, shown, at, actor, model_id, playing) in shown {
+    for (entity, shown, at, actor, model_id, size, playing) in shown {
         let model = ActorModel::get(&content, model_id);
         let easing = model.skeleton().def.easing;
         let stance = held::stance_of(world, entity);
@@ -729,6 +739,7 @@ pub fn pose(world: &mut World) {
             shown,
             at,
             model: model_id,
+            size,
             pose: actor.pose,
             attack_rate: actor.attack_rate,
             speed: actor.speed,
@@ -939,7 +950,7 @@ pub fn pose(world: &mut World) {
         }
         let blend = puppet.blend;
         let player = world.get::<Body>(entity).and_then(Body::player);
-        let scale = model.scale();
+        let scale = model.scale() * size.0;
         if let Some(mut transform) = world.get_mut::<Transform>(entity) {
             transform.set_if_neq(Transform {
                 translation: world_point(at.0, ground),

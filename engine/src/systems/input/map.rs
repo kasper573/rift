@@ -74,6 +74,8 @@ pub enum InputAction {
     /// Brings back the line sent after the one in the chat field, or what was being typed.
     RecallLater,
     TakeDefault,
+    /// Changes every option of a look being made that isn't kept.
+    Randomize,
     Respawn,
     TurnLeft,
     TurnRight,

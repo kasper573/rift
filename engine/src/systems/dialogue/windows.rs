@@ -27,6 +27,9 @@ pub(crate) struct Opens {
     pub of: Placed,
     pub size: Vec2,
     pub min: Vec2,
+    /// Where it starts, when it keeps out of the row above the dialogue: a spot worked out once
+    /// as it opens, such as one that keeps the conversation in sight.
+    pub at: Option<Pos2>,
 }
 
 /// Draws the window of `opens` while `open` holds a view, and ends the conversation when the player
@@ -43,7 +46,10 @@ pub(crate) fn window<V, R>(
         .resource::<UserSettings>()
         .placement(opens.of)
         .is_some();
-    let start = seat(world, gui, opens.key, opens.size, !placed && open.is_some());
+    let start = match opens.at {
+        Some(at) => Rect::from_min_size(at, opens.size),
+        None => seat(world, gui, opens.key, opens.size, !placed && open.is_some()),
+    };
     let seat = Seat {
         key: opens.key,
         of: opens.of,

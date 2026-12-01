@@ -614,6 +614,53 @@ fn what_follows_the_sky_or_is_away_by_it_reads_the_sky_alone_by_times_of_day_the
         assert_eq!(rules, Vec::from_iter(refused), "modules of {modules}");
     }
 
+    for (when, refused) in [
+        (night.clone(), None),
+        (
+            json!({ "type": "during", "time": "Nite" }),
+            Some("unknown time of day"),
+        ),
+    ] {
+        let loaded = game()
+            .asset("icons/time.png", png(1, 1))
+            .vfx("flames")
+            .prop_of(
+                "campfire",
+                testkit::glb(&[]),
+                json!({
+                    "footprint": { "type": "none" },
+                    "effects": [{ "play": { "vfx": path("vfx", "flames") }, "when": when }],
+                }),
+            )
+            .edit_settings(|settings| {
+                settings["daylight"] = json!({
+                    "day_length": 1200.0,
+                    "start": 10.0,
+                    "times": [
+                        { "name": "Day", "from": 6.0, "eases": 1.0, "color": [0, 0, 0], "icon": "icons/time.png" },
+                        { "name": "Night", "from": 21.0, "eases": 1.0, "color": [0, 0, 0], "icon": "icons/time.png" },
+                    ],
+                });
+            })
+            .try_load();
+        let rules: Vec<&str> = loaded
+            .as_ref()
+            .err()
+            .map(|report| {
+                report
+                    .errors
+                    .iter()
+                    .map(|error| error.problem.rule)
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            rules,
+            Vec::from_iter(refused),
+            "a campfire's flames when {when}"
+        );
+    }
+
     let notice = |sign: Value| {
         let mut notice = json!({ "text": ["Gone home."] });
         notice

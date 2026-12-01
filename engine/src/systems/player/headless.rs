@@ -17,9 +17,13 @@ use super::{AreaDrawn, ArrivalHold, JoinRequest};
 use crate::core::content::id::Leaf;
 use crate::core::content::sync::{MANIFEST, Manifest, is_content_of};
 use crate::core::content::{Content, ContentFolder, ContentScope, with_content};
-use crate::core::net::SessionRequest;
 use crate::core::net::auth::Credentials;
 use crate::core::net::transport::{ClientTransportPlugin, Connection, read_token};
+use crate::systems::area::CharacterPlaceIndex;
+use crate::systems::player::characters::{
+    AttemptKey, BareCard, BareRoster, CHARACTERS_ROUTE, CharacterId, CharacterNameVerdict,
+    CreateCharacter, CreateRefusal, SessionRequest,
+};
 use crate::systems::probe::{self, ProbeSight};
 use crate::systems::{insert_content, registry};
 
@@ -207,20 +211,91 @@ fn manifest(http_url: &str) -> Result<Manifest, String> {
 
 fn session_token(http_url: &str, access_token: &str) -> Result<String, String> {
     let manifest = manifest(http_url)?;
+    let authorization = Credentials::from_access_token(access_token).authorization;
+    let character = character_to_play(http_url, &authorization)?;
     let request = SessionRequest {
         build: manifest.build,
         rows: manifest.rows.hash,
+        character,
     };
     ureq::post(format!("{http_url}/session"))
-        .header(
-            "Authorization",
-            Credentials::from_access_token(access_token).authorization,
-        )
+        .header("Authorization", &authorization)
         .header("Content-Type", "application/json")
         .send(serde_json::to_string(&request).expect("a session request serializes"))
         .and_then(|mut answer| answer.body_mut().read_to_string())
         .map_err(|error| format!("{http_url} opened no session: {error}"))
 }
+
+/// The account's character a client plays, as a player picks one: none for one staged, else the
+/// one last played, else one it makes at the first free place, in its class's starting look.
+fn character_to_play(http_url: &str, authorization: &str) -> Result<Option<CharacterId>, String> {
+    let roster: BareRoster = ureq::get(format!("{http_url}{CHARACTERS_ROUTE}"))
+        .header("Authorization", authorization)
+        .call()
+        .and_then(|mut answer| answer.body_mut().read_to_string())
+        .map_err(|error| format!("{http_url} listed no characters: {error}"))
+        .and_then(|body| serde_json::from_str(&body).map_err(|error| error.to_string()))?;
+    if roster.staged.is_some() {
+        return Ok(None);
+    }
+    if let Some(card) = roster.characters.iter().find(|card| card.readable) {
+        return Ok(Some(card.id.clone()));
+    }
+    let place = (0..)
+        .map(CharacterPlaceIndex)
+        .find(|place| roster.characters.iter().all(|card| card.place != *place))
+        .expect("a free place among more than the account holds");
+    let mut letters = NAME_LETTERS;
+    for _ in 0..NAMING_TRIES {
+        let asked = CreateCharacter {
+            request: AttemptKey(getrandom::u64().expect("os entropy")),
+            name: drawn_name(letters),
+            class: None,
+            place,
+            appearance: None,
+        };
+        let answer = ureq::post(format!("{http_url}{CHARACTERS_ROUTE}"))
+            .header("Authorization", authorization)
+            .header("Content-Type", "application/json")
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .send(serde_json::to_string(&asked).expect("a request serializes"))
+            .and_then(|mut answer| answer.body_mut().read_to_string())
+            .map_err(|error| format!("{http_url} made no character: {error}"))?;
+        if let Ok(card) = serde_json::from_str::<BareCard>(&answer) {
+            return Ok(Some(card.id));
+        }
+        match serde_json::from_str::<CreateRefusal>(&answer) {
+            Ok(CreateRefusal::Name { verdict }) => {
+                letters = match verdict {
+                    CharacterNameVerdict::TooShort { min } => min as usize,
+                    CharacterNameVerdict::TooLong { max } => max as usize,
+                    _ => letters,
+                };
+            }
+            Ok(refusal) => return Err(format!("{http_url} made no character: {refusal:?}")),
+            Err(_) => return Err(format!("{http_url} made no character: {answer}")),
+        }
+    }
+    Err(format!("{http_url} took none of {NAMING_TRIES} names"))
+}
+
+/// A name of `letters` letters drawn at random, as a player might type one.
+fn drawn_name(letters: usize) -> String {
+    let mut name = String::with_capacity(letters);
+    for index in 0..letters {
+        let drawn = (getrandom::u32().expect("os entropy") % 26) as u8;
+        let letter = if index == 0 { b'A' } else { b'a' } + drawn;
+        name.push(char::from(letter));
+    }
+    name
+}
+
+/// How many letters a drawn name has, unless the game asks for more or fewer.
+const NAME_LETTERS: usize = 10;
+/// How many names a client draws before it gives up making a character.
+const NAMING_TRIES: usize = 8;
 
 #[derive(Resource, Default)]
 struct Joined(bool);

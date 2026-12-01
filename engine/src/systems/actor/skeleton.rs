@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::look::{self, LookOption};
 use super::stance::StanceId;
 use super::{Action, Motion, Pose};
 use crate::core::audio::playback::SfxId;
@@ -38,10 +39,11 @@ pub enum NameKind {
     Region,
     Slot,
     Tint,
+    LookOption,
 }
 
 impl NameKind {
-    const ALL: [NameKind; 8] = [
+    const ALL: [NameKind; 9] = [
         NameKind::Move,
         NameKind::Gesture,
         NameKind::Joint,
@@ -50,6 +52,7 @@ impl NameKind {
         NameKind::Region,
         NameKind::Slot,
         NameKind::Tint,
+        NameKind::LookOption,
     ];
 
     /// The mark a field of this kind of name carries in its schema.
@@ -63,6 +66,7 @@ impl NameKind {
             NameKind::Region => SchemaMark::Region,
             NameKind::Slot => SchemaMark::Slot,
             NameKind::Tint => SchemaMark::Tint,
+            NameKind::LookOption => SchemaMark::LookOption,
         }
     }
 
@@ -165,6 +169,12 @@ name_type!(
     TintName,
     NameKind::Tint
 );
+name_type!(
+    /// One of the things a look made on a skeleton may change, such as its hair or its skin, by the
+    /// key the skeleton lists it under.
+    LookOptionKey,
+    NameKind::LookOption
+);
 
 /// A tint of a skeleton, and the colour a body is painted in unless its model, its appearance or
 /// what it wears says otherwise; a `metal` tint paints a metal's surface with its colour.
@@ -172,9 +182,23 @@ name_type!(
 #[serde(deny_unknown_fields)]
 pub struct SkeletonTint {
     pub name: TintName,
+    /// What a player calls it, where a look may paint it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub label: String,
     pub colour: Rgb,
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub metal: bool,
+    /// The colours a look may paint it in, when a look option offers it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub swatches: Vec<Swatch>,
+}
+
+/// A colour a look may paint a tint in, with what a player calls it.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Swatch {
+    pub label: String,
+    pub colour: Rgb,
 }
 
 /// Colours by the tint each paints.
@@ -265,6 +289,10 @@ pub struct SkeletonDef {
     pub loop_start: LoopStart,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modules: Vec<SkeletonModule>,
+    /// What a look made on the skeleton may change, in the order the model editor lists it. With
+    /// none, a look offers only the skeleton's models.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub look: Vec<LookOption>,
 }
 
 /// How a body moves from one way of standing to the next: how long it takes, and how one clip
@@ -998,6 +1026,7 @@ impl ContentFile for SkeletonDef {
             },
             loop_start: LoopStart::AtStart,
             modules: Vec::new(),
+            look: Vec::new(),
         })
     }
 
@@ -1064,6 +1093,20 @@ impl ContentFile for SkeletonDef {
                 );
             }
         }
+        for (index, tint) in self.tints.iter().enumerate() {
+            if !tint.label.is_empty() {
+                cx.text(format!("/tints/{index}/label"), &tint.label, 1, 32);
+            }
+            for (at, swatch) in tint.swatches.iter().enumerate() {
+                cx.text(
+                    format!("/tints/{index}/swatches/{at}/label"),
+                    &swatch.label,
+                    1,
+                    32,
+                );
+            }
+        }
+        look::check_options(self, cx);
         check_stances("/stances", &self.stances, cx);
         for (build, sets) in &self.build_sets {
             let pointer = format!("/build_sets/{}", build.0);

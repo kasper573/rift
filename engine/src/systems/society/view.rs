@@ -170,7 +170,7 @@ impl SocietyView {
             .filter_map(|friend| {
                 Some(FriendRow {
                     character: member(friend)?,
-                    online_in: society.playing_in(friend),
+                    online_in: society.playing_in_as_known_by(account, friend),
                     last_seen: society.accounts().get(friend)?.last_seen,
                     in_a_party: society.parties().in_another(friend, account),
                 })

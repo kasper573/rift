@@ -561,7 +561,7 @@ fn game(content: &Content) -> ProbeGame {
 
 fn npc_of(content: &Content, npc: NpcId) -> ProbeNpc {
     let def = npc.get(content);
-    let model = ActorModel::get(content, def.appearance.model);
+    let model = ActorModel::get(content, def.look(content).model);
     ProbeNpc {
         npc,
         name: def.name.clone(),

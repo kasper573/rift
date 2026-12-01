@@ -1,6 +1,8 @@
 pub mod bar;
+pub mod characters;
 pub mod errand;
 pub mod headless;
+pub mod names;
 pub mod roster;
 pub mod session;
 pub mod sheet;
@@ -16,6 +18,7 @@ use bevy_ecs::lifecycle::HookContext;
 use bevy_ecs::prelude::*;
 use bevy_ecs::world::DeferredWorld;
 use bevy_replication::Replicated;
+use characters::SavedAs;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use snapshot::{CharacterSnapshot, JoinAs, JoinOrigin, KeptAside, SavedCharacter};
@@ -27,10 +30,11 @@ use crate::core::content::{
 use crate::core::math::{Offset, Pos, Rect, Rng};
 use crate::core::script::{EventKind, GlobalPlayerId, PlayerHost, Vocabulary};
 use crate::core::text::LineText;
-use crate::core::time::{self, DayClock, TimeCourse, UnixMillis, WallClock, WeatherClock};
-use crate::core::units::{HourOfDay, Meters, MetersPerSec, PlaybackRate, Radians, Seconds};
+use crate::core::time::{self, DayClock, DayTold, TimeCourse, UnixMillis, WallClock, WeatherClock};
+use crate::core::units::{Meters, MetersPerSec, PlaybackRate, Radians, Seconds};
 use crate::systems::account::{AccountId, AccountIdentity};
-use crate::systems::actor::{Action, Actor, ActorModel, Appearance, Hitbox, ModelDef, Name, Pose};
+use crate::systems::actor::preset::ModelPresetDef;
+use crate::systems::actor::{Action, Actor, Appearance, ModelDef, Name, Pose};
 use crate::systems::area::Place;
 use crate::systems::area::object::Entered;
 use crate::systems::area::transition::{self, Discovered};
@@ -137,11 +141,6 @@ pub struct PlayedBy {
 #[component(immutable)]
 pub struct CharacterAccount(pub AccountId);
 
-/// A character staged from the game's content, standing in for the account's own: it is never
-/// saved.
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StandIn;
-
 /// A character whose player is gone. It stands in its world until `until`, as open to whatever
 /// was after it as before, and does nothing of its own. A client of its account that connects
 /// meanwhile plays it on.
@@ -198,8 +197,7 @@ pub struct RespawnRequest;
 #[derive(Message, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Welcome {
     pub id: ClientId,
-    pub now: UnixMillis,
-    pub day: Option<TimeCourse<HourOfDay>>,
+    pub day: DayTold,
     pub weather: Option<TimeCourse<usize>>,
     pub clouds: Offset<Meters>,
 }
@@ -208,7 +206,8 @@ pub type CharacterDefId = ContentId<CharacterDef>;
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct CharacterDef {
-    pub class: ClassId,
+    /// The classes a new character may take, in the order a player is offered them.
+    pub classes: Vec<ClassId>,
     pub stats: Stats,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modules: Vec<CharacterModule>,
@@ -219,13 +218,14 @@ impl ContentFile for CharacterDef {
 
     fn fresh(near: &Nearby) -> Result<CharacterDef, String> {
         Ok(CharacterDef {
-            class: near.file()?,
+            classes: vec![near.file()?],
             stats: Stats::default(),
             modules: Vec::new(),
         })
     }
 
     fn check(&self, check: &mut RowCheck) {
+        check.count("/classes", self.classes.len(), 1, 16, "classes");
         self.stats.check_base("/stats", check);
     }
 }
@@ -253,6 +253,14 @@ pub enum CharacterModule {
 }
 
 impl CharacterDef {
+    /// The class a player is offered first.
+    pub fn first_class(&self) -> ClassId {
+        *self
+            .classes
+            .first()
+            .expect("a character offers at least one class")
+    }
+
     pub fn regen(&self) -> Option<VitalRegen> {
         self.modules
             .iter()
@@ -269,8 +277,14 @@ pub fn def(content: &Content) -> &CharacterDef {
 
 /// How tall the game's character stands: the height of the body they are hit in.
 pub fn stature(content: &Content) -> Meters {
-    ActorModel::get(content, def(content).class.get(content).model)
-        .hitbox()
+    def(content)
+        .first_class()
+        .get(content)
+        .preset
+        .get(content)
+        .0
+        .hitbox(content)
+        .0
         .height
 }
 
@@ -279,9 +293,10 @@ pub fn stature(content: &Content) -> Meters {
 pub fn stature_in_folder(reader: &FolderReader) -> Result<Meters, Unreadable> {
     let settings: GameSettings = reader.settings()?;
     let character: CharacterDef = read_referenced(reader, settings.character)?;
-    let class: ClassDef = read_referenced(reader, character.class)?;
-    let model: ModelDef = read_referenced(reader, class.model)?;
-    Ok(model.hitbox.height)
+    let class: ClassDef = read_referenced(reader, character.first_class())?;
+    let preset: ModelPresetDef = read_referenced(reader, class.preset)?;
+    let model: ModelDef = read_referenced(reader, preset.0.model)?;
+    Ok(Meters(model.hitbox.height.0 * preset.0.size.0))
 }
 
 #[derive(Resource, Default)]
@@ -455,8 +470,7 @@ pub fn welcome(world: &mut World) {
             conn,
             Welcome {
                 id,
-                now,
-                day,
+                day: DayTold { now, day },
                 weather,
                 clouds,
             },
@@ -602,16 +616,18 @@ pub fn join(world: &mut World) {
         }
         let clock = *world.resource::<WallClock>();
         let identity = world.get::<AccountIdentity>(client_entity).cloned();
-        let (at, state, stand_in) = match world.get::<JoinAs>(client_entity) {
+        let joining = world.get::<JoinAs>(client_entity).cloned();
+        let saved = joining.as_ref().and_then(|joining| match &joining.origin {
+            JoinOrigin::Saved { saved, .. } => Some(saved.clone()),
+            JoinOrigin::Staged => None,
+        });
+        let (at, state) = match joining {
             Some(joining) if joining.start.area == zone => {
-                let (snapshot, start) = (joining.snapshot.clone(), joining.start);
-                let (taken, told, stand_in) = match joining.origin.clone() {
-                    JoinOrigin::Staged => (clock.now, Vec::new(), true),
-                    JoinOrigin::Kept => (clock.now, Vec::new(), false),
-                    JoinOrigin::Saved { at, told } => (at, told, false),
-                };
+                let start = joining.start;
+                let (taken, told) = joining.origin.taken(clock);
                 region::hold_around(world, start.at);
-                let mut state = snapshot::materialize(&content, &snapshot, start, clock, taken);
+                let mut state =
+                    snapshot::materialize(&content, &joining.snapshot, start, clock, taken);
                 state.kept_aside.told = told;
                 if let Some(run) = world.get_resource::<AreaInstanceWorld>() {
                     state.spawn = SpawnPoint(run.entrance.at);
@@ -627,47 +643,53 @@ pub fn join(world: &mut World) {
                 if at != start.at {
                     region::hold_around(world, at);
                 }
-                (
-                    movement::place_beside(world, zone, &ground, at),
-                    state,
-                    stand_in,
-                )
+                (movement::place_beside(world, zone, &ground, at), state)
             }
-            _ => {
-                let name = identity.as_ref().map_or_else(
-                    || {
-                        messages::of(world.resource::<Content>())
-                            .player
-                            .unnamed(client.0)
-                    },
-                    |id| id.name.clone(),
-                );
+            joining => {
                 let spawn = spawn_position(world, policy, zone, area);
                 region::hold_around(world, spawn);
                 let at = movement::place_beside(world, zone, &area.mesh(), spawn);
-                let fresh = CharacterSnapshot::of_def(&content, &name, def(&content));
                 let start = Place { area: zone, at };
-                let state = snapshot::materialize(&content, &fresh, start, clock, clock.now);
-                (at, state, false)
+                let (snapshot, taken, told) = match joining {
+                    Some(joining) => {
+                        let (taken, told) = joining.origin.taken(clock);
+                        (joining.snapshot, taken, told)
+                    }
+                    None => {
+                        let name = identity.as_ref().map_or_else(
+                            || {
+                                messages::of(world.resource::<Content>())
+                                    .player
+                                    .unnamed(client.0)
+                            },
+                            |id| id.name.clone(),
+                        );
+                        let fresh = CharacterSnapshot::of_def(&content, &name, def(&content));
+                        (fresh, clock.now, Vec::new())
+                    }
+                };
+                let mut state = snapshot::materialize(&content, &snapshot, start, clock, taken);
+                state.kept_aside.told = told;
+                (at, state)
             }
         };
         let played = Played {
             client,
             account: identity.map(|identity| identity.id),
-            stand_in,
+            saved,
         };
         let entity = place(world, played, zone, at, state);
         spawned(world, entity);
     }
 }
 
-/// Whose a character is: the client that plays it, the account it is played for, and whether it
-/// stands in for the account's own.
+/// Whose a character is: the client that plays it, the account it is played for, and which of the
+/// account's saved characters it is, for one that is saved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Played {
     pub client: ClientId,
     pub account: Option<AccountId>,
-    pub stand_in: bool,
+    pub saved: Option<SavedAs>,
 }
 
 impl Played {
@@ -677,7 +699,7 @@ impl Played {
             account: world
                 .get::<CharacterAccount>(character)
                 .map(|account| account.0.clone()),
-            stand_in: world.get::<StandIn>(character).is_some(),
+            saved: world.get::<SavedAs>(character).cloned(),
         })
     }
 }
@@ -795,7 +817,7 @@ pub(crate) fn place(
 ) -> Entity {
     let client = played.client;
     let content = world.resource::<Content>().clone();
-    let hitbox = Hitbox(ActorModel::get(&content, state.appearance.model).hitbox());
+    let hitbox = state.appearance.hitbox(&content);
     let entity = world
         .spawn((
             Replicated,
@@ -818,8 +840,8 @@ pub(crate) fn place(
     if let Some(account) = played.account {
         world.entity_mut(entity).insert(CharacterAccount(account));
     }
-    if played.stand_in {
-        world.entity_mut(entity).insert(StandIn);
+    if let Some(saved) = played.saved {
+        world.entity_mut(entity).insert(saved);
     }
     hold_arrival(world, entity);
     let belongings = belongings::of(world, entity);

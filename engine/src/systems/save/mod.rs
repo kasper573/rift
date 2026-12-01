@@ -24,7 +24,7 @@ use crate::core::store::{
 use crate::core::time::UnixMillis;
 use crate::core::units::Seconds;
 use crate::systems::GameSettings;
-use crate::systems::account::AccountId;
+use crate::systems::player::characters::CharacterId;
 pub use crate::systems::player::snapshot::{GameChange, SavedCharacter};
 use crate::systems::player::{self, Departure, Players};
 use crate::systems::status::Statuses;
@@ -67,7 +67,7 @@ impl Record for SavedCharacter {
     const KIND: &'static str = "character";
 
     fn id(&self) -> RecordId {
-        RecordId(self.account.0.clone())
+        RecordId(self.id.as_str().to_owned())
     }
 
     fn owner(&self) -> Option<RecordOwner> {
@@ -142,16 +142,16 @@ struct Written {
 /// The characters that left their worlds and memory still holds: each as it left, newer than
 /// anything the store has of it, or the same.
 #[derive(Clone, Default)]
-pub struct DepartedCharacters(Arc<Mutex<HashMap<AccountId, Departed>>>);
+pub struct DepartedCharacters(Arc<Mutex<HashMap<CharacterId, Departed>>>);
 
 impl DepartedCharacters {
-    pub fn of(&self, account: &AccountId) -> Option<Arc<SavedCharacter>> {
+    pub fn of(&self, character: &CharacterId) -> Option<Arc<SavedCharacter>> {
         self.held()
-            .get(account)
+            .get(character)
             .map(|departed| departed.saved.clone())
     }
 
-    fn held(&self) -> MutexGuard<'_, HashMap<AccountId, Departed>> {
+    fn held(&self) -> MutexGuard<'_, HashMap<CharacterId, Departed>> {
         self.0.lock().expect("departed characters lock")
     }
 }
@@ -208,10 +208,10 @@ impl Checkpoints {
         }
     }
 
-    /// The character of `account` as it left its world, while memory still holds it: newer than
+    /// The character `character` as it left its world, while memory still holds it: newer than
     /// anything the store has of it, or the same.
-    pub fn departed(&self, account: &AccountId) -> Option<Arc<SavedCharacter>> {
-        self.departed.of(account)
+    pub fn departed(&self, character: &CharacterId) -> Option<Arc<SavedCharacter>> {
+        self.departed.of(character)
     }
 
     /// The characters memory holds since they left, to be asked from any thread.
@@ -253,7 +253,7 @@ impl Checkpoints {
                 self.unwritten.put_shared(saved.clone());
             }
             self.departed.held().insert(
-                saved.account.clone(),
+                saved.id.clone(),
                 Departed {
                     saved,
                     left: Instant::now(),
@@ -468,5 +468,5 @@ async fn write(
         )
         .collect();
     let count = rows.len();
-    store.write(rows).await.map(|()| count)
+    store.write(rows).await.map(|_| count)
 }

@@ -17,6 +17,7 @@ use crate::core::spatial::SpatialIndex;
 use crate::core::units::{Degrees, Meters};
 use crate::core::vfx::VfxPlay;
 use crate::systems::area::prop_material::PropMaterialId;
+use crate::systems::area::sky::{SkyCondition, SkyNow};
 use crate::systems::water::ripples::RippleSource;
 
 pub type PropId = ContentId<PropDef>;
@@ -78,11 +79,34 @@ pub struct PropDef {
     /// The vfx it plays over and over wherever it is seen, standing in an area, lying on the
     /// ground or held in a hand: the flame of a lantern, the glow of a crystal.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub effects: Vec<VfxPlay>,
+    pub effects: Vec<PropEffect>,
     /// How it breaks the water it stands in, as a shoal of fish or a spring does. Without it,
     /// it leaves the water as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ripples: Option<RippleSource>,
+}
+
+/// A vfx a prop plays over and over, under the sky its condition holds in or always: a fire's
+/// flames by night, butterflies over a bush by day.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PropEffect {
+    pub play: VfxPlay,
+    /// Played while the sky holds more than half of it, so one following the night and one
+    /// following the day take turns at the middle of the dusk and the dawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<SkyCondition>,
+}
+
+impl PropEffect {
+    /// The vfx of `effects` that play under the sky `now` holds.
+    pub fn playing(effects: &[PropEffect], now: &SkyNow) -> Vec<VfxPlay> {
+        effects
+            .iter()
+            .filter(|effect| now.share(effect.when.as_ref()) > 0.5)
+            .map(|effect| effect.play.clone())
+            .collect()
+    }
 }
 
 /// The ground a prop takes up, in its own metres around its origin; nobody walks there.

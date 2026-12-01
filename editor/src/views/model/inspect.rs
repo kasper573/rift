@@ -11,9 +11,9 @@ use ui::{form, panel, theme};
 use crate::app::Editor;
 use crate::tabs::shown_path;
 
-/// A part of the model by its path, with the file of its mesh for the model's build and how many
-/// triangles it draws, when it draws on the build.
-type DrawnPart = (String, Option<(String, usize)>);
+/// A part of the model by its path, with the files of its meshes for the model's build and how
+/// many triangles each draws: none when it doesn't draw on the build.
+type DrawnPart = (String, Vec<(String, usize)>);
 
 pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ModelDef) {
     let drawn: Option<Vec<DrawnPart>> = super::built(editor, key).map(|(content, _)| {
@@ -23,11 +23,16 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ModelDef) {
             .into_iter()
             .map(|laid| {
                 let part = laid.part;
-                let mesh = part.get(content).mesh_for(row.build.as_ref()).map(|mesh| {
-                    let triangles = infos.0.get(mesh.as_str()).map_or(0, |info| info.triangles);
-                    (mesh.as_str().to_owned(), triangles)
-                });
-                (part.path(content).to_owned(), mesh)
+                let meshes = part
+                    .get(content)
+                    .meshes_for(row.build.as_ref())
+                    .iter()
+                    .map(|mesh| {
+                        let triangles = infos.0.get(mesh.as_str()).map_or(0, |info| info.triangles);
+                        (mesh.as_str().to_owned(), triangles)
+                    })
+                    .collect();
+                (part.path(content).to_owned(), meshes)
             })
             .collect()
     });
@@ -49,20 +54,26 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ModelDef) {
         );
         match &drawn {
             Some(parts) => {
-                for (part, mesh) in parts {
-                    form::kv(ui, shown_path(part), |ui| match mesh {
-                        Some((file, triangles)) => {
-                            ui.label(face::mono(file).size(12.5));
-                            ui.label(theme::faint(format!("{triangles} triangles")).size(12.0));
-                        }
-                        None => {
-                            ui.label(theme::faint("no mesh for this build: not drawn"));
-                        }
+                for (part, meshes) in parts {
+                    form::kv(ui, shown_path(part), |ui| {
+                        ui.vertical(|ui| {
+                            for (file, triangles) in meshes {
+                                ui.horizontal(|ui| {
+                                    ui.label(face::mono(file).size(12.5));
+                                    ui.label(
+                                        theme::faint(format!("{triangles} triangles")).size(12.0),
+                                    );
+                                });
+                            }
+                            if meshes.is_empty() {
+                                ui.label(theme::faint("no mesh for this build: not drawn"));
+                            }
+                        });
                     });
                 }
                 let triangles: usize = parts
                     .iter()
-                    .filter_map(|(_, mesh)| mesh.as_ref().map(|(_, triangles)| *triangles))
+                    .flat_map(|(_, meshes)| meshes.iter().map(|(_, triangles)| *triangles))
                     .sum();
                 form::kv(ui, "triangles", |ui| {
                     let ink = if triangles > MAX_CHARACTER_TRIANGLES {

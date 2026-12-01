@@ -1,0 +1,58 @@
+{
+  "name": "Character select",
+  "size": {
+    "width": 16,
+    "height": 12
+  },
+  "height_range": {
+    "lowest": -8.0,
+    "highest": 16.0
+  },
+  "max_slope": 38.0,
+  "terrains": [
+    "grass.terrain.json"
+  ],
+  "lighting": {
+    "sun": {
+      "elevation": 52.0,
+      "azimuth": 215.0,
+      "color": [
+        255,
+        248,
+        236
+      ]
+    },
+    "ambient": [
+      80,
+      95,
+      125
+    ],
+    "grade": {
+      "color": [
+        255,
+        255,
+        255
+      ],
+      "strength": 0.0
+    },
+    "moist_scatter": 12.0
+  },
+  "climate": {
+    "spells": [
+      {
+        "name": "Always",
+        "weather": {
+          "wind": {
+            "direction": 240.0,
+            "strength": 0.35
+          }
+        },
+        "lasts": {
+          "shortest": 3600.0,
+          "longest": 3600.0
+        }
+      }
+    ],
+    "turns": 60.0
+  }
+}

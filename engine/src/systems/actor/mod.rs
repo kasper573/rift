@@ -4,13 +4,18 @@ use std::collections::{HashMap, HashSet};
 pub mod appearance;
 pub mod held;
 pub mod layering;
+pub mod look;
+pub mod look_change;
+pub mod look_change_window;
 pub mod material;
 pub mod model;
+pub mod model_editor;
 pub mod options;
 pub mod part;
 pub mod plate;
 pub mod playing;
 pub mod portrait;
+pub mod preset;
 pub mod query;
 pub mod render;
 pub mod rigging;
@@ -64,6 +69,7 @@ pub fn register(app: &mut App) {
         .replicate::<Hitbox>()
         .replicate::<Hurt>()
         .replicate_once::<Name>();
+    look_change::register(app);
 }
 
 pub fn content(registry: &mut ContentRegistry) {
@@ -77,8 +83,11 @@ pub fn content(registry: &mut ContentRegistry) {
         .file::<ModelPartDef>()
         .file::<ModelDef>()
         .modules::<ModelDef>()
+        .file::<preset::ModelPresetDef>()
         .hook(LoadStep::Files, model::build_all)
-        .hook(LoadStep::Across, material::check_all);
+        .hook(LoadStep::Across, material::check_all)
+        .hook(LoadStep::Across, material::find_shown)
+        .hook(LoadStep::Across, preset::check_all);
 }
 
 #[derive(
@@ -393,6 +402,7 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
         .effect::<playing::SetStance>("set_stance")
         .effect::<playing::SetPose>("set_pose")
         .effect::<appearance::SetAppearance>("set_appearance")
+        .effect::<look_change::OpenLookChange>("open_look_change")
         .effect::<held::SetHeld>("set_held")
         .effect::<held::Wield>("wield");
 }

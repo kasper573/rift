@@ -34,6 +34,19 @@ pub fn card(gui: &Context, id: &str, width: f32, add: impl FnOnce(&mut Ui)) {
         .show(gui, |ui| note(ui, width, add));
 }
 
+/// A dialog's note in the middle of the screen, over a backdrop that keeps the pointer from
+/// everything under it until the dialog is answered.
+pub fn modal<R>(gui: &Context, id: &str, width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::Modal::new(Id::new(id))
+        .backdrop_color(ink::ink_wash(BACKDROP))
+        .frame(egui::Frame::NONE)
+        .show(gui, |ui| note(ui, width, add))
+        .inner
+}
+
+/// How dark a modal dialog's backdrop is.
+const BACKDROP: f32 = 0.3;
+
 /// A dialog in the middle of the screen that can be resized, for one that holds a lot.
 pub fn window(gui: &Context, text: &str, add: impl FnOnce(&mut Ui)) {
     let mut under = None;
