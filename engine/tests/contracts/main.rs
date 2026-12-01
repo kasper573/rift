@@ -74,6 +74,7 @@ mod spawned;
 mod spawner;
 mod staging;
 mod stance;
+mod stills;
 mod store;
 mod summon;
 mod survey;

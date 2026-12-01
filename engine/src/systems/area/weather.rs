@@ -307,7 +307,7 @@ impl DayCycle {
         cx.range(
             format!("{pointer}/day_length"),
             self.day_length.0,
-            60.0,
+            1.0,
             86_400.0,
             "real seconds a day lasts",
         );

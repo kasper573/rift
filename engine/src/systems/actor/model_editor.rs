@@ -512,13 +512,9 @@ impl ModelEditor {
                             || look.clone(),
                             |choice| look::with_choice(content, option, look, choice).0,
                         );
+                        painter.rect_filled(art, CornerRadius::same(3), ink::ink_wash(WELL));
                         match cx.pictures.picture(&shown_look, framing) {
                             Some(texture) => {
-                                painter.rect_filled(
-                                    art,
-                                    CornerRadius::same(3),
-                                    ink::ink_wash(0.07),
-                                );
                                 painter.image(
                                     texture,
                                     art,
@@ -783,6 +779,9 @@ const FADE: f32 = 30.0;
 const TILE: f32 = 86.0;
 const TILE_GAP: f32 = 10.0;
 const LABEL_ROOM: f32 = 22.0;
+/// How deep the ground a choice's picture is shown on is inked: a mid tone, which a pale face and
+/// pale hair stand out from as well as a dark one.
+const WELL: f32 = 0.5;
 /// How long the note of what a change of body sent back stays.
 const NOTE_LASTS: Seconds = Seconds(4.5);
 const SWATCH: f32 = 40.0;

@@ -2,7 +2,7 @@
 //! for the interface to show beside what the actor says; and stills of a whole body the same way,
 //! for the interface to show a look by.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 
 use bevy::prelude::*;
 use ui::egui;
@@ -26,14 +26,15 @@ impl Plugin for PortraitPlugin {
     }
 }
 
-/// The stills taken so far, by the appearance each is of and how it is framed, and those still to
-/// take, one at a time. An appearance whose skeleton shows nothing in a portrait is kept without
-/// one.
+/// The stills taken so far, by the appearance each is of and how it is framed, and those being
+/// taken, all at once, each on a layer of its own: a sheet of choices is asked for in one frame,
+/// and shows whole as soon as its bodies stand. An appearance whose skeleton shows nothing in a
+/// portrait is kept without one.
 #[derive(Resource, Default)]
 pub struct ActorPortraits {
     taken: Vec<(Sitter, Option<TakenStill>)>,
-    asked: VecDeque<Sitter>,
-    sitting: Option<PortraitSitting>,
+    asked: Vec<Sitter>,
+    sitting: Vec<PortraitSitting>,
 }
 
 /// What a still is of: an appearance, and whether it shows the head or the whole body.
@@ -88,11 +89,11 @@ impl ActorPortraits {
         };
         let taken = std::mem::take(&mut portraits.taken);
         portraits.asked.clear();
-        let sitting = portraits.sitting.take();
+        let sitting = std::mem::take(&mut portraits.sitting);
         for picture in taken.iter().filter_map(|(_, picture)| picture.as_ref()) {
             still::discard(world, picture);
         }
-        if let Some(sitting) = sitting {
+        for sitting in sitting {
             still::strike(world, sitting.still);
         }
     }
@@ -106,12 +107,9 @@ impl ActorPortraits {
         };
         let known = self.taken.iter().any(|(of, _)| *of == sitter)
             || self.asked.contains(&sitter)
-            || self
-                .sitting
-                .as_ref()
-                .is_some_and(|sitting| sitting.of == sitter);
+            || self.sitting.iter().any(|sitting| sitting.of == sitter);
         if !known {
-            self.asked.push_back(sitter);
+            self.asked.push(sitter);
         }
     }
 }
@@ -124,16 +122,16 @@ struct PortraitSitting {
     frames: u32,
 }
 
-/// Takes the portrait being sat for once its head stands whole, and sits the next one asked for.
+/// Takes each portrait being sat for once its head stands whole, and sits every one asked for.
 fn sit(world: &mut World) {
     let portraits = world.resource::<ActorPortraits>();
-    if portraits.sitting.is_none() && portraits.asked.is_empty()
+    if portraits.sitting.is_empty() && portraits.asked.is_empty()
         || !world.contains_resource::<Content>()
     {
         return;
     }
     world.resource_scope(|world, mut portraits: Mut<ActorPortraits>| {
-        if let Some(mut sitting) = portraits.sitting.take() {
+        for mut sitting in std::mem::take(&mut portraits.sitting) {
             sitting.frames += 1;
             let whole = stands_whole(world, sitting.head);
             if let Some(picture) = still::take(world, sitting.still, whole) {
@@ -142,29 +140,26 @@ fn sit(world: &mut World) {
                 still::strike(world, sitting.still);
                 portraits.taken.push((sitting.of, None));
             } else {
-                portraits.sitting = Some(sitting);
+                portraits.sitting.push(sitting);
             }
-            return;
         }
-        let Some(of) = portraits.asked.pop_front() else {
-            return;
-        };
-        let sat = framed(world.resource::<Content>(), &of)
-            .and_then(|(figure, frame)| Some((figure, still::stand(world, frame)?)));
-        let Some((figure, still)) = sat else {
-            portraits.taken.push((of, None));
-            return;
-        };
-        let head = world
-            .spawn((Transform::default(), Visibility::default(), ChildOf(still)))
-            .id();
-        body::dress(world, head, &figure);
-        portraits.sitting = Some(PortraitSitting {
-            of,
-            still,
-            head,
-            frames: 0,
-        });
+        for of in std::mem::take(&mut portraits.asked) {
+            let Some((figure, frame)) = framed(world.resource::<Content>(), &of) else {
+                portraits.taken.push((of, None));
+                continue;
+            };
+            let still = still::stand(world, frame);
+            let head = world
+                .spawn((Transform::default(), Visibility::default(), ChildOf(still)))
+                .id();
+            body::dress(world, head, &figure);
+            portraits.sitting.push(PortraitSitting {
+                of,
+                still,
+                head,
+                frames: 0,
+            });
+        }
     });
 }
 
