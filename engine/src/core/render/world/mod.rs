@@ -133,6 +133,7 @@ impl Plugin for WorldScenePlugin {
         .init_resource::<material::MaterialCache>()
         .init_resource::<material::MaterialPictures>()
         .init_resource::<afloat::LidMaterial>()
+        .init_resource::<sky::AirShape>()
         .init_resource::<cover::CoverVariants>()
         .add_observer(material::dress_scenes)
         .add_observer(mannequin::start)

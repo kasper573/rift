@@ -1,6 +1,6 @@
 {
   "name": "New Game",
-  "content_version": "34c7eea5",
+  "content_version": "9598adae",
   "initial_spawn": {
     "area": "start.area",
     "x": 8.0,
@@ -530,12 +530,6 @@
       "bloom": 0.3,
       "saturation": 0.88,
       "exposure": 1.85,
-      "air_glow": 0.04,
-      "air_color": [
-        140,
-        184,
-        255
-      ],
       "void": [
         15,
         17,

@@ -189,11 +189,6 @@ pub fn glyphs_shown(world: &World) -> Vec<GlyphShow> {
         .unwrap_or_default()
 }
 
-/// How many places the lineup has.
-pub fn places(content: &Content) -> u32 {
-    character_select::places(content).len() as u32
-}
-
 /// The glyph at each place, and the character standing at each place the account holds.
 #[derive(Resource, Default)]
 pub struct Lineup {

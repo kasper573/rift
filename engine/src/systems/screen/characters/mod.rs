@@ -33,7 +33,7 @@ use crate::core::render::transition::{self, ActiveTransition, ScreenTransitionPh
 use crate::core::time::{self, DayClock, DayTold, ServerClock, UnixMillis};
 use crate::core::units::{Radians, Seconds, WindowPx};
 use crate::systems::actor::look::LookFraming;
-use crate::systems::area::character_select::CharacterPlaceIndex;
+use crate::systems::area::character_select::{self, CharacterPlaceIndex};
 use crate::systems::input::map::{self, InputAction};
 use crate::systems::messages::{self, messages};
 use crate::systems::player::characters::{
@@ -195,8 +195,9 @@ impl Choosing {
 
 /// The character select screen as the probe reports it: what the server said of the account's
 /// characters, each place with the character at it, how its glyph shows and where it stands on
-/// the screen, the place chosen and whether the camera is close on it, what the screen tells the
-/// player, and the creator or the dialog deleting a character while either is up.
+/// the screen, the place chosen and whether the camera is close on it, how far the character it is
+/// close on is turned by dragging, what the screen tells the player, and the creator or the dialog
+/// deleting a character while either is up.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 pub struct ShownCharacterSelect {
     pub listed: ShownCharacterListing,
@@ -204,6 +205,8 @@ pub struct ShownCharacterSelect {
     pub places: Vec<ShownCharacterPlace>,
     pub chosen: Option<CharacterPlaceIndex>,
     pub close: bool,
+    /// From its place's facing.
+    pub turned: Radians,
     pub notice: Option<String>,
     pub creator: Option<creator::ShownCharacterCreator>,
     pub deleting: Option<deleting::ShownCharacterDeletion>,
@@ -237,7 +240,7 @@ pub fn shown(world: &mut World) -> Option<ShownCharacterSelect> {
     world.get_resource::<Choosing>()?;
     let content = world.resource::<Content>().clone();
     let glyphs = lineup::glyphs_shown(world);
-    let spots: Vec<Option<lineup::PlaceOnScreen>> = (0..lineup::places(&content))
+    let spots: Vec<Option<lineup::PlaceOnScreen>> = (0..character_select::place_count(&content))
         .map(|place| lineup::on_screen(world, CharacterPlaceIndex(place)))
         .collect();
     let choosing = world.resource::<Choosing>();
@@ -270,6 +273,10 @@ pub fn shown(world: &mut World) -> Option<ShownCharacterSelect> {
         places,
         chosen: choosing.chosen,
         close: choosing.close,
+        turned: choosing
+            .creating
+            .as_ref()
+            .map_or(choosing.turned, |creator| creator.turned),
         notice: choosing.notice.clone(),
         creator: choosing
             .creating
@@ -574,7 +581,7 @@ fn keys(world: &mut World) {
         }
         return;
     }
-    let places = lineup::places(world.resource::<Content>());
+    let places = character_select::place_count(world.resource::<Content>());
     let chosen = choosing.chosen;
     let choice = if map::just_pressed(world, InputAction::ChooseNext) && places > 0 {
         let next = chosen.map_or(0, |place| (place.0 + 1) % places);

@@ -1223,8 +1223,6 @@ pub fn look() -> Look {
             bloom: 0.3,
             saturation: 0.88,
             exposure: Stops(1.85),
-            air_glow: 0.04,
-            air_color: Rgb([140, 184, 255]),
             void: Rgb([15, 17, 20]),
         },
         sky: SkyLook {

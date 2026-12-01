@@ -169,10 +169,9 @@ impl ModelEditor {
         look: &Appearance,
         only: &[LookOptionKey],
     ) -> LookFraming {
-        let skeleton = look.model.get(content).skeleton;
         self.open_option(content, look, only)
             .map_or(LookFraming::Body, |option| {
-                look::framing(content, skeleton, &option)
+                look::framing(content, look, &option)
             })
     }
 
@@ -247,7 +246,6 @@ impl ModelEditor {
         look: &Appearance,
         list: Rect,
     ) {
-        let skeleton = look.model.get(content).skeleton;
         let open = self
             .open_option(content, look, &[])
             .filter(|open| offered.contains(open))
@@ -256,7 +254,7 @@ impl ModelEditor {
         for framing in [LookFraming::Face, LookFraming::Body] {
             let framed: Vec<&LookOption> = offered
                 .iter()
-                .filter(|option| look::framing(content, skeleton, option) == framing)
+                .filter(|option| look::framing(content, look, option) == framing)
                 .collect();
             if !framed.is_empty() {
                 entries.push(Entry::Heading(framing));
@@ -440,8 +438,7 @@ impl ModelEditor {
         now: f64,
     ) {
         let content = cx.content;
-        let skeleton = look.model.get(content).skeleton;
-        let framing = look::framing(content, skeleton, option);
+        let framing = look::framing(content, look, option);
         let picked = look::picked(content, option, look);
         let cell = Vec2::new(TILE, TILE + LABEL_ROOM);
         let across = ((rect.width() + TILE_GAP) / (cell.x + TILE_GAP))

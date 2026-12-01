@@ -1,3 +1,4 @@
+use bevy::math::Vec2;
 use engine::core::content::{Content, fields_file};
 use engine::core::math::{Rgb, Rng};
 use engine::systems::actor::appearance::BodySize;
@@ -8,11 +9,13 @@ use engine::systems::actor::model_editor::{LookPictures, ModelEditor, ModelEdito
 use engine::systems::actor::skeleton::{Colours, LookOptionKey, TintName};
 use engine::systems::actor::{Appearance, ModelDef, ModelId, ModelPartDef};
 use serde_json::{Value, json};
-use testkit::{Declared, Game, path, png, rig, rig_clips, skin_glb};
+use testkit::{Declared, Game, path, pixels_png, png, rig, rig_clips, skin_glb, skin_glb_at};
 use ui::egui;
 
 use crate::support::game;
 
+const SKIN_SPOT: Vec2 = Vec2::new(0.25, 0.5);
+const CLOTH_SPOT: Vec2 = Vec2::new(0.75, 0.5);
 const PALE: Rgb = Rgb([250, 220, 200]);
 const DARK: Rgb = Rgb([90, 60, 40]);
 const RED: Rgb = Rgb([200, 30, 30]);
@@ -156,19 +159,35 @@ fn a_new_body_sends_back_only_what_it_has_no_mesh_for() {
 #[test]
 fn an_option_frames_the_face_when_it_changes_only_what_a_portrait_shows() {
     let content = looks().load();
-    let look = Appearance::of(model(&content, "man"));
-    let skeleton = look.model.get(&content).skeleton;
-    for (key, framing) in [
-        ("hair", LookFraming::Face),
-        ("beard", LookFraming::Face),
-        ("skin", LookFraming::Face),
-        ("body", LookFraming::Body),
-        ("arms", LookFraming::Body),
-        ("cloth", LookFraming::Body),
-        ("size", LookFraming::Body),
+    let plain = dressed_in(&content, "man", &[], &[]);
+    let cloaked = dressed_in(&content, "man", &["cloak"], &[]);
+    for (case, look, key, framing) in [
+        ("parts over the hair", &plain, "hair", LookFraming::Face),
+        ("parts over the beard", &plain, "beard", LookFraming::Face),
+        (
+            "a tint the look shows on the head alone",
+            &plain,
+            "skin",
+            LookFraming::Face,
+        ),
+        (
+            "a tint the shared material paints on the tunic alone",
+            &plain,
+            "cloth",
+            LookFraming::Body,
+        ),
+        (
+            "a tint the look also shows on a part off the portrait",
+            &cloaked,
+            "skin",
+            LookFraming::Body,
+        ),
+        ("the body", &plain, "body", LookFraming::Body),
+        ("parts over the arms", &plain, "arms", LookFraming::Body),
+        ("the size", &plain, "size", LookFraming::Body),
     ] {
-        let option = option(&content, &look, key);
-        assert_eq!(look::framing(&content, skeleton, &option), framing, "{key}");
+        let option = option(&content, look, key);
+        assert_eq!(look::framing(&content, look, &option), framing, "{case}");
     }
 }
 
@@ -347,9 +366,13 @@ fn a_skeletons_look_options_must_not_contradict_each_other() {
 
 /// A skeleton cut for two builds with look options over its hair, beard, arms, skin, cloth, body
 /// and size, a man and a woman of it, and parts: two hairs (the short one cut for men alone), a
-/// bun, a beard for men, sleeves of two meshes over both arms, and a cloak no option offers.
+/// bun, a beard for men, sleeves of two meshes over both arms, and a cloak no option offers. The
+/// head, the tunic and the cloak share one material: its mask paints skin where the head and the
+/// cloak lie on its picture, and cloth where the tunic does.
 fn looks() -> Game {
-    let mesh = || skin_glb(&rig(), &[]);
+    let mesh = |spot: Option<Vec2>| {
+        spot.map_or_else(|| skin_glb(&rig(), &[]), |spot| skin_glb_at(&rig(), spot))
+    };
     let frame = path("skeleton", "frame");
     let game = game().skeleton_of(
         "frame",
@@ -379,9 +402,9 @@ fn looks() -> Game {
             ],
         }),
     );
-    let parts: [(&str, &[&str], Value, Option<&str>); 8] = [
-        ("head", &["mesh"], json!(["head"]), Some("skin")),
-        ("tunic", &["mesh"], json!(["torso"]), Some("cloth")),
+    let parts: [(&str, &[&str], Value, Option<Vec2>); 8] = [
+        ("head", &["mesh"], json!(["head"]), Some(SKIN_SPOT)),
+        ("tunic", &["mesh"], json!(["torso"]), Some(CLOTH_SPOT)),
         ("long_hair", &["mesh"], json!(["hair"]), None),
         ("short_hair", &["male"], json!(["hair"]), None),
         ("bun", &["mesh"], json!(["hair"]), None),
@@ -392,11 +415,11 @@ fn looks() -> Game {
             json!(["arm_left", "arm_right"]),
             None,
         ),
-        ("cloak", &["mesh"], json!(["back"]), None),
+        ("cloak", &["mesh"], json!(["back"]), Some(SKIN_SPOT)),
     ];
     let game = parts
         .into_iter()
-        .fold(game, |game, (name, meshes, covers, paints)| {
+        .fold(game, |game, (name, meshes, covers, spot)| {
             let file = |mesh: &str| format!("parts/{name}/{mesh}.glb");
             let mut fields = json!({ "skeleton": frame, "covers": covers });
             match meshes {
@@ -406,26 +429,24 @@ fn looks() -> Game {
                         json!(meshes.iter().map(|mesh| file(mesh)).collect::<Vec<_>>())
                 }
             }
-            if let Some(tint) = paints {
-                fields["material"] = json!(path("material", tint));
+            if spot.is_some() {
+                fields["material"] = json!(path("material", "body"));
             }
             meshes
                 .iter()
                 .fold(game.row("model_part", name, fields), |game, each| {
-                    game.asset(&file(each), mesh())
+                    game.asset(&file(each), mesh(spot))
                 })
         });
-    let game = ["skin", "cloth"].into_iter().fold(game, |game, tint| {
-        game.row(
-            "material",
-            tint,
-            json!({
-                "skeleton": frame,
-                "base": "materials/base.png",
-                "masks": [{ "image": "materials/paint.png", "r": tint }],
-            }),
-        )
-    });
+    let game = game.row(
+        "material",
+        "body",
+        json!({
+            "skeleton": frame,
+            "base": "materials/base.png",
+            "masks": [{ "image": "materials/paint.png", "r": "skin", "g": "cloth" }],
+        }),
+    );
     let body = |build: &str| {
         json!({
             "skeleton": frame,
@@ -435,8 +456,11 @@ fn looks() -> Game {
             "colours": { "skin": PALE.0 },
         })
     };
-    game.asset("materials/base.png", png(4, 4))
-        .asset("materials/paint.png", png(4, 4))
+    game.asset("materials/base.png", png(2, 1))
+        .asset(
+            "materials/paint.png",
+            pixels_png(2, &[[255, 0, 0, 255], [0, 255, 0, 255]]),
+        )
         .row("model", "man", body("male"))
         .row("model", "woman", body("female"))
 }

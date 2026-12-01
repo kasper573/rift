@@ -539,6 +539,36 @@ pub fn fit_skin(rig: &NodeTree, skin: &GltfInfo) -> Fit {
     }
 }
 
+/// Where the middle of each triangle of the glTF binary `bytes` lies on the picture it is drawn
+/// with, by its first texture coordinates: none for a triangle drawn without them.
+pub fn triangle_spots(bytes: &[u8]) -> Result<Vec<Vec2>, String> {
+    let gltf = gltf::Gltf::from_slice(bytes).map_err(|error| error.to_string())?;
+    let blob = gltf.blob.as_deref();
+    let mut spots = Vec::new();
+    for primitive in gltf.document.meshes().flat_map(|mesh| mesh.primitives()) {
+        if primitive.mode() != gltf::mesh::Mode::Triangles {
+            continue;
+        }
+        let reader = primitive.reader(|buffer| match buffer.source() {
+            gltf::buffer::Source::Bin => blob,
+            gltf::buffer::Source::Uri(_) => None,
+        });
+        let Some(mapped) = reader.read_tex_coords(0) else {
+            continue;
+        };
+        let mapped: Vec<Vec2> = mapped.into_f32().map(Vec2::from).collect();
+        let indices: Vec<usize> = match reader.read_indices() {
+            Some(indices) => indices.into_u32().map(|index| index as usize).collect(),
+            None => (0..mapped.len()).collect(),
+        };
+        spots.extend(indices.as_chunks::<3>().0.iter().filter_map(|face| {
+            let corner = |i: usize| mapped.get(face[i]).copied();
+            Some((corner(0)? + corner(1)? + corner(2)?) / 3.0)
+        }));
+    }
+    Ok(spots)
+}
+
 /// Reads `bytes` as a glTF binary, validated as the renderer would, reading of its buffers only the
 /// turn each clip opens on.
 pub fn inspect(bytes: &[u8]) -> Result<GltfInfo, String> {
@@ -1126,7 +1156,7 @@ pub fn placeholder_rig(clips: &[(&str, Seconds)]) -> Vec<u8> {
 /// A glTF binary of `triangles` triangles side by side within a centimetre of the origin, animated
 /// by `clips`: a model of any weight in triangles and nothing to look at.
 pub fn placeholder_mesh(clips: &[(&str, Seconds)], triangles: usize) -> Vec<u8> {
-    placeholder_body(&NodeTree::default(), clips, triangles)
+    placeholder_body(&NodeTree::default(), clips, triangles, None)
 }
 
 /// How far a placeholder clip holds the joint it moves above where it rests.
@@ -1136,8 +1166,14 @@ pub const PLACEHOLDER_LIFT: Meters = Meters(0.25);
 /// centimetre of the origin beside them, skinned to the joints when there are any, and `clips`
 /// holding the first joint below the top one (the top one when there is none below it, the mesh
 /// when there are no joints) [`PLACEHOLDER_LIFT`] above its rest: a rig, a library of clips or a
-/// skin on it, of any weight and nothing to look at.
-pub fn placeholder_body(tree: &NodeTree, clips: &[(&str, Seconds)], triangles: usize) -> Vec<u8> {
+/// skin on it, of any weight and nothing to look at. With `mapped`, every corner of the triangles
+/// lies there on the picture they are drawn with; without it they carry no texture coordinates.
+pub fn placeholder_body(
+    tree: &NodeTree,
+    clips: &[(&str, Seconds)],
+    triangles: usize,
+    mapped: Option<Vec2>,
+) -> Vec<u8> {
     let mut bin: Vec<u8> = Vec::new();
     let mut root = json::Root::default();
     let joints: Vec<json::Index<json::Node>> = tree
@@ -1178,7 +1214,7 @@ pub fn placeholder_body(tree: &NodeTree, clips: &[(&str, Seconds)], triangles: u
         + Vec3::Y * PLACEHOLDER_LIFT.0;
     if triangles > 0 {
         let skinned = tree.nodes.iter().any(|node| node.parent.is_some());
-        let mesh = push_mesh(&mut root, &mut bin, triangles, skinned);
+        let mesh = push_mesh(&mut root, &mut bin, triangles, skinned, mapped);
         let skin = skinned.then(|| push_skin(&mut root, &mut bin, tree, &joints));
         let node = root.push(json::Node {
             mesh: Some(mesh),
@@ -1412,6 +1448,7 @@ fn push_mesh(
     bin: &mut Vec<u8>,
     triangles: usize,
     skinned: bool,
+    mapped: Option<Vec2>,
 ) -> json::Index<json::Mesh> {
     let side = (triangles as f32).sqrt().ceil() as usize;
     let half = 0.01 / side as f32;
@@ -1436,12 +1473,20 @@ fn push_mesh(
         json::accessor::Type::Vec3,
         Some((&[-0.01, 0.0, -0.01], &[0.01, 0.0, 0.01])),
     );
+    let corners = triangles * 3;
     let mut attributes = BTreeMap::from([(
         Checked::Valid(json::mesh::Semantic::Positions),
         position_accessor,
     )]);
+    if let Some(mapped) = mapped {
+        let spots: Vec<u8> = (0..corners)
+            .flat_map(|_| mapped.to_array())
+            .flat_map(|value| value.to_le_bytes())
+            .collect();
+        let spots = push_accessor(root, bin, &spots, corners, json::accessor::Type::Vec2, None);
+        attributes.insert(Checked::Valid(json::mesh::Semantic::TexCoords(0)), spots);
+    }
     if skinned {
-        let corners = triangles * 3;
         let joints = push_accessor(
             root,
             bin,

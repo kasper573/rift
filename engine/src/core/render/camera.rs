@@ -266,10 +266,6 @@ pub struct PictureGrade {
     pub saturation: f32,
     /// How far the picture is opened over the light the world's lights are measured in.
     pub exposure: Stops,
-    /// How much the air itself glows, of the sky's light, where no sun shaft crosses it, and in
-    /// what colour.
-    pub air_glow: f32,
-    pub air_color: Rgb,
     /// What shows where nothing of the world is drawn.
     pub void: Rgb,
 }
@@ -425,11 +421,14 @@ fn finish(picture: &mut EntityCommands, video: VideoPreferences, grade: PictureG
         None => picture.remove::<Smaa>(),
     };
     if video.light_shafts {
+        // Bevy's volumetric fog adds its ambient light to every ray that crosses a volume, however
+        // thin the volume is, and most to the shortest rays, so a volume would show as a glowing
+        // box. The air takes no ambient: the haze lights the fog by the sky.
         picture.insert(VolumetricFog {
-            ambient_color: grade.air_color.color(),
-            ambient_intensity: grade.air_glow,
+            ambient_intensity: 0.0,
             jitter: 0.5,
             step_count: AIR_STEPS,
+            ..default()
         });
     } else {
         picture.remove::<VolumetricFog>();

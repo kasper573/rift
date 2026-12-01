@@ -120,6 +120,11 @@ pub fn places(content: &Content) -> Vec<&CharacterPlace> {
     })
 }
 
+/// How many places the character select scene has: how many characters an account may hold.
+pub fn place_count(content: &Content) -> u32 {
+    places(content).len() as u32
+}
+
 /// Where the character select scene's camera looks from while no character is chosen.
 pub fn overlook(content: &Content) -> Option<&Overlook> {
     let area = self::area(content)?;

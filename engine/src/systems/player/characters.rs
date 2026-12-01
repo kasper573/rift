@@ -591,7 +591,7 @@ impl AccountCharacters {
         let appearance = asked
             .appearance
             .unwrap_or_else(|| class.get(content).preset.get(content).0.clone());
-        let places = character_select::places(content).len() as u32;
+        let places = character_select::place_count(content);
         let held = self.cards(account).await?;
         if asked.place.0 >= places || held.iter().any(|card| card.place == asked.place) {
             return Ok(Err(CreateRefusal::PlaceTaken));

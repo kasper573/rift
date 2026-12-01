@@ -2,12 +2,13 @@
 //! derived from the models, parts and tints the content already holds, and the test a look a player
 //! asks for must pass.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::appearance::{Appearance, BodySize};
+use super::appearance::{self, Appearance, BodySize};
+use super::material::ShownTints;
 use super::model::{ModelDef, ModelId};
 use super::part::{ModelPartDef, ModelPartId};
 use super::skeleton::{
@@ -271,28 +272,27 @@ pub fn randomized(
     drawn
 }
 
-/// Where the camera looks while `option` is open: at the face for what lies on the skeleton's
-/// portrait regions alone, and for a tint a part lying there alone is painted in; at the whole body
-/// otherwise.
-pub fn framing(content: &Content, skeleton: SkeletonId, option: &LookOption) -> LookFraming {
-    let def = skeleton.get(content);
-    let on_portrait = |regions: &[BodyRegion]| {
-        !regions.is_empty() && regions.iter().all(|region| def.portrait.contains(region))
-    };
+/// Where the camera looks while `option` is open on `look`: at the face for what lies on the
+/// skeleton's portrait regions alone, and for a tint that every part of the look showing it lies
+/// on (a part a portrait shows covers any of those regions); at the whole body otherwise.
+pub fn framing(content: &Content, look: &Appearance, option: &LookOption) -> LookFraming {
+    let def = skeleton_of(content, look).get(content);
     let face = match option {
-        LookOption::Parts { regions, .. } => on_portrait(regions),
-        LookOption::Tint { tint, .. } => content
-            .table::<ModelPartDef>()
-            .rows()
-            .filter(|part| part.skeleton == skeleton && on_portrait(&part.covers))
-            .filter_map(|part| part.material)
-            .any(|material| {
-                material
-                    .get(content)
-                    .masks
+        LookOption::Parts { regions, .. } => {
+            !regions.is_empty() && regions.iter().all(|region| def.portrait.contains(region))
+        }
+        LookOption::Tint { tint, .. } => {
+            let showing: Vec<ModelPartId> = appearance::look(content, look, &BTreeMap::new())
+                .parts
+                .into_iter()
+                .map(|laid| laid.part)
+                .filter(|part| ShownTints::of(content, *part).contains(tint))
+                .collect();
+            !showing.is_empty()
+                && showing
                     .iter()
-                    .any(|mask| mask.painting().any(|(_, painted)| painted == tint))
-            }),
+                    .all(|part| covers_any(content, *part, &def.portrait))
+        }
         LookOption::Model { .. } | LookOption::Size { .. } => false,
     };
     if face {

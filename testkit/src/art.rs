@@ -40,6 +40,21 @@ pub fn plain_png(width: u32, height: u32, color: [u8; 4]) -> Vec<u8> {
     })
 }
 
+/// A PNG of `pixels`, row by row, `width` of them to a row.
+pub fn pixels_png(width: u32, pixels: &[[u8; 4]]) -> Vec<u8> {
+    let height = pixels.len() as u32 / width;
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("a png header");
+    writer
+        .write_image_data(pixels.as_flattened())
+        .expect("png pixels");
+    writer.finish().expect("a png");
+    bytes
+}
+
 /// A library of one clip, `name`, made on `tree`: its joints at rest, and the clip holding each
 /// joint `turns` names at its turn.
 pub fn pose_glb(tree: &NodeTree, name: &str, turns: &[(&str, Quat)]) -> Vec<u8> {
@@ -311,17 +326,23 @@ pub fn rig() -> NodeTree {
 
 /// A rig's glTF: `tree`'s joints at rest and nothing to draw.
 pub fn rig_glb(tree: &NodeTree) -> Vec<u8> {
-    placeholder_body(tree, &[], 0)
+    placeholder_body(tree, &[], 0, None)
 }
 
 /// A library of `clips` made on `tree`: its joints at rest, the clips moving them, nothing drawn.
 pub fn library_glb(tree: &NodeTree, clips: &[(&str, Seconds)]) -> Vec<u8> {
-    placeholder_body(tree, clips, 0)
+    placeholder_body(tree, clips, 0, None)
 }
 
 /// A skin on `tree`: its joints at rest, a triangle nobody would notice, and `clips` of its own.
 pub fn skin_glb(tree: &NodeTree, clips: &[(&str, Seconds)]) -> Vec<u8> {
-    placeholder_body(tree, clips, 1)
+    placeholder_body(tree, clips, 1, None)
+}
+
+/// A skin on `tree` like [`skin_glb`], whose triangle lies at `spot` on the picture it is drawn
+/// with: a part a material paints only where its masks mark that spot.
+pub fn skin_glb_at(tree: &NodeTree, spot: Vec2) -> Vec<u8> {
+    placeholder_body(tree, &[], 1, Some(spot))
 }
 
 /// A WAV of a moment of silence.

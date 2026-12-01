@@ -3,11 +3,12 @@
 //! the way into the world under it, and the buttons that sign out and close the game.
 
 use bevy::prelude::*;
+use ui::egui::emath::TSTransform;
 use ui::egui::{self, Align2, Color32, Id, Pos2, Rect, Sense, Stroke, UiBuilder, Vec2};
 use ui::face::{Face, TextRole};
 use ui::keys::KeyCap;
 use ui::sheet::{self, Sheet};
-use ui::{controls, ink, paint, panel, slip};
+use ui::{controls, dusk, ink, paint, panel, slip};
 
 use super::creator_window::{self, CreatorKeys};
 use super::lineup::{self, PlaceOnScreen};
@@ -16,7 +17,7 @@ use crate::core::content::Content;
 use crate::core::gui::{self, Band, GuiImage};
 use crate::core::time;
 use crate::core::units::Radians;
-use crate::systems::area::character_select::CharacterPlaceIndex;
+use crate::systems::area::character_select::{self, CharacterPlaceIndex};
 use crate::systems::input::map::{InputAction, InputMap};
 use crate::systems::input::scope;
 use crate::systems::messages;
@@ -37,7 +38,7 @@ pub(super) fn draw(world: &mut World) {
         return;
     }
     let content = world.resource::<Content>().clone();
-    let places = lineup::places(&content);
+    let places = character_select::place_count(&content);
     let spots: Vec<Option<PlaceOnScreen>> = (0..places)
         .map(|place| lineup::on_screen(world, CharacterPlaceIndex(place)))
         .collect();
@@ -241,7 +242,7 @@ fn over_lineup(
         }
         if let Some(spot) = choosing.chosen.and_then(|place| spots[place.0 as usize]) {
             let at = Pos2::new(spot.feet.x, spot.feet.y + 24.0);
-            shadowed(
+            lettered(
                 &painter,
                 at,
                 words.drag_to_turn(),
@@ -288,7 +289,7 @@ fn over_lineup(
                     Some(level) => words.level(level),
                     None => words.unreadable().to_owned(),
                 };
-                shadowed(
+                lettered(
                     &painter,
                     top,
                     &below,
@@ -298,7 +299,7 @@ fn over_lineup(
                 );
                 let name_at = top - Vec2::new(0.0, 15.0);
                 let size = if lit { 19.0 } else { 17.0 };
-                shadowed(
+                lettered(
                     &painter,
                     name_at,
                     &held.card.name,
@@ -331,7 +332,7 @@ fn over_lineup(
                     color,
                 );
                 if pointed {
-                    shadowed(
+                    lettered(
                         &painter,
                         at - Vec2::new(0.0, 22.0),
                         words.new_character(),
@@ -462,13 +463,7 @@ fn card(
         return;
     }
     let Some(held) = &row.held else {
-        let response = panel::open_card(
-            ui,
-            rect.shrink2(Vec2::new(0.0, 8.0)),
-            id,
-            words.new_character(),
-            lit,
-        );
+        let response = panel::open_card(ui, rect, id, words.new_character(), lit);
         if response.hovered() {
             drawn.pointed = Some(row.place);
         }
@@ -551,7 +546,7 @@ fn chosen(
     };
     let painter = ui.painter().clone();
     let middle = screen.center().x;
-    shadowed(
+    lettered(
         &painter,
         Pos2::new(middle, screen.max.y - 116.0),
         &held.card.name,
@@ -560,7 +555,7 @@ fn chosen(
         Align2::CENTER_BOTTOM,
     );
     let Some(summary) = &held.summary else {
-        shadowed(
+        lettered(
             &painter,
             Pos2::new(middle, screen.max.y - 98.0),
             words.unreadable_why(),
@@ -570,7 +565,7 @@ fn chosen(
         );
         return;
     };
-    shadowed(
+    lettered(
         &painter,
         Pos2::new(middle, screen.max.y - 98.0),
         summary,
@@ -595,7 +590,7 @@ fn chosen(
     });
     if let Some((other, leaves)) = waits {
         let time = messages::of(content).time.countdown(leaves.since(now));
-        shadowed(
+        lettered(
             &painter,
             Pos2::new(middle, screen.max.y - 18.0),
             &words.waits_for(other.name.as_str(), time),
@@ -657,7 +652,9 @@ fn window_rect(screen: Rect, places: u32) -> Rect {
     )
 }
 
-fn shadowed(
+/// `text` set straight over the scene, edged dark all round so it reads over the brightest ground
+/// the scene puts behind it, and outlined where it is set large.
+fn lettered(
     painter: &egui::Painter,
     at: Pos2,
     text: &str,
@@ -665,9 +662,15 @@ fn shadowed(
     color: Color32,
     align: Align2,
 ) {
-    let shadow = Color32::from_black_alpha(190);
-    painter.text(at + Vec2::new(1.0, 1.5), align, text, font.clone(), shadow);
-    painter.text(at, align, text, font, color);
+    let size = font.size;
+    let galley = painter.layout_no_wrap(text.to_owned(), font, color);
+    let rect = align.anchor_size(at, galley.size());
+    let under = if size >= OUTLINED_FROM {
+        dusk::reaching(dusk::OUTLINED, dusk::outline_reach(size))
+    } else {
+        dusk::EDGED.to_vec()
+    };
+    dusk::lettering(painter, rect.min, galley, &under, TSTransform::IDENTITY);
 }
 
 fn egui_rect(rect: bevy::math::Rect) -> Rect {
@@ -679,6 +682,9 @@ fn egui_rect(rect: bevy::math::Rect) -> Rect {
 
 /// How wide the window of characters is.
 const LIST: f32 = 318.0;
+/// How tall letters set over the scene stand before they are outlined rather than edged.
+const OUTLINED_FROM: f32 = 20.0;
+
 const GAP: f32 = 10.0;
 const FADE: f32 = 200.0;
 const CARD: f32 = 70.0;

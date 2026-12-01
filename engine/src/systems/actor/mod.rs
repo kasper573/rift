@@ -86,6 +86,7 @@ pub fn content(registry: &mut ContentRegistry) {
         .file::<preset::ModelPresetDef>()
         .hook(LoadStep::Files, model::build_all)
         .hook(LoadStep::Across, material::check_all)
+        .hook(LoadStep::Across, material::find_shown)
         .hook(LoadStep::Across, preset::check_all);
 }
 

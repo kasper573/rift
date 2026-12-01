@@ -1,13 +1,18 @@
 //! What a part is painted with: a base texture, and masks marking where each of its skeleton's
 //! tints paints over it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+
+use bevy::math::Vec2;
+use image::RgbaImage;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::part::{ModelPartDef, ModelPartId};
 use super::skeleton::{Colours, SkeletonDef, SkeletonId, TintName};
 use crate::core::content::ImageRef;
+use crate::core::content::gltf;
 use crate::core::content::media::ImageSizes;
 use crate::core::content::{Content, ContentFile, ContentId, Loading, Nearby, RowCheck, serial};
 use crate::core::render::world::paint::{Paint, PaintLayer};
@@ -47,6 +52,17 @@ pub struct MaterialMask {
 const CHANNELS: [&str; 4] = ["r", "g", "b", "a"];
 
 impl MaterialMask {
+    /// Whether `channel` of this mask, as `picture`, paints at `spot` on the picture, as the
+    /// texture coordinates of a mesh name it: past halfway.
+    fn paints_at(&self, picture: &RgbaImage, channel: usize, spot: Vec2) -> bool {
+        let (width, height) = picture.dimensions();
+        let across = |at: f32, size: u32| ((at.rem_euclid(1.0) * size as f32) as u32).min(size - 1);
+        let value = picture
+            .get_pixel(across(spot.x, width), across(spot.y, height))
+            .0[channel];
+        (value >= 128) != self.inverted
+    }
+
     /// Each channel that paints a tint, by its place in a pixel, red first.
     pub fn painting(&self) -> impl Iterator<Item = (usize, &TintName)> {
         [&self.r, &self.g, &self.b, &self.a]
@@ -114,6 +130,80 @@ impl ContentFile for MaterialDef {
             }
         }
     }
+}
+
+/// The tints each part shows, by its id: those its material's masks paint under the middle of any
+/// of its triangles, as its meshes lay them on the picture. Only parts that loaded show any.
+pub struct ShownTints(Vec<BTreeSet<TintName>>);
+
+impl ShownTints {
+    /// The tints `part` shows.
+    pub fn of(content: &Content, part: ModelPartId) -> &BTreeSet<TintName> {
+        static NONE: BTreeSet<TintName> = BTreeSet::new();
+        content
+            .built::<ShownTints>()
+            .0
+            .get(part.index())
+            .unwrap_or(&NONE)
+    }
+}
+
+/// Finds the tints each part that loaded shows, reading its meshes and its material's masks.
+pub fn find_shown(loading: &mut Loading) {
+    let content = loading.content();
+    let folder = loading.folder();
+    let masks: Vec<String> = loading
+        .rows::<MaterialDef>(&content)
+        .into_iter()
+        .flat_map(|(_, material)| material.masks.iter().map(|mask| mask.image.path()))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let pictures: HashMap<String, RgbaImage> = loading
+        .each(masks, |path| {
+            let picture = folder
+                .read(&path)
+                .ok()
+                .and_then(|bytes| image::load_from_memory(&bytes).ok())?
+                .to_rgba8();
+            Some((path, picture))
+        })
+        .into_iter()
+        .flatten()
+        .collect();
+    let parts: Vec<(ModelPartId, &ModelPartDef)> = loading.rows::<ModelPartDef>(&content);
+    let shown = loading.each(parts, |(id, part)| {
+        let Some(material) = part.material else {
+            return (id, BTreeSet::new());
+        };
+        let masks = &material.get(&content).masks;
+        let meshes = part.meshes.iter().chain(part.builds.values().flatten());
+        let spots: Vec<Vec2> = meshes
+            .filter_map(|mesh| folder.read(mesh.as_str()).ok())
+            .filter_map(|bytes| gltf::triangle_spots(&bytes).ok())
+            .flatten()
+            .collect();
+        let tints = masks
+            .iter()
+            .filter_map(|mask| Some((mask, pictures.get(mask.image.as_str())?)))
+            .flat_map(|(mask, picture)| {
+                mask.painting()
+                    .filter(|(channel, _)| {
+                        spots
+                            .iter()
+                            .any(|spot| mask.paints_at(picture, *channel, *spot))
+                    })
+                    .map(|(_, tint)| tint.clone())
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        (id, tints)
+    });
+    let mut tints = vec![BTreeSet::new(); content.ids::<ModelPartDef>().count()];
+    for (id, shown) in shown {
+        tints[id.index()] = shown;
+    }
+    loading.built(ShownTints(tints));
 }
 
 /// Every tint a material's masks paint is one of its skeleton's, and every mask is the size of
