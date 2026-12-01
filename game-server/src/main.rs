@@ -24,7 +24,9 @@ use engine::core::net::auth::TokenClaims;
 use engine::core::net::transport::{STREAM, token_text};
 use engine::core::os::StdinClosed;
 use engine::core::store::{RecordStore, RecordStoreProblem};
-use engine::core::time::{DayClock, TimeCourse, UnixMillis, UtcHour, WallClock};
+use engine::core::time::{
+    DayClock, DayTold, ServedDay, TimeCourse, UnixMillis, UtcHour, WallClock,
+};
 use engine::core::units::HourOfDay;
 use engine::systems::account::{AccountId, AccountIdentity};
 use engine::systems::area::{self, AreaDef, AreaId, character_select, transition};
@@ -127,6 +129,15 @@ fn main() {
         ),
     };
 
+    let reset = config.daily_reset_utc_hour;
+    let day = config.day();
+    assert!(
+        day.daylight != ServerDaylight::Fixed || day.hour.is_some(),
+        "{SERVER_ENV_PREFIX}HOUR: a fixed daylight names the hour it holds at"
+    );
+    let started = wall_clock(reset).now;
+    let served_day = ServedDay::new(day.course(&content, started));
+
     let metrics = service::recorder();
     let sessions = PendingSessions::new(TOKEN_LIFETIME);
     let online = OnlineCharacters::default();
@@ -157,6 +168,7 @@ fn main() {
         game: service::GameInfo {
             name: settings.name.clone(),
         },
+        day: served_day.clone(),
     };
     let listener = runtime
         .block_on(tokio::net::TcpListener::bind(http_bind))
@@ -186,18 +198,11 @@ fn main() {
         policy: config.character_spawn_policy,
         immortal: config.characters_immortal,
     };
-    let reset = config.daily_reset_utc_hour;
     let rng_seed = seeded(config.rng_seed);
-    let day = config.day();
-    assert!(
-        day.daylight != ServerDaylight::Fixed || day.hour.is_some(),
-        "{SERVER_ENV_PREFIX}HOUR: a fixed daylight names the hour it holds at"
-    );
-    let started = wall_clock(reset).now;
     let weather = config.weather.course(started);
     let mut worlds = AreaWorlds {
         apps: BTreeMap::new(),
-        day: day.course(&content, started),
+        day: served_day.clone(),
         make: Box::new(move |name, day| {
             let mut app = server_app(
                 name.area,
@@ -238,23 +243,23 @@ struct AreaWorlds {
     apps: BTreeMap<WorldName, App>,
     /// The course of the game's day, one for the whole server: every world runs it, whenever it
     /// was made.
-    day: Option<TimeCourse<HourOfDay>>,
+    day: ServedDay,
     make: Box<dyn Fn(WorldName, Option<TimeCourse<HourOfDay>>) -> App>,
 }
 
 impl AreaWorlds {
     /// The world `name`, made now if it wasn't.
     fn app(&mut self, name: WorldName) -> &mut App {
-        let (make, day) = (&self.make, self.day);
+        let (make, day) = (&self.make, self.day.get());
         self.apps.entry(name).or_insert_with(|| make(name, day))
     }
 
     /// Runs the day on `day` in every world, made or yet to be made.
     fn run_day(&mut self, day: Option<TimeCourse<HourOfDay>>) {
-        if day == self.day {
+        if day == self.day.get() {
             return;
         }
-        self.day = day;
+        self.day.set(day);
         for app in self.apps.values_mut() {
             if app.world().resource::<DayClock>().0 != day {
                 run_day(app.world_mut(), day);
@@ -870,6 +875,7 @@ struct Http {
     content: Content,
     characters: AccountCharacters,
     game: service::GameInfo,
+    day: ServedDay,
 }
 
 async fn serve_http(
@@ -1006,7 +1012,11 @@ async fn characters(State(http): State<Http>, headers: HeaderMap) -> Response {
         Err(status) => return status.into_response(),
     };
     let staged = http.staged(&identity.id);
-    match patient(http.characters.roster(&identity.id, staged)).await {
+    let day = DayTold {
+        now: UnixMillis::from(SystemTime::now()),
+        day: http.day.get(),
+    };
+    match patient(http.characters.roster(&identity.id, staged, day)).await {
         Ok(roster) => json_answer(&http, StatusCode::OK, &roster),
         Err(problem) => unreachable_records(&problem),
     }

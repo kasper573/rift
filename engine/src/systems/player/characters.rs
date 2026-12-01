@@ -18,7 +18,7 @@ use crate::core::store::{
     self, Record, RecordChange, RecordId, RecordOwner, RecordRow, RecordStore, RecordStoreProblem,
     RecordsWritten,
 };
-use crate::core::time::UnixMillis;
+use crate::core::time::{DayTold, UnixMillis};
 use crate::systems::GameSettings;
 use crate::systems::account::{AccountId, AccountIdentity};
 use crate::systems::actor::Appearance;
@@ -100,6 +100,8 @@ pub struct CharacterRoster {
     /// The test character staged for the account, which it joins as without choosing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub staged: Option<String>,
+    /// The game's day, which the character select scene stands in as every world does.
+    pub day: DayTold,
 }
 
 /// One of the account's characters, as its card and its place in the scene show it.
@@ -404,16 +406,22 @@ impl AccountCharacters {
         }
     }
 
-    /// The account's characters, the last played first, and the test character staged for it.
+    /// The account's characters, the last played first, the test character staged for it, and
+    /// the game's `day`.
     pub async fn roster(
         &self,
         account: &AccountId,
         staged: Option<String>,
+        day: DayTold,
     ) -> Result<CharacterRoster, RecordStoreProblem> {
         let _desk = self.desk(account).await;
         let mut characters = self.cards(account).await?;
         characters.sort_by_key(|card| std::cmp::Reverse(card.last_played));
-        Ok(CharacterRoster { characters, staged })
+        Ok(CharacterRoster {
+            characters,
+            staged,
+            day,
+        })
     }
 
     /// What `name` comes to, were a character made with it now.

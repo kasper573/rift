@@ -30,7 +30,7 @@ use crate::core::net::auth::Credentials;
 use crate::core::os::{FetchFailure, Http, StartParams};
 use crate::core::render::CameraRigSystems;
 use crate::core::render::transition::{self, ActiveTransition, ScreenTransitionPhase};
-use crate::core::time::{self, UnixMillis};
+use crate::core::time::{self, DayClock, DayTold, ServerClock, UnixMillis};
 use crate::core::units::{Radians, Seconds, WindowPx};
 use crate::systems::actor::look::LookFraming;
 use crate::systems::area::character_select::CharacterPlaceIndex;
@@ -402,7 +402,11 @@ fn hear_roster(world: &mut World) {
         return;
     };
     let content = world.resource::<Content>().clone();
-    match answer.map(|body| read::<CharacterRoster>(&content, &body)) {
+    let answer = answer.map(|body| read::<CharacterRoster>(&content, &body));
+    if let Ok(Ok(roster)) = &answer {
+        hear_day(world, roster.day);
+    }
+    match answer {
         Ok(Ok(roster)) if roster.staged.is_some() => {
             world.insert_resource(ChosenCharacter(None));
             go(world, ClientScreen::Connecting);
@@ -897,4 +901,11 @@ messages! {
         /// The answer that sets the unfinished character aside and starts a new one.
         start_over,
     }
+}
+
+fn hear_day(world: &mut World, told: DayTold) {
+    let uptime = time::real_uptime(world.resource::<Time<Real>>());
+    world.resource_scope(|world, mut clock: Mut<ServerClock>| {
+        told.hear(uptime, &mut clock, &mut world.resource_mut::<DayClock>());
+    });
 }

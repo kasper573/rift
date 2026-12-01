@@ -1,5 +1,5 @@
 use engine::core::store::{RecordStore, RecordStoreAddress};
-use engine::core::time::UnixMillis;
+use engine::core::time::{DayTold, UnixMillis};
 use engine::systems::account::{AccountId, AccountIdentity};
 use engine::systems::actor::appearance::BodySize;
 use engine::systems::actor::look::LookRefusal;
@@ -329,7 +329,14 @@ fn name(verdict: CharacterNameVerdict) -> CreateRefusal {
 
 async fn roster(characters: &AccountCharacters, account: &AccountId) -> Vec<CharacterCard> {
     characters
-        .roster(account, None)
+        .roster(
+            account,
+            None,
+            DayTold {
+                now: NOW,
+                day: None,
+            },
+        )
         .await
         .expect("the store answers")
         .characters

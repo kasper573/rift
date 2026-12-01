@@ -1609,6 +1609,23 @@ fn build_all(loading: &mut Loading) {
         }
         areas[id.index()] = Some(Arc::new(area));
     }
+    for (id, prop) in loading.rows::<PropDef>(&content) {
+        let mut check = RowCheck::default();
+        for (index, effect) in prop.effects.iter().enumerate() {
+            let Some(when) = &effect.when else {
+                continue;
+            };
+            if let Err(fault) = sky.follow(&content, when) {
+                check.error(
+                    format!("/effects/{index}/when"),
+                    fault.rule,
+                    format!("{when:?}"),
+                    fault.expected,
+                );
+            }
+        }
+        loading.row_errors(id, check);
+    }
     loading.built(Areas(areas));
     loading.built(sky);
 }

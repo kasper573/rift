@@ -6,7 +6,7 @@ use std::sync::Arc;
 use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
 
-use super::scenery::{self, Eyes, Scenery, SceneryPlugin, ShowsProp, Sight};
+use super::scenery::{self, Eyes, Scenery, SceneryPlugin, ShowsProp, Sight, SkyEffects};
 use super::shown_weather::ShownWeather;
 use super::{AreaId, AreaObject, AreaTag, PropDef, PropId, character_select};
 use crate::core::content::Content;
@@ -42,7 +42,7 @@ impl Plugin for AreaRenderPlugin {
             .add_systems(
                 Update,
                 (
-                    tell_time.run_if(resource_exists::<Content>),
+                    super::weather::tell_time.run_if(resource_exists::<Content>),
                     show_area,
                     follow_view,
                     follow_daylight,
@@ -88,16 +88,6 @@ fn viewed(world: &World) -> Option<AreaId> {
         .0
         .and_then(|seen| world.get::<AreaTag>(seen))
         .map(|tag| tag.area)
-}
-
-/// Tells the hour the shown area is lit at: the server's, but in the character select scene,
-/// which no server keeps, the hour its lighting is set at.
-fn tell_time(world: &mut World) {
-    if screen::choosing_character(world) {
-        world.resource_mut::<Daylight>().set_if_neq(Daylight::Fixed);
-    } else {
-        super::weather::tell_time(world);
-    }
 }
 
 /// The weather over `area`: the server's, but over the character select scene, which no server
@@ -374,7 +364,7 @@ fn play_prop_effects(world: &mut World) {
         {
             shown.insert(scenery::extent_of(info, 1.0));
         }
-        shown.insert(StandingVfx::playing(prop.effects.clone()));
+        shown.insert((StandingVfx::default(), SkyEffects(prop.effects.clone())));
     }
 }
 

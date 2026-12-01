@@ -53,9 +53,15 @@ pub fn check_sites(loading: &mut Loading) {
     }
     for (id, prop) in loading.rows::<PropDef>(&content) {
         let mut check = crate::core::content::RowCheck::default();
-        for (index, play) in prop.effects.iter().enumerate() {
+        for (index, effect) in prop.effects.iter().enumerate() {
+            let play = &effect.play;
             check_played(loading, play.vfx, &[SiteKind::Object], id.path(&content));
-            check_play(&content, play, &format!("/effects/{index}"), &mut check);
+            check_play(
+                &content,
+                play,
+                &format!("/effects/{index}/play"),
+                &mut check,
+            );
         }
         loading.row_errors(id, check);
     }

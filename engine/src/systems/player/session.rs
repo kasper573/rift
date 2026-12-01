@@ -91,8 +91,9 @@ fn record_welcome(
 ) {
     for welcome in welcomes.read() {
         me.0 = Some(welcome.id);
-        clock.record(welcome.now, time::real_uptime(&time));
-        day.0 = welcome.day;
+        welcome
+            .day
+            .hear(time::real_uptime(&time), &mut clock, &mut day);
         weather.0 = welcome.weather;
         if let Some(clouds) = clouds.as_mut() {
             **clouds = CloudDrift::told(welcome.clouds.to_array().into());

@@ -30,8 +30,8 @@ use crate::core::content::{
 use crate::core::math::{Offset, Pos, Rect, Rng};
 use crate::core::script::{EventKind, GlobalPlayerId, PlayerHost, Vocabulary};
 use crate::core::text::LineText;
-use crate::core::time::{self, DayClock, TimeCourse, UnixMillis, WallClock, WeatherClock};
-use crate::core::units::{HourOfDay, Meters, MetersPerSec, PlaybackRate, Radians, Seconds};
+use crate::core::time::{self, DayClock, DayTold, TimeCourse, UnixMillis, WallClock, WeatherClock};
+use crate::core::units::{Meters, MetersPerSec, PlaybackRate, Radians, Seconds};
 use crate::systems::account::{AccountId, AccountIdentity};
 use crate::systems::actor::preset::ModelPresetDef;
 use crate::systems::actor::{Action, Actor, Appearance, ModelDef, Name, Pose};
@@ -197,8 +197,7 @@ pub struct RespawnRequest;
 #[derive(Message, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Welcome {
     pub id: ClientId,
-    pub now: UnixMillis,
-    pub day: Option<TimeCourse<HourOfDay>>,
+    pub day: DayTold,
     pub weather: Option<TimeCourse<usize>>,
     pub clouds: Offset<Meters>,
 }
@@ -471,8 +470,7 @@ pub fn welcome(world: &mut World) {
             conn,
             Welcome {
                 id,
-                now,
-                day,
+                day: DayTold { now, day },
                 weather,
                 clouds,
             },

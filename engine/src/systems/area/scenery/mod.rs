@@ -13,6 +13,8 @@ mod grass;
 mod instances;
 mod plan;
 mod props;
+
+pub use props::SkyEffects;
 mod waters;
 
 pub use instances::impostor_of;
@@ -125,6 +127,7 @@ impl Plugin for SceneryPlugin {
                     take_down,
                     stream,
                     light_by_sky.run_if(resource_exists::<SkyNow>),
+                    props::play_by_sky.run_if(resource_exists::<SkyNow>),
                 )
                     .chain(),
             )

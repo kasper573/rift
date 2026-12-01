@@ -1,8 +1,10 @@
 use bevy_ecs::prelude::*;
+use engine::core::content::Content;
 use engine::core::math::Pos;
 use engine::core::time::{DayClock, TimeCourse, WallClock, WeatherClock};
 use engine::core::units::HourOfDay;
-use engine::systems::area::sky::SkyCondition;
+use engine::systems::area::prop::{PropDef, PropEffect};
+use engine::systems::area::sky::{self, SkyCondition, SkyNow};
 use engine::systems::area::{self, AreaObject};
 use engine::systems::dialogue::{self, ConversationRequest};
 use engine::systems::interact::{self, InteractRequest};
@@ -56,6 +58,11 @@ fn the_sky_reads_alike_whoever_asks_its_hour_its_times_of_day_and_its_weather() 
     assert_share(&sim, &night, 0.0, "before night eases in");
     hold(&mut sim, 22.0);
     assert_share(&sim, &night, 1.0, "once night has eased in");
+
+    for (hour, plays) in [(12.0, "butterflies"), (20.5, "neither"), (21.5, "flames")] {
+        hold(&mut sim, hour);
+        assert_eq!(campfire_plays(&sim), plays, "the campfire at {hour}:00");
+    }
 
     let cycle = sim
         .world
@@ -248,6 +255,24 @@ fn turn_from(sim: &mut Sim, hour: f32) {
         .insert_resource(DayClock(Some(cycle.turning_from(HourOfDay(hour), now))));
 }
 
+/// Which of its vfx the hills' campfire plays under their sky now.
+fn campfire_plays(sim: &Sim) -> &'static str {
+    let content = sim.world.resource::<Content>();
+    let campfire = content
+        .ids::<PropDef>()
+        .find(|id| id.path(content) == path("prop", "campfire"))
+        .expect("the campfire")
+        .get(content);
+    let now = SkyNow::under(content, sky::now(&sim.world));
+    let playing = PropEffect::playing(&campfire.effects, &now);
+    match playing.as_slice() {
+        [] => "neither",
+        [play] if play.vfx.path(content) == path("vfx", "flames") => "flames",
+        [_] => "butterflies",
+        _ => "both",
+    }
+}
+
 fn assert_share(sim: &Sim, condition: &Value, share: f32, when: &str) {
     let asked = serde_json::from_value::<SkyCondition>(condition.clone())
         .expect("a condition")
@@ -258,8 +283,8 @@ fn assert_share(sim: &Sim, condition: &Value, share: f32, when: &str) {
     );
 }
 
-/// Hills under a windy, clouded, rainy sky whose day is divided into `times`, where a keeper
-/// is lit for as long as a night that began as the day turned, and a baker whose script keeps
+/// Hills under a windy, clouded, rainy sky whose day is divided into `times`, where a campfire's
+/// flames burn by night and butterflies flit round it by day, a keeper is lit for as long as a night that began as the day turned, and a baker whose script keeps
 /// her at her counter is away at dawn and by night, when she leaves a sign.
 fn hills(times: Value) -> Sim {
     let night = !times.as_array().expect("times").is_empty();
@@ -302,6 +327,23 @@ fn hills(times: Value) -> Sim {
             }),
         )
         .prop("signboard", json!({ "type": "none" }))
+        .vfx("flames")
+        .vfx("butterflies")
+        .prop_of(
+            "campfire",
+            testkit::glb(&[]),
+            json!({
+                "footprint": { "type": "none" },
+                "effects": if night {
+                    json!([
+                        { "play": { "vfx": path("vfx", "flames") }, "when": { "type": "time_share", "time": "Night" } },
+                        { "play": { "vfx": path("vfx", "butterflies") }, "when": { "type": "time_share", "time": "Day" } },
+                    ])
+                } else {
+                    json!([])
+                },
+            }),
+        )
         .edit("area", "hills", |area| {
             area["climate"] = json!({
                 "turns": 10.0,
