@@ -147,8 +147,9 @@ pub struct Window {
     timed: Vec<ProbeFramePasses>,
     /// What the editor drew over each frame, by frame, where the editor logged it.
     passes: Vec<(u32, DrawnPass)>,
-    /// The frames from each move of the player to a new place until the area stood there: the
-    /// view takes in what is still standing then, and is timed for it rather than faulted.
+    /// The frames from each move of the view to a new place, the player's or the camera's, until
+    /// the area stood there: the view takes in what is still standing then, and is timed for it
+    /// rather than faulted.
     arrivals: Vec<(u32, u32)>,
 }
 
@@ -157,8 +158,8 @@ impl Window {
         self.samples.extend(samples);
     }
 
-    /// Notes the area standing at frame `stood` after the player moved to a new place at
-    /// frame `since`.
+    /// Notes the area standing at frame `stood` after the view moved to a new place at frame
+    /// `since`.
     pub fn arrived(&mut self, since: u32, stood: u32) {
         self.arrivals.push((since, stood));
     }

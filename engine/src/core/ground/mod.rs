@@ -836,7 +836,17 @@ pub struct GroundGrid<T: Value> {
     grid: TileGrid,
     scale: T::Scale,
     overview: Option<Arc<Tile<T>>>,
+    /// Whether the overview read says what the tiles say, so the overview the tiles make keeps it
+    /// wherever no tile is loaded.
+    overview_current: bool,
     tiles: Vec<Arc<Slot<T>>>,
+}
+
+/// What a check of tiles found: the tiles whose files don't decode, and whether the overview read
+/// says what the tiles checked say.
+pub struct TilesChecked {
+    pub refused: Vec<(TileAt, ContentProblem)>,
+    pub overview_current: bool,
 }
 
 impl<T: Value> Default for GroundGrid<T> {
@@ -845,6 +855,7 @@ impl<T: Value> Default for GroundGrid<T> {
             grid: TileGrid::default(),
             scale: T::Scale::default(),
             overview: None,
+            overview_current: false,
             tiles: Vec::new(),
         }
     }
@@ -958,6 +969,7 @@ impl<T: Value> GroundGrid<T> {
             grid,
             scale,
             overview: None,
+            overview_current: false,
         }
     }
 
@@ -992,6 +1004,7 @@ impl<T: Value> GroundGrid<T> {
             grid,
             scale,
             overview: None,
+            overview_current: false,
             tiles,
         }
     }
@@ -1022,7 +1035,59 @@ impl<T: Value> GroundGrid<T> {
             revision: next_revision(),
             encoded: Some(Arc::from(bytes)),
         }));
+        self.overview_current = true;
         Ok(())
+    }
+
+    /// Takes the overview read as unlike the tiles, so the overview written next is made from
+    /// every tile.
+    pub fn distrust_overview(&mut self) {
+        self.overview_current = false;
+    }
+
+    /// Checks the tiles at `tiles` as their files hold them, keeping none of what it reads: each
+    /// whose file doesn't decode is refused, and the overview read must say what each says under
+    /// it. A tile held in memory is checked as it is held, and one with no file as blank.
+    pub fn check(&self, tiles: &[TileAt]) -> TilesChecked {
+        let blank = self.is_blank();
+        let checked: Vec<Result<bool, (TileAt, ContentProblem)>> = tiles
+            .par_iter()
+            .map(|&at| {
+                let slot = &self.tiles[self.grid.index(at)];
+                let tile = match (slot.tile(), &slot.stored) {
+                    (Some(tile), _) => Some(tile),
+                    (None, Some(stored)) => {
+                        let bytes = stored.read().map_err(|error| {
+                            let problem = ContentProblem::new(
+                                "unreadable file",
+                                error.to_string(),
+                                "a readable file",
+                            );
+                            (at, problem)
+                        })?;
+                        Some(Arc::new(
+                            self.grid
+                                .decode_tile(at, &bytes)
+                                .map_err(|problem| (at, problem))?,
+                        ))
+                    }
+                    (None, None) => None,
+                };
+                Ok(self.overview_agrees(at, tile.as_deref()))
+            })
+            .collect();
+        let mut refused = Vec::new();
+        let mut overview_current = !(blank && self.overview.is_some());
+        for result in checked {
+            match result {
+                Ok(agrees) => overview_current &= agrees,
+                Err(problem) => refused.push(problem),
+            }
+        }
+        TilesChecked {
+            refused,
+            overview_current,
+        }
     }
 
     /// Whether the tile at `at` is loaded, so its values answer exactly rather than from the
@@ -1251,18 +1316,13 @@ impl<T: Value> GroundGrid<T> {
         ))
     }
 
-    /// Whether the overview read says what the tiles say.
-    pub fn overview_is_current(&self) -> bool {
-        match (self.overview_of_tiles(), &self.overview) {
-            (None, None) => true,
-            (Some(made), Some(held)) => made.values == held.values,
-            _ => false,
-        }
-    }
-
-    /// The overview the tiles make, every tile loaded; none when the ground is blank.
+    /// The overview the tiles make; none when the ground is blank. A tile not loaded holds what
+    /// its file does, which an overview read that says what the tiles say holds already, so every
+    /// tile is loaded only where no such overview was read.
     fn overview_of_tiles(&self) -> Option<Tile<T>> {
-        self.load_all();
+        if !self.overview_current {
+            self.load_all();
+        }
         if self.is_blank() {
             return None;
         }
@@ -1387,6 +1447,33 @@ impl<T: Value> GroundGrid<T> {
             self.index(column, below),
             self.index(right, below),
         ]
+    }
+
+    /// Whether the overview read says what `tile`, the tile at `at`, says under it: blank where
+    /// there is no tile.
+    fn overview_agrees(&self, at: TileAt, tile: Option<&Tile<T>>) -> bool {
+        let Some(overview) = &self.overview else {
+            return true;
+        };
+        let first = self.grid.first(at);
+        let (columns, rows) = self.grid.tile_dims(at);
+        let (across, down) = self.grid.overview_dims();
+        let (low_column, high_column) =
+            self.grid
+                .overview_within(first.0, first.0 + columns, self.grid.columns, across);
+        let (low_row, high_row) =
+            self.grid
+                .overview_within(first.1, first.1 + rows, self.grid.rows, down);
+        let blank = self.blank_value();
+        (low_row..high_row).all(|row| {
+            (low_column..high_column).all(|column| {
+                let (source_column, source_row) = self.grid.overview_source(column, row);
+                let value = tile.map_or(blank, |tile| {
+                    tile.values[tile.offset(first, source_column, source_row)]
+                });
+                overview.values[(row * overview.columns + column) as usize] == value
+            })
+        })
     }
 
     /// The overview's value nearest `(column, row)`, blank without one.

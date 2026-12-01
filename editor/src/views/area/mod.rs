@@ -240,6 +240,8 @@ pub struct AreaViewState {
     /// Whether the picture leaves the water out, to show the bare bed.
     pub bare_bed: bool,
     pub stroke: Option<Stroke>,
+    /// A stroke whose files are being written, shown until they are.
+    pub committing: Option<Stroke>,
     pub water: water::WaterTool,
     pub placeable: Option<Placeable>,
     /// How a prop placed next is turned.
@@ -930,6 +932,7 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
     let stroke = view
         .stroke
         .as_ref()
+        .or(view.committing.as_ref())
         .or(view.water.flood.as_ref().map(|flood| &flood.stroke))
         .map(|stroke| StrokeTerrain {
             revision: stroke.revision,

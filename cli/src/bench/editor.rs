@@ -341,6 +341,27 @@ impl EditorDriver {
             .ok_or_else(|| Failure::Harness("the editor shows no stage".to_owned()))
     }
 
+    /// Flicks the wheel `lines` over the stage, a leap of the view from one place to another far
+    /// from it, and the stage once its camera has come to rest there with its scenery standing:
+    /// the frames until then take in what still stands, timed rather than faulted, as on an
+    /// arrival.
+    pub fn leap(&mut self, lines: i32) -> Result<EditorStage, Failure> {
+        let since = self.snapshot()?.frame;
+        hands::wheel(self, lines)?;
+        let stage = self.stage_at_rest()?;
+        let stood = hands::wait_for(
+            self,
+            "the scenery to stand after the leap",
+            LONG,
+            |snapshot| (snapshot.scenery == EditorScenery::Stood).then_some(snapshot.frame),
+        )?;
+        self.read_frames(true)?;
+        if let Some(measuring) = self.measuring.as_mut() {
+            measuring.window.arrived(since, stood);
+        }
+        Ok(stage)
+    }
+
     /// The stage once its camera has come to rest, as it does a little after the input moving it.
     pub fn stage_at_rest(&mut self) -> Result<EditorStage, Failure> {
         let mut last: Option<EditorStage> = None;
@@ -386,9 +407,12 @@ impl EditorDriver {
     /// input.
     pub fn edited_since(&mut self, before: usize) -> Result<bool, Failure> {
         hands::frames(self, EDIT_SETTLE)?;
-        let undoable = hands::wait_for(self, "the editor to check the edit", BUDGET, |snapshot| {
-            (!snapshot.checking).then_some(snapshot.undoable)
-        })?;
+        let undoable = hands::wait_for(
+            self,
+            "the editor to make and check the edit",
+            BUDGET,
+            |snapshot| (!snapshot.checking && !snapshot.busy).then_some(snapshot.undoable),
+        )?;
         Ok(undoable > before)
     }
 

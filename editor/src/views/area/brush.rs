@@ -18,6 +18,7 @@ use strum::{AsRefStr, VariantArray};
 use super::nodes;
 use super::water::WaterMode;
 use crate::app::Editor;
+use crate::doc::SceneChanges;
 use crate::project::{ContentEdit, FileBytes};
 
 pub const SMALLEST_RADIUS: Meters = Meters(0.5);
@@ -389,13 +390,16 @@ fn under(
     })
 }
 
-/// Writes the stroke's terrain into the area at `bundle` as one step.
-pub fn commit(editor: &mut Editor, bundle: &str, stroke: &Stroke) -> bool {
+/// Writes the stroke's terrain into the area at `bundle` as one step. Its files are made off the
+/// frame, the editor waiting for them, so a large area's ground never holds up a frame; the area's
+/// view shows the stroke until they are written, and then the area as the step leaves it, which
+/// the editor keeps rather than reading its files again.
+pub fn commit(editor: &mut Editor, bundle: &str, stroke: Stroke) {
     let Some(nodes::SceneBundle::Area(before)) = nodes::bundle_of(editor, bundle) else {
-        return false;
+        return;
     };
     let Some(project) = editor.project.as_ref() else {
-        return false;
+        return;
     };
     let mut area = (*before).clone();
     let label = match stroke.what {
@@ -429,35 +433,56 @@ pub fn commit(editor: &mut Editor, bundle: &str, stroke: &Stroke) -> bool {
     area.water_map = (*stroke.water_map).clone();
     area.terrains = stroke.terrains.clone();
     area.waters = stroke.waters.clone();
-    let changed = area.ground_files_changed(&before, bundle);
     let reader = project.reader();
-    let mut edit = ContentEdit::new(label);
-    let written = reader
-        .write_only(bundle, &area, move |file| changed.contains(file))
-        .and_then(|written| {
+    let scope = Arc::clone(&reader);
+    let (bundle, view, revision) = (bundle.to_owned(), super::view_key(bundle), stroke.revision);
+    let shown = crate::tabs::shown_path(&bundle).to_owned();
+    if let Some(view) = editor.views.area.views.get_mut(&view) {
+        view.committing = Some(stroke);
+    }
+    let target = bundle.clone();
+    editor.run_busy(
+        label.clone(),
+        move |_| -> std::io::Result<_> {
+            let changed = area.ground_files_changed(&before, &target);
+            let written = reader.write_only(&target, &area, move |file| changed.contains(file))?;
             let fields = (area.terrains != before.terrains || area.waters != before.waters)
-                .then(|| reader.write_fields(bundle, &area))
+                .then(|| reader.write_fields(&target, &area))
                 .transpose()?;
-            Ok((written, fields))
-        });
-    match written {
-        Ok((written, fields)) => {
+            Ok((area, written, fields))
+        },
+        move |editor, written| {
+            if let Some(view) = editor.views.area.views.get_mut(&view)
+                && view
+                    .committing
+                    .as_ref()
+                    .is_some_and(|committing| committing.revision == revision)
+            {
+                view.committing = None;
+            }
+            let (area, written, fields) = match written {
+                Ok(written) => written,
+                Err(error) => {
+                    editor.toast(format!("{shown} does not write: {error}"));
+                    return;
+                }
+            };
+            let mut edit = ContentEdit::new(label);
             for (file, bytes) in written.files.into_iter().chain(fields) {
                 edit.write(file, FileBytes::from(bytes));
             }
             for file in written.removed {
                 edit.remove(file);
             }
-        }
-        Err(error) => {
-            editor.toast(format!(
-                "{} does not write: {error}",
-                crate::tabs::shown_path(bundle)
-            ));
-            return false;
-        }
-    }
-    editor.apply(edit)
+            edit.change_scene(
+                &scope,
+                &bundle,
+                nodes::SceneBundle::Area(Arc::new(area)),
+                SceneChanges::default(),
+            );
+            editor.apply(edit);
+        },
+    );
 }
 
 fn title(word: &str) -> String {

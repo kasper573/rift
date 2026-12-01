@@ -513,11 +513,11 @@ struct GroundParts {
 }
 
 /// Reads one grid of the ground from the bundle into `ground`: every tile, refusing at its file
-/// one that isn't a tile of a ground of `size` or doesn't decode, and the overview, which a ground
-/// with any tile must keep. A load to play leaves the tiles stored, to read as they are first
-/// needed; a check decodes them all, on every core, and holds the overview to what they say,
-/// unless the folder vouches for every tile and the overview as they stand. A tile the bundle
-/// leaves out stays as it is.
+/// one that isn't a tile of a ground of `size`, and the overview, which a ground with any tile must
+/// keep. A load to play leaves the tiles stored, to read as they are first needed. A check also
+/// decodes each tile the folder doesn't vouch for as it stands and holds the overview to what it
+/// says, or every tile when the overview is one the folder doesn't vouch for, keeping none of
+/// them loaded. A tile the bundle leaves out stays as it is.
 fn read_ground<T: GroundValue>(parts: &mut Parts, specs: GroundParts, ground: &mut GroundGrid<T>) {
     let (across, down) = ground.size().tiles();
     let tiles = parts.keyed(specs.tiles);
@@ -549,28 +549,36 @@ fn read_ground<T: GroundValue>(parts: &mut Parts, specs: GroundParts, ground: &m
     } else {
         parts.file(specs.overview)
     };
-    let check = parts.thorough()
-        && files
-            .values()
-            .copied()
-            .chain(overview)
-            .any(|file| !parts.vouched(file));
-    if check {
-        for (at, problem) in ground.load_all() {
-            parts.error(files[&at], ErrorPlace::WholeFile, problem);
+    let read = overview.filter(|&file| {
+        let Some(bytes) = parts.bytes(file) else {
+            return false;
+        };
+        let decoded = ground.decode_overview(&bytes);
+        if let Err(problem) = &decoded {
+            parts.error(file, ErrorPlace::WholeFile, problem.clone());
         }
-    }
-    let Some(file) = overview else {
-        return;
-    };
-    let Some(bytes) = parts.bytes(file) else {
-        return;
-    };
-    if let Err(problem) = ground.decode_overview(&bytes) {
-        parts.error(file, ErrorPlace::WholeFile, problem);
+        decoded.is_ok()
+    });
+    if !parts.thorough() {
         return;
     }
-    if check && !ground.overview_is_current() {
+    let checked: Vec<TileAt> = if read.is_some_and(|file| !parts.vouched(file)) {
+        ground.size().each_tile().collect()
+    } else {
+        files
+            .iter()
+            .filter(|&(_, file)| !parts.vouched(file))
+            .map(|(&at, _)| at)
+            .collect()
+    };
+    let verdict = ground.check(&checked);
+    for (at, problem) in verdict.refused {
+        parts.error(files[&at], ErrorPlace::WholeFile, problem);
+    }
+    if let Some(file) = read
+        && !verdict.overview_current
+    {
+        ground.distrust_overview();
         parts.error(
             file,
             ErrorPlace::WholeFile,
