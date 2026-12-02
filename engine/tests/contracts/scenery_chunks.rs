@@ -7,7 +7,7 @@ use engine::systems::area::prop::{PropDef, ScaleRange, Scatter};
 use engine::systems::area::scenery::expand::{
     PaintChunk, SceneryChunk, SourcesByChunk, StrewnCover, scattered_in, strewn_in,
 };
-use engine::systems::area::{self, AreaDef};
+use engine::systems::area::{self, AreaDef, AreaModule, PropPlacement};
 use serde_json::json;
 use testkit::{Game, HEIGHTS, Map, path};
 
@@ -73,10 +73,16 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
         field_ground,
         &whole,
     );
+    let expanded: Vec<PropPlacement> = modules()
+        .flat_map(|module| match module {
+            AreaModule::Prop(prop) => vec![prop.clone()],
+            AreaModule::Scatter(scatter) => scatter.expand(&field.scatter_clearing).collect(),
+            _ => Vec::new(),
+        })
+        .collect();
     let mut found = 0;
     for chunk in SceneryChunk::all(field_ground) {
-        let held: Vec<_> = field
-            .props
+        let held: Vec<_> = expanded
             .iter()
             .filter(|placed| chunk.holds(field_ground, placed.at))
             .cloned()
@@ -108,7 +114,7 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
     }
     assert_eq!(
         found,
-        field.props.len(),
+        expanded.len(),
         "every prop of the field lies in one chunk (test seed {seed})"
     );
 

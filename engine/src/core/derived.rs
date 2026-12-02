@@ -79,9 +79,13 @@ impl DerivedStore {
     pub fn write(&self, key: &DerivedKey, bytes: &[u8]) {
         let path = self.path_of(key);
         let partial = path.with_extension(PARTIAL);
+        // Only the entry's own folder is made: a store whose folder has gone keeps nothing more.
         let written = path
             .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
+            .map_or(Ok(()), |folder| match std::fs::create_dir(folder) {
+                Err(problem) if problem.kind() != std::io::ErrorKind::AlreadyExists => Err(problem),
+                _ => Ok(()),
+            })
             .and_then(|()| {
                 std::fs::File::create(&partial)?.write_all(bytes)?;
                 std::fs::rename(&partial, &path)

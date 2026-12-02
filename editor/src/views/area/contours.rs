@@ -26,8 +26,6 @@ const SAMPLE_PIXELS: f32 = 4.0;
 /// The most tiles traced in one frame, so turning the view never stalls a frame on them: the
 /// rest come in the frames after.
 const TRACED_PER_FRAME: usize = 4;
-/// The most tiles whose contours one view shows at once.
-const MOST_TILES: usize = 256;
 
 /// A contour: the level it runs at, a height of the ground or a depth under water, and the line
 /// segments that make it.
@@ -121,44 +119,12 @@ pub fn trace_tile(heights: &Heightfield, water: &WaterSurface, key: TileKey) -> 
     }
 }
 
-/// How the tiles `canvas` shows are traced: from the top level down, each the view sees split in
-/// four until its samples lie [`SAMPLE_PIXELS`] apart on the screen.
+/// The tiles `canvas` shows, each at the level whose samples lie [`SAMPLE_PIXELS`] apart on the
+/// screen.
 fn shown_tiles(canvas: &AreaCanvas, size: GroundSize) -> Vec<TileKey> {
-    let top = size.top();
-    let (columns, rows) = size.tiles_at(top);
-    let mut stack: Vec<TileKey> = (0..rows)
-        .flat_map(|row| {
-            (0..columns).map(move |column| TileKey {
-                level: top,
-                column,
-                row,
-            })
-        })
-        .collect();
-    let mut shown = Vec::new();
-    while let Some(key) = stack.pop() {
-        if shown.len() >= MOST_TILES {
-            break;
-        }
-        let rect = key.rect(size);
-        if rect.is_empty() || !canvas.sees(rect) {
-            continue;
-        }
-        let Some((_, across)) = canvas.glance(rect) else {
-            continue;
-        };
-        if key.level == 0 || across / TILE_PIXELS as f32 >= SAMPLE_PIXELS {
-            shown.push(key);
-            continue;
-        }
-        let (columns, rows) = size.tiles_at(key.level - 1);
-        stack.extend(
-            key.children()
-                .into_iter()
-                .filter(|child| child.column < columns && child.row < rows),
-        );
-    }
-    shown
+    canvas.seen_tiles(size, |_, across| {
+        across / TILE_PIXELS as f32 >= SAMPLE_PIXELS
+    })
 }
 
 /// Where sample `(x, y)` of the tile at `key` lies on the ground.

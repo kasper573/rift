@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use bevy::math::{DVec2, DVec3};
 use bevy::prelude::{Ray3d, Transform, Vec2, Vec3};
-use engine::core::ground::{GroundHeight, GroundReader, Heightfield};
+use engine::core::ground::{GroundHeight, GroundReader, GroundSize, Heightfield, TileKey};
 use engine::core::math::{Pos, Rect};
 use engine::core::render::camera::{Orbit, View, ground_hit};
 use engine::core::render::{RenderOrigin, WorldRay};
@@ -16,6 +16,9 @@ use serde::{Deserialize, Serialize};
 use ui::egui::{PointerButton, Pos2, Rect as ERect, Response, Ui};
 
 use crate::keymap::EditorKey;
+
+/// The most tiles of the ground one view takes in at once, however much of the ground it sees.
+pub const MOST_SEEN_TILES: usize = 256;
 
 /// How much of the area the editor's camera takes in, top to bottom.
 pub const LENS: Degrees = Degrees(32.0);
@@ -49,6 +52,10 @@ pub struct OrbitCamera {
     pub yaw: Radians,
     pub pitch: Radians,
     pub distance: Meters,
+    /// The origin its views last told positions from, kept while the target stays within its
+    /// reach, so a target roaming to and fro where two origins meet moves it once.
+    #[serde(skip)]
+    pub origin: RenderOrigin,
 }
 
 impl Default for OrbitCamera {
@@ -58,6 +65,7 @@ impl Default for OrbitCamera {
             yaw: Radians(0.0),
             pitch: PITCH.radians(),
             distance: Meters(30.0),
+            origin: RenderOrigin::CORNER,
         }
     }
 }
@@ -74,6 +82,7 @@ impl OrbitCamera {
     pub fn frame(&mut self, bounds: Rect<Meters>) {
         let center = bounds.center();
         self.target = Pos::new(center.x, center.y);
+        self.origin = self.origin();
         self.distance = OrbitCamera::framing_distance(bounds);
     }
 
@@ -106,6 +115,7 @@ impl OrbitCamera {
         let forward = DVec2::new(-sin, -cos);
         let moved = right * delta.x + forward * delta.y;
         self.target = Pos::new(self.target.x + moved.x, self.target.y + moved.y);
+        self.origin = self.origin();
     }
 
     /// Draws back by `factor` (closer under one), no farther than `farthest`.
@@ -123,9 +133,12 @@ impl OrbitCamera {
             / f64::from(height.max(1.0))
     }
 
-    /// The origin the views of this camera tell positions from.
+    /// The origin the views of this camera tell positions from: the one it kept, while the
+    /// target lies within its reach.
     pub fn origin(&self) -> RenderOrigin {
-        RenderOrigin::around(self.target)
+        let mut origin = self.origin;
+        origin.follow(self.target);
+        origin
     }
 
     /// Where the camera stands and looks over the ground of `heights`, at its target on it, told
@@ -304,6 +317,51 @@ impl AreaCanvas {
     /// Whether any of `ground` is within the camera's window.
     pub fn sees(&self, ground: Rect<Meters>) -> bool {
         self.screen.intersects(self.rect(ground))
+    }
+
+    /// The tiles of `size` the camera sees, from the top level down, each it sees split in four
+    /// until `enough` takes it, by its key and about how many pixels across it shows, or it is of
+    /// the finest level: [`MOST_SEEN_TILES`] at the most.
+    pub fn seen_tiles(
+        &self,
+        size: GroundSize,
+        enough: impl Fn(TileKey, f32) -> bool,
+    ) -> Vec<TileKey> {
+        let top = size.top();
+        let (columns, rows) = size.tiles_at(top);
+        let mut stack: Vec<TileKey> = (0..rows)
+            .flat_map(|row| {
+                (0..columns).map(move |column| TileKey {
+                    level: top,
+                    column,
+                    row,
+                })
+            })
+            .collect();
+        let mut seen = Vec::new();
+        while let Some(key) = stack.pop() {
+            if seen.len() >= MOST_SEEN_TILES {
+                break;
+            }
+            let rect = key.rect(size);
+            if rect.is_empty() || !self.sees(rect) {
+                continue;
+            }
+            let Some((_, across)) = self.glance(rect) else {
+                continue;
+            };
+            if key.level == 0 || enough(key, across) {
+                seen.push(key);
+                continue;
+            }
+            let (columns, rows) = size.tiles_at(key.level - 1);
+            stack.extend(
+                key.children()
+                    .into_iter()
+                    .filter(|child| child.column < columns && child.row < rows),
+            );
+        }
+        seen
     }
 
     /// The box on the screen around a rectangle of ground.

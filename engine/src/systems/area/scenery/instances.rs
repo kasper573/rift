@@ -27,7 +27,6 @@ use crate::core::content::load::FileHashes;
 use crate::core::content::{Content, ImageRef};
 use crate::core::ground::{Heightfield, PaintMap};
 use crate::core::math::{Offset, Pos, Rect, Size};
-use crate::core::os::Profile;
 use crate::core::render::camera::Lens;
 use crate::core::render::world::cover::{self, Place};
 use crate::core::render::world::gpu::arena::{
@@ -255,12 +254,22 @@ impl Lot {
     /// The two keys the lot may stand at in the arena: one for what stands, the other for what
     /// replaces it.
     fn keys(self) -> [u64; 2] {
-        let (kind, column, row) = match self {
-            Lot::Props(chunk) => (0, chunk.column, chunk.row),
-            Lot::Copies(chunk, _) => (COPIES_KEY, chunk.column, chunk.row),
-            Lot::Far(tile, _) => (FAR_KEY, tile.column, tile.row),
+        let (kind, index) = match self {
+            Lot::Props(chunk) => (
+                0,
+                u64::from(chunk.row) << PLACE_BITS | u64::from(chunk.column),
+            ),
+            Lot::Copies(chunk, _) => (
+                COPIES_KEY,
+                u64::from(chunk.row) << PLACE_BITS | u64::from(chunk.column),
+            ),
+            Lot::Far(tile, _) => (
+                FAR_KEY,
+                u64::from(tile.level) << (2 * FAR_PLACE_BITS)
+                    | u64::from(tile.row) << FAR_PLACE_BITS
+                    | u64::from(tile.column),
+            ),
         };
-        let index = u64::from(row) << PLACE_BITS | u64::from(column);
         [kind | index, kind | REPLACING_KEY | index]
     }
 
@@ -277,13 +286,7 @@ impl Lot {
     fn anchor(self, ground: Rect<Meters>) -> ChunkAnchor {
         let (at, first) = match self {
             Lot::Props(chunk) | Lot::Copies(chunk, _) => (chunk.bounds(ground).origin, chunk),
-            Lot::Far(tile, _) => (
-                tile.bounds(ground).origin,
-                SceneryChunk {
-                    column: tile.column * FAR_CHUNKS,
-                    row: tile.row * FAR_CHUNKS,
-                },
-            ),
+            Lot::Far(tile, _) => (tile.bounds(ground).origin, tile.first_chunk()),
         };
         ChunkAnchor {
             at,
@@ -293,21 +296,30 @@ impl Lot {
     }
 }
 
-/// A tile of the far field: `FAR_CHUNKS` chunks of the ground a side, by its place among the
-/// tiles across and down from the ground's corner.
+/// A tile of the far field: `FAR_CHUNKS` chunks of the ground a side at the finest level, twice
+/// as many each level up, by its level and its place among the tiles of that level across and
+/// down from the ground's corner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct FarTile {
+    level: u8,
     column: u32,
     row: u32,
 }
 
 impl FarTile {
-    const SIDE: Meters = Meters(SceneryChunk::SIDE.0 * FAR_CHUNKS as f64);
+    /// How far a tile of `level` reaches along each side.
+    fn side(level: u8) -> f64 {
+        SceneryChunk::SIDE.0 * f64::from(FAR_CHUNKS << level)
+    }
 
-    /// Every tile of `ground` that `rect` reaches into, row by row.
-    fn within(ground: Rect<Meters>, rect: Rect<Meters>) -> impl Iterator<Item = FarTile> {
-        let side = FarTile::SIDE.0;
-        let across = FarTile::across(ground);
+    /// Every tile of `level` of `ground` that `rect` reaches into, row by row.
+    fn within(
+        ground: Rect<Meters>,
+        level: u8,
+        rect: Rect<Meters>,
+    ) -> impl Iterator<Item = FarTile> {
+        let side = FarTile::side(level);
+        let across = (ground.size.width / side).ceil() as u32;
         let down = (ground.size.height / side).ceil() as u32;
         let first = |at: f64, origin: f64, count: u32| {
             (((at - origin) / side).floor() as i64).clamp(0, i64::from(count)) as u32
@@ -319,34 +331,53 @@ impl FarTile {
             ..past(rect.max_x(), ground.origin.x, across);
         let rows =
             first(rect.min_y(), ground.origin.y, down)..past(rect.max_y(), ground.origin.y, down);
-        rows.flat_map(move |row| columns.clone().map(move |column| FarTile { column, row }))
-    }
-
-    fn across(ground: Rect<Meters>) -> u32 {
-        (ground.size.width / FarTile::SIDE.0).ceil() as u32
+        rows.flat_map(move |row| {
+            columns
+                .clone()
+                .map(move |column| FarTile { level, column, row })
+        })
     }
 
     fn bounds(self, ground: Rect<Meters>) -> Rect<Meters> {
+        let side = FarTile::side(self.level);
         Rect::new(
             Pos::new(
-                ground.origin.x + f64::from(self.column) * FarTile::SIDE.0,
-                ground.origin.y + f64::from(self.row) * FarTile::SIDE.0,
+                ground.origin.x + f64::from(self.column) * side,
+                ground.origin.y + f64::from(self.row) * side,
             ),
-            Size::new(FarTile::SIDE.0, FarTile::SIDE.0),
+            Size::new(side, side),
         )
+    }
+
+    /// The four tiles of the level below that make this one up.
+    fn children(self) -> [FarTile; 4] {
+        let level = self.level - 1;
+        let (column, row) = (self.column * 2, self.row * 2);
+        [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(x, y)| FarTile {
+            level,
+            column: column + x,
+            row: row + y,
+        })
+    }
+
+    /// The first chunk of the ground the tile covers.
+    fn first_chunk(self) -> SceneryChunk {
+        let chunks = FAR_CHUNKS << self.level;
+        SceneryChunk {
+            column: self.column * chunks,
+            row: self.row * chunks,
+        }
     }
 
     /// The chunks of `ground` the tile covers.
     fn chunks(self, ground: Rect<Meters>) -> ChunkSpan {
-        let first = SceneryChunk {
-            column: self.column * FAR_CHUNKS,
-            row: self.row * FAR_CHUNKS,
-        };
+        let first = self.first_chunk();
+        let chunks = FAR_CHUNKS << self.level;
         let across = across(ground);
         let down = (ground.size.height / SceneryChunk::SIDE.0).ceil() as u32;
         ChunkSpan {
-            columns: first.column..(first.column + FAR_CHUNKS).min(across),
-            rows: first.row..(first.row + FAR_CHUNKS).min(down),
+            columns: first.column..(first.column + chunks).min(across),
+            rows: first.row..(first.row + chunks).min(down),
         }
     }
 }
@@ -356,8 +387,14 @@ const REPLACING_KEY: u64 = 1 << 62;
 const FAR_KEY: u64 = 1 << 61;
 /// The bits of a key the column of a lot's place takes, under its row's.
 const PLACE_BITS: u32 = 30;
-/// The chunks a far tile spans each way.
+/// The bits of a far lot's key its tile's column and its row each take, under its level's.
+const FAR_PLACE_BITS: u32 = 28;
+/// The chunks a far tile of the finest level spans each way.
 const FAR_CHUNKS: u32 = 8;
+/// How wide a far tile is at the most, as a share of how far it lies from the eye: the far field
+/// takes in coarser tiles the farther it reaches, so however far it reaches, it takes in a few
+/// tiles for each doubling of the distance.
+const FAR_TILE_SHARE: f64 = 0.5;
 
 /// A lot standing in the arena, what it draws, how many instances it holds, and for a lot of
 /// props the place among the area's prop sources of the module standing each, none for one since
@@ -640,18 +677,18 @@ pub(super) fn clear(world: &mut World, streaming: &mut Streaming, plan: &Plan, r
     }
     let ground = streaming.area.size.bounds();
     let keep = plan.seen.reach.0 * KEEP_SHARE;
-    let far_wanted: HashSet<(u32, u32)> = streaming
+    let far_wanted: HashSet<FarTile> = streaming
         .instances
         .wanted
         .iter()
         .flat_map(|wanted| &wanted.lots)
         .filter_map(|lot| match lot {
-            Lot::Far(tile, _) => Some((tile.column, tile.row)),
+            Lot::Far(tile, _) => Some(*tile),
             _ => None,
         })
         .collect();
     let kept = |lot: Lot| match lot {
-        Lot::Far(tile, _) => far_wanted.contains(&(tile.column, tile.row)),
+        Lot::Far(tile, _) => far_wanted.contains(&tile),
         _ => distance_to(lot.bounds(ground), plan.seen.at()) <= keep,
     };
     let instances = &mut streaming.instances;
@@ -768,9 +805,8 @@ fn wanted_lots(streaming: &Streaming, seen: &Seen, ground: Rect<Meters>) -> Vec<
         );
         a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
     });
-    let horizon = Rect::new(at, Size::zero()).inflate(reaches.far, reaches.far);
-    let mut far: Vec<(f64, Lot)> = FarTile::within(ground, horizon)
-        .filter(|tile| reaches.far_over(tile.bounds(ground)))
+    let mut far: Vec<(f64, Lot)> = far_tiles(ground, reaches)
+        .into_iter()
         .map(|tile| {
             let bounds = tile.bounds(ground);
             let middle = streaming.heights.height_at(bounds.center());
@@ -785,6 +821,39 @@ fn wanted_lots(streaming: &Streaming, seen: &Seen, ground: Rect<Meters>) -> Vec<
         .chain(far.into_iter().map(|(_, lot)| lot))
         .collect()
 }
+
+/// The tiles of the far field over `ground` that `reaches` takes in: from the coarsest level whose
+/// tiles span the far field's reach, each split in four while it is wider than
+/// [`FAR_TILE_SHARE`] of how far it lies from the eye, so they cover the far field once each.
+fn far_tiles(ground: Rect<Meters>, reaches: Reaches) -> Vec<FarTile> {
+    if !reaches.far.is_finite() {
+        return Vec::new();
+    }
+    let horizon = Rect::new(reaches.at, Size::zero()).inflate(reaches.far, reaches.far);
+    let mut top = 0u8;
+    while FarTile::side(top) < 2.0 * reaches.far && top < MAX_FAR_LEVEL {
+        top += 1;
+    }
+    let mut stack: Vec<FarTile> = FarTile::within(ground, top, horizon).collect();
+    let mut tiles = Vec::new();
+    while let Some(tile) = stack.pop() {
+        let bounds = tile.bounds(ground);
+        let past = bounds.min_x() >= ground.max_x() || bounds.min_y() >= ground.max_y();
+        if past || !reaches.far_over(bounds) {
+            continue;
+        }
+        let wide = FarTile::side(tile.level) > distance_to(bounds, reaches.at) * FAR_TILE_SHARE;
+        if tile.level > 0 && wide {
+            stack.extend(tile.children());
+        } else {
+            tiles.push(tile);
+        }
+    }
+    tiles
+}
+
+/// The coarsest level of the far field's tiles, which spans a ground of any size in a few.
+const MAX_FAR_LEVEL: u8 = 24;
 
 /// How far around an eye at `at` the lots of each kind are taken in: props out to the reach,
 /// copies as far as the view shows their blades, and far tiles out to the horizon where they
@@ -1198,7 +1267,9 @@ fn props_expanded(
 
 /// The props of the far field standing in `tile` of `area`'s `ground` as the arena holds them:
 /// those whose model, at the scale placed, spans at least `least` metres, each on the ground of
-/// `heights` under it and carrying the index of the chunk it lies in.
+/// `heights` under it and carrying the index of the chunk it lies in. The terrains' stands grow
+/// theirs only over the finest tiles, and only those growing at least `least` apart, as a crowd
+/// shows apart in the picture: farther, and denser, the canopy over the ground shows them.
 fn far_expanded(
     area: &Area,
     filed: &SourcesByChunk,
@@ -1224,19 +1295,20 @@ fn far_expanded(
         .sourced_props_within(&area.prop_sources, &area.scatter_clearing, ground, &span)
         .into_iter()
         .map(|(source, _, placed)| (Some(source), placed));
-    let grown = area
-        .stands
-        .grows_wider_than(least, |prop| extents.get(&prop).map(|size| size.extent.0))
-        .then(|| {
-            span.iter().flat_map(|chunk| {
-                area.stands
-                    .props_in(paint, &area.scatter_clearing, ground, chunk)
-                    .into_iter()
-                    .map(|placed| (None, placed))
-            })
+    let grown = (tile.level == 0
+        && area
+            .stands
+            .grows_wider_than(least, |prop| extents.get(&prop).map(|size| size.extent.0)))
+    .then(|| {
+        span.iter().flat_map(|chunk| {
+            area.stands
+                .props_apart_in(paint, &area.scatter_clearing, ground, chunk, least)
+                .into_iter()
+                .map(|placed| (None, placed))
         })
-        .into_iter()
-        .flatten();
+    })
+    .into_iter()
+    .flatten();
     for (source, placed) in sourced.chain(grown) {
         if !wide(&placed) {
             continue;
@@ -1649,13 +1721,12 @@ fn want_impostor(
     if let Some(bounds) = bounds
         && world.contains_resource::<ImpostorStore>()
     {
-        let profile = world.resource::<Profile>().clone();
         let materials: Arc<[UntypedHandle]> =
             materials.iter().cloned().map(Handle::untyped).collect();
         let frame = ImpostorFrame { bounds, overhang };
         world
             .resource_mut::<ImpostorStore>()
-            .want(&profile, model.id(), key, materials, frame);
+            .want(model.id(), key, materials, frame);
     }
     Some(key)
 }

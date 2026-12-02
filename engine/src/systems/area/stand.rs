@@ -72,55 +72,22 @@ impl Stands {
         ground: Rect<Meters>,
         chunk: SceneryChunk,
     ) -> Vec<PropPlacement> {
-        if self.is_empty() {
-            return Vec::new();
-        }
-        let bounds = chunk.bounds(ground);
-        let side = CHUNK_PIXELS;
-        let first = (
-            i64::from(chunk.column) * i64::from(side),
-            i64::from(chunk.row) * i64::from(side),
-        );
-        let pixels = paint.block_at(0, first, side, side);
-        let mut props = Vec::new();
-        for (slot, stand) in self.by_slot.iter().enumerate() {
-            let Some(stand) = stand else {
-                continue;
-            };
-            let mut rng = Rng::new(mixed_seed(
-                stand.seed,
-                [STAND_SALT, 0, u64::from(chunk.row), u64::from(chunk.column)],
-            ));
-            let expected = bounds.area() * f64::from(stand.per_square_meter);
-            let count =
-                expected.floor() as u32 + u32::from(f64::from(rng.rand_float()) < expected.fract());
-            for _ in 0..count {
-                let prop = *rng.choose(&stand.props).expect("a stand grows some prop");
-                let (x, y) = (rng.rand_float(), rng.rand_float());
-                let yaw = Degrees(rng.rand_float() * 360.0);
-                let scale =
-                    stand.scale.min + rng.rand_float() * (stand.scale.max - stand.scale.min);
-                let at = bounds.origin
-                    + Offset::new(
-                        f64::from(x) * bounds.size.width,
-                        f64::from(y) * bounds.size.height,
-                    );
-                if !ground.contains(at) || painted(&pixels, bounds, at) != Some(slot) {
-                    continue;
-                }
-                let placed = PropPlacement {
-                    prop,
-                    at,
-                    yaw,
-                    scale,
-                    sunk: Meters::default(),
-                };
-                if clearing.keeps_clear(&placed) {
-                    props.push(placed);
-                }
-            }
-        }
-        props
+        self.grown_in(paint, clearing, ground, chunk, |_| true)
+    }
+
+    /// The props of [`Stands::props_in`] that stands growing their props at least `apart` metres
+    /// apart on the whole grow.
+    pub fn props_apart_in(
+        &self,
+        paint: &PaintMap,
+        clearing: &ScatterClearing,
+        ground: Rect<Meters>,
+        chunk: SceneryChunk,
+        apart: f64,
+    ) -> Vec<PropPlacement> {
+        self.grown_in(paint, clearing, ground, chunk, |stand| {
+            f64::from(stand.per_square_meter) * apart * apart <= 1.0
+        })
     }
 
     /// The props the stands grow in every chunk of `ground` that `rect` reaches into.
@@ -158,6 +125,65 @@ impl Stands {
                     .unwrap_or_default()
             })
             .collect()
+    }
+
+    fn grown_in(
+        &self,
+        paint: &PaintMap,
+        clearing: &ScatterClearing,
+        ground: Rect<Meters>,
+        chunk: SceneryChunk,
+        grows: impl Fn(&Stand) -> bool,
+    ) -> Vec<PropPlacement> {
+        if !self.by_slot.iter().flatten().any(&grows) {
+            return Vec::new();
+        }
+        let bounds = chunk.bounds(ground);
+        let side = CHUNK_PIXELS;
+        let first = (
+            i64::from(chunk.column) * i64::from(side),
+            i64::from(chunk.row) * i64::from(side),
+        );
+        let pixels = paint.block_at(0, first, side, side);
+        let mut props = Vec::new();
+        for (slot, stand) in self.by_slot.iter().enumerate() {
+            let Some(stand) = stand.as_ref().filter(|stand| grows(stand)) else {
+                continue;
+            };
+            let mut rng = Rng::new(mixed_seed(
+                stand.seed,
+                [STAND_SALT, 0, u64::from(chunk.row), u64::from(chunk.column)],
+            ));
+            let expected = bounds.area() * f64::from(stand.per_square_meter);
+            let count =
+                expected.floor() as u32 + u32::from(f64::from(rng.rand_float()) < expected.fract());
+            for _ in 0..count {
+                let prop = *rng.choose(&stand.props).expect("a stand grows some prop");
+                let (x, y) = (rng.rand_float(), rng.rand_float());
+                let yaw = Degrees(rng.rand_float() * 360.0);
+                let scale =
+                    stand.scale.min + rng.rand_float() * (stand.scale.max - stand.scale.min);
+                let at = bounds.origin
+                    + Offset::new(
+                        f64::from(x) * bounds.size.width,
+                        f64::from(y) * bounds.size.height,
+                    );
+                if !ground.contains(at) || painted(&pixels, bounds, at) != Some(slot) {
+                    continue;
+                }
+                let placed = PropPlacement {
+                    prop,
+                    at,
+                    yaw,
+                    scale,
+                    sunk: Meters::default(),
+                };
+                if clearing.keeps_clear(&placed) {
+                    props.push(placed);
+                }
+            }
+        }
+        props
     }
 }
 

@@ -20,7 +20,7 @@ use engine::core::math::{Pos, Rect};
 use engine::core::units::{MeterPos, MeterSize, Meters};
 use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::prop::{Footprint, PropDef, PropId};
-use engine::systems::area::{Area, AreaModule, AreaModuleKind, Pictured};
+use engine::systems::area::{Area, AreaModule, AreaModuleKind, Pictured, PropPlacement};
 use rayon::prelude::*;
 use ui::egui::{Color32, Pos2, Rect as ERect, Stroke as EStroke, Vec2};
 
@@ -144,13 +144,22 @@ fn draw_contour(
     }
 }
 
-/// Every prop the area stands, scattered ones and those its objects stand as too, as its footprint
-/// and the outline the navmesh keeps clear of it.
+/// Every prop the area stands, those its objects stand as too, and the scattered ones wherever
+/// the view comes close enough to tell them apart, as its footprint and the outline the navmesh
+/// keeps clear of it.
 pub(super) fn overlay_footprints(painter: &egui::Painter, frame: &AreaFrame) {
     let color = ink::wash(module_color(AreaModuleKind::Prop), 0.6);
     let mut dots = shapes::Dots::default();
     let area = frame.area();
-    for prop in area.props.iter().chain(&area.stood) {
+    let size = area.ground_size();
+    let scattered: Vec<PropPlacement> = frame
+        .canvas
+        .seen_tiles(size, |_, across| across < STREWN_TILE_PIXELS)
+        .into_iter()
+        .filter(|key| key.level == 0)
+        .flat_map(|key| area.scattered_within(key.rect(size)))
+        .collect();
+    for prop in area.placed_props().chain(&area.stood).chain(&scattered) {
         let def = prop.prop.get(&frame.content);
         let ground = def
             .footprint
@@ -177,6 +186,10 @@ pub(super) fn overlay_footprints(painter: &egui::Painter, frame: &AreaFrame) {
         );
     }
 }
+
+/// How many pixels across a tile of the finest ground shows at the least for the props scattered
+/// over it to be drawn: on a tile any smaller, each would be lost in the pixel it falls on.
+const STREWN_TILE_PIXELS: f32 = 64.0;
 
 /// The colour `module` is outlined in: its kind's, but a spawner of resources alone in its own.
 pub(crate) fn color_of(module: &AreaModule) -> Color32 {

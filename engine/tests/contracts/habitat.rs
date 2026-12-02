@@ -4,7 +4,7 @@ use bevy_ecs::query::Allow;
 use engine::core::ground::{GroundSize, PaintMap, SAMPLES_PER_METER};
 use engine::core::math::Pos;
 use engine::core::time;
-use engine::core::units::Meters;
+use engine::core::units::{GROUND_ORIGIN, Meters};
 use engine::systems::area;
 use engine::systems::combat::{self, Fought};
 use engine::systems::habitat::{self, Inhabits};
@@ -46,7 +46,7 @@ fn wildlife_lives_on_its_terrains_as_densely_as_its_habitat_says_on_the_ground_a
         "as many as the density gives the tile"
     );
     assert!(
-        first.iter().all(|(_, at)| at.x >= 1024.0),
+        first.iter().all(|(_, at)| at.x >= 1024.0 + GROUND_ORIGIN.x),
         "they live on the tile the player is near, on moss: {first:?}"
     );
 

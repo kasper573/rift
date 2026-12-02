@@ -273,6 +273,7 @@ fn looking_down_on(at: Pos<Meters>, across: f64) -> OrbitCamera {
         yaw: Radians(0.0),
         pitch: PITCH.radians(),
         distance: Meters(across / 2.0 / f64::from((LENS.radians().0 / 2.0).tan())),
+        ..OrbitCamera::default()
     }
 }
 

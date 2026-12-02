@@ -46,7 +46,10 @@ const LAPPED: f32 = 0.12;
 // there, how wide its net is in metres, and how deep the brightest of it lies: nearer the
 // surface the light has not yet gathered, deeper it has spread again.
 const NET_BRIGHTEST: f32 = 0.6;
-const NET_SPAN: f32 = 0.55;
+// The net is two patterns crossing, the second's cells NET_NARROWS as wide as the first's: each
+// fills WORLD_REPEAT with a whole number of them.
+const NET_SPAN: f32 = 0.5714286;
+const NET_NARROWS: f32 = 0.7;
 const NET_GATHERS: f32 = 0.35;
 // The samples along a tile's side.
 const TILE_SAMPLES: f32 = 512.0;
@@ -151,22 +154,23 @@ fn dancing(ground_patch: TerrainPatch, at: vec3<f32>, under: f32, caster: vec3<f
     let gathered = under / NET_GATHERS * exp(1.0 - under / NET_GATHERS);
     let shining = max(caster.y, 0.0) * (1.0 - weather.clouds);
     // Light slanting down through the water lands off to the side of where it went in.
-    let landed = (at.xz - caster.xz * under) / NET_SPAN;
+    let landed = at.xz - caster.xz * under;
     let drift = weather.time * 0.35;
-    let one = dancing_noise(landed + vec2<f32>(drift, drift * 0.6));
-    let other = dancing_noise(landed * 1.3 - vec2<f32>(drift * 0.7, drift) + 11.0);
+    let narrow = NET_SPAN * NET_NARROWS;
+    let one = dancing_noise(landed / NET_SPAN + vec2<f32>(drift, drift * 0.6), NET_SPAN);
+    let other = dancing_noise(landed / narrow - vec2<f32>(drift * 0.7, drift) + 11.0, narrow);
     let line = 1.0 - smoothstep(0.0, 0.12, abs(one - other));
     return NET_BRIGHTEST * line * line * gathered * through * shining;
 }
 
-fn dancing_noise(at: vec2<f32>) -> f32 {
+fn dancing_noise(at: vec2<f32>, span: f32) -> f32 {
     let cell = floor(at);
     let f = fract(at);
     let s = f * f * (3.0 - 2.0 * f);
-    let a = hash2(cell);
-    let b = hash2(cell + vec2<f32>(1.0, 0.0));
-    let c = hash2(cell + vec2<f32>(0.0, 1.0));
-    let d = hash2(cell + vec2<f32>(1.0, 1.0));
+    let a = world_hash(cell, span);
+    let b = world_hash(cell + vec2<f32>(1.0, 0.0), span);
+    let c = world_hash(cell + vec2<f32>(0.0, 1.0), span);
+    let d = world_hash(cell + vec2<f32>(1.0, 1.0), span);
     return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
 }
 

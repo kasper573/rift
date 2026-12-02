@@ -14,6 +14,7 @@ use crate::core::content::{
     NamedContent, Nearby, PartSpec, Parts, RowCheck,
 };
 use crate::core::math::Rgba;
+use crate::core::render::origin::ORIGIN_REACH;
 
 pub type VfxShaderId = ContentId<VfxShaderDef>;
 
@@ -579,16 +580,20 @@ const HASH_HELPERS: &str = include_str!("hash.wgsl");
 pub const CLOCK_CHECK: &str = "struct Globals {\n    time: f32,\n    delta_time: f32,\n    frame_count: u32,\n}\n@group(0) @binding(11) var<uniform> globals: Globals;";
 
 /// The hashes helpers of features may draw on, for a shader composed with them and no prelude.
-pub fn hash_helpers() -> &'static str {
-    HASH_HELPERS
+pub fn hash_helpers() -> String {
+    format!(
+        "{HASH_HELPERS}\nconst WORLD_REPEAT: f32 = {:?};\n",
+        ORIGIN_REACH.0 as f32
+    )
 }
 
 /// The prelude of every stage whose shaders draw on a site: the site, its helpers, and the
 /// constants that name its kinds and shapes.
 pub fn site_prelude() -> String {
     let mut prelude = format!(
-        "{}\n{HASH_HELPERS}\n",
-        SITE_PRELUDE.replace("PATH_POINTS", &format!("{MAX_PATH_POINTS}u"))
+        "{}\n{}\n",
+        SITE_PRELUDE.replace("PATH_POINTS", &format!("{MAX_PATH_POINTS}u")),
+        hash_helpers()
     );
     for (index, kind) in SiteKind::VARIANTS.iter().enumerate() {
         prelude.push_str(&format!("const SITE_{}: u32 = {index}u;\n", kind.name()));

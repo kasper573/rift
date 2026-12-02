@@ -44,7 +44,7 @@ use bevy::tasks::{AsyncComputeTaskPool, IoTaskPool, Task};
 
 use super::heavens::{self, Heavens, RainMaterial, SkyMaterial, SkyWeather};
 use super::lighting::DomeLook;
-use super::prop::{PropDef, PropPlacement};
+use super::prop::PropDef;
 use super::rain::RainField;
 use super::shown_weather::{ShownWeather, ShownWeatherPlugin};
 use super::terrain::PieceShape;
@@ -403,13 +403,7 @@ pub fn restand(world: &mut World, scenery: Scenery, content: &Content, area: &Ar
                     None
                 }
             });
-        let acting = |area: &Area| -> Vec<PropPlacement> {
-            area.acting
-                .iter()
-                .map(|&index| area.props[index].clone())
-                .collect()
-        };
-        if area.lights != before.lights || acting(area) != acting(&before) {
+        if area.lights != before.lights || area.acting != before.acting {
             for (_, stood) in streaming
                 .stood
                 .lights
@@ -1263,7 +1257,7 @@ fn stream_acting(world: &mut World, streaming: &mut Streaming, plan: &Plan, root
         .copied()
         .collect();
     for index in near {
-        let placed = &streaming.area.props[streaming.area.acting[index]];
+        let placed = &streaming.area.acting[index];
         let entity = props::stand_acting(
             world,
             &streaming.content,
@@ -2126,7 +2120,7 @@ fn planner_of(area: &Arc<Area>) -> Making<Arc<Planner>> {
         let mut lights = SpatialIndex::new(PLACEMENT_CELL);
         lights.refile_spots(area.lights.iter().map(|light| light.at));
         let mut acting = SpatialIndex::new(PLACEMENT_CELL);
-        acting.refile_spots(area.acting.iter().map(|&index| area.props[index].at));
+        acting.refile_spots(area.acting.iter().map(|placed| placed.at));
         Arc::new(Planner {
             lights,
             acting,

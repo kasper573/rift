@@ -248,6 +248,8 @@ pub struct ProbeArea {
     pub spawners: Vec<ProbeSpawner>,
     /// The objects that carry a name, each at its middle.
     pub objects: Vec<ProbeNamedObject>,
+    /// The props the area's scene places one by one: those a scatter or a stand strews are left
+    /// out, as they stand wherever their seed has them.
     pub props: Vec<ProbeProp>,
     #[schemars(with = "Vec<PosSchema>")]
     pub lights: Vec<Pos<Meters>>,
@@ -620,8 +622,7 @@ fn area_of(content: &Content, id: AreaId) -> ProbeArea {
         .collect();
     let models = content.built::<GltfInfos>();
     let props = area
-        .props
-        .iter()
+        .placed_props()
         .map(|placement| {
             let prop = placement.prop.get(content);
             let top = models

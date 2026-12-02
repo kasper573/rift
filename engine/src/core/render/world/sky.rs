@@ -83,6 +83,9 @@ const SKY_LIGHT_WARMED: u8 = DRAWN_FRAMES_AFTER as u8 + 2;
 /// is worked out again: an eye on the move climbs in the small steps its height is told in, and
 /// holds each for a few frames without having come to rest.
 const SKY_RESTED: u8 = 30;
+/// How much of a light that has crossed the air may be left before the eye can no longer tell
+/// what it came from: one step of a colour's 256.
+const LEFT_UNSEEN: f32 = 1.0 / 256.0;
 
 /// How the air over the world looks, and how it and the sun light it through the day.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -140,7 +143,8 @@ impl Sky {
 
 /// Lets `camera` see `sky` and be lit by it: the air drawn
 /// behind the world, hazing the distance as far as `farthest`, the farthest the camera sees
-/// anything, and shedding its light from above, or none from the dark.
+/// anything, or as far as the clearest air leaves anything to see, and shedding its light from
+/// above, or none from the dark.
 /// The camera keeps the means to draw the air for as long as it lives and only their strength
 /// and reach change from sky to sky, since making them anew fills the GPU's command memory with
 /// the work of making them, which it keeps for good.
@@ -150,7 +154,7 @@ pub fn show(world: &mut World, camera: Entity, sky: Sky, farthest: Meters) {
     };
     let sky_light = look.sky_light;
     // The air is told its distances in its own metres.
-    let reach = farthest.0 as f32 * look.air_per_metre;
+    let reach = (farthest.0 as f32 * look.air_per_metre).min(hazed_over(&look));
     let intensity = match sky {
         Sky::Air => sky_light,
         Sky::Dark => 0.0,
@@ -781,6 +785,14 @@ fn medium(sky: Sky, scattering: f32, look: &SkyLook) -> ScatteringMedium {
         ],
     };
     ScatteringMedium::new(MEDIUM_STEPS, MEDIUM_STEPS, terms)
+}
+
+/// How many metres of the air's own the clearest air near the ground, dry and of the colour it
+/// takes least of, takes to leave nothing behind it to see: past it the distance is all haze.
+fn hazed_over(look: &SkyLook) -> f32 {
+    let thinnest =
+        (GAS_SCATTERS + Vec3::splat((DUST_SCATTERS + DUST_SWALLOWS) * look.dust)).min_element();
+    -LEFT_UNSEEN.ln() / thinnest
 }
 
 /// How many times dry air's dust the air of an atmosphere scatters the light.

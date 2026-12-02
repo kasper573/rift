@@ -378,9 +378,7 @@ impl Planner {
         Plan {
             ground,
             lights: plan_near(&self.lights, &seen, |index| self.area.lights[index].at),
-            acting: plan_near(&self.acting, &seen, |index| {
-                self.area.props[self.area.acting[index]].at
-            }),
+            acting: plan_near(&self.acting, &seen, |index| self.area.acting[index].at),
             seen,
         }
     }

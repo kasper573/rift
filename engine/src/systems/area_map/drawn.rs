@@ -15,7 +15,6 @@ use super::survey::{PropPlans, Survey};
 use crate::core::assets;
 use crate::core::content::Content;
 use crate::core::derived::{self, DerivedKey};
-use crate::core::os::Profile;
 use crate::core::render::world::gpu::arena::PropModels;
 use crate::core::render::world::gpu::impostor::{
     AtlasKey, ImpostorStore, PlanAsked, PlanFromAbove,
@@ -86,11 +85,7 @@ impl Planning {
                 };
             }
             if let Plan::Dressed { key, .. } = plan {
-                let profile = world.resource::<Profile>().clone();
-                match world
-                    .resource_mut::<ImpostorStore>()
-                    .plan_from_above(&profile, *key)
-                {
+                match world.resource_mut::<ImpostorStore>().plan_from_above(*key) {
                     PlanAsked::Coming => {}
                     PlanAsked::Come(come) => *plan = Plan::Come(come),
                     PlanAsked::Missing => *plan = Plan::Missing,
@@ -141,8 +136,12 @@ const KIND: &str = "map-square";
 fn drawn_props(content: &Content, area: AreaId) -> Vec<PropId> {
     let mut props: Vec<PropId> = area::loaded(content, area)
         .into_iter()
-        .flat_map(|area| area.props.iter().chain(&area.stood))
-        .map(|placed| placed.prop)
+        .flat_map(|area| {
+            area.prop_kinds
+                .iter()
+                .copied()
+                .chain(area.stood.iter().map(|placed| placed.prop))
+        })
         .filter(|prop| !matches!(prop.get(content).footprint, Footprint::None))
         .collect();
     props.sort_unstable();

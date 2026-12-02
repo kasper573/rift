@@ -1,6 +1,6 @@
 //! A prop model as the far field draws it: an atlas of its pictures from every way round the
 //! upper hemisphere, baked on the GPU by the shaders that draw the model once it is in the slabs,
-//! and kept under the profile so the next start reads it instead. A cell of the atlas looks at the middle of the model's
+//! and kept in the derived store so the next start reads it instead. A cell of the atlas looks at the middle of the model's
 //! bounding sphere from one direction, orthographically, framed to the sphere, and holds what it
 //! sees: the base colour with its coverage, the normal and the depth. The directions lie on a
 //! hemi-octahedron, so a direction finds its cell by a fold and a cell its direction by the
@@ -8,7 +8,6 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use bevy::asset::{AssetId, UntypedHandle};
@@ -33,8 +32,8 @@ use serde::{Deserialize, Serialize};
 use super::arena::{self, InstanceArenas, LevelRange, ModelArena, PartRanges, PlacedModel};
 use super::residency::Residency;
 use super::upload::UploadBudget;
+use crate::core::derived::{self, DerivedKey};
 use crate::core::jobs::Handoff;
-use crate::core::os::Profile;
 use crate::core::render::world::RenderProgress;
 use crate::core::render::world::lod::STRAY_PIXELS;
 use crate::core::units::Meters;
@@ -76,9 +75,6 @@ pub(super) struct ImpostorsPrepared;
 /// How many models' bakes are set going in one frame, each about a millisecond of the GPU's time
 /// once its parts' pipelines are built.
 const BAKES_PER_FRAME: usize = 4;
-
-/// The folder under the profile the atlases are kept in.
-const IMPOSTORS: &str = "impostors";
 
 /// The impostors of every model the world draws, as far as each has come: its file being read,
 /// waiting to be baked, being baked, its texels waiting for room in the frame's upload budget, or
@@ -253,8 +249,8 @@ impl ImpostorStore {
 
     /// The plan the atlas kept under `key` shows from above. Asking starts working it out, off
     /// the main thread, once the atlas has been read or baked: from its texels while they are in
-    /// hand, else from its file under `profile`. An atlas kept nowhere has none.
-    pub fn plan_from_above(&mut self, profile: &Profile, key: AtlasKey) -> PlanAsked {
+    /// hand, else as the derived store keeps it. An atlas kept nowhere has none.
+    pub fn plan_from_above(&mut self, key: AtlasKey) -> PlanAsked {
         if let Some(asked) = self.plans.get_mut(&key) {
             return asked.come();
         }
@@ -266,9 +262,8 @@ impl ImpostorStore {
                     .spawn(async move { Some(PlanFromAbove::of(&texels, frame)) })
             }
             Some(&ImpostorState::Sent { frame, .. }) => {
-                let file = folder_under(profile).join(key.to_string());
                 AsyncComputeTaskPool::get().spawn(async move {
-                    let texels = ImpostorTexels::from_file(&std::fs::read(file).ok()?)?;
+                    let texels = ImpostorTexels::from_file(&kept(key)?)?;
                     Some(PlanFromAbove::of(&texels, frame))
                 })
             }
@@ -280,13 +275,12 @@ impl ImpostorStore {
         come
     }
 
-    /// Wants the atlas kept under `key` on the GPU: read from its file in `profile`, else baked
+    /// Wants the atlas kept under `key` on the GPU: read as the derived store keeps it, else baked
     /// from `model` by `materials`, the world materials its parts are drawn in, framed as `frame`
     /// says; until the model's asset goes. Two props of one model dressed alike share the atlas,
     /// dressed apart each have their own.
     pub fn want(
         &mut self,
-        profile: &Profile,
         model: AssetId<Gltf>,
         key: AtlasKey,
         materials: Arc<[UntypedHandle]>,
@@ -295,14 +289,13 @@ impl ImpostorStore {
         if self.atlases.contains_key(&key) {
             return;
         }
-        let file = folder_under(profile).join(key.to_string());
-        let state = if file.is_file() {
+        let state = if derived::store().is_some() {
             ImpostorState::Reading {
                 model,
                 materials,
                 frame,
                 task: IoTaskPool::get()
-                    .spawn(async move { ImpostorTexels::from_file(&std::fs::read(file).ok()?) }),
+                    .spawn(async move { ImpostorTexels::from_file(&kept(key)?) }),
             }
         } else {
             ImpostorState::ToBake {
@@ -328,7 +321,6 @@ impl ImpostorStore {
 /// written to their files, and models whose asset went let go.
 fn keep_impostors(
     mut store: ResMut<ImpostorStore>,
-    profile: Res<Profile>,
     mut events: MessageReader<AssetEvent<Gltf>>,
     mut budget: UploadBudget,
     handoff: Option<Res<Handoff>>,
@@ -415,22 +407,17 @@ fn keep_impostors(
             ImpostorState::Baking { .. } | ImpostorState::Sent { .. } => {}
         }
     }
-    let dir = folder_under(&profile);
     for BakedAtlas { key, texels } in
         std::mem::take(&mut *baked.0.lock().expect("the baked atlases lock"))
     {
         match texels {
             Some(mut texels) => {
-                let dir = dir.clone();
                 spreading.push((
                     key,
                     AsyncComputeTaskPool::get().spawn(async move {
                         texels.spread();
-                        let written = std::fs::create_dir_all(&dir).and_then(|()| {
-                            std::fs::write(dir.join(key.to_string()), texels.to_file())
-                        });
-                        if let Err(error) = written {
-                            warn!("impostor atlas not kept: {error}");
+                        if let Some(store) = derived::store() {
+                            store.write(&derived_key(key), &texels.to_file());
                         }
                         texels
                     }),
@@ -467,9 +454,14 @@ fn keep_impostors(
     }
 }
 
-/// The folder the atlases are kept in under `profile`.
-fn folder_under(profile: &Profile) -> PathBuf {
-    profile.0.join(IMPOSTORS)
+/// The atlas kept under `key`, as the derived store holds it.
+fn kept(key: AtlasKey) -> Option<Vec<u8>> {
+    derived::store()?.read(&derived_key(key))
+}
+
+/// What names the atlas of `key` in the derived store.
+fn derived_key(key: AtlasKey) -> DerivedKey {
+    DerivedKey::of("impostor atlas", [key.0.as_slice()])
 }
 
 /// What the render world has been told and not yet done: orders waiting for their model to be in
@@ -832,7 +824,7 @@ impl ImpostorFrame {
     }
 }
 
-/// What an atlas file under the profile begins with: how it was baked, so a file baked otherwise
+/// What a kept atlas begins with: how it was baked, so a file baked otherwise
 /// is read as none. The texels follow the header's line: the albedo with its coverage (four bytes
 /// a pixel), then the normal folded as a direction is (two), then the depth (one), each
 /// `ATLAS_PIXELS` square, row by row.

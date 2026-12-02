@@ -105,17 +105,18 @@ impl RenderOrigin {
     }
 
     /// The origin a view looking at `at` tells positions from, with no other to keep to: the
-    /// nearest of a grid of them twice [`ORIGIN_REACH`] apart, one at the ground's corner, so a
-    /// ground no wider than the reach is told from its corner from anywhere over it.
+    /// nearest of a grid of them [`ORIGIN_REACH`] apart, one at the ground's corner. An eye it
+    /// moves to lies at most half the reach from it, so the eye roams at least half the reach
+    /// back before it moves again, however the eye wanders where two of them meet.
     pub fn around(at: Pos<Meters>) -> RenderOrigin {
-        let step = 2.0 * ORIGIN_REACH.0;
-        let snapped = |along: f64| ((along + ORIGIN_REACH.0) / step).floor() * step;
+        let step = ORIGIN_REACH.0;
+        let snapped = |along: f64| (along / step).round() * step;
         RenderOrigin(Pos::new(snapped(at.x), snapped(at.y)))
     }
 
     /// Moves to the origin [`RenderOrigin::around`] `eye` when `eye` lies past the reach of where
     /// it is: none where it stays.
-    fn follow(&mut self, eye: Pos<Meters>) -> Option<()> {
+    pub fn follow(&mut self, eye: Pos<Meters>) -> Option<()> {
         let reach = ORIGIN_REACH.0;
         if (eye.x - self.0.x).abs() <= reach && (eye.y - self.0.y).abs() <= reach {
             return None;

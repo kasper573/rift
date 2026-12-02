@@ -897,9 +897,9 @@ fn unfloatable(area: &Area, at: TileAt, draught: usize) -> Vec<Vec<Pos<Meters>>>
 /// scattered, and those the terrains' stands grow there.
 fn taken_within(area: &Area, reach: Rect<Meters>) -> Vec<Vec<Pos<Meters>>> {
     let mut taken: Vec<Vec<Pos<Meters>>> = area
-        .footprint_index
-        .within(reach)
-        .map(|footprint| area.footprints[footprint].outline.clone())
+        .footprints_within(reach)
+        .into_iter()
+        .map(|footprint| footprint.outline)
         .collect();
     taken.extend(area.stands.outlines_within(
         &area.paint,

@@ -29,6 +29,7 @@ use engine::core::vfx::render::VfxMaterialsPlugin;
 use engine::systems::area::rain::{RainField, Shelter};
 use engine::systems::area::scenery::{self, Eyes, SceneryPlugin, Sight};
 use engine::systems::area::{self, AreaDef};
+use engine::systems::launch::LOCAL_DERIVED_MOST;
 use serde_json::json;
 use testkit::{Game, Map, box_glb, path};
 
@@ -80,19 +81,28 @@ const LOWER: UVec2 = UVec2::new(CELL_PIXELS / 2, 5 * CELL_PIXELS / 8);
 /// each impostor, the painted block's and a plain magenta block's drawn by no shader of the
 /// game's, as bright as the camera sees its mesh from the same side up close. The atlases are
 /// kept under the profile, and the next start of the same game on the same profile reads them
-/// from there instead of baking them again.
+/// from there instead of baking them again: kept atlases made read-only are still as they were.
 #[test]
 fn a_prop_models_impostor_is_baked_once_and_read_from_the_profile_after() {
     let gpu = crate::gpu::exclusive();
     let folder = tempfile::tempdir().expect("a scratch folder");
     let profile = tempfile::tempdir().expect("a scratch profile");
     field().write_to(folder.path());
+    Profile(profile.path().to_path_buf()).install_derived(LOCAL_DERIVED_MOST);
 
     let (mut baked, image) = stand(&gpu, field(), folder.path(), profile.path(), FAR);
     let atlases = kept_atlases(profile.path());
-    let written = std::fs::metadata(&atlases[0].0)
-        .and_then(|meta| meta.modified())
-        .expect("the atlas file's time");
+    let written: Vec<(std::path::PathBuf, Vec<u8>)> = atlases
+        .iter()
+        .map(|(path, _)| {
+            let mut kept = std::fs::metadata(path)
+                .expect("the atlas file")
+                .permissions();
+            kept.set_readonly(true);
+            std::fs::set_permissions(path, kept).expect("the atlas made read-only");
+            (path.clone(), std::fs::read(path).expect("the atlas file"))
+        })
+        .collect();
     let from_above = cell_of(Vec3::Y).floor().as_uvec2();
     let texels = atlases
         .into_iter()
@@ -149,7 +159,6 @@ fn a_prop_models_impostor_is_baked_once_and_read_from_the_profile_after() {
     );
 
     let (mut again, image) = stand(&gpu, field(), folder.path(), profile.path(), NEAR);
-    let atlases = kept_atlases(profile.path());
     let near = picture(&mut again, &image);
     for (what, wanted) in [
         ("the painted block", is_painted as fn([u8; 3]) -> bool),
@@ -170,13 +179,14 @@ fn a_prop_models_impostor_is_baked_once_and_read_from_the_profile_after() {
              against {close} near"
         );
     }
-    let kept = std::fs::metadata(&atlases[0].0)
-        .and_then(|meta| meta.modified())
-        .expect("the atlas file's time");
-    assert_eq!(
-        kept, written,
-        "the atlas was read, not baked and written again"
-    );
+    for (path, bytes) in written {
+        let still = std::fs::metadata(&path).expect("the atlas file");
+        assert!(
+            still.permissions().readonly() && std::fs::read(&path).ok() == Some(bytes),
+            "the atlas was read, not baked and written again: {}",
+            path.display()
+        );
+    }
     assert_eq!(
         again.world().resource::<ImpostorStore>().pending(),
         0,
@@ -274,7 +284,7 @@ fn stand(gpu: &Gpu, game: Game, folder: &Path, profile: &Path, eye: Vec3) -> (Ap
     );
     assert!(
         settle(&mut app, Duration::from_secs(60), |app| {
-            kept_atlases(app.world().resource::<Profile>().0.as_path()).len() == MODELS
+            kept_atlases(app.world().resource::<Profile>().0.as_path()).len() >= MODELS
         }),
         "an atlas kept under the profile for each of the field's models"
     );
@@ -404,20 +414,23 @@ fn field() -> Game {
         .hero("field", 2.0, 2.0)
 }
 
-/// Every atlas file kept under `profile`.
 /// The atlas files under `profile` that read whole, sorted by path, each with its texels.
 fn kept_atlases(profile: &Path) -> Vec<(std::path::PathBuf, ImpostorTexels)> {
-    let mut kept: Vec<_> = std::fs::read_dir(profile.join("impostors"))
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter_map(|entry| {
-                    let texels = ImpostorTexels::from_file(&std::fs::read(entry.path()).ok()?)?;
-                    Some((entry.path(), texels))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut folders = vec![profile.to_path_buf()];
+    let mut kept = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if let Some(texels) = std::fs::read(&path)
+                .ok()
+                .and_then(|file| ImpostorTexels::from_file(&file))
+            {
+                kept.push((path, texels));
+            }
+        }
+    }
     kept.sort_by(|(a, _), (b, _)| a.cmp(b));
     kept
 }

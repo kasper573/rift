@@ -49,6 +49,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 use std::sync::Arc;
 
+use rayon::prelude::*;
+
 use bevy_app::App;
 use bevy_ecs::component::Component;
 use bevy_ecs::entity::Entity;
@@ -601,6 +603,29 @@ impl AreaModule {
         }
     }
 
+    /// Where on the ground the module stands: the middle of what it covers; none for one bound to
+    /// no stretch of it.
+    pub fn anchor(&self) -> Option<Pos<Meters>> {
+        match self {
+            AreaModule::Object(object) => Some(object.shape.center()),
+            AreaModule::Soundscape(soundscape) => Some(match soundscape.shape {
+                SoundscapeShape::Rect(rect) | SoundscapeShape::Ellipse(rect) => rect.center(),
+            }),
+            AreaModule::SafeZone(zone) => Some(zone.rect.center()),
+            AreaModule::Fog(bank) => Some(bank.rect.center()),
+            AreaModule::Prop(prop) => Some(prop.at),
+            AreaModule::Scatter(scatter) => Some(scatter.region.center()),
+            AreaModule::Light(light) => Some(light.at),
+            AreaModule::Blueprint(placement) => Some(placement.at),
+            AreaModule::Resident(resident) => Some(resident.at),
+            AreaModule::Spawner(spawner) => spawner.within.map(|within| within.center()),
+            AreaModule::Habitat(habitat) => habitat.within.map(|within| within.center()),
+            AreaModule::Script(_) => None,
+            AreaModule::CharacterPlace(place) => Some(place.at),
+            AreaModule::Overlook(overlook) => Some(overlook.eye),
+        }
+    }
+
     /// Every condition of the sky the module follows, with where in the module it is written.
     pub fn whens(&self) -> Vec<(String, &SkyCondition)> {
         match self {
@@ -886,6 +911,7 @@ pub fn warp_at(world: &mut World, at: Pos<Meters>) -> Option<Entity> {
 
 /// A part of a prop's footprint where it stands, with the placement it came from: its model's
 /// top then says how high it stands over any spot of it.
+#[derive(Clone)]
 pub struct Obstacle {
     pub outline: Vec<Pos<Meters>>,
     pub placed: PropPlacement,
@@ -913,8 +939,6 @@ pub struct Area {
     pub safe_zones: Vec<Rect<Meters>>,
     pub fogs: Vec<LaidFog>,
     pub soundscapes: Vec<SoundscapeDef>,
-    /// Every prop standing in the area, scattered ones expanded.
-    pub props: Vec<PropPlacement>,
     /// The props the area's objects stand as: each one's look where it stands, keeping the ground
     /// under it as a placed prop does.
     pub stood: Vec<PropPlacement>,
@@ -925,10 +949,10 @@ pub struct Area {
     pub scatter_clearing: ScatterClearing,
     /// What its props that snap to the ground rest on.
     pub snap_surfaces: SnapSurfaces,
-    /// Every prop `props` stands, once each and in order.
+    /// Every prop the area's placed props, scatters and stands may stand, once each and in order.
     pub prop_kinds: Arc<[PropId]>,
-    /// The modules that stand the area's props, placed and scattered, in the order `props`
-    /// expands them: what any chunk's props are worked out from alone.
+    /// The modules that stand the area's props, placed and scattered, in the order of the scene:
+    /// what any chunk's props are worked out from alone.
     pub prop_sources: Vec<AreaModule>,
     /// Which of `prop_sources` reach each chunk of the area's ground.
     pub sources_by_chunk: Arc<scenery::expand::SourcesByChunk>,
@@ -936,15 +960,18 @@ pub struct Area {
     /// the module or brings it.
     pub prop_origins: Vec<String>,
     pub lights: Vec<PointLightDef>,
-    /// The props among `props` that act of their own accord, playing vfx or sending ripples
-    /// over the water, by their place there.
-    pub acting: Vec<usize>,
+    /// The props, placed and scattered, that act of their own accord, playing vfx or sending
+    /// ripples over the water.
+    pub acting: Vec<PropPlacement>,
     underfoot: Vec<walk::Underfoot>,
     /// What a step in each of `waters` sounds like.
     wading: Vec<SfxId>,
+    /// The footprints of the props placed one by one and of those its objects stand as.
     footprints: Vec<Obstacle>,
     /// The footprints by the ground they cover, so a tile's mesh takes in only those reaching it.
     footprint_index: SpatialIndex,
+    /// The farthest a scattered prop's footprint reaches from where it stands.
+    strewn_reach: Meters,
     meshes: Arc<walk::Meshes>,
     modules_by_tile: HashMap<TileAt, Vec<u32>>,
     /// The spawners of its scene that spawn wherever its ground is held, as indices among its
@@ -1030,11 +1057,55 @@ impl Area {
         Survey::of(self)
     }
 
-    /// Some may lie a little outside `rect`.
-    pub fn footprints_within(&self, rect: Rect<Meters>) -> impl Iterator<Item = &Obstacle> {
+    /// The props placed one by one in the area's scene.
+    pub fn placed_props(&self) -> impl Iterator<Item = &PropPlacement> {
+        self.prop_sources.iter().filter_map(|module| match module {
+            AreaModule::Prop(prop) => Some(prop),
+            _ => None,
+        })
+    }
+
+    /// The props standing within `rect`, placed and scattered, in the order of the modules
+    /// standing them.
+    pub fn props_within(&self, rect: Rect<Meters>) -> Vec<PropPlacement> {
+        self.sourced_within(rect)
+            .map(|(_, placed)| placed)
+            .collect()
+    }
+
+    /// The props the area's scatters strew within `rect`, in the order of the scatters.
+    pub fn scattered_within(&self, rect: Rect<Meters>) -> Vec<PropPlacement> {
+        self.sourced_within(rect)
+            .filter(|(source, _)| {
+                matches!(self.prop_sources[*source as usize], AreaModule::Scatter(_))
+            })
+            .map(|(_, placed)| placed)
+            .collect()
+    }
+
+    /// The footprints of the props, placed and scattered, and of those the area's objects stand
+    /// as, that reach into `rect`; some may lie a little outside it.
+    pub fn footprints_within(&self, rect: Rect<Meters>) -> Vec<Obstacle> {
+        let reach = self.strewn_reach.0;
+        let scattered = self
+            .scattered_within(rect.inflate(reach, reach))
+            .into_iter()
+            .flat_map(|placed| {
+                self.scatter_clearing
+                    .strewn_footprint(placed.prop)
+                    .map(|footprint| footprint.outlines(placed.at, placed.yaw, placed.scale))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(move |outline| Obstacle {
+                        outline,
+                        placed: placed.clone(),
+                    })
+            });
         self.footprint_index
             .within(rect)
-            .map(|footprint| &self.footprints[footprint])
+            .map(|footprint| self.footprints[footprint].clone())
+            .chain(scattered)
+            .collect()
     }
 
     /// How high the tallest prop taking up the ground at `at` stands there, as its model tells
@@ -1042,6 +1113,7 @@ impl Area {
     pub fn top_over(&self, content: &Content, at: Pos<Meters>) -> Option<Meters> {
         let models = content.built::<GltfInfos>();
         self.footprints_within(Rect::new(at, Size::zero()))
+            .into_iter()
             .filter(|obstacle| prop::inside_polygon(&obstacle.outline, at))
             .filter_map(|obstacle| {
                 let model = models
@@ -1068,6 +1140,25 @@ impl Area {
 
     pub fn ground_size(&self) -> GroundSize {
         self.heights.size()
+    }
+
+    /// The props standing within `rect`, each with the place among `prop_sources` of the module
+    /// standing it.
+    fn sourced_within(
+        &self,
+        rect: Rect<Meters>,
+    ) -> impl Iterator<Item = (u32, PropPlacement)> + use<> {
+        let ground = self.size.bounds();
+        self.sources_by_chunk
+            .sourced_props_within(
+                &self.prop_sources,
+                &self.scatter_clearing,
+                ground,
+                &scenery::expand::SceneryChunk::within(ground, rect),
+            )
+            .into_iter()
+            .filter(move |(_, _, placed)| rect.contains(placed.at))
+            .map(|(source, _, placed)| (source, placed))
     }
 
     /// The modules of the area's scene anchored in the tile at `at`, as indices among its placed
@@ -1103,10 +1194,11 @@ impl Area {
         Some(wading.unwrap_or_else(|| &self.underfoot_of(self.paint.dominant(cell)).footstep))
     }
 
+    /// Where a character lands in the area with nowhere else to go: the walkable ground nearest its
+    /// middle, within a tile of it whether or not anyone holds the ground there.
     pub fn fallback_spawn(&self) -> Pos<Meters> {
-        self.mesh()
-            .nearest(self.center())
-            .unwrap_or_else(|| self.center())
+        let middle = self.center();
+        self.mesh_near(middle).nearest(middle).unwrap_or(middle)
     }
 
     pub fn center(&self) -> Pos<Meters> {
@@ -1438,18 +1530,26 @@ fn flatten_all(loading: &mut Loading) {
     for (id, def) in loading.rows::<AreaDef>(&content) {
         let mut errors = Vec::new();
         let flattening = blueprint::flatten(&content, &def.scene, &mut errors);
-        let tiles = def.size.tile_count();
-        if flattening.modules.len() as u64 > blueprint::MAX_AREA_PARTS as u64 * tiles {
+        let mut parts: HashMap<Option<TileAt>, usize> = HashMap::new();
+        for placed in &flattening.modules {
+            let tile = placed.module.anchor().map(|at| def.size.tile_at(at));
+            *parts.entry(tile).or_insert(0) += 1;
+        }
+        if let Some(most) = parts
+            .values()
+            .copied()
+            .max()
+            .filter(|&most| most > blueprint::MAX_AREA_PARTS)
+        {
             errors.push(FlattenError {
                 at: FlattenAt::Area(String::new()),
                 problem: ContentProblem::new(
                     "too many parts",
-                    format!("{} modules after flattening", flattening.modules.len()),
+                    format!("{most} modules after flattening on one tile of ground"),
                     format!(
-                        "at most {} a {} m tile of ground, {} for this area",
+                        "at most {} a {} m tile of ground, and as many bound to no stretch of it",
                         blueprint::MAX_AREA_PARTS,
-                        TILE_SIDE.0,
-                        blueprint::MAX_AREA_PARTS as u64 * tiles
+                        TILE_SIDE.0
                     ),
                 ),
             });
@@ -1612,7 +1712,6 @@ fn build_area(
     placements: &[PlacedBlueprint],
 ) -> (Area, RowCheck) {
     let mut check = RowCheck::default();
-    let tiles = ground.size.tile_count() as usize;
     let mut modules_by_tile: HashMap<TileAt, Vec<u32>> = HashMap::new();
     let mut modules_everywhere: Vec<u32> = Vec::new();
     for (index, placed) in modules.iter().enumerate() {
@@ -1676,80 +1775,109 @@ fn build_area(
             .flatten()
             .chain(stands.kinds()),
     );
-    let mut props: Vec<PropPlacement> = Vec::new();
     let mut prop_sources: Vec<AreaModule> = Vec::new();
     let mut prop_origins: Vec<String> = Vec::new();
     let mut lights: Vec<PointLightDef> = Vec::new();
-    for placed in modules {
-        match &placed.module {
+    let mut lit = BlockBudget::new(ground.size, MAX_LIGHTS);
+    let mut propped = BlockBudget::new(ground.size, MAX_PROPS);
+    let strewn: Vec<Vec<Pos<Meters>>> = modules
+        .par_iter()
+        .map(|placed| match &placed.module {
+            AreaModule::Scatter(scatter) => scatter
+                .expand(&scatter_clearing)
+                .map(|strewn| strewn.at)
+                .collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    for (placed, strewn) in modules.iter().zip(&strewn) {
+        let (over, rule, what, per_tile) = match &placed.module {
             AreaModule::Prop(prop) => {
-                props.push(prop.clone());
                 prop_sources.push(placed.module.clone());
                 prop_origins.push(placed.origin.clone());
+                (propped.add(prop.at), "too many props", "props", MAX_PROPS)
             }
-            AreaModule::Scatter(scatter) => {
-                props.extend(scatter.expand(&scatter_clearing));
+            AreaModule::Scatter(_) => {
                 prop_sources.push(placed.module.clone());
                 prop_origins.push(placed.origin.clone());
+                let over = strewn.iter().filter_map(|&at| propped.add(at)).last();
+                (over, "too many props", "props", MAX_PROPS)
             }
             AreaModule::Light(light) => {
-                if lights.len() == MAX_LIGHTS.saturating_mul(tiles) {
-                    check.error(
-                        module_pointer(placed, ""),
-                        "too many lights",
-                        format!("light {} of the area", lights.len() + 1),
-                        format!(
-                            "at most {MAX_LIGHTS} lights a {} m tile of ground, {} for this area",
-                            TILE_SIDE.0,
-                            MAX_LIGHTS.saturating_mul(tiles)
-                        ),
-                    );
-                }
                 lights.push(light.clone());
+                (lit.add(light.at), "too many lights", "lights", MAX_LIGHTS)
             }
-            _ => {}
-        }
-        if props.len() > MAX_PROPS.saturating_mul(tiles)
-            && matches!(placed.module, AreaModule::Prop(_) | AreaModule::Scatter(_))
-        {
+            _ => continue,
+        };
+        if let Some(over) = over {
+            let side = TILE_SIDE.0 * f64::from(BUDGET_BLOCK);
             check.error(
                 module_pointer(placed, ""),
-                "too many props",
-                format!("{} props standing in the area", props.len()),
+                rule,
+                format!("{over} {what} on a {side} m square of ground"),
                 format!(
-                    "at most {MAX_PROPS} props a {} m tile of ground, {} for this area, scattered ones counted",
+                    "at most {per_tile} {what} a {} m tile of ground on average over each {side} \
+                     m square, {} in all",
                     TILE_SIDE.0,
-                    MAX_PROPS.saturating_mul(tiles)
+                    BlockBudget::most(per_tile),
                 ),
             );
         }
     }
-    let snap_surfaces = SnapSurfaces::of(
-        content,
-        modules
-            .iter()
-            .filter_map(|placed| match &placed.module {
-                AreaModule::Prop(prop) => Some(prop),
-                _ => None,
-            })
-            .chain(&stood),
-    );
-    let footprints = walk::footprints(content, props.iter().chain(&stood));
+    let placed_props: Vec<&PropPlacement> = prop_sources
+        .iter()
+        .filter_map(|module| match module {
+            AreaModule::Prop(prop) => Some(prop),
+            _ => None,
+        })
+        .collect();
+    let snap_surfaces = SnapSurfaces::of(content, placed_props.iter().copied().chain(&stood));
+    let footprints = walk::footprints(content, placed_props.iter().copied().chain(&stood));
     let mut footprint_index = SpatialIndex::new(TILE_SIDE);
     footprint_index.refile(
         footprints
             .iter()
             .map(|obstacle| Rect::from_points(obstacle.outline.iter().copied())),
     );
-    let acting = (0..props.len())
-        .filter(|&index| {
-            let prop = props[index].prop.get(content);
-            !prop.effects.is_empty() || prop.ripples.is_some()
+    let acts = |prop: PropId| {
+        let def = prop.get(content);
+        !def.effects.is_empty() || def.ripples.is_some()
+    };
+    let acting: Vec<PropPlacement> = prop_sources
+        .iter()
+        .flat_map(|module| -> Vec<PropPlacement> {
+            match module {
+                AreaModule::Prop(prop) if acts(prop.prop) => vec![prop.clone()],
+                AreaModule::Scatter(scatter) if scatter.props.iter().any(|&prop| acts(prop)) => {
+                    scatter
+                        .expand(&scatter_clearing)
+                        .filter(|placed| acts(placed.prop))
+                        .collect()
+                }
+                _ => Vec::new(),
+            }
         })
         .collect();
-    let mut prop_kinds: Vec<PropId> = props
+    let strewn_reach = prop_sources
         .iter()
-        .map(|placed| placed.prop)
+        .filter_map(|module| match module {
+            AreaModule::Scatter(scatter) => Some(scatter),
+            _ => None,
+        })
+        .flat_map(|scatter| {
+            scatter.props.iter().filter_map(|prop| {
+                let reach = prop.get(content).footprint.reach()?;
+                Some(reach.0 * f64::from(scatter.scale.max))
+            })
+        })
+        .fold(0.0, f64::max);
+    let mut prop_kinds: Vec<PropId> = prop_sources
+        .iter()
+        .flat_map(|module| match module {
+            AreaModule::Prop(prop) => vec![prop.prop],
+            AreaModule::Scatter(scatter) => scatter.props.clone(),
+            _ => Vec::new(),
+        })
         .chain(stands.kinds())
         .collect();
     prop_kinds.sort_unstable();
@@ -1792,7 +1920,7 @@ fn build_area(
             .collect(),
         footprints,
         footprint_index,
-        props,
+        strewn_reach: Meters(strewn_reach),
         stood,
         stands,
         scatter_clearing,
@@ -1815,6 +1943,46 @@ fn build_area(
             .collect(),
     };
     (area, check)
+}
+
+/// How many tiles a side the blocks of an area's ground are that its budgets of props and lights
+/// hold over on average: as much ground as a view takes in at once, so a dense thicket or a lit
+/// square stands beside a bare field.
+pub const BUDGET_BLOCK: u32 = 8;
+
+/// What an area stands, counted by the block of [`BUDGET_BLOCK`] tiles a side it stands on, held
+/// to `per_tile` a tile of each block on average.
+struct BlockBudget {
+    size: GroundSize,
+    per_tile: usize,
+    counts: HashMap<(u32, u32), usize>,
+}
+
+impl BlockBudget {
+    fn new(size: GroundSize, per_tile: usize) -> BlockBudget {
+        BlockBudget {
+            size,
+            per_tile,
+            counts: HashMap::new(),
+        }
+    }
+
+    /// The most a block holds at `per_tile` a tile.
+    fn most(per_tile: usize) -> usize {
+        per_tile * (BUDGET_BLOCK * BUDGET_BLOCK) as usize
+    }
+
+    /// Counts one more standing at `at`: how many its block holds, where that is first more than
+    /// the block may hold.
+    fn add(&mut self, at: Pos<Meters>) -> Option<usize> {
+        let tile = self.size.tile_at(at);
+        let count = self
+            .counts
+            .entry((tile.column / BUDGET_BLOCK, tile.row / BUDGET_BLOCK))
+            .or_insert(0);
+        *count += 1;
+        (*count == BlockBudget::most(self.per_tile) + 1).then_some(*count)
+    }
 }
 
 /// Where in the area's scene a problem with `placed` is reported: at its own node and field, or at

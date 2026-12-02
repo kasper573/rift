@@ -14,9 +14,9 @@ use crate::core::vfx::{ParamValue, VfxShaderId};
 use crate::systems::area::AreaDef;
 use crate::systems::area::sky::SkyCondition;
 
-/// How many point lights a tile of ground holds at most: the view takes in a few tiles, and the
-/// renderer lights every fragment by all the lights clustered over it, so a scene stays cheap while
-/// each tile holds few.
+/// How many point lights a tile of ground holds at most, on average over each block of tiles an
+/// area's budgets hold over: the renderer lights every fragment by all the lights clustered over
+/// it, so a scene stays cheap while the ground in view holds few.
 pub const MAX_LIGHTS: usize = 8;
 
 /// The light an area stands in: a sun, if it is outside, standing where it stands at noon, which

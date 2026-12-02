@@ -12,7 +12,7 @@ use engine::core::ground::{
     TileKey, WaterMap, WaterSurface,
 };
 use engine::core::math::{Pos, Rect, Size};
-use engine::core::units::{GROUND_ORIGIN, Meters};
+use engine::core::units::{GROUND_ORIGIN, MeterSize, Meters};
 use engine::systems::area::scenery::Sources;
 use engine::systems::area::{self, AreaDef, AreaId, PropDef, PropPlacement};
 use engine::systems::player;
@@ -122,11 +122,16 @@ fn a_props_footprint_blocks_the_ground_under_it_and_a_scatter_strews_the_same_pr
         "a tuft takes no ground"
     );
     let region = Rect::new(GROUND_ORIGIN, Size::new(8.0, 8.0));
-    assert!(field_area.props.iter().all(|prop| region.contains(prop.at)));
+    let strewn_field = field_area.props_within(field_area.size.bounds());
+    assert!(strewn_field.iter().all(|prop| region.contains(prop.at)));
 
     let again = field(&["tuft"], false).load();
     let again = area::load(&again, area_id(&again, "field"));
-    assert_eq!(again.props, field_area.props, "the same seed strews alike");
+    assert_eq!(
+        again.props_within(again.size.bounds()),
+        strewn_field,
+        "the same seed strews alike"
+    );
 
     let open = field(&["tuft", "pebble"], false).load();
     let open = area::load(&open, area_id(&open, "field"));
@@ -153,8 +158,9 @@ fn a_props_footprint_blocks_the_ground_under_it_and_a_scatter_strews_the_same_pr
             .fold(f64::INFINITY, f64::min)
             - f64::from(reach(placed))
     };
-    let strewn = open.props[2..].to_vec();
-    let kept = &area::load(&built, area_id(&built, "field")).props;
+    let strewn = open.props_within(open.size.bounds())[2..].to_vec();
+    let built_field = area::load(&built, area_id(&built, "field"));
+    let kept = built_field.props_within(built_field.size.bounds());
     let kept = kept[2..kept.len() - 1].to_vec();
     let mut left = strewn.iter();
     for placed in &kept {
@@ -213,7 +219,7 @@ fn a_prop_stands_on_the_ground_under_it_sunk_as_placed_or_snapped_along_its_slop
         .load();
     let hill_area = area::load(&content, area_id(&content, "hill"));
     let stands = |index: usize| {
-        let placed = &hill_area.props[index];
+        let placed = hill_area.placed_props().nth(index).expect("a placed prop");
         hill_area.snap_surfaces.stand(&hill_area.heights, placed)
     };
     let slope = Vec3::new(-0.5, 1.0, 0.0).normalize();
@@ -266,8 +272,7 @@ fn a_prop_stands_on_the_ground_under_it_sunk_as_placed_or_snapped_along_its_slop
         let hill_area = area::load(&content, area_id(&content, "hill"));
 
         let standing: Vec<f32> = hill_area
-            .props
-            .iter()
+            .placed_props()
             .map(|placed| {
                 hill_area
                     .snap_surfaces
@@ -325,14 +330,14 @@ fn a_walk_leads_to_every_point_the_ground_holds() {
 #[test]
 fn an_area_is_held_to_its_budgets_of_lights_and_props() {
     let light = |x: f32| json!({ "type": "light", "at": { "x": x, "y": 2.0 }, "color": [255, 200, 120], "intensity": 4.0, "radius": 3.0, "height": 2.0 });
-    let lights: Vec<Value> = (0..9).map(|i| light(i as f32 + 1.0)).collect();
+    let lights: Vec<Value> = (0..513).map(|i| light((i % 14) as f32 + 1.0)).collect();
     let scatter = |density: f32| json!({ "type": "scatter", "props": [path("prop", "tuft")], "region": { "x": -0.5, "y": -0.5, "w": 16.0, "h": 16.0 }, "per_square_meter": density, "seed": 1 });
     let cases: [(&str, Value); 3] = [
         ("too many lights", Value::Array(lights)),
         ("too many props", json!([scatter(2.0)])),
         (
             "too many props",
-            Value::Array((0..5).map(|_| scatter(1.95)).collect()),
+            Value::Array((0..257).map(|_| scatter(1.95)).collect()),
         ),
     ];
     for (rule, modules) in cases {
@@ -349,12 +354,8 @@ fn an_area_is_held_to_its_budgets_of_lights_and_props() {
         .prop("tuft", json!({ "type": "none" }))
         .area("meadow", &Map::open(16, 16), json!([scatter(1.9)]))
         .load();
-    assert_eq!(
-        area::load(&content, area_id(&content, "meadow"))
-            .props
-            .len(),
-        487
-    );
+    let meadow = area::load(&content, area_id(&content, "meadow"));
+    assert_eq!(meadow.props_within(meadow.size.bounds()).len(), 487);
 }
 
 #[test]

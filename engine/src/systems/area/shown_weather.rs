@@ -11,6 +11,7 @@ use super::heavens::{RainMaterial, SkyMaterial};
 use super::rain::{RAIN_CELL, RAIN_SIDE, RainField, SHELTER_CELL, SHELTER_SIDE, Shelter};
 use super::stages;
 use crate::core::interpolate::Jumps;
+use crate::core::render::origin::ORIGIN_REACH;
 use crate::core::render::world::afloat::{Aboard, Afloat};
 use crate::core::render::world::body::Body;
 use crate::core::render::world::gpu::draw::{GROUND_LIT_SHADER, ground_lit_shader};
@@ -266,9 +267,12 @@ pub(crate) fn blow(
         weather.flash = climate.flash;
     }
     let strength = weather.wind.length();
-    *gusts += weather.wind.normalize_or_zero()
-        * (GUST_SPEED + GALE_GUST_SPEED * strength)
-        * time.delta_secs();
+    let carried = *gusts
+        + weather.wind.normalize_or_zero()
+            * (GUST_SPEED + GALE_GUST_SPEED * strength)
+            * time.delta_secs();
+    let repeat = ORIGIN_REACH.0 as f32;
+    *gusts = Vec2::new(carried.x.rem_euclid(repeat), carried.y.rem_euclid(repeat));
     weather.gusts = *gusts;
     let texels = weather.texels(&rain, &shelter, &origin);
     let was = last.get_or_insert_with(WeatherBoard::still);

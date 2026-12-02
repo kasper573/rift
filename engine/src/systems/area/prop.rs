@@ -30,8 +30,8 @@ pub const MAX_EFFECTS: usize = 4;
 pub const MIN_POLYGON_POINTS: usize = 3;
 pub const MAX_POLYGON_POINTS: usize = 64;
 pub const MAX_POLYGON_PARTS: usize = 32;
-/// How many props an area stands at most on a square of its ground, scattered ones included: a
-/// draw budget.
+/// How many props an area stands at most on a tile of its ground, scattered ones included, on
+/// average over each block of tiles its budgets hold over: a draw budget.
 pub const MAX_PROPS: usize = 2000;
 pub const MAX_SCATTERED: u32 = 500;
 pub const MAX_DENSITY: f32 = 2.0;
@@ -480,8 +480,13 @@ impl Scatter {
         &'a self,
         clearing: &'a ScatterClearing,
     ) -> impl Iterator<Item = PropPlacement> + 'a {
+        self.drawn().filter(|placed| clearing.keeps_clear(placed))
+    }
+
+    /// Every prop the scatter draws, those the ground kept clear leaves out among them.
+    fn drawn(&self) -> impl Iterator<Item = PropPlacement> + '_ {
         let mut rng = Rng::new(self.seed);
-        let drawn = (0..self.count()).filter_map(move |_| {
+        (0..self.count()).filter_map(move |_| {
             let prop = *rng.choose(&self.props)?;
             let at = self.region.origin
                 + Offset::new(
@@ -497,8 +502,7 @@ impl Scatter {
                 scale,
                 sunk: Meters::default(),
             })
-        });
-        drawn.filter(|placed| clearing.keeps_clear(placed))
+        })
     }
 }
 
@@ -551,6 +555,11 @@ impl ScatterClearing {
             index,
             strewn,
         }
+    }
+
+    /// The footprint of `prop`, where scatters or stands strew it.
+    pub fn strewn_footprint(&self, prop: PropId) -> Option<&Footprint> {
+        self.strewn.get(&prop)
     }
 
     /// Whether a prop a scatter strews at `placed` keeps clear of the ground taken: neither where

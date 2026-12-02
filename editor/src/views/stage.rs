@@ -339,6 +339,7 @@ pub fn framing(radius: f64) -> OrbitCamera {
         yaw: YAW.radians(),
         pitch: PITCH.radians(),
         distance: Meters((radius.max(0.5) / f64::from((LENS.radians().0 / 2.0).sin())).max(2.5)),
+        ..OrbitCamera::default()
     }
 }
 

@@ -3,11 +3,11 @@
 //! same props and copies on every machine, whichever chunks they are worked out by.
 
 use crate::core::ground::{Heightfield, PaintMap, SAMPLES_PER_METER};
-use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::render::world::cover::{self, Place, Spread};
+use crate::core::spatial::SpatialIndex;
 use crate::core::units::{GROUND_ORIGIN, Meters};
 use crate::systems::area::prop::{Scatter, ScatterClearing};
 use crate::systems::area::{AreaModule, PropPlacement};
@@ -129,11 +129,23 @@ impl IntoIterator for ChunkSpan {
 /// looks at the sources that may stand anything in it alone, rather than at every source of the
 /// area: each placed prop filed under the chunk it stands in, and each scatter by the region it
 /// strews over, however many chunks that spans.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone)]
 pub struct SourcesByChunk {
     ground: Rect<Meters>,
-    placed: HashMap<SceneryChunk, Vec<u32>>,
-    strewn: Vec<(Rect<Meters>, u32)>,
+    /// The placed props among the sources, each by its place there with the chunk it stands in.
+    placed: Vec<(u32, SceneryChunk)>,
+    /// `placed` filed by where they stand.
+    spots: SpatialIndex,
+    /// The scatters among the sources, each by its place there with the region it strews over.
+    strewn: Vec<(u32, Rect<Meters>)>,
+    /// `strewn` filed by their regions.
+    regions: SpatialIndex,
+}
+
+impl Default for SourcesByChunk {
+    fn default() -> SourcesByChunk {
+        SourcesByChunk::of(std::iter::empty(), Rect::default())
+    }
 }
 
 impl SourcesByChunk {
@@ -141,24 +153,33 @@ impl SourcesByChunk {
         modules: impl IntoIterator<Item = &'a AreaModule>,
         ground: Rect<Meters>,
     ) -> SourcesByChunk {
-        let mut filed = SourcesByChunk {
-            ground,
-            placed: HashMap::new(),
-            strewn: Vec::new(),
-        };
+        let mut placed = Vec::new();
+        let mut at = Vec::new();
+        let mut strewn = Vec::new();
         for (source, module) in modules.into_iter().enumerate() {
             let source = source as u32;
             match module {
                 AreaModule::Prop(prop) => {
                     if let Some(chunk) = SceneryChunk::at(ground, prop.at) {
-                        filed.placed.entry(chunk).or_default().push(source);
+                        placed.push((source, chunk));
+                        at.push(prop.at);
                     }
                 }
-                AreaModule::Scatter(scatter) => filed.strewn.push((scatter.region, source)),
+                AreaModule::Scatter(scatter) => strewn.push((source, scatter.region)),
                 _ => {}
             }
         }
-        filed
+        let mut spots = SpatialIndex::new(SceneryChunk::SIDE);
+        spots.refile_spots(at);
+        let mut regions = SpatialIndex::new(SceneryChunk::SIDE);
+        regions.refile(strewn.iter().map(|(_, region)| *region));
+        SourcesByChunk {
+            ground,
+            placed,
+            spots,
+            strewn,
+            regions,
+        }
     }
 
     /// The props the sources filed as reaching `chunk` stand there, placed and scattered: the
@@ -172,7 +193,10 @@ impl SourcesByChunk {
         chunk: SceneryChunk,
     ) -> Vec<(u32, PropPlacement)> {
         let sources = self
-            .reaching(chunk)
+            .reaching(&ChunkSpan {
+                columns: chunk.column..chunk.column + 1,
+                rows: chunk.row..chunk.row + 1,
+            })
             .into_iter()
             .map(|source| (source, &modules[source as usize]));
         props_from(sources, clearing, ground, chunk)
@@ -189,11 +213,8 @@ impl SourcesByChunk {
         ground: Rect<Meters>,
         span: &ChunkSpan,
     ) -> Vec<(u32, SceneryChunk, PropPlacement)> {
-        let mut sources: Vec<u32> = span.iter().flat_map(|chunk| self.reaching(chunk)).collect();
-        sources.sort_unstable();
-        sources.dedup();
         let mut props = Vec::new();
-        for source in sources {
+        for source in self.reaching(span) {
             let chunk_within = |placed: &PropPlacement| {
                 SceneryChunk::at(ground, placed.at).filter(|chunk| span.holds(*chunk))
             };
@@ -214,22 +235,42 @@ impl SourcesByChunk {
         props
     }
 
-    /// The sources that may stand anything in `chunk`, in their order among the modules.
-    fn reaching(&self, chunk: SceneryChunk) -> Vec<u32> {
+    /// The sources that may stand anything in a chunk of `span`, in their order among the
+    /// modules, each once.
+    fn reaching(&self, span: &ChunkSpan) -> Vec<u32> {
+        let side = SceneryChunk::SIDE.0;
+        let corner = |column: u32, row: u32| {
+            Pos::new(
+                self.ground.origin.x + f64::from(column) * side,
+                self.ground.origin.y + f64::from(row) * side,
+            )
+        };
+        let covered = Rect::from_points([
+            corner(span.columns.start, span.rows.start),
+            corner(span.columns.end, span.rows.end),
+        ]);
         let mut sources: Vec<u32> = self
-            .placed
-            .get(&chunk)
-            .map_or(&[][..], Vec::as_slice)
-            .iter()
-            .copied()
+            .spots
+            .within(covered)
+            .map(|placed| self.placed[placed])
+            .filter(|(_, chunk)| span.holds(*chunk))
+            .map(|(source, _)| source)
             .chain(
-                self.strewn
-                    .iter()
-                    .filter(|(region, _)| SceneryChunk::within(self.ground, *region).holds(chunk))
-                    .map(|(_, source)| *source),
+                self.regions
+                    .within(covered)
+                    .map(|scatter| self.strewn[scatter])
+                    .filter(|(_, region)| {
+                        let reached = SceneryChunk::within(self.ground, *region);
+                        reached.columns.start < span.columns.end
+                            && span.columns.start < reached.columns.end
+                            && reached.rows.start < span.rows.end
+                            && span.rows.start < reached.rows.end
+                    })
+                    .map(|(source, _)| source),
             )
             .collect();
         sources.sort_unstable();
+        sources.dedup();
         sources
     }
 }

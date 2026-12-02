@@ -30,10 +30,10 @@ use crate::core::render::world::gpu::impostor::{PLAN_PIXELS, PlanFromAbove};
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::GROUND_ORIGIN;
 use crate::core::units::{Degrees, Meters};
-use crate::systems::area::prop::{Footprint, PropDef, ScatterClearing};
+use crate::systems::area::prop::{Footprint, PropDef, Scatter, ScatterClearing};
 use crate::systems::area::stand::Stands;
 use crate::systems::area::terrain::TerrainDef;
-use crate::systems::area::{Area, PropId};
+use crate::systems::area::{Area, AreaModule, PropId};
 use crate::systems::water::WaterDef;
 
 /// Every prop's plan from above, as far as the impostors have come.
@@ -56,6 +56,9 @@ pub struct Survey {
     stands: Vec<Option<SurveyStand>>,
     /// The stands themselves, for the props they grow where the pictures outline them.
     grown: Stands,
+    /// What each scatter strews, as the maps draw it, and the scatters filed by their regions.
+    scatters: Vec<SurveyScatter>,
+    scatter_regions: SpatialIndex,
     clearing: ScatterClearing,
     /// Where each of `placed` reaches over the ground, filed by its place among them.
     reaches: SpatialIndex,
@@ -76,16 +79,29 @@ impl Survey {
     /// The survey of `area` of `content`, its maps drawn at `detail`, its props from `plans`.
     pub fn new(content: &Content, area: &Area, detail: MapDetail, plans: &PropPlans) -> Survey {
         let placements: Vec<_> = area
-            .props
-            .iter()
+            .placed_props()
             .chain(&area.stood)
             .filter(|placed| !matches!(placed.prop.get(content).footprint, Footprint::None))
             .collect();
         let drawn = |prop: &PropId| !matches!(prop.get(content).footprint, Footprint::None);
+        let strewn: Vec<&Scatter> = area
+            .prop_sources
+            .iter()
+            .filter_map(|module| match module {
+                AreaModule::Scatter(scatter) => Some(scatter),
+                _ => None,
+            })
+            .collect();
         let mut props: Vec<PropId> = placements
             .iter()
             .map(|placed| placed.prop)
             .chain(area.stands.kinds().filter(drawn))
+            .chain(
+                strewn
+                    .iter()
+                    .flat_map(|scatter| scatter.props.iter().copied())
+                    .filter(drawn),
+            )
             .collect();
         props.sort_unstable_by(|one, other| one.path(content).cmp(other.path(content)));
         props.dedup();
@@ -135,6 +151,25 @@ impl Survey {
                 })
             })
             .collect();
+        let scatters: Vec<SurveyScatter> = strewn
+            .iter()
+            .map(|scatter| {
+                let (min, max) = (scatter.scale.min, scatter.scale.max);
+                SurveyScatter {
+                    props: scatter
+                        .props
+                        .iter()
+                        .filter_map(|prop| index.get(prop).copied())
+                        .collect(),
+                    per_prop: scatter.per_square_meter / scatter.props.len().max(1) as f32,
+                    mean_square: (min * min + min * max + max * max) / 3.0,
+                    largest: max,
+                    scatter: (*scatter).clone(),
+                }
+            })
+            .collect();
+        let mut scatter_regions = SpatialIndex::new(PROP_CELL);
+        scatter_regions.refile(scatters.iter().map(|strewn| strewn.scatter.region));
         let mut reaches = SpatialIndex::new(PROP_CELL);
         reaches.refile(placed.iter().map(|placed| {
             let reach = f64::from(placed.reach);
@@ -202,6 +237,8 @@ impl Survey {
             placed,
             stands,
             grown: area.stands.clone(),
+            scatters,
+            scatter_regions,
             clearing: area.scatter_clearing.clone(),
             reaches,
             whole: whole.finalize(),
@@ -228,6 +265,14 @@ impl Survey {
             })
     }
 
+    /// The scatters strewing over any of `rect`.
+    fn strewn_over(&self, rect: Rect<Meters>) -> impl Iterator<Item = &SurveyScatter> {
+        self.scatter_regions
+            .within(rect)
+            .map(|index| &self.scatters[index])
+            .filter(move |strewn| strewn.scatter.region.intersects(&rect))
+    }
+
     /// The key of the picture of `tile`: what it shows of the area, and the style it is drawn in.
     pub fn key(&self, tile: MapTile) -> MapTileKey {
         let rect = tile.rect(self.detail);
@@ -240,6 +285,29 @@ impl Survey {
         hasher.update(&self.ground.heights.relief().detail.to_le_bytes());
         for key in ground_drawn(self.size, rect) {
             hasher.update(self.ground.files_of(key, &self.ground_files).as_bytes());
+        }
+        for strewn in self.strewn_over(reached) {
+            for &prop in &strewn.props {
+                hasher.update(self.prop_files[prop as usize].as_bytes());
+            }
+            let scatter = &strewn.scatter;
+            let region = scatter.region;
+            for value in [
+                region.min_x(),
+                region.min_y(),
+                region.max_x(),
+                region.max_y(),
+            ] {
+                hasher.update(&value.to_le_bytes());
+            }
+            for value in [
+                scatter.per_square_meter,
+                scatter.scale.min,
+                scatter.scale.max,
+            ] {
+                hasher.update(&value.to_le_bytes());
+            }
+            hasher.update(&scatter.seed.to_le_bytes());
         }
         for placed in self.near(reached) {
             hasher.update(self.prop_files[placed.prop as usize].as_bytes());
@@ -369,6 +437,43 @@ impl Survey {
                 }
             }
         }
+        let mut scattered: Vec<Placed> = Vec::new();
+        for strewn in self.strewn_over(reached(rect)) {
+            let outlines = |prop: u32| {
+                self.shapes[prop as usize].as_ref().is_some_and(|shape| {
+                    shape.diameter * strewn.largest / canvas.pixel >= shape.outlined_from()
+                })
+            };
+            if strewn.props.iter().any(|&prop| outlines(prop)) {
+                scattered.extend(strewn.scatter.expand(&self.clearing).filter_map(|placed| {
+                    let prop = *self.index.get(&placed.prop)?;
+                    Some(Placed {
+                        at: placed.at,
+                        yaw: placed.yaw,
+                        scale: placed.scale,
+                        prop,
+                        reach: self.prop_reaches[prop as usize] * placed.scale,
+                    })
+                }));
+                continue;
+            }
+            let region = strewn.scatter.region;
+            let (first, last) = (canvas.grid_at(region.min()), canvas.grid_at(region.max()));
+            for &prop in &strewn.props {
+                let Some(shape) = &self.shapes[prop as usize] else {
+                    continue;
+                };
+                let share = strewn.per_prop * shape.area * strewn.mean_square;
+                let cover = stands[shape.group].get_or_insert_with(|| vec![0.0; GRID * GRID]);
+                for row in first.1..=last.1.min(GRID - 1) {
+                    for column in first.0..=last.0.min(GRID - 1) {
+                        if region.contains(canvas.ground_at(column, row)) {
+                            cover[grid_index(column, row)] += share;
+                        }
+                    }
+                }
+            }
+        }
         let grown: Vec<Placed> = if grown_outlined {
             self.grown
                 .props_within(
@@ -401,7 +506,12 @@ impl Survey {
         } else {
             Vec::new()
         };
-        for placed in self.near(reached(rect)).chain(&grown) {
+        let reached_rect = reached(rect);
+        let scattered = scattered.iter().filter(|placed| {
+            let reach = f64::from(placed.reach);
+            reached_rect.inflate(reach, reach).contains(placed.at)
+        });
+        for placed in self.near(reached_rect).chain(&grown).chain(scattered) {
             let Some(shape) = &self.shapes[placed.prop as usize] else {
                 continue;
             };
@@ -523,6 +633,19 @@ struct SurveyStand {
     per_prop: f32,
     mean_square: f32,
     largest: f32,
+}
+
+/// What a scatter strews, as the maps draw it: its props by their place among the survey's
+/// shapes, how many of each a square metre of its region holds, the mean of the squares of the
+/// scales it strews them at, and the largest; and the scatter itself, for the props it strews
+/// where the pictures outline them.
+#[derive(Clone, Debug)]
+struct SurveyScatter {
+    props: Vec<u32>,
+    per_prop: f32,
+    mean_square: f32,
+    largest: f32,
+    scatter: Scatter,
 }
 
 /// A prop's plan as the maps draw it: its outline in its own metres about its origin, at its
@@ -1394,7 +1517,7 @@ fn mixed(color: [u8; 3], toward: [u8; 3], share: f32) -> [u8; 3] {
 
 /// The style the maps are drawn in, part of every picture's key: a change to how they are drawn
 /// changes it, so every picture a player's machine kept is drawn again.
-const SURVEY_STYLE: u32 = 1;
+const SURVEY_STYLE: u32 = 2;
 /// How many pixels the picture's grids reach past it each way: past everything that a pixel's
 /// look is worked out from, so the pictures of neighbouring squares meet without a seam. A stand
 /// reaches furthest: its gathering, its closing both ways and its smoothing.

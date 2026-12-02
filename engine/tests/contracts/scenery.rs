@@ -369,7 +369,7 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
     let shed_folder = tempfile::tempdir().expect("a scratch folder");
     let (content, shed) = picture(strewn(true), shed_folder.path());
     assert!(
-        shed.props.len() < open.props.len(),
+        shed.props_within(shed.size.bounds()).len() < open.props_within(open.size.bounds()).len(),
         "the shed stands where the tufts are strewn"
     );
     assert!(scenery::restand(app.world_mut(), stood, &content, &shed));
@@ -378,7 +378,7 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
     });
     assert_eq!(
         scenery::arena_props(app.world(), stood) as usize,
-        shed.props.len(),
+        shed.props_within(shed.size.bounds()).len(),
         "an object put down over a scatter clears the tufts from under it"
     );
 

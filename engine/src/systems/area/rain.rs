@@ -13,8 +13,10 @@ use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, TaskPool};
 
+use super::prop::PropId;
+use super::scenery::expand::SceneryChunk;
 use super::weather::{RainSound, ServerSky, ThunderHeard};
-use super::{Area, AreaId, Rainfall, Weather};
+use super::{Area, AreaId, AreaModule, Rainfall, Weather};
 use crate::core::audio::mix::AudioCategory;
 use crate::core::audio::playback::{self, PlaySfx, SfxPlace};
 use crate::core::audio::soundscape::{
@@ -28,8 +30,7 @@ use crate::core::math::{Pos, Rect, Rng, Size};
 use crate::core::render::WorldPlace;
 use crate::core::render::world::clouds::{CLOUD_TILE, CloudDrift, CloudReading, CloudSheet};
 use crate::core::render::{CameraRig, Look, RenderOrigin};
-use crate::core::spatial::SpatialIndex;
-use crate::core::units::Meters;
+use crate::core::units::{MeterSize, Meters};
 use crate::systems::{GameSettings, WorldArea};
 
 /// How many cells of the rain field lie each way round the camera's subject, and how wide each
@@ -180,7 +181,7 @@ pub fn rain_at(
 /// shelters keeps it off.
 pub fn falling_on(world: &World, at: Pos<Meters>) -> f32 {
     let content = world.resource::<Content>();
-    let area = super::load(content, world.resource::<WorldArea>().0);
+    let area = super::shared(content, world.resource::<WorldArea>().0);
     let sky = world.resource::<ServerSky>();
     let (Some(weather), Some(rainfall)) = (sky.weather(), &area.climate.rain) else {
         return 0.0;
@@ -449,44 +450,131 @@ impl RainJob {
     }
 }
 
-/// The props of an area that keep the rain off the ground, filed by the ground each covers.
+/// The props of an area that keep the rain off the ground, placed, scattered and grown by its
+/// terrains' stands, found a chunk of the ground at a time as the rain over it is asked about:
+/// the chunks asked about least lately are let go of past [`SHELTER_CHUNKS`], so however far the
+/// rain is asked about, the shelters cost what the ground near it holds.
 struct Shelters {
-    props: Vec<Sheltering>,
-    index: SpatialIndex,
+    area: Arc<Area>,
+    /// The model of each kind of prop the area may stand that shelters.
+    kinds: HashMap<PropId, ShelterModel>,
+    /// The farthest any sheltering prop reaches over the ground from where it stands.
+    reach: f64,
+    chunks: quick_cache::sync::Cache<SceneryChunk, Arc<[Sheltering]>>,
 }
 
+/// The box a sheltering prop's model fills, from above, and how high its top stands over each
+/// point of it.
+struct ShelterModel {
+    low: Vec2,
+    high: Vec2,
+    top: Arc<ModelTop>,
+}
+
+/// How many chunks of the ground the shelters over them are kept for.
+const SHELTER_CHUNKS: usize = 1024;
+
 impl Shelters {
-    fn of(content: &Content, area: &Area) -> Shelters {
+    fn of(content: &Content, area: &Arc<Area>) -> Shelters {
         let models = content.built::<GltfInfos>();
-        let props: Vec<Sheltering> = area
-            .props
+        let kinds: HashMap<PropId, ShelterModel> = area
+            .prop_kinds
             .iter()
-            .filter_map(|placed| {
-                let def = placed.prop.get(content);
+            .filter_map(|&prop| {
+                let def = prop.get(content);
                 if !def.shelter {
                     return None;
                 }
                 let model = models.0.get(&def.model.path())?;
-                Some(Sheltering {
-                    stance: area.snap_surfaces.stand(&area.heights, placed),
-                    low: model.bounds.min.xz(),
-                    high: model.bounds.max.xz(),
-                    top: model.top.clone(),
-                })
+                Some((
+                    prop,
+                    ShelterModel {
+                        low: model.bounds.min.xz(),
+                        high: model.bounds.max.xz(),
+                        top: model.top.clone(),
+                    },
+                ))
             })
             .collect();
-        let mut index = SpatialIndex::new(Meters(SHELTER_CELL.0 * SHELTER_SIDE as f64 / 4.0));
-        index.refile(props.iter().map(Sheltering::ground));
-        Shelters { props, index }
+        let largest = area
+            .prop_sources
+            .iter()
+            .map(|module| match module {
+                AreaModule::Prop(prop) => prop.scale,
+                AreaModule::Scatter(scatter) => scatter.scale.max,
+                _ => 0.0,
+            })
+            .chain(
+                area.stands
+                    .slots()
+                    .iter()
+                    .flatten()
+                    .map(|stand| stand.scale.max),
+            )
+            .fold(0.0, f32::max);
+        let reach = kinds
+            .values()
+            .map(|model| model.low.length().max(model.high.length()) * largest)
+            .fold(0.0, f32::max);
+        Shelters {
+            area: area.clone(),
+            kinds,
+            reach: f64::from(reach),
+            chunks: quick_cache::sync::Cache::new(SHELTER_CHUNKS),
+        }
     }
 
     /// How high the tallest of the props stands over the ground point `ground`; none where none
     /// stands over it.
     fn top_over(&self, ground: Pos<Meters>) -> Option<f32> {
-        self.index
-            .within(Rect::new(ground, Size::zero()))
-            .filter_map(|index| self.props[index].top_over(ground))
+        self.reaching(Rect::new(ground, Size::zero()))
+            .iter()
+            .flat_map(|chunk| chunk.iter())
+            .filter_map(|sheltering| sheltering.top_over(ground))
             .max_by(f32::total_cmp)
+    }
+
+    /// The props sheltering any of `window`, a chunk of them at a time.
+    fn reaching(&self, window: Rect<Meters>) -> Vec<Arc<[Sheltering]>> {
+        if self.kinds.is_empty() {
+            return Vec::new();
+        }
+        let ground = self.area.size.bounds();
+        SceneryChunk::within(ground, window.inflate(self.reach, self.reach))
+            .iter()
+            .map(|chunk| self.in_chunk(chunk))
+            .collect()
+    }
+
+    /// The props sheltering in `chunk`.
+    fn in_chunk(&self, chunk: SceneryChunk) -> Arc<[Sheltering]> {
+        if let Some(found) = self.chunks.get(&chunk) {
+            return found;
+        }
+        let area = &self.area;
+        let ground = area.size.bounds();
+        let standing = area
+            .sources_by_chunk
+            .sourced_props_in(&area.prop_sources, &area.scatter_clearing, ground, chunk)
+            .into_iter()
+            .map(|(_, placed)| placed)
+            .chain(
+                area.stands
+                    .props_in(&area.paint, &area.scatter_clearing, ground, chunk),
+            );
+        let found: Arc<[Sheltering]> = standing
+            .filter_map(|placed| {
+                let model = self.kinds.get(&placed.prop)?;
+                Some(Sheltering {
+                    stance: area.snap_surfaces.stand(&area.heights, &placed),
+                    low: model.low,
+                    high: model.high,
+                    top: model.top.clone(),
+                })
+            })
+            .collect();
+        self.chunks.insert(chunk, found.clone());
+        found
     }
 }
 
@@ -610,8 +698,10 @@ impl FallingRain {
         let window = Rect::new(corner, Size::new(span, span));
         let lean = world.resource::<Shelter>().lean;
         let mut tops = vec![OPEN_TOP; SHELTER_SIDE * SHELTER_SIDE];
-        for index in shelters.index.within(window) {
-            shelters.props[index].lay(&mut tops, corner);
+        for chunk in shelters.reaching(window) {
+            for sheltering in chunk.iter() {
+                sheltering.lay(&mut tops, corner);
+            }
         }
         world
             .resource_mut::<Shelter>()

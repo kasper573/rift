@@ -3872,6 +3872,7 @@ dependencies = [
  "png",
  "polyanya",
  "postcard",
+ "quick_cache",
  "rayon",
  "renet2",
  "renet2_netcode",

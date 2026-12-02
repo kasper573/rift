@@ -70,15 +70,17 @@ fn read_weather() {
 // How far a blade's tip leans in a gale, in metres.
 const GALE_LEAN: f32 = 0.45;
 
-// How wide a gust lies over the ground, and the flurries within it, in metres.
+// How wide a gust lies over the ground, and the flurries within it, in metres: each fills
+// WORLD_REPEAT with a whole number of them.
 const GUST_SPAN: f32 = 4.0;
-const FLURRY_SPAN: f32 = 1.5;
+const FLURRY_SPAN: f32 = 1.3333334;
 
 // How hard the wind blows at a ground point, as a share of its strength: gusts and the lulls
 // between them, carried over the ground on the wind.
 fn wind_gust(ground: vec2<f32>) -> f32 {
     let carried = ground - weather.gusts;
-    return 0.1 + 0.7 * gust_field(carried / GUST_SPAN) + 0.2 * gust_field(carried / FLURRY_SPAN + 37.0);
+    return 0.1 + 0.7 * gust_field(carried / GUST_SPAN, GUST_SPAN)
+        + 0.2 * gust_field(carried / FLURRY_SPAN + 37.0, FLURRY_SPAN);
 }
 
 // The wind at a ground point, leaning what it blows on further where it gusts.
@@ -91,12 +93,12 @@ fn wind_lean(ground: vec2<f32>) -> vec2<f32> {
 }
 
 // A field of 0 to 1 that rises and falls smoothly from one whole point to the next.
-fn gust_field(at: vec2<f32>) -> f32 {
+fn gust_field(at: vec2<f32>, span: f32) -> f32 {
     let cell = floor(at);
     let within = at - cell;
     let eased = within * within * (3.0 - 2.0 * within);
-    let upper = mix(hash2(cell), hash2(cell + vec2<f32>(1.0, 0.0)), eased.x);
-    let lower = mix(hash2(cell + vec2<f32>(0.0, 1.0)), hash2(cell + vec2<f32>(1.0, 1.0)), eased.x);
+    let upper = mix(world_hash(cell, span), world_hash(cell + vec2<f32>(1.0, 0.0), span), eased.x);
+    let lower = mix(world_hash(cell + vec2<f32>(0.0, 1.0), span), world_hash(cell + vec2<f32>(1.0, 1.0), span), eased.x);
     return mix(upper, lower, eased.y);
 }
 

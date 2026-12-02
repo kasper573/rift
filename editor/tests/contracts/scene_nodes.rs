@@ -5,6 +5,7 @@ use editor::views::area::{AreaAction, AreaSnapshot, modules, nodes, placement, r
 use engine::core::content::{Content, ContentFile};
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::script::VariableType;
+use engine::core::units::MeterSize;
 use engine::systems::area::blueprint::{self, BlueprintDef, Placement};
 use engine::systems::area::scene::{ModuleNode, SceneNode};
 use engine::systems::area::{self, AreaDef, AreaModule, AreaModuleKind};
@@ -278,8 +279,9 @@ fn chapel() -> Game {
 /// What an area shows of its props, wherever in its scene each piece comes from.
 fn shown(content: &Content) -> Vec<String> {
     let id = content.by_path::<AreaDef>(&area()).expect("the area");
-    let mut shown: Vec<String> = area::load(content, id)
-        .props
+    let area = area::load(content, id);
+    let mut shown: Vec<String> = area
+        .props_within(area.size.bounds())
         .iter()
         .map(|prop| {
             format!(
