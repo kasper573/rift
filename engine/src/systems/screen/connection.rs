@@ -101,13 +101,18 @@ fn begin_session(world: &mut World) {
         return;
     };
     let game_server_url = world.resource::<StartParams>().game_server_url.clone();
-    let rows = world.resource::<SyncedContent>().manifest.rows.hash.clone();
+    let content = world
+        .resource::<SyncedContent>()
+        .manifest
+        .index
+        .hash
+        .clone();
     let character = world
         .get_resource::<ChosenCharacter>()
         .and_then(|chosen| chosen.0.clone());
     let body = serde_json::to_string(&SessionRequest {
         build: version::build().to_owned(),
-        rows,
+        content,
         character,
     })
     .expect("a session request serializes");

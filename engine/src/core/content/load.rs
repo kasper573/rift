@@ -664,6 +664,11 @@ pub trait ContentFolder: Send + Sync {
         None
     }
 
+    /// Notes that this build's loader checked each of `files`, of the hash beside it, in this
+    /// folder as it loaded whole: a folder that keeps such notes vouches for each file until it
+    /// changes.
+    fn vouch_for(&self, _files: &[(String, FileHash)]) {}
+
     /// What tells this version of `file` from every other without reading it: its hash where the
     /// folder knows it, else its size and the time it last changed. None where there is no such
     /// file.
@@ -724,6 +729,40 @@ impl ContentFolder for FilesystemFolder {
     fn version(&self, file: &str) -> Option<FileVersion> {
         let metadata = std::fs::metadata(self.0.join(file)).ok()?;
         metadata.is_file().then(|| FileVersion::on_disk(&metadata))
+    }
+
+    /// Vouched for where the program's derived store notes this build checked the file as it is
+    /// on disk now.
+    fn checked(&self, file: &str) -> Option<FileHash> {
+        let store = crate::core::derived::store()?;
+        let key = self.vouched_key(file, &self.version(file)?);
+        serde_json::from_slice(&store.read(&key)?).ok()
+    }
+
+    fn vouch_for(&self, files: &[(String, FileHash)]) {
+        let Some(store) = crate::core::derived::store() else {
+            return;
+        };
+        for (file, hash) in files {
+            if let (Some(version), Ok(bytes)) = (self.version(file), serde_json::to_vec(hash)) {
+                store.write(&self.vouched_key(file, &version), &bytes);
+            }
+        }
+    }
+}
+
+impl FilesystemFolder {
+    /// What names the note that this build checked `file`, as it is at `version`.
+    fn vouched_key(&self, file: &str, version: &FileVersion) -> crate::core::derived::DerivedKey {
+        crate::core::derived::DerivedKey::of(
+            "checked file",
+            [
+                super::version::build().as_bytes(),
+                self.0.as_os_str().as_encoded_bytes(),
+                file.as_bytes(),
+                version.0.as_bytes(),
+            ],
+        )
     }
 }
 
@@ -836,6 +875,7 @@ pub fn load(
         settings_names: Vec::new(),
         settings_broken: false,
         media: Vec::new(),
+        hashed: Vec::new(),
         purpose,
     };
     loading.parse(registry, None);
@@ -863,6 +903,9 @@ pub fn load(
         let mut warnings = std::mem::take(&mut loading.warnings);
         warnings.sort_by(|a, b| (&a.file, &a.problem.found).cmp(&(&b.file, &b.problem.found)));
         loading.built(LoadWarnings(warnings));
+        if purpose == LoadPurpose::Check {
+            folder.vouch_for(&loading.hashed);
+        }
         Ok(loading.content())
     } else {
         Err(LoadReport::new(
@@ -922,6 +965,7 @@ pub(super) fn check_files(
         settings_names: Vec::new(),
         settings_broken: false,
         media: Vec::new(),
+        hashed: Vec::new(),
         purpose: LoadPurpose::Check,
     };
     loading.parse(registry, Some(&contents));
@@ -997,6 +1041,8 @@ pub struct Loading {
     settings_broken: bool,
     /// Every media file outside the bundles that content names, sorted.
     media: Vec<String>,
+    /// The files the folder didn't vouch for, hashed by this load.
+    hashed: Vec<(String, FileHash)>,
     purpose: LoadPurpose,
 }
 
@@ -1340,17 +1386,20 @@ impl Loading {
         let mut files = content_files(&self.listing);
         files.extend(self.media.iter().cloned());
         let root = self.folder.clone();
-        let hashed: Vec<(String, io::Result<FileHash>)> = self.each(files, |file| {
+        let hashed: Vec<(String, io::Result<(FileHash, bool)>)> = self.each(files, |file| {
             let hashed = match root.checked(&file) {
-                Some(checked) => Ok(checked),
-                None => root.read(&file).map(|bytes| FileHash::of(&bytes)),
+                Some(checked) => Ok((checked, true)),
+                None => root.read(&file).map(|bytes| (FileHash::of(&bytes), false)),
             };
             (file, hashed)
         });
         let mut hashes = BTreeMap::new();
         for (file, hashed) in hashed {
             match hashed {
-                Ok(hashed) => {
+                Ok((hashed, vouched)) => {
+                    if !vouched {
+                        self.hashed.push((file.clone(), hashed.clone()));
+                    }
                     hashes.insert(file, hashed);
                 }
                 Err(error) => self.file_error(

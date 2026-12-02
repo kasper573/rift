@@ -11,6 +11,7 @@ use bevy::world_serialization::WorldSerializationPlugin;
 use engine::core::assets::loader::PngLoader;
 use engine::core::assets::{self, SyncedAssetReader};
 use engine::core::content::FileHash;
+use engine::core::content::asset::AssetKind;
 use engine::core::content::store::ContentStore;
 use engine::core::content::sync::{
     ContentSource, FILES, MANIFEST, ServedContent, SyncError, SyncPolicy, SyncStatus,
@@ -29,7 +30,7 @@ use crate::store::TestStore;
 use crate::support::game;
 
 /// The assets are read from the store as they are asked for, so one the store loses after the
-/// sync reads as missing, and reads again once it is back.
+/// sync is fetched again as it is next read, and kept.
 #[test]
 fn a_first_visit_fetches_everything_content_names_keeping_only_it_and_a_later_visit_only_the_manifest()
  {
@@ -47,13 +48,8 @@ fn a_first_visit_fetches_everything_content_names_keeping_only_it_and_a_later_vi
     let every_file = expected_hashes(&server.served.lock().unwrap(), &synced);
     let requested: HashSet<String> = server.requested_hashes().into_iter().collect();
     assert_eq!(requested, every_file);
-    assert_eq!(synced.assets.len(), synced.index.files.len());
-    let fetched: HashSet<&str> = synced
-        .index
-        .files
-        .iter()
-        .map(|file| file.path.as_str())
-        .collect();
+    assert_eq!(synced.assets.len(), assets_of(&synced));
+    let fetched: HashSet<&str> = synced.files.iter().map(|file| file.path.as_str()).collect();
     assert!(fetched.contains(slash_clip().as_str()), "{fetched:?}");
     assert!(
         fetched.iter().all(|path| !path.starts_with("downloads/")),
@@ -70,15 +66,24 @@ fn a_first_visit_fetches_everything_content_names_keeping_only_it_and_a_later_vi
     assert!(again.manifest.same_content(&synced.manifest));
     assert_eq!(again.assets.len(), synced.assets.len());
 
-    let file = &again.index.files[0];
+    let file = again
+        .files
+        .iter()
+        .find(|file| !file.is_row())
+        .expect("an asset");
     let bytes = again.assets.read(&file.path).expect("the asset reads");
     store.drop_entry(&file.held.hash);
-    assert!(
-        again.assets.read(&file.path).is_none(),
-        "lost from the store"
+    server.forget_requests();
+    assert_eq!(
+        again.assets.read(&file.path).as_deref(),
+        Some(&bytes[..]),
+        "lost from the store, fetched again"
     );
-    store.put(&file.held.hash, &bytes);
-    assert_eq!(again.assets.read(&file.path).as_deref(), Some(&bytes[..]));
+    assert_eq!(
+        server.requested_hashes(),
+        std::slice::from_ref(&file.held.hash)
+    );
+    assert!(store.hashes().contains(&file.held.hash), "and kept");
 }
 
 #[test]
@@ -108,7 +113,6 @@ fn a_store_lacking_files_or_holding_rotten_ones_is_made_whole_by_fetching_exactl
         let store = TestStore::default();
         let first = run(&server, &store).expect("a full sync");
         let file = first
-            .index
             .files
             .iter()
             .find(|file| file.path == slash_clip())
@@ -138,16 +142,17 @@ fn a_store_lacking_files_or_holding_rotten_ones_is_made_whole_by_fetching_exactl
 
         store.put(&file.held.hash, b"rotten on the device");
         server.forget_requests();
-        let synced = run(&server, &store).expect("a corrupt stored file is refetched");
-        assert_eq!(
-            server.requested_hashes(),
-            std::slice::from_ref(&file.held.hash)
-        );
+        let synced = run(&server, &store).expect("a store holding a rotten file syncs");
         assert_eq!(
             blake3::hash(&synced.assets.read(&file.path).expect("the asset reads"))
                 .to_hex()
                 .as_str(),
             file.held.hash
+        );
+        assert_eq!(
+            server.requested_hashes(),
+            std::slice::from_ref(&file.held.hash),
+            "the rotten file fetched again as it is read"
         );
         let repaired = store.read(&file.held.hash).expect("stored again");
         assert_eq!(blake3::hash(&repaired).to_hex().as_str(), file.held.hash);
@@ -167,20 +172,52 @@ fn a_file_gone_from_the_server_restarts_from_the_manifest() {
 
     assert_eq!(server.manifests_requested(), 2);
     assert_eq!(synced.manifest, server.served.lock().unwrap().manifest);
-    assert_eq!(synced.assets.len(), synced.index.files.len());
+    assert_eq!(synced.assets.len(), assets_of(&synced));
     assert!(server.deploy_on_404.lock().unwrap().is_none());
 }
 
+/// However many files a game holds, a deploy that changes one fetches that file and the few
+/// pages of the index above it.
 #[test]
 fn a_deploy_fetches_only_what_changed_and_drops_what_it_replaced() {
+    let many = || (0..600).fold(sounding(), |game, at| game.sfx(&format!("clip_{at}")));
+    let server = FakeServer::new(served(many()));
+    let store = TestStore::default();
+    run(&server, &store).expect("the first visit syncs");
+    let before: HashSet<String> = store.hashes().into_iter().collect();
+    *server.served.lock().unwrap() =
+        served(many().part("sfx", "clip_300", "clip.wav", longer_slash()));
+    server.forget_requests();
+    run(&server, &store).expect("the deploy syncs");
+    let requested: HashSet<String> = server.requested_hashes().into_iter().collect();
+    assert_eq!(
+        requested
+            .iter()
+            .filter(|hash| !before.contains(*hash))
+            .count(),
+        requested.len(),
+        "nothing it held is fetched again"
+    );
+    assert!(
+        requested.len() <= 3,
+        "the clip and the pages above it, not {} files",
+        requested.len()
+    );
+
     let after = sounding()
         .edit("class", "hero", |row| row["name"] = "Wanderer".into())
         .part("sfx", "slash", "clip.wav", longer_slash());
     let server = FakeServer::new(served(sounding()));
     let store = TestStore::default();
     let v1 = run(&server, &store).expect("the first visit syncs");
+    let pages_before: HashSet<String> = server
+        .served
+        .lock()
+        .unwrap()
+        .pages()
+        .map(str::to_owned)
+        .collect();
     let old_sound = v1
-        .index
         .files
         .iter()
         .find(|file| file.path == slash_clip())
@@ -192,20 +229,26 @@ fn a_deploy_fetches_only_what_changed_and_drops_what_it_replaced() {
     let v2 = run(&server, &store).expect("the deploy syncs");
 
     let new_sound = v2
-        .index
         .files
         .iter()
         .find(|file| file.path == old_sound.path)
         .expect("the sound is still indexed")
         .clone();
+    let renamed = v2
+        .files
+        .iter()
+        .find(|file| file.is_row() && !v1.files.contains(file))
+        .expect("the renamed class is indexed anew");
     let requested: HashSet<String> = server.requested_hashes().into_iter().collect();
-    let expected: HashSet<String> = [
-        v2.manifest.index.hash.clone(),
-        v2.manifest.rows.hash.clone(),
-        new_sound.held.hash.clone(),
-    ]
-    .into_iter()
-    .collect();
+    let expected: HashSet<String> = server
+        .served
+        .lock()
+        .unwrap()
+        .pages()
+        .filter(|page| !pages_before.contains(*page))
+        .map(str::to_owned)
+        .chain([renamed.held.hash.clone(), new_sound.held.hash.clone()])
+        .collect();
     assert_eq!(requested, expected);
     assert_eq!(
         v2.changed_assets(&v1),
@@ -214,7 +257,7 @@ fn a_deploy_fetches_only_what_changed_and_drops_what_it_replaced() {
     assert!(!v2.manifest.same_content(&v1.manifest));
     let kept: HashSet<String> = store.hashes().into_iter().collect();
     assert!(!kept.contains(&old_sound.held.hash));
-    assert!(!kept.contains(&v1.manifest.rows.hash));
+    assert!(!kept.contains(&v1.manifest.index.hash));
     assert_eq!(kept, expected_hashes(&server.served.lock().unwrap(), &v2));
 }
 
@@ -226,13 +269,13 @@ fn a_store_that_refuses_writes_keeps_the_visit_in_memory() {
     let synced = run(&server, &store).expect("the visit still syncs");
 
     assert!(synced.memory_only);
-    assert_eq!(synced.assets.len(), synced.index.files.len());
+    assert_eq!(synced.assets.len(), assets_of(&synced));
     assert!(store.hashes().is_empty());
     assert!(
         synced
-            .index
             .files
             .iter()
+            .filter(|file| !file.is_row())
             .all(|file| synced.assets.read(&file.path).is_some()),
         "every asset reads from memory"
     );
@@ -307,7 +350,6 @@ fn a_streamed_part_is_fetched_as_it_is_first_read_and_kept() {
     let synced = run(&server, &store).expect("it syncs");
     let indexed = |ending: &str| {
         synced
-            .index
             .files
             .iter()
             .find(|file| file.path.ends_with(ending))
@@ -451,8 +493,19 @@ fn served(game: Game) -> ServedContent {
     let folder = game.folder();
     let registry = game.registry();
     let content = game.load();
-    ServedContent::new(registry, &content, &folder, version::build(), "Rift")
-        .expect("the folder is served")
+    ServedContent::new(
+        registry,
+        &content,
+        Arc::new(folder),
+        version::build(),
+        "Rift",
+    )
+    .expect("the folder is served")
+}
+
+/// How many of the files a visit synced are assets rather than rows.
+fn assets_of(synced: &SyncedContent) -> usize {
+    synced.files.iter().filter(|file| !file.is_row()).count()
 }
 
 fn quickly() -> SyncPolicy {
@@ -476,19 +529,15 @@ fn run(server: &Arc<FakeServer>, store: &ContentStore) -> Result<SyncedContent, 
     ))
 }
 
-/// Every file a visit fetches and keeps: all the index names but the streamed parts, which it
-/// fetches only as they are read.
-fn expected_hashes(served: &ServedContent, index: &SyncedContent) -> HashSet<String> {
-    index
-        .index
+/// Every file a visit fetches and keeps: the pages of the index, and all it names but the
+/// streamed parts, which it fetches only as they are read.
+fn expected_hashes(served: &ServedContent, synced: &SyncedContent) -> HashSet<String> {
+    synced
         .files
         .iter()
         .filter(|file| !file.streamed)
         .map(|file| file.held.hash.clone())
-        .chain([
-            served.manifest.index.hash.clone(),
-            served.manifest.rows.hash.clone(),
-        ])
+        .chain(served.pages().map(str::to_owned))
         .collect()
 }
 
@@ -539,8 +588,10 @@ impl ContentSource for FakeServer {
     fn get(&self, path: &str) -> BoxFuture<'static, Result<Vec<u8>, FetchFailure>> {
         self.requests.lock().unwrap().push(path.to_owned());
         let media = path.strip_prefix(FILES).is_some_and(|hash| {
-            let manifest = &self.served.lock().unwrap().manifest;
-            hash != manifest.index.hash && hash != manifest.rows.hash
+            let served = self.served.lock().unwrap();
+            served
+                .path(hash)
+                .is_some_and(|path| AssetKind::of(path).is_some())
         });
         if media && let Some(before) = self.before_media.lock().unwrap().take() {
             before();

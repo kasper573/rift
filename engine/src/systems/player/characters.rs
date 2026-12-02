@@ -83,7 +83,8 @@ pub struct SavedAs {
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 pub struct SessionRequest {
     pub build: String,
-    pub rows: String,
+    /// The top page of the index of the content it runs, as the server's manifest names it.
+    pub content: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub character: Option<CharacterId>,
 }

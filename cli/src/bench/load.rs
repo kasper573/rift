@@ -54,6 +54,9 @@ pub fn run(
     let copy = tempfile::tempdir().map_err(|error| format!("a folder to check in: {error}"))?;
     copy_folder(game, copy.path())?;
     let authored = authored_bytes(copy.path());
+    let derived = tempfile::tempdir()
+        .map_err(|error| format!("a folder for rift's derived data: {error}"))?;
+    let check = |folder: &Path| check(folder, derived.path());
     let cold = check(copy.path())?;
     timings.push(timing("check", cold));
     gated.push(gates::CHECK_COLD.judge(megabytes(authored) / cold.max(f64::EPSILON)));
@@ -164,10 +167,12 @@ fn timing(name: &str, seconds: f64) -> LoadTiming {
     }
 }
 
-/// Seconds `rift check` took over the game at `folder`.
-fn check(folder: &Path) -> Result<f64, String> {
+/// Seconds `rift check` took over the game at `folder`, keeping what it derives in `derived`.
+fn check(folder: &Path, derived: &Path) -> Result<f64, String> {
     let began = Instant::now();
     let status = Command::new(rift())
+        .arg("--derived")
+        .arg(derived)
         .arg("check")
         .arg(folder)
         .stdout(Stdio::null())

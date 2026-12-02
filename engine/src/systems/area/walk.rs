@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, RwLock};
 
 use arc_swap::{ArcSwap, Guard};
@@ -14,7 +14,7 @@ use crate::core::ground::{GroundHeight, TILE_SIDE, TileAt, TileHold, UnreadTile,
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::par;
 use crate::core::units::{CellPos, GridSize, GroundCell, MeterSize, Meters};
-use crate::systems::movement::{NavMesh, TileLayer};
+use crate::systems::movement::{NavMesh, SEAM_SNAP, TileLayer};
 use crate::systems::spawner::SpawnSurface;
 
 /// What a terrain is underfoot: whether actors walk on it, and what a step on it sounds like.
@@ -360,32 +360,77 @@ impl<'a> Survey<'a> {
         self.around(at).nearest(at)
     }
 
-    /// The ground everyone walks a tile around `at`, joined as one mesh.
-    pub(super) fn around(&self, at: Pos<Meters>) -> NavMesh {
-        self.window(Rect::new(at, Size::zero()).inflate(TILE_SIDE.0, TILE_SIDE.0))
-            .0
+    /// The islands of the ground everyone walks on `tiles`, those meeting across a seam one, how
+    /// far each reaches over `walked`, the island at each of `points` and the ground and islands
+    /// within each of `ranges`: each tile triangulated once, on a core of its own, and let go once
+    /// answered.
+    pub fn islands(
+        &self,
+        tiles: Vec<TileAt>,
+        walked: Rect<Meters>,
+        points: &[Pos<Meters>],
+        ranges: &[Rect<Meters>],
+    ) -> SurveyIslands {
+        let size = self.area.ground_size();
+        let answered: Vec<IslandTile> = tiles
+            .into_par_iter()
+            .map(|at| {
+                let tile = SurveyedTile::of(self.area, at, false, false);
+                let rect = tile.layer.rect();
+                let mut extents: HashMap<u32, Rect<Meters>> = HashMap::new();
+                for (corner, island) in tile.walks.corners_by_island() {
+                    if walked.contains(corner) {
+                        let point = Rect::new(corner, Size::zero());
+                        extents
+                            .entry(island.index() as u32)
+                            .and_modify(|extent| *extent = extent.union(&point))
+                            .or_insert(point);
+                    }
+                }
+                let island = |point: Pos<Meters>| {
+                    tile.walks.island(point).map(|island| island.index() as u32)
+                };
+                IslandTile {
+                    at,
+                    rims: Rims::of(&tile.walks, rect),
+                    extents,
+                    points: points
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, point)| size.tile_at(**point) == at)
+                        .filter_map(|(index, point)| Some((index, island(*point)?)))
+                        .collect(),
+                    ranges: ranges
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, range)| range.intersects(&rect) || rect.contains(range.origin))
+                        .flat_map(|(index, range)| {
+                            tile.walks
+                                .ground_within(*range)
+                                .into_iter()
+                                .filter_map(move |point| Some((index, point, island(point)?)))
+                        })
+                        .collect(),
+                }
+            })
+            .collect();
+        SurveyIslands::joining(answered, points.len(), ranges.len())
     }
 
-    /// The ground everyone walks on the tiles within `bounds`, joined as one mesh, with the
-    /// ground those tiles cover.
-    pub fn window(&self, bounds: Rect<Meters>) -> (NavMesh, Rect<Meters>) {
-        let tiles: Vec<Arc<SurveyedTile>> = self
-            .area
-            .ground_size()
-            .tiles_within(bounds)
-            .map(|at| self.tile(at))
-            .collect();
-        let covered = tiles
-            .iter()
-            .map(|tile| tile.layer.rect())
-            .filter(|rect| !rect.is_empty())
-            .reduce(|a, b| a.union(&b))
-            .unwrap_or_default();
-        let mesh = NavMesh::join(
+    /// The ground everyone walks a tile around `at`, joined as one mesh.
+    pub(super) fn around(&self, at: Pos<Meters>) -> NavMesh {
+        let bounds = Rect::new(at, Size::zero()).inflate(TILE_SIDE.0, TILE_SIDE.0);
+        self.mesh_of(self.area.ground_size().tiles_within(bounds))
+    }
+
+    /// The ground everyone walks on `tiles`, joined as one mesh.
+    pub fn mesh_of(&self, tiles: impl IntoIterator<Item = TileAt>) -> NavMesh {
+        let tiles: Vec<TileAt> = tiles.into_iter().collect();
+        let tiles: Vec<Arc<SurveyedTile>> = tiles.into_par_iter().map(|at| self.tile(at)).collect();
+        NavMesh::join(
             self.area.size.bounds(),
             tiles.iter().map(|tile| &tile.layer),
-        );
-        (mesh, covered)
+        )
     }
 
     /// The tile at `at` as the survey looks at it: from those at hand, else triangulated anew.
@@ -406,6 +451,213 @@ impl<'a> Survey<'a> {
         }
         at_hand.push_back((at, tile.clone()));
         tile
+    }
+}
+
+/// The islands of a stretch of an area's tiles, as islands of the stretch: those meeting across a
+/// seam are one, as they are where the tiles' meshes are joined. With them, how far each reaches,
+/// and the answers to what a check asked of them.
+pub struct SurveyIslands {
+    /// Each tile's first island among all the tiles', and how many it has.
+    first: BTreeMap<TileAt, (u32, u32)>,
+    island: Vec<u32>,
+    extents: HashMap<u32, Rect<Meters>>,
+    points: Vec<Option<u32>>,
+    ranges: Vec<Vec<u32>>,
+    /// The first ground found within each range, row by row of tiles, and its island.
+    first_ground: Vec<Option<(Pos<Meters>, u32)>>,
+}
+
+impl SurveyIslands {
+    fn joining(tiles: Vec<IslandTile>, points: usize, ranges: usize) -> SurveyIslands {
+        let mut first = BTreeMap::new();
+        let mut count = 0;
+        for tile in &tiles {
+            first.insert(tile.at, (count, tile.rims.islands));
+            count += tile.rims.islands;
+        }
+        let mut parent: Vec<u32> = (0..count).collect();
+        let by_tile: BTreeMap<TileAt, &IslandTile> =
+            tiles.iter().map(|tile| (tile.at, tile)).collect();
+        for (at, tile) in &by_tile {
+            let east = TileAt {
+                column: at.column + 1,
+                row: at.row,
+            };
+            let south = TileAt {
+                column: at.column,
+                row: at.row + 1,
+            };
+            if let Some(next) = by_tile.get(&east) {
+                for (a, b) in meeting(&tile.rims.east, &next.rims.west) {
+                    unite(&mut parent, first[at].0 + a, first[&east].0 + b);
+                }
+            }
+            if let Some(next) = by_tile.get(&south) {
+                for (a, b) in meeting(&tile.rims.south, &next.rims.north) {
+                    unite(&mut parent, first[at].0 + a, first[&south].0 + b);
+                }
+            }
+        }
+        let island: Vec<u32> = (0..count).map(|index| root(&mut parent, index)).collect();
+        let global = |at: TileAt, local: u32| island[(first[&at].0 + local) as usize];
+        let mut extents: HashMap<u32, Rect<Meters>> = HashMap::new();
+        let (mut found_at, mut found_within) = (vec![None; points], vec![Vec::new(); ranges]);
+        let mut first_ground = vec![None; ranges];
+        let mut in_rows: Vec<&IslandTile> = tiles.iter().collect();
+        in_rows.sort_by_key(|tile| (tile.at.row, tile.at.column));
+        for tile in in_rows {
+            for (&local, extent) in &tile.extents {
+                extents
+                    .entry(global(tile.at, local))
+                    .and_modify(|whole| *whole = whole.union(extent))
+                    .or_insert(*extent);
+            }
+            for &(index, local) in &tile.points {
+                found_at[index] = Some(global(tile.at, local));
+            }
+            for &(index, point, local) in &tile.ranges {
+                let island = global(tile.at, local);
+                found_within[index].push(island);
+                first_ground[index].get_or_insert((point, island));
+            }
+        }
+        for islands in &mut found_within {
+            islands.sort_unstable();
+            islands.dedup();
+        }
+        SurveyIslands {
+            first,
+            island,
+            extents,
+            points: found_at,
+            ranges: found_within,
+            first_ground,
+        }
+    }
+
+    /// The first ground found within the `index`th range asked of it, and its island.
+    pub fn first_within(&self, index: usize) -> Option<(Pos<Meters>, u32)> {
+        self.first_ground[index]
+    }
+
+    /// The island at the `index`th point asked of it.
+    pub fn at_point(&self, index: usize) -> Option<u32> {
+        self.points[index]
+    }
+
+    /// The islands within the `index`th range asked of it.
+    pub fn within_range(&self, index: usize) -> &[u32] {
+        &self.ranges[index]
+    }
+
+    /// Whether `island` reaches past the edge of `window` onto the ground it was asked over.
+    pub fn reaches_past(&self, island: u32, window: Rect<Meters>) -> bool {
+        let inside = window.inflate(-SEAM_SNAP, -SEAM_SNAP);
+        self.extents.get(&island).is_some_and(|extent| {
+            extent.min_x() < inside.min_x()
+                || extent.max_x() > inside.max_x()
+                || extent.min_y() < inside.min_y()
+                || extent.max_y() > inside.max_y()
+        })
+    }
+
+    /// The island of the stretch at `at`, as `survey` reads the tile there.
+    pub fn island_at(&self, survey: &Survey, at: Pos<Meters>) -> Option<u32> {
+        let tile_at = survey.area.ground_size().tile_at(at);
+        let (first, count) = *self.first.get(&tile_at)?;
+        let local = survey.tile(tile_at).walks.island(at)?.index() as u32;
+        (local < count).then(|| self.island[(first + local) as usize])
+    }
+}
+
+/// A tile's part of [`SurveyIslands`]: its rims, how far each of its own islands reaches, and its
+/// own islands at the points and within the ranges asked, by their index.
+struct IslandTile {
+    at: TileAt,
+    rims: Rims,
+    extents: HashMap<u32, Rect<Meters>>,
+    points: Vec<(usize, u32)>,
+    ranges: Vec<(usize, Pos<Meters>, u32)>,
+}
+
+/// The corners of a tile's mesh lying on each edge of its ground, each with the island it is a
+/// corner of, by how far along the edge it lies.
+struct Rims {
+    islands: u32,
+    north: Vec<(f64, u32)>,
+    south: Vec<(f64, u32)>,
+    west: Vec<(f64, u32)>,
+    east: Vec<(f64, u32)>,
+}
+
+impl Rims {
+    fn of(mesh: &NavMesh, rect: Rect<Meters>) -> Rims {
+        let mut rims = Rims {
+            islands: mesh.island_count() as u32,
+            north: Vec::new(),
+            south: Vec::new(),
+            west: Vec::new(),
+            east: Vec::new(),
+        };
+        if rect.is_empty() {
+            return rims;
+        }
+        let on = |a: f64, b: f64| (a - b).abs() <= SEAM_SNAP;
+        for (corner, island) in mesh.corners_by_island() {
+            let island = island.index() as u32;
+            if on(corner.y, rect.min_y()) {
+                rims.north.push((corner.x, island));
+            }
+            if on(corner.y, rect.max_y()) {
+                rims.south.push((corner.x, island));
+            }
+            if on(corner.x, rect.min_x()) {
+                rims.west.push((corner.y, island));
+            }
+            if on(corner.x, rect.max_x()) {
+                rims.east.push((corner.y, island));
+            }
+        }
+        for rim in [
+            &mut rims.north,
+            &mut rims.south,
+            &mut rims.west,
+            &mut rims.east,
+        ] {
+            rim.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
+        rims
+    }
+}
+
+/// The islands on either side of a seam that meet there: those with a corner where the other
+/// side has one.
+fn meeting<'a>(
+    one: &'a [(f64, u32)],
+    other: &'a [(f64, u32)],
+) -> impl Iterator<Item = (u32, u32)> + 'a {
+    one.iter().flat_map(move |(along, island)| {
+        let from = other.partition_point(|(at, _)| *at < along - SEAM_SNAP);
+        other[from..]
+            .iter()
+            .take_while(move |(at, _)| *at <= along + SEAM_SNAP)
+            .map(move |(_, other)| (*island, *other))
+    })
+}
+
+fn root(parent: &mut [u32], mut index: u32) -> u32 {
+    while parent[index as usize] != index {
+        parent[index as usize] = parent[parent[index as usize] as usize];
+        index = parent[index as usize];
+    }
+    index
+}
+
+fn unite(parent: &mut [u32], a: u32, b: u32) {
+    let (a, b) = (root(parent, a), root(parent, b));
+    if a != b {
+        parent[a as usize] = b;
     }
 }
 

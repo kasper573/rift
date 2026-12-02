@@ -14,7 +14,14 @@ pub struct SpatialIndex {
     /// The first and last cell any filed extent covers, so a query reaching none of them ends at
     /// once.
     bounds: Option<(Cell, Cell)>,
+    /// The extents wider or taller than [`WIDEST_FILED`] cells, each with the first and last cell
+    /// it covers, held apart rather than filed under every cell they cover: few of them, each
+    /// asked of every query.
+    wide: Vec<(Cell, Cell, u32)>,
 }
+
+/// The most cells along a side an extent is filed under.
+const WIDEST_FILED: i32 = 16;
 
 type Cell = (i32, i32);
 
@@ -24,6 +31,7 @@ impl SpatialIndex {
             cell,
             filed: Vec::new(),
             bounds: None,
+            wide: Vec::new(),
         }
     }
 
@@ -49,7 +57,12 @@ impl SpatialIndex {
     fn refile_spans(&mut self, spans: impl Iterator<Item = (Cell, Cell)>) {
         self.filed.clear();
         self.bounds = None;
+        self.wide.clear();
         for (index, (first, last)) in spans.enumerate() {
+            if last.0 - first.0 >= WIDEST_FILED || last.1 - first.1 >= WIDEST_FILED {
+                self.wide.push((first, last, index as u32));
+                continue;
+            }
             for row in first.0..=last.0 {
                 for column in first.1..=last.1 {
                     self.filed
@@ -90,6 +103,15 @@ impl SpatialIndex {
     pub fn within(&self, reach: Rect<Meters>) -> impl Iterator<Item = usize> + '_ {
         let low = cell_of(self.cell, reach.min());
         let high = cell_of(self.cell, reach.max());
+        let wide = self.wide.iter().filter_map(move |&(first, last, index)| {
+            (first.0 <= high.0 && last.0 >= low.0 && first.1 <= high.1 && last.1 >= low.1)
+                .then_some(index as usize)
+        });
+        self.filed_within(low, high).chain(wide)
+    }
+
+    /// The indices of the extents filed under the cells from `low` to `high`, each once.
+    fn filed_within(&self, low: Cell, high: Cell) -> impl Iterator<Item = usize> + '_ {
         let (low, high, mut at) = match self.bounds {
             Some((first, last))
                 if high.0 >= first.0 && low.0 <= last.0 && high.1 >= first.1 && low.1 <= last.1 =>

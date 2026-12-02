@@ -88,7 +88,7 @@ use crate::systems::area_instance::AreaInstanceRules;
 use crate::systems::area_map::pictures::MapDetail;
 use crate::systems::habitat::Habitat;
 use crate::systems::mount::MountKind;
-use crate::systems::movement::{Bodies, Island, NavMesh, SEAM_SNAP, WalkLimits};
+use crate::systems::movement::{Bodies, NavMesh, SEAM_SNAP, WalkLimits};
 use crate::systems::npc::NpcId;
 use crate::systems::spawner::{SpawnSurface, Spawner};
 use crate::systems::water::{MAX_WATERS, WaterDef, WaterId};
@@ -2130,29 +2130,127 @@ pub fn check_islands(
         let several = entrances.len() > 1;
         let radius = area.bodies.radius.0;
         let ground = area.size.bounds().inflate(-radius, -radius);
-        let shut_in = |at: Pos<Meters>, except: Option<Option<u32>>| {
-            let window = Rect::new(at, Size::zero()).inflate(reach, reach);
-            let (mesh, covered) = survey.window(window);
-            let out = |island: Island| {
-                leads_out(&mesh, island, covered, ground)
-                    || entrances
-                        .iter()
-                        .filter(|(index, _)| Some(*index) != except)
-                        .any(|(_, bounds)| entered(&mesh, *bounds).contains(&island))
-            };
-            let island = mesh.island(at)?;
-            if out(island) {
-                return None;
-            }
-            Some(mesh.nearest_where(at, area.bodies.spacing(), |spot| {
-                mesh.island(spot).is_some_and(out)
-            }))
-        };
         let scene = scene_file(id.path(content));
-        let mut report =
-            |site: IslandSite, what: String, at: Pos<Meters>, nearest: Option<Pos<Meters>>| {
-                problems.push((
+        let mut asked: Vec<Asked> = Vec::new();
+        for (index, placed) in modules.iter().enumerate() {
+            let site =
+                |field: &str| IslandSite::Scene(scene.clone(), module_pointer(placed, field));
+            let (site, what, place, except) = match &placed.module {
+                AreaModule::Resident(resident) => (
+                    site("/at"),
+                    resident.npc.path(content).to_owned(),
+                    AskedPlace::At(resident.at),
+                    None,
+                ),
+                AreaModule::Spawner(spawner) => match spawner.within {
+                    Some(within) => (
+                        site(""),
+                        spawner.named(content),
+                        AskedPlace::Within(within),
+                        None,
+                    ),
+                    None => continue,
+                },
+                AreaModule::Object(object)
+                    if several
+                        && entrances
+                            .iter()
+                            .any(|(warp, _)| *warp == Some(index as u32)) =>
+                {
+                    (
+                        site(""),
+                        object.display_name(index as u32),
+                        AskedPlace::Within(object.shape.bounds()),
+                        Some(Some(index as u32)),
+                    )
+                }
+                _ => continue,
+            };
+            asked.push(Asked {
+                site,
+                what,
+                place,
+                except,
+            });
+        }
+        if spawn.area == id && several {
+            asked.push(Asked {
+                site: IslandSite::Spawn,
+                what: "the initial spawn".to_owned(),
+                place: AskedPlace::At(spawn.at),
+                except: Some(None),
+            });
+        }
+        let window = |at: Pos<Meters>| Rect::new(at, Size::zero()).inflate(reach, reach);
+        let reaching = |place: &AskedPlace| match *place {
+            AskedPlace::At(at) => window(at),
+            AskedPlace::Within(within) => within.inflate(reach, reach),
+        };
+        let walked = ground.inflate(-SEAM_SNAP, -SEAM_SNAP);
+        let size = area.ground_size();
+        for (tiles, members) in clusters(size, asked.iter().map(|asked| reaching(&asked.place))) {
+            let mut points: Vec<Pos<Meters>> = Vec::new();
+            let mut ranges: Vec<Rect<Meters>> = Vec::new();
+            for (_, bounds) in &entrances {
+                points.push(bounds.center());
+                ranges.push(*bounds);
+            }
+            let asking: Vec<usize> = members
+                .iter()
+                .map(|&member| match asked[member].place {
+                    AskedPlace::At(at) => {
+                        points.push(at);
+                        points.len() - 1
+                    }
+                    AskedPlace::Within(within) => {
+                        ranges.push(within);
+                        ranges.len() - 1
+                    }
+                })
+                .collect();
+            let islands = survey.islands(tiles, walked, &points, &ranges);
+            let entered: Vec<BTreeSet<u32>> = entrances
+                .iter()
+                .enumerate()
+                .map(|(entrance, (_, bounds))| {
+                    if bounds.is_empty() {
+                        islands.at_point(entrance).into_iter().collect()
+                    } else {
+                        islands.within_range(entrance).iter().copied().collect()
+                    }
+                })
+                .collect();
+            for (&member, &asking) in members.iter().zip(&asking) {
+                let Asked {
                     site,
+                    what,
+                    place,
+                    except,
+                } = &asked[member];
+                let found = match place {
+                    AskedPlace::At(at) => islands.at_point(asking).map(|island| (*at, island)),
+                    AskedPlace::Within(_) => islands.first_within(asking),
+                };
+                let Some((at, island)) = found else {
+                    continue;
+                };
+                let around = window(at);
+                let out = |island: u32| {
+                    islands.reaches_past(island, around)
+                        || entrances
+                            .iter()
+                            .zip(&entered)
+                            .filter(|((index, _), _)| Some(*index) != *except)
+                            .any(|(_, entered)| entered.contains(&island))
+                };
+                if out(island) {
+                    continue;
+                }
+                let nearest = survey.nearest_where(at, area.bodies.spacing(), |spot| {
+                    islands.island_at(&survey, spot).is_some_and(out)
+                });
+                problems.push((
+                    site.clone(),
                     ContentProblem::new(
                         "unreachable",
                         format!("{what} at {}", describe_point(at)),
@@ -2161,84 +2259,68 @@ pub fn check_islands(
                     .near(nearest.map(describe_point))
                     .at_spot(nearest),
                 ));
-            };
-        let first_ground = |bounds: Rect<Meters>| survey.ground_within(bounds).first().copied();
-        for (index, placed) in modules.iter().enumerate() {
-            let site =
-                |field: &str| IslandSite::Scene(scene.clone(), module_pointer(placed, field));
-            let (field, what, at, except) = match &placed.module {
-                AreaModule::Resident(resident) => (
-                    "/at",
-                    resident.npc.path(content).to_owned(),
-                    Some(resident.at),
-                    None,
-                ),
-                AreaModule::Spawner(spawner) => (
-                    "",
-                    spawner.named(content),
-                    spawner.within.and_then(first_ground),
-                    None,
-                ),
-                AreaModule::Object(object)
-                    if several
-                        && entrances
-                            .iter()
-                            .any(|(warp, _)| *warp == Some(index as u32)) =>
-                {
-                    (
-                        "",
-                        object.display_name(index as u32),
-                        first_ground(object.shape.bounds()),
-                        Some(Some(index as u32)),
-                    )
-                }
-                _ => continue,
-            };
-            let Some(at) = at else {
-                continue;
-            };
-            if let Some(nearest) = shut_in(at, except) {
-                report(site(field), what, at, nearest);
             }
-        }
-        if spawn.area == id
-            && several
-            && let Some(nearest) = shut_in(spawn.at, Some(None))
-        {
-            report(
-                IslandSite::Spawn,
-                "the initial spawn".to_owned(),
-                spawn.at,
-                nearest,
-            );
         }
     }
     problems
 }
 
-/// Whether `island` of `mesh`, laid over the ground `covered`, reaches the edge of that ground
-/// where more of the area's walkable `ground` lies past it.
-fn leads_out(mesh: &NavMesh, island: Island, covered: Rect<Meters>, ground: Rect<Meters>) -> bool {
-    let near = |a: f64, b: f64| (a - b).abs() <= SEAM_SNAP;
-    mesh.corners_by_island()
-        .filter(|(_, of)| *of == island)
-        .any(|(corner, _)| {
-            (near(corner.x, covered.min_x()) && covered.min_x() > ground.min_x() + SEAM_SNAP)
-                || (near(corner.x, covered.max_x()) && covered.max_x() < ground.max_x() - SEAM_SNAP)
-                || (near(corner.y, covered.min_y()) && covered.min_y() > ground.min_y() + SEAM_SNAP)
-                || (near(corner.y, covered.max_y()) && covered.max_y() < ground.max_y() - SEAM_SNAP)
-        })
+/// A place a check asks whether a walk leads out of: what it is, and where.
+struct Asked {
+    site: IslandSite,
+    what: String,
+    place: AskedPlace,
+    /// The entrance it is, which leads nowhere else from it.
+    except: Option<Option<u32>>,
 }
 
-/// The islands of `mesh` the entrance over `bounds` stands on: at its point, for one that is a
-/// point.
-fn entered(mesh: &NavMesh, bounds: Rect<Meters>) -> Vec<Island> {
-    if bounds.is_empty() {
-        return mesh.island(bounds.center()).into_iter().collect();
+/// Where a place a check asks about lies: at a point, or at the first ground within bounds.
+enum AskedPlace {
+    At(Pos<Meters>),
+    Within(Rect<Meters>),
+}
+
+/// The tiles of `size` that `windows` reach, gathered where windows reach the same tiles: each
+/// gathering's tiles, and the windows in it by their place among `windows`.
+fn clusters(
+    size: GroundSize,
+    windows: impl Iterator<Item = Rect<Meters>>,
+) -> Vec<(Vec<TileAt>, Vec<usize>)> {
+    let mut owner: HashMap<TileAt, usize> = HashMap::new();
+    let mut parent: Vec<usize> = Vec::new();
+    fn root(parent: &mut [usize], mut at: usize) -> usize {
+        while parent[at] != at {
+            parent[at] = parent[parent[at]];
+            at = parent[at];
+        }
+        at
     }
-    mesh.ground_within(bounds)
-        .into_iter()
-        .filter_map(|point| mesh.island(point))
+    let mut reaches: Vec<Vec<TileAt>> = Vec::new();
+    for (index, window) in windows.enumerate() {
+        parent.push(index);
+        let tiles: Vec<TileAt> = size.tiles_within(window).collect();
+        for &tile in &tiles {
+            match owner.get(&tile) {
+                Some(&other) => {
+                    let (a, b) = (root(&mut parent, other), root(&mut parent, index));
+                    parent[a] = b;
+                }
+                None => {
+                    owner.insert(tile, index);
+                }
+            }
+        }
+        reaches.push(tiles);
+    }
+    let mut gathered: BTreeMap<usize, (BTreeSet<TileAt>, Vec<usize>)> = BTreeMap::new();
+    for (index, tiles) in reaches.into_iter().enumerate() {
+        let gathering = gathered.entry(root(&mut parent, index)).or_default();
+        gathering.0.extend(tiles);
+        gathering.1.push(index);
+    }
+    gathered
+        .into_values()
+        .map(|(tiles, members)| (tiles.into_iter().collect(), members))
         .collect()
 }
 

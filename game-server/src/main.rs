@@ -97,7 +97,7 @@ fn main() {
     let served = ServedContent::new(
         engine::systems::registry(),
         &content,
-        &FilesystemFolder(config.content_dir.clone()),
+        Arc::new(FilesystemFolder(config.content_dir.clone())),
         version::build(),
         &settings.name,
     )
@@ -960,7 +960,7 @@ async fn session(State(http): State<Http>, headers: HeaderMap, body: String) -> 
     if request.build != version::build() {
         return (StatusCode::CONFLICT, "the server runs another build").into_response();
     }
-    if request.rows != http.served.manifest.rows.hash {
+    if request.content != http.served.manifest.index.hash {
         return (StatusCode::CONFLICT, "the server serves other content").into_response();
     }
 

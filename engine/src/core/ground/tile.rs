@@ -135,6 +135,17 @@ impl<T: Value> Tile<T> {
     }
 
     /// The tile's PNG: the file it came from while it is as it holds it, else encoded now.
+    /// The tile as a picture kept on this machine alone, made fast rather than small.
+    pub(super) fn kept_png(&self) -> Vec<u8> {
+        encode_png(
+            &T::encode(&self.values),
+            Self::SIDE,
+            Self::SIDE,
+            T::CHANNELS,
+            png::Compression::Fastest,
+        )
+    }
+
     pub(super) fn png(&self) -> Arc<[u8]> {
         match &self.encoded {
             Some(bytes) => bytes.clone(),

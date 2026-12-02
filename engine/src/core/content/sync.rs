@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::io::{self, Write};
+use std::io;
 use std::ops::Bound;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -10,7 +10,6 @@ use bevy_ecs::prelude::Resource;
 use futures_timer::Delay;
 use futures_util::future::BoxFuture;
 use futures_util::{StreamExt, stream};
-use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use super::asset::AssetKind;
@@ -37,21 +36,26 @@ pub struct Manifest {
     pub build: String,
     pub content_version: String,
     pub name: String,
-    pub rows: FileHash,
+    /// The top page of the content's index, which leads to every file it holds.
     pub index: FileHash,
 }
 
 impl Manifest {
     /// Whether both name the same content, whatever build serves it.
     pub fn same_content(&self, other: &Manifest) -> bool {
-        self.rows == other.rows && self.index == other.index
+        self.index == other.index
     }
 }
 
+/// A page of a content's index: the files of a run of paths, in their order, or the pages of a
+/// run of pages under it, in theirs. Where a page ends depends only on what it holds, never on
+/// where it starts, so a change to one file changes the pages above that file alone, however
+/// much the content holds: a client that already holds the rest downloads only those.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FileIndex {
-    pub files: Vec<IndexedFile>,
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
+pub enum IndexPage {
+    Files(Vec<IndexedFile>),
+    Pages(Vec<FileHash>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,52 +67,79 @@ pub struct IndexedFile {
     pub streamed: bool,
 }
 
+impl IndexedFile {
+    /// Whether the file is one of the content's rows, which a client reads before any media.
+    pub fn is_row(&self) -> bool {
+        AssetKind::of(&self.path).is_none()
+    }
+}
+
 /// Whether `content`, loaded out of `folder`, is the content `manifest` names, so that whoever
 /// holds it names every file by the id the manifest's server does.
 pub fn is_content_of(
     manifest: &Manifest,
     registry: &ContentRegistry,
     content: &Content,
-    folder: &dyn ContentFolder,
+    _folder: &dyn ContentFolder,
 ) -> io::Result<bool> {
-    let (bundle, index) = rows_and_index(registry, content, folder)?;
-    let index = serde_json::to_vec(&index)?;
-    Ok(manifest.rows == FileHash::of(&bundle) && manifest.index == FileHash::of(&index))
+    let (index, _) = index_pages(indexed(registry, content))?;
+    Ok(manifest.index == index)
 }
 
+/// The content a server serves: its index's pages, held in memory, and its files, read from its
+/// folder as they are asked for. A file that no longer holds what the index says, changed on disk
+/// since, is served as missing.
 pub struct ServedContent {
     pub manifest: Manifest,
-    files: HashMap<String, Arc<[u8]>>,
+    pages: Pages,
+    paths: HashMap<String, String>,
+    folder: Arc<dyn ContentFolder>,
 }
 
 impl ServedContent {
     pub fn new(
         registry: &ContentRegistry,
         content: &Content,
-        folder: &dyn ContentFolder,
+        folder: Arc<dyn ContentFolder>,
         build: &str,
         name: &str,
     ) -> io::Result<ServedContent> {
-        let (bundle, index) = rows_and_index(registry, content, folder)?;
-        let mut files: HashMap<String, Arc<[u8]>> = HashMap::new();
-        for file in &index.files {
-            files.insert(file.held.hash.clone(), Arc::from(folder.read(&file.path)?));
-        }
-        let index = serde_json::to_vec(&index)?;
+        let files = indexed(registry, content);
+        let paths = files
+            .iter()
+            .map(|file| (file.held.hash.clone(), file.path.clone()))
+            .collect();
+        let (index, pages) = index_pages(files)?;
         let manifest = Manifest {
             build: build.to_owned(),
             content_version: content.built::<super::ContentVersion>().0.clone(),
             name: name.to_owned(),
-            rows: FileHash::of(&bundle),
-            index: FileHash::of(&index),
+            index,
         };
-        files.insert(manifest.rows.hash.clone(), Arc::from(bundle));
-        files.insert(manifest.index.hash.clone(), Arc::from(index));
-        Ok(ServedContent { manifest, files })
+        Ok(ServedContent {
+            manifest,
+            pages,
+            paths,
+            folder,
+        })
+    }
+
+    /// The hash of every page of its index.
+    pub fn pages(&self) -> impl Iterator<Item = &str> {
+        self.pages.keys().map(String::as_str)
+    }
+
+    /// The path of the file it serves under `hash`.
+    pub fn path(&self, hash: &str) -> Option<&str> {
+        self.paths.get(hash).map(String::as_str)
     }
 
     pub fn file(&self, hash: &str) -> Option<Arc<[u8]>> {
-        self.files.get(hash).cloned()
+        if let Some(page) = self.pages.get(hash) {
+            return Some(page.clone());
+        }
+        let bytes = self.folder.read(self.paths.get(hash)?).ok()?;
+        (FileHash::of(&bytes).hash == hash).then(|| Arc::from(bytes))
     }
 }
 
@@ -225,7 +256,8 @@ pub enum SyncError {
 #[derive(Resource)]
 pub struct SyncedContent {
     pub manifest: Manifest,
-    pub index: FileIndex,
+    /// Every file of the content, by path, as its index holds them.
+    pub files: Vec<IndexedFile>,
     pub rows: Vec<(String, Arc<[u8]>)>,
     pub assets: SyncedAssets,
     pub memory_only: bool,
@@ -233,7 +265,8 @@ pub struct SyncedContent {
 
 /// The synced assets as they are read: from the store, by the hash the index files each under,
 /// held in memory those the store couldn't keep, and fetched from the server as they are first
-/// read those the server streams; or read from a content folder as it stands.
+/// read those the store lacks or holds spoilt, the streamed ones among them; or read from a
+/// content folder as it stands.
 #[derive(Clone, Default)]
 pub struct SyncedAssets {
     hashes: Arc<HashMap<String, String>>,
@@ -242,7 +275,6 @@ pub struct SyncedAssets {
     copies: Arc<HashMap<String, String>>,
     held: Arc<HashMap<String, Arc<[u8]>>>,
     reader: Option<ContentStore>,
-    streamed: Arc<HashSet<String>>,
     source: Option<Arc<dyn ContentSource>>,
     folder: Option<Arc<dyn ContentFolder>>,
 }
@@ -277,8 +309,8 @@ impl SyncedAssets {
             .map(String::as_str)
     }
 
-    /// The bytes of the asset at `path`: none where there is no such asset, or the store has lost
-    /// or spoilt it since the sync. A streamed asset the store lacks is fetched now and kept.
+    /// The bytes of the asset at `path`: none where there is no such asset. One the store lacks
+    /// or holds spoilt is fetched now and kept.
     pub fn read(&self, path: &str) -> Option<Arc<[u8]>> {
         if let Some(bytes) = self.held.get(path) {
             return Some(bytes.clone());
@@ -294,9 +326,6 @@ impl SyncedAssets {
             .filter(|bytes| FileHash::of(bytes).hash == *hash);
         if let Some(bytes) = stored {
             return Some(Arc::from(bytes));
-        }
-        if !self.streamed.contains(path) {
-            return None;
         }
         let source = self.source.as_ref()?;
         let bytes = block_on(source.get(&format!("{FILES}{hash}"))).ok()?;
@@ -323,7 +352,6 @@ impl SyncedContent {
             rows: self.rows.iter().cloned().collect(),
             assets: self.assets.clone(),
             checked: self
-                .index
                 .files
                 .iter()
                 .map(|file| (file.path.clone(), file.held.clone()))
@@ -333,14 +361,13 @@ impl SyncedContent {
 
     pub fn changed_assets(&self, before: &SyncedContent) -> Vec<String> {
         let old: HashMap<&str, &str> = before
-            .index
             .files
             .iter()
             .map(|file| (file.path.as_str(), file.held.hash.as_str()))
             .collect();
-        self.index
-            .files
+        self.files
             .iter()
+            .filter(|file| !file.is_row())
             .filter(|file| old.get(file.path.as_str()) != Some(&file.held.hash.as_str()))
             .map(|file| file.path.clone())
             .collect()
@@ -450,64 +477,73 @@ fn copies_of(files: &[IndexedFile]) -> HashMap<String, String> {
         .collect()
 }
 
-fn unpack_rows(bundle: &[u8]) -> io::Result<Vec<(String, Vec<u8>)>> {
-    use std::io::Read;
-    let decoder = flate2::read::GzDecoder::new(bundle);
-    let mut archive = tar::Archive::new(decoder);
-    let mut files = Vec::new();
-    for entry in archive.entries()? {
-        let mut entry = entry?;
-        let path = entry.path()?.to_string_lossy().into_owned();
-        let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes)?;
-        files.push((path, bytes));
-    }
-    Ok(files)
+/// Every file of `content`, by path, as its index holds it.
+fn indexed(registry: &ContentRegistry, content: &Content) -> Vec<IndexedFile> {
+    let mut files: Vec<IndexedFile> = content
+        .built::<FileHashes>()
+        .0
+        .iter()
+        .map(|(path, stamp)| IndexedFile {
+            path: path.clone(),
+            held: stamp.clone(),
+            streamed: registry.is_streamed(path),
+        })
+        .collect();
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    files
 }
 
-/// The rows of `content` as one bundle, and the index of its other files.
-fn rows_and_index(
-    registry: &ContentRegistry,
-    content: &Content,
-    folder: &dyn ContentFolder,
-) -> io::Result<(Vec<u8>, FileIndex)> {
-    let mut index = FileIndex { files: Vec::new() };
-    let mut rows: Vec<(String, Vec<u8>)> = Vec::new();
-    for (path, stamp) in &content.built::<FileHashes>().0 {
-        if AssetKind::of(path).is_some() {
-            index.files.push(IndexedFile {
-                path: path.clone(),
-                held: stamp.clone(),
-                streamed: registry.is_streamed(path),
-            });
-        } else {
-            rows.push((path.clone(), folder.read(path)?));
+/// The index of `files` as pages: the top page, and every page by its hash.
+fn index_pages(files: Vec<IndexedFile>) -> io::Result<(FileHash, Pages)> {
+    let mut pages = HashMap::new();
+    let mut keep = |page: IndexPage| -> io::Result<FileHash> {
+        let bytes = serde_json::to_vec(&page)?;
+        let hash = FileHash::of(&bytes);
+        pages.insert(hash.hash.clone(), Arc::from(bytes));
+        Ok(hash)
+    };
+    let mut level = runs(&files, |file| file.path.as_bytes())
+        .into_iter()
+        .map(|run| keep(IndexPage::Files(run.to_vec())))
+        .collect::<io::Result<Vec<FileHash>>>()?;
+    if level.is_empty() {
+        level.push(keep(IndexPage::Files(Vec::new()))?);
+    }
+    while level.len() > 1 {
+        level = runs(&level, |page| page.hash.as_bytes())
+            .into_iter()
+            .map(|run| keep(IndexPage::Pages(run.to_vec())))
+            .collect::<io::Result<Vec<FileHash>>>()?;
+    }
+    let top = level.pop().expect("an index has a page");
+    Ok((top, pages))
+}
+
+/// The runs `items` are split in: each ends after an item whose key hashes to one of a share of
+/// [`PAGE_ENDS`] of all hashes, or once it holds [`LONGEST_PAGE`].
+fn runs<T>(items: &[T], key: impl Fn(&T) -> &[u8]) -> Vec<&[T]> {
+    let mut runs = Vec::new();
+    let mut first = 0;
+    for (at, item) in items.iter().enumerate() {
+        let ends = blake3::hash(key(item)).as_bytes()[0] < PAGE_ENDS;
+        if ends || at + 1 - first >= LONGEST_PAGE {
+            runs.push(&items[first..=at]);
+            first = at + 1;
         }
     }
-    Ok((rows_bundle(&rows)?, index))
+    if first < items.len() {
+        runs.push(&items[first..]);
+    }
+    runs
 }
 
-fn rows_bundle(rows: &[(String, Vec<u8>)]) -> io::Result<Vec<u8>> {
-    let mut archive = tar::Builder::new(Vec::new());
-    for (path, bytes) in rows {
-        let mut header = tar::Header::new_ustar();
-        header.set_path(path)?;
-        header.set_size(bytes.len() as u64);
-        header.set_mode(0o644);
-        header.set_mtime(0);
-        header.set_uid(0);
-        header.set_gid(0);
-        header.set_cksum();
-        archive.append(&header, bytes.as_slice())?;
-    }
-    let tar = archive.into_inner()?;
-    let mut encoder = flate2::GzBuilder::new()
-        .mtime(0)
-        .operating_system(255)
-        .write(Vec::new(), flate2::Compression::default());
-    encoder.write_all(&tar)?;
-    encoder.finish()
-}
+/// The pages of an index, by their hashes.
+type Pages = HashMap<String, Arc<[u8]>>;
+
+/// How many of the 256 first bytes of a key's hash end a page: one key in 64.
+const PAGE_ENDS: u8 = 4;
+/// The most a page holds, so no run of keys that happen not to end one makes it long.
+const LONGEST_PAGE: usize = 512;
 
 struct Run<'a> {
     source: Arc<dyn ContentSource>,
@@ -542,76 +578,46 @@ impl Run<'_> {
             return Err(Attempt::OtherBuild(manifest.build));
         }
         let stored: HashSet<String> = self.store.list().into_iter().collect();
-        let (index, bundle) = future::try_zip(
-            self.obtain(&manifest.index.hash, &stored),
-            self.obtain(&manifest.rows.hash, &stored),
-        )
-        .await?;
-        let index: FileIndex = serde_json::from_slice(&index)
-            .map_err(|error| Attempt::Failed(format!("the file index did not parse: {error}")))?;
-        let rows: Vec<(String, Arc<[u8]>)> = unpack_rows(&bundle)
-            .map_err(|error| Attempt::Failed(format!("the rows bundle did not unpack: {error}")))?
-            .into_iter()
-            .map(|(path, bytes)| (path, Arc::from(bytes)))
-            .collect();
-        self.status.rows_arrived(Arc::new(MemoryFolder {
-            name: format!("the rows of {}", manifest.name),
-            files: rows.iter().cloned().collect(),
-        }));
+        let (files, pages) = self.index(&manifest.index, &stored).await?;
+        let updating = !stored.is_empty();
 
-        let (kept, mut missing): (Vec<IndexedFile>, Vec<IndexedFile>) = index
-            .files
+        let mut missing: Vec<IndexedFile> = files
             .iter()
-            .filter(|file| !file.streamed || stored.contains(&file.held.hash))
+            .filter(|file| !file.streamed && !stored.contains(&file.held.hash))
             .cloned()
-            .partition(|file| stored.contains(&file.held.hash));
-        self.status.update(|progress| {
-            progress.phase = SyncPhase::Reading;
-            progress.files_in_index = index.files.len();
-            progress.read = SyncTally::of(&kept);
-        });
-        let mut held: HashMap<String, Arc<[u8]>> = HashMap::new();
-        let spoilt: Vec<IndexedFile> = kept
-            .into_par_iter()
-            .filter(|file| {
-                let intact = self.read_verified(&file.held.hash).is_some();
-                if intact {
-                    self.status
-                        .update(|progress| progress.read.advance(file.held.size));
-                }
-                !intact && !file.streamed
-            })
             .collect();
-        missing.extend(spoilt);
-
+        missing.sort_by_key(|file| !file.is_row());
         self.status.update(|progress| {
-            progress.phase = SyncPhase::Downloading {
-                updating: !stored.is_empty(),
-            };
-            progress.rows_changed = !stored.is_empty() && !stored.contains(&manifest.rows.hash);
+            progress.phase = SyncPhase::Downloading { updating };
+            progress.files_in_index = files.len();
+            progress.rows_changed = updating && missing.first().is_some_and(IndexedFile::is_row);
             progress.fetched = SyncTally::of(&missing);
         });
-        let mut downloads = stream::iter(missing)
-            .map(|file| async move {
-                let (bytes, kept) = self.fetch_file(&file.held.hash).await?;
-                self.status
-                    .update(|progress| progress.fetched.advance(file.held.size));
-                Ok((file.path, bytes, kept)) as Fetched
-            })
-            .buffer_unordered(self.policy.at_once);
-        while let Some(fetched) = downloads.next().await {
-            let (path, bytes, kept) = fetched?;
+        let mut held: HashMap<String, Arc<[u8]>> = HashMap::new();
+        let rows_missing = missing.iter().filter(|file| file.is_row()).count();
+        let assets_missing = missing.split_off(rows_missing);
+        for (path, bytes, kept) in self.download(missing).await? {
             if !kept {
                 held.insert(path, bytes);
             }
         }
-        drop(downloads);
+        let rows = self.rows(&files, &mut held).await?;
+        self.status.rows_arrived(Arc::new(MemoryFolder {
+            name: format!("the rows of {}", manifest.name),
+            files: rows.iter().cloned().collect(),
+        }));
+        self.status
+            .update(|progress| progress.phase = SyncPhase::Downloading { updating });
+        for (path, bytes, kept) in self.download(assets_missing).await? {
+            if !kept {
+                held.insert(path, bytes);
+            }
+        }
 
-        let keep: HashSet<&str> = index
-            .files
+        let keep: HashSet<&str> = files
             .iter()
             .map(|file| file.held.hash.as_str())
-            .chain([manifest.index.hash.as_str(), manifest.rows.hash.as_str()])
+            .chain(pages.iter().map(String::as_str))
             .collect();
         for hash in &stored {
             if !keep.contains(hash.as_str()) {
@@ -620,34 +626,107 @@ impl Run<'_> {
         }
         self.status
             .update(|progress| progress.phase = SyncPhase::Done);
-        let hashes = index
-            .files
+        let hashes = files
             .iter()
-            .filter(|file| !held.contains_key(&file.path))
+            .filter(|file| !file.is_row() && !held.contains_key(&file.path))
             .map(|file| (file.path.clone(), file.held.hash.clone()))
             .collect();
-        let streamed = index
-            .files
-            .iter()
-            .filter(|file| file.streamed)
-            .map(|file| file.path.clone())
-            .collect();
-        let copies = copies_of(&index.files);
+        held.retain(|path, _| AssetKind::of(path).is_some());
+        let copies = copies_of(&files);
         Ok(SyncedContent {
             manifest,
-            index,
+            files,
             rows,
             assets: SyncedAssets {
                 hashes: Arc::new(hashes),
                 copies: Arc::new(copies),
                 held: Arc::new(held),
                 reader: Some(self.store.clone()),
-                streamed: Arc::new(streamed),
                 source: Some(self.source.clone()),
                 folder: None,
             },
             memory_only: self.memory_only(),
         })
+    }
+
+    /// Every file the index whose top page is `top` holds, in path order, and the hash of every
+    /// page of it: each page read from the store where it holds it, else fetched.
+    async fn index(
+        &self,
+        top: &FileHash,
+        stored: &HashSet<String>,
+    ) -> Result<(Vec<IndexedFile>, Vec<String>), Attempt> {
+        let (mut files, mut pages) = (Vec::new(), Vec::new());
+        let mut level = vec![top.hash.clone()];
+        while !level.is_empty() {
+            pages.extend(level.iter().cloned());
+            let read: Vec<Arc<[u8]>> = stream::iter(level.iter().cloned())
+                .map(|hash| async move { self.obtain(&hash, stored).await })
+                .buffered(self.policy.at_once)
+                .collect::<Vec<_>>()
+                .await
+                .into_iter()
+                .collect::<Result<_, _>>()?;
+            let mut below = Vec::new();
+            for bytes in read {
+                match serde_json::from_slice(&bytes).map_err(|error| {
+                    Attempt::Failed(format!("a page of the index did not parse: {error}"))
+                })? {
+                    IndexPage::Files(run) => files.extend(run),
+                    IndexPage::Pages(run) => below.extend(run.into_iter().map(|page| page.hash)),
+                }
+            }
+            level = below;
+        }
+        Ok((files, pages))
+    }
+
+    /// Fetches each of `files`, all at once as the policy lets it: each one's path, its bytes,
+    /// and whether the store kept them.
+    async fn download(
+        &self,
+        files: Vec<IndexedFile>,
+    ) -> Result<Vec<(String, Arc<[u8]>, bool)>, Attempt> {
+        stream::iter(files)
+            .map(|file| async move {
+                let (bytes, kept) = self.fetch_file(&file.held.hash).await?;
+                self.status
+                    .update(|progress| progress.fetched.advance(file.held.size));
+                Ok((file.path, bytes, kept)) as Fetched
+            })
+            .buffer_unordered(self.policy.at_once)
+            .collect::<Vec<Fetched>>()
+            .await
+            .into_iter()
+            .collect()
+    }
+
+    /// The rows among `files`, each from `held` where it was fetched and not kept, else read from
+    /// the store and fetched again where the store spoilt it.
+    async fn rows(
+        &self,
+        files: &[IndexedFile],
+        held: &mut HashMap<String, Arc<[u8]>>,
+    ) -> Result<Vec<(String, Arc<[u8]>)>, Attempt> {
+        let row_files: Vec<&IndexedFile> = files.iter().filter(|file| file.is_row()).collect();
+        self.status.update(|progress| {
+            progress.phase = SyncPhase::Reading;
+            progress.read = SyncTally::of(&row_files.iter().copied().cloned().collect::<Vec<_>>());
+        });
+        let mut rows = Vec::with_capacity(row_files.len());
+        for file in row_files {
+            let bytes = match held.remove(&file.path) {
+                Some(bytes) => bytes,
+                None => match self.read_verified(&file.held.hash) {
+                    Some(bytes) => bytes,
+                    None => self.fetch_file(&file.held.hash).await?.0,
+                },
+            };
+            self.status
+                .update(|progress| progress.read.advance(file.held.size));
+            rows.push((file.path.clone(), bytes));
+        }
+        Ok(rows)
     }
 
     fn memory_only(&self) -> bool {

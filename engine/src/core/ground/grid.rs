@@ -37,6 +37,9 @@ pub struct GroundGrid<T: Value> {
     /// The hash of the versions of the files under each tile over said tiles, none where an edit
     /// lies under it.
     versions: Arc<Mutex<HashMap<TileKey, Option<[u8; 32]>>>>,
+    /// The tiles over said tiles being worked out: each by the first reader to want it, the rest
+    /// waiting for it rather than working it out again.
+    working: Arc<Mutex<HashMap<TileKey, Arc<Mutex<()>>>>>,
 }
 
 impl<T: Value> Clone for GroundGrid<T> {
@@ -50,6 +53,7 @@ impl<T: Value> Clone for GroundGrid<T> {
             cache: self.cache.clone(),
             said: self.said.clone(),
             versions: self.versions.clone(),
+            working: self.working.clone(),
         }
     }
 }
@@ -202,6 +206,7 @@ impl<T: Value> GroundGrid<T> {
             cache: Cache::new(),
             said: Cache::new(),
             versions: Arc::new(Mutex::new(HashMap::new())),
+            working: Arc::default(),
         }
     }
 
@@ -573,6 +578,28 @@ impl<T: Value> GroundGrid<T> {
         if let Some(tile) = self.said.get(key) {
             return Ok(Some(tile));
         }
+        let turn = self
+            .working
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(key)
+            .or_default()
+            .clone();
+        let _turn = turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(tile) = self.said.get(key) {
+            return Ok(Some(tile));
+        }
+        let worked_out = self.work_out_said(key);
+        self.working
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&key);
+        worked_out
+    }
+
+    /// What [`GroundGrid::said_under`] says of the tile at `key`, over said tiles, worked out
+    /// anew: from the derived store where it holds it.
+    fn work_out_said(&self, key: TileKey) -> Result<Option<Arc<Tile<T>>>, ContentProblem> {
         let kept = self.versions_under(key).map(|versions| {
             DerivedKey::of(
                 std::any::type_name::<T>(),
@@ -616,7 +643,7 @@ impl<T: Value> GroundGrid<T> {
             }
         }
         if let (Some(store), Some(kept)) = (store, &kept) {
-            store.write(kept, &tile.png());
+            store.write(kept, &tile.kept_png());
         }
         let tile = Arc::new(tile);
         self.said.insert(key, tile.clone());

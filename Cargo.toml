@@ -63,7 +63,7 @@ axum = "0.8"
 envy = "0.4"
 metrics-process = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 strum = { version = "0.28" }
 strsim = "0.11"
 formatjs_icu_messageformat = "0.3"

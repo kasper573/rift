@@ -118,9 +118,8 @@ impl GroundSize {
     /// The tiles of `level` across and down.
     pub fn tiles_at(self, level: u8) -> (u32, u32) {
         let (columns, rows) = self.paint_pixels();
-        let along = |values: u32| {
-            (u64::from(values).div_ceil(u64::from(TILE_PIXELS) << level)).max(1) as u32
-        };
+        let shift = TILE_SHIFT + u32::from(level);
+        let along = |values: u32| ((u64::from(values) + (1 << shift) - 1) >> shift).max(1) as u32;
         (along(columns), along(rows))
     }
 
