@@ -278,7 +278,7 @@ impl EffectDef for Say {
             };
             let spoken: Vec<_> = values.iter().map(|value| value(world, cx)).collect();
             let within = within.as_ref().map_or(visibility::sight(world), |within| {
-                Meters(within(world, cx).as_num() as f32)
+                Meters(within(world, cx).as_num())
             });
             say(world, speaker, ScriptSpan::said(&spans, &spoken), within);
             EffectStep::Done

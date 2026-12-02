@@ -103,7 +103,7 @@ impl Haze {
             .iter()
             .map(|bank| bank.thick_at(at))
             .sum();
-        (thick > 0.0).then(|| Meters(SIGHT_LENGTHS / thick))
+        (thick > 0.0).then(|| Meters(f64::from(SIGHT_LENGTHS / thick)))
     }
 }
 

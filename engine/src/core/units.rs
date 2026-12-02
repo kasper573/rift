@@ -23,7 +23,11 @@ use crate::core::math::{Offset, Pos, Rect, Rng, Size};
     derive_more::SubAssign,
 )]
 #[schemars(transform = SchemaMark::Unit.with("m"))]
-pub struct Meters(pub f32);
+pub struct Meters(pub f64);
+
+impl crate::core::math::Unit for Meters {
+    type Scalar = f64;
+}
 
 /// An amount of memory.
 #[derive(
@@ -64,7 +68,7 @@ pub struct MetersPerSec(pub Meters);
 
 impl Meters {
     pub fn ratio(self, other: Meters) -> f32 {
-        self.0 / other.0
+        (self.0 / other.0) as f32
     }
 
     pub fn is_zero(&self) -> bool {
@@ -75,14 +79,14 @@ impl Meters {
 impl Mul<f32> for MetersPerSec {
     type Output = MetersPerSec;
     fn mul(self, factor: f32) -> MetersPerSec {
-        MetersPerSec(Meters(self.0.0 * factor))
+        MetersPerSec(Meters(self.0.0 * f64::from(factor)))
     }
 }
 
 impl Mul<Seconds> for MetersPerSec {
     type Output = Meters;
     fn mul(self, time: Seconds) -> Meters {
-        Meters(self.0.0 * time.0)
+        Meters(self.0.0 * f64::from(time.0))
     }
 }
 
@@ -95,12 +99,12 @@ pub trait GroundCell {
 
 impl GroundCell for CellPos {
     fn center(self) -> Pos<Meters> {
-        Pos::new(self.x as f32, self.y as f32)
+        Pos::new(f64::from(self.x), f64::from(self.y))
     }
 
     fn bounds(self) -> Rect<Meters> {
         Rect::new(
-            Pos::new(self.x as f32 - 0.5, self.y as f32 - 0.5),
+            Pos::new(f64::from(self.x) - 0.5, f64::from(self.y) - 0.5),
             Size::splat(1.0),
         )
     }
@@ -449,7 +453,7 @@ impl Degrees {
             Some(2) => Offset::new(-x, -y),
             Some(3) => Offset::new(y, -x),
             _ => {
-                let (sin, cos) = self.radians().0.sin_cos();
+                let (sin, cos) = f64::from(self.radians().0).sin_cos();
                 Offset::new(x * cos - y * sin, x * sin + y * cos)
             }
         }
@@ -461,11 +465,12 @@ impl Radians {
     pub const SOUTH: Radians = Radians(std::f32::consts::FRAC_PI_2);
 
     pub fn of(heading: Offset<Meters>) -> Radians {
-        Radians(heading.y.atan2(heading.x))
+        Radians(heading.y.atan2(heading.x) as f32)
     }
 
     pub fn heading(self) -> Offset<Meters> {
-        Offset::new(self.0.cos(), self.0.sin())
+        let turn = f64::from(self.0);
+        Offset::new(turn.cos(), turn.sin())
     }
 }
 
@@ -477,6 +482,10 @@ pub struct WorldPx(pub f32);
 )]
 #[schemars(transform = SchemaMark::Unit.with("px"))]
 pub struct WindowPx(pub f32);
+
+impl crate::core::math::Unit for WindowPx {
+    type Scalar = f32;
+}
 
 #[derive(
     JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, PartialOrd, Default,

@@ -12,16 +12,16 @@ use crate::core::units::Meters;
 /// Beyond the points beside it, measured by the two sweeps of an eight-way chamfer: at most 8.3%
 /// over the straight-line distance.
 pub fn shore_distances(
-    depths: &[f32],
+    depths: &[f64],
     columns: usize,
     spacing: Meters,
     reach: Meters,
     back: Meters,
 ) -> Vec<Meters> {
     let rows = depths.len().checked_div(columns).unwrap_or(0);
-    let costs = [spacing.0, spacing.0 * std::f32::consts::SQRT_2];
+    let costs = [spacing.0, spacing.0 * std::f64::consts::SQRT_2];
     let wet: Vec<bool> = depths.iter().map(|depth| *depth > 0.0).collect();
-    let mut distance: Vec<f32> = wet
+    let mut distance: Vec<f64> = wet
         .iter()
         .map(|&wet| if wet { reach.0 } else { back.0 })
         .collect();

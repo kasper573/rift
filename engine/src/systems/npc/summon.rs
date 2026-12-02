@@ -299,7 +299,7 @@ fn ring(
     index: u32,
     count: u32,
 ) -> Pos<Meters> {
-    let angle = std::f32::consts::TAU * index as f32 / count as f32;
+    let angle = std::f64::consts::TAU * f64::from(index) / f64::from(count);
     let spot = at + Offset::new(angle.cos() * spread.0, angle.sin() * spread.0);
     region.mesh().nearest(spot).unwrap_or(at)
 }

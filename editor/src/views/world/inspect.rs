@@ -537,7 +537,7 @@ fn inspect_cards(editor: &mut Editor, ui: &mut Ui, map: &OpenWorldMap, cards: &[
                 if NumberField::of([&mut x, &mut y]).unit("canvas").show(ui)
                     && let Some(moved) = next.cards.get_mut(&first)
                 {
-                    super::move_card(moved, egui::pos2(x, y));
+                    super::move_card(moved, egui::pos2(x as f32, y as f32));
                     label = Some(format!("Move {first_name} on the world map"));
                 }
             });

@@ -631,7 +631,9 @@ fn area_of(content: &Content, id: AreaId) -> ProbeArea {
             ProbeProp {
                 prop: placement.prop,
                 at: placement.at,
-                tall: Meters((top * placement.scale - placement.sunk.0).max(0.0)),
+                tall: Meters(
+                    (f64::from(top) * f64::from(placement.scale) - placement.sunk.0).max(0.0),
+                ),
                 fades: prop.fade,
                 translucent: prop
                     .materials

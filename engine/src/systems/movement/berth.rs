@@ -479,18 +479,18 @@ impl Candidate {
 fn around(origin: Pos<Meters>, reach: Meters, bodies: Bodies) -> impl Iterator<Item = Pos<Meters>> {
     let spacing = bodies.spacing().0;
     let rings = (reach.0 / spacing).floor() as usize;
-    let outer = (reach.0 - spacing * rings as f32 > RING_FUZZ).then_some(reach.0 - RING_FUZZ);
+    let outer = (reach.0 - spacing * rings as f64 > RING_FUZZ).then_some(reach.0 - RING_FUZZ);
     let radii = (1..=rings)
-        .map(move |ring| spacing * ring as f32)
+        .map(move |ring| spacing * ring as f64)
         .chain(outer);
     std::iter::once(origin).chain(radii.flat_map(move |radius| {
-        let count = ((std::f32::consts::TAU * radius / spacing).floor() as usize).max(1);
+        let count = ((std::f64::consts::TAU * radius / spacing).floor() as usize).max(1);
         (0..count).map(move |index| {
-            let angle = std::f32::consts::TAU * index as f32 / count as f32;
+            let angle = std::f64::consts::TAU * index as f64 / count as f64;
             origin + Offset::new(angle.cos() * radius, angle.sin() * radius)
         })
     }))
 }
 
 /// Keeps the outermost ring inside the reach despite rounding.
-const RING_FUZZ: f32 = 1e-3;
+const RING_FUZZ: f64 = 1e-3;

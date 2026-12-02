@@ -17,7 +17,7 @@ fn an_npcs_script_dresses_it_anew_and_fills_its_hands() {
         case: &'static str,
         nodes: Value,
         model: &'static str,
-        height: f32,
+        height: f64,
         hands: &'static [(HandIndex, &'static str)],
     }
     let cases = [

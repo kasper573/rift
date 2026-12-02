@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use bevy::ecs::system::SystemParam;
+use bevy::math::DVec2;
 use bevy::prelude::*;
 use kira::sound::PlaybackState;
 use kira::sound::static_sound::StaticSoundHandle;
@@ -185,8 +186,8 @@ impl PositionalAudio {
         let dx = offset.x.abs() / reach.width;
         let dy = offset.y.abs() / reach.height;
         PositionalAudio {
-            proximity: (1.0 - dx.max(dy)).clamp(0.0, 1.0),
-            pan: (offset.x / across.0).clamp(-1.0, 1.0),
+            proximity: (1.0 - dx.max(dy)).clamp(0.0, 1.0) as f32,
+            pan: (offset.x / across.0).clamp(-1.0, 1.0) as f32,
         }
     }
 
@@ -483,12 +484,12 @@ fn heard_at(
             hearing.wide,
         ),
         (SfxPlace::Afar { toward, loudness }, listener) => {
-            let offset = listener.map_or(Vec2::ZERO, |listener| {
-                Vec2::new(toward.x - listener.x, toward.y - listener.y)
+            let offset = listener.map_or(DVec2::ZERO, |listener| {
+                DVec2::new(toward.x - listener.x, toward.y - listener.y)
             });
             PositionalAudio {
                 proximity: loudness.clamp(0.0, 1.0),
-                pan: offset.normalize_or_zero().x,
+                pan: offset.normalize_or_zero().x as f32,
             }
         }
         (SfxPlace::World(_), None) => return None,

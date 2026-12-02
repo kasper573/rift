@@ -4,7 +4,7 @@
     "width": 16,
     "height": 12
   },
-  "height_range": {
+  "relief": {
     "lowest": -8.0,
     "highest": 16.0
   },

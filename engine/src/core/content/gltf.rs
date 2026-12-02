@@ -224,7 +224,7 @@ pub struct ModelTop {
 /// looks up, as a floor's does, or down, as a ceiling's does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FaceCrossing {
-    pub height: f32,
+    pub height: f64,
     pub looks_up: bool,
 }
 
@@ -274,7 +274,10 @@ impl ModelTop {
                     let [at_a, at_b, at_c] = triangle.corners.map(|corner| corner.y);
                     let height = at_a + (at_b - at_a) * toward_b + (at_c - at_a) * toward_c;
                     top.raise((column, row), height);
-                    faces[row * columns + column].push(FaceCrossing { height, looks_up });
+                    faces[row * columns + column].push(FaceCrossing {
+                        height: f64::from(height),
+                        looks_up,
+                    });
                 }
             }
         }
@@ -517,7 +520,7 @@ pub fn fit_skin(rig: &NodeTree, skin: &GltfInfo) -> Fit {
             (space * inverse_bind.inverse()).to_scale_rotation_translation();
         let (_, rest_turn, rest_at) = worlds[joint].to_scale_rotation_translation();
         let turn = Degrees(rest_turn.angle_between(bound_turn).to_degrees());
-        let shift = Meters(rest_at.distance(bound_at));
+        let shift = Meters(f64::from(rest_at.distance(bound_at)));
         if worst.as_ref().is_none_or(|(_, most)| turn > *most) {
             worst = Some((name.clone(), turn));
         }
@@ -1009,8 +1012,8 @@ pub fn footing(triangles: &[Triangle], tall: Meters) -> Vec<Vec<Pos<Meters>>> {
     let lowest = triangles
         .iter()
         .flat_map(|triangle| triangle.corners)
-        .map(|corner| corner.y)
-        .fold(f32::INFINITY, f32::min);
+        .map(|corner| f64::from(corner.y))
+        .fold(f64::INFINITY, f64::min);
     let top = lowest + tall.0;
     let mut corners: HashMap<[i64; 3], usize> = HashMap::new();
     let mut joined: Vec<usize> = Vec::new();
@@ -1019,8 +1022,8 @@ pub fn footing(triangles: &[Triangle], tall: Meters) -> Vec<Vec<Pos<Meters>>> {
         let mut points: Vec<Pos<Meters>> = Vec::new();
         let mut met: Option<usize> = None;
         for (index, corner) in triangle.corners.iter().enumerate() {
-            if corner.y <= top {
-                points.push(Pos::new(corner.x, corner.z));
+            if f64::from(corner.y) <= top {
+                points.push(Pos::new(f64::from(corner.x), f64::from(corner.z)));
                 let key = [corner.x, corner.y, corner.z].map(|axis| (axis * 1.0e4).round() as i64);
                 let next_id = joined.len();
                 let id = *corners.entry(key).or_insert(next_id);
@@ -1033,9 +1036,12 @@ pub fn footing(triangles: &[Triangle], tall: Meters) -> Vec<Vec<Pos<Meters>>> {
                 }
             }
             let next = triangle.corners[(index + 1) % 3];
-            if (corner.y <= top) != (next.y <= top) {
-                let crossing = corner.lerp(next, (top - corner.y) / (next.y - corner.y));
-                points.push(Pos::new(crossing.x, crossing.z));
+            if (f64::from(corner.y) <= top) != (f64::from(next.y) <= top) {
+                let share = (top - f64::from(corner.y)) / f64::from(next.y - corner.y);
+                points.push(Pos::new(
+                    f64::from(corner.x) + f64::from(next.x - corner.x) * share,
+                    f64::from(corner.z) + f64::from(next.z - corner.z) * share,
+                ));
             }
         }
         if let Some(met) = met {
@@ -1092,13 +1098,13 @@ fn apart(a: &[Pos<Meters>], b: &[Pos<Meters>]) -> bool {
             let (low, high) = of
                 .iter()
                 .map(side)
-                .fold((f32::MAX, f32::MIN), |(low, high), at| {
+                .fold((f64::MAX, f64::MIN), |(low, high), at| {
                     (low.min(at), high.max(at))
                 });
             let (other_low, other_high) = other
                 .iter()
                 .map(side)
-                .fold((f32::MAX, f32::MIN), |(low, high), at| {
+                .fold((f64::MAX, f64::MIN), |(low, high), at| {
                     (low.min(at), high.max(at))
                 });
             other_low >= high || other_high <= low
@@ -1211,7 +1217,7 @@ pub fn placeholder_body(
         .or((!tree.nodes.is_empty()).then_some(0));
     let mut animated = lifted.map(|index| joints[index]);
     let held = lifted.map_or(Vec3::ZERO, |index| tree.nodes[index].rest.translation)
-        + Vec3::Y * PLACEHOLDER_LIFT.0;
+        + Vec3::Y * PLACEHOLDER_LIFT.0 as f32;
     if triangles > 0 {
         let skinned = tree.nodes.iter().any(|node| node.parent.is_some());
         let mesh = push_mesh(&mut root, &mut bin, triangles, skinned, mapped);

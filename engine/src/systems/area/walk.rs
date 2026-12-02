@@ -10,7 +10,7 @@ use super::{Area, Obstacle};
 use crate::core::audio::playback::SfxId;
 use crate::core::content::Content;
 use crate::core::geometry::corners;
-use crate::core::ground::{TILE_SIDE, TileAt};
+use crate::core::ground::{GroundHeight, TILE_SIDE, TileAt, TileHold, WaterLevel};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::par;
 use crate::core::units::{CellPos, GridSize, GroundCell, MeterSize, Meters};
@@ -111,6 +111,43 @@ struct Held {
 struct HeldTile {
     layers: Arc<[TileLayer]>,
     holds: usize,
+    /// The tile's ground, kept in memory while the tile is held, so whatever stands on it reads
+    /// its ground exactly.
+    _ground: Option<GroundPins>,
+}
+
+/// One tile of an area's ground kept in memory: its heights, paint, water and water map.
+struct GroundPins {
+    _heights: TileHold<GroundHeight>,
+    _paint: TileHold<u8>,
+    _water: TileHold<WaterLevel>,
+    _water_map: TileHold<u8>,
+}
+
+impl GroundPins {
+    fn of(area: &Area, at: TileAt) -> Option<GroundPins> {
+        let pinned = (|| {
+            Ok::<
+                _,
+                (
+                    crate::core::ground::TileKey,
+                    crate::core::content::ContentProblem,
+                ),
+            >(GroundPins {
+                _heights: area.heights.hold([at.key()])?,
+                _paint: area.paint.hold([at.key()])?,
+                _water: area.water.hold([at.key()])?,
+                _water_map: area.water_map.hold([at.key()])?,
+            })
+        })();
+        match pinned {
+            Ok(pins) => Some(pins),
+            Err((key, problem)) => {
+                bevy::log::warn!("ground tile {} doesn't load: {problem}", key.name());
+                None
+            }
+        }
+    }
 }
 
 /// The meshes every area has: the ground and the air, each for everyone and for the wild.
@@ -144,12 +181,13 @@ pub(super) fn hold(
             .copied()
             .collect()
     };
-    let laid: BTreeMap<TileAt, Arc<[TileLayer]>> = par::beside(|| {
+    let laid: BTreeMap<TileAt, (Arc<[TileLayer]>, Option<GroundPins>)> = par::beside(|| {
         missing
             .into_par_iter()
-            .map(|at| (at, triangulate(area, at)))
+            .map(|at| (at, (triangulate(area, at), GroundPins::of(area, at))))
             .collect()
     });
+    let mut laid = laid;
     let mut changed = false;
     {
         let mut held = area.meshes.held.write().expect("the held lock");
@@ -157,11 +195,17 @@ pub(super) fn hold(
             match held.tiles.get_mut(at) {
                 Some(tile) => tile.holds += 1,
                 None => {
-                    let layers = laid
-                        .get(at)
-                        .cloned()
-                        .unwrap_or_else(|| triangulate(area, *at));
-                    held.tiles.insert(*at, HeldTile { layers, holds: 1 });
+                    let (layers, ground) = laid
+                        .remove(at)
+                        .unwrap_or_else(|| (triangulate(area, *at), GroundPins::of(area, *at)));
+                    held.tiles.insert(
+                        *at,
+                        HeldTile {
+                            layers,
+                            holds: 1,
+                            _ground: ground,
+                        },
+                    );
                     changed = true;
                 }
             }
@@ -218,10 +262,10 @@ pub(super) fn water(area: &Area, draught: Meters) -> Option<HeldMesh> {
     Some(meshes.meshes[KINDS + place].load())
 }
 
-/// An area's ground looked over a tile at a time, for a check of all of it, however wide: each
+/// An area's ground looked over a tile at a time, for a check of any of it, however wide: each
 /// question triangulates only the tiles it looks at, a few kept at hand for the next, and which
-/// ground connects to which across the whole area is worked out once, a tile at a time, keeping
-/// no more of each than its islands. The area's held ground is left as it is.
+/// ground connects to which across the stretch the questions span is worked out once, a tile at a
+/// time, keeping no more of each than its islands. The area's held ground is left as it is.
 pub struct Survey<'a> {
     area: &'a Area,
     at_hand: Mutex<VecDeque<(TileAt, Arc<SurveyedTile>)>>,
@@ -336,7 +380,13 @@ impl<'a> Survey<'a> {
         let lays_islands =
             questions.iter().any(SurveyQuestion::islands) && self.islands.get().is_none();
         let tiles: Vec<TileAt> = if lays_islands {
-            size.each_tile().collect()
+            let span = questions
+                .iter()
+                .map(SurveyQuestion::bounds)
+                .reduce(|a, b| a.union(&b))
+                .unwrap_or_default()
+                .inflate(TILE_SIDE.0, TILE_SIDE.0);
+            size.tiles_within(span).collect()
         } else {
             asked.keys().copied().collect()
         };
@@ -567,7 +617,7 @@ impl SurveyIslands {
     fn of(area: &Area) -> SurveyIslands {
         SurveyIslands::joining(
             area.ground_size()
-                .each_tile()
+                .tiles_within(area.size.bounds())
                 .collect::<Vec<_>>()
                 .into_par_iter()
                 .map(|at| (at, SurveyedTile::of(area, at, false, false).rims()))
@@ -620,10 +670,10 @@ impl SurveyIslands {
 /// corner of, by how far along the edge it lies.
 struct Rims {
     islands: u32,
-    north: Vec<(f32, u32)>,
-    south: Vec<(f32, u32)>,
-    west: Vec<(f32, u32)>,
-    east: Vec<(f32, u32)>,
+    north: Vec<(f64, u32)>,
+    south: Vec<(f64, u32)>,
+    west: Vec<(f64, u32)>,
+    east: Vec<(f64, u32)>,
 }
 
 impl Rims {
@@ -638,18 +688,19 @@ impl Rims {
         if rect.is_empty() {
             return rims;
         }
+        let meshed = |at: f64| f64::from(at as f32);
         for (corner, island) in mesh.corners_by_island() {
             let island = island.index() as u32;
-            if corner.y == rect.min_y() {
+            if corner.y == meshed(rect.min_y()) {
                 rims.north.push((corner.x, island));
             }
-            if corner.y == rect.max_y() {
+            if corner.y == meshed(rect.max_y()) {
                 rims.south.push((corner.x, island));
             }
-            if corner.x == rect.min_x() {
+            if corner.x == meshed(rect.min_x()) {
                 rims.west.push((corner.y, island));
             }
-            if corner.x == rect.max_x() {
+            if corner.x == meshed(rect.max_x()) {
                 rims.east.push((corner.y, island));
             }
         }
@@ -668,8 +719,8 @@ impl Rims {
 /// The islands on either side of a seam that meet there: those with a corner where the other
 /// side has one.
 fn meeting<'a>(
-    one: &'a [(f32, u32)],
-    other: &'a [(f32, u32)],
+    one: &'a [(f64, u32)],
+    other: &'a [(f64, u32)],
 ) -> impl Iterator<Item = (u32, u32)> + 'a {
     one.iter().flat_map(move |(along, island)| {
         let from = other.partition_point(|(at, _)| *at < along - SEAM_SNAP);
@@ -713,6 +764,24 @@ fn release(meshes: &Meshes, tiles: &BTreeSet<TileAt>) -> bool {
         }
     }
     held.changes += u64::from(released);
+    if released {
+        let near_held = |at: &TileAt| {
+            (at.column.saturating_sub(1)..=at.column + 1).any(|column| {
+                (at.row.saturating_sub(1)..=at.row + 1)
+                    .any(|row| held.tiles.contains_key(&TileAt { column, row }))
+            })
+        };
+        meshes
+            .patches
+            .write()
+            .expect("the patches lock")
+            .retain(|at, _| near_held(at));
+        meshes
+            .shallows
+            .write()
+            .expect("the shallows lock")
+            .retain(|(at, _), _| near_held(at));
+    }
     released
 }
 
@@ -856,10 +925,10 @@ fn shallow(area: &Area, at: TileAt, draught: usize) -> Arc<[Rect<Meters>]> {
         return patches.clone();
     }
     if let Err(problem) = area.heights.load(at) {
-        bevy::log::warn!("ground tile {} doesn't load: {problem}", at.key());
+        bevy::log::warn!("ground tile {} doesn't load: {problem}", at.key().name());
     }
     if let Err(problem) = area.water.load(at) {
-        bevy::log::warn!("water tile {} doesn't load: {problem}", at.key());
+        bevy::log::warn!("water tile {} doesn't load: {problem}", at.key().name());
     }
     let grid = area.size.grid();
     let side = TILE_SIDE.0 as u32;
@@ -943,14 +1012,14 @@ fn blocked(area: &Area, at: TileAt) -> Arc<[Rect<Meters>]> {
     let tile = at.rect(size);
     for near in size.tiles_within(Rect::new(tile.origin, tile.size + Size::new(1.0, 1.0))) {
         if let Err(problem) = area.heights.load(near) {
-            bevy::log::warn!("ground tile {} doesn't load: {problem}", near.key());
+            bevy::log::warn!("ground tile {} doesn't load: {problem}", near.key().name());
         }
         if let Err(problem) = area.water.load(near) {
-            bevy::log::warn!("water tile {} doesn't load: {problem}", near.key());
+            bevy::log::warn!("water tile {} doesn't load: {problem}", near.key().name());
         }
     }
     if let Err(problem) = area.paint.load(at) {
-        bevy::log::warn!("paint tile {} doesn't load: {problem}", at.key());
+        bevy::log::warn!("paint tile {} doesn't load: {problem}", at.key().name());
     }
     let grid = area.size.grid();
     let side = TILE_SIDE.0 as u32;

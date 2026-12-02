@@ -172,7 +172,7 @@ pub(super) fn covered(
         .reduce(|a, b| a.union(&b))
 }
 
-pub(crate) fn shift_tree(node: &mut SceneNode, dx: f32, dy: f32) {
+pub(crate) fn shift_tree(node: &mut SceneNode, dx: f64, dy: f64) {
     match node {
         SceneNode::Folder(folder) => {
             for child in &mut folder.children {

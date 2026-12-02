@@ -48,8 +48,8 @@ pub fn interest() -> ReplicationInterest {
 /// Where toward the edge of its character's sight a client starts to fade what stands there, and
 /// where it has faded it whole, as shares of the sight: a little short of the edge, past which
 /// the server tells it of the thing no more.
-const FADES_FROM: f32 = 0.8;
-const FADED_BY: f32 = 0.95;
+const FADES_FROM: f64 = 0.8;
+const FADED_BY: f64 = 0.95;
 
 /// Fades what a client's character sees at the edge of its sight, so a thing coming into sight
 /// or leaving it thins in or out, with all it sheds, rather than appearing or vanishing at once.
@@ -70,8 +70,8 @@ impl Plugin for SightEdgePlugin {
 /// How much of a thing `away` from a character that sees `sight` far shows.
 fn shown_at(away: Meters, sight: Meters) -> f32 {
     let (from, by) = (sight.0 * FADES_FROM, sight.0 * FADED_BY);
-    let faded = ((away.0 - from) / (by - from).max(f32::EPSILON)).clamp(0.0, 1.0);
-    1.0 - faded * faded * (3.0 - 2.0 * faded)
+    let faded = ((away.0 - from) / (by - from).max(f64::EPSILON)).clamp(0.0, 1.0);
+    (1.0 - faded * faded * (3.0 - 2.0 * faded)) as f32
 }
 
 /// Since when a thing has been coming into the world a client is shown, or going out of it:

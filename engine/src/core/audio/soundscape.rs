@@ -348,7 +348,7 @@ fn wanted_layers(soundscape: &Soundscape, at: Pos<Meters>, hearing: &Hearing) ->
     wanted
 }
 
-fn unit_circle(bounds: Rect<Meters>, at: Pos<Meters>) -> euclid::Vector2D<f32, Meters> {
+fn unit_circle(bounds: Rect<Meters>, at: Pos<Meters>) -> euclid::Vector2D<f64, Meters> {
     (at - bounds.center()).component_div(bounds.size.to_vector() / 2.0)
 }
 

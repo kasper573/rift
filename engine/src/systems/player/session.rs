@@ -96,7 +96,7 @@ fn record_welcome(
             .hear(time::real_uptime(&time), &mut clock, &mut day);
         weather.0 = welcome.weather;
         if let Some(clouds) = clouds.as_mut() {
-            **clouds = CloudDrift::told(welcome.clouds.to_array().into());
+            **clouds = CloudDrift::told(welcome.clouds.to_array().map(|axis| axis as f32).into());
         }
     }
 }

@@ -234,8 +234,13 @@ pub fn target_at(
         .into_iter()
         .filter_map(|(entity, at, capsule)| {
             let foot = world_point(at, foot_height(world, entity, at));
-            capsule_hit(pointed.ray, foot, capsule.radius.0, capsule.height.0)
-                .map(|along| (entity, along))
+            capsule_hit(
+                pointed.ray,
+                foot,
+                capsule.radius.0 as f32,
+                capsule.height.0 as f32,
+            )
+            .map(|along| (entity, along))
         })
         .collect();
     if let Some(ground) = pointed.ground {

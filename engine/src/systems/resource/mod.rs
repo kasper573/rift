@@ -771,7 +771,7 @@ impl QueryDef for Resources {
         let within = cx.expr(&self.within, ValueType::Number)?;
         let from = cx.opt_expr(self.from.as_deref(), ValueType::Point)?;
         Ok(Box::new(move |world, cx| {
-            let within = Meters(within(world, cx).as_num() as f32);
+            let within = Meters(within(world, cx).as_num());
             let from = match &from {
                 Some(from) => from(world, cx).as_point(),
                 None => cx.owner.and_then(|owner| position(world, owner)),

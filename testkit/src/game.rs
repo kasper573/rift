@@ -8,10 +8,11 @@ use engine::core::babble::BABBLE_LETTERS;
 use engine::core::babble::{Semitones, Speech, SpeechGaps, VoiceShift};
 use engine::core::content::{
     CONFIG_FILE, Content, ContentFile, ContentId, ContentRegistry, FileShape, LoadReport,
-    MemoryFolder, SETTINGS_FILE, content_path, name_of, table_of, version,
+    MemoryFolder, PartSpec, SETTINGS_FILE, content_path, name_of, table_of, version,
 };
 use engine::core::ground::{
-    GroundSize, HeightRange, Heightfield, MIN_SIDE, PaintMap, SAMPLES_PER_METER, WaterSurface,
+    GroundGrid, GroundSize, GroundValue, Heightfield, MIN_SIDE, PaintMap, Relief,
+    SAMPLES_PER_METER, WaterSurface,
 };
 use engine::core::math::Rgb;
 use engine::core::math::Rgba;
@@ -76,10 +77,11 @@ pub const APEX: Millis = Millis(100.0);
 pub const WALK_PACE: MetersPerSec = MetersPerSec(Meters(1.0));
 pub const RUN_PACE: MetersPerSec = MetersPerSec(Meters(3.0));
 
-/// The heights every declared area's ground spans.
-pub const HEIGHTS: HeightRange = HeightRange {
+/// The relief of every declared area's ground: the heights it spans, made smooth.
+pub const HEIGHTS: Relief = Relief {
     lowest: Meters(-8.0),
     highest: Meters(16.0),
+    detail: 0,
 };
 
 /// The skeleton every declared model wears unless the test names another.
@@ -234,7 +236,7 @@ impl Game {
 
     /// A playable character (its class, the preset it starts in, and the player file) and settings
     /// that start every new character at `x`, `y` in `area`.
-    pub fn hero(self, area: &str, x: f32, y: f32) -> Game {
+    pub fn hero(self, area: &str, x: f64, y: f64) -> Game {
         self.model_of_radius("hero", 0.35, 2.0, json!([]))
             .row(
                 "model_preset",
@@ -856,7 +858,7 @@ impl Game {
             json!({
                 "name": name,
                 "size": { "width": size.width, "height": size.height },
-                "height_range": HEIGHTS,
+                "relief": HEIGHTS,
                 "max_slope": 38.0,
                 "terrains": [path("terrain", TURF), path("terrain", ROCK)],
                 "lighting": {
@@ -879,45 +881,13 @@ impl Game {
             );
             u8::from(blocked(x, y))
         });
-        let game = size
-            .each_tile()
-            .filter_map(|at| Some((at, paint.encode_tile(at)?)))
-            .fold(game, |game, (at, bytes)| {
-                game.part(
-                    "area",
-                    name,
-                    &area::PAINT.named(&at.key(), "png"),
-                    bytes.to_vec(),
-                )
-            });
-        match paint.encode_overview() {
-            Some(bytes) => game.part("area", name, &area::PAINT_OVERVIEW.named("", "png"), bytes),
-            None => game,
-        }
+        game.tiles(name, area::PAINT, &paint)
     }
 
     /// Raises the ground of the area `area` to `heights`, which span the heights every declared
     /// area's ground does.
     pub fn ground(self, area: &str, heights: &Heightfield) -> Game {
-        let game = heights
-            .size()
-            .each_tile()
-            .filter_map(|at| Some((at, heights.encode_tile(at)?)))
-            .fold(self, |game, (at, bytes)| {
-                game.part(
-                    "area",
-                    area,
-                    &area::HEIGHT.named(&at.key(), "png"),
-                    bytes.to_vec(),
-                )
-            });
-        let overview = heights.encode_overview().expect("ground that isn't flat");
-        game.part(
-            "area",
-            area,
-            &area::HEIGHT_OVERVIEW.named("", "png"),
-            overview,
-        )
+        self.tiles(area, area::HEIGHT, heights)
     }
 
     /// Lays `water` on the area `area`, as the one water the area names: the pond.
@@ -925,25 +895,23 @@ impl Game {
         let game = self.pond().edit("area", area, |row| {
             row["waters"] = json!([path("water", POND)]);
         });
-        let game = water
-            .size()
-            .each_tile()
-            .filter_map(|at| Some((at, water.encode_tile(at)?)))
-            .fold(game, |game, (at, bytes)| {
+        game.tiles(area, area::WATER, water)
+    }
+
+    /// Writes every tile `grid` says anything of into the area `area`'s bundle, as the part of
+    /// `spec` named after it.
+    pub fn tiles<T: GroundValue>(self, area: &str, spec: PartSpec, grid: &GroundGrid<T>) -> Game {
+        grid.sources()
+            .into_iter()
+            .filter_map(|key| Some((key, grid.encode_tile(key)?)))
+            .fold(self, |game, (key, bytes)| {
                 game.part(
                     "area",
                     area,
-                    &area::WATER.named(&at.key(), "png"),
+                    &spec.named(&key.name(), "png"),
                     bytes.to_vec(),
                 )
-            });
-        let overview = water.encode_overview().expect("water to lie somewhere");
-        game.part(
-            "area",
-            area,
-            &area::WATER_OVERVIEW.named("", "png"),
-            overview,
-        )
+            })
     }
 
     /// The pond: a water drawn by a shader that draws nothing, which sounds like nothing else to

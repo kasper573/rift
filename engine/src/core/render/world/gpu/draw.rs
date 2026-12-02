@@ -73,13 +73,13 @@ use bevy::render::view::{ExtractedView, RetainedViewEntity};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::{Shader, ShaderDefVal};
 
-use super::atlas::{
-    AtlasLayout, AtlasTexture, CANOPY_EXTENT_MAX, GpuTerrainAtlas, SURFACE_FALL_MOST, TerrainAtlas,
-};
+use super::atlas::{AtlasTexture, GpuTerrainAtlas, SURFACE_FALL_MOST, SlotRead, TerrainAtlas};
+use super::canopy::CANOPY_EXTENT_MAX;
 use super::cull;
 use crate::core::ground::{
-    OVERVIEW_STRIDE, PaintMap, PaintNames, SAMPLES_PER_METER, TILE_PIXELS, TileAt, TileVersion,
+    GroundSize, PaintNames, SAMPLES_PER_METER, TILE_PIXELS, TileKey, TileVersion,
 };
+use crate::core::math::Pos;
 use crate::core::render::video::{VideoPreferences, WaterMirrors};
 use crate::core::render::world::RenderProgress;
 use crate::core::render::world::lod::{GRAIN_PIXELS, horizon_band};
@@ -96,7 +96,7 @@ pub const PATCH_CELLS: u32 = 128;
 #[derive(Component, Clone)]
 #[require(TerrainAtlas, SheetPatches)]
 pub struct GroundDraw {
-    pub patches: Arc<[GroundPatch]>,
+    pub patches: Arc<[DrawnPatch]>,
     pub paint: GroundPaint,
     pub sheets: Arc<[GroundSheet]>,
 }
@@ -151,39 +151,102 @@ pub struct GroundPaint {
     pub reflectance: f32,
 }
 
-/// A square of the ground laid over its height samples from `first`, a point of the shared grid
-/// every `stride` samples, meeting its coarser neighbours across each edge on their own points.
-#[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// A square of one level of the ground laid over its samples from `first`, a point of the shared
+/// grid a sample, meeting its coarser neighbours across each edge on their own points, as the
+/// shaders read it.
+#[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
 pub struct GroundPatch {
-    first: UVec2,
-    stride: u32,
+    origin: Vec2,
+    spacing: f32,
     edges: u32,
+    first: UVec2,
+    last: UVec2,
+    slot: u32,
+    shift: u32,
+    slot_first: UVec2,
+    base: f32,
+    step: f32,
 }
 
-impl GroundPatch {
-    /// The patch from sample `first`, `stride` samples between its points, beside patches whose
-    /// strides are at least `beside` across its west, north, east and south edges.
-    pub fn new(first: (u32, u32), stride: u32, beside: [u32; 4]) -> GroundPatch {
+/// A patch of the ground as it is drawn: what the shaders read of it, the tile of its own level
+/// it lies on, and the heights it spans, low and high, in metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrawnPatch {
+    pub patch: GroundPatch,
+    pub tile: TileKey,
+    pub heights: (f32, f32),
+}
+
+impl DrawnPatch {
+    /// The finest sample the patch begins at, each way.
+    pub fn first(&self) -> (u32, u32) {
+        let level = self.tile.level;
+        (self.patch.first.x << level, self.patch.first.y << level)
+    }
+
+    /// Every how many of the finest samples the patch draws a point.
+    pub fn stride(&self) -> u32 {
+        1 << self.tile.level
+    }
+
+    /// The patch of `level` from its sample `first`, beside patches of levels at least `beside`
+    /// across its west, north, east and south edges, over a ground of `size`, reading `read`,
+    /// placed from `origin` and spanning `heights`.
+    pub fn new(
+        level: u8,
+        first: (u32, u32),
+        beside: [u8; 4],
+        size: GroundSize,
+        read: SlotRead,
+        origin: Pos<Meters>,
+        heights: (f32, f32),
+    ) -> DrawnPatch {
         let edges = beside
             .iter()
             .enumerate()
-            .map(|(edge, &across)| across.max(stride).trailing_zeros() << (edge * 8))
+            .map(|(edge, &across)| u32::from(across.max(level) - level) << (edge * 8))
             .fold(0, |edges, edge| edges | edge);
-        GroundPatch {
-            first: UVec2::new(first.0, first.1),
-            stride,
-            edges,
+        let spacing = TileKey::spacing(level);
+        let at = Pos::<Meters>::new(
+            GROUND_ORIGIN.x + f64::from(first.0) * spacing.0,
+            GROUND_ORIGIN.y + f64::from(first.1) * spacing.0,
+        );
+        let (columns, rows) = size.paint_pixels();
+        let last = |values: u32| u64::from(values).div_ceil(1 << level) as u32;
+        let shift = read.tile.level - level;
+        DrawnPatch {
+            patch: GroundPatch {
+                origin: Vec2::new((at.x - origin.x) as f32, (at.y - origin.y) as f32),
+                spacing: spacing.0 as f32,
+                edges,
+                first: UVec2::new(first.0, first.1),
+                last: UVec2::new(last(columns), last(rows)),
+                slot: read.slot,
+                shift: u32::from(shift),
+                slot_first: UVec2::new(read.tile.column, read.tile.row) * TILE_PIXELS,
+                base: read.base,
+                step: read.step,
+            },
+            tile: TileKey {
+                level,
+                column: first.0 / TILE_PIXELS,
+                row: first.1 / TILE_PIXELS,
+            },
+            heights,
         }
     }
 
-    /// The sample the patch is laid from.
-    pub fn first(&self) -> (u32, u32) {
-        (self.first.x, self.first.y)
-    }
-
-    /// The samples between the patch's points.
-    pub fn stride(&self) -> u32 {
-        self.stride
+    /// The ground the patch spans, from the view's origin.
+    fn bounds(&self) -> Aabb {
+        let patch = &self.patch;
+        let span = (patch.last.min(patch.first + UVec2::splat(PATCH_CELLS)) - patch.first)
+            .as_vec2()
+            * patch.spacing;
+        let (low, high) = (patch.origin, patch.origin + span);
+        Aabb::from_min_max(
+            Vec3::new(low.x, self.heights.0, low.y),
+            Vec3::new(high.x, self.heights.1, high.y),
+        )
     }
 }
 
@@ -273,7 +336,7 @@ impl Plugin for GroundDrawPlugin {
 /// patches each sheet is drawn over, by their place among `patches`.
 #[derive(Component, Clone)]
 pub struct ExtractedGround {
-    patches: Arc<[GroundPatch]>,
+    patches: Arc<[DrawnPatch]>,
     paint: GroundPaint,
     layers: RenderLayers,
     sheets: Arc<[GroundSheet]>,
@@ -325,9 +388,9 @@ impl ExtractComponent<RenderApp> for GroundDraw {
 /// read at their versions.
 #[derive(Component)]
 pub struct SheetPatches {
-    over: Arc<[GroundPatch]>,
+    over: Arc<[DrawnPatch]>,
     lists: Arc<[Vec<u32>]>,
-    tiles: HashMap<TileAt, ([TileVersion; 3], PaintNames, PaintNames)>,
+    tiles: HashMap<TileKey, ([TileVersion; 3], PaintNames, PaintNames)>,
 }
 
 impl Default for SheetPatches {
@@ -341,10 +404,11 @@ impl Default for SheetPatches {
 }
 
 /// Finds the patches each of a terrain's sheets is drawn over: those over a tile its terrain
-/// paints, or its water lies on, as the tile's maps are read now: from the tile where it has
-/// loaded, else from the overview, which names nothing the tile doesn't. A tile that keeps no
-/// water has none of the waters on it, whatever the water map says there. Found again whenever
-/// the patches or the maps under them change.
+/// paints, or its water lies on, as the tile's maps are read now: from the tile where it is in
+/// memory, else from the finest tile above it that is, which names nothing the tile doesn't but
+/// now and then the index beside one. Ground where no water lies anywhere has none of the waters
+/// on it, whatever the water map says there. Found again whenever the patches or the maps under
+/// them change.
 fn find_sheet_patches(mut grounds: Query<(&GroundDraw, &TerrainAtlas, &mut SheetPatches)>) {
     for (draw, atlas, mut found) in &mut grounds {
         let (Some(paint), Some((surface, waters))) = (atlas.paint(), atlas.water()) else {
@@ -353,56 +417,42 @@ fn find_sheet_patches(mut grounds: Query<(&GroundDraw, &TerrainAtlas, &mut Sheet
         let found = found.bypass_change_detection();
         let mut changed =
             !Arc::ptr_eq(&found.over, &draw.patches) || found.lists.len() != draw.sheets.len();
-        let tiles: Vec<(u32, u32, u32, u32)> = draw
-            .patches
-            .iter()
-            .map(|patch| tiles_under(patch, paint))
-            .collect();
-        for &(first_column, first_row, past_column, past_row) in &tiles {
-            for row in first_row..past_row {
-                for column in first_column..past_column {
-                    let tile = TileAt { column, row };
-                    let versions = [
-                        paint.version(tile),
-                        surface.version(tile),
-                        waters.version(tile),
-                    ];
-                    if found
-                        .tiles
-                        .get(&tile)
-                        .is_some_and(|(held, _, _)| *held == versions)
-                    {
-                        continue;
-                    }
-                    let lying = if surface.is_blank_at(tile) {
-                        PaintNames::default()
-                    } else {
-                        waters.names_on(tile)
-                    };
-                    found
-                        .tiles
-                        .insert(tile, (versions, paint.names_on(tile), lying));
-                    changed = true;
-                }
+        for patch in draw.patches.iter() {
+            let tile = patch.tile;
+            let versions = [
+                paint.version_of(tile),
+                surface.version_of(tile),
+                waters.version_of(tile),
+            ];
+            if found
+                .tiles
+                .get(&tile)
+                .is_some_and(|(held, _, _)| *held == versions)
+            {
+                continue;
             }
+            let lying = if surface.is_dry() {
+                PaintNames::default()
+            } else {
+                waters.names_on_key(tile)
+            };
+            found
+                .tiles
+                .insert(tile, (versions, paint.names_on_key(tile), lying));
+            changed = true;
         }
         if !changed {
             continue;
         }
-        let under: Vec<(PaintNames, PaintNames)> = tiles
+        let under: Vec<(PaintNames, PaintNames)> = draw
+            .patches
             .iter()
-            .map(|&(first_column, first_row, past_column, past_row)| {
-                (first_row..past_row)
-                    .flat_map(|row| {
-                        (first_column..past_column).map(move |column| TileAt { column, row })
-                    })
-                    .filter_map(|tile| found.tiles.get(&tile))
-                    .fold(
-                        (PaintNames::default(), PaintNames::default()),
-                        |(terrains, waters), (_, painted, lying)| {
-                            (terrains.with(*painted), waters.with(*lying))
-                        },
-                    )
+            .map(|patch| {
+                found
+                    .tiles
+                    .get(&patch.tile)
+                    .map(|(_, painted, lying)| (*painted, *lying))
+                    .unwrap_or_default()
             })
             .collect();
         found.lists = draw
@@ -421,28 +471,10 @@ fn find_sheet_patches(mut grounds: Query<(&GroundDraw, &TerrainAtlas, &mut Sheet
             })
             .collect();
         found.over = draw.patches.clone();
+        found
+            .tiles
+            .retain(|tile, _| draw.patches.iter().any(|patch| patch.tile == *tile));
     }
-}
-
-/// The tiles of paint a sheet over `patch` reads, from the first column and row of them to the
-/// ones past the last: the pixels round each of its points.
-fn tiles_under(patch: &GroundPatch, paint: &PaintMap) -> (u32, u32, u32, u32) {
-    let (columns, rows) = paint.pixels();
-    let span = PATCH_CELLS * patch.stride;
-    let tile = |pixel: u32, pixels: u32| pixel.min(pixels.saturating_sub(1)) / TILE_PIXELS;
-    let (first, last) = (
-        (
-            patch.first.x.saturating_sub(1),
-            patch.first.y.saturating_sub(1),
-        ),
-        (patch.first.x + span, patch.first.y + span),
-    );
-    (
-        tile(first.0, columns),
-        tile(first.1, rows),
-        tile(last.0, columns) + 1,
-        tile(last.1, rows) + 1,
-    )
 }
 
 /// Lights the ground in the main pass, with the view's lights, shadows, ambient occlusion and fog.
@@ -478,23 +510,11 @@ const PAINT_GROUP: usize = 3;
 /// The points of the grid along each side of a patch.
 const GRID_POINTS: u32 = PATCH_CELLS + 1;
 
-/// The ground the atlas holds, as the shaders read it.
+/// What every patch of a terrain shares, as the shaders read it.
 #[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
 struct TerrainGround {
-    origin: Vec2,
-    samples: UVec2,
-    tiles: UVec2,
-    tile_pixels: u32,
-    samples_per_metre: u32,
-    overview: UVec2,
-    paint_overview: UVec2,
-    overview_span: u32,
     grid_cells: u32,
-    level_step: f32,
-    ground_level: f32,
-    /// The ground a canopy texel spans each way, in metres, and the widest a canopy's props are
-    /// told to be.
-    canopy_texel: f32,
+    /// The widest a canopy's props are told to be.
     canopy_extent_max: f32,
     /// How many pixels across a prop must span for the view to draw it rather than thin it away.
     grain_pixels: f32,
@@ -509,28 +529,16 @@ struct TerrainGround {
 }
 
 impl TerrainGround {
-    fn of(layout: AtlasLayout, horizon: Option<Meters>) -> TerrainGround {
+    fn of(horizon: Option<Meters>) -> TerrainGround {
         let (horizon_start, horizon) = horizon_band(horizon);
-        let (columns, rows) = layout.size.samples();
         TerrainGround {
-            origin: Vec2::new(GROUND_ORIGIN.x, GROUND_ORIGIN.y),
-            samples: UVec2::new(columns, rows),
-            tiles: UVec2::new(layout.tiles.0, layout.tiles.1),
-            tile_pixels: TILE_PIXELS,
-            samples_per_metre: SAMPLES_PER_METER,
-            overview: UVec2::new(layout.heights_overview.0, layout.heights_overview.1),
-            paint_overview: UVec2::new(layout.paint_overview.0, layout.paint_overview.1),
-            overview_span: OVERVIEW_STRIDE * layout.overview_step,
             grid_cells: PATCH_CELLS,
-            level_step: layout.range.step(),
-            ground_level: f32::from(layout.range.ground_level()),
-            canopy_texel: layout.canopy_texel().0,
-            canopy_extent_max: CANOPY_EXTENT_MAX.0,
+            canopy_extent_max: CANOPY_EXTENT_MAX.0 as f32,
             grain_pixels: GRAIN_PIXELS,
             horizon_start,
             horizon,
-            shore_reach: SHORE_REACH.0,
-            shore_back: SHORE_BACK.0,
+            shore_reach: SHORE_REACH.0 as f32,
+            shore_back: SHORE_BACK.0 as f32,
         }
     }
 }
@@ -545,9 +553,11 @@ struct GroundGrid {
 /// A terrain's patches on the GPU, and which of them each view shows.
 #[derive(Component)]
 struct GroundBuffers {
-    drawn: Arc<[GroundPatch]>,
+    drawn: Arc<[DrawnPatch]>,
     bounds: Vec<Aabb>,
     patches: StorageBuffer<Vec<GroundPatch>>,
+    /// How far the heights the patches span lie apart, low to high, in metres.
+    span: f32,
     shown: RawBufferVec<u32>,
     ground: UniformBuffer<TerrainGround>,
     /// The instances each view draws, among `shown`: of the ground, and of each sheet.
@@ -816,12 +826,8 @@ fn start(
                 (101, storage_buffer_read_only_sized(false, None)),
                 (102, storage_buffer_read_only_sized(false, None)),
                 (103, texture_2d_array(TextureSampleType::Uint)),
-                (104, texture_2d(TextureSampleType::Uint)),
-                (105, texture_2d(TextureSampleType::Uint)),
                 (106, texture_2d_array(TextureSampleType::Uint)),
-                (107, texture_2d(TextureSampleType::Uint)),
                 (108, texture_2d_array(TextureSampleType::Uint)),
-                (109, texture_2d(TextureSampleType::Uint)),
             ),
         ),
     );
@@ -869,12 +875,8 @@ fn start(
                 (101, storage_buffer_read_only_sized(false, None)),
                 (102, storage_buffer_read_only_sized(false, None)),
                 (103, texture_2d_array(TextureSampleType::Uint)),
-                (104, texture_2d(TextureSampleType::Uint)),
-                (105, texture_2d(TextureSampleType::Uint)),
                 (106, texture_2d_array(TextureSampleType::Uint)),
-                (107, texture_2d(TextureSampleType::Uint)),
                 (108, texture_2d_array(TextureSampleType::Uint)),
-                (109, texture_2d(TextureSampleType::Uint)),
                 (110, uniform_buffer::<SheetUniform>(false)),
                 (
                     111,
@@ -950,12 +952,10 @@ fn prepare_grounds(
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     video: Res<VideoPreferences>,
-    mut grounds: Query<(
-        Entity,
-        &ExtractedGround,
-        &GpuTerrainAtlas,
-        Option<&mut GroundBuffers>,
-    )>,
+    mut grounds: Query<
+        (Entity, &ExtractedGround, Option<&mut GroundBuffers>),
+        With<GpuTerrainAtlas>,
+    >,
     views: Query<(
         &ExtractedView,
         &Frustum,
@@ -963,19 +963,18 @@ fn prepare_grounds(
         Has<LightEntity>,
     )>,
 ) {
-    for (entity, ground, atlas, buffers) in &mut grounds {
+    for (entity, ground, buffers) in &mut grounds {
         let mut fresh = None;
         let buffers = match buffers {
             Some(buffers) => buffers.into_inner(),
             None => fresh.insert(GroundBuffers::new()),
         };
         if !Arc::ptr_eq(&buffers.drawn, &ground.patches) {
-            buffers.lay(ground.patches.clone(), atlas.layout, &device, &queue);
+            buffers.lay(ground.patches.clone(), &device, &queue);
         }
-        buffers.ground.set(TerrainGround::of(
-            atlas.layout,
-            video.view_distance.horizon(),
-        ));
+        buffers
+            .ground
+            .set(TerrainGround::of(video.view_distance.horizon()));
         buffers.ground.write_buffer(&device, &queue);
         buffers.views.clear();
         buffers.sheet_views.clear();
@@ -985,7 +984,7 @@ fn prepare_grounds(
                 continue;
             }
             let casters = light.then(|| {
-                let span = atlas.layout.range.highest.0 - atlas.layout.range.lowest.0;
+                let span = buffers.span;
                 let sine = cull::sun_sine(view);
                 (sine > cull::SUN_RIM).then(|| {
                     let lit = cull::lit_frustum(&cull::clip_from_world_of(view), frustum);
@@ -1043,6 +1042,7 @@ impl GroundBuffers {
             drawn: Arc::new([]),
             bounds: Vec::new(),
             patches: StorageBuffer::default(),
+            span: 0.0,
             shown: RawBufferVec::new(BufferUsages::STORAGE),
             ground: UniformBuffer::default(),
             views: HashMap::default(),
@@ -1050,34 +1050,16 @@ impl GroundBuffers {
         }
     }
 
-    /// Takes `patches` in place of those drawn, over a ground laid out as `layout`.
-    fn lay(
-        &mut self,
-        patches: Arc<[GroundPatch]>,
-        layout: AtlasLayout,
-        device: &RenderDevice,
-        queue: &RenderQueue,
-    ) {
-        let (columns, rows) = layout.size.samples();
-        let last = UVec2::new(columns - 1, rows - 1);
-        let (lowest, highest) = (layout.range.lowest.0, layout.range.highest.0);
-        let per_metre = SAMPLES_PER_METER as f32;
-        self.bounds = patches
+    /// Takes `patches` in place of those drawn.
+    fn lay(&mut self, patches: Arc<[DrawnPatch]>, device: &RenderDevice, queue: &RenderQueue) {
+        self.bounds = patches.iter().map(DrawnPatch::bounds).collect();
+        let (low, high) = patches
             .iter()
-            .map(|patch| {
-                let low = patch.first.min(last);
-                let high = (patch.first + UVec2::splat(PATCH_CELLS * patch.stride)).min(last);
-                let at = |sample: UVec2| {
-                    Vec2::new(GROUND_ORIGIN.x, GROUND_ORIGIN.y) + sample.as_vec2() / per_metre
-                };
-                let (low, high) = (at(low), at(high));
-                Aabb::from_min_max(
-                    Vec3::new(low.x, lowest, low.y),
-                    Vec3::new(high.x, highest, high.y),
-                )
-            })
-            .collect();
-        let mut held = patches.to_vec();
+            .fold((f32::MAX, f32::MIN), |(low, high), patch| {
+                (low.min(patch.heights.0), high.max(patch.heights.1))
+            });
+        self.span = (high - low).max(0.0);
+        let mut held: Vec<GroundPatch> = patches.iter().map(|patch| patch.patch).collect();
         if held.is_empty() {
             held.push(GroundPatch::default());
         }
@@ -1119,12 +1101,8 @@ fn bind_grounds(
                 (101, patches),
                 (102, shown.as_entire_binding()),
                 (103, atlas.view(AtlasTexture::Heights)),
-                (104, atlas.view(AtlasTexture::OverviewHeights)),
-                (105, atlas.view(AtlasTexture::Table)),
                 (106, atlas.view(AtlasTexture::Paint)),
-                (107, atlas.view(AtlasTexture::OverviewPaint)),
                 (108, atlas.view(AtlasTexture::Surface)),
-                (109, atlas.view(AtlasTexture::OverviewSurface)),
             )),
         );
         let paint = &ground.paint;
@@ -1148,8 +1126,8 @@ fn bind_grounds(
                         (102, &board.texture_view),
                         (103, &layers.texture_view),
                         (104, finish),
-                        (105, atlas.view(AtlasTexture::OverviewCanopy)),
-                        (106, atlas.view(AtlasTexture::OverviewCanopyExtent)),
+                        (105, atlas.view(AtlasTexture::Canopy)),
+                        (106, atlas.view(AtlasTexture::CanopyExtent)),
                         (107, &pipeline.canopy_sampler),
                         (108, &waters.texture_view),
                     )),
@@ -1404,7 +1382,7 @@ fn bind_sheets(
                     color: sheet.color.to_vec4(),
                     index: u32::from(sheet.over.index()),
                     on_water: u32::from(sheet.over.is_water()),
-                    open_samples: (OPEN_REACH.0 * SAMPLES_PER_METER as f32) as u32,
+                    open_samples: (OPEN_REACH.0 * f64::from(SAMPLES_PER_METER)) as u32,
                     fall_most: SURFACE_FALL_MOST,
                     under_sky: u32::from(matches!(
                         sheet.over,
@@ -1440,12 +1418,8 @@ fn bind_sheets(
                         (101, patches.clone()),
                         (102, shown.as_entire_binding()),
                         (103, atlas.view(AtlasTexture::Heights)),
-                        (104, atlas.view(AtlasTexture::OverviewHeights)),
-                        (105, atlas.view(AtlasTexture::Table)),
                         (106, atlas.view(AtlasTexture::Paint)),
-                        (107, atlas.view(AtlasTexture::OverviewPaint)),
                         (108, atlas.view(AtlasTexture::Surface)),
-                        (109, atlas.view(AtlasTexture::OverviewSurface)),
                         (110, uniform.binding()?),
                         (111, &layers.texture_view),
                         (112, &waters.texture_view),

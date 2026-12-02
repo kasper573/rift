@@ -314,10 +314,9 @@ fn a_streamed_part_is_fetched_as_it_is_first_read_and_kept() {
             .unwrap_or_else(|| panic!("{ending} is indexed"))
             .clone()
     };
-    let (tile, overview) = (indexed("paint/0_0.png"), indexed("paint_overview.png"));
-    assert!(tile.streamed && !overview.streamed);
-    let requested = server.requested_hashes();
-    assert!(requested.contains(&overview.held.hash) && !requested.contains(&tile.held.hash));
+    let tile = indexed("paint/0_0_0.png");
+    assert!(tile.streamed);
+    assert!(!server.requested_hashes().contains(&tile.held.hash));
     assert!(!store.hashes().contains(&tile.held.hash));
 
     server.forget_requests();

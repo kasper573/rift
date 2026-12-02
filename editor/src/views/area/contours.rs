@@ -10,9 +10,9 @@ use engine::core::units::Meters;
 use engine::systems::area::Area;
 
 /// Metres of height between contour lines.
-const INTERVAL: f32 = 1.0;
+const INTERVAL: f64 = 1.0;
 /// The shallowest depth a line is drawn at; each line after it runs twice as deep.
-const FIRST_DEPTH: f32 = 1.0;
+const FIRST_DEPTH: f64 = 1.0;
 
 /// A contour: the level it runs at, a height of the ground or a depth under water, and the line
 /// segments that make it.
@@ -59,8 +59,8 @@ pub fn trace(heights: &Heightfield) -> Vec<Contour> {
     if columns < 2 || rows < 2 {
         return Vec::new();
     }
-    let mut lowest = f32::INFINITY;
-    let mut highest = f32::NEG_INFINITY;
+    let mut lowest = f64::INFINITY;
+    let mut highest = f64::NEG_INFINITY;
     for row in 0..rows {
         for column in 0..columns {
             let height = heights.sample(column, row).0;
@@ -72,7 +72,7 @@ pub fn trace(heights: &Heightfield) -> Vec<Contour> {
     let last = (highest / INTERVAL).floor() as i32;
     (first..=last)
         .map(|step| {
-            let level = step as f32 * INTERVAL;
+            let level = step as f64 * INTERVAL;
             Contour {
                 level: Meters(level),
                 segments: at_level(heights.samples(), level, |column, row| {
@@ -92,7 +92,7 @@ pub fn trace_depths(heights: &Heightfield, water: &WaterSurface) -> Vec<Contour>
         return Vec::new();
     }
     let depth = |column: u32, row: u32| water.sample(column, row).0 - heights.sample(column, row).0;
-    let mut deepest = 0.0_f32;
+    let mut deepest = 0.0_f64;
     for row in 0..rows {
         for column in 0..columns {
             deepest = deepest.max(depth(column, row));
@@ -111,8 +111,8 @@ pub fn trace_depths(heights: &Heightfield, water: &WaterSurface) -> Vec<Contour>
 /// The segments along which `value`, sampled over a grid of `samples`, crosses `level`.
 fn at_level(
     (columns, rows): (u32, u32),
-    level: f32,
-    value: impl Fn(u32, u32) -> f32,
+    level: f64,
+    value: impl Fn(u32, u32) -> f64,
 ) -> Vec<[Pos<Meters>; 2]> {
     let mut segments = Vec::new();
     for row in 0..rows - 1 {

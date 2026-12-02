@@ -8,7 +8,7 @@ use crate::views::model::{self};
 use bevy::math::{Mat4, Vec3};
 use engine::core::content::gltf::{self, ClipKeys, NodeTree, Rest, TreeNode};
 use engine::core::math::Pos;
-use engine::core::render::camera::ground_pos;
+use engine::core::render::camera::{ground_pos, world_space};
 use engine::core::render::world::rig_clip;
 use engine::core::units::Meters;
 use engine::systems::actor::ModelDef;
@@ -230,7 +230,7 @@ pub(crate) fn place(
 /// Where `at`, a point in the scene, shows on `canvas`.
 pub(crate) fn project(canvas: &AreaCanvas, at: Vec3) -> Pos2 {
     let ground = ground_pos(at);
-    let lift = at.y - canvas.area().heights.height_at(ground).0;
+    let lift = world_space(at).y - canvas.area().heights.height_at(ground).0;
     canvas.lifted(ground, Meters(lift))
 }
 

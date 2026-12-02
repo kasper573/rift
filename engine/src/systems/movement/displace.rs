@@ -152,7 +152,7 @@ impl Displacement {
             (true, share) => share.floor(),
             (false, share) => share,
         };
-        self.from.lerp(self.to, share) + Vec3::Y * arc(self.height, share)
+        self.from.lerp(self.to, share) + Vec3::Y * arc(self.height, f64::from(share)) as f32
     }
 
     /// How far through it is at `now`.
@@ -187,8 +187,8 @@ pub fn landing(world: &World, mover: Entity, to: Pos<Meters>, way: &Way) -> Opti
     let start = ground_pos(from);
     let reach = start.distance(to);
     let steps = (reach.0 / STEP.0).ceil().max(1.0) as usize;
-    let stride = reach.0 / steps as f32;
-    let point = |step: usize| start.toward(to, Meters(stride * step as f32));
+    let stride = reach.0 / steps as f64;
+    let point = |step: usize| start.toward(to, Meters(stride * step as f64));
     let lands = |step: usize| mesh.island(point(step)) == Some(island);
     let landed = match *way {
         Way::Dash { .. } => (1..=steps).take_while(|&step| lands(step)).last(),
@@ -199,7 +199,7 @@ pub fn landing(world: &World, mover: Entity, to: Pos<Meters>, way: &Way) -> Opti
             let tall = world
                 .get::<Hitbox>(mover)
                 .map_or(0.0, |hitbox| hitbox.0.height.0);
-            let line = Line::over(content, area, from.y, (0..=steps).map(point));
+            let line = Line::over(content, area, f64::from(from.y), (0..=steps).map(point));
             (1..=steps).rev().find(|&step| {
                 lands(step)
                     && match *way {
@@ -222,8 +222,8 @@ pub fn clear_between(
 ) -> bool {
     let reach = from.0.distance(to.0);
     let steps = (reach.0 / STEP.0).ceil().max(1.0) as usize;
-    let stride = reach.0 / steps as f32;
-    let point = |step: usize| from.0.toward(to.0, Meters(stride * step as f32));
+    let stride = reach.0 / steps as f64;
+    let point = |step: usize| from.0.toward(to.0, Meters(stride * step as f64));
     let start = area.heights.height_at(from.0).0 + from.1.0;
     let line = Line::over(content, area, start, (0..=steps).map(point));
     let rise = to.1.0;
@@ -312,7 +312,7 @@ pub fn draw(world: &mut World) {
             drawn.0 = ground_pos(at);
         }
         if record.height.0 > 0.0 {
-            mover.insert((Aloft(Meters(at.y)), Flown));
+            mover.insert((Aloft(Meters(f64::from(at.y))), Flown));
         }
     }
 }
@@ -486,7 +486,7 @@ impl Taking {
             }
             Way::Blink { seconds, .. } => (seconds, Meters(0.0), true),
             Way::Dash { speed } => (
-                Seconds(start.distance(landing).0 / speed.0.0),
+                Seconds((start.distance(landing).0 / speed.0.0) as f32),
                 Meters(0.0),
                 false,
             ),
@@ -527,16 +527,16 @@ struct Shown(Displacement);
 /// The heights of a line of points over the ground: the ground at each, and the tallest of the
 /// ground and what takes it up there, with how high the line starts.
 struct Line {
-    start: f32,
-    ground: Vec<f32>,
-    tops: Vec<f32>,
+    start: f64,
+    ground: Vec<f64>,
+    tops: Vec<f64>,
 }
 
 impl Line {
     fn over(
         content: &Content,
         area: &Area,
-        start: f32,
+        start: f64,
         points: impl Iterator<Item = Pos<Meters>>,
     ) -> Line {
         let (ground, tops) = points
@@ -555,17 +555,17 @@ impl Line {
 
     /// Whether everything between the line's start and its point `end` stands lower than the
     /// straight line between them raised by `rise` at each share of the way.
-    fn clear(&self, end: usize, rise: impl Fn(f32) -> f32) -> bool {
+    fn clear(&self, end: usize, rise: impl Fn(f64) -> f64) -> bool {
         let landing = self.ground[end];
         (1..end).all(|step| {
-            let share = step as f32 / end as f32;
+            let share = step as f64 / end as f64;
             self.tops[step] < self.start + (landing - self.start) * share + rise(share)
         })
     }
 }
 
 /// How high over the straight line between its ends an arc of `height` stands `share` of the way.
-fn arc(height: Meters, share: f32) -> f32 {
+fn arc(height: Meters, share: f64) -> f64 {
     height.0 * 4.0 * share * (1.0 - share)
 }
 

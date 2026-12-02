@@ -50,12 +50,12 @@ fn a_kit_used_at_a_point_stands_a_fire_there_that_burns_until_a_hand_or_a_cloudb
 
     storm(&mut sim);
     sim.tick();
-    let wet = (0..(MOOR as f32 / RAIN_CELL.0) as usize)
-        .flat_map(|row| (0..(MOOR as f32 / RAIN_CELL.0) as usize).map(move |column| (column, row)))
+    let wet = (0..(MOOR as f64 / RAIN_CELL.0) as usize)
+        .flat_map(|row| (0..(MOOR as f64 / RAIN_CELL.0) as usize).map(move |column| (column, row)))
         .map(|(column, row)| {
             Pos::new(
-                (column as f32 + 0.5) * RAIN_CELL.0,
-                (row as f32 + 0.5) * RAIN_CELL.0,
+                (column as f64 + 0.5) * RAIN_CELL.0,
+                (row as f64 + 0.5) * RAIN_CELL.0,
             )
         })
         .find(|at| falling_on(&sim.world, *at) > 0.9)

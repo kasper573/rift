@@ -36,6 +36,7 @@ use bevy::camera::visibility::RenderLayers;
 use bevy::ecs::component::Mutable;
 use bevy::light::atmosphere::ScatteringMedium;
 use bevy::light::{FogVolume, SunDisk};
+use bevy::math::DVec3;
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::tasks::futures::check_ready;
@@ -50,12 +51,13 @@ use super::terrain::PieceShape;
 use super::{Area, AreaModule, Climate, LaidFog, Lighting, PointLightDef, Rainfall, Weather};
 use crate::core::content::{Content, ContentFile, FileHash, FileHashes, ImageRef};
 use crate::core::ground::{
-    GroundGrid, GroundValue, Heightfield, OVERVIEW_STRIDE, PaintMap, SAMPLES_PER_METER, TILE_SIDE,
-    TileAt, TileVersion, WaterMap, WaterSurface,
+    GroundGrid, GroundValue, Heightfield, PaintMap, SAMPLES_PER_METER, TILE_PIXELS, TileAt,
+    TileKey, TileVersion, WaterMap, WaterSurface,
 };
 use crate::core::jobs::{self, Handoff};
 use crate::core::math::{Pos, Rect, Rng, Size};
 use crate::core::render::camera::WorldPicture;
+use crate::core::render::origin::render_origin;
 use crate::core::render::present::AreaGrade;
 use crate::core::render::sample::FrameWork;
 use crate::core::render::video::VideoPreferences;
@@ -64,7 +66,7 @@ use crate::core::render::world::backdrop::{BackdropMaterial, backdrop};
 use crate::core::render::world::clouds::{CloudDrift, CloudSheet};
 use crate::core::render::world::gpu::arena::PropArena;
 use crate::core::render::world::gpu::atlas::TerrainAtlas;
-use crate::core::render::world::gpu::draw::{GroundDraw, GroundPatch, PATCH_CELLS, SheetOver};
+use crate::core::render::world::gpu::draw::{DrawnPatch, GroundDraw, PATCH_CELLS, SheetOver};
 use crate::core::render::world::haze::{
     Haze, HazeBox, HazeLight, HazeSight, HazeSky, MAX_HAZE_BOXES,
 };
@@ -226,7 +228,7 @@ pub fn spawn(
     let grass = Grass::new(world, terrain, covers.grass());
     let planner = planner_of(area);
     world.entity_mut(root).insert(PropArena {
-        floor: area.heights.range().lowest,
+        floor: area.heights.relief().lowest,
     });
     let streaming = Streaming {
         content: content.clone(),
@@ -249,6 +251,7 @@ pub fn spawn(
         stood_at: None,
         stood: Stood::default(),
         drawn: None,
+        patched: None,
         shortfalls: Shortfalls::default(),
         loading: HashMap::default(),
     };
@@ -335,17 +338,17 @@ pub fn restand(world: &mut World, scenery: Scenery, content: &Content, area: &Ar
         if !alike {
             return false;
         }
-        let heights = area.heights.keeping(&streaming.heights, |at| {
-            tile_alike(&streaming.heights, &area.heights, at, hashes)
+        let heights = area.heights.keeping(&streaming.heights, |key| {
+            tile_alike(&streaming.heights, &area.heights, key, hashes)
         });
-        let paint = area.paint.keeping(&streaming.paint, |at| {
-            tile_alike(&streaming.paint, &area.paint, at, hashes)
+        let paint = area.paint.keeping(&streaming.paint, |key| {
+            tile_alike(&streaming.paint, &area.paint, key, hashes)
         });
-        let water = area.water.keeping(&streaming.water, |at| {
-            tile_alike(&streaming.water, &area.water, at, hashes)
+        let water = area.water.keeping(&streaming.water, |key| {
+            tile_alike(&streaming.water, &area.water, key, hashes)
         });
-        let water_map = area.water_map.keeping(&streaming.water_map, |at| {
-            tile_alike(&streaming.water_map, &area.water_map, at, hashes)
+        let water_map = area.water_map.keeping(&streaming.water_map, |key| {
+            tile_alike(&streaming.water_map, &area.water_map, key, hashes)
         });
         if waters(was, &before) != waters(content, area) {
             lay_waters(world, streaming, content, &area.waters);
@@ -767,6 +770,9 @@ struct Streaming {
     stood: Stood,
     /// The plan whose ground the terrain draws.
     drawn: Option<Arc<Plan>>,
+    /// Which slots of the atlas held which tiles, and where the views' origin stood, when the
+    /// patches the terrain draws were last laid.
+    patched: Option<(u64, Pos<Meters>)>,
     /// How much of each part of what the plan takes in has yet to stand as it is now.
     shortfalls: Shortfalls,
     /// The tiles of ground being loaded for what stands on them.
@@ -803,22 +809,33 @@ struct Stood {
     acting: HashMap<usize, Entity>,
 }
 
-/// A chunk of the ground at a level of detail: the node of the quadtree over the samples it is,
-/// by its level (0 the leaves) and its place among the nodes of that level.
+/// A chunk of the ground at a level of detail: the node of the quadtree over the samples of that
+/// level of the ground, by its level and its place among the nodes of that level. A node is drawn
+/// from the tile of its own level it lies in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Node {
-    level: u32,
+    level: u8,
     column: u32,
     row: u32,
 }
 
-/// The samples along a leaf node's side: a node is drawn as a patch.
-const LEAF_SAMPLES: u32 = PATCH_CELLS;
+impl Node {
+    /// The tile of the node's level it lies in.
+    fn tile(self) -> TileKey {
+        TileKey {
+            level: self.level,
+            column: self.column / NODES_PER_TILE,
+            row: self.row / NODES_PER_TILE,
+        }
+    }
+}
+
+/// The samples along a node's side, at its own level: a node is drawn as a patch.
+const NODE_SAMPLES: u32 = PATCH_CELLS;
+/// The nodes of a level along a tile of it.
+const NODES_PER_TILE: u32 = TILE_PIXELS / NODE_SAMPLES;
 /// How near the view a node of the ground must lie, in its own sides, to be cut into finer ones.
-const SPLIT_WITHIN: f32 = 1.5;
-/// The level from which a node's stride is the overview's, so it draws from the overview alone;
-/// a finer node wants the tiles of ground under it in detail.
-const OVERVIEW_LEVEL: u32 = OVERVIEW_STRIDE.trailing_zeros();
+const SPLIT_WITHIN: f64 = 1.5;
 /// How placements are filed to be found near the view, and the side of the leaves of the
 /// quadtree the props stand over.
 const PLACEMENT_CELL: Meters = Meters(32.0);
@@ -899,47 +916,53 @@ fn stream_plan(world: &mut World, root: Entity, streaming: &mut Streaming) {
     }
 }
 
-/// Draws the ground `plan` wants, its nodes finer than the overview in detail as the terrain's
-/// atlas takes their tiles in, those any eye may come nearest first; how much of it has yet to
-/// reach the GPU as it is now.
+/// Draws the ground `plan` wants, each node from its tile of its own level as the terrain's atlas
+/// takes the tiles in, those any eye may come nearest first, and from the finest tile above it
+/// the atlas holds until then; how much of it has yet to reach the GPU as it is now.
 fn draw_ground(world: &mut World, streaming: &mut Streaming, plan: &Arc<Plan>) -> Shortfall {
     let terrain = streaming.terrain;
+    let size = streaming.heights.size();
     if streaming
         .drawn
         .as_ref()
         .is_none_or(|drawn| !Arc::ptr_eq(drawn, plan))
     {
-        let samples = streaming.heights.samples();
-        let patches = patches_of(&plan.ground, samples);
-        let size = streaming.heights.size();
-        let nearest_eye = |tile: TileAt| {
+        let nearest_eye = |tile: TileKey| {
             let bounds = tile.rect(size);
             let ground = streaming.heights.height_at(bounds.center());
             plan.seen.over(bounds, ground, ground)
         };
-        let mut wanted: Vec<(f32, TileAt)> = plan
+        let mut wanted: Vec<(f64, TileKey)> = plan
             .ground
             .iter()
-            .filter(|node| node.level < OVERVIEW_LEVEL)
-            .flat_map(|node| size.tiles_within(node_rect(*node).bounds()))
-            .collect::<HashSet<TileAt>>()
+            .map(|node| node.tile())
+            .collect::<HashSet<TileKey>>()
             .into_iter()
             .map(|tile| (nearest_eye(tile), tile))
             .collect();
         wanted.sort_by(|(a, at), (b, bt)| a.total_cmp(b).then(at.cmp(bt)));
-        if let Some(mut draw) = world.get_mut::<GroundDraw>(terrain) {
-            draw.patches = patches.into();
-        }
         if let Some(mut atlas) = world.get_mut::<TerrainAtlas>(terrain) {
             atlas.want(wanted.into_iter().map(|(_, tile)| tile));
         }
         streaming.drawn = Some(plan.clone());
+        streaming.patched = None;
+    }
+    let Some(atlas) = world.get::<TerrainAtlas>(terrain) else {
+        return Shortfall::default();
+    };
+    let laid = (atlas.revision(), render_origin());
+    if streaming.patched != Some(laid) {
+        let patches = patches_of(&plan.ground, atlas, &streaming.heights);
+        streaming.patched = Some(laid);
+        if let Some(mut draw) = world.get_mut::<GroundDraw>(terrain) {
+            draw.patches = patches.into();
+        }
     }
     let Some(atlas) = world.get::<TerrainAtlas>(terrain) else {
         return Shortfall::default();
     };
     let mut shortfall = Shortfall {
-        missing: u32::from(atlas.overview_missing()),
+        missing: 0,
         stale: atlas.stale(),
         ahead: 0,
     };
@@ -947,16 +970,14 @@ fn draw_ground(world: &mut World, streaming: &mut Streaming, plan: &Arc<Plan>) -
     if missing.peek().is_none() {
         return shortfall;
     }
-    let taken_in: Option<HashSet<TileAt>> = streaming.sight.map(|sight| {
-        let size = streaming.heights.size();
+    let taken_in: Option<HashSet<TileKey>> = streaming.sight.map(|sight| {
         nodes_for(
             &streaming.heights,
             &Seen::of(sight, &streaming.heights),
             0.0,
         )
         .into_iter()
-        .filter(|node| node.level < OVERVIEW_LEVEL)
-        .flat_map(|node| size.tiles_within(node_rect(node).bounds()))
+        .map(Node::tile)
         .collect()
     });
     for tile in missing {
@@ -969,9 +990,9 @@ fn draw_ground(world: &mut World, streaming: &mut Streaming, plan: &Arc<Plan>) -
     shortfall
 }
 
-/// Whether every tile of ground under `bounds` is loaded, each not yet being loaded set loading on
-/// a task. What stands on the ground waits for it: until a tile loads, its values are read from
-/// the overview, and what stood from those would stay as it stood.
+/// Whether every finest tile of ground under `bounds` is in memory, each not yet being read set
+/// reading on a task. What stands on the ground waits for it: until a tile is read, its values
+/// are read from the levels above, and what stood from those would stay as it stood.
 fn ground_loaded(streaming: &mut Streaming, bounds: Rect<Meters>) -> bool {
     let (heights, paint, water) = (&streaming.heights, &streaming.paint, &streaming.water);
     let mut ready = true;
@@ -993,7 +1014,7 @@ fn ground_loaded(streaming: &mut Streaming, bounds: Rect<Meters>) -> bool {
             .into_iter()
             .flatten()
             {
-                warn!("ground tile {} doesn't load: {problem}", tile.key());
+                warn!("ground tile {} doesn't load: {problem}", tile.key().name());
             }
         });
         streaming.loading.insert(tile, task);
@@ -1001,77 +1022,100 @@ fn ground_loaded(streaming: &mut Streaming, bounds: Rect<Meters>) -> bool {
     ready
 }
 
-/// The patches `nodes` are drawn as over a ground of `samples` across and down, each meeting a
-/// coarser neighbour on its points.
-fn patches_of(nodes: &[Node], samples: (u32, u32)) -> Vec<GroundPatch> {
+/// The patches `nodes` are drawn as, each meeting a coarser neighbour on its points, each read
+/// from the slot of `atlas` that holds its tile or the finest tile above it: none for a node the
+/// atlas holds nothing of yet.
+fn patches_of(nodes: &[Node], atlas: &TerrainAtlas, heights: &Heightfield) -> Vec<DrawnPatch> {
+    let size = heights.size();
     let laid: HashSet<Node> = nodes.iter().copied().collect();
     let top = nodes.iter().map(|node| node.level).max().unwrap_or(0);
-    let last = (samples.0.saturating_sub(1), samples.1.saturating_sub(1));
-    let stride_at = |node: Node, sample: Option<(u32, u32)>| {
-        let own = 1 << node.level;
-        let Some((column, row)) = sample.filter(|&(column, row)| column < last.0 && row < last.1)
-        else {
-            return own;
+    let origin = render_origin();
+    let level_at = |node: Node, beside: Option<(u32, u32)>| {
+        let Some((column, row)) = beside else {
+            return node.level;
         };
         (node.level..=top)
             .map(|level| Node {
                 level,
-                column: column / (LEAF_SAMPLES << level),
-                row: row / (LEAF_SAMPLES << level),
+                column: column >> (level - node.level),
+                row: row >> (level - node.level),
             })
             .find(|beside| laid.contains(beside))
-            .map_or(own, |beside| 1 << beside.level)
+            .map_or(node.level, |beside| beside.level)
     };
+    let mut spans: HashMap<TileKey, (f32, f32)> = HashMap::default();
     nodes
         .iter()
-        .map(|&node| {
-            let NodeRect { first, side } = node_rect(node);
-            let middle = (first.0 + side / 2, first.1 + side / 2);
+        .filter_map(|&node| {
+            let read = atlas.read_for(node.tile())?;
             let beside = [
-                first.0.checked_sub(1).map(|column| (column, middle.1)),
-                first.1.checked_sub(1).map(|row| (middle.0, row)),
-                Some((first.0 + side, middle.1)),
-                Some((middle.0, first.1 + side)),
+                node.column.checked_sub(1).map(|column| (column, node.row)),
+                node.row.checked_sub(1).map(|row| (node.column, row)),
+                Some((node.column + 1, node.row)),
+                Some((node.column, node.row + 1)),
             ]
-            .map(|sample| stride_at(node, sample));
-            GroundPatch::new(first, 1 << node.level, beside)
+            .map(|beside| level_at(node, beside));
+            let span = *spans
+                .entry(read.tile)
+                .or_insert_with(|| heights_spanned(heights, read.tile));
+            Some(DrawnPatch::new(
+                node.level,
+                (node.column * NODE_SAMPLES, node.row * NODE_SAMPLES),
+                beside,
+                size,
+                read,
+                origin,
+                span,
+            ))
         })
         .collect()
 }
 
-/// How many tiles of ground a view may want in detail at once, so every tile its plan wants has
-/// a slot as soon as it is wanted: the tiles under the nodes finer than the overview, which lie
-/// as far as the plan splits an overview node from wherever its eyes may stand, each at most
-/// half as wide as that node.
-fn detail_slots() -> u32 {
-    let overview_node = (LEAF_SAMPLES << OVERVIEW_LEVEL) as f32 / SAMPLES_PER_METER as f32;
-    let reach = overview_node * SPLIT_WITHIN + plan::OFF_MIDDLE + plan::AHEAD + overview_node / 2.0;
-    let across = (2.0 * reach / TILE_SIDE.0).ceil() as u32 + 1;
-    across * across
+/// The heights the ground of `tile` spans, low and high, as the finest level in memory over it
+/// tells, widened by as much again as finer levels may stray from it.
+fn heights_spanned(heights: &Heightfield, tile: TileKey) -> (f32, f32) {
+    let (low, high) = heights
+        .span_of(tile)
+        .map_or((0.0, 0.0), |(low, high)| (low.0, high.0));
+    let slack = (high - low) * 0.25 + 2.0;
+    ((low - slack) as f32, (high + slack) as f32)
 }
 
-/// The nodes of the quadtree over the ground's samples that stand for `seen` looking at ground
+/// How many tiles of ground a view may want at once, so every tile its plan wants has a slot as
+/// soon as it is wanted: at every level, the tiles under the nodes of that level, which lie as
+/// far round its eyes as the plan splits a node a level above, each at most half as wide as that
+/// node, for each level of a ground of `size`.
+fn detail_slots(size: crate::core::ground::GroundSize) -> u32 {
+    let node = f64::from(NODE_SAMPLES * 2) / f64::from(SAMPLES_PER_METER);
+    let reach = node * SPLIT_WITHIN + plan::OFF_MIDDLE + plan::AHEAD + node / 2.0;
+    let tile = f64::from(TILE_PIXELS) / f64::from(SAMPLES_PER_METER);
+    let across = (2.0 * reach / tile).ceil() as u32 + 1;
+    across * across * (u32::from(size.top()) + 1)
+}
+
+/// The nodes of the quadtree over the ground's levels that stand for `seen` looking at ground
 /// within `off` of where it looks: every node is cut in four while it may lie within
 /// `SPLIT_WITHIN` of its sides from that ground, with its eyes standing as high above the ground
-/// as they may, and is wider than a leaf; what remains covers the ground once over, finer the
-/// nearer the view.
-fn nodes_for(heights: &Heightfield, seen: &Seen, off: f32) -> Vec<Node> {
+/// as they may, and is coarser than the finest level; what remains covers the ground once over,
+/// finer the nearer the view. The coarsest nodes are those of the ground's top level.
+fn nodes_for(heights: &Heightfield, seen: &Seen, off: f64) -> Vec<Node> {
     let at = seen.at();
-    let above = seen.above(heights.range().highest);
-    let (columns, rows) = heights.samples();
-    let cells = (columns.max(rows).saturating_sub(1)).max(1);
-    let levels = (cells.div_ceil(LEAF_SAMPLES))
-        .next_power_of_two()
-        .trailing_zeros();
+    let above = seen.above(heights.highest_said().meters());
+    let size = heights.size();
+    let top = size.top();
+    let (columns, rows) = size.paint_pixels();
     let mut nodes = Vec::new();
-    let mut open = vec![Node {
-        level: levels,
-        column: 0,
-        row: 0,
-    }];
+    let mut open: Vec<Node> = (0..NODES_PER_TILE)
+        .flat_map(|row| (0..NODES_PER_TILE).map(move |column| (column, row)))
+        .map(|(column, row)| Node {
+            level: top,
+            column,
+            row,
+        })
+        .collect();
     while let Some(node) = open.pop() {
         let rect = node_rect(node);
-        if rect.first.0 >= columns - 1 || rect.first.1 >= rows - 1 {
+        if rect.first.0 >= u64::from(columns) || rect.first.1 >= u64::from(rows) {
             continue;
         }
         let bounds = rect.bounds();
@@ -1092,16 +1136,16 @@ fn nodes_for(heights: &Heightfield, seen: &Seen, off: f32) -> Vec<Node> {
     nodes
 }
 
-/// Where a node's samples begin and how many lie along its side.
+/// Where a node's finest samples begin and how many lie along its side.
 struct NodeRect {
-    first: (u32, u32),
-    side: u32,
+    first: (u64, u64),
+    side: u64,
 }
 
 fn node_rect(node: Node) -> NodeRect {
-    let side = LEAF_SAMPLES << node.level;
+    let side = u64::from(NODE_SAMPLES) << node.level;
     NodeRect {
-        first: (node.column * side, node.row * side),
+        first: (u64::from(node.column) * side, u64::from(node.row) * side),
         side,
     }
 }
@@ -1109,9 +1153,13 @@ fn node_rect(node: Node) -> NodeRect {
 impl NodeRect {
     /// The ground the node's samples span.
     fn bounds(&self) -> Rect<Meters> {
-        let side = self.side as f32 / SAMPLES_PER_METER as f32;
+        let per_metre = f64::from(SAMPLES_PER_METER);
+        let side = self.side as f64 / per_metre;
         Rect::new(
-            Heightfield::sample_pos(self.first.0, self.first.1),
+            Pos::new(
+                crate::core::units::GROUND_ORIGIN.x + self.first.0 as f64 / per_metre,
+                crate::core::units::GROUND_ORIGIN.y + self.first.1 as f64 / per_metre,
+            ),
             Size::new(side, side),
         )
     }
@@ -1138,7 +1186,7 @@ impl<T> Making<T> {
     }
 }
 
-fn distance_to(bounds: Rect<Meters>, at: Pos<Meters>) -> f32 {
+fn distance_to(bounds: Rect<Meters>, at: Pos<Meters>) -> f64 {
     let dx = (bounds.min().x - at.x).max(at.x - bounds.max().x).max(0.0);
     let dy = (bounds.min().y - at.y).max(at.y - bounds.max().y).max(0.0);
     (dx * dx + dy * dy).sqrt()
@@ -1306,7 +1354,7 @@ pub fn light(
         .get::<GlobalTransform>(camera)
         .map(GlobalTransform::translation);
     let ground = eye.map_or(Meters(0.0), |eye| {
-        area.heights.height_at(Pos::new(eye.x, eye.z))
+        area.heights.height_at(camera::ground_pos(eye))
     });
     let shone = lights_at(area, weather, daylight, look);
     let landed = shone.map(|lights| lights.landed(&air, ground, &look.sky));
@@ -1346,8 +1394,8 @@ pub fn light(
                 .blown(weather.wind.blowing(), now, &look.clouds);
         // The clouds' shadows reach only so far and repeat past it, so they are laid round the
         // eye, wherever in the area it is.
-        let middle = area.size.bounds().center();
-        let over = eye.map_or(Vec2::new(middle.x, middle.y), |eye| eye.xz());
+        let middle = camera::world_point(area.size.bounds().center(), Meters(0.0));
+        let over = eye.map_or(middle.xz(), |eye| eye.xz());
         let placed = lights::sun_transform(shining.elevation, shining.azimuth, over);
         let handoff = Handoff::of(world);
         let cast = world.resource_scope(|world, mut sheet: Mut<CloudSheet>| {
@@ -1387,7 +1435,7 @@ pub fn light(
                     .get_resource::<VideoPreferences>()
                     .is_none_or(|video| video.twinkling),
             )
-            .through(air.crossed_to(eye.map_or(ground, |eye| Meters(eye.y))))
+            .through(air.crossed_to(eye.map_or(ground, |eye| Meters(f64::from(eye.y)))))
             .covered(
                 SkyWeather {
                     clouds,
@@ -1421,7 +1469,7 @@ pub fn light(
     });
     if let Some(eye) = eye {
         if let Some(air) = scenery.air {
-            let (volume, placed) = air_round(world, area, eye.xz(), moist, rains);
+            let (volume, placed) = air_round(world, area, camera::ground_pos(eye), moist, rains);
             hold_by(world, air, volume, same_air);
             hold(world, air, placed);
         }
@@ -1441,7 +1489,7 @@ pub fn light(
                 .distance(eye.xz())
                 .total_cmp(&b.bank.distance(eye.xz()))
         });
-        let sight = sight_of(world, camera, area.heights.range().lowest);
+        let sight = sight_of(world, camera, area.heights.relief().lowest);
         // A white face square to the full sun shines at this, which a colour of 1 stands for.
         let white = look.light.sun_lux / PI;
         let boxes: Vec<HazeBox> = banks
@@ -1474,12 +1522,12 @@ pub fn light(
 /// other, over all its heights.
 fn farthest_seen(area: &Area) -> Meters {
     let across = area.size.bounds().size;
-    let range = area.heights.range();
+    let relief = area.heights.relief();
     Meters(
-        Vec3::new(
+        DVec3::new(
             across.width,
             across.height,
-            range.highest.0 - range.lowest.0,
+            relief.highest.0 - relief.lowest.0,
         )
         .length(),
     )
@@ -1491,7 +1539,7 @@ fn sight_of(world: &World, camera: Entity, floor: Meters) -> Option<HazeSight> {
     Some(HazeSight::of(
         world.get::<Camera>(camera)?.clip_from_view(),
         world.get::<GlobalTransform>(camera)?,
-        floor.0,
+        floor.0 as f32,
     ))
 }
 
@@ -1575,18 +1623,17 @@ fn same_air(a: &FogVolume, b: &FogVolume) -> bool {
     )
 }
 
-/// The low air the sun's shafts show in round `eye` (x east, y south): in the bank of fog the
+/// The low air the sun's shafts show in round the eye standing over `at`: in the bank of fog the
 /// eye stands in, as thick as the bank lies under the sky now, as far round as the fog leaves what
 /// is seen clear, as moist as `moist` while it `rains` round the eye; none outside every bank
 /// lying now.
 fn air_round(
     world: &World,
     area: &Area,
-    eye: Vec2,
+    at: Pos<Meters>,
     moist: f32,
     rains: f32,
 ) -> (FogVolume, Transform) {
-    let at = Pos::new(eye.x, eye.y);
     let shape = world.resource::<sky::AirShape>();
     area.fogs
         .iter()
@@ -1600,9 +1647,9 @@ fn air_round(
         .find(|(_, share)| *share > 0.0)
         .and_then(|(laid, share)| {
             let bank = &laid.bank;
-            let reach = (bank.sight_in(moist, rains).0 / SIGHT_LENGTHS).max(1.0);
+            let reach = (bank.sight_in(moist, rains).0 / f64::from(SIGHT_LENGTHS)).max(1.0);
             let round = Rect::new(
-                Pos::new(eye.x - reach, eye.y - reach),
+                Pos::new(at.x - reach, at.y - reach),
                 Size::new(reach * 2.0, reach * 2.0),
             );
             bank.rect.intersection(&round).map(|within| {
@@ -1629,7 +1676,7 @@ fn fog_lights(landed: Option<SkyLights>, boxes: &[HazeBox], eye: Vec3) -> [HazeL
         let toward = lights::toward(light.elevation, light.azimuth);
         let crossed: f32 = boxes
             .iter()
-            .map(|lying| lying.crossed(eye, eye + toward * BEYOND_FOG.0))
+            .map(|lying| lying.crossed(eye, eye + toward * BEYOND_FOG.0 as f32))
             .sum();
         *slot = HazeLight {
             toward,
@@ -1888,14 +1935,15 @@ fn lay_waters(world: &mut World, streaming: &mut Streaming, content: &Content, w
 
 fn lay_streamed_ground(world: &mut World, streaming: &mut Streaming, ground: ShapedGround) {
     let size = streaming.heights.size();
-    let changed: Vec<Rect<Meters>> = size
-        .each_tile()
-        .filter(|&at| {
-            ground.heights.version(at) != streaming.heights.version(at)
-                || ground.paint.version(at) != streaming.paint.version(at)
-                || ground.water.version(at) != streaming.water.version(at)
-                || ground.water_map.version(at) != streaming.water_map.version(at)
-        })
+    let changed: Vec<Rect<Meters>> = ground
+        .heights
+        .finest_changed(&streaming.heights)
+        .into_iter()
+        .chain(ground.paint.finest_changed(&streaming.paint))
+        .chain(ground.water.finest_changed(&streaming.water))
+        .chain(ground.water_map.finest_changed(&streaming.water_map))
+        .collect::<BTreeSet<TileAt>>()
+        .into_iter()
         .map(|at| at.rect(size).inflate(EDGE_REACH.0, EDGE_REACH.0))
         .collect();
     if changed.is_empty() {
@@ -1911,7 +1959,7 @@ fn lay_streamed_ground(world: &mut World, streaming: &mut Streaming, ground: Sha
             ground.paint,
             ground.water,
             ground.water_map,
-            detail_slots(),
+            detail_slots(size),
         );
     }
     streaming
@@ -1955,7 +2003,7 @@ fn spawn_terrain(
         &area.paint,
         &area.water,
         &area.water_map,
-        detail_slots(),
+        detail_slots(area.ground_size()),
     );
     world
         .spawn((
@@ -2062,17 +2110,17 @@ fn planner_of(area: &Arc<Area>) -> Making<Arc<Planner>> {
 fn tile_alike<T: GroundValue>(
     standing: &GroundGrid<T>,
     new: &GroundGrid<T>,
-    at: TileAt,
+    key: TileKey,
     (was, now): (&BTreeMap<String, FileHash>, &BTreeMap<String, FileHash>),
 ) -> bool {
-    let version = standing.version(at);
-    if version != TileVersion::default() && version == new.version(at) {
+    let version = standing.version_of(key);
+    if version != TileVersion::default() && version == new.version_of(key) {
         return true;
     }
-    if standing.is_blank_at(at) && new.is_blank_at(at) {
+    if !standing.says(key) && !new.says(key) {
         return true;
     }
-    match (standing.stored_at(at), new.stored_at(at)) {
+    match (standing.stored_at(key), new.stored_at(key)) {
         (Some(a), Some(b)) => a == b && was.get(a).is_some_and(|hash| now.get(b) == Some(hash)),
         _ => false,
     }

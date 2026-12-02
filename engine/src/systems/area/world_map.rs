@@ -70,11 +70,32 @@ impl ContentFile for WorldMapDef {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum WorldMapTiles {}
 
+impl crate::core::math::Unit for WorldMapTiles {
+    type Scalar = f64;
+}
+
+#[derive(Serialize, Deserialize)]
+struct TilesRow {
+    x: f64,
+    y: f64,
+}
+
+fn tiles<S: serde::Serializer>(at: &Pos<WorldMapTiles>, serializer: S) -> Result<S::Ok, S::Error> {
+    TilesRow { x: at.x, y: at.y }.serialize(serializer)
+}
+
+fn tiles_from<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Pos<WorldMapTiles>, D::Error> {
+    let TilesRow { x, y } = TilesRow::deserialize(deserializer)?;
+    Ok(Pos::new(x, y))
+}
+
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AreaCard {
     #[schemars(with = "serial::PosRow")]
-    #[serde(serialize_with = "serial::pos", deserialize_with = "serial::pos_from")]
+    #[serde(serialize_with = "tiles", deserialize_with = "tiles_from")]
     pub at: Pos<WorldMapTiles>,
     pub size: u32,
     #[serde(default, skip_serializing_if = "serial::is_false")]

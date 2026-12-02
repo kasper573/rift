@@ -61,8 +61,8 @@ pub struct Place {
 #[schemars(inline, transform = SchemaMark::Place.with(true))]
 struct PlaceRow {
     area: AreaId,
-    x: f32,
-    y: f32,
+    x: f64,
+    y: f64,
 }
 
 impl From<PlaceRow> for Place {

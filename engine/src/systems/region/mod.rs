@@ -110,7 +110,8 @@ pub fn hold_around(world: &mut World, at: Pos<Meters>) {
 pub fn hold_whole(world: &mut World) {
     let content = world.resource::<Content>().clone();
     let area = area::load(&content, world.resource::<WorldArea>().0);
-    hold_more(world, area.ground_size().each_tile().collect());
+    let size = area.ground_size();
+    hold_more(world, size.tiles_within(size.bounds()).collect());
 }
 
 /// Holds `more` at once besides what is held, once the hold under way is done, and brings to

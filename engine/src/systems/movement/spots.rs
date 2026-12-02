@@ -33,7 +33,7 @@ impl Bodies {
         let look = &content.table::<ModelPresetDef>().get(preset)?.0;
         let hitbox = content.table::<ModelDef>().get(look.model)?.hitbox;
         Some(Bodies {
-            radius: Meters(hitbox.radius.0 * look.size.0),
+            radius: Meters(hitbox.radius.0 * f64::from(look.size.0)),
         })
     }
 
@@ -88,7 +88,7 @@ impl Spots {
     }
 }
 
-const TOUCH: f32 = 1e-3;
+const TOUCH: f64 = 1e-3;
 
 impl Spot {
     fn count(mut world: DeferredWorld, context: HookContext) {

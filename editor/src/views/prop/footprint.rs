@@ -17,7 +17,7 @@ use crate::app::Editor;
 
 /// How close to a handle, in points, the pointer takes it.
 const GRIP: f32 = 10.0;
-const SMALLEST: f32 = 0.05;
+const SMALLEST: f64 = 0.05;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FootprintKind {
@@ -123,7 +123,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef, size: Ve
             (max.x, max.z),
             (min.x, max.z),
         ]
-        .map(|(x, z)| at + Offset::new(x, z));
+        .map(|(x, z)| at + Offset::new(f64::from(x), f64::from(z)));
         painter.add(Shape::dashed_line(
             &canvas.closed(&corners),
             Stroke::new(1.0, theme::MUTED),
@@ -243,7 +243,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef, size: Ve
     stage::request(editor, ui, &view_key, rect, shot);
 }
 
-fn half_extents(from: &Footprint, bounds: Option<(Vec3, Vec3)>) -> (f32, f32) {
+fn half_extents(from: &Footprint, bounds: Option<(Vec3, Vec3)>) -> (f64, f64) {
     if let Some(taken) = from.bounds(Pos::origin(), Degrees(0.0), 1.0) {
         return (
             (taken.size.width / 2.0).max(SMALLEST),
@@ -252,8 +252,8 @@ fn half_extents(from: &Footprint, bounds: Option<(Vec3, Vec3)>) -> (f32, f32) {
     }
     match bounds {
         Some((min, max)) => (
-            ((max.x - min.x) / 2.0).max(0.1),
-            ((max.z - min.z) / 2.0).max(0.1),
+            (f64::from(max.x - min.x) / 2.0).max(0.1),
+            (f64::from(max.z - min.z) / 2.0).max(0.1),
         ),
         None => (0.5, 0.5),
     }

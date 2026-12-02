@@ -93,7 +93,7 @@ pub fn ensure_view(editor: &mut Editor, key: &str) {
         return;
     }
     let radius = model_bounds(editor, key).map_or(1.0, |(min, max)| (max - min).length() / 2.0);
-    let stage = StageState::framing(radius);
+    let stage = StageState::framing(f64::from(radius));
     let mut top = OrbitCamera {
         yaw: Radians(0.0),
         ..stage.camera

@@ -19,6 +19,7 @@ use bevy::shader::Shader;
 use super::lod::GRAIN_PIXELS;
 use crate::core::ground::{Heightfield, SAMPLES_PER_METER};
 use crate::core::math::{Pos, Rng};
+use crate::core::render::camera::world_point;
 use crate::core::units::{GROUND_ORIGIN, Meters, Radians};
 use crate::core::vfx::uniform::{ParamsUniform, SiteUniform, VfxShaderKey};
 
@@ -103,7 +104,7 @@ pub fn material(
         color_from: strewn.spread.color.0.to_vec4(),
         color_to: strewn.spread.color.1.to_vec4(),
         piece: strewn.spread.piece,
-        height: strewn.height.0.max(MEASURED_HEIGHT),
+        height: (strewn.height.0 as f32).max(MEASURED_HEIGHT),
     });
     ExtendedMaterial {
         base: StandardMaterial {
@@ -200,11 +201,11 @@ pub fn strew_places(patch: &Patch, spread: &Spread, seed: u64) -> Vec<Place> {
     places(patch, spread.per_square_meter, &mut rng)
         .into_iter()
         .map(|(at, weight)| {
-            let ground = patch.heights.height_at(at).0;
+            let ground = patch.heights.height_at(at);
             let yaw = rng.rand_float() * std::f32::consts::TAU;
             let (size, tint) = draw(spread, &mut rng);
             Place {
-                at: Vec3::new(at.x, ground, at.y),
+                at: world_point(at, ground),
                 yaw: Radians(yaw),
                 scale: size,
                 tint,
@@ -300,8 +301,8 @@ fn draw(spread: &Spread, rng: &mut Rng) -> (f32, f32) {
 /// A cell's places for `per_square_meter` of something at full weight, with the weight each
 /// stands in: jittered within the cell, as many as the weight's share, the remainder by chance.
 fn places(patch: &Patch, per_square_meter: f32, rng: &mut Rng) -> Vec<(Pos<Meters>, f32)> {
-    let cell = 1.0 / SAMPLES_PER_METER as f32;
-    let per_cell = per_square_meter * cell * cell;
+    let cell = 1.0 / SAMPLES_PER_METER as f64;
+    let per_cell = per_square_meter * (cell * cell) as f32;
     let mut placed = Vec::new();
     for row in patch.first.1..patch.first.1 + patch.rows {
         for column in patch.first.0..patch.first.0 + patch.columns {
@@ -311,8 +312,8 @@ fn places(patch: &Patch, per_square_meter: f32, rng: &mut Rng) -> Vec<(Pos<Meter
             for _ in 0..count {
                 placed.push((
                     Pos::new(
-                        GROUND_ORIGIN.x + (column as f32 + rng.rand_float()) * cell,
-                        GROUND_ORIGIN.y + (row as f32 + rng.rand_float()) * cell,
+                        GROUND_ORIGIN.x + (column as f64 + f64::from(rng.rand_float())) * cell,
+                        GROUND_ORIGIN.y + (row as f64 + f64::from(rng.rand_float())) * cell,
                     ),
                     weight,
                 ));

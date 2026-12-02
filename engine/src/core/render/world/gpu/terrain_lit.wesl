@@ -11,7 +11,8 @@ import bevy_pbr::render::mesh_view_bindings::screen_space_ambient_occlusion_text
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION)
 import bevy_pbr::ssao::utils::ssao_multibounce;
 import engine::core::render::world::gpu::terrain::{
-    ground, ground_point, paint_of, patch_point, shore_at, water_level, water_of,
+    TerrainPatch, ground, ground_point, paint_of, patch_of, patch_point, sample_space, shore_at,
+    water_level, water_of,
 };
 import engine::core::render::world::shade::{caster_way, lighting};
 
@@ -22,9 +23,9 @@ import engine::core::render::world::shade::{caster_way, lighting};
 @group(3) @binding(101) var pictures_sampler: sampler;
 @group(3) @binding(103) var layers: texture_2d<f32>;
 @group(3) @binding(104) var<uniform> finish: vec2<f32>;
-// What the props standing over the ground look like from above, a layer a band of their
-// extent: their colour with how much of the ground they cover, and how wide they are as a share
-// of the widest told.
+// What the props standing over each slot's tile look like from above, its four bands of their
+// extent laid two by two: their colour with how much of the ground they cover, and how wide
+// they are as a share of the widest told.
 @group(3) @binding(105) var canopy: texture_2d_array<f32>;
 @group(3) @binding(106) var canopy_extent: texture_2d_array<f32>;
 @group(3) @binding(107) var canopy_sampler: sampler;
@@ -46,6 +47,8 @@ const LAPPED: f32 = 0.12;
 const NET_BRIGHTEST: f32 = 0.6;
 const NET_SPAN: f32 = 0.55;
 const NET_GATHERS: f32 = 0.35;
+// The samples along a tile's side.
+const TILE_SAMPLES: f32 = 512.0;
 
 struct Vertex {
     @builtin(instance_index) instance: u32,
@@ -56,7 +59,7 @@ struct Placed {
     @builtin(position) clip: vec4<f32>,
     @location(0) world_position: vec4<f32>,
     @location(1) world_normal: vec3<f32>,
-    @location(2) @interpolate(flat) stride: u32,
+    @location(2) @interpolate(flat) instance: u32,
     // How high the water's surface stands over the point, in metres.
     @location(3) water: f32,
 }
@@ -72,8 +75,9 @@ struct Laid {
 fn vertex(in: Vertex) -> Placed {
     let point = ground_point(in.position, in.instance);
     let world = vec4<f32>(point.world, 1.0);
-    let water = water_level(patch_point(in.position, in.instance).sample);
-    return Placed(position_world_to_clip(point.world), world, point.normal, point.stride, water);
+    let at = patch_point(in.position, in.instance);
+    let water = water_level(at.ground_patch, at.sample);
+    return Placed(position_world_to_clip(point.world), world, point.normal, in.instance, water);
 }
 
 @fragment
@@ -103,7 +107,8 @@ fn fragment(in: Placed) -> @location(0) vec4<f32> {
         input.specular_occlusion =
             saturate(pow(n_dot_v + ssao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ssao);
     }
-    let laid = painted(in.world_position.xz, in.stride);
+    let ground_patch = patch_of(in.instance);
+    let laid = painted(ground_patch, in.world_position.xz);
     let under = in.water - in.world_position.y;
     // Ground under the water's level is under water only out from the waterline, and ground
     // lies wet only as far behind the waterline as the water laps: a point of the ground knows
@@ -111,15 +116,15 @@ fn fragment(in: Placed) -> @location(0) vec4<f32> {
     var sunk = under;
     var lapped = 1.0 - smoothstep(0.0, LAPPED, -under);
     if lapped > 0.0 && under < BESIDE {
-        let offshore = shore_at(in.world_position.xz);
+        let offshore = shore_at(ground_patch, in.world_position.xz);
         if offshore <= 0.0 {
             sunk = 0.0;
             lapped *= 1.0 - smoothstep(0.0, LAPPED_BACK, -offshore);
         }
     }
     let soaked = max(wetness(in.world_position.xyz), lapped) * laid.wet.z;
-    let over = canopied(in.world_position.xyz);
-    let color = mix(laid.color, over.rgb, over.a) * (1.0 + dancing(in.world_position.xyz, sunk, caster));
+    let over = canopied(ground_patch, in.world_position.xyz);
+    let color = mix(laid.color, over.rgb, over.a) * (1.0 + dancing(ground_patch, in.world_position.xyz, sunk, caster));
     input.material.base_color = vec4<f32>(color * mix(1.0, laid.wet.x, soaked), 1.0);
     // The water over sunk ground is what mirrors: the ground under it shows no gloss of its own.
     let glossy = soaked * (1.0 - smoothstep(0.0, GLOSS_DROWNS, sunk));
@@ -131,12 +136,12 @@ fn fragment(in: Placed) -> @location(0) vec4<f32> {
 // of water, lit from the way `caster`: a net of bright lines drifting over the bed where the sun
 // or the moon shines through the surface, brightest a little under it and gone where the water
 // fades the light away or the sky is overcast.
-fn dancing(at: vec3<f32>, under: f32, caster: vec3<f32>) -> f32 {
+fn dancing(ground_patch: TerrainPatch, at: vec3<f32>, under: f32, caster: vec3<f32>) -> f32 {
     if under <= 0.0 {
         return 0.0;
     }
-    let pixel = vec2<u32>(max((at.xz - ground.origin) * f32(ground.samples_per_metre), vec2<f32>(0.0)));
-    let water = min(i32(water_of(min(pixel, ground.samples - 2u))), i32(textureDimensions(waters).x) - 1);
+    let pixel = vec2<u32>(clamp(sample_space(ground_patch, at.xz), vec2<f32>(0.0), vec2<f32>(ground_patch.last - 1u)));
+    let water = min(i32(water_of(ground_patch, pixel)), i32(textureDimensions(waters).x) - 1);
     let fading = textureLoad(waters, vec2<i32>(water, 0), 0).rgb;
     let through = exp(-max(fading.r, max(fading.g, fading.b)) * under);
     let gathered = under / NET_GATHERS * exp(1.0 - under / NET_GATHERS);
@@ -161,32 +166,29 @@ fn dancing_noise(at: vec2<f32>) -> f32 {
     return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
 }
 
-// What the terrains lay at `at` on a patch laid every `stride` samples: those of the four paint
-// pixels round it at that stride, each weighed by how near it lies, as the paint blends wherever
-// the game reads it.
-fn painted(at: vec2<f32>, stride: u32) -> Laid {
-    let pixel = (at - ground.origin) * f32(ground.samples_per_metre) / f32(stride) - 0.5;
+// What the terrains lay at `at` on `patch`, metres from the view's origin: those of the four
+// paint pixels of its level round it, each weighed by how near it lies, as the paint blends
+// wherever the game reads it.
+fn painted(ground_patch: TerrainPatch, at: vec2<f32>) -> Laid {
+    let pixel = sample_space(ground_patch, at) - 0.5;
     let corner = floor(pixel);
     let t = pixel - corner;
-    let a = terrain_at(corner, vec2<f32>(0.0, 0.0), stride, at);
-    let b = terrain_at(corner, vec2<f32>(1.0, 0.0), stride, at);
-    let c = terrain_at(corner, vec2<f32>(0.0, 1.0), stride, at);
-    let d = terrain_at(corner, vec2<f32>(1.0, 1.0), stride, at);
+    let a = terrain_at(ground_patch, corner, vec2<f32>(0.0, 0.0), at);
+    let b = terrain_at(ground_patch, corner, vec2<f32>(1.0, 0.0), at);
+    let c = terrain_at(ground_patch, corner, vec2<f32>(0.0, 1.0), at);
+    let d = terrain_at(ground_patch, corner, vec2<f32>(1.0, 1.0), at);
     return Laid(
         mix(mix(a.color, b.color, t.x), mix(c.color, d.color, t.x), t.y),
         mix(mix(a.wet, b.wet, t.x), mix(c.wet, d.wet, t.x), t.y),
     );
 }
 
-// What the terrain painted at the pixel `step` from `corner`, a pixel every `stride` of the
-// paint's, lays at `at`: its colour under its picture, repeating every tile, and how it looks
-// soaked.
-fn terrain_at(corner: vec2<f32>, step: vec2<f32>, stride: u32, at: vec2<f32>) -> Laid {
-    let coarse = vec2<i32>(corner + step);
-    let half = i32(stride / 2u);
-    let fine = coarse * i32(stride) + vec2<i32>(half);
-    let last = vec2<i32>(ground.samples) - 2;
-    let painted = paint_of(vec2<u32>(clamp(fine, vec2<i32>(0), last)));
+// What the terrain painted at the pixel `step` from `corner` of `patch`'s level lays at `at`:
+// its colour under its picture, repeating every tile, and how it looks soaked.
+fn terrain_at(ground_patch: TerrainPatch, corner: vec2<f32>, step: vec2<f32>, at: vec2<f32>) -> Laid {
+    let last = vec2<i32>(ground_patch.last) - 1;
+    let pixel = clamp(vec2<i32>(corner + step), vec2<i32>(0), last);
+    let painted = paint_of(ground_patch, vec2<u32>(pixel));
     let terrain = min(i32(painted), i32(textureDimensions(layers).x) - 1);
     let look = textureLoad(layers, vec2<i32>(terrain, 0), 0);
     let picture = i32(textureLoad(layers, vec2<i32>(terrain, 1), 0).r);
@@ -194,13 +196,15 @@ fn terrain_at(corner: vec2<f32>, step: vec2<f32>, stride: u32, at: vec2<f32>) ->
     return Laid(look.rgb * textureSample(pictures, pictures_sampler, at / look.w, picture).rgb, wet);
 }
 
-// The colour of the props standing over `at`, as far as the view thins them away: each band of
-// them whole where its typical prop spans no more than the grain, from where it spans twice
-// that, and every band whole past the view's horizon, from where the props thin toward it, by
-// how much of the ground it covers. Up close, where the props themselves stand, nothing shows of
-// it.
-fn canopied(at: vec3<f32>) -> vec4<f32> {
-    let uv = (at.xz - ground.origin) / (ground.canopy_texel * vec2<f32>(textureDimensions(canopy)));
+// The colour of the props standing over `at` on `patch`, metres from the view's origin, as far as
+// the view thins them away: each band of them whole where its typical prop spans no more than
+// the grain, from where it spans twice that, and every band whole past the view's horizon, from
+// where the props thin toward it, by how much of the ground it covers. Up close, where the props
+// themselves stand, nothing shows of it.
+fn canopied(ground_patch: TerrainPatch, at: vec3<f32>) -> vec4<f32> {
+    let side = f32(textureDimensions(canopy).x / 2u);
+    let local = sample_space(ground_patch, at.xz) / f32(1u << ground_patch.shift) - vec2<f32>(ground_patch.slot_first);
+    let texel = clamp(local / TILE_SAMPLES * side, vec2<f32>(0.5), vec2<f32>(side - 0.5));
     let away = max(distance(at, view.world_position), 1e-3);
     let pixels_per_metre = view.viewport.w * 0.5 * view.clip_from_view[1][1] / away;
     var past = 0.0;
@@ -209,9 +213,11 @@ fn canopied(at: vec3<f32>) -> vec4<f32> {
     }
     var color = vec3<f32>(0.0);
     var cover = 0.0;
-    for (var band = 0; band < i32(textureNumLayers(canopy)); band++) {
-        let look = textureSample(canopy, canopy_sampler, uv, band);
-        let extent = textureSample(canopy_extent, canopy_sampler, uv, band).r * ground.canopy_extent_max;
+    for (var band = 0u; band < 4u; band++) {
+        let uv = (vec2<f32>(f32(band % 2u), f32(band / 2u)) * side + texel) / (2.0 * side);
+        let look = textureSampleLevel(canopy, canopy_sampler, uv, ground_patch.slot, 0.0);
+        let extent = textureSampleLevel(canopy_extent, canopy_sampler, uv, ground_patch.slot, 0.0).r
+            * ground.canopy_extent_max;
         let across = extent * pixels_per_metre;
         let thinned = max(clamp((2.0 * ground.grain_pixels - across) / ground.grain_pixels, 0.0, 1.0), past);
         let hidden = look.a * thinned;

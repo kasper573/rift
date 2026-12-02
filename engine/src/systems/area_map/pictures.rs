@@ -61,13 +61,13 @@ impl MapTile {
 
     /// How far a square of `level` reaches each way.
     pub fn side(level: u8, detail: MapDetail) -> Meters {
-        Meters(MAP_PICTURE_PIXELS as f32 / detail.0 * f32::from(1u16 << level.min(15)))
+        Meters(f64::from(MAP_PICTURE_PIXELS) / f64::from(detail.0) * f64::from(level).exp2())
     }
 
     pub fn rect(self, detail: MapDetail) -> Rect<Meters> {
         let side = MapTile::side(self.level, detail).0;
         Rect::new(
-            Pos::new(self.column as f32 * side, self.row as f32 * side),
+            Pos::new(f64::from(self.column) * side, f64::from(self.row) * side),
             euclid::Size2D::new(side, side),
         )
     }
@@ -83,8 +83,8 @@ impl MapTile {
             return Vec::new();
         };
         let side = MapTile::side(level, detail).0;
-        let first = |at: f32| (at / side).floor().max(0.0) as u32;
-        let last = |at: f32| ((at / side).ceil().max(1.0) as u32) - 1;
+        let first = |at: f64| (at / side).floor().max(0.0) as u32;
+        let last = |at: f64| ((at / side).ceil().max(1.0) as u32) - 1;
         let (columns, rows) = (
             first(held.min_x())..=last(held.max_x()),
             first(held.min_y())..=last(held.max_y()),
@@ -368,9 +368,9 @@ pub(super) fn detail_of(content: &Content, area: AreaId) -> MapDetail {
 /// whole area.
 pub(super) fn most_level(area: &Area, detail: MapDetail) -> u8 {
     let longest = area.size.width.max(area.size.height);
-    (0..15)
-        .find(|&level| MapTile::side(level, detail).0 >= longest)
-        .unwrap_or(15)
+    (0..u8::MAX)
+        .find(|&level| MapTile::side(level, detail).0 >= f64::from(longest))
+        .unwrap_or(u8::MAX)
 }
 
 /// The pixels of a picture, row by row from the top, four bytes each, not premultiplied.

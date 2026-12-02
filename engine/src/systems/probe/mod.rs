@@ -70,7 +70,7 @@ use crate::core::render::world::outline::Outline;
 use crate::core::render::world::sky::{Daylight, SkyLights};
 use crate::core::render::world::{OnItsWay, missing_drawn};
 use crate::core::render::{
-    self, CameraRig, Look, Pointed, View, ground_height, surface_height, world_point,
+    self, CameraRig, Look, Pointed, View, ground_height, ground_pos, surface_height, world_point,
 };
 use crate::core::script::DialogueCamera;
 use crate::core::stage::card::HungCardLamp;
@@ -486,7 +486,7 @@ impl ProbeView {
     /// Where a point `height` above the ground at `at` shows in the window, or beyond its edges.
     /// A point beside or behind the camera shows nowhere.
     pub fn window_point(&self, at: Pos<Meters>, height: Meters) -> Option<Pos<WindowPx>> {
-        let clip = self.view_proj * Vec4::new(at.x, height.0, at.y, 1.0);
+        let clip = self.view_proj * world_point(at, height).extend(1.0);
         if clip.w <= f32::EPSILON {
             return None;
         }
@@ -1470,7 +1470,9 @@ fn drawn_body(world: &World, entity: Entity, view: Option<&ProbeView>) -> Option
                     },
                     at: world.get::<GlobalTransform>(prop).and_then(|placed| {
                         let at = placed.translation();
-                        view.and_then(|view| view.window_point(Pos::new(at.x, at.z), Meters(at.y)))
+                        view.and_then(|view| {
+                            view.window_point(ground_pos(at), Meters(f64::from(at.y)))
+                        })
                     }),
                 })
                 .collect()
@@ -1538,7 +1540,7 @@ fn body_aim(
     at: Pos<Meters>,
     capsule: Capsule,
 ) -> Option<Pos<WindowPx>> {
-    const HEIGHTS: [f32; 7] = [0.5, 0.375, 0.625, 0.25, 0.75, 0.125, 0.875];
+    const HEIGHTS: [f64; 7] = [0.5, 0.375, 0.625, 0.25, 0.75, 0.125, 0.875];
     let foot = actor::foot_height(world, entity, at);
     for share in HEIGHTS {
         let Some(pixel) = pixel_of(
@@ -1571,8 +1573,8 @@ fn object_aim(
         .map(|(x, y)| {
             hitbox.origin
                 + Offset::new(
-                    hitbox.size.width * (f32::from(x) + 0.5) / f32::from(STEPS),
-                    hitbox.size.height * (f32::from(y) + 0.5) / f32::from(STEPS),
+                    hitbox.size.width * (f64::from(x) + 0.5) / f64::from(STEPS),
+                    hitbox.size.height * (f64::from(y) + 0.5) / f64::from(STEPS),
                 )
         })
         .collect();

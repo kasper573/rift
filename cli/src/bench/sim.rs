@@ -116,7 +116,7 @@ impl Bench {
         players: usize,
         layout: Layout,
         content: &Content,
-        share: f32,
+        share: f64,
     ) -> Bench {
         let spawn = content.built::<GameSettings>().initial_spawn;
         let size = area::load(content, spawn.area).size;

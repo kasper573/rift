@@ -165,7 +165,7 @@ impl StageState {
     }
 
     /// A stage framing a thing `radius` metres big.
-    pub fn framing(radius: f32) -> StageState {
+    pub fn framing(radius: f64) -> StageState {
         StageState {
             camera: framing(radius),
             following: Offset::zero(),
@@ -334,12 +334,12 @@ pub fn center() -> Pos<Meters> {
 
 /// A camera at the editor's pitch, looking at the middle of the stage from far enough to see a
 /// thing `radius` metres big.
-pub fn framing(radius: f32) -> OrbitCamera {
+pub fn framing(radius: f64) -> OrbitCamera {
     OrbitCamera {
         target: center(),
         yaw: YAW.radians(),
         pitch: PITCH.radians(),
-        distance: Meters((radius.max(0.5) / (LENS.radians().0 / 2.0).sin()).max(2.5)),
+        distance: Meters((radius.max(0.5) / f64::from((LENS.radians().0 / 2.0).sin())).max(2.5)),
     }
 }
 

@@ -6,7 +6,7 @@
 //! shape is traced from the ground's grids and drawn with antialiasing at the picture's own scale,
 //! so the pictures of every level are as sharp as their pixels allow.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use bevy::color::{ColorToPacked, LinearRgba, Oklcha, Srgba};
@@ -20,14 +20,16 @@ use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
 use super::baked::MapTileKey;
 use super::pictures::{MAP_PICTURE_PIXELS, MapDetail, MapTile, Pixels};
 use crate::core::content::media::GltfInfos;
-use crate::core::content::{Content, ContentProblem, FileHash, FileHashes};
+use crate::core::content::{Content, ContentProblem, FileHashes};
 use crate::core::ground::{
-    GroundSize, Heightfield, Level, OVERVIEW_STRIDE, PaintMap, SAMPLES_PER_METER, TileAt, WaterMap,
-    WaterSurface,
+    GroundGrid, GroundSize, GroundValue as Value, Heightfield, Level, PaintMap, SAMPLES_PER_METER,
+    TileKey, WaterMap, WaterSurface,
 };
 use crate::core::math::{Pos, Rect};
 use crate::core::render::world::gpu::impostor::{PLAN_PIXELS, PlanFromAbove};
-use crate::core::units::{Degrees, MeterSize, Meters};
+use crate::core::spatial::SpatialIndex;
+use crate::core::units::GROUND_ORIGIN;
+use crate::core::units::{Degrees, Meters};
 use crate::systems::area::prop::{Footprint, PropDef};
 use crate::systems::area::terrain::TerrainDef;
 use crate::systems::area::{Area, PropId};
@@ -48,13 +50,14 @@ pub struct Survey {
     shapes: Vec<Option<PropShape>>,
     group_fills: Vec<[u8; 3]>,
     placed: Vec<Placed>,
-    cells: PropCells,
+    /// Where each of `placed` reaches over the ground, filed by its place among them.
+    reaches: SpatialIndex,
     /// The files of the area that every square of it is drawn from, and the style it is drawn in.
     whole: blake3::Hash,
     /// The files of each kind of prop among `shapes`.
     prop_files: Vec<blake3::Hash>,
-    /// The file of each tile of each of the ground's grids, by the tile's place.
-    tile_files: HashMap<TileAt, blake3::Hash>,
+    /// The hash of each file the ground's tiles are read from, by its path.
+    ground_files: HashMap<String, blake3::Hash>,
 }
 
 impl Survey {
@@ -96,7 +99,11 @@ impl Survey {
                 }
             })
             .collect();
-        let cells = PropCells::of(&placed, area.size.bounds());
+        let mut reaches = SpatialIndex::new(PROP_CELL);
+        reaches.refile(placed.iter().map(|placed| {
+            let reach = f64::from(placed.reach);
+            Rect::new(placed.at, euclid::Size2D::zero()).inflate(reach, reach)
+        }));
         let hashes = &content.built::<FileHashes>().0;
         let hash_of = |path: &str| hashes.get(path).map_or("", |hash| hash.hash.as_str());
         let mut whole = blake3::Hasher::new();
@@ -132,9 +139,13 @@ impl Survey {
             waters: area.water_map.clone(),
         };
         let size = area.ground_size();
-        let tile_files = size
-            .each_tile()
-            .map(|at| (at, ground.files_of(at, hashes)))
+        let ground_files = ground
+            .stored_paths()
+            .into_iter()
+            .filter_map(|path| {
+                let hash = hashes.get(path)?;
+                Some((path.to_owned(), blake3::Hash::from_hex(&hash.hash).ok()?))
+            })
             .collect();
         Survey {
             detail,
@@ -153,16 +164,27 @@ impl Survey {
             shapes,
             group_fills,
             placed,
-            cells,
+            reaches,
             whole: whole.finalize(),
             prop_files,
-            tile_files,
+            ground_files,
         }
     }
 
     /// The detail the area's maps are drawn in.
     pub fn detail(&self) -> MapDetail {
         self.detail
+    }
+
+    /// The props whose models reach into `rect`.
+    fn near(&self, rect: Rect<Meters>) -> impl Iterator<Item = &Placed> {
+        self.reaches
+            .within(rect)
+            .map(|index| &self.placed[index])
+            .filter(move |placed| {
+                let reach = f64::from(placed.reach);
+                rect.inflate(reach, reach).contains(placed.at)
+            })
     }
 
     /// The key of the picture of `tile`: what it shows of the area, and the style it is drawn in.
@@ -174,12 +196,16 @@ impl Survey {
         hasher.update(&[tile.level]);
         hasher.update(&tile.column.to_le_bytes());
         hasher.update(&tile.row.to_le_bytes());
-        for at in self.size.tiles_within(reached) {
-            hasher.update(self.tile_files[&at].as_bytes());
+        hasher.update(&self.ground.heights.relief().detail.to_le_bytes());
+        for key in ground_drawn(self.size, rect) {
+            hasher.update(self.ground.files_of(key, &self.ground_files).as_bytes());
         }
-        for placed in self.cells.near(&self.placed, reached) {
+        for placed in self.near(reached) {
             hasher.update(self.prop_files[placed.prop as usize].as_bytes());
-            for value in [placed.at.x, placed.at.y, placed.yaw.0, placed.scale] {
+            for value in [placed.at.x, placed.at.y] {
+                hasher.update(&value.to_le_bytes());
+            }
+            for value in [placed.yaw.0, placed.scale] {
                 hasher.update(&value.to_le_bytes());
             }
         }
@@ -192,16 +218,9 @@ impl Survey {
         let rect = tile.rect(self.detail);
         let canvas = Canvas {
             origin: rect.origin,
-            pixel: rect.width() / MAP_PICTURE_PIXELS as f32,
+            pixel: (rect.width() / f64::from(MAP_PICTURE_PIXELS)) as f32,
         };
-        let finer_than_overview = canvas.pixel < OVERVIEW_STRIDE as f32 / SAMPLES_PER_METER as f32;
-        let ground = if finer_than_overview {
-            self.ground
-                .holding(self.size.tiles_within(reached(rect)).collect())?
-        } else {
-            self.ground.unloaded()
-        };
-        let grids = Grids::sample(&canvas, &ground);
+        let grids = Grids::sample(&canvas, &self.ground, level_drawn(self.size, rect))?;
         let mut picture =
             Pixmap::new(MAP_PICTURE_PIXELS, MAP_PICTURE_PIXELS).expect("a picture's pixels");
         self.fill_terrains(&mut picture, &grids);
@@ -260,15 +279,19 @@ impl Survey {
             let Some(look) = self.water_looks.get(usize::from(water)) else {
                 continue;
             };
-            let of_it = |at: usize| grids.waters[at] == water && grids.depths[at] > DRY.0;
+            let of_it = |at: usize| grids.waters[at] == water && grids.depths[at] > DRY.0 as f32;
             let Some(mut depths) = Field::around(of_it, WATER_SMOOTHING, |at| {
-                if of_it(at) { grids.depths[at] } else { DRY.0 }
+                if of_it(at) {
+                    grids.depths[at]
+                } else {
+                    DRY.0 as f32
+                }
             }) else {
                 continue;
             };
             depths.blur(WATER_SMOOTHING);
             for (band, fill_color) in WATER_BANDS.iter().zip(look.bands) {
-                fill(picture, &depths.traced(band.0), fill_color);
+                fill(picture, &depths.traced(band.0 as f32), fill_color);
             }
             let shore = depths.lines(&[0.0]);
             let width = by_scale(canvas.pixel, SHORE_WIDTH);
@@ -283,7 +306,7 @@ impl Survey {
     fn draw_props(&self, picture: &mut Pixmap, canvas: &Canvas, rect: Rect<Meters>) {
         let mut outlined: Vec<(&Placed, &PropShape)> = Vec::new();
         let mut stands: Vec<Option<Vec<f32>>> = vec![None; self.group_fills.len()];
-        for placed in self.cells.near(&self.placed, reached(rect)) {
+        for placed in self.near(reached(rect)) {
             let Some(shape) = &self.shapes[placed.prop as usize] else {
                 continue;
             };
@@ -347,7 +370,7 @@ impl Survey {
         let mut total = Field::whole(|at| stands.iter().flatten().map(|cover| cover[at]).sum());
         total.blur(STAND_GATHERING);
         let mut stood = Field::whole(|at| f32::from(u8::from(total.values[at] > STAND_COVER)));
-        let closing = (STAND_CLOSING.0 / canvas.pixel).min(STAND_CLOSING_PIXELS);
+        let closing = (STAND_CLOSING.0 as f32 / canvas.pixel).min(STAND_CLOSING_PIXELS);
         if closing >= 1.0 {
             for threshold in [CLOSING_EDGE, 1.0 - CLOSING_EDGE] {
                 stood.blur(closing / CLOSING_SIGMAS);
@@ -531,57 +554,6 @@ struct Placed {
     reach: f32,
 }
 
-/// The area's props by the cell of the ground they stand in.
-struct PropCells {
-    columns: usize,
-    rows: usize,
-    cells: Vec<Vec<u32>>,
-    /// The furthest any prop reaches past its cell.
-    reach: f32,
-}
-
-impl PropCells {
-    fn of(placed: &[Placed], bounds: Rect<Meters>) -> PropCells {
-        let columns = (bounds.width() / PROP_CELL.0).ceil().max(1.0) as usize;
-        let rows = (bounds.height() / PROP_CELL.0).ceil().max(1.0) as usize;
-        let mut cells = vec![Vec::new(); columns * rows];
-        for (index, placed) in placed.iter().enumerate() {
-            let (column, row) = cell_of(placed.at, columns, rows);
-            cells[row * columns + column].push(index as u32);
-        }
-        PropCells {
-            columns,
-            rows,
-            cells,
-            reach: placed.iter().map(|placed| placed.reach).fold(0.0, f32::max),
-        }
-    }
-
-    /// The props of `placed` whose models reach into `rect`.
-    fn near<'a>(
-        &'a self,
-        placed: &'a [Placed],
-        rect: Rect<Meters>,
-    ) -> impl Iterator<Item = &'a Placed> {
-        let wide = rect.inflate(self.reach, self.reach);
-        let (low_column, low_row) = cell_of(wide.min(), self.columns, self.rows);
-        let (high_column, high_row) = cell_of(wide.max(), self.columns, self.rows);
-        (low_row..=high_row)
-            .flat_map(move |row| {
-                (low_column..=high_column)
-                    .flat_map(move |column| &self.cells[row * self.columns + column])
-            })
-            .map(move |&index| &placed[index as usize])
-            .filter(move |placed| rect.inflate(placed.reach, placed.reach).contains(placed.at))
-    }
-}
-
-fn cell_of(at: Pos<Meters>, columns: usize, rows: usize) -> (usize, usize) {
-    let along =
-        |at: f32, count: usize| ((at / PROP_CELL.0).floor().max(0.0) as usize).min(count - 1);
-    (along(at.x, columns), along(at.y, rows))
-}
-
 /// Where a picture lies over the ground: the corner of its first pixel, and how far a pixel
 /// spans. The grids it is drawn from reach `MARGIN` pixels further each way, for what a shape
 /// past the picture's edge smooths into it.
@@ -593,16 +565,17 @@ struct Canvas {
 impl Canvas {
     /// The middle of the grids' cell `(column, row)` on the ground.
     fn ground_at(&self, column: usize, row: usize) -> Pos<Meters> {
+        let pixel = f64::from(self.pixel);
         Pos::new(
-            self.origin.x + (column as f32 - MARGIN as f32 + 0.5) * self.pixel,
-            self.origin.y + (row as f32 - MARGIN as f32 + 0.5) * self.pixel,
+            self.origin.x + (column as f64 - MARGIN as f64 + 0.5) * pixel,
+            self.origin.y + (row as f64 - MARGIN as f64 + 0.5) * pixel,
         )
     }
 
     /// The grids' cell `at` lies in, which may lie past them.
     fn grid_at(&self, at: Pos<Meters>) -> (usize, usize) {
-        let along = |at: f32, origin: f32| {
-            ((at - origin) / self.pixel + MARGIN as f32)
+        let along = |at: f64, origin: f64| {
+            ((at - origin) / f64::from(self.pixel) + MARGIN as f64)
                 .floor()
                 .max(0.0) as usize
         };
@@ -611,9 +584,10 @@ impl Canvas {
 
     /// Where on the picture `at` lies, in its pixels.
     fn picture_at(&self, at: Pos<Meters>) -> Vec2 {
+        let pixel = f64::from(self.pixel);
         Vec2::new(
-            (at.x - self.origin.x) / self.pixel,
-            (at.y - self.origin.y) / self.pixel,
+            ((at.x - self.origin.x) / pixel) as f32,
+            ((at.y - self.origin.y) / pixel) as f32,
         )
     }
 }
@@ -738,42 +712,25 @@ struct SurveyGround {
 }
 
 impl SurveyGround {
-    /// This ground with every one of `tiles` read, for this copy alone.
-    fn holding(&self, tiles: Vec<TileAt>) -> Result<SurveyGround, ContentProblem> {
-        Ok(SurveyGround {
-            heights: self.heights.holding(tiles.iter().copied())?,
-            paint: self.paint.holding(tiles.iter().copied())?,
-            water: self.water.holding(tiles.iter().copied())?,
-            waters: self.waters.holding(tiles)?,
-        })
+    /// The paths of the files every grid's tiles are read from.
+    fn stored_paths(&self) -> Vec<&str> {
+        let mut paths = stored_paths_of(&self.heights);
+        paths.extend(stored_paths_of(&self.paint));
+        paths.extend(stored_paths_of(&self.water));
+        paths.extend(stored_paths_of(&self.waters));
+        paths
     }
 
-    /// This ground as its overviews hold it.
-    fn unloaded(&self) -> SurveyGround {
-        SurveyGround {
-            heights: self.heights.unloaded(),
-            paint: self.paint.unloaded(),
-            water: self.water.unloaded(),
-            waters: self.waters.unloaded(),
-        }
-    }
-
-    /// The files of the tile at `at` of every grid: the hash `hashes` holds of the file a tile
+    /// The files of the tile at `key` of every grid: the hash `hashes` holds of the file a tile
     /// still holds its values as, else of the file it would be written as, so the files and the
     /// same values made in memory hash alike.
-    fn files_of(&self, at: TileAt, hashes: &BTreeMap<String, FileHash>) -> blake3::Hash {
-        let file = |stored: Option<&str>, encoded: &dyn Fn() -> Option<Arc<[u8]>>| match stored
-            .and_then(|path| hashes.get(path))
-        {
-            Some(hash) => hash.hash.clone(),
-            None => FileHash::of(encoded().as_deref().unwrap_or_default()).hash,
-        };
+    fn files_of(&self, key: TileKey, hashes: &HashMap<String, blake3::Hash>) -> blake3::Hash {
         let mut files = blake3::Hasher::new();
         for hash in [
-            file(self.heights.stored_at(at), &|| self.heights.encode_tile(at)),
-            file(self.paint.stored_at(at), &|| self.paint.encode_tile(at)),
-            file(self.water.stored_at(at), &|| self.water.encode_tile(at)),
-            file(self.waters.stored_at(at), &|| self.waters.encode_tile(at)),
+            file_of(&self.heights, key, hashes),
+            file_of(&self.paint, key, hashes),
+            file_of(&self.water, key, hashes),
+            file_of(&self.waters, key, hashes),
         ] {
             files.update(hash.as_bytes());
         }
@@ -792,17 +749,14 @@ struct Grids {
 }
 
 impl Grids {
-    fn sample(canvas: &Canvas, ground: &SurveyGround) -> Grids {
-        let SurveyGround {
-            heights,
-            paint,
-            water,
-            waters,
-        } = ground;
-        let origin = Heightfield::sample_pos(0, 0);
-        let per_meter = SAMPLES_PER_METER as f32;
-        let (mut ground, mut level) = (heights.reader(), water.reader());
-        let (mut painted, mut which) = (paint.reader(), waters.reader());
+    /// The grids of `canvas`, read from the values of `level` of `ground`.
+    fn sample(canvas: &Canvas, ground: &SurveyGround, level: u8) -> Result<Grids, ContentProblem> {
+        let first = canvas.ground_at(0, 0);
+        let last = canvas.ground_at(GRID - 1, GRID - 1);
+        let heights = Block::of(&ground.heights, level, first, last, true);
+        let surface = Block::of(&ground.water, level, first, last, true);
+        let paint = Block::of(&ground.paint, level, first, last, false);
+        let waters = Block::of(&ground.waters, level, first, last, false);
         let cells = GRID * GRID;
         let mut grids = Grids {
             heights: Vec::with_capacity(cells),
@@ -814,23 +768,16 @@ impl Grids {
         for row in 0..GRID {
             for column in 0..GRID {
                 let at = canvas.ground_at(column, row);
-                let x = ((at.x - origin.x) * per_meter).max(0.0);
-                let y = ((at.y - origin.y) * per_meter).max(0.0);
-                let (left, top) = (x.floor() as u32, y.floor() as u32);
-                let (across, down) = (x.fract(), y.fract());
-                let mut height = |column: u32, row: u32| ground.sample(column, row).0;
-                let upper = height(left, top) * (1.0 - across) + height(left + 1, top) * across;
-                let lower =
-                    height(left, top + 1) * (1.0 - across) + height(left + 1, top + 1) * across;
-                grids.heights.push(upper * (1.0 - down) + lower * down);
-                let (nearest_column, nearest_row) = (x.round() as u32, y.round() as u32);
-                let surface = level.index(nearest_column, nearest_row);
-                let wet = surface.level() > ground.index(nearest_column, nearest_row).level();
-                levels.push(wet.then(|| level.sample(nearest_column, nearest_row).0));
-                let (column, row) = paint.pixel_at(at);
-                grids.terrains.push(painted.index(column, row));
-                let (column, row) = waters.pixel_at(at);
-                grids.waters.push(which.index(column, row));
+                let height = heights.between(at, |value| value.millimeters() as f64);
+                grids.heights.push((height / 1000.0) as f32);
+                let nearest = heights.nearest(at);
+                let water = surface.nearest(at);
+                let wet = water.height().is_some_and(|level| level > nearest.meters());
+                levels.push(wet.then(|| {
+                    (surface.between(at, |value| value.millimeters() as f64) / 1000.0) as f32
+                }));
+                grids.terrains.push(paint.nearest(at));
+                grids.waters.push(waters.nearest(at));
             }
         }
         for _ in 0..LEVEL_RUNS_ON {
@@ -847,9 +794,82 @@ impl Grids {
         grids.depths = levels
             .iter()
             .zip(&grids.heights)
-            .map(|(level, height)| level.map_or(DRY.0, |level| (level - height).max(DRY.0)))
+            .map(|(level, height)| {
+                level.map_or(DRY.0 as f32, |level| (level - height).max(DRY.0 as f32))
+            })
             .collect();
-        grids
+        Ok(grids)
+    }
+}
+
+/// The values of one level of a grid over the ground a picture is drawn from.
+struct Block<T> {
+    /// Where the first value lies, as samples lie, or the corner of the first pixel.
+    first: Pos<Meters>,
+    spacing: f64,
+    columns: u32,
+    values: Vec<T>,
+}
+
+impl<T: Value> Block<T> {
+    /// The values of `level` of `grid` from `from` to `to`, as samples where `sampled` says so,
+    /// else as pixels.
+    fn of(
+        grid: &GroundGrid<T>,
+        level: u8,
+        from: Pos<Meters>,
+        to: Pos<Meters>,
+        sampled: bool,
+    ) -> Block<T> {
+        let spacing = TileKey::spacing(level).0;
+        let index = |at: f64, origin: f64| ((at - origin) / spacing).floor() as i64;
+        let first = (
+            index(from.x, GROUND_ORIGIN.x),
+            index(from.y, GROUND_ORIGIN.y),
+        );
+        let last = (
+            index(to.x, GROUND_ORIGIN.x) + 2,
+            index(to.y, GROUND_ORIGIN.y) + 2,
+        );
+        let (columns, rows) = ((last.0 - first.0 + 1) as u32, (last.1 - first.1 + 1) as u32);
+        let middle = if sampled { 0.0 } else { 0.5 };
+        Block {
+            first: Pos::new(
+                GROUND_ORIGIN.x + (first.0 as f64 + middle) * spacing,
+                GROUND_ORIGIN.y + (first.1 as f64 + middle) * spacing,
+            ),
+            spacing,
+            columns,
+            values: grid.block_at(level, first, columns, rows),
+        }
+    }
+
+    fn at(&self, column: i64, row: i64) -> T {
+        let rows = self.values.len() as i64 / i64::from(self.columns);
+        let column = column.clamp(0, i64::from(self.columns) - 1);
+        let row = row.clamp(0, rows - 1);
+        self.values[(row * i64::from(self.columns) + column) as usize]
+    }
+
+    /// The value nearest `at`.
+    fn nearest(&self, at: Pos<Meters>) -> T {
+        self.at(
+            ((at.x - self.first.x) / self.spacing).round() as i64,
+            ((at.y - self.first.y) / self.spacing).round() as i64,
+        )
+    }
+
+    /// The value at `at` between the four around it, each as `amount` has it.
+    fn between(&self, at: Pos<Meters>, amount: impl Fn(T) -> f64) -> f64 {
+        let x = (at.x - self.first.x) / self.spacing;
+        let y = (at.y - self.first.y) / self.spacing;
+        let (column, row) = (x.floor(), y.floor());
+        let (u, v) = (x - column, y - row);
+        let (column, row) = (column as i64, row as i64);
+        let value = |column: i64, row: i64| amount(self.at(column, row));
+        let upper = value(column, row) * (1.0 - u) + value(column + 1, row) * u;
+        let lower = value(column, row + 1) * (1.0 - u) + value(column + 1, row + 1) * u;
+        upper * (1.0 - v) + lower * v
     }
 }
 
@@ -894,7 +914,7 @@ fn reach_of(content: &Content, prop: PropId) -> f32 {
     let overhang = def
         .materials
         .values()
-        .map(|material| material.get(content).overhang.0)
+        .map(|material| material.get(content).overhang.0 as f32)
         .fold(0.0, f32::max);
     let model = content
         .built::<GltfInfos>()
@@ -907,7 +927,7 @@ fn reach_of(content: &Content, prop: PropId) -> f32 {
                 .flat_map(|x| [low.z, high.z].map(|z| Vec2::new(x, z).length()))
                 .fold(0.0, f32::max)
         });
-    let footprint = def.footprint.reach().map(|reach| reach.0);
+    let footprint = def.footprint.reach().map(|reach| reach.0 as f32);
     model.or(footprint).unwrap_or(0.0) + overhang
 }
 
@@ -1193,7 +1213,7 @@ fn grid_index(column: usize, row: usize) -> usize {
 
 /// The ground a picture of `rect` is drawn from: as far past it as its grids reach.
 fn reached(rect: Rect<Meters>) -> Rect<Meters> {
-    let margin = MARGIN as f32 * rect.width() / MAP_PICTURE_PIXELS as f32;
+    let margin = MARGIN as f64 * rect.width() / f64::from(MAP_PICTURE_PIXELS);
     rect.inflate(margin, margin)
 }
 
@@ -1203,6 +1223,55 @@ fn by_scale(pixel: f32, (sharpest, coarsest): (f32, f32)) -> f32 {
     let sharpest_pixel = 1.0 / SAMPLES_PER_METER as f32;
     let zoomed_out = ((pixel / sharpest_pixel).log2() / RELIEF_LEVELS).clamp(0.0, 1.0);
     sharpest + (coarsest - sharpest) * zoomed_out
+}
+
+/// The level of the ground a picture of `rect` is drawn from: the coarsest whose values lie no
+/// farther apart than the picture's pixels.
+fn level_drawn(size: GroundSize, rect: Rect<Meters>) -> u8 {
+    let pixel = rect.width() / f64::from(MAP_PICTURE_PIXELS);
+    (0..size.top())
+        .take_while(|&level| TileKey::spacing(level + 1).0 <= pixel)
+        .count() as u8
+}
+
+/// The tiles of the ground a picture of `rect` is drawn from: those of the level it is drawn
+/// from that its grids reach, and every tile above them that they are made from.
+fn ground_drawn(size: GroundSize, rect: Rect<Meters>) -> BTreeSet<TileKey> {
+    let mut keys: BTreeSet<TileKey> = size
+        .keys_within(level_drawn(size, rect), reached(rect))
+        .collect();
+    let mut level: Vec<TileKey> = keys.iter().copied().collect();
+    while level.first().is_some_and(|key| key.level < size.top()) {
+        level = level
+            .iter()
+            .map(|key| key.parent())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        keys.extend(level.iter().copied());
+    }
+    keys
+}
+
+/// The files of `grid`'s tiles.
+fn stored_paths_of<T: Value>(grid: &GroundGrid<T>) -> Vec<&str> {
+    grid.sources()
+        .into_iter()
+        .filter_map(|key| grid.stored_at(key))
+        .collect()
+}
+
+/// The hash of the file `grid`'s tile at `key` is read from, `hashes` holding those of its files,
+/// else of the file it would be written as; nothing's where nothing says anything of it.
+fn file_of<T: Value>(
+    grid: &GroundGrid<T>,
+    key: TileKey,
+    hashes: &HashMap<String, blake3::Hash>,
+) -> blake3::Hash {
+    if let Some(hash) = grid.stored_at(key).and_then(|path| hashes.get(path)) {
+        return *hash;
+    }
+    blake3::hash(grid.encode_tile(key).as_deref().unwrap_or_default())
 }
 
 fn srgb_of(color: LinearRgba) -> [u8; 3] {

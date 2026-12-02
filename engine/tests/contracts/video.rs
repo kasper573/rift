@@ -239,7 +239,7 @@ fn the_suns_shadows_reach_as_far_as_its_camera_sees_the_ground() {
     let single = cascades(land, 0.0, ShadowQuality::Low);
     assert_eq!(
         single,
-        [ShadowReach::CLOSE.0.0],
+        [ShadowReach::CLOSE.0.0 as f32],
         "a single cascade reaches no farther than close by, whatever the camera sees"
     );
 }
@@ -339,7 +339,7 @@ fn best() -> Drawn {
 
 /// How far around the player the props, covers and lights stand at most: the ground the camera
 /// takes in from its widest, and as far again for what the frame's edge fades.
-fn widest() -> f32 {
+fn widest() -> f64 {
     testkit::look().camera.zooms.wide.0 * 4.0
 }
 

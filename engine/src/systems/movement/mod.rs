@@ -148,7 +148,7 @@ impl Interpolate for RenderPosition {
     }
 
     fn interpolate(&self, next: &RenderPosition, t: f32) -> RenderPosition {
-        RenderPosition(self.0 + (next.0 - self.0) * t)
+        RenderPosition(self.0 + (next.0 - self.0) * f64::from(t))
     }
 
     fn jumps(position: &Position) -> Jumps {
@@ -252,7 +252,7 @@ const ON_THE_WAY: Meters = Meters(1e-3);
 /// How far a goal may drift, as a share of what is left to walk, before the walk is routed afresh
 /// from where the actor stands: a walk led on to a drifted goal is at most twice the drift longer
 /// than the shortest, so this bounds the detour to a fifth of the walk.
-const DRIFT_SHARE: f32 = 0.1;
+const DRIFT_SHARE: f64 = 0.1;
 
 /// Where an actor's walk ends. An actor walks for as long as it has one, along a [`Path`] planned to
 /// it whenever the path ends elsewhere. Only a player's goes out, for its own client to follow.
@@ -487,7 +487,9 @@ fn stride(world: &World, id: Entity, dt: Seconds) -> MoverStep {
 /// How fast the actor moves: its pace, slowed by the water it wades through.
 pub fn speed_of(world: &World, entity: Entity) -> MetersPerSec {
     let pace = stat::effective(world, entity, StatKind::MovementSpeed);
-    MetersPerSec(Meters(pace * wading_share(world, entity)))
+    MetersPerSec(Meters(
+        f64::from(pace) * f64::from(wading_share(world, entity)),
+    ))
 }
 
 /// How water slows whoever wades through it: not at all at its edge, easing to `slowest` of their
@@ -504,7 +506,7 @@ pub struct Wading {
 impl Wading {
     /// The share of their pace a wader keeps in water `depth` deep.
     pub fn share_at(&self, depth: Meters) -> f32 {
-        let deep = (depth.0 / self.deepest.0).clamp(0.0, 1.0);
+        let deep = (depth.0 / self.deepest.0).clamp(0.0, 1.0) as f32;
         1.0 - (1.0 - self.slowest) * deep
     }
 
@@ -657,7 +659,7 @@ fn plan_on(
 fn distance_to_segment(a: Pos<Meters>, b: Pos<Meters>, point: Pos<Meters>) -> Meters {
     let along = b - a;
     let length2 = along.square_length();
-    let nearest = if length2 < f32::EPSILON {
+    let nearest = if length2 < f64::EPSILON {
         a
     } else {
         a + along * ((point - a).dot(along) / length2).clamp(0.0, 1.0)

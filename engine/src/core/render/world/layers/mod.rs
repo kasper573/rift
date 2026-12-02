@@ -189,7 +189,7 @@ pub(super) fn run(
     let camera = cameras.iter().next();
     let height = |at: glam::Vec3| {
         ground.as_ref().map_or(0.0, |ground| {
-            ground.height_at(ground_pos(Vec3::new(at.x, at.y, at.z))).0
+            ground.height_at(ground_pos(Vec3::new(at.x, at.y, at.z))).0 as f32
         })
     };
     for mut body in &mut bodies {

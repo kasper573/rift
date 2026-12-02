@@ -90,7 +90,10 @@ impl MapCanvas {
         let rel = (p - card.art.min) / card.art.size().max(Vec2::splat(1.0));
         Some(MapGroundHit {
             area: atlas.key(card.area).to_owned(),
-            at: Pos::new(rel.x * size.width, rel.y * size.height),
+            at: Pos::new(
+                f64::from(rel.x) * size.width,
+                f64::from(rel.y) * size.height,
+            ),
         })
     }
 
@@ -305,7 +308,7 @@ fn draw_card(editor: &mut Editor, painter: &Painter, drawing: &Drawing, card: &M
             if dimmed { theme::PANEL } else { theme::RAISED },
         );
     }
-    let px_per_metre = card.art.width() / info.size.width.max(1.0);
+    let px_per_metre = card.art.width() / info.size.width.max(1.0) as f32;
     painter.rect_filled(card.art, 2.0, theme::INPUT);
     if let Some(project) = editor.project.as_ref()
         && project.content.is_some()
@@ -347,7 +350,8 @@ fn draw_card(editor: &mut Editor, painter: &Painter, drawing: &Drawing, card: &M
             None => paint::hatched(painter, card.art, NO_VALUE, 8.0),
         }
     }
-    let on_art = |at: Pos<Meters>| card.art.min + Vec2::new(at.x, at.y) * px_per_metre;
+    let on_art =
+        |at: Pos<Meters>| card.art.min + Vec2::new(at.x as f32, at.y as f32) * px_per_metre;
     if drawing.zoomed {
         for door in &info.doors {
             painter.rect_stroke(
@@ -995,7 +999,7 @@ fn draw_notes(painter: &Painter, viewport: &Viewport<Meters>, drawing: &Drawing)
                 NOTE_INK,
                 NOTE_WIDTH,
             );
-            let at = viewport.to_screen(Pos::new(note.x, note.y));
+            let at = viewport.to_screen(Pos::new(f64::from(note.x), f64::from(note.y)));
             let paper = Rect::from_min_size(at, galley.size() + Vec2::splat(2.0 * NOTE_PAD));
             let stroke = if drawing.selected.contains(&MapPart::Note(index)) {
                 Stroke::new(2.0, theme::SELECTION)

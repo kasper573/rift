@@ -99,16 +99,16 @@ pub enum ObjectShape {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum ShapeRow {
     #[schemars(transform = SchemaMark::Pos.with(true))]
-    Point { x: f32, y: f32 },
+    Point { x: f64, y: f64 },
     #[schemars(transform = SchemaMark::Rect.with(true))]
-    Rect { x: f32, y: f32, w: f32, h: f32 },
+    Rect { x: f64, y: f64, w: f64, h: f64 },
 }
 
 /// The wire form: externally tagged, so a binary format needs no self-description to read it.
 #[derive(Serialize, Deserialize)]
 enum ShapeWire {
-    Point(f32, f32),
-    Rect(f32, f32, f32, f32),
+    Point(f64, f64),
+    Rect(f64, f64, f64, f64),
 }
 
 impl Serialize for ObjectShape {

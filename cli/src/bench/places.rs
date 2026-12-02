@@ -99,7 +99,7 @@ pub fn beside_warp(content: &Content, area: area::AreaId) -> Option<Place> {
     let _held = loaded.hold(loaded.tiles_around(middle, Meters(WARP_REACH)));
     let mesh = loaded.mesh();
     let at = (0..8).find_map(|step| {
-        let angle = step as f32 * std::f32::consts::FRAC_PI_4;
+        let angle = step as f64 * std::f64::consts::FRAC_PI_4;
         let beside = Pos::new(
             middle.x + angle.cos() * WARP_REACH,
             middle.y + angle.sin() * WARP_REACH,
@@ -110,7 +110,7 @@ pub fn beside_warp(content: &Content, area: area::AreaId) -> Option<Place> {
 }
 
 /// How far from a warp a walk into it starts.
-const WARP_REACH: f32 = 12.0;
+const WARP_REACH: f64 = 12.0;
 
 /// Open ground a walk from `from` reaches, as far off as the first of `distances` that has some,
 /// in the first of eight directions round from east that does.
@@ -123,13 +123,13 @@ pub fn walkable_toward(
     let farthest = distances
         .iter()
         .map(|distance| distance.0)
-        .fold(0.0, f32::max);
+        .fold(0.0, f64::max);
     let _held = area.hold(area.tiles_around(from.at, Meters(farthest)));
     let mesh = area.mesh();
     let start = mesh.nearest(from.at)?;
     distances.iter().find_map(|distance| {
         (0..8).find_map(|step| {
-            let angle = step as f32 * std::f32::consts::FRAC_PI_4;
+            let angle = step as f64 * std::f64::consts::FRAC_PI_4;
             let to = Pos::new(
                 start.x + angle.cos() * distance.0,
                 start.y + angle.sin() * distance.0,

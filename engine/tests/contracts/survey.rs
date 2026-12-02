@@ -240,7 +240,7 @@ fn hut_plans(content: &Content) -> PropPlans {
         hut,
         Arc::new(PlanFromAbove {
             middle: Vec2::ZERO,
-            reach: Meters(reach),
+            reach: Meters(f64::from(reach)),
             cover,
             color: LinearRgba::rgb(0.8, 0.05, 0.6),
         }),

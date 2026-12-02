@@ -514,7 +514,7 @@ impl EffectDef for ClearGroundItems {
             let Some((area, center)) = at(world, cx) else {
                 return EffectStep::Done;
             };
-            let within = Meters(within(world, cx).as_num() as f32);
+            let within = Meters(within(world, cx).as_num());
             let cleared: Vec<Entity> = world
                 .iter_entities()
                 .filter(|entity| entity.get::<DroppedItem>().is_some())

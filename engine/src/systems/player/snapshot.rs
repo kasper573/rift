@@ -380,8 +380,8 @@ pub struct SnapshotCooldown {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SnapshotSpot {
-    pub x: f32,
-    pub y: f32,
+    pub x: f64,
+    pub y: f64,
 }
 
 /// One of an account's characters as it is saved: its id, the place it waits at on the character

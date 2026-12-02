@@ -60,7 +60,7 @@ pub(crate) fn aim_clearing(
             window.resolution.height(),
         ));
         let focus = view.project(target)?;
-        let rim = view.project(target + rig.transform().right() * look.clearing.radius.0)?;
+        let rim = view.project(target + rig.transform().right() * look.clearing.radius.0 as f32)?;
         Some(ClearingAim {
             camera,
             target,

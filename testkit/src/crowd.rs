@@ -37,7 +37,7 @@ const GOODS: [&str; 12] = [
 
 /// The crowd as a whole game, loadable on its own.
 pub fn crowd() -> Game {
-    let middle = SIDE as f32 / 2.0;
+    let middle = SIDE as f64 / 2.0;
     let mut game = Game::new()
         .area(
             CROWD_AREA,

@@ -15,7 +15,7 @@ use bevy::world_serialization::WorldSerializationPlugin;
 use engine::core::content::Content;
 use engine::core::ground;
 use engine::core::math::Pos;
-use engine::core::render::camera::Lens;
+use engine::core::render::camera::{Lens, world_point};
 use engine::core::render::world::cover::CoverMaterial;
 use engine::core::render::world::gpu::draw::{GroundDraw, PATCH_CELLS};
 use engine::core::render::world::{self, WorldScenePlugin};
@@ -406,9 +406,9 @@ fn picture(game: Game, folder: &Path) -> (Content, Arc<Area>) {
 }
 
 /// Every how many samples the ground is drawn `x` metres along the field.
-fn ground_stride_at(app: &mut App, x: f32) -> u32 {
+fn ground_stride_at(app: &mut App, x: f64) -> u32 {
     let world = app.world_mut();
-    let column = (x * ground::SAMPLES_PER_METER as f32) as u32;
+    let column = (x * ground::SAMPLES_PER_METER as f64) as u32;
     world
         .query::<&GroundDraw>()
         .iter(world)
@@ -430,6 +430,6 @@ fn overhead(at: Pos<Meters>, reach: Meters, height: f32) -> Sight {
         reach,
         horizon: None,
         lens: Lens::new(720.0, Degrees(0.1)),
-        eyes: Eyes::standing(Vec3::new(at.x, height, at.y), at, Meters(0.0)),
+        eyes: Eyes::standing(world_point(at, Meters(f64::from(height))), at, Meters(0.0)),
     }
 }

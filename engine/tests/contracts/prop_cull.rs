@@ -955,7 +955,7 @@ fn a_lights_view_leaves_out_the_casters_whose_shadows_fall_short_of_it() {
         "a light at the horizon keeps every caster behind it"
     );
     assert_eq!(
-        listed(at_the_rim.lit_from(sine, Meters(lowest))),
+        listed(at_the_rim.lit_from(sine, Meters(f64::from(lowest)))),
         vec![first, first + 2],
         "a light up the sky keeps the casters whose shadows reach it, the one up a hill among them, and leaves out the one on the low ground whose shadow falls short"
     );

@@ -22,6 +22,7 @@ use super::material::SurfaceFinish;
 use super::water::{self, WaterLook};
 use crate::core::ground::SAMPLES_PER_METER;
 use crate::core::math::Pos;
+use crate::core::render::camera::ground_pos;
 use crate::core::units::Meters;
 
 /// The side of every picture laid over the ground, in pixels: all one size, so the ground draws
@@ -161,7 +162,10 @@ fn stacked(layers: &[GroundLayer], loaded: Vec<Option<Image>>) -> (Image, Image)
 /// silt in the second, and how it looks soaked in the third.
 fn layers_image(layers: &[GroundLayer], places: &[u32]) -> Image {
     let looks = layers.iter().map(|layer| {
-        let tile = layer.picture.as_ref().map_or(1.0, |(_, tile)| tile.0);
+        let tile = layer
+            .picture
+            .as_ref()
+            .map_or(1.0, |(_, tile)| tile.0 as f32);
         [layer.color.red, layer.color.green, layer.color.blue, tile]
     });
     let places = places
@@ -260,7 +264,7 @@ pub fn patch(
             let local = Vec2::new((u - 0.5) * size.x, (v - 0.5) * size.y);
             let turned = Vec2::new(local.x * cos - local.y * sin, local.x * sin + local.y * cos);
             let ground = at + turned;
-            let height = height(Pos::new(ground.x, ground.y)).0;
+            let height = height(ground_pos(Vec3::new(ground.x, 0.0, ground.y))).0 as f32;
             positions.push([ground.x, height + lift, ground.y]);
             normals.push([0.0, 1.0, 0.0]);
             uvs.push([u, v]);

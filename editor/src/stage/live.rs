@@ -39,10 +39,10 @@ const SEED: u64 = 0x57a6e;
 const TICKS_PER_FRAME_AT_MOST: u32 = 6;
 const REST_BETWEEN_CASTS: Seconds = Seconds(1.0);
 const WAIT_FOR_A_VFX: Seconds = Seconds(3.0);
-const TARGET_REACH: f32 = 2.0;
-const AREA_REACH: f32 = 3.0;
+const TARGET_REACH: f64 = 2.0;
+const AREA_REACH: f64 = 3.0;
 const CROWD: u32 = 3;
-const CLEAR_OF_CASTER: f32 = 1.3;
+const CLEAR_OF_CASTER: f64 = 1.3;
 const STURDY: f32 = 1_000_000.0;
 const STATUS_POWER: f32 = 1.0;
 

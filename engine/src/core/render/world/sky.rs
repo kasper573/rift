@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use super::{DRAWN_FRAMES_AFTER, RenderProgress, SIGHT_LENGTHS, clouds, lights};
 use crate::core::math::{Rect, Rgb, smoothstep};
 use crate::core::render::Look;
+use crate::core::render::camera::world_point;
 use crate::core::units::{Degrees, HourOfDay, Meters, Stops};
 
 /// How many points of each slice of the air between the eye and the farthest it sees the air's
@@ -149,7 +150,7 @@ pub fn show(world: &mut World, camera: Entity, sky: Sky, farthest: Meters) {
     };
     let sky_light = look.sky_light;
     // The air is told its distances in its own metres.
-    let reach = farthest.0 * look.air_per_metre;
+    let reach = farthest.0 as f32 * look.air_per_metre;
     let intensity = match sky {
         Sky::Air => sky_light,
         Sky::Dark => 0.0,
@@ -442,7 +443,7 @@ impl SkyAir {
     }
 
     fn from(&self, height: Meters) -> f32 {
-        self.floor + (height.0 * self.per_metre).max(1.0)
+        self.floor + (height.0 as f32 * self.per_metre).max(1.0)
     }
 
     /// How much of each colour of a light standing `elevation` radians over the horizon
@@ -524,11 +525,12 @@ pub fn air(
             scattering_asymmetry: 0.7,
             ..default()
         },
-        Transform::from_xyz(center.x, ground.0 + height.0 / 2.0, center.y).with_scale(Vec3::new(
-            within.size.width.max(f32::EPSILON),
-            height.0.max(f32::EPSILON),
-            within.size.height.max(f32::EPSILON),
-        )),
+        Transform::from_translation(world_point(center, Meters(ground.0 + height.0 / 2.0)))
+            .with_scale(Vec3::new(
+                within.size.width.max(f64::EPSILON) as f32,
+                height.0.max(f64::EPSILON) as f32,
+                within.size.height.max(f64::EPSILON) as f32,
+            )),
     )
 }
 

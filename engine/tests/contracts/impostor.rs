@@ -15,7 +15,7 @@ use engine::core::content::Content;
 use engine::core::jobs::Handoff;
 use engine::core::math::{Pos, Rng};
 use engine::core::os::Profile;
-use engine::core::render::camera::{self, Lens};
+use engine::core::render::camera::{self, Lens, world_point};
 use engine::core::render::video::{Quality, VideoPreferences};
 use engine::core::render::world::clouds::CloudDrift;
 use engine::core::render::world::gpu::impostor::{
@@ -33,7 +33,7 @@ use testkit::{Game, Map, box_glb, path};
 
 use crate::gpu::Gpu;
 
-const FIELD: f32 = 32.0;
+const FIELD: f64 = 32.0;
 const SIDE: u32 = 256;
 const FOV: Degrees = Degrees(50.0);
 /// How far the block's shader stretches it sideways past its mesh.
@@ -233,7 +233,10 @@ fn stand(gpu: &Gpu, game: Game, folder: &Path, profile: &Path, eye: Vec3) -> (Ap
     );
     let world = app.world_mut();
     let middle = Pos::new(FIELD / 2.0, FIELD / 2.0);
-    let eye = Vec3::new(middle.x, eye.y, middle.y + eye.z);
+    let eye = world_point(
+        Pos::new(middle.x, middle.y + f64::from(eye.z)),
+        Meters(f64::from(eye.y)),
+    );
     let mut image = Image::new_target_texture(SIDE, SIDE, TextureFormat::Rgba8UnormSrgb, None);
     image.sampler = ImageSampler::linear();
     image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
@@ -243,7 +246,7 @@ fn stand(gpu: &Gpu, game: Game, folder: &Path, profile: &Path, eye: Vec3) -> (Ap
         RenderTarget::Image(image.clone().into()),
         camera::lens(FOV, SIDE, SIDE),
         camera::picture(testkit::look().picture),
-        Transform::from_translation(eye).looking_at(Vec3::new(middle.x, 0.0, middle.y), Vec3::Y),
+        Transform::from_translation(eye).looking_at(world_point(middle, Meters(0.0)), Vec3::Y),
     ));
     let stood = scenery::spawn(world, &content, &area, RenderLayers::default());
     scenery::view_from(

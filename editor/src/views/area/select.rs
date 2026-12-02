@@ -216,7 +216,7 @@ impl SelectScope<'_> {
         (taken, skipped)
     }
 
-    fn move_selected(&self, editor: &mut Editor, frame: &AreaFrame, dx: f32, dy: f32) {
+    fn move_selected(&self, editor: &mut Editor, frame: &AreaFrame, dx: f64, dy: f64) {
         match self {
             SelectScope::Area => move_selection(editor, frame, dx, dy),
             SelectScope::Blueprint { place, .. } => {
@@ -417,7 +417,7 @@ pub(super) fn handle_at(
     }
     let bounds = frame.module_bounds(node)?;
     let (min, max) = (bounds.min(), bounds.max());
-    let at = |x: f32, y: f32| frame.canvas.to_screen(Pos::new(x, y));
+    let at = |x: f64, y: f64| frame.canvas.to_screen(Pos::new(x, y));
     let corners = [
         (ResizeCorner::TopLeft, at(min.x, min.y)),
         (ResizeCorner::TopRight, at(max.x, min.y)),
@@ -507,7 +507,7 @@ fn finish_select_drag(
     }
 }
 
-pub(super) fn snapped_delta(from: Pos<Meters>, to: Pos<Meters>, fine: bool) -> (f32, f32) {
+pub(super) fn snapped_delta(from: Pos<Meters>, to: Pos<Meters>, fine: bool) -> (f64, f64) {
     let (dx, dy) = (to.x - from.x, to.y - from.y);
     if fine {
         (sixteenth(dx), sixteenth(dy))
@@ -516,7 +516,7 @@ pub(super) fn snapped_delta(from: Pos<Meters>, to: Pos<Meters>, fine: bool) -> (
     }
 }
 
-pub(crate) fn move_selection(editor: &mut Editor, frame: &AreaFrame, dx: f32, dy: f32) {
+pub(crate) fn move_selection(editor: &mut Editor, frame: &AreaFrame, dx: f64, dy: f64) {
     if let Some(place) = frame.in_place.last().cloned() {
         let parts = placement::selected_in_place(editor, &place.blueprint);
         if !parts.is_empty() {

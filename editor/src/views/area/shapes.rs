@@ -65,7 +65,7 @@ pub(crate) fn cell_rect(at: Pos<Meters>) -> Rect<Meters> {
 }
 
 /// Sizes the box of `module` `w` by `h`, snapped to sixteenths of a metre, when it has one.
-pub fn resize(module: &mut AreaModule, w: f32, h: f32) {
+pub fn resize(module: &mut AreaModule, w: f64, h: f64) {
     let size = Size::new(sixteenth(w.max(0.0625)), sixteenth(h.max(0.0625)));
     if let Some(rect) = sized_rect(module) {
         rect.size = size;

@@ -1,6 +1,6 @@
-//! The terrain page of an area's view: the ground the area lies on, how far its heights reach
-//! and how steep a slope still walks, and the terrains its paint lays, the first wherever nothing
-//! is painted, beside the area they make.
+//! The terrain page of an area's view: the ground the area lies on, how far its heights may
+//! reach and how rugged it is made, how steep a slope still walks, and the terrains its paint
+//! lays, the first wherever nothing is painted, beside the area they make.
 
 use engine::core::content::ContentFile;
 use engine::systems::area::{AreaDef, TerrainDef, Walk};
@@ -36,10 +36,11 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
             .editing(AreaDef::TABLE, Some(&bundle));
         sheet::section(ui, "Ground");
         panel::tile_across(ui, false, |ui| {
-            changed |= forms::of_type(ui, &mut cx, &mut edited.height_range, "/height_range");
+            changed |= forms::of_type(ui, &mut cx, &mut edited.relief, "/relief");
             form::hint(
                 ui,
-                "How low and how high the ground reaches; changing it stretches the land with it.",
+                "How low and how high the ground and its water may reach, which shaping never \
+                 passes, and how rugged the land is made where nothing shaped it.",
             );
             form::kv(ui, "walks up to", |ui| {
                 changed |= forms::of_type(ui, &mut cx, &mut edited.max_slope, "/max_slope");

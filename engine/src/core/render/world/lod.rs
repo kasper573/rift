@@ -18,7 +18,10 @@ const HORIZON_BAND: f32 = 0.2;
 /// in metres: 0 and 0 for none.
 pub fn horizon_band(horizon: Option<Meters>) -> (f32, f32) {
     horizon.map_or((0.0, 0.0), |horizon| {
-        (horizon.0 * (1.0 - HORIZON_BAND), horizon.0)
+        (
+            (horizon.0 * f64::from(1.0 - HORIZON_BAND)) as f32,
+            horizon.0 as f32,
+        )
     })
 }
 

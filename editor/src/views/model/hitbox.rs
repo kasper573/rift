@@ -74,7 +74,7 @@ pub fn overlay(
         ui::ink::wash(theme::ACCENT, 0.7)
     };
     let stroke = Stroke::new(if chosen { 1.5 } else { 1.0 }, ink);
-    let (sin, cos) = canvas.camera.yaw.0.sin_cos();
+    let (sin, cos) = f64::from(canvas.camera.yaw.0).sin_cos();
     let right = Offset::<Meters>::new(cos, -sin);
     let mut outline: Vec<[Pos2; 2]> = Vec::new();
     for level in [0.0, working.height.0 / 2.0, working.height.0] {
@@ -156,8 +156,10 @@ pub fn overlay(
                 let per_metre = canvas.to_screen(at).y - canvas.lifted(at, Meters(1.0)).y;
                 if per_metre.abs() > f32::EPSILON {
                     let delta = -response.drag_delta().y / per_metre;
-                    drag.hitbox.height =
-                        Meters(within(&HITBOX_HEIGHTS, drag.hitbox.height.0 + delta));
+                    drag.hitbox.height = Meters(within(
+                        &HITBOX_HEIGHTS,
+                        drag.hitbox.height.0 + f64::from(delta),
+                    ));
                 }
             }
         }
@@ -205,7 +207,7 @@ fn across_and_tall(hitbox: Capsule) -> String {
     )
 }
 
-fn within(range: &RangeInclusive<f32>, value: f32) -> f32 {
+fn within(range: &RangeInclusive<f64>, value: f64) -> f64 {
     value.clamp(*range.start(), *range.end())
 }
 

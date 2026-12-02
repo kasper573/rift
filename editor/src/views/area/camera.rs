@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use bevy::math::DVec2;
 use bevy::prelude::{Ray3d, Transform, Vec2, Vec3};
 use engine::core::ground::Heightfield;
 use engine::core::math::{Pos, Rect};
@@ -28,17 +29,17 @@ const LOWEST_PITCH: Degrees = Degrees(5.0);
 /// Degrees of turn and tilt a pixel of drag gives.
 const ORBIT_PER_PIXEL: f32 = 0.4;
 /// How much of the frame an area fills when the camera frames it.
-const FRAME_MARGIN: f32 = 1.15;
+const FRAME_MARGIN: f64 = 1.15;
 /// How far apart the points of a ground line are, so it bends with the terrain: no closer on
 /// the ground than the terrain bends, and no closer on the screen than the bend still shows.
-const LINE_STEP: f32 = 0.5;
+const LINE_STEP: f64 = 0.5;
 const LINE_STEP_PIXELS: f32 = 12.0;
 /// How long a ground line must show before it bends: a shorter one runs straight between its ends,
 /// as the terrain under it bends it by less than shows.
 const BEND_PIXELS: f32 = 32.0;
 /// How long a stretch of a ground line the camera is asked whether it sees, so a line mostly out
 /// of view bends only where it shows.
-const SEEN_STRETCH: f32 = 32.0;
+const SEEN_STRETCH: f64 = 32.0;
 
 /// A camera looking at a point of the ground from a yaw, a pitch and a distance.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -78,7 +79,7 @@ impl OrbitCamera {
     /// How far off the camera sees all of `bounds`.
     pub fn framing_distance(bounds: Rect<Meters>) -> Meters {
         let span = bounds.size.width.max(bounds.size.height).max(1.0);
-        let half_fov = LENS.radians().0 / 2.0;
+        let half_fov = f64::from(LENS.radians().0) / 2.0;
         Meters((span * FRAME_MARGIN / 2.0 / half_fov.tan()).max(NEAREST.0))
     }
 
@@ -98,10 +99,10 @@ impl OrbitCamera {
     }
 
     /// Slides the target along the ground by `delta` metres across and away from the camera.
-    pub fn pan(&mut self, delta: Vec2) {
-        let (sin, cos) = self.yaw.0.sin_cos();
-        let right = Vec2::new(cos, -sin);
-        let forward = Vec2::new(-sin, -cos);
+    pub fn pan(&mut self, delta: DVec2) {
+        let (sin, cos) = f64::from(self.yaw.0).sin_cos();
+        let right = DVec2::new(cos, -sin);
+        let forward = DVec2::new(-sin, -cos);
         let moved = right * delta.x + forward * delta.y;
         self.target = Pos::new(self.target.x + moved.x, self.target.y + moved.y);
     }
@@ -109,15 +110,16 @@ impl OrbitCamera {
     /// Draws back by `factor` (closer under one), no farther than `farthest`.
     pub fn zoom(&mut self, factor: f32, farthest: Meters) {
         self.distance = Meters(
-            (self.distance.0 * factor)
+            (self.distance.0 * f64::from(factor))
                 .min(farthest.0.max(self.distance.0))
                 .max(NEAREST.0),
         );
     }
 
     /// Metres of ground a pixel of the viewport spans at the target, over `height` pixels.
-    fn metres_per_pixel(&self, height: f32) -> f32 {
-        2.0 * self.distance.0 * (LENS.radians().0 / 2.0).tan() / height.max(1.0)
+    fn metres_per_pixel(&self, height: f32) -> f64 {
+        2.0 * self.distance.0 * (f64::from(LENS.radians().0) / 2.0).tan()
+            / f64::from(height.max(1.0))
     }
 
     /// Where the camera stands and looks over the ground of `heights`, at its target on it:
@@ -159,7 +161,7 @@ pub(crate) fn navigate(
     if panning {
         let delta = response.drag_delta();
         let per_pixel = camera.metres_per_pixel(height);
-        camera.pan(Vec2::new(-delta.x, delta.y) * per_pixel);
+        camera.pan(DVec2::new(f64::from(-delta.x), f64::from(delta.y)) * per_pixel);
         return true;
     }
     if response.hovered() {
@@ -242,7 +244,7 @@ impl AreaCanvas {
 
     /// Screen pixels a metre of ground takes at the camera's target.
     pub fn scale(&self) -> f32 {
-        1.0 / self.camera.metres_per_pixel(self.screen.height())
+        (1.0 / self.camera.metres_per_pixel(self.screen.height())) as f32
     }
 
     /// Where the middle of a rectangle of ground shows on the screen, and about how many pixels
@@ -258,9 +260,9 @@ impl AreaCanvas {
     /// As [`AreaCanvas::glance`], the middle of the rectangle standing at `at`.
     pub fn glance_from(&self, at: Vec3, ground: Rect<Meters>) -> Option<(Pos2, f32)> {
         let window = self.view.project(at)?;
-        let from_eye = Meters(self.view.eye().distance(at));
+        let from_eye = Meters(f64::from(self.view.eye().distance(at)));
         let across =
-            ground.size.width.max(ground.size.height) * self.view.pixels_per_meter(from_eye);
+            ground.size.width.max(ground.size.height) as f32 * self.view.pixels_per_meter(from_eye);
         Some((
             self.screen.min + ui::egui::Vec2::new(window.x, window.y),
             across,
@@ -310,7 +312,7 @@ impl AreaCanvas {
             let (from, to) = (pair[0], pair[1]);
             let stretches = (from.distance(to).0 / SEEN_STRETCH).ceil().max(1.0) as usize;
             for stretch in 0..stretches {
-                let along = |end: usize| from.lerp(to, end as f32 / stretches as f32);
+                let along = |end: usize| from.lerp(to, end as f64 / stretches as f64);
                 self.bend(along(stretch), along(stretch + 1), &mut out);
             }
         }
@@ -325,9 +327,12 @@ impl AreaCanvas {
         let across = start.distance(end);
         if across >= BEND_PIXELS && self.sees_stretch(from, to) {
             let on_ground = from.distance(to).0 / LINE_STEP;
-            let steps = on_ground.min(across / LINE_STEP_PIXELS).ceil().max(1.0) as usize;
+            let steps = on_ground
+                .min(f64::from(across / LINE_STEP_PIXELS))
+                .ceil()
+                .max(1.0) as usize;
             for step in 1..steps {
-                let t = step as f32 / steps as f32;
+                let t = step as f64 / steps as f64;
                 out.push(self.to_screen(from.lerp(to, t)));
             }
         }
@@ -337,20 +342,20 @@ impl AreaCanvas {
     /// Whether the camera may see any of the ground between `from` and `to`, at any height the
     /// area's ground spans.
     fn sees_stretch(&self, from: Pos<Meters>, to: Pos<Meters>) -> bool {
-        let range = self.area.heights.range();
+        let relief = self.area.heights.relief();
         let (low, high) = (
-            world_point(from, range.lowest),
-            world_point(to, range.highest),
+            world_point(from, relief.lowest),
+            world_point(to, relief.highest),
         );
         self.view.may_see(low.min(high), low.max(high))
     }
 
     /// A circle of `radius` round `center` on the ground, bent over the terrain.
-    pub fn circle(&self, center: Pos<Meters>, radius: f32) -> Vec<Pos2> {
+    pub fn circle(&self, center: Pos<Meters>, radius: f64) -> Vec<Pos2> {
         let segments = ((radius * 8.0).ceil() as usize).clamp(16, 96);
         (0..segments)
             .map(|step| {
-                let angle = std::f32::consts::TAU * step as f32 / segments as f32;
+                let angle = std::f64::consts::TAU * step as f64 / segments as f64;
                 self.to_screen(Pos::new(
                     center.x + radius * angle.cos(),
                     center.y + radius * angle.sin(),
@@ -366,7 +371,7 @@ impl AreaCanvas {
         let segments = ((rx.max(ry) * 8.0).ceil() as usize).clamp(16, 96);
         (0..segments)
             .map(|step| {
-                let angle = std::f32::consts::TAU * step as f32 / segments as f32;
+                let angle = std::f64::consts::TAU * step as f64 / segments as f64;
                 self.to_screen(Pos::new(
                     center.x + rx * angle.cos(),
                     center.y + ry * angle.sin(),
@@ -386,14 +391,14 @@ pub(crate) struct StandingBox {
 impl StandingBox {
     /// The box over `bounds`, from the lowest ground under its corners to `height` over the
     /// highest.
-    pub fn on(area: &Area, bounds: Rect<Meters>, height: f32) -> StandingBox {
+    pub fn on(area: &Area, bounds: Rect<Meters>, height: f64) -> StandingBox {
         let grounds =
             engine::core::geometry::corners(bounds).map(|corner| area.heights.height_at(corner).0);
-        let floor = grounds.iter().copied().fold(f32::INFINITY, f32::min);
-        let ceiling = grounds.iter().copied().fold(f32::NEG_INFINITY, f32::max) + height;
+        let floor = grounds.iter().copied().fold(f64::INFINITY, f64::min);
+        let ceiling = grounds.iter().copied().fold(f64::NEG_INFINITY, f64::max) + height;
         StandingBox {
-            min: Vec3::new(bounds.min().x, floor, bounds.min().y),
-            max: Vec3::new(bounds.max().x, ceiling, bounds.max().y),
+            min: world_point(bounds.min(), Meters(floor)),
+            max: world_point(bounds.max(), Meters(ceiling)),
         }
     }
 

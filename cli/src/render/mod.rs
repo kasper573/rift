@@ -311,7 +311,7 @@ impl ViewSpec {
                     eye: rig.eye(),
                     target: rig.target(),
                     target_ground: camera.at.ground(),
-                    target_height: Meters(rig.target().y),
+                    target_height: Meters(f64::from(rig.target().y)),
                     fov: look.camera.fov,
                 }
             }
@@ -351,7 +351,7 @@ impl Standing {
         let faces = self.faces.ground();
         let placed = Transform::from_translation(world_point(at, ground.height_at(at)))
             .with_rotation(camera::facing_rotation(Radians(
-                (faces.y - at.y).atan2(faces.x - at.x),
+                (faces.y - at.y).atan2(faces.x - at.x) as f32,
             )));
         let posed = Posed {
             model: &self.model,
@@ -829,7 +829,9 @@ fn see(
         stood,
         Sight {
             at,
-            reach: Meters(framed.eye.distance(framed.target) * SCENERY_REACH),
+            reach: Meters(f64::from(
+                framed.eye.distance(framed.target) * SCENERY_REACH,
+            )),
             horizon: world.resource::<VideoPreferences>().view_distance.horizon(),
             lens: camera::Lens::new(shot.height as f32, framed.fov),
             eyes: Eyes::standing(framed.eye, at, heights.height_at(at)),

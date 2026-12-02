@@ -15,7 +15,7 @@ use engine::core::content::Content;
 use engine::core::jobs::Handoff;
 use engine::core::math::{Pos, Rng};
 use engine::core::os::Profile;
-use engine::core::render::camera::{self, Lens};
+use engine::core::render::camera::{self, Lens, ground_pos, world_point};
 use engine::core::render::video::{
     GrassQuality, PropDetail, Quality, ShadowQuality, VideoPreferences,
 };
@@ -54,7 +54,7 @@ const VANE_MOVED: f32 = -4.0;
 /// Where the poster stands on the bare half: a white model its material draws in a green picture.
 const POSTER: Pos<Meters> = Pos::new(19.0, 16.0);
 /// How high up each prop the picture is read.
-const PROP_HEIGHT: f32 = 2.0;
+const PROP_HEIGHT: f64 = 2.0;
 /// Where the specks are strewn on the bare half, far enough off the eye to fall under the grain,
 /// and how wide each is.
 const SPECKS: (Pos<Meters>, Pos<Meters>) = (Pos::new(17.0, 1.0), Pos::new(31.0, 7.0));
@@ -84,17 +84,17 @@ fn a_picture_of_a_scenery_shows_its_props_names_the_one_pointed_at_and_edges_the
     let mut staged = stage(&gpu, field(), eye, middle, plain_video());
     let picture = staged.shoot();
 
-    let [r, g, b] = picture.around(Vec3::new(BLOCK.x, PROP_HEIGHT, BLOCK.y), 1);
+    let [r, g, b] = picture.around(world_point(BLOCK, Meters(PROP_HEIGHT)), 1);
     assert!(
         b > r && b > g && b > 40.0,
         "the block shows blue, in the world's material: {r} {g} {b}"
     );
-    let [r, g, b] = picture.around(Vec3::new(LANTERN.x, PROP_HEIGHT, LANTERN.y), 1);
+    let [r, g, b] = picture.around(world_point(LANTERN, Meters(PROP_HEIGHT)), 1);
     assert!(
         r > g && r > b && r > 40.0,
         "the lantern shows red, as the game's shader paints it: {r} {g} {b}"
     );
-    let [r, g, b] = picture.around(Vec3::new(POSTER.x, PROP_HEIGHT, POSTER.y), 1);
+    let [r, g, b] = picture.around(world_point(POSTER, Meters(PROP_HEIGHT)), 1);
     assert!(
         g > r && g > b && g > 40.0,
         "the poster shows green, as its material's picture colours it: {r} {g} {b}"
@@ -104,11 +104,10 @@ fn a_picture_of_a_scenery_shows_its_props_names_the_one_pointed_at_and_edges_the
     let rock = median(&bare);
     let darkest = (0..24)
         .map(|step| {
-            let angle = step as f32 / 24.0 * std::f32::consts::TAU;
-            let at = Vec3::new(
-                BLOCK.x + 1.5 * angle.cos(),
-                0.01,
-                BLOCK.y + 1.5 * angle.sin(),
+            let angle = step as f64 / 24.0 * std::f64::consts::TAU;
+            let at = world_point(
+                Pos::new(BLOCK.x + 1.5 * angle.cos(), BLOCK.y + 1.5 * angle.sin()),
+                Meters(0.01),
             );
             luminance(picture.around(at, 1))
         })
@@ -157,7 +156,7 @@ fn a_picture_of_a_scenery_shows_its_props_names_the_one_pointed_at_and_edges_the
     );
     drop(picture);
 
-    let up = |at: Pos<Meters>| Vec3::new(at.x, PROP_HEIGHT, at.y);
+    let up = |at: Pos<Meters>| world_point(at, Meters(PROP_HEIGHT));
     let moved = up(VANE) + Vec3::X * VANE_MOVED;
     for (what, at, named) in [
         ("the block", up(BLOCK), Some("/0")),
@@ -171,7 +170,7 @@ fn a_picture_of_a_scenery_shows_its_props_names_the_one_pointed_at_and_edges_the
 
     let picture = staged.shoot();
     let cyan = |[r, g, b]: [f32; 3]| g > 150.0 && r < 0.9 * g && b > 0.9 * g;
-    let bare = picture.counted_near(Vec3::new(BLOCK.x, PROP_HEIGHT, BLOCK.y), 12, cyan);
+    let bare = picture.counted_near(world_point(BLOCK, Meters(PROP_HEIGHT)), 12, cyan);
     assert_eq!(bare, 0, "nothing shows cyan before the block is outlined");
     drop(picture);
 
@@ -201,18 +200,18 @@ fn a_picture_of_a_scenery_shows_its_props_names_the_one_pointed_at_and_edges_the
         "the outline's pipeline compiles"
     );
     let picture = staged.shoot();
-    let edged = picture.counted_near(Vec3::new(BLOCK.x, PROP_HEIGHT, BLOCK.y), 12, cyan);
-    let bluest = picture.bluest_near(Vec3::new(BLOCK.x, PROP_HEIGHT, BLOCK.y), 12);
+    let edged = picture.counted_near(world_point(BLOCK, Meters(PROP_HEIGHT)), 12, cyan);
+    let bluest = picture.bluest_near(world_point(BLOCK, Meters(PROP_HEIGHT)), 12);
     assert!(
         edged > 20,
         "the block is edged in cyan: {edged} cyan pixels about it, the bluest {bluest:?}"
     );
-    let [r, g, b] = picture.around(Vec3::new(BLOCK.x, PROP_HEIGHT, BLOCK.y), 1);
+    let [r, g, b] = picture.around(world_point(BLOCK, Meters(PROP_HEIGHT)), 1);
     assert!(
         b > r && b > g,
         "the block itself still shows blue: {r} {g} {b}"
     );
-    let unmoved = Vec3::new(VANE.x, PROP_HEIGHT, VANE.y);
+    let unmoved = world_point(VANE, Meters(PROP_HEIGHT));
     let moved = picture.counted_near(unmoved + Vec3::X * VANE_MOVED, 6, cyan);
     let left = picture.counted_near(unmoved, 6, cyan);
     assert!(
@@ -419,7 +418,7 @@ fn stage(gpu: &Gpu, game: Game, eye: Vec3, toward: Vec3, video: VideoPreferences
     image.sampler = ImageSampler::linear();
     image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
     let image = world.resource_mut::<Assets<Image>>().add(image);
-    let middle = Pos::new(toward.x, toward.z);
+    let middle = ground_pos(toward);
     let look = testkit::look();
     let camera = world
         .spawn((
@@ -440,7 +439,7 @@ fn stage(gpu: &Gpu, game: Game, eye: Vec3, toward: Vec3, video: VideoPreferences
         stood,
         Sight {
             at: middle,
-            reach: Meters(FIELD),
+            reach: Meters(f64::from(FIELD)),
             horizon: None,
             lens: Lens::new(SIDE as f32, FOV),
             eyes: Eyes::standing(eye, middle, Meters(0.0)),
@@ -642,8 +641,8 @@ impl Picture<'_> {
     /// The colour of every pixel showing the ground between `from` and `to`.
     fn colors(&self, from: Pos<Meters>, to: Pos<Meters>) -> impl Iterator<Item = [f32; 3]> + '_ {
         let corners = [
-            self.pixel(Vec3::new(from.x, 0.0, from.y)),
-            self.pixel(Vec3::new(to.x, 0.0, to.y)),
+            self.pixel(world_point(from, Meters(0.0))),
+            self.pixel(world_point(to, Meters(0.0))),
         ];
         let x0 = corners.iter().map(|at| at.x).fold(f32::MAX, f32::min) as u32;
         let x1 = corners.iter().map(|at| at.x).fold(f32::MIN, f32::max) as u32;

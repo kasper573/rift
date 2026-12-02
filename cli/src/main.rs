@@ -47,7 +47,7 @@ enum Command {
         /// How tall the walker stands, in metres: the game's player unless given. A height below
         /// a tree's crown fits its trunk alone.
         #[arg(long)]
-        tall: Option<f32>,
+        tall: Option<f64>,
     },
     /// Answers the probe's questions about GAME itself, one JSON line each from stdin to stdout, as
     /// a game client playing it would; a snapshot only a client answers.

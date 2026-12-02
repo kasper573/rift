@@ -71,10 +71,11 @@ use crate::core::content::{
     serial,
 };
 use crate::core::ground::{
-    GroundGrid, GroundSize, GroundValue, HeightRange, Heightfield, MAX_TERRAINS, MIN_SIDE,
-    PaintMap, SAMPLES_PER_METER, ShareMap, TILE_SIDE, TileAt, WaterMap, WaterSurface,
+    GroundGrid, GroundSize, GroundValue, Heightfield, MAX_TERRAINS, MIN_SIDE, PaintMap, Relief,
+    SAMPLES_PER_METER, ShareMap, TILE_SIDE, TileAt, TileKey, WaterMap, WaterSurface,
 };
 use crate::core::math::{Offset, Pos, Rect, Size};
+use crate::core::render::camera::world_point;
 use crate::core::script::{Expr, OwnerRow, ScriptModule, Scripts};
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::{Degrees, GridDims, MeterSize, Meters, Seconds};
@@ -154,11 +155,10 @@ pub fn same_area(world: &World, a: Entity, b: Entity) -> bool {
 /// Ground can lean no further than upright.
 const UPRIGHT: Degrees = Degrees(90.0);
 /// Metres a pictured water's shore rises for each metre back from the waterline.
-const SHORE_RISE: f32 = 0.15;
+const SHORE_RISE: f64 = 0.15;
 
 /// The ground's heights, its paint, the surface of its water and the map of which of its waters
-/// lies where, a tile of each to a file named by the tile's place, and an overview of each over
-/// the whole ground, which answers for the tiles not loaded.
+/// lies where, a tile of each level of each to a file named by the tile's level and place.
 pub const HEIGHT: PartSpec = PartSpec::Keyed {
     folder: "height",
     exts: AssetKind::Image.extensions(),
@@ -167,28 +167,12 @@ pub const PAINT: PartSpec = PartSpec::Keyed {
     folder: "paint",
     exts: AssetKind::Image.extensions(),
 };
-pub const HEIGHT_OVERVIEW: PartSpec = PartSpec::File {
-    name: "height_overview",
-    exts: AssetKind::Image.extensions(),
-};
-pub const PAINT_OVERVIEW: PartSpec = PartSpec::File {
-    name: "paint_overview",
-    exts: AssetKind::Image.extensions(),
-};
 pub const WATER: PartSpec = PartSpec::Keyed {
     folder: "water",
     exts: AssetKind::Image.extensions(),
 };
-pub const WATER_OVERVIEW: PartSpec = PartSpec::File {
-    name: "water_overview",
-    exts: AssetKind::Image.extensions(),
-};
 pub const WATER_MAP: PartSpec = PartSpec::Keyed {
     folder: "water_map",
-    exts: AssetKind::Image.extensions(),
-};
-pub const WATER_MAP_OVERVIEW: PartSpec = PartSpec::File {
-    name: "water_map_overview",
     exts: AssetKind::Image.extensions(),
 };
 /// The share of the downpour each stretch of the area gets, as coarse as its maker likes: where
@@ -207,8 +191,9 @@ pub const RAIN: PartSpec = PartSpec::File {
 pub struct AreaDef {
     pub name: String,
     pub size: GroundSize,
-    /// The heights the ground's tiles span: changing it stretches the land with it.
-    pub height_range: HeightRange,
+    /// How low and high the ground lies, and how rugged it is made where no tile of its
+    /// heights says what lies there.
+    pub relief: Relief,
     /// How steep a slope still walks.
     pub max_slope: Degrees,
     /// The terrains the paint names by their index here: the first is the ground where nothing is
@@ -259,14 +244,15 @@ impl ContentFile for AreaDef {
             width: 16,
             height: 12,
         };
-        let height_range = HeightRange {
+        let relief = Relief {
             lowest: Meters(-8.0),
             highest: Meters(16.0),
+            detail: 0,
         };
         Ok(AreaDef {
             name: near.name(),
             size,
-            height_range,
+            relief,
             max_slope: Degrees(38.0),
             terrains: vec![near.file()?],
             waters: Vec::new(),
@@ -278,9 +264,9 @@ impl ContentFile for AreaDef {
             scene: vec![SceneNode::Module(scene::ModuleNode::new(AreaModule::Fog(
                 FogBank::light_over(size.bounds()),
             )))],
-            heights: Heightfield::flat(size, height_range),
+            heights: Heightfield::flat(size, relief),
             paint: PaintMap::plain(size),
-            water: WaterSurface::dry(size, height_range),
+            water: WaterSurface::dry(size, relief),
             water_map: WaterMap::plain(size),
             rain: None,
             map: BakedMap::default(),
@@ -290,7 +276,7 @@ impl ContentFile for AreaDef {
     fn check(&self, cx: &mut RowCheck) {
         cx.text("/name", &self.name, 1, 60);
         self.size.check("/size", MIN_SIDE, cx);
-        self.height_range.check("/height_range", cx);
+        self.relief.check("/relief", cx);
         cx.range(
             "/max_slope",
             self.max_slope.0,
@@ -330,10 +316,6 @@ impl Bundle for AreaDef {
         PAINT,
         WATER,
         WATER_MAP,
-        HEIGHT_OVERVIEW,
-        PAINT_OVERVIEW,
-        WATER_OVERVIEW,
-        WATER_MAP_OVERVIEW,
         RAIN,
         MAP_PICTURES,
         MAP_KEYS,
@@ -343,42 +325,14 @@ impl Bundle for AreaDef {
 
     fn read_parts(&mut self, parts: &mut Parts) {
         scene::read(&mut self.scene, &BTreeMap::new(), parts);
-        self.heights = Heightfield::flat(self.size, self.height_range);
+        self.heights = Heightfield::flat(self.size, self.relief);
         self.paint = PaintMap::plain(self.size);
-        self.water = WaterSurface::dry(self.size, self.height_range);
+        self.water = WaterSurface::dry(self.size, self.relief);
         self.water_map = WaterMap::plain(self.size);
-        read_ground(
-            parts,
-            GroundParts {
-                tiles: HEIGHT,
-                overview: HEIGHT_OVERVIEW,
-            },
-            &mut self.heights,
-        );
-        read_ground(
-            parts,
-            GroundParts {
-                tiles: PAINT,
-                overview: PAINT_OVERVIEW,
-            },
-            &mut self.paint,
-        );
-        read_ground(
-            parts,
-            GroundParts {
-                tiles: WATER,
-                overview: WATER_OVERVIEW,
-            },
-            &mut self.water,
-        );
-        read_ground(
-            parts,
-            GroundParts {
-                tiles: WATER_MAP,
-                overview: WATER_MAP_OVERVIEW,
-            },
-            &mut self.water_map,
-        );
+        read_ground(parts, HEIGHT, &mut self.heights);
+        read_ground(parts, PAINT, &mut self.paint);
+        read_ground(parts, WATER, &mut self.water);
+        read_ground(parts, WATER_MAP, &mut self.water_map);
         self.rain = read_share_map(parts, RAIN);
         self.map = baked::read(parts);
     }
@@ -386,32 +340,26 @@ impl Bundle for AreaDef {
     fn write_parts(&self, bundle: &str, writer: &mut FileWriter) -> io::Result<()> {
         scene::write(&self.scene, bundle, writer)?;
         let part = |spec: PartSpec, key: &str| format!("{bundle}/{}", spec.named(key, "png"));
-        for at in self.size.each_tile() {
-            put(writer, part(HEIGHT, &at.key()), || {
-                self.heights.encode_tile(at)
-            })?;
-            put(writer, part(PAINT, &at.key()), || {
-                self.paint.encode_tile(at)
-            })?;
-            put(writer, part(WATER, &at.key()), || {
-                self.water.encode_tile(at)
-            })?;
-            put(writer, part(WATER_MAP, &at.key()), || {
-                self.water_map.encode_tile(at)
+        for key in self.heights.sources() {
+            put(writer, part(HEIGHT, &key.name()), || {
+                self.heights.encode_tile(key)
             })?;
         }
-        put(writer, part(HEIGHT_OVERVIEW, ""), || {
-            self.heights.encode_overview()
-        })?;
-        put(writer, part(PAINT_OVERVIEW, ""), || {
-            self.paint.encode_overview()
-        })?;
-        put(writer, part(WATER_OVERVIEW, ""), || {
-            self.water.encode_overview()
-        })?;
-        put(writer, part(WATER_MAP_OVERVIEW, ""), || {
-            self.water_map.encode_overview()
-        })?;
+        for key in self.paint.sources() {
+            put(writer, part(PAINT, &key.name()), || {
+                self.paint.encode_tile(key)
+            })?;
+        }
+        for key in self.water.sources() {
+            put(writer, part(WATER, &key.name()), || {
+                self.water.encode_tile(key)
+            })?;
+        }
+        for key in self.water_map.sources() {
+            put(writer, part(WATER_MAP, &key.name()), || {
+                self.water_map.encode_tile(key)
+            })?;
+        }
         put(writer, part(RAIN, ""), || {
             self.rain.as_ref().map(ShareMap::encode)
         })?;
@@ -421,37 +369,42 @@ impl Bundle for AreaDef {
 
 impl AreaDef {
     /// The files of the area at `bundle` its ground keeps that differ from `before`'s: each tile
-    /// of its heights, paint, water or water map whose values changed, and the overview of each
-    /// that did.
+    /// of its heights, paint, water or water map whose values changed.
     pub fn ground_files_changed(&self, before: &AreaDef, bundle: &str) -> BTreeSet<String> {
         let part = |spec: PartSpec, key: &str| format!("{bundle}/{}", spec.named(key, "png"));
         let resized = self.size != before.size;
         let mut files = BTreeSet::new();
-        let mut grounds = [
-            (HEIGHT, HEIGHT_OVERVIEW, false),
-            (PAINT, PAINT_OVERVIEW, false),
-            (WATER, WATER_OVERVIEW, false),
-            (WATER_MAP, WATER_MAP_OVERVIEW, false),
-        ];
-        for at in self.size.each_tile() {
-            let changed = [
-                self.heights.version(at) != before.heights.version(at),
-                self.paint.version(at) != before.paint.version(at),
-                self.water.version(at) != before.water.version(at),
-                self.water_map.version(at) != before.water_map.version(at),
-            ];
-            for ((tiles, _, any), changed) in grounds.iter_mut().zip(changed) {
-                if resized || changed {
-                    files.insert(part(*tiles, &at.key()));
-                    *any = true;
+        let mut changed =
+            |spec: PartSpec, keys: BTreeSet<TileKey>, differs: &dyn Fn(TileKey) -> bool| {
+                for key in keys {
+                    if resized || differs(key) {
+                        files.insert(part(spec, &key.name()));
+                    }
                 }
-            }
-        }
-        for (_, overview, any) in grounds {
-            if any {
-                files.insert(part(overview, ""));
-            }
-        }
+            };
+        let both = |now: BTreeSet<TileKey>, was: BTreeSet<TileKey>| -> BTreeSet<TileKey> {
+            now.into_iter().chain(was).collect()
+        };
+        changed(
+            HEIGHT,
+            both(self.heights.sources(), before.heights.sources()),
+            &|key| self.heights.changed(&before.heights, key),
+        );
+        changed(
+            PAINT,
+            both(self.paint.sources(), before.paint.sources()),
+            &|key| self.paint.changed(&before.paint, key),
+        );
+        changed(
+            WATER,
+            both(self.water.sources(), before.water.sources()),
+            &|key| self.water.changed(&before.water, key),
+        );
+        changed(
+            WATER_MAP,
+            both(self.water_map.sources(), before.water_map.sources()),
+            &|key| self.water_map.changed(&before.water_map, key),
+        );
         files
     }
 
@@ -505,35 +458,30 @@ fn read_share_map(parts: &mut Parts, spec: PartSpec) -> Option<ShareMap> {
     }
 }
 
-/// The parts one grid of the ground is kept in: its tiles and their overview.
-#[derive(Clone, Copy)]
-struct GroundParts {
-    tiles: PartSpec,
-    overview: PartSpec,
-}
-
-/// Reads one grid of the ground from the bundle into `ground`: every tile, refusing at its file
-/// one that isn't a tile of a ground of `size`, and the overview, which a ground with any tile must
-/// keep. A load to play leaves the tiles stored, to read as they are first needed. A check also
-/// decodes each tile the folder doesn't vouch for as it stands and holds the overview to what it
-/// says, or every tile when the overview is one the folder doesn't vouch for, keeping none of
-/// them loaded. A tile the bundle leaves out stays as it is.
-fn read_ground<T: GroundValue>(parts: &mut Parts, specs: GroundParts, ground: &mut GroundGrid<T>) {
-    let (across, down) = ground.size().tiles();
-    let tiles = parts.keyed(specs.tiles);
-    let any_tile = !tiles.is_empty();
+/// Reads one grid of the ground from the bundle into `ground`: every tile of every level,
+/// refusing at its file one that isn't a tile of a ground of its size. A load to play leaves the
+/// tiles stored, to read as they are first needed. A check also decodes each tile the folder
+/// doesn't vouch for, and each tile under one, holding each to the tile above it, keeping none of
+/// them in memory.
+fn read_ground<T: GroundValue>(parts: &mut Parts, spec: PartSpec, ground: &mut GroundGrid<T>) {
+    let size = ground.size();
+    let top = size.top();
     let mut files = HashMap::new();
-    for (key, file) in tiles {
-        let Some(at) = TileAt::from_key(key).filter(|at| at.column < across && at.row < down)
-        else {
+    for (name, file) in parts.keyed(spec) {
+        let key = TileKey::from_name(name).filter(|key| {
+            let (across, down) = size.tiles_at(key.level);
+            key.level <= top && key.column < across && key.row < down
+        });
+        let Some(key) = key else {
+            let (across, down) = size.tiles();
             parts.error(
                 file,
                 ErrorPlace::WholeFile,
                 ContentProblem::new(
                     "not a tile of the ground",
-                    key,
+                    name,
                     format!(
-                        "<column>_<row>, from 0_0 to {}_{} over this ground",
+                        "<level>_<column>_<row>, from 0_0_0 to 0_{}_{} at the finest level and {top}_0_0 at the coarsest over this ground",
                         across - 1,
                         down - 1
                     ),
@@ -541,53 +489,24 @@ fn read_ground<T: GroundValue>(parts: &mut Parts, specs: GroundParts, ground: &m
             );
             continue;
         };
-        ground.store(at, parts.stored(file));
-        files.insert(at, file);
+        ground.store(key, parts.stored(file));
+        files.insert(key, file);
     }
-    let overview = if any_tile {
-        parts.required(specs.overview)
-    } else {
-        parts.file(specs.overview)
-    };
-    let read = overview.filter(|&file| {
-        let Some(bytes) = parts.bytes(file) else {
-            return false;
-        };
-        let decoded = ground.decode_overview(&bytes);
-        if let Err(problem) = &decoded {
-            parts.error(file, ErrorPlace::WholeFile, problem.clone());
-        }
-        decoded.is_ok()
-    });
     if !parts.thorough() {
         return;
     }
-    let checked: Vec<TileAt> = if read.is_some_and(|file| !parts.vouched(file)) {
-        ground.size().each_tile().collect()
-    } else {
-        files
-            .iter()
-            .filter(|&(_, file)| !parts.vouched(file))
-            .map(|(&at, _)| at)
-            .collect()
-    };
-    let verdict = ground.check(&checked);
-    for (at, problem) in verdict.refused {
-        parts.error(files[&at], ErrorPlace::WholeFile, problem);
-    }
-    if let Some(file) = read
-        && !verdict.overview_current
-    {
-        ground.distrust_overview();
-        parts.error(
-            file,
-            ErrorPlace::WholeFile,
-            ContentProblem::new(
-                "overview out of date",
-                "an overview unlike the tiles",
-                "the overview the tiles make: write the area again",
-            ),
-        );
+    let changed: BTreeSet<TileKey> = files
+        .iter()
+        .filter(|&(_, file)| !parts.vouched(file))
+        .map(|(&key, _)| key)
+        .collect();
+    let checked: Vec<TileKey> = files
+        .keys()
+        .copied()
+        .filter(|key| changed.contains(key) || (key.level < top && changed.contains(&key.parent())))
+        .collect();
+    for (key, problem) in ground.check(&checked).refused {
+        parts.error(files[&key], ErrorPlace::WholeFile, problem);
     }
 }
 
@@ -667,7 +586,7 @@ impl AreaModule {
     }
 
     /// Moves what places the module on the ground by `dx`, `dy`, snapped to sixteenths of a metre.
-    pub fn shift(&mut self, dx: f32, dy: f32) {
+    pub fn shift(&mut self, dx: f64, dy: f64) {
         let moved = |at: Pos<Meters>| Pos::new(sixteenth(at.x + dx), sixteenth(at.y + dy));
         let moved_rect = |rect: Rect<Meters>| Rect::new(moved(rect.origin), rect.size);
         match self {
@@ -1052,9 +971,9 @@ impl Area {
 
     /// The share of the downpour that falls at `at`, 0 none to 1 all of it.
     pub fn rain_share(&self, at: Pos<Meters>) -> f32 {
-        self.rain
-            .as_ref()
-            .map_or(1.0, |rain| rain.share_at(Rect::from_size(self.size), at))
+        self.rain.as_ref().map_or(1.0, |rain| {
+            rain.share_at(Rect::from_size(self.size), at) as f32
+        })
     }
 
     /// The ground everyone walks, as far as the tiles held.
@@ -1143,14 +1062,14 @@ impl Area {
                 let local = stands
                     .compute_affine()
                     .inverse()
-                    .transform_point3(Vec3::new(at.x, 0.0, at.y))
+                    .transform_point3(world_point(at, Meters(0.0)))
                     .xz();
                 let height = model.top.over(local)?;
-                Some(Meters(
+                Some(Meters(f64::from(
                     stands
                         .transform_point(Vec3::new(local.x, height, local.y))
                         .y,
-                ))
+                )))
             })
             .max_by(|a, b| a.0.total_cmp(&b.0))
     }
@@ -1252,7 +1171,7 @@ pub const PICTURED_UNDER: Meters = Meters(1.0);
 
 /// How many times its clarity deep a pictured water stands where its bed ends: deep enough to
 /// show the colour of its depths.
-pub const PICTURED_CLARITIES: f32 = 2.0;
+pub const PICTURED_CLARITIES: f64 = 2.0;
 
 /// How deep a pictured water of `clarity` stands `out` from its shore: nothing at the shore,
 /// deepening faster the farther out, so the shallows, where a water's colour turns, take most of
@@ -1355,9 +1274,9 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 max_slope: UPRIGHT,
                 terrains: vec![home_terrain(content)?],
                 waters: Vec::new(),
-                heights: Heightfield::flat(def.size, home_range(content)?),
+                heights: Heightfield::flat(def.size, Relief::default()),
                 paint: PaintMap::plain(def.size),
-                water: WaterSurface::dry(def.size, home_range(content)?),
+                water: WaterSurface::dry(def.size, Relief::default()),
                 water_map: WaterMap::plain(def.size),
                 rain: None,
                 lighting: Lighting::day(),
@@ -1377,9 +1296,10 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 width: (PICTURED_SHORE.0 + PICTURED_REACH.0) as u32,
                 height: (beds.len() as u32 * PICTURED_BED.0 as u32).max(MIN_SIDE),
             };
-            let range = HeightRange {
+            let relief = Relief {
                 lowest: Meters(-pictured_depth(def.clarity, PICTURED_REACH).0 - 1.0),
                 highest: Meters(8.0),
+                detail: 0,
             };
             let clarity = def.clarity;
             let band = PICTURED_BED.0 as u32 * SAMPLES_PER_METER;
@@ -1389,8 +1309,8 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 max_slope: UPRIGHT,
                 terrains: beds,
                 waters: vec![water],
-                heights: Heightfield::from_fn(size, range, |column, _| {
-                    let out = column as f32 / SAMPLES_PER_METER as f32 - PICTURED_SHORE.0;
+                heights: Heightfield::from_fn(size, relief, |column, _| {
+                    let out = f64::from(column) / f64::from(SAMPLES_PER_METER) - PICTURED_SHORE.0;
                     if out < 0.0 {
                         Meters(-out * SHORE_RISE)
                     } else {
@@ -1398,7 +1318,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                     }
                 }),
                 paint: PaintMap::from_fn(size, |_, row| (row / band).min(last) as u8),
-                water: WaterSurface::from_fn(size, range, |_, _| Meters(0.0)),
+                water: WaterSurface::from_fn(size, relief, |_, _| Meters(0.0)),
                 water_map: WaterMap::plain(size),
                 rain: None,
                 lighting: lit_as.map_or_else(Lighting::day, |area| area.lighting.clone()),
@@ -1413,9 +1333,10 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
             )
         }
         Pictured::Terrain(terrain, under) => {
-            let range = HeightRange {
+            let relief = Relief {
                 lowest: Meters(-2.0 * PICTURED_UNDER.0),
                 highest: Meters(2.0 * PICTURED_UNDER.0),
+                detail: 0,
             };
             let bed = Meters(if under.is_some() {
                 -PICTURED_UNDER.0
@@ -1427,11 +1348,11 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 max_slope: UPRIGHT,
                 terrains: vec![terrain],
                 waters: under.into_iter().collect(),
-                heights: Heightfield::from_fn(PROP_STAGE, range, |_, _| bed),
+                heights: Heightfield::from_fn(PROP_STAGE, relief, |_, _| bed),
                 paint: PaintMap::plain(PROP_STAGE),
                 water: match under {
-                    Some(_) => WaterSurface::from_fn(PROP_STAGE, range, |_, _| Meters(0.0)),
-                    None => WaterSurface::dry(PROP_STAGE, range),
+                    Some(_) => WaterSurface::from_fn(PROP_STAGE, relief, |_, _| Meters(0.0)),
+                    None => WaterSurface::dry(PROP_STAGE, relief),
                 },
                 water_map: WaterMap::plain(PROP_STAGE),
                 rain: None,
@@ -1449,9 +1370,9 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 max_slope: UPRIGHT,
                 terrains: vec![home_terrain(content)?],
                 waters: Vec::new(),
-                heights: Heightfield::flat(PROP_STAGE, home_range(content)?),
+                heights: Heightfield::flat(PROP_STAGE, Relief::default()),
                 paint: PaintMap::plain(PROP_STAGE),
-                water: WaterSurface::dry(PROP_STAGE, home_range(content)?),
+                water: WaterSurface::dry(PROP_STAGE, Relief::default()),
                 water_map: WaterMap::plain(PROP_STAGE),
                 rain: None,
                 lighting: Lighting::day(),
@@ -1501,12 +1422,6 @@ pub fn home_terrain(content: &Content) -> Option<TerrainId> {
     home.or_else(|| content.ids::<TerrainDef>().next())
 }
 
-/// The heights the game's first area spans, for a stage or a blueprint's canvas to stand within.
-fn home_range(content: &Content) -> Option<HeightRange> {
-    let spawn = content.built::<GameSettings>().initial_spawn;
-    Some(content.table::<AreaDef>().get(spawn.area)?.height_range)
-}
-
 pub fn of(world: &World, entity: Entity) -> Option<&Area> {
     of_in(world.resource::<Content>(), world, entity)
 }
@@ -1529,8 +1444,8 @@ fn flatten_all(loading: &mut Loading) {
     for (id, def) in loading.rows::<AreaDef>(&content) {
         let mut errors = Vec::new();
         let flattening = blueprint::flatten(&content, &def.scene, &mut errors);
-        let tiles = def.size.each_tile().count();
-        if flattening.modules.len() > blueprint::MAX_AREA_PARTS * tiles {
+        let tiles = def.size.tile_count();
+        if flattening.modules.len() as u64 > blueprint::MAX_AREA_PARTS as u64 * tiles {
             errors.push(FlattenError {
                 at: FlattenAt::Area(String::new()),
                 problem: ContentProblem::new(
@@ -1540,7 +1455,7 @@ fn flatten_all(loading: &mut Loading) {
                         "at most {} a {} m tile of ground, {} for this area",
                         blueprint::MAX_AREA_PARTS,
                         TILE_SIDE.0,
-                        blueprint::MAX_AREA_PARTS * tiles
+                        blueprint::MAX_AREA_PARTS as u64 * tiles
                     ),
                 ),
             });
@@ -1658,7 +1573,7 @@ fn check_terrains(content: &Content, id: AreaId, def: &AreaDef, loading: &mut Lo
 /// every tile of the map. An area without water names none, and its map says nothing.
 fn check_waters(content: &Content, id: AreaId, def: &AreaDef, loading: &mut Loading) {
     let highest = usize::from(def.water_map.highest());
-    let wet = def.size.each_tile().any(|at| !def.water.is_blank_at(at));
+    let wet = !def.water.is_dry();
     if (wet || highest > 0) && highest >= def.waters.len() {
         loading.json_error(
             fields_file(id.path(content)),
@@ -1700,10 +1615,10 @@ fn build_area(
     placements: &[PlacedBlueprint],
 ) -> (Area, RowCheck) {
     let mut check = RowCheck::default();
-    let tiles = ground.size.each_tile().count();
+    let tiles = ground.size.tile_count() as usize;
     let center = Pos::new(
-        (ground.size.width as f32 / 2.0).floor(),
-        (ground.size.height as f32 / 2.0).floor(),
+        (f64::from(ground.size.width) / 2.0).floor(),
+        (f64::from(ground.size.height) / 2.0).floor(),
     );
     let mut modules_by_tile: HashMap<TileAt, Vec<u32>> = HashMap::new();
     for (index, placed) in modules.iter().enumerate() {
@@ -1773,7 +1688,7 @@ fn build_area(
                 prop_origins.push(placed.origin.clone());
             }
             AreaModule::Light(light) => {
-                if lights.len() == MAX_LIGHTS * tiles {
+                if lights.len() == MAX_LIGHTS.saturating_mul(tiles) {
                     check.error(
                         module_pointer(placed, ""),
                         "too many lights",
@@ -1781,7 +1696,7 @@ fn build_area(
                         format!(
                             "at most {MAX_LIGHTS} lights a {} m tile of ground, {} for this area",
                             TILE_SIDE.0,
-                            MAX_LIGHTS * tiles
+                            MAX_LIGHTS.saturating_mul(tiles)
                         ),
                     );
                 }
@@ -1789,7 +1704,7 @@ fn build_area(
             }
             _ => {}
         }
-        if props.len() > MAX_PROPS * tiles
+        if props.len() > MAX_PROPS.saturating_mul(tiles)
             && matches!(placed.module, AreaModule::Prop(_) | AreaModule::Scatter(_))
         {
             check.error(
@@ -1799,7 +1714,7 @@ fn build_area(
                 format!(
                     "at most {MAX_PROPS} props a {} m tile of ground, {} for this area, scattered ones counted",
                     TILE_SIDE.0,
-                    MAX_PROPS * tiles
+                    MAX_PROPS.saturating_mul(tiles)
                 ),
             );
         }
@@ -2179,11 +2094,23 @@ pub fn check_islands(
         let survey = area.survey();
         let warps = warp_objects(content, id);
         let modules = placed(content, id);
+        let placed_at = |placed: &Flattened| match &placed.module {
+            AreaModule::Resident(resident) => Some(Rect::new(resident.at, Size::zero())),
+            AreaModule::Spawner(spawner) => spawner.within,
+            AreaModule::Object(object) => Some(object.shape.bounds()),
+            _ => None,
+        };
+        let scope = modules
+            .iter()
+            .filter_map(placed_at)
+            .chain((spawn.area == id).then(|| Rect::new(spawn.at, Size::zero())))
+            .reduce(|a, b| a.union(&b))
+            .unwrap_or_else(|| area.size.bounds());
         let asked = |placed: &Flattened| match &placed.module {
             AreaModule::Resident(resident) => Some(SurveyQuestion::IslandAt(resident.at)),
-            AreaModule::Spawner(spawner) => Some(SurveyQuestion::Islands(
-                spawner.within.unwrap_or(area.size.bounds()),
-            )),
+            AreaModule::Spawner(spawner) => {
+                Some(SurveyQuestion::Islands(spawner.within.unwrap_or(scope)))
+            }
             AreaModule::Object(object) => Some(SurveyQuestion::Islands(object.shape.bounds())),
             _ => None,
         };
@@ -2370,7 +2297,7 @@ fn describe_point(at: Pos<Meters>) -> String {
     format!("{:.2}, {:.2}", at.x, at.y)
 }
 
-pub fn sixteenth(v: f32) -> f32 {
+pub fn sixteenth(v: f64) -> f64 {
     (v * 16.0).round() / 16.0
 }
 

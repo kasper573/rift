@@ -27,7 +27,7 @@ use testkit::{APEX, BODY, GEAR, Game, HEIGHTS, Map, Sim, path, rig_clips};
 
 const TAKES: f32 = 2.0;
 const SWING: f32 = 0.5;
-const AWAY: f32 = 4.0;
+const AWAY: f64 = 4.0;
 const WALK: f32 = 3.0;
 /// Where the lake of a meadow that has one begins.
 const SHORE: f32 = 10.0;
@@ -388,7 +388,7 @@ fn a_script_finds_the_resources_near_a_place_and_sets_what_they_hold() {
     let mut sim = deposits();
     let def = sim.id::<ResourceDef>("vein");
     let area = sim.id::<AreaDef>("meadow");
-    let mut vein = |x: f32, y: f32| resource::spawn(&mut sim.world, def, Pos::new(x, y), area);
+    let mut vein = |x: f64, y: f64| resource::spawn(&mut sim.world, def, Pos::new(x, y), area);
     let (struck, beside, far) = (vein(6.0, 5.0), vein(6.5, 5.5), vein(18.0, 5.0));
     sim.join(1);
 

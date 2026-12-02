@@ -1,5 +1,6 @@
 pub mod camera;
 mod icons;
+pub mod origin;
 pub mod pick;
 pub mod present;
 pub mod sample;

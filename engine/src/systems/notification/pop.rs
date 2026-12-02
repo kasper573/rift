@@ -641,7 +641,7 @@ fn burst(world: &mut World) {
 fn origin(world: &mut World, actor: Entity) -> Option<Vec2> {
     let at = world.get::<RenderPosition>(actor)?.0;
     let height = world.get::<Hitbox>(actor)?.0.height;
-    window_point(world, at, Meters(height.0 * BODY_SHARE))
+    window_point(world, at, Meters(height.0 * f64::from(BODY_SHARE)))
 }
 
 fn text_texture(world: &mut World, text: &str, dress: &PopDress) -> TextTexture {

@@ -382,20 +382,28 @@ impl MapView {
     }
 
     // Both maps draw the ground at one scale, so a reach is as far across either.
-    fn per_meter(&self) -> f32 {
-        minimap::GROUND / self.reach.0
+    fn per_meter(&self) -> f64 {
+        f64::from(minimap::GROUND) / self.reach.0
     }
 
     fn point(&self, at: Pos<Meters>) -> Pos2 {
         let middle = self.middle();
-        let from_middle = Vec2::new(at.x - middle.x, at.y - middle.y) * self.per_meter();
+        let per_meter = self.per_meter();
+        let from_middle = Vec2::new(
+            ((at.x - middle.x) * per_meter) as f32,
+            ((at.y - middle.y) * per_meter) as f32,
+        );
         self.center() + turned(from_middle, self.ground_turn())
     }
 
     fn ground(&self, point: Pos2) -> Pos<Meters> {
         let middle = self.middle();
-        let from_middle = turned(point - self.center(), -self.ground_turn()) / self.per_meter();
-        Pos::new(middle.x + from_middle.x, middle.y + from_middle.y)
+        let per_meter = self.per_meter();
+        let from_middle = turned(point - self.center(), -self.ground_turn());
+        Pos::new(
+            middle.x + f64::from(from_middle.x) / per_meter,
+            middle.y + f64::from(from_middle.y) / per_meter,
+        )
     }
 
     fn north(&self) -> Vec2 {
@@ -409,7 +417,10 @@ impl MapView {
 
     fn faces(&self) -> Vec2 {
         let heading = self.facing.heading();
-        turned(Vec2::new(heading.x, heading.y), self.ground_turn())
+        turned(
+            Vec2::new(heading.x as f32, heading.y as f32),
+            self.ground_turn(),
+        )
     }
 
     fn outline(&self) -> Vec<Pos2> {
@@ -607,7 +618,7 @@ fn within(shape: &[Pos2], quad: [Pos2; 4]) -> Vec<Pos2> {
 
 fn ground_under(ui: &Ui, world: &mut World, view: &MapView) {
     let shown = ground_shown(view);
-    let pixels = view.per_meter() * ui.ctx().pixels_per_point();
+    let pixels = (view.per_meter() * f64::from(ui.ctx().pixels_per_point())) as f32;
     let wanted = match view.window {
         MapWindow::Disc { .. } => pictures::Wanted::Minimap,
         MapWindow::Sheet { .. } => pictures::Wanted::Map,
@@ -659,11 +670,11 @@ fn ground_shown(view: &MapView) -> Rect<Meters> {
         .collect();
     let low = corners
         .iter()
-        .fold(Pos::new(f32::INFINITY, f32::INFINITY), |low, at| {
+        .fold(Pos::new(f64::INFINITY, f64::INFINITY), |low, at| {
             low.min(*at)
         });
     let high = corners.iter().fold(
-        Pos::new(f32::NEG_INFINITY, f32::NEG_INFINITY),
+        Pos::new(f64::NEG_INFINITY, f64::NEG_INFINITY),
         |high, at| high.max(*at),
     );
     Rect::from_points([low, high])
@@ -690,8 +701,8 @@ fn pictured(
         mesh.vertices.push(Vertex {
             pos: *point,
             uv: Pos2::new(
-                (at.x - rect.min_x()) / rect.width(),
-                (at.y - rect.min_y()) / rect.height(),
+                ((at.x - rect.min_x()) / rect.width()) as f32,
+                ((at.y - rect.min_y()) / rect.height()) as f32,
             ),
             color: tint,
         });
@@ -720,7 +731,7 @@ fn wedge(ui: &Ui, view: &MapView) {
 }
 
 fn sight_ring(ui: &Ui, view: &MapView) {
-    let radius = view.sight.0 * view.per_meter();
+    let radius = (view.sight.0 * view.per_meter()) as f32;
     if !view.holds_ring(radius) {
         return;
     }

@@ -3874,6 +3874,7 @@ dependencies = [
  "rayon",
  "renet2",
  "renet2_netcode",
+ "rstar 0.13.0",
  "schemars 1.2.3",
  "self-replace",
  "serde",

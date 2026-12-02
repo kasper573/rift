@@ -25,9 +25,12 @@ fn terrain(editor: &editor::app::Editor) -> AreaDef {
         .expect("the area reads")
         .as_ref()
         .clone();
-    assert!(area.heights.load_all().is_empty(), "the heights load");
-    assert!(area.paint.load_all().is_empty(), "the paint loads");
-    assert!(area.water.load_all().is_empty(), "the water loads");
+    let size = area.heights.size();
+    for at in size.tiles_within(size.bounds()) {
+        area.heights.load(at).expect("the heights load");
+        area.paint.load(at).expect("the paint loads");
+        area.water.load(at).expect("the water loads");
+    }
     area
 }
 
@@ -243,7 +246,7 @@ fn contours_follow_the_whole_metres_of_a_hill() {
         Stroke::begin(&flat, at, StrokeKind::Sculpt(SculptMode::Raise)).expect("a sculpt stroke");
     stroke.apply(&Brush::default(), at, 8.0, Meters(0.0));
     let traced = contours::trace(&stroke.heights);
-    let heights: Vec<f32> = traced.iter().map(|contour| contour.level.0).collect();
+    let heights: Vec<f64> = traced.iter().map(|contour| contour.level.0).collect();
     assert!(
         heights.contains(&1.0),
         "a hill crosses the metre: {heights:?}"

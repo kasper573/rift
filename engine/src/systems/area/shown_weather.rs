@@ -167,12 +167,12 @@ pub(crate) fn tread(sources: TreadSources, mut treading: ResMut<Treading>) {
                 ground: stands.xz(),
                 reach: reach(stands.xz(), &limbs),
                 limbs,
-                water: afloat.map(|afloat| afloat.level.0).or_else(|| {
+                water: afloat.map(|afloat| afloat.level.0 as f32).or_else(|| {
                     let ground = ground.as_ref()?;
                     let surface = ground
                         .water
                         .surface_over(&ground.heights, ground_pos(stands));
-                    surface.map(|surface| surface.0)
+                    surface.map(|surface| surface.0 as f32)
                 }),
                 put: positions.get(rider(entity)).ok().map(Position::put),
             }
@@ -420,7 +420,10 @@ impl WeatherBoard {
             FIRST_TREAD as f32,
         );
         if rain.cells.len() == RAIN_SIDE * RAIN_SIDE {
-            texels[3] = rain.corner.extend(RAIN_CELL.0).extend(RAIN_SIDE as f32);
+            texels[3] = rain
+                .corner
+                .extend(RAIN_CELL.0 as f32)
+                .extend(RAIN_SIDE as f32);
             texels[5] = rain.cells.iter().fold(Vec4::ZERO, |most, cell| {
                 most.max(Vec4::new(cell.wetness, cell.rain, 0.0, 0.0))
             });
@@ -435,7 +438,7 @@ impl WeatherBoard {
         if shelter.tops.len() == SHELTER_SIDE * SHELTER_SIDE {
             texels[4] = shelter
                 .corner
-                .extend(SHELTER_CELL.0)
+                .extend(SHELTER_CELL.0 as f32)
                 .extend(SHELTER_SIDE as f32);
             let (fours, _) = shelter.tops.as_chunks::<4>();
             for (texel, four) in texels[FIRST_SHELTER..].iter_mut().zip(fours) {

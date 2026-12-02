@@ -31,8 +31,8 @@ impl Chunk {
     pub fn rect(self) -> Rect<Meters> {
         Rect::new(
             Pos::new(
-                self.column as f32 * CHUNK_SIDE.0,
-                self.row as f32 * CHUNK_SIDE.0,
+                f64::from(self.column) * CHUNK_SIDE.0,
+                f64::from(self.row) * CHUNK_SIDE.0,
             ),
             Size::new(CHUNK_SIDE.0, CHUNK_SIDE.0),
         )

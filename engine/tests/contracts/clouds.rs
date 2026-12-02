@@ -56,10 +56,10 @@ fn the_ground_lies_in_the_shadow_of_the_cloud_up_the_suns_rays_as_the_clouds_dri
         for x in (-64..64).step_by(8) {
             for z in (-64..64).step_by(8) {
                 let ground = Vec3::new(over.x + x as f32, 0.0, over.y + z as f32);
-                let up = ground + toward * sheet.look().height.0 / toward.y;
+                let up = ground + toward * sheet.look().height.0 as f32 / toward.y;
                 let cloud = sheet
                     .reading()
-                    .cloudiness((Vec2::new(up.x, up.z) - drift) / CLOUD_TILE.0);
+                    .cloudiness((Vec2::new(up.x, up.z) - drift) / CLOUD_TILE.0 as f32);
                 off += (lit_at(ground) - (1.0 - clouds::shade(WATER, sheet.look()) * cloud)).abs();
                 mistold += (lit_at(ground) - (1.0 - sheet.shade_over(ground, drift))).abs();
                 points += 1.0;
@@ -75,7 +75,7 @@ fn the_ground_lies_in_the_shadow_of_the_cloud_up_the_suns_rays_as_the_clouds_dri
             "{when} the shade told of a spot is the shadow it lies in: off by {} on average",
             mistold / points
         );
-        let rim = SHADOW_SPAN.0 / 2.0 - 1.0;
+        let rim = SHADOW_SPAN.0 as f32 / 2.0 - 1.0;
         let across = cast.right().as_vec3() * rim;
         let joined = (-4..=4).all(|along| {
             let along = cast.up().as_vec3() * along as f32 * 50.0;

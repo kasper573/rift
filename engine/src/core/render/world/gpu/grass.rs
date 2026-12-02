@@ -57,6 +57,7 @@ use super::draw::ExtractedGround;
 use super::slab::{Slab, SlabBlock, SlabSpace};
 use crate::core::ground::{Heightfield, PaintMap, SAMPLES_PER_METER};
 use crate::core::math::{Pos, Rect, Size};
+use crate::core::render::camera::world_point;
 use crate::core::render::world::RenderProgress;
 use crate::core::render::world::cover::CoverMaterial;
 use crate::core::render::world::lod::GRAIN_PIXELS;
@@ -126,7 +127,9 @@ pub struct GrassPiece {
 impl GrassPiece {
     /// How far across the piece's largest blades measure.
     pub fn extent(&self) -> Meters {
-        Meters(self.shape.width.max(self.shape.height) * self.size.1)
+        Meters(f64::from(
+            self.shape.width.max(self.shape.height) * self.size.1,
+        ))
     }
 
     /// How many blades a pixel of paint the piece's terrain paints grows, on average.
@@ -151,6 +154,28 @@ pub struct GrassCell {
 }
 
 impl GrassCell {
+    /// How far a cell reaches each way.
+    pub const SIDE: Meters = Meters(GRASS_CELL_PIXELS as f64 / SAMPLES_PER_METER as f64);
+
+    /// The cells reaching into `rect` among the `across` × `down` of the ground.
+    pub fn within(
+        rect: Rect<Meters>,
+        (across, down): (u32, u32),
+    ) -> impl Iterator<Item = GrassCell> {
+        let side = GrassCell::SIDE.0;
+        let first = |at: f64, origin: f64, count: u32| {
+            (((at - origin) / side).floor().max(0.0) as u32).min(count)
+        };
+        let end = |at: f64, origin: f64, count: u32| {
+            ((((at - origin) / side).floor() + 1.0).max(0.0) as u32).min(count)
+        };
+        let columns = first(rect.min_x(), GROUND_ORIGIN.x, across)
+            ..end(rect.max_x(), GROUND_ORIGIN.x, across);
+        let rows =
+            first(rect.min_y(), GROUND_ORIGIN.y, down)..end(rect.max_y(), GROUND_ORIGIN.y, down);
+        rows.flat_map(move |row| columns.clone().map(move |column| GrassCell { column, row }))
+    }
+
     /// The cell's first pixel of paint.
     pub fn first_pixel(self) -> (u32, u32) {
         (
@@ -161,11 +186,11 @@ impl GrassCell {
 
     /// The ground the cell covers.
     pub fn bounds(self) -> Rect<Meters> {
-        let side = GRASS_CELL_PIXELS as f32 / SAMPLES_PER_METER as f32;
+        let side = GrassCell::SIDE.0;
         Rect::new(
             Pos::new(
-                GROUND_ORIGIN.x + self.column as f32 * side,
-                GROUND_ORIGIN.y + self.row as f32 * side,
+                GROUND_ORIGIN.x + self.column as f64 * side,
+                GROUND_ORIGIN.y + self.row as f64 * side,
             ),
             Size::new(side, side),
         )
@@ -199,19 +224,19 @@ impl GrassGround {
                 }
             })
             .collect();
-        let sample = 1.0 / SAMPLES_PER_METER as f32;
+        let sample = 1.0 / SAMPLES_PER_METER as f64;
         let heights = (0..GRASS_HEIGHT_SIDE)
             .flat_map(|row| (0..GRASS_HEIGHT_SIDE).map(move |column| (column, row)))
             .map(|(column, row)| {
-                let at = |first: u32, along: u32, origin: f32| {
-                    origin + (first as f32 - 1.0 + along as f32) * sample
+                let at = |first: u32, along: u32, origin: f64| {
+                    origin + (first as f64 - 1.0 + along as f64) * sample
                 };
                 heights
                     .height_at(Pos::new(
                         at(first_column, column, GROUND_ORIGIN.x),
                         at(first_row, row, GROUND_ORIGIN.y),
                     ))
-                    .0
+                    .0 as f32
             })
             .collect();
         GrassGround {
@@ -391,10 +416,10 @@ fn blade_bounds(ground: &GrassGround, piece: &GrassPiece) -> Aabb {
         .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), &at| {
             (low.min(at), high.max(at))
         });
-    let reach = piece.extent().0 * GRAIN_GROWTH;
+    let reach = Vec3::splat(piece.extent().0 as f32 * GRAIN_GROWTH);
     Aabb::from_min_max(
-        Vec3::new(bounds.min().x - reach, low - reach, bounds.min().y - reach),
-        Vec3::new(bounds.max().x + reach, high + reach, bounds.max().y + reach),
+        world_point(bounds.min(), Meters(f64::from(low))) - reach,
+        world_point(bounds.max(), Meters(f64::from(high))) + reach,
     )
 }
 
@@ -639,7 +664,7 @@ impl GrassKernel {
             return;
         }
         let mut uniform = UniformBuffer::from(KernelPiece {
-            origin: Vec2::new(GROUND_ORIGIN.x, GROUND_ORIGIN.y),
+            origin: Vec2::new(GROUND_ORIGIN.x as f32, GROUND_ORIGIN.y as f32),
             per_pixel: piece.per_pixel(),
             size_low: piece.size.0,
             size_high: piece.size.1,

@@ -26,7 +26,7 @@ impl WaterFalls {
     /// through it, from the step above it down to the step below, sought as far along the water
     /// as [`FALL_REACH`] and never across dry ground. A river so falls evenly along its whole
     /// run, along its banks, and still water doesn't fall at all.
-    pub fn read(levels: &[Option<f32>], columns: usize, spacing: Meters) -> WaterFalls {
+    pub fn read(levels: &[Option<f64>], columns: usize, spacing: Meters) -> WaterFalls {
         let rows = levels.len().checked_div(columns).unwrap_or(0);
         let side = fall_cell(spacing);
         let cells = Cells {
@@ -36,7 +36,7 @@ impl WaterFalls {
         let (lowest, highest) = levels
             .iter()
             .flatten()
-            .fold((f32::MAX, f32::MIN), |(lowest, highest), level| {
+            .fold((f64::MAX, f64::MIN), |(lowest, highest), level| {
                 (lowest.min(*level), highest.max(*level))
             });
         if highest - lowest <= SAME_REACH {
@@ -46,7 +46,7 @@ impl WaterFalls {
                 falls: Vec::new(),
             };
         }
-        let stands: Vec<Option<f32>> = (0..cells.across * cells.down)
+        let stands: Vec<Option<f64>> = (0..cells.across * cells.down)
             .map(|at| {
                 let (first_column, first_row) =
                     (at % cells.across * side, at / cells.across * side);
@@ -56,13 +56,13 @@ impl WaterFalls {
                         (first_column..(first_column + side).min(columns))
                             .filter_map(move |column| levels[row * columns + column])
                     })
-                    .reduce(f32::max)
+                    .reduce(f64::max)
             })
             .collect();
         let reach = fall_reach(spacing) as u32 * STRAIGHT;
         let below = cells.steps(&stands, reach, |here, there| here - there);
         let above = cells.steps(&stands, reach, |here, there| there - here);
-        let mut sloped: Vec<Option<f32>> = (0..stands.len())
+        let mut sloped: Vec<Option<f64>> = (0..stands.len())
             .map(|at| {
                 let level = stands[at]?;
                 let (to_below, to_above) = (
@@ -72,7 +72,7 @@ impl WaterFalls {
                 let Some(rise) = above[at].or(below[at]).map(|step| step.high) else {
                     return Some(level);
                 };
-                Some(level + rise * to_below as f32 / (to_below + to_above) as f32)
+                Some(level + rise * to_below as f64 / (to_below + to_above) as f64)
             })
             .collect();
         for _ in 0..FALL_EVENED {
@@ -91,7 +91,7 @@ impl WaterFalls {
                 *level = Some(sum / count);
             }
         }
-        let cell = spacing.0 * side as f32;
+        let cell = spacing.0 * side as f64;
         let falls = (0..sloped.len())
             .map(|at| {
                 let here = sloped[at]?;
@@ -106,7 +106,10 @@ impl WaterFalls {
                     (None, Some(behind)) => (behind - here) / cell,
                     (None, None) => 0.0,
                 };
-                Some(Vec2::new(along((1, 0), (-1, 0)), along((0, 1), (0, -1))))
+                Some(Vec2::new(
+                    along((1, 0), (-1, 0)) as f32,
+                    along((0, 1), (0, -1)) as f32,
+                ))
             })
             .collect();
         WaterFalls { cells, side, falls }
@@ -161,7 +164,7 @@ const FALL_EVENED: usize = 6;
 
 /// How much lower a cell must stand than the one beside it to lie on another reach, in metres:
 /// more than rounding leaves between two cells of one reach.
-const SAME_REACH: f32 = 1e-4;
+const SAME_REACH: f64 = 1e-4;
 
 /// What a step straight to the cell beside costs, and one cornerwise.
 const STRAIGHT: u32 = 10;
@@ -174,7 +177,7 @@ fn fall_cell(spacing: Meters) -> usize {
 
 /// How many cells along the water a reach's steps are sought.
 fn fall_reach(spacing: Meters) -> usize {
-    (FALL_REACH.0 / (spacing.0 * fall_cell(spacing) as f32)).ceil() as usize
+    (FALL_REACH.0 / (spacing.0 * fall_cell(spacing) as f64)).ceil() as usize
 }
 
 /// A step in the water's level as a cell on a reach knows it: how far along the reach it lies,
@@ -182,7 +185,7 @@ fn fall_reach(spacing: Meters) -> usize {
 #[derive(Clone, Copy)]
 struct Step {
     away: u32,
-    high: f32,
+    high: f64,
 }
 
 /// The cells the water is read in, row by row.
@@ -224,9 +227,9 @@ impl Cells {
     /// cells of one reach differ.
     fn steps(
         &self,
-        stands: &[Option<f32>],
+        stands: &[Option<f64>],
         reach: u32,
-        drop: impl Fn(f32, f32) -> f32,
+        drop: impl Fn(f64, f64) -> f64,
     ) -> Vec<Option<Step>> {
         let mut nearest: Vec<Option<Step>> = vec![None; stands.len()];
         let mut open = BinaryHeap::new();

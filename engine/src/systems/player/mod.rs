@@ -296,7 +296,7 @@ pub fn stature_in_folder(reader: &FolderReader) -> Result<Meters, Unreadable> {
     let class: ClassDef = read_referenced(reader, character.first_class())?;
     let preset: ModelPresetDef = read_referenced(reader, class.preset)?;
     let model: ModelDef = read_referenced(reader, preset.0.model)?;
-    Ok(Meters(model.hitbox.height.0 * preset.0.size.0))
+    Ok(Meters(model.hitbox.height.0 * f64::from(preset.0.size.0)))
 }
 
 #[derive(Resource, Default)]
@@ -460,7 +460,7 @@ pub fn welcome(world: &mut World) {
         .get_resource::<WeatherClock>()
         .and_then(|clock| clock.0);
     let drift = world.resource::<ServerSky>().drift();
-    let clouds = Offset::new(drift.x, drift.y);
+    let clouds = Offset::new(f64::from(drift.x), f64::from(drift.y));
     for conn in owed {
         let Some(&id) = world.get::<ClientId>(conn) else {
             continue;

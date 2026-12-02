@@ -212,7 +212,7 @@ fn walk(world: &mut World, conn: Entity, player: Entity, round: usize, size: Siz
     let Some(at) = world.get::<Position>(player).map(|position| position.pos) else {
         return;
     };
-    let heading = round as f32 * GOLDEN_ANGLE;
+    let heading = round as f64 * GOLDEN_ANGLE;
     let to = Pos::new(
         (at.x + heading.cos() * STRIDE.0).clamp(EDGE.0, size.width - EDGE.0),
         (at.y + heading.sin() * STRIDE.0).clamp(EDGE.0, size.height - EDGE.0),
@@ -229,7 +229,7 @@ fn walk(world: &mut World, conn: Entity, player: Entity, round: usize, size: Siz
 
 /// A turn that never comes round to the same heading, so a walker's clicks fan out over the
 /// ground rather than pace a line.
-const GOLDEN_ANGLE: f32 = 2.399_963;
+const GOLDEN_ANGLE: f64 = 2.399_963;
 
 /// Picks the `round`th choice of the conversation `player` is in, or leaves one that offers none;
 /// out of one, walks up to the nearest one who talks.

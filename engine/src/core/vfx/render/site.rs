@@ -3,6 +3,7 @@
 //! shader is drawn over the presented frame.
 
 use bevy::camera::visibility::RenderLayers;
+use bevy::math::DVec2;
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::prelude::*;
 use bevy::render::render_resource::{
@@ -166,28 +167,34 @@ impl SiteFrame {
     /// it, laid on ground `ground` high.
     pub fn of_area(footprint: &PlacedShape, ground: impl Fn(Pos<Meters>) -> Meters) -> SiteFrame {
         let (center, size) = bounds(&footprint.outline());
-        let size = size.max(Vec2::ONE);
+        let size = size.max(DVec2::ONE);
         let min = center - size / 2.0;
-        let origin = Vec2::new(
+        let origin = DVec2::new(
             (footprint.at.x - min.x) / size.x,
             (footprint.at.y - min.y) / size.y,
-        );
+        )
+        .as_vec2();
         let (shape, extent) = match footprint.shape {
-            Shape::Circle { radius } => (BodyShape::Circle, Vec2::new(radius.0, 0.0)),
-            Shape::Rect { width, height } => (BodyShape::Rect, Vec2::new(width.0, height.0)),
-            Shape::Cone { angle, length } => {
-                (BodyShape::Cone, Vec2::new(angle.radians().0, length.0))
+            Shape::Circle { radius } => (BodyShape::Circle, Vec2::new(radius.0 as f32, 0.0)),
+            Shape::Rect { width, height } => {
+                (BodyShape::Rect, Vec2::new(width.0 as f32, height.0 as f32))
             }
-            Shape::Line { length, width } => (BodyShape::Line, Vec2::new(length.0, width.0)),
+            Shape::Cone { angle, length } => (
+                BodyShape::Cone,
+                Vec2::new(angle.radians().0, length.0 as f32),
+            ),
+            Shape::Line { length, width } => {
+                (BodyShape::Line, Vec2::new(length.0 as f32, width.0 as f32))
+            }
         };
         let at = Pos::new(center.x, center.y);
         SiteFrame {
             kind: SiteKind::Area,
             place: SitePlace::World {
                 at: world_point(at, ground(at)),
-                footprint: size,
+                footprint: size.as_vec2(),
             },
-            size: size * TEXELS_PER_METER,
+            size: size.as_vec2() * TEXELS_PER_METER,
             facing: Radians(-footprint.facing.0),
             body: SiteBody {
                 shape,
@@ -285,15 +292,15 @@ impl Material2d for TextMaterial {
 /// How far above the presented frame a line of text is drawn.
 const TEXT_Z: f32 = 3.0;
 
-fn bounds(points: &[Pos<Meters>]) -> (Vec2, Vec2) {
+fn bounds(points: &[Pos<Meters>]) -> (DVec2, DVec2) {
     if points.is_empty() {
-        return (Vec2::ZERO, Vec2::ZERO);
+        return (DVec2::ZERO, DVec2::ZERO);
     }
     let min = points
         .iter()
-        .fold(Vec2::MAX, |min, at| min.min(Vec2::new(at.x, at.y)));
+        .fold(DVec2::MAX, |min, at| min.min(DVec2::new(at.x, at.y)));
     let max = points
         .iter()
-        .fold(Vec2::MIN, |max, at| max.max(Vec2::new(at.x, at.y)));
+        .fold(DVec2::MIN, |max, at| max.max(DVec2::new(at.x, at.y)));
     ((min + max) / 2.0, max - min)
 }

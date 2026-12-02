@@ -157,14 +157,14 @@ pub enum SceneStep {
     /// ground, as dragging them there does.
     Drag {
         rows: Vec<String>,
-        dx: f32,
-        dy: f32,
+        dx: f64,
+        dy: f64,
     },
     /// Holds the stage of the open area or blueprint hovered over this point of the ground, as the
     /// pointer resting there would.
     HoverViewport {
-        x: f32,
-        y: f32,
+        x: f64,
+        y: f64,
     },
     Undo,
     Redo,

@@ -127,20 +127,21 @@ pub struct ThunderHeard {
 
 impl Thunder {
     /// How fast thunder travels, in metres a second.
-    const SPEED: f32 = 343.0;
+    const SPEED: f64 = 343.0;
 
     /// How near a strike `away` is: 1 within `near`, falling away with the distance.
     pub fn nearness(&self, away: Meters) -> f32 {
-        (self.near.0 / away.0.max(f32::EPSILON)).min(1.0)
+        (self.near.0 / away.0.max(f64::EPSILON)).min(1.0) as f32
     }
 
     pub fn heard(&self, away: Meters) -> ThunderHeard {
         let nearness = self.nearness(away);
-        let carried = (1.0 - (away.0 - self.near.0) / (self.reach.0 - self.near.0)).clamp(0.0, 1.0);
+        let carried =
+            (1.0 - (away.0 - self.near.0) / (self.reach.0 - self.near.0)).clamp(0.0, 1.0) as f32;
         ThunderHeard {
             clap: nearness * nearness,
             roll: nearness.sqrt() * carried,
-            after: Seconds(away.0 / Thunder::SPEED),
+            after: Seconds((away.0 / Thunder::SPEED) as f32),
         }
     }
 }
@@ -826,7 +827,7 @@ impl Climate {
                 format!("{pointer}/lightning/thunder/near"),
                 thunder.near.0,
                 1.0,
-                f32::MAX,
+                f64::MAX,
                 "metres",
             );
             if thunder.reach <= thunder.near {

@@ -170,7 +170,7 @@ fn snapshot(world: &mut World, ctx: &ui::egui::Context) -> EditorSnapshot {
             yaw: stage.camera.yaw,
             pitch: stage.camera.pitch,
             distance: stage.camera.distance,
-            farthest: Meters(stage.farthest),
+            farthest: Meters(f64::from(stage.farthest)),
             marks: stage
                 .marks
                 .into_iter()

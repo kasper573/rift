@@ -78,7 +78,7 @@ fn a_freed_entry_is_filled_again_after_the_spawners_wait_by_a_fresh_draw_from_it
 #[test]
 fn a_spawner_turns_with_the_sky_from_one_share_to_the_next_over_its_wait_but_for_a_fight() {
     const LONG: usize = 160;
-    const SIGHT: f32 = 24.0;
+    const SIGHT: f64 = 24.0;
     let during = |time: &str| json!({ "type": "during", "time": time });
     let mut sim = field(
         LONG,
@@ -314,7 +314,7 @@ fn an_entry_due_where_nobody_is_near_waits_until_a_player_brings_its_ground_back
     hold(&mut sim, NOON);
     let hero = sim.join(1);
     // The ground is held on a thread of its own, which takes real time, not the world's.
-    let go_to = |sim: &mut Sim, x: f32, until: &dyn Fn(&mut Sim) -> bool| {
+    let go_to = |sim: &mut Sim, x: f64, until: &dyn Fn(&mut Sim) -> bool| {
         sim.world
             .entity_mut(hero)
             .insert(movement::Position::at(Pos::new(x, 6.0)));

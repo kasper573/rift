@@ -2,27 +2,27 @@
 //! passing over every block it stays above, and is met with the ground exactly in the cells it
 //! comes down to.
 
-use bevy::math::Vec3;
+use bevy::math::DVec3;
 
-use super::{GroundGrid, Level, SAMPLES_PER_METER, TILE_PIXELS, TileAt};
+use super::{GroundGrid, Level, SAMPLES_PER_METER, TILE_PIXELS};
 use crate::core::units::GROUND_ORIGIN;
 
 impl<T: Level> GroundGrid<T> {
     /// How far along the ray from `origin` heading `direction` it first lies at or under the
     /// heights, as [`GroundGrid::height_at`] reads them between the samples, from `from` to `to`
     /// along it. Past the grid's edge the heights carry on as they stand at the edge.
-    pub fn first_under(&self, origin: Vec3, direction: Vec3, from: f32, to: f32) -> Option<f32> {
+    pub fn first_under(&self, origin: DVec3, direction: DVec3, from: f64, to: f64) -> Option<f64> {
         if from.is_nan() || to.is_nan() || from > to {
             return None;
         }
-        let per_metre = SAMPLES_PER_METER as f32;
+        let per_metre = SAMPLES_PER_METER as f64;
         let ray = SampleRay {
-            origin: Vec3::new(
+            origin: DVec3::new(
                 (origin.x - GROUND_ORIGIN.x) * per_metre,
                 origin.y,
                 (origin.z - GROUND_ORIGIN.y) * per_metre,
             ),
-            direction: Vec3::new(
+            direction: DVec3::new(
                 direction.x * per_metre,
                 direction.y,
                 direction.z * per_metre,
@@ -63,122 +63,64 @@ impl<T: Level> GroundGrid<T> {
         }
     }
 
-    /// At least the highest of the samples from `low` to `high`, both included, as
-    /// [`GroundGrid::index`] reads them: a loaded tile's own, the overview's for one not loaded.
-    fn highest_in(&self, low: (u32, u32), high: (u32, u32)) -> T {
-        let last = (
-            self.grid.columns.saturating_sub(1),
-            self.grid.rows.saturating_sub(1),
-        );
-        let high = (high.0.min(last.0), high.1.min(last.1));
-        let low = (low.0.min(high.0), low.1.min(high.1));
-        let (first_tile, last_tile) = (
-            TileAt::holding(low.0, low.1),
-            TileAt::holding(high.0, high.1),
-        );
-        let mut highest = None;
-        for row in first_tile.row..=last_tile.row {
-            for column in first_tile.column..=last_tile.column {
-                let at = TileAt { column, row };
-                let first = self.grid.first(at);
-                let held_low = (low.0.max(first.0), low.1.max(first.1));
-                let held_high = (
-                    high.0.min(first.0 + TILE_PIXELS - 1),
-                    high.1.min(first.1 + TILE_PIXELS - 1),
-                );
-                let tile = self
-                    .tiles
-                    .get(self.grid.index(at))
-                    .and_then(|slot| slot.tile());
-                let value = match tile {
-                    Some(tile) => tile.highest(
-                        (held_low.0 - first.0, held_low.1 - first.1),
-                        (held_high.0 - first.0, held_high.1 - first.1),
-                    ),
-                    None => self.overview_highest(held_low, held_high),
-                };
-                highest = highest.max(Some(value));
-            }
-        }
-        highest.unwrap_or_else(|| self.blank_value())
-    }
-
-    /// At least the highest the overview answers for the samples from `low` to `high`.
-    fn overview_highest(&self, low: (u32, u32), high: (u32, u32)) -> T {
-        match &self.overview {
-            Some(overview) => overview.highest(
-                self.grid.overview_nearest(low.0, low.1),
-                self.grid.overview_nearest(high.0, high.1),
-            ),
-            None => self.blank_value(),
-        }
-    }
-
     /// The highest the samples of the block `node` at `level` reach, in metres.
-    fn block_highest(&self, node: (i64, i64), level: u32) -> f32 {
+    fn block_highest(&self, node: (i64, i64), level: u32) -> f64 {
         let side = 1i64 << level;
         let sample = |at: i64, count: u32| at.clamp(0, i64::from(count.saturating_sub(1))) as u32;
-        let (columns, rows) = (self.grid.columns, self.grid.rows);
+        let (columns, rows) = self.samples();
         let low = (sample(node.0 * side, columns), sample(node.1 * side, rows));
         let high = (
             sample(node.0 * side + side, columns),
             sample(node.1 * side + side, rows),
         );
-        self.scale.height_of(self.highest_in(low, high).level()).0
+        f64::from(self.highest_in(low, high).millimeters()) / 1000.0
     }
 
     /// Where along the ray from `from` to `to` it first lies at or under the ground of the cell
     /// `cell`, the heights there lying between its four corners.
-    fn cell_hit(&self, ray: &SampleRay, cell: (i64, i64), from: f32, to: f32) -> Option<f32> {
+    fn cell_hit(&self, ray: &SampleRay, cell: (i64, i64), from: f64, to: f64) -> Option<f64> {
         let sample = |at: i64, count: u32| at.clamp(0, i64::from(count.saturating_sub(1))) as u32;
-        let (columns, rows) = (self.grid.columns, self.grid.rows);
+        let (columns, rows) = self.samples();
         let (left, right) = (sample(cell.0, columns), sample(cell.0 + 1, columns));
         let (top, bottom) = (sample(cell.1, rows), sample(cell.1 + 1, rows));
-        let height = |column: u32, row: u32| f64::from(self.sample(column, row).0);
+        let height = |column: u32, row: u32| self.sample(column, row).0;
         let corner = height(left, top);
         let along_x = height(right, top) - corner;
         let along_z = height(left, bottom) - corner;
         let twist = height(right, bottom) - corner - along_x - along_z;
         let entry = ray.at(from);
-        let (u, v) = (
-            f64::from(entry.x) - cell.0 as f64,
-            f64::from(entry.z) - cell.1 as f64,
-        );
-        let (du, dv, dy) = (
-            f64::from(ray.direction.x),
-            f64::from(ray.direction.z),
-            f64::from(ray.direction.y),
-        );
-        let above = f64::from(entry.y) - corner - along_x * u - along_z * v - twist * u * v;
+        let (u, v) = (entry.x - cell.0 as f64, entry.z - cell.1 as f64);
+        let (du, dv, dy) = (ray.direction.x, ray.direction.z, ray.direction.y);
+        let above = entry.y - corner - along_x * u - along_z * v - twist * u * v;
         if above <= 0.0 {
             return Some(from);
         }
         let falling = dy - along_x * du - along_z * dv - twist * (u * dv + v * du);
         let bending = -twist * du * dv;
-        let length = f64::from(to - from);
+        let length = to - from;
         first_root(bending, falling, above)
             .filter(|&root| root <= length)
-            .map(|root| from + root as f32)
+            .map(|root| from + root as f64)
     }
 }
 
 /// The ray in the grid's samples: across and down a sample at a time, heights in metres.
 struct SampleRay {
-    origin: Vec3,
-    direction: Vec3,
+    origin: DVec3,
+    direction: DVec3,
 }
 
 impl SampleRay {
-    fn at(&self, t: f32) -> Vec3 {
+    fn at(&self, t: f64) -> DVec3 {
         self.origin + self.direction * t
     }
 
     /// The block at `level` the ray is in at `t`, taking a point on a block's edge to be in the
     /// block the ray heads into.
-    fn node(&self, t: f32, level: u32) -> (i64, i64) {
+    fn node(&self, t: f64, level: u32) -> (i64, i64) {
         let point = self.at(t);
-        let side = (1u64 << level) as f32;
-        let along = |at: f32, heading: f32| {
+        let side = (1u64 << level) as f64;
+        let along = |at: f64, heading: f64| {
             let blocks = at / side;
             if heading < 0.0 {
                 blocks.ceil() as i64 - 1
@@ -193,7 +135,7 @@ impl SampleRay {
     }
 
     /// The block at `level` the ray is in at `t`, one of the four `parent` splits into.
-    fn child(&self, t: f32, level: u32, parent: (i64, i64)) -> (i64, i64) {
+    fn child(&self, t: f64, level: u32, parent: (i64, i64)) -> (i64, i64) {
         let (x, z) = self.node(t, level);
         (
             x.clamp(parent.0 * 2, parent.0 * 2 + 1),
@@ -202,15 +144,15 @@ impl SampleRay {
     }
 
     /// How far along the ray it leaves the block `node` at `level` across and down.
-    fn exits(&self, node: (i64, i64), level: u32) -> (f32, f32) {
-        let side = (1u64 << level) as f32;
-        let exit = |block: i64, origin: f32, heading: f32| {
+    fn exits(&self, node: (i64, i64), level: u32) -> (f64, f64) {
+        let side = (1u64 << level) as f64;
+        let exit = |block: i64, origin: f64, heading: f64| {
             if heading > 0.0 {
-                ((block + 1) as f32 * side - origin) / heading
+                ((block + 1) as f64 * side - origin) / heading
             } else if heading < 0.0 {
-                (block as f32 * side - origin) / heading
+                (block as f64 * side - origin) / heading
             } else {
-                f32::INFINITY
+                f64::INFINITY
             }
         };
         (
@@ -220,7 +162,7 @@ impl SampleRay {
     }
 
     /// The lowest the ray lies between `from` and `to`.
-    fn lowest(&self, from: f32, to: f32) -> f32 {
+    fn lowest(&self, from: f64, to: f64) -> f64 {
         self.at(from).y.min(self.at(to).y)
     }
 }

@@ -148,8 +148,8 @@ impl Pool {
                 if !client.in_world() {
                     continue;
                 }
-                let heading = (self.strides as usize + index) as f32 * GOLDEN_ANGLE;
-                let reach = NEAREST_RING.0 + (index % RINGS) as f32 * RING_STEP.0;
+                let heading = (self.strides as usize + index) as f64 * GOLDEN_ANGLE;
+                let reach = NEAREST_RING.0 + (index % RINGS) as f64 * RING_STEP.0;
                 client.send(MoveRequest {
                     pos: Pos::new(
                         around.x + heading.cos() * reach,
@@ -171,7 +171,7 @@ const RING_STEP: Meters = Meters(2.0);
 const RINGS: usize = 4;
 /// A turn that never comes round to the same heading, so a player's strides fan out about its
 /// ring rather than pace a line.
-const GOLDEN_ANGLE: f32 = 2.399_963;
+const GOLDEN_ANGLE: f64 = 2.399_963;
 
 /// Brings the live client pool to exactly `target` players: drops surplus clients (each dropped
 /// connection says goodbye, which the server sees as a disconnect) or opens new ones. New clients

@@ -252,17 +252,17 @@ fn draw_blueprint_art(ui: &mut Ui, content: &Content, key: &str, into: ERect) {
         .width
         .max(canvas_bounds.size.height)
         .max(1.0);
-    let scale = (into.width() / span).min(into.height() / span);
+    let scale = (f64::from(into.width()) / span).min(f64::from(into.height()) / span);
     let origin = into.center()
         - Vec2::new(
-            canvas_bounds.size.width * scale / 2.0,
-            canvas_bounds.size.height * scale / 2.0,
+            (canvas_bounds.size.width * scale / 2.0) as f32,
+            (canvas_bounds.size.height * scale / 2.0) as f32,
         );
     let to_screen = |at: Pos<Meters>| {
         origin
             + Vec2::new(
-                (at.x - canvas_bounds.min().x) * scale,
-                (at.y - canvas_bounds.min().y) * scale,
+                ((at.x - canvas_bounds.min().x) * scale) as f32,
+                ((at.y - canvas_bounds.min().y) * scale) as f32,
             )
     };
     for (bounds, color) in modules {
@@ -340,7 +340,7 @@ pub(crate) fn stamp_input(editor: &mut Editor, ui: &mut Ui, view_key: &str, fram
         .stamps
         .get(&stamp)
         .and_then(|s| s.spacing)
-        .map(|s| s as f32);
+        .map(f64::from);
     let step = spacing.unwrap_or(footprint.width.max(footprint.height).max(1.0));
     if response.drag_started_by(egui::PointerButton::Primary) || response.clicked() {
         let view = editor.views.area.view_mut(view_key);

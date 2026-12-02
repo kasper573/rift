@@ -156,7 +156,7 @@ impl QueryDef for OffsetPoint {
         let by = cx.expr(&self.by, ValueType::Number)?;
         Ok(Box::new(move |world, cx| {
             let ends = placed(world, &from(world, cx)).zip(placed(world, &toward(world, cx)));
-            let by = Meters(by(world, cx).as_num() as f32);
+            let by = Meters(by(world, cx).as_num());
             Value::Point(ends.map(|(from, toward)| {
                 if from.distance(toward) == Meters(0.0) {
                     from
@@ -186,9 +186,9 @@ impl QueryDef for PointAhead {
         let by = cx.expr(&self.by, ValueType::Number)?;
         let turned = self.turned.radians();
         Ok(Box::new(move |world, cx| {
-            let by = by(world, cx).as_num() as f32;
+            let by = by(world, cx).as_num();
             Value::Point(of(world, cx).as_actors().first().and_then(|&who| {
-                let facing = world.get::<Actor>(who)?.facing.0 + turned.0;
+                let facing = f64::from(world.get::<Actor>(who)?.facing.0 + turned.0);
                 let ahead = Offset::new(facing.cos(), facing.sin()) * by;
                 Some(position(world, who)? + ahead)
             }))

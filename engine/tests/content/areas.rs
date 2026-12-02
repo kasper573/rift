@@ -8,7 +8,7 @@ use engine::core::content::{
     LoadWarnings, MemoryFolder, SETTINGS_FILE, load, version, write,
 };
 use engine::core::ground::{
-    self as ground, GroundSize, Heightfield, MIN_SIDE, PaintMap, ShareMap, TileAt, WaterMap,
+    self as ground, GroundSize, Heightfield, PaintMap, Relief, ShareMap, TileAt, TileKey, WaterMap,
     WaterSurface,
 };
 use engine::core::math::{Pos, Rect, Size};
@@ -21,12 +21,24 @@ use testkit::{Game, HEIGHTS, Map, box_glb, path, png, roof_glb};
 
 use crate::support::game;
 
+/// The first tile of the finest level of a ground.
+const FIRST: TileKey = TileKey {
+    level: 0,
+    column: 0,
+    row: 0,
+};
+
 /// The one tile of a ground up to a tile wide, as its file holds it.
 fn tile(heights: &Heightfield) -> Vec<u8> {
     heights
-        .encode_tile(TileAt { column: 0, row: 0 })
+        .encode_tile(FIRST)
         .expect("heights that aren't flat")
         .to_vec()
+}
+
+/// Every finest tile of a ground of `size`.
+fn every_tile(size: GroundSize) -> impl Iterator<Item = TileAt> {
+    size.tiles_within(size.bounds())
 }
 
 /// Eight metres square, flat in the west, rising half a metre per metre through the middle and
@@ -39,7 +51,7 @@ fn hill() -> Heightfield {
         },
         HEIGHTS,
         |column, _| {
-            let x = column as f32 / ground::SAMPLES_PER_METER as f32 + GROUND_ORIGIN.x;
+            let x = f64::from(column) / f64::from(ground::SAMPLES_PER_METER) + GROUND_ORIGIN.x;
             Meters(match x {
                 x if x <= 4.0 => 0.0,
                 x if x <= 6.0 => (x - 4.0) * 0.5,
@@ -57,12 +69,11 @@ fn the_ground_walks_where_it_is_flat_enough_and_painted_walkable() {
     ]);
     let content = game()
         .area("hill", &map, json!([]))
-        .part("area", "hill", "height/0_0.png", tile(&hill()))
-        .part("area", "hill", "height_overview.png", overview(&hill()))
+        .ground("hill", &hill())
         .load();
     let hill = area::load(&content, area_id(&content, "hill"));
-    let _held = hill.hold(hill.ground_size().each_tile());
-    let walks = |x: f32, y: f32| hill.mesh().walkable(Pos::new(x, y));
+    let _held = hill.hold(every_tile(hill.ground_size()));
+    let walks = |x: f64, y: f64| hill.mesh().walkable(Pos::new(x, y));
 
     assert!(walks(2.0, 2.0), "flat ground");
     assert!(walks(4.0, 2.0), "a gentle slope");
@@ -78,7 +89,7 @@ fn the_ground_walks_where_it_is_flat_enough_and_painted_walkable() {
 #[test]
 fn a_props_footprint_blocks_the_ground_under_it_and_a_scatter_strews_the_same_props_for_its_seed_clear_of_what_stands()
  {
-    let hut = |x: f32, y: f32| -> Rect<Meters> {
+    let hut = |x: f64, y: f64| -> Rect<Meters> {
         Rect::new(Pos::new(x - 1.5, y - 1.0), Size::new(3.0, 2.0))
     };
     let huts = [hut(2.0, 2.0), hut(5.5, 5.5)];
@@ -102,7 +113,7 @@ fn a_props_footprint_blocks_the_ground_under_it_and_a_scatter_strews_the_same_pr
     };
     let content = field(&["tuft"], false).load();
     let field_area = area::load(&content, area_id(&content, "field"));
-    let _held = field_area.hold(field_area.ground_size().each_tile());
+    let _held = field_area.hold(every_tile(field_area.ground_size()));
 
     assert!(!field_area.mesh().walkable(Pos::new(4.0, 4.0)));
     assert!(field_area.mesh().walkable(Pos::new(5.0, 4.0)));
@@ -139,8 +150,8 @@ fn a_props_footprint_blocks_the_ground_under_it_and_a_scatter_strews_the_same_pr
                     .max(0.0);
                 (dx * dx + dy * dy).sqrt()
             })
-            .fold(f32::INFINITY, f32::min)
-            - reach(placed)
+            .fold(f64::INFINITY, f64::min)
+            - f64::from(reach(placed))
     };
     let strewn = open.props[2..].to_vec();
     let kept = &area::load(&built, area_id(&built, "field")).props;
@@ -198,8 +209,7 @@ fn a_prop_stands_on_the_ground_under_it_sunk_as_placed_or_snapped_along_its_slop
                 { "type": "prop", "prop": path("prop", "shine"), "at": { "x": 3.2, "y": 4.4 } },
             ]),
         )
-        .part("area", "hill", "height/0_0.png", tile(&hill()))
-        .part("area", "hill", "height_overview.png", overview(&hill()))
+        .ground("hill", &hill())
         .load();
     let hill_area = area::load(&content, area_id(&content, "hill"));
     let stands = |index: usize| {
@@ -251,8 +261,7 @@ fn a_prop_stands_on_the_ground_under_it_sunk_as_placed_or_snapped_along_its_slop
                     { "type": "prop", "prop": path("prop", "boulder"), "at": { "x": 7.0, "y": 3.0 }, "sunk": 1.5 },
                 ]),
             )
-            .part("area", "hill", "height/0_0.png", tile(&hill()))
-            .part("area", "hill", "height_overview.png", overview(&hill()))
+            .ground("hill", &hill())
             .load();
         let hill_area = area::load(&content, area_id(&content, "hill"));
 
@@ -287,7 +296,7 @@ fn a_walk_leads_to_every_point_the_ground_holds() {
         .area("field", &Map::open(9, 9), json!(rocks))
         .load();
     let field = area::load(&content, area_id(&content, "field"));
-    let _held = field.hold(field.ground_size().each_tile());
+    let _held = field.hold(every_tile(field.ground_size()));
     let mesh = field.mesh();
     let from = Pos::new(0.5, 0.5);
     assert!(mesh.walkable(from));
@@ -295,7 +304,7 @@ fn a_walk_leads_to_every_point_the_ground_holds() {
     let across = (9.0 / step) as i32;
     let held: Vec<Pos<Meters>> = (0..across)
         .flat_map(|column| (0..across).map(move |row| (column, row)))
-        .map(|(column, row)| Pos::new(column as f32 * step - 0.5, row as f32 * step - 0.5))
+        .map(|(column, row)| Pos::new(f64::from(column) * step - 0.5, f64::from(row) * step - 0.5))
         .filter(|&point| mesh.walkable(point) && mesh.connects(from, point))
         .collect();
     assert!(
@@ -478,7 +487,8 @@ fn a_footprint_is_refused_when_it_crosses_itself_or_was_fitted_to_a_model_since_
 }
 
 #[test]
-fn ground_reads_in_blocks_and_overviews_that_follow_its_edits_each_tile_versioned_by_its_values() {
+fn ground_reads_in_blocks_and_its_coarser_levels_follow_its_edits_each_tile_versioned_by_its_values()
+ {
     let size = GroundSize {
         width: 512,
         height: 256,
@@ -486,9 +496,14 @@ fn ground_reads_in_blocks_and_overviews_that_follow_its_edits_each_tile_versione
     let pixel = |column: u32, row: u32| ((column / 7 + row / 5) % 4) as u8;
     let paint = PaintMap::from_fn(size, pixel);
     let (west, east) = (TileAt { column: 0, row: 0 }, TileAt { column: 1, row: 0 });
+    for tile in [west, east] {
+        paint.load(tile).expect("a tile of the paint");
+    }
     let read = [paint.version(west), paint.version(east)];
     let mut edited = paint.clone();
-    edited.set(596, 4, 9);
+    for (column, row) in [(596, 4), (597, 4), (596, 5), (597, 5)] {
+        edited.set(column, row, 9);
+    }
     assert_eq!(
         [paint.version(west), paint.version(east)],
         read,
@@ -498,7 +513,7 @@ fn ground_reads_in_blocks_and_overviews_that_follow_its_edits_each_tile_versione
     assert_ne!(edited.version(east), read[1], "the tile set");
 
     assert_eq!(
-        edited.block((-1, -1), 3, 3),
+        edited.block_at(0, (-1, -1), 3, 3),
         [
             [pixel(0, 0), pixel(0, 0), pixel(1, 0)],
             [pixel(0, 0), pixel(0, 0), pixel(1, 0)],
@@ -508,27 +523,17 @@ fn ground_reads_in_blocks_and_overviews_that_follow_its_edits_each_tile_versione
         "from before the start, the nearest past the edge"
     );
     assert_eq!(
-        edited.block((1023, 10), 3, 1),
+        edited.block_at(0, (1023, 10), 3, 1),
         [pixel(1023, 10); 3],
         "past the far edge"
     );
+    assert_eq!(edited.block_at(0, (595, 4), 3, 1), [pixel(595, 4), 9, 9]);
     assert_eq!(
-        edited.block((595, 4), 3, 1),
-        [pixel(595, 4), 9, pixel(597, 4)]
+        edited.value_at(1, 298, 2),
+        9,
+        "the level above holds what the four pixels under it say"
     );
-
-    assert_eq!(
-        edited.overview_at(&[74], &[0]),
-        [9],
-        "the overview follows the edit"
-    );
-    assert_eq!(paint.overview_at(&[74], &[0]), [pixel(596, 4)]);
-    assert_eq!(edited.overview_span(east), ((64, 0), 64, 64));
-    assert_eq!(
-        Heightfield::flat(size, HEIGHTS).overview_span(west),
-        ((0, 0), 65, 65),
-        "heights' tiles share the samples on their seam"
-    );
+    assert_ne!(paint.value_at(1, 298, 2), 9);
 }
 
 #[test]
@@ -541,11 +546,6 @@ fn an_areas_heights_paint_waters_and_rain_write_back_as_they_were_read() {
     let pond = WaterSurface::from_fn(size, HEIGHTS, |column, _| {
         Meters(if column < 6 { 1.5 } else { 0.0 })
     });
-    let pond_tile = pond
-        .encode_tile(TileAt { column: 0, row: 0 })
-        .expect("water lies on the tile")
-        .to_vec();
-    let pond_overview = pond.encode_overview().expect("water lies somewhere");
     let waters = WaterMap::from_fn(size, |column, _| u8::from(column >= 3));
     let rain = ShareMap::from_fn(3, 2, |across, down| across * (1.0 - down));
     let game = game()
@@ -566,17 +566,9 @@ fn an_areas_heights_paint_waters_and_rain_write_back_as_they_were_read() {
         .edit("area", "hill", |hill| {
             hill["waters"] = json!([path("water", testkit::POND), path("water", "brook")]);
         })
-        .part("area", "hill", "height/0_0.png", tile(&hill()))
-        .part("area", "hill", "paint/0_0.png", tile_paint(&paint))
-        .part("area", "hill", "water_map/0_0.png", tile_paint(&waters))
-        .part("area", "hill", "height_overview.png", overview(&hill()))
-        .part("area", "hill", "paint_overview.png", overview_paint(&paint))
-        .part(
-            "area",
-            "hill",
-            "water_map_overview.png",
-            overview_paint(&waters),
-        )
+        .ground("hill", &hill())
+        .tiles("hill", area::PAINT, &paint)
+        .tiles("hill", area::WATER_MAP, &waters)
         .part("area", "hill", "rain.png", rain.encode());
     let out = tempfile::tempdir().expect("a folder");
     let registry = game.registry();
@@ -589,46 +581,20 @@ fn an_areas_heights_paint_waters_and_rain_write_back_as_they_were_read() {
     write(registry, content, out.path()).expect("written");
 
     let hill_area = out.path().join(path("area", "hill"));
+    let written = |file: &str| std::fs::read(hill_area.join(file)).expect(file);
+    let first = |encoded: Option<Arc<[u8]>>| encoded.expect("a tile that says something").to_vec();
+    assert_eq!(written("water/0_0_0.png"), first(pond.encode_tile(FIRST)));
     assert_eq!(
-        std::fs::read(hill_area.join("water/0_0.png")).expect("the water"),
-        pond_tile
+        written("water_map/0_0_0.png"),
+        first(waters.encode_tile(FIRST))
     );
-    assert_eq!(
-        std::fs::read(hill_area.join("water_overview.png")).expect("the water overview"),
-        pond_overview
-    );
-    assert_eq!(
-        std::fs::read(hill_area.join("water_map/0_0.png")).expect("the water map"),
-        tile_paint(&waters)
-    );
-    assert_eq!(
-        std::fs::read(hill_area.join("water_map_overview.png")).expect("the water map's overview"),
-        overview_paint(&waters)
-    );
-    assert_eq!(
-        std::fs::read(hill_area.join("rain.png")).expect("the rain map"),
-        rain.encode()
-    );
-    assert_eq!(
-        std::fs::read(hill_area.join("height/0_0.png")).expect("the heights"),
-        tile(&hill())
-    );
-    assert_eq!(
-        std::fs::read(hill_area.join("paint/0_0.png")).expect("the paint"),
-        tile_paint(&paint)
-    );
-    assert_eq!(
-        std::fs::read(hill_area.join("height_overview.png")).expect("the height overview"),
-        overview(&hill())
-    );
-    assert_eq!(
-        std::fs::read(hill_area.join("paint_overview.png")).expect("the paint overview"),
-        overview_paint(&paint)
-    );
+    assert_eq!(written("rain.png"), rain.encode());
+    assert_eq!(written("height/0_0_0.png"), tile(&hill()));
+    assert_eq!(written("paint/0_0_0.png"), first(paint.encode_tile(FIRST)));
     let start = out.path().join(path("area", "start"));
     assert!(
-        !start.join("height").exists() && !start.join("height_overview.png").exists(),
-        "a flat area keeps no height tiles and no overview"
+        !start.join("height").exists(),
+        "a flat area keeps no height tiles"
     );
     assert!(
         !start.join("water").exists()
@@ -636,23 +602,9 @@ fn an_areas_heights_paint_waters_and_rain_write_back_as_they_were_read() {
             && !start.join("rain.png").exists(),
         "a dry area keeps no water tiles or water map, and one where rain falls alike no rain map"
     );
-    let played = crate::support::game()
-        .area(
-            "meadow",
-            &Map::open(MIN_SIDE as usize, MIN_SIDE as usize),
-            json!([]),
-        )
-        .load_to_play();
-    let flat = area::load(&played, area_id(&played, "meadow"));
-    assert!(
-        flat.heights
-            .size()
-            .each_tile()
-            .all(|at| flat.heights.is_loaded(at) && flat.paint.is_loaded(at)),
-        "a flat area's ground is loaded at once, with nothing to read"
-    );
 
-    // A ground wider than a tile is held tile by tile, the seams shared, and reads back whole.
+    // A ground wider than a tile is held tile by tile, the seams shared, its coarser level kept
+    // with it, and reads back whole.
     let wide = GroundSize {
         width: 300,
         height: 20,
@@ -660,45 +612,18 @@ fn an_areas_heights_paint_waters_and_rain_write_back_as_they_were_read() {
     let mut ridge = Heightfield::flat(wide, HEIGHTS);
     for column in 0..=wide.width * ground::SAMPLES_PER_METER {
         for row in 0..=wide.height * ground::SAMPLES_PER_METER {
-            ridge.set_sample(column, row, Meters((column % 7) as f32 * 0.25));
+            ridge.set_sample(column, row, Meters(f64::from(column % 7) * 0.25));
         }
     }
     let striped = PaintMap::from_fn(wide, |column, _| (column / 100 % 2) as u8);
     let ridge_game = || {
-        wide.each_tile().fold(
-            crate::support::game()
-                .area("ridge", &Map::open(300, 20), json!([]))
-                .part("area", "ridge", "height_overview.png", overview(&ridge))
-                .part(
-                    "area",
-                    "ridge",
-                    "paint_overview.png",
-                    overview_paint(&striped),
-                ),
-            |game, at| {
-                let game = match ridge.encode_tile(at) {
-                    Some(bytes) => game.part(
-                        "area",
-                        "ridge",
-                        &format!("height/{}.png", at.key()),
-                        bytes.to_vec(),
-                    ),
-                    None => game,
-                };
-                match striped.encode_tile(at) {
-                    Some(bytes) => game.part(
-                        "area",
-                        "ridge",
-                        &format!("paint/{}.png", at.key()),
-                        bytes.to_vec(),
-                    ),
-                    None => game,
-                }
-            },
-        )
+        crate::support::game()
+            .area("ridge", &Map::open(300, 20), json!([]))
+            .ground("ridge", &ridge)
+            .tiles("ridge", area::PAINT, &striped)
     };
     let played = ridge_game().load_to_play();
-    let (west, east) = (TileAt { column: 0, row: 0 }, TileAt { column: 1, row: 0 });
+    let west = TileAt { column: 0, row: 0 };
     let mut edited = area::load(&played, area_id(&played, "ridge"))
         .heights
         .clone();
@@ -706,14 +631,19 @@ fn an_areas_heights_paint_waters_and_rain_write_back_as_they_were_read() {
     for heights in [&mut edited, &mut whole] {
         heights.set_sample(520, 8, Meters(4.0));
     }
+    let above = TileKey {
+        level: 1,
+        column: 0,
+        row: 0,
+    };
     assert_eq!(
-        overview(&edited),
-        overview(&whole),
-        "an edit writes back the overview of the whole ground"
+        edited.encode_tile(above),
+        whole.encode_tile(above),
+        "an edit writes the level above it as it would read from the whole ground"
     );
     assert!(
-        !edited.is_loaded(west) && edited.is_loaded(east),
-        "reading only the tile it changed"
+        !edited.is_loaded(west),
+        "an edit reads nothing of the tiles it leaves as they are"
     );
     let content = ridge_game().load();
     let read = area::load(&content, area_id(&content, "ridge"));
@@ -723,36 +653,25 @@ fn an_areas_heights_paint_waters_and_rain_write_back_as_they_were_read() {
     let seam = Pos::new(255.5, 3.0);
     assert_eq!(read.heights.height_at(seam), ridge.height_at(seam));
 
-    // Its tiles hold levels across the area's range: twice the range is the same land twice as
-    // high.
-    let content = ridge_game()
+    // Every height a tile holds lies within the area's relief.
+    let report = ridge_game()
         .edit("area", "ridge", |ridge| {
-            ridge["height_range"] = json!({ "lowest": -16.0, "highest": 32.0 });
+            ridge["relief"] = json!(Relief {
+                lowest: Meters(-1.0),
+                highest: Meters(1.0),
+                detail: 0,
+            });
         })
-        .load();
-    let stretched = area::load(&content, area_id(&content, "ridge"));
-    for at in [Pos::new(3.5, 3.0), seam] {
-        let (was, is) = (ridge.height_at(at).0, stretched.heights.height_at(at).0);
-        assert!(
-            (is - 2.0 * was).abs() < 1e-3,
-            "{at:?}: {was} m stretched to {is} m"
-        );
-    }
-}
-
-fn tile_paint(paint: &PaintMap) -> Vec<u8> {
-    paint
-        .encode_tile(TileAt { column: 0, row: 0 })
-        .expect("paint that isn't plain")
-        .to_vec()
-}
-
-fn overview(heights: &Heightfield) -> Vec<u8> {
-    heights.encode_overview().expect("heights that aren't flat")
-}
-
-fn overview_paint(paint: &PaintMap) -> Vec<u8> {
-    paint.encode_overview().expect("paint that isn't plain")
+        .try_load()
+        .err()
+        .expect("a ridge higher than its relief refused");
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|error| error.problem.rule == "outside the relief"),
+        "{report}"
+    );
 }
 
 #[test]
@@ -934,14 +853,7 @@ fn a_water_is_drawn_by_a_water_stage_shader_and_an_area_lists_every_water_its_ma
         ),
         (
             "the water map names a missing water",
-            flooded()
-                .part("area", "hill", "water_map/0_0.png", tile_paint(&second))
-                .part(
-                    "area",
-                    "hill",
-                    "water_map_overview.png",
-                    overview_paint(&second),
-                ),
+            flooded().tiles("hill", area::WATER_MAP, &second),
         ),
     ];
     for (rule, game) in cases {

@@ -54,7 +54,7 @@ pub(super) struct CopyPiece {
 impl CopyPiece {
     /// How far across the piece's largest copies measure.
     pub(super) fn largest(&self) -> Meters {
-        Meters(self.extent.0 * self.spread.size.1)
+        Meters(self.extent.0 * f64::from(self.spread.size.1))
     }
 }
 
@@ -123,8 +123,8 @@ fn cover_layers(world: &mut World, content: &Content, area: &Area) -> Vec<CoverL
     let measures = |prop: PropId| {
         let bounds = models.0.get(&prop.get(content).model.path())?.bounds;
         Some((
-            Meters((bounds.max - bounds.min).max_element()),
-            Meters(bounds.max.y),
+            Meters(f64::from((bounds.max - bounds.min).max_element())),
+            Meters(f64::from(bounds.max.y)),
         ))
     };
     let mut layers = Vec::new();
@@ -197,8 +197,8 @@ fn cover_layers(world: &mut World, content: &Content, area: &Area) -> Vec<CoverL
                             size: spread.size,
                             color: spread.color,
                             shape: BladeShape {
-                                width: width.0,
-                                height: height.0,
+                                width: width.0 as f32,
+                                height: height.0 as f32,
                             },
                             material: blended.clone(),
                         });

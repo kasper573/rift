@@ -54,7 +54,7 @@ use bevy::prelude::{Ray3d, Transform, UVec2, Vec3};
 use engine::core::content::media::GltfInfos;
 use engine::core::content::{Content, ContentFile, FolderReader, table_of};
 use engine::core::math::{Offset, Pos, Rect, Size};
-use engine::core::render::camera::View;
+use engine::core::render::camera::{View, ground_pos, world_space};
 use engine::core::render::{facing_rotation, world_point};
 use engine::core::units::{Degrees, MeterSize, Meters};
 use engine::systems::actor::appearance::look;
@@ -903,7 +903,7 @@ fn shown_stage(frame: &AreaFrame, rect: ERect) -> shown::ShownStage {
         rect,
         view_proj: frame.canvas.view().view_proj(),
         camera: frame.canvas.camera,
-        farthest: OrbitCamera::framing_distance(frame.canvas.area().size.bounds()).0,
+        farthest: OrbitCamera::framing_distance(frame.canvas.area().size.bounds()).0 as f32,
         marks,
         picked: frame
             .response
@@ -1316,7 +1316,7 @@ fn everyone_standing(
                         everyone.push(stand(
                             npc,
                             at,
-                            Degrees(((at.x * 37.0 + at.y * 91.0) % 360.0).abs()),
+                            Degrees(((at.x * 37.0 + at.y * 91.0) % 360.0).abs() as f32),
                             engine::systems::actor::Pose::Idle,
                         ));
                     }
@@ -1347,7 +1347,8 @@ fn everyone_standing(
 /// out as a figure: one smaller is left unstood, as the rigs a cast animates cost alike however
 /// few pixels they cover.
 fn in_sight(view: &View, middle: bevy::math::Vec3, extent: Meters) -> bool {
-    let across = extent.0 * view.pixels_per_meter(Meters(middle.distance(view.eye())));
+    let across =
+        extent.0 as f32 * view.pixels_per_meter(Meters(f64::from(middle.distance(view.eye()))));
     let viewport = view.viewport();
     let reach = across / 2.0;
     across >= CAST_PIXELS
@@ -1444,8 +1445,8 @@ struct Placed {
     grid: NodeGrid<MapTarget>,
     /// Those of them the map draws whether or not anything asks for them.
     drawn_unasked: NodeGrid<()>,
-    floor: f32,
-    ceiling: f32,
+    floor: f64,
+    ceiling: f64,
 }
 
 /// How the pointer finds a module on the map.
@@ -1721,19 +1722,16 @@ impl AreaSnapshot {
         let bounds = self.size().bounds();
         let (from, to) = slab_span(
             ray,
-            Vec3::new(bounds.min().x, placed.floor, bounds.min().y),
-            Vec3::new(bounds.max().x, placed.ceiling, bounds.max().y),
+            world_point(bounds.min(), Meters(placed.floor)),
+            world_point(bounds.max(), Meters(placed.ceiling)),
         )?;
         let along = ray.direction.xz().length();
         let step = if along < 1e-3 {
             to - from
         } else {
-            PICK_STEP.0 / along
+            PICK_STEP.0 as f32 / along
         };
-        let ground_at = |t: f32| {
-            let at = ray.get_point(t);
-            Pos::new(at.x, at.z)
-        };
+        let ground_at = |t: f32| ground_pos(ray.get_point(t));
         let mut best: Option<(f32, NodeId)> = None;
         let mut start = from;
         while start <= to {
@@ -1871,11 +1869,11 @@ impl AreaSnapshot {
                     })
                     .map(|&(module, bounds)| (module.id, bounds, ())),
             );
-            let range = area.heights.range();
+            let range = area.heights.relief();
             let ceiling = grid
                 .iter()
-                .filter_map(|(_, _, target)| target.body.map(|body| body.top()))
-                .fold(range.highest.0, f32::max);
+                .filter_map(|(_, _, target)| target.body.map(|body| f64::from(body.top())))
+                .fold(range.highest.0, f64::max);
             Placed {
                 grid,
                 drawn_unasked,
@@ -1999,7 +1997,7 @@ pub(super) fn place_id(chain: &[placement::AreaPlacement]) -> String {
 /// How tall a module stands over the ground, for picking it by its body: a resident by its npc's
 /// hitbox, an object by the prop it looks like; nothing for the flat ones, nor for props, which the
 /// picture itself picks.
-fn standing_height(content: &Content, reader: &FolderReader, module: &AreaModule) -> f32 {
+fn standing_height(content: &Content, reader: &FolderReader, module: &AreaModule) -> f64 {
     let model_height = |prop: &str| {
         let prop = content.by_path::<PropDef>(prop)?;
         let bounds = content
@@ -2007,7 +2005,7 @@ fn standing_height(content: &Content, reader: &FolderReader, module: &AreaModule
             .0
             .get(&prop.get(content).model.path())?
             .bounds;
-        Some(bounds.max.y - bounds.min.y)
+        Some(f64::from(bounds.max.y - bounds.min.y))
     };
     match module {
         AreaModule::Object(object) => object
@@ -2034,10 +2032,10 @@ impl AreaFrame<'_> {
     /// one of them never does.
     pub(crate) fn seen_ground(&self) -> Rect<Meters> {
         let map = self.size().bounds();
-        let floor = self.area().heights.range().lowest.0;
+        let floor = self.area().heights.relief().lowest.0;
         let screen = self.canvas.screen;
         let eye = self.canvas.view().eye();
-        let mut seen = vec![Pos::new(eye.x, eye.z)];
+        let mut seen = vec![ground_pos(eye)];
         for corner in [
             screen.left_top(),
             screen.right_top(),
@@ -2045,11 +2043,12 @@ impl AreaFrame<'_> {
             screen.right_bottom(),
         ] {
             let ray = self.canvas.ray(corner);
-            let along = (floor - ray.origin.y) / ray.direction.y;
-            if ray.direction.y > -1e-4 || along < 0.0 {
+            let (origin, direction) = (world_space(ray.origin), ray.direction.as_dvec3());
+            let along = (floor - origin.y) / direction.y;
+            if direction.y > -1e-4 || along < 0.0 {
                 return map;
             }
-            let down = ray.get_point(along);
+            let down = origin + direction * along;
             seen.push(Pos::new(down.x, down.z));
         }
         Rect::from_points(seen)

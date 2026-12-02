@@ -73,7 +73,7 @@ pub(super) fn show_water(editor: &mut Editor, ui: &mut Ui, key: &str) {
     lights(editor, ui);
     let view_key = format!("preview:{}/{key}", WaterDef::TABLE);
     let across = PICTURED_SHORE.0 + PICTURED_REACH.0;
-    let down = (beds.len() as f32 * PICTURED_BED.0).max(engine::core::ground::MIN_SIDE as f32);
+    let down = (beds.len() as f64 * PICTURED_BED.0).max(f64::from(engine::core::ground::MIN_SIDE));
     let width = ui.available_width();
     let turntable = turntable(
         editor,
@@ -87,7 +87,7 @@ pub(super) fn show_water(editor: &mut Editor, ui: &mut Ui, key: &str) {
         let painter = ui.painter_at(turntable.rect);
         let font = egui::FontId::proportional(11.5);
         for (band, bed) in beds.iter().enumerate() {
-            let at = Pos::new(PICTURED_SHORE.0 / 2.0, (band as f32 + 0.5) * PICTURED_BED.0);
+            let at = Pos::new(PICTURED_SHORE.0 / 2.0, (band as f64 + 0.5) * PICTURED_BED.0);
             painter.text(
                 turntable.canvas.to_screen(at),
                 egui::Align2::CENTER_CENTER,
@@ -229,7 +229,7 @@ fn turntable(
     ui: &mut Ui,
     view_key: String,
     size: Vec2,
-    (at, across): (Pos<Meters>, f32),
+    (at, across): (Pos<Meters>, f64),
     pictured: Pictured,
 ) -> Option<Turntable> {
     let mut state = editor
@@ -251,7 +251,7 @@ fn stand(editor: &mut Editor, ui: &Ui, turntable: Turntable) {
 }
 
 /// How much of a terrain's patch its preview takes in, across.
-const PATCH_SEEN: f32 = 5.0;
+const PATCH_SEEN: f64 = 5.0;
 
 /// The chips picking the light the previews are drawn under.
 fn lights(editor: &mut Editor, ui: &mut Ui) {
@@ -267,15 +267,15 @@ fn lights(editor: &mut Editor, ui: &mut Ui) {
 
 /// A camera looking down at `at` from the editor's pitch, from as far as takes in `across`
 /// metres of ground.
-fn looking_down_on(at: Pos<Meters>, across: f32) -> OrbitCamera {
+fn looking_down_on(at: Pos<Meters>, across: f64) -> OrbitCamera {
     OrbitCamera {
         target: at,
         yaw: Radians(0.0),
         pitch: PITCH.radians(),
-        distance: Meters(across / 2.0 / (LENS.radians().0 / 2.0).tan()),
+        distance: Meters(across / 2.0 / f64::from((LENS.radians().0 / 2.0).tan())),
     }
 }
 
-fn metres_deep(depth: f32) -> String {
+fn metres_deep(depth: f64) -> String {
     format!("{} m", crate::forms::metres((depth * 10.0).round() / 10.0))
 }

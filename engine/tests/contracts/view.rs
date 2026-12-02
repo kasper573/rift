@@ -15,7 +15,7 @@ use bevy::world_serialization::WorldSerializationPlugin;
 use engine::core::audio::playback::{Listener, PlaySfx, SfxDef, SfxId, SfxPlace};
 use engine::core::content::gltf::PLACEHOLDER_LIFT;
 use engine::core::ground::{
-    GroundSize, HeightRange, Heightfield, SAMPLES_PER_METER, TileAt, WaterSurface,
+    GroundSize, Heightfield, Relief, SAMPLES_PER_METER, TileAt, WaterSurface,
 };
 use engine::core::math::{Pos, Rect};
 use engine::core::render::camera::{WorldCamera, ground_hit};
@@ -69,10 +69,10 @@ fn hill() -> Heightfield {
 }
 
 /// The hill on ground declared to span `heights`.
-fn hill_among(heights: HeightRange) -> Heightfield {
+fn hill_among(heights: Relief) -> Heightfield {
     Heightfield::from_fn(SIZE, heights, |column, row| {
-        let x = column as f32 / SAMPLES_PER_METER as f32;
-        let y = row as f32 / SAMPLES_PER_METER as f32;
+        let x = f64::from(column) / f64::from(SAMPLES_PER_METER);
+        let y = f64::from(row) / f64::from(SAMPLES_PER_METER);
         let out = ((x - 16.0).powi(2) + (y - 16.0).powi(2)).sqrt();
         Meters((4.0 - out / 2.0).max(0.0))
     })
@@ -85,7 +85,7 @@ fn rough_slope() -> Heightfield {
         height: 64,
     };
     Heightfield::from_fn(size, HEIGHTS, |column, row| {
-        let south = row as f32 / SAMPLES_PER_METER as f32;
+        let south = f64::from(row) / f64::from(SAMPLES_PER_METER);
         let bump = if (column + row) % 2 == 0 { 0.15 } else { 0.0 };
         Meters(south * 0.15 + bump)
     })
@@ -163,7 +163,7 @@ fn the_camera_glides_after_a_player_put_ashore_without_looking_down_into_the_wat
     };
     let shore = 16.0;
     let heights = Heightfield::from_fn(size, HEIGHTS, |column, _| {
-        let east = column as f32 / SAMPLES_PER_METER as f32;
+        let east = f64::from(column) / f64::from(SAMPLES_PER_METER);
         Meters(if east < shore { 2.0 } else { -5.0 })
     });
     let content = Game::new()
@@ -234,7 +234,7 @@ fn the_camera_glides_after_a_player_put_ashore_without_looking_down_into_the_wat
         stands.y
     );
     assert!(
-        (stands.x - pier.x).abs() < 1e-2 && stands.y > floated.y,
+        (f64::from(stands.x) - pier.x).abs() < 1e-2 && stands.y > floated.y,
         "given time, it looks at the player on the pier: {stands}"
     );
 
@@ -246,7 +246,7 @@ fn the_camera_glides_after_a_player_put_ashore_without_looking_down_into_the_wat
     put.insert((RenderPosition(afloat), Aloft(Meters(0.0))));
     app.update();
     assert!(
-        (looked_at(&app).x - afloat.x).abs() < 1e-2,
+        (f64::from(looked_at(&app).x) - afloat.x).abs() < 1e-2,
         "for a player who likes less motion it cuts there: {}",
         looked_at(&app)
     );
@@ -272,8 +272,8 @@ fn glides_onto_a_shot_and_back(at: Pos<Meters>) {
     }
     let kept = rig.transform();
     let shot = Shot {
-        eye: Vec3::new(at.x + 2.0, 1.7, at.y - 2.0),
-        target: Vec3::new(at.x, 1.4, at.y),
+        eye: world_point(at, Meters(1.7)) + Vec3::new(2.0, 0.0, -2.0),
+        target: world_point(at, Meters(1.4)),
     };
 
     rig.stage(Some(shot));
@@ -360,7 +360,7 @@ fn the_camera_tilts_over_ground_that_would_stand_in_its_sight() {
     let beside = Pos::new(16.0, 6.0);
     let over = |from: Vec3, to: Vec3| (1..=200).map(move |step| from.lerp(to, step as f32 / 200.0));
     let cleared = |from: Vec3, to: Vec3| {
-        over(from, to).all(|point| point.y > heights.height_at(ground_pos(point)).0)
+        over(from, to).all(|point| f64::from(point.y) > heights.height_at(ground_pos(point)).0)
     };
     let level = |from: Vec3, to: Vec3| {
         over(from, to).all(|point| heights.height_at(ground_pos(point)).0 == 0.0)
@@ -428,13 +428,17 @@ fn the_camera_tilts_over_ground_that_would_stand_in_its_sight() {
     rig.ease(Seconds(60.0), preferences);
     let (mut glided, mut followed) = (Vec::new(), Vec::new());
     for step in 0..240 {
-        let at = Pos::new(32.0, 24.0 - RUN_PACE.0.0 * frame.0 * step as f32);
+        let at = Pos::new(
+            32.0,
+            24.0 - RUN_PACE.0.0 * f64::from(frame.0) * f64::from(step),
+        );
         let height = rough.height_at(at) + Meters(1.0);
         rig.look_at(at, height);
         rig.stand_over(&rough, frame, preferences);
         let eye = rig.eye();
         assert!(
-            over(rig.target(), eye).all(|point| point.y > rough.height_at(ground_pos(point)).0),
+            over(rig.target(), eye)
+                .all(|point| f64::from(point.y) > rough.height_at(ground_pos(point)).0),
             "walking rough ground, the line of sight from {eye} passes over it"
         );
         glided.push(rig.pitch().0);
@@ -497,9 +501,10 @@ fn the_pointer_ray_lands_where_the_ground_shows() {
 
     // An area may declare room for peaks far above the ground a view looks at, and a view may
     // stand far off, as one drawn back over a whole area does.
-    let lowland = hill_among(HeightRange {
+    let lowland = hill_among(Relief {
         lowest: Meters(-20.0),
         highest: Meters(500.0),
+        detail: 0,
     });
     for (at, name) in spots {
         let ground = world_point(at, lowland.height_at(at));
@@ -517,35 +522,19 @@ fn the_pointer_ray_lands_where_the_ground_shows() {
 #[test]
 fn pointing_at_the_ground_meets_it_where_a_fine_march_does() {
     // Three tiles by two of rolling ground, held as play holds it: one tile read, the others
-    // answered by the overview until they are.
+    // answered by the levels above until they are.
     let size = GroundSize {
         width: 600,
         height: 300,
     };
     let rolling = Heightfield::from_fn(size, HEIGHTS, |column, row| {
-        let x = column as f32 / SAMPLES_PER_METER as f32;
-        let y = row as f32 / SAMPLES_PER_METER as f32;
+        let x = f64::from(column) / f64::from(SAMPLES_PER_METER);
+        let y = f64::from(row) / f64::from(SAMPLES_PER_METER);
         Meters(4.0 * (x / 23.0).sin() * (y / 17.0).cos() + 2.5 * ((x + y) / 9.0).sin() + 3.0)
     });
-    let game = size.each_tile().fold(
-        Game::new()
-            .area("rolling", &Map::open(600, 300), json!([]))
-            .part(
-                "area",
-                "rolling",
-                "height_overview.png",
-                rolling.encode_overview().expect("heights that aren't flat"),
-            ),
-        |game, at| {
-            let tile = rolling.encode_tile(at).expect("heights that aren't flat");
-            game.part(
-                "area",
-                "rolling",
-                &format!("height/{}.png", at.key()),
-                tile.to_vec(),
-            )
-        },
-    );
+    let game = Game::new()
+        .area("rolling", &Map::open(600, 300), json!([]))
+        .ground("rolling", &rolling);
     let content = game.hero("rolling", 1.0, 1.0).load_to_play();
     let rolling = content
         .by_path::<area::AreaDef>(&path("area", "rolling"))
@@ -555,8 +544,8 @@ fn pointing_at_the_ground_meets_it_where_a_fine_march_does() {
         .load(TileAt { column: 1, row: 0 })
         .expect("the tile reads");
     let bounds = size.bounds().inflate(2.0, 2.0);
-    let mound = Pos::new(300.0, 100.0);
-    let pit = Pos::new(380.0, 60.0);
+    let mound: Pos<Meters> = Pos::new(300.0, 100.0);
+    let pit: Pos<Meters> = Pos::new(380.0, 60.0);
 
     let mut rays = Vec::new();
     for x in [-10.0, 120.0, 255.5, 400.0, 511.5, 610.0] {
@@ -578,8 +567,10 @@ fn pointing_at_the_ground_meets_it_where_a_fine_march_does() {
     for (at, height) in [(mound, 13.0), (pit, -5.0)] {
         for side in 0..6 {
             let side = side as f32 * 1.05;
-            let eye = Vec3::new(at.x + 30.0 * side.cos(), 30.0, at.y + 30.0 * side.sin());
-            let aim = Vec3::new(at.x, height, at.y) - eye;
+            let target = world_point(at, Meters(height));
+            let eye =
+                target + Vec3::new(30.0 * side.cos(), 30.0 - height as f32, 30.0 * side.sin());
+            let aim = target - eye;
             rays.push(Ray3d::new(eye, Dir3::new(aim).expect("a heading")));
         }
     }
@@ -604,15 +595,15 @@ fn pointing_at_the_ground_meets_it_where_a_fine_march_does() {
             }
         }
     };
-    agree(&heights, "a tile read, the rest from the overview");
+    agree(&heights, "a tile read, the rest from the levels above");
     heights
         .load(TileAt { column: 2, row: 0 })
         .expect("the tile reads");
     agree(&heights, "another tile read since");
 
     let samples = |at: Pos<Meters>| {
-        let column = ((at.x + 0.5) * SAMPLES_PER_METER as f32) as u32;
-        let row = ((at.y + 0.5) * SAMPLES_PER_METER as f32) as u32;
+        let column = ((at.x + 0.5) * f64::from(SAMPLES_PER_METER)) as u32;
+        let row = ((at.y + 0.5) * f64::from(SAMPLES_PER_METER)) as u32;
         (column - 12..column + 12)
             .flat_map(move |column| (row - 12..row + 12).map(move |row| (column, row)))
     };
@@ -631,12 +622,12 @@ fn marched(heights: &Heightfield, bounds: Rect<Meters>, ray: Ray3d) -> Option<Po
     const STEP: f32 = 0.02;
     let under = |t: f32| {
         let point = ray.get_point(t);
-        let at = Pos::new(point.x, point.z);
-        bounds.contains(at) && point.y <= heights.height_at(at).0
+        let at = ground_pos(point);
+        bounds.contains(at) && f64::from(point.y) <= heights.height_at(at).0
     };
     let mut t = 0.0;
     while t < 400.0 {
-        if ray.get_point(t + STEP).y < heights.range().lowest.0 {
+        if f64::from(ray.get_point(t + STEP).y) < heights.relief().lowest.0 {
             return None;
         }
         if under(t + STEP) {
@@ -649,8 +640,7 @@ fn marched(heights: &Heightfield, bounds: Rect<Meters>, ray: Ray3d) -> Option<Po
                     above = middle;
                 }
             }
-            let point = ray.get_point(below);
-            return Some(Pos::new(point.x, point.z));
+            return Some(ground_pos(ray.get_point(below)));
         }
         t += STEP;
     }
@@ -980,7 +970,7 @@ fn a_body_moves_by_the_clip_its_skeleton_plays_for_what_it_does() {
         .run_system_cached(render::dress)
         .expect("dressed");
 
-    let held = testkit::rig().nodes[1].rest.translation.y + PLACEHOLDER_LIFT.0;
+    let held = testkit::rig().nodes[1].rest.translation.y + PLACEHOLDER_LIFT.0 as f32;
     let mut shown = None;
     testkit::until(&mut app, |app| {
         app.world_mut()

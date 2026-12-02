@@ -1,6 +1,6 @@
-use std::f32::consts::PI;
+use std::f64::consts::PI;
 
-use bevy::math::Vec2;
+use bevy::math::DVec2;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -82,7 +82,7 @@ impl Shape {
 
     /// The farthest a point of the shape lies from its anchor.
     /// How far ahead of where it is laid down its middle lies, in metres.
-    fn to_middle(self) -> f32 {
+    fn to_middle(self) -> f64 {
         match self {
             Shape::Circle { .. } | Shape::Rect { .. } => 0.0,
             Shape::Cone { length, .. } | Shape::Line { length, .. } => length.0 / 2.0,
@@ -143,11 +143,11 @@ impl PlacedShape {
     /// evenly apart and well inside whatever the shape is.
     pub fn spread(&self, count: u32) -> Vec<Pos<Meters>> {
         let reach = self.reach().0.max(0.1);
-        let golden = PI * (3.0 - 5f32.sqrt());
+        let golden = PI * (3.0 - 5f64.sqrt());
         let inside: Vec<Pos<Meters>> = (0..SPREAD_CANDIDATES)
             .map(|index| {
-                let radius = reach * ((index as f32 + 0.5) / SPREAD_CANDIDATES as f32).sqrt();
-                let angle = index as f32 * golden;
+                let radius = reach * ((index as f64 + 0.5) / SPREAD_CANDIDATES as f64).sqrt();
+                let angle = index as f64 * golden;
                 Pos::new(
                     self.at.x + radius * angle.cos(),
                     self.at.y + radius * angle.sin(),
@@ -160,21 +160,21 @@ impl PlacedShape {
         }
         let mut picks: Vec<usize> = (0..count)
             .map(|k| {
-                let stride = (k as f32 + 0.5) * inside.len() as f32 / count as f32;
+                let stride = (k as f64 + 0.5) * inside.len() as f64 / count as f64;
                 (stride as usize).min(inside.len() - 1)
             })
             .collect();
         for _ in 0..SPREAD_ROUNDS {
-            let mut sums = vec![(Vec2::ZERO, 0usize); picks.len()];
+            let mut sums = vec![(DVec2::ZERO, 0usize); picks.len()];
             for point in &inside {
                 let owner = nearest_index(picks.iter().map(|pick| inside[*pick]), *point)
                     .expect("count is not zero, so there are picks");
-                sums[owner].0 += Vec2::new(point.x, point.y);
+                sums[owner].0 += DVec2::new(point.x, point.y);
                 sums[owner].1 += 1;
             }
             for (pick, (sum, members)) in picks.iter_mut().zip(sums) {
                 if members > 0 {
-                    let mean = sum / members as f32;
+                    let mean = sum / members as f64;
                     *pick = nearest_index(inside.iter().copied(), Pos::new(mean.x, mean.y))
                         .expect("inside is not empty");
                 }
@@ -230,7 +230,7 @@ impl PlacedShape {
                 }
                 let (along, across) = self.local(offset);
                 let turned = across.atan2(along).abs();
-                turned <= angle.radians().0 / 2.0
+                turned <= f64::from(angle.radians().0) / 2.0
             }
             Shape::Line { length, width } => {
                 let (along, across) = self.local(offset);
@@ -248,11 +248,11 @@ impl PlacedShape {
         let steps = OUTLINE_STEPS;
         let heading = self.facing.heading();
         let side = Offset::new(-heading.y, heading.x);
-        let along = |a: f32, b: f32| self.at + heading * a + side * b;
+        let along = |a: f64, b: f64| self.at + heading * a + side * b;
         match self.shape {
             Shape::Circle { radius } => (0..steps)
                 .map(|step| {
-                    let angle = std::f32::consts::TAU * step as f32 / steps as f32;
+                    let angle = std::f64::consts::TAU * step as f64 / steps as f64;
                     self.at + Offset::new(angle.cos(), angle.sin()) * radius.0
                 })
                 .collect(),
@@ -261,11 +261,12 @@ impl PlacedShape {
                 vec![along(-w, -h), along(w, -h), along(w, h), along(-w, h)]
             }
             Shape::Cone { angle, length } => {
-                let half = angle.radians().0 / 2.0;
+                let sweep = f64::from(angle.radians().0);
+                let half = sweep / 2.0;
                 let arc = steps.max(2);
                 std::iter::once(self.at)
                     .chain((0..=arc).map(|step| {
-                        let turn = -half + angle.radians().0 * step as f32 / arc as f32;
+                        let turn = -half + sweep * step as f64 / arc as f64;
                         along(turn.cos() * length.0, turn.sin() * length.0)
                     }))
                     .collect()
@@ -282,7 +283,7 @@ impl PlacedShape {
         }
     }
 
-    fn local(&self, offset: Offset<Meters>) -> (f32, f32) {
+    fn local(&self, offset: Offset<Meters>) -> (f64, f64) {
         let heading = self.facing.heading();
         let along = offset.x * heading.x + offset.y * heading.y;
         let across = -offset.x * heading.y + offset.y * heading.x;

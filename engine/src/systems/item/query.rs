@@ -119,7 +119,7 @@ impl QueryDef for GroundItems {
             let at = cx.opt_expr(at.as_deref(), ValueType::Actor)?;
             let within = cx.expr(within, ValueType::Number)?;
             Box::new(move |world, cx| {
-                let within = Meters(within(world, cx).as_num() as f32);
+                let within = Meters(within(world, cx).as_num());
                 let center = match &at {
                     Some(at) => actor(world, cx, at).and_then(|who| movement::position(world, who)),
                     None => cx.owner.and_then(|owner| movement::position(world, owner)),

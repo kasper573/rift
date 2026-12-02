@@ -70,28 +70,10 @@ impl SpatialIndex {
         });
     }
 
-    /// Orders what is filed by cell, row by row, with a counting sort over the cells in bounds.
+    /// Orders what is filed by cell, row by row: however far apart the extents lie, the order
+    /// costs only as much as there is filed.
     fn sort_filed(&mut self) {
-        let Some((first, last)) = self.bounds else {
-            return;
-        };
-        let columns = (last.1 - first.1 + 1) as usize;
-        let cells = (last.0 - first.0 + 1) as usize * columns;
-        let slot = |cell: Cell| (cell.0 - first.0) as usize * columns + (cell.1 - first.1) as usize;
-        let mut starts = vec![0usize; cells + 1];
-        for (cell, ..) in &self.filed {
-            starts[slot(*cell) + 1] += 1;
-        }
-        for index in 1..=cells {
-            starts[index] += starts[index - 1];
-        }
-        let mut sorted = vec![((0, 0), (0, 0), 0u32); self.filed.len()];
-        for entry in &self.filed {
-            let at = &mut starts[slot(entry.0)];
-            sorted[*at] = *entry;
-            *at += 1;
-        }
-        self.filed = sorted;
+        self.filed.sort_unstable();
     }
 
     /// The indices of the extents that may lie within `within` of `from`, in no particular order:

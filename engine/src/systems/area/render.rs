@@ -159,7 +159,7 @@ fn follow_view(world: &mut World) {
     };
     let target = rig.target();
     let at = camera::ground_pos(target);
-    let lift = Meters(target.y - ground_height(world, at).0);
+    let lift = Meters(f64::from(target.y) - ground_height(world, at).0);
     let video = world.resource::<VideoPreferences>();
     let sight = Sight {
         at,
@@ -175,7 +175,7 @@ fn follow_view(world: &mut World) {
 /// in from its widest, and as far again for what the frame's edge fades, as much of it as the
 /// player's view distance takes in.
 pub fn view_reach(framing: &CameraFraming, video: &VideoPreferences) -> Meters {
-    Meters(framing.zooms.wide.0 * 4.0 * video.view_distance.share())
+    Meters(framing.zooms.wide.0 * 4.0 * f64::from(video.view_distance.share()))
 }
 
 /// Turns the shown area's sun with the hour as it moves, its clouds with the wind, and lets its
@@ -328,7 +328,10 @@ fn place_objects(world: &mut World) {
                 .with_rotation(Quat::from_rotation_y(-object.yaw.radians().0)),
             Visibility::default(),
             SiteExtent {
-                footprint: Vec2::new(bounds.size.width.max(1.0), bounds.size.height.max(1.0)),
+                footprint: Vec2::new(
+                    bounds.size.width.max(1.0) as f32,
+                    bounds.size.height.max(1.0) as f32,
+                ),
                 height: 1.0,
             },
         ));

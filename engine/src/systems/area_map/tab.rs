@@ -75,17 +75,17 @@ pub(super) fn preload(world: &mut World, area: AreaId, at: Pos<Meters>) {
         .unwrap_or_else(|| gui.content_rect());
     let reaches = reaches_of(world.resource::<GameSettings>(), Some(bounds), sheet);
     for reach in reaches {
-        let per_meter = minimap::GROUND / reach.0;
+        let per_meter = f64::from(minimap::GROUND) / reach.0;
         let middle = covering(at, bounds, sheet, per_meter);
         let (across, down) = (
-            sheet.width() / per_meter / 2.0,
-            sheet.height() / per_meter / 2.0,
+            f64::from(sheet.width()) / per_meter / 2.0,
+            f64::from(sheet.height()) / per_meter / 2.0,
         );
         let shown = Rect::from_points([
             Pos::new(middle.x - across, middle.y - down),
             Pos::new(middle.x + across, middle.y + down),
         ]);
-        let pixels = per_meter * gui.pixels_per_point();
+        let pixels = (per_meter * f64::from(gui.pixels_per_point())) as f32;
         pictures::want(world, area, shown, pixels, pictures::Wanted::Preload);
     }
 }
@@ -231,8 +231,8 @@ fn reaches_of(
     };
     let across = (size.max_x() - size.min_x()).max(1.0);
     let down = (size.max_y() - size.min_y()).max(1.0);
-    let per_meter = (sheet.width() / across).max(sheet.height() / down);
-    let cover = Meters(minimap::GROUND / per_meter);
+    let per_meter = (f64::from(sheet.width()) / across).max(f64::from(sheet.height()) / down);
+    let cover = Meters(f64::from(minimap::GROUND) / per_meter);
     reaches.retain(|reach| reach.0 < cover.0);
     reaches.push(cover);
     reaches
@@ -243,10 +243,10 @@ fn covering(
     at: Pos<Meters>,
     bounds: Rect<Meters>,
     sheet: egui::Rect,
-    per_meter: f32,
+    per_meter: f64,
 ) -> Pos<Meters> {
-    let along = |at: f32, low: f32, high: f32, shown: f32| {
-        let half = shown / per_meter / 2.0;
+    let along = |at: f64, low: f64, high: f64, shown: f32| {
+        let half = f64::from(shown) / per_meter / 2.0;
         if high - low <= 2.0 * half {
             (low + high) / 2.0
         } else {
@@ -268,12 +268,12 @@ fn ease(ui: &Ui, drawn: Option<Meters>, wanted: Meters) -> Meters {
     if remaining.abs() < 0.002 {
         return wanted;
     }
-    let dt = ui.input(|input| input.stable_dt).min(0.1);
+    let dt = f64::from(ui.input(|input| input.stable_dt).min(0.1));
     ui.ctx().request_repaint();
     Meters(drawn.0 * (remaining * (1.0 - (-dt * ZOOM_EASE).exp())).exp())
 }
 
-const ZOOM_EASE: f32 = 12.0;
+const ZOOM_EASE: f64 = 12.0;
 
 fn centre_button(ui: &mut Ui, at: egui::Pos2, away: bool, said: &str) -> bool {
     let button = super::round_button(ui, at, "centre", said, away);

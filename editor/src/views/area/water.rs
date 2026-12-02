@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use engine::core::ground::{Heightfield, SAMPLES_PER_METER, TileAt};
+use engine::core::ground::{GroundHeight, Heightfield, SAMPLES_PER_METER, TILE_PIXELS, TileAt};
 use engine::core::math::Pos;
 use engine::core::units::Meters;
 use engine::systems::area::AreaDef;
@@ -121,14 +121,15 @@ pub struct Flood {
     pub from: Pos<Meters>,
     /// The level asked for.
     pub level: Meters,
-    /// The level as the area's files hold it: the nearest step of its range of heights.
+    /// The level as the area's files hold it: within its relief, to the millimetre.
     held: Meters,
     /// The ground flooded so far, in square metres.
     pub flooded: f32,
     pub deepest: Meters,
     pub open: OpenSides,
     index: u8,
-    seen: Vec<u64>,
+    /// The samples it has come to, a bit each, by the tile of ground whose turn floods them.
+    seen: HashMap<TileAt, Vec<u64>>,
     seeds: HashMap<TileAt, Vec<(u32, u32)>>,
     waiting: VecDeque<TileAt>,
     reached: HashSet<TileAt>,
@@ -148,9 +149,8 @@ impl Flood {
         };
         let mut stroke = Stroke::begin(area, at, what).ok_or(FloodRefused::NoRoomForAWater)?;
         let index = water_index(&mut stroke.waters, water).ok_or(FloodRefused::NoRoomForAWater)?;
-        let (columns, rows) = stroke.heights.samples();
         let from = stroke.heights.sample_near(at);
-        let held = stroke.water.range().held(level);
+        let held = GroundHeight::of(stroke.water.relief().clamp(level)).meters();
         let mut flood = Flood {
             stroke,
             water,
@@ -161,7 +161,7 @@ impl Flood {
             deepest: Meters(0.0),
             open: OpenSides::default(),
             index,
-            seen: vec![0; (columns as usize * rows as usize).div_ceil(64)],
+            seen: HashMap::new(),
             seeds: HashMap::new(),
             waiting: VecDeque::new(),
             reached: HashSet::new(),
@@ -227,12 +227,13 @@ impl Flood {
         let water = Arc::make_mut(&mut self.stroke.water);
         let named = Arc::make_mut(&mut self.stroke.water_map);
         let cell = 1.0 / (SAMPLES_PER_METER * SAMPLES_PER_METER) as f32;
+        let seen = self.seen.entry(tile).or_insert_with(|| vec![0; SEEN_WORDS]);
         while let Some((column, row)) = reach.pop() {
-            let bit = row as usize * columns as usize + column as usize;
-            if self.seen[bit / 64] & (1 << (bit % 64)) != 0 {
+            let bit = seen_bit(tile, (column, row));
+            if seen[bit / 64] & (1 << (bit % 64)) != 0 {
                 continue;
             }
-            self.seen[bit / 64] |= 1 << (bit % 64);
+            seen[bit / 64] |= 1 << (bit % 64);
             let stands = ground.sample(column, row);
             let surface = water.sample(column, row);
             if surface >= level && surface > stands {
@@ -266,13 +267,12 @@ impl Flood {
                 (row + 1 < rows).then_some((column, row + 1)),
             ];
             for next in neighbours.into_iter().flatten() {
-                let bit = next.1 as usize * columns as usize + next.0 as usize;
-                if self.seen[bit / 64] & (1 << (bit % 64)) != 0 {
-                    continue;
-                }
                 let holding = tile_holding(&heights, next);
                 if holding == tile {
-                    reach.push(next);
+                    let bit = seen_bit(tile, next);
+                    if seen[bit / 64] & (1 << (bit % 64)) == 0 {
+                        reach.push(next);
+                    }
                 } else {
                     self.seeds.entry(holding).or_default().push(next);
                     if !self.waiting.contains(&holding) {
@@ -291,10 +291,12 @@ impl Flood {
         self.reached.insert(tile);
     }
 
-    fn saw(&self, (column, row): (u32, u32)) -> bool {
-        let (columns, _) = self.stroke.heights.samples();
-        let bit = row as usize * columns as usize + column as usize;
-        self.seen[bit / 64] & (1 << (bit % 64)) != 0
+    fn saw(&self, sample: (u32, u32)) -> bool {
+        let tile = self.tile_of(sample);
+        let bit = seen_bit(tile, sample);
+        self.seen
+            .get(&tile)
+            .is_some_and(|seen| seen[bit / 64] & (1 << (bit % 64)) != 0)
     }
 
     fn tile_of(&self, sample: (u32, u32)) -> TileAt {
@@ -302,7 +304,7 @@ impl Flood {
     }
 
     /// Reads the ground and the water of `tile` from their files, where they haven't been: a
-    /// flood told of ground by its overview would stop at rims that aren't there.
+    /// flood told of ground by the levels above would stop at rims that aren't there.
     fn load(&self, tile: TileAt) {
         for problem in [
             self.stroke.heights.load(tile).err(),
@@ -311,9 +313,21 @@ impl Flood {
         .into_iter()
         .flatten()
         {
-            bevy::log::warn!("ground tile {} doesn't load: {problem}", tile.key());
+            bevy::log::warn!("ground tile {} doesn't load: {problem}", tile.key().name());
         }
     }
+}
+
+/// The samples along a tile's side, the ground's far edge among them, a seen bit each across its
+/// square.
+const SEEN_SIDE: usize = TILE_PIXELS as usize + 1;
+const SEEN_WORDS: usize = (SEEN_SIDE * SEEN_SIDE).div_ceil(64);
+
+/// The bit telling whether sample `(column, row)` was seen, of those of `tile`, whose turn floods
+/// it.
+fn seen_bit(tile: TileAt, (column, row): (u32, u32)) -> usize {
+    let local = |at: u32, first: u32| (at - first * TILE_PIXELS) as usize;
+    local(row, tile.row) * SEEN_SIDE + local(column, tile.column)
 }
 
 /// The tile of `heights` whose turn floods sample `(column, row)`.

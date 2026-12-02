@@ -581,7 +581,7 @@ impl EffectDef for Wander {
         Ok(Box::new(move |world, _, cx| {
             let leash = leash
                 .as_ref()
-                .map(|leash| Meters(leash(world, cx).as_num() as f32));
+                .map(|leash| Meters(leash(world, cx).as_num()));
             if let Some(npc) = cx.owner {
                 order(world, npc, Act::Wander { leash }, priority, None);
             }
@@ -594,7 +594,7 @@ impl EffectDef for Wander {
         Ok(Some(Box::new(move |world, _, cx| {
             let leash = leash
                 .as_ref()
-                .map(|leash| Meters(leash(world, cx).as_num() as f32));
+                .map(|leash| Meters(leash(world, cx).as_num()));
             let npc = cx.owner?;
             doing(world, npc, Act::Wander { leash }, priority).then_some(EffectStep::Done)
         })))
@@ -642,7 +642,7 @@ impl EffectDef for WalkTo {
             let Some(to) = to(world, cx) else {
                 return EffectStep::Output(Outcome::Blocked.name());
             };
-            let within = Meters(within(world, cx).as_num() as f32);
+            let within = Meters(within(world, cx).as_num());
             order(world, npc, Act::WalkTo { to, within }, priority, Some(flow));
             EffectStep::Pause
         }))
@@ -674,7 +674,7 @@ impl EffectDef for Attack {
             let Some(target) = aim::actor(world, cx, &target) else {
                 return EffectStep::Output(Outcome::Lost.name());
             };
-            let within = Meters(within(world, cx).as_num() as f32);
+            let within = Meters(within(world, cx).as_num());
             order(
                 world,
                 npc,

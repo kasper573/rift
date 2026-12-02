@@ -9,7 +9,7 @@ use std::f32::consts::{PI, TAU};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::light::NotShadowCaster;
-use bevy::math::Affine2;
+use bevy::math::{Affine2, DVec2};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use schemars::JsonSchema;
@@ -272,7 +272,7 @@ pub fn lay(world: &mut World, at: Pos<Meters>) -> LaidGlyph {
             world.spawn((
                 Mesh3d(disc.clone()),
                 MeshMaterial3d(material.clone()),
-                Transform::from_xyz(0.0, index as f32 * LAYER_GAP.0, 0.0),
+                Transform::from_xyz(0.0, index as f32 * LAYER_GAP.0 as f32, 0.0),
                 NotShadowCaster,
                 ChildOf(root),
             ));
@@ -284,7 +284,7 @@ pub fn lay(world: &mut World, at: Pos<Meters>) -> LaidGlyph {
             let material = glowing(world, &motes.picture);
             let speck = world
                 .resource_mut::<Assets<Mesh>>()
-                .add(Rectangle::new(motes.size.0, motes.size.0));
+                .add(Rectangle::new(motes.size.0 as f32, motes.size.0 as f32));
             let laid = (0..motes.count)
                 .map(|_| {
                     world
@@ -343,7 +343,7 @@ impl LaidGlyph {
                 drawn.base_color = light(layer.color, layer.glow * *shown * pulse);
                 drawn.uv_transform = Affine2::from_translation(Vec2::splat(0.5))
                     * Affine2::from_angle(turned)
-                    * Affine2::from_scale(Vec2::splat(1.0 / size))
+                    * Affine2::from_scale(Vec2::splat(1.0 / size as f32))
                     * Affine2::from_translation(Vec2::splat(-0.5));
             }
         }
@@ -367,14 +367,16 @@ impl LaidGlyph {
                 .fract();
             let angle = seed + time.0 * 0.25;
             let reach = half
-                * size
-                * (motes.nearest + (motes.furthest - motes.nearest) * (seed * 1.7).sin().abs());
-            let across = Vec2::new(angle.cos(), angle.sin()) * reach;
+                * f64::from(
+                    size * (motes.nearest
+                        + (motes.furthest - motes.nearest) * (seed * 1.7).sin().abs()),
+                );
+            let across = DVec2::new(f64::from(angle.cos()), f64::from(angle.sin())) * reach;
             let under = ground_height(world, Pos::new(self.at.x + across.x, self.at.y + across.y));
             let local = Vec3::new(
-                across.x,
-                under.0 - self.base.0 + LIFT.0 + risen * motes.rise.0,
-                across.y,
+                across.x as f32,
+                (under.0 - self.base.0 + LIFT.0 + f64::from(risen) * motes.rise.0) as f32,
+                across.y as f32,
             );
             let wide = (risen * PI).sin() * self.motes_shown;
             if let Some(mut transform) = world.get_mut::<Transform>(*mote) {
@@ -401,7 +403,7 @@ const LAYER_GAP: Meters = Meters(0.003);
 const RINGS: u32 = 28;
 const SPOKES: u32 = 96;
 /// How far past its pictures its disc reaches, so a picture shrunk and turned stays on it.
-const REACH: f32 = 1.08;
+const REACH: f64 = 1.08;
 /// The turn between one mote and the next, which spreads any number of them evenly round.
 const GOLDEN_TURN: f32 = 2.399_963;
 
@@ -412,17 +414,21 @@ fn draped(world: &World, def: &GlyphDef, at: Pos<Meters>, base: Meters) -> Mesh 
     let reach = size / 2.0 * REACH;
     let mut positions = Vec::new();
     let mut uvs = Vec::new();
-    let mut put = |local: Vec2| {
+    let mut put = |local: DVec2| {
         let ground = ground_height(world, Pos::new(at.x + local.x, at.y + local.y));
-        positions.push([local.x, ground.0 - base.0 + LIFT.0, local.y]);
-        uvs.push([0.5 + local.x / size, 0.5 + local.y / size]);
+        positions.push([
+            local.x as f32,
+            (ground.0 - base.0 + LIFT.0) as f32,
+            local.y as f32,
+        ]);
+        uvs.push([(0.5 + local.x / size) as f32, (0.5 + local.y / size) as f32]);
     };
-    put(Vec2::ZERO);
+    put(DVec2::ZERO);
     for ring in 1..=RINGS {
-        let radius = reach * ring as f32 / RINGS as f32;
+        let radius = reach * ring as f64 / RINGS as f64;
         for spoke in 0..SPOKES {
-            let angle = TAU * spoke as f32 / SPOKES as f32;
-            put(Vec2::new(angle.cos(), angle.sin()) * radius);
+            let angle = f64::from(TAU) * spoke as f64 / SPOKES as f64;
+            put(DVec2::new(angle.cos(), angle.sin()) * radius);
         }
     }
     let on_ring = |ring: u32, spoke: u32| 1 + (ring - 1) * SPOKES + spoke % SPOKES;

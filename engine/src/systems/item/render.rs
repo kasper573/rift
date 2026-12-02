@@ -143,8 +143,8 @@ fn dress_drop(
     let scale = bounds.map_or(1.0, |bounds| enlarged(bounds, least));
     let extent = bounds.map_or(
         SiteExtent {
-            footprint: Vec2::splat(least.0),
-            height: least.0,
+            footprint: Vec2::splat(least.0 as f32),
+            height: least.0 as f32,
         },
         |bounds| {
             let size = (bounds.max - bounds.min) * scale;
@@ -184,7 +184,7 @@ pub fn leave_its_look(
 fn enlarged(bounds: MeshBounds, least: Meters) -> f32 {
     let across = (bounds.max - bounds.min).max_element();
     if across > 0.0 {
-        (least.0 / across).max(1.0)
+        (least.0 as f32 / across).max(1.0)
     } else {
         1.0
     }
@@ -271,8 +271,8 @@ fn animate_drops(world: &mut World) {
         let landed = anim.elapsed - anim.delay >= DROP_DURATION;
         let (from, to) = (anim.from, anim.to);
         let sounds = [Some(anim.drop_sfx), anim.rarity_sfx];
-        let at = from.lerp(to, motion::ease_out(t));
-        let hop = DROP_HOP.0 * (std::f32::consts::PI * t).sin();
+        let at = from.lerp(to, f64::from(motion::ease_out(t)));
+        let hop = DROP_HOP.0 * f64::from((std::f32::consts::PI * t).sin());
         let ground = ground_height(world, at);
         if let Some(mut transform) = world.get_mut::<Transform>(entity) {
             transform.translation = world_point(at, ground + Meters(hop));
@@ -404,7 +404,7 @@ fn play_effects(world: &mut World) {
     let me = item::DropTaker::me(world);
     let places = content.built::<GameSettings>().drops.effects_shown as usize;
     let eye = session::me(world).and_then(|me| world.get::<Position>(me).map(|at| at.pos));
-    let mut asking: Vec<(Entity, DroppedItem, f32, bool)> = world
+    let mut asking: Vec<(Entity, DroppedItem, f64, bool)> = world
         .query_filtered::<(
             Entity,
             &DroppedItem,

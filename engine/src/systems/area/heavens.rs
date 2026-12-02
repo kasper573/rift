@@ -167,8 +167,8 @@ impl Heavens {
             twinkling: 1.0,
             moon_size: look.sky.moon_size.radians().0,
             air: [Vec4::ZERO; AIR_WAYS],
-            cloud_base: clouds.height.0,
-            cloud_tile: CLOUD_TILE.0,
+            cloud_base: clouds.height.0 as f32,
+            cloud_tile: CLOUD_TILE.0 as f32,
             drift: Vec2::ZERO,
             cloud_edge: clouds::edge(0.0, clouds),
             cloud_softness: clouds.softness,
@@ -354,7 +354,7 @@ fn shell_mesh(shells: &[Meters]) -> Mesh {
         let first = positions.len() as u32;
         positions.extend(
             unit.iter()
-                .map(|at| (Vec3::from_array(*at) * radius.0).to_array()),
+                .map(|at| (Vec3::from_array(*at) * radius.0 as f32).to_array()),
         );
         indices.extend(unit_indices.iter().map(|index| first + index));
     }

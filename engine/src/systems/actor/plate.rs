@@ -459,7 +459,7 @@ pub fn draw_plates(world: &mut World) {
                 return None;
             }
             let away = eye.map_or(0.0, |eye| eye.distance_to(at));
-            let far = (away / sight.0.max(f32::EPSILON)).clamp(0.0, 1.0);
+            let far = (away / sight.0.max(f64::EPSILON)).clamp(0.0, 1.0) as f32;
             let near = 1.0 - (1.0 - FARTHEST) * far;
             let scale = stepped(sized * near * if pointed == Some(actor) { POINTED } else { 1.0 });
             let size = plate_size(&gui, &label, &marks, scale)
@@ -474,7 +474,7 @@ pub fn draw_plates(world: &mut World) {
             } else if engaged == Some(actor) {
                 f32::MAX
             } else {
-                -away
+                -away as f32
             };
             let plate = Plate {
                 actor,

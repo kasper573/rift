@@ -2,6 +2,7 @@ use crate::core::geometry::corners;
 use crate::core::math::{Offset, Pos, Rect, Rng};
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::{MeterPos, Meters};
+use bevy::math::DVec2;
 use geo::{LineString, TriangulateEarcut};
 use glam::Vec2;
 use i_overlay::core::fill_rule::FillRule;
@@ -44,7 +45,7 @@ impl ByArea {
         let mut total = 0.0;
         let reach: Vec<f64> = (0..count)
             .map(|polygon| {
-                total += f64::from(area(outline(polygon)));
+                total += area(outline(polygon));
                 total
             })
             .collect();
@@ -122,13 +123,14 @@ impl NavMesh {
         tiles: impl IntoIterator<Item = &'a TileLayer>,
     ) -> NavMesh {
         let tiles: Vec<&TileLayer> = tiles.into_iter().collect();
-        let seams = |along: fn(&Rect<Meters>) -> [f32; 2]| {
-            let mut seams: Vec<f32> = tiles
+        let seams = |along: fn(&Rect<Meters>) -> [f64; 2]| {
+            let mut seams: Vec<f64> = tiles
                 .iter()
                 .filter(|tile| !tile.rect.is_empty())
                 .flat_map(|tile| along(&tile.rect))
+                .map(|seam| f64::from(seam as f32))
                 .collect();
-            seams.sort_by(f32::total_cmp);
+            seams.sort_by(f64::total_cmp);
             seams.dedup();
             seams
         };
@@ -283,14 +285,14 @@ impl NavMesh {
         let reach = self.bounds.size.to_vector().length();
         let mut ring = 1;
         loop {
-            let radius = step.0 * ring as f32;
+            let radius = step.0 * ring as f64;
             if radius > reach {
                 return None;
             }
-            let count = ((std::f32::consts::TAU * radius / step.0).ceil() as usize).max(8);
+            let count = ((std::f64::consts::TAU * radius / step.0).ceil() as usize).max(8);
             let found = (0..count)
                 .map(|index| {
-                    let angle = std::f32::consts::TAU * index as f32 / count as f32;
+                    let angle = std::f64::consts::TAU * index as f64 / count as f64;
                     at + Offset::new(angle.cos() * radius, angle.sin() * radius)
                 })
                 .find(|&point| self.walkable(point) && fits(point));
@@ -323,8 +325,8 @@ impl NavMesh {
             .map(|_| {
                 bounds.origin
                     + Offset::new(
-                        rng.rand_float() * bounds.width(),
-                        rng.rand_float() * bounds.height(),
+                        f64::from(rng.rand_float()) * bounds.width(),
+                        f64::from(rng.rand_float()) * bounds.height(),
                     )
             })
             .find(|&at| self.walkable(at) && fits(at))
@@ -367,7 +369,7 @@ impl NavMesh {
         fits: impl Fn(Pos<Meters>) -> bool,
     ) -> Option<Pos<Meters>> {
         let mut total = 0.0;
-        let weighted: Vec<([Pos<Meters>; 3], f32)> = ground
+        let weighted: Vec<([Pos<Meters>; 3], f64)> = ground
             .into_iter()
             .map(|corners| (corners, area(&corners)))
             .filter(|(_, area)| *area > AREA_EPSILON)
@@ -380,7 +382,7 @@ impl NavMesh {
             return None;
         }
         for _ in 0..DRAWS {
-            let target = rng.rand_float() * total;
+            let target = f64::from(rng.rand_float()) * total;
             let index = weighted
                 .partition_point(|(_, cumulative)| *cumulative < target)
                 .min(weighted.len() - 1);
@@ -406,7 +408,7 @@ impl NavMesh {
         if !self.bounds.contains(at) {
             return None;
         }
-        let at = vec2(at);
+        let at = Vec2::new(at.x as f32, at.y as f32);
         self.mesh
             .get_point_layer(at)
             .first()
@@ -460,7 +462,7 @@ impl NavMesh {
     ) -> Option<Pos<Meters>> {
         let reach = &self.by_area.reach;
         let ground = *reach.last()?;
-        if ground <= f64::from(AREA_EPSILON) {
+        if ground <= AREA_EPSILON {
             return None;
         }
         for _ in 0..DRAWS {
@@ -483,16 +485,16 @@ impl NavMesh {
 const LOCATE_FUZZ: f32 = 0.05;
 const LOCATE_RINGS: u32 = 3;
 const POLYGON_BITS: u32 = 0x00FF_FFFF;
-const AREA_EPSILON: f32 = 1e-6;
+const AREA_EPSILON: f64 = 1e-6;
 const DRAWS: usize = 32;
 const POLYGON_CELL: Meters = Meters(16.0);
 const CIRCLE_SIDES: usize = 24;
 /// How far off a seam a vertex may land through the arithmetic and still be the seam's: both tiles
 /// cut the same outline at the same seam, so their vertices there differ by the rounding alone,
 /// far under a millimetre.
-pub const SEAM_SNAP: f32 = 1e-3;
+pub const SEAM_SNAP: f64 = 1e-3;
 /// How far past the walker's radius a grown obstacle may reach, as a share of the radius.
-const OVERREACH: f32 = 0.1;
+const OVERREACH: f64 = 0.1;
 
 /// The layer's lists trimmed to what they hold: built by pushing, they keep room for as much again.
 fn fit(layer: &mut Layer) {
@@ -508,7 +510,7 @@ fn fit(layer: &mut Layer) {
 
 /// The tiles as one layer: every vertex on a seam snapped onto it and shared by the tiles meeting
 /// there, so the polygons on both sides neighbour each other through it.
-fn joined<'a>(tiles: impl Iterator<Item = &'a Layer>, seams_x: &[f32], seams_y: &[f32]) -> Layer {
+fn joined<'a>(tiles: impl Iterator<Item = &'a Layer>, seams_x: &[f64], seams_y: &[f64]) -> Layer {
     let Layer {
         mut vertices,
         mut polygons,
@@ -516,11 +518,17 @@ fn joined<'a>(tiles: impl Iterator<Item = &'a Layer>, seams_x: &[f32], seams_y: 
     } = beside(tiles);
     for vertex in &mut vertices {
         let coords = &mut vertex.coords;
-        if let Some(seam) = seams_x.iter().find(|x| (coords.x - *x).abs() <= SEAM_SNAP) {
-            coords.x = *seam;
+        if let Some(seam) = seams_x
+            .iter()
+            .find(|x| (f64::from(coords.x) - *x).abs() <= SEAM_SNAP)
+        {
+            coords.x = *seam as f32;
         }
-        if let Some(seam) = seams_y.iter().find(|y| (coords.y - *y).abs() <= SEAM_SNAP) {
-            coords.y = *seam;
+        if let Some(seam) = seams_y
+            .iter()
+            .find(|y| (f64::from(coords.y) - *y).abs() <= SEAM_SNAP)
+        {
+            coords.y = *seam as f32;
         }
     }
     let mut parent: Vec<usize> = (0..vertices.len()).collect();
@@ -531,7 +539,7 @@ fn joined<'a>(tiles: impl Iterator<Item = &'a Layer>, seams_x: &[f32], seams_y: 
         }
         index
     }
-    let same_along = |seams: &[f32], across: fn(&Vertex) -> f32, along: fn(&Vertex) -> f32| {
+    let same_along = |seams: &[f64], across: fn(&Vertex) -> f64, along: fn(&Vertex) -> f64| {
         let mut pairs: Vec<(usize, usize)> = Vec::new();
         for seam in seams {
             let mut on_it: Vec<usize> = (0..vertices.len())
@@ -549,8 +557,16 @@ fn joined<'a>(tiles: impl Iterator<Item = &'a Layer>, seams_x: &[f32], seams_y: 
         }
         pairs
     };
-    let mut pairs = same_along(seams_x, |v| v.coords.x, |v| v.coords.y);
-    pairs.extend(same_along(seams_y, |v| v.coords.y, |v| v.coords.x));
+    let mut pairs = same_along(
+        seams_x,
+        |v| f64::from(v.coords.x),
+        |v| f64::from(v.coords.y),
+    );
+    pairs.extend(same_along(
+        seams_y,
+        |v| f64::from(v.coords.y),
+        |v| f64::from(v.coords.x),
+    ));
     for (a, b) in pairs {
         let (a, b) = (root(&mut parent, a), root(&mut parent, b));
         if a != b {
@@ -618,7 +634,7 @@ fn beside<'a>(layers: impl Iterator<Item = &'a Layer>) -> Layer {
 /// back as the very floats: a triangulation is only ever handed outlines that keep clear of each
 /// other, which is all it lays reliably.
 struct Grid {
-    cells_per_meter: f32,
+    cells_per_meter: f64,
 }
 
 impl Grid {
@@ -630,14 +646,14 @@ impl Grid {
             bounds.max_y(),
         ]
         .into_iter()
-        .map(f32::abs)
-        .fold(1.0, f32::max);
+        .map(f64::abs)
+        .fold(1.0, f64::max);
         Grid {
-            cells_per_meter: 2f32.powi(f32::MANTISSA_DIGITS as i32 - farthest.log2().ceil() as i32),
+            cells_per_meter: 2f64.powi(f32::MANTISSA_DIGITS as i32 - farthest.log2().ceil() as i32),
         }
     }
 
-    fn contour(&self, outline: &[Vec2]) -> IntContour {
+    fn contour(&self, outline: &[DVec2]) -> IntContour {
         outline
             .iter()
             .map(|at| {
@@ -651,7 +667,7 @@ impl Grid {
     fn less(
         &self,
         open: Vec<IntShape>,
-        obstacles: impl Iterator<Item = Vec<Vec2>>,
+        obstacles: impl Iterator<Item = Vec<DVec2>>,
     ) -> Vec<IntShape> {
         let obstacles: Vec<IntContour> = obstacles.map(|outline| self.contour(&outline)).collect();
         if obstacles.is_empty() {
@@ -669,8 +685,8 @@ impl Grid {
         let ring = |contour: &IntContour| {
             LineString::from_iter(contour.iter().map(|at| {
                 (
-                    at.x as f32 / self.cells_per_meter,
-                    at.y as f32 / self.cells_per_meter,
+                    (f64::from(at.x) / self.cells_per_meter) as f32,
+                    (f64::from(at.y) / self.cells_per_meter) as f32,
                 )
             }))
         };
@@ -689,12 +705,12 @@ impl Grid {
     }
 }
 
-fn vec2(at: Pos<Meters>) -> Vec2 {
-    Vec2::new(at.x, at.y)
+fn vec2(at: Pos<Meters>) -> DVec2 {
+    DVec2::new(at.x, at.y)
 }
 
 fn pos(at: Vec2) -> Pos<Meters> {
-    Pos::new(at.x, at.y)
+    Pos::new(f64::from(at.x), f64::from(at.y))
 }
 
 /// Each polygon's island, polygons sharing a vertex sharing an island.
@@ -752,10 +768,10 @@ fn edges(outline: &[Pos<Meters>]) -> impl Iterator<Item = (Pos<Meters>, Pos<Mete
         .map(|(&a, &b)| (a, b))
 }
 
-fn area(outline: &[Pos<Meters>]) -> f32 {
+fn area(outline: &[Pos<Meters>]) -> f64 {
     edges(outline)
         .map(|(a, b)| a.x * b.y - b.x * a.y)
-        .sum::<f32>()
+        .sum::<f64>()
         .abs()
         / 2.0
 }
@@ -764,13 +780,13 @@ fn centroid(outline: &[Pos<Meters>]) -> Pos<Meters> {
     let sum = outline
         .iter()
         .fold(Offset::zero(), |sum, point| sum + point.to_vector());
-    Pos::origin() + sum / outline.len().max(1) as f32
+    Pos::origin() + sum / outline.len().max(1) as f64
 }
 
 fn closest_on_segment(a: Pos<Meters>, b: Pos<Meters>, at: Pos<Meters>) -> Pos<Meters> {
     let along = b - a;
     let length2 = along.square_length();
-    if length2 < f32::EPSILON {
+    if length2 < f64::EPSILON {
         return a;
     }
     let t = ((at - a).dot(along) / length2).clamp(0.0, 1.0);
@@ -780,7 +796,7 @@ fn closest_on_segment(a: Pos<Meters>, b: Pos<Meters>, at: Pos<Meters>) -> Pos<Me
 fn circle_outline(center: Pos<Meters>, radius: Meters) -> Vec<Pos<Meters>> {
     (0..CIRCLE_SIDES)
         .map(|side| {
-            let angle = std::f32::consts::TAU * side as f32 / CIRCLE_SIDES as f32;
+            let angle = std::f64::consts::TAU * side as f64 / CIRCLE_SIDES as f64;
             center + Offset::new(angle.cos() * radius.0, angle.sin() * radius.0)
         })
         .collect()
@@ -790,7 +806,7 @@ fn circle_outline(center: Pos<Meters>, radius: Meters) -> Vec<Pos<Meters>> {
 fn clip_polygon(subject: &[Pos<Meters>], clip: &[Pos<Meters>]) -> Vec<Pos<Meters>> {
     let orientation = edges(clip)
         .map(|(a, b)| a.x * b.y - b.x * a.y)
-        .sum::<f32>()
+        .sum::<f64>()
         .signum();
     let inside = |a: Pos<Meters>, b: Pos<Meters>, p: Pos<Meters>| {
         ((b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)) * orientation >= 0.0
@@ -819,7 +835,7 @@ fn clip_polygon(subject: &[Pos<Meters>], clip: &[Pos<Meters>]) -> Vec<Pos<Meters
 fn intersection(p: Pos<Meters>, q: Pos<Meters>, a: Pos<Meters>, b: Pos<Meters>) -> Pos<Meters> {
     let (d1, d2) = (q - p, b - a);
     let cross = d1.x * d2.y - d1.y * d2.x;
-    if cross.abs() < f32::EPSILON {
+    if cross.abs() < f64::EPSILON {
         return p;
     }
     let t = ((a.x - p.x) * d2.y - (a.y - p.y) * d2.x) / cross;
@@ -829,7 +845,7 @@ fn intersection(p: Pos<Meters>, q: Pos<Meters>, a: Pos<Meters>, b: Pos<Meters>) 
 /// A point in the convex outline, each spot as likely as any other of the same size.
 fn point_in_outline(rng: &mut Rng, outline: &[Pos<Meters>]) -> Option<Pos<Meters>> {
     let total = area(outline);
-    let target = rng.rand_float() * total;
+    let target = f64::from(rng.rand_float()) * total;
     let mut covered = 0.0;
     let mut last = None;
     for corners in fan(outline) {
@@ -843,7 +859,10 @@ fn point_in_outline(rng: &mut Rng, outline: &[Pos<Meters>]) -> Option<Pos<Meters
 }
 
 fn point_in(rng: &mut Rng, [a, b, c]: [Pos<Meters>; 3]) -> Pos<Meters> {
-    let (r1, r2) = (rng.rand_float().sqrt(), rng.rand_float());
+    let (r1, r2) = (
+        f64::from(rng.rand_float()).sqrt(),
+        f64::from(rng.rand_float()),
+    );
     a + (b - a) * (r1 * (1.0 - r2)) + (c - a) * (r1 * r2)
 }
 
@@ -861,7 +880,7 @@ fn reaching<'a>(
     obstacles: &'a [Vec<Pos<Meters>>],
     rect: Rect<Meters>,
     radius: Meters,
-) -> impl Iterator<Item = Vec<Vec2>> + 'a {
+) -> impl Iterator<Item = Vec<DVec2>> + 'a {
     obstacles
         .iter()
         .filter(|outline| outline.len() >= 3)
@@ -877,8 +896,8 @@ fn reaching<'a>(
 /// within `radius` of it and reaches at most a tenth of `radius` further. A convex outline grows
 /// into one: its edges pushed out, its corners rounded by edges touching the rounding. Any other
 /// grows as the triangles it splits into, the ground of their growths overlapping as theirs does.
-fn grown(outline: &[Pos<Meters>], radius: Meters) -> Vec<Vec<Vec2>> {
-    let mut points: Vec<Vec2> = outline.iter().copied().map(vec2).collect();
+fn grown(outline: &[Pos<Meters>], radius: Meters) -> Vec<Vec<DVec2>> {
+    let mut points: Vec<DVec2> = outline.iter().copied().map(vec2).collect();
     points.dedup_by(|a, b| a.distance_squared(*b) < AREA_EPSILON);
     if points.len() > 1 && points[0].distance_squared(points[points.len() - 1]) < AREA_EPSILON {
         points.pop();
@@ -901,7 +920,7 @@ fn grown(outline: &[Pos<Meters>], radius: Meters) -> Vec<Vec<Vec2>> {
         .filter_map(|triangle| {
             let mut corners = triangle
                 .to_array()
-                .map(|corner| Vec2::new(corner.x, corner.y))
+                .map(|corner| DVec2::new(corner.x, corner.y))
                 .to_vec();
             let area = signed_area(&corners);
             if area.abs() < AREA_EPSILON {
@@ -918,12 +937,12 @@ fn grown(outline: &[Pos<Meters>], radius: Meters) -> Vec<Vec<Vec2>> {
 /// The convex, counter-clockwise `corners` grown by `radius`: every edge of the growth lies on a
 /// line touching the rounded outline `radius` out, and every corner of it lies at most a tenth of
 /// `radius` further, with as few corners as that allows.
-fn grown_convex(corners: &[Vec2], radius: f32) -> Vec<Vec2> {
+fn grown_convex(corners: &[DVec2], radius: f64) -> Vec<DVec2> {
     let farthest = radius * (1.0 + OVERREACH);
     let widest_step = 2.0 * (1.0 / (1.0 + OVERREACH)).acos();
-    let outward = |from: Vec2, to: Vec2| {
+    let outward = |from: DVec2, to: DVec2| {
         let along = (to - from).normalize_or_zero();
-        Vec2::new(along.y, -along.x)
+        DVec2::new(along.y, -along.x)
     };
     let count = corners.len();
     let mut touching: Vec<Line> = Vec::with_capacity(count * 2);
@@ -936,8 +955,8 @@ fn grown_convex(corners: &[Vec2], radius: f32) -> Vec<Vec2> {
         let steps = (turn / widest_step).floor() as usize;
         let start = from.y.atan2(from.x);
         touching.extend((1..=steps).map(|index| {
-            let angle = start + turn * index as f32 / (steps + 1) as f32;
-            let normal = Vec2::new(angle.cos(), angle.sin());
+            let angle = start + turn * index as f64 / (steps + 1) as f64;
+            let normal = DVec2::new(angle.cos(), angle.sin());
             Line {
                 through: corner + normal * radius,
                 normal,
@@ -949,7 +968,7 @@ fn grown_convex(corners: &[Vec2], radius: f32) -> Vec<Vec2> {
         });
     }
     let reaches =
-        |point: Option<Vec2>| point.is_some_and(|point| beyond(corners, point) <= farthest);
+        |point: Option<DVec2>| point.is_some_and(|point| beyond(corners, point) <= farthest);
     let mut at = 0;
     while touching.len() > 3 && at < touching.len() {
         let next = (at + 2) % touching.len();
@@ -970,13 +989,13 @@ fn grown_convex(corners: &[Vec2], radius: f32) -> Vec<Vec2> {
 
 /// A straight line, by a point on it and the way it faces.
 struct Line {
-    through: Vec2,
-    normal: Vec2,
+    through: DVec2,
+    normal: DVec2,
 }
 
 impl Line {
     /// Where the line crosses `other`; none when they run alike or turn back on each other.
-    fn meeting(&self, other: &Line) -> Option<Vec2> {
+    fn meeting(&self, other: &Line) -> Option<DVec2> {
         let turn = self.normal.perp_dot(other.normal);
         if turn <= AREA_EPSILON {
             return None;
@@ -988,7 +1007,7 @@ impl Line {
 }
 
 /// How far `point` lies outside the convex, counter-clockwise `corners`.
-fn beyond(corners: &[Vec2], point: Vec2) -> f32 {
+fn beyond(corners: &[DVec2], point: DVec2) -> f64 {
     let count = corners.len();
     (0..count)
         .map(|at| {
@@ -997,17 +1016,17 @@ fn beyond(corners: &[Vec2], point: Vec2) -> f32 {
             let t = ((point - a).dot(along) / along.length_squared()).clamp(0.0, 1.0);
             point.distance(a + along * t)
         })
-        .fold(f32::INFINITY, f32::min)
+        .fold(f64::INFINITY, f64::min)
 }
 
-fn signed_area(points: &[Vec2]) -> f32 {
+fn signed_area(points: &[DVec2]) -> f64 {
     (0..points.len())
         .map(|at| points[at].perp_dot(points[(at + 1) % points.len()]))
-        .sum::<f32>()
+        .sum::<f64>()
         / 2.0
 }
 
-fn is_convex(points: &[Vec2]) -> bool {
+fn is_convex(points: &[DVec2]) -> bool {
     let count = points.len();
     (0..count).all(|at| {
         let (a, b, c) = (

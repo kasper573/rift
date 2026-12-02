@@ -1,13 +1,15 @@
-//! The ground as the GPU holds it to draw. The overview of the whole area is always there. Each
-//! tile the views want in detail holds a slot of a texture array: its heights, paint and water,
+//! The ground as the GPU holds it to draw. Each tile the views want, of whichever level of the
+//! ground their patches draw from, holds a slot of a texture array: its heights, paint and water,
 //! and how far its water lies from the shore, with one value of its neighbours' all round, so what
-//! reads a tile reads across its seams from its slot alone. A table of the area's tiles says which slot holds each, so a draw reads the
-//! overview wherever a tile holds none. A tile keeps its slot while it is wanted and is filled
-//! again as its values change; a tile wanted anew takes a free slot or the one wanted longest ago.
-//! Over the overview lies the canopy: what the area's props look like from above wherever they
-//! stand, for the ground to show where the view thins them away.
+//! reads a tile reads across its seams from its slot alone. A patch is told the slot of its own
+//! tile, or of the finest tile above it that holds one while its own is on its way. A tile keeps
+//! its slot while it is wanted and is filled again as its values change; a tile wanted anew takes
+//! a free slot or the one wanted longest ago. However large the ground, the GPU holds only the
+//! slots. Each slot holds the canopy over its tile too, worked out again for the tiles a change to
+//! the canopy reaches.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use bevy::prelude::*;
 use bevy::render::render_resource::{
@@ -20,27 +22,21 @@ use bevy::render::sync_world::{RenderEntity, SyncToRenderWorld};
 use bevy::render::{ExtractSchedule, MainWorld, Render, RenderApp, RenderSystems};
 use bevy::tasks::{AsyncComputeTaskPool, IoTaskPool, Task};
 
+use super::canopy::{CANOPY_BYTES, CANOPY_TEXELS, Canopy, CanopyBytes};
 use super::residency::Residency;
 use super::upload::UploadBudget;
 use crate::core::ground::{
-    GroundGrid, GroundSize, GroundValue, HeightRange, Heightfield, Level, OVERVIEW_STRIDE,
-    PaintMap, SAMPLES_PER_METER, TILE_PIXELS, TileAt, TileVersion, WaterFalls, WaterLevel,
-    WaterMap, WaterSurface, fall_margin, shore_distances,
+    GroundHeight, GroundSize, Heightfield, Level, PaintMap, TILE_PIXELS, TileKey, TileVersion,
+    WaterFalls, WaterLevel, WaterMap, WaterSurface, fall_margin, shore_distances,
 };
 use crate::core::jobs::Handoff;
-use crate::core::math::{Rect, Size};
+use crate::core::math::Rect;
 use crate::core::render::sample::UploadedBytes;
 use crate::core::render::world::water::{SHORE_BACK, SHORE_REACH};
-use crate::core::units::{GROUND_ORIGIN, Meters};
+use crate::core::units::Meters;
 
 /// The values along a slot's side: a tile's samples, and one more all round.
 pub const SLOT_SIDE: u32 = TILE_PIXELS + 3;
-/// The widest a canopy texel's props are told to be: an extent past it reads as this wide.
-pub const CANOPY_EXTENT_MAX: Meters = Meters(256.0);
-/// The canopy keeps the props over a texel in bands of their extent, a layer each, so the view
-/// thins each band on its own: a band holds the props up to its extent that the band below
-/// doesn't, the last every wider one.
-pub const CANOPY_BANDS: [Meters; 4] = [Meters(1.0), Meters(4.0), Meters(16.0), Meters(64.0)];
 
 pub struct TerrainAtlasPlugin;
 
@@ -61,85 +57,58 @@ impl Plugin for TerrainAtlasPlugin {
 #[require(SyncToRenderWorld)]
 pub struct TerrainAtlas {
     laid: Option<Laid>,
-    wanted: Vec<TileAt>,
+    wanted: Vec<TileKey>,
     writes: Vec<AtlasWrite>,
+    /// Which slots hold which tiles, counted up whenever a tile takes or gives up a slot.
+    revision: u64,
+    /// The canopy over the ground, once known, and how many times it has changed.
+    canopy: Option<Arc<Canopy>>,
+    canopy_revision: u64,
 }
 
 /// How the atlas's textures lie over an area's ground.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AtlasLayout {
     pub size: GroundSize,
-    pub range: HeightRange,
-    /// The tiles across and down, a texel of the table each.
-    pub tiles: (u32, u32),
-    /// The overview's values each way to a texel of its textures: a power of two, more than one
-    /// only where the overview is wider than a texture may be.
-    pub overview_step: u32,
-    /// The texels across and down of the overview of the heights and the water.
-    pub heights_overview: (u32, u32),
-    /// The texels across and down of the overview of the paint.
-    pub paint_overview: (u32, u32),
-    /// The texels across and down of the canopy.
-    pub canopy: (u32, u32),
-    /// How many tiles the GPU holds in detail at once: as many as a view may want.
+    /// How many tiles the GPU holds at once: as many as a view may want.
     pub slots: u32,
 }
 
-/// The textures of the atlas, as they are bound to draw: the detail arrays a layer a slot, the
-/// overviews, and the table naming the slot of each tile, one past it, or none.
+/// The textures of the atlas, as they are bound to draw: arrays a layer a slot. A slot keeps its
+/// heights in steps of its own over a level of its own, both told with it, so the steps are as
+/// fine as the heights of the tile allow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AtlasTexture {
+    /// The ground's height at each sample, as steps over the slot's level.
     Heights,
     /// What lies at each pixel: the terrain painting it, then the water of the area's that lies
     /// there wherever any does.
     Paint,
-    /// The surface a sheet on water lies on, a texel a sample: its level as the heights are held,
-    /// how it falls toward east and south, kept as [`SURFACE_FALL_MOST`] tells, and how far it
-    /// lies out from the waterline, from [`SHORE_BACK`] behind it to [`SHORE_REACH`].
+    /// The surface a sheet on water lies on at each sample: how it falls toward east and south,
+    /// kept as [`SURFACE_FALL_MOST`] tells, how far it lies out from the waterline, from
+    /// [`SHORE_BACK`] behind it to [`SHORE_REACH`], and its height as the heights are kept: the
+    /// water's where it stands, under the ground away from any.
     Surface,
-    OverviewHeights,
-    OverviewPaint,
-    OverviewSurface,
-    /// What the props standing over each stretch of ground look like from above, a layer a
-    /// band of [`CANOPY_BANDS`]: their colour, and how much of the ground they cover.
-    OverviewCanopy,
-    /// How wide those props are, a layer a band, as a share of [`CANOPY_EXTENT_MAX`].
-    OverviewCanopyExtent,
-    Table,
+    /// The canopy over the tile: its bands' colours with how much of the ground they cover.
+    Canopy,
+    /// How wide the props of the canopy's bands are.
+    CanopyExtent,
 }
 
-/// What the area's props look like from above over each texel of the canopy, laid out for a
-/// layout of the atlas, in the bands of [`CANOPY_BANDS`]: a colour with how much of the texel's
-/// ground the band's props cover, and how wide they typically are.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CanopyMap {
-    pub layout: AtlasLayout,
-    /// Red, green and blue in sRGB, then the cover: a texel each, row by row, a band after the
-    /// other.
-    pub colors: Vec<[u8; 4]>,
-    /// The props' extent as a share of [`CANOPY_EXTENT_MAX`] in 16 bits, laid out as the colours.
-    pub extents: Vec<u16>,
-}
-
-impl CanopyMap {
-    /// The band of [`CANOPY_BANDS`] a prop `extent` wide belongs to.
-    pub fn band(extent: Meters) -> usize {
-        CANOPY_BANDS
-            .iter()
-            .position(|band| extent < *band)
-            .unwrap_or(CANOPY_BANDS.len() - 1)
-    }
-
-    /// How many texels each band holds.
-    pub fn texels(layout: &AtlasLayout) -> usize {
-        (layout.canopy.0 * layout.canopy.1) as usize
-    }
+/// The slot a patch of the ground reads its tile from: the slot, the tile it holds, which may
+/// lie at a level above the patch's own while the patch's tile is on its way, and the height in
+/// metres its heights are kept over and the metres of a step of them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SlotRead {
+    pub slot: u32,
+    pub tile: TileKey,
+    pub base: f32,
+    pub step: f32,
 }
 
 impl TerrainAtlas {
-    /// Holds the ground of `heights`, `paint`, `water` and `waters`, with `slots` tiles in detail
-    /// at once: laid anew for a ground of another size or range, else each tile filled again as
-    /// its values changed.
+    /// Holds the ground of `heights`, `paint`, `water` and `waters`, with `slots` tiles at once:
+    /// laid anew for a ground of another size, else each tile filled again as its values change.
     pub fn lay(
         &mut self,
         heights: &Heightfield,
@@ -154,42 +123,82 @@ impl TerrainAtlas {
             water: water.clone(),
             waters: waters.clone(),
         };
-        let layout = AtlasLayout::of(heights, paint, slots);
+        let layout = AtlasLayout {
+            size: heights.size(),
+            slots,
+        };
         match &mut self.laid {
-            Some(laid) if laid.layout == layout => laid.relay(ground),
+            Some(laid) if laid.layout == layout => laid.ground = ground,
             _ => {
                 self.writes.push(AtlasWrite::Lay(layout));
                 self.laid = Some(Laid::new(ground, layout));
+                self.revision += 1;
             }
         }
+    }
+
+    /// Lays `canopy` over the ground from now on: each slot's is worked out again where the
+    /// canopy has `changed` since the one laid before, every slot's when it doesn't say.
+    pub fn cover(&mut self, canopy: Arc<Canopy>, changed: Option<Vec<Rect<Meters>>>) {
+        let touched = changed.filter(|_| self.canopy.is_some());
+        self.canopy = Some(canopy);
+        self.canopy_revision += 1;
+        let Some(laid) = &mut self.laid else {
+            return;
+        };
+        let revision = self.canopy_revision;
+        laid.canopies.retain(|tile, _| {
+            touched.as_ref().is_some_and(|touched| {
+                let bounds = tile.whole_rect();
+                !touched.iter().any(|region| region.intersects(&bounds))
+            })
+        });
+        for laid_at in laid.canopies.values_mut() {
+            *laid_at = revision;
+        }
+    }
+
+    /// How many tiles wanted that hold a slot have no canopy laid over them yet, and how many
+    /// lie under the canopy as it was before a change.
+    pub fn uncovered(&self) -> (u32, u32) {
+        let Some(laid) = &self.laid else {
+            return (0, 0);
+        };
+        let held = self
+            .wanted
+            .iter()
+            .take(laid.layout.slots as usize)
+            .filter(|&&tile| laid.residency.slot(tile).is_some());
+        held.fold((0, 0), |(missing, stale), tile| {
+            match laid.canopies.get(tile) {
+                None => (missing + 1, stale),
+                Some(&at) if at != self.canopy_revision => (missing, stale + 1),
+                Some(_) => (missing, stale),
+            }
+        })
     }
 
     /// Lets go of the ground: nothing is drawn from the atlas until one is laid again.
     pub fn clear(&mut self) {
         self.laid = None;
         self.wanted.clear();
+        self.revision += 1;
     }
 
-    /// Asks for `tiles` in detail from now on, the most wanted first, until other tiles are asked
-    /// for: as many as there are slots keep or take one, and the rest draw from the overview.
-    pub fn want(&mut self, tiles: impl IntoIterator<Item = TileAt>) {
+    /// Asks for `tiles` from now on, the most wanted first, until other tiles are asked for: as
+    /// many as there are slots keep or take one.
+    pub fn want(&mut self, tiles: impl IntoIterator<Item = TileKey>) {
         self.wanted.clear();
         self.wanted.extend(tiles);
     }
 
-    /// How much of what is asked for the GPU has nothing of yet: the overview until it is first
-    /// sent, and each tile wanted there is a slot for that holds no slot.
+    /// How many tiles wanted there is a slot for hold no slot yet.
     pub fn missing(&self) -> u32 {
-        u32::from(self.overview_missing()) + self.missing_tiles().count() as u32
-    }
-
-    /// Whether the overview has yet to be first sent to the GPU.
-    pub fn overview_missing(&self) -> bool {
-        self.laid.as_ref().is_some_and(|laid| !laid.overview_sent)
+        self.missing_tiles().count() as u32
     }
 
     /// The tiles wanted there is a slot for that hold no slot yet.
-    pub fn missing_tiles(&self) -> impl Iterator<Item = TileAt> + '_ {
+    pub fn missing_tiles(&self) -> impl Iterator<Item = TileKey> + '_ {
         let laid = self.laid.as_ref();
         self.wanted
             .iter()
@@ -198,35 +207,53 @@ impl TerrainAtlas {
             .filter(move |&tile| laid.is_some_and(|laid| laid.residency.slot(tile).is_none()))
     }
 
-    /// How much of what is asked for the GPU draws as it stood before a change: the overview
-    /// while it is drawn anew, and each tile whose slot holds earlier values than its own.
+    /// How many tiles wanted draw as they stood before a change: each whose slot holds earlier
+    /// values than its own.
     pub fn stale(&self) -> u32 {
         let Some(laid) = &self.laid else {
             return 0;
         };
-        let overview = u32::from(
-            laid.overview_sent && (!laid.overview.is_empty() || !laid.overview_writes.is_empty()),
-        );
-        let tiles = self
-            .wanted
+        self.wanted
             .iter()
             .take(laid.layout.slots as usize)
             .filter(|&&tile| {
-                let round = AtlasGround::round(tile, laid.layout.tiles);
                 laid.residency.slot(tile).is_some()
-                    && !laid.residency.is_current(tile, &laid.ground.stamp(&round))
+                    && !laid
+                        .residency
+                        .is_current(tile, &laid.ground.stamp(tile, laid.layout.size))
             })
-            .count() as u32;
-        overview + tiles
+            .count() as u32
     }
 
     pub fn layout(&self) -> Option<AtlasLayout> {
         self.laid.as_ref().map(|laid| laid.layout)
     }
 
-    /// The slot holding `tile` in detail.
-    pub fn slot(&self, tile: TileAt) -> Option<u32> {
-        self.laid.as_ref()?.residency.slot(tile)
+    /// Which slots hold which tiles: a new revision whenever a tile takes or gives up a slot.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The slot holding `tile`, or the finest tile above it that holds one.
+    pub fn read_for(&self, tile: TileKey) -> Option<SlotRead> {
+        let laid = self.laid.as_ref()?;
+        let top = laid.layout.size.top();
+        let mut at = tile;
+        loop {
+            if let Some(slot) = laid.residency.slot(at) {
+                let (base, step) = laid.scales.get(&at).copied().unwrap_or((0.0, 0.0));
+                return Some(SlotRead {
+                    slot,
+                    tile: at,
+                    base,
+                    step,
+                });
+            }
+            if at.level >= top {
+                return None;
+            }
+            at = at.parent();
+        }
     }
 
     /// The paint of the ground laid.
@@ -239,89 +266,6 @@ impl TerrainAtlas {
         self.laid
             .as_ref()
             .map(|laid| (&laid.ground.water, &laid.ground.waters))
-    }
-
-    /// Lays `canopy` over the ground laid, if it was worked out for its layout: written after
-    /// whatever of the overview is on its way, within the frames' budgets.
-    pub fn lay_canopy(&mut self, canopy: &CanopyMap) {
-        let Some(laid) = &mut self.laid else {
-            return;
-        };
-        if laid.layout != canopy.layout {
-            return;
-        }
-        let (columns, rows) = canopy.layout.canopy;
-        let band_texels = CanopyMap::texels(&canopy.layout);
-        for band in 0..CANOPY_BANDS.len() {
-            for first_row in (0..rows).step_by(CANOPY_ROWS_PER_WRITE as usize) {
-                let past = (first_row + CANOPY_ROWS_PER_WRITE).min(rows);
-                let first = band * band_texels + (first_row * columns) as usize;
-                let texels = first..first + ((past - first_row) * columns) as usize;
-                let size = UVec2::new(columns, past - first_row);
-                let origin = UVec3::new(0, first_row, band as u32);
-                laid.overview_writes.push_back(AtlasWrite::Texels {
-                    texture: AtlasTexture::OverviewCanopy,
-                    origin,
-                    size,
-                    bytes: canopy.colors[texels.clone()].concat(),
-                });
-                laid.overview_writes.push_back(AtlasWrite::Texels {
-                    texture: AtlasTexture::OverviewCanopyExtent,
-                    origin,
-                    size,
-                    bytes: canopy.extents[texels]
-                        .iter()
-                        .flat_map(|extent| extent.to_le_bytes())
-                        .collect(),
-                });
-            }
-        }
-    }
-}
-
-impl AtlasLayout {
-    /// The ground a canopy texel spans each way: the first texel from the ground's corner.
-    pub fn canopy_texel(&self) -> Meters {
-        Meters(
-            (OVERVIEW_STRIDE * self.overview_step * CANOPY_STRIDE) as f32
-                / SAMPLES_PER_METER as f32,
-        )
-    }
-
-    /// The ground the canopy's texels span.
-    pub fn canopy_bounds(&self) -> Rect<Meters> {
-        let texel = self.canopy_texel().0;
-        Rect::new(
-            GROUND_ORIGIN,
-            Size::new(self.canopy.0 as f32 * texel, self.canopy.1 as f32 * texel),
-        )
-    }
-
-    fn of(heights: &Heightfield, paint: &PaintMap, slots: u32) -> AtlasLayout {
-        let size = heights.size();
-        let overview = heights.overview_dims();
-        let paint = paint.overview_dims();
-        let mut step = 1;
-        while texels(overview.0.max(overview.1), step) > MAX_TEXTURE_SIDE {
-            step *= 2;
-        }
-        let mut layout = AtlasLayout {
-            size,
-            range: heights.range(),
-            tiles: size.tiles(),
-            overview_step: step,
-            heights_overview: (texels(overview.0, step), texels(overview.1, step)),
-            paint_overview: (texels(paint.0, step), texels(paint.1, step)),
-            canopy: (0, 0),
-            slots,
-        };
-        let texel = layout.canopy_texel().0;
-        let ground = size.meters();
-        layout.canopy = (
-            (ground.width / texel).ceil().max(1.0) as u32,
-            (ground.height / texel).ceil().max(1.0) as u32,
-        );
-        layout
     }
 }
 
@@ -350,25 +294,11 @@ impl GpuTerrainAtlas {
     }
 }
 
-/// The largest side of a texture every GPU holds, as wgpu's default limits guarantee.
-const MAX_TEXTURE_SIDE: u32 = 8192;
-
 /// How many slots are read at once, so what waits to be written stays a few frames' worth.
 const FILLS_AT_ONCE: usize = 4;
 
-/// The overview's texels a canopy texel spans each way: the far field thins by the grain at
-/// hundreds of metres, which a texel this coarse still follows.
-const CANOPY_STRIDE: u32 = 4;
-
-/// The rows of the canopy written at once, so each write fits a frame's budget.
-const CANOPY_ROWS_PER_WRITE: u32 = 64;
-
 /// The bytes a slot's heights, paint and surface take.
 const SLOT_BYTES: usize = (SLOT_SIDE * SLOT_SIDE) as usize * 12;
-
-/// The samples past a slot that its surface is read across, so a slot's surface meets its
-/// neighbours': as far as the shore reaches.
-const SHORE_MARGIN: u32 = (SHORE_REACH.0 * SAMPLES_PER_METER as f32) as u32;
 
 /// How far under the ground the surface lies away from any water.
 const DRY_SINK: Meters = Meters(1.0);
@@ -400,102 +330,78 @@ struct AtlasGround {
 struct Laid {
     ground: AtlasGround,
     layout: AtlasLayout,
-    residency: Residency<TileAt, TileStamp>,
-    /// The versions of each tile's heights, paint, water and water map the overview was read
-    /// from.
-    versions: Vec<[TileVersion; 4]>,
-    /// The overview's texels being read, the whole first, in the order they are to be written.
-    overview: VecDeque<Job<Vec<AtlasWrite>>>,
-    /// The overview's writes read and waiting for the frame's budget, tile by tile.
-    overview_writes: VecDeque<AtlasWrite>,
-    /// Whether the whole overview has been sent, so the whole ground draws.
-    overview_sent: bool,
+    residency: Residency<TileKey, TileStamp>,
+    /// The level and the step each tile holding a slot keeps its heights at.
+    scales: HashMap<TileKey, (f32, f32)>,
+    /// The revision of the canopy laid over each tile holding a slot, and the canopies being
+    /// worked out, each for the revision it is worked out for.
+    canopies: HashMap<TileKey, u64>,
+    covering: HashMap<TileKey, (u64, Job<CanopyBytes>)>,
     /// The slots being read for the tiles wanted, each at the stamp it is read at.
-    filling: HashMap<TileAt, (TileStamp, Job<SlotBytes>)>,
-    loading: HashMap<TileAt, Task<()>>,
+    filling: HashMap<TileKey, (TileStamp, Job<SlotBytes>)>,
+    loading: HashMap<TileKey, Task<()>>,
 }
 
 impl Laid {
     fn new(ground: AtlasGround, layout: AtlasLayout) -> Laid {
-        let tiles: Vec<TileAt> = layout.size.each_tile().collect();
-        let versions = tiles.iter().map(|&tile| ground.versions(tile)).collect();
-        let reading = ground.clone();
-        let whole = Job::spawn(move || reading.overview(layout, &tiles));
         Laid {
             ground,
             layout,
             residency: Residency::new(layout.slots),
-            versions,
-            overview: VecDeque::from([whole]),
-            overview_writes: VecDeque::new(),
-            overview_sent: false,
+            scales: HashMap::new(),
+            canopies: HashMap::new(),
+            covering: HashMap::new(),
             filling: HashMap::new(),
             loading: HashMap::new(),
         }
     }
-
-    /// Takes `ground` in place of the one held, of the same layout: the overview of every tile
-    /// whose values changed is read again.
-    fn relay(&mut self, ground: AtlasGround) {
-        let changed: Vec<TileAt> = self
-            .layout
-            .size
-            .each_tile()
-            .zip(&mut self.versions)
-            .filter_map(|(tile, held)| {
-                let now = ground.versions(tile);
-                (now != *held).then(|| {
-                    *held = now;
-                    tile
-                })
-            })
-            .collect();
-        self.ground = ground;
-        if changed.is_empty() {
-            return;
-        }
-        let (reading, layout) = (self.ground.clone(), self.layout);
-        self.overview
-            .push_back(Job::spawn(move || reading.overview(layout, &changed)));
-    }
 }
 
-/// A slot's heights, paint and surface, as the GPU takes them.
-type SlotBytes = [Vec<u8>; 3];
+/// A slot's heights, paint and surface, as the GPU takes them, and the level and the step its
+/// heights are kept at.
+struct SlotBytes {
+    heights: Vec<u8>,
+    paint: Vec<u8>,
+    surface: Vec<u8>,
+    scale: (f32, f32),
+}
 
-/// The versions of the values of `tile` and of every tile round it, which its slot holds.
+/// The versions of the values of a tile and of every tile round it at its level, which its slot
+/// holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct TileStamp([[TileVersion; 4]; 9]);
 
 impl AtlasGround {
-    fn versions(&self, tile: TileAt) -> [TileVersion; 4] {
+    fn versions(&self, tile: TileKey) -> [TileVersion; 4] {
         [
-            self.heights.version(tile),
-            self.paint.version(tile),
-            self.water.version(tile),
-            self.waters.version(tile),
+            self.heights.version_of(tile),
+            self.paint.version_of(tile),
+            self.water.version_of(tile),
+            self.waters.version_of(tile),
         ]
     }
 
-    fn is_loaded(&self, tile: TileAt) -> bool {
-        self.heights.is_loaded(tile)
-            && self.paint.is_loaded(tile)
-            && self.water.is_loaded(tile)
-            && self.waters.is_loaded(tile)
+    fn is_resident(&self, tile: TileKey) -> bool {
+        self.heights.is_resident(tile)
+            && self.paint.is_resident(tile)
+            && self.water.is_resident(tile)
+            && self.waters.is_resident(tile)
     }
 
-    /// The tile at `at` and every tile round it on a ground of `tiles` across and down, where
-    /// they lie.
-    fn round(at: TileAt, tiles: (u32, u32)) -> [Option<TileAt>; 9] {
+    /// The tile `tile` and every tile round it at its level, where they lie on a ground of
+    /// `size`.
+    fn round(tile: TileKey, size: GroundSize) -> [Option<TileKey>; 9] {
+        let (across, down) = size.tiles_at(tile.level);
         let mut round = [None; 9];
         for (index, (dc, dr)) in (-1..=1i64)
             .flat_map(|dr| (-1..=1i64).map(move |dc| (dc, dr)))
             .enumerate()
         {
-            let (column, row) = (i64::from(at.column) + dc, i64::from(at.row) + dr);
+            let (column, row) = (i64::from(tile.column) + dc, i64::from(tile.row) + dr);
             let inside =
-                (0..i64::from(tiles.0)).contains(&column) && (0..i64::from(tiles.1)).contains(&row);
-            round[index] = inside.then_some(TileAt {
+                (0..i64::from(across)).contains(&column) && (0..i64::from(down)).contains(&row);
+            round[index] = inside.then_some(TileKey {
+                level: tile.level,
                 column: column as u32,
                 row: row as u32,
             });
@@ -503,22 +409,42 @@ impl AtlasGround {
         round
     }
 
-    fn stamp(&self, round: &[Option<TileAt>; 9]) -> TileStamp {
-        TileStamp(round.map(|tile| tile.map(|tile| self.versions(tile)).unwrap_or_default()))
+    fn stamp(&self, tile: TileKey, size: GroundSize) -> TileStamp {
+        TileStamp(
+            AtlasGround::round(tile, size)
+                .map(|tile| tile.map(|tile| self.versions(tile)).unwrap_or_default()),
+        )
+    }
+
+    /// Reads the tile `tile` of each grid, and finds which terrains and waters it names while
+    /// off the frame, so the frame that lays sheets over it finds them ready.
+    fn load(&self, tile: TileKey) {
+        for problem in [
+            self.heights.read_tile(tile, |_| ()).err(),
+            self.paint.read_tile(tile, |_| ()).err(),
+            self.water.read_tile(tile, |_| ()).err(),
+            self.waters.read_tile(tile, |_| ()).err(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            warn!("ground tile {} doesn't load: {problem}", tile.name());
+        }
     }
 
     /// The heights, paint and surface of the slot of `tile`, as the GPU takes them.
-    fn slot(&self, tile: TileAt) -> SlotBytes {
+    fn slot(&self, tile: TileKey) -> SlotBytes {
+        let level = tile.level;
         let first = (
-            i64::from(tile.column * TILE_PIXELS) - 1,
-            i64::from(tile.row * TILE_PIXELS) - 1,
+            i64::from(tile.column) * i64::from(TILE_PIXELS) - 1,
+            i64::from(tile.row) * i64::from(TILE_PIXELS) - 1,
         );
-        let margin = i64::from(SHORE_MARGIN);
-        let wide = SLOT_SIDE + SHORE_MARGIN * 2;
-        let around = (first.0 - margin, first.1 - margin);
-        let heights = self.heights.block(around, wide, wide);
-        let water = self.water.block(around, wide, wide);
-        let spacing = Meters(1.0 / SAMPLES_PER_METER as f32);
+        let spacing = TileKey::spacing(level);
+        let margin = (SHORE_REACH.0 as f64 / spacing.0).ceil() as u32;
+        let wide = SLOT_SIDE + margin * 2;
+        let around = (first.0 - i64::from(margin), first.1 - i64::from(margin));
+        let heights = self.heights.block_at(level, around, wide, wide);
+        let water = self.water.block_at(level, around, wide, wide);
         let falls = if wet(&heights, &water).any(|wet| wet) {
             // The fall is read farther round than the shore, on a block of its own.
             let far = fall_margin(spacing) as u32;
@@ -526,9 +452,8 @@ impl AtlasGround {
             let around = (around.0 - i64::from(far), around.1 - i64::from(far));
             let falls = WaterFalls::read(
                 &standing(
-                    &self.heights.block(around, wider, wider),
-                    &self.water.block(around, wider, wider),
-                    self.heights.range(),
+                    &self.heights.block_at(level, around, wider, wider),
+                    &self.water.block_at(level, around, wider, wider),
                 ),
                 wider as usize,
                 spacing,
@@ -540,17 +465,10 @@ impl AtlasGround {
         } else {
             vec![Vec2::ZERO; heights.len()]
         };
-        let surface = surface_bytes(
-            &heights,
-            &water,
-            &falls,
-            wide as usize,
-            spacing,
-            self.heights.range(),
-        );
+        let levels = surface_levels(&heights, &water, wide as usize);
         let inner = |values: &[u8], bytes: usize| -> Vec<u8> {
             let (side, wide) = (SLOT_SIDE as usize, wide as usize);
-            let skip = SHORE_MARGIN as usize;
+            let skip = margin as usize;
             (skip..skip + side)
                 .flat_map(|row| {
                     let start = (row * wide + skip) * bytes;
@@ -558,242 +476,186 @@ impl AtlasGround {
                 })
                 .collect()
         };
-        [
-            inner(&levels(&heights), 2),
-            paired(
-                &self.paint.block(first, SLOT_SIDE, SLOT_SIDE),
-                &self.waters.block(first, SLOT_SIDE, SLOT_SIDE),
-            ),
-            inner(&surface, 8),
-        ]
-    }
-
-    /// The writes of the overview under each of `tiles`, a tile at a time so each fits a frame's
-    /// budget.
-    fn overview(&self, layout: AtlasLayout, tiles: &[TileAt]) -> Vec<AtlasWrite> {
-        let step = layout.overview_step;
-        let mut writes = Vec::new();
-        for &tile in tiles {
-            writes.extend(overview_write(
-                AtlasTexture::OverviewHeights,
-                &self.heights,
-                tile,
-                step,
-                levels,
-            ));
-            writes.extend(self.overview_paint(tile, step));
-            writes.extend(self.overview_surface(tile, step));
-        }
-        writes
-    }
-
-    /// The write of the overview's paint under `tile` at one texel every `step` overview values
-    /// each way: the terrain and the water at each.
-    fn overview_paint(&self, tile: TileAt, step: u32) -> Option<AtlasWrite> {
-        let values = self.paint.overview_dims();
-        let (low, high) = overview_bounds(&self.paint, tile);
-        let (first_column, columns) = sources(low.0, high.0, values.0, step);
-        let (first_row, rows) = sources(low.1, high.1, values.1, step);
-        if columns.is_empty() || rows.is_empty() {
-            return None;
-        }
-        Some(AtlasWrite::Texels {
-            texture: AtlasTexture::OverviewPaint,
-            origin: UVec3::new(first_column, first_row, 0),
-            size: UVec2::new(columns.len() as u32, rows.len() as u32),
-            bytes: paired(
-                &self.paint.overview_at(&columns, &rows),
-                &self.waters.overview_at(&columns, &rows),
-            ),
-        })
-    }
-
-    /// The write of the overview's surface under `tile` at one texel every `step` overview values
-    /// each way: read across as far round as the shore reaches and the fall is read, so it meets
-    /// the surface round it.
-    fn overview_surface(&self, tile: TileAt, step: u32) -> Option<AtlasWrite> {
-        let values = self.heights.overview_dims();
-        let (low, high) = overview_bounds(&self.heights, tile);
-        let spacing = Meters((OVERVIEW_STRIDE * step) as f32 / SAMPLES_PER_METER as f32);
-        let margin = ((SHORE_REACH.0 / spacing.0).ceil() as u32).max(fall_margin(spacing) as u32);
-        let (first_column, columns) = sources(low.0, high.0, values.0, step);
-        let (first_row, rows) = sources(low.1, high.1, values.1, step);
-        if columns.is_empty() || rows.is_empty() {
-            return None;
-        }
-        let around = |first: u32, count: usize, values: u32| {
-            let low = first.saturating_sub(margin);
-            let past = (first + count as u32 + margin).min(texels(values, step));
-            let source = |texel: u32| (texel * step).min(values.saturating_sub(1));
-            (first - low, (low..past).map(source).collect::<Vec<u32>>())
+        let kept = |values: &[f64]| -> Vec<f64> {
+            let (side, wide) = (SLOT_SIDE as usize, wide as usize);
+            let skip = margin as usize;
+            (skip..skip + side)
+                .flat_map(|row| {
+                    values[row * wide + skip..row * wide + skip + side]
+                        .iter()
+                        .copied()
+                })
+                .collect()
         };
-        let (skip_columns, wide_columns) = around(first_column, columns.len(), values.0);
-        let (skip_rows, wide_rows) = around(first_row, rows.len(), values.1);
-        let heights = self.heights.overview_at(&wide_columns, &wide_rows);
-        let water = self.water.overview_at(&wide_columns, &wide_rows);
-        let falls = WaterFalls::read(
-            &standing(&heights, &water, self.heights.range()),
-            wide_columns.len(),
-            spacing,
-        );
-        let falls: Vec<Vec2> = (0..heights.len())
-            .map(|at| falls.at(at % wide_columns.len(), at / wide_columns.len()))
-            .collect();
-        let surface = surface_bytes(
-            &heights,
-            &water,
-            &falls,
-            wide_columns.len(),
-            spacing,
-            self.heights.range(),
-        );
-        let bytes = (0..rows.len())
-            .flat_map(|row| {
-                let start =
-                    ((row + skip_rows as usize) * wide_columns.len() + skip_columns as usize) * 8;
-                surface[start..start + columns.len() * 8].iter().copied()
+        let ground: Vec<f64> = heights.iter().map(|height| height.meters().0).collect();
+        let (low, high) = kept(&ground)
+            .into_iter()
+            .chain(kept(&levels))
+            .fold((f64::MAX, f64::MIN), |(low, high), height| {
+                (low.min(height), high.max(height))
+            });
+        let step = ((high - low) / f64::from(u16::MAX)).max(f64::from(f32::EPSILON));
+        let steps = |height: f64| {
+            ((height - low) / step)
+                .round()
+                .clamp(0.0, f64::from(u16::MAX)) as u16
+        };
+        let shapes = surface_shapes(&ground, &levels, &falls, wide as usize, spacing);
+        let surface: Vec<u8> = shapes
+            .iter()
+            .zip(&levels)
+            .flat_map(|(shape, level)| {
+                [shape[0], shape[1], shape[2], steps(*level)]
+                    .into_iter()
+                    .flat_map(u16::to_le_bytes)
             })
             .collect();
-        Some(AtlasWrite::Texels {
-            texture: AtlasTexture::OverviewSurface,
-            origin: UVec3::new(first_column, first_row, 0),
-            size: UVec2::new(columns.len() as u32, rows.len() as u32),
-            bytes,
-        })
+        SlotBytes {
+            heights: inner(
+                &ground
+                    .iter()
+                    .flat_map(|height| steps(*height).to_le_bytes())
+                    .collect::<Vec<u8>>(),
+                2,
+            ),
+            paint: paired(
+                &self.paint.block_at(level, first, SLOT_SIDE, SLOT_SIDE),
+                &self.waters.block_at(level, first, SLOT_SIDE, SLOT_SIDE),
+            ),
+            surface: inner(&surface, 8),
+            scale: (low as f32, step as f32),
+        }
     }
 }
 
-/// The surface a sheet on water lies on over each of a lattice of points `columns` across, as
-/// the surface's texels hold it, the ground's and the water's levels at each given, the points
-/// lying `spacing` apart and the levels spanning `range`. The surface is the water's where water
-/// stands over the ground, and beside it, [`LEVEL_RUNS_ON`] points out, the highest water's next
-/// to it, so a sheet runs on flat into the bank and meets it where the water does, and the
-/// ground beside the water knows how high over it it lies; away from any water it lies under
-/// the ground.
-/// It falls as `falls` say of each point, in metres a metre toward east and south. Where the
-/// water's map ends over ground that lies under the water's level, no bank says where the water
-/// stops: there the waterline runs halfway to the first dry point, the point counted as far over
-/// the water as the water beside it is deep.
-fn surface_bytes(
-    heights: &[u16],
-    water: &[WaterLevel],
-    falls: &[Vec2],
-    columns: usize,
-    spacing: Meters,
-    range: HeightRange,
-) -> Vec<u8> {
+/// The height of the surface a sheet on water lies on over each of a lattice of points `columns`
+/// across, in metres, the ground's and the water's levels at each given. The surface is the
+/// water's where water stands over the ground, and beside it, [`LEVEL_RUNS_ON`] points out, the
+/// highest water's next to it, so a sheet runs on flat into the bank and meets it where the water
+/// does, and the ground beside the water knows how high over it it lies; away from any water it
+/// lies under the ground.
+fn surface_levels(heights: &[GroundHeight], water: &[WaterLevel], columns: usize) -> Vec<f64> {
     let rows = heights.len() / columns;
     let wet: Vec<bool> = wet(heights, water).collect();
-    let sink = (DRY_SINK.0 / range.step()).ceil() as u16;
-    let at = |column: usize, row: usize| row * columns + column;
-    let wet_at = |column: isize, row: isize| {
-        (column >= 0 && row >= 0 && (column as usize) < columns && (row as usize) < rows)
-            .then(|| at(column as usize, row as usize))
-            .filter(|&index| wet[index])
-    };
-    let wet_beside = |here: usize| {
-        let (column, row) = ((here % columns) as isize, (here / columns) as isize);
-        (-1..=1)
-            .flat_map(|down| (-1..=1).map(move |across| (across, down)))
-            .filter_map(move |(across, down)| wet_at(column + across, row + down))
-    };
-    let depth_of =
-        |index: usize| (f32::from(water[index].level()) - f32::from(heights[index])) * range.step();
-    let around = |here: usize| {
-        let (column, row) = ((here % columns) as isize, (here / columns) as isize);
-        (-1..=1)
-            .flat_map(move |down| (-1..=1).map(move |across| (column + across, row + down)))
-            .filter(move |&(column, row)| {
-                column >= 0 && row >= 0 && (column as usize) < columns && (row as usize) < rows
-            })
-            .map(move |(column, row)| at(column as usize, row as usize))
-            .filter(move |&there| there != here)
-    };
-    let mut levels: Vec<Option<u16>> = vec![None; heights.len()];
-    let mut depths = vec![-DRY_SINK.0; heights.len()];
+    let ground = |index: usize| heights[index].meters().0;
+    let level_of = |index: usize| water[index].height().map_or(f64::MIN, |level| level.0);
+    let around = |here: usize| around(here, columns, rows);
+    let mut levels: Vec<Option<f64>> = vec![None; heights.len()];
     let soaked: Vec<usize> = (0..heights.len()).filter(|&here| wet[here]).collect();
-    if soaked.is_empty() {
-        let (flat, inland) = (fall_texel(0.0), shore_texel(Meters(-SHORE_BACK.0)));
-        return heights
-            .iter()
-            .flat_map(|ground| [ground.saturating_sub(sink), flat, flat, inland])
-            .flat_map(u16::to_le_bytes)
-            .collect();
-    }
     for &here in &soaked {
-        levels[here] = Some(water[here].level());
-        depths[here] = depth_of(here);
+        levels[here] = Some(level_of(here));
     }
-    let shore = beside_all(&soaked, |here| around(here).filter(|&there| !wet[there]));
-    for &here in &shore {
-        let Some(level) = wet_beside(here).map(|index| water[index].level()).max() else {
-            continue;
-        };
-        levels[here] = Some(level);
-        depths[here] = if level <= heights[here] {
-            -(f32::from(heights[here]) - f32::from(level)) * range.step()
-        } else {
-            let (deep, count) = wet_beside(here).fold((0.0, 0.0), |(deep, count), index| {
-                (deep + depth_of(index), count + 1.0)
-            });
-            -deep / count
-        };
-    }
-    // The level runs on over the ground a few points further, so what lies beside the water
-    // can tell how high over it it stands.
-    let mut reached: Vec<usize> = (0..levels.len())
-        .filter(|&here| levels[here].is_some())
-        .collect();
-    for _ in 1..LEVEL_RUNS_ON {
+    let mut reached = soaked;
+    for _ in 0..LEVEL_RUNS_ON {
+        if reached.is_empty() {
+            break;
+        }
         let next = beside_all(&reached, |here| {
             around(here).filter(|&there| levels[there].is_none())
         });
-        let risen: Vec<Option<u16>> = next
+        let risen: Vec<Option<f64>> = next
             .iter()
-            .map(|&here| around(here).filter_map(|there| levels[there]).max())
+            .map(|&here| {
+                around(here)
+                    .filter_map(|there| levels[there])
+                    .max_by(f64::total_cmp)
+            })
             .collect();
         for (&here, level) in next.iter().zip(risen) {
             levels[here] = level;
         }
         reached = next;
     }
-    let surface: Vec<u16> = levels
+    levels
         .iter()
-        .zip(heights)
-        .map(|(level, ground)| level.unwrap_or_else(|| ground.saturating_sub(sink)))
+        .enumerate()
+        .map(|(here, level)| level.unwrap_or_else(|| ground(here) - DRY_SINK.0))
+        .collect()
+}
+
+/// The shape of the surface over each of a lattice of points `columns` across, as the surface's
+/// texels hold it, the ground's heights and the surface's levels at each given in metres, the
+/// points lying `spacing` apart: how it falls, as `falls` say of each point in metres a metre
+/// toward east and south, and how far it lies out from the waterline. Where the water stands over
+/// the ground the point is out on it as deep as the water stands; on the ground beside it, as far
+/// behind as the ground stands over the water's level, or where the water's map ends over ground
+/// under its level, halfway to the first dry point.
+fn surface_shapes(
+    ground: &[f64],
+    levels: &[f64],
+    falls: &[Vec2],
+    columns: usize,
+    spacing: Meters,
+) -> Vec<[u16; 3]> {
+    let rows = ground.len() / columns;
+    let wet: Vec<bool> = ground
+        .iter()
+        .zip(levels)
+        .map(|(ground, level)| level > ground)
         .collect();
+    let mut depths = vec![-DRY_SINK.0; ground.len()];
+    let soaked: Vec<usize> = (0..ground.len()).filter(|&here| wet[here]).collect();
+    for &here in &soaked {
+        depths[here] = levels[here] - ground[here];
+    }
+    let shore = beside_all(&soaked, |here| {
+        around(here, columns, rows).filter(|&there| !wet[there])
+    });
+    for &here in &shore {
+        let beside: Vec<usize> = around(here, columns, rows)
+            .filter(|&there| wet[there])
+            .collect();
+        let level = beside
+            .iter()
+            .map(|&there| levels[there])
+            .fold(f64::MIN, f64::max);
+        depths[here] = if level <= ground[here] {
+            -(ground[here] - level)
+        } else {
+            let deep: f64 = beside.iter().map(|&there| depths[there]).sum();
+            -deep / beside.len() as f64
+        };
+    }
     let shores = shore_distances(&depths, columns, spacing, SHORE_REACH, SHORE_BACK);
-    let mut bytes = Vec::with_capacity(heights.len() * 8);
-    for row in 0..rows {
-        for column in 0..columns {
-            let here = at(column, row);
-            for value in [
-                surface[here],
+    (0..ground.len())
+        .map(|here| {
+            [
                 fall_texel(falls[here].x),
                 fall_texel(falls[here].y),
                 shore_texel(shores[here]),
-            ] {
-                bytes.extend(value.to_le_bytes());
-            }
-        }
-    }
-    bytes
+            ]
+        })
+        .collect()
+}
+
+/// The points round `here` on a lattice `columns` across and `rows` down.
+fn around(here: usize, columns: usize, rows: usize) -> impl Iterator<Item = usize> {
+    let (column, row) = ((here % columns) as isize, (here / columns) as isize);
+    (-1..=1)
+        .flat_map(move |down| (-1..=1).map(move |across| (column + across, row + down)))
+        .filter(move |&(column, row)| {
+            column >= 0 && row >= 0 && (column as usize) < columns && (row as usize) < rows
+        })
+        .map(move |(column, row)| row as usize * columns + column as usize)
+        .filter(move |&there| there != here)
 }
 
 /// Whether water stands over each point of the ground.
-fn wet<'a>(heights: &'a [u16], water: &'a [WaterLevel]) -> impl Iterator<Item = bool> + 'a {
+fn wet<'a>(
+    heights: &'a [GroundHeight],
+    water: &'a [WaterLevel],
+) -> impl Iterator<Item = bool> + 'a {
     heights
         .iter()
         .zip(water)
-        .map(|(ground, surface)| surface.level() > *ground)
+        .map(|(ground, surface)| surface.millimeters() > ground.millimeters())
 }
 
-/// How high the water stands at each point, in metres over the lowest of `range`, none on dry
-/// ground.
-fn standing(heights: &[u16], water: &[WaterLevel], range: HeightRange) -> Vec<Option<f32>> {
+/// How high the water stands at each point, in metres, none on dry ground.
+fn standing(heights: &[GroundHeight], water: &[WaterLevel]) -> Vec<Option<f64>> {
     wet(heights, water)
         .zip(water)
-        .map(|(wet, surface)| wet.then(|| f32::from(surface.level()) * range.step()))
+        .map(|(wet, surface)| wet.then(|| surface.height().map_or(0.0, |level| level.0)))
         .collect()
 }
 
@@ -805,7 +667,7 @@ fn fall_texel(fall: f32) -> u16 {
 
 /// How far a point lies from the nearest dry ground, as its texel holds it.
 fn shore_texel(distance: Meters) -> u16 {
-    ((distance.0 + SHORE_BACK.0) / (SHORE_REACH.0 + SHORE_BACK.0) * f32::from(u16::MAX)).round()
+    ((distance.0 + SHORE_BACK.0) / (SHORE_REACH.0 + SHORE_BACK.0) * f64::from(u16::MAX)).round()
         as u16
 }
 
@@ -829,57 +691,16 @@ fn paired(terrains: &[u8], waters: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-/// The overview values under `tile`, or all of them: from the first, and past the last, each way.
-fn overview_bounds<T: GroundValue>(grid: &GroundGrid<T>, tile: TileAt) -> ((u32, u32), (u32, u32)) {
-    let (first, columns, rows) = grid.overview_span(tile);
-    (first, (first.0 + columns, first.1 + rows))
-}
-
-/// The write of `texture`'s texels of `grid`'s overview under `tile` at one texel every `step`
-/// values each way.
-fn overview_write<T: GroundValue>(
-    texture: AtlasTexture,
-    grid: &GroundGrid<T>,
-    tile: TileAt,
-    step: u32,
-    bytes: fn(&[T]) -> Vec<u8>,
-) -> Option<AtlasWrite> {
-    let values = grid.overview_dims();
-    let (low, high) = overview_bounds(grid, tile);
-    let (first_column, columns) = sources(low.0, high.0, values.0, step);
-    let (first_row, rows) = sources(low.1, high.1, values.1, step);
-    if columns.is_empty() || rows.is_empty() {
-        return None;
-    }
-    Some(AtlasWrite::Texels {
-        texture,
-        origin: UVec3::new(first_column, first_row, 0),
-        size: UVec2::new(columns.len() as u32, rows.len() as u32),
-        bytes: bytes(&grid.overview_at(&columns, &rows)),
-    })
-}
-
 /// What the main world asks the GPU to write into the atlas, in order.
 enum AtlasWrite {
     /// The atlas's textures made anew for a ground of `layout`, blank.
     Lay(AtlasLayout),
-    /// `bytes` written into `texture` from `origin`, its layer in `z`, `size` texels across and
-    /// down.
-    Texels {
+    /// `bytes` written into `texture`'s layer `slot`, the whole of it.
+    Slot {
         texture: AtlasTexture,
-        origin: UVec3,
-        size: UVec2,
+        slot: u32,
         bytes: Vec<u8>,
     },
-}
-
-impl AtlasWrite {
-    fn bytes(&self) -> usize {
-        match self {
-            AtlasWrite::Lay(_) => 0,
-            AtlasWrite::Texels { bytes, .. } => bytes.len(),
-        }
-    }
 }
 
 /// Work on a worker, and what it came to once taken back.
@@ -932,29 +753,13 @@ fn keep_atlases(
             continue;
         };
         let wanted = &atlas.wanted;
-        while let Some(job) = laid.overview.front_mut() {
-            if !job.is_done(handoff) {
-                break;
-            }
-            let writes = job.take().unwrap_or_default();
-            laid.overview_sent |= writes.is_empty();
-            laid.overview_writes.extend(writes);
-            laid.overview.pop_front();
-        }
-        while let Some(write) = laid.overview_writes.front() {
-            if !budget.spend(write.bytes()) {
-                break;
-            }
-            atlas.writes.extend(laid.overview_writes.pop_front());
-            laid.overview_sent |= laid.overview_writes.is_empty();
-        }
         laid.loading.retain(|_, task| !task.is_finished());
         laid.residency.next_frame();
+        let size = laid.layout.size;
         for &tile in wanted.iter().take(laid.layout.slots as usize) {
-            let round = AtlasGround::round(tile, laid.layout.tiles);
             let mut loaded = true;
-            for near in round.into_iter().flatten() {
-                if laid.ground.is_loaded(near) {
+            for near in AtlasGround::round(tile, size).into_iter().flatten() {
+                if laid.ground.is_resident(near) {
                     continue;
                 }
                 loaded = false;
@@ -967,7 +772,7 @@ fn keep_atlases(
             if !loaded {
                 continue;
             }
-            let stamp = laid.ground.stamp(&round);
+            let stamp = laid.ground.stamp(tile, size);
             if laid.residency.is_current(tile, &stamp) {
                 continue;
             }
@@ -988,61 +793,84 @@ fn keep_atlases(
             if !job.is_done(handoff) || !budget.spend(SLOT_BYTES) {
                 continue;
             }
-            let Some([heights, paint, surface]) = job.take() else {
+            let Some(SlotBytes {
+                heights,
+                paint,
+                surface,
+                scale,
+            }) = job.take()
+            else {
                 continue;
             };
             laid.filling.remove(&tile);
             let Some(admitted) = laid.residency.admit(tile, stamp) else {
                 continue;
             };
+            if let Some(evicted) = admitted.evicted {
+                laid.scales.remove(&evicted);
+                laid.canopies.remove(&evicted);
+            }
+            if laid.scales.insert(tile, scale) != Some(scale) || !shown {
+                atlas.revision += 1;
+            }
             let slot = admitted.slot;
             for (texture, bytes) in [
                 (AtlasTexture::Heights, heights),
                 (AtlasTexture::Paint, paint),
                 (AtlasTexture::Surface, surface),
             ] {
-                atlas.writes.push(AtlasWrite::Texels {
+                atlas.writes.push(AtlasWrite::Slot {
                     texture,
-                    origin: UVec3::new(0, 0, slot),
-                    size: UVec2::splat(SLOT_SIDE),
+                    slot,
                     bytes,
-                });
-            }
-            for (at, value) in admitted
-                .evicted
-                .map(|evicted| (evicted, 0))
-                .into_iter()
-                .chain([(tile, slot + 1)])
-            {
-                atlas.writes.push(AtlasWrite::Texels {
-                    texture: AtlasTexture::Table,
-                    origin: UVec3::new(at.column, at.row, 0),
-                    size: UVec2::ONE,
-                    bytes: value.to_le_bytes().to_vec(),
                 });
             }
         }
         laid.filling.retain(|tile, _| wanted.contains(tile));
-    }
-}
-
-impl AtlasGround {
-    /// Reads the tile at `tile` of each map, and finds which terrains and waters it names while
-    /// off the frame, so the frame that lays sheets over the tile finds them ready.
-    fn load(&self, tile: TileAt) {
-        for problem in [
-            self.heights.load(tile).err(),
-            self.paint.load(tile).err(),
-            self.water.load(tile).err(),
-            self.waters.load(tile).err(),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            warn!("ground tile {} doesn't load: {problem}", tile.key());
+        let (canopy, revision) = (atlas.canopy.clone(), atlas.canopy_revision);
+        for &tile in wanted.iter().take(laid.layout.slots as usize) {
+            let Some(slot) = laid.residency.slot(tile) else {
+                continue;
+            };
+            if laid.canopies.get(&tile) == Some(&revision)
+                || !laid.covering.contains_key(&tile) && laid.covering.len() >= FILLS_AT_ONCE
+            {
+                continue;
+            }
+            let cover = || {
+                let canopy = canopy.clone();
+                Job::spawn(move || {
+                    canopy.map_or_else(CanopyBytes::bare, |canopy| canopy.over(tile))
+                })
+            };
+            let (covered_for, job) = laid
+                .covering
+                .entry(tile)
+                .or_insert_with(|| (revision, cover()));
+            if *covered_for != revision {
+                *covered_for = revision;
+                *job = cover();
+            }
+            if !job.is_done(handoff) || !budget.spend(CANOPY_BYTES) {
+                continue;
+            }
+            let Some(CanopyBytes { colors, extents }) = job.take() else {
+                continue;
+            };
+            laid.covering.remove(&tile);
+            laid.canopies.insert(tile, revision);
+            for (texture, bytes) in [
+                (AtlasTexture::Canopy, colors),
+                (AtlasTexture::CanopyExtent, extents),
+            ] {
+                atlas.writes.push(AtlasWrite::Slot {
+                    texture,
+                    slot,
+                    bytes,
+                });
+            }
         }
-        self.paint.names_on(tile);
-        self.waters.names_on(tile);
+        laid.covering.retain(|tile, _| wanted.contains(tile));
     }
 }
 
@@ -1074,16 +902,15 @@ fn write_atlas(
         for write in writes.0.drain(..) {
             match write {
                 AtlasWrite::Lay(layout) => laid = Some(GpuTerrainAtlas::new(&device, layout)),
-                AtlasWrite::Texels {
+                AtlasWrite::Slot {
                     texture,
-                    origin,
-                    size,
+                    slot,
                     bytes,
                 } => {
                     let Some(atlas) = laid.as_ref().or(held) else {
                         continue;
                     };
-                    atlas.write(&queue, texture, origin, size, &bytes);
+                    atlas.write(&queue, texture, slot, &bytes);
                     uploaded.0 += bytes.len() as u64;
                 }
             }
@@ -1095,36 +922,28 @@ fn write_atlas(
 }
 
 impl GpuTerrainAtlas {
-    /// Writes `bytes` into `texture` from `origin`, its layer in `z`, `size` texels across and
-    /// down.
-    fn write(
-        &self,
-        queue: &RenderQueue,
-        texture: AtlasTexture,
-        origin: UVec3,
-        size: UVec2,
-        bytes: &[u8],
-    ) {
+    /// Writes `bytes` into `texture`'s layer `slot`, the whole of it.
+    fn write(&self, queue: &RenderQueue, texture: AtlasTexture, slot: u32, bytes: &[u8]) {
         queue.write_texture(
             TexelCopyTextureInfo {
                 texture: self.texture(texture),
                 mip_level: 0,
                 origin: Origin3d {
-                    x: origin.x,
-                    y: origin.y,
-                    z: origin.z,
+                    x: 0,
+                    y: 0,
+                    z: slot,
                 },
                 aspect: TextureAspect::All,
             },
             bytes,
             TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(size.x * texture.texel_bytes()),
-                rows_per_image: Some(size.y),
+                bytes_per_row: Some(texture.side() * texture.texel_bytes()),
+                rows_per_image: Some(texture.side()),
             },
             Extent3d {
-                width: size.x,
-                height: size.y,
+                width: texture.side(),
+                height: texture.side(),
                 depth_or_array_layers: 1,
             },
         );
@@ -1135,22 +954,17 @@ impl GpuTerrainAtlas {
             AtlasTexture::Heights,
             AtlasTexture::Paint,
             AtlasTexture::Surface,
-            AtlasTexture::OverviewHeights,
-            AtlasTexture::OverviewPaint,
-            AtlasTexture::OverviewSurface,
-            AtlasTexture::OverviewCanopy,
-            AtlasTexture::OverviewCanopyExtent,
-            AtlasTexture::Table,
+            AtlasTexture::Canopy,
+            AtlasTexture::CanopyExtent,
         ]
         .into_iter()
         .map(|which| {
-            let (width, height, layers) = which.extent(layout);
             let texture = device.create_texture(&TextureDescriptor {
                 label: Some("terrain atlas"),
                 size: Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: layers,
+                    width: which.side(),
+                    height: which.side(),
+                    depth_or_array_layers: layout.slots.max(2),
                 },
                 mip_level_count: 1,
                 sample_count: 1,
@@ -1160,11 +974,7 @@ impl GpuTerrainAtlas {
                 view_formats: &[],
             });
             let view = texture.create_view(&TextureViewDescriptor {
-                dimension: Some(if layers > 1 {
-                    TextureViewDimension::D2Array
-                } else {
-                    TextureViewDimension::D2
-                }),
+                dimension: Some(TextureViewDimension::D2Array),
                 ..default()
             });
             (which, texture, view)
@@ -1177,65 +987,27 @@ impl GpuTerrainAtlas {
 impl AtlasTexture {
     fn format(self) -> TextureFormat {
         match self {
-            AtlasTexture::Paint | AtlasTexture::OverviewPaint => TextureFormat::Rg8Uint,
-            AtlasTexture::Surface | AtlasTexture::OverviewSurface => TextureFormat::Rgba16Uint,
-            AtlasTexture::OverviewCanopy => TextureFormat::Rgba8UnormSrgb,
-            AtlasTexture::OverviewCanopyExtent => TextureFormat::R16Unorm,
-            AtlasTexture::Table => TextureFormat::R32Uint,
-            _ => TextureFormat::R16Uint,
+            AtlasTexture::Heights => TextureFormat::R16Uint,
+            AtlasTexture::Paint => TextureFormat::Rg8Uint,
+            AtlasTexture::Surface => TextureFormat::Rgba16Uint,
+            AtlasTexture::Canopy => TextureFormat::Rgba8UnormSrgb,
+            AtlasTexture::CanopyExtent => TextureFormat::R16Unorm,
         }
     }
 
     fn texel_bytes(self) -> u32 {
-        match self.format() {
-            TextureFormat::R32Uint | TextureFormat::Rgba8UnormSrgb => 4,
-            TextureFormat::Rgba16Uint => 8,
-            _ => 2,
-        }
-    }
-
-    /// The texels across and down and the layers of the texture over a ground of `layout`.
-    fn extent(self, layout: AtlasLayout) -> (u32, u32, u32) {
         match self {
-            AtlasTexture::Heights | AtlasTexture::Paint | AtlasTexture::Surface => {
-                (SLOT_SIDE, SLOT_SIDE, layout.slots)
-            }
-            AtlasTexture::OverviewHeights | AtlasTexture::OverviewSurface => {
-                (layout.heights_overview.0, layout.heights_overview.1, 1)
-            }
-            AtlasTexture::OverviewPaint => (layout.paint_overview.0, layout.paint_overview.1, 1),
-            AtlasTexture::OverviewCanopy | AtlasTexture::OverviewCanopyExtent => {
-                (layout.canopy.0, layout.canopy.1, CANOPY_BANDS.len() as u32)
-            }
-            AtlasTexture::Table => (layout.tiles.0, layout.tiles.1, 1),
+            AtlasTexture::Surface => 8,
+            AtlasTexture::Canopy => 4,
+            AtlasTexture::Heights | AtlasTexture::Paint | AtlasTexture::CanopyExtent => 2,
         }
     }
-}
 
-/// The texels a texture keeps of `values` overview values at one texel every `step`: the first
-/// and the last value always.
-fn texels(values: u32, step: u32) -> u32 {
-    values.saturating_sub(1).div_ceil(step) + 1
-}
-
-/// The first texel of those whose overview values lie from `low` up to `high` along one way of
-/// `values` at `step`, and the overview value each is read from.
-fn sources(low: u32, high: u32, values: u32, step: u32) -> (u32, Vec<u32>) {
-    let count = texels(values, step);
-    let first = low.div_ceil(step).min(count);
-    let past = if high >= values {
-        count
-    } else {
-        (high.saturating_sub(1) / step + 1).min(count)
-    };
-    let source = |texel: u32| (texel * step).min(values.saturating_sub(1));
-    (first, (first..past.max(first)).map(source).collect())
-}
-
-/// The bytes of `values`' levels, as the GPU reads 16-bit texels.
-fn levels<T: Level>(values: &[T]) -> Vec<u8> {
-    values
-        .iter()
-        .flat_map(|value| value.level().to_le_bytes())
-        .collect()
+    /// The texels along a layer's side.
+    fn side(self) -> u32 {
+        match self {
+            AtlasTexture::Heights | AtlasTexture::Paint | AtlasTexture::Surface => SLOT_SIDE,
+            AtlasTexture::Canopy | AtlasTexture::CanopyExtent => CANOPY_TEXELS,
+        }
+    }
 }

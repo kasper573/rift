@@ -983,7 +983,7 @@ const REST_FRAMES: u32 = 12;
 const STAGE_RETRY: Duration = Duration::from_millis(500);
 /// Metres off the player, nearest first, where open ground is looked for when a window covers
 /// them.
-const OPEN_GROUND_OFFSETS: [(f32, f32); 13] = [
+const OPEN_GROUND_OFFSETS: [(f64, f64); 13] = [
     (0.0, 0.0),
     (2.0, 0.0),
     (-2.0, 0.0),

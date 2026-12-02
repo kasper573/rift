@@ -402,7 +402,7 @@ fn draw_mesh(world: &mut World, cx: &Cx, mesh: &MeshLayer, local: Seconds, life:
                 let across = part.size.x.max(part.size.z);
                 scale *= Vec3::new(across, part.size.y, across);
                 let floor = part.center - Vec3::Y * part.size.y / 2.0;
-                let offset = Vec3::from_array(mesh.place.offset.map(|metres| metres.0));
+                let offset = Vec3::from_array(mesh.place.offset.map(|metres| metres.0 as f32));
                 (floor + placed.1 * (offset * scale), placed.1)
             }
             _ => placed,
@@ -444,7 +444,7 @@ fn draw_mesh(world: &mut World, cx: &Cx, mesh: &MeshLayer, local: Seconds, life:
         if built(world, cx) != Some(Built::Bolt(tick)) {
             let path = cx.scene.path.clone();
             let bolt_seed = (seed.to_bits() as u64) << 20 | (tick as u64 & 0xfffff);
-            let tubes = shapes::bolts(&path, radius.0, jitter.0, branches, bolt_seed);
+            let tubes = shapes::bolts(&path, radius.0 as f32, jitter.0 as f32, branches, bolt_seed);
             reshape(world, cx, tubes, material, Built::Bolt(tick));
         } else {
             paint(world, cx, material);
@@ -462,8 +462,8 @@ fn draw_mesh(world: &mut World, cx: &Cx, mesh: &MeshLayer, local: Seconds, life:
                 Some(Shape::Cone { angle, length }),
             ) => Some(shapes::band(
                 angle.0,
-                inner.0 * length.0,
-                outer.0 * length.0,
+                (inner.0 * length.0) as f32,
+                (outer.0 * length.0) as f32,
             )),
             (shape, _, _) => shapes::build(shape),
         };
@@ -521,9 +521,9 @@ fn moved(
     let spun = spun(motion, age);
     let mut place = place.clone();
     if let Some(drift) = &motion.drift {
-        let drifted = drift.at(life, |offset| offset.map(|metres| metres.0));
+        let drifted = drift.at(life, |offset| offset.map(|metres| metres.0 as f32));
         for (offset, by) in place.offset.iter_mut().zip(drifted) {
-            offset.0 += by;
+            offset.0 += f64::from(by);
         }
     }
     if let Some(swing) = &motion.swing {
@@ -599,7 +599,7 @@ fn coat_frame(
         mask,
     } = placing.part()?;
     let mut frame = cx.frame((center, rotation), size, seed, life, local);
-    frame.extra.x = inflate.0;
+    frame.extra.x = inflate.0 as f32;
     frame.extra.y = ON_SURFACE;
     frame.mask = mask;
     Some(frame)
@@ -706,8 +706,8 @@ fn draw_ground(
     let (at, _) = cx.placing(world).place(&place, life, Quat::IDENTITY);
     let turn = cx.scene.heading;
     let size = match (ground.fit, &cx.scene.area) {
-        (true, Some(area)) => Vec2::new(area.across, area.along) * ground.size.0,
-        _ => Vec2::splat(ground.size.0),
+        (true, Some(area)) => Vec2::new(area.across, area.along) * ground.size.0 as f32,
+        _ => Vec2::splat(ground.size.0 as f32),
     };
     let at = match (ground.fit, &cx.scene.area) {
         (true, Some(area)) => area.middle,
@@ -885,7 +885,7 @@ fn laid_over(
 fn shaking(world: &World, cx: &Cx, layer: &ShakeLayer, local: Seconds, life: f32) -> Vec3 {
     let at = cx.placing(world).anchor(super::super::VfxAnchor::Feet);
     let near = world.get_resource::<CameraRig>().map_or(0.0, |rig| {
-        1.0 - (rig.target().distance(at) / layer.reach.0).min(1.0)
+        1.0 - (rig.target().distance(at) / layer.reach.0 as f32).min(1.0)
     });
     let fall = (1.0 - life) * (1.0 - life);
     let t = local.0;
@@ -893,7 +893,7 @@ fn shaking(world: &World, cx: &Cx, layer: &ShakeLayer, local: Seconds, life: f32
         (t * 61.0 + 1.0).sin() + 0.5 * (t * 97.0).sin(),
         (t * 53.0 + 2.0).sin() * 0.6,
         (t * 71.0 + 3.0).sin() + 0.5 * (t * 89.0 + 1.0).sin(),
-    ) * layer.strength.0
+    ) * layer.strength.0 as f32
         * fall
         * near
 }
@@ -1002,9 +1002,11 @@ fn set_emitter(
     if let (Some(area), ParticleSource::Area | ParticleSource::Part) = (&cx.scene.area, layer.from)
     {
         let measures = match area.shape {
-            Shape::Circle { radius } => Vec4::new(radius.0, 0.0, 0.0, 0.0),
+            Shape::Circle { radius } => Vec4::new(radius.0 as f32, 0.0, 0.0, 0.0),
             Shape::Rect { .. } | Shape::Line { .. } => Vec4::new(area.across, area.along, 0.0, 0.0),
-            Shape::Cone { angle, length } => Vec4::new(angle.radians().0 / 2.0, length.0, 0.0, 0.0),
+            Shape::Cone { angle, length } => {
+                Vec4::new(angle.radians().0 / 2.0, length.0 as f32, 0.0, 0.0)
+            }
         };
         values.push((particles::AREA.to_owned(), measures.into()));
         values.push((particles::RIGHT.to_owned(), (area.turn * Vec3::X).into()));
@@ -1198,7 +1200,7 @@ fn sample_surface(placing: &Placing, world: &World) -> Option<Surface> {
                     let r = (1.0 - y * y).sqrt();
                     let a = k as f32 * golden;
                     let out = Vec3::new(a.cos() * r, y, a.sin() * r);
-                    (part.center + out * radius.0 * 0.55, out)
+                    (part.center + out * radius.0 as f32 * 0.55, out)
                 })
                 .collect()
         }

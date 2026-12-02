@@ -154,12 +154,12 @@ impl PropDef {
         let model_width = bounds.map_or(0.0, |bounds| {
             [bounds.min.x, bounds.max.x, bounds.min.z, bounds.max.z]
                 .into_iter()
-                .map(f32::abs)
-                .fold(0.0, f32::max)
+                .map(|axis| f64::from(axis).abs())
+                .fold(0.0, f64::max)
         });
         Capsule {
             radius: self.footprint.reach().unwrap_or(Meters(model_width)),
-            height: Meters(bounds.map_or(0.0, |bounds| bounds.max.y)),
+            height: Meters(bounds.map_or(0.0, |bounds| f64::from(bounds.max.y))),
         }
     }
 }
@@ -284,7 +284,7 @@ impl Footprint {
     /// Whether `point` lies on the footprint of a prop standing at `at`, turned by `yaw` and
     /// `scale` times its size.
     pub fn covers(&self, at: Pos<Meters>, yaw: Degrees, scale: f32, point: Pos<Meters>) -> bool {
-        let local = Degrees(-yaw.0).rotate(point - at) / scale.max(f32::EPSILON);
+        let local = Degrees(-yaw.0).rotate(point - at) / f64::from(scale).max(f64::EPSILON);
         match self {
             Footprint::None => false,
             Footprint::Circle { radius } => local.length() <= radius.0,
@@ -300,13 +300,13 @@ impl Footprint {
     /// The corners of each part of the footprint as placed, going round it; none for a prop taking
     /// no ground.
     pub fn outlines(&self, at: Pos<Meters>, yaw: Degrees, scale: f32) -> Vec<Vec<Pos<Meters>>> {
-        let place = |local: Pos<Meters>| at + yaw.rotate(local.to_vector() * scale);
+        let place = |local: Pos<Meters>| at + yaw.rotate(local.to_vector() * f64::from(scale));
         match self {
             Footprint::None => Vec::new(),
             Footprint::Circle { radius } => vec![
                 (0..24)
                     .map(|step| {
-                        let angle = std::f32::consts::TAU * step as f32 / 24.0;
+                        let angle = std::f64::consts::TAU * f64::from(step) / 24.0;
                         place(Pos::new(angle.cos() * radius.0, angle.sin() * radius.0))
                     })
                     .collect(),
@@ -333,7 +333,7 @@ impl Footprint {
             .into_iter()
             .flatten()
             .map(|corner| corner.to_vector().length())
-            .reduce(f32::max)
+            .reduce(f64::max)
             .map(Meters)
     }
 
@@ -469,7 +469,9 @@ impl Scatter {
     }
 
     pub fn count(&self) -> u32 {
-        (self.region.area() * self.per_square_meter).ceil().max(0.0) as u32
+        (self.region.area() * f64::from(self.per_square_meter))
+            .ceil()
+            .max(0.0) as u32
     }
 
     /// The props the scatter strews, the same for the same seed on every machine, but for those
@@ -483,8 +485,8 @@ impl Scatter {
             let prop = *rng.choose(&self.props)?;
             let at = self.region.origin
                 + Offset::new(
-                    rng.rand_float() * self.region.size.width,
-                    rng.rand_float() * self.region.size.height,
+                    f64::from(rng.rand_float()) * self.region.size.width,
+                    f64::from(rng.rand_float()) * self.region.size.height,
                 );
             let yaw = Degrees(rng.rand_float() * 360.0);
             let scale = self.scale.min + rng.rand_float() * (self.scale.max - self.scale.min);
@@ -674,14 +676,14 @@ fn check_mesh(info: &GltfInfo, weight: Option<FileSize>, cx: &mut RowCheck) {
     cx.range("", info.materials.len(), 0, MAX_PROP_MATERIALS, "materials");
 }
 
-fn area_of(points: &[Pos<Meters>]) -> f32 {
+fn area_of(points: &[Pos<Meters>]) -> f64 {
     let count = points.len();
     (0..count)
         .map(|index| {
             let (a, b) = (points[index], points[(index + 1) % count]);
             a.x * b.y - b.x * a.y
         })
-        .sum::<f32>()
+        .sum::<f64>()
         .abs()
         / 2.0
 }

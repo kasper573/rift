@@ -349,7 +349,7 @@ fn landing(content: &Content, area: AreaId) -> Pos<Meters> {
 /// The players whose characters stand in this world and whom `caller` sees, the nearest first.
 fn players_here(world: &World, caller: Entity) -> Vec<InputOption> {
     let from = position(world, caller);
-    let mut near: Vec<(f32, InputOption)> = world
+    let mut near: Vec<(f64, InputOption)> = world
         .resource::<Players>()
         .0
         .values()
@@ -358,8 +358,8 @@ fn players_here(world: &World, caller: Entity) -> Vec<InputOption> {
             let name = world.get::<ActorName>(character)?.name.clone();
             let away = from
                 .zip(position(world, character))
-                .map_or(f32::MAX, |(from, at)| from.distance(at).0);
-            let detail = if away == f32::MAX {
+                .map_or(f64::MAX, |(from, at)| from.distance(at).0);
+            let detail = if away == f64::MAX {
                 String::new()
             } else {
                 messages::of(world.resource::<Content>())

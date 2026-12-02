@@ -610,7 +610,7 @@ fn begin(world: &mut World, flow: FlowKey, subject: Entity) -> bool {
         .entries(flow.owner, EventKind::of::<Interacted>())
         .filter_map(|event| event.downcast_ref::<Interacted>())
         .map(|event| event.reach.0)
-        .reduce(f32::max)
+        .reduce(f64::max)
         .map_or_else(|| visibility::sight(world), Meters);
     let tether = with.and_then(|to| Tether::around(world, subject, to, reach));
     reach::forget(world, subject);

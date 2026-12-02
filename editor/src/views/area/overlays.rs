@@ -260,7 +260,7 @@ impl Footing {
                         let pieces = (from.distance(to).0 / BENT_STEP.0)
                             .ceil()
                             .clamp(1.0, MOST_PIECES) as usize;
-                        (0..pieces).map(move |piece| from.lerp(to, piece as f32 / pieces as f32))
+                        (0..pieces).map(move |piece| from.lerp(to, piece as f64 / pieces as f64))
                     })
                     .map(|at| world_point(at, area.heights.height_at(at)))
                     .collect();
@@ -279,7 +279,7 @@ impl Footing {
 /// How long the pieces of a module's outline are at most, and how many a side takes at most: the
 /// outline bends with the terrain as far as a view shows the bends.
 const BENT_STEP: Meters = Meters(4.0);
-const MOST_PIECES: f32 = 32.0;
+const MOST_PIECES: f64 = 32.0;
 
 /// A set of outlines the viewport draws in its picture, numbered so it lays them again only when
 /// they change: around what stands of the modules at `standing`, wherever the picture shows it, in

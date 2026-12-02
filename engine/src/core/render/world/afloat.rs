@@ -119,7 +119,7 @@ pub(super) fn lid_the_floating(
         .iter()
         .filter(|(body, _)| Opacity::inherited(*body, &opacities, &holders) >= 1.0)
         .flat_map(|(body, afloat)| {
-            let level = MeshTag::new(afloat.level.0.to_bits());
+            let level = MeshTag::new((afloat.level.0 as f32).to_bits());
             std::iter::once(body)
                 .chain(children.iter_descendants(body))
                 .map(move |part| (part, level.clone()))

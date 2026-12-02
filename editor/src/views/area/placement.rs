@@ -545,8 +545,8 @@ pub(crate) fn move_parts_in_place(
     frame: &AreaFrame,
     place: &AreaPlacement,
     parts: &[String],
-    dx: f32,
-    dy: f32,
+    dx: f64,
+    dy: f64,
 ) {
     let local = Degrees(-place.yaw.0).rotate(engine::core::math::Offset::new(dx, dy));
     let (bx, by) = (local.x, local.y);

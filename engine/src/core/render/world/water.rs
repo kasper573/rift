@@ -123,7 +123,7 @@ impl WaterLook {
     /// others are taken faster the less the depths hold of them.
     pub fn fading(&self) -> Vec3 {
         let depths = Vec3::new(self.depths.red, self.depths.green, self.depths.blue);
-        let slowest = SIGHT_LENGTHS / (2.0 * self.clarity.0.max(f32::EPSILON));
+        let slowest = SIGHT_LENGTHS / (2.0 * (self.clarity.0 as f32).max(f32::EPSILON));
         let strongest = depths.max_element().max(f32::EPSILON);
         let kept = (depths / strongest).max(Vec3::splat(LEAST_KEPT));
         Vec3::splat(slowest) / Vec3::new(kept.x.sqrt(), kept.y.sqrt(), kept.z.sqrt())
@@ -134,7 +134,7 @@ impl WaterLook {
 /// clear, colourless water where there is none.
 pub fn looks_image(waters: &[WaterLook]) -> Image {
     let none = [WaterLook {
-        clarity: Meters(f32::MAX),
+        clarity: Meters(f64::from(f32::MAX)),
         depths: LinearRgba::WHITE,
         murk: 0.0,
     }];

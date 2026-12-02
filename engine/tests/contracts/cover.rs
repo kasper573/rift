@@ -2,7 +2,7 @@ use bevy::prelude::*;
 use engine::core::ground::{
     GroundSize, Heightfield, SAMPLES_PER_METER, WaterFalls, shore_distances,
 };
-use engine::core::math::Pos;
+use engine::core::render::camera::ground_pos;
 use engine::core::render::world::cover::{Patch, Place, Spread, strew_places};
 use engine::core::render::world::lod::GRAIN_PIXELS;
 use engine::core::render::world::water::{SHORE_BACK, SHORE_REACH};
@@ -19,14 +19,14 @@ const EVENLY: std::ops::Range<f32> = 0.6..1.4;
 const ACROSS: f32 = 0.2;
 /// How many times as long as the straight way a way stepped from point to point, straight on
 /// and cornerwise, is at its longest.
-const STEPPED: f32 = 1.083;
+const STEPPED: f64 = 1.083;
 const DARK: LinearRgba = LinearRgba::rgb(0.1, 0.4, 0.1);
 const LIGHT: LinearRgba = LinearRgba::rgb(0.4, 0.8, 0.3);
 
 /// Ground rising a metre every four metres eastward.
 fn slope() -> Heightfield {
     Heightfield::from_fn(SIZE, HEIGHTS, |column, _| {
-        Meters(column as f32 / SAMPLES_PER_METER as f32 / 4.0)
+        Meters(column as f64 / SAMPLES_PER_METER as f64 / 4.0)
     })
 }
 
@@ -43,11 +43,11 @@ fn patch<'a>(heights: &'a Heightfield, share: &'a dyn Fn(u32, u32) -> f32) -> Pa
 
 #[test]
 fn a_river_whose_level_drops_in_steps_runs_evenly_downstream_round_its_bends() {
-    let spacing = Meters(1.0 / SAMPLES_PER_METER as f32);
+    let spacing = Meters(1.0 / SAMPLES_PER_METER as f64);
     let side = 200;
     // A channel five metres wide that runs east and then turns south, dropping eight
     // millimetres every ten metres of its way.
-    let river: Vec<Option<f32>> = (0..side * side)
+    let river: Vec<Option<f64>> = (0..side * side)
         .map(|at| {
             let (column, row) = (at % side, at / side);
             let along = if (40..50).contains(&row) && column < 160 {
@@ -57,7 +57,7 @@ fn a_river_whose_level_drops_in_steps_runs_evenly_downstream_round_its_bends() {
             } else {
                 return None;
             };
-            Some(1.0 - 0.008 * (along / 20) as f32)
+            Some(1.0 - 0.008 * (along / 20) as f64)
         })
         .collect();
     let falls = WaterFalls::read(&river, side, spacing);
@@ -75,7 +75,7 @@ fn a_river_whose_level_drops_in_steps_runs_evenly_downstream_round_its_bends() {
     }
     assert_eq!(falls.at(20, 100), Vec2::ZERO, "dry ground far from it");
 
-    let pond: Vec<Option<f32>> = (0..side * side)
+    let pond: Vec<Option<f64>> = (0..side * side)
         .map(|at| (at % side > 30).then_some(1.0))
         .collect();
     let still = WaterFalls::read(&pond, side, spacing);
@@ -87,11 +87,11 @@ fn a_river_whose_level_drops_in_steps_runs_evenly_downstream_round_its_bends() {
 
 #[test]
 fn water_tells_how_far_it_lies_from_the_waterline_where_the_ground_comes_through_it() {
-    let spacing = Meters(1.0 / SAMPLES_PER_METER as f32);
+    let spacing = Meters(1.0 / SAMPLES_PER_METER as f64);
     let (columns, rows) = (80, 4);
     // A bank three times as steep under the water as over it: the waterline lies three
     // quarters of the way from the last wet point to the first dry one.
-    let lake: Vec<f32> = (0..columns * rows)
+    let lake: Vec<f64> = (0..columns * rows)
         .map(|at| if at % columns < 60 { 0.3 } else { -0.1 })
         .collect();
     for (at, distance) in shore_distances(&lake, columns, spacing, SHORE_REACH, SHORE_BACK)
@@ -99,7 +99,7 @@ fn water_tells_how_far_it_lies_from_the_waterline_where_the_ground_comes_through
         .enumerate()
     {
         let column = at % columns;
-        let out = ((59.75 - column as f32) * spacing.0).clamp(-SHORE_BACK.0, SHORE_REACH.0);
+        let out = ((59.75 - column as f64) * spacing.0).clamp(-SHORE_BACK.0, SHORE_REACH.0);
         assert!(
             (distance.0 - out).abs() < 1e-4,
             "column {column} lies {out} m out, not {}",
@@ -107,7 +107,7 @@ fn water_tells_how_far_it_lies_from_the_waterline_where_the_ground_comes_through
         );
     }
     let side = 41;
-    let rock: Vec<f32> = (0..side * side)
+    let rock: Vec<f64> = (0..side * side)
         .map(|at| if at == side * side / 2 { -0.5 } else { 0.5 })
         .collect();
     for (at, distance) in shore_distances(&rock, side, spacing, SHORE_REACH, SHORE_BACK)
@@ -115,10 +115,10 @@ fn water_tells_how_far_it_lies_from_the_waterline_where_the_ground_comes_through
         .enumerate()
         .filter(|(at, _)| *at != side * side / 2)
     {
-        let (x, y) = ((at % side) as f32 - 20.0, (at / side) as f32 - 20.0);
+        let (x, y) = ((at % side) as f64 - 20.0, (at / side) as f64 - 20.0);
         let straight = x.hypot(y) * spacing.0;
         let (nearest, farthest) = (
-            straight - spacing.0 * std::f32::consts::FRAC_1_SQRT_2,
+            straight - spacing.0 * std::f64::consts::FRAC_1_SQRT_2,
             (straight - spacing.0 * 0.5) * STEPPED,
         );
         assert!(
@@ -154,7 +154,7 @@ fn strewn_copies_of_a_prop_stand_on_the_ground_where_the_paint_puts_them() {
     for place in &places {
         let root = place.at;
         assert!(
-            (root.y - heights.height_at(Pos::new(root.x, root.z)).0).abs() < 1e-4,
+            (f64::from(root.y) - heights.height_at(ground_pos(root)).0).abs() < 1e-4,
             "a copy at {root:?} stands on the ground"
         );
         assert_eq!(place.weight, 1.0);
@@ -183,7 +183,7 @@ fn strewn_copies_of_a_prop_stand_on_the_ground_where_the_paint_puts_them() {
         !painted.is_empty()
             && painted
                 .iter()
-                .all(|place| place.at.x < GROUND_ORIGIN.x + 8.0),
+                .all(|place| f64::from(place.at.x) < GROUND_ORIGIN.x + 8.0),
         "copies stand only where the paint puts them"
     );
 }

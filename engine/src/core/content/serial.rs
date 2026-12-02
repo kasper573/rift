@@ -26,10 +26,10 @@ impl TypeTag {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = SchemaMark::Rect.with(true))]
 pub struct RectRow {
-    x: f32,
-    y: f32,
-    w: f32,
-    h: f32,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
 }
 
 /// `value` as JSON holding each number as the files print it.
@@ -40,7 +40,7 @@ pub fn json_of<T: Serialize>(value: &T) -> serde_json::Result<serde_json::Value>
     serde_json::from_str(&serde_json::to_string(value)?)
 }
 
-pub fn rect<U, S: Serializer>(rect: &Rect<U>, serializer: S) -> Result<S::Ok, S::Error> {
+pub fn rect<S: Serializer>(rect: &Rect<Meters>, serializer: S) -> Result<S::Ok, S::Error> {
     RectRow {
         x: rect.origin.x,
         y: rect.origin.y,
@@ -50,13 +50,13 @@ pub fn rect<U, S: Serializer>(rect: &Rect<U>, serializer: S) -> Result<S::Ok, S:
     .serialize(serializer)
 }
 
-pub fn rect_from<'de, U, D: Deserializer<'de>>(deserializer: D) -> Result<Rect<U>, D::Error> {
+pub fn rect_from<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Rect<Meters>, D::Error> {
     let RectRow { x, y, w, h } = RectRow::deserialize(deserializer)?;
     Ok(Rect::new(Pos::new(x, y), Size::new(w, h)))
 }
 
-pub fn opt_rect<U, S: Serializer>(
-    rect: &Option<Rect<U>>,
+pub fn opt_rect<S: Serializer>(
+    rect: &Option<Rect<Meters>>,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     match rect {
@@ -65,9 +65,9 @@ pub fn opt_rect<U, S: Serializer>(
     }
 }
 
-pub fn opt_rect_from<'de, U, D: Deserializer<'de>>(
+pub fn opt_rect_from<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> Result<Option<Rect<U>>, D::Error> {
+) -> Result<Option<Rect<Meters>>, D::Error> {
     rect_from(deserializer).map(Some)
 }
 
@@ -75,20 +75,20 @@ pub fn opt_rect_from<'de, U, D: Deserializer<'de>>(
 #[serde(deny_unknown_fields)]
 #[schemars(transform = SchemaMark::Pos.with(true))]
 pub struct PosRow {
-    x: f32,
-    y: f32,
+    x: f64,
+    y: f64,
 }
 
-pub fn pos<U, S: Serializer>(pos: &Pos<U>, serializer: S) -> Result<S::Ok, S::Error> {
+pub fn pos<S: Serializer>(pos: &Pos<Meters>, serializer: S) -> Result<S::Ok, S::Error> {
     PosRow { x: pos.x, y: pos.y }.serialize(serializer)
 }
 
-pub fn pos_from<'de, U, D: Deserializer<'de>>(deserializer: D) -> Result<Pos<U>, D::Error> {
+pub fn pos_from<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Pos<Meters>, D::Error> {
     let PosRow { x, y } = PosRow::deserialize(deserializer)?;
     Ok(Pos::new(x, y))
 }
 
-pub fn parts<U, S: Serializer>(parts: &[Vec<Pos<U>>], serializer: S) -> Result<S::Ok, S::Error> {
+pub fn parts<S: Serializer>(parts: &[Vec<Pos<Meters>>], serializer: S) -> Result<S::Ok, S::Error> {
     let rows: Vec<Vec<PosRow>> = parts
         .iter()
         .map(|part| {
@@ -103,9 +103,9 @@ pub fn parts<U, S: Serializer>(parts: &[Vec<Pos<U>>], serializer: S) -> Result<S
     rows.serialize(serializer)
 }
 
-pub fn parts_from<'de, U, D: Deserializer<'de>>(
+pub fn parts_from<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> Result<Vec<Vec<Pos<U>>>, D::Error> {
+) -> Result<Vec<Vec<Pos<Meters>>>, D::Error> {
     let rows = Vec::<Vec<PosRow>>::deserialize(deserializer)?;
     Ok(rows
         .into_iter()

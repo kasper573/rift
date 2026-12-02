@@ -27,7 +27,7 @@ use crate::server::Server;
 
 /// Where the village's lake begins: dry ground west of it, a metre of water east, over a bed
 /// nobody walks from a metre in.
-const SHORE: f32 = 14.0;
+const SHORE: f64 = 14.0;
 const BEACH: Pos<Meters> = Pos::new(10.0, 6.0);
 const ROCK: Pos<Meters> = Pos::new(3.0, 3.0);
 const OFFSHORE: Pos<Meters> = Pos::new(15.5, 6.0);
@@ -799,7 +799,7 @@ fn game() -> Game {
         HEIGHTS,
         |column, row| {
             let deep = if row < 4 { 0.2 } else { 1.0 };
-            Meters(if column as f32 >= SHORE * 2.0 {
+            Meters(if column as f64 >= SHORE * 2.0 {
                 deep
             } else {
                 0.0

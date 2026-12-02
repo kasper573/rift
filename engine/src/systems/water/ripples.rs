@@ -67,7 +67,7 @@ pub const RIPPLE_CELL: Meters = Meters(0.08);
 /// The fastest a ripple may travel: faster, a wave would cross more of a cell in a step than
 /// the field can carry it.
 pub const FASTEST_RIPPLE: MetersPerSec = MetersPerSec(Meters(
-    RIPPLE_CELL.0 / STEP * std::f32::consts::FRAC_1_SQRT_2,
+    RIPPLE_CELL.0 / STEP as f64 * std::f64::consts::FRAC_1_SQRT_2,
 ));
 
 /// Keeps the field of the water's ripples, and the picture of it the waters' shaders read.
@@ -184,13 +184,13 @@ impl Default for RippleField {
 impl RippleField {
     /// The ground point of its north-west corner.
     pub fn corner(&self) -> Vec2 {
-        self.corner.as_vec2() * RIPPLE_CELL.0
+        self.corner.as_vec2() * RIPPLE_CELL.0 as f32
     }
 
     /// How far the water stands over its level at the ground point `at`, under it where
     /// negative; nothing off the field.
     pub fn height_at(&self, at: Vec2) -> f32 {
-        let cell = (at / RIPPLE_CELL.0).floor().as_ivec2() - self.corner;
+        let cell = (at / RIPPLE_CELL.0 as f32).floor().as_ivec2() - self.corner;
         let side = RIPPLE_SIDE as i32;
         if cell.min_element() < 0 || cell.max_element() >= side {
             return 0.0;
@@ -200,7 +200,7 @@ impl RippleField {
 
     /// How churned the water is at the ground point `at`, from still at 0 to all froth at 1.
     pub fn froth_at(&self, at: Vec2) -> f32 {
-        let cell = (at / RIPPLE_CELL.0).floor().as_ivec2() - self.corner;
+        let cell = (at / RIPPLE_CELL.0 as f32).floor().as_ivec2() - self.corner;
         let side = RIPPLE_SIDE as i32;
         if cell.min_element() < 0 || cell.max_element() >= side {
             return 0.0;
@@ -211,8 +211,8 @@ impl RippleField {
     /// Keeps the field round `middle`, carrying its ripples along where it moves: it follows
     /// once the middle has strayed from its own, so it moves seldom.
     pub fn follow(&mut self, middle: Vec2) {
-        let wanted =
-            (middle / RIPPLE_CELL.0).floor().as_ivec2() - IVec2::splat(RIPPLE_SIDE as i32 / 2);
+        let wanted = (middle / RIPPLE_CELL.0 as f32).floor().as_ivec2()
+            - IVec2::splat(RIPPLE_SIDE as i32 / 2);
         let moved = wanted - self.corner;
         if moved.abs().max_element() <= STRAYS {
             return;
@@ -234,10 +234,10 @@ impl RippleField {
     /// Breaks the water at the ground point `at`, over a place `size` wide and `strength`
     /// strong: the water is pushed up there, and falls back as a ring.
     pub fn strike(&mut self, at: Vec2, size: Meters, strength: f32) {
-        let reach = (size.0 * 0.5).max(FINEST);
+        let reach = (size.0 as f32 * 0.5).max(FINEST);
         // A place too small for the field to hold is laid as wide as it can hold one, with as
         // much less water as it is smaller.
-        let pushed = strength * (size.0 * 0.5 / reach).powi(2);
+        let pushed = strength * (size.0 as f32 * 0.5 / reach).powi(2);
         self.raise(
             at - reach,
             at + reach,
@@ -286,7 +286,7 @@ impl RippleField {
         };
         // Flesh fills a cell over the width of its edge, so how much of one it filled tells
         // how fast it went.
-        let full = ripples.froths_at.0.0 * over.0 / EDGE;
+        let full = ripples.froths_at.0.0 as f32 * over.0 / EDGE;
         self.raise(
             from,
             to,
@@ -311,7 +311,9 @@ impl RippleField {
         self.owed += passed.0;
         let steps = ((self.owed / STEP) as usize).min(MOST_STEPS);
         self.owed = (self.owed - steps as f32 * STEP).min(STEP);
-        let spreads = (ripples.speed.0.0.min(FASTEST_RIPPLE.0.0) * STEP / RIPPLE_CELL.0).powi(2);
+        let spreads = (ripples.speed.0.0.min(FASTEST_RIPPLE.0.0) as f32 * STEP
+            / RIPPLE_CELL.0 as f32)
+            .powi(2);
         let keeps = (-SPENT_LENGTHS * STEP / lasts).exp();
         for _ in 0..steps {
             self.step(spreads, keeps);
@@ -349,7 +351,7 @@ impl RippleField {
         by: impl Fn(Vec2) -> f32,
         churns: impl Fn(f32) -> f32,
     ) {
-        let cell = RIPPLE_CELL.0;
+        let cell = RIPPLE_CELL.0 as f32;
         let first = ((from / cell).floor().as_ivec2() - self.corner).max(IVec2::ONE);
         let last = ((to / cell).floor().as_ivec2() - self.corner)
             .min(IVec2::splat(RIPPLE_SIDE as i32 - 2));
@@ -488,14 +490,14 @@ pub(crate) fn stir(
     let level_at = |point: Vec2| {
         let at = ground_pos(Vec3::new(point.x, 0.0, point.y));
         let surface = ground.water.surface_over(&ground.heights, at);
-        surface.map(|surface| surface.0)
+        surface.map(|surface| surface.0 as f32)
     };
     for (placed, spot) in &spots {
         if rng.rand_float() * spot.0.every.0 >= passed {
             continue;
         }
         let turn = rng.rand_float() * std::f32::consts::TAU;
-        let off = Vec2::from_angle(turn) * rng.rand_float().sqrt() * spot.0.scatter.0;
+        let off = Vec2::from_angle(turn) * rng.rand_float().sqrt() * spot.0.scatter.0 as f32;
         let at = placed.translation().xz() + off;
         if level_at(at).is_some() {
             field.strike(at, spot.0.size, spot.0.strength);
@@ -505,8 +507,8 @@ pub(crate) fn stir(
         .as_ref()
         .map_or(0.0, |climate| climate.wind.length());
     if let Some(drops) = climate.and_then(|climate| climate.ripples) {
-        let side = RIPPLE_SIDE as f32 * RIPPLE_CELL.0;
-        let patches = (side / drops.scatter.0).powi(2);
+        let side = RIPPLE_SIDE as f32 * RIPPLE_CELL.0 as f32;
+        let patches = (side / drops.scatter.0 as f32).powi(2);
         let struck = (patches * passed / drops.every.0 + rng.rand_float()).min(MOST_DROPS);
         for _ in 0..struck as usize {
             let at = field.corner() + Vec2::new(rng.rand_float(), rng.rand_float()) * side;
@@ -605,8 +607,8 @@ const STRAYS: i32 = RIPPLE_SIDE as i32 / 8;
 
 /// How wide the edge of flesh is laid in the surface, and the narrowest place a strike is laid
 /// over, from its middle: what the field's cells can hold without a ripple taking their shape.
-const EDGE: f32 = RIPPLE_CELL.0 * 1.5;
-const FINEST: f32 = RIPPLE_CELL.0 * 2.0;
+const EDGE: f32 = RIPPLE_CELL.0 as f32 * 1.5;
+const FINEST: f32 = RIPPLE_CELL.0 as f32 * 2.0;
 
 /// How much of the way a cell's motion is evened out with that of the cells round it in a step.
 const EVENS: f32 = 0.06;

@@ -275,8 +275,8 @@ impl CloudReading {
     /// How much of a light shining from `toward` reaches `at` through the field carried `drift`.
     fn lit(&self, at: Vec3, toward: Vec3, drift: Vec2) -> f32 {
         let rise = toward.y.max(LOWEST_LIGHT.to_radians().sin());
-        let over = at + toward * (self.look.height.0 - at.y) / rise;
-        let under = (Vec2::new(over.x, over.z) - drift) / CLOUD_TILE.0;
+        let over = at + toward * (self.look.height.0 as f32 - at.y) / rise;
+        let under = (Vec2::new(over.x, over.z) - drift) / CLOUD_TILE.0 as f32;
         let cloudy = self.cloudiness(under);
         let held = if cloudy > 0.0 {
             self.water(under) / cloudy
@@ -305,7 +305,7 @@ impl CloudReading {
             })
             .collect();
         let even = lit.iter().sum::<f32>() / lit.len() as f32;
-        let relaid = RELAID_AFTER.0 / (SHADOW_SPAN.0 / 2.0);
+        let relaid = (RELAID_AFTER.0 / (SHADOW_SPAN.0 / 2.0)) as f32;
         (0..SHADOWS * SHADOWS)
             .zip(lit)
             .flat_map(|(texel, lit)| {
@@ -350,7 +350,7 @@ impl CloudDrift {
     /// last asked.
     pub fn blown(&mut self, wind: Vec2, seconds: f32, look: &CloudLook) -> Vec2 {
         let since = self.at.map_or(0.0, |at| (seconds - at).max(0.0));
-        self.drift += wind * look.speed.0.0 * since;
+        self.drift += wind * look.speed.0.0 as f32 * since;
         self.at = Some(seconds);
         self.drift
     }
@@ -371,10 +371,10 @@ struct Laid {
 impl Laid {
     /// Whether the shadows laid here still fall true under `light` with the field carried `drift`.
     fn holds(&self, light: Transform, drift: Vec2, height: Meters) -> bool {
-        let slip = height.0 * (lean(self.light) - lean(light)).length();
+        let slip = height.0 as f32 * (lean(self.light) - lean(light)).length();
         let travelled =
             self.light.translation.distance(light.translation) + self.drift.distance(drift);
-        slip < SHADOW_SPAN.0 / SHADOWS as f32 && travelled < RELAID_AFTER.0
+        slip < SHADOW_SPAN.0 as f32 / SHADOWS as f32 && travelled < RELAID_AFTER.0 as f32
     }
 }
 

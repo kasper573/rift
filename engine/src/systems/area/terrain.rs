@@ -150,7 +150,7 @@ impl PieceShape {
     /// model's bounds.
     pub fn base_area(&self, prop_bounds: impl Fn(PropId) -> Option<(f32, f32)>) -> f32 {
         match self {
-            PieceShape::Blade { width, .. } => width.0 * width.0,
+            PieceShape::Blade { width, .. } => (width.0 * width.0) as f32,
             PieceShape::Prop { prop } => prop_bounds(*prop).map_or(1.0, |(x, z)| x * z),
         }
     }

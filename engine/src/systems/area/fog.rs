@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::core::content::{ContentProblem, Loading, RowCheck, serial};
 use crate::core::ground::{Heightfield, WaterSurface};
 use crate::core::math::{Pos, Rect, Rgb};
+use crate::core::render::camera::world_point;
 use crate::core::render::world::SIGHT_LENGTHS;
 use crate::core::render::world::haze::HazeBox;
 use crate::core::units::Meters;
@@ -97,12 +98,12 @@ impl FogBank {
             .flat_map(|row| (0..=FLOOR_STEPS).map(move |column| (column, row)))
             .map(|(column, row)| {
                 let at = Pos::new(
-                    low.x + size.width * column as f32 / FLOOR_STEPS as f32,
-                    low.y + size.height * row as f32 / FLOOR_STEPS as f32,
+                    low.x + size.width * column as f64 / FLOOR_STEPS as f64,
+                    low.y + size.height * row as f64 / FLOOR_STEPS as f64,
                 );
                 ground.height_at(at).0 + water.depth_at(ground, at).0
             })
-            .fold(f32::INFINITY, f32::min);
+            .fold(f64::INFINITY, f64::min);
         LaidFog {
             bank: self,
             floor: Meters(floor),
@@ -115,14 +116,17 @@ impl FogBank {
     pub fn sight_in(&self, humidity: f32, rains: f32) -> Meters {
         let closer = (1.0 - self.moist_closer * humidity.clamp(0.0, 1.0))
             * (1.0 - self.rain_closer * rains.clamp(0.0, 1.0));
-        Meters(self.sight.0 * closer)
+        Meters(self.sight.0 * f64::from(closer))
     }
 
     /// How far from `at` (x east, y south) the bank lies over the ground, none inside it.
     pub fn distance(&self, at: Vec2) -> f32 {
         let low = self.rect.min();
         let high = self.rect.max();
-        let nearest = at.clamp(Vec2::new(low.x, low.y), Vec2::new(high.x, high.y));
+        let nearest = at.clamp(
+            world_point(low, Meters(0.0)).xz(),
+            world_point(high, Meters(0.0)).xz(),
+        );
         at.distance(nearest)
     }
 
@@ -177,12 +181,12 @@ impl LaidFog {
             glow.color().to_linear().to_vec3() * white
         });
         HazeBox {
-            low: Vec2::new(low.x, low.y),
-            high: Vec2::new(high.x, high.y),
-            floor: self.floor.0,
-            fall: bank.depth.0 / SIGHT_LENGTHS,
-            thickest: SIGHT_LENGTHS / bank.sight_in(humidity, rains).0 * share,
-            edge: bank.edge.0,
+            low: world_point(low, Meters(0.0)).xz(),
+            high: world_point(high, Meters(0.0)).xz(),
+            floor: self.floor.0 as f32,
+            fall: bank.depth.0 as f32 / SIGHT_LENGTHS,
+            thickest: SIGHT_LENGTHS / bank.sight_in(humidity, rains).0 as f32 * share,
+            edge: bank.edge.0 as f32,
             glow,
         }
     }

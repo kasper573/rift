@@ -105,7 +105,7 @@ fn track_player(world: &mut World) {
         .get::<Displacement>()
         .filter(|taken| still && taken.height.0 > 0.0);
     let (at, feet) = match (leap, character.get::<Aloft>()) {
-        (Some(leap), _) => (ground_pos(leap.to), Meters(leap.to.y)),
+        (Some(leap), _) => (ground_pos(leap.to), Meters(f64::from(leap.to.y))),
         (None, Some(aloft)) => (shown, aloft.0),
         (None, None) => {
             let ground = world.get_resource::<GroundHeights>();
@@ -126,8 +126,8 @@ fn track_player(world: &mut World) {
                 (at, feet)
             } else {
                 (
-                    was.at.lerp(at, caught),
-                    Meters(was.feet.0 + (feet.0 - was.feet.0) * caught),
+                    was.at.lerp(at, f64::from(caught)),
+                    Meters(was.feet.0 + (feet.0 - was.feet.0) * f64::from(caught)),
                 )
             }
         }

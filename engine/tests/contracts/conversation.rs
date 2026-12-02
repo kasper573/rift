@@ -161,7 +161,7 @@ fn talking_walks_into_reach_opens_the_greeting_and_locks_commands() {
     sim.tick();
     let at = position(&sim.world, player).expect("position");
     let keeper_at = position(&sim.world, keeper).expect("position");
-    assert!(at.distance(keeper_at) <= Meters(2.0 + std::f32::consts::SQRT_2));
+    assert!(at.distance(keeper_at) <= Meters(2.0 + std::f64::consts::SQRT_2));
     assert!(commands_locked(&sim.world, player));
     assert_eq!(action(&sim.world, player), Action::Talk);
     assert_eq!(action(&sim.world, keeper), Action::Talk);

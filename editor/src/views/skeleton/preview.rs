@@ -6,7 +6,7 @@
 //! them. The hitbox, the grip frames and the joints are drawn over it as the editor's toggles say.
 
 use std::collections::BTreeMap;
-use std::f32::consts::TAU;
+use std::f64::consts::TAU;
 
 use bevy::prelude::{Quat, Transform};
 use engine::core::content::Content;
@@ -102,7 +102,7 @@ pub struct Previewed {
 }
 
 /// How far from the middle of the stage a body walks its loop.
-const LOOP: f32 = 1.2;
+const LOOP: f64 = 1.2;
 
 /// The preview of the skeleton at `key` as its file reads `def`: its pickers, then its stage in
 /// the room left above `below` points, the joints `lit` marked.
@@ -162,7 +162,7 @@ pub fn show(
     if let Some(pace) = pace
         && preview.scrub.playing
     {
-        preview.walked = Meters((preview.walked.0 + pace.0.0 * dt) % (TAU * LOOP));
+        preview.walked = Meters((preview.walked.0 + pace.0.0 * f64::from(dt)) % (TAU * LOOP));
         ui.ctx().request_repaint();
     }
     let placed = around(preview.walked.0 / LOOP, pace.is_some());
@@ -429,7 +429,7 @@ fn joints(
 }
 
 /// Where a body stands `turned` radians round the loop, facing along it when it walks.
-fn around(turned: f32, walking: bool) -> Transform {
+fn around(turned: f64, walking: bool) -> Transform {
     let center = stage::center();
     if !walking {
         return Transform::from_translation(world_point(center, Meters(0.0)));
@@ -440,7 +440,7 @@ fn around(turned: f32, walking: bool) -> Transform {
     );
     Transform {
         translation: world_point(at, Meters(0.0)),
-        rotation: Quat::from_rotation_y(-turned),
+        rotation: Quat::from_rotation_y(-turned as f32),
         ..Transform::default()
     }
 }

@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use bevy::math::DVec2;
 use bevy::prelude::*;
 use bevy_egui::EguiPrimaryContextPass;
 use serde::{Deserialize, Serialize};
@@ -253,9 +254,9 @@ pub fn columns(world: &World, named: &NamedItems) -> Vec<PlateColumn> {
     let mut columns: Vec<PlateColumn> = Vec::new();
     for mut pile in piles {
         pile.sort_by_key(|item| item.entity);
-        let middle = pile.iter().fold(Vec2::ZERO, |sum, item| {
-            sum + Vec2::new(item.at.x, item.at.y)
-        }) / pile.len() as f32;
+        let middle = pile.iter().fold(DVec2::ZERO, |sum, item| {
+            sum + DVec2::new(item.at.x, item.at.y)
+        }) / pile.len() as f64;
         let mut column = PlateColumn {
             over: Pos::new(middle.x, middle.y),
             lines: Vec::new(),
@@ -290,7 +291,7 @@ pub fn columns(world: &World, named: &NamedItems) -> Vec<PlateColumn> {
     }
     let away = |world: &World, entity: Entity| {
         eye.zip(position(world, entity))
-            .map_or(0.0_f32, |(eye, at)| eye.distance(at).0)
+            .map_or(0.0_f64, |(eye, at)| eye.distance(at).0)
     };
     for column in &mut columns {
         for line in &mut column.lines {
@@ -527,7 +528,7 @@ fn draw_plates(world: &mut World) {
     for (pile, column) in columns.iter().enumerate() {
         let shrink = |at: Pos<Meters>| {
             let far = eye.map_or(0.0, |eye| {
-                (eye.distance(at).0 / reach.0.max(f32::EPSILON)).clamp(0.0, 1.0)
+                (eye.distance(at).0 / reach.0.max(f64::EPSILON)).clamp(0.0, 1.0) as f32
             });
             (
                 1.0 + (FAR_SCALE - 1.0) * far,
@@ -736,9 +737,9 @@ fn middle(world: &World, items: &[Entity]) -> Option<Pos<Meters>> {
         .collect();
     let sum = at
         .iter()
-        .fold(Vec2::ZERO, |sum, at| sum + Vec2::new(at.x, at.y));
+        .fold(DVec2::ZERO, |sum, at| sum + DVec2::new(at.x, at.y));
     (!at.is_empty()).then(|| {
-        let middle = sum / at.len() as f32;
+        let middle = sum / at.len() as f64;
         Pos::new(middle.x, middle.y)
     })
 }

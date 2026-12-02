@@ -273,11 +273,11 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
         let size = if width >= height {
             [
                 LONGEST,
-                ((LONGEST as f32 * height / width).round() as u32).max(1),
+                ((f64::from(LONGEST) * height / width).round() as u32).max(1),
             ]
         } else {
             [
-                ((LONGEST as f32 * width / height).round() as u32).max(1),
+                ((f64::from(LONGEST) * width / height).round() as u32).max(1),
                 LONGEST,
             ]
         };
@@ -288,8 +288,8 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
             image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
             world.resource_mut::<Assets<Image>>().add(image)
         };
-        let center = Vec3::new(width / 2.0, 0.0, height / 2.0);
-        let distance = height / 2.0 / (LENS.radians().0 / 2.0).tan() * 1.02;
+        let center = world_camera::world_point(bounds.center(), Meters(0.0));
+        let distance = (height / 2.0 / f64::from((LENS.radians().0 / 2.0).tan()) * 1.02) as f32;
         let eye =
             Transform::from_translation(center + Vec3::Y * distance).looking_at(center, -Vec3::Z);
         let camera = world

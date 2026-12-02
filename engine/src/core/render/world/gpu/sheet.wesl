@@ -4,8 +4,8 @@
 // sheet's water leads the other waters among them. Where a patch borders a coarser one, its
 // points along that edge lie between the coarser one's, as the ground's do.
 import engine::core::render::world::gpu::terrain::{
-    ground, edge_ends, lie_at, metres_of, overview_surface, paint_of, patch_point, shore_of,
-    surfaces, texels_in, water_of, world_at,
+    TerrainPatch, edge_ends, ground, lie_at, paint_of, patch_point, shape_at, shore_of,
+    water_level, water_of, world_at,
 };
 
 struct Sheet {
@@ -49,7 +49,8 @@ const TIE_LEAD: f32 = 0.01;
 // how far back the shore's texels reach.
 const ASHORE: f32 = 0.95;
 
-// A point of a sheet: where it lies, its normal, its uv over the whole area, how much water stands
+// A point of a sheet: where it lies, its normal, its uv over the tile of ground under it, how much
+// water stands
 // over the ground under it, less than nothing where the ground stands over the water's level,
 // how heavily the sheet's terrain is painted there or how far the sheet's water leads the other
 // waters round it, more than nothing where the point is the sheet's and never nothing where
@@ -76,48 +77,50 @@ struct SheetPoint {
 // The point of the sheet on the point `grid` of the patch the view shows as its `instance`th.
 fn sheet_point(grid: vec3<f32>, instance: u32) -> SheetPoint {
     let at = patch_point(grid, instance);
+    let ground_patch = at.ground_patch;
     var point: SheetPoint;
-    if at.across > at.stride {
+    if at.across > 1u {
         let ends = edge_ends(at);
-        point = between(sheet_at(ends.before, at.across), sheet_at(ends.after, at.across), ends.t);
+        point = between(sheet_at(ground_patch, ends.before, at.across), sheet_at(ground_patch, ends.after, at.across), ends.t);
     } else {
-        point = sheet_at(at.sample, at.stride);
+        point = sheet_at(ground_patch, at.sample, 1u);
     }
-    point.world = world_at(at.sample, point.world.y);
-    let last = max(ground.samples - 1u, vec2<u32>(1u));
-    point.uv = vec2<f32>(min(at.sample, ground.samples - 1u)) / vec2<f32>(last);
+    point.world = world_at(ground_patch, at.sample, point.world.y);
+    point.uv = vec2<f32>(min(at.sample, ground_patch.last) % vec2<u32>(512u)) / 512.0;
     return point;
 }
 
-// The point of the sheet over the sample `sample` of a patch laid every `stride` samples: its
-// height alone in `world`.
-fn sheet_at(sample: vec2<u32>, stride: u32) -> SheetPoint {
+// The point of the sheet over the sample `sample` of `patch`'s level, its neighbours `stride`
+// samples off: its height alone in `world`.
+fn sheet_at(ground_patch: TerrainPatch, sample: vec2<u32>, stride: u32) -> SheetPoint {
     var point: SheetPoint;
-    let lie = lie_at(sample, stride);
+    let lie = lie_at(ground_patch, sample, stride);
     if drawn_sheet.on_water == 0u {
-        point.weight = painted(sample);
+        point.weight = painted(ground_patch, sample);
         point.world = vec3<f32>(0.0, lie.w + SHEET_LIFT, 0.0);
         point.normal = normalize(lie.xyz);
         return point;
     }
-    point = lying_round(sample);
-    let surface = texels_in(surfaces, overview_surface, sample);
-    let level = metres_of(surface.x);
+    point = lying_round(ground_patch, sample);
+    let level = water_level(ground_patch, sample);
+    let shape = shape_at(ground_patch, sample);
     point.world = vec3<f32>(0.0, level, 0.0);
     point.depth = level - lie.w;
-    let kept = (surface.yz - FALL_MIDDLE) / FALL_LEVELS;
+    let kept = (shape.xy - FALL_MIDDLE) / FALL_LEVELS;
     point.fall = sign(kept) * kept * kept * drawn_sheet.fall_most;
     point.normal = normalize(vec3<f32>(point.fall.x, 1.0, point.fall.y));
-    point.shore = shore_of(surface);
+    point.shore = shore_of(shape);
     point.open = point.shore;
-    // Only a point near a waterline has water round it that may lie no farther out than it.
-    if point.shore > -ground.shore_back * ASHORE && point.shore < f32(drawn_sheet.open_samples) / f32(ground.samples_per_metre) {
-        let last = vec2<i32>(ground.samples) - 1;
+    // Only a point near a waterline has water round it that may lie no farther out than it. The
+    // openness is sought as many metres off as the finest level's samples it is told in.
+    let samples = max(u32(f32(drawn_sheet.open_samples) * 0.5 / ground_patch.spacing), 1u);
+    if point.shore > -ground.shore_back * ASHORE && point.shore < f32(samples) * ground_patch.spacing {
+        let last = vec2<i32>(ground_patch.last);
         for (var way = 0; way < 8; way++) {
             let turn = f32(way) * TAU / 8.0;
-            let off = vec2<i32>(round(vec2<f32>(cos(turn), sin(turn)) * f32(drawn_sheet.open_samples)));
+            let off = vec2<i32>(round(vec2<f32>(cos(turn), sin(turn)) * f32(samples)));
             let there = vec2<u32>(clamp(vec2<i32>(sample) + off, vec2<i32>(0), last));
-            point.open = max(point.open, shore_of(texels_in(surfaces, overview_surface, there)));
+            point.open = max(point.open, shore_of(shape_at(ground_patch, there)));
         }
     }
     return point;
@@ -139,16 +142,17 @@ fn between(a: SheetPoint, b: SheetPoint, t: f32) -> SheetPoint {
     return point;
 }
 
-// The share of the four paint pixels round the sample `sample` that the sheet's terrain paints.
-fn painted(sample: vec2<u32>) -> f32 {
-    let pixels = vec2<i32>(ground.samples) - 1;
+// The share of the four paint pixels round the sample `sample` of `patch`'s level that the
+// sheet's terrain paints.
+fn painted(ground_patch: TerrainPatch, sample: vec2<u32>) -> f32 {
+    let pixels = vec2<i32>(ground_patch.last);
     var total = 0.0;
     var count = 0.0;
     for (var corner = 0; corner < 4; corner++) {
         let pixel = vec2<i32>(sample) + vec2<i32>(corner % 2, corner / 2) - 1;
         if all(pixel >= vec2<i32>(0)) && all(pixel < pixels) {
             count += 1.0;
-            total += select(0.0, 1.0, paint_of(vec2<u32>(pixel)) == drawn_sheet.index);
+            total += select(0.0, 1.0, paint_of(ground_patch, vec2<u32>(pixel)) == drawn_sheet.index);
         }
     }
     return select(0.0, total / count, count > 0.0);
@@ -158,16 +162,16 @@ fn painted(sample: vec2<u32>) -> f32 {
 // the sheet's water leads the others among them, what their terrains give the water and what
 // their waters are like. Two waters that share the pixels evenly tie, and the one named first
 // in the area leads by a hair, so every point is one water's alone.
-fn lying_round(sample: vec2<u32>) -> SheetPoint {
-    let pixels = vec2<i32>(ground.samples) - 1;
+fn lying_round(ground_patch: TerrainPatch, sample: vec2<u32>) -> SheetPoint {
+    let pixels = vec2<i32>(ground_patch.last);
     var point: SheetPoint;
     var named: array<u32, 4>;
     var count = 0u;
     for (var corner = 0; corner < 4; corner++) {
         let pixel = vec2<i32>(sample) + vec2<i32>(corner % 2, corner / 2) - 1;
         if all(pixel >= vec2<i32>(0)) && all(pixel < pixels) {
-            let water = i32(min(water_of(vec2<u32>(pixel)), textureDimensions(water_looks).x - 1u));
-            let terrain = i32(min(paint_of(vec2<u32>(pixel)), textureDimensions(terrain_looks).x - 1u));
+            let water = i32(min(water_of(ground_patch, vec2<u32>(pixel)), textureDimensions(water_looks).x - 1u));
+            let terrain = i32(min(paint_of(ground_patch, vec2<u32>(pixel)), textureDimensions(terrain_looks).x - 1u));
             named[count] = u32(water);
             count += 1u;
             point.bed += vec4<f32>(

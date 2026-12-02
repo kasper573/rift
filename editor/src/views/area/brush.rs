@@ -6,7 +6,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use engine::core::ground::{Heightfield, PaintMap, SAMPLES_PER_METER, WaterMap, WaterSurface};
+use engine::core::ground::{
+    Heightfield, Level, PaintMap, SAMPLES_PER_METER, WaterMap, WaterSurface,
+};
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::units::{MeterPos, Meters};
 use engine::systems::area::AreaDef;
@@ -24,7 +26,7 @@ use crate::project::{ContentEdit, FileBytes};
 pub const SMALLEST_RADIUS: Meters = Meters(0.5);
 pub const LARGEST_RADIUS: Meters = Meters(32.0);
 /// How many times bigger or smaller a step of the radius keys makes the brush.
-const RADIUS_STEP: f32 = 1.25;
+const RADIUS_STEP: f64 = 1.25;
 /// Metres a second a full-strength sculpt moves the ground by.
 const SCULPT_RATE: f32 = 6.0;
 /// How much of the way toward the neighbours' mean a second of full-strength smoothing goes.
@@ -63,8 +65,8 @@ impl Brush {
     }
 
     /// How much of the brush's strength lands `distance` from its centre.
-    pub fn weight(&self, distance: f32) -> f32 {
-        let t = (distance / self.radius.0).clamp(0.0, 1.0);
+    pub fn weight(&self, distance: f64) -> f32 {
+        let t = (distance / self.radius.0).clamp(0.0, 1.0) as f32;
         if t >= 1.0 {
             return 0.0;
         }
@@ -211,7 +213,8 @@ impl Stroke {
     }
 
     /// Reads the ground under the brush at `at` from its files, wherever it hasn't been: until
-    /// then a tile is known by its overview alone, and a stroke would shape what isn't there.
+    /// then a tile is known by the levels above it alone, and a stroke would shape what isn't
+    /// there.
     fn read_under(&self, brush: &Brush, at: Pos<Meters>) {
         let reach = brush.radius.0;
         let under = Rect::new(
@@ -226,7 +229,7 @@ impl Stroke {
                 self.water_map.load(tile),
             ];
             for problem in read.into_iter().filter_map(Result::err) {
-                bevy::log::warn!("ground tile {} doesn't load: {problem}", tile.key());
+                bevy::log::warn!("ground tile {} doesn't load: {problem}", tile.key().name());
             }
         }
     }
@@ -256,8 +259,8 @@ pub fn sculpt(
         }
         let here = before.sample(column, row).0;
         let moved = match mode {
-            SculptMode::Raise => here + SCULPT_RATE * weight * seconds,
-            SculptMode::Lower => here - SCULPT_RATE * weight * seconds,
+            SculptMode::Raise => here + f64::from(SCULPT_RATE * weight * seconds),
+            SculptMode::Lower => here - f64::from(SCULPT_RATE * weight * seconds),
             SculptMode::Smooth => {
                 let mean = [
                     before.sample(column.saturating_sub(1), row),
@@ -267,12 +270,12 @@ pub fn sculpt(
                 ]
                 .iter()
                 .map(|height| height.0)
-                .sum::<f32>()
+                .sum::<f64>()
                     / 4.0;
-                here + (mean - here) * (SMOOTH_RATE * weight * seconds).min(1.0)
+                here + (mean - here) * f64::from((SMOOTH_RATE * weight * seconds).min(1.0))
             }
             SculptMode::Flatten | SculptMode::Level => {
-                here + (anchor.0 - here) * (FLATTEN_RATE * weight * seconds).min(1.0)
+                here + (anchor.0 - here) * f64::from((FLATTEN_RATE * weight * seconds).min(1.0))
             }
         };
         heights.set_sample(column, row, Meters(moved));
@@ -290,7 +293,7 @@ pub fn paint(
     takes: impl Fn(u32, u32) -> bool,
 ) {
     let (columns, rows) = paint.pixels();
-    let half = 0.5 / SAMPLES_PER_METER as f32;
+    let half = 0.5 / f64::from(SAMPLES_PER_METER);
     for (column, row, distance) in under((columns, rows), brush, at + Offset::new(-half, -half)) {
         let weight = brush.weight(distance);
         if weight > 0.0 && weight >= dither(column, row) && takes(column, row) {
@@ -303,28 +306,28 @@ pub fn paint(
 /// surface holds a level at all: the dry ground round a water holds the water's level too, so a
 /// rising water climbs its shore.
 pub fn lift(water: &mut WaterSurface, brush: &Brush, at: Pos<Meters>, rise: f32) {
-    let dry = water.range().lowest;
     let before = water.clone();
     for (column, row, distance) in under(water.samples(), brush, at) {
         let weight = brush.weight(distance) * brush.strength;
-        let here = before.sample(column, row);
-        if weight > 0.0 && here > dry {
-            water.set_sample(column, row, Meters(here.0 + rise * weight));
+        if weight <= 0.0 {
+            continue;
+        }
+        if let Some(here) = before.index(column, row).height() {
+            water.set_sample(column, row, Meters(here.0 + f64::from(rise * weight)));
         }
     }
 }
 
 /// Leaves the ground under the brush at `at` dry.
 pub fn drain(water: &mut WaterSurface, brush: &Brush, at: Pos<Meters>) {
-    let dry = water.range().lowest;
     for (column, row, _) in under(water.samples(), brush, at) {
-        water.set_sample(column, row, dry);
+        water.set_dry(column, row);
     }
 }
 
 /// Names the water `index` as the one lying under the brush at `at`, whatever its level.
 pub fn name_water(waters: &mut WaterMap, brush: &Brush, index: u8, at: Pos<Meters>) {
-    let half = 0.5 / SAMPLES_PER_METER as f32;
+    let half = 0.5 / f64::from(SAMPLES_PER_METER);
     for (column, row, _) in under(waters.pixels(), brush, at + Offset::new(-half, -half)) {
         waters.set(column, row, index);
     }
@@ -372,8 +375,8 @@ fn under(
     (columns, rows): (u32, u32),
     brush: &Brush,
     at: Pos<Meters>,
-) -> impl Iterator<Item = (u32, u32, f32)> {
-    let per_meter = SAMPLES_PER_METER as f32;
+) -> impl Iterator<Item = (u32, u32, f64)> {
+    let per_meter = f64::from(SAMPLES_PER_METER);
     let reach = brush.radius.0;
     let first = Heightfield::sample_pos(0, 0);
     let column_range = (((at.x - reach - first.x) * per_meter).floor().max(0.0) as u32)

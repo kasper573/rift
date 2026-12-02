@@ -217,7 +217,7 @@ fn shot(world: &mut World) -> Option<Shot> {
         }
         .or_else(|| {
             let heading = world.get::<Actor>(me)?.facing.heading();
-            Some(Vec2::new(heading.x, heading.y))
+            Some(Vec2::new(heading.x as f32, heading.y as f32))
         })?;
         let window = window_size(world)?;
         let frame = Frame {
@@ -272,7 +272,7 @@ impl ShoulderShot {
         } else {
             across
         };
-        let stature = |body: Body| body.capsule.map_or(tall, |capsule| capsule.height).0;
+        let stature = |body: Body| body.capsule.map_or(tall, |capsule| capsule.height).0 as f32;
         let stand = (side * self.aside - along * self.back) * stature(spoken_to);
         Some(Shot {
             eye: spoken_to.foot + Vec3::new(stand.x, self.up * stature(spoken_to), stand.y),
@@ -324,9 +324,9 @@ impl ParticipantsShot {
             .iter()
             .flat_map(|body| match body.capsule {
                 Some(capsule) => {
-                    let low = body.foot + Vec3::Y * capsule.height.0 * self.cropped;
-                    let high = body.foot + Vec3::Y * capsule.height.0;
-                    let wide = right * capsule.radius.0;
+                    let low = body.foot + Vec3::Y * capsule.height.0 as f32 * self.cropped;
+                    let high = body.foot + Vec3::Y * capsule.height.0 as f32;
+                    let wide = right * capsule.radius.0 as f32;
                     vec![low - wide, low + wide, high - wide, high + wide]
                 }
                 None => vec![body.foot],
@@ -375,7 +375,7 @@ impl ParticipantsShot {
             ((over + high[axis] * depth) + (low[axis] * depth - under)) / 2.0
         };
         let eye = right * centred(across, 0) + up * centred(upward, 1) + forward * depth;
-        let chest = player.foot + Vec3::Y * player.capsule?.height.0 / 2.0;
+        let chest = player.foot + Vec3::Y * player.capsule?.height.0 as f32 / 2.0;
         Some(Shot {
             eye,
             target: eye + forward * (chest - eye).dot(forward),

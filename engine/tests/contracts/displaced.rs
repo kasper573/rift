@@ -22,21 +22,21 @@ use serde_json::{Value, json};
 use testkit::{Game, HEIGHTS, Map, Sim, box_glb, path, roof_glb};
 
 /// Where a mover starts on a lane of the course and where it is sent, by the lane's row.
-const FROM: f32 = 4.0;
-const TO: f32 = 12.0;
+const FROM: f64 = 4.0;
+const TO: f64 = 12.0;
 /// The lanes of the course, each by the row it runs along: open ground, a wall taller than the
 /// mover, a fence lower than it, a fence a stride from the start, a bank, a tree whose crown
 /// hangs over the lane, a pond, and rock round a pocket of ground nobody walks to.
-const OPEN: f32 = 4.0;
-const WALL: f32 = 10.0;
-const FENCE: f32 = 16.0;
-const NEAR_FENCE: f32 = 22.0;
-const BANK: f32 = 28.0;
-const TREE: f32 = 34.0;
-const POND: f32 = 40.0;
-const POCKET: f32 = 44.5;
+const OPEN: f64 = 4.0;
+const WALL: f64 = 10.0;
+const FENCE: f64 = 16.0;
+const NEAR_FENCE: f64 = 22.0;
+const BANK: f64 = 28.0;
+const TREE: f64 = 34.0;
+const POND: f64 = 40.0;
+const POCKET: f64 = 44.5;
 /// Where what stands across a lane stands along it.
-const ACROSS: f32 = 8.0;
+const ACROSS: f64 = 8.0;
 const SIZE: GroundSize = GroundSize {
     width: 16,
     height: 48,
@@ -45,15 +45,15 @@ const SIZE: GroundSize = GroundSize {
 #[test]
 fn a_move_lands_as_far_along_its_line_as_its_way_and_the_ground_let_it() {
     let (mut sim, player, _) = course();
-    let landed = |sim: &mut Sim, skill: &str, lane: f32| {
+    let landed = |sim: &mut Sim, skill: &str, lane: f64| {
         place(sim, player, Pos::new(FROM, lane));
         cast(sim, skill, CastAim::Point(Pos::new(TO, lane)));
         sim.run(1.5);
         position(&sim.world, player).expect("position")
     };
-    let aimed = |at: Pos<Meters>, lane: f32| at.distance(Pos::new(TO, lane)) < Meters(0.01);
+    let aimed = |at: Pos<Meters>, lane: f64| at.distance(Pos::new(TO, lane)) < Meters(0.01);
     let short_of =
-        |at: Pos<Meters>, lane: f32, edge: f32| at.y == lane && at.x > FROM + 1.0 && at.x < edge;
+        |at: Pos<Meters>, lane: f64, edge: f64| at.y == lane && at.x > FROM + 1.0 && at.x < edge;
 
     for skill in ["blink", "teleport", "dash", "leap"] {
         let at = landed(&mut sim, skill, OPEN);
@@ -152,8 +152,8 @@ fn a_dash_and_a_leap_take_their_time_and_only_their_landing_counts() {
     let under_way = displace::standing(&sim.world, player).expect("standing");
     assert!(
         sim.world.get::<Displacement>(player).is_some()
-            && under_way.x > FROM + 1.0
-            && under_way.x < TO - 1.0
+            && f64::from(under_way.x) > FROM + 1.0
+            && f64::from(under_way.x) < TO - 1.0
             && position(&sim.world, player) == Some(Pos::new(FROM, OPEN)),
         "a dash under way is told as a record, and its mover is put nowhere until it lands"
     );
@@ -289,7 +289,9 @@ fn a_skill_moves_someone_else_unless_they_are_exempt_and_works_out_where_from_wh
     );
     let behind = position(&sim.world, player).expect("position");
     let facing = sim.world.get::<Actor>(dummy).expect("an actor").facing;
-    let back = far + engine::core::math::Offset::new(facing.0.cos(), facing.0.sin()) * -1.0;
+    let back = far
+        + engine::core::math::Offset::new(f64::from(facing.0).cos(), f64::from(facing.0).sin())
+            * -1.0;
     assert!(
         behind.distance(back) < Meters(0.01),
         "a point ahead of an actor by less than nothing lies behind it: {behind:?}"
@@ -355,16 +357,16 @@ fn course() -> (Sim, Entity, Entity) {
             "block": marks("blocked"),
         })
     };
-    let across = |prop: &str, lane: f32, at: f32| json!({ "type": "prop", "prop": path("prop", prop), "at": { "x": at, "y": lane } });
+    let across = |prop: &str, lane: f64, at: f64| json!({ "type": "prop", "prop": path("prop", prop), "at": { "x": at, "y": lane } });
     let mut rows = vec![".".repeat(SIZE.width as usize); SIZE.height as usize];
     for row in &mut rows[42..47] {
         row.replace_range(11..16, "#####");
     }
     rows[44].replace_range(13..14, ".");
     let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
-    let lane = |row: u32, of: f32| (row as f32 / SAMPLES_PER_METER as f32 - of).abs() <= 2.0;
+    let lane = |row: u32, of: f64| (row as f64 / SAMPLES_PER_METER as f64 - of).abs() <= 2.0;
     let mid =
-        |column: u32, half: f32| (column as f32 / SAMPLES_PER_METER as f32 - ACROSS).abs() <= half;
+        |column: u32, half: f64| (column as f64 / SAMPLES_PER_METER as f64 - ACROSS).abs() <= half;
     let heights = Heightfield::from_fn(SIZE, HEIGHTS, |column, row| {
         Meters(if lane(row, BANK) && mid(column, 0.5) {
             3.0

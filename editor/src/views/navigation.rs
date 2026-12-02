@@ -1,11 +1,11 @@
-use engine::core::math::{Offset, Pos, Rect as GroundRect};
+use engine::core::math::{Offset, Pos, Rect as GroundRect, Unit};
 use ui::egui;
 use ui::egui::{Pos2, Rect, Response, Ui, Vec2};
 
 use crate::keymap::EditorKey;
 
 #[derive(Clone, Copy)]
-pub struct Viewport<U> {
+pub struct Viewport<U: Unit> {
     pub screen: Rect,
     pub center: Pos<U>,
     pub zoom: f32,
@@ -14,19 +14,19 @@ pub struct Viewport<U> {
 /// How many canvas pixels a metre of the world takes at a zoom of one.
 pub const PX_PER_METER: f32 = 16.0;
 
-impl<U> Viewport<U> {
+impl<U: Unit<Scalar = f64>> Viewport<U> {
     pub fn scale(&self) -> f32 {
         self.zoom * PX_PER_METER
     }
 
     pub(crate) fn to_screen(&self, p: Pos<U>) -> Pos2 {
         let c = self.screen.center();
-        let d = (p - self.center) * self.scale();
-        Pos2::new(c.x + d.x, c.y + d.y)
+        let d = (p - self.center) * f64::from(self.scale());
+        Pos2::new(c.x + d.x as f32, c.y + d.y as f32)
     }
 
     pub(crate) fn to_ground(&self, p: Pos2) -> Pos<U> {
-        self.center + offset(p - self.screen.center()) / self.scale()
+        self.center + offset(p - self.screen.center()) / f64::from(self.scale())
     }
 
     pub fn rect(&self, r: GroundRect<U>) -> Rect {
@@ -41,7 +41,7 @@ impl<U> Viewport<U> {
     }
 }
 
-pub(crate) fn zoom_and_pan<U>(
+pub(crate) fn zoom_and_pan<U: Unit<Scalar = f64>>(
     ui: &Ui,
     response: &Response,
     viewport: &mut Viewport<U>,
@@ -61,14 +61,14 @@ pub(crate) fn zoom_and_pan<U>(
             .map(|pointer| viewport.to_ground(pointer));
         viewport.zoom = (before * factor).clamp(zoom_range.0, zoom_range.1);
         if let Some(under) = under {
-            viewport.center = under + (viewport.center - under) * (before / viewport.zoom);
+            viewport.center = under + (viewport.center - under) * f64::from(before / viewport.zoom);
         }
     }
     let space = ui.input(|i| EditorKey::Pan.held(i));
     let panning = response.dragged_by(egui::PointerButton::Middle)
         || (space && response.dragged_by(egui::PointerButton::Primary));
     if panning {
-        viewport.center -= offset(response.drag_delta()) / viewport.scale();
+        viewport.center -= offset(response.drag_delta()) / f64::from(viewport.scale());
     }
     panning
 }
@@ -82,21 +82,21 @@ pub(crate) fn fit_zoom(available: Vec2, content: Vec2) -> f32 {
     pixels_per_unit(available, content) / PX_PER_METER
 }
 
-fn offset<U>(v: Vec2) -> Offset<U> {
-    Offset::new(v.x, v.y)
+fn offset<U: Unit<Scalar = f64>>(v: Vec2) -> Offset<U> {
+    Offset::new(f64::from(v.x), f64::from(v.y))
 }
 
-pub(crate) fn pos_from_egui<U>(p: Pos2) -> Pos<U> {
-    Pos::new(p.x, p.y)
+pub(crate) fn pos_from_egui<U: Unit<Scalar = f64>>(p: Pos2) -> Pos<U> {
+    Pos::new(f64::from(p.x), f64::from(p.y))
 }
 
-pub(crate) fn rect_from_egui<U>(r: Rect) -> GroundRect<U> {
+pub(crate) fn rect_from_egui<U: Unit<Scalar = f64>>(r: Rect) -> GroundRect<U> {
     GroundRect::from_points([pos_from_egui(r.min), pos_from_egui(r.max)])
 }
 
-pub(crate) fn rect_to_egui<U>(r: GroundRect<U>) -> Rect {
+pub(crate) fn rect_to_egui<U: Unit<Scalar = f64>>(r: GroundRect<U>) -> Rect {
     Rect::from_min_max(
-        Pos2::new(r.min_x(), r.min_y()),
-        Pos2::new(r.max_x(), r.max_y()),
+        Pos2::new(r.min_x() as f32, r.min_y() as f32),
+        Pos2::new(r.max_x() as f32, r.max_y() as f32),
     )
 }

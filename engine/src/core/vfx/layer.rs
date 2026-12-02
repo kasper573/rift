@@ -767,27 +767,20 @@ impl VfxLayer {
             }
             VfxLayer::Light(layer) => {
                 if let Some(aura) = layer.aura {
-                    let narrowest = super::NARROWEST_AURA as f32;
+                    let narrowest = super::NARROWEST_AURA;
                     check.range(at("aura"), aura.0, narrowest, layer.radius.0, "m");
                 }
                 if let Some(from) = layer.shadows_from {
-                    let nearest = super::NEAREST_SHADOW as f32;
+                    let nearest = super::NEAREST_SHADOW;
                     check.range(at("shadows_from"), from.0, nearest, layer.radius.0, "m");
                 }
-                let (nearest, farthest) =
-                    (super::SHORTEST_REACH as f32, super::LONGEST_REACH as f32);
+                let (nearest, farthest) = (super::SHORTEST_REACH, super::LONGEST_REACH);
                 check.range(at("radius"), layer.radius.0, nearest, farthest, "m");
                 check.range(at("flicker"), layer.flicker, 0.0, 1.0, "flicker");
                 check_keys(check, at("intensity"), &layer.intensity.times());
             }
             VfxLayer::Shake(layer) => {
-                check.range(
-                    at("reach"),
-                    layer.reach.0,
-                    0.1,
-                    super::LONGEST_REACH as f32,
-                    "m",
-                );
+                check.range(at("reach"), layer.reach.0, 0.1, super::LONGEST_REACH, "m");
             }
             VfxLayer::Coat(_) | VfxLayer::Ground(_) => {}
         }

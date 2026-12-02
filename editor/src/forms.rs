@@ -1993,8 +1993,8 @@ fn number_field(
     changed
 }
 
-pub fn metres(value: f32) -> String {
-    ((value as f64 * 1000.0).round() / 1000.0).to_string()
+pub fn metres(value: f64) -> String {
+    ((value * 1000.0).round() / 1000.0).to_string()
 }
 
 const INLINE_WIDTH: f32 = 64.0;

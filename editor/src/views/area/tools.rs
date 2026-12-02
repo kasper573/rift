@@ -273,7 +273,9 @@ fn level_by_wheel(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &Area
         .level
         .or(view.water.flood.as_ref().map(|flood| flood.level));
     if let Some(from) = from {
-        view.water.level = Some(Meters(from.0 + scrolled / POINTS_A_NOTCH * LEVEL_A_NOTCH.0));
+        view.water.level = Some(Meters(
+            from.0 + f64::from(scrolled / POINTS_A_NOTCH) * LEVEL_A_NOTCH.0,
+        ));
     }
 }
 
@@ -815,7 +817,7 @@ fn brush_overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, frame
         painter.add(egui::Shape::closed_line(
             canvas.circle(
                 ground,
-                view.brush.radius.0 * (1.0 - view.brush.falloff).max(0.05),
+                view.brush.radius.0 * f64::from((1.0 - view.brush.falloff).max(0.05)),
             ),
             EStroke::new(1.0, ui::ink::wash(color, 0.5)),
         ));
@@ -964,16 +966,17 @@ pub fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame)
     if let Some([x, y]) = EditorKey::Move.arrow(&input) {
         if editor.selection.parts.is_empty() {
             let view = editor.views.area.view_mut(view_key);
-            let step = view.camera.distance.0 * PAN_PER_SECOND * input.stable_dt.min(0.1) * 8.0;
+            let step =
+                view.camera.distance.0 * f64::from(PAN_PER_SECOND * input.stable_dt.min(0.1)) * 8.0;
             view.camera
-                .pan(bevy::prelude::Vec2::new(x as f32, -y as f32) * step);
+                .pan(bevy::math::DVec2::new(f64::from(x), -f64::from(y)) * step);
         } else {
             let step = if EditorKey::FineStep.held(&input) {
                 1.0 / 16.0
             } else {
                 0.5
             };
-            move_selection(editor, frame, x as f32 * step, y as f32 * step);
+            move_selection(editor, frame, f64::from(x) * step, f64::from(y) * step);
         }
     }
     if pressed(EditorKey::ContextMenu) {

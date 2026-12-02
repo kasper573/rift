@@ -431,8 +431,8 @@ pub fn dress(world: &mut World) {
             Transform::default(),
             Visibility::default(),
             SiteExtent {
-                footprint: Vec2::splat(hitbox.radius.0 * 2.0),
-                height: hitbox.height.0,
+                footprint: Vec2::splat(hitbox.radius.0 as f32 * 2.0),
+                height: hitbox.height.0 as f32,
             },
             StandingVfx::playing(actor_model.def().effects.clone()),
             Puppet {

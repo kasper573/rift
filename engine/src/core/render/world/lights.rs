@@ -43,21 +43,21 @@ const CLOSE_REACH: Meters = Meters(70.0);
 
 /// The share of the shadows' reach the finest cascade takes, nearest the camera, and the farthest
 /// it reaches.
-const NEAR_SHARE: f32 = 25.0 / 70.0;
+const NEAR_SHARE: f64 = 25.0 / 70.0;
 const NEAR_REACH: Meters = Meters(25.0);
 
 /// How many times farther each cascade reaches than the one before it, at the most: a reach that
 /// asks for more takes another cascade. A cascade's texels are spread evenly over all it reaches,
 /// so where it begins they are this many times coarser beside the view's pixels than where it
 /// ends.
-const CASCADE_GROWTH: f32 = 4.3;
+const CASCADE_GROWTH: f64 = 4.3;
 
 /// How near the camera the shadows reach at the least.
 const LEAST_REACH: Meters = Meters(1.0);
 
 /// How many steps a shadows' reach takes as it doubles: the shadow map's texels grow and shrink
 /// with it, so it moves only by steps, and only on to the next once the view needs it.
-const REACH_STEPS_A_DOUBLING: f32 = 4.0;
+const REACH_STEPS_A_DOUBLING: f64 = 4.0;
 
 /// How many rays along each edge of a camera's view find how far it sees the ground.
 const RIM_RAYS: u32 = 8;
@@ -148,15 +148,15 @@ impl ShadowReach {
                 let ray = ray_through(clip_from_view, eye, corner)?;
                 camera::ground_sight(heights, bounds, ray, farthest)
             })
-            .map(|seen| (seen - eye.translation()).dot(forward))
-            .fold(0.0, f32::max);
+            .map(|seen| f64::from((seen - eye.translation()).dot(forward)))
+            .fold(0.0, f64::max);
         ShadowReach::stepped_to(Meters(seen))
     }
 
     /// The reach that follows this one to `needed`: on up a step as soon as the view needs more,
     /// and down only once it needs two steps less, so a view on the edge of a step keeps to it.
     pub fn following(self, needed: ShadowReach) -> ShadowReach {
-        let step = 2.0f32.powf(1.0 / REACH_STEPS_A_DOUBLING);
+        let step = 2.0f64.powf(1.0 / REACH_STEPS_A_DOUBLING);
         if needed.0.0 > self.0.0 || needed.0.0 * step * step < self.0.0 {
             needed
         } else {
@@ -302,7 +302,7 @@ pub(super) fn cast_shadows(
 pub fn sun_transform(elevation: Degrees, azimuth: Degrees, over: Vec2) -> Transform {
     let toward_sun = toward(elevation, azimuth);
     let over = Vec3::new(over.x, 0.0, over.y);
-    let span = SHADOW_SPAN.0 / 2.0;
+    let span = (SHADOW_SPAN.0 / 2.0) as f32;
     let slant = Degrees(elevation.0.max(LOWEST_LIGHT)).radians().0.sin();
     Transform::from_translation(over + toward_sun * 50.0)
         .looking_at(over, Vec3::Y)
@@ -342,9 +342,10 @@ impl Lamp {
             .id();
         for from in AURA_SIDES {
             let side = self.point(world, phase, AURA_SHARE);
-            world
-                .entity_mut(side)
-                .insert((Transform::from_translation(from * aura.0), ChildOf(lamp)));
+            world.entity_mut(side).insert((
+                Transform::from_translation(from * aura.0 as f32),
+                ChildOf(lamp),
+            ));
         }
         lamp
     }
@@ -359,14 +360,14 @@ impl Lamp {
         let light = PointLight {
             color: self.color,
             intensity: full,
-            range: self.radius.0,
+            range: self.radius.0 as f32,
             radius: 0.05,
             shadow_maps_enabled: casting,
             ..default()
         };
         let light = match self.shadows_from {
             Some(from) => PointLight {
-                shadow_map_near_z: from.0,
+                shadow_map_near_z: from.0 as f32,
                 ..light
             },
             None => light,
@@ -462,8 +463,8 @@ fn shadow_cascades(quality: ShadowQuality, reach: ShadowReach) -> CascadeShadowC
     let past_near = ((reach / near).ln() / CASCADE_GROWTH.ln()).ceil() as usize;
     CascadeShadowConfigBuilder {
         num_cascades: (1 + past_near).clamp(most.min(2), most),
-        maximum_distance: reach,
-        first_cascade_far_bound: near,
+        maximum_distance: reach as f32,
+        first_cascade_far_bound: near as f32,
         ..default()
     }
     .build()

@@ -582,7 +582,7 @@ fn brought_in(world: &World, me: Entity, aimed: Aimed, at: Pos<Meters>) -> Pos<M
     }
 }
 
-const WITHIN: f32 = 0.999;
+const WITHIN: f64 = 0.999;
 const LANDING_STROKE: f32 = 2.0;
 /// How wide a spot is marked.
 const SPOT_RADIUS: Meters = Meters(0.6);

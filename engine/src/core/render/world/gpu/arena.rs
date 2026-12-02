@@ -633,8 +633,8 @@ impl PropModels {
     pub fn size(&self, gltf: AssetId<Gltf>) -> Option<ModelSize> {
         let bounds = self.bounds(gltf)?;
         Some(ModelSize {
-            extent: Meters(2.0 * bounds.half_extents.max_element()),
-            radius: Meters(Vec3::from(bounds.half_extents).length()),
+            extent: Meters(f64::from(2.0 * bounds.half_extents.max_element())),
+            radius: Meters(f64::from(Vec3::from(bounds.half_extents).length())),
         })
     }
 

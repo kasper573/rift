@@ -10,7 +10,7 @@ use bevy::prelude::*;
 
 use super::plan::{KEEP_SHARE, Seen};
 use super::{Shortfall, Streaming, distance_to, ground_loaded};
-use crate::core::math::Rect;
+use crate::core::math::{Rect, Size};
 use crate::core::render::video::{GrassQuality, VideoPreferences};
 use crate::core::render::world::gpu::grass::{
     GRASS_CELL_PIXELS, GRASS_HEIGHT_SIDE, GrassArena, GrassCell, GrassChange, GrassChanges,
@@ -142,28 +142,28 @@ fn wanted_cells(streaming: &Streaming, seen: &Seen, quality: GrassQuality) -> Wa
         .grass
         .pieces
         .iter()
-        .map(|piece| Meters(lens.shown_within(piece.extent()).0 * quality.range()))
+        .map(|piece| Meters(lens.shown_within(piece.extent()).0 * f64::from(quality.range())))
         .collect();
-    let farthest = ranges.iter().map(|range| range.0).fold(0.0, f32::max) * KEEP_SHARE;
+    let farthest = ranges.iter().map(|range| range.0).fold(0.0, f64::max) * KEEP_SHARE;
+    let reach = seen.reach.0.min(farthest);
+    let at = seen.at();
+    let around = Rect::new(at, Size::zero()).inflate(reach, reach);
     let mut wanted = Vec::new();
     let mut kept = HashSet::default();
-    for row in 0..cells_down {
-        for column in 0..cells_across {
-            let cell = GrassCell { column, row };
-            let bounds = cell.bounds();
-            if distance_to(bounds, seen.at()) > seen.reach.0.min(farthest) {
-                continue;
+    for cell in GrassCell::within(around, (cells_across, cells_down)) {
+        let bounds = cell.bounds();
+        if distance_to(bounds, at) > reach {
+            continue;
+        }
+        let ground = streaming.heights.height_at(bounds.center());
+        let from_eye = seen.over(bounds, ground, ground);
+        for (piece, range) in ranges.iter().enumerate() {
+            let piece = piece as u32;
+            if from_eye <= range.0 * KEEP_SHARE {
+                kept.insert((piece, cell));
             }
-            let ground = streaming.heights.height_at(bounds.center());
-            let from_eye = seen.over(bounds, ground, ground);
-            for (piece, range) in ranges.iter().enumerate() {
-                let piece = piece as u32;
-                if from_eye <= range.0 * KEEP_SHARE {
-                    kept.insert((piece, cell));
-                }
-                if from_eye <= range.0 {
-                    wanted.push((from_eye, (piece, cell)));
-                }
+            if from_eye <= range.0 {
+                wanted.push((from_eye, (piece, cell)));
             }
         }
     }

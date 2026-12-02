@@ -117,9 +117,15 @@ fn tool(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super::Area
 
 fn brush_fields(ui: &mut Ui, brush: &mut Brush) {
     form::kv(ui, "radius", |ui| {
-        let mut radius = brush.radius.0;
-        if controls::slider(ui, &mut radius, SMALLEST_RADIUS.0..=LARGEST_RADIUS.0).changed() {
-            brush.radius = Meters(radius);
+        let mut radius = brush.radius.0 as f32;
+        if controls::slider(
+            ui,
+            &mut radius,
+            SMALLEST_RADIUS.0 as f32..=LARGEST_RADIUS.0 as f32,
+        )
+        .changed()
+        {
+            brush.radius = Meters(f64::from(radius));
         }
         controls::key_hint_text(ui, &EditorKey::BrushLarger.cap(), "grows");
     });
@@ -145,9 +151,9 @@ fn sculpt_card(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
         brush_fields(ui, &mut view.brush);
         if view.sculpt == SculptMode::Level {
             form::kv(ui, "level", |ui| {
-                let mut level = view.level.0;
+                let mut level = view.level.0 as f32;
                 if controls::slider(ui, &mut level, -8.0..=16.0).changed() {
-                    view.level = Meters(level);
+                    view.level = Meters(f64::from(level));
                 }
             });
         }
@@ -226,9 +232,15 @@ fn paint_card(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super
         }
         let view = editor.views.area.view_mut(view_key);
         form::kv(ui, "radius", |ui| {
-            let mut radius = view.brush.radius.0;
-            if controls::slider(ui, &mut radius, SMALLEST_RADIUS.0..=LARGEST_RADIUS.0).changed() {
-                view.brush.radius = Meters(radius);
+            let mut radius = view.brush.radius.0 as f32;
+            if controls::slider(
+                ui,
+                &mut radius,
+                SMALLEST_RADIUS.0 as f32..=LARGEST_RADIUS.0 as f32,
+            )
+            .changed()
+            {
+                view.brush.radius = Meters(f64::from(radius));
             }
             controls::key_hint_text(ui, &EditorKey::BrushLarger.cap(), "grows");
         });

@@ -814,7 +814,7 @@ impl PlanFromAbove {
         }
         PlanFromAbove {
             middle: Vec2::new(middle.x, middle.z),
-            reach: Meters(reach),
+            reach: Meters(f64::from(reach)),
             cover,
             color: if covered > 0.0 {
                 (color / covered).with_alpha(1.0)
@@ -828,7 +828,7 @@ impl PlanFromAbove {
 impl ImpostorFrame {
     /// The radius of the sphere a cell frames: the model's bounding sphere grown by the overhang.
     fn radius(self) -> f32 {
-        (Vec3::from(self.bounds.half_extents).length() + self.overhang.0).max(1e-3)
+        (Vec3::from(self.bounds.half_extents).length() + self.overhang.0 as f32).max(1e-3)
     }
 }
 

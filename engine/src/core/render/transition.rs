@@ -321,5 +321,5 @@ fn reach(marks: TargetMarks, size: Vec2) -> f32 {
 
 fn screen_heading(heading: Radians) -> Vec2 {
     let heading = heading.heading();
-    Vec2::new(heading.x, heading.y)
+    Vec2::new(heading.x as f32, heading.y as f32)
 }

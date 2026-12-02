@@ -115,7 +115,7 @@ impl ChatLocation {
     }
 
     pub fn at(self) -> Pos<Meters> {
-        Pos::new(self.x as f32, self.y as f32)
+        Pos::new(f64::from(self.x), f64::from(self.y))
     }
 }
 

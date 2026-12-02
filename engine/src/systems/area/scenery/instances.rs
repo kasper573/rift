@@ -34,9 +34,8 @@ use crate::core::render::world::gpu::arena::{
     ChunkPlace, DressedProp, InstanceArena, InstanceChange, InstanceChanges, InstanceRecord,
     ModelSize, PropModels,
 };
-use crate::core::render::world::gpu::atlas::{
-    AtlasLayout, CANOPY_BANDS, CANOPY_EXTENT_MAX, CanopyMap, TerrainAtlas,
-};
+use crate::core::render::world::gpu::atlas::TerrainAtlas;
+use crate::core::render::world::gpu::canopy::{Canopy, CanopySpot};
 use crate::core::render::world::gpu::impostor::{
     self, AtlasKey, BakeMaterialKey, ImpostorFrame, ImpostorStore, LookBakeKey, LookFromAbove,
     WearBakeKey,
@@ -69,7 +68,7 @@ pub(super) struct Instances {
     /// The atlas each area prop is drawn from afar by, as far as their dress is known, wanted for
     /// its look from above.
     impostor_keys: HashMap<PropId, AtlasKey>,
-    canopy: Canopy,
+    canopy: CanopyLaying,
     /// How many props the content holds: the arena draws the copies of a cover's pieces after
     /// them.
     props: u32,
@@ -107,7 +106,7 @@ impl Instances {
             sizes: HashMap::default(),
             looks: HashMap::default(),
             impostor_keys: HashMap::default(),
-            canopy: Canopy::default(),
+            canopy: CanopyLaying::default(),
             props: content.table::<PropDef>().len() as u32,
             expanding: HashMap::default(),
             expanded: VecDeque::new(),
@@ -274,13 +273,24 @@ struct FarTile {
 }
 
 impl FarTile {
-    const SIDE: Meters = Meters(SceneryChunk::SIDE.0 * FAR_CHUNKS as f32);
+    const SIDE: Meters = Meters(SceneryChunk::SIDE.0 * FAR_CHUNKS as f64);
 
-    /// Every tile of `ground`, row by row.
-    fn all(ground: Rect<Meters>) -> impl Iterator<Item = FarTile> {
+    /// Every tile of `ground` that `rect` reaches into, row by row.
+    fn within(ground: Rect<Meters>, rect: Rect<Meters>) -> impl Iterator<Item = FarTile> {
+        let side = FarTile::SIDE.0;
         let across = FarTile::across(ground);
-        let down = (ground.size.height / FarTile::SIDE.0).ceil() as u32;
-        (0..down).flat_map(move |row| (0..across).map(move |column| FarTile { column, row }))
+        let down = (ground.size.height / side).ceil() as u32;
+        let first = |at: f64, origin: f64, count: u32| {
+            (((at - origin) / side).floor() as i64).clamp(0, i64::from(count)) as u32
+        };
+        let past = |at: f64, origin: f64, count: u32| {
+            ((((at - origin) / side).floor() as i64) + 1).clamp(0, i64::from(count)) as u32
+        };
+        let columns = first(rect.min_x(), ground.origin.x, across)
+            ..past(rect.max_x(), ground.origin.x, across);
+        let rows =
+            first(rect.min_y(), ground.origin.y, down)..past(rect.max_y(), ground.origin.y, down);
+        rows.flat_map(move |row| columns.clone().map(move |column| FarTile { column, row }))
     }
 
     fn across(ground: Rect<Meters>) -> u32 {
@@ -290,8 +300,8 @@ impl FarTile {
     fn bounds(self, ground: Rect<Meters>) -> Rect<Meters> {
         Rect::new(
             Pos::new(
-                ground.origin.x + self.column as f32 * FarTile::SIDE.0,
-                ground.origin.y + self.row as f32 * FarTile::SIDE.0,
+                ground.origin.x + f64::from(self.column) * FarTile::SIDE.0,
+                ground.origin.y + f64::from(self.row) * FarTile::SIDE.0,
             ),
             Size::new(FarTile::SIDE.0, FarTile::SIDE.0),
         )
@@ -368,12 +378,13 @@ struct Expanded {
 /// until every model of the area's props is prepared.
 type Extents = Arc<HashMap<PropId, ModelSize>>;
 
-/// The canopy over the area's ground, as far as it has come: the map being worked out for a
-/// layout of the atlas and a revision of the prop sources, and the one laid last.
+/// The canopy over the area's ground, as far as it has come: the canopy being worked out for a
+/// revision of the prop sources, with where it differs from the one laid before, and the one
+/// laid last, for the revision it was worked out for.
 #[derive(Default)]
-struct Canopy {
-    making: Option<((AtlasLayout, u64), Task<CanopyMap>)>,
-    made_for: Option<(AtlasLayout, u64)>,
+struct CanopyLaying {
+    making: Option<(u64, Task<(Arc<Canopy>, Option<Vec<Rect<Meters>>>)>)>,
+    laid: Option<(u64, Arc<Canopy>)>,
     /// Counts each time the area's prop sources change.
     sources_revision: u64,
 }
@@ -708,7 +719,8 @@ fn wanted_lots(streaming: &Streaming, seen: &Seen, ground: Rect<Meters>) -> Vec<
         );
         a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
     });
-    let mut far: Vec<(f32, Lot)> = FarTile::all(ground)
+    let horizon = Rect::new(at, Size::zero()).inflate(reaches.far, reaches.far);
+    let mut far: Vec<(f64, Lot)> = FarTile::within(ground, horizon)
         .filter(|tile| reaches.far_over(tile.bounds(ground)))
         .map(|tile| {
             let bounds = tile.bounds(ground);
@@ -732,14 +744,14 @@ fn wanted_lots(streaming: &Streaming, seen: &Seen, ground: Rect<Meters>) -> Vec<
 #[derive(Clone, Copy)]
 struct Reaches {
     at: Pos<Meters>,
-    props: f32,
-    copies: f32,
-    far: f32,
-    far_from: f32,
+    props: f64,
+    copies: f64,
+    far: f64,
+    far_from: f64,
 }
 
 impl Reaches {
-    fn of(copies: &[CopyPiece], sight: Sight, far_from: f32) -> Reaches {
+    fn of(copies: &[CopyPiece], sight: Sight, far_from: f64) -> Reaches {
         let reach = sight.reach.0;
         Reaches {
             at: sight.at,
@@ -747,9 +759,9 @@ impl Reaches {
             copies: copies
                 .iter()
                 .map(|piece| sight.lens.shown_within(piece.largest()).0)
-                .fold(0.0, f32::max)
+                .fold(0.0, f64::max)
                 .min(reach),
-            far: sight.horizon.map_or(f32::INFINITY, |horizon| horizon.0),
+            far: sight.horizon.map_or(f64::INFINITY, |horizon| horizon.0),
             far_from,
         }
     }
@@ -777,7 +789,7 @@ impl Reaches {
 }
 
 /// How far the farthest point of `bounds` lies from `at`.
-fn farthest_from(bounds: Rect<Meters>, at: Pos<Meters>) -> f32 {
+fn farthest_from(bounds: Rect<Meters>, at: Pos<Meters>) -> f64 {
     [
         bounds.min(),
         bounds.max(),
@@ -786,7 +798,154 @@ fn farthest_from(bounds: Rect<Meters>, at: Pos<Meters>) -> f32 {
     ]
     .into_iter()
     .map(|corner| corner.distance_to(at))
-    .fold(0.0, f32::max)
+    .fold(0.0, f64::max)
+}
+
+/// Lays the canopy over the terrain's atlas as the area's props stand now, worked out off the
+/// frame once every prop's size and look from above are known: how much of it has yet to be laid.
+pub(super) fn lay_canopy(world: &mut World, streaming: &mut Streaming) -> Shortfall {
+    if !world.contains_resource::<ImpostorStore>() {
+        return Shortfall::default();
+    }
+    let instances = &mut streaming.instances;
+    let wanted = instances.canopy.sources_revision;
+    let finished = match &mut instances.canopy.making {
+        Some((made_for, _)) if *made_for != wanted => Some(None),
+        Some((_, task)) => check_ready(task).map(Some),
+        None => None,
+    };
+    if let Some(made) = finished {
+        instances.canopy.making = None;
+        if let Some((canopy, changed)) = made {
+            if let Some(mut atlas) = world.get_mut::<TerrainAtlas>(streaming.terrain) {
+                atlas.cover(canopy.clone(), changed);
+            }
+            instances.canopy.laid = Some((wanted, canopy));
+        }
+    }
+    let laid_for = instances
+        .canopy
+        .laid
+        .as_ref()
+        .map(|(revision, _)| *revision);
+    let known = instances.sizes.len() == instances.area_props.len()
+        && instances.looks.len() == instances.area_props.len();
+    if laid_for != Some(wanted) && instances.canopy.making.is_none() && known {
+        let area = streaming.area.clone();
+        let sizes = instances.sizes.clone();
+        let looks = instances.looks.clone();
+        let before = instances.canopy.laid.as_ref().map(|(_, laid)| laid.clone());
+        let task = AsyncComputeTaskPool::get().spawn(async move {
+            let canopy = Canopy::new(canopy_spots(&area, &sizes, &looks));
+            let changed = before.map(|before| canopy.changed_from(&before));
+            (Arc::new(canopy), changed)
+        });
+        instances.canopy.making = Some((wanted, task));
+    }
+    let (missing, stale) = world
+        .get::<TerrainAtlas>(streaming.terrain)
+        .map_or((0, 0), TerrainAtlas::uncovered);
+    match laid_for {
+        None => Shortfall {
+            missing: missing.max(1),
+            stale,
+            ahead: 0,
+        },
+        Some(laid) => Shortfall {
+            missing,
+            stale: if laid == wanted { stale } else { stale.max(1) },
+            ahead: 0,
+        },
+    }
+}
+
+/// What the props of `area` look like from above: the ground a placed prop hides is its look's
+/// cover of the square framing its model's sphere, at its scale, where it stands; a scatter's
+/// over its region, as many a square metre as it strews.
+fn canopy_spots(
+    area: &Area,
+    sizes: &HashMap<PropId, ModelSize>,
+    looks: &HashMap<PropId, LookFromAbove>,
+) -> Vec<CanopySpot> {
+    let hides = |prop: PropId| -> Option<Hiding> {
+        let (size, look) = (sizes.get(&prop)?, looks.get(&prop)?);
+        let framed = 2.0 * size.radius.0 as f32;
+        Some(Hiding {
+            ground: look.cover * framed * framed,
+            color: Vec3::new(look.color.red, look.color.green, look.color.blue),
+            extent: size.extent.0 as f32,
+        })
+    };
+    area.prop_sources
+        .iter()
+        .filter_map(|module| match module {
+            AreaModule::Prop(placed) => {
+                let (size, look) = (sizes.get(&placed.prop)?, looks.get(&placed.prop)?);
+                let scale = f64::from(placed.scale);
+                let framed = 2.0 * size.radius.0 * scale;
+                Some(CanopySpot {
+                    region: Rect::new(
+                        Pos::new(placed.at.x - framed / 2.0, placed.at.y - framed / 2.0),
+                        Size::new(framed, framed),
+                    ),
+                    cover: look.cover,
+                    color: Vec3::new(look.color.red, look.color.green, look.color.blue),
+                    extent: Meters(size.extent.0 * scale),
+                })
+            }
+            AreaModule::Scatter(scatter) => {
+                let hiding = scattered_hiding(scatter, &hides)?;
+                let (min, max) = (scatter.scale.min, scatter.scale.max);
+                let mean_square = (min * min + min * max + max * max) / 3.0;
+                Some(CanopySpot {
+                    region: scatter.region,
+                    cover: scatter.per_square_meter * hiding.ground * mean_square,
+                    color: hiding.color,
+                    extent: Meters(f64::from(hiding.extent * (min + max) / 2.0)),
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The ground a prop hides from above at its model's size, its colour there, and how wide it is.
+#[derive(Clone, Copy)]
+struct Hiding {
+    ground: f32,
+    color: Vec3,
+    extent: f32,
+}
+
+/// What `scatter`'s props hide from above, one of them on average: each weighs by the ground it
+/// hides, as the scatter strews them alike.
+fn scattered_hiding(
+    scatter: &Scatter,
+    hides: &impl Fn(PropId) -> Option<Hiding>,
+) -> Option<Hiding> {
+    let hidings: Vec<Hiding> = scatter
+        .props
+        .iter()
+        .filter_map(|&prop| hides(prop))
+        .collect();
+    if hidings.is_empty() {
+        return None;
+    }
+    let ground: f32 = hidings.iter().map(|hiding| hiding.ground).sum();
+    let weight = ground.max(f32::EPSILON);
+    Some(Hiding {
+        ground: ground / hidings.len() as f32,
+        color: hidings
+            .iter()
+            .map(|hiding| hiding.color * hiding.ground)
+            .sum::<Vec3>()
+            / weight,
+        extent: hidings
+            .iter()
+            .map(|hiding| hiding.extent * hiding.ground)
+            .sum::<f32>()
+            / weight,
+    })
 }
 
 /// How big each model of the area's props is, once every one has been prepared; until then the
@@ -847,235 +1006,20 @@ fn sizes(world: &mut World, streaming: &mut Streaming) -> Option<Extents> {
     (instances.sizes.len() == instances.area_props.len()).then(|| Arc::new(instances.sizes.clone()))
 }
 
-/// Lays the canopy over the terrain's atlas as the area's props and the atlas's layout stand now,
-/// worked out off the frame once every prop's size and look from above are known: how much of it
-/// has yet to be laid.
-pub(super) fn lay_canopy(world: &mut World, streaming: &mut Streaming) -> Shortfall {
-    if !world.contains_resource::<ImpostorStore>() {
-        return Shortfall::default();
-    }
-    let Some(layout) = world
-        .get::<TerrainAtlas>(streaming.terrain)
-        .and_then(TerrainAtlas::layout)
-    else {
-        return Shortfall::default();
-    };
-    let instances = &mut streaming.instances;
-    let wanted = (layout, instances.canopy.sources_revision);
-    let finished = match &mut instances.canopy.making {
-        Some((made_for, _)) if *made_for != wanted => Some(None),
-        Some((_, task)) => check_ready(task).map(Some),
-        None => None,
-    };
-    if let Some(made) = finished {
-        instances.canopy.making = None;
-        if let Some(map) = made {
-            if let Some(mut atlas) = world.get_mut::<TerrainAtlas>(streaming.terrain) {
-                atlas.lay_canopy(&map);
-            }
-            instances.canopy.made_for = Some(wanted);
-        }
-    }
-    if instances.canopy.made_for == Some(wanted) {
-        return Shortfall::default();
-    }
-    let known = instances.sizes.len() == instances.area_props.len()
-        && instances.looks.len() == instances.area_props.len();
-    if instances.canopy.making.is_none() && known {
-        let area = streaming.area.clone();
-        let sizes = instances.sizes.clone();
-        let looks = instances.looks.clone();
-        let task = AsyncComputeTaskPool::get()
-            .spawn(async move { canopy_map(&area, layout, &sizes, &looks) });
-        instances.canopy.making = Some((wanted, task));
-    }
-    let mut shortfall = Shortfall::default();
-    if instances.canopy.made_for.is_some() {
-        shortfall.stale = 1;
-    } else {
-        shortfall.missing = 1;
-    }
-    shortfall
-}
-
-/// What the props of `area` look like from above over each texel of the canopy of `layout`: the
-/// ground a prop hides is its look's cover of the square framing its model's sphere, at its
-/// scale, laid where it stands; a scatter's over its region, as many a square metre as it strews.
-/// Where more than one covers a texel their colours and extents are weighed by how much each
-/// covers, and the cover tops out at the whole texel.
-fn canopy_map(
-    area: &Area,
-    layout: AtlasLayout,
-    sizes: &HashMap<PropId, ModelSize>,
-    looks: &HashMap<PropId, LookFromAbove>,
-) -> CanopyMap {
-    let (columns, rows) = layout.canopy;
-    let texel = layout.canopy_texel().0;
-    let bounds = layout.canopy_bounds();
-    let band_texels = CanopyMap::texels(&layout);
-    let texels = band_texels * CANOPY_BANDS.len();
-    let mut covers = vec![0.0f32; texels];
-    let mut colors = vec![Vec3::ZERO; texels];
-    let mut extents = vec![0.0f32; texels];
-    let hides = |prop: PropId| -> Option<Hiding> {
-        let (size, look) = (sizes.get(&prop)?, looks.get(&prop)?);
-        let framed = 2.0 * size.radius.0;
-        Some(Hiding {
-            ground: look.cover * framed * framed,
-            color: Vec3::new(look.color.red, look.color.green, look.color.blue),
-            extent: size.extent.0,
-        })
-    };
-    let mut spread = |region: Rect<Meters>, density: f32, color: Vec3, extent: f32| {
-        let Some(within) = region.intersection(&bounds) else {
-            return;
-        };
-        let band = CanopyMap::band(Meters(extent)) * band_texels;
-        let first = |at: f32, origin: f32| ((at - origin) / texel).floor().max(0.0) as u32;
-        let past = |at: f32, origin: f32, count: u32| {
-            (((at - origin) / texel).ceil().max(0.0) as u32).min(count)
-        };
-        for row in first(within.min_y(), bounds.min_y())..past(within.max_y(), bounds.min_y(), rows)
-        {
-            for column in
-                first(within.min_x(), bounds.min_x())..past(within.max_x(), bounds.min_x(), columns)
-            {
-                let cell = Rect::new(
-                    Pos::new(
-                        bounds.min_x() + column as f32 * texel,
-                        bounds.min_y() + row as f32 * texel,
-                    ),
-                    Size::new(texel, texel),
-                );
-                let Some(overlap) = cell.intersection(&within) else {
-                    continue;
-                };
-                let share = density * overlap.area() / (texel * texel);
-                let at = band + (row * columns + column) as usize;
-                covers[at] += share;
-                colors[at] += color * share;
-                extents[at] += extent * share;
-            }
-        }
-    };
-    for module in &area.prop_sources {
-        match module {
-            AreaModule::Prop(placed) => {
-                let Some(hiding) = hides(placed.prop) else {
-                    continue;
-                };
-                let Some(size) = sizes.get(&placed.prop) else {
-                    continue;
-                };
-                let framed = 2.0 * size.radius.0 * placed.scale;
-                let region = Rect::new(
-                    Pos::new(placed.at.x - framed / 2.0, placed.at.y - framed / 2.0),
-                    Size::new(framed, framed),
-                );
-                let cover = hiding.ground / (2.0 * size.radius.0).powi(2).max(f32::EPSILON);
-                spread(region, cover, hiding.color, hiding.extent * placed.scale);
-            }
-            AreaModule::Scatter(scatter) => {
-                let Some(hiding) = scattered_hiding(scatter, &hides) else {
-                    continue;
-                };
-                let (min, max) = (scatter.scale.min, scatter.scale.max);
-                let mean_square = (min * min + min * max + max * max) / 3.0;
-                let mean = (min + max) / 2.0;
-                spread(
-                    scatter.region,
-                    scatter.per_square_meter * hiding.ground * mean_square,
-                    hiding.color,
-                    hiding.extent * mean,
-                );
-            }
-            _ => {}
-        }
-    }
-    let mut map = CanopyMap {
-        layout,
-        colors: Vec::with_capacity(texels),
-        extents: Vec::with_capacity(texels),
-    };
-    for at in 0..texels {
-        let covered = covers[at];
-        let color = if covered > 0.0 {
-            colors[at] / covered
-        } else {
-            Vec3::ZERO
-        };
-        let srgb = Srgba::from(LinearRgba::new(color.x, color.y, color.z, 1.0));
-        let byte = |share: f32| (share.clamp(0.0, 1.0) * 255.0).round() as u8;
-        map.colors.push([
-            byte(srgb.red),
-            byte(srgb.green),
-            byte(srgb.blue),
-            byte(covered),
-        ]);
-        let extent = if covered > 0.0 {
-            extents[at] / covered
-        } else {
-            0.0
-        };
-        map.extents
-            .push(((extent / CANOPY_EXTENT_MAX.0).clamp(0.0, 1.0) * 65535.0).round() as u16);
-    }
-    map
-}
-
-/// The ground a prop hides from above at its model's size, its colour there, and how wide it is.
-#[derive(Clone, Copy)]
-struct Hiding {
-    ground: f32,
-    color: Vec3,
-    extent: f32,
-}
-
-/// What `scatter`'s props hide from above, one of them on average: each weighs by the ground it
-/// hides, as the scatter strews them alike.
-fn scattered_hiding(
-    scatter: &Scatter,
-    hides: &impl Fn(PropId) -> Option<Hiding>,
-) -> Option<Hiding> {
-    let hidings: Vec<Hiding> = scatter
-        .props
-        .iter()
-        .filter_map(|&prop| hides(prop))
-        .collect();
-    if hidings.is_empty() {
-        return None;
-    }
-    let ground: f32 = hidings.iter().map(|hiding| hiding.ground).sum();
-    let weight = ground.max(f32::EPSILON);
-    Some(Hiding {
-        ground: ground / hidings.len() as f32,
-        color: hidings
-            .iter()
-            .map(|hiding| hiding.color * hiding.ground)
-            .sum::<Vec3>()
-            / weight,
-        extent: hidings
-            .iter()
-            .map(|hiding| hiding.extent * hiding.ground)
-            .sum::<f32>()
-            / weight,
-    })
-}
-
 /// How near the eye every piece's copies stand as they are strewn: each told apart from the next,
 /// and none so small the GPU thins it.
 fn whole_within(copies: &[CopyPiece], lens: Lens) -> Meters {
     let showing = |pixels_per_meter: f32| lens.pixels_per_meter(Meters(1.0)) / pixels_per_meter;
-    Meters(
+    Meters(f64::from(
         copies
             .iter()
             .map(|piece| {
-                let smallest = piece.extent.0 * piece.spread.size.0;
+                let smallest = piece.extent.0 as f32 * piece.spread.size.0;
                 let apart = GRAIN_PIXELS * piece.spread.per_square_meter.max(f32::EPSILON).sqrt();
                 showing(GRAIN_PIXELS / smallest.max(f32::EPSILON)).min(showing(apart))
             })
             .fold(f32::INFINITY, f32::min),
-    )
+    ))
 }
 
 /// The other key of the pair `key` belongs to, with `key` itself.
@@ -1109,7 +1053,7 @@ fn expansion(
                 ground,
                 tile,
                 &extents.unwrap_or_default(),
-                GRAIN_PIXELS / lens.pixels_per_meter(detail.distance()),
+                f64::from(GRAIN_PIXELS / lens.pixels_per_meter(detail.distance())),
             ),
             Lot::Copies(chunk, detail) => {
                 let ground = Ground {
@@ -1164,7 +1108,7 @@ fn far_expanded(
     ground: Rect<Meters>,
     tile: FarTile,
     extents: &HashMap<PropId, ModelSize>,
-    least: f32,
+    least: f64,
 ) -> Expanded {
     let mut expanded = Expanded {
         records: Vec::new(),
@@ -1177,7 +1121,7 @@ fn far_expanded(
     {
         let wide = extents
             .get(&placed.prop)
-            .is_some_and(|size| size.extent.0 * placed.scale >= least);
+            .is_some_and(|size| size.extent.0 * f64::from(placed.scale) >= least);
         if !wide {
             continue;
         }
@@ -1218,7 +1162,7 @@ fn copies_expanded(
     let mut records = Vec::new();
     let mut drawn = HashSet::default();
     for (index, piece) in copies.iter().enumerate() {
-        let extent = piece.extent.0;
+        let extent = piece.extent.0 as f32;
         if detail.distance().0 > lens.shown_within(piece.largest()).0 {
             continue;
         }
@@ -1266,7 +1210,7 @@ fn kept(place: &Place, extent: f32, pixels_per_meter: f32) -> bool {
 /// one chunk of the scenery alone.
 fn paint_chunks(bounds: Rect<Meters>) -> impl Iterator<Item = PaintChunk> {
     let side = PaintChunk::SIDE.0;
-    let first = |at: f32, origin: f32| ((at - origin) / side).ceil().max(0.0) as u32;
+    let first = |at: f64, origin: f64| ((at - origin) / side).ceil().max(0.0) as u32;
     let origin = GROUND_ORIGIN;
     let columns = first(bounds.min_x(), origin.x)..first(bounds.max_x(), origin.x);
     let rows = first(bounds.min_y(), origin.y)..first(bounds.max_y(), origin.y);
@@ -1673,7 +1617,7 @@ fn prop_record(
         yaw: -placed.yaw.radians().0,
         scale: placed.scale,
         prop: placed.prop.index() as u32,
-        seed: placed.at.x.to_bits().rotate_left(16) ^ placed.at.y.to_bits(),
+        seed: folded(placed.at.x.to_bits()).rotate_left(16) ^ folded(placed.at.y.to_bits()),
         chunk,
         lean: (stands.rotation * Vec3::Y).xz().to_array(),
     }
@@ -1700,4 +1644,9 @@ const SEED_STEPS: f32 = 16_777_216.0;
 
 fn across(ground: Rect<Meters>) -> u32 {
     (ground.size.width / SceneryChunk::SIDE.0).ceil().max(1.0) as u32
+}
+
+/// The bits of `bits` folded into half as many, each of the halves mixed into all of them.
+fn folded(bits: u64) -> u32 {
+    (bits ^ (bits >> 32)) as u32
 }

@@ -26,13 +26,13 @@ fn an_areas_ground_and_what_stands_on_it_come_to_life_as_a_player_comes_near_and
     let mut sim = Sim::new(content.clone());
     sim.serve("field").add((sleep::settle, region::settle));
     let field = area::load(&content, sim.id::<AreaDef>("field"));
-    let crows = |world: &mut World| -> Vec<f32> {
-        let mut crows: Vec<f32> = world
+    let crows = |world: &mut World| -> Vec<f64> {
+        let mut crows: Vec<f64> = world
             .query_filtered::<&Position, With<Npc>>()
             .iter(world)
             .map(|position| position.pos.x.round())
             .collect();
-        crows.sort_by(f32::total_cmp);
+        crows.sort_by(f64::total_cmp);
         crows
     };
 

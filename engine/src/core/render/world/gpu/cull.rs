@@ -164,7 +164,7 @@ impl CullView {
             floor: 0.0,
             grain_pixels: GRAIN_PIXELS,
             stray_pixels: DRAWN_STRAY_PIXELS,
-            near: NEAR_PLANE.0,
+            near: NEAR_PLANE.0 as f32,
             impostor_pixels: IMPOSTOR_PIXELS,
             band_pixels: BAND_PIXELS,
             eased_pixels: IMPOSTOR_PIXELS,
@@ -241,7 +241,7 @@ impl CullView {
         CullView {
             test_near: 1,
             casting_sine: sine,
-            floor: floor.0,
+            floor: floor.0 as f32,
             ..self
         }
     }
@@ -1504,7 +1504,7 @@ fn draw_table(arena: &GpuInstances, models: &ModelArena) -> DrawTable {
                         instances,
                         dressed: dressed.is_some(),
                         fades: dressed.is_some_and(|dressed| dressed.fades),
-                        overhang: dressed.map_or(0.0, |dressed| dressed.overhang.0),
+                        overhang: dressed.map_or(0.0, |dressed| dressed.overhang.0 as f32),
                         translucency: dressed.map_or(0.0, |dressed| dressed.translucency),
                         impostor: dressed.and_then(|dressed| dressed.impostor),
                     },

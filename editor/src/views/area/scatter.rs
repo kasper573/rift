@@ -110,7 +110,7 @@ pub fn overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, frame: 
                 "{} × {} m · about {} {}",
                 region.size.width,
                 region.size.height,
-                (region.area() * DENSITY).ceil(),
+                (region.area() * f64::from(DENSITY)).ceil(),
                 view.prop().map(file_title).unwrap_or("props")
             ),
             color,

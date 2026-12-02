@@ -87,6 +87,7 @@ oorandom = "11"
 getrandom = "0.4"
 num_cpus = "1"
 rayon.workspace = true
+rstar.workspace = true
 strum = { workspace = true, features = ["derive"] }
 formatjs_icu_messageformat.workspace = true
 formatjs_icu_messageformat_parser.workspace = true

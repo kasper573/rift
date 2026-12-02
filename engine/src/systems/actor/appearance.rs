@@ -46,8 +46,8 @@ impl Appearance {
     pub fn hitbox(&self, content: &Content) -> Hitbox {
         let model = ActorModel::get(content, self.model).hitbox();
         Hitbox(Capsule {
-            radius: Meters(model.radius.0 * self.size.0),
-            height: Meters(model.height.0 * self.size.0),
+            radius: Meters(model.radius.0 * f64::from(self.size.0)),
+            height: Meters(model.height.0 * f64::from(self.size.0)),
         })
     }
 }

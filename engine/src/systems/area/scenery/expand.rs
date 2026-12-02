@@ -3,6 +3,7 @@
 //! same props and copies on every machine, whichever chunks they are worked out by.
 
 use crate::core::ground::{Heightfield, PaintMap, SAMPLES_PER_METER};
+use std::collections::HashMap;
 use std::ops::Range;
 
 use crate::core::math::{Pos, Rect, Size};
@@ -38,10 +39,10 @@ impl SceneryChunk {
     pub fn within(ground: Rect<Meters>, rect: Rect<Meters>) -> ChunkSpan {
         let side = Self::SIDE.0;
         let (across, down) = counts(ground);
-        let first = |at: f32, origin: f32, count: u32| {
+        let first = |at: f64, origin: f64, count: u32| {
             (((at - origin) / side).floor() as i64).clamp(0, i64::from(count)) as u32
         };
-        let past = |at: f32, origin: f32, count: u32| {
+        let past = |at: f64, origin: f64, count: u32| {
             ((((at - origin) / side).floor() as i64) + 1).clamp(0, i64::from(count)) as u32
         };
         ChunkSpan {
@@ -60,10 +61,10 @@ impl SceneryChunk {
         let (across, down) = counts(ground);
         let column = ((at.x - ground.origin.x) / side)
             .floor()
-            .min(across as f32 - 1.0);
+            .min(across as f64 - 1.0);
         let row = ((at.y - ground.origin.y) / side)
             .floor()
-            .min(down as f32 - 1.0);
+            .min(down as f64 - 1.0);
         let within =
             column >= 0.0 && row >= 0.0 && at.x <= ground.max_x() && at.y <= ground.max_y();
         within.then_some(SceneryChunk {
@@ -78,8 +79,8 @@ impl SceneryChunk {
         let side = Self::SIDE.0;
         Rect::new(
             Pos::new(
-                ground.origin.x + self.column as f32 * side,
-                ground.origin.y + self.row as f32 * side,
+                ground.origin.x + self.column as f64 * side,
+                ground.origin.y + self.row as f64 * side,
             ),
             Size::new(side, side),
         )
@@ -129,8 +130,7 @@ impl IntoIterator for ChunkSpan {
 /// it alone, rather than at every source of the area.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SourcesByChunk {
-    across: u32,
-    reaching: Vec<Vec<u32>>,
+    reaching: HashMap<SceneryChunk, Vec<u32>>,
 }
 
 impl SourcesByChunk {
@@ -138,10 +138,8 @@ impl SourcesByChunk {
         modules: impl IntoIterator<Item = &'a AreaModule>,
         ground: Rect<Meters>,
     ) -> SourcesByChunk {
-        let (across, down) = counts(ground);
         let mut filed = SourcesByChunk {
-            across,
-            reaching: vec![Vec::new(); (across * down) as usize],
+            reaching: HashMap::new(),
         };
         for (source, module) in modules.into_iter().enumerate() {
             let source = source as u32;
@@ -219,13 +217,11 @@ impl SourcesByChunk {
     }
 
     fn reaching(&self, chunk: SceneryChunk) -> &[u32] {
-        self.reaching
-            .get((chunk.row * self.across + chunk.column) as usize)
-            .map_or(&[], Vec::as_slice)
+        self.reaching.get(&chunk).map_or(&[], Vec::as_slice)
     }
 
     fn file(&mut self, chunk: SceneryChunk, source: u32) {
-        self.reaching[(chunk.row * self.across + chunk.column) as usize].push(source);
+        self.reaching.entry(chunk).or_default().push(source);
     }
 }
 
@@ -262,7 +258,7 @@ pub struct PaintChunk {
 
 impl PaintChunk {
     /// How far a chunk reaches along each side.
-    pub const SIDE: Meters = Meters(cover::CHUNK_CELLS as f32 / SAMPLES_PER_METER as f32);
+    pub const SIDE: Meters = Meters(cover::CHUNK_CELLS as f64 / SAMPLES_PER_METER as f64);
 
     /// The cell of paint the chunk begins at.
     pub fn first_cell(self) -> (u32, u32) {
@@ -274,13 +270,13 @@ impl PaintChunk {
 
     /// The ground the chunk's cells cover, from the corner of its first.
     pub fn bounds(self) -> Rect<Meters> {
-        let cell = 1.0 / SAMPLES_PER_METER as f32;
-        let side = cover::CHUNK_CELLS as f32 * cell;
+        let cell = 1.0 / SAMPLES_PER_METER as f64;
+        let side = cover::CHUNK_CELLS as f64 * cell;
         let (column, row) = self.first_cell();
         Rect::new(
             Pos::new(
-                GROUND_ORIGIN.x + column as f32 * cell,
-                GROUND_ORIGIN.y + row as f32 * cell,
+                GROUND_ORIGIN.x + column as f64 * cell,
+                GROUND_ORIGIN.y + row as f64 * cell,
             ),
             Size::new(side, side),
         )

@@ -28,7 +28,7 @@ use engine::core::audio::playback::Listener;
 use engine::core::content::media::GltfInfos;
 use engine::core::content::{Content, LoadPurpose};
 use engine::core::geometry::{PlacedShape, Shape, facing_from};
-use engine::core::ground::{GroundSize, HeightRange, Heightfield, WaterSurface};
+use engine::core::ground::{GroundSize, Heightfield, Relief, WaterSurface};
 use engine::core::gui::{self, Band, GuiPlugin};
 use engine::core::jobs::Handoff;
 use engine::core::math::{Pos, Rng};
@@ -156,7 +156,7 @@ const FOV: Degrees = Degrees(30.0);
 const MARGIN: f32 = 1.1;
 /// How far apart the tiles stand, in metres: past what any camera draws, so none shows in
 /// another's tile.
-const SPACING: f32 = 200.0;
+const SPACING: f64 = 200.0;
 /// How far a camera draws past what it frames, in times its distance from it.
 const DEPTH: f32 = 2.0;
 /// Where the stage's sun shines from as a page starts: over the right shoulder of every camera.
@@ -227,12 +227,13 @@ impl Page {
     /// The flat ground every tile stands on, wide enough for a page of them.
     fn ground(self) -> GroundHeights {
         let size = GroundSize {
-            width: (self.slots() as f32 * SPACING).ceil() as u32,
+            width: (self.slots() as f64 * SPACING).ceil() as u32,
             height: SPACING as u32,
         };
-        let range = HeightRange {
+        let range = Relief {
             lowest: Meters(-1.0),
             highest: Meters(1.0),
+            detail: 0,
         };
         GroundHeights {
             heights: Heightfield::flat(size, range),
@@ -243,7 +244,7 @@ impl Page {
 
     /// Where the tile of `slot` stands on the ground.
     fn spot(slot: usize) -> Pos<Meters> {
-        Pos::new(SPACING * (slot as f32 + 0.5), SPACING / 2.0)
+        Pos::new(SPACING * (slot as f64 + 0.5), SPACING / 2.0)
     }
 }
 
@@ -755,8 +756,8 @@ impl Shown {
         let body = body::stand(world, content, &posed, placed);
         let hitbox = body.model(content).hitbox();
         world.entity_mut(body.rig).insert(SiteExtent {
-            footprint: Vec2::splat(hitbox.radius.0 * 2.0),
-            height: hitbox.height.0,
+            footprint: Vec2::splat(hitbox.radius.0 as f32 * 2.0),
+            height: hitbox.height.0 as f32,
         });
         let rig = body.rig;
         self.things.push(rig);
@@ -890,10 +891,12 @@ impl Shown {
 /// round that its farthest edge lies.
 fn reach(shape: Shape) -> (f32, f32) {
     match shape {
-        Shape::Circle { radius } => (0.0, radius.0),
-        Shape::Rect { width, height } => (0.0, width.0.hypot(height.0) / 2.0),
-        Shape::Cone { length, .. } => (0.0, length.0),
-        Shape::Line { length, width } => (length.0 / 2.0, length.0.hypot(width.0) / 2.0),
+        Shape::Circle { radius } => (0.0, radius.0 as f32),
+        Shape::Rect { width, height } => (0.0, width.0.hypot(height.0) as f32 / 2.0),
+        Shape::Cone { length, .. } => (0.0, length.0 as f32),
+        Shape::Line { length, width } => {
+            (length.0 as f32 / 2.0, length.0.hypot(width.0) as f32 / 2.0)
+        }
     }
 }
 

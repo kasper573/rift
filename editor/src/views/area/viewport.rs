@@ -413,7 +413,7 @@ impl RenderedView {
                 ),
             );
             let reach = view
-                .ground_reach(at, area.heights.range().lowest)
+                .ground_reach(at, area.heights.relief().lowest)
                 .map_or(near_eye, |seen| Meters(seen.0.min(near_eye.0)));
             self.scene.see(
                 world,
@@ -483,7 +483,7 @@ impl RenderedView {
             },
             None => ShapedGround::of(&area),
         };
-        let dry = WaterSurface::dry(area.heights.size(), area.water.range());
+        let dry = WaterSurface::dry(area.heights.size(), area.water.relief());
         self.scene.lay_ground(
             world,
             if request.bare_bed {
@@ -812,6 +812,7 @@ fn run_layers(world: &mut World) {
 /// as the game does round its camera, and leaves the rest to the far field however far back the
 /// stage draws.
 fn within_reach_of(eye: Vec3, at: Pos<Meters>, ground: Meters, reach: Meters) -> Meters {
+    let eye = camera::world_space(eye);
     let over = eye.y - ground.0;
     if over >= reach.0 {
         return Meters(0.0);

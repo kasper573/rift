@@ -1,6 +1,7 @@
 use bevy::color::LinearRgba;
 use engine::core::ground::{GroundSize, Heightfield, PaintMap, SAMPLES_PER_METER};
 use engine::core::math::{Pos, Rect, Rng, Size};
+use engine::core::render::camera::ground_pos;
 use engine::core::render::world::cover::{CHUNK_CELLS, Spread};
 use engine::core::units::{MeterSize, Meters};
 use engine::systems::area::prop::{PropDef, ScaleRange, Scatter};
@@ -41,7 +42,7 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
             "type": "scatter",
             "props": [path("prop", "pine"), path("prop", "rock")],
             "region": { "x": region.origin.x, "y": region.origin.y, "w": region.size.width, "h": region.size.height },
-            "per_square_meter": ((0.1 + rng.rand_float() * 0.9) * 60.0 / region.area()).min(2.0),
+            "per_square_meter": ((0.1 + f64::from(rng.rand_float()) * 0.9) * 60.0 / region.area()).min(2.0),
             "seed": seed_of(&mut rng),
         }));
     }
@@ -167,7 +168,7 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
         "a point past the ground lies in no chunk"
     );
     let heights = Heightfield::from_fn(GROUND, HEIGHTS, |column, row| {
-        Meters((column + row) as f32 / SAMPLES_PER_METER as f32 / 8.0)
+        Meters((column + row) as f64 / SAMPLES_PER_METER as f64 / 8.0)
     });
     let chunk = PaintChunk { column: 3, row: 2 };
     let (first, last) = (
@@ -205,10 +206,9 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
     );
     let bounds = chunk.bounds();
     assert!(
-        strewn.iter().all(|place| {
-            let at = place.at;
-            bounds.contains(Pos::new(at.x, at.z))
-        }),
+        strewn
+            .iter()
+            .all(|place| { bounds.contains(ground_pos(place.at)) }),
         "every copy stands in its chunk"
     );
     assert_ne!(
@@ -226,7 +226,7 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
 
 /// A region of `ground` on its half-metre grid, so many of its edges lie on chunks' edges.
 fn region(rng: &mut Rng, ground: Rect<Meters>) -> Rect<Meters> {
-    let half_metres = |rng: &mut Rng, upto: u32| rng.rand_range(0..upto * 2) as f32 / 2.0;
+    let half_metres = |rng: &mut Rng, upto: u32| rng.rand_range(0..upto * 2) as f64 / 2.0;
     let origin = Pos::new(
         ground.origin.x + half_metres(rng, GROUND.width - 1),
         ground.origin.y + half_metres(rng, GROUND.height - 1),
