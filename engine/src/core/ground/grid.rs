@@ -5,7 +5,7 @@
 //! memory while read.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use bevy::log::warn;
 use rayon::prelude::*;
@@ -37,9 +37,10 @@ pub struct GroundGrid<T: Value> {
     /// The hash of the versions of the files under each tile over said tiles, none where an edit
     /// lies under it.
     versions: Arc<Mutex<HashMap<TileKey, Option<[u8; 32]>>>>,
-    /// The tiles over said tiles being worked out: each by the first reader to want it, the rest
-    /// waiting for it rather than working it out again.
-    working: Arc<Mutex<HashMap<TileKey, Arc<Mutex<()>>>>>,
+    /// The tiles over said tiles being worked out.
+    working: Arc<Turns>,
+    /// The tiles being read from their files or made from the level above.
+    reading: Arc<Turns>,
 }
 
 impl<T: Value> Clone for GroundGrid<T> {
@@ -54,6 +55,7 @@ impl<T: Value> Clone for GroundGrid<T> {
             said: self.said.clone(),
             versions: self.versions.clone(),
             working: self.working.clone(),
+            reading: self.reading.clone(),
         }
     }
 }
@@ -104,8 +106,15 @@ impl<T: Value> Drop for TileHold<T> {
 /// the finest tile above it that is, else the top tile, read into memory.
 pub struct GroundReader<'a, T: Value> {
     ground: &'a GroundGrid<T>,
-    /// The finest tile it read in last, and what it read there in its place.
-    held: Option<(TileKey, Option<ResidentTile<T>>)>,
+    held: Option<Held<T>>,
+}
+
+/// The finest values of the finest tile a reader read in last, from the first to the last, and
+/// what it read there in its place.
+struct Held<T: Value> {
+    first: (u32, u32),
+    last: (u32, u32),
+    resident: Option<ResidentTile<T>>,
 }
 
 /// A tile in memory, and where it lies.
@@ -114,19 +123,29 @@ struct ResidentTile<T: Value> {
     tile: Arc<Tile<T>>,
 }
 
+impl<T: Value> ResidentTile<T> {
+    /// Its value over the finest value `(column, row)`, which lies under it.
+    fn over(&self, column: u32, row: u32) -> T {
+        let key = self.key;
+        self.tile.at(
+            (column >> key.level) - (key.column << TILE_SHIFT),
+            (row >> key.level) - (key.row << TILE_SHIFT),
+        )
+    }
+}
+
 impl<T: Value> GroundReader<'_, T> {
     pub fn index(&mut self, column: u32, row: u32) -> T {
         let ground = self.ground;
         let (column, row) = ground.clamp(column, row);
-        let finest = ground.locate(0, column, row).0;
-        if let Some((holding, Some(resident))) = &self.held
-            && *holding == finest
+        if let Some(held) = &self.held
+            && (held.first.0..=held.last.0).contains(&column)
+            && (held.first.1..=held.last.1).contains(&row)
         {
-            let key = resident.key;
-            let (at, x, y) = ground.locate(key.level, column >> key.level, row >> key.level);
-            if at == key {
-                return resident.tile.at(x, y);
-            }
+            return held
+                .resident
+                .as_ref()
+                .map_or(T::BLANK, |resident| resident.over(column, row));
         }
         let top = ground.top();
         let resident = (0..=top)
@@ -149,7 +168,14 @@ impl<T: Value> GroundReader<'_, T> {
             let (_, x, y) = ground.locate(key.level, column >> key.level, row >> key.level);
             resident.tile.at(x, y)
         });
-        self.held = Some((finest, resident));
+        let (finest, ..) = ground.locate(0, column, row);
+        let first = (finest.column << TILE_SHIFT, finest.row << TILE_SHIFT);
+        let last = (first.0 + TILE_PIXELS - 1, first.1 + TILE_PIXELS - 1);
+        self.held = Some(Held {
+            first,
+            last,
+            resident,
+        });
         value
     }
 }
@@ -207,6 +233,7 @@ impl<T: Value> GroundGrid<T> {
             said: Cache::new(),
             versions: Arc::new(Mutex::new(HashMap::new())),
             working: Arc::default(),
+            reading: Arc::default(),
         }
     }
 
@@ -542,17 +569,24 @@ impl<T: Value> GroundGrid<T> {
         if let Some(tile) = self.cache.get(key) {
             return Ok(tile);
         }
-        let base = self.said_under(key)?;
-        let tile = match base {
-            Some(base) if base.is_said() => base,
-            base if key.level >= self.top() => {
-                let tile = base.map_or_else(|| Tile::filled(T::BLANK), |base| (*base).clone());
-                Arc::new(tile.said_as(T::BLANK))
-            }
-            base => Arc::new(self.make(key, base.as_deref())?),
-        };
-        self.cache.insert(key, tile.clone());
-        Ok(tile)
+        self.reading.take(
+            key,
+            || self.cache.get(key).map(Ok),
+            || {
+                let base = self.said_under(key)?;
+                let tile = match base {
+                    Some(base) if base.is_said() => base,
+                    base if key.level >= self.top() => {
+                        let tile =
+                            base.map_or_else(|| Tile::filled(T::BLANK), |base| (*base).clone());
+                        Arc::new(tile.said_as(T::BLANK))
+                    }
+                    base => Arc::new(self.make(key, base.as_deref())?),
+                };
+                self.cache.insert(key, tile.clone());
+                Ok(tile)
+            },
+        )
     }
 
     /// What the files and edits say of the tile at `key`, leaving the rest to the level above.
@@ -578,23 +612,11 @@ impl<T: Value> GroundGrid<T> {
         if let Some(tile) = self.said.get(key) {
             return Ok(Some(tile));
         }
-        let turn = self
-            .working
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .entry(key)
-            .or_default()
-            .clone();
-        let _turn = turn.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(tile) = self.said.get(key) {
-            return Ok(Some(tile));
-        }
-        let worked_out = self.work_out_said(key);
-        self.working
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&key);
-        worked_out
+        self.working.take(
+            key,
+            || self.said.get(key).map(|tile| Ok(Some(tile))),
+            || self.work_out_said(key),
+        )
     }
 
     /// What [`GroundGrid::said_under`] says of the tile at `key`, over said tiles, worked out
@@ -615,9 +637,10 @@ impl<T: Value> GroundGrid<T> {
             self.said.insert(key, tile.clone());
             return Ok(Some(tile));
         }
-        let mut tile = match self.base(key)? {
-            Some(base) => (*base).clone(),
-            None => Tile::filled(T::UNSAID),
+        let side = Tile::<T>::SIDE;
+        let mut values = match self.base(key)? {
+            Some(base) => base.values.clone(),
+            None => vec![T::UNSAID; (side * side) as usize],
         };
         let half = TILE_PIXELS / 2;
         for (index, child) in key.children().into_iter().enumerate() {
@@ -626,22 +649,26 @@ impl<T: Value> GroundGrid<T> {
             };
             let (offset_x, offset_y) = ((index as u32 % 2) * half, (index as u32 / 2) * half);
             let reach = half + T::SAMPLED as u32;
-            for y in 0..reach.min(Tile::<T>::SIDE - offset_y) {
-                for x in 0..reach.min(Tile::<T>::SIDE - offset_x) {
+            for y in 0..reach.min(side - offset_y) {
+                for x in 0..reach.min(side - offset_x) {
                     let over = if T::SAMPLED {
                         below.at(x * 2, y * 2)
                     } else {
-                        T::over(
-                            [(0, 0), (1, 0), (0, 1), (1, 1)]
-                                .map(|(dx, dy)| below.at(x * 2 + dx, y * 2 + dy)),
-                        )
+                        let (left, top) = (x * 2, y * 2);
+                        T::over([
+                            below.at(left, top),
+                            below.at(left + 1, top),
+                            below.at(left, top + 1),
+                            below.at(left + 1, top + 1),
+                        ])
                     };
                     if over != T::UNSAID {
-                        tile.set(offset_x + x, offset_y + y, over);
+                        values[((offset_y + y) * side + offset_x + x) as usize] = over;
                     }
                 }
             }
         }
+        let tile = Tile::of(values);
         if let (Some(store), Some(kept)) = (store, &kept) {
             store.write(kept, &tile.kept_png());
         }
@@ -699,40 +726,15 @@ impl<T: Value> GroundGrid<T> {
 
     /// The tile at `key` with every value `base` leaves unsaid made from the level above.
     fn make(&self, key: TileKey, base: Option<&Tile<T>>) -> Result<Tile<T>, ContentProblem> {
-        const SPAN: u32 = TILE_PIXELS / 2 + 4;
-        let first = (
-            i64::from(key.column) * i64::from(TILE_PIXELS / 2) - 1,
-            i64::from(key.row) * i64::from(TILE_PIXELS / 2) - 1,
-        );
-        let window = self.window_at(key.level + 1, first, SPAN, SPAN)?;
-        let side = Tile::<T>::SIDE;
-        let mut values = Vec::with_capacity((side * side) as usize);
-        for y in 0..side {
-            for x in 0..side {
-                if let Some(said) = base
-                    .map(|base| base.at(x, y))
-                    .filter(|value| *value != T::UNSAID)
-                {
-                    values.push(said);
-                    continue;
+        let last = Tile::<T>::SIDE - 1;
+        let from = (key.column * TILE_PIXELS, key.row * TILE_PIXELS);
+        let made = self.made_window(key.level, from, (from.0 + last, from.1 + last))?;
+        let mut values = made.values;
+        if let Some(base) = base {
+            for (value, &said) in values.iter_mut().zip(&base.values) {
+                if said != T::UNSAID {
+                    *value = said;
                 }
-                let (parent_x, parent_y) = ((x >> 1) as usize, (y >> 1) as usize);
-                let parents: [[T; 4]; 4] = std::array::from_fn(|dy| {
-                    std::array::from_fn(|dx| {
-                        window.at((parent_x + dx) as u32, (parent_y + dy) as u32)
-                    })
-                });
-                values.push(T::made(
-                    &parents,
-                    x % 2 == 0,
-                    y % 2 == 0,
-                    seed(
-                        key.level,
-                        key.column * TILE_PIXELS + x,
-                        key.row * TILE_PIXELS + y,
-                    ),
-                    self.relief,
-                ));
             }
         }
         let mut tile = Tile::of(values);
@@ -740,8 +742,59 @@ impl<T: Value> GroundGrid<T> {
         Ok(tile)
     }
 
+    /// The values of `level` from `from` to `to`, both within the level, each made from the
+    /// level above as though nothing said it. Each made value comes of its place alone, so a
+    /// window of them is made from no more of the level above than it lies under, whichever
+    /// tiles that crosses.
+    fn made_window(
+        &self,
+        level: u8,
+        from: (u32, u32),
+        to: (u32, u32),
+    ) -> Result<Window<T>, ContentProblem> {
+        let under = (from.0 >> 1, from.1 >> 1);
+        let span = (to.0 >> 1) - under.0 + 4;
+        let above = self.window_at(
+            level + 1,
+            (i64::from(under.0) - 1, i64::from(under.1) - 1),
+            span,
+            (to.1 >> 1) - under.1 + 4,
+        )?;
+        let span = span as usize;
+        let columns = to.0 - from.0 + 1;
+        let mut values = Vec::with_capacity(columns as usize * (to.1 - from.1 + 1) as usize);
+        for y in from.1..=to.1 {
+            let at = ((y >> 1) - under.1) as usize * span;
+            let rows = [
+                &above.values[at..at + span],
+                &above.values[at + span..at + 2 * span],
+                &above.values[at + 2 * span..at + 3 * span],
+                &above.values[at + 3 * span..at + 4 * span],
+            ];
+            for x in from.0..=to.0 {
+                let p = ((x >> 1) - under.0) as usize;
+                let parents = [
+                    [rows[0][p], rows[0][p + 1], rows[0][p + 2], rows[0][p + 3]],
+                    [rows[1][p], rows[1][p + 1], rows[1][p + 2], rows[1][p + 3]],
+                    [rows[2][p], rows[2][p + 1], rows[2][p + 2], rows[2][p + 3]],
+                    [rows[3][p], rows[3][p + 1], rows[3][p + 2], rows[3][p + 3]],
+                ];
+                values.push(T::made(
+                    &parents,
+                    x % 2 == 0,
+                    y % 2 == 0,
+                    seed(level, x, y),
+                    self.relief,
+                ));
+            }
+        }
+        Ok(Window { columns, values })
+    }
+
     /// The `columns` × `rows` values of `level` from `first`, row by row, each the nearest within
-    /// the level, its tiles read into memory where they aren't.
+    /// the level: from the tiles in memory and those anything says anything of, read into memory
+    /// where they aren't, and made from the level above, without keeping them, where nothing
+    /// says anything.
     fn window_at(
         &self,
         level: u8,
@@ -751,21 +804,69 @@ impl<T: Value> GroundGrid<T> {
     ) -> Result<Window<T>, ContentProblem> {
         let (last_x, last_y) = self.last_at(level);
         let clamp = |at: i64, last: u32| at.clamp(0, i64::from(last)) as u32;
-        let mut held: Option<(TileKey, Arc<Tile<T>>)> = None;
+        let xs: Vec<u32> = (0..columns)
+            .map(|column| clamp(first.0 + i64::from(column), last_x))
+            .collect();
+        let ys: Vec<u32> = (0..rows)
+            .map(|row| clamp(first.1 + i64::from(row), last_y))
+            .collect();
+        let (from, to) = ((xs[0], ys[0]), (xs[xs.len() - 1], ys[ys.len() - 1]));
+        let (first_key, ..) = self.locate(level, from.0, from.1);
+        let (last_key, ..) = self.locate(level, to.0, to.1);
+        let across = (last_key.column - first_key.column + 1) as usize;
+        let mut tiles = Vec::with_capacity(across * (last_key.row - first_key.row + 1) as usize);
+        let mut unsaid: Option<((u32, u32), (u32, u32))> = None;
+        for row in first_key.row..=last_key.row {
+            for column in first_key.column..=last_key.column {
+                let key = TileKey { level, column, row };
+                let tile = self.found(key)?;
+                if tile.is_none() {
+                    let last = Tile::<T>::SIDE - 1;
+                    let (left, top) = (column * TILE_PIXELS, row * TILE_PIXELS);
+                    let (tile_from, tile_to) = (
+                        (from.0.max(left), from.1.max(top)),
+                        (to.0.min(left + last), to.1.min(top + last)),
+                    );
+                    unsaid = Some(match unsaid {
+                        Some((was_from, was_to)) => (
+                            (was_from.0.min(tile_from.0), was_from.1.min(tile_from.1)),
+                            (was_to.0.max(tile_to.0), was_to.1.max(tile_to.1)),
+                        ),
+                        None => (tile_from, tile_to),
+                    });
+                }
+                tiles.push(tile);
+            }
+        }
+        let made = unsaid
+            .map(|(from, to)| self.made_window(level, from, to).map(|made| (from, made)))
+            .transpose()?;
         let mut values = Vec::with_capacity((columns * rows) as usize);
-        for row in 0..rows {
-            let y = clamp(first.1 + i64::from(row), last_y);
-            for column in 0..columns {
-                let x = clamp(first.0 + i64::from(column), last_x);
+        for &y in &ys {
+            for &x in &xs {
                 let (key, local_x, local_y) = self.locate(level, x, y);
-                let tile = match &held {
-                    Some((holding, tile)) if *holding == key => tile,
-                    _ => &held.insert((key, self.resolve(key)?)).1,
-                };
-                values.push(tile.at(local_x, local_y));
+                let at = (key.row - first_key.row) as usize * across
+                    + (key.column - first_key.column) as usize;
+                values.push(match (&tiles[at], &made) {
+                    (Some(tile), _) => tile.at(local_x, local_y),
+                    (None, Some((from, made))) => made.at(x - from.0, y - from.1),
+                    (None, None) => unreachable!("a tile nothing says is made"),
+                });
             }
         }
         Ok(Window { columns, values })
+    }
+
+    /// The tile at `key` where it is in memory or anything says anything of it, read into memory
+    /// then; none where it is only made from the level above.
+    fn found(&self, key: TileKey) -> Result<Option<Arc<Tile<T>>>, ContentProblem> {
+        if let Some(tile) = self.cache.get(key) {
+            return Ok(Some(tile));
+        }
+        if key.level >= self.top() || self.says(key) || self.over_said.contains(&key) {
+            return self.resolve(key).map(Some);
+        }
+        Ok(None)
     }
 
     /// The tile of `level` holding its value `(column, row)`, and where in the tile it lies:
@@ -1608,4 +1709,37 @@ fn over(keys: impl IntoIterator<Item = TileKey>, top: u8) -> HashSet<TileKey> {
 
 fn millimeters<T: Level>(value: T) -> Meters {
     Meters(f64::from(value.millimeters()) / 1000.0)
+}
+
+/// Work on tiles one reader at a time each: the first reader to want a tile works it out, and the
+/// rest wait for it rather than working it out again. A reader working on a tile only ever waits
+/// for the turns of tiles that a reader of those never waits on in turn: reading a tile waits on
+/// those above it, working out what is said over a tile on those under it. Work done in a turn
+/// never hands any of itself to rayon: a rayon thread waiting on its share takes up other work
+/// meanwhile, which may want a turn the thread itself holds further down its stack.
+#[derive(Default)]
+struct Turns(Mutex<HashMap<TileKey, Arc<Mutex<()>>>>);
+
+impl Turns {
+    /// What `work` comes to on the tile at `key`, once whoever works on it first is done, unless
+    /// `done` finds it worked out by then.
+    fn take<R>(&self, key: TileKey, done: impl Fn() -> Option<R>, work: impl FnOnce() -> R) -> R {
+        let turn = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(key)
+            .or_default()
+            .clone();
+        let _turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(done) = done() {
+            return done;
+        }
+        let worked = work();
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&key);
+        worked
+    }
 }

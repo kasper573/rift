@@ -577,6 +577,49 @@ fn ground_set_at_a_coarse_level_makes_the_finer_levels_under_it_but_where_they_s
 }
 
 #[test]
+fn ground_made_from_the_levels_above_reads_alike_however_it_is_reached() {
+    let size = GroundSize {
+        width: 8192,
+        height: 8192,
+    };
+    let relief = Relief {
+        lowest: Meters(-100.0),
+        highest: Meters(100.0),
+        detail: 600,
+    };
+    let mut ground = Heightfield::new(size, relief);
+    for (column, row, meters) in [(3, 3, 40.0), (4, 3, -20.0), (3, 4, 15.0), (5, 5, 70.0)] {
+        ground.put_on(5, column, row, GroundHeight::of(Meters(meters)));
+    }
+    let seams = [250, 255, 256, 257, 511, 512, 700];
+    let read = |ground: &Heightfield| -> Vec<GroundHeight> {
+        seams
+            .iter()
+            .flat_map(|&row| seams.iter().map(move |&column| (column, row)))
+            .map(|(column, row)| ground.value_at(0, column, row))
+            .collect()
+    };
+    let straight = ground.unloaded();
+    let from_above = ground.unloaded();
+    for level in (1..=4).rev() {
+        for &at in &seams {
+            from_above.value_at(level, at >> level, at >> level);
+        }
+    }
+    assert_eq!(
+        read(&straight),
+        read(&from_above),
+        "read at once, or after the levels above it were read"
+    );
+    let block = ground.unloaded().block_at(0, (250, 250), 12, 12);
+    let one_by_one: Vec<GroundHeight> = (250..262)
+        .flat_map(|row| (250..262).map(move |column| (column, row)))
+        .map(|(column, row)| straight.value_at(0, column, row))
+        .collect();
+    assert_eq!(block, one_by_one, "in a block across a seam, or one by one");
+}
+
+#[test]
 fn an_areas_heights_paint_waters_and_rain_write_back_as_they_were_read() {
     let size = GroundSize {
         width: 8,

@@ -161,9 +161,11 @@ impl Wanted {
         matches!(self, Wanted::Minimap | Wanted::Map)
     }
 
-    /// Whether a map waits for the square before it counts as ready.
+    /// Whether a map waits for the square before it counts as ready: one it shows, or the floor
+    /// it shows wherever that is still on its way. A square wanted ahead of its showing is drawn
+    /// while the map is already seen.
     fn awaited(self) -> bool {
-        self != Wanted::Underneath
+        matches!(self, Wanted::Minimap | Wanted::Map | Wanted::Floor)
     }
 }
 
@@ -461,12 +463,15 @@ struct Mipmapped {
 const FADE_SECS: f64 = 0.25;
 
 /// Draws the squares asked for, or reads them where they were drawn before, as many at a time as
-/// there are threads to spare, each once its area's survey is made.
+/// there are threads to spare, each once its area's survey is made. While the scenery stands, the
+/// threads are the scenery's but for the squares a map waits on: one wanted ahead of its showing
+/// waits until the view stands.
 fn start_reading(world: &mut World, order: &[(Place, Wanted)]) {
     let threads = AsyncComputeTaskPool::get().thread_num().max(1);
+    let view_stands = !area::scenery::standing(world);
     let mut map = world.resource_mut::<MapPictures>();
-    for (place, _) in order {
-        if map.reading.len() >= threads {
+    for (place, wanted) in order {
+        if map.reading.len() >= threads || !(view_stands || wanted.awaited()) {
             return;
         }
         if map.pictures.contains_key(place)

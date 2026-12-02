@@ -377,26 +377,27 @@ pub fn strewn_in(
     if first.0 >= columns || first.1 >= rows {
         return Vec::new();
     }
-    let share = painted_by(paint, cover.slot);
-    let patch = cover::Patch {
-        heights,
-        first,
-        columns: cover::CHUNK_CELLS.min(columns - first.0),
-        rows: cover::CHUNK_CELLS.min(rows - first.1),
-        share: &share,
-    };
-    cover::strew_places(&patch, spread, chunk_seed(cover, spread, chunk))
-}
-
-/// The share of each cell of paint that `slot` paints: all of it or none.
-pub(super) fn painted_by(paint: &PaintMap, slot: usize) -> impl Fn(u32, u32) -> f32 + '_ {
-    move |column, row| {
-        if usize::from(paint.index(column, row)) == slot {
+    let (columns, rows) = (
+        cover::CHUNK_CELLS.min(columns - first.0),
+        cover::CHUNK_CELLS.min(rows - first.1),
+    );
+    let painted = paint.block((i64::from(first.0), i64::from(first.1)), columns, rows);
+    let share = |column: u32, row: u32| {
+        let at = (row - first.1) * columns + (column - first.0);
+        if usize::from(painted[at as usize]) == cover.slot {
             1.0
         } else {
             0.0
         }
-    }
+    };
+    let patch = cover::Patch {
+        heights,
+        first,
+        columns,
+        rows,
+        share: &share,
+    };
+    cover::strew_places(&patch, spread, chunk_seed(cover, spread, chunk))
 }
 
 /// A seed of its own for every chunk of every piece, mixed from the cover's seed and where the

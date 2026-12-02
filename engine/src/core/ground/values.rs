@@ -155,15 +155,22 @@ impl Value for GroundHeight {
         seed: u32,
         relief: Relief,
     ) -> GroundHeight {
-        let heights = parents.map(|row| row.map(|value| i64::from(value.0)));
-        let between = interpolate(&heights, on_x, on_y);
-        if on_x && on_y {
-            return GroundHeight(between as i32);
+        let at = |y: usize, x: usize| i64::from(parents[y][x].0);
+        let row = |y: usize| along(at(y, 0), at(y, 1), at(y, 2), at(y, 3));
+        let between = match (on_x, on_y) {
+            (true, true) => return parents[1][1],
+            (true, false) => along(at(0, 1), at(1, 1), at(2, 1), at(3, 1)),
+            (false, true) => row(1),
+            (false, false) => along(row(0), row(1), row(2), row(3)),
+        };
+        let (last_x, last_y) = (if on_x { 1 } else { 2 }, if on_y { 1 } else { 2 });
+        let (mut low, mut high) = (i64::MAX, i64::MIN);
+        for y in 1..=last_y {
+            for x in 1..=last_x {
+                low = low.min(at(y, x));
+                high = high.max(at(y, x));
+            }
         }
-        let (low, high) = stencil(&heights, on_x, on_y)
-            .fold((i64::MAX, i64::MIN), |(low, high), value| {
-                (low.min(value), high.max(value))
-            });
         let spread = high - low;
         let draw = i64::from(seed >> 16) - 32768;
         let lift = draw * spread * i64::from(relief.detail) / (32768 * 1000);
@@ -209,15 +216,16 @@ impl Value for WaterLevel {
         _seed: u32,
         _relief: Relief,
     ) -> WaterLevel {
-        let xs: &[usize] = if on_x { &[1] } else { &[1, 2] };
-        let ys: &[usize] = if on_y { &[1] } else { &[1, 2] };
-        let (sum, wet) = ys
-            .iter()
-            .flat_map(|&y| xs.iter().map(move |&x| parents[y][x]))
-            .filter(|level| !level.is_dry())
-            .fold((0i64, 0i64), |(sum, wet), level| {
-                (sum + i64::from(level.0), wet + 1)
-            });
+        let (last_x, last_y) = (if on_x { 1 } else { 2 }, if on_y { 1 } else { 2 });
+        let (mut sum, mut wet) = (0i64, 0i64);
+        for row in &parents[1..=last_y] {
+            for level in &row[1..=last_x] {
+                if !level.is_dry() {
+                    sum += i64::from(level.0);
+                    wet += 1;
+                }
+            }
+        }
         if wet == 0 {
             WaterLevel::DRY
         } else {
@@ -345,29 +353,11 @@ pub(super) fn seed(level: u8, column: u32, row: u32) -> u32 {
     hash as u32
 }
 
-/// The point between the second and third of `heights` along each way that isn't `on` a parent,
-/// by the four-point rule that keeps the parents' own points where they lie: `-1, 9, 9, -1`
-/// sixteenths, rounded toward the lower.
-fn interpolate(heights: &[[i64; 4]; 4], on_x: bool, on_y: bool) -> i64 {
-    let along =
-        |values: [i64; 4]| (-values[0] + 9 * values[1] + 9 * values[2] - values[3]).div_euclid(16);
-    match (on_x, on_y) {
-        (true, true) => heights[1][1],
-        (true, false) => along([heights[0][1], heights[1][1], heights[2][1], heights[3][1]]),
-        (false, true) => along(heights[1]),
-        (false, false) => {
-            let rows = heights.map(along);
-            along(rows)
-        }
-    }
-}
-
-/// The parents the point lies between.
-fn stencil(heights: &[[i64; 4]; 4], on_x: bool, on_y: bool) -> impl Iterator<Item = i64> + '_ {
-    let xs: &'static [usize] = if on_x { &[1] } else { &[1, 2] };
-    let ys: &'static [usize] = if on_y { &[1] } else { &[1, 2] };
-    ys.iter()
-        .flat_map(move |&y| xs.iter().map(move |&x| heights[y][x]))
+/// The point between the second and third of four values, by the four-point rule that keeps the
+/// parents' own points where they lie: `-1, 9, 9, -1` sixteenths, rounded toward the lower.
+#[inline(always)]
+fn along(first: i64, second: i64, third: i64, fourth: i64) -> i64 {
+    (-first + 9 * second + 9 * third - fourth).div_euclid(16)
 }
 
 fn wide_decode(bytes: &[u8]) -> impl Iterator<Item = i32> + '_ {

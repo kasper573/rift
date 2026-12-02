@@ -466,26 +466,22 @@ impl AtlasGround {
             vec![Vec2::ZERO; heights.len()]
         };
         let levels = surface_levels(&heights, &water, wide as usize);
+        let (side, skip) = (SLOT_SIDE as usize, margin as usize);
         let inner = |values: &[u8], bytes: usize| -> Vec<u8> {
-            let (side, wide) = (SLOT_SIDE as usize, wide as usize);
-            let skip = margin as usize;
-            (skip..skip + side)
-                .flat_map(|row| {
-                    let start = (row * wide + skip) * bytes;
-                    values[start..start + side * bytes].iter().copied()
-                })
-                .collect()
+            let mut kept = Vec::with_capacity(side * side * bytes);
+            for row in skip..skip + side {
+                let start = (row * wide as usize + skip) * bytes;
+                kept.extend_from_slice(&values[start..start + side * bytes]);
+            }
+            kept
         };
         let kept = |values: &[f64]| -> Vec<f64> {
-            let (side, wide) = (SLOT_SIDE as usize, wide as usize);
-            let skip = margin as usize;
-            (skip..skip + side)
-                .flat_map(|row| {
-                    values[row * wide + skip..row * wide + skip + side]
-                        .iter()
-                        .copied()
-                })
-                .collect()
+            let mut kept = Vec::with_capacity(side * side);
+            for row in skip..skip + side {
+                let start = row * wide as usize + skip;
+                kept.extend_from_slice(&values[start..start + side]);
+            }
+            kept
         };
         let ground: Vec<f64> = heights.iter().map(|height| height.meters().0).collect();
         let (low, high) = kept(&ground)
@@ -501,23 +497,18 @@ impl AtlasGround {
                 .clamp(0.0, f64::from(u16::MAX)) as u16
         };
         let shapes = surface_shapes(&ground, &levels, &falls, wide as usize, spacing);
-        let surface: Vec<u8> = shapes
-            .iter()
-            .zip(&levels)
-            .flat_map(|(shape, level)| {
-                [shape[0], shape[1], shape[2], steps(*level)]
-                    .into_iter()
-                    .flat_map(u16::to_le_bytes)
-            })
-            .collect();
+        let mut surface = Vec::with_capacity(shapes.len() * 8);
+        for (shape, level) in shapes.iter().zip(&levels) {
+            for value in [shape[0], shape[1], shape[2], steps(*level)] {
+                surface.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        let mut stepped = Vec::with_capacity(ground.len() * 2);
+        for height in &ground {
+            stepped.extend_from_slice(&steps(*height).to_le_bytes());
+        }
         SlotBytes {
-            heights: inner(
-                &ground
-                    .iter()
-                    .flat_map(|height| steps(*height).to_le_bytes())
-                    .collect::<Vec<u8>>(),
-                2,
-            ),
+            heights: inner(&stepped, 2),
             paint: paired(
                 &self.paint.block_at(level, first, SLOT_SIDE, SLOT_SIDE),
                 &self.waters.block_at(level, first, SLOT_SIDE, SLOT_SIDE),
@@ -684,11 +675,11 @@ fn beside_all<I: Iterator<Item = usize>>(
 
 /// The texels of the paint: the terrain at each pixel, then the water.
 fn paired(terrains: &[u8], waters: &[u8]) -> Vec<u8> {
-    terrains
-        .iter()
-        .zip(waters)
-        .flat_map(|(terrain, water)| [*terrain, *water])
-        .collect()
+    let mut paired = Vec::with_capacity(terrains.len() * 2);
+    for (terrain, water) in terrains.iter().zip(waters) {
+        paired.extend_from_slice(&[*terrain, *water]);
+    }
+    paired
 }
 
 /// What the main world asks the GPU to write into the atlas, in order.

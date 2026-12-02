@@ -151,7 +151,8 @@ pub const ASK_WARM: Gate = at_most("ask: p99", Unit::Milliseconds, 10.0);
 
 /// The game client from its start until the player stands in the world with the scenery standing.
 pub const OPENING: Gate = at_most("arrival: opening", Unit::Seconds, 3.0);
-/// The scenery standing after the player arrives somewhere.
+/// The player's arrival somewhere, from the move until the view is uncovered over the scenery
+/// standing there.
 pub const ARRIVAL: Gate = at_most("arrival", Unit::Seconds, 1.0);
 /// The editor from its start until the area it opens stands drawn.
 pub const EDITOR_OPENING: Gate = at_most("arrival: editor opening", Unit::Seconds, 3.0);

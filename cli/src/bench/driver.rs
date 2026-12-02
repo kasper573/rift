@@ -476,12 +476,24 @@ impl Driver {
             }
             Cond::Arrived(place) => {
                 let place = *place;
-                hands::wait_for(self, "the arrival", LONG, move |snapshot| {
-                    (snapshot.sight.area == Some(place.area)
-                        && snapshot.sight.me.is_some()
-                        && snapshot.transition == ScreenTransitionPhase::Idle)
-                        .then_some(())
+                let mut revealed = None;
+                let revealed = hands::wait_for(self, "the arrival", LONG, move |snapshot| {
+                    let here =
+                        snapshot.sight.area == Some(place.area) && snapshot.sight.me.is_some();
+                    let shown = matches!(
+                        snapshot.transition,
+                        ScreenTransitionPhase::In | ScreenTransitionPhase::Idle
+                    );
+                    if here && shown && !snapshot.scenery_standing {
+                        revealed.get_or_insert(snapshot.frame);
+                    }
+                    (here && snapshot.transition == ScreenTransitionPhase::Idle).then_some(revealed)
                 })?;
+                if let Some(measuring) = &mut self.measuring
+                    && measuring.arrival_since.is_some()
+                {
+                    measuring.revealed = revealed;
+                }
                 Ok(())
             }
             Cond::Stood => {
@@ -492,7 +504,8 @@ impl Driver {
                 if let Some(measuring) = &mut self.measuring
                     && let Some(since) = measuring.arrival_since.take()
                 {
-                    measuring.window.arrived(since, seen);
+                    let stood = measuring.revealed.take().unwrap_or(seen);
+                    measuring.window.arrived(since, stood);
                 }
                 Ok(())
             }
@@ -1037,6 +1050,9 @@ struct Measuring {
     since: u32,
     last_read: Instant,
     arrival_since: Option<u32>,
+    /// The first frame of the arrival being timed that showed the view uncovered over the
+    /// standing scenery: the arrival is over then, however long the screen goes on fading in.
+    revealed: Option<u32>,
 }
 
 impl Measuring {
@@ -1046,6 +1062,7 @@ impl Measuring {
             since: frame,
             last_read: Instant::now(),
             arrival_since: None,
+            revealed: None,
         }
     }
 }

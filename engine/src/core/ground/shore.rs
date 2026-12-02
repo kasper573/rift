@@ -47,29 +47,26 @@ pub fn shore_distances(
             }
         }
     }
-    let mut sweep = |order: &mut dyn Iterator<Item = (usize, usize)>, sign: i64| {
-        for (x, y) in order {
-            let here = y * columns + x;
-            for (dx, dy) in &AROUND[..4] {
-                let near =
-                    beside(x, y, dx * sign, dy * sign).filter(|near| wet[*near] == wet[here]);
-                if let Some(near) = near {
-                    let cost = costs[usize::from(*dx != 0 && *dy != 0)];
-                    distance[here] = distance[here].min(distance[near] + cost);
-                }
+    let mut sweep = |x: usize, y: usize, sign: i64| {
+        let here = y * columns + x;
+        for (dx, dy) in &AROUND[..4] {
+            let near = beside(x, y, dx * sign, dy * sign).filter(|near| wet[*near] == wet[here]);
+            if let Some(near) = near {
+                let cost = costs[usize::from(*dx != 0 && *dy != 0)];
+                distance[here] = distance[here].min(distance[near] + cost);
             }
         }
     };
-    sweep(
-        &mut (0..rows).flat_map(|y| (0..columns).map(move |x| (x, y))),
-        1,
-    );
-    sweep(
-        &mut (0..rows)
-            .rev()
-            .flat_map(|y| (0..columns).rev().map(move |x| (x, y))),
-        -1,
-    );
+    for y in 0..rows {
+        for x in 0..columns {
+            sweep(x, y, 1);
+        }
+    }
+    for y in (0..rows).rev() {
+        for x in (0..columns).rev() {
+            sweep(x, y, -1);
+        }
+    }
     distance
         .into_iter()
         .zip(wet)
