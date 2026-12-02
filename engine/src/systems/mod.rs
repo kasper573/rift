@@ -17,6 +17,7 @@ pub mod emote;
 pub mod equipment;
 pub mod frame_rate;
 pub mod friend;
+pub mod habitat;
 pub mod history;
 pub mod hud;
 pub mod identity;
@@ -207,6 +208,7 @@ pub fn area_state(world: &mut World, content: &Content) {
     world.init_resource::<crate::core::chunk::ChunkIndex>();
     world.init_resource::<npc::Packs>();
     world.init_resource::<spawner::SpawnerEntries>();
+    world.init_resource::<habitat::Inhabitants>();
     world.init_resource::<area::weather::ServerSky>();
     world.init_resource::<area::sky::Sky>();
     world.init_resource::<area::sky::DayWatch>();
@@ -590,7 +592,13 @@ pub fn server_app(
                     ),
                     player::linger,
                     player::respawn,
-                    (npc::clear_fallen, spawner::tend, npc::dismiss).chain(),
+                    (
+                        npc::clear_fallen,
+                        spawner::tend,
+                        habitat::tend,
+                        npc::dismiss,
+                    )
+                        .chain(),
                     combat::defeats,
                     chat::hear,
                     (command::run, command::retire, command::complete::answer).chain(),

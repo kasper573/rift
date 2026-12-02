@@ -1276,7 +1276,7 @@ fn spawn_drawn(
     match what {
         Spawns::Npc { npc } => {
             let mesh = area.mesh_for(true, false);
-            let at = free_point(world, &mesh, area_id, spawner.within, watching)
+            let at = free_point(world, &mesh, area_id, spawner.within, watching, &|_| true)
                 .expect("checked at load: a spawner has ground outside the safe zones");
             let entity = npc::spawn(world, npc, at, area_id, Some(pack));
             match spawner.within {
@@ -1288,7 +1288,7 @@ fn spawn_drawn(
         Spawns::Resource { resource: def } => match spawner.on {
             SpawnSurface::Ground => {
                 let mesh = area.mesh_for(false, false);
-                let at = free_point(world, &mesh, area_id, spawner.within, watching)
+                let at = free_point(world, &mesh, area_id, spawner.within, watching, &|_| true)
                     .expect("checked at load: a spawner has ground to spawn on");
                 resource::spawn(world, def, at, area_id)
             }
@@ -1296,7 +1296,7 @@ fn spawn_drawn(
                 let mesh = area
                     .standing_water()
                     .expect("an area that spawns on water lays its water");
-                let at = free_point(world, &mesh, area_id, spawner.within, watching)
+                let at = free_point(world, &mesh, area_id, spawner.within, watching, &|_| true)
                     .expect("checked at load: a spawner on water has water to spawn on");
                 let afloat = resource::spawn(world, def, at, area_id);
                 world.entity_mut(afloat).insert(ResourceAfloat);
@@ -1306,14 +1306,15 @@ fn spawn_drawn(
     }
 }
 
-/// A walkable point within `within`, or anywhere without it: one nobody stands on and none of
-/// `watching` has in sight if there is one, or else one nobody stands on.
-fn free_point(
+/// A walkable point within `within`, or anywhere without it, where `suits` holds: one nobody
+/// stands on and none of `watching` has in sight if there is one, or else one nobody stands on.
+pub(super) fn free_point(
     world: &mut World,
     mesh: &NavMesh,
     area: AreaId,
     within: Option<Rect<Meters>>,
     watching: &[Pos<Meters>],
+    suits: &dyn Fn(Pos<Meters>) -> bool,
 ) -> Option<Pos<Meters>> {
     let sight = visibility::sight(world);
     // A character sees a round of ground, so bounds whose every corner one of them sees are
@@ -1331,12 +1332,12 @@ fn free_point(
             Some(bounds) => mesh.random_point_within(&mut rng, bounds, fits),
             None => mesh.random_point(&mut rng, fits),
         };
-        let free = |at| spots.crowding(area, at, None) == 0;
+        let free = |at| suits(at) && spots.crowding(area, at, None) == 0;
         let unseen = |at: Pos<Meters>| watching.iter().all(|from| from.distance(at) > sight);
         let hidden = (!watching.is_empty() && !seen_whole)
             .then(|| draw(&|at| free(at) && unseen(at)))
             .flatten();
-        hidden.or_else(|| draw(&free)).or_else(|| draw(&|_| true))
+        hidden.or_else(|| draw(&free)).or_else(|| draw(suits))
     })
 }
 

@@ -85,6 +85,7 @@ use crate::systems::area::sky::SkyTable;
 use crate::systems::area_instance::AreaInstanceRules;
 use crate::systems::area_map::baked::{self, BakedMap, MAP_KEYS, MAP_PICTURES};
 use crate::systems::area_map::pictures::MapDetail;
+use crate::systems::habitat::Habitat;
 use crate::systems::mount::MountKind;
 use crate::systems::movement::{Bodies, NavMesh};
 use crate::systems::npc::NpcId;
@@ -521,6 +522,7 @@ pub enum AreaModule {
     Fog(FogBank),
     Blueprint(Placement),
     Spawner(Spawner),
+    Habitat(Habitat),
     Resident(Resident),
     Script(ScriptModule),
     CharacterPlace(CharacterPlace),
@@ -553,6 +555,7 @@ pub enum AreaModuleKind {
     Fog,
     Blueprint,
     Spawner,
+    Habitat,
     Resident,
     Script,
     CharacterPlace,
@@ -577,6 +580,7 @@ impl AreaModule {
             AreaModule::Fog(_) => AreaModuleKind::Fog,
             AreaModule::Blueprint(_) => AreaModuleKind::Blueprint,
             AreaModule::Spawner(_) => AreaModuleKind::Spawner,
+            AreaModule::Habitat(_) => AreaModuleKind::Habitat,
             AreaModule::Resident(_) => AreaModuleKind::Resident,
             AreaModule::Script(_) => AreaModuleKind::Script,
             AreaModule::CharacterPlace(_) => AreaModuleKind::CharacterPlace,
@@ -609,6 +613,7 @@ impl AreaModule {
             AreaModule::Blueprint(placement) => placement.at = moved(placement.at),
             AreaModule::Resident(resident) => resident.at = moved(resident.at),
             AreaModule::Spawner(spawner) => spawner.within = spawner.within.map(moved_rect),
+            AreaModule::Habitat(habitat) => habitat.within = habitat.within.map(moved_rect),
             AreaModule::Script(_) => {}
             AreaModule::CharacterPlace(place) => place.at = moved(place.at),
             AreaModule::Overlook(overlook) => {
@@ -664,6 +669,7 @@ impl AreaModule {
     pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
         match self {
             AreaModule::Spawner(spawner) => spawner.check(pointer, cx),
+            AreaModule::Habitat(habitat) => habitat.check(pointer, cx),
             AreaModule::Soundscape(soundscape) => soundscape.check(pointer, cx),
             AreaModule::Prop(prop) => prop.check(pointer, cx),
             AreaModule::Scatter(scatter) => scatter.check(pointer, cx),
@@ -868,6 +874,7 @@ pub fn npcs(modules: &[Flattened]) -> impl Iterator<Item = NpcId> + '_ {
             match &placed.module {
                 AreaModule::Resident(resident) => Box::new(std::iter::once(resident.npc)),
                 AreaModule::Spawner(spawner) => Box::new(spawner.npcs()),
+                AreaModule::Habitat(habitat) => Box::new(habitat.npcs()),
                 _ => Box::new(std::iter::empty()),
             }
         })
@@ -961,6 +968,8 @@ pub struct Area {
     meshes: Arc<walk::Meshes>,
     modules_by_tile: HashMap<TileAt, Vec<u32>>,
     placements_by_tile: HashMap<TileAt, Vec<u32>>,
+    /// The habitats of its scene, as indices among its placed modules.
+    habitats: Vec<u32>,
 }
 
 impl Area {
@@ -1084,6 +1093,11 @@ impl Area {
     /// modules: what comes to life when the tile is first reached.
     pub fn modules_in(&self, at: TileAt) -> &[u32] {
         self.modules_by_tile.get(&at).map_or(&[], Vec::as_slice)
+    }
+
+    /// The habitats of the area's scene, as indices among its placed modules.
+    pub fn habitats(&self) -> impl Iterator<Item = u32> + '_ {
+        self.habitats.iter().copied()
     }
 
     /// The blueprint placements anchored in the tile at `at`, as indices among the area's.
@@ -1488,6 +1502,9 @@ fn build_all(loading: &mut Loading) {
             let (file, pointer) = module.site(&content, id);
             let mut check = RowCheck::default();
             module.module.check(&pointer, &mut check);
+            if let AreaModule::Habitat(habitat) = &module.module {
+                habitat.check_terrains(&pointer, &def.terrains, &mut check);
+            }
             for (field, when) in module.module.whens() {
                 if let Err(fault) = sky.follow(&content, when) {
                     check.error(
@@ -1789,6 +1806,12 @@ fn build_area(
         meshes: walk::Meshes::empty(ground.size.bounds(), walk::draughts(content, modules)),
         modules_by_tile,
         placements_by_tile,
+        habitats: modules
+            .iter()
+            .enumerate()
+            .filter(|(_, placed)| matches!(placed.module, AreaModule::Habitat(_)))
+            .map(|(index, _)| index as u32)
+            .collect(),
     };
     (area, check)
 }
@@ -1821,6 +1844,10 @@ fn check_bounds(content: &Content, size: GroundSize, modules: &[Flattened], chec
             AreaModule::CharacterPlace(place) => outside(place.at),
             AreaModule::Overlook(overlook) => outside(overlook.target),
             AreaModule::Spawner(Spawner {
+                within: Some(within),
+                ..
+            })
+            | AreaModule::Habitat(Habitat {
                 within: Some(within),
                 ..
             }) => outside(within.min()),

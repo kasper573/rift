@@ -17,7 +17,7 @@ use crate::core::math::Pos;
 use crate::core::units::Meters;
 use crate::systems::area::GroundHold;
 use crate::systems::sleep::Sleep;
-use crate::systems::{WorldArea, area, sleep, spawner};
+use crate::systems::{WorldArea, area, habitat, sleep, spawner};
 
 mod client;
 
@@ -128,7 +128,10 @@ fn hold_more(world: &mut World, more: BTreeSet<TileAt>) {
         .map(|held| held.tiles().clone())
         .unwrap_or_default();
     wanted.extend(more.iter().copied());
-    world.resource_mut::<Region>().held = Some(area.hold_instead(previous, wanted));
+    let held = area.hold_instead(previous, wanted);
+    let tiles = held.tiles().clone();
+    world.resource_mut::<Region>().held = Some(held);
+    habitat::follow_ground(world, &tiles);
     come_to_life(world, more);
 }
 
@@ -144,6 +147,7 @@ fn finish_holding(world: &mut World) {
         .expect("a hold finishes");
     let tiles = held.tiles().clone();
     world.resource_mut::<Region>().held = Some(held);
+    habitat::follow_ground(world, &tiles);
     come_to_life(world, tiles);
 }
 

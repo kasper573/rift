@@ -29,6 +29,7 @@ mod gestures;
 mod glass;
 mod gpu;
 mod grass;
+mod habitat;
 mod haze;
 mod headless;
 mod impostor;

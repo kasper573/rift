@@ -46,7 +46,7 @@ fn a_module_placed_on_the_map_naming_no_file_lands_in_the_area_as_the_game_takes
     for kind in unnamed {
         let reader = editor.reader().expect("a reader");
         let module =
-            modules::module_template(&reader, &area(), kind, Some(Pos::new(2.0, 2.0)), None)
+            modules::module_template(&reader, &area(), kind, Some(Pos::new(2.0, 2.0)), None, None)
                 .unwrap_or_else(|why| panic!("{}: {why}", kind.tag()));
 
         let added = nodes::add(

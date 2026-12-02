@@ -3,10 +3,10 @@ use engine::core::content::ContentFile;
 use engine::core::math::Pos;
 use engine::core::script::ScriptDef;
 use engine::core::units::Meters;
-use engine::systems::area::AreaModuleKind;
 use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::scene::{ModuleNode, SceneNode};
+use engine::systems::area::{self, AreaDef, AreaModuleKind};
 use engine::systems::npc::NpcDef;
 
 use super::{AreaFrame, modules, nodes, shapes};
@@ -18,7 +18,9 @@ use crate::views::sound;
 /// The type of file a module of `kind` names, picked when one is added: whose npc, which blueprint.
 pub(crate) fn named_table(kind: AreaModuleKind) -> Option<&'static str> {
     match kind {
-        AreaModuleKind::Spawner | AreaModuleKind::Resident => Some(NpcDef::TABLE),
+        AreaModuleKind::Spawner | AreaModuleKind::Habitat | AreaModuleKind::Resident => {
+            Some(NpcDef::TABLE)
+        }
         AreaModuleKind::Blueprint => Some(BlueprintDef::TABLE),
         AreaModuleKind::Script => Some(ScriptDef::TABLE),
         AreaModuleKind::Prop | AreaModuleKind::Scatter => Some(PropDef::TABLE),
@@ -44,14 +46,16 @@ pub(crate) fn pick_then_add(
         return;
     };
     let options = match (kind, editor.project.as_ref()) {
-        (AreaModuleKind::Spawner, Some(project)) => super::spawner::SPAWNED_TABLES
-            .iter()
-            .flat_map(|table| project.files.paths_of(table))
-            .collect(),
+        (AreaModuleKind::Spawner | AreaModuleKind::Habitat, Some(project)) => {
+            super::spawner::SPAWNED_TABLES
+                .iter()
+                .flat_map(|table| project.files.paths_of(table))
+                .collect()
+        }
         _ => Vec::new(),
     };
     let named = match kind {
-        AreaModuleKind::Spawner => "an npc or a resource".to_owned(),
+        AreaModuleKind::Spawner | AreaModuleKind::Habitat => "an npc or a resource".to_owned(),
         _ => format!("a {table}"),
     };
     editor.dialogs.push(ModalDialog::PickRow(PickRowDialog {
@@ -80,13 +84,16 @@ pub(crate) fn add_picked(
     let Some(reader) = editor.reader() else {
         return;
     };
-    let module = match modules::module_template(&reader, area, kind, at, Some(picked)) {
-        Ok(module) => module,
-        Err(why) => {
-            editor.toast(why);
-            return;
-        }
-    };
+    let underfoot = at.and_then(|at| underfoot(editor, area, at));
+    let module =
+        match modules::module_template(&reader, area, kind, at, Some(picked), underfoot.as_deref())
+        {
+            Ok(module) => module,
+            Err(why) => {
+                editor.toast(why);
+                return;
+            }
+        };
     let label = format!(
         "Add {} to {}",
         shapes::label(&module, reader.as_ref()),
@@ -107,4 +114,13 @@ pub fn listen(editor: &mut Editor, frame: &AreaFrame, ground: Pos<Meters>) {
     let sky = super::shown_sky(editor, frame);
     sound::listen(editor, &frame.content, area, ground, &sky);
     editor.bottom_tab = BottomTab::Listen;
+}
+
+/// The path of the terrain painted at `at` in the area `bundle`, once the project's content has
+/// loaded it.
+fn underfoot(editor: &Editor, bundle: &str, at: Pos<Meters>) -> Option<String> {
+    let content = editor.project.as_ref()?.content.as_ref()?;
+    let area = area::loaded(content, content.by_path::<AreaDef>(bundle)?)?;
+    let terrain = area.terrains.get(usize::from(area.paint.at(at)))?;
+    Some(terrain.path(content).to_owned())
 }

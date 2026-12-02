@@ -227,11 +227,13 @@ pub fn check_all(loading: &mut Loading) {
     let spawned: Vec<ResourceId> = content
         .ids::<area::AreaDef>()
         .flat_map(|area| area::modules(&content, area))
-        .filter_map(|module| match module {
-            AreaModule::Spawner(spawner) => Some(spawner),
-            _ => None,
+        .flat_map(|module| -> Box<dyn Iterator<Item = ResourceId> + '_> {
+            match module {
+                AreaModule::Spawner(spawner) => Box::new(spawner.resources()),
+                AreaModule::Habitat(habitat) => Box::new(habitat.resources()),
+                _ => Box::new(std::iter::empty()),
+            }
         })
-        .flat_map(|spawner| spawner.resources())
         .collect();
     let mut made: Vec<ToolTypeId> = Vec::new();
     for (id, item) in loading.rows::<ItemDef>(&content) {
@@ -260,7 +262,7 @@ pub fn check_all(loading: &mut Loading) {
                 ContentProblem::new(
                     "never spawned",
                     id.path(&content),
-                    "a spawner that spawns it",
+                    "a spawner or a habitat that spawns it",
                 ),
             );
         }

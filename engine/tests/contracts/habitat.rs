@@ -1,0 +1,199 @@
+use bevy_ecs::entity_disabling::Disabled;
+use bevy_ecs::prelude::*;
+use bevy_ecs::query::Allow;
+use engine::core::ground::{GroundSize, PaintMap, SAMPLES_PER_METER};
+use engine::core::math::Pos;
+use engine::core::time;
+use engine::core::units::Meters;
+use engine::systems::area;
+use engine::systems::combat::{self, Fought};
+use engine::systems::habitat::{self, Inhabits};
+use engine::systems::movement::Position;
+use engine::systems::npc::{self, Npc};
+use engine::systems::{GameSettings, region, sleep, stat};
+use serde_json::{Value, json};
+use testkit::{Game, Map, Sim, path};
+
+/// The strip of land the wolves live on: five tiles of ground side by side, the western two turf
+/// and the rest moss.
+const WIDE: u32 = 1280;
+const DEEP: u32 = 100;
+const MOSS_FROM: f64 = 512.0;
+/// As many as stand on a tile of moss: 625 a square kilometre over 256 × 100 m.
+const ON_A_TILE: usize = 16;
+const RESPAWN: f32 = 20.0;
+
+#[test]
+fn wildlife_lives_on_its_terrains_as_densely_as_its_habitat_says_on_the_ground_a_player_is_near_and_leaves_when_they_go()
+ {
+    let mut sim = wilds(json!({
+        "type": "habitat",
+        "spawns": [{ "type": "npc", "npc": path("npc", "wolf") }],
+        "terrains": [path("terrain", "moss")],
+        "per_square_km": 625.0,
+        "respawn": RESPAWN,
+    }));
+    let hero = sim.join(1);
+    settle(&mut sim, |wolves| wolves.is_empty());
+    assert!(wolves(&mut sim.world).is_empty(), "none lives on turf");
+
+    walk(&mut sim, hero, Pos::new(1270.0, 50.0));
+    settle(&mut sim, |wolves| wolves.len() == ON_A_TILE);
+    let first = wolves(&mut sim.world);
+    assert_eq!(
+        first.len(),
+        ON_A_TILE,
+        "as many as the density gives the tile"
+    );
+    assert!(
+        first.iter().all(|(_, at)| at.x >= 1024.0),
+        "they live on the tile the player is near, on moss: {first:?}"
+    );
+
+    let (victim, _) = first[0];
+    stat::apply_damage(&mut sim.world, victim, 10_000.0);
+    let linger = sim.world.resource::<GameSettings>().corpses_linger.0;
+    sim.run(linger + RESPAWN - 1.0);
+    assert_eq!(
+        wolves(&mut sim.world).len(),
+        ON_A_TILE - 1,
+        "its place stays empty for its wait"
+    );
+    sim.run(2.0);
+    let refilled = wolves(&mut sim.world);
+    assert_eq!(refilled.len(), ON_A_TILE, "its place is lived in again");
+    assert!(refilled.iter().all(|(wolf, _)| *wolf != victim));
+
+    let (fighter, _) = refilled[1];
+    let now = time::uptime(&sim.world);
+    sim.world.entity_mut(fighter).insert(Fought { at: now });
+    walk(&mut sim, hero, Pos::new(4.0, 50.0));
+    settle(&mut sim, |wolves| wolves.len() == 1);
+    assert_eq!(
+        wolves(&mut sim.world)
+            .iter()
+            .map(|(wolf, _)| *wolf)
+            .collect::<Vec<_>>(),
+        [fighter],
+        "the ground let go, all but the one in a fight leave"
+    );
+    let claims = sim.world.resource::<GameSettings>().claims_last.0;
+    sim.run(claims + 1.0);
+    assert!(
+        wolves(&mut sim.world).is_empty(),
+        "the fight over, it leaves too"
+    );
+
+    walk(&mut sim, hero, Pos::new(1270.0, 50.0));
+    settle(&mut sim, |wolves| wolves.len() == ON_A_TILE);
+    assert_eq!(
+        wolves(&mut sim.world).len(),
+        ON_A_TILE,
+        "the ground come to again is lived on afresh"
+    );
+}
+
+#[test]
+fn a_habitat_lives_only_on_terrains_its_area_paints() {
+    let report = moss(Game::new())
+        .npc("wolf", 20.0, json!([]))
+        .area(
+            "wilds",
+            &Map::open(40, 40),
+            json!([{
+                "type": "habitat",
+                "spawns": [{ "type": "npc", "npc": path("npc", "wolf") }],
+                "terrains": [path("terrain", "moss")],
+                "per_square_km": 10.0,
+            }]),
+        )
+        .hero("wilds", 1.0, 1.0)
+        .try_load()
+        .err()
+        .expect("a habitat on a terrain the area never paints");
+    let rules: Vec<&str> = report
+        .errors
+        .iter()
+        .map(|error| error.problem.rule)
+        .collect();
+    assert_eq!(rules, ["a terrain the area doesn't paint"]);
+}
+
+/// A strip of turf and moss where `habitat` lives, served.
+fn wilds(habitat: Value) -> Sim {
+    let size = GroundSize {
+        width: WIDE,
+        height: DEEP,
+    };
+    let paint = PaintMap::from_fn(size, |column, _| {
+        u8::from(f64::from(column / SAMPLES_PER_METER) >= MOSS_FROM) * 2
+    });
+    let game = moss(Game::new())
+        .npc("wolf", 20.0, json!([]))
+        .shader("damage_pop")
+        .vfx("defeated")
+        .area(
+            "wilds",
+            &Map::open(WIDE as usize, DEEP as usize),
+            json!([habitat]),
+        )
+        .edit("area", "wilds", |row| {
+            row["terrains"] = json!([
+                path("terrain", testkit::TURF),
+                path("terrain", testkit::ROCK),
+                path("terrain", "moss"),
+            ]);
+        })
+        .tiles("wilds", area::PAINT, &paint)
+        .hero("wilds", 4.0, 50.0);
+    let mut sim = Sim::new(game.load_to_play());
+    sim.serve("wilds").add((
+        sleep::settle,
+        region::settle,
+        combat::defeats,
+        (npc::clear_fallen, habitat::tend).chain(),
+    ));
+    sim
+}
+
+/// A terrain as walkable as turf, that only the areas that list it paint.
+fn moss(game: Game) -> Game {
+    game.terrains().row(
+        "terrain",
+        "moss",
+        json!({
+            "name": "Moss",
+            "color": [70, 110, 60, 255],
+            "surface": path("surface", testkit::TURF),
+            "walk": "walkable",
+        }),
+    )
+}
+
+/// Every living wolf, asleep or awake, by where it stands.
+fn wolves(world: &mut World) -> Vec<(Entity, Pos<Meters>)> {
+    let mut living =
+        world.query_filtered::<(Entity, &Position), (With<Inhabits>, With<Npc>, Allow<Disabled>)>();
+    let mut all: Vec<(Entity, Pos<_>)> = living
+        .iter(world)
+        .map(|(wolf, position)| (wolf, position.pos))
+        .collect();
+    all.sort_unstable_by_key(|(wolf, _)| *wolf);
+    all.into_iter()
+        .filter(|(wolf, _)| !stat::is_dead(world, *wolf))
+        .collect()
+}
+
+fn walk(sim: &mut Sim, hero: Entity, to: Pos<Meters>) {
+    sim.world.entity_mut(hero).insert(Position::at(to));
+}
+
+/// Runs until the wolves are as `done` wants them; the ground is held on a thread of its own,
+/// which takes real time, not the world's.
+fn settle(sim: &mut Sim, mut done: impl FnMut(&[(Entity, Pos<Meters>)]) -> bool) {
+    let settled = sim.run_until(5.0, |world| {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        region::settled(world) && done(&wolves(world))
+    });
+    assert!(settled, "the wolves: {:?}", wolves(&mut sim.world));
+}

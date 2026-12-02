@@ -198,6 +198,7 @@ pub(crate) fn module_color(kind: AreaModuleKind) -> Color32 {
         AreaModuleKind::Light => Color32::from_rgb(255, 240, 160),
         AreaModuleKind::Blueprint => Color32::from_rgb(90, 220, 220),
         AreaModuleKind::Spawner => Color32::from_rgb(255, 120, 120),
+        AreaModuleKind::Habitat => Color32::from_rgb(230, 150, 90),
         AreaModuleKind::Resident => Color32::from_rgb(255, 160, 200),
         AreaModuleKind::Script => Color32::from_gray(200),
         AreaModuleKind::CharacterPlace => Color32::from_rgb(255, 220, 150),
@@ -591,6 +592,7 @@ fn outlined_on_ground(snapshot: &AreaSnapshot, module: &AreaModule) -> bool {
         | AreaModule::Fog(_)
         | AreaModule::Scatter(_)
         | AreaModule::Spawner(_) => true,
+        AreaModule::Habitat(habitat) => habitat.within.is_some(),
         AreaModule::Prop(_)
         | AreaModule::Light(_)
         | AreaModule::Resident(_)

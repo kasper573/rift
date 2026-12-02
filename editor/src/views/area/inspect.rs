@@ -1095,6 +1095,7 @@ fn module_fields(
             let populations = populations_card(ui, cx, spawner, path);
             return populations || rest.is_some();
         }
+        AreaModule::Habitat(habitat) => forms::of_type(ui, cx, habitat, path),
         AreaModule::Resident(resident) => forms::of_type(ui, cx, resident, path),
         AreaModule::Script(script) => forms::of_type(ui, cx, script, path),
         AreaModule::CharacterPlace(place) => forms::of_type(ui, cx, place, path),

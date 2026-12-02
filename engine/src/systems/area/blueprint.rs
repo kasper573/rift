@@ -189,6 +189,7 @@ pub(super) fn write_module(
         AreaModule::Fog(fields) => serde_json::to_string(fields),
         AreaModule::Blueprint(fields) => serde_json::to_string(fields),
         AreaModule::Spawner(fields) => serde_json::to_string(fields),
+        AreaModule::Habitat(fields) => serde_json::to_string(fields),
         AreaModule::Resident(fields) => serde_json::to_string(fields),
         AreaModule::Script(fields) => serde_json::to_string(fields),
         AreaModule::CharacterPlace(fields) => serde_json::to_string(fields),
@@ -914,6 +915,9 @@ pub fn place(module: &mut AreaModule, at: Pos<Meters>, yaw: Degrees) {
         AreaModule::Light(light) => light.at = point(light.at),
         AreaModule::Spawner(spawner) => {
             spawner.within = spawner.within.map(rect);
+        }
+        AreaModule::Habitat(habitat) => {
+            habitat.within = habitat.within.map(rect);
         }
         AreaModule::Resident(resident) => {
             resident.at = point(resident.at);

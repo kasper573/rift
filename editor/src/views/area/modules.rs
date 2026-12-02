@@ -10,7 +10,7 @@ use engine::core::audio::soundscape::SoundscapeShape;
 use engine::core::content::{FolderReader, Nearby};
 use engine::core::math::{Offset, Pos, Rect, Rgb, Size};
 use engine::core::script::ScriptModule;
-use engine::core::units::{Degrees, Meters, Seconds};
+use engine::core::units::{Degrees, Meters, PerSquareKm, Seconds};
 use engine::systems::actor::Pose;
 use engine::systems::area::blueprint::Placement;
 use engine::systems::area::lighting::PointLightDef;
@@ -21,6 +21,7 @@ use engine::systems::area::{
     AreaModule, AreaModuleKind, FogBank, Resident, SafeZone, SoundChannel, SoundscapeDef,
 };
 use engine::systems::area::{CharacterPlace, Overlook, Place};
+use engine::systems::habitat::{Habitat, HabitatShare};
 use engine::systems::spawner::Spawner;
 use ui::egui::{Pos2, RichText, Ui, Vec2};
 use ui::menu;
@@ -350,6 +351,10 @@ pub(crate) const ADD_MENU: &[(&str, &[(AreaModuleKind, &str)])] = &[
                 AreaModuleKind::Spawner,
                 "npcs or resources kept filled in a rect",
             ),
+            (
+                AreaModuleKind::Habitat,
+                "wildlife living on its terrains, as many as a density",
+            ),
             (AreaModuleKind::Resident, "one npc at one spot"),
         ],
     ),
@@ -378,17 +383,21 @@ pub(crate) fn template_bounds(kind: AreaModuleKind, at: Pos<Meters>) -> Rect<Met
         | AreaModuleKind::Fog
         | AreaModuleKind::Soundscape
         | AreaModuleKind::Spawner
+        | AreaModuleKind::Habitat
         | AreaModuleKind::Scatter => spot_rect(at),
         _ => shapes::cell_rect(at),
     }
 }
 
+/// A module of `kind` as it is first added at `at`, or area-wide without one, naming the file at
+/// `named`; a habitat lives on `underfoot`, the terrain painted where it is added.
 pub fn module_template(
     reader: &FolderReader,
     bundle: &str,
     kind: AreaModuleKind,
     at: Option<Pos<Meters>>,
     named: Option<&str>,
+    underfoot: Option<&str>,
 ) -> Result<AreaModule, String> {
     let placed = || format!("a {} is placed on the map", kind.tag().replace('_', " "));
     let named = named.unwrap_or_default();
@@ -432,6 +441,19 @@ pub fn module_template(
             }
             AreaModule::Spawner(spawner)
         }
+        AreaModuleKind::Habitat => AreaModule::Habitat(Habitat {
+            spawns: vec![HabitatShare {
+                what: super::spawner::spawned(reader, named).ok_or_else(unnamed)?,
+                weight: 1,
+            }],
+            terrains: underfoot
+                .and_then(|path| reader.id_of(path))
+                .into_iter()
+                .collect(),
+            per_square_km: PerSquareKm(20.0),
+            respawn: Some(Seconds(300.0)),
+            within: at.map(spot_rect),
+        }),
         AreaModuleKind::Resident => AreaModule::Resident(Resident {
             npc: reader.id_of(named).ok_or_else(unnamed)?,
             at: at.ok_or_else(placed)?,
@@ -525,7 +547,7 @@ pub(crate) fn add_module(
             let Some(reader) = editor.reader() else {
                 return;
             };
-            match module_template(&reader, &bundle, kind, Some(at), None) {
+            match module_template(&reader, &bundle, kind, Some(at), None, None) {
                 Ok(module) => {
                     let label = format!(
                         "Add {} to {}",

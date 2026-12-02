@@ -190,6 +190,13 @@ impl GridDims for GridSize {
 #[schemars(transform = SchemaMark::Unit.with("s"))]
 pub struct Seconds(pub f32);
 
+/// How many of something live on a square kilometre.
+#[derive(
+    JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, PartialOrd,
+)]
+#[schemars(transform = SchemaMark::Unit.with("per km²"))]
+pub struct PerSquareKm(pub f32);
+
 #[derive(
     JsonSchema,
     Serialize,

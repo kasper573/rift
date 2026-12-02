@@ -598,6 +598,10 @@ impl WorldAtlas {
                 .npcs()
                 .map(|npc| (npc, spawner.within.map(|within| within.center())))
                 .collect(),
+            AreaModule::Habitat(habitat) => habitat
+                .npcs()
+                .map(|npc| (npc, habitat.within.map(|within| within.center())))
+                .collect(),
             _ => Vec::new(),
         });
         for (npc, at) in stood {
