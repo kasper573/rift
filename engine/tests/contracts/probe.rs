@@ -86,6 +86,11 @@ fn a_driver_finds_the_games_things_through_the_probe() {
     );
     assert!(game.skills.iter().any(|skill| skill.name == "Strike"));
     assert!(game.spacing > Meters(0.0));
+    assert_eq!(
+        (game.walk_destination_radius, game.walk_distance_cap),
+        (Meters(100.0), Meters(200.0)),
+        "the walk limits as the game sets them"
+    );
 
     let walkable: Vec<bool> = ask(
         &content,

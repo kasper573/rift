@@ -173,6 +173,10 @@ pub struct ProbeGame {
     pub test_characters: Vec<ContentId<CharacterSnapshot>>,
     /// How far apart bodies keep on the ground.
     pub spacing: Meters,
+    /// How far from where a walker stands, in a straight line, any walk may be headed.
+    pub walk_destination_radius: Meters,
+    /// The longest any one walk may be, winding included.
+    pub walk_distance_cap: Meters,
     pub areas: Vec<ProbeArea>,
     /// The names of the keys and buttons bound to each input action, the first the one a player
     /// is told of.
@@ -488,6 +492,8 @@ fn game(content: &Content) -> ProbeGame {
         spacing: Bodies::of(content)
             .expect("a game that loaded knows its bodies")
             .spacing(),
+        walk_destination_radius: content.built::<GameSettings>().walk_destination_radius,
+        walk_distance_cap: content.built::<GameSettings>().walk_distance_cap,
         areas: content
             .ids::<AreaDef>()
             .map(|area| area_of(content, area))
