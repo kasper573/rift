@@ -8,8 +8,8 @@ use engine::core::content::{
     LoadWarnings, MemoryFolder, SETTINGS_FILE, load, version, write,
 };
 use engine::core::ground::{
-    self as ground, GroundSize, Heightfield, PaintMap, Relief, ShareMap, TileAt, TileKey, WaterMap,
-    WaterSurface,
+    self as ground, GroundHeight, GroundSize, Heightfield, PaintMap, Relief, ShareMap, TileAt,
+    TileKey, WaterMap, WaterSurface,
 };
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{GROUND_ORIGIN, Meters};
@@ -536,6 +536,40 @@ fn ground_reads_in_blocks_and_its_coarser_levels_follow_its_edits_each_tile_vers
         "the level above holds what the four pixels under it say"
     );
     assert_ne!(paint.value_at(1, 298, 2), 9);
+}
+
+#[test]
+fn ground_set_at_a_coarse_level_makes_the_finer_levels_under_it_but_where_they_say_otherwise() {
+    let size = GroundSize {
+        width: 8192,
+        height: 8192,
+    };
+    let relief = Relief {
+        lowest: Meters(-100.0),
+        highest: Meters(100.0),
+        detail: 0,
+    };
+    let height = |meters: f64| GroundHeight::of(Meters(meters));
+    let mut ground = Heightfield::new(size, relief);
+    ground.set_sample(3200, 3200, Meters(10.0));
+    for (column, row) in [(100, 100), (200, 200)] {
+        ground.put_on(4, column, row, height(50.0));
+    }
+    assert_eq!(
+        ground.value_at(0, 1600, 1600),
+        height(50.0),
+        "a finest sample under the coarse one reads as it says"
+    );
+    assert_eq!(
+        ground.value_at(5, 50, 50),
+        height(50.0),
+        "the level above agrees with it"
+    );
+    assert_eq!(
+        [ground.value_at(0, 3200, 3200), ground.value_at(4, 200, 200)],
+        [height(10.0); 2],
+        "what a finer level said before stands, on every level"
+    );
 }
 
 #[test]

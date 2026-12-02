@@ -2,7 +2,7 @@
 //! and open ground a walk away.
 
 use engine::core::content::Content;
-use engine::core::ground::TILE_SIDE;
+use engine::core::ground::{TILE_SIDE, TileKey};
 use engine::core::math::{Pos, Rect};
 use engine::core::render::transition::ScreenTransitionPhase;
 use engine::core::script::OwnerRow;
@@ -141,30 +141,34 @@ pub fn walkable_toward(
 }
 
 /// The highest ground of `area` a player stands on, where the view takes in the most land: of
-/// the ground sampled every [`LOOKOUT_STEP`] across the area, the highest whose nearest walkable
-/// ground lies close by.
+/// the highest samples of the coarsest level of its heights, the first whose peak, found down
+/// through every finer level, has walkable ground close by.
 pub fn lookout(content: &Content, area: area::AreaId) -> Option<Place> {
     let loaded = area::load(content, area);
     let bounds = loaded.ground_size().bounds();
-    let steps = |side: f32| (side / LOOKOUT_STEP).floor() as u32;
-    let mut candidates: Vec<(Meters, Pos<Meters>)> = (0..steps(bounds.size.height))
-        .flat_map(|row| (0..steps(bounds.size.width)).map(move |column| (column, row)))
-        .map(|(column, row)| {
-            let at = Pos::new(
-                bounds.origin.x + (column as f32 + 0.5) * LOOKOUT_STEP,
-                bounds.origin.y + (row as f32 + 0.5) * LOOKOUT_STEP,
-            );
-            (loaded.heights.height_at(at), at)
+    let top = loaded.heights.top();
+    let spacing = TileKey::spacing(top).0;
+    let count = |side: f64| (side / spacing).ceil() as u32 + 1;
+    let (columns, rows) = (count(bounds.size.width), count(bounds.size.height));
+    let heights = loaded.heights.block_at(top, (0, 0), columns, rows);
+    let mut candidates: Vec<(Meters, (i64, i64))> = heights
+        .iter()
+        .enumerate()
+        .map(|(index, height)| {
+            let (column, row) = (index as u32 % columns, index as u32 / columns);
+            (height.meters(), (i64::from(column), i64::from(row)))
         })
         .collect();
     candidates.sort_by(|a, b| b.0.0.total_cmp(&a.0.0));
     candidates
         .into_iter()
         .take(LOOKOUT_TRIES)
-        .find_map(|(_, at)| {
-            let _held = loaded.hold(loaded.tiles_around(at, Meters(LOOKOUT_STEP)));
+        .find_map(|(_, sample)| {
+            let peak = peak_below(loaded, top, sample);
+            let at = Pos::new(peak.x.min(bounds.max_x()), peak.y.min(bounds.max_y()));
+            let _held = loaded.hold(loaded.tiles_around(at, LOOKOUT_REACH));
             let ground = loaded.mesh().nearest(at)?;
-            (ground.distance(at).0 <= LOOKOUT_STEP).then_some(Place { area, at: ground })
+            (ground.distance(at) <= LOOKOUT_REACH).then_some(Place { area, at: ground })
         })
 }
 
@@ -198,7 +202,29 @@ pub fn mount_travelling(content: &Content, kind: fn(&Travels) -> bool) -> Option
         .map(|(id, _)| id)
 }
 
-/// How far apart the ground a lookout is sought among is sampled, and how many of the highest
-/// samples are tried before giving up.
-const LOOKOUT_STEP: f32 = 100.0;
+/// How far from its peak a lookout may stand, and how many of the highest samples of the coarsest
+/// level are tried before giving up.
+const LOOKOUT_REACH: Meters = Meters(100.0);
 const LOOKOUT_TRIES: usize = 64;
+
+/// The highest point of the finest level near `sample` of `level`: on each finer level in turn,
+/// the highest of the samples around the one beneath the last found.
+fn peak_below(loaded: &area::Area, level: u8, sample: (i64, i64)) -> Pos<Meters> {
+    let (mut column, mut row) = sample;
+    for finer in (0..level).rev() {
+        let (center_column, center_row) = (column * 2, row * 2);
+        let first = (center_column - PEAK_WINDOW, center_row - PEAK_WINDOW);
+        let side = (PEAK_WINDOW * 2 + 1) as u32;
+        let heights = loaded.heights.block_at(finer, first, side, side);
+        let highest = (0..heights.len())
+            .max_by(|&a, &b| heights[a].meters().0.total_cmp(&heights[b].meters().0))
+            .unwrap_or(0) as i64;
+        column = (first.0 + highest % i64::from(side)).max(0);
+        row = (first.1 + highest / i64::from(side)).max(0);
+    }
+    let spacing = TileKey::spacing(0).0;
+    Pos::new(column as f64 * spacing, row as f64 * spacing)
+}
+
+/// How many samples to each side of the one beneath a peak a finer level looks for it among.
+const PEAK_WINDOW: i64 = 2;

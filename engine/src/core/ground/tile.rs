@@ -15,6 +15,9 @@ use crate::core::content::ContentProblem;
 #[derive(Clone, Debug)]
 pub(super) struct Tile<T> {
     pub(super) values: Vec<T>,
+    /// How many of `values` say nothing, kept as they change so whether the tile says all of
+    /// itself is known at once.
+    unsaid: usize,
     pub(super) peaks: OnceLock<Peaks<T>>,
     extremes: OnceLock<(T, T)>,
     /// Which indices a tile of paint holds, once sought.
@@ -38,6 +41,7 @@ impl<T: Value> Tile<T> {
     pub(super) fn of(values: Vec<T>) -> Tile<T> {
         Tile {
             names: T::names(&values).map_or_else(OnceLock::new, OnceLock::from),
+            unsaid: values.iter().filter(|value| **value == T::UNSAID).count(),
             values,
             peaks: OnceLock::new(),
             extremes: OnceLock::new(),
@@ -54,8 +58,14 @@ impl<T: Value> Tile<T> {
     /// Sets the value at `(column, row)`, as a value of its own.
     pub(super) fn set(&mut self, column: u32, row: u32, value: T) {
         let at = (row * Self::SIDE + column) as usize;
-        if self.values[at] == value {
+        let was = self.values[at];
+        if was == value {
             return;
+        }
+        if was == T::UNSAID {
+            self.unsaid -= 1;
+        } else if value == T::UNSAID {
+            self.unsaid += 1;
         }
         self.values[at] = value;
         self.encoded = None;
@@ -69,7 +79,22 @@ impl<T: Value> Tile<T> {
 
     /// Whether every value says what lies there, none left for the level above to make.
     pub(super) fn is_said(&self) -> bool {
-        !self.values.contains(&T::UNSAID)
+        self.unsaid == 0
+    }
+
+    /// The tile with `value` wherever it said nothing.
+    pub(super) fn said_as(mut self, value: T) -> Tile<T> {
+        if self.unsaid == 0 {
+            return self;
+        }
+        let values = std::mem::take(&mut self.values)
+            .into_iter()
+            .map(|said| if said == T::UNSAID { value } else { said })
+            .collect();
+        Tile {
+            made: self.made,
+            ..Tile::of(values)
+        }
     }
 
     pub(super) fn bytes(&self) -> u64 {

@@ -502,9 +502,10 @@ impl Scatter {
     }
 }
 
-/// The ground an area's placed props and its objects stand on, which its scatters strew nothing
-/// on: a scattered prop is left out where it would stand, or its own footprint reach, within
-/// theirs.
+/// The ground an area's placed props and its objects stand on, which its scatters and its
+/// terrains' stands strew nothing on: a strewn prop is left out where it would stand, or its own
+/// footprint reach, within theirs.
+#[derive(Clone)]
 pub struct ScatterClearing {
     taken: Vec<Vec<Pos<Meters>>>,
     index: SpatialIndex,
@@ -522,11 +523,11 @@ impl Default for ScatterClearing {
 }
 
 impl ScatterClearing {
-    /// The ground `placed` takes, clear of what `scatters` strew.
+    /// The ground `placed` takes, clear of the props `strewn`, scattered or grown by a stand.
     pub fn of<'a>(
         content: &Content,
         placed: impl IntoIterator<Item = &'a PropPlacement>,
-        scatters: impl IntoIterator<Item = &'a Scatter>,
+        strewn: impl IntoIterator<Item = PropId>,
     ) -> ScatterClearing {
         let taken: Vec<Vec<Pos<Meters>>> = placed
             .into_iter()
@@ -541,10 +542,9 @@ impl ScatterClearing {
                 .iter()
                 .map(|outline| Rect::from_points(outline.iter().copied())),
         );
-        let strewn = scatters
+        let strewn = strewn
             .into_iter()
-            .flat_map(|scatter| &scatter.props)
-            .map(|&prop| (prop, prop.get(content).footprint.clone()))
+            .map(|prop| (prop, prop.get(content).footprint.clone()))
             .collect();
         ScatterClearing {
             taken,

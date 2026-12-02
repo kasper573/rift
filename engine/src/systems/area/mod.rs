@@ -17,6 +17,7 @@ pub mod sky;
 pub mod snap;
 pub mod spawnable;
 pub mod stages;
+pub mod stand;
 pub mod terrain;
 pub mod transition;
 pub mod vfx;
@@ -82,6 +83,7 @@ use crate::systems::GameSettings;
 use crate::systems::actor::Pose;
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::sky::SkyTable;
+use crate::systems::area::stand::Stands;
 use crate::systems::area_instance::AreaInstanceRules;
 use crate::systems::area_map::baked::{self, BakedMap, MAP_KEYS, MAP_PICTURES};
 use crate::systems::area_map::pictures::MapDetail;
@@ -940,6 +942,8 @@ pub struct Area {
     /// The props the area's objects stand as: each one's look where it stands, keeping the ground
     /// under it as a placed prop does.
     pub stood: Vec<PropPlacement>,
+    /// What its terrains grow wherever they paint the ground, a chunk at a time as it is looked at.
+    pub stands: Stands,
     /// The ground the area's scatters strew nothing on, which every expansion of them keeps
     /// clear of.
     pub scatter_clearing: ScatterClearing,
@@ -1667,6 +1671,7 @@ fn build_area(
     let stood: Vec<PropPlacement> = objects(modules)
         .filter_map(|(_, object)| object.standing())
         .collect();
+    let stands = Stands::of(content, &ground.terrains);
     let scatter_clearing = ScatterClearing::of(
         content,
         modules
@@ -1676,10 +1681,14 @@ fn build_area(
                 _ => None,
             })
             .chain(&stood),
-        modules.iter().filter_map(|placed| match &placed.module {
-            AreaModule::Scatter(scatter) => Some(scatter),
-            _ => None,
-        }),
+        modules
+            .iter()
+            .filter_map(|placed| match &placed.module {
+                AreaModule::Scatter(scatter) => Some(scatter.props.iter().copied()),
+                _ => None,
+            })
+            .flatten()
+            .chain(stands.kinds()),
     );
     let mut props: Vec<PropPlacement> = Vec::new();
     let mut prop_sources: Vec<AreaModule> = Vec::new();
@@ -1752,7 +1761,11 @@ fn build_area(
             !prop.effects.is_empty() || prop.ripples.is_some()
         })
         .collect();
-    let mut prop_kinds: Vec<PropId> = props.iter().map(|placed| placed.prop).collect();
+    let mut prop_kinds: Vec<PropId> = props
+        .iter()
+        .map(|placed| placed.prop)
+        .chain(stands.kinds())
+        .collect();
     prop_kinds.sort_unstable();
     prop_kinds.dedup();
     let sources_by_chunk = Arc::new(scenery::expand::SourcesByChunk::of(
@@ -1795,6 +1808,7 @@ fn build_area(
         footprint_index,
         props,
         stood,
+        stands,
         scatter_clearing,
         snap_surfaces,
         prop_kinds: prop_kinds.into(),

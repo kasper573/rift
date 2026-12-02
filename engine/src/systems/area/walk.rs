@@ -891,11 +891,7 @@ fn unfloatable(area: &Area, at: TileAt, draught: usize) -> Vec<Vec<Pos<Meters>>>
     let size = area.heights.size();
     let tile = at.rect(size);
     let reach = tile.inflate(area.bodies.radius.0, area.bodies.radius.0);
-    let mut outlines: Vec<Vec<Pos<Meters>>> = area
-        .footprint_index
-        .within(reach)
-        .map(|footprint| area.footprints[footprint].outline.clone())
-        .collect();
+    let mut outlines = taken_within(area, reach);
     outlines.extend(
         size.tiles_within(tile.inflate(TILE_SIDE.0, TILE_SIDE.0))
             .flat_map(|near| shallow(area, near, draught).to_vec())
@@ -903,6 +899,23 @@ fn unfloatable(area: &Area, at: TileAt, draught: usize) -> Vec<Vec<Pos<Meters>>>
             .map(|patch| corners(patch).to_vec()),
     );
     outlines
+}
+
+/// The outlines of the ground the props standing within `reach` take up: those placed and
+/// scattered, and those the terrains' stands grow there.
+fn taken_within(area: &Area, reach: Rect<Meters>) -> Vec<Vec<Pos<Meters>>> {
+    let mut taken: Vec<Vec<Pos<Meters>>> = area
+        .footprint_index
+        .within(reach)
+        .map(|footprint| area.footprints[footprint].outline.clone())
+        .collect();
+    taken.extend(area.stands.outlines_within(
+        &area.paint,
+        &area.scatter_clearing,
+        area.size.bounds(),
+        reach,
+    ));
+    taken
 }
 
 /// The patches of tile `at` whose water stands shallower than the draught at `draught`, computed
@@ -963,11 +976,7 @@ impl TileGround {
         let size = area.heights.size();
         let tile = at.rect(size);
         let reach = tile.inflate(area.bodies.radius.0, area.bodies.radius.0);
-        let mut ground: Vec<Vec<Pos<Meters>>> = area
-            .footprint_index
-            .within(reach)
-            .map(|footprint| area.footprints[footprint].outline.clone())
-            .collect();
+        let mut ground = taken_within(area, reach);
         ground.extend(
             size.tiles_within(tile.inflate(TILE_SIDE.0, TILE_SIDE.0))
                 .flat_map(|near| blocked(area, near).to_vec())

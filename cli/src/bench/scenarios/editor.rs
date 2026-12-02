@@ -13,7 +13,7 @@ use engine::core::units::WindowPx;
 use engine::systems::GameSettings;
 use engine::systems::area::AreaDef;
 use engine::systems::input::map::KeyModifiers;
-use engine::systems::probe::{EditorSnapshot, ProbeUiElement};
+use engine::systems::probe::{EditorSnapshot, EditorStage, ProbeUiElement};
 
 use crate::bench::editor::{CTRL, EditorDriver};
 use crate::bench::frames::Class;
@@ -112,9 +112,13 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
         EditorScenario {
             setup: Box::new(|driver| {
                 take_tool(driver, SCATTER)?;
-                pick_palette_prop(driver)
+                pick_palette_prop(driver)?;
+                close_in(driver).map(drop)
             }),
-            teardown: tool(SELECT),
+            teardown: Box::new(|driver| {
+                take_tool(driver, SELECT)?;
+                draw_out(driver)
+            }),
             ..scenario("editor-scatter", Class::Busy, scatter_regions)
         },
         EditorScenario {
@@ -147,9 +151,7 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
                 pick_in_inspector(driver, "water", &water)
             }),
             teardown: tool(SELECT),
-            ..scenario("editor-water", Class::Busy, |driver| {
-                strokes(driver, STROKE)
-            })
+            ..scenario("editor-water", Class::Busy, floods)
         });
     }
     if let Some(area) = picks.other_area {
@@ -219,10 +221,7 @@ fn stage_camera(driver: &mut EditorDriver) -> Result<(), Failure> {
 /// as a designer flies low over an area looking for a spot, then all the way back.
 fn fly_low(driver: &mut EditorDriver) -> Result<(), Failure> {
     let middle = driver.stage_at_rest()?.viewport.center();
-    hands::move_pointer(driver, middle)?;
-    let before = driver.stage_at_rest()?;
-    driver.leap(-FLICK)?;
-    draw_back_by(driver, LOW_LINES)?;
+    let before = close_in(driver)?;
     for direction in [1.0, -1.0] {
         for _ in 0..FLY_DRAGS {
             pan(driver, middle, FLY_DRAG * direction)?;
@@ -234,6 +233,31 @@ fn fly_low(driver: &mut EditorDriver) -> Result<(), Failure> {
         driver.leap(FLICK)?;
     }
     Ok(())
+}
+
+/// The stage drawn in as near as it comes over its middle, and back a little: as close as a
+/// designer works on a spot of ground. Gives the stage as it was before.
+fn close_in(driver: &mut EditorDriver) -> Result<EditorStage, Failure> {
+    let middle = driver.stage_at_rest()?.viewport.center();
+    hands::move_pointer(driver, middle)?;
+    let before = driver.stage_at_rest()?;
+    driver.leap(-FLICK)?;
+    draw_back_by(driver, LOW_LINES)?;
+    Ok(before)
+}
+
+/// The stage drawn back over its middle as far as it goes, as the editor opens it.
+fn draw_out(driver: &mut EditorDriver) -> Result<(), Failure> {
+    let middle = driver.stage_at_rest()?.viewport.center();
+    hands::move_pointer(driver, middle)?;
+    let mut last = driver.leap(FLICK)?;
+    loop {
+        let next = driver.leap(FLICK)?;
+        if next.distance.0 <= last.distance.0 {
+            return Ok(());
+        }
+        last = next;
+    }
 }
 
 /// The stage drawn back as far as it goes, dragged far off, and drawn in close there, once each
@@ -308,6 +332,26 @@ fn strokes(driver: &mut EditorDriver, reach: f32) -> Result<(), Failure> {
         }
     }
     Ok(())
+}
+
+/// Basins flooded with a click each, round the stage's middle, as many as [`FLOODS`]: a spot
+/// whose ground already lies under water or above the level floods nothing, and the next is tried.
+fn floods(driver: &mut EditorDriver) -> Result<(), Failure> {
+    let middle = driver.stage()?.viewport.center();
+    let mut laid = 0;
+    for spot in ring(middle, PLACE_RING, FLOOD_TRIES) {
+        let before = driver.snapshot()?.undoable;
+        hands::move_pointer(driver, spot)?;
+        hands::frames(driver, FLOOD_SHOWN)?;
+        hands::click(driver, Button::Left, 1)?;
+        if driver.edited_since(before)? {
+            laid += 1;
+            if laid == FLOODS {
+                return Ok(());
+            }
+        }
+    }
+    Err(harness("too few clicks of the water tool flooded anything"))
 }
 
 /// Props of the palette's pick put down with a click each, in a ring round the stage's middle.
@@ -728,6 +772,11 @@ const QUICK_STEPS: u32 = 16;
 const STROKE: f32 = 160.0;
 const WIDE_STROKE: f32 = 320.0;
 const STROKE_ROWS: [f32; 3] = [-80.0, 0.0, 80.0];
+/// How many floods the water scenario lays, of how many spots it tries, and the frames it lets the
+/// tool show a flood under the pointer before clicking.
+const FLOODS: u32 = 3;
+const FLOOD_TRIES: u32 = 12;
+const FLOOD_SHOWN: u32 = 2;
 /// Lines of the wheel the stage is drawn back from as near as it comes to fly low, and drawn back
 /// from where it opens for the wide brush; the steps that grow the brush to its largest.
 const LOW_LINES: i32 = 6;

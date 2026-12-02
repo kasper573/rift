@@ -35,7 +35,7 @@ use crate::core::render::world::gpu::arena::{
     InstanceRecord, ModelSize, PropModels,
 };
 use crate::core::render::world::gpu::atlas::TerrainAtlas;
-use crate::core::render::world::gpu::canopy::{Canopy, CanopySpot};
+use crate::core::render::world::gpu::canopy::{Canopy, CanopySpot, StandLook};
 use crate::core::render::world::gpu::impostor::{
     self, AtlasKey, BakeMaterialKey, ImpostorFrame, ImpostorStore, LookBakeKey, LookFromAbove,
     WearBakeKey,
@@ -392,11 +392,11 @@ impl Drawn {
 }
 
 /// A lot worked out: its instances, what they are drawn as, and for a lot of props the place
-/// among the area's prop sources of the module standing each.
+/// among the area's prop sources of the module standing each, none for one a stand grows.
 struct Expanded {
     records: Vec<InstanceRecord>,
     drawn: HashSet<Drawn>,
-    sources: Vec<u32>,
+    sources: Vec<Option<u32>>,
 }
 
 /// How big each prop's model is, for the far field to keep the props wide enough to show: none
@@ -863,8 +863,11 @@ pub(super) fn lay_canopy(world: &mut World, streaming: &mut Streaming) -> Shortf
         let looks = instances.looks.clone();
         let before = instances.canopy.laid.as_ref().map(|(_, laid)| laid.clone());
         let task = AsyncComputeTaskPool::get().spawn(async move {
-            let canopy = Canopy::new(canopy_spots(&area, &sizes, &looks));
-            let changed = before.map(|before| canopy.changed_from(&before));
+            let canopy = Canopy::new(
+                canopy_spots(&area, &sizes, &looks),
+                stand_looks(&area, &sizes, &looks),
+            );
+            let changed = before.and_then(|before| canopy.changed_from(&before));
             (Arc::new(canopy), changed)
         });
         instances.canopy.making = Some((wanted, task));
@@ -936,6 +939,40 @@ fn canopy_spots(
         .collect()
 }
 
+/// What the stand of each of `area`'s terrains looks like from above, by the terrain's place: a
+/// square metre painted by the terrain hides what its props do, as many a square metre as the
+/// stand grows.
+fn stand_looks(
+    area: &Area,
+    sizes: &HashMap<PropId, ModelSize>,
+    looks: &HashMap<PropId, LookFromAbove>,
+) -> Vec<Option<StandLook>> {
+    let hides = |prop: PropId| -> Option<Hiding> {
+        let (size, look) = (sizes.get(&prop)?, looks.get(&prop)?);
+        let framed = 2.0 * size.radius.0 as f32;
+        Some(Hiding {
+            ground: look.cover * framed * framed,
+            color: Vec3::new(look.color.red, look.color.green, look.color.blue),
+            extent: size.extent.0 as f32,
+        })
+    };
+    area.stands
+        .slots()
+        .iter()
+        .map(|stand| {
+            let stand = stand.as_ref()?;
+            let hiding = props_hiding(&stand.props, &hides)?;
+            let (min, max) = (stand.scale.min, stand.scale.max);
+            let mean_square = (min * min + min * max + max * max) / 3.0;
+            Some(StandLook {
+                cover: stand.per_square_meter * hiding.ground * mean_square,
+                color: hiding.color,
+                extent: Meters(f64::from(hiding.extent * (min + max) / 2.0)),
+            })
+        })
+        .collect()
+}
+
 /// The ground a prop hides from above at its model's size, its colour there, and how wide it is.
 #[derive(Clone, Copy)]
 struct Hiding {
@@ -950,11 +987,13 @@ fn scattered_hiding(
     scatter: &Scatter,
     hides: &impl Fn(PropId) -> Option<Hiding>,
 ) -> Option<Hiding> {
-    let hidings: Vec<Hiding> = scatter
-        .props
-        .iter()
-        .filter_map(|&prop| hides(prop))
-        .collect();
+    props_hiding(&scatter.props, hides)
+}
+
+/// What one of `props` hides from above on average, each drawn alike: each weighs by the ground
+/// it hides.
+fn props_hiding(props: &[PropId], hides: &impl Fn(PropId) -> Option<Hiding>) -> Option<Hiding> {
+    let hidings: Vec<Hiding> = props.iter().filter_map(|&prop| hides(prop)).collect();
     if hidings.is_empty() {
         return None;
     }
@@ -1072,11 +1111,11 @@ fn expansion(
     let lens = seen.lens();
     async move {
         match lot {
-            Lot::Props(chunk) => props_expanded(&area, &filed, &heights, ground, chunk),
+            Lot::Props(chunk) => props_expanded(&area, &filed, (&heights, &paint), ground, chunk),
             Lot::Far(tile, detail) => far_expanded(
                 &area,
                 &filed,
-                &heights,
+                (&heights, &paint),
                 ground,
                 tile,
                 &extents.unwrap_or_default(),
@@ -1101,17 +1140,27 @@ struct SharedGround {
     paint: Arc<PaintMap>,
 }
 
-/// The props standing in `chunk` of `area`'s `ground` as the arena holds them, each on the ground
-/// of `heights` under it.
+/// The props standing in `chunk` of `area`'s `ground` as the arena holds them, placed, scattered
+/// and grown by its terrains' stands, each on the ground of `heights` under it.
 fn props_expanded(
     area: &Area,
     filed: &SourcesByChunk,
-    heights: &Heightfield,
+    (heights, paint): (&Heightfield, &PaintMap),
     ground: Rect<Meters>,
     chunk: SceneryChunk,
 ) -> Expanded {
     let anchor = Lot::Props(chunk).anchor(ground).at;
-    let placed = filed.sourced_props_in(&area.prop_sources, &area.scatter_clearing, ground, chunk);
+    let placed: Vec<(Option<u32>, PropPlacement)> = filed
+        .sourced_props_in(&area.prop_sources, &area.scatter_clearing, ground, chunk)
+        .into_iter()
+        .map(|(source, placed)| (Some(source), placed))
+        .chain(
+            area.stands
+                .props_in(paint, &area.scatter_clearing, ground, chunk)
+                .into_iter()
+                .map(|placed| (None, placed)),
+        )
+        .collect();
     Expanded {
         drawn: placed
             .iter()
@@ -1131,7 +1180,7 @@ fn props_expanded(
 fn far_expanded(
     area: &Area,
     filed: &SourcesByChunk,
-    heights: &Heightfield,
+    (heights, paint): (&Heightfield, &PaintMap),
     ground: Rect<Meters>,
     tile: FarTile,
     extents: &HashMap<PropId, ModelSize>,
@@ -1144,13 +1193,30 @@ fn far_expanded(
     };
     let span = tile.chunks(ground);
     let anchor = tile.bounds(ground).origin;
-    for (source, _, placed) in
-        filed.sourced_props_within(&area.prop_sources, &area.scatter_clearing, ground, &span)
-    {
-        let wide = extents
+    let wide = |placed: &PropPlacement| {
+        extents
             .get(&placed.prop)
-            .is_some_and(|size| size.extent.0 * f64::from(placed.scale) >= least);
-        if !wide {
+            .is_some_and(|size| size.extent.0 * f64::from(placed.scale) >= least)
+    };
+    let sourced = filed
+        .sourced_props_within(&area.prop_sources, &area.scatter_clearing, ground, &span)
+        .into_iter()
+        .map(|(source, _, placed)| (Some(source), placed));
+    let grown = area
+        .stands
+        .grows_wider_than(least, |prop| extents.get(&prop).map(|size| size.extent.0))
+        .then(|| {
+            span.iter().flat_map(|chunk| {
+                area.stands
+                    .props_in(paint, &area.scatter_clearing, ground, chunk)
+                    .into_iter()
+                    .map(|placed| (None, placed))
+            })
+        })
+        .into_iter()
+        .flatten();
+    for (source, placed) in sourced.chain(grown) {
+        if !wide(&placed) {
             continue;
         }
         expanded.drawn.insert(Drawn::Prop(placed.prop));
@@ -1296,7 +1362,7 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
                 lot,
                 drawn: expanded.drawn,
                 instances: expanded.records.len() as u32,
-                sources: expanded.sources.into_iter().map(Some).collect(),
+                sources: expanded.sources,
                 replacing: instances
                     .standing
                     .contains_key(&replaced)

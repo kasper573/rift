@@ -147,14 +147,14 @@ impl TerrainAtlas {
             return;
         };
         let revision = self.canopy_revision;
-        laid.canopies.retain(|tile, _| {
-            touched.as_ref().is_some_and(|touched| {
+        for (tile, laid_at) in &mut laid.canopies {
+            let untouched = touched.as_ref().is_some_and(|touched| {
                 let bounds = tile.whole_rect();
                 !touched.iter().any(|region| region.intersects(&bounds))
-            })
-        });
-        for laid_at in laid.canopies.values_mut() {
-            *laid_at = revision;
+            });
+            if untouched {
+                *laid_at = revision;
+            }
         }
     }
 
@@ -749,6 +749,8 @@ fn keep_atlases(
     let handoff = handoff.as_deref().copied().unwrap_or_default();
     for mut atlas in &mut atlases {
         let atlas = &mut *atlas;
+        let grows = atlas.canopy.as_deref().is_some_and(Canopy::grows);
+        let canopy_revision = atlas.canopy_revision;
         let Some(laid) = &mut atlas.laid else {
             continue;
         };
@@ -810,6 +812,11 @@ fn keep_atlases(
                 laid.scales.remove(&evicted);
                 laid.canopies.remove(&evicted);
             }
+            if grows && let Some(laid_at) = laid.canopies.get_mut(&tile) {
+                // What it shows was laid over the ground as it was: stale, under an older canopy.
+                *laid_at = canopy_revision.wrapping_sub(1);
+                laid.covering.remove(&tile);
+            }
             if laid.scales.insert(tile, scale) != Some(scale) || !shown {
                 atlas.revision += 1;
             }
@@ -839,8 +846,9 @@ fn keep_atlases(
             }
             let cover = || {
                 let canopy = canopy.clone();
+                let paint = laid.ground.paint.clone();
                 Job::spawn(move || {
-                    canopy.map_or_else(CanopyBytes::bare, |canopy| canopy.over(tile))
+                    canopy.map_or_else(CanopyBytes::bare, |canopy| canopy.over(tile, &paint))
                 })
             };
             let (covered_for, job) = laid

@@ -342,7 +342,7 @@ fn chunk_seed(cover: StrewnCover, spread: &Spread, chunk: PaintChunk) -> u64 {
     )
 }
 
-pub(super) fn mixed_seed(seed: u64, parts: [u64; 4]) -> u64 {
+pub(in crate::systems::area) fn mixed_seed(seed: u64, parts: [u64; 4]) -> u64 {
     let mut mixed = seed ^ 0x9E37_79B9_7F4A_7C15;
     for part in parts {
         mixed ^= part.wrapping_add(0x9E37_79B9_7F4A_7C15);

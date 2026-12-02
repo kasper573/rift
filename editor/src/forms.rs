@@ -1435,13 +1435,12 @@ fn array(ui: &mut Ui, cx: &mut FormCx, items: &Value, value: &mut Value, path: &
             changed = FormChange::at(path);
         }
         error_line(ui, cx, path);
-        let unlisted = unlisted_item(cx, item_schema, list, path);
-        let addable = unlisted.as_ref().is_none_or(Option::is_some);
+        let addable = may_add_item(cx, item_schema, list, path);
         if controls::button_if(ui, addable, format!("+ {singular}"))
             .on_disabled_hover_text(format!("every {singular} there is is listed"))
             .clicked()
         {
-            let fresh = match unlisted {
+            let fresh = match unlisted_item(cx, item_schema, list, path) {
                 Some(Some(item)) => Value::String(item),
                 _ => {
                     let first_allowed = match schema::kind(cx.root, item_schema) {
@@ -1463,6 +1462,15 @@ fn array(ui: &mut Ui, cx: &mut FormCx, items: &Value, value: &mut Value, path: &
         }
     });
     changed
+}
+
+/// Whether a list may take another item: one of anything but names or files always, one of files
+/// while the game holds any file of their kind, one of names while a name is left unlisted.
+fn may_add_item(cx: &FormCx, item_schema: &Value, list: &[Value], path: &str) -> bool {
+    if let Some(table) = schema::table_of(item_schema) {
+        return cx.nearby().holds_content(table);
+    }
+    unlisted_item(cx, item_schema, list, path).is_none_or(|item| item.is_some())
 }
 
 /// What a new item of a list of names or files is so that it is valid as it lands: the first name

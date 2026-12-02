@@ -9,7 +9,7 @@ use bevy::color::{LinearRgba, Srgba};
 use bevy::math::Vec3;
 use rstar::{AABB, RTree, RTreeObject};
 
-use crate::core::ground::TileKey;
+use crate::core::ground::{PaintMap, TILE_PIXELS, TileKey};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::units::Meters;
 
@@ -42,9 +42,20 @@ pub struct CanopySpot {
     pub extent: Meters,
 }
 
-/// Every spot of the canopy over an area's ground, filed by where it lies.
+/// What the stand of a terrain looks like from above wherever the terrain paints the ground: its
+/// props hide `cover` of it, in `color`, linear, each `extent` wide.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StandLook {
+    pub cover: f32,
+    pub color: Vec3,
+    pub extent: Meters,
+}
+
+/// Every spot of the canopy over an area's ground, filed by where it lies, and the look of the
+/// stand each terrain grows, by the terrain's place among those the paint names.
 pub struct Canopy {
     spots: RTree<Filed>,
+    stands: Vec<Option<StandLook>>,
 }
 
 /// A slot's canopy as the GPU takes it: the colours of its bands with how much of the ground
@@ -56,8 +67,12 @@ pub struct CanopyBytes {
 }
 
 impl Canopy {
-    pub fn new(spots: impl IntoIterator<Item = CanopySpot>) -> Canopy {
+    pub fn new(
+        spots: impl IntoIterator<Item = CanopySpot>,
+        stands: Vec<Option<StandLook>>,
+    ) -> Canopy {
         Canopy {
+            stands,
             spots: RTree::bulk_load(
                 spots
                     .into_iter()
@@ -68,9 +83,17 @@ impl Canopy {
         }
     }
 
+    /// Whether a terrain grows a stand, so the canopy over a tile follows its paint.
+    pub fn grows(&self) -> bool {
+        self.stands.iter().any(Option::is_some)
+    }
+
     /// The ground where this canopy and `before` differ: the region of every spot one holds that
-    /// the other doesn't.
-    pub fn changed_from(&self, before: &Canopy) -> Vec<Rect<Meters>> {
+    /// the other doesn't; none when their stands differ, as that changes all the ground.
+    pub fn changed_from(&self, before: &Canopy) -> Option<Vec<Rect<Meters>>> {
+        if self.stands != before.stands {
+            return None;
+        }
         let keys = |canopy: &Canopy| -> HashSet<SpotKey> {
             canopy
                 .spots
@@ -89,13 +112,14 @@ impl Canopy {
         };
         let mut changed = regions(self, &then);
         changed.extend(regions(before, &now));
-        changed
+        Some(changed)
     }
 
-    /// The canopy over `tile`, as its slot holds it: where more than one spot covers a texel
-    /// their colours and extents are weighed by how much each covers, and the cover tops out at
-    /// the whole texel.
-    pub fn over(&self, tile: TileKey) -> CanopyBytes {
+    /// The canopy over `tile`, as its slot holds it, its stands where `paint` paints their
+    /// terrains at the tile's level: where more than one spot or stand covers a texel their
+    /// colours and extents are weighed by how much each covers, and the cover tops out at the
+    /// whole texel.
+    pub fn over(&self, tile: TileKey, paint: &PaintMap) -> CanopyBytes {
         let bounds = tile.whole_rect();
         let side = CANOPY_SIDE as usize;
         let texel = bounds.size.width / f64::from(CANOPY_SIDE);
@@ -135,6 +159,28 @@ impl Canopy {
                     colors[at] += spot.color * share;
                     extents[at] += spot.extent.0 as f32 * share;
                 }
+            }
+        }
+        if self.grows() {
+            let first = (
+                i64::from(tile.column) * i64::from(TILE_PIXELS),
+                i64::from(tile.row) * i64::from(TILE_PIXELS),
+            );
+            let pixels = paint.block_at(tile.level, first, TILE_PIXELS, TILE_PIXELS);
+            let per_texel = (TILE_PIXELS / CANOPY_SIDE) as usize;
+            let pixel_share = 1.0 / (per_texel * per_texel) as f32;
+            for (at, &pixel) in pixels.iter().enumerate() {
+                let Some(Some(look)) = self.stands.get(usize::from(pixel)) else {
+                    continue;
+                };
+                let (column, row) = (at % TILE_PIXELS as usize, at / TILE_PIXELS as usize);
+                let texel = band_of(look.extent) * side * side
+                    + row / per_texel * side
+                    + column / per_texel;
+                let share = look.cover * pixel_share;
+                covers[texel] += share;
+                colors[texel] += look.color * share;
+                extents[texel] += look.extent.0 as f32 * share;
             }
         }
         let mut laid = CanopyBytes::bare();

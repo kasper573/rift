@@ -38,6 +38,8 @@ pub mod water;
 pub use resize::ResizeDialog;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+
+use rayon::prelude::*;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -270,6 +272,11 @@ pub struct AreaViewState {
     cache: Option<SnapshotCache>,
     preview_places: HashMap<String, PreviewPlaces>,
     cast: Option<Cast>,
+    /// What the sky decides of the view's cast, kept for the snapshot and the sky it was found
+    /// for.
+    cast_by_sky: Option<((u64, Sky), Arc<BySky>)>,
+    /// The palette's props as last listed, for the snapshot and the search they were listed for.
+    palette_listed: Option<palette::PaletteListing>,
     /// The view's sky marks, kept for the scene, the content and the sky they were found under.
     by_sky: Option<((u64, u64, Sky), Arc<SkyMarks>)>,
     fitted: bool,
@@ -775,6 +782,7 @@ fn canvas(
         .or_else(|| held.map(|ground| canvas.to_screen(ground)));
     let pointer_ground = hovered.and_then(|p| canvas.to_ground(p));
     let picked = editor.views.area.viewports.picked(view_key).cloned();
+    let drawn_over = editor.views.area.viewports.drawn_over(view_key);
     if let Some(ground) = pointer_ground {
         editor.views.area.hover = Some(AreaHover {
             area: bundle.clone(),
@@ -788,6 +796,7 @@ fn canvas(
         pointer: hovered,
         pointer_ground,
         picked,
+        drawn_over,
         pixels_per_point: ui.ctx().pixels_per_point(),
         response: &response,
         labels: AreaLabels::default(),
@@ -860,10 +869,10 @@ fn canvas(
 
 /// The stage as `frame` shows it in `rect`, with what it holds nearest the middle where each shows:
 /// looked for round the ground the camera looks at, which shows in the middle, a square twice as
-/// wide each time until the square holds enough or the whole area.
+/// wide each time until the square holds enough or all the ground the canvas shows things on.
 fn shown_stage(frame: &AreaFrame, rect: ERect) -> shown::ShownStage {
     let middle = rect.center();
-    let whole = frame.canvas.area().size.bounds();
+    let whole = frame.drawn_ground();
     let looked_at = frame.canvas.camera.target;
     let mut half = FIRST_MARKS_LOOK.0;
     let mut shown = loop {
@@ -1064,8 +1073,16 @@ fn cast(
         .map_or(0, |project| project.generation);
     let seen = *frame.canvas.view();
     let sky = shown_sky(editor, frame);
-    let by_sky = BySky::of(&sky, frame);
     let view = editor.views.area.view_mut(view_key);
+    let found_for = (frame.made, sky.sky());
+    let by_sky = match &view.cast_by_sky {
+        Some((made_for, by_sky)) if *made_for == found_for => by_sky.clone(),
+        _ => {
+            let by_sky = Arc::new(BySky::of(&sky, frame));
+            view.cast_by_sky = Some((found_for, by_sky.clone()));
+            by_sky
+        }
+    };
     let made_for = (
         frame.made,
         generation,
@@ -1113,7 +1130,7 @@ fn cast(
 /// The rigs of a view's cast, made for what the view holds, the content and its previews, and
 /// those in sight last.
 struct Cast {
-    made_for: (u64, u64, HashMap<String, SpawnerPreview>, BySky),
+    made_for: (u64, u64, HashMap<String, SpawnerPreview>, Arc<BySky>),
     everyone: Vec<Standing>,
     stood: Arc<[Ghost]>,
     in_sight: Vec<usize>,
@@ -1123,7 +1140,7 @@ struct Cast {
 /// What of a view's cast the sky it is shown under decides: which of the placed modules that
 /// follow the sky are away, each by its place among them with the sign standing for it, and
 /// which shares of each spawner hold.
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 struct BySky {
     placed: Vec<(usize, bool, Option<PropId>)>,
     spawns: HashMap<String, Vec<bool>>,
@@ -1133,17 +1150,10 @@ impl BySky {
     fn of(sky: &ShownSky, frame: &AreaFrame) -> BySky {
         BySky {
             placed: frame
-                .picture
-                .placed
+                .sky_followers()
                 .iter()
-                .enumerate()
-                .filter(|(_, placed)| {
-                    matches!(
-                        placed.module,
-                        AreaModule::Resident(_) | AreaModule::Object(_)
-                    )
-                })
-                .filter_map(|(index, placed)| {
+                .filter_map(|&index| {
+                    let placed = &frame.picture.placed[index];
                     let following = sky.following(&frame.reader, &placed.module)?;
                     Some((index, following.away, following.sign))
                 })
@@ -1437,6 +1447,11 @@ struct Mapped {
     content: Content,
     footings: Derived<Option<Footing>>,
     placed: OnceLock<Placed>,
+    /// The places among the picture's modules of its residents and objects, which may follow
+    /// the sky.
+    sky_followers: OnceLock<Vec<usize>>,
+    /// How many times the scene places each prop, by the prop's path.
+    prop_counts: OnceLock<HashMap<String, usize>>,
 }
 
 /// The modules that take room on the map, filed by the room they take, and the heights between
@@ -1468,6 +1483,8 @@ pub struct AreaFrame<'a> {
     pub pointer_ground: Option<Pos<Meters>>,
     /// What the world last found in the picture, where it looked.
     picked: Option<StagePick>,
+    /// The ground the viewport last drew the scene over, once it has.
+    drawn_over: Option<Rect<Meters>>,
     pixels_per_point: f32,
     pub response: &'a egui::Response,
     pub labels: AreaLabels,
@@ -1650,6 +1667,39 @@ impl AreaSnapshot {
                 ))
             })
             .and_then(Option::as_ref)
+    }
+
+    /// How many times the scene places each prop, by the prop's path.
+    pub(crate) fn prop_counts(&self) -> &HashMap<String, usize> {
+        self.mapped.prop_counts.get_or_init(|| {
+            let mut counts: HashMap<String, usize> = HashMap::new();
+            for module in self.doc.of_kind(AreaModuleKind::Prop) {
+                if let AreaModule::Prop(prop) = module.module()
+                    && let Some(path) = self.reader.path_of(prop.prop)
+                {
+                    *counts.entry(path.to_owned()).or_default() += 1;
+                }
+            }
+            counts
+        })
+    }
+
+    /// The places among the picture's modules of its residents and objects.
+    fn sky_followers(&self) -> &[usize] {
+        self.mapped.sky_followers.get_or_init(|| {
+            self.picture
+                .placed
+                .iter()
+                .enumerate()
+                .filter(|(_, placed)| {
+                    matches!(
+                        placed.module,
+                        AreaModule::Resident(_) | AreaModule::Object(_)
+                    )
+                })
+                .map(|(index, _)| index)
+                .collect()
+        })
     }
 
     /// Whether the map draws `module`.
@@ -1838,29 +1888,38 @@ impl AreaSnapshot {
     fn placed(&self) -> &Placed {
         self.mapped.placed.get_or_init(|| {
             let area = &self.picture.area;
-            let placed: Vec<(DocModule, Rect<Meters>)> = self
-                .doc
-                .modules()
-                .filter_map(|module| Some((module, self.bounds_of(module)?)))
+            let modules: Vec<DocModule> = self.doc.modules().collect();
+            let placed: Vec<(DocModule, Rect<Meters>)> = modules
+                .par_iter()
+                .filter_map(|&module| Some((module, self.bounds_of(module)?)))
                 .collect();
-            let grid = NodeGrid::new(placed.iter().map(|&(module, bounds)| {
-                let height = standing_height(&self.mapped.content, &self.reader, module.module());
-                (
-                    module.id,
-                    bounds,
-                    MapTarget {
-                        selectable: is_selectable(module.module()),
-                        body: (height > 0.0).then(|| StandingBox::on(area, bounds, height)),
-                        middle: DVec3::new(
-                            bounds.center().x,
-                            area.heights.height_at(bounds.center()).0,
-                            bounds.center().y,
-                        ),
-                        shown: !self.flags.hidden(module.pointer),
-                        locked: self.flags.locked(module.pointer),
+            let targets: Vec<(NodeId, Rect<Meters>, MapTarget)> = placed
+                .par_iter()
+                .map_init(
+                    || area.heights.reader(),
+                    |ground, &(module, bounds)| {
+                        let height =
+                            standing_height(&self.mapped.content, &self.reader, module.module());
+                        (
+                            module.id,
+                            bounds,
+                            MapTarget {
+                                selectable: is_selectable(module.module()),
+                                body: (height > 0.0)
+                                    .then(|| StandingBox::on(ground, bounds, height)),
+                                middle: DVec3::new(
+                                    bounds.center().x,
+                                    ground.height_at(bounds.center()).0,
+                                    bounds.center().y,
+                                ),
+                                shown: !self.flags.hidden(module.pointer),
+                                locked: self.flags.locked(module.pointer),
+                            },
+                        )
                     },
                 )
-            }));
+                .collect();
+            let grid = NodeGrid::new(targets);
             let drawn_unasked = NodeGrid::new(
                 placed
                     .iter()
@@ -1969,6 +2028,8 @@ impl SnapshotParts {
                 content: content.clone(),
                 footings: Derived::of(&doc),
                 placed: OnceLock::new(),
+                sky_followers: OnceLock::new(),
+                prop_counts: OnceLock::new(),
             }),
         };
         static MADE: AtomicU64 = AtomicU64::new(0);
@@ -2055,6 +2116,18 @@ impl AreaFrame<'_> {
         Rect::from_points(seen)
             .intersection(&map)
             .unwrap_or_else(|| Rect::new(map.min(), Size::new(0.0, 0.0)))
+    }
+
+    /// The ground the canvas shows things standing on: what it may show, as far as the viewport
+    /// draws the scene.
+    pub(crate) fn drawn_ground(&self) -> Rect<Meters> {
+        let seen = self.seen_ground();
+        match self.drawn_over {
+            Some(drawn) => seen
+                .intersection(&drawn)
+                .unwrap_or_else(|| Rect::new(seen.origin, Size::zero())),
+            None => seen,
+        }
     }
 
     /// Where the scene being edited stands on the map, and how it is turned: the placement edited

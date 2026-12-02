@@ -30,7 +30,8 @@ use crate::core::render::world::gpu::impostor::{PLAN_PIXELS, PlanFromAbove};
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::GROUND_ORIGIN;
 use crate::core::units::{Degrees, Meters};
-use crate::systems::area::prop::{Footprint, PropDef};
+use crate::systems::area::prop::{Footprint, PropDef, ScatterClearing};
+use crate::systems::area::stand::Stands;
 use crate::systems::area::terrain::TerrainDef;
 use crate::systems::area::{Area, PropId};
 use crate::systems::water::WaterDef;
@@ -50,12 +51,23 @@ pub struct Survey {
     shapes: Vec<Option<PropShape>>,
     group_fills: Vec<[u8; 3]>,
     placed: Vec<Placed>,
+    /// What each terrain's stand grows, by the terrain's place, its props by their place among
+    /// `shapes`.
+    stands: Vec<Option<SurveyStand>>,
+    /// The stands themselves, for the props they grow where the pictures outline them.
+    grown: Stands,
+    clearing: ScatterClearing,
     /// Where each of `placed` reaches over the ground, filed by its place among them.
     reaches: SpatialIndex,
     /// The files of the area that every square of it is drawn from, and the style it is drawn in.
     whole: blake3::Hash,
     /// The files of each kind of prop among `shapes`.
     prop_files: Vec<blake3::Hash>,
+    /// The place of each kind of prop among `shapes`.
+    index: HashMap<PropId, u32>,
+    /// How far each kind of prop among `shapes` reaches from where it stands, at its model's
+    /// size.
+    prop_reaches: Vec<f32>,
     /// The hash of each file the ground's tiles are read from, by its path.
     ground_files: HashMap<String, blake3::Hash>,
 }
@@ -69,7 +81,12 @@ impl Survey {
             .chain(&area.stood)
             .filter(|placed| !matches!(placed.prop.get(content).footprint, Footprint::None))
             .collect();
-        let mut props: Vec<PropId> = placements.iter().map(|placed| placed.prop).collect();
+        let drawn = |prop: &PropId| !matches!(prop.get(content).footprint, Footprint::None);
+        let mut props: Vec<PropId> = placements
+            .iter()
+            .map(|placed| placed.prop)
+            .chain(area.stands.kinds().filter(drawn))
+            .collect();
         props.sort_unstable_by(|one, other| one.path(content).cmp(other.path(content)));
         props.dedup();
         let index: HashMap<PropId, u32> = props
@@ -77,7 +94,7 @@ impl Survey {
             .enumerate()
             .map(|(at, prop)| (*prop, at as u32))
             .collect();
-        let reaches: Vec<f32> = props.iter().map(|prop| reach_of(content, *prop)).collect();
+        let reaches_of: Vec<f32> = props.iter().map(|prop| reach_of(content, *prop)).collect();
         let mut shapes: Vec<Option<PropShape>> = props
             .iter()
             .map(|prop| {
@@ -95,8 +112,27 @@ impl Survey {
                     yaw: placed.yaw,
                     scale: placed.scale,
                     prop,
-                    reach: reaches[prop as usize] * placed.scale,
+                    reach: reaches_of[prop as usize] * placed.scale,
                 }
+            })
+            .collect();
+        let stands = area
+            .stands
+            .slots()
+            .iter()
+            .map(|stand| {
+                let stand = stand.as_ref()?;
+                let (min, max) = (stand.scale.min, stand.scale.max);
+                Some(SurveyStand {
+                    props: stand
+                        .props
+                        .iter()
+                        .filter_map(|prop| index.get(prop).copied())
+                        .collect(),
+                    per_prop: stand.per_square_meter / stand.props.len() as f32,
+                    mean_square: (min * min + min * max + max * max) / 3.0,
+                    largest: max,
+                })
             })
             .collect();
         let mut reaches = SpatialIndex::new(PROP_CELL);
@@ -164,9 +200,14 @@ impl Survey {
             shapes,
             group_fills,
             placed,
+            stands,
+            grown: area.stands.clone(),
+            clearing: area.scatter_clearing.clone(),
             reaches,
             whole: whole.finalize(),
             prop_files,
+            index,
+            prop_reaches: reaches_of,
             ground_files,
         }
     }
@@ -227,7 +268,7 @@ impl Survey {
         shade_relief(&mut picture, &canvas, &grids.heights);
         trace_contours(&mut picture, &canvas, &grids.heights);
         self.fill_waters(&mut picture, &canvas, &grids);
-        self.draw_props(&mut picture, &canvas, rect);
+        self.draw_props(&mut picture, &canvas, rect, &grids);
         Ok(picture.take())
     }
 
@@ -303,10 +344,64 @@ impl Survey {
 
     /// The props reaching into `rect`: every one large enough to tell apart as its outline, the
     /// smaller ones gathered into stands under them where they grow close together.
-    fn draw_props(&self, picture: &mut Pixmap, canvas: &Canvas, rect: Rect<Meters>) {
+    fn draw_props(&self, picture: &mut Pixmap, canvas: &Canvas, rect: Rect<Meters>, grids: &Grids) {
         let mut outlined: Vec<(&Placed, &PropShape)> = Vec::new();
         let mut stands: Vec<Option<Vec<f32>>> = vec![None; self.group_fills.len()];
-        for placed in self.near(reached(rect)) {
+        let mut grown_outlined = false;
+        for (slot, stand) in self.stands.iter().enumerate() {
+            let Some(stand) = stand else {
+                continue;
+            };
+            for &prop in &stand.props {
+                let Some(shape) = &self.shapes[prop as usize] else {
+                    continue;
+                };
+                if shape.diameter * stand.largest / canvas.pixel >= shape.outlined_from() {
+                    grown_outlined = true;
+                    continue;
+                }
+                let share = stand.per_prop * shape.area * stand.mean_square;
+                let cover = stands[shape.group].get_or_insert_with(|| vec![0.0; GRID * GRID]);
+                for (at, &terrain) in grids.terrains.iter().enumerate() {
+                    if usize::from(terrain) == slot {
+                        cover[at] += share;
+                    }
+                }
+            }
+        }
+        let grown: Vec<Placed> = if grown_outlined {
+            self.grown
+                .props_within(
+                    &self.ground.paint,
+                    &self.clearing,
+                    self.size.bounds(),
+                    reached(rect),
+                )
+                .into_iter()
+                .filter_map(|placed| {
+                    let prop = *self.index.get(&placed.prop)?;
+                    let shape = self.shapes[prop as usize].as_ref()?;
+                    let largest = self
+                        .stands
+                        .iter()
+                        .flatten()
+                        .find(|stand| stand.props.contains(&prop))?
+                        .largest;
+                    (shape.diameter * largest / canvas.pixel >= shape.outlined_from()).then(|| {
+                        Placed {
+                            at: placed.at,
+                            yaw: placed.yaw,
+                            scale: placed.scale,
+                            prop,
+                            reach: self.prop_reaches[prop as usize] * placed.scale,
+                        }
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        for placed in self.near(reached(rect)).chain(&grown) {
             let Some(shape) = &self.shapes[placed.prop as usize] else {
                 continue;
             };
@@ -417,6 +512,17 @@ impl Survey {
             stroke(picture, &line, STAND_EDGE, u8::MAX, STAND_EDGE_WIDTH);
         }
     }
+}
+
+/// What a terrain's stand grows, as the maps draw it: its props by their place among the
+/// survey's shapes, how many of each a square metre the terrain paints holds, the mean of the
+/// squares of the scales they grow at, and the largest.
+#[derive(Clone, Debug)]
+struct SurveyStand {
+    props: Vec<u32>,
+    per_prop: f32,
+    mean_square: f32,
+    largest: f32,
 }
 
 /// A prop's plan as the maps draw it: its outline in its own metres about its origin, at its

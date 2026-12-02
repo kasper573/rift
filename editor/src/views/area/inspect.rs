@@ -386,6 +386,20 @@ fn water_card(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super
                     controls::notice(ui, "Runs off the area");
                     form::hint(ui, &format!("The basin has no rim to the {sides}."));
                 }
+                if let Some((last, rest)) = flood.past_reach.names().split_last() {
+                    let sides = match rest {
+                        [] => (*last).to_owned(),
+                        rest => format!("{} and {last}", rest.join(", ")),
+                    };
+                    controls::notice(ui, "Stops at its reach");
+                    form::hint(
+                        ui,
+                        &format!(
+                            "The basin has no rim within {} tiles to the {sides}: the flood stops there.",
+                            super::water::FLOOD_REACH_TILES
+                        ),
+                    );
+                }
                 form::hint(ui, "Click the ground to flood it, as one step to undo.");
             }
             (None, Some(refused)) => form::hint(ui, &refusal_said(refused, tool.level)),

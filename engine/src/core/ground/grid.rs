@@ -82,25 +82,48 @@ impl<T: Value> Drop for TileHold<T> {
 }
 
 /// Reads a grid's values as [`GroundGrid::index`] does, keeping hold of the tile it read last, so
-/// reads that fall in one tile look it up once.
+/// reads that fall in one tile look it up once: the finest tile there where it is in memory, else
+/// the finest tile above it that is.
 pub struct GroundReader<'a, T: Value> {
     ground: &'a GroundGrid<T>,
-    held: Option<(TileKey, Option<Arc<Tile<T>>>)>,
+    /// The finest tile it read in last, and what it read there in its place.
+    held: Option<(TileKey, Option<ResidentTile<T>>)>,
+}
+
+/// A tile in memory, and where it lies.
+struct ResidentTile<T: Value> {
+    key: TileKey,
+    tile: Arc<Tile<T>>,
 }
 
 impl<T: Value> GroundReader<'_, T> {
     pub fn index(&mut self, column: u32, row: u32) -> T {
         let ground = self.ground;
         let (column, row) = ground.clamp(column, row);
-        let (key, x, y) = ground.locate(0, column, row);
-        let tile = match &self.held {
-            Some((holding, tile)) if *holding == key => tile,
-            _ => &self.held.insert((key, ground.cache.get(key))).1,
-        };
-        match tile {
-            Some(tile) => tile.at(x, y),
-            None => ground.index(column, row),
+        let finest = ground.locate(0, column, row).0;
+        if let Some((holding, Some(resident))) = &self.held
+            && *holding == finest
+        {
+            let key = resident.key;
+            let (at, x, y) = ground.locate(key.level, column >> key.level, row >> key.level);
+            if at == key {
+                return resident.tile.at(x, y);
+            }
         }
+        let resident = (0..=ground.top()).find_map(|level| {
+            let (key, ..) = ground.locate(level, column >> level, row >> level);
+            Some(ResidentTile {
+                key,
+                tile: ground.cache.get(key)?,
+            })
+        });
+        let value = resident.as_ref().map_or(T::BLANK, |resident| {
+            let key = resident.key;
+            let (_, x, y) = ground.locate(key.level, column >> key.level, row >> key.level);
+            resident.tile.at(x, y)
+        });
+        self.held = Some((finest, resident));
+        value
     }
 }
 
@@ -108,6 +131,27 @@ impl<T: Level> GroundReader<'_, T> {
     /// Sample `(column, row)`, as [`GroundGrid::sample`] reads it.
     pub fn sample(&mut self, column: u32, row: u32) -> Meters {
         millimeters(self.index(column, row))
+    }
+
+    /// The height at `at`, between the samples around it, as [`GroundGrid::height_at`] reads it.
+    pub fn height_at(&mut self, at: Pos<Meters>) -> Meters {
+        let (x, y) = self.ground.sample_space(at);
+        let (column, row) = (x.floor(), y.floor());
+        let (u, v) = (x - column, y - row);
+        let (column, row) = (column.max(0.0) as u32, row.max(0.0) as u32);
+        let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
+        let mut height = |column: u32, row: u32| f64::from(self.index(column, row).millimeters());
+        let top_left = height(column, row);
+        let top_right = height(column + 1, row);
+        let bottom_left = height(column, row + 1);
+        let bottom_right = height(column + 1, row + 1);
+        Meters(
+            lerp(
+                lerp(top_left, top_right, u),
+                lerp(bottom_left, bottom_right, u),
+                v,
+            ) / 1000.0,
+        )
     }
 }
 
@@ -459,13 +503,8 @@ impl<T: Value> GroundGrid<T> {
         let tile = match base {
             Some(base) if base.is_said() => base,
             base if key.level >= self.top() => {
-                let mut tile = base.map_or_else(|| Tile::filled(T::BLANK), |base| (*base).clone());
-                for value in &mut tile.values {
-                    if *value == T::UNSAID {
-                        *value = T::BLANK;
-                    }
-                }
-                Arc::new(tile)
+                let tile = base.map_or_else(|| Tile::filled(T::BLANK), |base| (*base).clone());
+                Arc::new(tile.said_as(T::BLANK))
             }
             base => Arc::new(self.make(key, base.as_deref())?),
         };
@@ -632,32 +671,50 @@ impl<T: Value> GroundGrid<T> {
 
     /// Sets the finest value at `(column, row)`, and the levels above it to agree.
     fn put(&mut self, column: u32, row: u32, value: T) {
+        self.put_on(0, column, row, value);
+    }
+
+    /// Sets the value of `level` at its `(column, row)`, and the levels above it to agree: what
+    /// lies under it on the levels below is made from it. Where a finer level already says what
+    /// lies there, that stands and nothing changes, so every level keeps agreeing with the finest
+    /// that says.
+    pub fn put_on(&mut self, level: u8, column: u32, row: u32, value: T) {
+        let top = self.top();
         let (last_column, last_row) = self.last();
-        if column > last_column || row > last_row {
+        let reach = |last: u32| (last + (1 << level) - 1) >> level;
+        if level > top
+            || column > reach(last_column)
+            || row > reach(last_row)
+            || self.said_below(level, column, row)
+        {
             return;
         }
         self.own();
-        self.put_at(0, column, row, value);
-        let top = self.top();
+        self.put_at(level, column, row, value);
         if T::SAMPLED {
-            for level in 1..=top {
-                let mask = (1u32 << level) - 1;
+            for above in level + 1..=top {
+                let mask = (1u32 << (above - level)) - 1;
                 if column & mask != 0 || row & mask != 0 {
                     break;
                 }
-                self.put_at(level, column >> level, row >> level, value);
+                self.put_at(
+                    above,
+                    column >> (above - level),
+                    row >> (above - level),
+                    value,
+                );
             }
         } else {
             let (mut x, mut y) = (column, row);
-            for level in 1..=top {
+            for above in level + 1..=top {
                 x >>= 1;
                 y >>= 1;
-                let below = level - 1;
+                let below = above - 1;
                 let over = T::over(
                     [(0, 0), (1, 0), (0, 1), (1, 1)]
                         .map(|(dx, dy)| self.value_at(below, x * 2 + dx, y * 2 + dy)),
                 );
-                let (key, local_x, local_y) = self.locate(level, x, y);
+                let (key, local_x, local_y) = self.locate(above, x, y);
                 let said = self
                     .edits
                     .get(&key)
@@ -665,9 +722,23 @@ impl<T: Value> GroundGrid<T> {
                 if said {
                     break;
                 }
-                self.put_at(level, x, y, over);
+                self.put_at(above, x, y, over);
             }
         }
+    }
+
+    /// Whether a level finer than `level` says what lies at its `(column, row)`.
+    fn said_below(&self, level: u8, column: u32, row: u32) -> bool {
+        (0..level).any(|finer| {
+            let shift = level - finer;
+            let (key, x, y) = self.locate(finer, column << shift, row << shift);
+            self.says(key)
+                && self
+                    .base(key)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|tile| tile.at(x, y) != T::UNSAID)
+        })
     }
 
     /// Sets the value of `level` at its `(column, row)` in every tile holding it, and lets go of
@@ -954,26 +1025,7 @@ impl<T: Level> GroundGrid<T> {
 
     /// The height at `at`, between the samples around it.
     pub fn height_at(&self, at: Pos<Meters>) -> Meters {
-        let (x, y) = self.sample_space(at);
-        let (column, row) = (x.floor(), y.floor());
-        let (u, v) = (x - column, y - row);
-        let (column, row) = (column.max(0.0) as u32, row.max(0.0) as u32);
-        let mut reader = self.reader();
-        let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
-        let height = |reader: &mut GroundReader<T>, column: u32, row: u32| {
-            f64::from(reader.index(column, row).millimeters())
-        };
-        let top_left = height(&mut reader, column, row);
-        let top_right = height(&mut reader, column + 1, row);
-        let bottom_left = height(&mut reader, column, row + 1);
-        let bottom_right = height(&mut reader, column + 1, row + 1);
-        Meters(
-            lerp(
-                lerp(top_left, top_right, u),
-                lerp(bottom_left, bottom_right, u),
-                v,
-            ) / 1000.0,
-        )
+        self.reader().height_at(at)
     }
 
     /// The steepest slope between neighbouring samples under each metre cell of the `size` cells

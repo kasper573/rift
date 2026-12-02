@@ -788,6 +788,15 @@ impl<'a> Nearby<'a> {
         self.content_besides(table, &[])
     }
 
+    /// Whether the game holds a file of `table` besides the file written into.
+    pub(crate) fn holds_content(&self, table: &str) -> bool {
+        let from = self.from.map(fields_file);
+        self.files
+            .index()
+            .paths_of(table)
+            .any(|path| Some(fields_file(path)) != from)
+    }
+
     /// The file of `table` nearest the file written into but those `taken`.
     pub(crate) fn content_besides(&self, table: &str, taken: &[&str]) -> Option<String> {
         let from = self.from.map(fields_file);

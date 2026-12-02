@@ -1,10 +1,9 @@
 //! The palette: every prop of the game as a card, to pick one for the Place and Scatter tools.
 
-use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use engine::core::content::parent_of;
 use engine::systems::area::prop::PropDef;
-use engine::systems::area::{AreaModule, AreaModuleKind};
 use ui::egui;
 use ui::egui::{Rect as ERect, Stroke as EStroke, Ui, Vec2};
 use ui::input;
@@ -19,16 +18,6 @@ const CARD: Vec2 = Vec2::new(88.0, 104.0);
 const GAP: f32 = 8.0;
 
 pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) {
-    let content = &snapshot.content;
-    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-    for module in snapshot.doc.of_kind(AreaModuleKind::Prop) {
-        if let AreaModule::Prop(prop) = module.module()
-            && let Some(path) = snapshot.reader.path_of(prop.prop)
-        {
-            *counts.entry(path).or_default() += 1;
-        }
-    }
-    let bundle = snapshot.bundle.clone();
     let needle = {
         let view = editor.views.area.view_mut(view_key);
         ui.add_space(4.0);
@@ -50,37 +39,29 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSna
         });
         view.palette_search.to_lowercase()
     };
-    let mut listed: Vec<(usize, String, usize)> = content
-        .table::<PropDef>()
-        .paths()
-        .iter()
-        .filter(|path| needle.is_empty() || path.to_lowercase().contains(&needle))
-        .map(|path| {
-            let count = counts.get(path.as_str()).copied().unwrap_or(0);
-            (folders_apart(&bundle, path), path.clone(), count)
-        })
-        .collect();
-    listed.sort_by(|a, b| {
-        a.0.cmp(&b.0)
-            .then(b.2.cmp(&a.2))
-            .then_with(|| a.1.cmp(&b.1))
-    });
+    let listed = listed(editor, view_key, snapshot, &needle);
     ui.add_space(6.0);
     let picked_now = editor.views.area.view(view_key).prop().map(str::to_owned);
     let mut picked: Option<String> = None;
-    egui::ScrollArea::vertical()
-        .id_salt((view_key, "palette"))
-        .show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::splat(GAP);
-                for (_, key, count) in &listed {
-                    let selected = picked_now.as_deref() == Some(key.as_str());
-                    if card(editor, ui, key, *count, selected).clicked() {
-                        picked = Some(key.clone());
-                    }
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(GAP);
+        let width = ui.available_width() - ui.spacing().scroll.allocated_width();
+        let per_row = (((width + GAP) / (CARD.x + GAP)).floor() as usize).max(1);
+        egui::ScrollArea::vertical()
+            .id_salt((view_key, "palette"))
+            .show_rows(ui, CARD.y, listed.len().div_ceil(per_row), |ui, shown| {
+                for row in listed.chunks(per_row).skip(shown.start).take(shown.len()) {
+                    ui.horizontal(|ui| {
+                        for (key, count) in row {
+                            let selected = picked_now.as_deref() == Some(key.as_str());
+                            if card(editor, ui, key, *count, selected).clicked() {
+                                picked = Some(key.clone());
+                            }
+                        }
+                    });
                 }
             });
-        });
+    });
     if listed.is_empty() {
         ui.label(theme::muted("No props match.").size(12.5));
     }
@@ -91,6 +72,59 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSna
         }
         view.placeable = Some(Placeable::Prop(key));
     }
+}
+
+/// The props whose paths hold `needle`, nearest the bundle's folder first, then the most placed,
+/// each with how many the scene places: worked out again only when the search or the snapshot
+/// changes.
+fn listed(
+    editor: &mut Editor,
+    view_key: &str,
+    snapshot: &AreaSnapshot,
+    needle: &str,
+) -> Arc<[(String, usize)]> {
+    let view = editor.views.area.view_mut(view_key);
+    if let Some(listing) = &view.palette_listed
+        && listing.made == snapshot.made
+        && listing.searched == needle
+    {
+        return listing.props.clone();
+    }
+    let counts = snapshot.prop_counts();
+    let mut listed: Vec<(usize, String, usize)> = snapshot
+        .content
+        .table::<PropDef>()
+        .paths()
+        .iter()
+        .filter(|path| needle.is_empty() || path.to_lowercase().contains(needle))
+        .map(|path| {
+            let count = counts.get(path.as_str()).copied().unwrap_or(0);
+            (folders_apart(&snapshot.bundle, path), path.clone(), count)
+        })
+        .collect();
+    listed.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then(b.2.cmp(&a.2))
+            .then_with(|| a.1.cmp(&b.1))
+    });
+    let listed: Arc<[(String, usize)]> = listed
+        .into_iter()
+        .map(|(_, path, count)| (path, count))
+        .collect();
+    view.palette_listed = Some(PaletteListing {
+        made: snapshot.made,
+        searched: needle.to_owned(),
+        props: listed.clone(),
+    });
+    listed
+}
+
+/// The palette's props as listed for a snapshot and a search: each prop's path and how many the
+/// scene places.
+pub struct PaletteListing {
+    made: u64,
+    searched: String,
+    props: Arc<[(String, usize)]>,
 }
 
 /// A prop's card: its thumbnail over its name, counting how many the scene places.

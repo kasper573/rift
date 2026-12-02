@@ -17,7 +17,7 @@ use bevy_egui::{EguiTextureHandle, EguiUserTextures};
 use engine::core::audio::playback::{self, PlaySfx, SfxPlace};
 use engine::core::content::Content;
 use engine::core::ground::{Heightfield, PaintMap, WaterMap, WaterSurface};
-use engine::core::math::Pos;
+use engine::core::math::{Pos, Rect, Size};
 use engine::core::render::origin::{self, OriginFrame};
 use engine::core::render::video::VideoPreferences;
 use engine::core::render::world::body::{self, Body, Figure};
@@ -204,6 +204,13 @@ pub struct Viewports {
     layers: Vec<usize>,
 }
 
+impl Viewports {
+    /// The ground the scenery of the view `key` was last drawn over, once it has been drawn.
+    pub(super) fn drawn_over(&self, key: &str) -> Option<Rect<Meters>> {
+        self.shown.get(key)?.drawn_over
+    }
+}
+
 struct RenderedView {
     layer: usize,
     root: Entity,
@@ -219,6 +226,8 @@ struct RenderedView {
     stood: Option<(Arc<[Ghost]>, Vec<Entity>)>,
     cast: Option<(Arc<[StandingActor]>, Vec<Entity>)>,
     picked: Option<StagePick>,
+    /// The ground its scenery was last drawn over.
+    drawn_over: Option<Rect<Meters>>,
 }
 
 impl Viewports {
@@ -352,6 +361,7 @@ impl RenderedView {
             stood: None,
             cast: None,
             picked: None,
+            drawn_over: None,
         }
     }
 
@@ -420,6 +430,10 @@ impl RenderedView {
             let reach = view
                 .ground_reach(&told, at, area.heights.relief().lowest)
                 .map_or(near_eye, |seen| Meters(seen.0.min(near_eye.0)));
+            self.drawn_over = Some(Rect::new(
+                Pos::new(at.x - reach.0, at.y - reach.0),
+                Size::new(reach.0 * 2.0, reach.0 * 2.0),
+            ));
             self.scene.see(
                 world,
                 Sight {

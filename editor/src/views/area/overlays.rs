@@ -238,7 +238,8 @@ impl Footing {
                 .unwrap_or(bounds),
             _ => bounds,
         };
-        let on_ground = |at: Pos<Meters>| DVec3::new(at.x, area.heights.height_at(at).0, at.y);
+        let mut ground = area.heights.reader();
+        let mut on_ground = |at: Pos<Meters>| DVec3::new(at.x, ground.height_at(at).0, at.y);
         Footing {
             bounds,
             glanced,
@@ -254,6 +255,7 @@ impl Footing {
         self.bent
             .get_or_init(|| {
                 let corners = engine::core::geometry::corners(self.bounds);
+                let mut ground = area.heights.reader();
                 let mut round: Vec<DVec3> = (0..4)
                     .flat_map(|side| {
                         let (from, to) = (corners[side], corners[(side + 1) % 4]);
@@ -262,7 +264,7 @@ impl Footing {
                             .clamp(1.0, MOST_PIECES) as usize;
                         (0..pieces).map(move |piece| from.lerp(to, piece as f64 / pieces as f64))
                     })
-                    .map(|at| DVec3::new(at.x, area.heights.height_at(at).0, at.y))
+                    .map(|at| DVec3::new(at.x, ground.height_at(at).0, at.y))
                     .collect();
                 round.push(round[0]);
                 round.into()
@@ -471,10 +473,8 @@ pub(super) fn overlay_modules(
                 .chain(&parts)
                 .filter_map(|pointer| frame.doc.module_at(pointer)),
         );
-    let mut seen: Vec<DocModule> = frame
-        .drawn_unasked_within(frame.seen_ground())
-        .chain(asked)
-        .collect();
+    let drawn = frame.drawn_ground();
+    let mut seen: Vec<DocModule> = frame.drawn_unasked_within(drawn).chain(asked).collect();
     seen.sort_by_key(|module| module.id);
     seen.dedup_by_key(|module| module.id);
     for node in seen {
@@ -650,7 +650,9 @@ fn outline_set<'a>(
     let mut standing = HashSet::new();
     let outlined: Vec<(&Footing, Color32, bool)> = modules
         .filter_map(|node| {
-            let footing = frame.footing(node).filter(|_| frame.shown(node))?;
+            if !frame.shown(node) {
+                return None;
+            }
             let module = node.module();
             let held = held(node.pointer)?;
             if held.asked() && stands_props(module) {
@@ -660,7 +662,7 @@ fn outline_set<'a>(
                 return None;
             }
             Some((
-                footing,
+                frame.footing(node)?,
                 wash(module, node.pointer, held.selected),
                 held.selected,
             ))

@@ -1,12 +1,15 @@
 //! Laying water over an area's ground. A flood fills the basin under the pointer up to a level,
 //! stopping at its rim the way poured water would, a tile of ground at a time so a wide basin
-//! floods over the frames it takes; the other modes are strokes of the brush over water that
-//! already lies.
+//! floods over the frames it takes, and no farther than its reach, so a flood on ground of any
+//! size costs at most the ground within it; the other modes are strokes of the brush over water
+//! that already lies.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use engine::core::ground::{GroundHeight, Heightfield, SAMPLES_PER_METER, TILE_PIXELS, TileAt};
+use engine::core::ground::{
+    GroundHeight, Heightfield, SAMPLES_PER_METER, TILE_PIXELS, TileAt, WaterSurface,
+};
 use engine::core::math::Pos;
 use engine::core::units::Meters;
 use engine::systems::area::AreaDef;
@@ -17,6 +20,9 @@ use super::brush::{Stroke, StrokeKind, next_revision, water_index};
 
 /// How far over the ground under the pointer a flood's level stands until one is set.
 pub const OVER_THE_GROUND: Meters = Meters(1.0);
+
+/// How many tiles of ground a flood reaches out from the one it starts on, each way.
+pub const FLOOD_REACH_TILES: u32 = 8;
 
 /// What the Water tool does where it is used.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, VariantArray, AsRefStr)]
@@ -127,6 +133,13 @@ pub struct Flood {
     pub flooded: f32,
     pub deepest: Meters,
     pub open: OpenSides,
+    /// The sides its reach ends on where its basin has no rim yet.
+    pub past_reach: OpenSides,
+    /// The tile it starts on.
+    start: TileAt,
+    /// The water as the area held it before the flood: what the flood writes reaches the samples
+    /// around it through the levels above, which must not read as water already standing.
+    before: Arc<WaterSurface>,
     index: u8,
     /// The samples it has come to, a bit each, by the tile of ground whose turn floods them.
     seen: HashMap<TileAt, Vec<u64>>,
@@ -151,6 +164,8 @@ impl Flood {
         let index = water_index(&mut stroke.waters, water).ok_or(FloodRefused::NoRoomForAWater)?;
         let from = stroke.heights.sample_near(at);
         let held = GroundHeight::of(stroke.water.relief().clamp(level)).meters();
+        let start = tile_holding(&stroke.heights, from);
+        let before = stroke.water.clone();
         let mut flood = Flood {
             stroke,
             water,
@@ -160,6 +175,9 @@ impl Flood {
             flooded: 0.0,
             deepest: Meters(0.0),
             open: OpenSides::default(),
+            past_reach: OpenSides::default(),
+            start,
+            before,
             index,
             seen: HashMap::new(),
             seeds: HashMap::new(),
@@ -224,6 +242,7 @@ impl Flood {
         let level = self.held;
         let heights = self.stroke.heights.clone();
         let mut ground = heights.reader();
+        let mut standing = self.before.reader();
         let water = Arc::make_mut(&mut self.stroke.water);
         let named = Arc::make_mut(&mut self.stroke.water_map);
         let cell = 1.0 / (SAMPLES_PER_METER * SAMPLES_PER_METER) as f32;
@@ -235,7 +254,7 @@ impl Flood {
             }
             seen[bit / 64] |= 1 << (bit % 64);
             let stands = ground.sample(column, row);
-            let surface = water.sample(column, row);
+            let surface = standing.sample(column, row);
             if surface >= level && surface > stands {
                 continue;
             }
@@ -273,6 +292,8 @@ impl Flood {
                     if seen[bit / 64] & (1 << (bit % 64)) == 0 {
                         reach.push(next);
                     }
+                } else if let Some(side) = past_reach_toward(self.start, holding) {
+                    side(&mut self.past_reach);
                 } else {
                     self.seeds.entry(holding).or_default().push(next);
                     if !self.waiting.contains(&holding) {
@@ -333,4 +354,19 @@ fn seen_bit(tile: TileAt, (column, row): (u32, u32)) -> usize {
 /// The tile of `heights` whose turn floods sample `(column, row)`.
 fn tile_holding(heights: &Heightfield, (column, row): (u32, u32)) -> TileAt {
     heights.size().tile_at(Heightfield::sample_pos(column, row))
+}
+
+/// The side of the reach of a flood from `start` that `tile` lies past, where it does.
+fn past_reach_toward(start: TileAt, tile: TileAt) -> Option<fn(&mut OpenSides)> {
+    if tile.column + FLOOD_REACH_TILES < start.column {
+        Some(|sides| sides.west = true)
+    } else if tile.column > start.column + FLOOD_REACH_TILES {
+        Some(|sides| sides.east = true)
+    } else if tile.row + FLOOD_REACH_TILES < start.row {
+        Some(|sides| sides.north = true)
+    } else if tile.row > start.row + FLOOD_REACH_TILES {
+        Some(|sides| sides.south = true)
+    } else {
+        None
+    }
 }

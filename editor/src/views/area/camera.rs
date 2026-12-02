@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use bevy::math::{DVec2, DVec3};
 use bevy::prelude::{Ray3d, Transform, Vec2, Vec3};
-use engine::core::ground::Heightfield;
+use engine::core::ground::{GroundHeight, GroundReader, Heightfield};
 use engine::core::math::{Pos, Rect};
 use engine::core::render::camera::{Orbit, View, ground_hit};
 use engine::core::render::{RenderOrigin, WorldRay};
@@ -38,7 +38,7 @@ const LINE_STEP_PIXELS: f32 = 12.0;
 /// How long a ground line must show before it bends: a shorter one runs straight between its ends,
 /// as the terrain under it bends it by less than shows.
 const BEND_PIXELS: f32 = 32.0;
-/// How long a stretch of a ground line the camera is asked whether it sees, so a line mostly out
+/// How long a stretch of a ground line bends at once: a longer one is halved, so a line mostly out
 /// of view bends only where it shows.
 const SEEN_STRETCH: f64 = 32.0;
 
@@ -335,23 +335,35 @@ impl AreaCanvas {
         };
         out.push(self.to_screen(first));
         for pair in points.windows(2) {
-            let (from, to) = (pair[0], pair[1]);
-            let stretches = (from.distance(to).0 / SEEN_STRETCH).ceil().max(1.0) as usize;
-            for stretch in 0..stretches {
-                let along = |end: usize| from.lerp(to, end as f64 / stretches as f64);
-                self.bend(along(stretch), along(stretch + 1), &mut out);
-            }
+            self.bend(pair[0], pair[1], &mut out);
         }
         out
     }
 
     /// The line from `from`, whose point `out` ends with, on to `to`: bent over the terrain where
-    /// the camera sees it and it shows long enough to bend, straight elsewhere.
+    /// the camera sees it and it shows long enough to bend, straight elsewhere. A long line is
+    /// halved until each half is out of sight, shows too short to bend, or is short enough to bend
+    /// at once, so a line costs what of it shows, however far it runs.
     fn bend(&self, from: Pos<Meters>, to: Pos<Meters>, out: &mut Vec<Pos2>) {
-        let start = *out.last().expect("a line starts at its first point");
         let end = self.to_screen(to);
+        if !self.sees_stretch(from, to) {
+            out.push(end);
+            return;
+        }
+        let start = *out.last().expect("a line starts at its first point");
         let across = start.distance(end);
-        if across >= BEND_PIXELS && self.sees_stretch(from, to) {
+        let in_front = self.in_front(from) && self.in_front(to);
+        if in_front && across < BEND_PIXELS {
+            out.push(end);
+            return;
+        }
+        if from.distance(to).0 > SEEN_STRETCH {
+            let middle = from.lerp(to, 0.5);
+            self.bend(from, middle, out);
+            self.bend(middle, to, out);
+            return;
+        }
+        if across >= BEND_PIXELS {
             let on_ground = from.distance(to).0 / LINE_STEP;
             let steps = on_ground
                 .min(f64::from(across / LINE_STEP_PIXELS))
@@ -363,6 +375,12 @@ impl AreaCanvas {
             }
         }
         out.push(end);
+    }
+
+    /// Whether the ground at `at` lies in front of the camera.
+    fn in_front(&self, at: Pos<Meters>) -> bool {
+        let ground = self.area.heights.height_at(at);
+        self.view.project(self.world_point(at, ground)).is_some()
     }
 
     /// Whether the camera may see any of the ground between `from` and `to`, at any height the
@@ -418,9 +436,13 @@ pub(crate) struct StandingBox {
 impl StandingBox {
     /// The box over `bounds`, from the lowest ground under its corners to `height` over the
     /// highest.
-    pub fn on(area: &Area, bounds: Rect<Meters>, height: f64) -> StandingBox {
+    pub fn on(
+        ground: &mut GroundReader<GroundHeight>,
+        bounds: Rect<Meters>,
+        height: f64,
+    ) -> StandingBox {
         let grounds =
-            engine::core::geometry::corners(bounds).map(|corner| area.heights.height_at(corner).0);
+            engine::core::geometry::corners(bounds).map(|corner| ground.height_at(corner).0);
         let floor = grounds.iter().copied().fold(f64::INFINITY, f64::min);
         let ceiling = grounds.iter().copied().fold(f64::NEG_INFINITY, f64::max) + height;
         StandingBox {

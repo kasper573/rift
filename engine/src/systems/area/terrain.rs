@@ -15,7 +15,7 @@ use crate::core::math::Rgba;
 use crate::core::render::world::terrain::{GROUND_PICTURE, WetLook};
 use crate::core::units::Meters;
 use crate::core::vfx::{ParamValue, VfxShaderId};
-use crate::systems::area::prop::PropId;
+use crate::systems::area::prop::{MAX_SCALE, MIN_SCALE, PropId, ScaleRange};
 
 pub type TerrainId = ContentId<TerrainDef>;
 pub type SurfaceId = ContentId<SurfaceDef>;
@@ -37,6 +37,8 @@ pub struct TerrainDef {
     pub silt: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover: Option<Cover>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stand: Option<Stand>,
     /// How the ground looks soaked through where rain or a waterline wets it; they leave it as
     /// it is without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -55,6 +57,25 @@ pub struct GroundPicture {
 /// How far a ground's picture may stretch before it repeats.
 pub const SMALLEST_TILE: Meters = Meters(0.5);
 pub const LARGEST_TILE: Meters = Meters(64.0);
+
+/// The props that stand wherever the terrain is painted, as a wood's trees or a scree's boulders
+/// do: as many a square metre as it says, each one of `props` drawn alike, at a scale between
+/// `scale`'s, turned any way and placed anywhere the terrain paints the ground and nothing placed
+/// takes it, all of it laid out from `seed` a chunk of ground at a time, so a stand grows alike
+/// over ground of any size and costs only the ground looked at.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stand {
+    pub props: Vec<PropId>,
+    pub per_square_meter: f32,
+    #[serde(default, skip_serializing_if = "ScaleRange::is_default")]
+    pub scale: ScaleRange,
+    #[serde(default, skip_serializing_if = "serial::is_zero_u64")]
+    pub seed: u64,
+}
+
+/// The most props a square metre of a stand holds.
+pub const MAX_STAND_DENSITY: f32 = 0.25;
 
 /// What a ground grows or lies under where it is painted, from heavily to not at all as the
 /// material blends into others: a shader of the cover stage, with the parameters the ground fills
@@ -174,6 +195,7 @@ impl ContentFile for TerrainDef {
             walk: Walk::Walkable,
             silt: 0.0,
             cover: None,
+            stand: None,
             wet: None,
         })
     }
@@ -198,6 +220,30 @@ impl ContentFile for TerrainDef {
                 SMALLEST_TILE.0,
                 LARGEST_TILE.0,
                 "m",
+            );
+        }
+        if let Some(stand) = &self.stand {
+            cx.count("/stand/props", stand.props.len(), 1, 16, "props");
+            cx.above_up_to(
+                "/stand/per_square_meter",
+                stand.per_square_meter,
+                0.0,
+                MAX_STAND_DENSITY,
+                "props per square metre,",
+            );
+            cx.range(
+                "/stand/scale/min",
+                stand.scale.min,
+                MIN_SCALE,
+                stand.scale.max.min(MAX_SCALE),
+                "times the model's size,",
+            );
+            cx.range(
+                "/stand/scale/max",
+                stand.scale.max,
+                stand.scale.min.max(MIN_SCALE),
+                MAX_SCALE,
+                "times the model's size,",
             );
         }
         if let Some(cover) = &self.cover {
