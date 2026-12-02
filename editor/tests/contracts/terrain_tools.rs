@@ -1,7 +1,7 @@
 use editor::views::area::brush::{Brush, PaintMask, SculptMode, Stroke, StrokeKind, commit};
 use editor::views::area::water::{Flood, FloodRefused, OpenSides};
 use editor::views::area::{AreaSnapshot, contours, nodes, place, scatter};
-use engine::core::ground::{GroundSize, WaterSurface};
+use engine::core::ground::{GroundSize, TileKey, WaterSurface};
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{Degrees, Meters};
 use engine::systems::area::{AreaDef, AreaModule, TerrainDef};
@@ -240,12 +240,18 @@ fn contours_follow_the_whole_metres_of_a_hill() {
         &scratch,
     );
     let flat = terrain(&editor);
-    assert!(contours::trace(&flat.heights).is_empty());
+    let tile = TileKey {
+        level: 0,
+        column: 0,
+        row: 0,
+    };
+    let flat_contours = contours::trace_tile(&flat.heights, &flat.water, tile);
+    assert!(flat_contours.heights.is_empty() && flat_contours.depths.is_empty());
     let at = Pos::new(8.0, 8.0);
     let mut stroke =
         Stroke::begin(&flat, at, StrokeKind::Sculpt(SculptMode::Raise)).expect("a sculpt stroke");
     stroke.apply(&Brush::default(), at, 8.0, Meters(0.0));
-    let traced = contours::trace(&stroke.heights);
+    let traced = contours::trace_tile(&stroke.heights, &stroke.water, tile).heights;
     let heights: Vec<f64> = traced.iter().map(|contour| contour.level.0).collect();
     assert!(
         heights.contains(&1.0),

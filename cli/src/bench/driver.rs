@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use engine::core::content::{Content, ContentId};
 use engine::core::math::{Offset, Pos, Size};
 use engine::core::render::transition::ScreenTransitionPhase;
-use engine::core::units::{Degrees, MeterPos, Meters, Radians, WindowPx};
+use engine::core::units::{Bytes, Degrees, MeterPos, Meters, Radians, Seconds, WindowPx};
 use engine::systems::area::{self, Place};
 use engine::systems::input::camera::DRAG_TURN;
 use engine::systems::input::map::{InputAction, InputBinding, InputMap, KeyModifiers, WheelTurn};
@@ -42,12 +42,6 @@ pub struct Driver {
     screen: Option<Size<WindowPx>>,
     measuring: Option<Measuring>,
     steps: File,
-}
-
-/// What a scenario measured: its frames, and how long the area took to stand after each move.
-pub struct Measured {
-    pub window: Window,
-    pub stood_after_frames: Vec<u32>,
 }
 
 impl Driver {
@@ -112,22 +106,32 @@ impl Driver {
     }
 
     /// The frames from the player's entry into the world until the scenery stands whole where
-    /// they arrived, and the frame it stood at. The screens before the entry, signing in and
-    /// loading the content, frame slowly on purpose, so the opening leaves them out.
-    pub fn opened(&mut self) -> Result<(Window, u32), Failure> {
+    /// they arrived, and how long the client took from its start until then. The screens before
+    /// the entry, signing in and loading the content, frame slowly on purpose, so the frames leave
+    /// them out.
+    pub fn opened(&mut self) -> Result<(Window, Seconds), Failure> {
         let outcome = hands::wait_for(self, "the scenery to stand", LONG, |snapshot| {
-            (!snapshot.scenery_standing).then_some(snapshot.frame)
+            (!snapshot.scenery_standing).then_some(())
         });
+        let opening = Seconds(self.play.launched.elapsed().as_secs_f32());
         let measured = self.read_frames(true);
         let measuring = self.measuring.take().expect("measuring the opening");
-        let stood = outcome?;
+        outcome?;
         measured?;
-        Ok((measuring.window, stood))
+        Ok((measuring.window, opening))
     }
 
     /// Ends the client before another starts, so the two never draw at once.
     pub fn end(&mut self) {
         self.play.end();
+    }
+
+    /// What the client holds in memory and on the GPU.
+    pub fn memory(&mut self) -> Result<Held, Failure> {
+        Ok(Held {
+            client: self.play.client_memory(),
+            gpu: self.snapshot()?.gpu_memory,
+        })
     }
 
     pub fn adapter(&mut self) -> Result<Option<String>, Failure> {
@@ -148,17 +152,14 @@ impl Driver {
 
     /// Stages, sets up, and plays `scenario`, measuring its script, with nothing left open over
     /// the world by the scenario before, and the scene staged standing before the setup plays.
-    pub fn run(&mut self, scenario: &Scenario) -> Result<Measured, Failure> {
+    pub fn run(&mut self, scenario: &Scenario) -> Result<Window, Failure> {
         self.set_scene(&scenario.name, &scenario.stage, &scenario.setup)?;
         let start = self.snapshot()?.frame;
         self.measuring = Some(Measuring::since(start));
         let outcome = self.play_script(scenario);
         let measuring = self.measuring.take().expect("measuring");
         outcome?;
-        Ok(Measured {
-            window: measuring.window.after_warm_up(scenario.warm_up),
-            stood_after_frames: measuring.stood_after_frames,
-        })
+        Ok(measuring.window.after_warm_up(scenario.warm_up))
     }
 
     /// Stages `stage` and plays `setup`, with nothing left open over the world by the scene
@@ -491,9 +492,6 @@ impl Driver {
                 if let Some(measuring) = &mut self.measuring
                     && let Some(since) = measuring.arrival_since.take()
                 {
-                    measuring
-                        .stood_after_frames
-                        .push(seen.saturating_sub(since));
                     measuring.window.arrived(since, seen);
                 }
                 Ok(())
@@ -1024,13 +1022,20 @@ impl Driven for Driver {
     }
 }
 
+/// What a program holds in memory and on the GPU.
+#[derive(Clone, Copy, Default)]
+pub struct Held {
+    /// What the program holds in memory, the game client's or the editor's.
+    pub client: Bytes,
+    pub gpu: Bytes,
+}
+
 /// The measured window being filled: the frames read so far, where the next read starts, and
 /// the arrival being timed.
 struct Measuring {
     window: Window,
     since: u32,
     last_read: Instant,
-    stood_after_frames: Vec<u32>,
     arrival_since: Option<u32>,
 }
 
@@ -1040,7 +1045,6 @@ impl Measuring {
             window: Window::default(),
             since: frame,
             last_read: Instant::now(),
-            stood_after_frames: Vec::new(),
             arrival_since: None,
         }
     }

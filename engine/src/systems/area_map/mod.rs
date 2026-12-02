@@ -1,5 +1,4 @@
-pub mod bake;
-pub mod baked;
+pub mod drawn;
 pub mod minimap;
 pub mod pictures;
 pub mod survey;

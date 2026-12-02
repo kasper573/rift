@@ -35,7 +35,7 @@ pub use id::{
     ContentId, ContentScope, EnteredContent, enter_content, nearest, rescoped, with_content,
 };
 pub use load::{
-    CheckedFiles, ContentFolder, ContentRegistry, FileHash, FileHashes, FileWriter,
+    CheckedFiles, ContentFolder, ContentRegistry, FileHash, FileHashes, FileVersion, FileWriter,
     FilesystemFolder, FolderEntry, JsonPart, LoadPurpose, LoadStep, LoadWarnings, Loading,
     MemoryFolder, Reference, SettingsFile, entries_in, load, pointer_of, write,
 };

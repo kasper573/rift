@@ -29,7 +29,7 @@ pub use cache::RESIDENT_BUDGET;
 pub use fall::{WaterFalls, fall_margin};
 pub use grid::{GroundGrid, GroundReader, TileHold, TileVersion, UnreadTile};
 pub use shore::shore_distances;
-pub use values::{GroundHeight, Level, Value as GroundValue, WaterLevel};
+pub use values::{GroundHeight, Level, RainShare, Value as GroundValue, WaterLevel};
 
 /// The widest ground: positions on it are `f64` metres snapped to sixteenths, which stay exact far
 /// past here, and its half-metre samples are counted in `u32`.
@@ -67,6 +67,11 @@ pub type WaterSurface = GroundGrid<WaterLevel>;
 /// says which water, never whether any: water lies wherever the [`WaterSurface`] stands above the
 /// ground. With no tile, all of it is the area's first water.
 pub type WaterMap = GroundGrid<u8>;
+
+/// The share of the downpour every half metre of an area gets, as its `rain/` tiles hold it, a
+/// tile at whatever level its maker likes, the levels under it made smoothly from it. With no
+/// tile, rain falls alike everywhere.
+pub type RainMap = GroundGrid<RainShare>;
 
 /// A stretch of ground in whole metres, as an area's and a blueprint's canvas are measured.
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -427,113 +432,4 @@ fn dominant_of(cell: CellPos, pixel: impl Fn(u32, u32) -> u8) -> u8 {
 /// with the level above them.
 pub struct TilesChecked {
     pub refused: Vec<(TileKey, ContentProblem)>,
-}
-/// A share, 0 to 1, of something over the whole of a ground, as coarse as its maker likes: a byte
-/// a pixel, the pixels spread evenly over the ground whatever its size, read between them. An
-/// area's rain map is one, the share of the downpour that falls on each stretch of it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ShareMap {
-    columns: u32,
-    rows: u32,
-    shares: Vec<u8>,
-}
-
-impl ShareMap {
-    /// The map `columns` × `rows` pixels, each the share `share` says of the pixel's centre in
-    /// the ground's own measure, 0 to 1 each way.
-    pub fn from_fn(columns: u32, rows: u32, share: impl Fn(f64, f64) -> f64) -> ShareMap {
-        let columns = columns.max(1);
-        let rows = rows.max(1);
-        let shares = (0..rows)
-            .flat_map(|row| (0..columns).map(move |column| (column, row)))
-            .map(|(column, row)| {
-                let across = (column as f64 + 0.5) / columns as f64;
-                let down = (row as f64 + 0.5) / rows as f64;
-                (share(across, down).clamp(0.0, 1.0) * 255.0).round() as u8
-            })
-            .collect();
-        ShareMap {
-            columns,
-            rows,
-            shares,
-        }
-    }
-
-    pub fn columns(&self) -> u32 {
-        self.columns
-    }
-
-    pub fn rows(&self) -> u32 {
-        self.rows
-    }
-
-    /// The share at `at` on a ground spanning `bounds`, read between the pixels round it and held
-    /// at the edge's past the ground.
-    pub fn share_at(&self, bounds: Rect<Meters>, at: Pos<Meters>) -> f64 {
-        let x = (at.x - bounds.origin.x) / bounds.size.width.max(f64::EPSILON)
-            * self.columns as f64
-            - 0.5;
-        let y = (at.y - bounds.origin.y) / bounds.size.height.max(f64::EPSILON) * self.rows as f64
-            - 0.5;
-        let (left, top) = (x.floor(), y.floor());
-        let (tx, ty) = (x - left, y - top);
-        let pixel = |column: f64, row: f64| {
-            let column = (column as i64).clamp(0, i64::from(self.columns) - 1) as usize;
-            let row = (row as i64).clamp(0, i64::from(self.rows) - 1) as usize;
-            f64::from(self.shares[row * self.columns as usize + column]) / 255.0
-        };
-        let upper = pixel(left, top) * (1.0 - tx) + pixel(left + 1.0, top) * tx;
-        let lower = pixel(left, top + 1.0) * (1.0 - tx) + pixel(left + 1.0, top + 1.0) * tx;
-        upper * (1.0 - ty) + lower * ty
-    }
-
-    /// The map of a ground of `from` metres as it lies over a ground of `to`, kept from the
-    /// top-left corner at its own pixels to the metre, the ground it gains taking the share at
-    /// its edge.
-    pub fn resized(&self, from: Size<Meters>, to: Size<Meters>) -> ShareMap {
-        let per_metre_x = self.columns as f64 / from.width.max(f64::EPSILON);
-        let per_metre_y = self.rows as f64 / from.height.max(f64::EPSILON);
-        let columns = (to.width * per_metre_x).round().max(1.0) as u32;
-        let rows = (to.height * per_metre_y).round().max(1.0) as u32;
-        let shares = (0..rows)
-            .flat_map(|row| (0..columns).map(move |column| (column, row)))
-            .map(|(column, row)| {
-                let column = column.min(self.columns - 1) as usize;
-                let row = row.min(self.rows - 1) as usize;
-                self.shares[row * self.columns as usize + column]
-            })
-            .collect();
-        ShareMap {
-            columns,
-            rows,
-            shares,
-        }
-    }
-
-    /// The map an 8-bit greyscale PNG of any size holds.
-    pub fn decode(bytes: &[u8]) -> Result<ShareMap, ContentProblem> {
-        let ((columns, rows), shares) = tile::read_png(bytes, values::Channels::Grey8, None)?;
-        if columns == 0 || rows == 0 {
-            return Err(ContentProblem::new(
-                "empty image",
-                "0 px",
-                "a pixel or more each way",
-            ));
-        }
-        Ok(ShareMap {
-            columns,
-            rows,
-            shares,
-        })
-    }
-
-    pub fn encode(&self) -> Vec<u8> {
-        tile::encode_png(
-            &self.shares,
-            self.columns,
-            self.rows,
-            values::Channels::Grey8,
-            png::Compression::Balanced,
-        )
-    }
 }

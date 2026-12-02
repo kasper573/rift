@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use arc_swap::{ArcSwap, Guard};
 use rayon::prelude::*;
@@ -14,7 +14,7 @@ use crate::core::ground::{GroundHeight, TILE_SIDE, TileAt, TileHold, UnreadTile,
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::par;
 use crate::core::units::{CellPos, GridSize, GroundCell, MeterSize, Meters};
-use crate::systems::movement::{NavMesh, SEAM_SNAP, TileLayer};
+use crate::systems::movement::{NavMesh, TileLayer};
 use crate::systems::spawner::SpawnSurface;
 
 /// What a terrain is underfoot: whether actors walk on it, and what a step on it sounds like.
@@ -257,19 +257,12 @@ pub(super) fn water(area: &Area, draught: Meters) -> Option<HeldMesh> {
 }
 
 /// An area's ground looked over a tile at a time, for a check of any of it, however wide: each
-/// question triangulates only the tiles it looks at, a few kept at hand for the next, and which
-/// ground connects to which across the stretch the questions span is worked out once, a tile at a
-/// time, keeping no more of each than its islands. The area's held ground is left as it is.
+/// question triangulates only the tiles it looks at, a few kept at hand for the next. The area's
+/// held ground is left as it is.
 pub struct Survey<'a> {
     area: &'a Area,
     at_hand: Mutex<VecDeque<(TileAt, Arc<SurveyedTile>)>>,
-    islands: OnceLock<SurveyIslands>,
 }
-
-/// A stretch of an area's ground connected within itself and cut off from the rest, as a
-/// [`Survey`] finds it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SurveyIsland(u32);
 
 /// What a check asks a [`Survey`] of the ground.
 #[derive(Clone, Copy, Debug)]
@@ -281,48 +274,13 @@ pub enum SurveyQuestion {
     /// Whether water stands somewhere within the bounds, clear of every prop. Asked only of an
     /// area that spawns on water.
     Wet(Rect<Meters>),
-    /// The islands of the ground everyone walks within the bounds.
-    Islands(Rect<Meters>),
-    /// The island of the ground everyone walks at the point, none where nobody walks there.
-    IslandAt(Pos<Meters>),
 }
 
 impl SurveyQuestion {
     fn bounds(&self) -> Rect<Meters> {
         match *self {
-            SurveyQuestion::Walkable(at) | SurveyQuestion::IslandAt(at) => {
-                Rect::new(at, Size::zero())
-            }
-            SurveyQuestion::Covers { bounds, .. }
-            | SurveyQuestion::Wet(bounds)
-            | SurveyQuestion::Islands(bounds) => bounds,
-        }
-    }
-
-    fn islands(&self) -> bool {
-        matches!(
-            self,
-            SurveyQuestion::Islands(_) | SurveyQuestion::IslandAt(_)
-        )
-    }
-}
-
-/// A [`Survey`]'s answer to a [`SurveyQuestion`]: yes or no, or the islands asked for.
-#[derive(Clone, Debug, PartialEq)]
-pub enum SurveyAnswer {
-    Yes(bool),
-    Islands(BTreeSet<SurveyIsland>),
-}
-
-impl SurveyAnswer {
-    pub fn yes(&self) -> bool {
-        matches!(self, SurveyAnswer::Yes(true))
-    }
-
-    pub fn islands(&self) -> BTreeSet<SurveyIsland> {
-        match self {
-            SurveyAnswer::Islands(islands) => islands.clone(),
-            SurveyAnswer::Yes(_) => BTreeSet::new(),
+            SurveyQuestion::Walkable(at) => Rect::new(at, Size::zero()),
+            SurveyQuestion::Covers { bounds, .. } | SurveyQuestion::Wet(bounds) => bounds,
         }
     }
 }
@@ -332,7 +290,6 @@ impl<'a> Survey<'a> {
         Survey {
             area,
             at_hand: Mutex::new(VecDeque::new()),
-            islands: OnceLock::new(),
         }
     }
 
@@ -341,13 +298,6 @@ impl<'a> Survey<'a> {
         self.tile(self.area.ground_size().tile_at(at))
             .walks
             .walkable(at)
-    }
-
-    /// The island `at` stands on, none where nobody walks.
-    pub fn island(&self, at: Pos<Meters>) -> Option<SurveyIsland> {
-        let tile = self.area.ground_size().tile_at(at);
-        let local = self.tile(tile).walks.island(at)?;
-        self.islands().island_of(tile, local.index())
     }
 
     /// A point on each piece of the ground everyone walks within `bounds`.
@@ -360,10 +310,8 @@ impl<'a> Survey<'a> {
     }
 
     /// The answers to `questions`, in their order: each tile they ask about is laid once, on a
-    /// core of its own, however many ask about it, so a check of a whole wide area asks all it
-    /// has to at once. Asked about islands before they are worked out, the survey lays every tile
-    /// in the same pass, working them out from the tiles it answers on.
-    pub fn answer(&self, questions: &[SurveyQuestion]) -> Vec<SurveyAnswer> {
+    /// core of its own, however many ask about it.
+    pub fn answer(&self, questions: &[SurveyQuestion]) -> Vec<bool> {
         let size = self.area.ground_size();
         let mut asked: BTreeMap<TileAt, Vec<usize>> = BTreeMap::new();
         for (index, question) in questions.iter().enumerate() {
@@ -371,23 +319,11 @@ impl<'a> Survey<'a> {
                 asked.entry(at).or_default().push(index);
             }
         }
-        let lays_islands =
-            questions.iter().any(SurveyQuestion::islands) && self.islands.get().is_none();
-        let tiles: Vec<TileAt> = if lays_islands {
-            let span = questions
-                .iter()
-                .map(SurveyQuestion::bounds)
-                .reduce(|a, b| a.union(&b))
-                .unwrap_or_default()
-                .inflate(TILE_SIDE.0, TILE_SIDE.0);
-            size.tiles_within(span).collect()
-        } else {
-            asked.keys().copied().collect()
-        };
-        let surveyed: Vec<AnsweredTile> = tiles
+        let answered: Vec<Vec<(usize, bool)>> = asked
+            .into_iter()
+            .collect::<Vec<_>>()
             .into_par_iter()
-            .map(|at| {
-                let asking = asked.get(&at).map(Vec::as_slice).unwrap_or_default();
+            .map(|(at, asking)| {
                 let wild = asking.iter().any(|index| {
                     matches!(questions[*index], SurveyQuestion::Covers { wild: true, .. })
                 });
@@ -395,48 +331,15 @@ impl<'a> Survey<'a> {
                     .iter()
                     .any(|index| matches!(questions[*index], SurveyQuestion::Wet(_)));
                 let tile = SurveyedTile::of(self.area, at, wild, wet);
-                AnsweredTile {
-                    at,
-                    rims: lays_islands.then(|| tile.rims()),
-                    answers: asking
-                        .iter()
-                        .map(|index| (*index, tile.answer(&questions[*index])))
-                        .collect(),
-                }
+                asking
+                    .iter()
+                    .map(|index| (*index, tile.answer(&questions[*index])))
+                    .collect()
             })
             .collect();
-        let mut rims = Vec::new();
-        let mut partial = Vec::with_capacity(surveyed.len());
-        for tile in surveyed {
-            rims.extend(tile.rims.map(|tile_rims| (tile.at, tile_rims)));
-            partial.push((tile.at, tile.answers));
-        }
-        if lays_islands {
-            let _ = self.islands.set(SurveyIslands::joining(rims));
-        }
-        let islands = self.islands.get();
-        let mut answers: Vec<SurveyAnswer> = questions
-            .iter()
-            .map(|question| {
-                if question.islands() {
-                    SurveyAnswer::Islands(BTreeSet::new())
-                } else {
-                    SurveyAnswer::Yes(false)
-                }
-            })
-            .collect();
-        for (at, tile_answers) in partial {
-            for (index, answer) in tile_answers {
-                match (&mut answers[index], answer) {
-                    (SurveyAnswer::Yes(yes), TileAnswer::Yes(more)) => *yes |= more,
-                    (SurveyAnswer::Islands(found), TileAnswer::Islands(local)) => {
-                        found.extend(local.into_iter().filter_map(|local| {
-                            islands.and_then(|islands| islands.island_of(at, local))
-                        }));
-                    }
-                    _ => {}
-                }
-            }
+        let mut answers = vec![false; questions.len()];
+        for (index, yes) in answered.into_iter().flatten() {
+            answers[index] |= yes;
         }
         answers
     }
@@ -459,17 +362,30 @@ impl<'a> Survey<'a> {
 
     /// The ground everyone walks a tile around `at`, joined as one mesh.
     pub(super) fn around(&self, at: Pos<Meters>) -> NavMesh {
-        let around = Rect::new(at, Size::zero()).inflate(TILE_SIDE.0, TILE_SIDE.0);
+        self.window(Rect::new(at, Size::zero()).inflate(TILE_SIDE.0, TILE_SIDE.0))
+            .0
+    }
+
+    /// The ground everyone walks on the tiles within `bounds`, joined as one mesh, with the
+    /// ground those tiles cover.
+    pub fn window(&self, bounds: Rect<Meters>) -> (NavMesh, Rect<Meters>) {
         let tiles: Vec<Arc<SurveyedTile>> = self
             .area
             .ground_size()
-            .tiles_within(around)
+            .tiles_within(bounds)
             .map(|at| self.tile(at))
             .collect();
-        NavMesh::join(
+        let covered = tiles
+            .iter()
+            .map(|tile| tile.layer.rect())
+            .filter(|rect| !rect.is_empty())
+            .reduce(|a, b| a.union(&b))
+            .unwrap_or_default();
+        let mesh = NavMesh::join(
             self.area.size.bounds(),
             tiles.iter().map(|tile| &tile.layer),
-        )
+        );
+        (mesh, covered)
     }
 
     /// The tile at `at` as the survey looks at it: from those at hand, else triangulated anew.
@@ -490,10 +406,6 @@ impl<'a> Survey<'a> {
         }
         at_hand.push_back((at, tile.clone()));
         tile
-    }
-
-    fn islands(&self) -> &SurveyIslands {
-        self.islands.get_or_init(|| SurveyIslands::of(self.area))
     }
 }
 
@@ -545,198 +457,26 @@ impl SurveyedTile {
         }
     }
 
-    fn rims(&self) -> Rims {
-        Rims::of(&self.walks, self.layer.rect())
-    }
-
-    /// What the tile answers to `question`, its islands its own.
-    fn answer(&self, question: &SurveyQuestion) -> TileAnswer {
+    /// What the tile answers to `question`.
+    fn answer(&self, question: &SurveyQuestion) -> bool {
         match *question {
-            SurveyQuestion::Walkable(point) => TileAnswer::Yes(self.walks.walkable(point)),
-            SurveyQuestion::Covers { bounds, wild } => TileAnswer::Yes(if wild {
-                self.wild
-                    .as_ref()
-                    .expect("the wild's ground, laid for the questions that ask of it")
-                    .covers(bounds)
-            } else {
-                self.walks.covers(bounds)
-            }),
-            SurveyQuestion::Wet(bounds) => TileAnswer::Yes(
-                self.wet
-                    .as_ref()
-                    .expect("the water, laid for the questions that ask of it")
-                    .covers(bounds),
-            ),
-            SurveyQuestion::Islands(bounds) => TileAnswer::Islands(
-                self.walks
-                    .ground_within(bounds)
-                    .into_iter()
-                    .filter_map(|point| Some(self.walks.island(point)?.index()))
-                    .collect(),
-            ),
-            SurveyQuestion::IslandAt(point) => TileAnswer::Islands(
-                self.walks
-                    .island(point)
-                    .map(|island| island.index())
-                    .into_iter()
-                    .collect(),
-            ),
-        }
-    }
-}
-
-/// A tile a survey answered on: its answers to the questions asking of it, by their index, and its
-/// rims where the islands are worked out from it.
-struct AnsweredTile {
-    at: TileAt,
-    rims: Option<Rims>,
-    answers: Vec<(usize, TileAnswer)>,
-}
-
-/// A tile's answer to a [`SurveyQuestion`]: yes or no, or the tile's own islands asked for.
-enum TileAnswer {
-    Yes(bool),
-    Islands(Vec<usize>),
-}
-
-/// The islands of each tile of an area, as islands of the whole area: those meeting across a seam
-/// are one, as they are where the tiles' meshes are joined.
-struct SurveyIslands {
-    /// Each tile's first island among all the tiles', and how many it has.
-    first: BTreeMap<TileAt, (u32, u32)>,
-    island: Vec<u32>,
-}
-
-impl SurveyIslands {
-    fn of(area: &Area) -> SurveyIslands {
-        SurveyIslands::joining(
-            area.ground_size()
-                .tiles_within(area.size.bounds())
-                .collect::<Vec<_>>()
-                .into_par_iter()
-                .map(|at| (at, SurveyedTile::of(area, at, false, false).rims()))
-                .collect(),
-        )
-    }
-
-    /// The islands of the tiles whose `tiles` these are, joined across their seams.
-    fn joining(tiles: Vec<(TileAt, Rims)>) -> SurveyIslands {
-        let mut first = BTreeMap::new();
-        let mut count = 0;
-        for (at, rims) in &tiles {
-            first.insert(*at, (count, rims.islands));
-            count += rims.islands;
-        }
-        let mut parent: Vec<u32> = (0..count).collect();
-        let by_tile: BTreeMap<TileAt, &Rims> = tiles.iter().map(|(at, rims)| (*at, rims)).collect();
-        for (at, rims) in &by_tile {
-            let east = TileAt {
-                column: at.column + 1,
-                row: at.row,
-            };
-            let south = TileAt {
-                column: at.column,
-                row: at.row + 1,
-            };
-            if let Some(next) = by_tile.get(&east) {
-                for (a, b) in meeting(&rims.east, &next.west) {
-                    unite(&mut parent, first[at].0 + a, first[&east].0 + b);
+            SurveyQuestion::Walkable(point) => self.walks.walkable(point),
+            SurveyQuestion::Covers { bounds, wild } => {
+                if wild {
+                    self.wild
+                        .as_ref()
+                        .expect("the wild's ground, laid for the questions that ask of it")
+                        .covers(bounds)
+                } else {
+                    self.walks.covers(bounds)
                 }
             }
-            if let Some(next) = by_tile.get(&south) {
-                for (a, b) in meeting(&rims.south, &next.north) {
-                    unite(&mut parent, first[at].0 + a, first[&south].0 + b);
-                }
-            }
+            SurveyQuestion::Wet(bounds) => self
+                .wet
+                .as_ref()
+                .expect("the water, laid for the questions that ask of it")
+                .covers(bounds),
         }
-        let island = (0..count).map(|index| root(&mut parent, index)).collect();
-        SurveyIslands { first, island }
-    }
-
-    /// The island of the whole area the `local`th island of the tile at `at` belongs to.
-    fn island_of(&self, at: TileAt, local: usize) -> Option<SurveyIsland> {
-        let (first, count) = *self.first.get(&at)?;
-        (local < count as usize).then(|| SurveyIsland(self.island[first as usize + local]))
-    }
-}
-
-/// The corners of a tile's mesh lying on each edge of its ground, each with the island it is a
-/// corner of, by how far along the edge it lies.
-struct Rims {
-    islands: u32,
-    north: Vec<(f64, u32)>,
-    south: Vec<(f64, u32)>,
-    west: Vec<(f64, u32)>,
-    east: Vec<(f64, u32)>,
-}
-
-impl Rims {
-    fn of(mesh: &NavMesh, rect: Rect<Meters>) -> Rims {
-        let mut rims = Rims {
-            islands: mesh.island_count() as u32,
-            north: Vec::new(),
-            south: Vec::new(),
-            west: Vec::new(),
-            east: Vec::new(),
-        };
-        if rect.is_empty() {
-            return rims;
-        }
-        let meshed = |at: f64| f64::from(at as f32);
-        for (corner, island) in mesh.corners_by_island() {
-            let island = island.index() as u32;
-            if corner.y == meshed(rect.min_y()) {
-                rims.north.push((corner.x, island));
-            }
-            if corner.y == meshed(rect.max_y()) {
-                rims.south.push((corner.x, island));
-            }
-            if corner.x == meshed(rect.min_x()) {
-                rims.west.push((corner.y, island));
-            }
-            if corner.x == meshed(rect.max_x()) {
-                rims.east.push((corner.y, island));
-            }
-        }
-        for rim in [
-            &mut rims.north,
-            &mut rims.south,
-            &mut rims.west,
-            &mut rims.east,
-        ] {
-            rim.sort_by(|a, b| a.0.total_cmp(&b.0));
-        }
-        rims
-    }
-}
-
-/// The islands on either side of a seam that meet there: those with a corner where the other
-/// side has one.
-fn meeting<'a>(
-    one: &'a [(f64, u32)],
-    other: &'a [(f64, u32)],
-) -> impl Iterator<Item = (u32, u32)> + 'a {
-    one.iter().flat_map(move |(along, island)| {
-        let from = other.partition_point(|(at, _)| *at < along - SEAM_SNAP);
-        other[from..]
-            .iter()
-            .take_while(move |(at, _)| *at <= along + SEAM_SNAP)
-            .map(move |(_, other)| (*island, *other))
-    })
-}
-
-fn root(parent: &mut [u32], mut index: u32) -> u32 {
-    while parent[index as usize] != index {
-        parent[index as usize] = parent[parent[index as usize] as usize];
-        index = parent[index as usize];
-    }
-    index
-}
-
-fn unite(parent: &mut [u32], a: u32, b: u32) {
-    let (a, b) = (root(parent, a), root(parent, b));
-    if a != b {
-        parent[a as usize] = b;
     }
 }
 

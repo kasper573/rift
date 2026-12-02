@@ -44,7 +44,7 @@ use crate::forms::{self, FormAction, FormChange, FormCx};
 use crate::project::{ContentEdit, Project};
 use crate::row_form;
 use crate::tabs::{EditorTab, file_title, shown_path};
-use crate::thumbs::areas::{self, AreaThumbnails};
+use crate::thumbs::areas::AreaThumbnails;
 use crate::views::EditorViews;
 use crate::views::look;
 use crate::{picker, play, stage};
@@ -869,7 +869,7 @@ fn start(
                 kept_in_view(at.y, f64::from(half.y), size.height),
             );
             ui.painter().rect_filled(rect, 4.0, theme::INPUT);
-            let stamp = areas::stamp(&cx.project.files, &area_key);
+            let stamp = arts.stamp(&cx.project.files, &area_key);
             match arts.art(&area_key, &stamp) {
                 Some(art) => art.draw(
                     &ui.painter_at(rect),

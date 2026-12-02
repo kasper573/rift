@@ -16,7 +16,7 @@ use editor::scenes::SceneStep;
 use editor::user::{EditorSettings, UserFolder};
 use engine::core::content::Content;
 use engine::core::math::{Pos, Size};
-use engine::core::units::WindowPx;
+use engine::core::units::{Bytes, Seconds, WindowPx};
 use engine::systems::GameSettings;
 use engine::systems::input::map::KeyModifiers;
 use engine::systems::launch::ProbeDriver;
@@ -28,7 +28,9 @@ use serde::de::DeserializeOwned;
 use tempfile::TempDir;
 
 use super::desktop::BenchDesktop;
+use super::driver::Held;
 use super::frames::{Class, Criteria, Window};
+use super::gates;
 use super::hands::{self, BUDGET, Driven, Failure};
 use super::report::BenchReport;
 use super::scenario::{Scenario, Target};
@@ -37,7 +39,7 @@ use super::scenarios::editor::{EditorScenario, OPENING};
 use super::{BenchArgs, failure_text, median_run, print_result, report_of, result_of};
 use crate::binaries::{self, EDITOR};
 use crate::render::VideoPreset;
-use crate::server::LOCALHOST;
+use crate::server::{LOCALHOST, resident};
 
 /// Every editor scenario whose name `args` asks for, at each of `videos`, on an editor of its own
 /// per preset, started over when one dies: the overviews on the area of the home place `slots`
@@ -94,8 +96,8 @@ pub fn run(
                 Target::Editor,
                 Class::Busy,
                 video,
-                &Criteria::opening(video),
-                opened.map(|(window, stood)| (window, vec![stood])),
+                &Criteria::opening(video, gates::EDITOR_OPENING),
+                opened.map(|(window, opening)| (window, Some(opening))),
                 args.smoke,
             ));
             driver = Some(started);
@@ -113,15 +115,81 @@ pub fn run(
             print_result(&result);
             report.add(result);
         }
-        play(&mut driver, &scenarios, video, args, report, &start)?;
+        let mut peak = Held::default();
+        play(
+            &mut driver,
+            &scenarios,
+            video,
+            args,
+            report,
+            &start,
+            &mut peak,
+        )?;
         if !overviews.is_empty() {
             driver.end();
             driver = start_home(video).map_err(|failure| failure_text(&failure))?;
             driver.opened().map_err(|failure| failure_text(&failure))?;
-            play(&mut driver, &overviews, video, args, report, &start_home)?;
+            play(
+                &mut driver,
+                &overviews,
+                video,
+                args,
+                report,
+                &start_home,
+                &mut peak,
+            )?;
         }
+        let preset = |gate: gates::Gate, held: Bytes| {
+            gate.judge_named(
+                format!("{} ({})", gate.name, video.name()),
+                held.megabytes(),
+            )
+        };
+        report.gate(preset(gates::editor_memory(video), peak.client));
+        report.gate(preset(gates::editor_gpu_memory(video), peak.gpu));
+    }
+    if wanted(SAVE) && !args.smoke {
+        let saved = save(game, content, &area, steps)?;
+        report
+            .as_mut()
+            .expect("a report the editor's scenarios ran into")
+            .gate(gates::EDITOR_SAVE.judge(f64::from(saved.0)));
     }
     Ok(())
+}
+
+/// What the save of an edit is timed by.
+const SAVE: &str = "editor-save";
+/// The scenario whose edit the save writes.
+const SAVED_EDIT: &str = "editor-place";
+
+/// How long the editor takes to save one edit: the edit of [`SAVED_EDIT`] made in an editor on a
+/// copy of `game`, opened on `area`, then saved.
+fn save(game: &Path, content: &Content, area: &str, steps: &Path) -> Result<Seconds, String> {
+    let copy = tempfile::tempdir().map_err(|error| format!("a folder to save in: {error}"))?;
+    super::load::copy_folder(game, copy.path())?;
+    let edit = super::scenarios::editor::catalogue(content)
+        .into_iter()
+        .find(|scenario| scenario.name == SAVED_EDIT)
+        .ok_or_else(|| format!("no {SAVED_EDIT} scenario to save the edit of"))?;
+    let mut driver = EditorDriver::start(copy.path(), area, &[], VideoPreset::Lowest, steps)
+        .map_err(|failure| failure_text(&failure))?;
+    let saved = (|| {
+        driver.opened()?;
+        (edit.setup)(&mut driver)?;
+        (edit.script)(&mut driver)?;
+        hands::wait_for(&mut driver, "the edit to be made", BUDGET, |snapshot| {
+            (snapshot.unsaved > 0 && !snapshot.busy && !snapshot.checking).then_some(())
+        })?;
+        let asked = Instant::now();
+        driver.shortcut(CTRL, "s")?;
+        hands::wait_for(&mut driver, "the edit to be saved", BUDGET, |snapshot| {
+            (snapshot.unsaved == 0 && !snapshot.busy).then_some(())
+        })?;
+        Ok(Seconds(asked.elapsed().as_secs_f32()))
+    })();
+    driver.end();
+    saved.map_err(|failure: Failure| failure_text(&failure))
 }
 
 /// Every one of `scenarios` measured on `driver` at `video`, as often as `args` repeats them, the
@@ -133,9 +201,10 @@ fn play(
     args: &BenchArgs,
     report: &mut BenchReport,
     start: &dyn Fn(VideoPreset) -> Result<EditorDriver, Failure>,
+    peak: &mut Held,
 ) -> Result<(), String> {
-    let criteria = Criteria::global(video);
     for scenario in scenarios {
+        let criteria = Criteria::of(scenario.class, video);
         let mut runs = Vec::new();
         for run in 0..args.repeat.max(1) {
             let began = Instant::now();
@@ -147,7 +216,7 @@ fn play(
                 scenario.class,
                 video,
                 &criteria,
-                measured.map(|window| (window, Vec::new())),
+                measured.map(|window| (window, None)),
                 args.smoke,
             ));
             println!(
@@ -167,6 +236,10 @@ fn play(
         let result = median_run(runs);
         print_result(&result);
         report.add(result);
+        if let Ok(held) = driver.memory() {
+            peak.client = peak.client.max(held.client);
+            peak.gpu = peak.gpu.max(held.gpu);
+        }
     }
     Ok(())
 }
@@ -182,6 +255,7 @@ pub struct EditorDriver {
     frame: u32,
     measuring: Option<Measuring>,
     steps: File,
+    launched: Instant,
 }
 
 impl EditorDriver {
@@ -204,6 +278,7 @@ impl EditorDriver {
         let desktop = BenchDesktop::open(folder.path());
         let listener = TcpListener::bind((LOCALHOST, 0)).expect("a probe port");
         let log = File::create(folder.path().join(EDITOR_LOG)).expect("an editor log");
+        let launched = Instant::now();
         let mut editor = Command::new(binaries::beside(EDITOR))
             .arg(game)
             .arg("--scene")
@@ -256,22 +331,24 @@ impl EditorDriver {
             frame: 0,
             measuring: Some(Measuring::since(0)),
             steps,
+            launched,
         })
     }
 
     /// The frames from the editor's first until the area it opened on stands whole in view, and
-    /// the frame it stood at.
-    pub fn opened(&mut self) -> Result<(Window, u32), Failure> {
+    /// how long the editor took from its start until then.
+    pub fn opened(&mut self) -> Result<(Window, Seconds), Failure> {
         self.note(&format!("=== {OPENING}"));
         let outcome = hands::wait_for(self, "the area to stand in view", LONG, |snapshot| {
             (snapshot.stage.is_some() && snapshot.scenery == EditorScenery::Stood && !snapshot.busy)
-                .then_some(snapshot.frame)
+                .then_some(())
         });
+        let opening = Seconds(self.launched.elapsed().as_secs_f32());
         let measured = self.read_frames(true);
         let measuring = self.measuring.take().expect("measuring the opening");
-        let stood = outcome?;
+        outcome?;
         measured?;
-        Ok((measuring.window, stood))
+        Ok((measuring.window, opening))
     }
 
     /// Sets `scenario` up once the editor is idle and plays its script, measuring the script's
@@ -314,6 +391,14 @@ impl EditorDriver {
             .filter_map(|line| serde_json::from_str::<FrameRecord>(line).ok())
             .map(|record| (record.sample.frame, record.pass))
             .collect()
+    }
+
+    /// What the editor holds in memory and on the GPU.
+    pub fn memory(&mut self) -> Result<Held, Failure> {
+        Ok(Held {
+            client: resident(self.editor.id()),
+            gpu: self.snapshot()?.gpu_memory,
+        })
     }
 
     pub fn adapter(&mut self) -> Result<String, Failure> {

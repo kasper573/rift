@@ -2,6 +2,7 @@ mod desktop;
 mod driver;
 mod editor;
 mod frames;
+mod gates;
 mod hands;
 mod load;
 mod market;
@@ -22,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use engine::core::content::Content;
 use engine::core::math::{Pos, Size};
-use engine::core::units::{Meters, Millis, WindowPx};
+use engine::core::units::{Bytes, Meters, Millis, Seconds, WindowPx};
 use engine::systems::area::{self, AreaModule};
 use engine::systems::{GameSettings, TICK_HZ};
 
@@ -33,7 +34,8 @@ use driver::Driver;
 use frames::{Class, Criteria, Fps, Window};
 use hands::Failure;
 use report::{
-    BenchReport, Resolution, RoleCount, ScenarioResult, Screen, ServerRun, TickStats, Verdict,
+    BenchReport, KilobytesPerSecond, Resolution, RoleCount, ScenarioResult, Screen, ServerRun,
+    TickStats, Verdict,
 };
 use scenario::{Scenario, Target};
 use scenarios::ScenarioSlots;
@@ -102,25 +104,26 @@ pub fn run(args: &BenchArgs) -> Result<i32, String> {
         if args.only.iter().any(|&part| part != BenchPart::Server) {
             return Err("the client, editor and memory benches play a game: name one".to_owned());
         }
-        let folder = tempfile::tempdir().expect("a folder to write the crowd into");
-        testkit::crowd().write_to(folder.path());
-        let server = server(&load(folder.path()), layout, args);
-        let report = server.map(|server| BenchReport {
-            server: Some(server),
-            ..BenchReport::new(None)
-        });
-        return finish(report, args);
+        let mut report = BenchReport::new(None);
+        for ground in [Ground::Close, Ground::Wide] {
+            let folder = tempfile::tempdir().expect("a folder to write the crowd into");
+            ground.game().write_to(folder.path());
+            server(&load(folder.path()), layout, ground, args, &mut report);
+        }
+        return finish(Some(report), args);
     };
     let began = Instant::now();
     let content = load(game);
     let loaded = began.elapsed().as_secs_f64();
     let mut report: Option<BenchReport> = None;
-    if runs(BenchPart::Server)
-        && let Some(server) = server(&content, layout, args)
-    {
-        report
-            .get_or_insert_with(|| BenchReport::new(Some(game)))
-            .server = Some(server);
+    if runs(BenchPart::Server) {
+        server(
+            &content,
+            layout,
+            Ground::Close,
+            args,
+            report.get_or_insert_with(|| BenchReport::new(Some(game))),
+        );
     }
     let videos = args.video.presets();
     let steps = args.report.with_extension(STEPS_LOG);
@@ -132,19 +135,22 @@ pub fn run(args: &BenchArgs) -> Result<i32, String> {
         editor::run(game, &content, &slots, args, &videos, &steps, &mut report)?;
     }
     if runs(BenchPart::Load) {
-        let loads = load::run(game, &content, loaded)?;
-        report
-            .get_or_insert_with(|| BenchReport::new(Some(game)))
-            .loads = loads;
+        let (loads, gated) = load::run(game, &content, loaded)?;
+        let report = report.get_or_insert_with(|| BenchReport::new(Some(game)));
+        report.loads = loads;
+        for result in gated {
+            report.gate(result);
+        }
     }
-    let memory = if runs(BenchPart::Memory) {
-        ScenarioSlots::of(&slots_file(game, args), &content)
-            .and_then(|slots| memory::run(game, &content, &slots.journey))
-    } else {
-        Ok(())
-    };
-    let exit = finish(report, args)?;
-    memory.map(|()| exit)
+    if runs(BenchPart::Memory) {
+        let slots = ScenarioSlots::of(&slots_file(game, args), &content)?;
+        let gated = memory::run(game, &content, &slots.journey)?;
+        let report = report.get_or_insert_with(|| BenchReport::new(Some(game)));
+        for result in gated {
+            report.gate(result);
+        }
+    }
+    finish(report, args)
 }
 
 /// Writes `report` where `args` asks, and holds it against the earlier report `args` names: the
@@ -237,8 +243,8 @@ fn client(
                     Target::Client,
                     Class::Busy,
                     video,
-                    &Criteria::opening(video),
-                    opened.map(|(window, stood)| (window, vec![stood])),
+                    &Criteria::opening(video, gates::OPENING),
+                    opened.map(|(window, opening)| (window, Some(opening))),
                     args.smoke,
                 ));
                 driver = Some(started);
@@ -254,6 +260,7 @@ fn client(
             print_result(&result);
             report.add(result);
         }
+        let mut peak = driver::Held::default();
         for scenario in &scenarios {
             let result = measure(
                 &mut driver,
@@ -270,11 +277,23 @@ fn client(
             );
             print_result(&result);
             report.add(result);
+            if let Ok(held) = driver.memory() {
+                peak.client = peak.client.max(held.client);
+                peak.gpu = peak.gpu.max(held.gpu);
+            }
             if driver_dead(&mut driver) {
                 driver.end();
                 driver = start(&profile)?;
             }
         }
+        let preset = |gate: gates::Gate, held: Bytes| {
+            gate.judge_named(
+                format!("{} ({})", gate.name, video.name()),
+                held.megabytes(),
+            )
+        };
+        report.gate(preset(gates::client_memory(video), peak.client));
+        report.gate(preset(gates::client_gpu_memory(video), peak.gpu));
     }
     Ok(())
 }
@@ -490,7 +509,7 @@ fn measure(
     args: &BenchArgs,
     restart: &Restart,
 ) -> ScenarioResult {
-    let criteria = Criteria::global(video);
+    let criteria = Criteria::of(scenario.class, video);
     let mut results = Vec::new();
     for run in 0..args.repeat.max(1) {
         let started = Instant::now();
@@ -512,7 +531,7 @@ fn measure(
             scenario.class,
             video,
             &criteria,
-            outcome.map(|measured| (measured.window, measured.stood_after_frames)),
+            outcome.map(|window| (window, None)),
             args.smoke,
         );
         println!(
@@ -545,9 +564,6 @@ fn measure(
                         verdict: Verdict::Crashed,
                         failures: vec![failure_text(&failure)],
                         stats: None,
-                        headroom: None,
-                        headroom_met: None,
-                        time_to_stand_frames: Vec::new(),
                         runs: 1,
                         mean_spread: None,
                     });
@@ -559,21 +575,21 @@ fn measure(
     median_run(results)
 }
 
-/// What a run of a scenario came to: its frames measured against `criteria` with how long its
-/// area took to stand after each move, or why it could not be played through.
+/// What a run of a scenario came to: its frames measured against `criteria`, with how long the
+/// program took to stand from its start where the run is an opening, or why it could not be
+/// played through.
 fn result_of(
     name: &str,
     target: Target,
     class: Class,
     video: VideoPreset,
     criteria: &Criteria,
-    outcome: Result<(Window, Vec<u32>), Failure>,
+    outcome: Result<(Window, Option<Seconds>), Failure>,
     smoke: bool,
 ) -> ScenarioResult {
-    let headroom = class.headroom(video);
     match outcome {
-        Ok((window, stood_after_frames)) => {
-            let stats = window.stats(criteria);
+        Ok((window, opening)) => {
+            let stats = window.stats(criteria, opening);
             let failures = match (&stats, smoke) {
                 (Some(stats), false) => criteria.failures(stats),
                 (None, _) => vec!["no frames were measured".to_owned()],
@@ -590,13 +606,7 @@ fn result_of(
                     Verdict::Criteria
                 },
                 failures,
-                headroom_met: match (&stats, headroom) {
-                    (Some(stats), Some(headroom)) => Some(stats.mean.0 >= headroom.0),
-                    _ => None,
-                },
-                headroom,
                 stats,
-                time_to_stand_frames: stood_after_frames,
                 runs: 1,
                 mean_spread: None,
             }
@@ -612,9 +622,6 @@ fn result_of(
             },
             failures: vec![failure_text(&failure)],
             stats: None,
-            headroom,
-            headroom_met: None,
-            time_to_stand_frames: Vec::new(),
             runs: 1,
             mean_spread: None,
         },
@@ -655,12 +662,8 @@ fn print_result(result: &ScenarioResult) {
         .stats
         .as_ref()
         .map_or_else(|| "no frames".to_owned(), |stats| stats.summary());
-    let headroom = match (result.headroom, result.headroom_met) {
-        (Some(wanted), Some(false)) => format!("  (expected {:.0} fps of headroom)", wanted.0),
-        _ => String::new(),
-    };
     println!(
-        "[{}-bench] {:<8} {:<24} {:<8} {stats}{headroom}",
+        "[{}-bench] {:<8} {:<24} {:<8} {stats}",
         match result.target {
             Target::Client => "client",
             Target::Editor => "editor",
@@ -681,14 +684,59 @@ fn failure_text(failure: &Failure) -> String {
     }
 }
 
-/// The highest count of the game's spawn area, each with its players, the server sustains within
-/// the tick budget; or how it runs at the areas asked for.
-/// The server part: the server's ticks at a fixed load, `--areas` or [`AREAS`], or with
-/// `--capacity` the most areas it ticks within its budget, which reports nothing to compare by.
-fn server(content: &Content, layout: sim::Layout, args: &BenchArgs) -> Option<ServerRun> {
+/// The server part, into `report`: the server's ticks at a fixed load, `--areas` or [`AREAS`],
+/// held to the tick's gates and what it sends each player; or with `--capacity` the most areas it
+/// ticks within its budget, held to the least it must.
+/// Which ground the server bench plays its crowd on.
+#[derive(Clone, Copy, PartialEq)]
+enum Ground {
+    /// The crowd's own area, or the game's.
+    Close,
+    /// The crowd in a corner of an area as wide as a continent.
+    Wide,
+}
+
+impl Ground {
+    fn game(self) -> testkit::Game {
+        match self {
+            Ground::Close => testkit::crowd(),
+            Ground::Wide => testkit::wide_crowd(),
+        }
+    }
+
+    fn named(self, layout: sim::Layout) -> String {
+        match self {
+            Ground::Close => layout.as_ref().to_owned(),
+            Ground::Wide => format!("{}, wide", layout.as_ref()),
+        }
+    }
+}
+
+fn server(
+    content: &Content,
+    layout: sim::Layout,
+    ground: Ground,
+    args: &BenchArgs,
+    report: &mut BenchReport,
+) {
     if !args.capacity {
         let areas = args.areas.unwrap_or(AREAS);
-        return Some(server_at(content, layout, areas, args.repeat.max(1)));
+        let run = server_at(content, layout, areas, args.repeat.max(1));
+        let named = |gate: gates::Gate, measured: f64| {
+            gate.judge_named(
+                format!("{} ({})", gate.name, ground.named(layout)),
+                measured,
+            )
+        };
+        report.gate(named(gates::SERVER_MEAN_TICK, f64::from(run.tick.mean.0)));
+        report.gate(named(gates::SERVER_P99_TICK, f64::from(run.tick.p99.0)));
+        report.gate(named(gates::SERVER_WORST_TICK, f64::from(run.tick.max.0)));
+        report.gate(named(gates::SERVER_BYTES_PER_PLAYER, run.sent_per_player.0));
+        match ground {
+            Ground::Close => report.server = Some(run),
+            Ground::Wide => report.server_wide = Some(run),
+        }
+        return;
     }
     println!(
         "[bench] finding the highest A sustained within the {:.1}ms budget ({} players)...",
@@ -715,6 +763,9 @@ fn server(content: &Content, layout: sim::Layout, args: &BenchArgs) -> Option<Se
         }
     }
 
+    let best_sustained = best
+        .as_ref()
+        .map(|(areas, point)| (*areas, point.full.mean));
     let (areas, r) = best.unwrap_or_else(|| (1, point(1, layout, content)));
     let npcs = npcs_per_area(content) * areas;
     let players = sim::PLAYERS_PER_AREA * areas;
@@ -740,7 +791,11 @@ fn server(content: &Content, layout: sim::Layout, args: &BenchArgs) -> Option<Se
         r.full.mean,
         budget_ms(),
     );
-    None
+    let sustained = best_sustained.map_or(0, |(areas, _)| areas);
+    report.gate(gates::SERVER_CAPACITY.judge_named(
+        format!("{} ({})", gates::SERVER_CAPACITY.name, ground.named(layout)),
+        sustained as f64,
+    ));
 }
 
 /// The areas the server part measures unless asked for another load: a busy server's players,
@@ -816,10 +871,16 @@ fn server_at(content: &Content, layout: sim::Layout, areas: usize, repeat: u32) 
         },
         simulation: ms(median.sim),
         replication: ms(median.repl()),
+        sent_per_player: KilobytesPerSecond(
+            median.full.sent as f64 / players.max(1) as f64 / 1024.0 / MEASURED_SECONDS,
+        ),
         runs: repeat,
         spread: ms(spread),
     }
 }
+
+/// How long the measured ticks last in the game's time.
+const MEASURED_SECONDS: f64 = MEASURE as f64 / TICK_HZ.0 as f64;
 
 struct Point {
     full: Timings,
@@ -871,6 +932,8 @@ struct Timings {
     p50: f64,
     p99: f64,
     max: f64,
+    /// The bytes sent to every client over the measured ticks.
+    sent: usize,
 }
 
 fn point(areas: usize, layout: sim::Layout, content: &Content) -> Point {
@@ -889,11 +952,14 @@ fn point(areas: usize, layout: sim::Layout, content: &Content) -> Point {
 }
 
 fn measure_ticks(bench: &mut Bench) -> Timings {
-    sim::warm_up(bench, step);
+    sim::warm_up(bench, |bench| {
+        step(bench);
+    });
     let mut samples = Vec::with_capacity(MEASURE);
+    let mut sent = 0;
     for _ in 0..MEASURE {
         let started = Instant::now();
-        step(bench);
+        sent += step(bench);
         samples.push(started.elapsed().as_secs_f64() * 1000.0);
     }
     samples.sort_by(f64::total_cmp);
@@ -903,15 +969,16 @@ fn measure_ticks(bench: &mut Bench) -> Timings {
         p50: samples[n / 2],
         p99: samples[(n as f64 * 0.99) as usize],
         max: samples[n - 1],
+        sent,
     }
 }
 
 /// Advances every world one tick across all cores — the same parallel area fan-out the real server
-/// uses, so the benchmark's capacity reflects the threaded server.
-fn step(bench: &mut Bench) {
+/// uses, so the benchmark's capacity reflects the threaded server: the bytes it sent its clients.
+fn step(bench: &mut Bench) -> usize {
     let clock = bench.play();
     bench.tick(None, clock);
-    bench.send_out();
+    bench.send_out()
 }
 
 fn npcs_per_area(content: &Content) -> usize {

@@ -62,10 +62,9 @@ folder, and starts the other binaries from its own binaries folder when a comman
 
 | Command | What it does |
 | --- | --- |
-| [`rift check <game>`](#checking-a-game) | Checks that the game loads whole, reads as the editor writes it, and has its maps baked. |
+| [`rift check <game>`](#checking-a-game) | Checks that the game loads whole and reads as the editor writes it. |
 | [`rift format <game>`](#checking-a-game) | Rewrites the files that don't. |
 | [`rift fit <game> <prop>…`](#fitting-footprints) | Shapes props' footprints to their models. |
-| [`rift bake maps <game>`](#baking-the-maps) | Bakes the maps of every area into its bundle. |
 | [`rift ask <game>`](#asking-about-a-game) | Answers the probe's questions about the game, without a client. |
 | [`rift render area <game> <shot> <out>`](#rendering-an-area) | Draws a picture of an area off screen. |
 | [`rift render dialogue <game> <out>`](#rendering-the-dialogue) | Draws the dialogue in every style it sets, over many grounds. |
@@ -85,11 +84,11 @@ rift check <game>
 rift format <game>
 ```
 
-`rift check` fails unless the game loads whole, every file reads exactly as the editor writes it, so
-that saving the game in the editor changes only what was edited, and the map of every area is baked
-from the area as it is (see [baking the maps](#baking-the-maps)). It bakes nothing itself, and takes
-no GPU: a map's keys are worked out from the area's files alone. `rift format` rewrites the files that
-read otherwise: what each holds stays, only its layout changes.
+`rift check` fails unless the game loads whole and every file reads exactly as the editor writes it,
+so that saving the game in the editor changes only what was edited. A game holds only what its
+designers authored: a file worked out from others (a map's pictures, a coarser level of the ground)
+is no part of any bundle, and the check refuses it. `rift format` rewrites the files that read
+otherwise: what each holds stays, only its layout changes.
 
 ### Fitting footprints
 
@@ -103,24 +102,19 @@ round all of the model a walker would meet, not only what touches the ground: a 
 over a narrow foot blocks as far as it bulges, and a crown overhead is walked under. A walker is as
 tall as the game's player unless `--tall` says otherwise; a low height fits a tree to its trunk alone.
 
-### Baking the maps
+### What the binaries work out for themselves
 
-```sh
-rift bake maps <game> [--profile <dir>]
-```
+A game ships only what its designers authored. Everything worked out from it (the coarser levels of
+an area's ground over the tiles authored under them, the pictures of the maps a player opens) is
+worked out by the binary that needs it, where it needs it, and kept on its own machine to read
+again, as a graphics driver keeps the shaders it compiled. Each piece is named by a hash of the
+files it was worked out from, so a change to the game works out again only what the change reaches.
+The game client and the editor keep it in their profile, the game server in its `DERIVED_DIR`, and
+`rift` in the folder `--derived` names, each held under a size it may not pass, the pieces read
+longest ago let go first.
 
-The maps a player opens show each area as a survey map draws it, from pictures the designer bakes
-into the area's bundle: `map/<level>_<column>_<row>.webp`, a picture of each square of every level,
-and `map.json`, the key each was drawn from. The game only ever reads them, so they cost a player's
-machine nothing to draw. The editor bakes them from its File menu, and bakes an area that has no map
-at all on its own (a new area, or a game never baked) as soon as it holds one; `rift bake maps`
-bakes them off screen the same way. Both need a GPU, as each prop is drawn from its impostor.
-
-A bake draws again only the squares whose key changed: a square's key is made of the ground, the
-props and the style it shows, so an edit puts only the squares it reaches out of date. Until the maps
-are baked again, the game shows them as they were baked, and `rift check` names every area whose map
-is out of date. `--profile` keeps the models' impostors between bakes, as a player's profile keeps
-them.
+The maps show each area as a survey map draws it. The game client draws each square as it is first
+looked at, the coarsest first, and keeps the picture.
 
 ### Asking about a game
 
@@ -478,14 +472,16 @@ required unless it says otherwise, and a binary refuses to start without one.
   its signature, so an unsigned JWT signs in any account), `TEST_CHARACTERS`, `EXIT_ON_STDIN_EOF`,
   where the game is saved (`STORE`: `postgres://…` for a database server, or `sqlite://…` for a
   file, in which it makes its one table when there is none), how many seconds it plays on between
-  two saves (`CHECKPOINT_EVERY`) and, optionally, `RNG_SEED`. Started on port 0 it picks free
+  two saves (`CHECKPOINT_EVERY`), the folder it keeps what it works out from the game's content in
+  and the most that may hold, in bytes (`DERIVED_DIR`, `DERIVED_MOST`), and, optionally, `RNG_SEED`. Started on port 0 it picks free
   ports, and prints them on stdout once players can connect. It does not start when it cannot
   reach its store, and refuses a sign-in whose saved character it cannot read (see
   [pushing the records](#pushing-the-records)). It saves every account and character as they stand at each save, and once more
   when it is told to stop, trying again for as long as its store refuses; told to stop a second
   time, it stops with what was not written named in its log.
 - **`game-client`** reads `RIFT_CLIENT_*`: the game server (`GAME_SERVER_URL`),
-  `AUTH`, `PROFILE_DIR`, `STRICT_SETTINGS` (whether the player's settings must be saved in the
+  `AUTH`, `PROFILE_DIR`, the most in bytes the profile keeps of what the client works out from the
+  game's content (`DERIVED_MOST`), `STRICT_SETTINGS` (whether the player's settings must be saved in the
   profile and read whole, the client panicking where they don't rather than starting on defaults),
   `EXIT_ON_STDIN_EOF` and, optionally, `ACCESS_TOKEN`, `PROBE` and where
   releases are published (`RELEASES_URL`, as the web-server's `DOWNLOADS_URL`), which it updates

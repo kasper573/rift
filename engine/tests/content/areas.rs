@@ -4,11 +4,11 @@ use std::sync::Arc;
 
 use bevy::math::{Vec2, Vec3};
 use engine::core::content::{
-    Content, ContentFolder, FileHash, FolderEntry, FolderReader, LoadPurpose, LoadReport,
-    LoadWarnings, MemoryFolder, SETTINGS_FILE, load, version, write,
+    Content, ContentFolder, FileHash, FileVersion, FolderEntry, FolderReader, LoadPurpose,
+    LoadReport, LoadWarnings, MemoryFolder, SETTINGS_FILE, load, version, write,
 };
 use engine::core::ground::{
-    self as ground, GroundHeight, GroundSize, Heightfield, PaintMap, Relief, ShareMap, TileAt,
+    self as ground, GroundHeight, GroundSize, Heightfield, PaintMap, RainMap, Relief, TileAt,
     TileKey, WaterMap, WaterSurface,
 };
 use engine::core::math::{Pos, Rect, Size};
@@ -583,7 +583,9 @@ fn an_areas_heights_paint_waters_and_rain_write_back_as_they_were_read() {
         Meters(if column < 6 { 1.5 } else { 0.0 })
     });
     let waters = WaterMap::from_fn(size, |column, _| u8::from(column >= 3));
-    let rain = ShareMap::from_fn(3, 2, |across, down| across * (1.0 - down));
+    let rain = RainMap::from_fn(size, |column, row| {
+        f64::from(column) / 16.0 * (1.0 - f64::from(row) / 16.0)
+    });
     let game = game()
         .area("hill", &Map::open(8, 8), json!([]))
         .water("hill", &pond)
@@ -605,14 +607,14 @@ fn an_areas_heights_paint_waters_and_rain_write_back_as_they_were_read() {
         .ground("hill", &hill())
         .tiles("hill", area::PAINT, &paint)
         .tiles("hill", area::WATER_MAP, &waters)
-        .part("area", "hill", "rain.png", rain.encode());
+        .tiles("hill", area::RAIN, &rain);
     let out = tempfile::tempdir().expect("a folder");
     let registry = game.registry();
     let content = game.load();
     let read = area::load(&content, area_id(&content, "hill"));
     assert_eq!(read.water, pond);
     assert_eq!(read.water_map, waters);
-    assert_eq!(read.rain.as_ref(), Some(&rain));
+    assert_eq!(read.rain, rain);
 
     write(registry, content, out.path()).expect("written");
 
@@ -624,7 +626,7 @@ fn an_areas_heights_paint_waters_and_rain_write_back_as_they_were_read() {
         written("water_map/0_0_0.png"),
         first(waters.encode_tile(FIRST))
     );
-    assert_eq!(written("rain.png"), rain.encode());
+    assert_eq!(written("rain/0_0_0.png"), first(rain.encode_tile(FIRST)));
     assert_eq!(written("height/0_0_0.png"), tile(&hill()));
     assert_eq!(written("paint/0_0_0.png"), first(paint.encode_tile(FIRST)));
     let start = out.path().join(path("area", "start"));
@@ -635,7 +637,7 @@ fn an_areas_heights_paint_waters_and_rain_write_back_as_they_were_read() {
     assert!(
         !start.join("water").exists()
             && !start.join("water_map").exists()
-            && !start.join("rain.png").exists(),
+            && !start.join("rain").exists(),
         "a dry area keeps no water tiles or water map, and one where rain falls alike no rain map"
     );
 
@@ -1012,6 +1014,10 @@ impl ContentFolder for Vouching {
             return None;
         }
         Some(FileHash::of(&self.folder.read(file).ok()?))
+    }
+
+    fn version(&self, file: &str) -> Option<FileVersion> {
+        self.folder.version(file)
     }
 }
 

@@ -327,7 +327,8 @@ impl ViewDistance {
         }
     }
 
-    /// How far off the eye the far field's props still stand, or as far as the ground goes.
+    /// How far off the eye the far field's props still stand, or as far as the lens still draws
+    /// them.
     pub fn horizon(self) -> Option<Meters> {
         match self {
             ViewDistance::Near => Some(Meters(300.0)),

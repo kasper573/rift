@@ -2,7 +2,7 @@ use bevy::math::DVec2;
 use bevy::prelude::*;
 use engine::core::audio::playback::SfxDef;
 use engine::core::content::gltf::{ModelTop, TOP_SIDE, Triangle};
-use engine::core::ground::ShareMap;
+use engine::core::ground::{GroundSize, RainMap};
 use engine::core::math::Pos;
 use engine::core::render::world::clouds::{CLOUD_TILE, CloudSheet};
 use engine::core::time::{TimeCourse, UnixMillis};
@@ -117,11 +117,16 @@ fn rain_falls_only_from_cloud_that_holds_water_carried_downwind_as_hard_as_the_s
     let content = Game::new()
         .area("vale", &Map::open(256, 256), json!([]))
         .hero("vale", 8.0, 8.0)
-        .part(
-            "area",
+        .tiles(
             "vale",
-            &RAIN.named("", "png"),
-            ShareMap::from_fn(2, 1, |across, _| if across < 0.5 { 1.0 } else { 0.0 }).encode(),
+            RAIN,
+            &RainMap::from_fn(
+                GroundSize {
+                    width: 256,
+                    height: 256,
+                },
+                |column, _| if column < 256 { 1.0 } else { 0.0 },
+            ),
         )
         .load();
     let vale = area::load(

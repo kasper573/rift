@@ -1,24 +1,26 @@
-//! The pictures of the ground the maps show: each square of an area as its designer baked it
-//! (see [`super::bake`]) into the area's bundle, which the maps only read. The squares come in
-//! levels as a slippy map's do: each level up covers twice as far each way in the same pixels.
-//! Until a square's picture is read, the map shows what it holds of another level, or else the
-//! bare ground's colour, and the square's picture fades in over it once it is.
+//! The pictures of the ground the maps show: each square of an area drawn as the maps look at it
+//! (see [`super::drawn`]), and kept to read again. The squares come in levels as a slippy map's
+//! do: each level up covers twice as far each way in the same pixels. Until a square's picture is
+//! there, the map shows what it holds of another level, or else the bare ground's colour, and the
+//! square's picture fades in over it once it is.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::tasks::futures::check_ready;
-use bevy::tasks::{IoTaskPool, Task};
+use bevy::tasks::{AsyncComputeTaskPool, Task};
 use bevy_egui::{EguiTextureHandle, EguiUserTextures};
 use image::{RgbaImage, imageops};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ui::egui;
 
-use super::baked::{self, MapPictureFile};
+use super::drawn::{self, Planning};
+use super::survey::Survey;
 use crate::core::content::Content;
 use crate::core::gui;
 use crate::core::math::{Pos, Rect};
@@ -189,11 +191,12 @@ pub struct MapTileCounts {
     pub ahead: u32,
 }
 
-/// The pictures of what the maps show, those on their way from the area's baked map, and the
-/// squares it holds no picture of.
+/// The pictures of what the maps show, those on their way, and the squares that don't draw.
 #[derive(Resource, Default)]
 pub struct MapPictures {
     content: Option<Content>,
+    /// What draws each area's squares, once the plans of the props it shows have come.
+    surveys: HashMap<AreaId, AreaSurvey>,
     asked: HashMap<Place, Wanted>,
     pictures: HashMap<Place, MapPicture>,
     reading: HashMap<Place, Task<Option<Mipmapped>>>,
@@ -221,7 +224,7 @@ impl MapPictures {
     }
 
     /// Whether the maps asked for squares of `area` on the last frame, and hold every one of them
-    /// its baked map has a picture of.
+    /// that draws.
     pub fn ready_for(&self, area: AreaId) -> bool {
         self.ready.get(&area).copied().unwrap_or(false)
     }
@@ -245,8 +248,7 @@ pub(super) fn want_whole(world: &mut World, area: AreaId) {
 }
 
 /// Asks for the pictures of `shown` of `area`, which a map draws at `pixels_per_meter`,
-/// and, for a map on screen, of the ring of squares around it: of each square, the picture its
-/// baked map holds of it, or else of the nearest square above it that the map holds.
+/// and, for a map on screen, of the ring of squares around it.
 pub(super) fn want(
     world: &mut World,
     area: AreaId,
@@ -255,22 +257,12 @@ pub(super) fn want(
     wanted: Wanted,
 ) {
     let content = world.resource::<Content>().clone();
-    let (Some(loaded), Some(def)) = (
-        area::loaded(&content, area),
-        content.table::<AreaDef>().get(area),
-    ) else {
+    let Some(loaded) = area::loaded(&content, area) else {
         return;
     };
     let detail = detail(world, area);
     let most = most_level(loaded, detail);
     let level = MapTile::level_for(detail, pixels_per_meter, most);
-    let held = |tile: MapTile| {
-        let mut at = tile;
-        while at.level < most && !def.map.squares.contains_key(&at) {
-            at = at.parent();
-        }
-        at
-    };
     let side = MapTile::side(level, detail).0;
     let bounds = loaded.size.bounds();
     let ring = match wanted {
@@ -286,7 +278,7 @@ pub(super) fn want(
         .chain([(level, shown, wanted), (most, shown, Wanted::Floor)]);
     for (level, rect, asked) in asks {
         for tile in MapTile::within(level, rect, bounds, detail) {
-            let rank = map.asked.entry((area, held(tile))).or_insert(asked);
+            let rank = map.asked.entry((area, tile)).or_insert(asked);
             *rank = (*rank).min(asked);
         }
     }
@@ -317,8 +309,9 @@ pub(super) fn want(
     }
 }
 
-/// Keeps what the maps asked for this frame: reads what the baked maps hold of it, as many squares
-/// at a time as there are threads to spare, and lets go of what no map shows any more.
+/// Keeps what the maps asked for this frame: draws it, or reads it where it was drawn before, as
+/// many squares at a time as there are threads to spare, and lets go of what no map shows any
+/// more.
 pub(super) fn keep(world: &mut World) {
     let content = world.resource::<Content>().clone();
     if world
@@ -375,8 +368,48 @@ pub(super) fn keep(world: &mut World) {
     }
     let mut order: Vec<(Place, Wanted)> = asked.into_iter().collect();
     order.sort_by_key(|&(place, wanted)| (wanted, place.1));
-    start_reading(world, &content, &order);
+    survey(world, &content, &order);
+    start_reading(world, &order);
     finish_reading(world, now);
+}
+
+/// Where what draws an area's squares is: the plans of the props it shows on their way, it being
+/// made of them, or made.
+enum AreaSurvey {
+    Planning(Planning),
+    Making(Task<Survey>),
+    Made(Arc<Survey>),
+}
+
+/// Moves on the surveys of the areas `order` asks squares of, and lets go of the others.
+fn survey(world: &mut World, content: &Content, order: &[(Place, Wanted)]) {
+    let areas: HashSet<AreaId> = order.iter().map(|((area, _), _)| *area).collect();
+    let mut surveys = std::mem::take(&mut world.resource_mut::<MapPictures>().surveys);
+    surveys.retain(|area, _| areas.contains(area));
+    for area in areas {
+        let survey = surveys
+            .entry(area)
+            .or_insert_with(|| AreaSurvey::Planning(Planning::begin(world, content, area)));
+        match survey {
+            AreaSurvey::Planning(planning) => {
+                if let Some(plans) = planning.advance(world, content) {
+                    let content = content.clone();
+                    let detail = detail_of(&content, area);
+                    *survey = AreaSurvey::Making(AsyncComputeTaskPool::get().spawn(async move {
+                        let loaded = area::loaded(&content, area).expect("an area the maps show");
+                        Survey::new(&content, loaded, detail, &plans)
+                    }));
+                }
+            }
+            AreaSurvey::Making(task) => {
+                if let Some(made) = check_ready(task) {
+                    *survey = AreaSurvey::Made(Arc::new(made));
+                }
+            }
+            AreaSurvey::Made(_) => {}
+        }
+    }
+    world.resource_mut::<MapPictures>().surveys = surveys;
 }
 
 /// Lets go of every picture and what is on its way.
@@ -427,10 +460,10 @@ struct Mipmapped {
 /// How long a picture takes to fade in over what was there before.
 const FADE_SECS: f64 = 0.25;
 
-/// Reads the pictures the baked maps hold of the squares asked for, as many at a time as there
-/// are threads to spare.
-fn start_reading(world: &mut World, content: &Content, order: &[(Place, Wanted)]) {
-    let threads = IoTaskPool::get().thread_num().max(1);
+/// Draws the squares asked for, or reads them where they were drawn before, as many at a time as
+/// there are threads to spare, each once its area's survey is made.
+fn start_reading(world: &mut World, order: &[(Place, Wanted)]) {
+    let threads = AsyncComputeTaskPool::get().thread_num().max(1);
     let mut map = world.resource_mut::<MapPictures>();
     for (place, _) in order {
         if map.reading.len() >= threads {
@@ -442,20 +475,20 @@ fn start_reading(world: &mut World, content: &Content, order: &[(Place, Wanted)]
         {
             continue;
         }
-        let picture = content
-            .table::<AreaDef>()
-            .get(place.0)
-            .and_then(|area| area.map.squares.get(&place.1))
-            .map(|square| square.picture.clone());
+        let Some(AreaSurvey::Made(survey)) = map.surveys.get(&place.0) else {
+            continue;
+        };
+        let (survey, tile) = (survey.clone(), place.1);
         map.reading.insert(
             *place,
-            IoTaskPool::get().spawn(async move { read(picture?).map(mipmapped) }),
+            AsyncComputeTaskPool::get()
+                .spawn(async move { drawn::picture(&survey, tile).map(mipmapped) }),
         );
     }
 }
 
-/// Takes the pictures read, made ready for the renderer; a square with no picture that reads is
-/// noted so it isn't looked for again.
+/// Takes the pictures come, made ready for the renderer; a square that doesn't draw is noted so it
+/// isn't drawn again.
 fn finish_reading(world: &mut World, now: f64) {
     let mut made = Vec::new();
     {
@@ -487,15 +520,6 @@ fn finish_reading(world: &mut World, now: f64) {
                 .remove_image(&old.image);
         }
     }
-}
-
-/// The pixels of `picture`, none where it doesn't read as a picture of a square.
-fn read(picture: MapPictureFile) -> Option<Pixels> {
-    let pixels = picture.bytes().ok().and_then(|bytes| baked::decode(&bytes));
-    if pixels.is_none() {
-        warn!("Couldn't read the map picture {picture:?}");
-    }
-    pixels
 }
 
 /// `pixels` with every smaller copy down to a pixel, premultiplied as egui blends them.

@@ -93,6 +93,24 @@ pub fn slider(ui: &mut Ui, value: &mut f32, range: RangeInclusive<f32>) -> Respo
     stepped_slider(ui, value, range, step)
 }
 
+/// A slider over `range` that moves along it by doublings rather than by steps of one size, for a
+/// value whose sensible settings span orders of magnitude.
+pub fn doubling_slider(ui: &mut Ui, value: &mut f32, range: RangeInclusive<f32>) -> Response {
+    let low = range.start().max(f32::MIN_POSITIVE).log2();
+    let high = range.end().max(f32::MIN_POSITIVE).log2();
+    let mut along = value.max(f32::MIN_POSITIVE).log2();
+    let response = stepped_slider(
+        ui,
+        &mut along,
+        low..=high,
+        (high - low).max(f32::EPSILON) / 100.0,
+    );
+    if response.changed() {
+        *value = along.exp2();
+    }
+    response
+}
+
 /// A slider over whole numbers, which the arrow keys move by one.
 pub fn count_slider(ui: &mut Ui, count: &mut u32, range: RangeInclusive<u32>) -> Response {
     let mut value = *count as f32;

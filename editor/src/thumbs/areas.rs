@@ -43,9 +43,24 @@ pub struct AreaArt {
 }
 
 impl AreaArt {
-    /// Draws the area where `canvas` puts it, clipped to the painter.
+    /// Draws the area where `canvas` puts it, the part the canvas shows alone, so however far the
+    /// area reaches past the screen the picture is laid in screen-sized numbers.
     pub fn draw(&self, painter: &egui::Painter, canvas: Viewport<Meters>, tint: Color32) {
-        painter.image(self.texture, canvas.rect(self.bounds), super::FULL_UV, tint);
+        let Some(shown) = self
+            .bounds
+            .intersection(&canvas.visible())
+            .filter(|shown| !shown.is_empty())
+        else {
+            return;
+        };
+        let along = |at: Pos<Meters>| {
+            egui::pos2(
+                ((at.x - self.bounds.min_x()) / self.bounds.width()) as f32,
+                ((at.y - self.bounds.min_y()) / self.bounds.height()) as f32,
+            )
+        };
+        let uv = egui::Rect::from_min_max(along(shown.min()), along(shown.max()));
+        painter.image(self.texture, canvas.rect(shown), uv, tint);
     }
 }
 
@@ -55,6 +70,8 @@ pub struct AreaThumbnails {
     ready: HashMap<String, Ready>,
     queue: VecDeque<String>,
     drawing: Option<Drawing>,
+    /// Each area's stamp, with the revision of the files it was worked out from.
+    stamps: HashMap<String, (u64, String)>,
 }
 
 struct Ready {
@@ -102,15 +119,26 @@ impl AreaThumbnails {
     }
 }
 
-/// What the files of the area bundle at `area` hash to, all together: the name of the render
-/// those files make.
-pub fn stamp(files: &ProjectFiles, area: &str) -> String {
-    let hashes: String = files
-        .files_of(area)
-        .iter()
-        .filter_map(|file| files.stamp_of(file).map(|stamp| stamp.to_string()))
-        .collect();
-    crate::project::files::hash(hashes.as_bytes())
+impl AreaThumbnails {
+    /// What the files of the area bundle at `area` hash to, all together: the name of the render
+    /// those files make. Worked out again only once the files changed.
+    pub fn stamp(&mut self, files: &ProjectFiles, area: &str) -> String {
+        let revision = files.revision();
+        if let Some((at, stamp)) = self.stamps.get(area)
+            && *at == revision
+        {
+            return stamp.clone();
+        }
+        let hashes: String = files
+            .files_of(area)
+            .iter()
+            .filter_map(|file| files.stamp_of(file).map(|stamp| stamp.to_string()))
+            .collect();
+        let stamp = crate::project::files::hash(hashes.as_bytes());
+        self.stamps
+            .insert(area.to_owned(), (revision, stamp.clone()));
+        stamp
+    }
 }
 
 /// Draws the area at `path` into `rect`, `center` in its middle at `px_per_meter`, once it is
@@ -126,7 +154,7 @@ pub(crate) fn draw_area(
     let Some(project) = editor.project.as_ref() else {
         return false;
     };
-    let stamp = stamp(&project.files, path);
+    let stamp = editor.views.areas.stamp(&project.files, path);
     let Some(art) = editor.views.areas.art(path, &stamp) else {
         painter.ctx().request_repaint();
         return false;
@@ -266,7 +294,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
         else {
             continue;
         };
-        let stamp = stamp(files, &key);
+        let stamp = thumbnails.stamp(files, &key);
         let bounds = area.size.bounds();
         let (width, height) = (area.size.width.max(1.0), area.size.height.max(1.0));
         let size = if width >= height {

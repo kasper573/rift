@@ -113,6 +113,10 @@ fn snapshot(world: &mut World, ctx: &ui::egui::Context) -> EditorSnapshot {
         .is_ok_and(|options| options.visible);
     let latest = world.resource::<DrawnPasses>().latest().cloned();
     let editor = world.resource::<Editor>();
+    let unsaved = editor
+        .project
+        .as_ref()
+        .map_or(0, |project| project.unsaved().len());
     let (undoable, redoable) = editor.project.as_ref().map_or((0, 0), |project| {
         let applied = project.history.applied();
         (applied, project.history.steps().len() - applied)
@@ -192,6 +196,8 @@ fn snapshot(world: &mut World, ctx: &ui::egui::Context) -> EditorSnapshot {
         selected,
         undoable,
         redoable,
+        unsaved,
+        gpu_memory: probe::gpu_memory(world),
     }
 }
 

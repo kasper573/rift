@@ -94,54 +94,53 @@ pub(super) fn overlay_contours(
     frame: &AreaFrame,
 ) {
     let canvas = &frame.canvas;
-    let contours = editor
-        .views
-        .area
-        .view_mut(view_key)
-        .contours
-        .of(&frame.picture.area);
+    let shown = editor.views.area.view_mut(view_key).contours.shown(canvas);
     let deep = Color32::from_rgba_unmultiplied(120, 190, 255, 170);
-    for contour in &contours.depths {
-        for [from, to] in &contour.segments {
-            if !canvas.sees(Rect::from_points([*from, *to])) {
-                continue;
+    for contours in &shown {
+        for contour in &contours.depths {
+            draw_contour(painter, canvas, contour, deep);
+            if let Some([from, _]) = contour.segments.first() {
+                frame.labels.chip(
+                    canvas.to_screen(*from),
+                    format!("{} m deep", contour.level.0),
+                    deep,
+                );
             }
-            painter.line_segment(
-                [canvas.to_screen(*from), canvas.to_screen(*to)],
-                EStroke::new(1.0, deep),
-            );
         }
-        if let Some([from, _]) = contour.segments.first() {
-            frame.labels.chip(
-                canvas.to_screen(*from),
-                format!("{} m deep", contour.level.0),
-                deep,
-            );
+        for contour in &contours.heights {
+            let color = if contour.major {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 150)
+            } else {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 70)
+            };
+            draw_contour(painter, canvas, contour, color);
+            if contour.major
+                && let Some([from, _]) = contour.segments.first()
+            {
+                frame.labels.chip(
+                    canvas.to_screen(*from),
+                    format!("{:+} m", contour.level.0),
+                    Color32::from_gray(200),
+                );
+            }
         }
     }
-    for contour in &contours.heights {
-        let major = (contour.level.0 / 5.0).fract().abs() < 0.01;
-        let color = if major {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 150)
-        } else {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 70)
-        };
-        for [from, to] in &contour.segments {
-            if !canvas.sees(Rect::from_points([*from, *to])) {
-                continue;
-            }
-            painter.line_segment(
-                [canvas.to_screen(*from), canvas.to_screen(*to)],
-                EStroke::new(1.0, color),
-            );
+}
+
+fn draw_contour(
+    painter: &egui::Painter,
+    canvas: &super::camera::AreaCanvas,
+    contour: &super::contours::Contour,
+    color: Color32,
+) {
+    for [from, to] in &contour.segments {
+        if !canvas.sees(Rect::from_points([*from, *to])) {
+            continue;
         }
-        if major && let Some([from, _]) = contour.segments.first() {
-            frame.labels.chip(
-                canvas.to_screen(*from),
-                format!("{:+} m", contour.level.0),
-                Color32::from_gray(200),
-            );
-        }
+        painter.line_segment(
+            [canvas.to_screen(*from), canvas.to_screen(*to)],
+            EStroke::new(1.0, color),
+        );
     }
 }
 

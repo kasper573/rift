@@ -27,7 +27,7 @@ use crate::core::content::{
     Content, ContentFile, ContentId, FolderReader, ModuleRule, ModuleSet, Nearby, RowCheck,
     Unreadable,
 };
-use crate::core::math::{Offset, Pos, Rect, Rng};
+use crate::core::math::{Offset, Pos, Rng};
 use crate::core::script::{EventKind, GlobalPlayerId, PlayerHost, Vocabulary};
 use crate::core::text::LineText;
 use crate::core::time::{self, DayClock, DayTold, TimeCourse, UnixMillis, WallClock, WeatherClock};
@@ -719,12 +719,10 @@ fn spawn_position(
     match policy {
         SpawnPolicy::Map if spawn.area == zone => spawn.at,
         SpawnPolicy::Map => fallback(),
-        SpawnPolicy::Dist => {
-            let within = Rect::from_size(area.size);
-            area.mesh()
-                .random_point_within(&mut world.resource_mut::<Rng>(), within, |_| true)
-                .unwrap_or_else(fallback)
-        }
+        SpawnPolicy::Dist => area
+            .mesh()
+            .random_point(&mut world.resource_mut::<Rng>(), |_| true)
+            .unwrap_or_else(fallback),
     }
 }
 

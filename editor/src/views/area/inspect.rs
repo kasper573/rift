@@ -118,7 +118,7 @@ fn tool(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super::Area
 fn brush_fields(ui: &mut Ui, brush: &mut Brush) {
     form::kv(ui, "radius", |ui| {
         let mut radius = brush.radius.0 as f32;
-        if controls::slider(
+        if controls::doubling_slider(
             ui,
             &mut radius,
             SMALLEST_RADIUS.0 as f32..=LARGEST_RADIUS.0 as f32,
@@ -233,7 +233,7 @@ fn paint_card(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super
         let view = editor.views.area.view_mut(view_key);
         form::kv(ui, "radius", |ui| {
             let mut radius = view.brush.radius.0 as f32;
-            if controls::slider(
+            if controls::doubling_slider(
                 ui,
                 &mut radius,
                 SMALLEST_RADIUS.0 as f32..=LARGEST_RADIUS.0 as f32,

@@ -4,6 +4,7 @@ pub mod babble;
 pub mod card;
 pub mod chunk;
 pub mod content;
+pub mod derived;
 pub mod geometry;
 pub mod ground;
 pub mod gui;

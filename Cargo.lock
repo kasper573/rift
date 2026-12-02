@@ -2736,6 +2736,7 @@ dependencies = [
  "clap",
  "editor",
  "engine",
+ "futures-util",
  "image",
  "rayon",
  "schemars 1.2.3",

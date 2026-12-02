@@ -7,8 +7,8 @@ use super::files::{CONFIG_FILE, valid_name};
 use super::gltf::GltfInfo;
 use super::id::{ContentScope, with_content};
 use super::load::{
-    ContentFolder, FileKey, FileWriter, named_files, named_media, names_missing_files, parse_json,
-    reference_errors, shape_error,
+    ContentFolder, FileKey, FileVersion, FileWriter, named_files, named_media, names_missing_files,
+    parse_json, reference_errors, shape_error,
 };
 use super::locate::JsonIndex;
 use super::report::{ContentProblem, ErrorPlace, LoadError};
@@ -101,6 +101,11 @@ impl StoredPart {
     /// The part's path from the game folder.
     pub fn path(&self) -> &str {
         &self.path
+    }
+
+    /// What tells this version of the part from every other, as its folder tells it.
+    pub fn version(&self) -> Option<FileVersion> {
+        self.folder.version(&self.path)
     }
 }
 

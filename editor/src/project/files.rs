@@ -9,7 +9,8 @@ use std::time::SystemTime;
 
 use engine::core::content::files;
 use engine::core::content::{
-    ContentFolder, FileHash, FileHashes, FolderEntry, SETTINGS_FILE, entries_in, table_of,
+    ContentFolder, FileHash, FileHashes, FileVersion, FolderEntry, SETTINGS_FILE, entries_in,
+    table_of,
 };
 use engine::systems::registry;
 use imbl::ordmap::DiffItem;
@@ -93,6 +94,15 @@ pub struct DiskFile {
 }
 
 impl DiskFile {
+    /// The file's version, as [`FileVersion::on_disk`] tells it.
+    fn version(&self) -> FileVersion {
+        let changed = self
+            .modified
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_nanos());
+        FileVersion(format!("{}@{changed}", self.len))
+    }
+
     fn of(metadata: &std::fs::Metadata) -> DiskFile {
         DiskFile {
             len: metadata.len(),
@@ -594,6 +604,14 @@ impl ContentFolder for ProjectFiles {
             .filter(|vouched| vouched.paths_revision == self.paths_revision)?;
         let (stamp, hash) = vouched.files.get(file)?;
         (self.stamp_of(file) == Some(*stamp)).then(|| hash.clone())
+    }
+
+    fn version(&self, file: &str) -> Option<FileVersion> {
+        match self.entries.get(file)? {
+            Entry::Edited(edited) => Some(FileVersion(edited.hash().to_owned())),
+            Entry::Folder => None,
+            Entry::OnDisk { file: on_disk, .. } => Some(on_disk.version()),
+        }
     }
 }
 

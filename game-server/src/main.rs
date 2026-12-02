@@ -67,6 +67,8 @@ fn main() {
     let launch = LaunchSettings::of_this_binary();
     let mut config: ServerConfig = launch.get(SERVER_ENV_PREFIX);
     config.content_dir = launch.path(&config.content_dir);
+    config.derived_dir = launch.path(&config.derived_dir);
+    engine::core::derived::install(config.derived_dir.clone(), config.derived_most);
     let stop = Stop::watch(config.exit_on_stdin_eof);
     let http_bind = SocketAddr::new(config.bind, config.port);
     let udp_bind = SocketAddr::new(config.bind, config.udp_port);

@@ -961,6 +961,7 @@ fn spawn_client(
         probe: None,
         releases_url: None,
         updated_from: None,
+        derived_most: launch::LOCAL_DERIVED_MOST,
     };
     let mut command = Command::new(binaries.join(CLIENT));
     command.envs(launch::env_of(CLIENT_ENV_PREFIX, &config));

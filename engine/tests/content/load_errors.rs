@@ -1,4 +1,4 @@
-use engine::core::content::{ErrorPlace, Fixture, LoadReport, SETTINGS_FILE};
+use engine::core::content::{Content, ErrorPlace, Fixture, LoadReport, SETTINGS_FILE};
 use engine::core::ground::{GroundSize, PaintMap, TileKey};
 use engine::systems::actor::model::MAX_CHARACTER_TRIANGLES;
 use engine::systems::area::prop::MAX_PROP_TRIANGLES;
@@ -214,19 +214,24 @@ fn an_areas_terrain_parts_are_held_to_its_size_and_depth() {
         );
     }
 
-    // A ground wider than a tile keeps the coarser levels over its tiles, each saying what the
-    // tiles under it say.
+    // A ground wider than a tile needs no files for its coarser levels: they read what the tiles
+    // under them say, finer winning over a coarse file that says otherwise.
     let size = GroundSize {
         width: 300,
         height: 20,
     };
     let striped = PaintMap::from_fn(size, |column, _| (column / 100 % 2) as u8);
-    let other = PaintMap::from_fn(size, |column, _| (column / 50 % 3) as u8);
     let above = TileKey {
         level: 1,
         column: 0,
         row: 0,
     };
+    let mut other = PaintMap::plain(size);
+    for column in 0..150 {
+        for row in 0..10 {
+            other.put_on(above.level, column, row, 0);
+        }
+    }
     let finest = |game: Game, paint: &PaintMap| {
         paint
             .sources()
@@ -243,34 +248,30 @@ fn an_areas_terrain_parts_are_held_to_its_size_and_depth() {
             })
     };
     let ridge = || game().area("ridge", &Map::open(300, 20), json!([]));
-    let without = finest(ridge(), &striped)
-        .try_load()
-        .err()
-        .expect("refused without the level above");
-    assert!(
-        rules_in(&without, "ridge.area/paint/0_0_0.png")
-            .iter()
-            .any(|(rule, _)| *rule == "no tile above"),
-        "{without}"
-    );
-    let unlike = finest(ridge(), &striped)
+    let paint_of = |content: &Content| {
+        let ridge = content
+            .by_path::<AreaDef>(&path("area", "ridge"))
+            .expect("the area loads");
+        area::load(content, ridge).paint.value_at(1, 60, 5)
+    };
+    let alone = finest(ridge(), &striped).load();
+    assert_eq!(paint_of(&alone), 1, "the finest tiles alone");
+    let under_other = finest(ridge(), &striped)
         .part(
             "area",
             "ridge",
             &format!("paint/{}.png", above.name()),
-            other.encode_tile(above).expect("the level above").to_vec(),
+            other
+                .encode_tile(above)
+                .expect("a tile of the paint")
+                .to_vec(),
         )
-        .try_load()
-        .err()
-        .expect("refused under a level above that says otherwise");
-    assert!(
-        rules_in(&unlike, "ridge.area/paint/0_0_0.png")
-            .iter()
-            .any(|(rule, _)| *rule == "unlike the tile above"),
-        "{unlike}"
+        .load();
+    assert_eq!(
+        paint_of(&under_other),
+        1,
+        "under a coarse file that says otherwise"
     );
-    let content = ridge().tiles("ridge", area::PAINT, &striped).load();
-    assert!(content.by_path::<AreaDef>(&path("area", "ridge")).is_some());
 }
 
 /// A 32-bit value a pixel PNG of `width` × `height` pixels, as a tile of heights is kept: 16-bit

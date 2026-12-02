@@ -7,6 +7,7 @@ use std::time::Duration;
 use bevy::prelude::*;
 
 use crate::core::content::store::ContentStore;
+use crate::core::units::Bytes;
 use crate::core::update::OtherBuildAnswer;
 
 #[derive(Resource)]
@@ -225,6 +226,12 @@ impl Profile {
     pub fn content_store(&self) -> ContentStore {
         ContentStore::new(self.0.join(CACHE))
     }
+
+    /// Keeps what this program works out from the game's content in the profile, holding no more
+    /// than `most`.
+    pub fn install_derived(&self, most: Bytes) {
+        crate::core::derived::install(self.0.join(DERIVED), most);
+    }
 }
 
 /// Raised once whoever started the process closes its stdin, so a child that outlives a crashed
@@ -263,6 +270,7 @@ pub fn exit_when_stdin_closes(app: &mut App) {
 
 const SETTINGS: &str = "settings.json";
 const CACHE: &str = "cache";
+const DERIVED: &str = "derived";
 
 fn refused(response: &mut ureq::http::Response<ureq::Body>) -> Result<(), FetchFailure> {
     if response.status().is_success() {

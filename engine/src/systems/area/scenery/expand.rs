@@ -125,12 +125,15 @@ impl IntoIterator for ChunkSpan {
     }
 }
 
-/// Which of an area's prop sources reach each chunk of its ground, filed once from where each
-/// stands or strews, so that working a chunk out looks at the sources that may stand anything in
-/// it alone, rather than at every source of the area.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Which of an area's prop sources reach each chunk of its ground, so that working a chunk out
+/// looks at the sources that may stand anything in it alone, rather than at every source of the
+/// area: each placed prop filed under the chunk it stands in, and each scatter by the region it
+/// strews over, however many chunks that spans.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct SourcesByChunk {
-    reaching: HashMap<SceneryChunk, Vec<u32>>,
+    ground: Rect<Meters>,
+    placed: HashMap<SceneryChunk, Vec<u32>>,
+    strewn: Vec<(Rect<Meters>, u32)>,
 }
 
 impl SourcesByChunk {
@@ -139,21 +142,19 @@ impl SourcesByChunk {
         ground: Rect<Meters>,
     ) -> SourcesByChunk {
         let mut filed = SourcesByChunk {
-            reaching: HashMap::new(),
+            ground,
+            placed: HashMap::new(),
+            strewn: Vec::new(),
         };
         for (source, module) in modules.into_iter().enumerate() {
             let source = source as u32;
             match module {
                 AreaModule::Prop(prop) => {
                     if let Some(chunk) = SceneryChunk::at(ground, prop.at) {
-                        filed.file(chunk, source);
+                        filed.placed.entry(chunk).or_default().push(source);
                     }
                 }
-                AreaModule::Scatter(scatter) => {
-                    for chunk in SceneryChunk::within(ground, scatter.region) {
-                        filed.file(chunk, source);
-                    }
-                }
+                AreaModule::Scatter(scatter) => filed.strewn.push((scatter.region, source)),
                 _ => {}
             }
         }
@@ -172,8 +173,8 @@ impl SourcesByChunk {
     ) -> Vec<(u32, PropPlacement)> {
         let sources = self
             .reaching(chunk)
-            .iter()
-            .map(|&source| (source, &modules[source as usize]));
+            .into_iter()
+            .map(|source| (source, &modules[source as usize]));
         props_from(sources, clearing, ground, chunk)
     }
 
@@ -188,10 +189,7 @@ impl SourcesByChunk {
         ground: Rect<Meters>,
         span: &ChunkSpan,
     ) -> Vec<(u32, SceneryChunk, PropPlacement)> {
-        let mut sources: Vec<u32> = span
-            .iter()
-            .flat_map(|chunk| self.reaching(chunk).iter().copied())
-            .collect();
+        let mut sources: Vec<u32> = span.iter().flat_map(|chunk| self.reaching(chunk)).collect();
         sources.sort_unstable();
         sources.dedup();
         let mut props = Vec::new();
@@ -216,12 +214,23 @@ impl SourcesByChunk {
         props
     }
 
-    fn reaching(&self, chunk: SceneryChunk) -> &[u32] {
-        self.reaching.get(&chunk).map_or(&[], Vec::as_slice)
-    }
-
-    fn file(&mut self, chunk: SceneryChunk, source: u32) {
-        self.reaching.entry(chunk).or_default().push(source);
+    /// The sources that may stand anything in `chunk`, in their order among the modules.
+    fn reaching(&self, chunk: SceneryChunk) -> Vec<u32> {
+        let mut sources: Vec<u32> = self
+            .placed
+            .get(&chunk)
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .copied()
+            .chain(
+                self.strewn
+                    .iter()
+                    .filter(|(region, _)| SceneryChunk::within(self.ground, *region).holds(chunk))
+                    .map(|(_, source)| *source),
+            )
+            .collect();
+        sources.sort_unstable();
+        sources
     }
 }
 

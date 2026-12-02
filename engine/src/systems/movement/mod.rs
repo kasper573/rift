@@ -319,11 +319,50 @@ pub fn moving(world: &World, entity: Entity) -> bool {
     world.get::<MoveTarget>(entity).is_some()
 }
 
+/// How far any walk may go, as the game sets it: the bounds every walk keeps to, whoever sets out
+/// on it, and so every search for a way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WalkLimits {
+    pub destination_radius: Meters,
+    pub distance_cap: Meters,
+}
+
+impl WalkLimits {
+    pub fn of(content: &Content) -> WalkLimits {
+        let settings = content.built::<GameSettings>();
+        WalkLimits {
+            destination_radius: settings.walk_destination_radius,
+            distance_cap: settings.walk_distance_cap,
+        }
+    }
+
+    /// Whether a walk from `at` may be headed for `goal`.
+    pub fn may_head(self, at: Pos<Meters>, goal: Pos<Meters>) -> bool {
+        at.distance(goal) <= self.destination_radius
+    }
+
+    /// The way from `at` along `corners`, back to front, when it is no longer than a walk may be.
+    fn kept(self, at: Pos<Meters>, corners: Vec<Pos<Meters>>) -> Option<Vec<Pos<Meters>>> {
+        let mut from = at;
+        let mut length = 0.0;
+        for &corner in corners.iter().rev() {
+            length += from.distance(corner).0;
+            from = corner;
+        }
+        (length <= self.distance_cap.0).then_some(corners)
+    }
+}
+
 /// Sends the actor walking to `pos`, exactly there, and takes the spot. A walk already headed there
 /// carries on untouched, and one heading elsewhere turns toward it from where it is. An actor
-/// barred from moving sets out on no walk.
+/// barred from moving sets out on no walk, and none sets out for a goal farther than a walk may be
+/// headed.
 pub fn goto(world: &mut World, entity: Entity, pos: Pos<Meters>) {
     if traits::barring(world, entity, Attempt::Move).is_some() {
+        return;
+    }
+    let limits = WalkLimits::of(world.resource::<Content>());
+    if position(world, entity).is_some_and(|at| !limits.may_head(at, pos)) {
         return;
     }
     if world
@@ -633,27 +672,32 @@ fn walk(
 fn plan(world: &World, entity: Entity, goal: Pos<Meters>) -> Option<Vec<Pos<Meters>>> {
     let at = position(world, entity)?;
     let mesh = mesh_in(world, entity)?;
-    plan_on(&mesh, at, world.get::<Path>(entity), goal)
+    let limits = WalkLimits::of(world.resource::<Content>());
+    plan_on(&mesh, limits, at, world.get::<Path>(entity), goal)
 }
 
-/// The corners, back to front, of a walk to `goal` by an actor at `at` walking `path`. A goal the
-/// walk already passes keeps the walk as it is up to there; any other is routed afresh from where the
-/// actor stands.
+/// The corners, back to front, of a walk to `goal` by an actor at `at` walking `path`, within the
+/// `limits`. A goal the walk already passes keeps the walk as it is up to there; any other is routed
+/// afresh from where the actor stands.
 fn plan_on(
     mesh: &NavMesh,
+    limits: WalkLimits,
     at: Pos<Meters>,
     path: Option<&Path>,
     goal: Pos<Meters>,
 ) -> Option<Vec<Pos<Meters>>> {
+    if !limits.may_head(at, goal) {
+        return None;
+    }
     if let Some(kept) = path.and_then(|path| path.through(at, goal)) {
         return Some(kept);
     }
     if let Some(led_on) = path.and_then(|path| path.amended(mesh, at, goal)) {
-        return Some(led_on);
+        return limits.kept(at, led_on);
     }
     let mut corners = mesh.route(at, goal)?;
     corners.reverse();
-    Some(corners)
+    limits.kept(at, corners)
 }
 
 fn distance_to_segment(a: Pos<Meters>, b: Pos<Meters>, point: Pos<Meters>) -> Meters {

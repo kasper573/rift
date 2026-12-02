@@ -640,8 +640,19 @@ pub(super) fn clear(world: &mut World, streaming: &mut Streaming, plan: &Plan, r
     }
     let ground = streaming.area.size.bounds();
     let keep = plan.seen.reach.0 * KEEP_SHARE;
-    let kept = |lot: Lot| {
-        matches!(lot, Lot::Far(..)) || distance_to(lot.bounds(ground), plan.seen.at()) <= keep
+    let far_wanted: HashSet<(u32, u32)> = streaming
+        .instances
+        .wanted
+        .iter()
+        .flat_map(|wanted| &wanted.lots)
+        .filter_map(|lot| match lot {
+            Lot::Far(tile, _) => Some((tile.column, tile.row)),
+            _ => None,
+        })
+        .collect();
+    let kept = |lot: Lot| match lot {
+        Lot::Far(tile, _) => far_wanted.contains(&(tile.column, tile.row)),
+        _ => distance_to(lot.bounds(ground), plan.seen.at()) <= keep,
     };
     let instances = &mut streaming.instances;
     instances.expanding.retain(|_, (lot, _)| kept(*lot));
@@ -706,17 +717,28 @@ const EXPANDING_AT_ONCE: usize = 64;
 /// copies of every chunk within as far as the view shows any piece's, worked out for the detail
 /// the nearest eye shows the chunk at, or the finest that thins nothing nearer than that, and
 /// after them the far field: every tile of the ground not wholly within the reach and not wholly
-/// past the horizon, worked out for the detail the nearest eye shows it at.
+/// past the horizon, worked out for the detail the nearest eye shows it at. With no horizon set,
+/// the far field reaches as far as the lens still draws the largest prop the area stands.
 fn wanted_lots(streaming: &Streaming, seen: &Seen, ground: Rect<Meters>) -> Vec<Lot> {
     let at = seen.at();
     let reach = seen.reach.0;
     let lens = seen.lens();
     let copies = &streaming.instances.copies;
+    let largest = streaming
+        .instances
+        .sizes
+        .values()
+        .map(|size| size.extent)
+        .max_by(|a, b| a.0.total_cmp(&b.0));
+    let horizon = seen
+        .horizon
+        .or_else(|| largest.map(|extent| lens.shown_within(extent)))
+        .unwrap_or(seen.reach);
     let reaches = Reaches::of(
         copies,
         Sight {
             reach: seen.reach,
-            horizon: seen.horizon,
+            horizon: Some(horizon),
             ..seen.sight
         },
         seen.sight.reach.0 - (OFF_MIDDLE + 2.0 * AHEAD),

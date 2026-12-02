@@ -20,6 +20,7 @@ use engine::core::units::Bytes;
 use engine::systems::area::Place;
 use engine::systems::staging::Staging;
 
+use super::gates::{self, Bound, Gate, GateResult, Unit};
 use super::places::{arrived, away_from, settled_in_world, staged};
 use super::playtest::Playtest;
 use crate::server::Freeing;
@@ -49,8 +50,9 @@ const GPU_SLACK: Slack = Slack {
     least: Bytes(256 * 1024),
 };
 
-/// Fails naming what grew.
-pub fn run(game: &Path, content: &Content, journey: &[Place]) -> Result<(), String> {
+/// What the processes held at their busiest and how much each grew, against their gates; an
+/// error where the run could not be played through or the memory never settled.
+pub fn run(game: &Path, content: &Content, journey: &[Place]) -> Result<Vec<GateResult>, String> {
     let profile = tempfile::tempdir().expect("a folder for the client's profile");
     let mut me = Playtest::start(
         game,
@@ -61,31 +63,34 @@ pub fn run(game: &Path, content: &Content, journey: &[Place]) -> Result<(), Stri
         Freeing::AtOnce,
     )?;
     let home = settled_in_world(&mut me);
-    let mut broken = Vec::new();
+    let mut gated = Vec::new();
+    let mut held = Vec::new();
     match away_from(content, home) {
-        Some(away) => broken.extend(crossings(&mut me, content, home, away)?),
+        Some(away) => gated.extend(crossings(&mut me, content, home, away, &mut held)?),
         None => println!("[memory-bench] no crossings: no warp out of the spawn area"),
     }
-    broken.extend(journeyed(&mut me, journey));
-    if !broken.is_empty() {
-        return Err(format!(
-            "[memory-bench] memory grows:\n{}",
-            broken.join("\n")
-        ));
-    }
-    println!("[memory-bench] RESULT ok");
-    Ok(())
+    gated.extend(journeyed(&mut me, journey, &mut held));
+    let peak = |of: fn(&Reading) -> Bytes| {
+        held.iter()
+            .map(of)
+            .max_by_key(|bytes| bytes.0)
+            .unwrap_or_default()
+            .megabytes()
+    };
+    gated.push(gates::SERVER_MEMORY.judge(peak(|reading| reading.server)));
+    Ok(gated)
 }
 
-/// What grew as the player crossed back and forth between `home` and `away`, then stood still;
-/// an error where the memory never settled.
+/// How much the memory grew as the player crossed back and forth between `home` and `away`, then
+/// stood still, every reading kept in `held`; an error where the memory never settled.
 fn crossings(
     me: &mut Playtest,
     content: &Content,
     home: Place,
     away: Place,
-) -> Result<Vec<String>, String> {
-    let mut broken = Vec::new();
+    held: &mut Vec<Reading>,
+) -> Result<Vec<GateResult>, String> {
+    let mut grew = Vec::new();
     let mut warm = settle(me);
     let mut warm_ups = 0;
     let mut quiet = 0;
@@ -129,6 +134,8 @@ fn crossings(
         me.linger(STILL);
         (before, read(me))
     };
+    held.extend(visits.iter().map(|(_, reading)| *reading));
+    held.extend([still.0, still.1]);
     for place in [home, away] {
         let held: Vec<Reading> = visits
             .iter()
@@ -138,19 +145,19 @@ fn crossings(
         let (first, last) = (held[0], held[held.len() - 1]);
         let name = &place.area.get(content).name;
         report(&format!("{name}, visit by visit"), &held);
-        broken.extend(grown(
+        grew.push(grown(
             &format!("{name}: client"),
             first.client,
             last.client,
             PROCESS_SLACK,
         ));
-        broken.extend(grown(
+        grew.push(grown(
             &format!("{name}: server"),
             first.server,
             last.server,
             PROCESS_SLACK,
         ));
-        broken.extend(grown(
+        grew.push(grown(
             &format!("{name}: gpu"),
             first.gpu,
             last.gpu,
@@ -161,24 +168,25 @@ fn crossings(
         &format!("standing still for {STILL:?}"),
         &[still.0, still.1],
     );
-    broken.extend(grown(
+    grew.push(grown(
         "standing still: client",
         still.0.client,
         still.1.client,
         PROCESS_SLACK,
     ));
-    broken.extend(grown(
+    grew.push(grown(
         "standing still: server",
         still.0.server,
         still.1.server,
         PROCESS_SLACK,
     ));
-    Ok(broken)
+    Ok(grew)
 }
 
-/// What grew over the second half of a journey through `journey`, each place new to the player.
-fn journeyed(me: &mut Playtest, journey: &[Place]) -> Vec<String> {
-    let mut broken = Vec::new();
+/// How much the memory grew over the second half of a journey through `journey`, each place new to
+/// the player, every reading kept in `held`.
+fn journeyed(me: &mut Playtest, journey: &[Place], held: &mut Vec<Reading>) -> Vec<GateResult> {
+    let mut grew = Vec::new();
     if journey.len() >= 2 {
         let readings: Vec<Reading> = journey
             .iter()
@@ -191,6 +199,7 @@ fn journeyed(me: &mut Playtest, journey: &[Place]) -> Vec<String> {
             &format!("a journey through {} places, place by place", journey.len()),
             &readings,
         );
+        held.extend(&readings);
         let later = &readings[readings.len() / 2..];
         let peak = |of: fn(&Reading) -> Bytes| {
             later
@@ -200,26 +209,26 @@ fn journeyed(me: &mut Playtest, journey: &[Place]) -> Vec<String> {
                 .unwrap_or_default()
         };
         let halfway = later[0];
-        broken.extend(grown(
+        grew.push(grown(
             "journey's second half: client",
             halfway.client,
             peak(|reading| reading.client),
             PROCESS_SLACK,
         ));
-        broken.extend(grown(
+        grew.push(grown(
             "journey's second half: server",
             halfway.server,
             peak(|reading| reading.server),
             PROCESS_SLACK,
         ));
-        broken.extend(grown(
+        grew.push(grown(
             "journey's second half: gpu",
             halfway.gpu,
             peak(|reading| reading.gpu),
             GPU_SLACK,
         ));
     }
-    broken
+    grew
 }
 
 #[derive(Clone, Copy)]
@@ -250,16 +259,17 @@ fn read(me: &mut Playtest) -> Reading {
     }
 }
 
-fn grown(what: &str, first: Bytes, last: Bytes, allowed: Slack) -> Option<String> {
-    let slack = allowed.of(first);
-    (last.0 > first.0 + slack.0).then(|| {
-        format!(
-            "{what}: {:.2} MB, from {:.2} MB (at most {:.2} MB more)",
-            last.megabytes(),
-            first.megabytes(),
-            slack.megabytes()
-        )
-    })
+/// How much a process grew from `first` to `last`, against the growth `allowed` of it.
+fn grown(what: &str, first: Bytes, last: Bytes, allowed: Slack) -> GateResult {
+    Gate {
+        name: "",
+        unit: Unit::Megabytes,
+        bound: Bound::AtMost(allowed.of(first).megabytes()),
+    }
+    .judge_named(
+        format!("memory growth: {what}"),
+        last.megabytes() - first.megabytes(),
+    )
 }
 
 /// How much a reading may grow by: a share of what was held, but never less than a floor.

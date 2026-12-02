@@ -11,7 +11,7 @@ import bevy_pbr::render::mesh_view_bindings::screen_space_ambient_occlusion_text
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION)
 import bevy_pbr::ssao::utils::ssao_multibounce;
 import engine::core::render::world::gpu::terrain::{
-    TerrainPatch, ground, ground_point, paint_of, patch_of, patch_point, sample_space, shore_at,
+    TerrainPatch, ground, ground_point, paint_of, patch_of, patch_point, sample_off, sample_space, shore_at,
     water_level, water_of,
 };
 import engine::core::render::world::shade::{caster_way, lighting};
@@ -141,7 +141,10 @@ fn dancing(ground_patch: TerrainPatch, at: vec3<f32>, under: f32, caster: vec3<f
     if under <= 0.0 {
         return 0.0;
     }
-    let pixel = vec2<u32>(clamp(sample_space(ground_patch, at.xz), vec2<f32>(0.0), vec2<f32>(ground_patch.last - 1u)));
+    let pixel = min(
+        sample_off(ground_patch, vec2<i32>(floor(sample_space(ground_patch, at.xz)))),
+        ground_patch.last - 1u,
+    );
     let water = min(i32(water_of(ground_patch, pixel)), i32(textureDimensions(waters).x) - 1);
     let fading = textureLoad(waters, vec2<i32>(water, 0), 0).rgb;
     let through = exp(-max(fading.r, max(fading.g, fading.b)) * under);
@@ -187,9 +190,8 @@ fn painted(ground_patch: TerrainPatch, at: vec2<f32>) -> Laid {
 // What the terrain painted at the pixel `step` from `corner` of `patch`'s level lays at `at`:
 // its colour under its picture, repeating every tile, and how it looks soaked.
 fn terrain_at(ground_patch: TerrainPatch, corner: vec2<f32>, step: vec2<f32>, at: vec2<f32>) -> Laid {
-    let last = vec2<i32>(ground_patch.last) - 1;
-    let pixel = clamp(vec2<i32>(corner + step), vec2<i32>(0), last);
-    let painted = paint_of(ground_patch, vec2<u32>(pixel));
+    let pixel = min(sample_off(ground_patch, vec2<i32>(corner + step)), ground_patch.last - 1u);
+    let painted = paint_of(ground_patch, pixel);
     let terrain = min(i32(painted), i32(textureDimensions(layers).x) - 1);
     let look = textureLoad(layers, vec2<i32>(terrain, 0), 0);
     let picture = i32(textureLoad(layers, vec2<i32>(terrain, 1), 0).r);
@@ -205,7 +207,8 @@ fn terrain_at(ground_patch: TerrainPatch, corner: vec2<f32>, step: vec2<f32>, at
 // themselves stand, nothing shows of it.
 fn canopied(ground_patch: TerrainPatch, at: vec3<f32>) -> vec4<f32> {
     let side = f32(textureDimensions(canopy).x / 2u);
-    let local = sample_space(ground_patch, at.xz) / f32(1u << ground_patch.shift) - vec2<f32>(ground_patch.slot_first);
+    let into_slot = vec2<f32>(ground_patch.first - (ground_patch.slot_first << vec2<u32>(ground_patch.shift)));
+    let local = (into_slot + sample_space(ground_patch, at.xz)) / f32(1u << ground_patch.shift);
     let texel = clamp(local / TILE_SAMPLES * side, vec2<f32>(0.5), vec2<f32>(side - 0.5));
     let away = max(distance(at, view.world_position), 1e-3);
     let pixels_per_metre = view.viewport.w * 0.5 * view.clip_from_view[1][1] / away;

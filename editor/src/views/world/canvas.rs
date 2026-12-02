@@ -313,7 +313,7 @@ fn draw_card(editor: &mut Editor, painter: &Painter, drawing: &Drawing, card: &M
     if let Some(project) = editor.project.as_ref()
         && project.content.is_some()
     {
-        let stamp = crate::thumbs::areas::stamp(&project.files, key);
+        let stamp = editor.views.areas.stamp(&project.files, key);
         match editor.views.areas.art(key, &stamp) {
             Some(art) => {
                 let canvas = Viewport {

@@ -1093,13 +1093,18 @@ fn heights_spanned(heights: &Heightfield, tile: TileKey) -> (f32, f32) {
 /// How many tiles of ground a view may want at once, so every tile its plan wants has a slot as
 /// soon as it is wanted: at every level, the tiles under the nodes of that level, which lie as
 /// far round its eyes as the plan splits a node a level above, each at most half as wide as that
-/// node, for each level of a ground of `size`.
+/// node, and never more than the level has, for each level of a ground of `size`.
 fn detail_slots(size: crate::core::ground::GroundSize) -> u32 {
     let node = f64::from(NODE_SAMPLES * 2) / f64::from(SAMPLES_PER_METER);
     let reach = node * SPLIT_WITHIN + plan::OFF_MIDDLE + plan::AHEAD + node / 2.0;
     let tile = f64::from(TILE_PIXELS) / f64::from(SAMPLES_PER_METER);
     let across = (2.0 * reach / tile).ceil() as u32 + 1;
-    across * across * (u32::from(size.top()) + 1)
+    (0..=size.top())
+        .map(|level| {
+            let (columns, rows) = size.tiles_at(level);
+            across.min(columns) * across.min(rows)
+        })
+        .sum()
 }
 
 /// The nodes of the quadtree over the ground's levels that stand for `seen` looking at ground

@@ -15,7 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use super::asset::AssetKind;
 use super::load::{
-    ContentFolder, ContentRegistry, FileHash, FileHashes, FolderEntry, MemoryFolder, entries_in,
+    ContentFolder, ContentRegistry, FileHash, FileHashes, FileVersion, FolderEntry, MemoryFolder,
+    entries_in,
 };
 use super::store::ContentStore;
 use super::table::Content;
@@ -382,6 +383,17 @@ impl ContentFolder for SyncedFolder {
 
     fn checked(&self, file: &str) -> Option<FileHash> {
         self.checked.get(file).cloned()
+    }
+
+    fn version(&self, file: &str) -> Option<FileVersion> {
+        self.checked
+            .get(file)
+            .map(|hash| FileVersion(hash.hash.clone()))
+            .or_else(|| {
+                self.rows
+                    .get(file)
+                    .map(|bytes| FileVersion::of_bytes(bytes))
+            })
     }
 }
 

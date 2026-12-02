@@ -15,7 +15,7 @@ use crate::core::content::media::GltfInfos;
 use crate::core::content::{Content, ContentScope, Fixture, with_content};
 use crate::core::ground::{TILE_SIDE, TileAt};
 use crate::core::math::{Pos, PosSchema, Rect, RectSchema, Size, SizeSchema};
-use crate::core::units::{Meters, Seconds};
+use crate::core::units::{MeterPos, Meters, Seconds};
 use crate::systems::GameSettings;
 use crate::systems::actor::ActorModel;
 use crate::systems::actor::skeleton::BuildName;
@@ -27,7 +27,7 @@ use crate::systems::input::map::{InputAction, InputBinding, InputMap, KeyModifie
 use crate::systems::interface::InterfaceIcon;
 use crate::systems::item::{ItemDef, ItemId};
 use crate::systems::mount::{self, MountDef, MountId, MountKind};
-use crate::systems::movement::Bodies;
+use crate::systems::movement::{Bodies, WalkLimits};
 use crate::systems::npc::{NpcDef, NpcId};
 use crate::systems::player::snapshot::CharacterSnapshot;
 use crate::systems::skill::{SkillDef, SkillId, Targeting};
@@ -447,19 +447,13 @@ fn answer_in_scope(
             riding,
             from,
             to,
-        } => {
-            let mesh = mesh(content, area, riding, &[from, to], held);
-            json(&mesh.is_some_and(|mesh| mesh.connects(from, to)))
-        }
+        } => json(&route(content, area, riding, from, to, held).is_some()),
         &ProbeGameQuestion::Route {
             area,
             riding,
             from,
             to,
-        } => {
-            let mesh = mesh(content, area, riding, &[from, to], held);
-            json(&mesh.and_then(|mesh| mesh.route(from, to)))
-        }
+        } => json(&route(content, area, riding, from, to, held)),
         &ProbeGameQuestion::Nearest { area, riding, at } => {
             json(&mesh(content, area, riding, &[at], held).and_then(|mesh| mesh.nearest(at)))
         }
@@ -655,9 +649,34 @@ fn area_of(content: &Content, id: AreaId) -> ProbeArea {
     }
 }
 
+/// The corners of the walk from `from` to `to` in the area, `to` last, as a walker or someone
+/// `riding` a mount walks it: none where no walk within the game's limits leads there.
+fn route(
+    content: &Content,
+    id: AreaId,
+    riding: Option<MountId>,
+    from: Pos<Meters>,
+    to: Pos<Meters>,
+    held: &mut HeldGround,
+) -> Option<Vec<Pos<Meters>>> {
+    let limits = WalkLimits::of(content);
+    if !limits.may_head(from, to) {
+        return None;
+    }
+    let mesh = mesh(content, id, riding, &[from, to], held)?;
+    let corners = mesh.route(from, to)?;
+    let length: f64 = std::iter::once(from)
+        .chain(corners.iter().copied())
+        .zip(corners.iter().copied())
+        .map(|(a, b)| a.distance(b).0)
+        .sum();
+    (length <= limits.distance_cap.0).then_some(corners)
+}
+
 /// The mesh a walker goes on in the area, or someone `riding` a mount, over the tiles around
-/// `points`, held first in `held`, and whatever a route between them may take in besides: a
-/// tile's width around them. None for a mount the area bars or has no water for.
+/// `points`, held in `held` in place of what it held before, and whatever a walk between them
+/// within the game's limits may take in besides. None for a mount the area bars or has no water
+/// for.
 fn mesh(
     content: &Content,
     id: AreaId,
@@ -666,7 +685,10 @@ fn mesh(
     held: &mut HeldGround,
 ) -> Option<area::HeldMesh> {
     let area = area::load(content, id);
-    let around = Rect::from_points(points.iter().copied()).inflate(TILE_SIDE.0, TILE_SIDE.0);
+    let span = Rect::from_points(points.iter().copied());
+    let detour = (WalkLimits::of(content).distance_cap.0 - span.size.to_vector().length()) / 2.0;
+    let margin = TILE_SIDE.0.max(detour);
+    let around = span.inflate(margin, margin);
     held.cover(area, area.ground_size().tiles_within(around));
     match riding {
         Some(mount) => mount::mesh_in(content, id, mount.get(content).travels),
@@ -705,7 +727,8 @@ fn pictured(content: &Content, id: AreaId, at: Pos<Meters>) -> bool {
         .is_some_and(|terrain| terrain.get(content).picture.is_some())
 }
 
-/// The ground answers were given on, one hold for each area, grown to cover all of it.
+/// The ground the last answer was given on, one hold for each area: what the next question
+/// needs in its place, so answering costs what one question reaches.
 #[derive(Default)]
 struct HeldGround(Vec<area::GroundHold>);
 
@@ -719,8 +742,7 @@ impl HeldGround {
         let held = previous
             .as_ref()
             .map_or_else(BTreeSet::new, |hold| hold.tiles().clone());
-        let mut wanted = held.clone();
-        wanted.extend(tiles);
+        let wanted: BTreeSet<TileAt> = tiles.into_iter().collect();
         let hold = match previous {
             Some(previous) if wanted == held => previous,
             previous => area.hold_instead(previous, wanted),

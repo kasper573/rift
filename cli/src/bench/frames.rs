@@ -1,16 +1,18 @@
 //! What the client and editor benches measure of the frames they watch, at each of the video
 //! settings they are watched at, against the criteria every scenario must meet: a frame rate no
-//! scenario's mean may fall below, a share of frames that may come slower than that, a stall no
-//! frame may reach, and nothing the view takes in left missing.
+//! scenario's mean may fall below, higher for a scenario that asks less of the machine, a share of
+//! frames that may come slower than that, a stall no frame may reach, nothing the view takes in
+//! left missing, and how long the view may take to stand after it moves somewhere new.
 
 use std::collections::BTreeMap;
 
 use editor::app::DrawnPass;
-use engine::core::units::{Bytes, Millis};
+use engine::core::units::{Bytes, Millis, Seconds};
 use engine::systems::probe::{FrameSample, MissingParts, ProbeFramePasses, ProbeSlowFrame};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::gates::{self, Gate};
 use crate::render::VideoPreset;
 
 impl VideoPreset {
@@ -37,9 +39,8 @@ impl Fps {
     }
 }
 
-/// How much a scenario asks of the machine, and so how far above the floor it is expected to
-/// stay: a busy scene has only the floor to meet, a typical and a light one are expected to
-/// leave headroom over it, and are warned about when they don't.
+/// How much a scenario asks of the machine, and so how far above the floor it must stay: a busy
+/// scene has only the floor to meet, a typical and a light one must leave headroom over it.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Class {
@@ -49,7 +50,7 @@ pub enum Class {
 }
 
 impl Class {
-    pub fn headroom(self, video: VideoPreset) -> Option<Fps> {
+    fn headroom(self, video: VideoPreset) -> Option<Fps> {
         match (self, video) {
             (Class::Busy, _) => None,
             (Class::Typical, VideoPreset::Highest) => Some(Fps(100.0)),
@@ -73,24 +74,29 @@ pub struct Criteria {
     /// How many frames may show anything the view takes in missing, the frames between a move to
     /// a new place and the area standing there aside.
     pub missing_frames: u32,
+    /// How long the area may take to stand after the view moves somewhere new.
+    pub arrival: Seconds,
 }
 
 impl Criteria {
-    pub fn global(video: VideoPreset) -> Criteria {
+    /// What a scenario of `class` must meet at `video`.
+    pub fn of(class: Class, video: VideoPreset) -> Criteria {
         Criteria {
-            floor: video.floor(),
+            floor: class.headroom(video).unwrap_or(video.floor()),
             slow_share: 0.01,
             stall: Millis(48.0),
             missing_frames: 0,
+            arrival: Seconds(gates::ARRIVAL.most() as f32),
         }
     }
 
-    /// The global criteria, but for what the view takes in, which an opening draws while it still
-    /// arrives.
-    pub fn opening(video: VideoPreset) -> Criteria {
+    /// What an opening must meet: a busy scene's frames, drawing what the view takes in as it
+    /// still arrives, and standing within `opening` of the program's start.
+    pub fn opening(video: VideoPreset, opening: Gate) -> Criteria {
         Criteria {
             missing_frames: u32::MAX,
-            ..Criteria::global(video)
+            arrival: Seconds(opening.most() as f32),
+            ..Criteria::of(Class::Busy, video)
         }
     }
 
@@ -128,6 +134,14 @@ impl Criteria {
                 stats.stalls, self.stall.0, stats.worst.0
             ));
         }
+        if let Some(slowest) = stats.slowest_arrival
+            && slowest.0 > self.arrival.0
+        {
+            broken.push(format!(
+                "the slowest arrival took {:.2} s (at most {:.2})",
+                slowest.0, self.arrival.0
+            ));
+        }
         if stats.missing_frames > self.missing_frames {
             broken.push(format!(
                 "{} frames with the view's scenery missing (at most {})",
@@ -162,6 +176,22 @@ impl Window {
     /// `since`.
     pub fn arrived(&mut self, since: u32, stood: u32) {
         self.arrivals.push((since, stood));
+    }
+
+    /// How long each arrival took, by the frames from the move until the area stood.
+    fn arrival_times(&self) -> Vec<Seconds> {
+        self.arrivals
+            .iter()
+            .map(|&(since, stood)| {
+                let ms: f32 = self
+                    .samples
+                    .iter()
+                    .filter(|sample| sample.frame > since && sample.frame <= stood)
+                    .map(|sample| sample.dt_ms.0)
+                    .sum();
+                Seconds(ms / 1000.0)
+            })
+            .collect()
     }
 
     fn arriving(&self, frame: u32) -> bool {
@@ -233,10 +263,13 @@ impl Window {
     }
 
     /// The window's frames measured against `criteria`, or nothing of an empty window.
-    pub fn stats(&self, criteria: &Criteria) -> Option<FrameStats> {
+    /// The window's frames measured against `criteria`, with `opening`, where the window is an
+    /// opening, how long the program took from its start until the area stood.
+    pub fn stats(&self, criteria: &Criteria, opening: Option<Seconds>) -> Option<FrameStats> {
         if self.samples.is_empty() {
             return None;
         }
+        let arrivals: Vec<Seconds> = opening.into_iter().chain(self.arrival_times()).collect();
         let mut times: Vec<f32> = self.samples.iter().map(|sample| sample.dt_ms.0).collect();
         times.sort_by(f32::total_cmp);
         let count = times.len();
@@ -321,6 +354,8 @@ impl Window {
             worst: Millis(times[count - 1]),
             slow_share: slow as f64 / count as f64,
             stalls: stalls as u32,
+            slowest_arrival: arrivals.iter().copied().max_by(|a, b| a.0.total_cmp(&b.0)),
+            arrivals,
             missing_frames: self
                 .samples
                 .iter()
@@ -371,6 +406,10 @@ pub struct FrameStats {
     pub slow_share: f64,
     /// Frames slower than the stall the criteria allow.
     pub stalls: u32,
+    /// How long the area took to stand after each move of the view to a new place, the opening's
+    /// from the program's start.
+    pub arrivals: Vec<Seconds>,
+    pub slowest_arrival: Option<Seconds>,
     /// Frames that showed anything the view takes in missing.
     pub missing_frames: u32,
     /// Frames that showed anything the view takes in as it stood before an edit.

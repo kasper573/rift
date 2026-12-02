@@ -17,7 +17,7 @@ use geo::{
 };
 use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
 
-use super::baked::MapTileKey;
+use super::drawn::MapTileKey;
 use super::pictures::{MAP_PICTURE_PIXELS, MapDetail, MapTile, Pixels};
 use crate::core::content::media::GltfInfos;
 use crate::core::content::{Content, ContentProblem, FileHashes};
@@ -1393,7 +1393,7 @@ fn mixed(color: [u8; 3], toward: [u8; 3], share: f32) -> [u8; 3] {
 }
 
 /// The style the maps are drawn in, part of every picture's key: a change to how they are drawn
-/// changes it, so every baked map is out of date until it is baked again.
+/// changes it, so every picture a player's machine kept is drawn again.
 const SURVEY_STYLE: u32 = 1;
 /// How many pixels the picture's grids reach past it each way: past everything that a pixel's
 /// look is worked out from, so the pictures of neighbouring squares meet without a seam. A stand

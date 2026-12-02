@@ -110,9 +110,9 @@ impl GroundCell for CellPos {
     }
 
     fn index(self, size: GridSize) -> Option<usize> {
-        let (w, h) = (size.width as i32, size.height as i32);
-        let inside = self.x >= 0 && self.y >= 0 && self.x < w && self.y < h;
-        inside.then(|| (self.y * w + self.x) as usize)
+        let (x, y) = (u32::try_from(self.x).ok()?, u32::try_from(self.y).ok()?);
+        let inside = x < size.width && y < size.height;
+        inside.then(|| y as usize * size.width as usize + x as usize)
     }
 }
 

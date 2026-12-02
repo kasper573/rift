@@ -265,11 +265,17 @@ pub struct GameSettings {
     /// How far a player sees: what their client is told of, and so all they may aim at, reach
     /// for or speak to.
     pub sight: Meters,
+    /// How far from where a walker stands, in a straight line, any walk may be headed: farther
+    /// travel goes in legs.
+    pub walk_destination_radius: Meters,
+    /// The longest any one walk may be, winding included: a goal only a longer way leads to is
+    /// out of reach.
+    pub walk_distance_cap: Meters,
     /// How far a player's map of the ground around them reaches, at each step they may choose.
     pub map_reaches: area_map::MapReaches,
-    /// How many pixels a metre of ground spans in the maps' sharpest pictures, as the designer
-    /// bakes them, where an area names no detail of its own: sharper maps take longer to bake, and
-    /// more room in the game's files.
+    /// How many pixels a metre of ground spans in the maps' sharpest pictures, where an area names
+    /// no detail of its own: sharper maps take longer for a player's machine to draw, and more room
+    /// to keep.
     pub map_detail: area_map::pictures::MapDetail,
     /// Without it, water slows no one who wades through it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1031,6 +1037,18 @@ fn check_settings(loading: &mut Loading) {
         cycle.check("/daylight", &mut check);
     }
     check.at_least("/sight", settings.sight.0, 0.0, "meters");
+    check.at_least(
+        "/walk_destination_radius",
+        settings.walk_destination_radius.0,
+        f64::EPSILON,
+        "meters",
+    );
+    check.at_least(
+        "/walk_distance_cap",
+        settings.walk_distance_cap.0,
+        settings.walk_destination_radius.0,
+        "meters, as far as a walk may be headed",
+    );
     settings.map_reaches.check("/map_reaches", &mut check);
     check.at_least(
         "/map_detail",

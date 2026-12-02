@@ -1,15 +1,16 @@
 //! The brushes that shape an area's terrain: sculpting its heights, painting its materials and
 //! moving the water that lies on it, a stroke at a time. A stroke works on a copy of the terrain
 //! the viewport shows as it goes, and lands in the area's files as one step when the button comes
-//! up.
+//! up. A brush edits the level of the ground its size fits: a small one the finest, and each one
+//! twice as wide the level above, so a continent is shaped in as few samples as a hill is.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use engine::core::ground::{
-    Heightfield, Level, PaintMap, SAMPLES_PER_METER, WaterMap, WaterSurface,
+    GroundHeight, Heightfield, Level, PaintMap, TileKey, WaterLevel, WaterMap, WaterSurface,
 };
-use engine::core::math::{Offset, Pos, Rect, Size};
+use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{MeterPos, Meters};
 use engine::systems::area::AreaDef;
 use engine::systems::area::TerrainId;
@@ -24,7 +25,9 @@ use crate::doc::SceneChanges;
 use crate::project::{ContentEdit, FileBytes};
 
 pub const SMALLEST_RADIUS: Meters = Meters(0.5);
-pub const LARGEST_RADIUS: Meters = Meters(32.0);
+pub const LARGEST_RADIUS: Meters = Meters(1_048_576.0);
+/// The widest a brush is that edits the finest level: each level up takes brushes twice as wide.
+const FINEST_RADIUS: Meters = Meters(32.0);
 /// How many times bigger or smaller a step of the radius keys makes the brush.
 const RADIUS_STEP: f64 = 1.25;
 /// Metres a second a full-strength sculpt moves the ground by.
@@ -62,6 +65,13 @@ impl Brush {
 
     pub fn shrink(&mut self) {
         self.radius = Meters((self.radius.0 / RADIUS_STEP).max(SMALLEST_RADIUS.0));
+    }
+
+    /// The level of the ground the brush edits: the finest whose samples lie no farther apart
+    /// than those of the finest level under the widest brush that edits it.
+    pub fn level(&self) -> u8 {
+        let over = (self.radius.0 / FINEST_RADIUS.0).log2().ceil();
+        over.clamp(0.0, f64::from(u8::MAX)) as u8
     }
 
     /// How much of the brush's strength lands `distance` from its centre.
@@ -252,24 +262,27 @@ pub fn sculpt(
     anchor: Meters,
 ) {
     let before = heights.clone();
-    for (column, row, distance) in under(heights.samples(), brush, at) {
+    let level = brush.level();
+    let pace = f64::from(1u32 << level);
+    let relief = heights.relief();
+    let height = |column: u32, row: u32| meters(before.value_at(level, column, row));
+    for (column, row, distance) in under(level, true, brush, at) {
         let weight = brush.weight(distance) * brush.strength;
         if weight <= 0.0 {
             continue;
         }
-        let here = before.sample(column, row).0;
+        let here = height(column, row);
         let moved = match mode {
-            SculptMode::Raise => here + f64::from(SCULPT_RATE * weight * seconds),
-            SculptMode::Lower => here - f64::from(SCULPT_RATE * weight * seconds),
+            SculptMode::Raise => here + f64::from(SCULPT_RATE * weight * seconds) * pace,
+            SculptMode::Lower => here - f64::from(SCULPT_RATE * weight * seconds) * pace,
             SculptMode::Smooth => {
                 let mean = [
-                    before.sample(column.saturating_sub(1), row),
-                    before.sample(column + 1, row),
-                    before.sample(column, row.saturating_sub(1)),
-                    before.sample(column, row + 1),
+                    height(column.saturating_sub(1), row),
+                    height(column + 1, row),
+                    height(column, row.saturating_sub(1)),
+                    height(column, row + 1),
                 ]
                 .iter()
-                .map(|height| height.0)
                 .sum::<f64>()
                     / 4.0;
                 here + (mean - here) * f64::from((SMOOTH_RATE * weight * seconds).min(1.0))
@@ -278,7 +291,8 @@ pub fn sculpt(
                 here + (anchor.0 - here) * f64::from((FLATTEN_RATE * weight * seconds).min(1.0))
             }
         };
-        heights.set_sample(column, row, Meters(moved));
+        let moved = relief.clamp(Meters(moved));
+        heights.put_on(level, column, row, GroundHeight::of(moved));
     }
 }
 
@@ -292,12 +306,12 @@ pub fn paint(
     at: Pos<Meters>,
     takes: impl Fn(u32, u32) -> bool,
 ) {
-    let (columns, rows) = paint.pixels();
-    let half = 0.5 / f64::from(SAMPLES_PER_METER);
-    for (column, row, distance) in under((columns, rows), brush, at + Offset::new(-half, -half)) {
+    let level = brush.level();
+    for (column, row, distance) in under(level, false, brush, at) {
         let weight = brush.weight(distance);
-        if weight > 0.0 && weight >= dither(column, row) && takes(column, row) {
-            paint.set(column, row, index);
+        let finest = (column << level, row << level);
+        if weight > 0.0 && weight >= dither(column, row) && takes(finest.0, finest.1) {
+            paint.put_on(level, column, row, index);
         }
     }
 }
@@ -307,29 +321,34 @@ pub fn paint(
 /// rising water climbs its shore.
 pub fn lift(water: &mut WaterSurface, brush: &Brush, at: Pos<Meters>, rise: f32) {
     let before = water.clone();
-    for (column, row, distance) in under(water.samples(), brush, at) {
+    let level = brush.level();
+    let pace = f64::from(1u32 << level);
+    let relief = water.relief();
+    for (column, row, distance) in under(level, true, brush, at) {
         let weight = brush.weight(distance) * brush.strength;
         if weight <= 0.0 {
             continue;
         }
-        if let Some(here) = before.index(column, row).height() {
-            water.set_sample(column, row, Meters(here.0 + f64::from(rise * weight)));
+        if let Some(here) = before.value_at(level, column, row).height() {
+            let moved = relief.clamp(Meters(here.0 + f64::from(rise * weight) * pace));
+            water.put_on(level, column, row, WaterLevel::of(moved));
         }
     }
 }
 
 /// Leaves the ground under the brush at `at` dry.
 pub fn drain(water: &mut WaterSurface, brush: &Brush, at: Pos<Meters>) {
-    for (column, row, _) in under(water.samples(), brush, at) {
-        water.set_dry(column, row);
+    let level = brush.level();
+    for (column, row, _) in under(level, true, brush, at) {
+        water.put_on(level, column, row, WaterLevel::DRY);
     }
 }
 
 /// Names the water `index` as the one lying under the brush at `at`, whatever its level.
 pub fn name_water(waters: &mut WaterMap, brush: &Brush, index: u8, at: Pos<Meters>) {
-    let half = 0.5 / f64::from(SAMPLES_PER_METER);
-    for (column, row, _) in under(waters.pixels(), brush, at + Offset::new(-half, -half)) {
-        waters.set(column, row, index);
+    let level = brush.level();
+    for (column, row, _) in under(level, false, brush, at) {
+        waters.put_on(level, column, row, index);
     }
 }
 
@@ -369,28 +388,39 @@ fn dither(column: u32, row: u32) -> f32 {
     (hash & 0xFFFF) as f32 / 65536.0
 }
 
-/// The samples of a grid two to the metre within the brush at `at`, each with its distance from
-/// the brush's centre.
+/// The values of `level` within the brush at `at`, each with its distance from the brush's
+/// centre: the samples of a sampled grid, which lie on the points between pixels, or else the
+/// pixels, each by its middle. What lies past the ground is left to the ground to refuse.
 fn under(
-    (columns, rows): (u32, u32),
+    level: u8,
+    sampled: bool,
     brush: &Brush,
     at: Pos<Meters>,
 ) -> impl Iterator<Item = (u32, u32, f64)> {
-    let per_meter = f64::from(SAMPLES_PER_METER);
+    let spacing = TileKey::spacing(level).0;
+    let shift = if sampled { 0.0 } else { 0.5 };
     let reach = brush.radius.0;
     let first = Heightfield::sample_pos(0, 0);
-    let column_range = (((at.x - reach - first.x) * per_meter).floor().max(0.0) as u32)
-        ..=(((at.x + reach - first.x) * per_meter).ceil().max(0.0) as u32)
-            .min(columns.saturating_sub(1));
-    let row_range = (((at.y - reach - first.y) * per_meter).floor().max(0.0) as u32)
-        ..=(((at.y + reach - first.y) * per_meter).ceil().max(0.0) as u32)
-            .min(rows.saturating_sub(1));
-    row_range.flat_map(move |row| {
-        column_range.clone().filter_map(move |column| {
-            let distance = Heightfield::sample_pos(column, row).distance(at).0;
+    let along = move |at: f64, from: f64| (at - from) / spacing - shift;
+    let range = move |middle: f64, from: f64| {
+        (along(middle - reach, from).floor().max(0.0) as u32)
+            ..=(along(middle + reach, from).ceil().max(0.0) as u32)
+    };
+    let (columns, rows) = (range(at.x, first.x), range(at.y, first.y));
+    rows.flat_map(move |row| {
+        columns.clone().filter_map(move |column| {
+            let place = Pos::new(
+                first.x + (f64::from(column) + shift) * spacing,
+                first.y + (f64::from(row) + shift) * spacing,
+            );
+            let distance = place.distance(at).0;
             (distance <= reach).then_some((column, row, distance))
         })
     })
+}
+
+fn meters(value: GroundHeight) -> f64 {
+    f64::from(value.millimeters()) / 1000.0
 }
 
 /// Writes the stroke's terrain into the area at `bundle` as one step. Its files are made off the

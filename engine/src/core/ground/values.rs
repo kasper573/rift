@@ -40,6 +40,22 @@ impl WaterLevel {
     }
 }
 
+/// The share of the downpour a pixel of the ground gets, from none to [`RainShare::ALL`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RainShare(pub u8);
+
+impl RainShare {
+    pub const ALL: RainShare = RainShare(254);
+
+    pub fn of(share: f64) -> RainShare {
+        RainShare((share.clamp(0.0, 1.0) * f64::from(Self::ALL.0)).round() as u8)
+    }
+
+    pub fn share(self) -> f64 {
+        f64::from(self.0.min(Self::ALL.0)) / f64::from(Self::ALL.0)
+    }
+}
+
 /// A value that is a height, as a ground height is kept.
 pub trait Level: Value {
     fn millimeters(self) -> i32;
@@ -262,6 +278,59 @@ impl Value for u8 {
             }
         }
         best
+    }
+}
+
+impl Value for RainShare {
+    const CHANNELS: Channels = Channels::Grey8;
+    const SAMPLED: bool = false;
+    const BLANK: RainShare = RainShare::ALL;
+    const UNSAID: RainShare = RainShare(u8::MAX);
+
+    fn decode(bytes: Vec<u8>) -> Vec<RainShare> {
+        bytes.into_iter().map(RainShare).collect()
+    }
+
+    fn encode(values: &[RainShare]) -> Vec<u8> {
+        values.iter().map(|share| share.0).collect()
+    }
+
+    /// Between the parent pixel and those beside it the pixel lies toward, by how near their
+    /// middles lie: rain shares change smoothly, never in blocks.
+    fn made(
+        parents: &[[RainShare; 4]; 4],
+        on_x: bool,
+        on_y: bool,
+        _seed: u32,
+        _relief: Relief,
+    ) -> RainShare {
+        let toward_x = if on_x { 0 } else { 2 };
+        let toward_y = if on_y { 0 } else { 2 };
+        let weighed = [
+            (parents[1][1], 9),
+            (parents[1][toward_x], 3),
+            (parents[toward_y][1], 3),
+            (parents[toward_y][toward_x], 1),
+        ];
+        let sum: u32 = weighed
+            .iter()
+            .map(|(share, weight)| u32::from(share.0) * weight)
+            .sum();
+        RainShare(((sum + 8) / 16) as u8)
+    }
+
+    /// The mean of those said; unsaid where none is.
+    fn over(children: [RainShare; 4]) -> RainShare {
+        let said: Vec<u32> = children
+            .iter()
+            .filter(|&&child| child != Self::UNSAID)
+            .map(|child| u32::from(child.0))
+            .collect();
+        if said.is_empty() {
+            return Self::UNSAID;
+        }
+        let count = said.len() as u32;
+        RainShare(((said.iter().sum::<u32>() + count / 2) / count) as u8)
     }
 }
 

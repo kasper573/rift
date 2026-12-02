@@ -663,6 +663,32 @@ pub trait ContentFolder: Send + Sync {
     fn checked(&self, _file: &str) -> Option<FileHash> {
         None
     }
+
+    /// What tells this version of `file` from every other without reading it: its hash where the
+    /// folder knows it, else its size and the time it last changed. None where there is no such
+    /// file.
+    fn version(&self, file: &str) -> Option<FileVersion>;
+}
+
+/// What tells one version of a file from every other, as its folder tells it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FileVersion(pub String);
+
+impl FileVersion {
+    /// The version of a file on disk, by its size and the time it last changed.
+    pub fn on_disk(metadata: &std::fs::Metadata) -> FileVersion {
+        let changed = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_nanos());
+        FileVersion(format!("{}@{changed}", metadata.len()))
+    }
+
+    /// The version of a file by the hash of its bytes.
+    pub fn of_bytes(bytes: &[u8]) -> FileVersion {
+        FileVersion(FileHash::of(bytes).hash)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -694,6 +720,11 @@ impl ContentFolder for FilesystemFolder {
     fn read(&self, file: &str) -> io::Result<Vec<u8>> {
         std::fs::read(self.0.join(file))
     }
+
+    fn version(&self, file: &str) -> Option<FileVersion> {
+        let metadata = std::fs::metadata(self.0.join(file)).ok()?;
+        metadata.is_file().then(|| FileVersion::on_disk(&metadata))
+    }
 }
 
 pub struct MemoryFolder {
@@ -720,6 +751,12 @@ impl ContentFolder for MemoryFolder {
             .get(file)
             .map(|bytes| bytes.to_vec())
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("missing {file}")))
+    }
+
+    fn version(&self, file: &str) -> Option<FileVersion> {
+        self.files
+            .get(file)
+            .map(|bytes| FileVersion::of_bytes(bytes))
     }
 }
 

@@ -39,7 +39,7 @@ pub use script::{
 };
 pub use snap::SnapSurfaces;
 pub use terrain::{SurfaceDef, SurfaceId, TerrainDef, TerrainId, Walk};
-pub use walk::{GroundHold, HeldMesh, Survey, SurveyAnswer, SurveyIsland, SurveyQuestion};
+pub use walk::{GroundHold, HeldMesh, Survey, SurveyQuestion};
 pub use weather::{
     Climate, DayCycle, Lightning, MAX_RAIN_SHELLS, NextSpell, RainSound, Rainfall, Spell,
     SpellCourse, SpellLength, TimeOfDay, TimeOfDayName, Weather, Wind,
@@ -72,8 +72,8 @@ use crate::core::content::{
     serial,
 };
 use crate::core::ground::{
-    GroundGrid, GroundSize, GroundValue, Heightfield, MAX_TERRAINS, MIN_SIDE, PaintMap, Relief,
-    SAMPLES_PER_METER, ShareMap, TILE_SIDE, TileAt, TileKey, WaterMap, WaterSurface,
+    GroundGrid, GroundSize, GroundValue, Heightfield, MAX_TERRAINS, MIN_SIDE, PaintMap, RainMap,
+    Relief, SAMPLES_PER_METER, TILE_SIDE, TileAt, TileKey, WaterMap, WaterSurface,
 };
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::script::{Expr, OwnerRow, ScriptModule, Scripts};
@@ -85,11 +85,10 @@ use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::sky::SkyTable;
 use crate::systems::area::stand::Stands;
 use crate::systems::area_instance::AreaInstanceRules;
-use crate::systems::area_map::baked::{self, BakedMap, MAP_KEYS, MAP_PICTURES};
 use crate::systems::area_map::pictures::MapDetail;
 use crate::systems::habitat::Habitat;
 use crate::systems::mount::MountKind;
-use crate::systems::movement::{Bodies, NavMesh};
+use crate::systems::movement::{Bodies, Island, NavMesh, SEAM_SNAP, WalkLimits};
 use crate::systems::npc::NpcId;
 use crate::systems::spawner::{SpawnSurface, Spawner};
 use crate::systems::water::{MAX_WATERS, WaterDef, WaterId};
@@ -177,17 +176,16 @@ pub const WATER_MAP: PartSpec = PartSpec::Keyed {
     folder: "water_map",
     exts: AssetKind::Image.extensions(),
 };
-/// The share of the downpour each stretch of the area gets, as coarse as its maker likes: where
-/// the bundle has none, rain falls alike everywhere.
-pub const RAIN: PartSpec = PartSpec::File {
-    name: "rain",
+/// The share of the downpour each stretch of the area gets, in tiles at whatever level their maker
+/// likes: where the bundle has none, rain falls alike everywhere.
+pub const RAIN: PartSpec = PartSpec::Keyed {
+    folder: "rain",
     exts: AssetKind::Image.extensions(),
 };
 
 /// A place in the world: a stretch of ground painted with terrains, with water lying on it, the
 /// light it stands in, its climate and how its rain falls over it, and a scene of modules on it.
-/// Its scene, the tiles of its heights, paint and water, its rain map and its baked map are parts
-/// of its bundle.
+/// Its scene, the tiles of its heights, paint and water, and its rain map are parts of its bundle.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AreaDef {
@@ -218,7 +216,7 @@ pub struct AreaDef {
     pub instance: Option<AreaInstanceRules>,
     /// How many pixels a metre of the area's ground spans in its maps' sharpest pictures, in place
     /// of the game's `map_detail`: a small area can afford the sharp maps that would take a vast
-    /// one too long to bake and too much room to keep.
+    /// one too long to draw and too much room to keep.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub map_detail: Option<MapDetail>,
     #[serde(skip)]
@@ -232,9 +230,7 @@ pub struct AreaDef {
     #[serde(skip)]
     pub water_map: WaterMap,
     #[serde(skip)]
-    pub rain: Option<ShareMap>,
-    #[serde(skip)]
-    pub map: BakedMap,
+    pub rain: RainMap,
 }
 
 impl ContentFile for AreaDef {
@@ -270,8 +266,7 @@ impl ContentFile for AreaDef {
             paint: PaintMap::plain(size),
             water: WaterSurface::dry(size, relief),
             water_map: WaterMap::plain(size),
-            rain: None,
-            map: BakedMap::default(),
+            rain: RainMap::everywhere(size),
         })
     }
 
@@ -312,18 +307,9 @@ impl NamedContent for AreaDef {
 }
 
 impl Bundle for AreaDef {
-    const PARTS: &'static [PartSpec] = &[
-        SCENE,
-        HEIGHT,
-        PAINT,
-        WATER,
-        WATER_MAP,
-        RAIN,
-        MAP_PICTURES,
-        MAP_KEYS,
-    ];
+    const PARTS: &'static [PartSpec] = &[SCENE, HEIGHT, PAINT, WATER, WATER_MAP, RAIN];
     const WRITTEN: &'static [PartSpec] = Self::PARTS;
-    const STREAMED: &'static [PartSpec] = &[HEIGHT, PAINT, WATER, WATER_MAP, MAP_PICTURES];
+    const STREAMED: &'static [PartSpec] = &[HEIGHT, PAINT, WATER, WATER_MAP, RAIN];
 
     fn read_parts(&mut self, parts: &mut Parts) {
         scene::read(&mut self.scene, &BTreeMap::new(), parts);
@@ -334,9 +320,9 @@ impl Bundle for AreaDef {
         read_ground(parts, HEIGHT, &mut self.heights);
         read_ground(parts, PAINT, &mut self.paint);
         read_ground(parts, WATER, &mut self.water);
+        self.rain = RainMap::everywhere(self.size);
         read_ground(parts, WATER_MAP, &mut self.water_map);
-        self.rain = read_share_map(parts, RAIN);
-        self.map = baked::read(parts);
+        read_ground(parts, RAIN, &mut self.rain);
     }
 
     fn write_parts(&self, bundle: &str, writer: &mut FileWriter) -> io::Result<()> {
@@ -362,10 +348,12 @@ impl Bundle for AreaDef {
                 self.water_map.encode_tile(key)
             })?;
         }
-        put(writer, part(RAIN, ""), || {
-            self.rain.as_ref().map(ShareMap::encode)
-        })?;
-        baked::write(&self.map, bundle, writer)
+        for key in self.rain.sources() {
+            put(writer, part(RAIN, &key.name()), || {
+                self.rain.encode_tile(key)
+            })?;
+        }
+        Ok(())
     }
 }
 
@@ -407,6 +395,11 @@ impl AreaDef {
             both(self.water_map.sources(), before.water_map.sources()),
             &|key| self.water_map.changed(&before.water_map, key),
         );
+        changed(
+            RAIN,
+            both(self.rain.sources(), before.rain.sources()),
+            &|key| self.rain.changed(&before.rain, key),
+        );
         files
     }
 
@@ -418,10 +411,7 @@ impl AreaDef {
         area.paint = self.paint.resized(size);
         area.water = self.water.resized(size);
         area.water_map = self.water_map.resized(size);
-        area.rain = self
-            .rain
-            .as_ref()
-            .map(|rain| rain.resized(self.size.meters(), size.meters()));
+        area.rain = self.rain.resized(size);
         area
     }
 
@@ -442,20 +432,6 @@ impl AreaDef {
             rain: self.rain.clone(),
             lighting: self.lighting.clone(),
             climate: self.climate.clone(),
-        }
-    }
-}
-
-/// Reads a map of shares over the ground from the bundle's file for `spec`, refusing at the file
-/// one that doesn't decode; none where the bundle has no such file.
-fn read_share_map(parts: &mut Parts, spec: PartSpec) -> Option<ShareMap> {
-    let file = parts.file(spec)?;
-    let bytes = parts.bytes(file)?;
-    match ShareMap::decode(&bytes) {
-        Ok(map) => Some(map),
-        Err(problem) => {
-            parts.error(file, ErrorPlace::WholeFile, problem);
-            None
         }
     }
 }
@@ -930,8 +906,8 @@ pub struct Area {
     pub water_map: WaterMap,
     /// How deep water carries nobody on foot, in a game whose water stops anyone.
     pub too_deep: Option<Meters>,
-    /// The share of the downpour each stretch of the area gets; alike everywhere without one.
-    pub rain: Option<ShareMap>,
+    /// The share of the downpour each stretch of the area gets.
+    pub rain: RainMap,
     pub lighting: Lighting,
     pub climate: Climate,
     pub safe_zones: Vec<Rect<Meters>>,
@@ -971,6 +947,9 @@ pub struct Area {
     footprint_index: SpatialIndex,
     meshes: Arc<walk::Meshes>,
     modules_by_tile: HashMap<TileAt, Vec<u32>>,
+    /// The spawners of its scene that spawn wherever its ground is held, as indices among its
+    /// placed modules: what comes to life with the first ground held.
+    modules_everywhere: Vec<u32>,
     placements_by_tile: HashMap<TileAt, Vec<u32>>,
     /// The habitats of its scene, as indices among its placed modules.
     habitats: Vec<u32>,
@@ -983,9 +962,7 @@ impl Area {
 
     /// The share of the downpour that falls at `at`, 0 none to 1 all of it.
     pub fn rain_share(&self, at: Pos<Meters>) -> f32 {
-        self.rain.as_ref().map_or(1.0, |rain| {
-            rain.share_at(Rect::from_size(self.size), at) as f32
-        })
+        self.rain.share_at(at, rain::RAIN_CELL) as f32
     }
 
     /// The ground everyone walks, as far as the tiles held.
@@ -1097,6 +1074,12 @@ impl Area {
     /// modules: what comes to life when the tile is first reached.
     pub fn modules_in(&self, at: TileAt) -> &[u32] {
         self.modules_by_tile.get(&at).map_or(&[], Vec::as_slice)
+    }
+
+    /// The spawners of the area's scene bound to no stretch of it, as indices among its placed
+    /// modules: what comes to life with the first ground held, and spawns wherever ground is.
+    pub fn modules_everywhere(&self) -> &[u32] {
+        &self.modules_everywhere
     }
 
     /// The habitats of the area's scene, as indices among its placed modules.
@@ -1289,7 +1272,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 paint: PaintMap::plain(def.size),
                 water: WaterSurface::dry(def.size, Relief::default()),
                 water_map: WaterMap::plain(def.size),
-                rain: None,
+                rain: RainMap::everywhere(def.size),
                 lighting: Lighting::day(),
                 climate: Climate::always(Weather::breezy()),
             };
@@ -1331,7 +1314,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 paint: PaintMap::from_fn(size, |_, row| (row / band).min(last) as u8),
                 water: WaterSurface::from_fn(size, relief, |_, _| Meters(0.0)),
                 water_map: WaterMap::plain(size),
-                rain: None,
+                rain: RainMap::everywhere(size),
                 lighting: lit_as.map_or_else(Lighting::day, |area| area.lighting.clone()),
                 climate: lit_as.map_or_else(
                     || Climate::always(Weather::breezy()),
@@ -1366,7 +1349,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                     None => WaterSurface::dry(PROP_STAGE, relief),
                 },
                 water_map: WaterMap::plain(PROP_STAGE),
-                rain: None,
+                rain: RainMap::everywhere(PROP_STAGE),
                 lighting: Lighting::day(),
                 climate: Climate::always(Weather::breezy()),
             };
@@ -1385,7 +1368,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 paint: PaintMap::plain(PROP_STAGE),
                 water: WaterSurface::dry(PROP_STAGE, Relief::default()),
                 water_map: WaterMap::plain(PROP_STAGE),
-                rain: None,
+                rain: RainMap::everywhere(PROP_STAGE),
                 lighting: Lighting::day(),
                 climate: Climate::always(Weather::breezy()),
             };
@@ -1614,7 +1597,7 @@ pub(super) struct Ground {
     paint: PaintMap,
     water: WaterSurface,
     water_map: WaterMap,
-    rain: Option<ShareMap>,
+    rain: RainMap,
     lighting: Lighting,
     climate: Climate,
 }
@@ -1630,16 +1613,19 @@ fn build_area(
 ) -> (Area, RowCheck) {
     let mut check = RowCheck::default();
     let tiles = ground.size.tile_count() as usize;
-    let center = Pos::new(
-        (f64::from(ground.size.width) / 2.0).floor(),
-        (f64::from(ground.size.height) / 2.0).floor(),
-    );
     let mut modules_by_tile: HashMap<TileAt, Vec<u32>> = HashMap::new();
+    let mut modules_everywhere: Vec<u32> = Vec::new();
     for (index, placed) in modules.iter().enumerate() {
         let anchor = match &placed.module {
             AreaModule::Object(object) => object.shape.center(),
             AreaModule::Resident(resident) => resident.at,
-            AreaModule::Spawner(spawner) => spawner.within.map_or(center, |within| within.center()),
+            AreaModule::Spawner(spawner) => match spawner.within {
+                Some(within) => within.center(),
+                None => {
+                    modules_everywhere.push(index as u32);
+                    continue;
+                }
+            },
             _ => continue,
         };
         modules_by_tile
@@ -1819,6 +1805,7 @@ fn build_area(
         acting,
         meshes: walk::Meshes::empty(ground.size.bounds(), walk::draughts(content, modules)),
         modules_by_tile,
+        modules_everywhere,
         placements_by_tile,
         habitats: modules
             .iter()
@@ -1994,7 +1981,7 @@ fn check_footing(
         },
         AreaModule::Resident(resident) => Some(SurveyQuestion::Walkable(resident.at)),
         AreaModule::Spawner(spawner) => {
-            let bounds = spawner.within.unwrap_or(area.size.bounds());
+            let bounds = spawner.within?;
             Some(match spawner.on {
                 SpawnSurface::Ground => SurveyQuestion::Covers {
                     bounds,
@@ -2018,7 +2005,7 @@ fn check_footing(
         .chain(warps.iter().map(|(_, object, _)| ground_of(object)))
         .collect();
     let answers = survey.answer(&questions);
-    let mut answered = answers.iter().map(SurveyAnswer::yes);
+    let mut answered = answers.into_iter();
     for placed in modules {
         if footing(placed).is_none() {
             continue;
@@ -2112,151 +2099,147 @@ pub enum IslandSite {
     Spawn,
 }
 
-/// Every resident, spawner, warp and the spawn standing on ground that nothing reaches, in the
-/// areas `rechecks` asks for: no warp into its area and not the spawn connects to it. An area
-/// nothing enters is left alone.
+/// Every resident, spawner, warp and the spawn standing on ground shut in, in the areas
+/// `rechecks` asks for: ground from which no walk as long as the game lets one be leads out, nor to
+/// a warp into its area or the spawn. An area nothing enters is left alone. Each is looked at only
+/// as far round it as such a walk goes, so the check costs what the area places, however wide it
+/// is.
 pub fn check_islands(
     content: &Content,
     spawn: Place,
     rechecks: impl Fn(AreaId) -> bool,
 ) -> Vec<(IslandSite, ContentProblem)> {
+    let reach = WalkLimits::of(content).distance_cap.0.max(TILE_SIDE.0);
     let mut problems = Vec::new();
     for id in content.ids::<AreaDef>().filter(|id| rechecks(*id)) {
         let Some(area) = loaded(content, id) else {
             continue;
         };
         let survey = area.survey();
-        let warps = warp_objects(content, id);
         let modules = placed(content, id);
-        let placed_at = |placed: &Flattened| match &placed.module {
-            AreaModule::Resident(resident) => Some(Rect::new(resident.at, Size::zero())),
-            AreaModule::Spawner(spawner) => spawner.within,
-            AreaModule::Object(object) => Some(object.shape.bounds()),
-            _ => None,
-        };
-        let scope = modules
-            .iter()
-            .filter_map(placed_at)
-            .chain((spawn.area == id).then(|| Rect::new(spawn.at, Size::zero())))
-            .reduce(|a, b| a.union(&b))
-            .unwrap_or_else(|| area.size.bounds());
-        let asked = |placed: &Flattened| match &placed.module {
-            AreaModule::Resident(resident) => Some(SurveyQuestion::IslandAt(resident.at)),
-            AreaModule::Spawner(spawner) => {
-                Some(SurveyQuestion::Islands(spawner.within.unwrap_or(scope)))
-            }
-            AreaModule::Object(object) => Some(SurveyQuestion::Islands(object.shape.bounds())),
-            _ => None,
-        };
-        let mut questions: Vec<SurveyQuestion> = modules.iter().filter_map(asked).collect();
-        questions.push(SurveyQuestion::IslandAt(spawn.at));
-        let answers: Vec<BTreeSet<SurveyIsland>> = survey
-            .answer(&questions)
-            .iter()
-            .map(SurveyAnswer::islands)
-            .collect();
-        let spawn_islands = answers.last().cloned().unwrap_or_default();
-        let mut by_module: Vec<Option<BTreeSet<SurveyIsland>>> = Vec::with_capacity(modules.len());
-        let mut answered = answers.into_iter();
-        for placed in modules.iter() {
-            by_module.push(asked(placed).and_then(|_| answered.next()));
-        }
-        let mut entrances: Vec<(Option<u32>, SurveyIsland)> = warps
-            .iter()
-            .flat_map(|(index, _)| {
-                by_module[*index as usize]
-                    .iter()
-                    .flatten()
-                    .map(move |island| (Some(*index), *island))
-            })
+        let mut entrances: Vec<(Option<u32>, Rect<Meters>)> = warp_objects(content, id)
+            .into_iter()
+            .map(|(index, object)| (Some(index), object.shape.bounds()))
             .collect();
         if spawn.area == id {
-            entrances.extend(spawn_islands.iter().map(|island| (None, *island)));
+            entrances.push((None, Rect::new(spawn.at, Size::zero())));
         }
         if entrances.is_empty() {
             continue;
         }
-        let several = entrances
-            .iter()
-            .map(|(index, _)| *index)
-            .collect::<BTreeSet<_>>()
-            .len()
-            > 1;
-        let reached = |island: SurveyIsland, except: Option<u32>| {
-            entrances.iter().any(|(index, entrance)| {
-                except.is_none_or(|except| *index != Some(except)) && *entrance == island
-            })
-        };
-        let reaches = |at: Pos<Meters>| {
-            survey
-                .island(at)
-                .is_some_and(|island| reached(island, None))
+        let several = entrances.len() > 1;
+        let radius = area.bodies.radius.0;
+        let ground = area.size.bounds().inflate(-radius, -radius);
+        let shut_in = |at: Pos<Meters>, except: Option<Option<u32>>| {
+            let window = Rect::new(at, Size::zero()).inflate(reach, reach);
+            let (mesh, covered) = survey.window(window);
+            let out = |island: Island| {
+                leads_out(&mesh, island, covered, ground)
+                    || entrances
+                        .iter()
+                        .filter(|(index, _)| Some(*index) != except)
+                        .any(|(_, bounds)| entered(&mesh, *bounds).contains(&island))
+            };
+            let island = mesh.island(at)?;
+            if out(island) {
+                return None;
+            }
+            Some(mesh.nearest_where(at, area.bodies.spacing(), |spot| {
+                mesh.island(spot).is_some_and(out)
+            }))
         };
         let scene = scene_file(id.path(content));
-        let mut report = |site: IslandSite, what: String, at: Pos<Meters>| {
-            let nearest = survey.nearest_where(at, area.bodies.spacing(), reaches);
-            problems.push((
-                site,
-                ContentProblem::new(
-                    "unreachable",
-                    format!("{what} at {}", describe_point(at)),
-                    "ground a warp into the area or the spawn reaches",
-                )
-                .near(nearest.map(describe_point))
-                .at_spot(nearest),
-            ));
-        };
-        let unreached = |islands: &BTreeSet<SurveyIsland>, except: Option<u32>| {
-            !islands.is_empty() && !islands.iter().any(|island| reached(*island, except))
-        };
+        let mut report =
+            |site: IslandSite, what: String, at: Pos<Meters>, nearest: Option<Pos<Meters>>| {
+                problems.push((
+                    site,
+                    ContentProblem::new(
+                        "unreachable",
+                        format!("{what} at {}", describe_point(at)),
+                        "ground a walk leads out of, or a warp into the area or the spawn reaches",
+                    )
+                    .near(nearest.map(describe_point))
+                    .at_spot(nearest),
+                ));
+            };
         let first_ground = |bounds: Rect<Meters>| survey.ground_within(bounds).first().copied();
         for (index, placed) in modules.iter().enumerate() {
             let site =
                 |field: &str| IslandSite::Scene(scene.clone(), module_pointer(placed, field));
-            let Some(islands) = &by_module[index] else {
+            let (field, what, at, except) = match &placed.module {
+                AreaModule::Resident(resident) => (
+                    "/at",
+                    resident.npc.path(content).to_owned(),
+                    Some(resident.at),
+                    None,
+                ),
+                AreaModule::Spawner(spawner) => (
+                    "",
+                    spawner.named(content),
+                    spawner.within.and_then(first_ground),
+                    None,
+                ),
+                AreaModule::Object(object)
+                    if several
+                        && entrances
+                            .iter()
+                            .any(|(warp, _)| *warp == Some(index as u32)) =>
+                {
+                    (
+                        "",
+                        object.display_name(index as u32),
+                        first_ground(object.shape.bounds()),
+                        Some(Some(index as u32)),
+                    )
+                }
+                _ => continue,
+            };
+            let Some(at) = at else {
                 continue;
             };
-            match &placed.module {
-                AreaModule::Resident(resident) => {
-                    if unreached(islands, None) {
-                        report(
-                            site("/at"),
-                            resident.npc.path(content).to_owned(),
-                            resident.at,
-                        );
-                    }
-                }
-                AreaModule::Spawner(spawner) => {
-                    let region = spawner.within.unwrap_or(area.size.bounds());
-                    if unreached(islands, None)
-                        && let Some(first) = first_ground(region)
-                    {
-                        report(site(""), spawner.named(content), first);
-                    }
-                }
-                AreaModule::Object(object) if several => {
-                    let index = index as u32;
-                    if warps.iter().any(|(warp, _)| *warp == index)
-                        && unreached(islands, Some(index))
-                        && let Some(first) = first_ground(object.shape.bounds())
-                    {
-                        report(site(""), object.display_name(index), first);
-                    }
-                }
-                _ => {}
+            if let Some(nearest) = shut_in(at, except) {
+                report(site(field), what, at, nearest);
             }
         }
         if spawn.area == id
             && several
-            && !spawn_islands.is_empty()
-            && !entrances
-                .iter()
-                .any(|(index, entrance)| index.is_some() && spawn_islands.contains(entrance))
+            && let Some(nearest) = shut_in(spawn.at, Some(None))
         {
-            report(IslandSite::Spawn, "the initial spawn".to_owned(), spawn.at);
+            report(
+                IslandSite::Spawn,
+                "the initial spawn".to_owned(),
+                spawn.at,
+                nearest,
+            );
         }
     }
     problems
+}
+
+/// Whether `island` of `mesh`, laid over the ground `covered`, reaches the edge of that ground
+/// where more of the area's walkable `ground` lies past it.
+fn leads_out(mesh: &NavMesh, island: Island, covered: Rect<Meters>, ground: Rect<Meters>) -> bool {
+    let near = |a: f64, b: f64| (a - b).abs() <= SEAM_SNAP;
+    mesh.corners_by_island()
+        .filter(|(_, of)| *of == island)
+        .any(|(corner, _)| {
+            (near(corner.x, covered.min_x()) && covered.min_x() > ground.min_x() + SEAM_SNAP)
+                || (near(corner.x, covered.max_x()) && covered.max_x() < ground.max_x() - SEAM_SNAP)
+                || (near(corner.y, covered.min_y()) && covered.min_y() > ground.min_y() + SEAM_SNAP)
+                || (near(corner.y, covered.max_y()) && covered.max_y() < ground.max_y() - SEAM_SNAP)
+        })
+}
+
+/// The islands of `mesh` the entrance over `bounds` stands on: at its point, for one that is a
+/// point.
+fn entered(mesh: &NavMesh, bounds: Rect<Meters>) -> Vec<Island> {
+    if bounds.is_empty() {
+        return mesh.island(bounds.center()).into_iter().collect();
+    }
+    mesh.ground_within(bounds)
+        .into_iter()
+        .filter_map(|point| mesh.island(point))
+        .collect()
 }
 
 /// `place` when a character can be put there, else the nearest place of its area where one can:

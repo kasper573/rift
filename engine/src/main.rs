@@ -36,6 +36,7 @@ fn main() {
         strict_settings: config.strict_settings,
     };
     let profile = Profile(settings.path(&config.profile_dir));
+    profile.install_derived(config.derived_most);
     let mut app = client_app(profile, http, params, config.probe);
     if config.exit_on_stdin_eof {
         exit_when_stdin_closes(&mut app);

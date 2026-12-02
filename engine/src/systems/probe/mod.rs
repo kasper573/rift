@@ -1290,7 +1290,8 @@ fn snapshot(world: &mut World) -> ProbeSnapshot {
     }
 }
 
-fn gpu_memory(world: &World) -> Bytes {
+/// What the app of `world` holds on the GPU, in buffers and textures.
+pub fn gpu_memory(world: &World) -> Bytes {
     let Some(device) = world.get_resource::<RenderDevice>() else {
         return Bytes::default();
     };

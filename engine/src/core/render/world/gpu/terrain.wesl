@@ -144,9 +144,17 @@ fn world_at(ground_patch: TerrainPatch, sample: vec2<u32>, height: f32) -> vec3<
     return vec3<f32>(at.x, height, at.y);
 }
 
-// The sample of `patch`'s level under `at`, metres from the view's origin, from its first.
+// Where `at`, metres from the view's origin, lies among the samples of `patch`'s level, counted
+// from the patch's first: a float only ever holds how far into the patch a point lies, however far
+// out in the ground the patch is, and the samples themselves are counted in whole numbers.
 fn sample_space(ground_patch: TerrainPatch, at: vec2<f32>) -> vec2<f32> {
-    return (at - ground_patch.origin) / ground_patch.spacing + vec2<f32>(ground_patch.first);
+    return (at - ground_patch.origin) / ground_patch.spacing;
+}
+
+// The sample of `patch`'s level `off` samples from its first, kept within the ground.
+fn sample_off(ground_patch: TerrainPatch, off: vec2<i32>) -> vec2<u32> {
+    let sample = vec2<i32>(ground_patch.first) + off;
+    return vec2<u32>(clamp(sample, vec2<i32>(0), vec2<i32>(ground_patch.last)));
 }
 
 // The stride of the patch across edge `edge` of a patch whose edges are `edges`.
@@ -185,7 +193,8 @@ fn sampled(values: texture_2d_array<u32>, ground_patch: TerrainPatch, sample: ve
         let local = sample - ground_patch.slot_first + 1u;
         return vec4<f32>(textureLoad(values, local, ground_patch.slot, 0));
     }
-    let local = vec2<f32>(sample) / f32(1u << ground_patch.shift) - vec2<f32>(ground_patch.slot_first) + 1.0;
+    let local = vec2<f32>(sample - (ground_patch.slot_first << vec2<u32>(ground_patch.shift)))
+        / f32(1u << ground_patch.shift) + 1.0;
     let low = vec2<u32>(floor(local));
     let t = local - floor(local);
     let a = vec4<f32>(textureLoad(values, low, ground_patch.slot, 0));
@@ -236,11 +245,10 @@ fn shore_at(ground_patch: TerrainPatch, at: vec2<f32>) -> f32 {
     let before = 0.5 * (0.5 - off) * (0.5 - off);
     let after = 0.5 * (0.5 + off) * (0.5 + off);
     let here = 0.75 - off * off;
-    let last = vec2<i32>(ground_patch.last);
     var told = 0.0;
     for (var down = -1; down <= 1; down++) {
         for (var across = -1; across <= 1; across++) {
-            let there = vec2<u32>(clamp(vec2<i32>(middle) + vec2<i32>(across, down), vec2<i32>(0), last));
+            let there = sample_off(ground_patch, vec2<i32>(middle) + vec2<i32>(across, down));
             let weight = select(select(after.x, here.x, across == 0), before.x, across < 0)
                 * select(select(after.y, here.y, down == 0), before.y, down < 0);
             told += weight * shore_of(shape_at(ground_patch, there));

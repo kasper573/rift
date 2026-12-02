@@ -252,14 +252,16 @@ impl Bench {
     }
 
     /// What the wire does with every client's stream: it goes out, as it must, or it would pile
-    /// up in memory as no connected client lets it.
-    pub fn send_out(&mut self) {
+    /// up in memory as no connected client lets it. The bytes that went out.
+    pub fn send_out(&mut self) -> usize {
+        let mut sent = 0;
         for app in &mut self.worlds {
             let world = app.world_mut();
             for mut link in world.query::<&mut ClientLink>().iter_mut(world) {
-                link.take_outgoing();
+                sent += link.take_outgoing().iter().map(Vec::len).sum::<usize>();
             }
         }
+        sent
     }
 }
 

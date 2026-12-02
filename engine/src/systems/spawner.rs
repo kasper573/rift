@@ -636,9 +636,25 @@ impl SpawnerEntries {
 pub fn fill(world: &mut World, tile: TileAt) {
     let content = world.resource::<Content>().clone();
     let area_id = world.resource::<WorldArea>().0;
+    let modules = area::load(&content, area_id).modules_in(tile);
+    fill_modules(world, modules);
+}
+
+/// Fills the entries of the spawners bound to no stretch of the area, as the first of its ground
+/// is held.
+pub fn fill_everywhere(world: &mut World) {
+    let content = world.resource::<Content>().clone();
+    let area_id = world.resource::<WorldArea>().0;
+    let modules = area::load(&content, area_id).modules_everywhere();
+    fill_modules(world, modules);
+}
+
+fn fill_modules(world: &mut World, modules: &[u32]) {
+    let content = world.resource::<Content>().clone();
+    let area_id = world.resource::<WorldArea>().0;
     let area = area::load(&content, area_id);
     let placed = area::placed(&content, area_id);
-    for &index in area.modules_in(tile) {
+    for &index in modules {
         let module = &placed[index as usize].module;
         if !matches!(module, AreaModule::Spawner(_) | AreaModule::Resident(_)) {
             continue;

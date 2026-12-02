@@ -169,6 +169,14 @@ impl<T: Value> Cache<T> {
         }
     }
 
+    /// How many tiles the cache holds.
+    pub(super) fn len(&self) -> usize {
+        self.shards
+            .iter()
+            .map(|shard| shard.tiles.read().expect("a ground cache lock").len())
+            .sum()
+    }
+
     /// Keeps the tile at `key` from being let go of until as many [`Cache::release`]s.
     pub(super) fn hold(&self, key: TileKey) -> bool {
         let tiles = self.read(key);

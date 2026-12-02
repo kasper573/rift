@@ -1,5 +1,5 @@
 use crate::core::geometry::corners;
-use crate::core::math::{Offset, Pos, Rect, Rng};
+use crate::core::math::{Offset, Pos, Rect, Rng, Size};
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::{MeterPos, Meters};
 use bevy::math::DVec2;
@@ -15,23 +15,37 @@ use polyanya::{Coords, Layer, Mesh, Polygon, Triangulation, Vertex};
 /// Where an area walks: its bounds less everything that blocks, each grown by the walker's radius,
 /// cut into convex polygons a straight line crosses freely and strung together where they share an
 /// edge. A point is walkable when a polygon holds it; two points connect when their polygons do.
+/// The mesh is laid in pieces, one to each stretch of tiles that meet, each in a frame of its own
+/// near its ground, so a polygon far out in an area is as exact as one near its corner.
 pub struct NavMesh {
     bounds: Rect<Meters>,
+    pieces: Vec<Piece>,
+}
+
+/// One tile of ground triangulated on its own, in a frame at its corner, to join with its
+/// neighbours into a mesh.
+pub struct TileLayer {
+    rect: Rect<Meters>,
+    origin: DVec2,
+    layer: Layer,
+}
+
+/// The tiles of a mesh that meet one another, joined: its polygons in a frame at `origin`, and the
+/// same corners in the area's.
+struct Piece {
+    origin: DVec2,
+    /// The ground its tiles cover.
+    reach: Rect<Meters>,
     mesh: Mesh,
     /// Every polygon's corners one after another, each going round counter-clockwise: polygon `i`
     /// holds those from `starts[i]` up to `starts[i + 1]`.
     corners: Vec<Pos<Meters>>,
     starts: Vec<u32>,
+    /// Each polygon's island, numbered among the whole mesh's.
     islands: Vec<Island>,
     /// The polygons by the ground they cover, so a clip or a search passes over only those near it.
     index: SpatialIndex,
     by_area: ByArea,
-}
-
-/// One tile of ground triangulated on its own, to join with its neighbours into a mesh.
-pub struct TileLayer {
-    rect: Rect<Meters>,
-    layer: Layer,
 }
 
 /// The polygons, each with the ground of every one up to it, so a draw by area halves its way to
@@ -50,6 +64,10 @@ impl ByArea {
             })
             .collect();
         ByArea { reach }
+    }
+
+    fn total(&self) -> f64 {
+        self.reach.last().copied().unwrap_or(0.0)
     }
 }
 
@@ -98,21 +116,32 @@ impl NavMesh {
         let Some(rect) = tile.intersection(&ground).filter(|rect| !rect.is_empty()) else {
             return std::array::from_fn(|_| TileLayer {
                 rect: Rect::zero(),
+                origin: DVec2::ZERO,
                 layer: Layer::default(),
             });
         };
-        let grid = Grid::of(bounds);
+        let frame = Frame {
+            origin: vec2(rect.origin),
+            clip: corners(rect.inflate(FRAME_MARGIN.0, FRAME_MARGIN.0)).to_vec(),
+        };
+        let grid = Grid::of(tile.size);
         let open = grid.less(
-            vec![vec![grid.contour(&corners(rect).map(vec2))]],
-            reaching(shared, rect, radius),
+            vec![vec![
+                grid.contour(&frame.local(corners(rect).map(vec2).to_vec())),
+            ]],
+            frame.within(reaching(shared, rect, radius)),
         );
         own.map(|obstacles| {
-            let mut obstacles = reaching(obstacles, rect, radius).peekable();
+            let mut obstacles = frame.within(reaching(obstacles, rect, radius)).peekable();
             let layer = match obstacles.peek() {
                 Some(_) => grid.triangulated(&grid.less(open.clone(), obstacles)),
                 None => grid.triangulated(&open),
             };
-            TileLayer { rect, layer }
+            TileLayer {
+                rect,
+                origin: frame.origin,
+                layer,
+            }
         })
     }
 
@@ -122,64 +151,18 @@ impl NavMesh {
         bounds: Rect<Meters>,
         tiles: impl IntoIterator<Item = &'a TileLayer>,
     ) -> NavMesh {
-        let tiles: Vec<&TileLayer> = tiles.into_iter().collect();
-        let seams = |along: fn(&Rect<Meters>) -> [f64; 2]| {
-            let mut seams: Vec<f64> = tiles
-                .iter()
-                .filter(|tile| !tile.rect.is_empty())
-                .flat_map(|tile| along(&tile.rect))
-                .map(|seam| f64::from(seam as f32))
-                .collect();
-            seams.sort_by(f64::total_cmp);
-            seams.dedup();
-            seams
-        };
-        let seams_x = seams(|rect| [rect.min_x(), rect.max_x()]);
-        let seams_y = seams(|rect| [rect.min_y(), rect.max_y()]);
-        let mut mesh = Mesh {
-            layers: vec![joined(
-                tiles.iter().map(|tile| &tile.layer),
-                &seams_x,
-                &seams_y,
-            )],
-            ..Default::default()
-        };
-        mesh.reorder_neighbors_ccw_and_fix_corners();
-        mesh.update_is_one_way();
-        mesh.merge_polygons();
-        fit(&mut mesh.layers[0]);
-        mesh.search_delta = LOCATE_FUZZ / (LOCATE_RINGS - 1) as f32;
-        mesh.search_steps = LOCATE_RINGS;
-        mesh.bake();
-        let layer = &mesh.layers[0];
-        let mut corners: Vec<Pos<Meters>> = Vec::new();
-        let mut starts: Vec<u32> = Vec::with_capacity(layer.polygons.len() + 1);
-        for polygon in &layer.polygons {
-            starts.push(corners.len() as u32);
-            corners.extend(
-                polygon
-                    .vertices
-                    .iter()
-                    .map(|&vertex| pos(layer.vertices[vertex as usize].coords)),
-            );
+        let tiles: Vec<&TileLayer> = tiles
+            .into_iter()
+            .filter(|tile| !tile.rect.is_empty())
+            .collect();
+        let mut pieces = Vec::new();
+        let mut first_island = 0;
+        for stretch in stretches(&tiles) {
+            let piece = Piece::join(&stretch, first_island);
+            first_island += piece.island_count();
+            pieces.push(piece);
         }
-        starts.push(corners.len() as u32);
-        let islands = islands(layer);
-        let outline =
-            |polygon: usize| &corners[starts[polygon] as usize..starts[polygon + 1] as usize];
-        let count = starts.len() - 1;
-        let mut index = SpatialIndex::new(POLYGON_CELL);
-        index.refile((0..count).map(|polygon| Rect::from_points(outline(polygon))));
-        let by_area = ByArea::of(islands.len(), outline);
-        NavMesh {
-            bounds,
-            mesh,
-            corners,
-            starts,
-            islands,
-            index,
-            by_area,
-        }
+        NavMesh { bounds, pieces }
     }
 
     pub fn bounds(&self) -> Rect<Meters> {
@@ -187,12 +170,14 @@ impl NavMesh {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.polygon_count() == 0
+        self.pieces.iter().all(|piece| piece.polygon_count() == 0)
     }
 
     /// The convex polygons the mesh is made of, each going round counter-clockwise.
     pub fn polygons(&self) -> impl Iterator<Item = &[Pos<Meters>]> {
-        (0..self.polygon_count()).map(|polygon| self.outline(polygon))
+        self.pieces
+            .iter()
+            .flat_map(|piece| (0..piece.polygon_count()).map(|polygon| piece.outline(polygon)))
     }
 
     pub fn walkable(&self, at: Pos<Meters>) -> bool {
@@ -200,7 +185,8 @@ impl NavMesh {
     }
 
     pub fn island(&self, at: Pos<Meters>) -> Option<Island> {
-        self.locate(at).map(|polygon| self.islands[polygon])
+        self.locate(at)
+            .map(|(piece, polygon)| self.pieces[piece].islands[polygon])
     }
 
     /// Whether a walk leads from `from` to `to`.
@@ -210,38 +196,28 @@ impl NavMesh {
 
     /// Whether some of the mesh lies within `bounds`.
     pub fn covers(&self, bounds: Rect<Meters>) -> bool {
-        self.pieces_within(bounds).next().is_some()
+        self.pieces_near(bounds)
+            .any(|piece| piece.pieces_within(bounds).next().is_some())
     }
 
     /// A point on each piece of the mesh within `bounds`, one per polygon the bounds cut.
     pub fn ground_within(&self, bounds: Rect<Meters>) -> Vec<Pos<Meters>> {
-        self.pieces_within(bounds)
+        self.pieces_near(bounds)
+            .flat_map(|piece| piece.pieces_within(bounds))
             .map(|piece| centroid(&piece))
             .collect()
-    }
-
-    /// Each polygon's part within `bounds`, of those the bounds cut.
-    fn pieces_within(&self, bounds: Rect<Meters>) -> impl Iterator<Item = Vec<Pos<Meters>>> + '_ {
-        let clip = corners(bounds);
-        self.polygons_within(bounds).filter_map(move |polygon| {
-            let piece = clip_polygon(self.outline(polygon), &clip);
-            (area(&piece) > AREA_EPSILON).then_some(piece)
-        })
-    }
-
-    /// The polygons that may reach into `reach`, each once.
-    fn polygons_within(&self, reach: Rect<Meters>) -> impl Iterator<Item = usize> + '_ {
-        self.index.within(reach)
     }
 
     /// The corners of the shortest walk from `from` to `to`, `to` last, or none when no walk leads
     /// there. Each corner is a point to walk straight to from the one before.
     pub fn route(&self, from: Pos<Meters>, to: Pos<Meters>) -> Option<Vec<Pos<Meters>>> {
-        let path = self.mesh.path(self.place(from)?, self.place(to)?)?;
-        let mut corners: Vec<Pos<Meters>> = path.path.into_iter().map(pos).collect();
-        if corners.last() != Some(&to) {
-            corners.push(to);
-        }
+        let (piece, start) = self.place(from)?;
+        let piece = &self.pieces[piece];
+        let end = piece.place(to)?;
+        let mut path = piece.mesh.path(start, end)?.path;
+        path.pop();
+        let mut corners: Vec<Pos<Meters>> = path.into_iter().map(|at| piece.pos(at)).collect();
+        corners.push(to);
         Some(corners)
     }
 
@@ -250,23 +226,10 @@ impl NavMesh {
         if self.walkable(at) {
             return Some(at);
         }
-        let mut within = POLYGON_CELL;
-        loop {
-            let reach = Rect::from_points([
-                at - Offset::new(within.0, within.0),
-                at + Offset::new(within.0, within.0),
-            ]);
-            let found = self
-                .polygons_within(reach)
-                .flat_map(|polygon| edges(self.outline(polygon)))
-                .map(|(a, b)| closest_on_segment(a, b, at))
-                .min_by(|a, b| a.distance(at).0.total_cmp(&b.distance(at).0));
-            match found {
-                Some(point) if point.distance(at) <= within => return Some(point),
-                _ if reach.contains_rect(&self.bounds) => return found,
-                _ => within = Meters(within.0 * 2.0),
-            }
-        }
+        self.pieces
+            .iter()
+            .filter_map(|piece| piece.nearest(at))
+            .min_by(|a, b| a.distance(at).0.total_cmp(&b.distance(at).0))
     }
 
     /// The nearest point on the mesh that `fits`, searched along rings `step` apart around `at`, so
@@ -282,7 +245,12 @@ impl NavMesh {
         {
             return Some(nearest);
         }
-        let reach = self.bounds.size.to_vector().length();
+        let reach = self
+            .pieces
+            .iter()
+            .flat_map(|piece| corners(piece.reach))
+            .map(|corner| corner.distance(at).0)
+            .fold(0.0, f64::max);
         let mut ring = 1;
         loop {
             let radius = step.0 * ring as f64;
@@ -309,7 +277,30 @@ impl NavMesh {
         rng: &mut Rng,
         fits: impl Fn(Pos<Meters>) -> bool,
     ) -> Option<Pos<Meters>> {
-        self.draw_by_area(rng, fits)
+        let mut total = 0.0;
+        let reach: Vec<f64> = self
+            .pieces
+            .iter()
+            .map(|piece| {
+                total += piece.by_area.total();
+                total
+            })
+            .collect();
+        if total <= AREA_EPSILON {
+            return None;
+        }
+        for _ in 0..DRAWS {
+            let target = f64::from(rng.rand_float()) * total;
+            let piece = reach
+                .partition_point(|&reach| reach < target)
+                .min(reach.len() - 1);
+            if let Some(point) = self.pieces[piece].draw_by_area(rng)
+                && fits(point)
+            {
+                return Some(point);
+            }
+        }
+        None
     }
 
     /// A point within `bounds` that `fits`, each spot as likely as any other of the same size:
@@ -344,9 +335,7 @@ impl NavMesh {
         let Some(island) = self.island(from) else {
             return Vec::new();
         };
-        self.clipped(&circle_outline(center, radius), |polygon| {
-            self.islands[polygon] == island
-        })
+        self.clipped(&circle_outline(center, radius), |reached| reached == island)
     }
 
     /// The ground within `bounds` an actor at `from` can reach, as triangles to draw a spot from.
@@ -358,7 +347,7 @@ impl NavMesh {
         let Some(island) = self.island(from) else {
             return Vec::new();
         };
-        self.clipped(&corners(bounds), |polygon| self.islands[polygon] == island)
+        self.clipped(&corners(bounds), |reached| reached == island)
     }
 
     /// A spot that `fits` on `ground`, each as likely as any other of the same size; none when the
@@ -394,21 +383,168 @@ impl NavMesh {
         None
     }
 
-    /// The polygon holding `at`, or the nearest within the fuzz: a point on a polygon's edge, as a
-    /// route's corners are, lands a pixel or two off it through the window.
-    fn locate(&self, at: Pos<Meters>) -> Option<usize> {
-        self.place(at)
-            .map(|coords| (coords.polygon() & POLYGON_BITS) as usize)
+    /// How many islands the mesh holds.
+    pub fn island_count(&self) -> usize {
+        self.pieces.iter().map(Piece::island_count).sum()
     }
 
-    /// `at` placed on the mesh with the polygon that holds it, which a route is given outright: left
-    /// to find the polygon itself, the search misses a point lying on a polygon's corner, and a
-    /// walk to a corner the mesh holds would never be found.
-    fn place(&self, at: Pos<Meters>) -> Option<Coords> {
+    /// Every corner of every polygon, with the island the polygon lies on.
+    pub fn corners_by_island(&self) -> impl Iterator<Item = (Pos<Meters>, Island)> + '_ {
+        self.pieces.iter().flat_map(|piece| {
+            (0..piece.polygon_count()).flat_map(move |polygon| {
+                piece
+                    .outline(polygon)
+                    .iter()
+                    .map(move |corner| (*corner, piece.islands[polygon]))
+            })
+        })
+    }
+
+    /// The piece and polygon holding `at`, or the nearest within the fuzz.
+    fn locate(&self, at: Pos<Meters>) -> Option<(usize, usize)> {
+        self.place(at)
+            .map(|(piece, coords)| (piece, (coords.polygon() & POLYGON_BITS) as usize))
+    }
+
+    /// `at` placed on the piece of the mesh that holds it.
+    fn place(&self, at: Pos<Meters>) -> Option<(usize, Coords)> {
         if !self.bounds.contains(at) {
             return None;
         }
-        let at = Vec2::new(at.x as f32, at.y as f32);
+        self.pieces
+            .iter()
+            .enumerate()
+            .filter(|(_, piece)| piece.near(at))
+            .find_map(|(index, piece)| piece.place(at).map(|coords| (index, coords)))
+    }
+
+    fn pieces_near(&self, bounds: Rect<Meters>) -> impl Iterator<Item = &Piece> {
+        self.pieces
+            .iter()
+            .filter(move |piece| piece.reach.intersects(&bounds))
+    }
+
+    /// The polygons on the islands `kept`, cut down to the convex `clip`, as triangles.
+    fn clipped(
+        &self,
+        clip: &[Pos<Meters>],
+        kept: impl Fn(Island) -> bool,
+    ) -> Vec<[Pos<Meters>; 3]> {
+        let reach = Rect::from_points(clip.iter().copied());
+        self.pieces_near(reach)
+            .flat_map(|piece| {
+                piece
+                    .polygons_within(reach)
+                    .filter(|&polygon| kept(piece.islands[polygon]))
+                    .flat_map(|polygon| {
+                        let piece = clip_polygon(piece.outline(polygon), clip);
+                        fan(&piece).collect::<Vec<_>>()
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+}
+
+impl Piece {
+    /// The `tiles`, which meet one another, joined in a frame at the first one's corner, their
+    /// islands numbered from `first_island`.
+    fn join(tiles: &[&TileLayer], first_island: usize) -> Piece {
+        let origin = tiles.first().map_or(DVec2::ZERO, |tile| tile.origin);
+        let seams = |along: fn(&Rect<Meters>) -> [f64; 2], at: f64| {
+            let mut seams: Vec<f64> = tiles
+                .iter()
+                .flat_map(|tile| along(&tile.rect))
+                .map(|seam| f64::from((seam - at) as f32))
+                .collect();
+            seams.sort_by(f64::total_cmp);
+            seams.dedup();
+            seams
+        };
+        let seams_x = seams(|rect| [rect.min_x(), rect.max_x()], origin.x);
+        let seams_y = seams(|rect| [rect.min_y(), rect.max_y()], origin.y);
+        let mut mesh = Mesh {
+            layers: vec![joined(
+                tiles.iter().map(|tile| (&tile.layer, tile.origin - origin)),
+                &seams_x,
+                &seams_y,
+            )],
+            ..Default::default()
+        };
+        mesh.reorder_neighbors_ccw_and_fix_corners();
+        mesh.update_is_one_way();
+        mesh.merge_polygons();
+        fit(&mut mesh.layers[0]);
+        mesh.search_delta = LOCATE_FUZZ / (LOCATE_RINGS - 1) as f32;
+        mesh.search_steps = LOCATE_RINGS;
+        mesh.bake();
+        let layer = &mesh.layers[0];
+        let mut corners: Vec<Pos<Meters>> = Vec::new();
+        let mut starts: Vec<u32> = Vec::with_capacity(layer.polygons.len() + 1);
+        let at = |coords: Vec2| {
+            Pos::new(
+                origin.x + f64::from(coords.x),
+                origin.y + f64::from(coords.y),
+            )
+        };
+        for polygon in &layer.polygons {
+            starts.push(corners.len() as u32);
+            corners.extend(
+                polygon
+                    .vertices
+                    .iter()
+                    .map(|&vertex| at(layer.vertices[vertex as usize].coords)),
+            );
+        }
+        starts.push(corners.len() as u32);
+        let islands: Vec<Island> = islands(layer)
+            .into_iter()
+            .map(|island| Island(first_island + island.0))
+            .collect();
+        let outline =
+            |polygon: usize| &corners[starts[polygon] as usize..starts[polygon + 1] as usize];
+        let count = starts.len() - 1;
+        let mut index = SpatialIndex::new(POLYGON_CELL);
+        index.refile((0..count).map(|polygon| Rect::from_points(outline(polygon))));
+        let by_area = ByArea::of(count, outline);
+        let reach = tiles
+            .iter()
+            .map(|tile| tile.rect)
+            .reduce(|reach, rect| reach.union(&rect))
+            .unwrap_or_else(Rect::zero);
+        Piece {
+            origin,
+            reach,
+            mesh,
+            corners,
+            starts,
+            islands,
+            index,
+            by_area,
+        }
+    }
+
+    fn island_count(&self) -> usize {
+        let mut islands: Vec<usize> = self.islands.iter().map(|island| island.0).collect();
+        islands.sort_unstable();
+        islands.dedup();
+        islands.len()
+    }
+
+    /// Whether `at` lies within the piece's ground, or the fuzz past it.
+    fn near(&self, at: Pos<Meters>) -> bool {
+        let fuzz = f64::from(LOCATE_FUZZ);
+        self.reach.inflate(fuzz, fuzz).contains(at)
+    }
+
+    /// `at` placed on the piece with the polygon that holds it, which a route is given outright:
+    /// left to find the polygon itself, the search misses a point lying on a polygon's corner, and
+    /// a walk to a corner the mesh holds would never be found.
+    fn place(&self, at: Pos<Meters>) -> Option<Coords> {
+        if !self.near(at) {
+            return None;
+        }
+        let at = Vec2::new((at.x - self.origin.x) as f32, (at.y - self.origin.y) as f32);
         self.mesh
             .get_point_layer(at)
             .first()
@@ -416,34 +552,47 @@ impl NavMesh {
             .or_else(|| self.mesh.get_closest_point(at))
     }
 
-    /// The polygons `kept`, cut down to the convex `clip`, as triangles.
-    fn clipped(&self, clip: &[Pos<Meters>], kept: impl Fn(usize) -> bool) -> Vec<[Pos<Meters>; 3]> {
-        let reach = Rect::from_points(clip);
-        self.polygons_within(reach)
-            .filter(|&polygon| kept(polygon))
-            .flat_map(|polygon| {
-                let piece = clip_polygon(self.outline(polygon), clip);
-                fan(&piece).collect::<Vec<_>>()
-            })
-            .collect()
+    fn pos(&self, at: Vec2) -> Pos<Meters> {
+        Pos::new(
+            self.origin.x + f64::from(at.x),
+            self.origin.y + f64::from(at.y),
+        )
     }
 
-    /// How many islands the mesh holds.
-    pub fn island_count(&self) -> usize {
-        self.islands
-            .iter()
-            .map(|island| island.0 + 1)
-            .max()
-            .unwrap_or(0)
+    /// The point on the piece nearest `at`, searched out from it in squares doubling until one
+    /// holds the whole piece.
+    fn nearest(&self, at: Pos<Meters>) -> Option<Pos<Meters>> {
+        let mut within = POLYGON_CELL;
+        loop {
+            let reach = Rect::from_points([
+                at - Offset::new(within.0, within.0),
+                at + Offset::new(within.0, within.0),
+            ]);
+            let found = self
+                .polygons_within(reach)
+                .flat_map(|polygon| edges(self.outline(polygon)))
+                .map(|(a, b)| closest_on_segment(a, b, at))
+                .min_by(|a, b| a.distance(at).0.total_cmp(&b.distance(at).0));
+            match found {
+                Some(point) if point.distance(at) <= within => return Some(point),
+                _ if reach.contains_rect(&self.reach) => return found,
+                _ => within = Meters(within.0 * 2.0),
+            }
+        }
     }
 
-    /// Every corner of every polygon, with the island the polygon lies on.
-    pub fn corners_by_island(&self) -> impl Iterator<Item = (Pos<Meters>, Island)> + '_ {
-        (0..self.polygon_count()).flat_map(move |polygon| {
-            self.outline(polygon)
-                .iter()
-                .map(move |corner| (*corner, self.islands[polygon]))
+    /// Each polygon's part within `bounds`, of those the bounds cut.
+    fn pieces_within(&self, bounds: Rect<Meters>) -> impl Iterator<Item = Vec<Pos<Meters>>> + '_ {
+        let clip = corners(bounds);
+        self.polygons_within(bounds).filter_map(move |polygon| {
+            let piece = clip_polygon(self.outline(polygon), &clip);
+            (area(&piece) > AREA_EPSILON).then_some(piece)
         })
+    }
+
+    /// The polygons that may reach into `reach`, each once.
+    fn polygons_within(&self, reach: Rect<Meters>) -> impl Iterator<Item = usize> + '_ {
+        self.index.within(reach)
     }
 
     fn polygon_count(&self) -> usize {
@@ -454,29 +603,78 @@ impl NavMesh {
         &self.corners[self.starts[polygon] as usize..self.starts[polygon + 1] as usize]
     }
 
-    /// A point that `fits` on the mesh, each spot as likely as any other of the same size.
-    fn draw_by_area(
-        &self,
-        rng: &mut Rng,
-        fits: impl Fn(Pos<Meters>) -> bool,
-    ) -> Option<Pos<Meters>> {
+    /// A point on the piece, each spot as likely as any other of the same size.
+    fn draw_by_area(&self, rng: &mut Rng) -> Option<Pos<Meters>> {
         let reach = &self.by_area.reach;
-        let ground = *reach.last()?;
-        if ground <= AREA_EPSILON {
-            return None;
+        let target = f64::from(rng.rand_float()) * self.by_area.total();
+        let polygon = reach
+            .partition_point(|&reach| reach < target)
+            .min(reach.len().checked_sub(1)?);
+        point_in_outline(rng, self.outline(polygon))
+    }
+}
+
+/// The tiles in stretches that meet one another, each in the order the tiles came.
+fn stretches<'a>(tiles: &[&'a TileLayer]) -> Vec<Vec<&'a TileLayer>> {
+    let mut parent: Vec<usize> = (0..tiles.len()).collect();
+    fn root(parent: &mut [usize], mut index: usize) -> usize {
+        while parent[index] != index {
+            parent[index] = parent[parent[index]];
+            index = parent[index];
         }
-        for _ in 0..DRAWS {
-            let target = f64::from(rng.rand_float()) * ground;
-            let polygon = reach
-                .partition_point(|&reach| reach < target)
-                .min(reach.len() - 1);
-            if let Some(point) = point_in_outline(rng, self.outline(polygon))
-                && fits(point)
-            {
-                return Some(point);
+        index
+    }
+    let mut by_place: Vec<usize> = (0..tiles.len()).collect();
+    by_place.sort_by(|&a, &b| tiles[a].rect.min_x().total_cmp(&tiles[b].rect.min_x()));
+    for (at, &a) in by_place.iter().enumerate() {
+        let touching = tiles[a].rect.inflate(SEAM_SNAP, SEAM_SNAP);
+        for &b in &by_place[at + 1..] {
+            if tiles[b].rect.min_x() > touching.max_x() {
+                break;
+            }
+            if touching.intersects(&tiles[b].rect) {
+                let (a, b) = (root(&mut parent, a), root(&mut parent, b));
+                if a != b {
+                    parent[b] = a;
+                }
             }
         }
-        None
+    }
+    let mut stretches: Vec<Vec<&TileLayer>> = Vec::new();
+    let mut numbered: Vec<Option<usize>> = vec![None; tiles.len()];
+    for (index, tile) in tiles.iter().enumerate() {
+        let root = root(&mut parent, index);
+        let stretch = *numbered[root].get_or_insert_with(|| {
+            stretches.push(Vec::new());
+            stretches.len() - 1
+        });
+        stretches[stretch].push(tile);
+    }
+    stretches
+}
+
+/// A tile's frame: its corner, and the ground round it that an obstacle is cut to before it is
+/// put in the frame, so whatever reaches in from afar lands on the frame's grid.
+struct Frame {
+    origin: DVec2,
+    clip: Vec<Pos<Meters>>,
+}
+
+impl Frame {
+    fn local(&self, outline: Vec<DVec2>) -> Vec<DVec2> {
+        outline.into_iter().map(|at| at - self.origin).collect()
+    }
+
+    fn within<'a>(
+        &'a self,
+        outlines: impl Iterator<Item = Vec<DVec2>> + 'a,
+    ) -> impl Iterator<Item = Vec<DVec2>> + 'a {
+        outlines.filter_map(move |outline| {
+            let outline: Vec<Pos<Meters>> =
+                outline.into_iter().map(|at| Pos::new(at.x, at.y)).collect();
+            let cut = clip_polygon(&outline, &self.clip);
+            (cut.len() >= 3).then(|| self.local(cut.into_iter().map(vec2).collect()))
+        })
     }
 }
 
@@ -489,6 +687,8 @@ const AREA_EPSILON: f64 = 1e-6;
 const DRAWS: usize = 32;
 const POLYGON_CELL: Meters = Meters(16.0);
 const CIRCLE_SIDES: usize = 24;
+/// How far past a tile its frame keeps what an obstacle reaching into it covers.
+const FRAME_MARGIN: Meters = Meters(1.0);
 /// How far off a seam a vertex may land through the arithmetic and still be the seam's: both tiles
 /// cut the same outline at the same seam, so their vertices there differ by the rounding alone,
 /// far under a millimetre.
@@ -510,7 +710,11 @@ fn fit(layer: &mut Layer) {
 
 /// The tiles as one layer: every vertex on a seam snapped onto it and shared by the tiles meeting
 /// there, so the polygons on both sides neighbour each other through it.
-fn joined<'a>(tiles: impl Iterator<Item = &'a Layer>, seams_x: &[f64], seams_y: &[f64]) -> Layer {
+fn joined<'a>(
+    tiles: impl Iterator<Item = (&'a Layer, DVec2)>,
+    seams_x: &[f64],
+    seams_y: &[f64],
+) -> Layer {
     let Layer {
         mut vertices,
         mut polygons,
@@ -598,10 +802,11 @@ fn joined<'a>(tiles: impl Iterator<Item = &'a Layer>, seams_x: &[f64], seams_y: 
     layer
 }
 
-/// The layers as one, each beside the others: no vertex is shared between two of them.
-fn beside<'a>(layers: impl Iterator<Item = &'a Layer>) -> Layer {
+/// The layers as one, each beside the others and moved by its offset: no vertex is shared between
+/// two of them.
+fn beside<'a>(layers: impl Iterator<Item = (&'a Layer, DVec2)>) -> Layer {
     let mut all = Layer::default();
-    for layer in layers {
+    for (layer, offset) in layers {
         let (first_vertex, first_polygon) = (all.vertices.len() as u32, all.polygons.len() as u32);
         all.polygons.extend(layer.polygons.iter().map(|polygon| {
             Polygon::new(
@@ -609,9 +814,15 @@ fn beside<'a>(layers: impl Iterator<Item = &'a Layer>) -> Layer {
                 polygon.is_one_way,
             )
         }));
+        let moved = |at: Vec2| {
+            Vec2::new(
+                (f64::from(at.x) + offset.x) as f32,
+                (f64::from(at.y) + offset.y) as f32,
+            )
+        };
         all.vertices.extend(layer.vertices.iter().map(|vertex| {
             Vertex::new(
-                vertex.coords,
+                moved(vertex.coords),
                 vertex
                     .polygons
                     .iter()
@@ -629,25 +840,18 @@ fn beside<'a>(layers: impl Iterator<Item = &'a Layer>) -> Layer {
     all
 }
 
-/// The finest grid a float holds every point of exactly, anywhere within an area. Ground is cut on
-/// it in whole numbers, where no rounding makes two outlines cross, and what is left of it comes
-/// back as the very floats: a triangulation is only ever handed outlines that keep clear of each
-/// other, which is all it lays reliably.
+/// The finest grid a float holds every point of exactly, anywhere within a tile's frame. Ground is
+/// cut on it in whole numbers, where no rounding makes two outlines cross, and what is left of it
+/// comes back as the very floats: a triangulation is only ever handed outlines that keep clear of
+/// each other, which is all it lays reliably.
 struct Grid {
     cells_per_meter: f64,
 }
 
 impl Grid {
-    fn of(bounds: Rect<Meters>) -> Grid {
-        let farthest = [
-            bounds.min_x(),
-            bounds.min_y(),
-            bounds.max_x(),
-            bounds.max_y(),
-        ]
-        .into_iter()
-        .map(f64::abs)
-        .fold(1.0, f64::max);
+    /// The grid of the frame of a tile of `size`, reaching past it by the frame's margin.
+    fn of(size: Size<Meters>) -> Grid {
+        let farthest = (size.width.max(size.height) + FRAME_MARGIN.0).max(1.0);
         Grid {
             cells_per_meter: 2f64.powi(f32::MANTISSA_DIGITS as i32 - farthest.log2().ceil() as i32),
         }
@@ -700,17 +904,13 @@ impl Grid {
             .collect();
         match stretches.len() {
             1 => stretches.remove(0),
-            _ => beside(stretches.iter()),
+            _ => beside(stretches.iter().map(|stretch| (stretch, DVec2::ZERO))),
         }
     }
 }
 
 fn vec2(at: Pos<Meters>) -> DVec2 {
     DVec2::new(at.x, at.y)
-}
-
-fn pos(at: Vec2) -> Pos<Meters> {
-    Pos::new(f64::from(at.x), f64::from(at.y))
 }
 
 /// Each polygon's island, polygons sharing a vertex sharing an island.

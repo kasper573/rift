@@ -1,6 +1,6 @@
 {
   "name": "New Game",
-  "content_version": "6a5d0692",
+  "content_version": "21702e13",
   "initial_spawn": {
     "area": "start.area",
     "x": 8.0,
@@ -12,6 +12,8 @@
     "start": 10.0
   },
   "sight": 24.0,
+  "walk_destination_radius": 100.0,
+  "walk_distance_cap": 200.0,
   "map_reaches": [
     16.0,
     32.0,

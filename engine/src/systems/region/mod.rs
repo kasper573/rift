@@ -154,12 +154,19 @@ fn finish_holding(world: &mut World) {
 /// Brings to life what the scene places on each of `held`, those not reached before: its
 /// placements' scripts, its objects and its npcs.
 fn come_to_life(world: &mut World, held: BTreeSet<TileAt>) {
-    let fresh: Vec<TileAt> = {
+    let (first, fresh): (bool, Vec<TileAt>) = {
         let mut region = world.resource_mut::<Region>();
-        held.into_iter()
-            .filter(|tile| region.reached.insert(*tile))
-            .collect()
+        let first = region.reached.is_empty();
+        (
+            first,
+            held.into_iter()
+                .filter(|tile| region.reached.insert(*tile))
+                .collect(),
+        )
     };
+    if first && !fresh.is_empty() {
+        spawner::fill_everywhere(world);
+    }
     for tile in fresh {
         area::script::spawn_placed(world, tile);
         area::object::spawn_in(world, tile);

@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::{ProbeInput, ProbeUiElement};
 use crate::core::math::{MatrixSchema, Offset, Pos, PosSchema, Rect, RectSchema, Size, SizeSchema};
 use crate::core::render::world::OnItsWay;
-use crate::core::units::{Meters, Radians, WindowPx};
+use crate::core::units::{Bytes, Meters, Radians, WindowPx};
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(tag = "ask", rename_all = "snake_case")]
@@ -61,6 +61,10 @@ pub struct EditorSnapshot {
     /// How many edits undo and redo would step through.
     pub undoable: usize,
     pub redoable: usize,
+    /// How many files hold edits not yet saved.
+    pub unsaved: usize,
+    /// What the editor holds on the GPU, in buffers and textures.
+    pub gpu_memory: Bytes,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]

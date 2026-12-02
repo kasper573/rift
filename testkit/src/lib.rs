@@ -2,6 +2,8 @@
 //! engine loads any game, and a bare world running only the systems a test names. The server bench
 //! stands on one such game too, the crowd.
 
+#![recursion_limit = "256"]
+
 mod art;
 mod bag;
 mod crowd;
@@ -19,7 +21,7 @@ pub use art::{
     plain_png, png, pose_glb, rig, rig_glb, roof_glb, skin_glb, skin_glb_at, wav,
 };
 pub use bag::saved_bag;
-pub use crowd::crowd;
+pub use crowd::{crowd, wide_crowd};
 pub use game::{
     APEX, BODY, CLIP, Declared, GEAR, Game, HEIGHTS, Map, POND, ROCK, RUN_PACE, TURF, WALK_PACE,
     clip, clip_on, look, part_file, path, rig_clips, rig_file, speech, stats, typing,

@@ -5,6 +5,7 @@
 //! every kind, so the crowd pays for all of them. Every file is a placeholder, as a server's cost
 //! is in its counts and its simulation.
 
+use engine::core::ground::GroundSize;
 use serde_json::json;
 
 use crate::script::{dialogue, hunting, said};
@@ -37,16 +38,31 @@ const GOODS: [&str; 12] = [
 
 /// The crowd as a whole game, loadable on its own.
 pub fn crowd() -> Game {
+    crowd_on(|game, modules| game.area(CROWD_AREA, &Map::open(SIDE, SIDE), modules))
+}
+
+/// The crowd as a whole game in a corner of an area as wide as a continent, the rest of it open
+/// ground nobody comes to: what a server costs where its area is vast and its players few and
+/// close together.
+pub fn wide_crowd() -> Game {
+    crowd_on(|game, modules| game.area_of_size(CROWD_AREA, WIDE, &Map::open(SIDE, SIDE), modules))
+}
+
+/// How wide the area of [`wide_crowd`] is.
+const WIDE: GroundSize = GroundSize {
+    width: 10_000_000,
+    height: 10_000_000,
+};
+
+fn crowd_on(area: impl FnOnce(Game, serde_json::Value) -> Game) -> Game {
     let middle = SIDE as f64 / 2.0;
-    let mut game = Game::new()
-        .area(
-            CROWD_AREA,
-            &Map::open(SIDE, SIDE),
-            json!([
-                { "type": "spawner", "populations": [{ "spawns": [{ "type": "npc", "npc": path("npc", "raider") }], "max_spawned_at_once": RAIDERS }] },
-                { "type": "spawner", "populations": [{ "spawns": [{ "type": "npc", "npc": path("npc", "townsfolk") }], "max_spawned_at_once": TOWNSFOLK }] },
-            ]),
-        )
+    let mut game = area(
+        Game::new(),
+        json!([
+            { "type": "spawner", "populations": [{ "spawns": [{ "type": "npc", "npc": path("npc", "raider") }], "max_spawned_at_once": RAIDERS }] },
+            { "type": "spawner", "populations": [{ "spawns": [{ "type": "npc", "npc": path("npc", "townsfolk") }], "max_spawned_at_once": TOWNSFOLK }] },
+        ]),
+    )
         .hero(CROWD_AREA, middle, middle)
         .sword()
         .npc(

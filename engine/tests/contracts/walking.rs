@@ -132,11 +132,11 @@ fn a_wide_ground_walks_as_one_wherever_a_boulder_or_a_rock_stands() {
         assert_keeps_to_the_line(&Walk::start().toward(end).trail(), end);
     }
     for end in [Offset::new(480.0, 0.0), Offset::new(480.0, 230.0)] {
-        let open = Walk::on(
+        let open = Walk::on(far_walking(
             Game::new()
                 .area("field", &wide(), json!([]))
                 .hero("field", 10.0, 10.0),
-        )
+        ))
         .toward(end)
         .trail_to_rest();
         assert_arrives(&open, end, "across the open ground");
@@ -152,12 +152,12 @@ fn a_wide_ground_walks_as_one_wherever_a_boulder_or_a_rock_stands() {
         .collect();
     let start = Pos::new(10.0, 125.0);
     let end = Offset::new(480.0, 0.0);
-    let strewn = Walk::over(
-        wide(),
-        json!({ "type": "circle", "radius": 1.0 }),
-        Value::Array(placed),
-        start,
-    )
+    let strewn = Walk::on(far_walking(
+        Game::new()
+            .prop("block", json!({ "type": "circle", "radius": 1.0 }))
+            .area("field", &wide(), Value::Array(placed))
+            .hero("field", start.x, start.y),
+    ))
     .toward(end)
     .trail_to_rest();
     assert_arrives(&strewn, end, "past every boulder");
@@ -345,6 +345,48 @@ fn a_walk_goes_round_what_blocks_and_through_a_notch_a_body_fits() {
             .map(|&(a, b)| distance_to_side(stands, a, b))
             .fold(f64::INFINITY, f64::min);
         assert!(gap >= radius - give, "{stands:?} is {gap} m from the cup");
+    }
+}
+
+#[test]
+fn a_walk_is_headed_no_farther_than_the_game_lets_one_be_and_winds_no_longer() {
+    let walled = |radius: f64, cap: f64| {
+        Walk::on(
+            Game::new()
+                .prop("block", json!({ "type": "box", "width": 10.0, "depth": 0.5 }))
+                .area(
+                    "field",
+                    &Map::open(19, 19),
+                    json!([{ "type": "prop", "prop": path("prop", "block"), "at": { "x": 9.0, "y": 9.0 } }]),
+                )
+                .hero("field", 9.0, 6.0)
+                .edit_settings(|settings| {
+                    settings["walk_destination_radius"] = json!(radius);
+                    settings["walk_distance_cap"] = json!(cap);
+                }),
+        )
+    };
+    let behind_the_wall = Offset::new(0.0, 6.0);
+    let round = walled(7.0, 20.0).toward(behind_the_wall).trail();
+    assert_arrives(
+        &round,
+        behind_the_wall,
+        "round the wall, within both limits",
+    );
+    for (what, radius, cap) in [
+        ("asked past how far a walk may be headed", 5.0, 20.0),
+        (
+            "only a way longer than a walk may be leads there",
+            7.0,
+            10.0,
+        ),
+    ] {
+        let trail = walled(radius, cap).toward(behind_the_wall).trail();
+        assert!(
+            trail.iter().all(|at| at.length() < 1e-6),
+            "{what}, yet walked: {:?}",
+            trail.last()
+        );
     }
 }
 
@@ -751,6 +793,14 @@ fn waypoints(end: Offset<Meters>) -> Vec<Offset<Meters>> {
         .collect();
     points.push(end);
     points
+}
+
+/// `game` letting a walk be headed across the whole of a wide ground.
+fn far_walking(game: Game) -> Game {
+    game.edit_settings(|settings| {
+        settings["walk_destination_radius"] = json!(600.0);
+        settings["walk_distance_cap"] = json!(1200.0);
+    })
 }
 
 /// The radius of the test game's bodies, as its player's model is.

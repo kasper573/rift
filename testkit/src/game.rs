@@ -267,6 +267,8 @@ impl Game {
                 "initial_spawn": { "area": path("area", area), "x": x, "y": y },
                 "character": path("character", "hero"),
                 "sight": 24.0,
+                "walk_destination_radius": 100.0,
+                "walk_distance_cap": 200.0,
                 "map_reaches": [16.0, 32.0, 64.0],
                 "map_detail": 2.0,
                 "corpses_linger": 5.0,
@@ -852,6 +854,51 @@ impl Game {
                 .and_then(|row| row.as_bytes().get(x))
                 .is_none_or(|cell| *cell == b'#')
         };
+        let game = self.area_row(name, size, modules);
+        let padded = size.width as usize > width || size.height as usize > height;
+        if !padded && !map.0.iter().any(|row| row.contains('#')) {
+            return game;
+        }
+        let paint = PaintMap::from_fn(size, |column, row| {
+            let (x, y) = (
+                (column / SAMPLES_PER_METER) as usize,
+                (row / SAMPLES_PER_METER) as usize,
+            );
+            u8::from(blocked(x, y))
+        });
+        game.tiles(name, area::PAINT, &paint)
+    }
+
+    /// Declares an area `size` across with `map` in its top-left corner and open ground past it,
+    /// its paint written only where the map blocks: an area as wide as a continent costs a test
+    /// what its map does.
+    pub fn area_of_size(self, name: &str, size: GroundSize, map: &Map, modules: Value) -> Game {
+        let game = self.area_row(name, size, modules);
+        let mut paint = PaintMap::plain(size);
+        for (y, row) in map.0.iter().enumerate() {
+            for (x, cell) in row.bytes().enumerate() {
+                if cell != b'#' {
+                    continue;
+                }
+                for dy in 0..SAMPLES_PER_METER {
+                    for dx in 0..SAMPLES_PER_METER {
+                        paint.set(
+                            x as u32 * SAMPLES_PER_METER + dx,
+                            y as u32 * SAMPLES_PER_METER + dy,
+                            1,
+                        );
+                    }
+                }
+            }
+        }
+        if !paint.is_said() {
+            return game;
+        }
+        game.tiles(name, area::PAINT, &paint)
+    }
+
+    /// The area `name`'s fields and scene, its ground plain turf.
+    fn area_row(self, name: &str, size: GroundSize, modules: Value) -> Game {
         let game = self.terrains().row(
             "area",
             name,
@@ -869,19 +916,7 @@ impl Game {
                 },
             }),
         );
-        let game = game.part("area", name, &SCENE.named("", "json"), json_bytes(&modules));
-        let padded = size.width as usize > width || size.height as usize > height;
-        if !padded && !map.0.iter().any(|row| row.contains('#')) {
-            return game;
-        }
-        let paint = PaintMap::from_fn(size, |column, row| {
-            let (x, y) = (
-                (column / SAMPLES_PER_METER) as usize,
-                (row / SAMPLES_PER_METER) as usize,
-            );
-            u8::from(blocked(x, y))
-        });
-        game.tiles(name, area::PAINT, &paint)
+        game.part("area", name, &SCENE.named("", "json"), json_bytes(&modules))
     }
 
     /// Raises the ground of the area `area` to `heights`, which span the heights every declared
