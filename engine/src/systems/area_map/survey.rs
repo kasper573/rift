@@ -59,7 +59,7 @@ pub struct Survey {
     /// What each scatter strews, as the maps draw it, and the scatters filed by their regions.
     scatters: Vec<SurveyScatter>,
     scatter_regions: SpatialIndex,
-    clearing: ScatterClearing,
+    clearing: Arc<ScatterClearing>,
     /// Where each of `placed` reaches over the ground, filed by its place among them.
     reaches: SpatialIndex,
     /// The files of the area that every square of it is drawn from, and the style it is drawn in.

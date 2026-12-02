@@ -148,12 +148,12 @@ pub fn walkable_toward(
 
 /// The highest of the places `area` authors that a player stands on, where the view takes in the
 /// most land: of the spots its modules are placed at, the highest whose nearest walkable ground
-/// lies close by.
+/// lies close by, each spot's height read no finer than that.
 pub fn lookout(content: &Content, area: area::AreaId) -> Option<Place> {
     let loaded = area::load(content, area);
     let mut candidates: Vec<(Meters, Pos<Meters>)> = authored_spots(content, area)
         .into_iter()
-        .map(|at| (loaded.heights.height_at(at), at))
+        .map(|at| (loaded.heights.height_at_spacing(at, LOOKOUT_REACH), at))
         .collect();
     candidates.sort_by(|a, b| b.0.0.total_cmp(&a.0.0));
     candidates

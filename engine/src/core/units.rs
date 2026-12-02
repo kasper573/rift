@@ -29,6 +29,20 @@ impl crate::core::math::Unit for Meters {
     type Scalar = f64;
 }
 
+/// A length to the nearest millimetre.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Millimeters(pub i64);
+
+impl Millimeters {
+    pub fn of(length: Meters) -> Millimeters {
+        Millimeters((length.0 * 1000.0).round() as i64)
+    }
+
+    pub fn meters(self) -> Meters {
+        Meters(self.0 as f64 / 1000.0)
+    }
+}
+
 /// An amount of memory.
 #[derive(
     Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord,

@@ -5,7 +5,7 @@ use engine::core::render::world::cover::{CHUNK_CELLS, Spread};
 use engine::core::units::{MeterSize, Meters};
 use engine::systems::area::prop::{PropDef, ScaleRange, Scatter};
 use engine::systems::area::scenery::expand::{
-    PaintChunk, SceneryChunk, SourcesByChunk, StrewnCover, scattered_in, strewn_in,
+    PaintChunk, SceneryChunk, StrewnCover, scattered_in, strewn_in,
 };
 use engine::systems::area::{self, AreaDef, AreaModule, PropPlacement};
 use serde_json::json;
@@ -65,14 +65,9 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
             .iter()
             .map(|placed| &placed.module)
     };
-    let filed = SourcesByChunk::of(modules(), field_ground);
+    let filed = &field.sources_by_chunk;
     let whole = SceneryChunk::within(field_ground, field_ground);
-    let over_the_whole = filed.sourced_props_within(
-        &field.prop_sources,
-        &field.scatter_clearing,
-        field_ground,
-        &whole,
-    );
+    let over_the_whole = filed.sourced_props_within(&whole);
     let expanded: Vec<PropPlacement> = modules()
         .flat_map(|module| match module {
             AreaModule::Prop(prop) => vec![prop.clone()],
@@ -88,12 +83,7 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
             .cloned()
             .collect();
         let from_filed: Vec<_> = filed
-            .sourced_props_in(
-                &field.prop_sources,
-                &field.scatter_clearing,
-                field_ground,
-                chunk,
-            )
+            .sourced_props_in(chunk)
             .into_iter()
             .map(|(_, placed)| placed)
             .collect();

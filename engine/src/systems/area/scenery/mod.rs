@@ -373,7 +373,7 @@ pub fn restand(world: &mut World, scenery: Scenery, content: &Content, area: &Ar
         let (old, new) = (&before.prop_sources, &area.prop_sources);
         let first = old
             .iter()
-            .zip(new)
+            .zip(new.iter())
             .take_while(|(a, b)| same_source(a, b))
             .count();
         let last = old[first..]

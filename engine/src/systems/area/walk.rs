@@ -937,13 +937,11 @@ fn shallow(area: &Area, at: TileAt, draught: usize) -> Arc<[Rect<Meters>]> {
         side.min(grid.height.saturating_sub(at.row * side)),
     );
     let deep = area.meshes.draughts[draught];
-    let cells: Vec<bool> = (0..dims.height)
-        .flat_map(|y| (0..dims.width).map(move |x| (x, y)))
-        .map(|(x, y)| {
-            let cell = origin + CellPos::new(x as i32, y as i32).to_vector();
-            let depth = area.water.depth_at(&area.heights, cell.bounds().center());
-            depth <= Meters(0.0) || depth < deep
-        })
+    let cells: Vec<bool> = area
+        .water
+        .depths_in(&area.heights, origin, dims)
+        .into_iter()
+        .map(|depth| depth <= Meters(0.0) || depth < deep)
         .collect();
     let patches: Arc<[Rect<Meters>]> = patches(origin, dims, &cells).into();
     area.meshes
@@ -1023,12 +1021,13 @@ fn blocked(area: &Area, at: TileAt) -> Arc<[Rect<Meters>]> {
         side.min(grid.width.saturating_sub(at.column * side)),
         side.min(grid.height.saturating_sub(at.row * side)),
     );
+    let depths = area
+        .too_deep
+        .map(|too_deep| (too_deep, area.water.depths_in(&area.heights, origin, dims)));
     let too_deep = |index: usize| {
-        area.too_deep.is_some_and(|too_deep| {
-            let (x, y) = (index as u32 % dims.width, index as u32 / dims.width);
-            let cell = origin + CellPos::new(x as i32, y as i32).to_vector();
-            area.water.depth_at(&area.heights, cell.bounds().center()) > too_deep
-        })
+        depths
+            .as_ref()
+            .is_some_and(|(too_deep, depths)| depths[index] > *too_deep)
     };
     let cells: Vec<bool> = area
         .paint

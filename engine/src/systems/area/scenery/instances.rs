@@ -1242,7 +1242,7 @@ fn props_expanded(
 ) -> Expanded {
     let anchor = Lot::Props(chunk).anchor(ground).at;
     let placed: Vec<(Option<u32>, PropPlacement)> = filed
-        .sourced_props_in(&area.prop_sources, &area.scatter_clearing, ground, chunk)
+        .sourced_props_in(chunk)
         .into_iter()
         .map(|(source, placed)| (Some(source), placed))
         .chain(
@@ -1292,7 +1292,7 @@ fn far_expanded(
             .is_some_and(|size| size.extent.0 * f64::from(placed.scale) >= least)
     };
     let sourced = filed
-        .sourced_props_within(&area.prop_sources, &area.scatter_clearing, ground, &span)
+        .sourced_props_within(&span)
         .into_iter()
         .map(|(source, _, placed)| (Some(source), placed));
     let grown = (tile.level == 0

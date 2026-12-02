@@ -31,7 +31,7 @@ use crate::core::math::{Offset, Pos};
 use crate::core::par;
 use crate::core::render::Pointed;
 use crate::core::tick::{Cached, Planner};
-use crate::core::units::{MeterPos, Meters, MetersPerSec, Radians, Seconds};
+use crate::core::units::{MeterPos, Meters, MetersPerSec, Millimeters, Radians, Seconds};
 use crate::systems::actor::{Action, Actor, ActorModel, appearance, held, set_facing};
 use crate::systems::area::HeldMesh;
 use crate::systems::mount::{self, Travels};
@@ -51,6 +51,7 @@ pub fn register(app: &mut App) {
 }
 
 #[derive(Component, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(from = "PositionSent", into = "PositionSent")]
 pub struct Position {
     pub pos: Pos<Meters>,
     /// Counts each time the server put the entity somewhere rather than walked it there, so a client
@@ -61,6 +62,38 @@ pub struct Position {
     /// are the ones it stood in.
     #[serde(default)]
     pub hops: Jumps,
+}
+
+/// A position as it is sent and kept, to the millimetre: finer than anything shows it, in as few
+/// bytes as its distance from the ground's corner takes, however far out it lies.
+#[derive(Serialize, Deserialize)]
+struct PositionSent {
+    x: Millimeters,
+    y: Millimeters,
+    jumps: Jumps,
+    #[serde(default)]
+    hops: Jumps,
+}
+
+impl From<Position> for PositionSent {
+    fn from(position: Position) -> PositionSent {
+        PositionSent {
+            x: Millimeters::of(Meters(position.pos.x)),
+            y: Millimeters::of(Meters(position.pos.y)),
+            jumps: position.jumps,
+            hops: position.hops,
+        }
+    }
+}
+
+impl From<PositionSent> for Position {
+    fn from(sent: PositionSent) -> Position {
+        Position {
+            pos: Pos::new(sent.x.meters().0, sent.y.meters().0),
+            jumps: sent.jumps,
+            hops: sent.hops,
+        }
+    }
 }
 
 impl Position {

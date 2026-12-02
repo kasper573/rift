@@ -946,14 +946,14 @@ pub struct Area {
     pub stands: Stands,
     /// The ground the area's scatters strew nothing on, which every expansion of them keeps
     /// clear of.
-    pub scatter_clearing: ScatterClearing,
+    pub scatter_clearing: Arc<ScatterClearing>,
     /// What its props that snap to the ground rest on.
     pub snap_surfaces: SnapSurfaces,
     /// Every prop the area's placed props, scatters and stands may stand, once each and in order.
     pub prop_kinds: Arc<[PropId]>,
     /// The modules that stand the area's props, placed and scattered, in the order of the scene:
     /// what any chunk's props are worked out from alone.
-    pub prop_sources: Vec<AreaModule>,
+    pub prop_sources: Arc<[AreaModule]>,
     /// Which of `prop_sources` reach each chunk of the area's ground.
     pub sources_by_chunk: Arc<scenery::expand::SourcesByChunk>,
     /// Where each of `prop_sources` was written: the path of the node in the area's scene that is
@@ -1150,12 +1150,7 @@ impl Area {
     ) -> impl Iterator<Item = (u32, PropPlacement)> + use<> {
         let ground = self.size.bounds();
         self.sources_by_chunk
-            .sourced_props_within(
-                &self.prop_sources,
-                &self.scatter_clearing,
-                ground,
-                &scenery::expand::SceneryChunk::within(ground, rect),
-            )
+            .sourced_props_within(&scenery::expand::SceneryChunk::within(ground, rect))
             .into_iter()
             .filter(move |(_, _, placed)| rect.contains(placed.at))
             .map(|(source, _, placed)| (source, placed))
@@ -1882,8 +1877,11 @@ fn build_area(
         .collect();
     prop_kinds.sort_unstable();
     prop_kinds.dedup();
+    let prop_sources: Arc<[AreaModule]> = prop_sources.into();
+    let scatter_clearing = Arc::new(scatter_clearing);
     let sources_by_chunk = Arc::new(scenery::expand::SourcesByChunk::of(
-        &prop_sources,
+        prop_sources.clone(),
+        scatter_clearing.clone(),
         ground.size.meters().bounds(),
     ));
     let area = Area {

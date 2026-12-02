@@ -1375,6 +1375,27 @@ impl GroundGrid<super::WaterLevel> {
         Meters((self.height_at(at).0 - ground.height_at(at).0).max(0.0))
     }
 
+    /// How deep the water stands over `ground` at the middle of each metre cell of the `size`
+    /// cells from `origin`, row by row, as [`GroundGrid::depth_at`] tells it there: each middle
+    /// lies on a sample.
+    pub fn depths_in(
+        &self,
+        ground: &super::Heightfield,
+        origin: CellPos,
+        size: GridSize,
+    ) -> Vec<Meters> {
+        let (mut water, mut heights) = (self.reader(), ground.reader());
+        let sample = |at: i32| (at.max(0) as u32) * SAMPLES_PER_METER + SAMPLES_PER_METER / 2;
+        size.cells()
+            .map(|cell| {
+                let (column, row) = (sample(origin.x + cell.x), sample(origin.y + cell.y));
+                let depth = i64::from(water.index(column, row).millimeters())
+                    - i64::from(heights.index(column, row).millimeters());
+                Meters(depth.max(0) as f64 / 1000.0)
+            })
+            .collect()
+    }
+
     /// How high the water's surface stands at `at` where it stands over `ground`: none where the
     /// ground is dry.
     pub fn surface_over(&self, ground: &super::Heightfield, at: Pos<Meters>) -> Option<Meters> {

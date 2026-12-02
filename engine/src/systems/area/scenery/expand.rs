@@ -4,12 +4,13 @@
 
 use crate::core::ground::{Heightfield, PaintMap, SAMPLES_PER_METER};
 use std::ops::Range;
+use std::sync::Arc;
 
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::render::world::cover::{self, Place, Spread};
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::{GROUND_ORIGIN, Meters};
-use crate::systems::area::prop::{Scatter, ScatterClearing};
+use crate::systems::area::prop::{MAX_SCATTERED, Scatter, ScatterClearing};
 use crate::systems::area::{AreaModule, PropPlacement};
 
 use super::PLACEMENT_CELL;
@@ -128,10 +129,13 @@ impl IntoIterator for ChunkSpan {
 /// Which of an area's prop sources reach each chunk of its ground, so that working a chunk out
 /// looks at the sources that may stand anything in it alone, rather than at every source of the
 /// area: each placed prop filed under the chunk it stands in, and each scatter by the region it
-/// strews over, however many chunks that spans.
-#[derive(Clone)]
+/// strews over, however many chunks that spans. What a scatter strews is kept once worked out,
+/// the scatters asked about least lately let go past [`STREWN_KEPT`] props, as the chunks a
+/// scatter reaches are mostly asked about one after another.
 pub struct SourcesByChunk {
     ground: Rect<Meters>,
+    modules: Arc<[AreaModule]>,
+    clearing: Arc<ScatterClearing>,
     /// The placed props among the sources, each by its place there with the chunk it stands in.
     placed: Vec<(u32, SceneryChunk)>,
     /// `placed` filed by where they stand.
@@ -140,23 +144,31 @@ pub struct SourcesByChunk {
     strewn: Vec<(u32, Rect<Meters>)>,
     /// `strewn` filed by their regions.
     regions: SpatialIndex,
+    /// What each scatter strews, by its place among the sources.
+    kept: quick_cache::sync::Cache<u32, Arc<[PropPlacement]>, ByProps>,
 }
 
 impl Default for SourcesByChunk {
     fn default() -> SourcesByChunk {
-        SourcesByChunk::of(std::iter::empty(), Rect::default())
+        SourcesByChunk::of(
+            Arc::from([]),
+            Arc::new(ScatterClearing::default()),
+            Rect::default(),
+        )
     }
 }
 
 impl SourcesByChunk {
-    pub fn of<'a>(
-        modules: impl IntoIterator<Item = &'a AreaModule>,
+    /// The sources among `modules`, strewn clear of what `clearing` keeps clear, over `ground`.
+    pub fn of(
+        modules: Arc<[AreaModule]>,
+        clearing: Arc<ScatterClearing>,
         ground: Rect<Meters>,
     ) -> SourcesByChunk {
         let mut placed = Vec::new();
         let mut at = Vec::new();
         let mut strewn = Vec::new();
-        for (source, module) in modules.into_iter().enumerate() {
+        for (source, module) in modules.iter().enumerate() {
             let source = source as u32;
             match module {
                 AreaModule::Prop(prop) => {
@@ -175,64 +187,73 @@ impl SourcesByChunk {
         regions.refile(strewn.iter().map(|(_, region)| *region));
         SourcesByChunk {
             ground,
+            modules,
+            clearing,
             placed,
             spots,
             strewn,
             regions,
+            kept: quick_cache::sync::Cache::with_weighter(
+                STREWN_KEPT / MAX_SCATTERED as usize,
+                STREWN_KEPT as u64,
+                ByProps,
+            ),
         }
     }
 
     /// The props the sources filed as reaching `chunk` stand there, placed and scattered: the
     /// same, bit for bit and in the same order, as those of the area's props that stand there.
-    /// Each comes with the place among `modules` of the module standing it.
-    pub fn sourced_props_in(
-        &self,
-        modules: &[AreaModule],
-        clearing: &ScatterClearing,
-        ground: Rect<Meters>,
-        chunk: SceneryChunk,
-    ) -> Vec<(u32, PropPlacement)> {
-        let sources = self
-            .reaching(&ChunkSpan {
-                columns: chunk.column..chunk.column + 1,
-                rows: chunk.row..chunk.row + 1,
-            })
+    /// Each comes with the place among the sources of the module standing it.
+    pub fn sourced_props_in(&self, chunk: SceneryChunk) -> Vec<(u32, PropPlacement)> {
+        let span = ChunkSpan {
+            columns: chunk.column..chunk.column + 1,
+            rows: chunk.row..chunk.row + 1,
+        };
+        self.sourced_props_within(&span)
             .into_iter()
-            .map(|source| (source, &modules[source as usize]));
-        props_from(sources, clearing, ground, chunk)
+            .map(|(source, _, placed)| (source, placed))
+            .collect()
     }
 
-    /// The props standing in every chunk of `span`, each with the place among `modules` of the
+    /// The props standing in every chunk of `span`, each with the place among the sources of the
     /// module standing it and the chunk it stands in: the same props as
-    /// [`SourcesByChunk::sourced_props_in`] of each chunk, worked out with each source expanded
-    /// once over the whole span.
+    /// [`SourcesByChunk::sourced_props_in`] of each chunk.
     pub fn sourced_props_within(
         &self,
-        modules: &[AreaModule],
-        clearing: &ScatterClearing,
-        ground: Rect<Meters>,
         span: &ChunkSpan,
     ) -> Vec<(u32, SceneryChunk, PropPlacement)> {
+        let ground = self.ground;
         let mut props = Vec::new();
         for source in self.reaching(span) {
             let chunk_within = |placed: &PropPlacement| {
                 SceneryChunk::at(ground, placed.at).filter(|chunk| span.holds(*chunk))
             };
-            match &modules[source as usize] {
+            match &self.modules[source as usize] {
                 AreaModule::Prop(prop) => {
                     if let Some(chunk) = chunk_within(prop) {
                         props.push((source, chunk, prop.clone()));
                     }
                 }
                 AreaModule::Scatter(scatter) => {
-                    props.extend(scatter.expand(clearing).filter_map(|placed| {
-                        chunk_within(&placed).map(|chunk| (source, chunk, placed))
+                    props.extend(self.strewn_by(source, scatter).iter().filter_map(|placed| {
+                        chunk_within(placed).map(|chunk| (source, chunk, placed.clone()))
                     }))
                 }
                 _ => {}
             }
         }
         props
+    }
+
+    /// What `scatter`, the source at `source`, strews: kept from the last time it was worked out
+    /// where it still is.
+    fn strewn_by(&self, source: u32, scatter: &Scatter) -> Arc<[PropPlacement]> {
+        if let Some(strewn) = self.kept.get(&source) {
+            return strewn;
+        }
+        let strewn: Arc<[PropPlacement]> = scatter.expand(&self.clearing).collect();
+        self.kept.insert(source, strewn.clone());
+        strewn
     }
 
     /// The sources that may stand anything in a chunk of `span`, in their order among the
@@ -403,30 +424,6 @@ pub(in crate::systems::area) fn mixed_seed(seed: u64, parts: [u64; 4]) -> u64 {
     mixed
 }
 
-/// The props the `sources` stand in `chunk` of `ground`, each with its source's place.
-fn props_from<'a>(
-    sources: impl Iterator<Item = (u32, &'a AreaModule)>,
-    clearing: &ScatterClearing,
-    ground: Rect<Meters>,
-    chunk: SceneryChunk,
-) -> Vec<(u32, PropPlacement)> {
-    let mut props = Vec::new();
-    for (source, module) in sources {
-        match module {
-            AreaModule::Prop(prop) if chunk.holds(ground, prop.at) => {
-                props.push((source, prop.clone()));
-            }
-            AreaModule::Scatter(scatter) => props.extend(
-                scattered_in(scatter, clearing, ground, chunk)
-                    .into_iter()
-                    .map(|placed| (source, placed)),
-            ),
-            _ => {}
-        }
-    }
-    props
-}
-
 /// How many chunks `ground` has across and down.
 fn counts(ground: Rect<Meters>) -> (u32, u32) {
     let side = SceneryChunk::SIDE.0;
@@ -434,4 +431,17 @@ fn counts(ground: Rect<Meters>) -> (u32, u32) {
         (ground.size.width / side).ceil() as u32,
         (ground.size.height / side).ceil() as u32,
     )
+}
+
+/// The most props the scatters' strewing is kept for at once, as many as make a few megabytes.
+const STREWN_KEPT: usize = 1 << 18;
+
+/// Weighs what a scatter strews by its props.
+#[derive(Clone)]
+struct ByProps;
+
+impl quick_cache::Weighter<u32, Arc<[PropPlacement]>> for ByProps {
+    fn weight(&self, _: &u32, strewn: &Arc<[PropPlacement]>) -> u64 {
+        strewn.len().max(1) as u64
+    }
 }

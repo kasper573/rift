@@ -555,7 +555,7 @@ impl Shelters {
         let ground = area.size.bounds();
         let standing = area
             .sources_by_chunk
-            .sourced_props_in(&area.prop_sources, &area.scatter_clearing, ground, chunk)
+            .sourced_props_in(chunk)
             .into_iter()
             .map(|(_, placed)| placed)
             .chain(
