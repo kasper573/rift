@@ -15,7 +15,7 @@ use crate::core::render::world::afloat::{Aboard, Afloat};
 use crate::core::render::world::body::Body;
 use crate::core::render::world::gpu::draw::{GROUND_LIT_SHADER, ground_lit_shader};
 use crate::core::render::world::sky::Daylight;
-use crate::core::render::{CameraRig, GroundHeights, ground_pos};
+use crate::core::render::{CameraRig, GroundHeights, RenderOrigin};
 use crate::core::vfx::board::{BOARD_WIDTH, ShaderBoardPlugin, ShaderBoardWrites};
 use crate::systems::mount::render::{Stalled, Steed};
 use crate::systems::movement::Position;
@@ -28,6 +28,7 @@ pub struct ShownWeatherPlugin;
 
 impl Plugin for ShownWeatherPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<crate::core::render::RenderOrigin>();
         app.add_plugins((
             ShaderBoardPlugin {
                 initial: WeatherBoard::still(),
@@ -118,6 +119,7 @@ type Treader = (
 #[derive(SystemParam)]
 pub(crate) struct TreadSources<'w, 's> {
     rig: Option<Res<'w, CameraRig>>,
+    origin: Res<'w, RenderOrigin>,
     ground: Option<Res<'w, GroundHeights>>,
     bodies: Query<'w, 's, Treader, (Without<Aboard>, Without<Stalled>)>,
     concealed: Query<'w, 's, (), With<Concealed>>,
@@ -132,6 +134,7 @@ pub(crate) struct TreadSources<'w, 's> {
 pub(crate) fn tread(sources: TreadSources, mut treading: ResMut<Treading>) {
     let TreadSources {
         rig,
+        origin,
         ground,
         bodies,
         concealed,
@@ -171,7 +174,7 @@ pub(crate) fn tread(sources: TreadSources, mut treading: ResMut<Treading>) {
                     let ground = ground.as_ref()?;
                     let surface = ground
                         .water
-                        .surface_over(&ground.heights, ground_pos(stands));
+                        .surface_over(&ground.heights, origin.ground_pos(stands));
                     surface.map(|surface| surface.0 as f32)
                 }),
                 put: positions.get(rider(entity)).ok().map(Position::put),
@@ -188,6 +191,7 @@ pub(crate) struct WeatherSources<'w, 's> {
     climate: Option<Res<'w, ShownWeather>>,
     rain: Res<'w, RainField>,
     shelter: Res<'w, Shelter>,
+    origin: Res<'w, RenderOrigin>,
     daylight: Option<Res<'w, Daylight>>,
     rig: Option<Res<'w, CameraRig>>,
     treading: Res<'w, Treading>,
@@ -214,6 +218,7 @@ pub(crate) fn blow(
         climate,
         rain,
         shelter,
+        origin,
         daylight,
         rig,
         treading,
@@ -265,7 +270,7 @@ pub(crate) fn blow(
         * (GUST_SPEED + GALE_GUST_SPEED * strength)
         * time.delta_secs();
     weather.gusts = *gusts;
-    let texels = weather.texels(&rain, &shelter);
+    let texels = weather.texels(&rain, &shelter, &origin);
     let was = last.get_or_insert_with(WeatherBoard::still);
     if let Some(changed) = ShaderBoardWrites::between(was, &texels) {
         *writes = changed;
@@ -393,7 +398,11 @@ const WEATHER_TEXELS: usize =
 impl WeatherBoard {
     /// The texels of the board as it is first made, before any weather is known.
     fn still() -> Vec<Vec4> {
-        WeatherBoard::default().texels(&RainField::default(), &Shelter::default())
+        WeatherBoard::default().texels(
+            &RainField::default(),
+            &Shelter::default(),
+            &RenderOrigin::default(),
+        )
     }
 
     /// The weather laid out as the headers read it, texel by texel, row by row: the wind and the
@@ -409,7 +418,7 @@ impl WeatherBoard {
     /// for each tread's limbs, a bone's start and girth, then its end and girth; then a texel a
     /// cell of the rain field, its share of the downpour, its wetness and its rain, and the tops
     /// of the shelter's cells, four to a texel.
-    fn texels(&self, rain: &RainField, shelter: &Shelter) -> Vec<Vec4> {
+    fn texels(&self, rain: &RainField, shelter: &Shelter, origin: &RenderOrigin) -> Vec<Vec4> {
         let mut texels = vec![Vec4::ZERO; WEATHER_TEXELS];
         texels[0] = Vec4::new(self.wind.x, self.wind.y, 0.0, self.treads.len() as f32);
         texels[1] = Vec4::new(self.daylight, self.clouds, self.water, self.rain);
@@ -420,8 +429,8 @@ impl WeatherBoard {
             FIRST_TREAD as f32,
         );
         if rain.cells.len() == RAIN_SIDE * RAIN_SIDE {
-            texels[3] = rain
-                .corner
+            texels[3] = origin
+                .ground_point(rain.corner)
                 .extend(RAIN_CELL.0 as f32)
                 .extend(RAIN_SIDE as f32);
             texels[5] = rain.cells.iter().fold(Vec4::ZERO, |most, cell| {
@@ -436,8 +445,8 @@ impl WeatherBoard {
         texels[6] = self.gusts.extend(0.0).extend(0.0);
         texels[RIPPLE_WINDOW] = self.rippling.extend(0.0).extend(0.0);
         if shelter.tops.len() == SHELTER_SIDE * SHELTER_SIDE {
-            texels[4] = shelter
-                .corner
+            texels[4] = origin
+                .ground_point(shelter.corner)
                 .extend(SHELTER_CELL.0 as f32)
                 .extend(SHELTER_SIDE as f32);
             let (fours, _) = shelter.tops.as_chunks::<4>();

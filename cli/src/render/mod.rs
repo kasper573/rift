@@ -28,14 +28,14 @@ use bevy::render::gpu_readback::{ReadbackComplete, ReadbackOnce};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use bevy::render::renderer::RenderAdapterInfo;
 use bevy::time::TimeUpdateStrategy;
-use bevy::window::ExitCondition;
 use engine::core::audio::playback::Listener;
 use engine::core::content::Content;
 use engine::core::ground::Heightfield;
 use engine::core::jobs::Handoff;
 use engine::core::math::{Pos, Rng};
 use engine::core::os::Profile;
-use engine::core::render::camera::{self, Zoom, world_point};
+use engine::core::render::camera::{self, Zoom};
+use engine::core::render::origin::{self, RenderOrigin};
 use engine::core::render::sample::FrameSamplingPlugin;
 use engine::core::render::video::{Quality, VideoPreferences};
 use engine::core::render::world::WorldScenePlugin;
@@ -291,11 +291,20 @@ struct Framed {
 }
 
 impl ViewSpec {
-    fn framed(self, ground: &Heightfield, look: &Look) -> Framed {
+    /// Where the view looks at on the ground.
+    fn looked_at(self) -> Pos<Meters> {
+        match self {
+            ViewSpec::Lens(lens) => lens.target.ground(),
+            ViewSpec::Camera(camera) => camera.at.ground(),
+        }
+    }
+
+    /// The view as the renderer places it, told from `origin`.
+    fn framed(self, ground: &Heightfield, look: &Look, origin: &RenderOrigin) -> Framed {
         match self {
             ViewSpec::Lens(lens) => Framed {
-                eye: lens.eye.point(ground),
-                target: lens.target.point(ground),
+                eye: lens.eye.point(ground, origin),
+                target: lens.target.point(ground, origin),
                 target_ground: lens.target.ground(),
                 target_height: lens.target.height,
                 fov: lens.fov,
@@ -303,6 +312,7 @@ impl ViewSpec {
             ViewSpec::Camera(camera) => {
                 let mut rig = CameraRig::new(look.camera);
                 rig.look_at(
+                    origin,
                     camera.at.ground(),
                     Meters(ground.height_at(camera.at.ground()).0 + camera.at.height.0),
                 );
@@ -324,9 +334,9 @@ impl Spot {
         Pos::new(self.x.0, self.y.0)
     }
 
-    fn point(self, ground: &Heightfield) -> Vec3 {
+    fn point(self, ground: &Heightfield, origin: &RenderOrigin) -> Vec3 {
         let at = self.ground();
-        world_point(at, Meters(ground.height_at(at).0 + self.height.0))
+        origin.world_point(at, Meters(ground.height_at(at).0 + self.height.0))
     }
 }
 
@@ -349,10 +359,14 @@ impl Standing {
     fn stand(&self, world: &mut World, content: &Content, ground: &Heightfield) -> Body {
         let at = self.at.ground();
         let faces = self.faces.ground();
-        let placed = Transform::from_translation(world_point(at, ground.height_at(at)))
-            .with_rotation(camera::facing_rotation(Radians(
-                (faces.y - at.y).atan2(faces.x - at.x) as f32,
-            )));
+        let placed = Transform::from_translation(
+            world
+                .resource::<RenderOrigin>()
+                .world_point(at, ground.height_at(at)),
+        )
+        .with_rotation(camera::facing_rotation(Radians(
+            (faces.y - at.y).atan2(faces.x - at.x) as f32,
+        )));
         let posed = Posed {
             model: &self.model,
             held: &self.held,
@@ -437,59 +451,55 @@ pub fn area(folder: &Path, shot: &Path, out: &Path, profile: Option<&Path>) {
     let mut shot = Some(shot);
     let mut app = App::new();
     engine::core::assets::serve_folder(&mut app, &folder);
-    app.add_plugins(
-        DefaultPlugins
-            .set(WindowPlugin {
-                primary_window: None,
-                exit_condition: ExitCondition::DontExit,
-                ..default()
-            })
-            .disable::<bevy::winit::WinitPlugin>(),
-    )
-    .add_plugins(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(
-        FRAME_STEP,
-    )))
-    .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
-        FRAME_STEP,
-    )))
-    .insert_resource(Rng::new(seed))
-    .insert_resource(Handoff::NextFrame)
-    .insert_resource(profile)
-    .add_plugins((
-        WorldScenePlugin,
-        VfxRenderPlugin,
-        SceneryPlugin,
-        FrameSamplingPlugin,
-    ))
-    .insert_resource(content.built::<GameSettings>().look)
-    .insert_resource(content)
-    .insert_resource(video)
-    .init_resource::<Read>()
-    .init_resource::<RainField>()
-    .init_resource::<Shelter>()
-    .init_resource::<Listener>()
-    .add_observer(|read: On<ReadbackComplete>, mut taken: ResMut<Read>| {
-        taken.0.push((read.entity, read.data.clone()));
-    })
-    .add_systems(Startup, move |world: &mut World| {
-        world.resource_mut::<Time<Virtual>>().pause();
-        let shot = shot.take().expect("startup runs once");
-        let mut image =
-            Image::new_target_texture(shot.width, shot.height, TextureFormat::Rgba8UnormSrgb, None);
-        image.sampler = ImageSampler::linear();
-        image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
-        let image = world.resource_mut::<Assets<Image>>().add(image);
-        world.insert_resource(Taking {
-            shot,
-            out: out.clone(),
-            image,
-            stage: Stage::Empty,
-            stood: None,
-            frame: 0,
-        });
-    })
-    .add_systems(Update, step)
-    .run();
+    app.add_plugins(crate::headless::plugins())
+        .add_plugins(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(
+            FRAME_STEP,
+        )))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+            FRAME_STEP,
+        )))
+        .insert_resource(Rng::new(seed))
+        .insert_resource(Handoff::NextFrame)
+        .insert_resource(profile)
+        .add_plugins((
+            WorldScenePlugin,
+            VfxRenderPlugin,
+            SceneryPlugin,
+            FrameSamplingPlugin,
+        ))
+        .insert_resource(content.built::<GameSettings>().look)
+        .insert_resource(content)
+        .insert_resource(video)
+        .init_resource::<Read>()
+        .init_resource::<RainField>()
+        .init_resource::<Shelter>()
+        .init_resource::<Listener>()
+        .add_observer(|read: On<ReadbackComplete>, mut taken: ResMut<Read>| {
+            taken.0.push((read.entity, read.data.clone()));
+        })
+        .add_systems(Startup, move |world: &mut World| {
+            world.resource_mut::<Time<Virtual>>().pause();
+            let shot = shot.take().expect("startup runs once");
+            let mut image = Image::new_target_texture(
+                shot.width,
+                shot.height,
+                TextureFormat::Rgba8UnormSrgb,
+                None,
+            );
+            image.sampler = ImageSampler::linear();
+            image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
+            let image = world.resource_mut::<Assets<Image>>().add(image);
+            world.insert_resource(Taking {
+                shot,
+                out: out.clone(),
+                image,
+                stage: Stage::Empty,
+                stood: None,
+                frame: 0,
+            });
+        })
+        .add_systems(Update, step)
+        .run();
 }
 
 /// Draws `shot` twice, each in a process of its own, and tells how far the two pictures differ:
@@ -764,7 +774,9 @@ fn set_up(
     }
     let look = *world.resource::<Look>();
     let view = shot.arrive.map_or(shot.view, |arrive| arrive.from);
-    let framed = view.framed(&picture.area.heights, &look);
+    origin::move_origin(world, RenderOrigin::around(view.looked_at()));
+    let told = *world.resource::<RenderOrigin>();
+    let framed = view.framed(&picture.area.heights, &look, &told);
     let placed = Transform::from_translation(framed.eye).looking_at(framed.target, Vec3::Y);
     let camera = world
         .spawn((
@@ -781,7 +793,7 @@ fn set_up(
         ))
         .id();
     let mut rig = CameraRig::new(look.camera);
-    rig.look_at(framed.target_ground, framed.target_height);
+    rig.look_at(&told, framed.target_ground, framed.target_height);
     world.insert_resource(rig);
     world.insert_resource(CloudDrift::carried_for(shot.clouds_time));
     let stood = scenery::spawn(world, content, &picture.area, default());
@@ -834,7 +846,11 @@ fn see(
             )),
             horizon: world.resource::<VideoPreferences>().view_distance.horizon(),
             lens: camera::Lens::new(shot.height as f32, framed.fov),
-            eyes: Eyes::standing(framed.eye, at, heights.height_at(at)),
+            eyes: Eyes::standing(
+                world.resource::<RenderOrigin>().world_space(framed.eye),
+                at,
+                heights.height_at(at),
+            ),
         },
     );
 }
@@ -842,7 +858,9 @@ fn see(
 /// Jumps the camera from the view the area stood for to the shot's own.
 fn jump(world: &mut World, shot: &Shot, stood: &Stood) {
     let look = *world.resource::<Look>();
-    let framed = shot.view.framed(&stood.area.heights, &look);
+    origin::move_origin(world, RenderOrigin::around(shot.view.looked_at()));
+    let told = *world.resource::<RenderOrigin>();
+    let framed = shot.view.framed(&stood.area.heights, &look, &told);
     world.entity_mut(stood.camera).insert((
         camera::lens(framed.fov, shot.width, shot.height),
         Transform::from_translation(framed.eye).looking_at(framed.target, Vec3::Y),
@@ -850,7 +868,7 @@ fn jump(world: &mut World, shot: &Shot, stood: &Stood) {
     ));
     world
         .resource_mut::<CameraRig>()
-        .look_at(framed.target_ground, framed.target_height);
+        .look_at(&told, framed.target_ground, framed.target_height);
     see(world, stood.scenery, &stood.area.heights, framed, shot);
 }
 

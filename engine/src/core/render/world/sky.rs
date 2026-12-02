@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use super::{DRAWN_FRAMES_AFTER, RenderProgress, SIGHT_LENGTHS, clouds, lights};
 use crate::core::math::{Rect, Rgb, smoothstep};
 use crate::core::render::Look;
-use crate::core::render::camera::world_point;
+use crate::core::render::RenderOrigin;
 use crate::core::units::{Degrees, HourOfDay, Meters, Stops};
 
 /// How many points of each slice of the air between the eye and the farthest it sees the air's
@@ -480,6 +480,24 @@ pub fn stepped_humidity(humidity: f32) -> f32 {
     (humidity.clamp(0.0, 1.0) * MOISTURE_STEPS).round() / MOISTURE_STEPS
 }
 
+/// How far the eye moves along the ground before the air is stood under it again: the sky
+/// over a flat world is alike everywhere, and the air, a world of its own round, is kept
+/// centred under the eye to within this, so the way up the air tells never leans from the
+/// world's by more than this of its round, a stretch too small to see.
+const AIR_STEP: f32 = 256.0;
+
+/// Stands the air of `atmosphere` centred under `eye`, to the nearest [`AIR_STEP`] along the
+/// ground: the world is flat, and its sky alike over every place of it.
+pub fn centre_air(world: &mut World, atmosphere: Entity, eye: Vec3) {
+    let under = (eye.xz() / AIR_STEP).round() * AIR_STEP;
+    if let Some(mut placed) = world.get_mut::<Transform>(atmosphere) {
+        let centred = placed.translation.with_x(under.x).with_z(under.y);
+        if placed.translation != centred {
+            placed.translation = centred;
+        }
+    }
+}
+
 /// Has the air of `atmosphere` scatter the light `scattering` times as much as dry air's dust,
 /// when it doesn't already.
 pub fn moisten(world: &mut World, atmosphere: Entity, sky: Sky, scattering: f32, look: &SkyLook) {
@@ -514,6 +532,7 @@ pub fn air(
     height: Meters,
     density: f32,
     shape: &AirShape,
+    origin: &RenderOrigin,
 ) -> (FogVolume, Transform) {
     let center = within.center();
     (
@@ -525,7 +544,7 @@ pub fn air(
             scattering_asymmetry: 0.7,
             ..default()
         },
-        Transform::from_translation(world_point(center, Meters(ground.0 + height.0 / 2.0)))
+        Transform::from_translation(origin.world_point(center, Meters(ground.0 + height.0 / 2.0)))
             .with_scale(Vec3::new(
                 within.size.width.max(f64::EPSILON) as f32,
                 height.0.max(f64::EPSILON) as f32,

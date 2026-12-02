@@ -8,6 +8,7 @@ use bevy::prelude::*;
 use crate::core::content::Content;
 use crate::core::geometry::{PlacedShape, Shape};
 use crate::core::math::Pos;
+use crate::core::render::RenderOrigin;
 use crate::core::render::world::gpu::draw::{GroundSheet, SheetOver};
 use crate::core::render::world::water::{self, WaterLook, WaterMaterial};
 use crate::core::units::{MeterSize, Meters, Radians, Seconds};
@@ -54,7 +55,11 @@ pub(super) fn sheets(
             height: Meters(bounds.size.height),
         },
     };
-    let frame = SiteFrame::of_area(&site, |at| area.heights.height_at(at));
+    let frame = SiteFrame::of_area(
+        &site,
+        |at| area.heights.height_at(at),
+        world.resource::<RenderOrigin>(),
+    );
     let run = Run {
         progress: 0.0,
         time: Seconds(0.0),

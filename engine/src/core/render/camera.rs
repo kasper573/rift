@@ -14,7 +14,6 @@ use bevy::camera::Hdr;
 use bevy::camera::primitives::{Aabb, Frustum};
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::light::{ShadowFilteringMethod, VolumetricFog};
-use bevy::math::DVec3;
 use bevy::pbr::ScreenSpaceAmbientOcclusion;
 use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
@@ -26,7 +25,7 @@ use bevy::window::PrimaryWindow;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::origin::OriginMoved;
+use super::origin::{OriginMoved, RenderOrigin, WorldRay};
 use crate::core::ground::{GroundGrid, Heightfield, Level, WaterSurface};
 use crate::core::gui;
 use crate::core::math::{Pos, Rect, Rgb};
@@ -77,8 +76,8 @@ impl Orbit {
 
     /// The orbit tilted no less far down than it takes for its line of sight to pass over the
     /// ground of `heights`, clear of it by [`EYE_CLEARANCE`].
-    pub fn over(self, heights: &Heightfield) -> Orbit {
-        let least = self.least_pitch_over(heights, EYE_CLEARANCE);
+    pub fn over(self, heights: &Heightfield, origin: &RenderOrigin) -> Orbit {
+        let least = self.least_pitch_over(heights, origin, EYE_CLEARANCE);
         Orbit {
             pitch: Radians(self.pitch.0.max(least.0)),
             ..self
@@ -90,19 +89,24 @@ impl Orbit {
     /// nearer what it looks at. A line of sight tilted further down lies higher over less of the
     /// ground, so past the least tilt that clears it every tilt does, and that tilt moves as
     /// smoothly as the ground lies when the orbit moves over it.
-    pub fn least_pitch_over(&self, heights: &Heightfield, clearance: Meters) -> Radians {
+    pub fn least_pitch_over(
+        &self,
+        heights: &Heightfield,
+        origin: &RenderOrigin,
+        clearance: Meters,
+    ) -> Radians {
         let tilted = |pitch: f32| Orbit {
             pitch: Radians(pitch),
             ..*self
         };
         let steepest = STEEPEST.radians().0;
         let (mut under, mut over) = (-steepest, steepest);
-        if tilted(under).clears(heights, clearance) {
+        if tilted(under).clears(heights, origin, clearance) {
             return Radians(under);
         }
         while over - under > SIGHT_ANGLE.0 {
             let middle = (under + over) / 2.0;
-            if tilted(middle).clears(heights, clearance) {
+            if tilted(middle).clears(heights, origin, clearance) {
                 over = middle;
             } else {
                 under = middle;
@@ -113,13 +117,13 @@ impl Orbit {
 
     /// Whether the line of sight passes over the ground of `heights` all the way from what it
     /// looks at to the eye, as the ground lies between its samples.
-    fn clears(&self, heights: &Heightfield, clearance: Meters) -> bool {
+    fn clears(&self, heights: &Heightfield, origin: &RenderOrigin, clearance: Meters) -> bool {
         let clearance = clearance.0.min(self.distance.0 / 2.0) as f32;
         let along = self.eye() - Vec3::Y * clearance - self.target;
         let length = along.length();
         heights
             .first_under(
-                world_space(self.target),
+                origin.world_space(self.target),
                 (along / length).as_dvec3(),
                 f64::from(length * SIGHT_START),
                 f64::from(length),
@@ -141,8 +145,8 @@ impl Shot {
 
     /// The shot with its eye raised clear of the ground of `heights`, so it never draws the
     /// ground from under it.
-    pub fn over(self, heights: &Heightfield) -> Shot {
-        let ground = heights.height_at(ground_pos(self.eye)).0;
+    pub fn over(self, heights: &Heightfield, origin: &RenderOrigin) -> Shot {
+        let ground = heights.height_at(origin.ground_pos(self.eye)).0;
         Shot {
             eye: self
                 .eye
@@ -572,8 +576,8 @@ impl CameraRig {
     }
 
     /// Points the camera at `at`, `height` above the ground there.
-    pub fn look_at(&mut self, at: Pos<Meters>, height: Meters) {
-        self.target = world_point(at, height);
+    pub fn look_at(&mut self, origin: &RenderOrigin, at: Pos<Meters>, height: Meters) {
+        self.target = origin.world_point(at, height);
     }
 
     pub fn target(&self) -> Vec3 {
@@ -745,13 +749,14 @@ impl CameraRig {
     pub fn stand_over(
         &mut self,
         heights: &Heightfield,
+        origin: &RenderOrigin,
         dt: Seconds,
         preferences: &CameraPreferences,
     ) {
         let asked = self.asked();
-        let rest = asked.least_pitch_over(heights, EYE_CLEARANCE).0;
+        let rest = asked.least_pitch_over(heights, origin, EYE_CLEARANCE).0;
         let nearest = Meters(self.nearest_drawn().0.min(EYE_CLEARANCE.0));
-        let least = asked.least_pitch_over(heights, nearest).0;
+        let least = asked.least_pitch_over(heights, origin, nearest).0;
         let eased = caught(dt, preferences.turn_ease.unwrap_or(self.framing.turn_ease));
         self.floor = Radians(approach(self.floor.0, rest, eased, SIGHT_ANGLE.0).max(least));
     }
@@ -911,7 +916,12 @@ impl View {
 
     /// The farthest from `from` the view takes in of ground no lower than `lowest`; none while it
     /// takes in the sky over the horizon.
-    pub fn ground_reach(&self, from: Pos<Meters>, lowest: Meters) -> Option<Meters> {
+    pub fn ground_reach(
+        &self,
+        origin: &RenderOrigin,
+        from: Pos<Meters>,
+        lowest: Meters,
+    ) -> Option<Meters> {
         let corners = [
             Vec2::ZERO,
             Vec2::new(self.viewport.x, 0.0),
@@ -926,7 +936,7 @@ impl View {
                     return None;
                 }
                 let along = (lowest.0 as f32 - ray.origin.y) / ray.direction.y;
-                let lands = ground_pos(ray.origin + *ray.direction * along.max(0.0));
+                let lands = origin.ground_pos(ray.origin + *ray.direction * along.max(0.0));
                 Some(Meters(farthest.0.max((lands - from).length())))
             })
     }
@@ -991,70 +1001,70 @@ impl GroundHeights {
         Meters(self.heights.height_at(at).0.max(self.water.height_at(at).0))
     }
 
-    /// Where the ray meets the ground, if it does within the area.
-    pub fn hit(&self, ray: Ray3d) -> Option<Pos<Meters>> {
+    /// Where the ray, told from `origin`, meets the ground, if it does within the area.
+    pub fn hit(&self, origin: &RenderOrigin, ray: Ray3d) -> Option<Pos<Meters>> {
+        let ray = origin.ray(ray);
         let along = reach_along(&self.heights, self.bounds, ray)?;
-        Some(landing(ray, along))
+        Some(ray.landing(along))
     }
 
     /// Where the ray meets what lies open to the sky, if it does within the area: the water
     /// where it covers the ground it would have met.
-    pub fn surface_hit(&self, ray: Ray3d) -> Option<Pos<Meters>> {
+    pub fn surface_hit(&self, origin: &RenderOrigin, ray: Ray3d) -> Option<Pos<Meters>> {
+        let ray = origin.ray(ray);
         let ground = reach_along(&self.heights, self.bounds, ray)?;
         let along =
             reach_along(&self.water, self.bounds, ray).map_or(ground, |water| water.min(ground));
-        Some(landing(ray, along))
+        Some(ray.landing(along))
     }
 }
 
 /// The ground point a ray lands on: where it first comes down to the ground within `bounds`,
 /// however far along it that is.
-pub fn ground_hit(heights: &Heightfield, bounds: Rect<Meters>, ray: Ray3d) -> Option<Pos<Meters>> {
+pub fn ground_hit(
+    heights: &Heightfield,
+    bounds: Rect<Meters>,
+    ray: WorldRay,
+) -> Option<Pos<Meters>> {
     let along = reach_along(heights, bounds, ray)?;
-    Some(landing(ray, along))
-}
-
-/// The place on the ground under the point `along` a ray.
-fn landing(ray: Ray3d, along: f64) -> Pos<Meters> {
-    let at = world_space(ray.origin) + ray.direction.as_dvec3() * along;
-    Pos::new(at.x, at.z)
+    Some(ray.landing(along))
 }
 
 /// How far along a ray it first comes down to `heights` within `bounds`.
-fn reach_along<T: Level>(heights: &GroundGrid<T>, bounds: Rect<Meters>, ray: Ray3d) -> Option<f64> {
+fn reach_along<T: Level>(
+    heights: &GroundGrid<T>,
+    bounds: Rect<Meters>,
+    ray: WorldRay,
+) -> Option<f64> {
     let (from, to) = among_heights(heights, ray, over(bounds, ray));
-    heights.first_under(world_space(ray.origin), ray.direction.as_dvec3(), from, to)
+    heights.first_under(ray.origin, ray.direction, from, to)
 }
 
-/// The farthest point along a ray under which it can show the ground within `bounds`, no farther
-/// than `reach` along it: where it comes down to the ground, or where a ray that never does
-/// passes out over the edge of the bounds. None for a ray that never runs over them.
+/// How far along a ray it can show the ground within `bounds`, no farther than `reach` along
+/// it: to where it comes down to the ground, or where a ray that never does passes out over the
+/// edge of the bounds. None for a ray that never runs over them.
 pub fn ground_sight(
     heights: &Heightfield,
     bounds: Rect<Meters>,
-    ray: Ray3d,
+    ray: WorldRay,
     reach: Meters,
-) -> Option<Vec3> {
+) -> Option<f64> {
     let (enters, leaves) = over(bounds, ray);
     if enters.is_nan() || leaves.is_nan() || enters > leaves {
         return None;
     }
     let (from, to) = among_heights(heights, ray, (enters, leaves));
-    let along = heights
-        .first_under(
-            world_space(ray.origin),
-            ray.direction.as_dvec3(),
-            from,
-            to.min(reach.0),
-        )
-        .unwrap_or(leaves.min(reach.0));
-    Some(ray.origin + *ray.direction * along as f32)
+    Some(
+        heights
+            .first_under(ray.origin, ray.direction, from, to.min(reach.0))
+            .unwrap_or(leaves.min(reach.0)),
+    )
 }
 
 /// From where to where along a ray it runs over `bounds`. A ray that never does ends before it
 /// begins.
-fn over(bounds: Rect<Meters>, ray: Ray3d) -> (f64, f64) {
-    let (origin, direction) = (world_space(ray.origin), ray.direction.as_dvec3());
+fn over(bounds: Rect<Meters>, ray: WorldRay) -> (f64, f64) {
+    let (origin, direction) = (ray.origin, ray.direction);
     let span = (0.0, f64::INFINITY);
     let span = between(span, bounds.min_x(), bounds.max_x(), origin.x, direction.x);
     between(span, bounds.min_y(), bounds.max_y(), origin.z, direction.z)
@@ -1062,8 +1072,8 @@ fn over(bounds: Rect<Meters>, ray: Ray3d) -> (f64, f64) {
 
 /// The part of `span` along a ray in which it runs no higher than the highest ground, nor,
 /// heading down, lower than the lowest.
-fn among_heights<T: Level>(heights: &GroundGrid<T>, ray: Ray3d, span: (f64, f64)) -> (f64, f64) {
-    let (origin, direction) = (world_space(ray.origin), ray.direction.as_dvec3());
+fn among_heights<T: Level>(heights: &GroundGrid<T>, ray: WorldRay, span: (f64, f64)) -> (f64, f64) {
+    let (origin, direction) = (ray.origin, ray.direction);
     let relief = heights.relief();
     let (from, mut to) = between(
         span,
@@ -1090,35 +1100,6 @@ fn between((from, to): (f64, f64), low: f64, high: f64, start: f64, heading: f64
     }
     let (a, b) = ((low - start) / heading, (high - start) / heading);
     (from.max(a.min(b)), to.min(a.max(b)))
-}
-
-/// A point of the ground `height` above it, in the world the camera sees: x east, y up, z south,
-/// told from the views' origin.
-pub fn world_point(at: Pos<Meters>, height: Meters) -> Vec3 {
-    let origin = super::origin::render_origin();
-    Vec3::new(
-        (at.x - origin.x) as f32,
-        height.0 as f32,
-        (at.y - origin.y) as f32,
-    )
-}
-
-/// Where a point of the world the camera sees, told from the views' origin, lies in the
-/// area: x east, y up, z south.
-pub fn world_space(point: Vec3) -> DVec3 {
-    let origin = super::origin::render_origin();
-    DVec3::new(
-        f64::from(point.x) + origin.x,
-        f64::from(point.y),
-        f64::from(point.z) + origin.y,
-    )
-}
-
-/// The place on the ground under a point of the world the camera sees, told from the views'
-/// origin.
-pub fn ground_pos(point: Vec3) -> Pos<Meters> {
-    let origin = super::origin::render_origin();
-    Pos::new(f64::from(point.x) + origin.x, f64::from(point.z) + origin.y)
 }
 
 /// The turn that points a model's front, +Z as its glTF is authored, the way a `facing` on the
@@ -1205,7 +1186,10 @@ pub fn cursor_ground(world: &mut World) -> Option<Pos<Meters>> {
 /// Where a point `height` above the ground at `at` shows in the window.
 pub fn window_point(world: &mut World, at: Pos<Meters>, height: Meters) -> Option<Vec2> {
     let ground = ground_height(world, at);
-    view_of(world)?.project(world_point(at, ground + height))
+    let point = world
+        .resource::<RenderOrigin>()
+        .world_point(at, ground + height);
+    view_of(world)?.project(point)
 }
 
 pub(super) fn ease(
@@ -1224,11 +1208,17 @@ pub(super) fn stand_over_ground(
     time: Res<Time>,
     preferences: Res<CameraPreferences>,
     ground: Option<Res<GroundHeights>>,
+    origin: Res<RenderOrigin>,
     rig: Option<ResMut<CameraRig>>,
 ) {
     if let (Some(mut rig), Some(ground)) = (rig, ground) {
         let mut standing = *rig;
-        standing.stand_over(&ground.heights, Seconds(time.delta_secs()), &preferences);
+        standing.stand_over(
+            &ground.heights,
+            &origin,
+            Seconds(time.delta_secs()),
+            &preferences,
+        );
         if standing != *rig {
             *rig = standing;
         }

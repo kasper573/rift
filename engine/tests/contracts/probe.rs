@@ -6,7 +6,7 @@ use engine::core::content::{Content, ContentScope, with_content};
 use engine::core::ground::{GroundSize, Heightfield, SAMPLES_PER_METER, WaterSurface};
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::render::sample::{GpuReport, RenderReport};
-use engine::core::render::{CameraPreferences, CameraRig, GroundHeights, Shot};
+use engine::core::render::{CameraPreferences, CameraRig, GroundHeights, RenderOrigin, Shot};
 use engine::core::units::{Bytes, MeterSize, Meters, Millis, Radians, Seconds};
 use engine::systems::area::{self, AreaDef};
 use engine::systems::input::claims::{self, ClickClaim};
@@ -143,6 +143,7 @@ fn a_driver_finds_in_the_window_only_what_lies_before_the_camera() {
     let camera = Transform::from_translation(eye).looking_at(north, Vec3::Y);
     let view = ProbeView {
         view_proj: lens * camera.to_matrix().inverse(),
+        origin: Pos::new(0.0, 0.0),
         viewport: Rect::new(Pos::new(0.0, 0.0), window),
         yaw: Radians(0.0),
         pitch: Radians(0.0),
@@ -201,6 +202,7 @@ fn a_driver_clicks_the_ground_where_the_probe_shows_it_and_finds_what_the_eye_ca
     sim.world.insert_resource(MyCharacter(Some(player)));
     sim.world.init_resource::<Aiming>();
     sim.world.init_resource::<PointedItem>();
+    sim.world.init_resource::<RenderOrigin>();
     let valley = area::shared(sim.content(), sim.id::<AreaDef>("valley")).clone();
     sim.world.insert_resource(GroundHeights {
         heights: valley.heights.clone(),

@@ -4,6 +4,7 @@
 use bevy::diagnostic::FrameCount;
 use bevy::prelude::*;
 
+use super::RenderOrigin;
 use super::camera::{self, GroundHeights};
 use crate::core::math::Pos;
 use crate::core::units::Meters;
@@ -22,10 +23,11 @@ impl Pointed {
     /// What a pointer whose ray is `ray` points at in the shown area.
     pub fn along(world: &World, ray: Ray3d) -> Pointed {
         let heights = world.get_resource::<GroundHeights>();
+        let origin = world.resource::<RenderOrigin>();
         Pointed {
             ray,
-            ground: heights.and_then(|ground| ground.hit(ray)),
-            surface: heights.and_then(|ground| ground.surface_hit(ray)),
+            ground: heights.and_then(|ground| ground.hit(origin, ray)),
+            surface: heights.and_then(|ground| ground.surface_hit(origin, ray)),
         }
     }
 }

@@ -681,7 +681,7 @@ fn fog_overlay(editor: &Editor, painter: &egui::Painter, frame: &AreaFrame) {
     let area = frame.area();
     let top = bank.clone().laid(&area.heights, &area.water).floor + bank.depth;
     let corners = engine::core::geometry::corners(bank.rect)
-        .map(|corner| canvas.point(engine::core::render::world_point(corner, top)));
+        .map(|corner| canvas.point(canvas.world_point(corner, top)));
     painter.add(egui::Shape::dashed_line(
         &[corners.as_slice(), &corners[..1]].concat(),
         EStroke::new(1.0, ink),

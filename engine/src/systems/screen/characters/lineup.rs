@@ -17,7 +17,7 @@ use crate::core::gui::WidgetRects;
 use crate::core::math::Pos;
 use crate::core::render::camera::{self, CameraFraming};
 use crate::core::render::world::body::Body;
-use crate::core::render::{CameraRig, Look, Shot, ground_height, window_size, world_point};
+use crate::core::render::{CameraRig, Look, RenderOrigin, Shot, ground_height, window_size};
 use crate::core::time::{self, UnixMillis};
 use crate::core::units::{Degrees, Meters, MetersPerSec, PlaybackRate, Radians, Seconds};
 use crate::systems::GameSettings;
@@ -121,7 +121,9 @@ pub fn ready(world: &mut World) -> bool {
 
 /// Where the camera looks once it comes to rest.
 pub fn camera_target(world: &World) -> Pos<Meters> {
-    camera::ground_pos(world.resource::<CameraRig>().resting().target)
+    world
+        .resource::<RenderOrigin>()
+        .ground_pos(world.resource::<CameraRig>().resting().target)
 }
 
 /// Stands the lineup as `staged` has it.
@@ -142,13 +144,14 @@ pub fn stage(world: &mut World, staged: StagedLineup) {
 
 /// Where `place` shows on the screen.
 pub fn on_screen(world: &mut World, place: CharacterPlaceIndex) -> Option<PlaceOnScreen> {
+    let origin = *world.resource::<RenderOrigin>();
     let content = world.resource::<Content>().clone();
     let spot = character_select::places(&content)
         .get(place.0 as usize)
         .map(|place| place.at)?;
     let view = camera::view_of(world)?;
     let ground = ground_height(world, spot);
-    let feet = view.project(world_point(spot, ground))?;
+    let feet = view.project(origin.world_point(spot, ground))?;
     let drawn = world
         .get_resource::<Lineup>()
         .and_then(|lineup| lineup.cast.get(&place).copied())
@@ -169,7 +172,7 @@ pub fn on_screen(world: &mut World, place: CharacterPlaceIndex) -> Option<PlaceO
         }
         None => {
             let tall = first_look(&content).hitbox(&content).0.height;
-            let top = view.project(world_point(spot, ground + tall))?;
+            let top = view.project(origin.world_point(spot, ground + tall))?;
             let wide = (feet.y - top.y).abs() * BODY_WIDTH;
             Rect::from_corners(
                 Vec2::new(feet.x - wide / 2.0, top.y),
@@ -413,6 +416,7 @@ fn moment(world: &World) -> UnixMillis {
 }
 
 fn aim(world: &mut World, content: &Content, places: &[CharacterPlace], aim: LineupAim) {
+    let origin = *world.resource::<RenderOrigin>();
     let shot = match aim {
         LineupAim::Overlook => overlook_shot(world, content),
         LineupAim::Close(index, framing) => {
@@ -439,7 +443,7 @@ fn aim(world: &mut World, content: &Content, places: &[CharacterPlace], aim: Lin
                 .collect();
             let subject = LookSubject {
                 body: standing,
-                feet: world_point(place.at, ground_height(world, place.at)),
+                feet: origin.world_point(place.at, ground_height(world, place.at)),
                 seen_from: Degrees(place.facing.0 + place.view.0).radians(),
                 appearance: &appearance,
                 framing,
@@ -454,14 +458,15 @@ fn aim(world: &mut World, content: &Content, places: &[CharacterPlace], aim: Lin
 }
 
 fn overlook_shot(world: &World, content: &Content) -> Shot {
+    let origin = *world.resource::<RenderOrigin>();
     let Some(overlook) = character_select::overlook(content) else {
         return world.resource::<CameraRig>().resting();
     };
     let eye = ground_height(world, overlook.eye) + overlook.eye_height;
     let target = ground_height(world, overlook.target) + overlook.target_height;
     Shot {
-        eye: world_point(overlook.eye, eye),
-        target: world_point(overlook.target, target),
+        eye: origin.world_point(overlook.eye, eye),
+        target: origin.world_point(overlook.target, target),
     }
 }
 

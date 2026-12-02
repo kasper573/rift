@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::core::content::{ContentProblem, Loading, RowCheck, serial};
 use crate::core::ground::{Heightfield, WaterSurface};
 use crate::core::math::{Pos, Rect, Rgb};
-use crate::core::render::camera::world_point;
+use crate::core::render::RenderOrigin;
 use crate::core::render::world::SIGHT_LENGTHS;
 use crate::core::render::world::haze::HazeBox;
 use crate::core::units::Meters;
@@ -119,15 +119,11 @@ impl FogBank {
         Meters(self.sight.0 * f64::from(closer))
     }
 
-    /// How far from `at` (x east, y south) the bank lies over the ground, none inside it.
-    pub fn distance(&self, at: Vec2) -> f32 {
-        let low = self.rect.min();
-        let high = self.rect.max();
-        let nearest = at.clamp(
-            world_point(low, Meters(0.0)).xz(),
-            world_point(high, Meters(0.0)).xz(),
-        );
-        at.distance(nearest)
+    /// How far from `at` the bank lies over the ground, none inside it.
+    pub fn distance(&self, at: Pos<Meters>) -> Meters {
+        let (low, high) = (self.rect.min(), self.rect.max());
+        let nearest = Pos::new(at.x.clamp(low.x, high.x), at.y.clamp(low.y, high.y));
+        Meters(at.distance_to(nearest))
     }
 
     pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
@@ -173,16 +169,23 @@ impl FogBank {
 impl LaidFog {
     /// The bank as it fogs what is seen through it in air as moist as `humidity` while it
     /// `rains` round the eye, lying `share` as thick as it gets, a glow of full strength
-    /// shining `white` candela per square metre.
-    pub fn seen(&self, humidity: f32, rains: f32, share: f32, white: f32) -> HazeBox {
+    /// shining `white` candela per square metre, told from `origin`.
+    pub fn seen(
+        &self,
+        humidity: f32,
+        rains: f32,
+        share: f32,
+        white: f32,
+        origin: &RenderOrigin,
+    ) -> HazeBox {
         let bank = &self.bank;
         let (low, high) = (bank.rect.min(), bank.rect.max());
         let glow = bank.glow.map_or(Vec3::ZERO, |glow| {
             glow.color().to_linear().to_vec3() * white
         });
         HazeBox {
-            low: world_point(low, Meters(0.0)).xz(),
-            high: world_point(high, Meters(0.0)).xz(),
+            low: origin.ground_point(low),
+            high: origin.ground_point(high),
             floor: self.floor.0 as f32,
             fall: bank.depth.0 as f32 / SIGHT_LENGTHS,
             thickest: SIGHT_LENGTHS / bank.sight_in(humidity, rains).0 as f32 * share,

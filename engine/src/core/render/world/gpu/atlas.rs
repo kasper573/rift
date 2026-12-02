@@ -440,7 +440,7 @@ impl AtlasGround {
             i64::from(tile.row) * i64::from(TILE_PIXELS) - 1,
         );
         let spacing = TileKey::spacing(level);
-        let margin = (SHORE_REACH.0 as f64 / spacing.0).ceil() as u32;
+        let margin = (SHORE_REACH.0 / spacing.0).ceil() as u32;
         let wide = SLOT_SIDE + margin * 2;
         let around = (first.0 - i64::from(margin), first.1 - i64::from(margin));
         let heights = self.heights.block_at(level, around, wide, wide);

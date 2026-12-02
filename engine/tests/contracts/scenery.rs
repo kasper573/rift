@@ -15,7 +15,7 @@ use bevy::world_serialization::WorldSerializationPlugin;
 use engine::core::content::Content;
 use engine::core::ground;
 use engine::core::math::Pos;
-use engine::core::render::camera::{Lens, world_point};
+use engine::core::render::camera::Lens;
 use engine::core::render::world::cover::CoverMaterial;
 use engine::core::render::world::gpu::draw::{GroundDraw, PATCH_CELLS};
 use engine::core::render::world::{self, WorldScenePlugin};
@@ -430,6 +430,10 @@ fn overhead(at: Pos<Meters>, reach: Meters, height: f32) -> Sight {
         reach,
         horizon: None,
         lens: Lens::new(720.0, Degrees(0.1)),
-        eyes: Eyes::standing(world_point(at, Meters(f64::from(height))), at, Meters(0.0)),
+        eyes: Eyes::standing(
+            bevy::math::DVec3::new(at.x, f64::from(height), at.y),
+            at,
+            Meters(0.0),
+        ),
     }
 }

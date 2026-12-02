@@ -6,14 +6,15 @@ use std::collections::{HashMap, VecDeque};
 
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{ClearColorConfig, RenderTarget};
+use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::render::gpu_readback::ReadbackOnce;
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use bevy_egui::{EguiTextureHandle, EguiUserTextures};
 use engine::core::math::{Pos, Rect as MRect};
-use engine::core::render::Look;
 use engine::core::render::camera::{self as world_camera, View};
 use engine::core::render::world::sky::Daylight;
+use engine::core::render::{Look, RenderOrigin};
 use engine::core::units::{MeterSize, Meters};
 use engine::systems::area::scenery::{self, Eyes, Scenery, Sight};
 use engine::systems::area::{self, AreaDef};
@@ -70,6 +71,8 @@ struct Drawing {
     scenery: Option<Scenery>,
     camera: Entity,
     view: View,
+    /// Where the camera's eye stands, in the world's own metres.
+    eye: DVec3,
     target: Handle<Image>,
     readback: Option<Entity>,
     frames: u32,
@@ -167,11 +170,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
                             reach: Meters(bounds.size.width.hypot(bounds.size.height)),
                             horizon: None,
                             lens: drawing.view.lens(),
-                            eyes: Eyes::standing(
-                                drawing.view.eye(),
-                                at,
-                                area.heights.height_at(at),
-                            ),
+                            eyes: Eyes::standing(drawing.eye, at, area.heights.height_at(at)),
                         },
                     );
                     let weather = area.climate.first();
@@ -288,7 +287,8 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
             image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
             world.resource_mut::<Assets<Image>>().add(image)
         };
-        let center = world_camera::world_point(bounds.center(), Meters(0.0));
+        let origin = *world.resource::<RenderOrigin>();
+        let center = origin.world_point(bounds.center(), Meters(0.0));
         let distance = (height / 2.0 / f64::from((LENS.radians().0 / 2.0).tan()) * 1.02) as f32;
         let eye =
             Transform::from_translation(center + Vec3::Y * distance).looking_at(center, -Vec3::Z);
@@ -315,6 +315,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
             scenery: None,
             camera,
             view: View::new(eye, Vec2::new(size[0] as f32, size[1] as f32), LENS),
+            eye: origin.world_space(eye.translation),
             target,
             readback: None,
             frames: 0,

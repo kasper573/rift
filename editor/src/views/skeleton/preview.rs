@@ -8,10 +8,10 @@
 use std::collections::BTreeMap;
 use std::f64::consts::TAU;
 
-use bevy::prelude::{Quat, Transform};
+use bevy::prelude::Quat;
 use engine::core::content::Content;
 use engine::core::math::Pos;
-use engine::core::render::camera::{ground_pos, world_point};
+use engine::core::render::WorldPlace;
 use engine::core::units::{Meters, Millis};
 use engine::systems::actor::model::ActorModel;
 use engine::systems::actor::skeleton::{Clip, EquipmentSlot, SkeletonDef};
@@ -166,7 +166,7 @@ pub fn show(
         ui.ctx().request_repaint();
     }
     let placed = around(preview.walked.0 / LOOP, pace.is_some());
-    preview.stage.following = ground_pos(placed.translation) - stage::center();
+    preview.stage.following = placed.at - stage::center();
     let stage_clip = playing.as_ref().map(|found| found.stage_clip(def));
     let pose = stage_clip
         .as_ref()
@@ -192,7 +192,7 @@ pub fn show(
         turntable.canvas.clone(),
         &rig,
         pose.as_deref(),
-        placed.to_matrix(),
+        placed.transform(&turntable.canvas.origin()).to_matrix(),
     );
     let model_path = model.as_ref().map(|(path, _)| path.clone());
     if handles(editor, ui, key, def, &mut staged, model_path.as_deref()) {
@@ -228,7 +228,7 @@ pub fn show(
             crossed,
             props,
         );
-        standing.transform = placed;
+        standing.place = placed;
         standing.layers = match action {
             Some(action) => Some(StageLayers {
                 model: id,
@@ -429,18 +429,17 @@ fn joints(
 }
 
 /// Where a body stands `turned` radians round the loop, facing along it when it walks.
-fn around(turned: f64, walking: bool) -> Transform {
+fn around(turned: f64, walking: bool) -> WorldPlace {
     let center = stage::center();
     if !walking {
-        return Transform::from_translation(world_point(center, Meters(0.0)));
+        return WorldPlace::at(center, Meters(0.0));
     }
     let at = Pos::new(
         center.x + LOOP * turned.cos(),
         center.y + LOOP * turned.sin(),
     );
-    Transform {
-        translation: world_point(at, Meters(0.0)),
+    WorldPlace {
         rotation: Quat::from_rotation_y(-turned as f32),
-        ..Transform::default()
+        ..WorldPlace::at(at, Meters(0.0))
     }
 }

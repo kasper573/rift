@@ -535,7 +535,8 @@ impl LandingMark {
         let view = render::view_of(world)?;
         let seen = |world: &World, point: Pos<Meters>| {
             let height = render::surface_height(world, point);
-            view.project(render::world_point(point, height))
+            let origin = world.resource::<render::RenderOrigin>();
+            view.project(origin.world_point(point, height))
                 .map(|at| egui::Pos2::new(at.x, at.y))
         };
         let short = at.distance(spot.at) > radius;
@@ -673,7 +674,8 @@ fn outline(world: &mut World, shape: &PlacedShape) -> Option<Vec<egui::Pos2>> {
         .iter()
         .map(|point| {
             let height = render::surface_height(world, *point);
-            view.project(render::world_point(*point, height))
+            let origin = world.resource::<render::RenderOrigin>();
+            view.project(origin.world_point(*point, height))
                 .map(|at| egui::Pos2::new(at.x, at.y))
         })
         .collect()

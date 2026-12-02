@@ -10,6 +10,7 @@ use std::sync::Arc;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{ClearColorConfig, RenderTarget};
 use bevy::image::ImageSampler;
+use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 use bevy_egui::{EguiTextureHandle, EguiUserTextures};
@@ -17,7 +18,7 @@ use engine::core::audio::playback::{self, PlaySfx, SfxPlace};
 use engine::core::content::Content;
 use engine::core::ground::{Heightfield, PaintMap, WaterMap, WaterSurface};
 use engine::core::math::Pos;
-use engine::core::render::origin::OriginEye;
+use engine::core::render::origin::{self, OriginFrame};
 use engine::core::render::video::VideoPreferences;
 use engine::core::render::world::body::{self, Body, Figure};
 use engine::core::render::world::gpu::pick::Picking;
@@ -27,7 +28,7 @@ use engine::core::render::world::mannequin::mannequin;
 use engine::core::render::world::plumb::Plumb;
 use engine::core::render::world::rig_clip;
 use engine::core::render::world::sky::Daylight;
-use engine::core::render::{CameraFocus, Look, camera, world_point};
+use engine::core::render::{CameraFocus, Look, RenderOrigin, WorldPlace, camera};
 use engine::core::units::{HourOfDay, Meters, Seconds};
 use engine::systems::actor::layering::{self, HandHold, Layering};
 use engine::systems::actor::model::{ActorModel, ModelId};
@@ -99,7 +100,7 @@ pub struct StrokeTerrain {
 #[derive(Clone, PartialEq)]
 pub struct Ghost {
     pub prop: PropId,
-    pub transform: Transform,
+    pub place: WorldPlace,
 }
 
 /// A rig standing in the area as the view shows it: a resident or one of a spawner's preview,
@@ -108,7 +109,7 @@ pub struct Ghost {
 pub struct StandingActor {
     pub body: Figure,
     pub clip: Option<StageClip>,
-    pub transform: Transform,
+    pub place: WorldPlace,
     pub held: Option<Seconds>,
     /// The cues of its clip it crossed since the last frame, which it sounds where it stands as a
     /// body in the game does.
@@ -315,6 +316,7 @@ impl RenderedView {
         let (image, texture) = render_target(world, size, ImageSampler::linear());
         let root = world
             .spawn((
+                OriginFrame,
                 Transform::default(),
                 Visibility::default(),
                 bevy::app::Propagate(RenderLayers::from_layers(&[layer])),
@@ -334,7 +336,6 @@ impl RenderedView {
                 RenderLayers::from_layers(&[layer]),
                 Transform::default(),
                 Picking::default(),
-                OriginEye,
             ))
             .id();
         RenderedView {
@@ -362,6 +363,7 @@ impl RenderedView {
 
     fn draw(&mut self, world: &mut World, request: Request) {
         self.set_active(world, true);
+        origin::move_origin(world, request.camera.origin());
         if request.size != self.size && request.size[0] > 0 && request.size[1] > 0 {
             world
                 .resource_mut::<EguiUserTextures>()
@@ -406,7 +408,7 @@ impl RenderedView {
             let view = request.camera.view(&area.heights, viewport);
             let at = request.camera.target;
             let near_eye = within_reach_of(
-                view.eye(),
+                request.camera.origin().world_space(view.eye()),
                 at,
                 ground,
                 view_reach(
@@ -414,8 +416,9 @@ impl RenderedView {
                     world.resource::<VideoPreferences>(),
                 ),
             );
+            let told = request.camera.origin();
             let reach = view
-                .ground_reach(at, area.heights.relief().lowest)
+                .ground_reach(&told, at, area.heights.relief().lowest)
                 .map_or(near_eye, |seen| Meters(seen.0.min(near_eye.0)));
             self.scene.see(
                 world,
@@ -424,14 +427,19 @@ impl RenderedView {
                     reach,
                     horizon: None,
                     lens: view.lens(),
-                    eyes: Eyes::standing(view.eye(), at, ground),
+                    eyes: Eyes::standing(told.world_space(view.eye()), at, ground),
                 },
             );
         }
         if let Ok(mut camera) = world.get_entity_mut(self.camera) {
             camera.insert((
                 request.camera.transform(&area.heights),
-                CameraFocus(world_point(request.camera.target, ground)),
+                CameraFocus(
+                    request
+                        .camera
+                        .origin()
+                        .world_point(request.camera.target, ground),
+                ),
             ));
         }
         self.rendered = request.camera;
@@ -514,14 +522,19 @@ impl RenderedView {
                     world.despawn(entity);
                 }
                 let entity = world
-                    .spawn((ShowsProp(ghost.prop), ghost.transform, ChildOf(self.root)))
+                    .spawn((
+                        ShowsProp(ghost.prop),
+                        Transform::default(),
+                        ChildOf(self.root),
+                    ))
                     .id();
                 self.ghost = Some((ghost.prop, entity));
                 entity
             }
         };
+        let placed = ghost.place.transform(world.resource::<RenderOrigin>());
         if let Some(mut transform) = world.get_mut::<Transform>(entity) {
-            *transform = ghost.transform;
+            *transform = placed;
         }
     }
 
@@ -539,11 +552,16 @@ impl RenderedView {
                 world.despawn(entity);
             }
         }
+        let origin = *world.resource::<RenderOrigin>();
         let entities = stood
             .iter()
             .map(|ghost| {
                 world
-                    .spawn((ShowsProp(ghost.prop), ghost.transform, ChildOf(self.root)))
+                    .spawn((
+                        ShowsProp(ghost.prop),
+                        ghost.place.transform(&origin),
+                        ChildOf(self.root),
+                    ))
                     .id()
             })
             .collect();
@@ -573,8 +591,9 @@ impl RenderedView {
                 .map(|index| spare.remove(index).1);
             let entity = match reused {
                 Some(entity) => {
+                    let placed = standing.place.transform(world.resource::<RenderOrigin>());
                     if let Some(mut transform) = world.get_mut::<Transform>(entity) {
-                        *transform = standing.transform;
+                        *transform = placed;
                     }
                     if let Some(mut mannequin) = world.get_mut::<Mannequin>(entity) {
                         mannequin.hold(standing.held);
@@ -584,9 +603,10 @@ impl RenderedView {
                     entity
                 }
                 None => {
+                    let placed = standing.place.transform(world.resource::<RenderOrigin>());
                     let rig = world
                         .spawn((
-                            standing.transform,
+                            placed,
                             Visibility::default(),
                             StageProps {
                                 props: standing.props.clone(),
@@ -637,7 +657,7 @@ impl RenderedView {
 fn sound(world: &mut World, area: &Area, cast: &[StandingActor]) {
     for standing in cast {
         let crossed: Vec<&Cue> = standing.crossed.iter().collect();
-        let at = camera::ground_pos(standing.transform.translation);
+        let at = standing.place.at;
         let (sounds, _) = render::cue_sounds(&crossed, None, Some(area), at);
         for sound in sounds {
             playback::play(
@@ -813,8 +833,7 @@ fn run_layers(world: &mut World) {
 /// eye standing at `eye`: the scenery stands its props, covers and lights only that near an eye,
 /// as the game does round its camera, and leaves the rest to the far field however far back the
 /// stage draws.
-fn within_reach_of(eye: Vec3, at: Pos<Meters>, ground: Meters, reach: Meters) -> Meters {
-    let eye = camera::world_space(eye);
+fn within_reach_of(eye: DVec3, at: Pos<Meters>, ground: Meters, reach: Meters) -> Meters {
     let over = eye.y - ground.0;
     if over >= reach.0 {
         return Meters(0.0);

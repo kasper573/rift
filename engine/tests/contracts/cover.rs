@@ -182,7 +182,7 @@ fn strewn_copies_of_a_prop_stand_on_the_ground_where_the_paint_puts_them() {
         !painted.is_empty()
             && painted
                 .iter()
-                .all(|place| f64::from(place.at.x) < GROUND_ORIGIN.x + 8.0),
+                .all(|place| place.at.x < GROUND_ORIGIN.x + 8.0),
         "copies stand only where the paint puts them"
     );
 }

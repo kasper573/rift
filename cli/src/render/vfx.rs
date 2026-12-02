@@ -22,7 +22,6 @@ use bevy::prelude::*;
 use bevy::render::gpu_readback::{ReadbackComplete, ReadbackOnce};
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use bevy::time::TimeUpdateStrategy;
-use bevy::window::ExitCondition;
 use bevy_egui::{EguiPrimaryContextPass, EguiTextureHandle, EguiUserTextures, PrimaryEguiContext};
 use engine::core::audio::playback::Listener;
 use engine::core::content::media::GltfInfos;
@@ -33,9 +32,8 @@ use engine::core::gui::{self, Band, GuiPlugin};
 use engine::core::jobs::Handoff;
 use engine::core::math::{Pos, Rng};
 use engine::core::os::Profile;
-use engine::core::render::camera::{
-    self, GroundHeights, facing_rotation, ground_height, world_point,
-};
+use engine::core::render::RenderOrigin;
+use engine::core::render::camera::{self, GroundHeights, facing_rotation, ground_height};
 use engine::core::render::sample::FrameSamplingPlugin;
 use engine::core::render::video::VideoPreferences;
 use engine::core::render::world::shine::drawn_with_in;
@@ -85,55 +83,47 @@ pub fn run(folder: &Path, sheet: &Path, out: &Path, names: &[String]) {
     clock.record(CLOCK_START, Seconds(0.0));
     let mut app = App::new();
     engine::core::assets::serve_folder(&mut app, &folder);
-    app.add_plugins(
-        DefaultPlugins
-            .set(WindowPlugin {
-                primary_window: None,
-                exit_condition: ExitCondition::DontExit,
-                ..default()
-            })
-            .disable::<bevy::winit::WinitPlugin>(),
-    )
-    .add_plugins(ScheduleRunnerPlugin::run_loop(Duration::ZERO))
-    .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
-        1.0 / f64::from(FPS),
-    )))
-    .insert_resource(Rng::new(0))
-    .insert_resource(Handoff::NextFrame)
-    .insert_resource(Profile(profile.path().to_path_buf()))
-    .add_plugins((
-        WorldScenePlugin,
-        VfxRenderPlugin,
-        SceneryPlugin,
-        FrameSamplingPlugin,
-        GuiPlugin,
-    ))
-    .insert_resource(content.built::<GameSettings>().look)
-    .insert_resource(content)
-    .insert_resource(VideoPreferences::default())
-    .insert_resource(clock)
-    .insert_resource(page.ground())
-    .init_resource::<Read>()
-    .init_resource::<RainField>()
-    .init_resource::<Shelter>()
-    .init_resource::<Listener>()
-    .add_observer(|read: On<ReadbackComplete>, mut taken: ResMut<Read>| {
-        taken.0.push((read.entity, read.data.clone()));
-    })
-    .insert_resource(Filming {
-        page,
-        pages,
-        at: 0,
-        stage: Stage::Standing(0),
-        slots: Vec::new(),
-        sun: Entity::PLACEHOLDER,
-        picture: Handle::default(),
-        film,
-    })
-    .add_systems(Startup, set_stage)
-    .add_systems(Update, step)
-    .add_systems(EguiPrimaryContextPass, draw.in_set(Band::Stage))
-    .run();
+    app.add_plugins(crate::headless::plugins())
+        .add_plugins(ScheduleRunnerPlugin::run_loop(Duration::ZERO))
+        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
+            1.0 / f64::from(FPS),
+        )))
+        .insert_resource(Rng::new(0))
+        .insert_resource(Handoff::NextFrame)
+        .insert_resource(Profile(profile.path().to_path_buf()))
+        .add_plugins((
+            WorldScenePlugin,
+            VfxRenderPlugin,
+            SceneryPlugin,
+            FrameSamplingPlugin,
+            GuiPlugin,
+        ))
+        .insert_resource(content.built::<GameSettings>().look)
+        .insert_resource(content)
+        .insert_resource(VideoPreferences::default())
+        .insert_resource(clock)
+        .insert_resource(page.ground())
+        .init_resource::<Read>()
+        .init_resource::<RainField>()
+        .init_resource::<Shelter>()
+        .init_resource::<Listener>()
+        .add_observer(|read: On<ReadbackComplete>, mut taken: ResMut<Read>| {
+            taken.0.push((read.entity, read.data.clone()));
+        })
+        .insert_resource(Filming {
+            page,
+            pages,
+            at: 0,
+            stage: Stage::Standing(0),
+            slots: Vec::new(),
+            sun: Entity::PLACEHOLDER,
+            picture: Handle::default(),
+            film,
+        })
+        .add_systems(Startup, set_stage)
+        .add_systems(Update, step)
+        .add_systems(EguiPrimaryContextPass, draw.in_set(Band::Stage))
+        .run();
     for path in unshown {
         println!("no tile shows {path}");
     }
@@ -614,8 +604,9 @@ fn frames_of(seconds: Seconds) -> u32 {
 
 /// Stands `tile` at the place of `slot`, its vfx playing on it.
 fn stand(world: &mut World, content: &Content, slot: usize, tile: &Staged) -> Shown {
+    let origin = *world.resource::<RenderOrigin>();
     let at = Page::spot(slot);
-    let feet = world_point(at, ground_height(world, at));
+    let feet = origin.world_point(at, ground_height(world, at));
     let placed = Transform::from_translation(feet);
     let now = server_now(world).expect("the stage's clock set");
     let instance = |site: VfxSite| VfxInstance {
@@ -733,7 +724,8 @@ fn apart(at: Pos<Meters>, away: Meters) -> (Pos<Meters>, Pos<Meters>) {
 
 /// Standing on the ground at `at`, turned toward `toward`.
 fn facing(world: &World, at: Pos<Meters>, toward: Pos<Meters>) -> Transform {
-    Transform::from_translation(world_point(at, ground_height(world, at)))
+    let origin = *world.resource::<RenderOrigin>();
+    Transform::from_translation(origin.world_point(at, ground_height(world, at)))
         .with_rotation(facing_rotation(facing_from(at, toward)))
 }
 
@@ -830,6 +822,7 @@ impl Shown {
     /// Frames the camera round what the tile stands as it stands now, turning about the middle of
     /// its own meshes: everything it is drawn with, what it holds included, whichever way it turns.
     fn measure(&mut self, world: &World) {
+        let origin = *world.resource::<RenderOrigin>();
         if self.measured {
             return;
         }
@@ -866,7 +859,7 @@ impl Shown {
             && let VfxSite::Path(stops) = &instance.site
         {
             own.extend(stops.iter().filter_map(|stop| match stop {
-                PathStop::Point(at) => Some(world_point(*at, ground_height(world, *at))),
+                PathStop::Point(at) => Some(origin.world_point(*at, ground_height(world, *at))),
                 PathStop::Actor(_) => None,
             }));
         }

@@ -152,8 +152,8 @@ fn a_dash_and_a_leap_take_their_time_and_only_their_landing_counts() {
     let under_way = displace::standing(&sim.world, player).expect("standing");
     assert!(
         sim.world.get::<Displacement>(player).is_some()
-            && f64::from(under_way.x) > FROM + 1.0
-            && f64::from(under_way.x) < TO - 1.0
+            && under_way.x > FROM + 1.0
+            && under_way.x < TO - 1.0
             && position(&sim.world, player) == Some(Pos::new(FROM, OPEN)),
         "a dash under way is told as a record, and its mover is put nowhere until it lands"
     );

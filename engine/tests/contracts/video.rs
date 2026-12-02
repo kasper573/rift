@@ -13,10 +13,10 @@ use bevy::prelude::*;
 use bevy::shader::{Shader, ShaderLoader};
 use bevy::world_serialization::WorldSerializationPlugin;
 use engine::core::ground::{GroundSize, Heightfield};
-use engine::core::render::camera;
 use engine::core::render::video::{AntiAliasingQuality, Quality, ShadowQuality, VideoPreferences};
 use engine::core::render::world::WorldScenePlugin;
 use engine::core::render::world::lights::{self, ShadowReach};
+use engine::core::render::{RenderOrigin, camera};
 use engine::core::units::{Degrees, Meters};
 use engine::core::vfx::render::VfxMaterialsPlugin;
 use engine::systems::area;
@@ -194,6 +194,7 @@ fn the_suns_shadows_reach_as_far_as_its_camera_sees_the_ground() {
         let reach = ShadowReach::seen(
             lens,
             &eye(size, down),
+            &RenderOrigin::CORNER,
             &Heightfield::flat(size, HEIGHTS),
             size.bounds(),
         );

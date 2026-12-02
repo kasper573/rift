@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use engine::core::content::Content;
 use engine::core::math::{Offset, Pos};
+use engine::core::render::WorldPlace;
 use engine::core::units::{Degrees, HourOfDay, Meters, Radians};
 use engine::systems::area::scenery::Sources;
 use engine::systems::area::{self, Kept, PROP_STAGE, Picture, Pictured, Weather};
@@ -300,9 +301,7 @@ pub fn standing(
     StandingActor {
         body,
         clip,
-        transform: bevy::prelude::Transform::from_translation(
-            engine::core::render::camera::world_point(center(), Meters(0.0)),
-        ),
+        place: WorldPlace::at(center(), Meters(0.0)),
         held,
         crossed,
         props,

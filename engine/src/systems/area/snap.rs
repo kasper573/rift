@@ -16,7 +16,7 @@ use crate::core::content::gltf::{FaceCrossing, ModelTop};
 use crate::core::content::media::GltfInfos;
 use crate::core::ground::Heightfield;
 use crate::core::math::{Pos, Rect};
-use crate::core::render::world_point;
+use crate::core::render::WorldPlace;
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::Meters;
 use crate::systems::area::prop::{PropDef, PropId, PropPlacement};
@@ -69,7 +69,7 @@ impl SnapSurfaces {
 
     /// How `placed` stands on the ground of `heights`: its foot under its middle, `sunk` into it,
     /// for a prop that doesn't snap; one that does rests on what lies under its model.
-    pub fn stand(&self, heights: &Heightfield, placed: &PropPlacement) -> Transform {
+    pub fn stand(&self, heights: &Heightfield, placed: &PropPlacement) -> WorldPlace {
         let laid = heights.height_at(placed.at) - placed.sunk;
         let flat = stood(placed, laid);
         let Some(top) = self.snapping.get(&placed.prop) else {
@@ -94,10 +94,10 @@ impl SnapSurfaces {
             .map(|rest| rest.y - slope.dot(rest.xz()))
             .fold(f64::MIN, f64::max);
         let up = Vec3::new(-slope.x as f32, 1.0, -slope.y as f32).normalize();
-        Transform {
-            translation: world_point(placed.at, Meters(foot)),
+        WorldPlace {
+            foot: Meters(foot),
             rotation: Quat::from_rotation_arc(Vec3::Y, up) * flat.rotation,
-            scale: flat.scale,
+            ..flat
         }
     }
 
@@ -241,9 +241,10 @@ fn standing(placed: &PropPlacement, foot: Meters) -> DAffine3 {
 }
 
 /// How `placed` stands with its foot at `foot`.
-fn stood(placed: &PropPlacement, foot: Meters) -> Transform {
-    Transform {
-        translation: world_point(placed.at, foot),
+fn stood(placed: &PropPlacement, foot: Meters) -> WorldPlace {
+    WorldPlace {
+        at: placed.at,
+        foot,
         rotation: Quat::from_rotation_y(-placed.yaw.radians().0),
         scale: Vec3::splat(placed.scale),
     }

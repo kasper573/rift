@@ -2,14 +2,13 @@
 //! a frame after it with one JSON line, and the answers. Window positions are the window's logical
 //! pixels; ground positions are metres on the ground of the area the stage shows.
 
-use bevy::math::Mat4;
+use bevy::math::{Mat4, Vec3};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{ProbeInput, ProbeUiElement};
 use crate::core::math::{MatrixSchema, Offset, Pos, PosSchema, Rect, RectSchema, Size, SizeSchema};
 use crate::core::render::world::OnItsWay;
-use crate::core::render::world_point;
 use crate::core::units::{Meters, Radians, WindowPx};
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
@@ -77,8 +76,13 @@ pub struct EditorPanel {
 pub struct EditorStage {
     #[schemars(with = "RectSchema")]
     pub viewport: Rect<WindowPx>,
+    /// How a world point lands in the window, told from `origin`: east and south of it, and its
+    /// height.
     #[schemars(with = "MatrixSchema")]
     pub view_proj: Mat4,
+    /// Where on the ground the stage tells points from.
+    #[schemars(with = "PosSchema")]
+    pub origin: Pos<Meters>,
     #[schemars(with = "PosSchema")]
     pub target: Pos<Meters>,
     pub yaw: Radians,
@@ -95,7 +99,12 @@ pub struct EditorStage {
 impl EditorStage {
     /// Where a point `height` above the ground at `at` shows in the window.
     pub fn window_point(&self, at: Pos<Meters>, height: Meters) -> Pos<WindowPx> {
-        let clip = self.view_proj * world_point(at, height).extend(1.0);
+        let told = Vec3::new(
+            (at.x - self.origin.x) as f32,
+            height.0 as f32,
+            (at.y - self.origin.y) as f32,
+        );
+        let clip = self.view_proj * told.extend(1.0);
         let ndc = clip.truncate() / clip.w;
         self.viewport.origin
             + Offset::new(

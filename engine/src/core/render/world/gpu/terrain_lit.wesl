@@ -17,7 +17,8 @@ import engine::core::render::world::gpu::terrain::{
 import engine::core::render::world::shade::{caster_way, lighting};
 
 // The terrains' pictures as one stack; for each terrain its colour and tile in the first row of
-// `layers`, its picture's place in the stack in the second and how it looks soaked in the third;
+// `layers`, its picture's place in the stack in the second, how it looks soaked in the third and
+// how far into a tile of its picture the view's origin lies in the fourth;
 // and how rough and how reflective the ground is dry.
 @group(3) @binding(100) var pictures: texture_2d_array<f32>;
 @group(3) @binding(101) var pictures_sampler: sampler;
@@ -193,7 +194,8 @@ fn terrain_at(ground_patch: TerrainPatch, corner: vec2<f32>, step: vec2<f32>, at
     let look = textureLoad(layers, vec2<i32>(terrain, 0), 0);
     let picture = i32(textureLoad(layers, vec2<i32>(terrain, 1), 0).r);
     let wet = textureLoad(layers, vec2<i32>(terrain, 2), 0).xyz;
-    return Laid(look.rgb * textureSample(pictures, pictures_sampler, at / look.w, picture).rgb, wet);
+    let phase = textureLoad(layers, vec2<i32>(terrain, 3), 0).xy;
+    return Laid(look.rgb * textureSample(pictures, pictures_sampler, at / look.w + phase, picture).rgb, wet);
 }
 
 // The colour of the props standing over `at` on `patch`, metres from the view's origin, as far as

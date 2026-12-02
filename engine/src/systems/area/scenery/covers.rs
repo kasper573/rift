@@ -12,6 +12,7 @@ use crate::core::content::Content;
 use crate::core::content::media::GltfInfos;
 use crate::core::geometry::{PlacedShape, Shape};
 use crate::core::math::Pos;
+use crate::core::render::RenderOrigin;
 use crate::core::render::world::cover::{self, CoverMaterial, StrewnPiece};
 use crate::core::render::world::gpu::draw::{GroundSheet, SheetOver};
 use crate::core::render::world::gpu::grass::{BladeShape, GrassPiece};
@@ -136,7 +137,11 @@ fn cover_layers(world: &mut World, content: &Content, area: &Area) -> Vec<CoverL
         let Some(shader) = vfx_render::compiled_shader(world, cover_def.shader) else {
             continue;
         };
-        let frame = SiteFrame::of_area(&site, |at| area.heights.height_at(at));
+        let frame = SiteFrame::of_area(
+            &site,
+            |at| area.heights.height_at(at),
+            world.resource::<RenderOrigin>(),
+        );
         let run = Run {
             progress: 0.0,
             time: Seconds(0.0),

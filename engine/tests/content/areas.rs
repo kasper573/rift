@@ -13,7 +13,7 @@ use engine::core::ground::{
 };
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{GROUND_ORIGIN, Meters};
-use engine::systems::area::scenery::{Sources, prop_transform};
+use engine::systems::area::scenery::Sources;
 use engine::systems::area::{self, AreaDef, AreaId, PropDef, PropPlacement};
 use engine::systems::player;
 use serde_json::{Value, json};
@@ -214,7 +214,7 @@ fn a_prop_stands_on_the_ground_under_it_sunk_as_placed_or_snapped_along_its_slop
     let hill_area = area::load(&content, area_id(&content, "hill"));
     let stands = |index: usize| {
         let placed = &hill_area.props[index];
-        prop_transform(&hill_area.heights, &hill_area.snap_surfaces, placed)
+        hill_area.snap_surfaces.stand(&hill_area.heights, placed)
     };
     let slope = Vec3::new(-0.5, 1.0, 0.0).normalize();
     for (index, foot, up, case) in [
@@ -240,9 +240,9 @@ fn a_prop_stands_on_the_ground_under_it_sunk_as_placed_or_snapped_along_its_slop
     ] {
         let stood = stands(index);
         assert!(
-            (stood.translation.y - foot).abs() < 0.02,
+            (stood.foot.0 as f32 - foot).abs() < 0.02,
             "a snapping prop rests {case}: its foot at {}, not {foot}",
-            stood.translation.y
+            stood.foot.0
         );
         assert!(
             (stood.rotation * Vec3::Y).angle_between(up) < 0.02,
@@ -269,9 +269,11 @@ fn a_prop_stands_on_the_ground_under_it_sunk_as_placed_or_snapped_along_its_slop
             .props
             .iter()
             .map(|placed| {
-                prop_transform(&hill_area.heights, &hill_area.snap_surfaces, placed)
-                    .translation
-                    .y
+                hill_area
+                    .snap_surfaces
+                    .stand(&hill_area.heights, placed)
+                    .foot
+                    .0 as f32
             })
             .collect();
         let expected = [0.0, 3.0 - 1.5];

@@ -49,13 +49,13 @@ use ui::face;
 use ui::theme;
 use ui::words;
 
-use bevy::math::Vec3Swizzles;
-use bevy::prelude::{Ray3d, Transform, UVec2, Vec3};
+use bevy::math::{DVec3, Vec3Swizzles};
+use bevy::prelude::UVec2;
 use engine::core::content::media::GltfInfos;
 use engine::core::content::{Content, ContentFile, FolderReader, table_of};
 use engine::core::math::{Offset, Pos, Rect, Size};
-use engine::core::render::camera::{View, ground_pos, world_space};
-use engine::core::render::{facing_rotation, world_point};
+use engine::core::render::camera::View;
+use engine::core::render::{WorldPlace, WorldRay, facing_rotation};
 use engine::core::units::{Degrees, MeterSize, Meters};
 use engine::systems::actor::appearance::look;
 use engine::systems::actor::held;
@@ -64,7 +64,6 @@ use engine::systems::actor::{Action, ActorModel, Motion};
 use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::prop::{PropDef, PropId, PropPlacement};
 use engine::systems::area::scene::{ModuleNode, SceneNode};
-use engine::systems::area::scenery::prop_transform;
 use engine::systems::area::sky::Sky;
 use engine::systems::area::{
     self, AreaDef, AreaId, AreaModule, AreaModuleKind, Picture, Pictured, Weather,
@@ -1092,7 +1091,13 @@ fn cast(
         .everyone
         .iter()
         .enumerate()
-        .filter(|(_, standing)| in_sight(&seen, standing.middle, standing.extent))
+        .filter(|(_, standing)| {
+            in_sight(
+                &seen,
+                frame.canvas.origin().render_point(standing.middle),
+                standing.extent,
+            )
+        })
         .map(|(index, _)| index)
         .collect();
     if in_sight != cast.in_sight {
@@ -1168,7 +1173,7 @@ impl BySky {
 /// A rig of the cast, with the middle of its body and how far across it is.
 struct Standing {
     actor: StandingActor,
-    middle: Vec3,
+    middle: DVec3,
     extent: Meters,
 }
 
@@ -1203,15 +1208,14 @@ fn everyone_standing(
             model.standing_clip(stance, &Motion::Action(Action::Idle), pose),
         );
         Standing {
-            middle: world_point(at, ground + Meters(body.height.0 / 2.0)),
+            middle: DVec3::new(at.x, ground.0 + body.height.0 / 2.0, at.y),
             extent: Meters(body.height.0.max(body.radius.0 * 2.0)),
             actor: StandingActor {
                 body: model.dressed(content, &look(content, def.look(content), &BTreeMap::new())),
                 clip: Some(clip),
-                transform: Transform {
-                    translation: world_point(at, ground),
+                place: WorldPlace {
                     rotation: facing_rotation(facing.radians()),
-                    ..Transform::default()
+                    ..WorldPlace::at(at, ground)
                 },
                 held: None,
                 crossed: Vec::new(),
@@ -1224,9 +1228,8 @@ fn everyone_standing(
     let mut stood = Vec::new();
     let stand_prop = |prop: PropId, at: Pos<Meters>, yaw: Degrees| Ghost {
         prop,
-        transform: prop_transform(
+        place: area.snap_surfaces.stand(
             &area.heights,
-            &area.snap_surfaces,
             &PropPlacement {
                 prop,
                 at,
@@ -1330,10 +1333,7 @@ fn everyone_standing(
                     if let Some(look) = look {
                         stood.push(Ghost {
                             prop: look,
-                            transform: Transform::from_translation(world_point(
-                                at,
-                                area.heights.height_at(at),
-                            )),
+                            place: WorldPlace::at(at, area.heights.height_at(at)),
                         });
                     }
                 }
@@ -1456,7 +1456,7 @@ struct MapTarget {
     /// What it stands over its bounds, for a pick to catch it above the ground.
     body: Option<StandingBox>,
     /// The middle of its bounds on the ground, where the map glances at it.
-    middle: Vec3,
+    middle: DVec3,
     shown: bool,
     locked: bool,
 }
@@ -1710,29 +1710,29 @@ impl AreaSnapshot {
         if let Some(origin) = shown {
             return Some(origin.to_owned());
         }
-        let standing = self.entered(canvas.ray(screen));
+        let standing = self.entered(canvas.origin().ray(canvas.ray(screen)));
         standing.or_else(|| self.hit(ground?))
     }
 
     /// The nearest module the map shows and lets the pointer at whose standing body `ray` enters:
     /// looked for along where the ray passes over the ground between the highest any body stands
     /// and the lowest ground, a step at a time, nearest first.
-    fn entered(&self, ray: Ray3d) -> Option<String> {
+    fn entered(&self, ray: WorldRay) -> Option<String> {
         let placed = self.placed();
         let bounds = self.size().bounds();
         let (from, to) = slab_span(
             ray,
-            world_point(bounds.min(), Meters(placed.floor)),
-            world_point(bounds.max(), Meters(placed.ceiling)),
+            DVec3::new(bounds.min_x(), placed.floor, bounds.min_y()),
+            DVec3::new(bounds.max_x(), placed.ceiling, bounds.max_y()),
         )?;
         let along = ray.direction.xz().length();
         let step = if along < 1e-3 {
             to - from
         } else {
-            PICK_STEP.0 as f32 / along
+            PICK_STEP.0 / along
         };
-        let ground_at = |t: f32| ground_pos(ray.get_point(t));
-        let mut best: Option<(f32, NodeId)> = None;
+        let ground_at = |t: f64| ray.landing(t);
+        let mut best: Option<(f64, NodeId)> = None;
         let mut start = from;
         while start <= to {
             let end = (start + step).min(to);
@@ -1851,9 +1851,10 @@ impl AreaSnapshot {
                     MapTarget {
                         selectable: is_selectable(module.module()),
                         body: (height > 0.0).then(|| StandingBox::on(area, bounds, height)),
-                        middle: world_point(
-                            bounds.center(),
-                            area.heights.height_at(bounds.center()),
+                        middle: DVec3::new(
+                            bounds.center().x,
+                            area.heights.height_at(bounds.center()).0,
+                            bounds.center().y,
                         ),
                         shown: !self.flags.hidden(module.pointer),
                         locked: self.flags.locked(module.pointer),
@@ -1872,7 +1873,7 @@ impl AreaSnapshot {
             let range = area.heights.relief();
             let ceiling = grid
                 .iter()
-                .filter_map(|(_, _, target)| target.body.map(|body| f64::from(body.top())))
+                .filter_map(|(_, _, target)| target.body.map(|body| body.top()))
                 .fold(range.highest.0, f64::max);
             Placed {
                 grid,
@@ -1889,8 +1890,8 @@ const PICK_STEP: Meters = Meters(32.0);
 
 /// Where along `ray` it is within the box from `min` to `max`: from where it enters, or its start
 /// when it starts inside, to where it leaves.
-fn slab_span(ray: Ray3d, min: Vec3, max: Vec3) -> Option<(f32, f32)> {
-    let (mut enter, mut exit) = (0.0f32, f32::INFINITY);
+fn slab_span(ray: WorldRay, min: DVec3, max: DVec3) -> Option<(f64, f64)> {
+    let (mut enter, mut exit) = (0.0f64, f64::INFINITY);
     for axis in 0..3 {
         let (origin, direction) = (ray.origin[axis], ray.direction[axis]);
         if direction.abs() < 1e-6 {
@@ -2034,16 +2035,16 @@ impl AreaFrame<'_> {
         let map = self.size().bounds();
         let floor = self.area().heights.relief().lowest.0;
         let screen = self.canvas.screen;
-        let eye = self.canvas.view().eye();
-        let mut seen = vec![ground_pos(eye)];
+        let told = self.canvas.origin();
+        let mut seen = vec![told.ground_pos(self.canvas.view().eye())];
         for corner in [
             screen.left_top(),
             screen.right_top(),
             screen.left_bottom(),
             screen.right_bottom(),
         ] {
-            let ray = self.canvas.ray(corner);
-            let (origin, direction) = (world_space(ray.origin), ray.direction.as_dvec3());
+            let ray = told.ray(self.canvas.ray(corner));
+            let (origin, direction) = (ray.origin, ray.direction);
             let along = (floor - origin.y) / direction.y;
             if direction.y > -1e-4 || along < 0.0 {
                 return map;

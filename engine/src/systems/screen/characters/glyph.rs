@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::content::{Content, ContentFile, Fixture, ImageRef, Nearby, RowCheck};
 use crate::core::math::{Pos, Rgb};
-use crate::core::render::{ground_height, world_point};
+use crate::core::render::{RenderOrigin, ground_height};
 use crate::core::units::{DegreesPerSec, Meters, Seconds};
 
 /// The glyphs every game provides at their place under `fixtures/`.
@@ -252,6 +252,7 @@ pub struct LaidGlyph {
 
 /// Lays the place glyph at `at`, over the ground as it lies now, dark until shown.
 pub fn lay(world: &mut World, at: Pos<Meters>) -> LaidGlyph {
+    let origin = *world.resource::<RenderOrigin>();
     let content = world.resource::<Content>().clone();
     let def = GlyphFixture::Place.get(&content);
     let base = ground_height(world, at);
@@ -259,7 +260,7 @@ pub fn lay(world: &mut World, at: Pos<Meters>) -> LaidGlyph {
     let disc = world.resource_mut::<Assets<Mesh>>().add(disc);
     let root = world
         .spawn((
-            Transform::from_translation(world_point(at, base)),
+            Transform::from_translation(origin.world_point(at, base)),
             Visibility::default(),
         ))
         .id();
@@ -326,6 +327,7 @@ impl LaidGlyph {
         dt: Seconds,
         eye: Vec3,
     ) {
+        let origin = *world.resource::<RenderOrigin>();
         self.shown = show;
         let content = world.resource::<Content>().clone();
         let def = GlyphFixture::Place.get(&content);
@@ -343,7 +345,7 @@ impl LaidGlyph {
                 drawn.base_color = light(layer.color, layer.glow * *shown * pulse);
                 drawn.uv_transform = Affine2::from_translation(Vec2::splat(0.5))
                     * Affine2::from_angle(turned)
-                    * Affine2::from_scale(Vec2::splat(1.0 / size as f32))
+                    * Affine2::from_scale(Vec2::splat(1.0 / size))
                     * Affine2::from_translation(Vec2::splat(-0.5));
             }
         }
@@ -358,7 +360,7 @@ impl LaidGlyph {
         {
             drawn.base_color = light(motes.color, motes.glow * self.motes_shown);
         }
-        let root = world_point(self.at, self.base);
+        let root = origin.world_point(self.at, self.base);
         let half = def.size.0 / 2.0;
         for (index, mote) in self.motes.iter().enumerate() {
             let seed = index as f32 * GOLDEN_TURN;

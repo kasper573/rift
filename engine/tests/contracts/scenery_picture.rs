@@ -2,10 +2,12 @@ use engine::systems::area::stages::{COVER, PROP};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::app::PluginsState;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{ClearColorConfig, RenderTarget};
 use bevy::image::ImageSampler;
+use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::render::gpu_readback::{Readback, ReadbackComplete};
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
@@ -15,7 +17,9 @@ use engine::core::content::Content;
 use engine::core::jobs::Handoff;
 use engine::core::math::{Pos, Rng};
 use engine::core::os::Profile;
-use engine::core::render::camera::{self, Lens, ground_pos, world_point};
+use engine::core::render::RenderOrigin;
+use engine::core::render::camera::{self, Lens};
+use engine::core::render::origin;
 use engine::core::render::video::{
     GrassQuality, PropDetail, Quality, ShadowQuality, VideoPreferences,
 };
@@ -30,9 +34,13 @@ use engine::systems::area::scenery::{self, Eyes, SceneryPlugin, Sight};
 use engine::systems::area::{self, AreaDef};
 use serde_json::json;
 use tempfile::TempDir;
-use testkit::{Game, Map, box_glb, path, plain_png};
+use testkit::{Game, Map, box_glb, path, pixels_png, plain_png};
 
 use crate::gpu::Gpu;
+
+/// Where the views of these tests tell positions from: the ground's corner, as every world's
+/// origin starts.
+const ORIGIN: RenderOrigin = RenderOrigin::CORNER;
 
 /// The picture is `SIDE` pixels square, looking down at the middle of a field `FIELD` metres
 /// across from `EYE_HEIGHT` metres over it and `EYE_BACK` metres toward the viewer, tilted enough
@@ -84,17 +92,17 @@ fn a_picture_of_a_scenery_shows_its_props_names_the_one_pointed_at_and_edges_the
     let mut staged = stage(&gpu, field(), eye, middle, plain_video());
     let picture = staged.shoot();
 
-    let [r, g, b] = picture.around(world_point(BLOCK, Meters(PROP_HEIGHT)), 1);
+    let [r, g, b] = picture.around(ORIGIN.world_point(BLOCK, Meters(PROP_HEIGHT)), 1);
     assert!(
         b > r && b > g && b > 40.0,
         "the block shows blue, in the world's material: {r} {g} {b}"
     );
-    let [r, g, b] = picture.around(world_point(LANTERN, Meters(PROP_HEIGHT)), 1);
+    let [r, g, b] = picture.around(ORIGIN.world_point(LANTERN, Meters(PROP_HEIGHT)), 1);
     assert!(
         r > g && r > b && r > 40.0,
         "the lantern shows red, as the game's shader paints it: {r} {g} {b}"
     );
-    let [r, g, b] = picture.around(world_point(POSTER, Meters(PROP_HEIGHT)), 1);
+    let [r, g, b] = picture.around(ORIGIN.world_point(POSTER, Meters(PROP_HEIGHT)), 1);
     assert!(
         g > r && g > b && g > 40.0,
         "the poster shows green, as its material's picture colours it: {r} {g} {b}"
@@ -105,7 +113,7 @@ fn a_picture_of_a_scenery_shows_its_props_names_the_one_pointed_at_and_edges_the
     let darkest = (0..24)
         .map(|step| {
             let angle = step as f64 / 24.0 * std::f64::consts::TAU;
-            let at = world_point(
+            let at = ORIGIN.world_point(
                 Pos::new(BLOCK.x + 1.5 * angle.cos(), BLOCK.y + 1.5 * angle.sin()),
                 Meters(0.01),
             );
@@ -156,7 +164,7 @@ fn a_picture_of_a_scenery_shows_its_props_names_the_one_pointed_at_and_edges_the
     );
     drop(picture);
 
-    let up = |at: Pos<Meters>| world_point(at, Meters(PROP_HEIGHT));
+    let up = |at: Pos<Meters>| ORIGIN.world_point(at, Meters(PROP_HEIGHT));
     let moved = up(VANE) + Vec3::X * VANE_MOVED;
     for (what, at, named) in [
         ("the block", up(BLOCK), Some("/0")),
@@ -170,7 +178,7 @@ fn a_picture_of_a_scenery_shows_its_props_names_the_one_pointed_at_and_edges_the
 
     let picture = staged.shoot();
     let cyan = |[r, g, b]: [f32; 3]| g > 150.0 && r < 0.9 * g && b > 0.9 * g;
-    let bare = picture.counted_near(world_point(BLOCK, Meters(PROP_HEIGHT)), 12, cyan);
+    let bare = picture.counted_near(ORIGIN.world_point(BLOCK, Meters(PROP_HEIGHT)), 12, cyan);
     assert_eq!(bare, 0, "nothing shows cyan before the block is outlined");
     drop(picture);
 
@@ -200,18 +208,18 @@ fn a_picture_of_a_scenery_shows_its_props_names_the_one_pointed_at_and_edges_the
         "the outline's pipeline compiles"
     );
     let picture = staged.shoot();
-    let edged = picture.counted_near(world_point(BLOCK, Meters(PROP_HEIGHT)), 12, cyan);
-    let bluest = picture.bluest_near(world_point(BLOCK, Meters(PROP_HEIGHT)), 12);
+    let edged = picture.counted_near(ORIGIN.world_point(BLOCK, Meters(PROP_HEIGHT)), 12, cyan);
+    let bluest = picture.bluest_near(ORIGIN.world_point(BLOCK, Meters(PROP_HEIGHT)), 12);
     assert!(
         edged > 20,
         "the block is edged in cyan: {edged} cyan pixels about it, the bluest {bluest:?}"
     );
-    let [r, g, b] = picture.around(world_point(BLOCK, Meters(PROP_HEIGHT)), 1);
+    let [r, g, b] = picture.around(ORIGIN.world_point(BLOCK, Meters(PROP_HEIGHT)), 1);
     assert!(
         b > r && b > g,
         "the block itself still shows blue: {r} {g} {b}"
     );
-    let unmoved = world_point(VANE, Meters(PROP_HEIGHT));
+    let unmoved = ORIGIN.world_point(VANE, Meters(PROP_HEIGHT));
     let moved = picture.counted_near(unmoved + Vec3::X * VANE_MOVED, 6, cyan);
     let left = picture.counted_near(unmoved, 6, cyan);
     assert!(
@@ -268,6 +276,32 @@ impl Staged {
         scenery::origin_of(world, self.stood, hit.instance)
     }
 
+    /// Turns the camera to look from `eye` at `toward`, both in the world's own metres, the views'
+    /// origin moved round where it looks as a client's follows its eye, and waits for the
+    /// scenery there to stand whole.
+    fn look(&mut self, eye: DVec3, toward: DVec3) {
+        let world = self.app.world_mut();
+        let at = Pos::new(toward.x, toward.z);
+        origin::move_origin(world, RenderOrigin::around(at));
+        let told = *world.resource::<RenderOrigin>();
+        world.entity_mut(self.camera).insert(
+            Transform::from_translation(told.render_point(eye))
+                .looking_at(told.render_point(toward), Vec3::Y),
+        );
+        scenery::view_from(
+            world,
+            self.stood,
+            Sight {
+                at,
+                reach: Meters(f64::from(FIELD)),
+                horizon: None,
+                lens: Lens::new(SIDE as f32, FOV),
+                eyes: Eyes::standing(eye, at, Meters(0.0)),
+            },
+        );
+        stand_whole(&mut self.app);
+    }
+
     /// Takes the camera's picture as the world stands now.
     fn shoot(&mut self) -> Picture<'_> {
         camera::forget_history(self.app.world_mut());
@@ -307,6 +341,101 @@ impl Staged {
             camera: self.camera,
         }
     }
+}
+
+/// A view far out on a wide ground draws what the same view draws near the ground's corner: the
+/// ground's picture repeats where it lies on the ground, and a prop stands and casts its shadow
+/// where it is placed, held to the pixel however far from the corner the view looks.
+#[test]
+fn a_view_far_out_on_a_wide_ground_draws_what_it_draws_near_the_corner() {
+    let gpu = crate::gpu::exclusive();
+    let near = DVec3::new(
+        INWARD.0 + f64::from(FIELD) / 2.0,
+        0.0,
+        INWARD.0 + f64::from(FIELD) / 2.0,
+    );
+    let eye = |toward: DVec3| toward + DVec3::new(0.0, f64::from(EYE_HEIGHT), f64::from(EYE_BACK));
+    let told = |at: DVec3| ORIGIN.render_point(at);
+    let mut staged = stage(&gpu, wide(), told(eye(near)), told(near), plain_video());
+    // The smoothing jitters each frame's view by a step of its own; held still, the two views
+    // are drawn alike.
+    let camera = staged.camera;
+    staged
+        .app
+        .world_mut()
+        .entity_mut(camera)
+        .remove::<TemporalAntiAliasing>();
+    let close = staged.shoot().pixels;
+    let far = near + DVec3::new(FAR_OUT.0, 0.0, FAR_OUT.0);
+    staged.look(eye(far), far);
+    let afar = staged.shoot().pixels;
+    let differing = close
+        .chunks(4)
+        .zip(afar.chunks(4))
+        .filter(|(a, b)| a.iter().zip(*b).take(3).any(|(a, b)| a.abs_diff(*b) > 8))
+        .count();
+    assert!(
+        differing * 200 < (SIDE * SIDE) as usize,
+        "{differing} of {} pixels differ between the view near the corner and the one {} m out",
+        SIDE * SIDE,
+        FAR_OUT.0
+    );
+}
+
+/// How far out the far view looks, east and south: a whole number of the ground picture's tiles,
+/// so it shows the same of it as the near one.
+const FAR_OUT: Meters = Meters(3_000_000.0);
+/// How far in from the ground's corner the near view looks, east and south, far enough that it
+/// sees ground all round as the far one does, and a whole number of the picture's tiles.
+const INWARD: Meters = Meters(300.0);
+
+/// A ground `FAR_OUT` and more wide, its turf under a checkered picture repeating every three
+/// metres, with a block standing `INWARD` of its corner and another as far out as `FAR_OUT` takes
+/// it.
+fn wide() -> Game {
+    let row = ".".repeat(32);
+    let rows: Vec<&str> = (0..32).map(|_| row.as_str()).collect();
+    let (dark, light) = ([40, 40, 40, 255], [230, 230, 230, 255]);
+    let checker: Vec<[u8; 4]> = (0..512 * 512)
+        .map(|at: u32| {
+            if (at % 512 < 256) == (at / 512 < 256) {
+                dark
+            } else {
+                light
+            }
+        })
+        .collect();
+    let side = (FAR_OUT.0 + INWARD.0 * 2.0) as u32;
+    Game::new()
+        .asset("pictures/checker.png", pixels_png(512, &checker))
+        .prop_of(
+            "block",
+            box_glb(Vec3::new(1.0, PROP_TALL, 1.0), "paint", [0.1, 0.2, 1.0, 1.0]),
+            json!({ "footprint": { "type": "none" } }),
+        )
+        .area(
+            "field",
+            &Map::of(&rows),
+            json!([
+                {
+                    "type": "prop",
+                    "prop": path("prop", "block"),
+                    "at": { "x": BLOCK.x + INWARD.0, "y": BLOCK.y + INWARD.0 },
+                },
+                {
+                    "type": "prop",
+                    "prop": path("prop", "block"),
+                    "at": { "x": BLOCK.x + INWARD.0 + FAR_OUT.0, "y": BLOCK.y + INWARD.0 + FAR_OUT.0 },
+                },
+            ]),
+        )
+        .edit("area", "field", |row| {
+            row["size"] = json!({ "width": side, "height": side });
+        })
+        .hero("field", 2.0, 2.0)
+        .edit("terrain", testkit::TURF, |row| {
+            row["picture"] = json!({ "image": "pictures/checker.png", "tile": 3.0 });
+        })
 }
 
 /// Air a camera looks through out of a bank of fog shows only what lights it: looking up out of
@@ -418,7 +547,7 @@ fn stage(gpu: &Gpu, game: Game, eye: Vec3, toward: Vec3, video: VideoPreferences
     image.sampler = ImageSampler::linear();
     image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
     let image = world.resource_mut::<Assets<Image>>().add(image);
-    let middle = ground_pos(toward);
+    let middle = ORIGIN.ground_pos(toward);
     let look = testkit::look();
     let camera = world
         .spawn((
@@ -442,7 +571,7 @@ fn stage(gpu: &Gpu, game: Game, eye: Vec3, toward: Vec3, video: VideoPreferences
             reach: Meters(f64::from(FIELD)),
             horizon: None,
             lens: Lens::new(SIDE as f32, FOV),
-            eyes: Eyes::standing(eye, middle, Meters(0.0)),
+            eyes: Eyes::standing(ORIGIN.world_space(eye), middle, Meters(0.0)),
         },
     );
     let weather = area.climate.held_at(0, 0.0);
@@ -450,16 +579,7 @@ fn stage(gpu: &Gpu, game: Game, eye: Vec3, toward: Vec3, video: VideoPreferences
     app.add_systems(Update, move |world: &mut World| {
         scenery::light(world, &lit, &weather, Daylight::Fixed, stood, camera);
     });
-    let mut stood_before = false;
-    assert!(
-        settle(&mut app, Duration::from_secs(240), |app| {
-            let stood = !scenery::standing(app.world_mut()) && !world::readying(app.world_mut());
-            let seen_whole = stood && stood_before;
-            stood_before = stood;
-            seen_whole
-        }),
-        "the scenery stands whole"
-    );
+    stand_whole(&mut app);
     Staged {
         app,
         camera,
@@ -467,6 +587,20 @@ fn stage(gpu: &Gpu, game: Game, eye: Vec3, toward: Vec3, video: VideoPreferences
         stood,
         _profile: profile,
     }
+}
+
+/// Runs `app` until its scenery has stood whole for two frames running.
+fn stand_whole(app: &mut App) {
+    let mut stood_before = false;
+    assert!(
+        settle(app, Duration::from_secs(240), |app| {
+            let stood = !scenery::standing(app.world_mut()) && !world::readying(app.world_mut());
+            let seen_whole = stood && stood_before;
+            stood_before = stood;
+            seen_whole
+        }),
+        "the scenery stands whole"
+    );
 }
 
 /// A field whose western half is turf strewn with white pebbles among magenta blades, and whose
@@ -641,8 +775,8 @@ impl Picture<'_> {
     /// The colour of every pixel showing the ground between `from` and `to`.
     fn colors(&self, from: Pos<Meters>, to: Pos<Meters>) -> impl Iterator<Item = [f32; 3]> + '_ {
         let corners = [
-            self.pixel(world_point(from, Meters(0.0))),
-            self.pixel(world_point(to, Meters(0.0))),
+            self.pixel(ORIGIN.world_point(from, Meters(0.0))),
+            self.pixel(ORIGIN.world_point(to, Meters(0.0))),
         ];
         let x0 = corners.iter().map(|at| at.x).fold(f32::MAX, f32::min) as u32;
         let x1 = corners.iter().map(|at| at.x).fold(f32::MIN, f32::max) as u32;

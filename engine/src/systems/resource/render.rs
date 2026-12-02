@@ -15,7 +15,7 @@ use crate::core::content::Content;
 use crate::core::gui::{self, Band};
 use crate::core::math::Pos;
 use crate::core::render::transition::WorldViewSystems;
-use crate::core::render::{ground_height, surface_height, world_point};
+use crate::core::render::{RenderOrigin, ground_height, surface_height};
 use crate::core::text::{self, LineText, TextLook};
 use crate::core::units::Meters;
 use crate::systems::actor::plate::{self, PlateLabel};
@@ -35,6 +35,7 @@ pub struct ResourceRenderPlugin;
 
 impl Plugin for ResourceRenderPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<crate::core::render::RenderOrigin>();
         app.add_observer(dress)
             .add_systems(
                 Update,
@@ -115,6 +116,7 @@ fn dress(
 /// Stands every resource where it is: on the ground, or on the water's surface for one that
 /// lies on water, which is where its plate and the pointer find it too.
 fn stand(world: &mut World) {
+    let origin = *world.resource::<RenderOrigin>();
     let standing: Vec<(Entity, Pos<Meters>, bool)> = world
         .query_filtered::<(Entity, &Position, Has<ResourceAfloat>), With<Resource>>()
         .iter(world)
@@ -130,7 +132,7 @@ fn stand(world: &mut World) {
         } else {
             ground_height(world, at)
         };
-        let at = world_point(at, height);
+        let at = origin.world_point(at, height);
         if let Some(mut transform) = world.get_mut::<Transform>(entity)
             && transform.translation != at
         {

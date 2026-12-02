@@ -52,6 +52,7 @@ pub struct CharactersPlugin;
 
 impl Plugin for CharactersPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<crate::core::render::RenderOrigin>();
         app.add_systems(OnEnter(ClientScreen::Characters), enter)
             .add_systems(OnExit(ClientScreen::Characters), leave)
             .add_systems(

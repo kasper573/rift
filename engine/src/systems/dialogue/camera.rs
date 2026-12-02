@@ -7,8 +7,8 @@ use crate::core::content::RowCheck;
 use crate::core::geometry::Capsule;
 use crate::core::render::world::body::Body as DrawnBody;
 use crate::core::render::{
-    CameraRig, CameraRigSystems, GroundHeights, Shot, View, free_room, ground_height, window_size,
-    world_point,
+    CameraRig, CameraRigSystems, GroundHeights, RenderOrigin, Shot, View, free_room, ground_height,
+    window_size,
 };
 use crate::core::script::DialogueCamera;
 use crate::core::units::{Degrees, Meters};
@@ -109,6 +109,7 @@ pub struct DialogueCameraPlugin;
 
 impl Plugin for DialogueCameraPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<crate::core::render::RenderOrigin>();
         app.add_systems(OnExit(ClientScreen::Area), leave_shot)
             .add_systems(
                 Update,
@@ -237,7 +238,7 @@ fn shot(world: &mut World) -> Option<Shot> {
 
 fn over_ground(world: &World, shot: Shot) -> Shot {
     match world.get_resource::<GroundHeights>() {
-        Some(ground) => shot.over(&ground.heights),
+        Some(ground) => shot.over(&ground.heights, world.resource::<RenderOrigin>()),
         None => shot,
     }
 }
@@ -255,7 +256,9 @@ impl Body {
             .map(|position| position.0)
             .or_else(|| world.get::<Position>(body).map(|position| position.pos))?;
         Some(Body {
-            foot: world_point(at, ground_height(world, at)),
+            foot: world
+                .resource::<RenderOrigin>()
+                .world_point(at, ground_height(world, at)),
             capsule: world.get::<Hitbox>(body).map(|hitbox| hitbox.0),
         })
     }

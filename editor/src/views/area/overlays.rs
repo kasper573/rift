@@ -14,10 +14,9 @@ use ui::egui;
 use ui::ink;
 use ui::theme;
 
-use bevy::math::Vec3;
+use bevy::math::DVec3;
 use engine::core::content::{Content, FolderReader};
 use engine::core::math::{Pos, Rect};
-use engine::core::render::world_point;
 use engine::core::units::{MeterPos, MeterSize, Meters};
 use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::prop::{Footprint, PropDef, PropId};
@@ -212,10 +211,10 @@ pub(crate) fn module_color(kind: AreaModuleKind) -> Color32 {
 pub struct Footing {
     bounds: Rect<Meters>,
     glanced: Rect<Meters>,
-    middle: Vec3,
-    corners: [Vec3; 4],
+    middle: DVec3,
+    corners: [DVec3; 4],
     /// The way round the rectangle on the ground, bent over the terrain, once it is outlined.
-    bent: OnceLock<Arc<[Vec3]>>,
+    bent: OnceLock<Arc<[DVec3]>>,
 }
 
 impl Footing {
@@ -238,7 +237,7 @@ impl Footing {
                 .unwrap_or(bounds),
             _ => bounds,
         };
-        let on_ground = |at: Pos<Meters>| world_point(at, area.heights.height_at(at));
+        let on_ground = |at: Pos<Meters>| DVec3::new(at.x, area.heights.height_at(at).0, at.y);
         Footing {
             bounds,
             glanced,
@@ -250,11 +249,11 @@ impl Footing {
 
     /// The way round the rectangle on the ground, closed back to its start, each side bent over
     /// the terrain in pieces no longer than `BENT_STEP`.
-    fn bent(&self, area: &Area) -> Arc<[Vec3]> {
+    fn bent(&self, area: &Area) -> Arc<[DVec3]> {
         self.bent
             .get_or_init(|| {
                 let corners = engine::core::geometry::corners(self.bounds);
-                let mut round: Vec<Vec3> = (0..4)
+                let mut round: Vec<DVec3> = (0..4)
                     .flat_map(|side| {
                         let (from, to) = (corners[side], corners[(side + 1) % 4]);
                         let pieces = (from.distance(to).0 / BENT_STEP.0)
@@ -262,7 +261,7 @@ impl Footing {
                             .clamp(1.0, MOST_PIECES) as usize;
                         (0..pieces).map(move |piece| from.lerp(to, piece as f64 / pieces as f64))
                     })
-                    .map(|at| world_point(at, area.heights.height_at(at)))
+                    .map(|at| DVec3::new(at.x, area.heights.height_at(at).0, at.y))
                     .collect();
                 round.push(round[0]);
                 round.into()
@@ -272,7 +271,7 @@ impl Footing {
 
     /// The box on the screen around the rectangle.
     fn screen_box(&self, canvas: &AreaCanvas) -> ERect {
-        ERect::from_points(&self.corners.map(|corner| canvas.point(corner)))
+        ERect::from_points(&self.corners.map(|corner| canvas.point_at(corner)))
     }
 }
 
@@ -314,7 +313,7 @@ impl Outlines {
 
 /// One closed line over the ground, its colour, and whether it is drawn bold.
 pub struct GroundLine {
-    pub points: Arc<[Vec3]>,
+    pub points: Arc<[DVec3]>,
     pub color: Color32,
     pub bold: bool,
 }
@@ -552,7 +551,7 @@ pub(super) fn overlay_modules(
         if held.part && shapes::has_size(module) {
             for corner in footing.corners {
                 painter.rect_filled(
-                    ERect::from_center_size(canvas.point(corner), Vec2::splat(6.0)),
+                    ERect::from_center_size(canvas.point_at(corner), Vec2::splat(6.0)),
                     0.0,
                     color,
                 );

@@ -11,9 +11,10 @@ pub mod world;
 pub use camera::{
     CameraFocus, CameraFraming, CameraPreferences, CameraRig, CameraRigSystems, GroundHeights,
     Orbit, PictureGrade, Shot, View, WorldCamera, Zoom, Zooms, cursor_ground, cursor_ray,
-    facing_of, facing_rotation, free_room, ground_height, ground_pos, surface_height, view_of,
-    window_point, window_size, world_point,
+    facing_of, facing_rotation, free_room, ground_height, surface_height, view_of, window_point,
+    window_size,
 };
+pub use origin::{RenderOrigin, WorldPlace, WorldRay};
 pub use pick::{Pointed, capsule_hit, pointed};
 
 use bevy::prelude::*;
@@ -89,7 +90,9 @@ impl Plugin for WorldRenderPlugin {
         .add_systems(
             PostUpdate,
             (
-                camera::place.before(bevy::transform::TransformSystems::Propagate),
+                camera::place
+                    .before(origin::OriginSystems)
+                    .before(bevy::transform::TransformSystems::Propagate),
                 present::apply_present.after(bevy::transform::TransformSystems::Propagate),
             ),
         );

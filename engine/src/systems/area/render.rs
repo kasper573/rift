@@ -19,7 +19,7 @@ use crate::core::render::video::VideoPreferences;
 use crate::core::render::world::gpu::clearing::Clearing;
 use crate::core::render::world::sky::{Daylight, SkyAir, SkyLights};
 use crate::core::render::{CameraFraming, CameraRig, Look, camera};
-use crate::core::render::{GroundHeights, WorldCamera, ground_height, world_point};
+use crate::core::render::{GroundHeights, RenderOrigin, WorldCamera, ground_height};
 use crate::core::stage::{SkyLampLight, StageSkyLight};
 use crate::core::units::{MeterSize, Meters};
 use crate::core::vfx::render::SiteExtent;
@@ -38,6 +38,7 @@ pub struct AreaRenderPlugin;
 
 impl Plugin for AreaRenderPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<crate::core::render::RenderOrigin>();
         app.add_plugins(SceneryPlugin)
             .init_resource::<ShownArea>()
             .init_resource::<Daylight>()
@@ -135,6 +136,7 @@ fn show_area(world: &mut World) {
 /// once the player's character is there for it to follow: so what stands around them follows
 /// them, as far as the camera sees from its widest, and the fades past that.
 fn follow_view(world: &mut World) {
+    let origin = *world.resource::<RenderOrigin>();
     let Some(stood) = world
         .resource::<ShownArea>()
         .0
@@ -158,7 +160,7 @@ fn follow_view(world: &mut World) {
         return;
     };
     let target = rig.target();
-    let at = camera::ground_pos(target);
+    let at = origin.ground_pos(target);
     let lift = Meters(f64::from(target.y) - ground_height(world, at).0);
     let video = world.resource::<VideoPreferences>();
     let sight = Sight {
@@ -310,6 +312,7 @@ pub fn object_plates(world: &mut World) -> Vec<(Entity, PlateLabel, Pos<Meters>,
 /// Gives every object of the shown world a place on the ground, the extent of its shape and the
 /// prop it looks like, so it stands and what plays on it finds it where the area puts it.
 fn place_objects(world: &mut World) {
+    let origin = *world.resource::<RenderOrigin>();
     let objects: Vec<(Entity, AreaObject)> = world
         .query_filtered::<(Entity, &AreaObject), Without<SiteExtent>>()
         .iter(world)
@@ -324,7 +327,7 @@ fn place_objects(world: &mut World) {
         });
         let mut placed = world.entity_mut(entity);
         placed.insert((
-            Transform::from_translation(world_point(center, ground))
+            Transform::from_translation(origin.world_point(center, ground))
                 .with_rotation(Quat::from_rotation_y(-object.yaw.radians().0)),
             Visibility::default(),
             SiteExtent {

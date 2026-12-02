@@ -463,12 +463,10 @@ impl PropShape {
         blur_grid(&mut cover, padded, padded, PLAN_SMOOTHING);
         let reach = plan.reach.0;
         let to_model = |at: Coord<f64>| Coord {
-            x: f64::from(plan.middle.x) + (at.x - 1.0) / side as f64 * 2.0 * f64::from(reach)
-                - f64::from(reach),
-            y: f64::from(plan.middle.y) + (at.y - 1.0) / side as f64 * 2.0 * f64::from(reach)
-                - f64::from(reach),
+            x: f64::from(plan.middle.x) + (at.x - 1.0) / side as f64 * 2.0 * reach - reach,
+            y: f64::from(plan.middle.y) + (at.y - 1.0) / side as f64 * 2.0 * reach - reach,
         };
-        let least = f64::from(2.0 * reach).powi(2) * LEAST_PLAN_PART;
+        let least = (2.0 * reach).powi(2) * LEAST_PLAN_PART;
         let traced = ContourBuilder::new(padded, padded, true)
             .contours(
                 &cover
@@ -491,7 +489,7 @@ impl PropShape {
                         .map(|ring| LineString(model(ring)))
                         .collect(),
                 )
-                .simplify(f64::from(reach) * PLAN_SIMPLIFYING)
+                .simplify(reach * PLAN_SIMPLIFYING)
             })
             .filter(|polygon| polygon.unsigned_area() >= least)
             .collect();
@@ -523,8 +521,8 @@ impl PropShape {
                     corners
                         .iter()
                         .map(|corner| Coord {
-                            x: f64::from(corner.x),
-                            y: f64::from(corner.y),
+                            x: corner.x,
+                            y: corner.y,
                         })
                         .collect(),
                     Vec::new(),

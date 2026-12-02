@@ -192,15 +192,18 @@ trait Evict: Send + Sync {
 impl<T: Value> Evict for Cache<T> {
     fn idle(&self, into: &mut Vec<(u64, TileKey, u64)>) {
         let tiles = self.tiles.read().expect("a ground cache lock");
-        into.extend(tiles.iter().filter_map(|(key, resident)| {
-            (resident.holds.load(Ordering::Relaxed) == 0).then(|| {
-                (
-                    resident.used.load(Ordering::Relaxed),
-                    *key,
-                    resident.tile.bytes(),
-                )
-            })
-        }));
+        into.extend(
+            tiles
+                .iter()
+                .filter(|(_, resident)| resident.holds.load(Ordering::Relaxed) == 0)
+                .map(|(key, resident)| {
+                    (
+                        resident.used.load(Ordering::Relaxed),
+                        *key,
+                        resident.tile.bytes(),
+                    )
+                }),
+        );
     }
 
     /// Lets go of the tile at `key` unless it is held, or was read since `before`.

@@ -3,13 +3,17 @@ use bevy::time::TimeUpdateStrategy;
 use bevy::transform::TransformPlugin;
 use engine::core::ground::{GroundSize, Heightfield, SAMPLES_PER_METER, WaterSurface};
 use engine::core::render::GroundHeights;
-use engine::core::render::camera::ground_pos;
+use engine::core::render::RenderOrigin;
 use engine::core::render::world::layers::{
     Feet, Gait, JointLayer, JointLayersPlugin, Layered, Rig, Stepping,
 };
 use engine::core::units::Meters;
 use std::time::Duration;
 use testkit::HEIGHTS;
+
+/// Where the views of these tests tell positions from: the ground's corner, as every world's
+/// origin starts.
+const ORIGIN: RenderOrigin = RenderOrigin::CORNER;
 
 /// A body walking over a slope leans as far as its skeleton lets it, front to back and side to
 /// side, each its own limit: a horse leans with a hill it climbs and stays upright across one, and
@@ -277,7 +281,11 @@ fn walk(across: f32, along: f32, most_roll: f32, pace: f32, stops: Option<usize>
                 walked
                     .from_hips
                     .push(Vec2::new(at.x - under.x, at.z - under.z));
-                let ground = app.world().resource::<Ground>().0.height_at(ground_pos(at));
+                let ground = app
+                    .world()
+                    .resource::<Ground>()
+                    .0
+                    .height_at(ORIGIN.ground_pos(at));
                 walked.gaps.push(at.y - ground.0 as f32);
             }
         }
@@ -305,6 +313,6 @@ fn walk_on(
         return;
     };
     body.translation.z += pace.0 * time.delta_secs();
-    let under = ground.0.height_at(ground_pos(body.translation));
+    let under = ground.0.height_at(ORIGIN.ground_pos(body.translation));
     body.translation.y = under.0 as f32;
 }

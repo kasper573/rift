@@ -18,9 +18,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::ground::Heightfield;
 use crate::core::math::Rect;
-use crate::core::render::camera;
 use crate::core::render::video::{ShadowQuality, VideoPreferences};
 use crate::core::render::world::sky::SunLight;
+use crate::core::render::{RenderOrigin, camera};
 use crate::core::units::{Degrees, Meters, Seconds};
 
 /// How strong the world's lights are.
@@ -134,21 +134,23 @@ impl ShadowReach {
     /// The reach a camera with `clip_from_view` at `eye` needs over ground of `heights` within
     /// `bounds`: as far along the camera's gaze as the farthest ground the rim of its view can
     /// show. Over a field of heights, the higher up the view a point lies the farther the ground
-    /// it shows, so no ground in view lies farther than the rim's.
+    /// it shows, so no ground in view lies farther than the rim's. The eye is told from `origin`.
     pub fn seen(
         clip_from_view: Mat4,
         eye: &GlobalTransform,
+        origin: &RenderOrigin,
         heights: &Heightfield,
         bounds: Rect<Meters>,
     ) -> ShadowReach {
-        let forward = *eye.forward();
+        let forward = eye.forward().as_dvec3();
+        let from = origin.world_space(eye.translation());
         let farthest = ShadowReach::farthest().0;
         let seen = rim()
             .filter_map(|corner| {
-                let ray = ray_through(clip_from_view, eye, corner)?;
-                camera::ground_sight(heights, bounds, ray, farthest)
+                let ray = origin.ray(ray_through(clip_from_view, eye, corner)?);
+                let along = camera::ground_sight(heights, bounds, ray, farthest)?;
+                Some((ray.origin + ray.direction * along - from).dot(forward))
             })
-            .map(|seen| f64::from((seen - eye.translation()).dot(forward)))
             .fold(0.0, f64::max);
         ShadowReach::stepped_to(Meters(seen))
     }

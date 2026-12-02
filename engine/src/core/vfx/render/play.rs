@@ -31,7 +31,7 @@ use crate::core::render::world::opacity::Opacity;
 use crate::core::render::world::outline::Unoutlined;
 use crate::core::render::world::shine::{SurfaceLook, SurfaceShine};
 use crate::core::render::world::terrain;
-use crate::core::render::{CameraFocus, CameraRig, GroundHeights};
+use crate::core::render::{CameraFocus, CameraRig, GroundHeights, RenderOrigin};
 use crate::core::time::shown_now;
 use crate::core::units::{Meters, Percent, Seconds};
 
@@ -771,6 +771,7 @@ fn lay_patch(
     };
     let patch = terrain::patch(
         |point: Pos<Meters>| heights.surface_at(point),
+        world.resource::<RenderOrigin>(),
         Vec2::new(at.x, at.z),
         size,
         yaw,

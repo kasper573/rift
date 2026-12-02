@@ -403,12 +403,15 @@ struct Expanded {
 /// until every model of the area's props is prepared.
 type Extents = Arc<HashMap<PropId, ModelSize>>;
 
+/// A canopy worked out, with where it differs from the one laid before it when that is known.
+type CanopyWorked = (Arc<Canopy>, Option<Vec<Rect<Meters>>>);
+
 /// The canopy over the area's ground, as far as it has come: the canopy being worked out for a
 /// revision of the prop sources, with where it differs from the one laid before, and the one
 /// laid last, for the revision it was worked out for.
 #[derive(Default)]
 struct CanopyLaying {
-    making: Option<(u64, Task<(Arc<Canopy>, Option<Vec<Rect<Meters>>>)>)>,
+    making: Option<(u64, Task<CanopyWorked>)>,
     laid: Option<(u64, Arc<Canopy>)>,
     /// Counts each time the area's prop sources change.
     sources_revision: u64,
@@ -1623,7 +1626,7 @@ fn changed(world: &mut World, root: Entity, changes: impl IntoIterator<Item = In
     }
 }
 
-/// The instance of `placed`, told from `anchor`, standing as [`super::prop_transform`] stands its
+/// The instance of `placed`, told from `anchor`, standing as [`SnapSurfaces::stand`] stands its
 /// scene on the ground of `heights` and the `surfaces` snapping props rest on, with a seed drawn
 /// from where it stands.
 fn prop_record(
@@ -1636,7 +1639,7 @@ fn prop_record(
     InstanceRecord {
         position: [
             (placed.at.x - anchor.x) as f32,
-            stands.translation.y,
+            stands.foot.0 as f32,
             (placed.at.y - anchor.y) as f32,
         ],
         yaw: -placed.yaw.radians().0,

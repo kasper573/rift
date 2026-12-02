@@ -17,8 +17,8 @@ use super::super::{BodyShape, SiteKind};
 use super::repaint;
 use crate::core::geometry::{PlacedShape, Shape};
 use crate::core::math::Pos;
+use crate::core::render::RenderOrigin;
 use crate::core::render::present::PRESENT_LAYER;
-use crate::core::render::world_point;
 use crate::core::units::{Meters, Radians, Seconds};
 
 /// How many of a site's own pixels make a metre of the world.
@@ -165,7 +165,11 @@ pub fn hide(world: &mut World, piece: Entity) {
 impl SiteFrame {
     /// The patch an area site is drawn on, around its footprint's outline, with the footprint on
     /// it, laid on ground `ground` high.
-    pub fn of_area(footprint: &PlacedShape, ground: impl Fn(Pos<Meters>) -> Meters) -> SiteFrame {
+    pub fn of_area(
+        footprint: &PlacedShape,
+        ground: impl Fn(Pos<Meters>) -> Meters,
+        told_from: &RenderOrigin,
+    ) -> SiteFrame {
         let (center, size) = bounds(&footprint.outline());
         let size = size.max(DVec2::ONE);
         let min = center - size / 2.0;
@@ -191,7 +195,7 @@ impl SiteFrame {
         SiteFrame {
             kind: SiteKind::Area,
             place: SitePlace::World {
-                at: world_point(at, ground(at)),
+                at: told_from.world_point(at, ground(at)),
                 footprint: size.as_vec2(),
             },
             size: size.as_vec2() * TEXELS_PER_METER,

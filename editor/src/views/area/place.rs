@@ -7,7 +7,6 @@ use engine::core::units::{Degrees, Meters};
 use engine::systems::area::AreaModule;
 use engine::systems::area::prop::{PropDef, PropPlacement};
 use engine::systems::area::scene::{ModuleNode, SceneNode};
-use engine::systems::area::scenery::prop_transform;
 use ui::egui;
 use ui::egui::{Stroke as EStroke, Ui, Vec2};
 use ui::theme;
@@ -132,7 +131,10 @@ pub fn ghost(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<Ghost
     };
     Some(Ghost {
         prop: frame.content.by_path::<PropDef>(prop)?,
-        transform: prop_transform(&frame.area().heights, &frame.area().snap_surfaces, &placed),
+        place: frame
+            .area()
+            .snap_surfaces
+            .stand(&frame.area().heights, &placed),
     })
 }
 

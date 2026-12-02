@@ -58,7 +58,7 @@ use super::draw::ExtractedGround;
 use super::slab::{Slab, SlabBlock, SlabSpace};
 use crate::core::ground::{Heightfield, PaintMap, SAMPLES_PER_METER};
 use crate::core::math::{Pos, Rect, Size};
-use crate::core::render::origin::{DrawnOrigin, OriginPlugin};
+use crate::core::render::origin::{OriginPlugin, RenderOrigin};
 use crate::core::render::world::RenderProgress;
 use crate::core::render::world::cover::CoverMaterial;
 use crate::core::render::world::lod::GRAIN_PIXELS;
@@ -933,7 +933,7 @@ fn bind_grass(
     arenas: Res<GrassArenas>,
     grounds: Query<(Entity, &MainEntity), With<ExtractedGround>>,
     mut looks: Local<HashMap<Entity, Vec<UniformBuffer<BladeLook>>>>,
-    origin: Res<DrawnOrigin>,
+    origin: Res<RenderOrigin>,
 ) {
     let Some(pipeline) = pipeline else {
         return;
@@ -949,7 +949,7 @@ fn bind_grass(
         held.resize_with(grass.pieces.len(), UniformBuffer::default);
         let anchors = device.create_buffer_with_data(&BufferInitDescriptor {
             label: Some("grass anchors"),
-            contents: &grass.anchor_bytes(origin.0),
+            contents: &grass.anchor_bytes(origin.at()),
             usage: BufferUsages::STORAGE,
         });
         let bound = grass
@@ -1013,7 +1013,7 @@ fn queue_grass(
         &ExtractedGround,
         Option<&GrassBindings>,
     )>,
-    origin: Res<DrawnOrigin>,
+    origin: Res<RenderOrigin>,
 ) {
     let Some(mut pipeline) = pipeline else {
         return;
@@ -1021,7 +1021,7 @@ fn queue_grass(
     let pipeline = &mut *pipeline;
     pipeline.drawn.clear();
     let placed = |cell: GrassCell, held: &GpuGrassCell| {
-        let offset = Vec3A::from(corner_offset(cell, origin.0));
+        let offset = Vec3A::from(corner_offset(cell, origin.at()));
         Aabb {
             center: held.bounds.center + offset,
             half_extents: held.bounds.half_extents,

@@ -8,7 +8,7 @@
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
-use bevy::math::Vec3;
+use bevy::math::DVec3;
 use bevy::platform::collections::HashSet;
 
 use super::{Node, distance_to, nodes_for};
@@ -71,11 +71,12 @@ impl Eyes {
         }
     }
 
-    /// An eye standing at `eye` over the ground at `at`, `ground` metres high.
-    pub fn standing(eye: Vec3, at: Pos<Meters>, ground: Meters) -> Eyes {
-        let on_ground = crate::core::render::camera::ground_pos(eye);
+    /// An eye standing at `eye`, in the world's own metres, over the ground at `at`, `ground`
+    /// metres high.
+    pub fn standing(eye: DVec3, at: Pos<Meters>, ground: Meters) -> Eyes {
+        let on_ground = Pos::new(eye.x, eye.z);
         let across = Meters(on_ground.distance_to(at));
-        let over = Meters(f64::from(eye.y) - ground.0);
+        let over = Meters(eye.y - ground.0);
         let bearing = Radians((on_ground.y - at.y).atan2(on_ground.x - at.x) as f32);
         Eyes {
             nearest: across,

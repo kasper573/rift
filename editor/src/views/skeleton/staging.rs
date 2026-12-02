@@ -8,7 +8,6 @@ use crate::views::model::{self};
 use bevy::math::{Mat4, Vec3};
 use engine::core::content::gltf::{self, ClipKeys, NodeTree, Rest, TreeNode};
 use engine::core::math::Pos;
-use engine::core::render::camera::{ground_pos, world_space};
 use engine::core::render::world::rig_clip;
 use engine::core::units::Meters;
 use engine::systems::actor::ModelDef;
@@ -96,7 +95,9 @@ impl Staged {
 
     /// The ground the rig stands on.
     pub fn ground(&self) -> Pos<Meters> {
-        ground_pos(self.placed.w_axis.truncate())
+        self.canvas
+            .origin()
+            .ground_pos(self.placed.w_axis.truncate())
     }
 
     fn nearest(&self, at: Pos2) -> Option<String> {
@@ -229,8 +230,8 @@ pub(crate) fn place(
 
 /// Where `at`, a point in the scene, shows on `canvas`.
 pub(crate) fn project(canvas: &AreaCanvas, at: Vec3) -> Pos2 {
-    let ground = ground_pos(at);
-    let lift = world_space(at).y - canvas.area().heights.height_at(ground).0;
+    let ground = canvas.origin().ground_pos(at);
+    let lift = f64::from(at.y) - canvas.area().heights.height_at(ground).0;
     canvas.lifted(ground, Meters(lift))
 }
 

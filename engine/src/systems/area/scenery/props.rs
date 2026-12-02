@@ -9,6 +9,7 @@ use crate::core::content::gltf::GltfInfo;
 use crate::core::content::media::GltfInfos;
 use crate::core::content::{Content, FileHashes, ImageRef};
 use crate::core::ground::Heightfield;
+use crate::core::render::RenderOrigin;
 use crate::core::render::world::material::{
     LookWear, MaterialLook, PictureKind, PictureRead, SceneLooks, material_picture,
 };
@@ -21,16 +22,6 @@ use crate::systems::area::prop::{PropDef, PropEffect, PropId};
 use crate::systems::area::sky::SkyNow;
 use crate::systems::area::snap::SnapSurfaces;
 use crate::systems::water::ripples::RippleSpot;
-
-/// The transform a prop placed at `placed` stands with on `heights`, resting on `surfaces` where it
-/// snaps to the ground.
-pub fn prop_transform(
-    heights: &Heightfield,
-    surfaces: &SnapSurfaces,
-    placed: &PropPlacement,
-) -> Transform {
-    surfaces.stand(heights, placed)
-}
 
 /// How big a thing drawn as a model of `info` at `scale` times its size is, for what plays on it.
 pub fn extent_of(info: &GltfInfo, scale: f32) -> SiteExtent {
@@ -93,7 +84,9 @@ pub(super) fn stand_acting(
 ) -> Entity {
     let def = placed.prop.get(content);
     let info = content.built::<GltfInfos>().0.get(def.model.as_str());
-    let stands = prop_transform(heights, surfaces, placed);
+    let stands = surfaces
+        .stand(heights, placed)
+        .transform(world.resource::<RenderOrigin>());
     let extent = info.map_or(
         SiteExtent {
             footprint: Vec2::ONE,

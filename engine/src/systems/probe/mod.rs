@@ -63,14 +63,14 @@ use crate::core::render::sample::{
     self, FrameSamplingPlugin, FrameWork, GpuReportsRead, RenderReports,
 };
 use crate::core::render::transition::{ActiveTransition, ScreenTransitionPhase};
-use crate::core::render::world::clouds::{CloudDrift, CloudSheet};
+use crate::core::render::world::clouds::{CLOUD_TILE, CloudDrift, CloudSheet};
 use crate::core::render::world::haze::Haze;
 use crate::core::render::world::layers::Layered;
 use crate::core::render::world::outline::Outline;
 use crate::core::render::world::sky::{Daylight, SkyLights};
 use crate::core::render::world::{OnItsWay, missing_drawn};
 use crate::core::render::{
-    self, CameraRig, Look, Pointed, View, ground_height, ground_pos, surface_height, world_point,
+    self, CameraRig, Look, Pointed, RenderOrigin, View, ground_height, surface_height,
 };
 use crate::core::script::DialogueCamera;
 use crate::core::stage::card::HungCardLamp;
@@ -201,6 +201,7 @@ pub struct ProbeFramesPlugin;
 
 impl Plugin for ProbeFramesPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<crate::core::render::RenderOrigin>();
         app.add_plugins(FrameSamplingPlugin)
             .init_resource::<FrameSamples>()
             .init_resource::<FrameMark>()
@@ -218,6 +219,7 @@ pub struct ProbeInterfacePlugin;
 
 impl Plugin for ProbeInterfacePlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<crate::core::render::RenderOrigin>();
         app.init_resource::<ProbeInputSeen>()
             .init_resource::<DrawnUi>()
             .add_systems(PreUpdate, count_input)
@@ -471,8 +473,13 @@ pub struct ProbeWindow {
 /// camera looks from.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug)]
 pub struct ProbeView {
+    /// How a world point lands in the window, told from `origin`: east and south of it, and its
+    /// height.
     #[schemars(with = "MatrixSchema")]
     pub view_proj: Mat4,
+    /// Where on the ground the view tells points from.
+    #[schemars(with = "PosSchema")]
+    pub origin: Pos<Meters>,
     #[schemars(with = "RectSchema")]
     pub viewport: Rect<WindowPx>,
     pub yaw: Radians,
@@ -486,7 +493,12 @@ impl ProbeView {
     /// Where a point `height` above the ground at `at` shows in the window, or beyond its edges.
     /// A point beside or behind the camera shows nowhere.
     pub fn window_point(&self, at: Pos<Meters>, height: Meters) -> Option<Pos<WindowPx>> {
-        let clip = self.view_proj * world_point(at, height).extend(1.0);
+        let told = Vec3::new(
+            (at.x - self.origin.x) as f32,
+            height.0 as f32,
+            (at.y - self.origin.y) as f32,
+        );
+        let clip = self.view_proj * told.extend(1.0);
         if clip.w <= f32::EPSILON {
             return None;
         }
@@ -1291,8 +1303,9 @@ fn weather(world: &World, me: Option<Entity>) -> Option<ProbeWeather> {
     let at = me
         .and_then(|me| world.get::<GlobalTransform>(me))
         .map(GlobalTransform::translation);
-    let cell = at.and_then(|at| world.resource::<RainField>().cell_at(at.xz()));
-    let sheltered = at.is_some_and(|at| world.resource::<Shelter>().covers(at));
+    let origin = world.resource::<RenderOrigin>();
+    let cell = at.and_then(|at| world.resource::<RainField>().cell_at(origin.ground_pos(at)));
+    let sheltered = at.is_some_and(|at| world.resource::<Shelter>().covers(origin.world_space(at)));
     let open = if sheltered { 0.0 } else { 1.0 };
     Some(ProbeWeather {
         clouds: shown.clouds,
@@ -1304,7 +1317,9 @@ fn weather(world: &World, me: Option<Entity>) -> Option<ProbeWeather> {
         shaded: at
             .zip(world.get_resource::<CloudSheet>())
             .map_or(0.0, |(at, sheet)| {
-                sheet.shade_over(at, world.resource::<CloudDrift>().drift())
+                let origin = world.resource::<RenderOrigin>();
+                let drift = world.resource::<CloudDrift>().drift() - origin.within(CLOUD_TILE);
+                sheet.shade_over(at, drift)
             }),
         flash: shown.flash,
         sight: world
@@ -1395,6 +1410,7 @@ fn view(world: &mut World) -> Option<ProbeView> {
     let viewport = view.viewport();
     Some(ProbeView {
         view_proj: view.view_proj(),
+        origin: world.resource::<RenderOrigin>().at(),
         viewport: Rect::from_size(Size::new(viewport.x, viewport.y)),
         yaw: rig.yaw(),
         pitch: rig.pitch(),
@@ -1471,7 +1487,10 @@ fn drawn_body(world: &World, entity: Entity, view: Option<&ProbeView>) -> Option
                     at: world.get::<GlobalTransform>(prop).and_then(|placed| {
                         let at = placed.translation();
                         view.and_then(|view| {
-                            view.window_point(ground_pos(at), Meters(f64::from(at.y)))
+                            view.window_point(
+                                world.resource::<RenderOrigin>().ground_pos(at),
+                                Meters(f64::from(at.y)),
+                            )
                         })
                     }),
                 })
@@ -1515,6 +1534,7 @@ fn card_material(content: &Content, style: Option<CardStyleId>) -> CardMaterial 
 /// its body, and what has neither where it lies; none for what the client shows no such thing of,
 /// or what shows nowhere in the window.
 fn aim_at(world: &mut World, thing: Entity) -> Option<Pos<WindowPx>> {
+    let origin = *world.resource::<RenderOrigin>();
     let view = render::view_of(world)?;
     if let Some(hitbox) = world
         .get::<AreaObject>(thing)
@@ -1525,7 +1545,7 @@ fn aim_at(world: &mut World, thing: Entity) -> Option<Pos<WindowPx>> {
     let at = world.get::<Position>(thing)?.pos;
     match world.get::<Hitbox>(thing).map(|hitbox| hitbox.0) {
         Some(capsule) => body_aim(world, &view, thing, at, capsule),
-        None => pixel_of(&view, world_point(at, ground_height(world, at))),
+        None => pixel_of(&view, origin.world_point(at, ground_height(world, at))),
     }
 }
 
@@ -1540,12 +1560,13 @@ fn body_aim(
     at: Pos<Meters>,
     capsule: Capsule,
 ) -> Option<Pos<WindowPx>> {
+    let origin = *world.resource::<RenderOrigin>();
     const HEIGHTS: [f64; 7] = [0.5, 0.375, 0.625, 0.25, 0.75, 0.125, 0.875];
     let foot = actor::foot_height(world, entity, at);
     for share in HEIGHTS {
         let Some(pixel) = pixel_of(
             view,
-            world_point(at, foot + Meters(capsule.height.0 * share)),
+            origin.world_point(at, foot + Meters(capsule.height.0 * share)),
         ) else {
             continue;
         };
@@ -1555,7 +1576,7 @@ fn body_aim(
             None => break,
         }
     }
-    pixel_of(view, world_point(at, foot))
+    pixel_of(view, origin.world_point(at, foot))
 }
 
 /// The pixel to point at to take the object: over the middle of its shape, or over the nearest
@@ -1566,6 +1587,7 @@ fn object_aim(
     entity: Entity,
     hitbox: Rect<Meters>,
 ) -> Option<Pos<WindowPx>> {
+    let origin = *world.resource::<RenderOrigin>();
     const STEPS: u8 = 5;
     let center = hitbox.center();
     let mut spots: Vec<Pos<Meters>> = (0..STEPS)
@@ -1579,7 +1601,8 @@ fn object_aim(
         })
         .collect();
     spots.sort_by(|a, b| a.distance_to(center).total_cmp(&b.distance_to(center)));
-    let over = |spot: Pos<Meters>| pixel_of(view, world_point(spot, ground_height(world, spot)));
+    let over =
+        |spot: Pos<Meters>| pixel_of(view, origin.world_point(spot, ground_height(world, spot)));
     let pixels: Vec<Pos<WindowPx>> = std::iter::once(center)
         .chain(spots)
         .filter_map(over)
@@ -1596,6 +1619,7 @@ fn object_aim(
 /// farther from the spot than the ground the pixel spans; none where no such pixel lies in the
 /// window, for a spot hidden from the eye or one a click there takes something else at.
 pub fn show(world: &mut World, spots: &[Pos<Meters>]) -> Vec<Option<ProbeShown>> {
+    let origin = *world.resource::<RenderOrigin>();
     let Some(view) = render::view_of(world) else {
         return vec![None; spots.len()];
     };
@@ -1610,7 +1634,7 @@ pub fn show(world: &mut World, spots: &[Pos<Meters>]) -> Vec<Option<ProbeShown>>
                 vec![surface, ground]
             };
             heights.into_iter().find_map(|height| {
-                let pixel = pixel_of(&view, world_point(spot, height))?;
+                let pixel = pixel_of(&view, origin.world_point(spot, height))?;
                 let lands = landing(world, &view, pixel)?;
                 let span = span(world, &view, pixel)?;
                 (lands.distance_to(spot) <= span.0).then_some(ProbeShown {

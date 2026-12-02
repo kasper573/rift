@@ -54,7 +54,7 @@ use super::clearing::{self, Clearing};
 use super::impostor::{self, AtlasKey, ImpostorAtlas};
 use crate::core::math::Pos;
 use crate::core::render::camera::{CameraFocus, NEAR_PLANE};
-use crate::core::render::origin::{DrawnOrigin, OriginPlugin};
+use crate::core::render::origin::{OriginPlugin, RenderOrigin};
 use crate::core::render::video::VideoPreferences;
 use crate::core::render::world::RenderProgress;
 use crate::core::render::world::lod::{DRAWN_STRAY_PIXELS, GRAIN_PIXELS, horizon_band};
@@ -1191,9 +1191,9 @@ pub(super) fn prepare_culls(
     mut culls: ResMut<PropCulls>,
     sceneries: Query<(&MainEntity, &ExtractedPropArena)>,
     views: Query<CulledView>,
-    origin: Res<DrawnOrigin>,
+    origin: Res<RenderOrigin>,
 ) {
-    let origin = origin.0;
+    let origin = origin.at();
     let Some(kernel) = kernel else {
         return;
     };

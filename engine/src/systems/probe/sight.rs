@@ -12,7 +12,6 @@ use crate::core::content::Content;
 use crate::core::geometry::Capsule;
 use crate::core::interpolate::Jumps;
 use crate::core::math::{Pos, PosSchema, Rect, RectSchema};
-use crate::core::render::ground_pos;
 use crate::core::script::Scripts;
 use crate::core::time;
 use crate::core::units::{Meters, Percent, Radians, Seconds};
@@ -585,8 +584,8 @@ fn body(world: &World, entity: Entity) -> Option<ProbeBody> {
         pose: actor.pose,
         statuses: statuses(world, entity.id()),
         displacement: entity.get::<Displacement>().map(|taken| ProbeDisplacement {
-            from: ground_pos(taken.from),
-            to: ground_pos(taken.to),
+            from: Pos::new(taken.from.x, taken.from.z),
+            to: taken.landing(),
             lasts: taken.lasts,
             left: time::server_now(world).map(|now| taken.ends().since(now)),
             height: taken.height,

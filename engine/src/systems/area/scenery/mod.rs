@@ -19,7 +19,7 @@ mod waters;
 
 pub use instances::impostor_of;
 pub use plan::{Eyes, Sight};
-pub use props::{ShowsProp, compiled_looks, extent_of, prop_transform};
+pub use props::{ShowsProp, compiled_looks, extent_of};
 
 use covers::Covers;
 use grass::Grass;
@@ -57,13 +57,13 @@ use crate::core::ground::{
 use crate::core::jobs::{self, Handoff};
 use crate::core::math::{Pos, Rect, Rng, Size};
 use crate::core::render::camera::WorldPicture;
-use crate::core::render::origin::render_origin;
+use crate::core::render::origin::{OriginFrame, RenderOrigin};
 use crate::core::render::present::AreaGrade;
 use crate::core::render::sample::FrameWork;
 use crate::core::render::video::VideoPreferences;
 use crate::core::render::world::SIGHT_LENGTHS;
 use crate::core::render::world::backdrop::{BackdropMaterial, backdrop};
-use crate::core::render::world::clouds::{CloudDrift, CloudSheet};
+use crate::core::render::world::clouds::{CLOUD_TILE, CloudDrift, CloudSheet};
 use crate::core::render::world::gpu::arena::PropArena;
 use crate::core::render::world::gpu::atlas::TerrainAtlas;
 use crate::core::render::world::gpu::draw::{DrawnPatch, GroundDraw, PATCH_CELLS, SheetOver};
@@ -77,7 +77,7 @@ use crate::core::render::world::sky_picture::{self, SkyPicture};
 use crate::core::render::world::terrain::{self, GroundLayer};
 use crate::core::render::world::water;
 use crate::core::render::world::{DRAWN_FRAMES_AFTER, frames_drawn, missing_drawn};
-use crate::core::render::{CameraRig, Look, camera, world_point};
+use crate::core::render::{CameraRig, Look, camera};
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::{MeterSize, Meters};
 use crate::core::vfx::board::ShaderBoardImage;
@@ -119,6 +119,7 @@ pub struct SceneryPlugin;
 
 impl Plugin for SceneryPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<crate::core::render::RenderOrigin>();
         app.add_plugins(ShownWeatherPlugin)
             .init_resource::<TakenDown>()
             .init_resource::<Streams>()
@@ -147,6 +148,7 @@ pub fn spawn(
 ) -> Scenery {
     let root = world
         .spawn((
+            OriginFrame,
             Transform::default(),
             Visibility::default(),
             Propagate(layers.clone()),
@@ -190,6 +192,7 @@ pub fn spawn(
             Meters(0.0),
             0.0,
             world.resource::<sky::AirShape>(),
+            world.resource::<RenderOrigin>(),
         );
         air = Some(world.spawn((still, ChildOf(root))).id());
         dome = area
@@ -950,9 +953,10 @@ fn draw_ground(world: &mut World, streaming: &mut Streaming, plan: &Arc<Plan>) -
     let Some(atlas) = world.get::<TerrainAtlas>(terrain) else {
         return Shortfall::default();
     };
-    let laid = (atlas.revision(), render_origin());
+    let origin = *world.resource::<RenderOrigin>();
+    let laid = (atlas.revision(), origin.at());
     if streaming.patched != Some(laid) {
-        let patches = patches_of(&plan.ground, atlas, &streaming.heights);
+        let patches = patches_of(&plan.ground, atlas, &streaming.heights, &origin);
         streaming.patched = Some(laid);
         if let Some(mut draw) = world.get_mut::<GroundDraw>(terrain) {
             draw.patches = patches.into();
@@ -1025,11 +1029,16 @@ fn ground_loaded(streaming: &mut Streaming, bounds: Rect<Meters>) -> bool {
 /// The patches `nodes` are drawn as, each meeting a coarser neighbour on its points, each read
 /// from the slot of `atlas` that holds its tile or the finest tile above it: none for a node the
 /// atlas holds nothing of yet.
-fn patches_of(nodes: &[Node], atlas: &TerrainAtlas, heights: &Heightfield) -> Vec<DrawnPatch> {
+fn patches_of(
+    nodes: &[Node],
+    atlas: &TerrainAtlas,
+    heights: &Heightfield,
+    origin: &RenderOrigin,
+) -> Vec<DrawnPatch> {
     let size = heights.size();
     let laid: HashSet<Node> = nodes.iter().copied().collect();
     let top = nodes.iter().map(|node| node.level).max().unwrap_or(0);
-    let origin = render_origin();
+    let origin = origin.at();
     let level_at = |node: Node, beside: Option<(u32, u32)>| {
         let Some((column, row)) = beside else {
             return node.level;
@@ -1339,6 +1348,7 @@ pub fn light(
     // change to the look and has everything that follows it remade every frame.
     let look = *world.resource::<Look>();
     let look = &look;
+    let origin = *world.resource::<RenderOrigin>();
     let (clouds, water) = (weather.clouds, weather.water);
     let moist = humidity(weather, look);
     let scattering = area.lighting.scattering(sky::stepped_humidity(moist));
@@ -1353,8 +1363,11 @@ pub fn light(
     let eye = world
         .get::<GlobalTransform>(camera)
         .map(GlobalTransform::translation);
+    if let Some(eye) = eye {
+        sky::centre_air(world, scenery.atmosphere, eye);
+    }
     let ground = eye.map_or(Meters(0.0), |eye| {
-        area.heights.height_at(camera::ground_pos(eye))
+        area.heights.height_at(origin.ground_pos(eye))
     });
     let shone = lights_at(area, weather, daylight, look);
     let landed = shone.map(|lights| lights.landed(&air, ground, &look.sky));
@@ -1388,13 +1401,16 @@ pub fn light(
             );
         }
         let now = world.resource::<Time>().elapsed_secs();
+        // The clouds repeat every tile over the ground, so the views, told from the origin, see
+        // them carried as far less how far into a tile the origin lies.
         let drifted =
             world
                 .resource_mut::<CloudDrift>()
-                .blown(weather.wind.blowing(), now, &look.clouds);
+                .blown(weather.wind.blowing(), now, &look.clouds)
+                - origin.within(CLOUD_TILE);
         // The clouds' shadows reach only so far and repeat past it, so they are laid round the
         // eye, wherever in the area it is.
-        let middle = camera::world_point(area.size.bounds().center(), Meters(0.0));
+        let middle = origin.world_point(area.size.bounds().center(), Meters(0.0));
         let over = eye.map_or(middle.xz(), |eye| eye.xz());
         let placed = lights::sun_transform(shining.elevation, shining.azimuth, over);
         let handoff = Handoff::of(world);
@@ -1465,11 +1481,13 @@ pub fn light(
         tone.exposure.0 += sky::adaptation(daylight, landed.all(), look).0;
     }
     let rains = world.get_resource::<CameraRig>().map_or(0.0, |rig| {
-        world.resource::<RainField>().rain_at(rig.target().xz())
+        world
+            .resource::<RainField>()
+            .rain_at(origin.ground_pos(rig.target()))
     });
     if let Some(eye) = eye {
         if let Some(air) = scenery.air {
-            let (volume, placed) = air_round(world, area, camera::ground_pos(eye), moist, rains);
+            let (volume, placed) = air_round(world, area, origin.ground_pos(eye), moist, rains);
             hold_by(world, air, volume, same_air);
             hold(world, air, placed);
         }
@@ -1484,10 +1502,12 @@ pub fn light(
             })
             .filter(|(_, share)| *share > 0.0)
             .collect();
+        let ground = origin.ground_pos(eye);
         banks.sort_by(|(a, _), (b, _)| {
             a.bank
-                .distance(eye.xz())
-                .total_cmp(&b.bank.distance(eye.xz()))
+                .distance(ground)
+                .0
+                .total_cmp(&b.bank.distance(ground).0)
         });
         let sight = sight_of(world, camera, area.heights.relief().lowest);
         // A white face square to the full sun shines at this, which a colour of 1 stands for.
@@ -1495,7 +1515,7 @@ pub fn light(
         let boxes: Vec<HazeBox> = banks
             .into_iter()
             .take(MAX_HAZE_BOXES)
-            .map(|(laid, share)| laid.seen(moist, rains, share, white))
+            .map(|(laid, share)| laid.seen(moist, rains, share, white, &origin))
             .filter(|lying| sight.is_none_or(|sight| sight.crosses(lying.low, lying.high)))
             .collect();
         let picture = scenery
@@ -1554,6 +1574,7 @@ fn reach_shadows(world: &mut World, area: &Area, sun: Entity, camera: Entity) {
     let needed = lights::ShadowReach::seen(
         lens.clip_from_view(),
         eye,
+        world.resource::<RenderOrigin>(),
         &area.heights,
         area.size.bounds(),
     );
@@ -1635,6 +1656,7 @@ fn air_round(
     rains: f32,
 ) -> (FogVolume, Transform) {
     let shape = world.resource::<sky::AirShape>();
+    let origin = world.resource::<RenderOrigin>();
     area.fogs
         .iter()
         .filter(|laid| laid.bank.rect.contains(at))
@@ -1659,10 +1681,11 @@ fn air_round(
                     bank.depth,
                     bank.shafts.air(moist) * share,
                     shape,
+                    origin,
                 )
             })
         })
-        .unwrap_or_else(|| sky::air(Rect::zero(), Meters(0.0), Meters(0.0), 0.0, shape))
+        .unwrap_or_else(|| sky::air(Rect::zero(), Meters(0.0), Meters(0.0), 0.0, shape, origin))
 }
 
 /// The sun and the moon as the fog round `eye` throws their light onward: each as it has
@@ -1986,6 +2009,7 @@ fn spawn_terrain(
     let layers = ground_layers(content, area);
     let waters = waters::looks(content, &area.waters);
     let weather = world.resource::<ShaderBoardImage>().image.clone();
+    let origin = *world.resource::<RenderOrigin>();
     let (paint, pictures) = world.resource_scope(|world, mut images: Mut<Assets<Image>>| {
         let assets = world.resource::<AssetServer>();
         terrain::ground_paint(
@@ -1993,6 +2017,7 @@ fn spawn_terrain(
             &waters,
             &look.materials,
             weather,
+            &origin,
             assets,
             &mut images,
         )
@@ -2048,6 +2073,7 @@ fn spawn_light(
     root: Entity,
 ) -> Entity {
     let ground = heights.height_at(light.at);
+    let origin = *world.resource::<RenderOrigin>();
     let lamp = Lamp {
         color: light.color.color(),
         intensity: light.intensity,
@@ -2058,7 +2084,7 @@ fn spawn_light(
     }
     .spawn(world, rng.rand_float() * std::f32::consts::TAU);
     world.entity_mut(lamp).insert((
-        Transform::from_translation(world_point(light.at, ground + light.height)),
+        Transform::from_translation(origin.world_point(light.at, ground + light.height)),
         ChildOf(root),
     ));
     if let Some(when) = &light.when {

@@ -13,7 +13,7 @@ pub use navmesh::{Island, NavMesh, SEAM_SNAP, TileLayer, kept_clear};
 pub use predict::{request_walk, walk_ahead};
 pub use spots::{Bodies, Spot, Spots, crowding};
 
-use bevy_app::{App, Plugin, PreUpdate, Update};
+use bevy_app::{App, Plugin, Update};
 use bevy_ecs::prelude::*;
 use bevy_ecs::query::QueryState;
 use bevy_time::Time;
@@ -124,7 +124,6 @@ pub struct MovementRenderPlugin;
 impl Plugin for MovementRenderPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(InterpolatePlugin::<RenderPosition>::default())
-            .add_systems(PreUpdate, displace::keep_over_origin)
             .add_systems(
                 Update,
                 (walk_ahead, displace::draw)

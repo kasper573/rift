@@ -11,7 +11,6 @@ use bevy::camera::RenderTarget;
 use bevy::prelude::*;
 use bevy::render::gpu_readback::{ReadbackComplete, ReadbackOnce};
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
-use bevy::window::ExitCondition;
 use bevy_egui::{EguiPrimaryContextPass, PrimaryEguiContext};
 use engine::core::assets::loader::PngLoader;
 use engine::core::content::{Content, LoadPurpose};
@@ -42,45 +41,37 @@ pub fn run(folder: &Path, out: &Path, over: &[PathBuf]) {
     let out = out.to_path_buf();
     let mut app = App::new();
     engine::core::assets::serve_folder(&mut app, &folder);
-    app.add_plugins(
-        DefaultPlugins
-            .set(WindowPlugin {
-                primary_window: None,
-                exit_condition: ExitCondition::DontExit,
-                ..default()
-            })
-            .disable::<bevy::winit::WinitPlugin>(),
-    )
-    .add_plugins(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(
-        1.0 / 60.0,
-    )))
-    .add_plugins(GuiPlugin)
-    .register_asset_loader(PngLoader)
-    .insert_resource(inputs.key_names())
-    .insert_resource(inputs)
-    .insert_resource(settings.lettering)
-    .insert_resource(settings.typing)
-    .insert_resource(settings.cards)
-    .insert_resource(settings)
-    .insert_resource(content)
-    .insert_resource(Drawing {
-        out,
-        grounds,
-        specimens,
-        at: 0,
-        frames: 0,
-        height: 0.0,
-        reading: None,
-        image: None,
-    })
-    .init_resource::<Read>()
-    .add_observer(|read: On<ReadbackComplete>, mut taken: ResMut<Read>| {
-        taken.0.push((read.entity, read.data.clone()));
-    })
-    .add_systems(Startup, aim)
-    .add_systems(EguiPrimaryContextPass, draw.in_set(Band::Stage))
-    .add_systems(Update, step)
-    .run();
+    app.add_plugins(crate::headless::plugins())
+        .add_plugins(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(
+            1.0 / 60.0,
+        )))
+        .add_plugins(GuiPlugin)
+        .register_asset_loader(PngLoader)
+        .insert_resource(inputs.key_names())
+        .insert_resource(inputs)
+        .insert_resource(settings.lettering)
+        .insert_resource(settings.typing)
+        .insert_resource(settings.cards)
+        .insert_resource(settings)
+        .insert_resource(content)
+        .insert_resource(Drawing {
+            out,
+            grounds,
+            specimens,
+            at: 0,
+            frames: 0,
+            height: 0.0,
+            reading: None,
+            image: None,
+        })
+        .init_resource::<Read>()
+        .add_observer(|read: On<ReadbackComplete>, mut taken: ResMut<Read>| {
+            taken.0.push((read.entity, read.data.clone()));
+        })
+        .add_systems(Startup, aim)
+        .add_systems(EguiPrimaryContextPass, draw.in_set(Band::Stage))
+        .add_systems(Update, step)
+        .run();
 }
 
 /// How large the dialogue is drawn: a screen many play on.

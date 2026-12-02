@@ -22,7 +22,7 @@ use super::material::SurfaceFinish;
 use super::water::{self, WaterLook};
 use crate::core::ground::SAMPLES_PER_METER;
 use crate::core::math::Pos;
-use crate::core::render::camera::ground_pos;
+use crate::core::render::RenderOrigin;
 use crate::core::units::Meters;
 
 /// The side of every picture laid over the ground, in pixels: all one size, so the ground draws
@@ -69,6 +69,7 @@ pub fn ground_paint(
     waters: &[WaterLook],
     finish: &SurfaceFinish,
     board: Handle<Image>,
+    origin: &RenderOrigin,
     assets: &AssetServer,
     images: &mut Assets<Image>,
 ) -> (GroundPaint, GroundPictures) {
@@ -78,7 +79,7 @@ pub fn ground_paint(
         .collect();
     let paint = GroundPaint {
         pictures: images.add(stack(1, &[])),
-        layers: images.add(layers_image(layers, &vec![0; layers.len()])),
+        layers: images.add(phased(layers_image(layers, &vec![0; layers.len()]), origin)),
         waters: images.add(water::looks_image(waters)),
         board,
         roughness: finish.roughness,
@@ -97,6 +98,7 @@ pub fn ground_paint(
 /// by level.
 pub(super) fn stack_pictures(
     mut waiting: Query<(Entity, &mut GroundPictures, &mut GroundDraw)>,
+    origin: Res<RenderOrigin>,
     assets: Res<AssetServer>,
     mut images: ResMut<Assets<Image>>,
     mut commands: Commands,
@@ -108,7 +110,7 @@ pub(super) fn stack_pictures(
             };
             commands.entity(entity).remove::<GroundPictures>();
             draw.paint.pictures = images.add(pictures);
-            draw.paint.layers = images.add(layers);
+            draw.paint.layers = images.add(phased(layers, &origin));
             continue;
         }
         if ground
@@ -160,6 +162,51 @@ fn stacked(layers: &[GroundLayer], loaded: Vec<Option<Image>>) -> (Image, Image)
 
 /// Each layer's colour and tile in the first row, the place of its picture in the stack and its
 /// silt in the second, and how it looks soaked in the third.
+/// Keeps where each terrain's picture repeats from as the origin moves, so the ground's pictures
+/// stay where they lie on the ground.
+pub(super) fn phase_pictures(
+    origin: Res<RenderOrigin>,
+    grounds: Query<&GroundDraw>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    if !origin.is_changed() {
+        return;
+    }
+    for draw in &grounds {
+        if let Some(mut layers) = images.get_mut(&draw.paint.layers) {
+            *layers = phased(layers.clone(), &origin);
+        }
+    }
+}
+
+/// `layers`, as [`layers_image`] lays them, with each terrain's picture repeating from where the
+/// ground's corner puts it, told from `origin`: in the fourth row, how far into a tile of it the
+/// origin lies, east and south, as a share of the tile. Worked out in the world's own metres, so
+/// it holds however far out the origin is.
+fn phased(mut layers: Image, origin: &RenderOrigin) -> Image {
+    let width = layers.width() as usize;
+    let Some(data) = layers.data.as_mut() else {
+        return layers;
+    };
+    let texel = |row: usize, column: usize| (row * width + column) * 16;
+    for column in 0..width {
+        let at = texel(0, column) + 12;
+        let tile = f64::from(f32::from_le_bytes([
+            data[at],
+            data[at + 1],
+            data[at + 2],
+            data[at + 3],
+        ]));
+        let into = |along: f64| ((along / tile).rem_euclid(1.0)) as f32;
+        let phase = [into(origin.at().x), into(origin.at().y), 0.0, 0.0];
+        let at = texel(3, column);
+        for (index, value) in phase.into_iter().enumerate() {
+            data[at + index * 4..at + index * 4 + 4].copy_from_slice(&value.to_le_bytes());
+        }
+    }
+    layers
+}
+
 fn layers_image(layers: &[GroundLayer], places: &[u32]) -> Image {
     let looks = layers.iter().map(|layer| {
         let tile = layer
@@ -176,22 +223,25 @@ fn layers_image(layers: &[GroundLayer], places: &[u32]) -> Image {
         Some(wet) => [wet.darkening, wet.roughness, 1.0, 0.0],
         None => [1.0, 1.0, 0.0, 0.0],
     });
+    let phases = layers.iter().map(|_| [0.0; 4]);
     let data = looks
         .chain(places)
         .chain(soaked)
+        .chain(phases)
         .flatten()
         .flat_map(f32::to_le_bytes)
         .collect();
     Image::new(
         Extent3d {
             width: layers.len().max(1) as u32,
-            height: 3,
+            height: 4,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
         data,
         TextureFormat::Rgba32Float,
-        RenderAssetUsages::RENDER_WORLD,
+        // Kept in the main world as well, where the phases are written as the origin moves.
+        RenderAssetUsages::default(),
     )
 }
 
@@ -245,6 +295,7 @@ fn stack(side: u32, pictures: &[RgbaImage]) -> Image {
 /// ground or the water over it. Its uv runs 0..1 over the patch, y down as a picture's does.
 pub fn patch(
     height: impl Fn(Pos<Meters>) -> Meters,
+    origin: &RenderOrigin,
     at: Vec2,
     size: Vec2,
     yaw: f32,
@@ -264,7 +315,7 @@ pub fn patch(
             let local = Vec2::new((u - 0.5) * size.x, (v - 0.5) * size.y);
             let turned = Vec2::new(local.x * cos - local.y * sin, local.x * sin + local.y * cos);
             let ground = at + turned;
-            let height = height(ground_pos(Vec3::new(ground.x, 0.0, ground.y))).0 as f32;
+            let height = height(origin.ground_pos(Vec3::new(ground.x, 0.0, ground.y))).0 as f32;
             positions.push([ground.x, height + lift, ground.y]);
             normals.push([0.0, 1.0, 0.0]);
             uvs.push([u, v]);

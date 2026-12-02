@@ -69,6 +69,7 @@ impl Plugin for WorldScenePlugin {
     }
 
     fn build(&self, app: &mut App) {
+        app.init_resource::<crate::core::render::RenderOrigin>();
         bevy::shader::load_shader_library!(app, "shade.wesl");
         bevy::shader::load_shader_library!(app, "wear.wesl");
         bevy::shader::load_shader_library!(app, "prepass_write.wesl");
@@ -151,6 +152,7 @@ impl Plugin for WorldScenePlugin {
                 lights::cast_lamp_shadows,
                 mannequin::hold,
                 terrain::stack_pictures,
+                terrain::phase_pictures,
                 material::forget_dropped,
                 cover::forget_dropped,
             ),

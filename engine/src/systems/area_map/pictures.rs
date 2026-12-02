@@ -409,7 +409,7 @@ pub(super) fn detail_of(content: &Content, area: AreaId) -> MapDetail {
 pub(super) fn most_level(area: &Area, detail: MapDetail) -> u8 {
     let longest = area.size.width.max(area.size.height);
     (0..u8::MAX)
-        .find(|&level| MapTile::side(level, detail).0 >= f64::from(longest))
+        .find(|&level| MapTile::side(level, detail).0 >= longest)
         .unwrap_or(u8::MAX)
 }
 

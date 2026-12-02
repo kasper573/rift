@@ -75,7 +75,6 @@ use crate::core::ground::{
     SAMPLES_PER_METER, ShareMap, TILE_SIDE, TileAt, TileKey, WaterMap, WaterSurface,
 };
 use crate::core::math::{Offset, Pos, Rect, Size};
-use crate::core::render::camera::world_point;
 use crate::core::script::{Expr, OwnerRow, ScriptModule, Scripts};
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::{Degrees, GridDims, MeterSize, Meters, Seconds};
@@ -1059,17 +1058,11 @@ impl Area {
                     .0
                     .get(&obstacle.placed.prop.get(content).model.path())?;
                 let stands = self.snap_surfaces.stand(&self.heights, &obstacle.placed);
-                let local = stands
-                    .compute_affine()
-                    .inverse()
-                    .transform_point3(world_point(at, Meters(0.0)))
-                    .xz();
+                let local = stands.into_model(at, stands.foot).xz();
                 let height = model.top.over(local)?;
-                Some(Meters(f64::from(
-                    stands
-                        .transform_point(Vec3::new(local.x, height, local.y))
-                        .y,
-                )))
+                Some(Meters(
+                    stands.out_of_model(Vec3::new(local.x, height, local.y)).y,
+                ))
             })
             .max_by(|a, b| a.0.total_cmp(&b.0))
     }

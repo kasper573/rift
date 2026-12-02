@@ -12,7 +12,7 @@ use crate::core::render::world::body::Body;
 use crate::core::render::world::material::WorldMaterial;
 use crate::core::render::world::opacity::Opacity;
 use crate::core::render::world::shine::drawn_with_in;
-use crate::core::render::{facing_of, facing_rotation, ground_height, world_point};
+use crate::core::render::{RenderOrigin, facing_of, facing_rotation, ground_height};
 use crate::core::units::Radians;
 
 /// A thing whose meshes stand only for its vfx to wrap: drawn somewhere else, it holds them
@@ -105,7 +105,8 @@ impl Scene {
             }
             VfxSite::Area(footprint) => {
                 let turn = facing_rotation(footprint.facing);
-                let ground = |at| world_point(at, ground_height(world, at));
+                let origin = world.resource::<RenderOrigin>();
+                let ground = |at| origin.world_point(at, ground_height(world, at));
                 let at = ground(footprint.at);
                 let (across, along, ahead) = match footprint.shape {
                     Shape::Circle { radius } => (2.0 * radius.0, 2.0 * radius.0, 0.0),
@@ -412,7 +413,11 @@ fn stop_point(world: &World, stop: &PathStop, first: bool) -> Option<Vec3> {
     match stop {
         PathStop::Actor(actor) if first => hand(world, *actor),
         PathStop::Actor(actor) => middle(world, *actor),
-        PathStop::Point(at) => Some(world_point(*at, ground_height(world, *at))),
+        PathStop::Point(at) => Some(
+            world
+                .resource::<RenderOrigin>()
+                .world_point(*at, ground_height(world, *at)),
+        ),
     }
 }
 

@@ -34,7 +34,7 @@ use crate::core::render::world::layers::Layered;
 use crate::core::render::world::plumb::Plumb;
 use crate::core::render::world::rig_clip;
 use crate::core::render::world::shine::HeldPiece;
-use crate::core::render::{Animator, Loops, NextTurn, Previous, facing_rotation, world_point};
+use crate::core::render::{Animator, Loops, NextTurn, Previous, RenderOrigin, facing_rotation};
 use crate::core::text::Typewriter;
 use crate::core::time::{self, UnixMillis};
 use crate::core::units::{Meters, MetersPerSec, PlaybackRate, Radians, Seconds};
@@ -53,6 +53,7 @@ pub struct ActorRenderPlugin;
 
 impl Plugin for ActorRenderPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<crate::core::render::RenderOrigin>();
         app.add_plugins(InterpolatePlugin::<RenderActor>::default())
             .add_observer(adopt_character)
             .add_systems(
@@ -684,6 +685,7 @@ type ShownActor = (
 /// Places every rig where its actor shows, turned the way it faces, playing the clip its stance
 /// resolves for what it does, and sounds the cues its clip crosses.
 pub fn pose(world: &mut World) {
+    let origin = *world.resource::<RenderOrigin>();
     let content = world.resource::<Content>().clone();
     let now = time::uptime(world);
     let delta = Seconds(world.resource::<Time>().delta_secs());
@@ -953,7 +955,7 @@ pub fn pose(world: &mut World) {
         let scale = model.scale() * size.0;
         if let Some(mut transform) = world.get_mut::<Transform>(entity) {
             transform.set_if_neq(Transform {
-                translation: world_point(at.0, ground),
+                translation: origin.world_point(at.0, ground),
                 rotation: facing_rotation(facing),
                 scale: Vec3::splat(scale),
             });

@@ -286,7 +286,10 @@ fn fraction(elapsed: Seconds, span: Seconds) -> f32 {
 
 fn target_marks(world: &World, view: &View, viewed_at: Pos<Meters>) -> Option<TargetMarks> {
     let ground = camera::ground_height(world, viewed_at);
-    let viewed = view.project(camera::world_point(viewed_at, ground))?;
+    let point = world
+        .resource::<super::RenderOrigin>()
+        .world_point(viewed_at, ground);
+    let viewed = view.project(point)?;
     Some(TargetMarks { viewed })
 }
 

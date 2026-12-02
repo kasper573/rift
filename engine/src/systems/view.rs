@@ -6,7 +6,7 @@ use crate::core::audio::playback::Listener;
 use crate::core::gui::{self, Band};
 use crate::core::interpolate::{Jumps, RenderValueSystems};
 use crate::core::math::Pos;
-use crate::core::render::camera::ground_pos;
+use crate::core::render::RenderOrigin;
 use crate::core::render::{CameraPreferences, CameraRig, CameraRigSystems, GroundHeights};
 use crate::core::units::{MeterPos, Meters, Seconds};
 use crate::systems::actor::Aloft;
@@ -30,6 +30,7 @@ pub struct CameraFollowPlugin;
 
 impl Plugin for CameraFollowPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<crate::core::render::RenderOrigin>();
         app.init_resource::<FollowCenter>()
             .init_resource::<ViewFade>()
             .add_systems(
@@ -105,7 +106,7 @@ fn track_player(world: &mut World) {
         .get::<Displacement>()
         .filter(|taken| still && taken.height.0 > 0.0);
     let (at, feet) = match (leap, character.get::<Aloft>()) {
-        (Some(leap), _) => (ground_pos(leap.to), Meters(f64::from(leap.to.y))),
+        (Some(leap), _) => (leap.landing(), Meters(leap.to.y)),
         (None, Some(aloft)) => (shown, aloft.0),
         (None, None) => {
             let ground = world.get_resource::<GroundHeights>();
@@ -144,9 +145,10 @@ fn track_player(world: &mut World) {
         hops,
         leaping,
     });
+    let origin = *world.resource::<RenderOrigin>();
     world
         .resource_mut::<CameraRig>()
-        .look_at(at, feet + FOCUS_HEIGHT);
+        .look_at(&origin, at, feet + FOCUS_HEIGHT);
 }
 
 /// Covers the world for as long as a cut is still clearing, darkest at the cut.

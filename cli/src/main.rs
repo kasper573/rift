@@ -6,6 +6,7 @@ mod check;
 mod dialogue;
 mod fit;
 mod folder;
+mod headless;
 mod loadtest;
 mod play;
 mod profile;

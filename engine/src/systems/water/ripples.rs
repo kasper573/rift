@@ -21,7 +21,7 @@ use crate::core::content::{Content, RowCheck};
 use crate::core::interpolate::Jumps;
 use crate::core::math::Rng;
 use crate::core::render::origin::OriginMoved;
-use crate::core::render::{CameraRig, GroundHeights, ground_pos};
+use crate::core::render::{CameraRig, GroundHeights, RenderOrigin};
 use crate::core::units::{Meters, MetersPerSec, Seconds};
 use crate::core::vfx::field::{ShaderFieldPlugin, ShaderFieldWrite};
 use crate::systems::GameSettings;
@@ -76,6 +76,7 @@ pub struct RipplesPlugin;
 
 impl Plugin for RipplesPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<crate::core::render::RenderOrigin>();
         app.add_plugins(ShaderFieldPlugin { side: RIPPLE_SIDE })
             .init_resource::<RippleField>()
             .add_systems(PreUpdate, keep_over_origin)
@@ -440,6 +441,7 @@ pub(crate) struct Stirring<'w, 's> {
     climate: Option<Res<'w, ShownWeather>>,
     rain: Res<'w, RainField>,
     shelter: Res<'w, Shelter>,
+    origin: Res<'w, RenderOrigin>,
     rig: Option<Res<'w, CameraRig>>,
     ground: Option<Res<'w, GroundHeights>>,
 }
@@ -462,6 +464,7 @@ pub(crate) fn stir(
         climate,
         rain,
         shelter,
+        origin,
         rig,
         ground,
     } = sources;
@@ -490,7 +493,7 @@ pub(crate) fn stir(
         waded.insert(body.entity, now);
     }
     let level_at = |point: Vec2| {
-        let at = ground_pos(Vec3::new(point.x, 0.0, point.y));
+        let at = origin.ground_pos(Vec3::new(point.x, 0.0, point.y));
         let surface = ground.water.surface_over(&ground.heights, at);
         surface.map(|surface| surface.0 as f32)
     };
@@ -514,13 +517,13 @@ pub(crate) fn stir(
         let struck = (patches * passed / drops.every.0 + rng.rand_float()).min(MOST_DROPS);
         for _ in 0..struck as usize {
             let at = field.corner() + Vec2::new(rng.rand_float(), rng.rand_float()) * side;
-            if rng.rand_float() >= rain.rain_at(at) {
+            if rng.rand_float() >= rain.rain_at(origin.ground_pos(Vec3::new(at.x, 0.0, at.y))) {
                 continue;
             }
             let Some(level) = level_at(at) else {
                 continue;
             };
-            if !shelter.covers(Vec3::new(at.x, level, at.y)) {
+            if !shelter.covers(origin.world_space(Vec3::new(at.x, level, at.y))) {
                 field.strike(at, drops.size, drops.strength);
             }
         }

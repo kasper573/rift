@@ -4,11 +4,12 @@
 
 use std::sync::Arc;
 
-use bevy::math::DVec2;
+use bevy::math::{DVec2, DVec3};
 use bevy::prelude::{Ray3d, Transform, Vec2, Vec3};
 use engine::core::ground::Heightfield;
 use engine::core::math::{Pos, Rect};
-use engine::core::render::camera::{Orbit, View, ground_hit, world_point};
+use engine::core::render::camera::{Orbit, View, ground_hit};
+use engine::core::render::{RenderOrigin, WorldRay};
 use engine::core::units::{Degrees, MeterPos, MeterSize, Meters, Radians};
 use engine::systems::area::Area;
 use serde::{Deserialize, Serialize};
@@ -122,16 +123,23 @@ impl OrbitCamera {
             / f64::from(height.max(1.0))
     }
 
-    /// Where the camera stands and looks over the ground of `heights`, at its target on it:
-    /// tilted further down than asked where the ground would stand in its line of sight.
+    /// The origin the views of this camera tell positions from.
+    pub fn origin(&self) -> RenderOrigin {
+        RenderOrigin::around(self.target)
+    }
+
+    /// Where the camera stands and looks over the ground of `heights`, at its target on it, told
+    /// from its [`OrbitCamera::origin`]: tilted further down than asked where the ground would
+    /// stand in its line of sight.
     pub fn transform(&self, heights: &Heightfield) -> Transform {
+        let origin = self.origin();
         Orbit {
-            target: world_point(self.target, heights.height_at(self.target)),
+            target: origin.world_point(self.target, heights.height_at(self.target)),
             yaw: self.yaw,
             pitch: self.pitch,
             distance: self.distance,
         }
-        .over(heights)
+        .over(heights, &origin)
         .transform()
     }
 
@@ -206,6 +214,16 @@ impl AreaCanvas {
         &self.view
     }
 
+    /// Where the camera's view tells positions from.
+    pub fn origin(&self) -> RenderOrigin {
+        self.camera.origin()
+    }
+
+    /// A point of the ground `height` above it, as the camera's view tells it.
+    pub fn world_point(&self, at: Pos<Meters>, height: Meters) -> Vec3 {
+        self.origin().world_point(at, height)
+    }
+
     /// Where a point of the ground shows on the screen.
     pub(crate) fn to_screen(&self, at: Pos<Meters>) -> Pos2 {
         self.lifted(at, Meters(0.0))
@@ -215,7 +233,13 @@ impl AreaCanvas {
     /// put far off it.
     pub fn lifted(&self, at: Pos<Meters>, height: Meters) -> Pos2 {
         let ground = self.area.heights.height_at(at);
-        self.point(world_point(at, ground + height))
+        self.point(self.world_point(at, ground + height))
+    }
+
+    /// Where a point in the world's own metres shows on the screen; a point behind the camera is
+    /// put far off it.
+    pub fn point_at(&self, at: DVec3) -> Pos2 {
+        self.point(self.origin().render_point(at))
     }
 
     /// Where a point of the world shows on the screen; a point behind the camera is put far off
@@ -238,7 +262,7 @@ impl AreaCanvas {
         ground_hit(
             &self.area.heights,
             self.area.size.bounds().inflate(0.5, 0.5),
-            self.ray(screen),
+            self.origin().ray(self.ray(screen)),
         )
     }
 
@@ -252,13 +276,15 @@ impl AreaCanvas {
     pub fn glance(&self, ground: Rect<Meters>) -> Option<(Pos2, f32)> {
         let middle = ground.center();
         self.glance_from(
-            world_point(middle, self.area.heights.height_at(middle)),
+            DVec3::new(middle.x, self.area.heights.height_at(middle).0, middle.y),
             ground,
         )
     }
 
-    /// As [`AreaCanvas::glance`], the middle of the rectangle standing at `at`.
-    pub fn glance_from(&self, at: Vec3, ground: Rect<Meters>) -> Option<(Pos2, f32)> {
+    /// As [`AreaCanvas::glance`], the middle of the rectangle standing at `at`, in the world's own
+    /// metres.
+    pub fn glance_from(&self, at: DVec3, ground: Rect<Meters>) -> Option<(Pos2, f32)> {
+        let at = self.origin().render_point(at);
         let window = self.view.project(at)?;
         let from_eye = Meters(f64::from(self.view.eye().distance(at)));
         let across =
@@ -344,8 +370,8 @@ impl AreaCanvas {
     fn sees_stretch(&self, from: Pos<Meters>, to: Pos<Meters>) -> bool {
         let relief = self.area.heights.relief();
         let (low, high) = (
-            world_point(from, relief.lowest),
-            world_point(to, relief.highest),
+            self.world_point(from, relief.lowest),
+            self.world_point(to, relief.highest),
         );
         self.view.may_see(low.min(high), low.max(high))
     }
@@ -381,11 +407,12 @@ impl AreaCanvas {
     }
 }
 
-/// A box standing on the terrain, as a pick finds a module's body above the ground.
+/// A box standing on the terrain, as a pick finds a module's body above the ground, in the world's
+/// own metres.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct StandingBox {
-    min: Vec3,
-    max: Vec3,
+    min: DVec3,
+    max: DVec3,
 }
 
 impl StandingBox {
@@ -397,27 +424,27 @@ impl StandingBox {
         let floor = grounds.iter().copied().fold(f64::INFINITY, f64::min);
         let ceiling = grounds.iter().copied().fold(f64::NEG_INFINITY, f64::max) + height;
         StandingBox {
-            min: world_point(bounds.min(), Meters(floor)),
-            max: world_point(bounds.max(), Meters(ceiling)),
+            min: DVec3::new(bounds.min_x(), floor, bounds.min_y()),
+            max: DVec3::new(bounds.max_x(), ceiling, bounds.max_y()),
         }
     }
 
     /// The height its top stands at.
-    pub fn top(&self) -> f32 {
+    pub fn top(&self) -> f64 {
         self.max.y
     }
 
     /// How far along `ray` it enters the box, if it does.
-    pub fn entered_by(&self, ray: Ray3d) -> Option<f32> {
+    pub fn entered_by(&self, ray: WorldRay) -> Option<f64> {
         ray_box(ray, self.min, self.max)
     }
 }
 
 /// How far along `ray` it enters the box from `min` to `max`, if it does.
-fn ray_box(ray: Ray3d, min: Vec3, max: Vec3) -> Option<f32> {
+fn ray_box(ray: WorldRay, min: DVec3, max: DVec3) -> Option<f64> {
     let origin = ray.origin;
-    let direction = *ray.direction;
-    let (mut enter, mut exit) = (0.0f32, f32::INFINITY);
+    let direction = ray.direction;
+    let (mut enter, mut exit) = (0.0f64, f64::INFINITY);
     for axis in 0..3 {
         if direction[axis].abs() < 1e-6 {
             if origin[axis] < min[axis] || origin[axis] > max[axis] {

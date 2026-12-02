@@ -23,7 +23,8 @@ use bevy::camera::primitives::{Frustum, Sphere};
 use bevy::prelude::*;
 use bevy_skeleton_modifiers::core::{BonePose, SkeletonView};
 
-use crate::core::render::world::camera::{GroundHeights, WorldCamera, ground_pos};
+use crate::core::render::RenderOrigin;
+use crate::core::render::world::camera::{GroundHeights, WorldCamera};
 
 /// Within this distance of the camera a body's layers run every frame, and up to `FAR` every other
 /// frame; beyond it the body plays its clips alone.
@@ -62,6 +63,7 @@ pub struct JointLayersPlugin;
 
 impl Plugin for JointLayersPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<crate::core::render::RenderOrigin>();
         app.add_systems(
             PostUpdate,
             run.after(bevy::app::AnimationSystems)
@@ -181,6 +183,7 @@ pub(super) struct Frame<'a> {
 pub(super) fn run(
     time: Res<Time>,
     ground: Option<Res<GroundHeights>>,
+    origin: Res<RenderOrigin>,
     cameras: Query<(&GlobalTransform, &Frustum), With<WorldCamera>>,
     mut bodies: Query<&mut Layered>,
     mut transforms: Query<(&mut Transform, Option<&ChildOf>)>,
@@ -189,7 +192,9 @@ pub(super) fn run(
     let camera = cameras.iter().next();
     let height = |at: glam::Vec3| {
         ground.as_ref().map_or(0.0, |ground| {
-            ground.height_at(ground_pos(Vec3::new(at.x, at.y, at.z))).0 as f32
+            ground
+                .height_at(origin.ground_pos(Vec3::new(at.x, at.y, at.z)))
+                .0 as f32
         })
     };
     for mut body in &mut bodies {

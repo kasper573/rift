@@ -8,7 +8,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use bevy::math::{Affine3A, DVec2};
+use bevy::math::{DVec2, DVec3};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, TaskPool};
@@ -25,12 +25,11 @@ use crate::core::content::gltf::ModelTop;
 use crate::core::content::media::GltfInfos;
 use crate::core::jobs::Handoff;
 use crate::core::math::{Pos, Rect, Rng, Size};
-use crate::core::render::camera::{ground_pos, world_point};
+use crate::core::render::WorldPlace;
 use crate::core::render::world::clouds::{CLOUD_TILE, CloudDrift, CloudReading, CloudSheet};
-use crate::core::render::{CameraRig, Look};
+use crate::core::render::{CameraRig, Look, RenderOrigin};
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::Meters;
-use crate::systems::area::scenery::prop_transform;
 use crate::systems::{GameSettings, WorldArea};
 
 /// How many cells of the rain field lie each way round the camera's subject, and how wide each
@@ -64,16 +63,16 @@ pub const LEANING: f32 = 0.2;
 /// while it is empty.
 #[derive(Resource, Clone, Debug, Default, PartialEq)]
 pub struct RainField {
-    pub corner: Vec2,
+    pub corner: Pos<Meters>,
     pub cells: Vec<RainCell>,
 }
 
 impl RainField {
     /// The rain over the cell holding the ground point `at`, none off the field.
-    pub fn cell_at(&self, at: Vec2) -> Option<RainCell> {
-        let cell = ((at - self.corner) / RAIN_CELL.0 as f32).floor();
-        let side = RAIN_SIDE as f32;
-        let inside = cell.cmpge(Vec2::ZERO).all() && cell.cmplt(Vec2::splat(side)).all();
+    pub fn cell_at(&self, at: Pos<Meters>) -> Option<RainCell> {
+        let cell = ((at - self.corner) / RAIN_CELL.0).floor();
+        let side = RAIN_SIDE as f64;
+        let inside = (0.0..side).contains(&cell.x) && (0.0..side).contains(&cell.y);
         inside
             .then(|| {
                 self.cells
@@ -84,21 +83,22 @@ impl RainField {
     }
 
     /// How hard it rains over the cell holding the ground point `at`, none off the field.
-    pub fn rain_at(&self, at: Vec2) -> f32 {
+    pub fn rain_at(&self, at: Pos<Meters>) -> f32 {
         self.cell_at(at).map_or(0.0, |cell| cell.rain)
     }
 }
 
 impl Shelter {
-    /// Whether the rain is kept off `point` by what stands over the ground round the camera.
-    pub fn covers(&self, point: Vec3) -> bool {
+    /// Whether the rain is kept off `point`, in the world's own metres, by what stands over the
+    /// ground round the camera.
+    pub fn covers(&self, point: DVec3) -> bool {
         kept_off(point, self.lean, |ground| self.top_over(ground))
     }
 
-    fn top_over(&self, ground: Vec2) -> Option<f32> {
-        let cell = ((ground - self.corner) / SHELTER_CELL.0 as f32).floor();
-        let side = SHELTER_SIDE as f32;
-        let inside = cell.cmpge(Vec2::ZERO).all() && cell.cmplt(Vec2::splat(side)).all();
+    fn top_over(&self, ground: Pos<Meters>) -> Option<f32> {
+        let cell = ((ground - self.corner) / SHELTER_CELL.0).floor();
+        let side = SHELTER_SIDE as f64;
+        let inside = (0.0..side).contains(&cell.x) && (0.0..side).contains(&cell.y);
         inside
             .then(|| {
                 self.tops
@@ -113,22 +113,24 @@ impl Shelter {
 /// something stands in the way the rain comes to it, down its lean from upwind, its top, as
 /// `top_over` tells it for each point of the ground, more than [`SHELTER_DEPTH`] over where the
 /// rain passes.
-pub fn kept_off(point: Vec3, lean: Vec2, top_over: impl Fn(Vec2) -> Option<f32>) -> bool {
-    way_down_to(point.xz(), lean)
-        .any(|(over, rise)| top_over(over).is_some_and(|top| point.y + rise < top - SHELTER_DEPTH))
+pub fn kept_off(point: DVec3, lean: Vec2, top_over: impl Fn(Pos<Meters>) -> Option<f32>) -> bool {
+    way_down_to(Pos::new(point.x, point.z), lean).any(|(over, rise)| {
+        top_over(over).is_some_and(|top| point.y as f32 + rise < top - SHELTER_DEPTH)
+    })
 }
 
 /// Where the rain that lands on `ground` passes on its way down, nearest first: each point it
 /// passes over, and how far above where it lands it passes there. It leans with the wind, so it
 /// is followed from half a cell upwind, clear of the side it lands on.
-fn way_down_to(ground: Vec2, lean: Vec2) -> impl Iterator<Item = (Vec2, f32)> {
+fn way_down_to(ground: Pos<Meters>, lean: Vec2) -> impl Iterator<Item = (Pos<Meters>, f32)> {
     let leaning = lean.length();
     let nudge =
         lean.normalize_or_zero() * SHELTER_CELL.0 as f32 / 2.0 * (leaning / LEANING).min(1.0);
     let step = (SHELTER_CELL.0 as f32 / leaning.max(f32::EPSILON)).min(SHELTER_STEP);
     (0..SHELTER_STEPS).map(move |index| {
         let rise = index as f32 * step;
-        (ground - nudge - lean * rise, rise)
+        let back = (nudge + lean * rise).as_dvec2();
+        (Pos::new(ground.x - back.x, ground.y - back.y), rise)
     })
 }
 
@@ -147,7 +149,7 @@ pub struct RainCell {
 /// while it is empty.
 #[derive(Resource, Clone, Debug, Default, PartialEq)]
 pub struct Shelter {
-    pub corner: Vec2,
+    pub corner: Pos<Meters>,
     pub tops: Vec<f32>,
     /// How far the rain is carried over the ground for every metre it falls.
     pub lean: Vec2,
@@ -206,7 +208,7 @@ pub fn falling_on(world: &World, at: Pos<Meters>) -> f32 {
         .resource::<ServerShelters>()
         .0
         .get_or_init(|| Shelters::of(content, area));
-    let stood = world_point(at, area.heights.height_at(at));
+    let stood = DVec3::new(at.x, area.heights.height_at(at).0, at.y);
     if kept_off(stood, lean, |ground| shelters.top_over(ground)) {
         0.0
     } else {
@@ -289,7 +291,7 @@ pub fn fall(
 ) -> f32 {
     let Some(subject) = world
         .get_resource::<CameraRig>()
-        .map(|rig| rig.target().xz())
+        .map(|rig| world.resource::<RenderOrigin>().ground_pos(rig.target()))
     else {
         return 0.0;
     };
@@ -371,7 +373,7 @@ struct FallingRain {
     corner: IVec2,
     laid: Option<f32>,
     laying: Option<Task<LaidRain>>,
-    sheltered_round: Option<Vec2>,
+    sheltered_round: Option<Pos<Meters>>,
     /// The area's sheltering props, found off the main thread: an area holds hundreds of
     /// thousands of props, and the rain may not hold a frame up to file them.
     shelters: Option<Shelters>,
@@ -437,7 +439,10 @@ impl RainJob {
             field: Arc::new(field),
             corner: self.corner,
             shown: RainField {
-                corner: self.corner.as_vec2() * RAIN_CELL.0 as f32,
+                corner: Pos::new(
+                    f64::from(self.corner.x) * RAIN_CELL.0,
+                    f64::from(self.corner.y) * RAIN_CELL.0,
+                ),
                 cells,
             },
         }
@@ -462,10 +467,8 @@ impl Shelters {
                     return None;
                 }
                 let model = models.0.get(&def.model.path())?;
-                let placed = prop_transform(&area.heights, &area.snap_surfaces, placed);
                 Some(Sheltering {
-                    into: placed.compute_affine().inverse(),
-                    placed,
+                    stance: area.snap_surfaces.stand(&area.heights, placed),
                     low: model.bounds.min.xz(),
                     high: model.bounds.max.xz(),
                     top: model.top.clone(),
@@ -479,12 +482,9 @@ impl Shelters {
 
     /// How high the tallest of the props stands over the ground point `ground`; none where none
     /// stands over it.
-    fn top_over(&self, ground: Vec2) -> Option<f32> {
+    fn top_over(&self, ground: Pos<Meters>) -> Option<f32> {
         self.index
-            .within(Rect::new(
-                Pos::new(f64::from(ground.x), f64::from(ground.y)),
-                Size::zero(),
-            ))
+            .within(Rect::new(ground, Size::zero()))
             .filter_map(|index| self.props[index].top_over(ground))
             .max_by(f32::total_cmp)
     }
@@ -494,8 +494,7 @@ impl Shelters {
 /// stands, the way from the world into the model, and how high the model's top stands over the
 /// ground it covers.
 struct Sheltering {
-    placed: Transform,
-    into: Affine3A,
+    stance: WorldPlace,
     low: Vec2,
     high: Vec2,
     top: Arc<ModelTop>,
@@ -549,7 +548,7 @@ impl FallingRain {
         area: &Arc<Area>,
         weather: &Weather,
         rainfall: &Rainfall,
-        subject: Vec2,
+        subject: Pos<Meters>,
         now: f32,
     ) {
         if let Some(laying) = self.laying.take() {
@@ -573,8 +572,7 @@ impl FallingRain {
             rainfall: rainfall.clone(),
             clouds: world.resource::<CloudSheet>().reading(),
             drift: world.resource::<CloudDrift>().drift(),
-            corner: (subject / RAIN_CELL.0 as f32).floor().as_ivec2()
-                - IVec2::splat(RAIN_SIDE as i32 / 2),
+            corner: cell_of(subject, RAIN_CELL) - IVec2::splat(RAIN_SIDE as i32 / 2),
             was: self.field.clone(),
             since,
         };
@@ -586,7 +584,7 @@ impl FallingRain {
     /// Lays the shelter round `subject` anew once it has slipped [`SHELTER_SLIP`] from where it
     /// was laid round: each cell a sheltering prop stands over topped as high as the prop's top
     /// stands there. None is laid until the area's sheltering props are found.
-    fn lay_shelter(&mut self, world: &mut World, subject: Vec2) {
+    fn lay_shelter(&mut self, world: &mut World, subject: Pos<Meters>) {
         if let Some(finding) = self.finding.take() {
             match Handoff::of(world).take(finding) {
                 Ok(found) => self.shelters = Some(found),
@@ -598,18 +596,18 @@ impl FallingRain {
         };
         if self
             .sheltered_round
-            .is_some_and(|round| f64::from(round.distance(subject)) < SHELTER_SLIP.0)
+            .is_some_and(|round| round.distance_to(subject) < SHELTER_SLIP.0)
         {
             return;
         }
         self.sheltered_round = Some(subject);
-        let corner = (subject / SHELTER_CELL.0 as f32).floor() - SHELTER_SIDE as f32 / 2.0;
-        let corner = corner * SHELTER_CELL.0 as f32;
-        let span = SHELTER_CELL.0 * SHELTER_SIDE as f64;
-        let window = Rect::new(
-            Pos::new(f64::from(corner.x), f64::from(corner.y)),
-            Size::new(span, span),
+        let first = cell_of(subject, SHELTER_CELL) - IVec2::splat(SHELTER_SIDE as i32 / 2);
+        let corner = Pos::new(
+            f64::from(first.x) * SHELTER_CELL.0,
+            f64::from(first.y) * SHELTER_CELL.0,
         );
+        let span = SHELTER_CELL.0 * SHELTER_SIDE as f64;
+        let window = Rect::new(corner, Size::new(span, span));
         let lean = world.resource::<Shelter>().lean;
         let mut tops = vec![OPEN_TOP; SHELTER_SIDE * SHELTER_SIDE];
         for index in shelters.index.within(window) {
@@ -621,8 +619,8 @@ impl FallingRain {
     }
 
     /// The most it rains over the cells round `subject`'s.
-    fn near(&self, subject: Vec2) -> f32 {
-        let at = (subject / RAIN_CELL.0 as f32).floor().as_ivec2();
+    fn near(&self, subject: Pos<Meters>) -> f32 {
+        let at = cell_of(subject, RAIN_CELL);
         (-1..=1)
             .flat_map(|dy| (-1..=1).map(move |dx| at + IVec2::new(dx, dy)))
             .filter_map(|cell| self.field.get(&cell))
@@ -632,7 +630,7 @@ impl FallingRain {
 
     /// How hard it rains over the cell at `at`, none outside the field.
     fn rain_over(&self, at: Pos<Meters>) -> f32 {
-        let cell = (DVec2::new(at.x, at.y) / RAIN_CELL.0).floor().as_ivec2();
+        let cell = cell_of(at, RAIN_CELL);
         self.field.get(&cell).map_or(0.0, |cell| cell.rain)
     }
 
@@ -644,7 +642,7 @@ impl FallingRain {
         world: &mut World,
         area: &Area,
         weather: &Weather,
-        subject: Vec2,
+        subject: Pos<Meters>,
         now: f32,
     ) -> f32 {
         let Some(lightning) = area.climate.lightning else {
@@ -657,18 +655,18 @@ impl FallingRain {
             let wettest = (0..STRIKE_TRIES)
                 .map(|_| {
                     let at = Vec2::new(self.rng.rand_float(), self.rng.rand_float()) * side;
-                    self.corner.as_vec2() + at
+                    self.corner.as_dvec2() + at.as_dvec2()
                 })
                 .map(|at| {
                     let rain = self
                         .field
                         .get(&at.floor().as_ivec2())
                         .map_or(0.0, |cell| cell.rain);
-                    (at * RAIN_CELL.0 as f32, rain)
+                    (at * RAIN_CELL.0, rain)
                 })
                 .max_by(|a, b| a.1.total_cmp(&b.1));
             if let Some((at, _)) = wettest.filter(|(_, rain)| *rain >= STORM_RAIN) {
-                let away = Meters(f64::from(at.distance(subject)));
+                let away = Meters(Pos::new(at.x, at.y).distance_to(subject));
                 let nearness = lightning.thunder.nearness(away);
                 let heard = lightning.thunder.heard(away);
                 let strokes = 2 + (self.rng.rand_float() * 3.0) as usize;
@@ -682,7 +680,7 @@ impl FallingRain {
                 }
                 self.thunder.push(Rolling {
                     due: now + heard.after.0,
-                    toward: Pos::new(f64::from(at.x), f64::from(at.y)),
+                    toward: Pos::new(at.x, at.y),
                     heard,
                 });
             }
@@ -729,26 +727,31 @@ impl Sheltering {
             Vec3::new(self.low.x, 0.0, self.high.y),
             Vec3::new(self.high.x, 0.0, self.high.y),
         ]
-        .map(|corner| ground_pos(self.placed.transform_point(corner)));
+        .map(|corner| {
+            let at = self.stance.out_of_model(corner);
+            Pos::new(at.x, at.z)
+        });
         Rect::from_points(corners)
     }
 
     /// Tops each cell of the shelter laid from `corner` whose middle the prop stands over with
     /// the height of the prop's top there, where nothing taller stands over it.
-    fn lay(&self, tops: &mut [f32], corner: Vec2) {
+    fn lay(&self, tops: &mut [f32], corner: Pos<Meters>) {
         let ground = self.ground();
         let side = SHELTER_SIDE as i32;
-        let cell = |at: f64, from: f32| ((at - f64::from(from)) / SHELTER_CELL.0).floor() as i32;
+        let cell = |at: f64, from: f64| ((at - from) / SHELTER_CELL.0).floor() as i32;
         let (left, top) = (
-            cell(ground.origin.x, corner.x),
-            cell(ground.origin.y, corner.y),
+            cell(ground.min_x(), corner.x),
+            cell(ground.min_y(), corner.y),
         );
-        let right = cell(ground.origin.x + ground.size.width, corner.x);
-        let bottom = cell(ground.origin.y + ground.size.height, corner.y);
+        let right = cell(ground.max_x(), corner.x);
+        let bottom = cell(ground.max_y(), corner.y);
         for row in top.max(0)..=bottom.min(side - 1) {
             for column in left.max(0)..=right.min(side - 1) {
-                let middle =
-                    corner + (Vec2::new(column as f32, row as f32) + 0.5) * SHELTER_CELL.0 as f32;
+                let middle = Pos::new(
+                    corner.x + (f64::from(column) + 0.5) * SHELTER_CELL.0,
+                    corner.y + (f64::from(row) + 0.5) * SHELTER_CELL.0,
+                );
                 if let Some(top) = self.top_over(middle) {
                     let at = (row * side + column) as usize;
                     tops[at] = tops[at].max(top);
@@ -759,16 +762,13 @@ impl Sheltering {
 
     /// How high the prop's top stands over the ground point `ground`; none where it does not
     /// stand over it.
-    fn top_over(&self, ground: Vec2) -> Option<f32> {
-        let local = self
-            .into
-            .transform_point3(Vec3::new(ground.x, 0.0, ground.y))
-            .xz();
+    fn top_over(&self, ground: Pos<Meters>) -> Option<f32> {
+        let local = self.stance.into_model(ground, self.stance.foot).xz();
         let height = self.top.over(local)?;
         Some(
-            self.placed
-                .transform_point(Vec3::new(local.x, height, local.y))
-                .y,
+            self.stance
+                .out_of_model(Vec3::new(local.x, height, local.y))
+                .y as f32,
         )
     }
 }
@@ -791,4 +791,12 @@ fn ramp(from: f32, to: f32, at: f32) -> f32 {
         return 1.0;
     }
     ((at - from) / (to - from)).clamp(0.0, 1.0)
+}
+
+/// The cell `wide` of the ground that holds `at`, counted from the ground's corner.
+fn cell_of(at: Pos<Meters>, wide: Meters) -> IVec2 {
+    IVec2::new(
+        (at.x / wide.0).floor() as i32,
+        (at.y / wide.0).floor() as i32,
+    )
 }

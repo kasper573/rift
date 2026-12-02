@@ -46,7 +46,7 @@ use strum::{AsRefStr, EnumString, VariantArray};
 use crate::core::content::{Content, ContentRegistry, LoadStep};
 use crate::core::geometry::Capsule;
 use crate::core::math::Pos;
-use crate::core::render::{Pointed, capsule_hit, ground_height, world_point};
+use crate::core::render::{Pointed, RenderOrigin, capsule_hit, ground_height};
 use crate::core::units::{MeterPos, Meters, MetersPerSec, PlaybackRate, Radians};
 use crate::systems::area::AreaObject;
 use crate::systems::dialogue;
@@ -222,6 +222,7 @@ pub fn target_at(
     except: Option<Entity>,
     accept: impl Fn(&World, Entity) -> bool,
 ) -> Option<Entity> {
+    let origin = *world.resource::<RenderOrigin>();
     let bodies: Vec<(Entity, Pos<Meters>, Capsule)> = world
         .query::<(Entity, &Position, Option<&RenderPosition>, &Hitbox)>()
         .iter(world)
@@ -233,7 +234,7 @@ pub fn target_at(
     let mut hits: Vec<(Entity, f32)> = bodies
         .into_iter()
         .filter_map(|(entity, at, capsule)| {
-            let foot = world_point(at, foot_height(world, entity, at));
+            let foot = origin.world_point(at, foot_height(world, entity, at));
             capsule_hit(
                 pointed.ray,
                 foot,
@@ -244,7 +245,9 @@ pub fn target_at(
         })
         .collect();
     if let Some(ground) = pointed.ground {
-        let along = world_point(ground, ground_height(world, ground)).distance(pointed.ray.origin);
+        let along = origin
+            .world_point(ground, ground_height(world, ground))
+            .distance(pointed.ray.origin);
         hits.extend(
             world
                 .query::<(Entity, &AreaObject)>()

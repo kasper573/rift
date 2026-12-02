@@ -8,6 +8,7 @@ use std::sync::Arc;
 use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
 use engine::core::content::Content;
+use engine::core::render::RenderOrigin;
 use engine::core::render::world::gpu::pick::{self, Outline, Picking};
 use engine::core::render::world::sky::Daylight;
 use engine::systems::area::scenery::{self, Scenery, ShapedGround, Sight};
@@ -206,11 +207,14 @@ impl StandingScene {
         if self.lines[set].is_some_and(|(revision, _)| revision == lines.revision) {
             return;
         }
+        let origin = *world.resource::<RenderOrigin>();
         let mut drawn = [GizmoAsset::default(), GizmoAsset::default()];
         for line in lines.runs.iter() {
             let [r, g, b, a] = line.color.to_srgba_unmultiplied();
-            drawn[usize::from(line.bold)]
-                .linestrip(line.points.iter().copied(), Color::srgba_u8(r, g, b, a));
+            drawn[usize::from(line.bold)].linestrip(
+                line.points.iter().map(|at| origin.render_point(*at)),
+                Color::srgba_u8(r, g, b, a),
+            );
         }
         let handles = drawn.map(|asset| world.resource_mut::<Assets<GizmoAsset>>().add(asset));
         let root = self.root;
@@ -230,8 +234,11 @@ impl StandingScene {
             }),
         };
         for (entity, handle) in entities.into_iter().zip(handles) {
-            if let Some(mut gizmo) = world.get_mut::<Gizmo>(entity) {
-                gizmo.handle = handle;
+            if let Ok(mut laid) = world.get_entity_mut(entity) {
+                laid.insert(Transform::IDENTITY);
+                if let Some(mut gizmo) = laid.get_mut::<Gizmo>() {
+                    gizmo.handle = handle;
+                }
             }
         }
         self.lines[set] = Some((lines.revision, entities));

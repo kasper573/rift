@@ -166,6 +166,7 @@ fn snapshot(world: &mut World, ctx: &ui::egui::Context) -> EditorSnapshot {
         stage: shown.stage.map(|stage| EditorStage {
             viewport: gui::window_rect(stage.rect),
             view_proj: stage.view_proj,
+            origin: stage.camera.origin().at(),
             target: stage.camera.target,
             yaw: stage.camera.yaw,
             pitch: stage.camera.pitch,

@@ -61,6 +61,13 @@ impl<T: Value> Default for GroundGrid<T> {
 pub struct TileVersion(u64);
 
 /// Tiles of a ground kept in memory for as long as it lives, however much else the process reads.
+/// A tile of a ground that couldn't be read into memory, and why.
+#[derive(Debug)]
+pub struct UnreadTile {
+    pub key: TileKey,
+    pub problem: Box<ContentProblem>,
+}
+
 pub struct TileHold<T: Value> {
     cache: Arc<Cache<T>>,
     keys: Vec<TileKey>,
@@ -334,17 +341,17 @@ impl<T: Value> GroundGrid<T> {
 
     /// Keeps the tiles at `keys` in memory for as long as the hold lives, reading those that
     /// aren't: what a holder reading them exactly holds them by.
-    pub fn hold(
-        &self,
-        keys: impl IntoIterator<Item = TileKey>,
-    ) -> Result<TileHold<T>, (TileKey, ContentProblem)> {
+    pub fn hold(&self, keys: impl IntoIterator<Item = TileKey>) -> Result<TileHold<T>, UnreadTile> {
         let mut hold = TileHold {
             cache: self.cache.clone(),
             keys: Vec::new(),
         };
         for key in keys {
             loop {
-                self.resolve(key).map_err(|problem| (key, problem))?;
+                self.resolve(key).map_err(|problem| UnreadTile {
+                    key,
+                    problem: Box::new(problem),
+                })?;
                 if self.cache.hold(key) {
                     break;
                 }

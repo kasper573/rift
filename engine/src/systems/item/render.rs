@@ -16,7 +16,7 @@ use crate::core::content::media::GltfInfos;
 use crate::core::math::Pos;
 use crate::core::render::transition::WorldViewSystems;
 use crate::core::render::world::decal::{DecalLook, GroundDecal};
-use crate::core::render::{ground_height, world_point};
+use crate::core::render::{RenderOrigin, ground_height};
 use crate::core::time;
 use crate::core::units::{MeterPos, Meters, Seconds};
 use crate::core::vfx::render::SiteExtent;
@@ -51,6 +51,7 @@ pub struct ItemRenderPlugin;
 
 impl Plugin for ItemRenderPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<crate::core::render::RenderOrigin>();
         app.add_observer(dress_drop)
             .add_observer(leave_its_look)
             .add_systems(
@@ -239,6 +240,7 @@ fn start_drops(
 }
 
 fn place_drops(world: &mut World) {
+    let origin = *world.resource::<RenderOrigin>();
     let spin = world.resource::<Time>().elapsed_secs() * SPIN;
     let drops: Vec<(Entity, Pos<Meters>)> = world
         .query_filtered::<(Entity, &Position), (With<DroppedItem>, Without<DropAnim>)>()
@@ -248,13 +250,14 @@ fn place_drops(world: &mut World) {
     for (entity, at) in drops {
         let ground = ground_height(world, at);
         if let Some(mut transform) = world.get_mut::<Transform>(entity) {
-            transform.translation = world_point(at, ground);
+            transform.translation = origin.world_point(at, ground);
             transform.rotation = Quat::from_rotation_y(spin);
         }
     }
 }
 
 fn animate_drops(world: &mut World) {
+    let origin = *world.resource::<RenderOrigin>();
     let dt = Seconds(world.resource::<Time>().delta_secs());
     let flying: Vec<Entity> = world
         .query_filtered::<Entity, With<DropAnim>>()
@@ -275,7 +278,7 @@ fn animate_drops(world: &mut World) {
         let hop = DROP_HOP.0 * f64::from((std::f32::consts::PI * t).sin());
         let ground = ground_height(world, at);
         if let Some(mut transform) = world.get_mut::<Transform>(entity) {
-            transform.translation = world_point(at, ground + Meters(hop));
+            transform.translation = origin.world_point(at, ground + Meters(hop));
         }
         if landed {
             for id in sounds.into_iter().flatten() {

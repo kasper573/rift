@@ -100,7 +100,7 @@ impl<T: Level> GroundGrid<T> {
         let length = to - from;
         first_root(bending, falling, above)
             .filter(|&root| root <= length)
-            .map(|root| from + root as f64)
+            .map(|root| from + root)
     }
 }
 

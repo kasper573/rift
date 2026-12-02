@@ -27,7 +27,7 @@ mod values;
 
 pub use cache::RESIDENT_BUDGET;
 pub use fall::{WaterFalls, fall_margin};
-pub use grid::{GroundGrid, GroundReader, TileHold, TileVersion};
+pub use grid::{GroundGrid, GroundReader, TileHold, TileVersion, UnreadTile};
 pub use shore::shore_distances;
 pub use values::{GroundHeight, Level, Value as GroundValue, WaterLevel};
 

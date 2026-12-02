@@ -10,7 +10,7 @@ use super::{Area, Obstacle};
 use crate::core::audio::playback::SfxId;
 use crate::core::content::Content;
 use crate::core::geometry::corners;
-use crate::core::ground::{GroundHeight, TILE_SIDE, TileAt, TileHold, WaterLevel};
+use crate::core::ground::{GroundHeight, TILE_SIDE, TileAt, TileHold, UnreadTile, WaterLevel};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::par;
 use crate::core::units::{CellPos, GridSize, GroundCell, MeterSize, Meters};
@@ -127,13 +127,7 @@ struct GroundPins {
 impl GroundPins {
     fn of(area: &Area, at: TileAt) -> Option<GroundPins> {
         let pinned = (|| {
-            Ok::<
-                _,
-                (
-                    crate::core::ground::TileKey,
-                    crate::core::content::ContentProblem,
-                ),
-            >(GroundPins {
+            Ok::<_, UnreadTile>(GroundPins {
                 _heights: area.heights.hold([at.key()])?,
                 _paint: area.paint.hold([at.key()])?,
                 _water: area.water.hold([at.key()])?,
@@ -142,7 +136,7 @@ impl GroundPins {
         })();
         match pinned {
             Ok(pins) => Some(pins),
-            Err((key, problem)) => {
+            Err(UnreadTile { key, problem }) => {
                 bevy::log::warn!("ground tile {} doesn't load: {problem}", key.name());
                 None
             }
