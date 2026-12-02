@@ -2,7 +2,7 @@
 //! own bindings at the places and tabs the game lends them.
 
 use engine::core::content::Content;
-use engine::core::units::{Degrees, Seconds};
+use engine::core::units::{Degrees, Meters, Seconds};
 use engine::systems::GameSettings;
 use engine::systems::area::Place;
 use engine::systems::input::map::InputAction;
@@ -63,15 +63,85 @@ pub fn catalogue(slots: &ScenarioSlots, content: &Content, smoke: bool) -> Vec<S
             "horizon",
             Class::Busy,
             at(home),
-            vec![
-                Step::Camera(CameraOp::Home),
-                Step::Camera(CameraOp::Tilt(Degrees(-90.0))),
-                Step::Wait(Cond::Stood),
-            ],
+            horizon(),
             Scenario::LEAST,
             vec![Step::Wait(Cond::Seconds(Scenario::LEAST))],
         ),
+        scenario(
+            "horizon-orbit",
+            Class::Busy,
+            at(home),
+            horizon(),
+            Scenario::LEAST,
+            orbit(),
+        ),
+        scenario(
+            "zoom",
+            Class::Typical,
+            at(home),
+            settled(),
+            Scenario::LEAST,
+            vec![
+                Step::Camera(CameraOp::Zoom(ZOOM_STEPS)),
+                Step::Wait(Cond::Stood),
+                Step::Camera(CameraOp::Zoom(-ZOOM_STEPS)),
+                Step::Wait(Cond::Stood),
+            ],
+        ),
     ];
+    if let Some(lookout) = slots.lookout {
+        scenarios.push(scenario(
+            "lookout",
+            Class::Busy,
+            at(lookout),
+            horizon(),
+            Scenario::LEAST,
+            orbit(),
+        ));
+    }
+    if !slots.journey.is_empty() {
+        let mut script = Vec::new();
+        for &place in &slots.journey {
+            script.push(Step::Stage(Staging::Place { place }));
+            script.push(Step::Wait(Cond::Arrived(place)));
+            script.push(Step::Wait(Cond::Stood));
+        }
+        scenarios.push(scenario(
+            "journey",
+            Class::Busy,
+            at(home),
+            settled(),
+            Scenario::LEAST,
+            script,
+        ));
+    }
+    let rides = [
+        ("ride", slots.ride, &RIDES, settled()),
+        ("fly", slots.fly, &FLIGHTS, horizon()),
+    ];
+    for (name, mount, distances, setup) in rides {
+        let (Some(mount), Some(to)) = (mount, places::walkable_toward(content, home, distances))
+        else {
+            continue;
+        };
+        let mut script = vec![Step::Stage(Staging::Mount { mount })];
+        for leg in places::legs(content, home, to) {
+            script.push(Step::Stage(Staging::Walk { to: leg }));
+            script.push(Step::Wait(Cond::AtRest));
+        }
+        script.push(Step::Stage(Staging::Dismount));
+        script.push(Step::Stage(Staging::Place { place: home }));
+        script.push(Step::Wait(Cond::Arrived(home)));
+        script.push(Step::Wait(Cond::Stood));
+        scenarios.push(scenario(
+            name,
+            Class::Busy,
+            at(home),
+            setup,
+            Scenario::LEAST,
+            script,
+        ));
+    }
     if let Some(to) = slots.walk_to {
         let mut script = Vec::new();
         for leg in places::legs(content, home, to) {
@@ -143,6 +213,20 @@ pub fn catalogue(slots: &ScenarioSlots, content: &Content, smoke: bool) -> Vec<S
         script.push(Step::Wait(Cond::Settled));
         script.push(Step::LeaveAll);
         scenarios.push(scenario(
+            "map",
+            Class::Typical,
+            at(home),
+            settled(),
+            Scenario::LEAST,
+            vec![
+                Step::Key(InputAction::OpenMap),
+                Step::Wait(Cond::Settled),
+                Step::Wait(Cond::MapsShown),
+                Step::BrowseMap,
+                Step::LeaveAll,
+            ],
+        ));
+        scenarios.push(scenario(
             "ui-storm",
             Class::Typical,
             at(home),
@@ -205,6 +289,15 @@ fn scenario(
     }
 }
 
+/// The camera home, tilted up as far as it goes to look out over the land.
+fn horizon() -> Vec<Step> {
+    vec![
+        Step::Camera(CameraOp::Home),
+        Step::Camera(CameraOp::Tilt(Degrees(-90.0))),
+        Step::Wait(Cond::Stood),
+    ]
+}
+
 fn orbit() -> Vec<Step> {
     vec![Step::Camera(CameraOp::Turn(Degrees(360.0)))]
 }
@@ -216,4 +309,9 @@ const SMOKE: Seconds = Seconds(3.0);
 const FIGHTS: u32 = 2;
 const FIGHT: Seconds = Seconds(3.0);
 const PLAYERS: u32 = 50;
+/// Steps of the wheel that take the camera from as near as it comes to as far as it draws back.
+const ZOOM_STEPS: i32 = 4;
+/// How far a ride over the land and a flight go: as far as the first that has ground there.
+const RIDES: [Meters; 3] = [Meters(400.0), Meters(300.0), Meters(200.0)];
+const FLIGHTS: [Meters; 3] = [Meters(500.0), Meters(350.0), Meters(200.0)];
 const TYPED: &str = "hello";

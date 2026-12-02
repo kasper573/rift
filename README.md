@@ -164,7 +164,7 @@ rift bench                  # the server's ticks, on a large game generated in c
 rift bench <game>           # the whole bench on a game
 ```
 
-Without a game, `rift bench` measures only the server. On a game it runs four parts in order, or only
+Without a game, `rift bench` measures only the server. On a game it runs five parts in order, or only
 those `--only` names:
 
 | Part | What it measures | Needs |
@@ -172,9 +172,11 @@ those `--only` names:
 | `server` | How long the server takes to tick copies of the game's spawn area, each full of players playing. | |
 | `client` | The game client's frame rate through a catalogue of scenarios. | Linux |
 | `editor` | The editor's frame rate through scenarios of its own. | Linux |
-| `memory` | Whether the server and the client hold their memory level as a player plays. | Linux |
+| `load` | How long the game takes to be ready: loaded, a server booted, `rift check` run twice and `rift ask`'s first answer. | |
+| `memory` | Whether the server and the client hold their memory level as a player plays and travels. | Linux |
 
-The server part runs inside `rift` itself. The other three start `game-server`, `game-client` and
+The server and load parts run inside `rift` itself, the load part timing the binaries it starts. The
+client, editor and memory parts start `game-server`, `game-client` and
 `editor` from the binaries folder, and play them on a desktop of the bench's own: a headless `weston`
 screen drawn on through `Xwayland`, the window seated there by `xdotool`, and a silent sink on a
 PulseAudio-compatible sound server (`pactl`). The frame rate is then the program's alone, and
@@ -219,18 +221,39 @@ would, through the program's own bindings, confirming each input through the pro
 | `still` | A still view of the game's home place. |
 | `orbit` | The camera turned a full circle there. |
 | `horizon` | The camera tilted there to look out over the land, as far as it lies. |
+| `horizon-orbit` | The camera, looking out over the land there, turned a full circle. |
+| `zoom` | The camera zoomed in as near as it comes and back out as far as it goes. |
+| `lookout` | The camera turned a full circle looking out from the game's lookout, the high place the view takes in the most land from. |
+| `journey` | The player put at each place of a journey across the home area in turn, each arrival timed until its scenery stands. |
+| `ride` | A ride over the land on the game's riding mount, from home some hundreds of metres off, and back. |
+| `fly` | A flight on the game's flying mount, looking out over the land, from home some hundreds of metres off, and back. |
 | `walk` | A walk from home across open ground, and back. |
 | `crossings` | A warp out of the home area crossed, and back. |
 | `combat` | Fights staged at the game's crowd place. |
+| `map` | The map opened, zoomed out as far as it goes and dragged about, then zoomed in as far as it goes and dragged about. |
 | `ui-storm` | Every tab of the menu opened and swept, then the interface dragged, scrolled and typed into. |
 | `players` | Fifty other players walking about the game's spawn, in view. |
 | `editor-open` | The editor's opening, until the area the game starts in stands in view. |
 | `editor-camera` | The stage of that area turned, panned, and flicked in and out. |
+| `editor-fly` | The stage drawn in close and dragged along the ground, drag after drag, and back. |
+| `editor-jump` | The stage drawn back, dragged far off and drawn in close there, to three other parts of the area. |
 | `editor-brush` | Its terrain sculpted. |
+| `editor-brush-wide` | Its terrain sculpted with the brush at its largest, from farther back. |
+| `editor-place` | Props put down with a click each. |
+| `editor-move` | What the stage holds near its middle dragged about. |
+| `editor-scatter` | Scatters laid by dragging regions out. |
+| `editor-clipboard` | What the stage holds picked, copied, pasted beside it and deleted. |
+| `editor-undo` | Strokes of the brush undone, then done again. |
+| `editor-scene` | The scene's tree scrolled through, its folders opened and rows in them framed on the stage. |
+| `editor-paint` | Its ground painted with its first terrain. |
+| `editor-water` | Water laid with its first water. |
+| `editor-switch` | The game's widest other area opened from the files' filter, and the first area's tab clicked again. |
 | `editor-overview` | The stage of the home area turned and panned, drawn back as far as it goes. |
 
 A scenario the game has nothing to play with is left out: `walk` without open ground to walk to,
-`crossings` without a warp out of the home area, `combat` without a crowd place.
+`crossings` without a warp out of the home area, `combat` without a crowd place, `lookout` and
+`journey` without walkable ground, `ride` and `fly` without such a mount, `editor-paint` and
+`editor-water` without a terrain or a water, `editor-switch` without another area.
 
 These flags choose what runs:
 
@@ -259,6 +282,10 @@ optional:
 | `walk_to` | The ground the `walk` ends at. | Open ground some way from home, found in the content. |
 | `tabs` | The input actions that open the tabs of the menu `ui-storm` opens, in turn. | Every tab of the menu, the Character tab last. |
 | `character` | The test character the scenarios play. | The game's first, or a fresh one where it has none. |
+| `lookout` | A high place the view takes in the most land from. | The highest walkable ground of home's area. |
+| `journey` | Places far apart, each new to the player, the journey visits in turn. | Walkable ground nearest each point of a four by four lattice over home's area. |
+| `ride` | The mount `ride` rides. | The game's first mount that rides the ground. |
+| `fly` | The mount `fly` flies. | The game's first mount that flies. |
 
 #### What a scenario must meet
 
@@ -276,10 +303,12 @@ back, every scenario would measure the desktop rather than the engine, and the h
 machine whose load average is over half its cores is warned about, as its frames measure that load
 too.
 
-The memory part has a rule of its own. It crosses a player back and forth between the spawn area and
+The memory part has rules of its own. It crosses a player back and forth between the spawn area and
 the area its first warp leads to, then stands them still: once the first crossings have filled the
-caches, the server and the client must hold the memory level those reached. A game with no warp out
-of its spawn area is not measured.
+caches, the server and the client must hold the memory level those reached. Then it puts the player
+through the journey, every place new to them: whatever the caches take, the memory must level off
+over the journey's second half rather than grow with every place visited, however far it leads. A
+game with no warp out of its spawn area skips the crossings.
 
 #### The report
 
@@ -289,8 +318,9 @@ it.
 
 `--compare <report>` holds the run against an earlier run's report, and fails when a scenario that
 passed now fails, a mean frame rate fell by more than a tenth, a p99 frame time rose by more than
-a fifth, or, measured at the same load, the server's mean tick rose by more than a tenth or its p99
-by more than a fifth:
+a fifth, a scenario's slowest arrival took a fifth and 30 frames longer to stand, a load took a fifth
+and a quarter of a second longer, or, measured at the same load, the server's mean tick rose by more
+than a tenth or its p99 by more than a fifth:
 
 ```sh
 rift bench <game> --report before.json    # before a change
@@ -504,8 +534,8 @@ The runtimes know no infrastructure, only protocols:
   someone or something in the world is the server's, so it means the same to every client.
 - **Test routes.** A game server with `TEST_CHARACTERS` set hands the game's test characters out
   over HTTP, to whoever drives it: `/test/character` makes the asking account's next sign-in play
-  one, and `/test/stage` has the character that account plays walk, fight or move, and sets the day
-  and the weather.
+  one, and `/test/stage` has the character that account plays walk, fight, move, mount or dismount, and
+  sets the day and the weather.
   `rift schema server` prints their schema.
 
 ## Development

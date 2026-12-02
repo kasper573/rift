@@ -27,7 +27,19 @@ pub struct BenchReport {
     /// What the client and the editor drew on, where either ran.
     pub screen: Option<Screen>,
     pub scenarios: Vec<ScenarioResult>,
+    /// How long the game took to be ready where it is loaded, where the load part ran.
+    #[serde(default)]
+    pub loads: Vec<LoadTiming>,
     pub overall: Verdict,
+}
+
+/// How long one load of the game took until whoever waits on it could go on, and what the
+/// process held then where it is a process that stays.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct LoadTiming {
+    pub name: String,
+    pub seconds: f64,
+    pub memory: Option<engine::core::units::Bytes>,
 }
 
 impl BenchReport {
@@ -41,6 +53,7 @@ impl BenchReport {
             server: None,
             screen: None,
             scenarios: Vec::new(),
+            loads: Vec::new(),
             overall: Verdict::Passed,
         }
     }
@@ -72,6 +85,27 @@ impl BenchReport {
         if let (Some(was), Some(now)) = (&before.server, &self.server) {
             compare_servers(was, now, &mut rows, &mut worse);
         }
+        for now in &self.loads {
+            let Some(was) = before.loads.iter().find(|was| was.name == now.name) else {
+                rows.push(format!("{:<40} new", now.name));
+                continue;
+            };
+            let rise = change(was.seconds, now.seconds);
+            rows.push(format!(
+                "{:<40} {:<8} {:>7.2} → {:>7.2} s ({:+.0}%)",
+                now.name,
+                "load",
+                was.seconds,
+                now.seconds,
+                rise * 100.0
+            ));
+            if rise > LOAD_TOLERANCE && now.seconds - was.seconds > LOAD_SLACK {
+                worse.push(format!(
+                    "{}: loading rose from {:.2} to {:.2} s",
+                    now.name, was.seconds, now.seconds
+                ));
+            }
+        }
         for now in &self.scenarios {
             let was = before
                 .scenarios
@@ -85,6 +119,9 @@ impl BenchReport {
             if was.verdict == Verdict::Passed && now.verdict != Verdict::Passed {
                 worse.push(format!("{key}: passed before, now {:?}", now.verdict));
             }
+            let slowest =
+                |result: &ScenarioResult| result.time_to_stand_frames.iter().copied().max();
+            let stood = (slowest(was), slowest(now));
             match (&was.stats, &now.stats) {
                 (Some(was), Some(now_stats)) => {
                     let mean = change(was.mean.0, now_stats.mean.0);
@@ -112,6 +149,14 @@ impl BenchReport {
                             was.p99.0, now_stats.p99.0
                         ));
                     }
+                    if let (Some(was_stood), Some(now_stood)) = stood
+                        && change(f64::from(was_stood), f64::from(now_stood)) > P99_TOLERANCE
+                        && now_stood > was_stood + STAND_SLACK
+                    {
+                        worse.push(format!(
+                            "{key}: the slowest arrival took {now_stood} frames to stand, before {was_stood}"
+                        ));
+                    }
                 }
                 _ => rows.push(format!(
                     "{:<40} {:<8} {:?} → {:?}",
@@ -130,6 +175,11 @@ impl BenchReport {
 /// comparison.
 const MEAN_TOLERANCE: f64 = 0.10;
 const P99_TOLERANCE: f64 = 0.20;
+/// How much longer a load may take than before, as a share and at the least in seconds, and how
+/// many more frames an arrival may take to stand, without failing the comparison.
+const LOAD_TOLERANCE: f64 = 0.20;
+const LOAD_SLACK: f64 = 0.25;
+const STAND_SLACK: u32 = 30;
 
 /// The server's ticks now beside before, and whether they got worse: a mean tick longer by more
 /// than a tenth, or a p99 by more than a fifth. A run at another load is told, not compared.

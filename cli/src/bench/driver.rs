@@ -11,12 +11,12 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use engine::core::content::{Content, ContentId};
-use engine::core::math::{Pos, Size};
+use engine::core::math::{Offset, Pos, Size};
 use engine::core::render::transition::ScreenTransitionPhase;
 use engine::core::units::{Degrees, MeterPos, Meters, Radians, WindowPx};
 use engine::systems::area::{self, Place};
 use engine::systems::input::camera::DRAG_TURN;
-use engine::systems::input::map::{InputAction, InputBinding, InputMap, KeyModifiers};
+use engine::systems::input::map::{InputAction, InputBinding, InputMap, KeyModifiers, WheelTurn};
 use engine::systems::input::scope::InputScope;
 use engine::systems::player::snapshot::CharacterSnapshot;
 use engine::systems::probe::{
@@ -352,6 +352,7 @@ impl Driver {
                 }
                 _ => self.stage(staging)?,
             },
+            Step::BrowseMap => self.browse_map()?,
             Step::CrossWarp => {
                 let snapshot = self.snapshot()?;
                 let me = snapshot
@@ -525,6 +526,12 @@ impl Driver {
                 }
                 Ok(())
             }
+            Cond::MapsShown => {
+                hands::wait_for(self, "the maps' pictures", LONG, |snapshot| {
+                    (snapshot.map_tiles.shown >= snapshot.map_tiles.wanted).then_some(())
+                })?;
+                Ok(())
+            }
             Cond::Settled => {
                 let mut last: Vec<ProbeUiElement> = Vec::new();
                 hands::wait_for(self, "the interface to settle", BUDGET, move |snapshot| {
@@ -683,6 +690,25 @@ impl Driver {
                     (to.x, to.y)
                 )))
             }
+            CameraOp::Zoom(steps) => {
+                let action = if steps > 0 {
+                    InputAction::ZoomIn
+                } else {
+                    InputAction::ZoomOut
+                };
+                let (lines, held) = self.wheel_binding(action)?;
+                let here = self.open_ground()?;
+                hands::move_pointer(self, here)?;
+                for _ in 0..steps.unsigned_abs() {
+                    let before = self.camera_settled()?.zoom;
+                    hands::hold(self, &held, |driver| hands::wheel(driver, lines).map(drop))?;
+                    let after = self.zoom_settled()?;
+                    if after == before {
+                        break;
+                    }
+                }
+                Ok(())
+            }
             CameraOp::Home => {
                 self.act(InputAction::CameraHome)?;
                 hands::wait_for(self, "the camera home", BUDGET, |snapshot| {
@@ -803,6 +829,69 @@ impl Driver {
             last = Some(now);
             settled.then_some(*view)
         })
+    }
+
+    /// The camera's zoom once it has stopped stepping: unchanged over a few snapshots.
+    fn zoom_settled(&mut self) -> Result<u8, Failure> {
+        let mut last: Option<u8> = None;
+        let mut still = 0;
+        hands::wait_for(self, "the zoom to settle", BUDGET, move |snapshot| {
+            let zoom = snapshot.view.as_ref()?.zoom;
+            still = if last == Some(zoom) { still + 1 } else { 0 };
+            last = Some(zoom);
+            (still >= ZOOM_STILL).then_some(zoom)
+        })
+    }
+
+    /// Zooms the open map out as far as it goes and drags it about, then in as far as it goes
+    /// and drags it about, waiting for its pictures after each, with the pointer over the middle
+    /// of the widest window open: the menu the map shows in.
+    fn browse_map(&mut self) -> Result<(), Failure> {
+        let snapshot = self.snapshot()?;
+        let middle = snapshot
+            .covered
+            .iter()
+            .max_by(|a, b| a.area().total_cmp(&b.area()))
+            .map(|rect| rect.center())
+            .ok_or_else(|| Failure::Harness("no window shows the map".to_owned()))?;
+        hands::move_pointer(self, middle)?;
+        for action in [InputAction::ZoomOut, InputAction::ZoomIn] {
+            let (lines, held) = self.wheel_binding(action)?;
+            for _ in 0..MAP_STEPS {
+                hands::hold(self, &held, |driver| hands::wheel(driver, lines).map(drop))?;
+                hands::frames(self, MAP_STEP_FRAMES)?;
+            }
+            self.wait(&Cond::MapsShown)?;
+            for drag in MAP_DRAGS {
+                hands::drag(
+                    self,
+                    Button::Left,
+                    &KeyModifiers::NONE,
+                    middle,
+                    middle + drag,
+                )?;
+                self.wait(&Cond::MapsShown)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The lines of the wheel, up when positive, and the modifiers the action is bound to.
+    fn wheel_binding(&self, action: InputAction) -> Result<(i32, KeyModifiers), Failure> {
+        self.inputs
+            .bindings(action)
+            .iter()
+            .find_map(|binding| match binding {
+                InputBinding::Wheel(gesture) => Some((
+                    match gesture.turn {
+                        WheelTurn::Up => 1,
+                        WheelTurn::Down => -1,
+                    },
+                    gesture.modifiers,
+                )),
+                _ => None,
+            })
+            .ok_or_else(|| Failure::Harness(format!("no wheel turn is bound to {action:?}")))
     }
 
     /// Where the ground nearest the player shows uncovered in the window: under the player, or
@@ -958,6 +1047,18 @@ impl Measuring {
 }
 
 const LONG: Duration = Duration::from_secs(180);
+/// Snapshots the zoom must hold still over to have stopped stepping.
+const ZOOM_STILL: u32 = 4;
+/// Steps of the wheel that take the map from one end of its zoom to the other, the frames let
+/// pass between them, and the drags it is moved about by at each end.
+const MAP_STEPS: u32 = 12;
+const MAP_STEP_FRAMES: u32 = 4;
+const MAP_DRAGS: [Offset<WindowPx>; 4] = [
+    Offset::new(240.0, 0.0),
+    Offset::new(0.0, 180.0),
+    Offset::new(-240.0, 0.0),
+    Offset::new(0.0, -180.0),
+];
 /// How often the probe's ring of frames is read while measuring: well within what it holds at
 /// any frame rate.
 const READ_EVERY: Duration = Duration::from_secs(2);

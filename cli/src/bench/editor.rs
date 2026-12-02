@@ -21,8 +21,8 @@ use engine::systems::GameSettings;
 use engine::systems::input::map::KeyModifiers;
 use engine::systems::launch::ProbeDriver;
 use engine::systems::probe::{
-    EditorFrameQuestion, EditorScenery, EditorSnapshot, EditorStage, ProbeFrames, ProbeInput,
-    ProbeInputSeen,
+    EditorFrameQuestion, EditorScenery, EditorSnapshot, EditorStage, EditorTrees, ProbeFrames,
+    ProbeInput, ProbeInputSeen, ProbeUiElement,
 };
 use serde::de::DeserializeOwned;
 use tempfile::TempDir;
@@ -57,7 +57,7 @@ pub fn run(
             .as_deref()
             .is_none_or(|only| super::named_by(only, name))
     };
-    let scenarios: Vec<EditorScenario> = super::scenarios::editor::catalogue()
+    let scenarios: Vec<EditorScenario> = super::scenarios::editor::catalogue(content)
         .into_iter()
         .filter(|scenario| wanted(scenario.name))
         .collect();
@@ -274,12 +274,14 @@ impl EditorDriver {
         Ok((measuring.window, stood))
     }
 
-    /// Sets `scenario` up and plays its script, measuring the script's frames, then leaves the
-    /// editor as the scenario found it: its teardown played, whatever was left open dismissed and
-    /// every edit it made undone.
+    /// Sets `scenario` up once the editor is idle and plays its script, measuring the script's
+    /// frames, then leaves the editor as the scenario found it: its teardown played, whatever was
+    /// left open dismissed, every edit it made undone and what it left selected let go.
     pub fn measure(&mut self, scenario: &EditorScenario) -> Result<Window, Failure> {
         self.note(&format!("=== {}", scenario.name));
-        let before = self.snapshot()?;
+        let before = hands::wait_for(self, "the editor to be idle", LONG, |snapshot| {
+            (!snapshot.checking && !snapshot.busy).then(|| snapshot.clone())
+        })?;
         let played = (scenario.setup)(self).and_then(|()| {
             let start = self.snapshot()?.frame;
             self.measuring = Some(Measuring::since(start));
@@ -332,6 +334,41 @@ impl EditorDriver {
         self.cursor = snapshot.input.cursor;
         self.frame = snapshot.frame;
         Ok(snapshot)
+    }
+
+    /// The trees the editor draws, with the rows each shows.
+    pub fn trees(&mut self) -> Result<EditorTrees, Failure> {
+        self.read_frames(false)?;
+        self.ask(&EditorFrameQuestion::TreeRows)
+    }
+
+    /// The snapshot once the interface has stopped changing over a couple of snapshots.
+    pub fn settled(&mut self) -> Result<EditorSnapshot, Failure> {
+        let mut last: Option<Vec<ProbeUiElement>> = None;
+        hands::wait_for(self, "the interface to settle", BUDGET, move |snapshot| {
+            let same = last.as_ref() == Some(&snapshot.ui);
+            last = Some(snapshot.ui.clone());
+            (same && !snapshot.busy).then(|| snapshot.clone())
+        })
+    }
+
+    /// The snapshot once every view's scenery stands whole.
+    pub fn stood(&mut self) -> Result<EditorSnapshot, Failure> {
+        hands::wait_for(self, "the scenery to stand", LONG, |snapshot| {
+            (snapshot.scenery == EditorScenery::Stood).then(|| snapshot.clone())
+        })
+    }
+
+    /// The snapshot once every view's scenery stands whole after the view was taken somewhere new
+    /// at frame `since`: the frames until then take in what still stands, timed rather than
+    /// faulted, as on an arrival.
+    pub fn arrived(&mut self, since: u32) -> Result<EditorSnapshot, Failure> {
+        let stood = self.stood()?;
+        self.read_frames(true)?;
+        if let Some(measuring) = self.measuring.as_mut() {
+            measuring.window.arrived(since, stood.frame);
+        }
+        Ok(stood)
     }
 
     /// The stage in view.
@@ -447,6 +484,18 @@ impl EditorDriver {
         }
         while self.snapshot()?.undoable > before.undoable {
             self.undo()?;
+        }
+        let mut selected = self.snapshot()?.selected;
+        for _ in 0..DISMISS_TRIES {
+            let middle = self.stage()?.viewport.center();
+            hands::move_pointer(self, middle)?;
+            hands::key(self, "Escape")?;
+            hands::frames(self, EDIT_SETTLE)?;
+            let now = self.snapshot()?.selected;
+            if now == selected {
+                break;
+            }
+            selected = now;
         }
         Ok(())
     }

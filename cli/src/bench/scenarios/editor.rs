@@ -1,13 +1,21 @@
 //! The editor's scenarios, played as a designer works an area: on the area the game starts in, the
-//! stage turned, panned and zoomed and the terrain sculpted; and on the area of the game's home
-//! place, which may be far larger, the stage drawn back over all it takes in. Every target comes
-//! from what the editor's probe reports, so a scenario names nothing of any game.
+//! stage turned, panned, zoomed and flown across, its ground sculpted, painted and flooded with
+//! brushes small and wide, props placed, moved, scattered, copied and pasted, edits undone and done
+//! again, the scene's tree browsed and what it holds framed, and another area opened and left; and
+//! on the area of the game's home place, which may be far larger, the stage drawn back over all it
+//! takes in. Every target comes from what the editor's probe reports, and what a scenario picks
+//! from the game (a terrain, a water, another area) from the game's own content, so a scenario
+//! names nothing of any game.
 
+use engine::core::content::Content;
 use engine::core::math::{Offset, Pos};
 use engine::core::units::WindowPx;
+use engine::systems::GameSettings;
+use engine::systems::area::AreaDef;
 use engine::systems::input::map::KeyModifiers;
+use engine::systems::probe::{EditorSnapshot, ProbeUiElement};
 
-use crate::bench::editor::EditorDriver;
+use crate::bench::editor::{CTRL, EditorDriver};
 use crate::bench::frames::Class;
 use crate::bench::hands::{self, BUDGET, Failure};
 use crate::bench::scenario::Button;
@@ -16,35 +24,148 @@ use crate::bench::scenario::Button;
 /// editor the bench starts.
 pub const OPENING: &str = "editor-open";
 
+type Play = Box<dyn Fn(&mut EditorDriver) -> Result<(), Failure>>;
+
 pub struct EditorScenario {
     pub name: &'static str,
     pub class: Class,
     /// Played before the frames count, to bring the scene about.
-    pub setup: fn(&mut EditorDriver) -> Result<(), Failure>,
+    pub setup: Play,
     /// Played over and over until the scenario's least time has passed, then through to its end.
-    pub script: fn(&mut EditorDriver) -> Result<(), Failure>,
+    pub script: Play,
     /// Played after the frames counted, before the driver dismisses what is left open and undoes
     /// every edit the scenario made.
-    pub teardown: fn(&mut EditorDriver) -> Result<(), Failure>,
+    pub teardown: Play,
+}
+
+/// What the scenarios pick from the game: names a designer would type to find them.
+struct Picks {
+    terrain: Option<String>,
+    water: Option<String>,
+    other_area: Option<String>,
+}
+
+impl Picks {
+    /// The first terrain and the first water the area the game starts in lays, by the name its
+    /// file goes by, and the widest other area of the game, by its path.
+    fn of(content: &Content) -> Picks {
+        let start = content.built::<GameSettings>().initial_spawn.area;
+        let def = start.get(content);
+        let stem = |path: &str| {
+            let file = path.rsplit('/').next().unwrap_or(path);
+            file.split('.').next().unwrap_or(file).to_owned()
+        };
+        Picks {
+            terrain: def.terrains.first().map(|id| stem(id.path(content))),
+            water: def.waters.first().map(|id| stem(id.path(content))),
+            other_area: content
+                .table::<AreaDef>()
+                .iter()
+                .filter(|&(id, _)| id != start)
+                .max_by_key(|(_, area)| u64::from(area.size.width) * u64::from(area.size.height))
+                .map(|(id, _)| id.path(content).to_owned()),
+        }
+    }
 }
 
 /// The scenarios played on the area the game starts in, in the order they play.
-pub fn catalogue() -> Vec<EditorScenario> {
-    vec![
+pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
+    let picks = Picks::of(content);
+    let mut scenarios = vec![
         scenario("editor-camera", Class::Typical, stage_camera),
+        scenario("editor-fly", Class::Busy, fly_low),
+        scenario("editor-jump", Class::Busy, jump_about),
         EditorScenario {
-            setup: take_sculpt,
-            teardown: take_select,
-            ..scenario("editor-brush", Class::Busy, terrain_strokes)
+            setup: tool(SCULPT),
+            teardown: tool(SELECT),
+            ..scenario("editor-brush", Class::Busy, |driver| {
+                strokes(driver, STROKE)
+            })
         },
-    ]
+        EditorScenario {
+            setup: Box::new(|driver| {
+                take_tool(driver, SCULPT)?;
+                draw_back_by(driver, WIDE_LINES)?;
+                resize_brush(driver, BRUSH_STEPS)
+            }),
+            teardown: Box::new(|driver| {
+                resize_brush(driver, -BRUSH_STEPS)?;
+                draw_back_by(driver, -WIDE_LINES)?;
+                take_tool(driver, SELECT)
+            }),
+            ..scenario("editor-brush-wide", Class::Busy, |driver| {
+                strokes(driver, WIDE_STROKE)
+            })
+        },
+        EditorScenario {
+            setup: Box::new(|driver| {
+                take_tool(driver, PLACE)?;
+                pick_palette_prop(driver)
+            }),
+            teardown: tool(SELECT),
+            ..scenario("editor-place", Class::Busy, place_props)
+        },
+        EditorScenario {
+            setup: tool(SELECT),
+            ..scenario("editor-move", Class::Busy, move_marks)
+        },
+        EditorScenario {
+            setup: Box::new(|driver| {
+                take_tool(driver, SCATTER)?;
+                pick_palette_prop(driver)
+            }),
+            teardown: tool(SELECT),
+            ..scenario("editor-scatter", Class::Busy, scatter_regions)
+        },
+        EditorScenario {
+            setup: tool(SELECT),
+            ..scenario("editor-clipboard", Class::Busy, copy_paste)
+        },
+        EditorScenario {
+            setup: tool(SCULPT),
+            teardown: tool(SELECT),
+            ..scenario("editor-undo", Class::Busy, undo_redo)
+        },
+        scenario("editor-scene", Class::Typical, browse_scene),
+    ];
+    if let Some(terrain) = picks.terrain {
+        scenarios.push(EditorScenario {
+            setup: Box::new(move |driver| {
+                take_tool(driver, PAINT)?;
+                pick_in_inspector(driver, "terrain", &terrain)
+            }),
+            teardown: tool(SELECT),
+            ..scenario("editor-paint", Class::Busy, |driver| {
+                strokes(driver, STROKE)
+            })
+        });
+    }
+    if let Some(water) = picks.water {
+        scenarios.push(EditorScenario {
+            setup: Box::new(move |driver| {
+                take_tool(driver, WATER)?;
+                pick_in_inspector(driver, "water", &water)
+            }),
+            teardown: tool(SELECT),
+            ..scenario("editor-water", Class::Busy, |driver| {
+                strokes(driver, STROKE)
+            })
+        });
+    }
+    if let Some(area) = picks.other_area {
+        scenarios.push(EditorScenario {
+            script: Box::new(move |driver| switch_area(driver, &area)),
+            ..scenario("editor-switch", Class::Busy, |_| Ok(()))
+        });
+    }
+    scenarios
 }
 
 /// The scenarios played on the area the game's home place lies in, which may be far larger than
 /// the one the game starts in.
 pub fn overview_catalogue() -> Vec<EditorScenario> {
     vec![EditorScenario {
-        setup: draw_back,
+        setup: Box::new(|driver| draw_back(driver).map(drop)),
         ..scenario("editor-overview", Class::Typical, overview_camera)
     }]
 }
@@ -52,19 +173,19 @@ pub fn overview_catalogue() -> Vec<EditorScenario> {
 fn scenario(
     name: &'static str,
     class: Class,
-    script: fn(&mut EditorDriver) -> Result<(), Failure>,
+    script: impl Fn(&mut EditorDriver) -> Result<(), Failure> + 'static,
 ) -> EditorScenario {
     EditorScenario {
         name,
         class,
-        setup: nothing,
-        script,
-        teardown: nothing,
+        setup: Box::new(|_| Ok(())),
+        script: Box::new(script),
+        teardown: Box::new(|_| Ok(())),
     }
 }
 
-fn nothing(_: &mut EditorDriver) -> Result<(), Failure> {
-    Ok(())
+fn tool(key: &'static str) -> Play {
+    Box::new(move |driver| take_tool(driver, key))
 }
 
 /// The stage turned and panned there and back, flicked in, flicked back out as far as the
@@ -94,6 +215,43 @@ fn stage_camera(driver: &mut EditorDriver) -> Result<(), Failure> {
     Ok(())
 }
 
+/// The stage drawn in close over the ground and dragged along it the same way, drag after drag,
+/// as a designer flies low over an area looking for a spot, then all the way back.
+fn fly_low(driver: &mut EditorDriver) -> Result<(), Failure> {
+    let middle = driver.stage_at_rest()?.viewport.center();
+    hands::move_pointer(driver, middle)?;
+    let before = driver.stage_at_rest()?;
+    driver.leap(-FLICK)?;
+    draw_back_by(driver, LOW_LINES)?;
+    for direction in [1.0, -1.0] {
+        for _ in 0..FLY_DRAGS {
+            pan(driver, middle, FLY_DRAG * direction)?;
+        }
+    }
+    hands::move_pointer(driver, middle)?;
+    let after = driver.leap(FLICK)?;
+    if after.distance.0 < before.distance.0 {
+        driver.leap(FLICK)?;
+    }
+    Ok(())
+}
+
+/// The stage drawn back as far as it goes, dragged far off, and drawn in close there, once each
+/// way: a designer leaping to another part of the area and back.
+fn jump_about(driver: &mut EditorDriver) -> Result<(), Failure> {
+    let middle = driver.stage_at_rest()?.viewport.center();
+    for drag in JUMPS {
+        hands::move_pointer(driver, middle)?;
+        driver.leap(FLICK)?;
+        pan(driver, middle, drag)?;
+        hands::move_pointer(driver, middle)?;
+        driver.leap(-FLICK)?;
+    }
+    hands::move_pointer(driver, middle)?;
+    driver.leap(FLICK)?;
+    Ok(())
+}
+
 /// The stage drawn back as far as the camera draws back.
 fn draw_back(driver: &mut EditorDriver) -> Result<(), Failure> {
     let middle = driver.stage_at_rest()?.viewport.center();
@@ -106,6 +264,15 @@ fn draw_back(driver: &mut EditorDriver) -> Result<(), Failure> {
             stage.distance.0, stage.farthest.0
         )));
     }
+    driver.stood()?;
+    Ok(())
+}
+
+/// The stage drawn back `lines` of the wheel, in when negative, and stood there.
+fn draw_back_by(driver: &mut EditorDriver, lines: i32) -> Result<(), Failure> {
+    let middle = driver.stage_at_rest()?.viewport.center();
+    hands::move_pointer(driver, middle)?;
+    driver.leap(lines)?;
     Ok(())
 }
 
@@ -123,8 +290,9 @@ fn overview_camera(driver: &mut EditorDriver) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Strokes of the sculpting brush across the stage's middle.
-fn terrain_strokes(driver: &mut EditorDriver) -> Result<(), Failure> {
+/// Strokes of the tool in hand across the stage's middle, `reach` pixels each way, each of
+/// which must edit the area.
+fn strokes(driver: &mut EditorDriver, reach: f32) -> Result<(), Failure> {
     let middle = driver.stage()?.viewport.center();
     for dy in STROKE_ROWS {
         let before = driver.snapshot()?.undoable;
@@ -132,22 +300,338 @@ fn terrain_strokes(driver: &mut EditorDriver) -> Result<(), Failure> {
             driver,
             Button::Left,
             &KeyModifiers::default(),
-            middle + Offset::new(-STROKE, dy),
-            middle + Offset::new(STROKE, dy),
+            middle + Offset::new(-reach, dy),
+            middle + Offset::new(reach, dy),
         )?;
         if !driver.edited_since(before)? {
-            return Err(harness("a brush stroke left the terrain as it was"));
+            return Err(harness("a stroke left the area as it was"));
         }
     }
     Ok(())
 }
 
-fn take_sculpt(driver: &mut EditorDriver) -> Result<(), Failure> {
-    take_tool(driver, "s")
+/// Props of the palette's pick put down with a click each, in a ring round the stage's middle.
+fn place_props(driver: &mut EditorDriver) -> Result<(), Failure> {
+    let middle = driver.stage()?.viewport.center();
+    for spot in ring(middle, PLACE_RING, PLACES) {
+        let before = driver.snapshot()?.undoable;
+        hands::move_pointer(driver, spot)?;
+        hands::click(driver, Button::Left, 1)?;
+        if !driver.edited_since(before)? {
+            return Err(harness("a click of the place tool placed nothing"));
+        }
+    }
+    Ok(())
 }
 
-fn take_select(driver: &mut EditorDriver) -> Result<(), Failure> {
-    take_tool(driver, "v")
+/// Scatters of the palette's pick laid by dragging a region out, one after another.
+fn scatter_regions(driver: &mut EditorDriver) -> Result<(), Failure> {
+    let middle = driver.stage()?.viewport.center();
+    for corner in ring(middle, SCATTER_RING, SCATTERS) {
+        let before = driver.snapshot()?.undoable;
+        hands::drag(
+            driver,
+            Button::Left,
+            &KeyModifiers::default(),
+            corner,
+            corner + SCATTER_SPAN,
+        )?;
+        if !driver.edited_since(before)? {
+            return Err(harness("a drag of the scatter tool laid no scatter"));
+        }
+    }
+    Ok(())
+}
+
+/// What the stage holds nearest its middle dragged a little way about and back, one after
+/// another, each drag an edit.
+fn move_marks(driver: &mut EditorDriver) -> Result<(), Failure> {
+    let stage = driver.stage_at_rest()?;
+    let middle = stage.viewport.center();
+    let marks: Vec<Pos<WindowPx>> = stage
+        .marks
+        .iter()
+        .map(|mark| mark.at)
+        .filter(|&at| {
+            stage
+                .viewport
+                .inflate(-MOVE.x.abs(), -MOVE.y.abs())
+                .contains(at)
+        })
+        .take(MOVES)
+        .collect();
+    if marks.is_empty() {
+        return Err(harness("the stage shows nothing to move near its middle"));
+    }
+    for from in marks {
+        let before = driver.snapshot()?.undoable;
+        hands::drag(
+            driver,
+            Button::Left,
+            &KeyModifiers::default(),
+            from,
+            from + MOVE,
+        )?;
+        if !driver.edited_since(before)? {
+            return Err(harness("a drag of a mark moved nothing"));
+        }
+        hands::move_pointer(driver, middle)?;
+    }
+    Ok(())
+}
+
+/// What the stage holds near its middle picked a few at once, copied, pasted beside, and the
+/// pasted copies deleted again.
+fn copy_paste(driver: &mut EditorDriver) -> Result<(), Failure> {
+    let stage = driver.stage_at_rest()?;
+    let middle = stage.viewport.center();
+    let marks: Vec<Pos<WindowPx>> = stage
+        .marks
+        .iter()
+        .map(|mark| mark.at)
+        .take(COPIES)
+        .collect();
+    let Some((&first, rest)) = marks.split_first() else {
+        return Err(harness("the stage shows nothing to copy near its middle"));
+    };
+    hands::move_pointer(driver, first)?;
+    hands::click(driver, Button::Left, 1)?;
+    for &mark in rest {
+        hands::move_pointer(driver, mark)?;
+        hands::hold(driver, &CTRL, |driver| {
+            hands::click(driver, Button::Left, 1).map(drop)
+        })?;
+    }
+    let picked = driver.settled()?.selected.len();
+    if picked == 0 {
+        return Err(harness("clicking the stage's marks picked nothing"));
+    }
+    driver.shortcut(CTRL, "c")?;
+    let before = driver.snapshot()?.undoable;
+    driver.shortcut(CTRL, "v")?;
+    hands::move_pointer(driver, middle + PASTE_OFFSET)?;
+    driver.settled()?;
+    hands::click(driver, Button::Left, 1)?;
+    if !driver.edited_since(before)? {
+        return Err(harness("pasting placed nothing"));
+    }
+    let before = driver.snapshot()?.undoable;
+    hands::key(driver, "Delete")?;
+    if !driver.edited_since(before)? {
+        return Err(harness("Delete deleted nothing"));
+    }
+    hands::key(driver, "Escape")?;
+    Ok(())
+}
+
+/// Strokes of the brush, every one of them undone, then done again, then undone.
+fn undo_redo(driver: &mut EditorDriver) -> Result<(), Failure> {
+    let first = driver.snapshot()?.undoable;
+    strokes(driver, STROKE)?;
+    let made = driver.snapshot()?.undoable - first;
+    for _ in 0..made {
+        driver.undo()?;
+    }
+    for _ in 0..made {
+        let before = driver.snapshot()?.undoable;
+        driver.shortcut(CTRL_SHIFT, "z")?;
+        hands::wait_for(driver, "the edit to be done again", BUDGET, |snapshot| {
+            (snapshot.undoable > before).then_some(())
+        })?;
+    }
+    Ok(())
+}
+
+/// The scene's tree scrolled down and back, and rows far apart in it picked and framed on the
+/// stage, the camera carried to each.
+fn browse_scene(driver: &mut EditorDriver) -> Result<(), Failure> {
+    let trees = driver.trees()?;
+    let tree = trees
+        .trees
+        .iter()
+        .filter(|tree| tree.rows.iter().any(|row| !row.folder))
+        .max_by_key(|tree| tree.rows.len())
+        .ok_or_else(|| harness("the editor shows no tree with rows"))?
+        .clone();
+    hands::move_pointer(driver, tree.rect.center())?;
+    for lines in [-TREE_SCROLL, TREE_SCROLL] {
+        for _ in 0..TREE_SCROLLS {
+            hands::wheel(driver, lines)?;
+        }
+        driver.settled()?;
+    }
+    let folders: Vec<_> = driver
+        .trees()?
+        .trees
+        .into_iter()
+        .find(|shown| shown.name == tree.name)
+        .map(|shown| shown.rows)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|row| row.folder && !row.open && tree.rect.contains(row.rect.center()))
+        .take(FOLDERS)
+        .collect();
+    for folder in folders {
+        hands::move_pointer(driver, folder.rect.center())?;
+        hands::click(driver, Button::Left, 2)?;
+        driver.settled()?;
+        let rows: Vec<_> = driver
+            .trees()?
+            .trees
+            .into_iter()
+            .find(|shown| shown.name == tree.name)
+            .map(|shown| shown.rows)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|row| !row.folder && tree.rect.contains(row.rect.center()))
+            .take(FRAMED)
+            .collect();
+        for row in rows {
+            hands::move_pointer(driver, row.rect.center())?;
+            hands::click(driver, Button::Left, 1)?;
+            driver.settled()?;
+            let stage = driver.stage()?;
+            hands::move_pointer(driver, stage.viewport.center())?;
+            let since = hands::key(driver, "f")?.frame;
+            driver.stage_at_rest()?;
+            driver.arrived(since)?;
+        }
+        hands::move_pointer(driver, folder.rect.center())?;
+        hands::click(driver, Button::Left, 2)?;
+        driver.settled()?;
+    }
+    hands::key(driver, "Escape")?;
+    Ok(())
+}
+
+/// Another area found by its path in the files' filter and opened, stood in view, then the tab
+/// of the area the editor was on clicked and stood in view again: a designer going to another
+/// area and back.
+fn switch_area(driver: &mut EditorDriver, area: &str) -> Result<(), Failure> {
+    let first = driver
+        .snapshot()?
+        .tab
+        .ok_or_else(|| harness("the editor shows no tab"))?;
+    driver.shortcut(CTRL, "p")?;
+    driver.settled()?;
+    driver.shortcut(CTRL, "a")?;
+    hands::type_text(driver, area)?;
+    driver.settled()?;
+    let since = hands::key(driver, "Return")?.frame;
+    hands::wait_for(driver, "the other area's tab", BUDGET, |snapshot| {
+        (snapshot.tab.as_ref() != Some(&first) && snapshot.stage.is_some()).then_some(())
+    })?;
+    driver.arrived(since)?;
+    let tab = driver
+        .settled()?
+        .ui
+        .into_iter()
+        .find(|element| element.button && element.text.as_ref() == Some(&first))
+        .ok_or_else(|| harness(&format!("the editor shows no tab {first}")))?;
+    hands::move_pointer(driver, tab.rect.center())?;
+    let since = hands::click(driver, Button::Left, 1)?.frame;
+    hands::wait_for(driver, "the first area's tab", BUDGET, |snapshot| {
+        (snapshot.tab.as_ref() == Some(&first) && snapshot.stage.is_some()).then_some(())
+    })?;
+    driver.arrived(since)?;
+    Ok(())
+}
+
+/// The first prop the palette shows picked by its card.
+fn pick_palette_prop(driver: &mut EditorDriver) -> Result<(), Failure> {
+    let snapshot = driver.settled()?;
+    let stage = driver.stage()?;
+    let card = snapshot
+        .ui
+        .iter()
+        .filter(|element| {
+            element.button
+                && element.rect.height() >= PALETTE_CARD
+                && !stage.viewport.contains(element.rect.center())
+        })
+        .filter(|element| in_panel(&snapshot, element, "bottom"))
+        .min_by(|a, b| {
+            (a.rect.min().y, a.rect.min().x)
+                .partial_cmp(&(b.rect.min().y, b.rect.min().x))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .cloned()
+        .ok_or_else(|| harness("the palette shows no prop to pick"))?;
+    hands::move_pointer(driver, card.rect.center())?;
+    hands::click(driver, Button::Left, 1)?;
+    driver.settled()?;
+    Ok(())
+}
+
+/// The file `name` picked in the field the label `label` names: the field beside the label
+/// clicked, the name typed into the list it opens, and the first it lists taken.
+fn pick_in_inspector(driver: &mut EditorDriver, label: &str, name: &str) -> Result<(), Failure> {
+    let snapshot = driver.settled()?;
+    let field = beside_label(&snapshot, label).ok_or_else(|| {
+        harness(&format!(
+            "the editor shows no field beside the label {label}"
+        ))
+    })?;
+    hands::move_pointer(driver, field)?;
+    hands::click(driver, Button::Left, 1)?;
+    driver.settled()?;
+    hands::type_text(driver, name)?;
+    driver.settled()?;
+    hands::key(driver, "Return")?;
+    driver.settled()?;
+    Ok(())
+}
+
+/// Where the field beside the label `label` shows: the first thing to its right on its line.
+fn beside_label(snapshot: &EditorSnapshot, label: &str) -> Option<Pos<WindowPx>> {
+    let label = snapshot
+        .ui
+        .iter()
+        .find(|element| element.text.as_deref() == Some(label) && !element.button)?;
+    let line = label.rect.center().y;
+    snapshot
+        .ui
+        .iter()
+        .filter(|element| {
+            element.rect.min().x > label.rect.max().x
+                && (element.rect.center().y - line).abs() <= label.rect.height()
+        })
+        .min_by(|a, b| a.rect.min().x.total_cmp(&b.rect.min().x))
+        .map(|element| element.rect.center())
+}
+
+/// Whether `element` lies in the panel named `name`.
+fn in_panel(snapshot: &EditorSnapshot, element: &ProbeUiElement, name: &str) -> bool {
+    snapshot
+        .panels
+        .iter()
+        .filter(|panel| panel.name == name)
+        .any(|panel| panel.rect.contains(element.rect.center()))
+}
+
+/// `count` points evenly round `middle`, `radius` pixels off.
+fn ring(middle: Pos<WindowPx>, radius: f32, count: u32) -> Vec<Pos<WindowPx>> {
+    (0..count)
+        .map(|index| {
+            let angle = std::f32::consts::TAU * index as f32 / count as f32;
+            middle + Offset::new(angle.cos() * radius, angle.sin() * radius)
+        })
+        .collect()
+}
+
+/// Grows the brush `steps` times, shrinks it when negative.
+fn resize_brush(driver: &mut EditorDriver, steps: i32) -> Result<(), Failure> {
+    let key = if steps > 0 {
+        "bracketright"
+    } else {
+        "bracketleft"
+    };
+    let middle = driver.stage()?.viewport.center();
+    hands::move_pointer(driver, middle)?;
+    for _ in 0..steps.unsigned_abs() {
+        hands::key(driver, key)?;
+    }
+    Ok(())
 }
 
 /// Turns the stage by dragging `dx` pixels across with the right button, from `from`.
@@ -222,6 +706,17 @@ fn harness(why: &str) -> Failure {
     Failure::Harness(why.to_owned())
 }
 
+const SELECT: &str = "v";
+const SCULPT: &str = "s";
+const PAINT: &str = "b";
+const WATER: &str = "w";
+const PLACE: &str = "p";
+const SCATTER: &str = "g";
+const CTRL_SHIFT: KeyModifiers = KeyModifiers {
+    ctrl: true,
+    shift: true,
+    ..KeyModifiers::NONE
+};
 /// Pixels of drag that turn the stage, and pan it.
 const ORBIT_DRAG: f32 = 320.0;
 const PAN_DRAG: Offset<WindowPx> = Offset::new(220.0, 120.0);
@@ -231,4 +726,34 @@ const FLICK: i32 = 40;
 const QUICK_TURN: f32 = 480.0;
 const QUICK_STEPS: u32 = 16;
 const STROKE: f32 = 160.0;
+const WIDE_STROKE: f32 = 320.0;
 const STROKE_ROWS: [f32; 3] = [-80.0, 0.0, 80.0];
+/// Lines of the wheel the stage is drawn back from as near as it comes to fly low, and drawn back
+/// from where it opens for the wide brush; the steps that grow the brush to its largest.
+const LOW_LINES: i32 = 6;
+const WIDE_LINES: i32 = 8;
+const BRUSH_STEPS: i32 = 16;
+/// How far a drag flying low carries the stage, and how many drags each way.
+const FLY_DRAG: Offset<WindowPx> = Offset::new(0.0, 360.0);
+const FLY_DRAGS: u32 = 8;
+/// The drags that carry the stage, drawn back, to other parts of the area.
+const JUMPS: [Offset<WindowPx>; 3] = [
+    Offset::new(300.0, 0.0),
+    Offset::new(-300.0, 200.0),
+    Offset::new(0.0, -200.0),
+];
+const PLACES: u32 = 8;
+const PLACE_RING: f32 = 140.0;
+const SCATTERS: u32 = 4;
+const SCATTER_RING: f32 = 120.0;
+const SCATTER_SPAN: Offset<WindowPx> = Offset::new(90.0, 60.0);
+const MOVES: usize = 4;
+/// The least height of a card the palette shows a prop by.
+const PALETTE_CARD: f32 = 64.0;
+const MOVE: Offset<WindowPx> = Offset::new(60.0, 40.0);
+const COPIES: usize = 3;
+const PASTE_OFFSET: Offset<WindowPx> = Offset::new(120.0, 80.0);
+const TREE_SCROLL: i32 = 10;
+const TREE_SCROLLS: u32 = 6;
+const FOLDERS: usize = 2;
+const FRAMED: usize = 3;

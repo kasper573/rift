@@ -3,6 +3,7 @@ mod driver;
 mod editor;
 mod frames;
 mod hands;
+mod load;
 mod market;
 mod memory;
 mod places;
@@ -56,6 +57,9 @@ pub enum BenchPart {
     Editor,
     /// Whether the client and the server hold their memory level as a player plays.
     Memory,
+    /// How long the game takes to be ready where it is loaded: the server, `rift check` and
+    /// `rift ask`.
+    Load,
 }
 
 /// How a bench is asked for.
@@ -107,7 +111,9 @@ pub fn run(args: &BenchArgs) -> Result<i32, String> {
         });
         return finish(report, args);
     };
+    let began = Instant::now();
     let content = load(game);
+    let loaded = began.elapsed().as_secs_f64();
     let mut report: Option<BenchReport> = None;
     if runs(BenchPart::Server)
         && let Some(server) = server(&content, layout, args)
@@ -125,10 +131,20 @@ pub fn run(args: &BenchArgs) -> Result<i32, String> {
         let slots = ScenarioSlots::of(&slots_file(game, args), &content)?;
         editor::run(game, &content, &slots, args, &videos, &steps, &mut report)?;
     }
-    if runs(BenchPart::Memory) {
-        memory::run(game, &content)?;
+    if runs(BenchPart::Load) {
+        let loads = load::run(game, &content, loaded)?;
+        report
+            .get_or_insert_with(|| BenchReport::new(Some(game)))
+            .loads = loads;
     }
-    finish(report, args)
+    let memory = if runs(BenchPart::Memory) {
+        ScenarioSlots::of(&slots_file(game, args), &content)
+            .and_then(|slots| memory::run(game, &content, &slots.journey))
+    } else {
+        Ok(())
+    };
+    let exit = finish(report, args)?;
+    memory.map(|()| exit)
 }
 
 /// Writes `report` where `args` asks, and holds it against the earlier report `args` names: the

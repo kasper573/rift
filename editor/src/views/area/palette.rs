@@ -102,6 +102,9 @@ fn card(
     selected: bool,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(CARD, egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::Button, true, selected, file_title(key))
+    });
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 4.0, theme::RAISED);
     let stroke = if selected {

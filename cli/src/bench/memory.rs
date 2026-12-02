@@ -6,6 +6,10 @@
 //! the GPU's mesh buffers once, to fit a mesh first seen there. Both processes hand what they free
 //! back to the system at once, so each reading is what they hold rather than what an allocator is
 //! still on its way to handing back, which differs from visit to visit by more than a leak would.
+//! Then the player is put through a journey across places far apart, each new to them: what a
+//! place's ground and scenery cost must go once the player has left it, so whatever caches the
+//! journey fills, the memory levels off over its second half rather than growing with every place,
+//! however far the player goes.
 
 use std::path::Path;
 use std::time::Duration;
@@ -46,7 +50,7 @@ const GPU_SLACK: Slack = Slack {
 };
 
 /// Fails naming what grew.
-pub fn run(game: &Path, content: &Content) -> Result<(), String> {
+pub fn run(game: &Path, content: &Content, journey: &[Place]) -> Result<(), String> {
     let profile = tempfile::tempdir().expect("a folder for the client's profile");
     let mut me = Playtest::start(
         game,
@@ -57,11 +61,32 @@ pub fn run(game: &Path, content: &Content) -> Result<(), String> {
         Freeing::AtOnce,
     )?;
     let home = settled_in_world(&mut me);
-    let Some(away) = away_from(content, home) else {
-        println!("[memory-bench] not benched: no warp out of the spawn area");
-        return Ok(());
-    };
-    let mut warm = settle(&mut me);
+    let mut broken = Vec::new();
+    match away_from(content, home) {
+        Some(away) => broken.extend(crossings(&mut me, content, home, away)?),
+        None => println!("[memory-bench] no crossings: no warp out of the spawn area"),
+    }
+    broken.extend(journeyed(&mut me, journey));
+    if !broken.is_empty() {
+        return Err(format!(
+            "[memory-bench] memory grows:\n{}",
+            broken.join("\n")
+        ));
+    }
+    println!("[memory-bench] RESULT ok");
+    Ok(())
+}
+
+/// What grew as the player crossed back and forth between `home` and `away`, then stood still;
+/// an error where the memory never settled.
+fn crossings(
+    me: &mut Playtest,
+    content: &Content,
+    home: Place,
+    away: Place,
+) -> Result<Vec<String>, String> {
+    let mut broken = Vec::new();
+    let mut warm = settle(me);
     let mut warm_ups = 0;
     let mut quiet = 0;
     loop {
@@ -73,8 +98,8 @@ pub fn run(game: &Path, content: &Content) -> Result<(), String> {
         }
         let before = warm;
         for place in [away, home] {
-            cross_into(&mut me, place);
-            warm = settle(&mut me);
+            cross_into(me, place);
+            warm = settle(me);
         }
         warm_ups += 1;
         println!(
@@ -95,16 +120,15 @@ pub fn run(game: &Path, content: &Content) -> Result<(), String> {
     let mut visits: Vec<(Place, Reading)> = vec![(home, warm)];
     for _ in 0..ROUND_TRIPS {
         for place in [away, home] {
-            cross_into(&mut me, place);
-            visits.push((place, settle(&mut me)));
+            cross_into(me, place);
+            visits.push((place, settle(me)));
         }
     }
     let still = {
-        let before = settle(&mut me);
+        let before = settle(me);
         me.linger(STILL);
-        (before, read(&mut me))
+        (before, read(me))
     };
-    let mut broken = Vec::new();
     for place in [home, away] {
         let held: Vec<Reading> = visits
             .iter()
@@ -149,14 +173,53 @@ pub fn run(game: &Path, content: &Content) -> Result<(), String> {
         still.1.server,
         PROCESS_SLACK,
     ));
-    if !broken.is_empty() {
-        return Err(format!(
-            "[memory-bench] memory grows:\n{}",
-            broken.join("\n")
+    Ok(broken)
+}
+
+/// What grew over the second half of a journey through `journey`, each place new to the player.
+fn journeyed(me: &mut Playtest, journey: &[Place]) -> Vec<String> {
+    let mut broken = Vec::new();
+    if journey.len() >= 2 {
+        let readings: Vec<Reading> = journey
+            .iter()
+            .map(|&place| {
+                cross_into(me, place);
+                settle(me)
+            })
+            .collect();
+        report(
+            &format!("a journey through {} places, place by place", journey.len()),
+            &readings,
+        );
+        let later = &readings[readings.len() / 2..];
+        let peak = |of: fn(&Reading) -> Bytes| {
+            later
+                .iter()
+                .map(of)
+                .max_by_key(|bytes| bytes.0)
+                .unwrap_or_default()
+        };
+        let halfway = later[0];
+        broken.extend(grown(
+            "journey's second half: client",
+            halfway.client,
+            peak(|reading| reading.client),
+            PROCESS_SLACK,
+        ));
+        broken.extend(grown(
+            "journey's second half: server",
+            halfway.server,
+            peak(|reading| reading.server),
+            PROCESS_SLACK,
+        ));
+        broken.extend(grown(
+            "journey's second half: gpu",
+            halfway.gpu,
+            peak(|reading| reading.gpu),
+            GPU_SLACK,
         ));
     }
-    println!("[memory-bench] RESULT ok");
-    Ok(())
+    broken
 }
 
 #[derive(Clone, Copy)]
