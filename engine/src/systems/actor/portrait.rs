@@ -163,6 +163,36 @@ fn sit(world: &mut World) {
     });
 }
 
+/// The meshes a face of a body looking as `appearance` is drawn with, as its portrait shows it:
+/// none until its model is loaded, or when its skeleton shows nothing in a portrait.
+pub fn face_meshes(content: &Content, appearance: &Appearance) -> Vec<String> {
+    let sitter = Sitter {
+        appearance: appearance.clone(),
+        framing: LookFraming::Face,
+    };
+    framed(content, &sitter).map_or_else(Vec::new, |(figure, _)| {
+        figure.skins.into_iter().map(|skin| skin.mesh).collect()
+    })
+}
+
+/// The square a still of a body looking as `appearance`, framed as `framing`, fits from the front,
+/// at the size its model is made, its feet at the origin: none until its model is loaded, or for a
+/// face, when its skeleton shows nothing in a portrait.
+pub fn frame_of(
+    content: &Content,
+    appearance: &Appearance,
+    framing: LookFraming,
+) -> Option<StillFrame> {
+    framed(
+        content,
+        &Sitter {
+            appearance: appearance.clone(),
+            framing,
+        },
+    )
+    .map(|(_, frame)| frame)
+}
+
 /// What a still of `of` shows, and the square it fits from the front: the parts the appearance
 /// alone lays on its model, and of those for a face only the ones that cover a region its
 /// skeleton's portrait shows.

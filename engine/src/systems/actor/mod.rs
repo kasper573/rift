@@ -7,6 +7,7 @@ pub mod layering;
 pub mod look;
 pub mod look_change;
 pub mod look_change_window;
+pub mod look_shot;
 pub mod material;
 pub mod model;
 pub mod model_editor;

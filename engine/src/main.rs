@@ -33,6 +33,7 @@ fn main() {
             update::release_key(),
             config.updated_from.as_deref(),
         ),
+        strict_settings: config.strict_settings,
     };
     let profile = Profile(settings.path(&config.profile_dir));
     let mut app = client_app(profile, http, params, config.probe);

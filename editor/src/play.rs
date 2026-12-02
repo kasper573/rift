@@ -956,6 +956,7 @@ fn spawn_client(
         auth: launch::AuthMode::Fake,
         access_token: Some(fake_token(character)),
         profile_dir: profile,
+        strict_settings: false,
         exit_on_stdin_eof: true,
         probe: None,
         releases_url: None,

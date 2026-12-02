@@ -102,18 +102,24 @@ impl Body {
     /// and one round each other mesh. Together they keep close to what the body draws, where a box
     /// round a whole skinned mesh would reach far past it.
     pub fn drawn_boxes(&self, world: &World) -> Vec<[Vec3; 8]> {
-        let mut boxes = Vec::new();
-        let mut left = self.skins.clone();
-        while let Some(node) = left.pop() {
-            match skinned_boxes(world, node) {
-                Some(skinned) => boxes.extend(skinned),
-                None => boxes.extend(mesh_box(world, node)),
-            }
-            if let Some(children) = world.get::<Children>(node) {
-                left.extend(children.iter());
-            }
+        boxes_of(world, self.skins.clone())
+    }
+
+    /// The boxes [`Body::drawn_boxes`] gives of the skins that draw one of `meshes` alone, once
+    /// each of them is drawn: none until then.
+    pub fn drawn_boxes_of(&self, world: &World, meshes: &[String]) -> Vec<[Vec3; 8]> {
+        let skins: Vec<Entity> = self
+            .figure
+            .skins
+            .iter()
+            .zip(&self.skins)
+            .filter(|(skin, _)| meshes.contains(&skin.mesh))
+            .map(|(_, scene)| *scene)
+            .collect();
+        if skins.is_empty() || !skins.iter().all(|skin| self.worn.contains_key(skin)) {
+            return Vec::new();
         }
-        boxes
+        boxes_of(world, skins)
     }
 
     /// The entity the rig's clips play on.
@@ -581,4 +587,19 @@ fn box_corners(center: Vec3, half: Vec3) -> [Vec3; 8] {
         let side = |bit: usize| if corner & bit == 0 { -1.0 } else { 1.0 };
         center + half * Vec3::new(side(1), side(2), side(4))
     })
+}
+
+/// The boxes everything the scenes `left` hold draws stands in, as they are posed now.
+fn boxes_of(world: &World, mut left: Vec<Entity>) -> Vec<[Vec3; 8]> {
+    let mut boxes = Vec::new();
+    while let Some(node) = left.pop() {
+        match skinned_boxes(world, node) {
+            Some(skinned) => boxes.extend(skinned),
+            None => boxes.extend(mesh_box(world, node)),
+        }
+        if let Some(children) = world.get::<Children>(node) {
+            left.extend(children.iter());
+        }
+    }
+    boxes
 }

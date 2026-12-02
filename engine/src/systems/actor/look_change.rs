@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::appearance::{self, Appearance};
-use super::look::{self, LookRefusal};
+use super::look::{self, LookFraming, LookRefusal};
 use super::skeleton::{LookOptionKey, SkeletonDef};
 use crate::core::content::{Content, SchemaMark};
 use crate::core::script::{
@@ -140,11 +140,13 @@ pub struct ChangeLook {
 }
 
 /// On the client, the look the player is trying on in the window, which their character's body
-/// wears on this machine alone, bare of what it wears when `bare`.
+/// wears on this machine alone, bare of what it wears when `bare`, and how the camera frames it
+/// for the option open.
 #[derive(Component, Clone, Debug, PartialEq)]
 pub struct LookTrial {
     pub appearance: Appearance,
     pub bare: bool,
+    pub framing: LookFraming,
 }
 
 #[derive(Component)]

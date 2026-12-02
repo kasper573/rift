@@ -59,6 +59,7 @@ fn try_on(world: &mut World) {
         forget(world);
         return;
     };
+    let content = world.resource::<Content>().clone();
     let mut trying = world.resource_mut::<Trying>();
     let fresh = trying
         .0
@@ -78,6 +79,7 @@ fn try_on(world: &mut World) {
         tried.asked = None;
     }
     let trial = LookTrial {
+        framing: tried.editor.framing(&content, &tried.look, &view.opens),
         appearance: tried.look.clone(),
         bare: tried.bare,
     };
@@ -115,13 +117,13 @@ fn draw(world: &mut World) {
     });
 }
 
-/// Where the window starts: at the screen's left edge, leaving the room to its right to the
-/// player's character, who wears the look tried on, and whom the conversation's camera frames
-/// there.
+/// Where the window starts: at the screen's right edge, leaving the room to its left to the
+/// player's character, who wears the look tried on, and whom the camera frames there as a new
+/// character's look is framed.
 fn start(gui: &egui::Context) -> Pos2 {
     let screen = gui.content_rect();
     Pos2::new(
-        screen.left() + EDGE,
+        (screen.right() - EDGE - SIZE.x).max(screen.left()),
         (screen.center().y - SIZE.y / 2.0).max(screen.top()),
     )
 }

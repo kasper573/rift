@@ -15,6 +15,9 @@ pub struct StartParams {
     pub game_server_url: String,
     /// What the client does when its server runs another build.
     pub other_build: OtherBuildAnswer,
+    /// The player's settings must be saved in the profile and read whole: the client panics
+    /// where they don't, rather than start on defaults as a player's client does.
+    pub strict_settings: bool,
 }
 
 #[derive(Clone)]

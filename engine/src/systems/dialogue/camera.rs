@@ -7,11 +7,14 @@ use crate::core::content::RowCheck;
 use crate::core::geometry::Capsule;
 use crate::core::render::world::body::Body as DrawnBody;
 use crate::core::render::{
-    CameraRig, CameraRigSystems, GroundHeights, Shot, View, ground_height, window_size, world_point,
+    CameraRig, CameraRigSystems, GroundHeights, Shot, View, free_room, ground_height, window_size,
+    world_point,
 };
 use crate::core::script::DialogueCamera;
 use crate::core::units::{Degrees, Meters};
 use crate::systems::GameSettings;
+use crate::systems::actor::look_change::LookTrial;
+use crate::systems::actor::look_shot::{LookSubject, look_shot};
 use crate::systems::actor::{Actor, Hitbox};
 use crate::systems::movement::{Position, RenderPosition};
 use crate::systems::player::session;
@@ -168,9 +171,27 @@ fn shot(world: &mut World) -> Option<Shot> {
     let cast = stage::cast(world)?;
     let me = session::me(world)?;
     let player = Body::of(world, me)?;
+    let rig = *world.resource::<CameraRig>();
+    if let Some(trial) = world.get::<LookTrial>(me).cloned() {
+        let facing = world.get::<Actor>(me)?.facing;
+        let window = window_size(world)?;
+        let covered = stage::rects(world);
+        let shot = look_shot(
+            world,
+            LookSubject {
+                body: Some(me),
+                feet: player.foot,
+                seen_from: facing,
+                appearance: &trial.appearance,
+                framing: trial.framing,
+            },
+            window,
+            &covered,
+        );
+        return Some(over_ground(world, shot));
+    }
     let tall = player.capsule?.height;
     let shots = world.resource::<GameSettings>().dialogue_shots;
-    let rig = *world.resource::<CameraRig>();
     let kept = rig.kept();
     let with = cast.with.and_then(|with| Body::of(world, with));
     let speaker = cast
@@ -211,10 +232,14 @@ fn shot(world: &mut World) -> Option<Shot> {
         DialogueCamera::Shoulder => over_shoulder().or_else(|| everyone(world)),
         DialogueCamera::Participants => everyone(world),
     }?;
-    Some(match world.get_resource::<GroundHeights>() {
+    Some(over_ground(world, shot))
+}
+
+fn over_ground(world: &World, shot: Shot) -> Shot {
+    match world.get_resource::<GroundHeights>() {
         Some(ground) => shot.over(&ground.heights),
         None => shot,
-    })
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -262,29 +287,6 @@ struct Frame {
     window: Vec2,
     free: ui::egui::Rect,
     fov: Degrees,
-}
-
-/// The largest room of a window of `size` that none of `covered` stands in: above them all, below
-/// them all, or to their left or right.
-fn free_room(size: Vec2, covered: &[ui::egui::Rect]) -> ui::egui::Rect {
-    use ui::egui::{Pos2, Rect};
-    let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(size.x, size.y));
-    if covered.is_empty() {
-        return whole;
-    }
-    let least = |edge: fn(&Rect) -> f32| covered.iter().map(edge).fold(f32::INFINITY, f32::min);
-    let most = |edge: fn(&Rect) -> f32| covered.iter().map(edge).fold(f32::NEG_INFINITY, f32::max);
-    [
-        Rect::from_min_max(whole.min, Pos2::new(whole.max.x, least(Rect::top))),
-        Rect::from_min_max(Pos2::new(whole.min.x, most(Rect::bottom)), whole.max),
-        Rect::from_min_max(whole.min, Pos2::new(least(Rect::left), whole.max.y)),
-        Rect::from_min_max(Pos2::new(most(Rect::right), whole.min.y), whole.max),
-    ]
-    .into_iter()
-    .map(|room| room.intersect(whole))
-    .filter(|room| room.is_positive())
-    .max_by(|a, b| a.area().total_cmp(&b.area()))
-    .unwrap_or(Rect::NOTHING)
 }
 
 impl ParticipantsShot {

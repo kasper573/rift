@@ -44,6 +44,10 @@ use deleting::{Deleted, Deleting};
 use glyph::GlyphShow;
 use lineup::{LineupAim, LineupStanding, StagedLineup};
 
+/// The name the panel at the screen's side, the list or the creator in its place, is drawn
+/// under, which the camera leaves room for when it is close on a character.
+pub(crate) const PANEL: &str = "character_select";
+
 pub struct CharactersPlugin;
 
 impl Plugin for CharactersPlugin {

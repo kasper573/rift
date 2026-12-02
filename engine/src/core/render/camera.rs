@@ -1098,6 +1098,29 @@ pub fn window_size(world: &mut World) -> Option<Vec2> {
     Some(Vec2::new(window.width(), window.height()))
 }
 
+/// The largest room of a window of `size` that none of `covered` stands in: above them all, below
+/// them all, or to their left or right.
+pub fn free_room(size: Vec2, covered: &[ui::egui::Rect]) -> ui::egui::Rect {
+    use ui::egui::{Pos2, Rect};
+    let whole = Rect::from_min_max(Pos2::ZERO, Pos2::new(size.x, size.y));
+    if covered.is_empty() {
+        return whole;
+    }
+    let least = |edge: fn(&Rect) -> f32| covered.iter().map(edge).fold(f32::INFINITY, f32::min);
+    let most = |edge: fn(&Rect) -> f32| covered.iter().map(edge).fold(f32::NEG_INFINITY, f32::max);
+    [
+        Rect::from_min_max(whole.min, Pos2::new(whole.max.x, least(Rect::top))),
+        Rect::from_min_max(Pos2::new(whole.min.x, most(Rect::bottom)), whole.max),
+        Rect::from_min_max(whole.min, Pos2::new(least(Rect::left), whole.max.y)),
+        Rect::from_min_max(Pos2::new(most(Rect::right), whole.min.y), whole.max),
+    ]
+    .into_iter()
+    .map(|room| room.intersect(whole))
+    .filter(|room| room.is_positive())
+    .max_by(|a, b| a.area().total_cmp(&b.area()))
+    .unwrap_or(Rect::NOTHING)
+}
+
 /// The camera's view through the primary window.
 pub fn view_of(world: &mut World) -> Option<View> {
     let viewport = window_size(world)?;

@@ -1,5 +1,5 @@
 use engine::core::os::Profile;
-use engine::core::render::video::VideoPreferences;
+use engine::core::render::video::{Quality, VideoPreferences};
 use engine::systems::settings;
 
 // What a client saved when every view was a window with a launcher, and the HUD had a compass, a
@@ -63,4 +63,49 @@ fn settings_saved_by_an_older_interface_keep_what_still_applies_and_lose_what_is
     ] {
         assert!(!saved.contains(gone), "{gone} is gone from:\n{saved}");
     }
+}
+
+#[test]
+fn a_client_on_strict_settings_starts_on_them_whole_or_not_at_all_where_a_players_starts_on_defaults()
+ {
+    let folder = tempfile::tempdir().expect("a folder for the profile");
+    let profile = Profile(folder.path().to_path_buf());
+    let strict = |profile: &Profile| {
+        let profile = profile.clone();
+        std::panic::catch_unwind(move || settings::saved_video(&profile, true)).ok()
+    };
+    assert_eq!(strict(&profile), None, "no settings saved");
+    assert_eq!(
+        settings::saved_video(&profile, false),
+        VideoPreferences::default()
+    );
+
+    let lowest = VideoPreferences::default().at(Quality::Lowest);
+    settings::save_video(&profile, lowest);
+    assert_eq!(
+        strict(&profile),
+        Some(lowest),
+        "settings saved as a client saves them"
+    );
+
+    for (unread, why) in [
+        ("{", "settings that don't parse"),
+        (
+            r#"{ "video": { "ambient_occlusoin": "Off" } }"#,
+            "a field no client reads",
+        ),
+        (
+            SAVED_BY_THE_OLD_INTERFACE,
+            "settings an older interface saved",
+        ),
+    ] {
+        profile.save_settings(unread);
+        assert_eq!(strict(&profile), None, "{why}");
+    }
+    profile.save_settings(r#"{ "video": { "ambient_occlusoin": "Off" } }"#);
+    assert_eq!(
+        settings::saved_video(&profile, false),
+        VideoPreferences::default(),
+        "a player's client starts on defaults where its settings don't read"
+    );
 }

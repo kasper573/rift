@@ -75,6 +75,10 @@ pub(crate) fn draw(
         Pos2::new(screen.max.x - PANE - MARGIN, screen.min.y + MARGIN),
         Pos2::new(screen.max.x - MARGIN, screen.max.y - MARGIN),
     );
+    world
+        .resource_mut::<gui::WidgetRects>()
+        .0
+        .insert(super::PANEL.to_owned(), window);
     let lineup = Rect::from_min_max(
         screen.min,
         Pos2::new(window.min.x - MARGIN, screen.max.y - BOTTOM),

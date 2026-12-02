@@ -92,6 +92,7 @@ impl Playtest {
             auth: AuthMode::Fake,
             access_token: Some(launch::fake_token(ACCOUNT)),
             profile_dir: profile.to_path_buf(),
+            strict_settings: true,
             exit_on_stdin_eof: true,
             probe: Some(listener.local_addr().expect("a bound probe port")),
             releases_url: None,

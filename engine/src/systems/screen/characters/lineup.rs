@@ -7,20 +7,23 @@ use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use bevy::prelude::*;
+use ui::egui;
 
 use super::glyph::{self, GlyphShow, LaidGlyph};
 use crate::core::audio::playback::Listener;
 use crate::core::audio::soundscape::Soundscape;
 use crate::core::content::Content;
+use crate::core::gui::WidgetRects;
 use crate::core::math::Pos;
 use crate::core::render::camera::{self, CameraFraming};
 use crate::core::render::world::body::Body;
-use crate::core::render::{CameraRig, Look, Shot, facing_rotation, ground_height, world_point};
+use crate::core::render::{CameraRig, Look, Shot, ground_height, window_size, world_point};
 use crate::core::time::{self, UnixMillis};
 use crate::core::units::{Degrees, Meters, MetersPerSec, PlaybackRate, Radians, Seconds};
 use crate::systems::GameSettings;
 use crate::systems::actor::held::{Held, stance_of};
 use crate::systems::actor::look::LookFraming;
+use crate::systems::actor::look_shot::{LookSubject, look_shot};
 use crate::systems::actor::render::RenderActor;
 use crate::systems::actor::{Action, Actor, ActorModel, Appearance, Motion, Playing, Pose};
 use crate::systems::area::character_select::{self, CharacterPlace, CharacterPlaceIndex};
@@ -165,7 +168,7 @@ pub fn on_screen(world: &mut World, place: CharacterPlaceIndex) -> Option<PlaceO
             Rect::from_corners(low, high)
         }
         None => {
-            let tall = standing_height(&content);
+            let tall = first_look(&content).hitbox(&content).0.height;
             let top = view.project(world_point(spot, ground + tall))?;
             let wide = (feet.y - top.y).abs() * BODY_WIDTH;
             Rect::from_corners(
@@ -206,18 +209,6 @@ struct Shifting(UnixMillis);
 
 /// How wide a body's box on the screen is taken to be, of its height, until it is drawn.
 const BODY_WIDTH: f32 = 0.5;
-/// How much of the frame's height a body fills on the close shot.
-const CLOSE_FILL: f32 = 0.63;
-/// How far aside the close shot looks from the character, of its distance from them, so they
-/// stand left of the middle and leave the right of the screen to the window.
-const CLOSE_ASIDE: f32 = 0.27;
-/// How high the close shot's eye stands, and how high it looks, of the body's height.
-const CLOSE_EYE: f32 = 0.7;
-const CLOSE_AIM: f32 = 0.5;
-/// How much of the body's height the face shot spans, and how high its eye stands and it looks.
-const FACE_SPAN: f32 = 0.3;
-const FACE_EYE: f32 = 0.9;
-const FACE_AIM: f32 = 0.88;
 
 fn lay_glyphs(world: &mut World, places: &[CharacterPlace]) {
     let content = world.resource::<Content>();
@@ -428,15 +419,32 @@ fn aim(world: &mut World, content: &Content, places: &[CharacterPlace], aim: Lin
             let Some(place) = places.get(index.0 as usize) else {
                 return;
             };
-            let tall = world
+            let standing = world
                 .get_resource::<Lineup>()
                 .and_then(|lineup| lineup.cast.get(&index))
-                .and_then(|standing| world.get::<Appearance>(*standing))
-                .map_or_else(
-                    || standing_height(content),
-                    |appearance| appearance.hitbox(content).0.height,
-                );
-            close_shot(world, place, tall, framing)
+                .copied();
+            let appearance = standing
+                .and_then(|standing| world.get::<Appearance>(standing))
+                .cloned()
+                .unwrap_or_else(|| first_look(content));
+            let Some(window) = window_size(world) else {
+                return;
+            };
+            let covered: Vec<egui::Rect> = world
+                .resource::<WidgetRects>()
+                .0
+                .get(super::PANEL)
+                .copied()
+                .into_iter()
+                .collect();
+            let subject = LookSubject {
+                body: standing,
+                feet: world_point(place.at, ground_height(world, place.at)),
+                seen_from: Degrees(place.facing.0 + place.view.0).radians(),
+                appearance: &appearance,
+                framing,
+            };
+            look_shot(world, subject, window, &covered)
         }
     };
     let mut rig = world.resource_mut::<CameraRig>();
@@ -457,32 +465,11 @@ fn overlook_shot(world: &World, content: &Content) -> Shot {
     }
 }
 
-/// The shot close on `place`, for a body `tall` standing there, framed as `framing` asks: from the
-/// side the place's view comes round to, near enough that what it frames fills most of the frame,
-/// and aside so the body stands left of the middle.
-fn close_shot(world: &World, place: &CharacterPlace, tall: Meters, framing: LookFraming) -> Shot {
-    let fov = world.resource::<CameraRig>().framing().fov;
-    let feet = world_point(place.at, ground_height(world, place.at));
-    let round = Degrees(place.facing.0 + place.view.0).radians();
-    let toward = facing_rotation(round) * Vec3::Z;
-    let right = Vec3::Y.cross(toward).normalize_or_zero();
-    let (span, eye, aim) = match framing {
-        LookFraming::Body => (1.0, CLOSE_EYE, CLOSE_AIM),
-        LookFraming::Face => (FACE_SPAN, FACE_EYE, FACE_AIM),
-    };
-    let away = tall.0 * span / (CLOSE_FILL * 2.0 * (fov.radians().0 / 2.0).tan());
-    let aside = right * away * CLOSE_ASIDE;
-    Shot {
-        eye: feet + toward * away + Vec3::Y * tall.0 * eye + aside,
-        target: feet + Vec3::Y * tall.0 * aim + aside,
-    }
-}
-
-/// How tall a new character of the game stands: in the look of the class it is first offered.
-fn standing_height(content: &Content) -> Meters {
+/// The look a new character of the game first stands in: that of the class it is first offered.
+fn first_look(content: &Content) -> Appearance {
     let character = content.built::<GameSettings>().character.get(content);
     let preset = character.first_class().get(content).preset.get(content);
-    preset.0.hitbox(content).0.height
+    preset.0.clone()
 }
 
 /// Lets the character select area's soundscape be heard, as from where the camera looks.

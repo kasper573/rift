@@ -455,7 +455,9 @@ required unless it says otherwise, and a binary refuses to start without one.
   when it is told to stop, trying again for as long as its store refuses; told to stop a second
   time, it stops with what was not written named in its log.
 - **`game-client`** reads `RIFT_CLIENT_*`: the game server (`GAME_SERVER_URL`),
-  `AUTH`, `PROFILE_DIR`, `EXIT_ON_STDIN_EOF` and, optionally, `ACCESS_TOKEN`, `PROBE` and where
+  `AUTH`, `PROFILE_DIR`, `STRICT_SETTINGS` (whether the player's settings must be saved in the
+  profile and read whole, the client panicking where they don't rather than starting on defaults),
+  `EXIT_ON_STDIN_EOF` and, optionally, `ACCESS_TOKEN`, `PROBE` and where
   releases are published (`RELEASES_URL`, as the web-server's `DOWNLOADS_URL`), which it updates
   itself from. It sets `UPDATED_FROM` itself, on the start after an update.
 - **`web-server`** reads `RIFT_WEB_SERVER_*`: `BIND`, `PORT`, `REDIRECT_URI`, the game server as

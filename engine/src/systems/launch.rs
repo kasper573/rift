@@ -288,6 +288,10 @@ pub struct ClientConfig {
     /// Signs in as this token, without asking the player.
     pub access_token: Option<String>,
     pub profile_dir: PathBuf,
+    /// The player's settings must be saved in the profile and read whole: the client panics
+    /// rather than start on defaults, as a player's does when its settings are missing, don't
+    /// parse or hold anything it doesn't read.
+    pub strict_settings: bool,
     pub exit_on_stdin_eof: bool,
     pub probe: Option<SocketAddr>,
     /// Where releases are published: a client whose server runs another build installs that

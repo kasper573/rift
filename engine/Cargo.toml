@@ -97,6 +97,7 @@ renet2.workspace = true
 renet2_netcode.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_ignored = "0.1"
 serde_path_to_error = "0.1"
 envy.workspace = true
 dotenvy = "0.15"

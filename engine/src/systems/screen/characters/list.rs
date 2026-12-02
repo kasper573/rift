@@ -60,6 +60,7 @@ pub(super) fn draw(world: &mut World) {
             let painter = ui.painter().clone();
             vignette(&painter, screen);
             let window = window_rect(screen, places);
+            drawn.panel = Some(window);
             let lineup = Rect::from_min_max(
                 screen.min,
                 Pos2::new(window.min.x - GAP, screen.max.y - BOTTOM),
@@ -80,6 +81,12 @@ pub(super) fn draw(world: &mut World) {
                 });
             }
         });
+    if let Some(panel) = drawn.panel {
+        world
+            .resource_mut::<gui::WidgetRects>()
+            .0
+            .insert(super::PANEL.to_owned(), panel);
+    }
     {
         let mut choosing = world.resource_mut::<Choosing>();
         choosing.pointed = drawn.pointed;
@@ -137,6 +144,7 @@ fn vignette(painter: &egui::Painter, screen: Rect) {
 struct Drawn {
     pointed: Option<CharacterPlaceIndex>,
     choices: Vec<Choice>,
+    panel: Option<Rect>,
 }
 
 /// One place as the list and the labels show it: free, or the character holding it.

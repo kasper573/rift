@@ -15,7 +15,7 @@ use crate::core::audio::mix::{AudioCategory, AudioFader, AudioMix, AudioVolume};
 use crate::core::content::{Content, Fixture};
 use crate::core::gui::{self, GuiImage};
 use crate::core::math::{Pos, Size};
-use crate::core::os::Profile;
+use crate::core::os::{Profile, StartParams};
 use crate::core::render::transition::{ScreenTransition, ScreenTransitionPreference};
 use crate::core::render::video::{
     AmbientOcclusionQuality, AntiAliasingQuality, GrassQuality, PropDetail, Quality, ShadowQuality,
@@ -49,14 +49,22 @@ const COLUMN: f32 =
     controls::FORM_LABELS + controls::FORM_SPACING.x + SLIDER_WIDTH + ROW_GAP + VALUE_ROOM;
 
 pub(crate) fn plugin(app: &mut App) {
-    let settings = UserSettings::load(app.world().resource::<Profile>());
+    let strict = app.world().resource::<StartParams>().strict_settings;
+    let settings = UserSettings::load(app.world().resource::<Profile>(), strict);
     app.insert_resource(settings)
         .add_systems(Update, (persist, apply, apply_video, pace_typing));
 }
 
+/// The video preferences a client starts with on `profile`: as the player's settings there hold
+/// them, or the defaults where they don't read. On `strict` settings, settings that are missing,
+/// don't parse or hold anything a client doesn't read panic instead.
+pub fn saved_video(profile: &Profile, strict: bool) -> VideoPreferences {
+    UserSettings::load(profile, strict).video
+}
+
 /// Saves `video` as the player's video preferences in `profile`, keeping their other settings.
 pub fn save_video(profile: &Profile, video: VideoPreferences) {
-    let mut settings = UserSettings::load(profile);
+    let mut settings = UserSettings::load(profile, false);
     settings.video = video;
     settings.save(profile);
 }
@@ -1146,11 +1154,22 @@ impl UserSettings {
         };
     }
 
-    fn load(profile: &Profile) -> UserSettings {
-        let mut settings: UserSettings = profile
-            .settings()
-            .and_then(|json| serde_json::from_str(&json).ok())
-            .unwrap_or_default();
+    /// The player's settings as saved in `profile`, or the defaults where they don't read, as a
+    /// player's settings from an older build may not. On `strict` settings, settings that are
+    /// missing, don't parse or hold anything they don't read panic instead.
+    fn load(profile: &Profile, strict: bool) -> UserSettings {
+        let saved = profile.settings();
+        let mut settings: UserSettings = if strict {
+            let json =
+                saved.unwrap_or_else(|| panic!("no settings saved in {}", profile.0.display()));
+            whole(&json).unwrap_or_else(|why| {
+                panic!("the settings in {} don't load: {why}", profile.0.display())
+            })
+        } else {
+            saved
+                .and_then(|json| serde_json::from_str(&json).ok())
+                .unwrap_or_default()
+        };
         settings.ui.snap = settings.ui.snap.filter(|snap| snap.0 > 0.0);
         settings.ui.widgets.retain(|name, _| hud::keeps_place(name));
         settings
@@ -1607,5 +1626,24 @@ messages! {
         level_middle,
         /// The name of the video setting level `far` among the choices of any video setting that has it.
         level_far,
+    }
+}
+
+/// `json` read as the settings, refused when it doesn't parse or holds anything they don't read.
+fn whole(json: &str) -> Result<UserSettings, String> {
+    let mut unread = Vec::new();
+    let mut reading = serde_json::Deserializer::from_str(json);
+    let settings: UserSettings = serde_ignored::deserialize(&mut reading, |path| {
+        unread.push(path.to_string());
+    })
+    .map_err(|error| error.to_string())?;
+    reading.end().map_err(|error| error.to_string())?;
+    if unread.is_empty() {
+        Ok(settings)
+    } else {
+        Err(format!(
+            "they hold what a client doesn't read: {}",
+            unread.join(", ")
+        ))
     }
 }
