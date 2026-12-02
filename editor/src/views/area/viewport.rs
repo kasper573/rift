@@ -17,6 +17,7 @@ use engine::core::audio::playback::{self, PlaySfx, SfxPlace};
 use engine::core::content::Content;
 use engine::core::ground::{Heightfield, PaintMap, WaterMap, WaterSurface};
 use engine::core::math::Pos;
+use engine::core::render::origin::OriginEye;
 use engine::core::render::video::VideoPreferences;
 use engine::core::render::world::body::{self, Body, Figure};
 use engine::core::render::world::gpu::pick::Picking;
@@ -333,6 +334,7 @@ impl RenderedView {
                 RenderLayers::from_layers(&[layer]),
                 Transform::default(),
                 Picking::default(),
+                OriginEye,
             ))
             .id();
         RenderedView {

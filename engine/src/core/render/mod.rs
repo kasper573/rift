@@ -43,6 +43,9 @@ impl Plugin for WorldRenderPlugin {
         // bindings however few they are. A camera has to be told so as it is spawned: bevy
         // leaves one that changes its mind later undefined.
         app.register_required_components::<Camera3d, NoIndirectDrawing>();
+        if !app.is_plugin_added::<origin::OriginPlugin>() {
+            app.add_plugins(origin::OriginPlugin);
+        }
         app.add_plugins((
             Material2dPlugin::<present::Present>::default(),
             world::WorldScenePlugin,
@@ -71,6 +74,7 @@ impl Plugin for WorldRenderPlugin {
         .init_resource::<camera::CameraShake>()
         .add_systems(Startup, present::setup)
         .add_systems(First, take_look.run_if(resource_exists_and_changed::<Look>))
+        .add_systems(PreUpdate, camera::keep_rig_over_origin)
         .add_systems(
             Update,
             (

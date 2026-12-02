@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::core::content::{Content, RowCheck};
 use crate::core::interpolate::Jumps;
 use crate::core::math::Rng;
+use crate::core::render::origin::OriginMoved;
 use crate::core::render::{CameraRig, GroundHeights, ground_pos};
 use crate::core::units::{Meters, MetersPerSec, Seconds};
 use crate::core::vfx::field::{ShaderFieldPlugin, ShaderFieldWrite};
@@ -77,6 +78,7 @@ impl Plugin for RipplesPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(ShaderFieldPlugin { side: RIPPLE_SIDE })
             .init_resource::<RippleField>()
+            .add_systems(PreUpdate, keep_over_origin)
             .add_systems(PostUpdate, stir.after(tread).before(blow));
     }
 }
@@ -615,3 +617,11 @@ const EVENS: f32 = 0.06;
 
 /// How many drops of rain strike the field in a frame at most.
 const MOST_DROPS: f32 = 256.0;
+
+/// Keeps the field over the same water as the views' origin moves under it.
+fn keep_over_origin(mut moved: MessageReader<OriginMoved>, mut field: ResMut<RippleField>) {
+    for OriginMoved(by) in moved.read() {
+        let cells = (*by / RIPPLE_CELL.0 as f32).round().as_ivec2();
+        field.corner -= cells;
+    }
+}

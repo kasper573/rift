@@ -13,7 +13,8 @@ struct Blade {
     tint: f32,
     weight: f32,
     seed: f32,
-    unused: f32,
+    // Its cell's corner, by its place among `anchors`, which its root stands east and south of.
+    anchor: u32,
 }
 
 struct BladeLook {
@@ -29,6 +30,8 @@ struct BladeLook {
 
 @group(2) @binding(100) var<storage, read> blades: array<Blade>;
 @group(2) @binding(101) var<uniform> look: BladeLook;
+// Where each cell's corner lies east and south of the views' origin.
+@group(2) @binding(102) var<storage, read> anchors: array<vec2<f32>>;
 
 // A vertex of a blade: where it stands, its blade's root, the ground's normal, its uv across and
 // up the blade, how far up it stands, the blade's weight, seed, colour and piece, and whether it
@@ -48,7 +51,9 @@ struct BladePoint {
 
 // The `vertex`th vertex of the blades, its blade's a third of it.
 fn blade_point(vertex: u32) -> BladePoint {
-    let blade = blades[vertex / 3u];
+    var blade = blades[vertex / 3u];
+    let corner_at = anchors[blade.anchor];
+    blade.root += vec3<f32>(corner_at.x, 0.0, corner_at.y);
     let corner = vertex % 3u;
     var size = blade.size;
     var kept = look.density;

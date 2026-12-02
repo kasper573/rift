@@ -14,6 +14,7 @@ use bevy::window::PrimaryWindow;
 
 use super::Look;
 use super::camera::{self, WorldCamera};
+use super::origin::OriginEye;
 use super::transition::{ActiveTransition, CutUniform};
 use crate::core::units::Seconds;
 
@@ -149,6 +150,7 @@ pub(super) fn setup(
         },
         camera_target,
         WorldCamera,
+        OriginEye,
     ));
 
     commands.spawn((

@@ -64,9 +64,26 @@ struct Instance {
     scale: f32,
     prop: u32,
     seed: u32,
-    chunk: u32,
+    // Its chunk's anchor, by its place among `anchors`, which it stands east and south of.
+    anchor: u32,
     // How far its up axis leans east and south once turned, as two signed normalized halves.
     lean: u32,
+}
+
+// Where a chunk's instances are told from: how far east and south of the views' origin, and the
+// near chunk of the ground it is a corner of.
+struct Anchor {
+    offset: vec2<f32>,
+    cell: vec2<i32>,
+}
+
+// Which near chunks of the ground stand in the arena: the first of the stretch their bits span,
+// how many the stretch spans across, how wide a near chunk is, and a bit each, row by row.
+struct Standing {
+    first: vec2<i32>,
+    across: u32,
+    side: f32,
+    bits: array<u32>,
 }
 
 // A prop as the view draws it: the middle of its model's box and the radius round it holding the
@@ -134,9 +151,10 @@ struct Commands {
 @group(0) @binding(8) var<storage, read_write> shown: array<f32>;
 // Each prop's layer of the impostor atlas, one more than it is: 0 for none.
 @group(0) @binding(9) var<storage, read> impostors: array<u32>;
-// Which near chunks of the ground stand in the arena, a bit each by the chunk's index: a far
-// instance is drawn only where the near chunk it lies in doesn't.
-@group(0) @binding(10) var<storage, read> standing: array<u32>;
+// Which near chunks of the ground stand in the arena: a far instance is drawn only where the near
+// chunk it lies in doesn't.
+@group(0) @binding(10) var<storage, read> standing: Standing;
+@group(0) @binding(11) var<storage, read> anchors: array<Anchor>;
 
 // What the lit passes keep of the listed instances: the view's own matrices, the pyramid of the
 // depth the prepass drew (each texel of a level the farthest of the four under it, 0 where
@@ -276,7 +294,7 @@ fn command_of(nth: u32) -> u32 {
 // wholly farther than the farthest depth under its outline on screen. A sphere reaching the near
 // plane is never hidden, nor is anything from a view with no perspective.
 fn hidden(listing: vec4<u32>) -> bool {
-    let instance = instances[listing.x];
+    let instance = instance_at(listing.x);
     if view.orthographic != 0u || instance.prop >= arrayLength(&props) {
         return false;
     }
@@ -349,8 +367,8 @@ struct Sighted {
 }
 
 fn count_instance(index: u32, far: bool) {
-    let instance = instances[index];
-    let sighted = sight(instance, far);
+    let instance = instance_at(index);
+    let sighted = sight(index, instance, far);
     if !sighted.seen {
         return;
     }
@@ -374,8 +392,8 @@ fn count_instance(index: u32, far: bool) {
 }
 
 fn list_instance(index: u32, far: bool) {
-    let instance = instances[index];
-    let sighted = sight(instance, far);
+    let instance = instance_at(index);
+    let sighted = sight(index, instance, far);
     if !sighted.seen {
         return;
     }
@@ -408,7 +426,16 @@ fn listing(index: u32, scale: f32, fade: f32, faded_in: f32) -> vec4<u32> {
     return vec4<u32>(index, bitcast<u32>(scale), bitcast<u32>(fade), packed);
 }
 
-fn sight(instance: Instance, far: bool) -> Sighted {
+// The instance at `index` among `instances`, where it stands from the views' origin.
+fn instance_at(index: u32) -> Instance {
+    var instance = instances[index];
+    let offset = anchors[instance.anchor].offset;
+    instance.x += offset.x;
+    instance.z += offset.y;
+    return instance;
+}
+
+fn sight(index: u32, instance: Instance, far: bool) -> Sighted {
     var sighted: Sighted;
     sighted.seen = false;
     if instance.prop >= arrayLength(&props) {
@@ -418,7 +445,7 @@ fn sight(instance: Instance, far: bool) -> Sighted {
     if prop.radius <= 0.0 {
         return sighted;
     }
-    if far && near_stands(instance.chunk) {
+    if far && near_stands(index) {
         return sighted;
     }
     let turn = turn_of(instance);
@@ -603,13 +630,23 @@ fn coarsest_within(part: Part, allowed: f32) -> u32 {
     return chosen;
 }
 
-// Whether the near chunk of the ground at `index` stands in the arena.
+// Whether the near chunk of the ground the instance at `index` lies in stands in the arena.
 fn near_stands(index: u32) -> bool {
-    let word = index / 32u;
-    if word >= arrayLength(&standing) {
+    let record = instances[index];
+    if standing.side <= 0.0 {
         return false;
     }
-    return (standing[word] & (1u << (index % 32u))) != 0u;
+    let local = vec2<i32>(floor(vec2<f32>(record.x, record.z) / standing.side));
+    let at = anchors[record.anchor].cell + local - standing.first;
+    if any(at < vec2<i32>(0)) || at.x >= i32(standing.across) {
+        return false;
+    }
+    let bit = u32(at.y) * standing.across + u32(at.x);
+    let word = bit / 32u;
+    if word >= arrayLength(&standing.bits) {
+        return false;
+    }
+    return (standing.bits[word] & (1u << (bit % 32u))) != 0u;
 }
 
 // Whether an instance standing at `center` is left out for lying toward the view's horizon: all

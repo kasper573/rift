@@ -34,7 +34,7 @@ use crate::core::units::MeterSize;
 use crate::systems::GameSettings;
 use crate::systems::area::prop::Footprint;
 use crate::systems::area::scenery;
-use crate::systems::area::{self, Area, AreaDef, AreaId, PropId, character_select};
+use crate::systems::area::{self, Area, AreaDef, AreaId, AreaModule, PropId, character_select};
 
 /// Bakes the maps a [`begin`] asks for. A world that bakes them draws props as the game does.
 pub struct MapBakePlugin;
@@ -151,13 +151,59 @@ pub fn take_baked(world: &mut World) -> Option<BakedMaps> {
     }
 }
 
-/// Every square of every level of `area` whose maps are drawn at `detail`, the coarsest first.
+/// The squares of `area` whose maps are drawn at `detail` that its map holds, the coarsest first:
+/// each square over ground the area's files say at the square's level or a finer one, as the
+/// ground's levels and the map's both double each level up from the sharpest, each square of the
+/// sharpest level a prop stands in, and every square above one of them, up to the one that covers
+/// the whole area. Ground nothing says finely shows in the squares above it, so a map costs what
+/// its area holds, however large the area.
 pub fn squares_of(area: &Area, detail: MapDetail) -> Vec<MapTile> {
     let bounds = area.size.bounds();
-    (0..=pictures::most_level(area, detail))
-        .rev()
-        .flat_map(|level| MapTile::within(level, bounds, bounds, detail))
-        .collect()
+    let size = area.heights.size();
+    let most = pictures::most_level(area, detail);
+    let mut wanted: BTreeSet<MapTile> = BTreeSet::new();
+    let said = area
+        .heights
+        .sources()
+        .into_iter()
+        .chain(area.paint.sources())
+        .chain(area.water.sources())
+        .chain(area.water_map.sources());
+    for key in said {
+        wanted.extend(MapTile::within(
+            key.level.min(most),
+            key.rect(size),
+            bounds,
+            detail,
+        ));
+    }
+    for module in &area.prop_sources {
+        match module {
+            AreaModule::Prop(placed) => {
+                wanted.insert(MapTile::at(0, placed.at, detail));
+            }
+            AreaModule::Scatter(scatter) => {
+                wanted.extend(MapTile::within(0, scatter.region, bounds, detail));
+            }
+            _ => {}
+        }
+    }
+    wanted.extend(
+        area.stood
+            .iter()
+            .map(|placed| MapTile::at(0, placed.at, detail)),
+    );
+    wanted.extend(MapTile::within(most, bounds, bounds, detail));
+    for level in 0..most {
+        let above: Vec<MapTile> = wanted
+            .range(MapTile::first_of(level)..MapTile::first_of(level + 1))
+            .map(|tile| tile.parent())
+            .collect();
+        wanted.extend(above);
+    }
+    let mut squares: Vec<MapTile> = wanted.into_iter().collect();
+    squares.sort_by(|a, b| b.level.cmp(&a.level).then(a.cmp(b)));
+    squares
 }
 
 /// How an area's baked map stands against the area as it is now, by its squares.

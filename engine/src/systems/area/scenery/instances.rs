@@ -31,8 +31,8 @@ use crate::core::os::Profile;
 use crate::core::render::camera::Lens;
 use crate::core::render::world::cover::{self, Place};
 use crate::core::render::world::gpu::arena::{
-    ChunkPlace, DressedProp, InstanceArena, InstanceChange, InstanceChanges, InstanceRecord,
-    ModelSize, PropModels,
+    ChunkAnchor, ChunkPlace, DressedProp, InstanceArena, InstanceChange, InstanceChanges,
+    InstanceRecord, ModelSize, PropModels,
 };
 use crate::core::render::world::gpu::atlas::TerrainAtlas;
 use crate::core::render::world::gpu::canopy::{Canopy, CanopySpot};
@@ -72,12 +72,12 @@ pub(super) struct Instances {
     /// How many props the content holds: the arena draws the copies of a cover's pieces after
     /// them.
     props: u32,
-    expanding: HashMap<u32, (Lot, Task<Expanded>)>,
-    expanded: VecDeque<(u32, Lot, Expanded)>,
+    expanding: HashMap<u64, (Lot, Task<Expanded>)>,
+    expanded: VecDeque<(u64, Lot, Expanded)>,
     models: HashMap<PropId, Handle<Gltf>>,
     dressed: HashSet<Drawn>,
-    standing: HashMap<u32, Standing>,
-    stale: HashSet<u32>,
+    standing: HashMap<u64, Standing>,
+    stale: HashSet<u64>,
     /// Counts each time the props standing change.
     props_revision: u64,
     wanted: Option<Wanted>,
@@ -254,13 +254,42 @@ impl Lot {
 
     /// The two keys the lot may stand at in the arena: one for what stands, the other for what
     /// replaces it.
-    fn keys(self, ground: Rect<Meters>) -> [u32; 2] {
-        let (kind, index) = match self {
-            Lot::Props(chunk) => (0, chunk_index(ground, chunk)),
-            Lot::Copies(chunk, _) => (COPIES_KEY, chunk_index(ground, chunk)),
-            Lot::Far(tile, _) => (FAR_KEY, tile.row * FarTile::across(ground) + tile.column),
+    fn keys(self) -> [u64; 2] {
+        let (kind, column, row) = match self {
+            Lot::Props(chunk) => (0, chunk.column, chunk.row),
+            Lot::Copies(chunk, _) => (COPIES_KEY, chunk.column, chunk.row),
+            Lot::Far(tile, _) => (FAR_KEY, tile.column, tile.row),
         };
+        let index = u64::from(row) << PLACE_BITS | u64::from(column);
         [kind | index, kind | REPLACING_KEY | index]
+    }
+
+    /// How the arena stands the lot: near, or in the far field.
+    fn place(self) -> ChunkPlace {
+        match self {
+            Lot::Props(_) | Lot::Copies(..) => ChunkPlace::Near,
+            Lot::Far(..) => ChunkPlace::Far,
+        }
+    }
+
+    /// Where the lot's instances are told from: the corner of the ground it stands over, the
+    /// corner of its first chunk.
+    fn anchor(self, ground: Rect<Meters>) -> ChunkAnchor {
+        let (at, first) = match self {
+            Lot::Props(chunk) | Lot::Copies(chunk, _) => (chunk.bounds(ground).origin, chunk),
+            Lot::Far(tile, _) => (
+                tile.bounds(ground).origin,
+                SceneryChunk {
+                    column: tile.column * FAR_CHUNKS,
+                    row: tile.row * FAR_CHUNKS,
+                },
+            ),
+        };
+        ChunkAnchor {
+            at,
+            cell: IVec2::new(first.column as i32, first.row as i32),
+            side: SceneryChunk::SIDE,
+        }
     }
 }
 
@@ -322,15 +351,11 @@ impl FarTile {
     }
 }
 
-/// The index of `chunk` among the chunks of `ground`, row by row, as the arena's keys and the
-/// far field's records name it.
-fn chunk_index(ground: Rect<Meters>, chunk: SceneryChunk) -> u32 {
-    chunk.row * across(ground) + chunk.column
-}
-
-const COPIES_KEY: u32 = 1 << 31;
-const REPLACING_KEY: u32 = 1 << 30;
-const FAR_KEY: u32 = 1 << 29;
+const COPIES_KEY: u64 = 1 << 63;
+const REPLACING_KEY: u64 = 1 << 62;
+const FAR_KEY: u64 = 1 << 61;
+/// The bits of a key the column of a lot's place takes, under its row's.
+const PLACE_BITS: u32 = 30;
 /// The chunks a far tile spans each way.
 const FAR_CHUNKS: u32 = 8;
 
@@ -344,7 +369,7 @@ struct Standing {
     sources: Vec<Option<u32>>,
     /// The key of what stood at the lot's place before, drawn on until this lot is dressed, so
     /// the place is never bare while the models it needs load.
-    replacing: Option<u32>,
+    replacing: Option<u64>,
 }
 
 /// What an instance in the arena is drawn as: a prop, or a copy strewn by a piece of the covers,
@@ -461,8 +486,7 @@ fn stand_lots(
     (wanted, extents): (&[Lot], Option<Extents>),
 ) -> Shortfalls {
     let ground = streaming.area.size.bounds();
-    let wanted_at: HashMap<[u32; 2], Lot> =
-        wanted.iter().map(|&lot| (lot.keys(ground), lot)).collect();
+    let wanted_at: HashMap<[u64; 2], Lot> = wanted.iter().map(|&lot| (lot.keys(), lot)).collect();
     let taken_in = streaming
         .sight
         .map(|sight| Reaches::of(&streaming.instances.copies, sight, sight.reach.0));
@@ -487,7 +511,7 @@ fn stand_lots(
     send(world, streaming, root);
     dress(world, streaming, root);
     retire(world, streaming, root);
-    let expanded_keys: HashSet<u32> = streaming
+    let expanded_keys: HashSet<u64> = streaming
         .instances
         .expanded
         .iter()
@@ -496,9 +520,9 @@ fn stand_lots(
     let mut shared = None;
     let mut shortfalls = Shortfalls::default();
     for &lot in wanted {
-        let keys = lot.keys(ground);
+        let keys = lot.keys();
         let instances = &streaming.instances;
-        let standing_as = |key: &u32| {
+        let standing_as = |key: &u64| {
             instances
                 .standing
                 .get(key)
@@ -519,7 +543,7 @@ fn stand_lots(
             Lot::Copies(..) => &mut shortfalls.copies,
             Lot::Far(..) => &mut shortfalls.far,
         };
-        let standing_there = |key: &u32| {
+        let standing_there = |key: &u64| {
             instances
                 .standing
                 .get(key)
@@ -567,7 +591,7 @@ fn stand_lots(
             Some(&free) => free,
             None => {
                 let [first, replacing] = keys;
-                let still_dressing = |key: &u32| {
+                let still_dressing = |key: &u64| {
                     instances
                         .standing
                         .get(key)
@@ -586,7 +610,7 @@ fn stand_lots(
             heights: Arc::new(streaming.heights.clone()),
             paint: Arc::new(streaming.paint.clone()),
         });
-        let task = expansion(streaming, (&plan.seen, &*shared), ground, lot, extents, key);
+        let task = expansion(streaming, (&plan.seen, &*shared), ground, lot, extents);
         streaming
             .instances
             .expanding
@@ -619,7 +643,7 @@ pub(super) fn clear(world: &mut World, streaming: &mut Streaming, plan: &Plan, r
     let instances = &mut streaming.instances;
     instances.expanding.retain(|_, (lot, _)| kept(*lot));
     instances.expanded.retain(|(_, lot, _)| kept(*lot));
-    let gone: Vec<u32> = instances
+    let gone: Vec<u64> = instances
         .standing
         .iter()
         .filter(|(_, standing)| !kept(standing.lot))
@@ -1023,7 +1047,7 @@ fn whole_within(copies: &[CopyPiece], lens: Lens) -> Meters {
 }
 
 /// The other key of the pair `key` belongs to, with `key` itself.
-fn sibling_keys(key: u32) -> [u32; 2] {
+fn sibling_keys(key: u64) -> [u64; 2] {
     let first = key & !REPLACING_KEY;
     [first, first | REPLACING_KEY]
 }
@@ -1035,8 +1059,8 @@ fn expansion(
     ground: Rect<Meters>,
     lot: Lot,
     extents: Option<Extents>,
-    key: u32,
 ) -> impl Future<Output = Expanded> + Send + 'static {
+    let anchor = lot.anchor(ground).at;
     let area = streaming.area.clone();
     let filed = streaming.instances.filed.clone();
     let (heights, paint) = (shared.heights.clone(), shared.paint.clone());
@@ -1045,7 +1069,7 @@ fn expansion(
     let lens = seen.lens();
     async move {
         match lot {
-            Lot::Props(chunk) => props_expanded(&area, &filed, &heights, ground, chunk, key),
+            Lot::Props(chunk) => props_expanded(&area, &filed, &heights, ground, chunk),
             Lot::Far(tile, detail) => far_expanded(
                 &area,
                 &filed,
@@ -1061,7 +1085,7 @@ fn expansion(
                     paint: &paint,
                     bounds: ground,
                 };
-                copies_expanded(&ground, &copies, props, chunk, (lens, detail), key)
+                copies_expanded(&ground, &copies, props, chunk, (lens, detail), anchor)
             }
         }
     }
@@ -1082,8 +1106,8 @@ fn props_expanded(
     heights: &Heightfield,
     ground: Rect<Meters>,
     chunk: SceneryChunk,
-    key: u32,
 ) -> Expanded {
+    let anchor = Lot::Props(chunk).anchor(ground).at;
     let placed = filed.sourced_props_in(&area.prop_sources, &area.scatter_clearing, ground, chunk);
     Expanded {
         drawn: placed
@@ -1092,7 +1116,7 @@ fn props_expanded(
             .collect(),
         records: placed
             .iter()
-            .map(|(_, placed)| prop_record(heights, &area.snap_surfaces, placed, key))
+            .map(|(_, placed)| prop_record(heights, &area.snap_surfaces, placed, anchor))
             .collect(),
         sources: placed.iter().map(|(source, _)| *source).collect(),
     }
@@ -1116,7 +1140,8 @@ fn far_expanded(
         sources: Vec::new(),
     };
     let span = tile.chunks(ground);
-    for (source, chunk, placed) in
+    let anchor = tile.bounds(ground).origin;
+    for (source, _, placed) in
         filed.sourced_props_within(&area.prop_sources, &area.scatter_clearing, ground, &span)
     {
         let wide = extents
@@ -1126,12 +1151,9 @@ fn far_expanded(
             continue;
         }
         expanded.drawn.insert(Drawn::Prop(placed.prop));
-        expanded.records.push(prop_record(
-            heights,
-            &area.snap_surfaces,
-            &placed,
-            chunk_index(ground, chunk),
-        ));
+        expanded
+            .records
+            .push(prop_record(heights, &area.snap_surfaces, &placed, anchor));
         expanded.sources.push(source);
     }
     expanded
@@ -1155,7 +1177,7 @@ fn copies_expanded(
     props: u32,
     chunk: SceneryChunk,
     (lens, detail): (Lens, Detail),
-    key: u32,
+    anchor: Pos<Meters>,
 ) -> Expanded {
     let bounds = chunk.bounds(ground.bounds);
     let pixels_per_meter = lens.pixels_per_meter(detail.distance());
@@ -1180,7 +1202,7 @@ fn copies_expanded(
                 places
                     .iter()
                     .filter(|place| !told_apart || kept(place, extent, pixels_per_meter))
-                    .map(|place| copy_record(place, Drawn::Copy(index).id(props), key)),
+                    .map(|place| copy_record(place, Drawn::Copy(index).id(props), anchor)),
             );
         }
         if records.len() > before {
@@ -1252,15 +1274,13 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
             models_of.insert(drawn.id(streaming.instances.props), model);
         }
         let instances = &mut streaming.instances;
-        let place = match lot {
-            Lot::Props(chunk) | Lot::Copies(chunk, _) => ChunkPlace::Near {
-                index: chunk_index(streaming.area.size.bounds(), chunk),
-            },
-            Lot::Far(..) => ChunkPlace::Far,
-        };
-        let placed = instances
-            .arena
-            .insert(key, &expanded.records, |prop| models_of[&prop], place);
+        let anchor = lot.anchor(streaming.area.size.bounds());
+        let placed = instances.arena.insert(
+            key,
+            &expanded.records,
+            |prop| models_of[&prop],
+            (lot.place(), anchor),
+        );
         instances.stale.remove(&key);
         if matches!(lot, Lot::Props(_) | Lot::Far(..)) {
             instances.props_revision += 1;
@@ -1287,7 +1307,7 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
 /// Lets go of what stood at a place once what replaces it there stands dressed.
 fn retire(world: &mut World, streaming: &mut Streaming, root: Entity) {
     let instances = &streaming.instances;
-    let retired: Vec<(u32, u32)> = instances
+    let retired: Vec<(u64, u64)> = instances
         .standing
         .iter()
         .filter(|(_, standing)| {
@@ -1308,7 +1328,7 @@ fn retire(world: &mut World, streaming: &mut Streaming, root: Entity) {
 }
 
 /// Lets go of what stands at `key` in the arena.
-fn take_away(world: &mut World, instances: &mut Instances, root: Entity, key: u32) {
+fn take_away(world: &mut World, instances: &mut Instances, root: Entity, key: u64) {
     instances.stale.remove(&key);
     if let Some(standing) = instances.standing.remove(&key) {
         if matches!(standing.lot, Lot::Props(_) | Lot::Far(..)) {
@@ -1603,38 +1623,46 @@ fn changed(world: &mut World, root: Entity, changes: impl IntoIterator<Item = In
     }
 }
 
-/// The instance of `placed`, standing as [`super::prop_transform`] stands its scene on the ground
-/// of `heights` and the `surfaces` snapping props rest on, with a seed drawn from where it stands.
+/// The instance of `placed`, told from `anchor`, standing as [`super::prop_transform`] stands its
+/// scene on the ground of `heights` and the `surfaces` snapping props rest on, with a seed drawn
+/// from where it stands.
 fn prop_record(
     heights: &Heightfield,
     surfaces: &SnapSurfaces,
     placed: &PropPlacement,
-    chunk: u32,
+    anchor: Pos<Meters>,
 ) -> InstanceRecord {
     let stands = surfaces.stand(heights, placed);
     InstanceRecord {
-        position: stands.translation.to_array(),
+        position: [
+            (placed.at.x - anchor.x) as f32,
+            stands.translation.y,
+            (placed.at.y - anchor.y) as f32,
+        ],
         yaw: -placed.yaw.radians().0,
         scale: placed.scale,
         prop: placed.prop.index() as u32,
         seed: folded(placed.at.x.to_bits()).rotate_left(16) ^ folded(placed.at.y.to_bits()),
-        chunk,
         lean: (stands.rotation * Vec3::Y).xz().to_array(),
     }
 }
 
-/// The instance of the copy at `place`, drawn as the arena's prop `prop`: its seed in the upper
-/// bits of the instance's, as the GPU thins it by, and its tint in the lowest byte.
-fn copy_record(place: &Place, prop: u32, chunk: u32) -> InstanceRecord {
+/// The instance of the copy at `place`, told from `anchor`, drawn as the arena's prop `prop`: its
+/// seed in the upper bits of the instance's, as the GPU thins it by, and its tint in the lowest
+/// byte.
+fn copy_record(place: &Place, prop: u32, anchor: Pos<Meters>) -> InstanceRecord {
     let seed = ((place.seed * SEED_STEPS) as u32).min(SEED_STEPS as u32 - 1);
     let tint = (place.tint.clamp(0.0, 1.0) * 255.0).round() as u32;
     InstanceRecord {
-        position: place.at.to_array(),
+        position: [
+            (place.at.x - anchor.x) as f32,
+            place.height.0 as f32,
+            (place.at.y - anchor.y) as f32,
+        ],
         yaw: place.yaw.0,
         scale: place.scale,
         prop,
         seed: seed << 8 | tint,
-        chunk,
         lean: [0.0, 0.0],
     }
 }

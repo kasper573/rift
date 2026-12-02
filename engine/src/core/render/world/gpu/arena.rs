@@ -4,7 +4,10 @@
 //! it is wanted and loaded, sent to the GPU within the frame's upload budget, and let go when its
 //! asset goes. Each scenery's prop instances lie in an arena of its own, chunk by chunk, each
 //! chunk's in a block of the arena's slab that it keeps while it stands, sent within the same
-//! budget.
+//! budget. A chunk's instances are told from an anchor of their own, a corner of the ground near
+//! them, and the GPU is told each frame where every anchor lies from the views' origin, so the
+//! instances keep their precision however far out on the ground they stand, and the origin moves
+//! without a single instance being written again.
 
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -26,6 +29,7 @@ use bevy::tasks::{AsyncComputeTaskPool, Task};
 use super::impostor::AtlasKey;
 use super::slab::{Slab, SlabBlock, SlabSpace};
 use super::upload::UploadBudget;
+use crate::core::math::Pos;
 use crate::core::render::world::lod::{self, Surface};
 use crate::core::render::world::model::{self, Piece};
 use crate::core::units::Meters;
@@ -343,10 +347,10 @@ impl<K: Eq + Hash> ModelSlabs<K> {
     }
 }
 
-/// A prop standing in the world as the arenas hold it: where it stands, its turn about the up axis
-/// and its size, the prop it is by its place among the content's props, a seed of its own, the
-/// chunk of its scenery it stands in, by the scenery's own key for it, and how far its up axis
-/// leans east and south once turned, as a prop lying along a slope does.
+/// A prop standing in the world as the arenas hold it: where it stands, east and south of its
+/// chunk's anchor and at its height, its turn about the up axis and its size, the prop it is by
+/// its place among the content's props, a seed of its own, and how far its up axis leans east and
+/// south once turned, as a prop lying along a slope does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InstanceRecord {
     pub position: [f32; 3],
@@ -354,15 +358,14 @@ pub struct InstanceRecord {
     pub scale: f32,
     pub prop: u32,
     pub seed: u32,
-    pub chunk: u32,
     pub lean: [f32; 2],
 }
 
 impl InstanceRecord {
     pub const BYTES: u64 = 36;
 
-    /// The record as the slab holds it.
-    pub fn to_bytes(&self) -> Vec<u8> {
+    /// The record as the slab holds it, of the chunk whose anchor is the arena's `anchor`th.
+    pub fn to_bytes(&self, anchor: u32) -> Vec<u8> {
         let floats = self
             .position
             .into_iter()
@@ -371,7 +374,7 @@ impl InstanceRecord {
         let lean = self
             .lean
             .map(|way| (way.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16 as u16 as u32);
-        let words = [self.prop, self.seed, self.chunk, lean[0] | lean[1] << 16]
+        let words = [self.prop, self.seed, anchor, lean[0] | lean[1] << 16]
             .into_iter()
             .flat_map(u32::to_le_bytes);
         floats.chain(words).collect()
@@ -380,10 +383,14 @@ impl InstanceRecord {
 
 /// Where one scenery's prop instances lie in its arena's slab, chunk by chunk, each chunk by a key
 /// of the scenery's own: a chunk's instances in a block of their own, kept where it is for as long
-/// as the chunk stands, and none for a chunk standing with no props.
+/// as the chunk stands, with how many there are and the place of its anchor among the arena's,
+/// and none for a chunk standing with no props.
 pub struct InstanceArena {
     space: SlabSpace,
-    chunks: HashMap<u32, Option<(SlabBlock, u32)>>,
+    chunks: HashMap<u64, Option<(SlabBlock, u32, u32)>>,
+    /// The places among the anchors no chunk holds, and how many places there are.
+    free_anchors: Vec<u32>,
+    anchors: u32,
 }
 
 /// A change to a scenery's arena the render world takes in: a chunk's instances written at an
@@ -392,7 +399,9 @@ pub struct InstanceArena {
 #[derive(Clone)]
 pub enum InstanceChange {
     Placed {
-        chunk: u32,
+        chunk: u64,
+        /// The place of the chunk's anchor among the arena's.
+        anchor: u32,
         offset: u64,
         bytes: Arc<[u8]>,
         instances: u32,
@@ -400,7 +409,7 @@ pub enum InstanceChange {
         contents: Arc<ChunkContents>,
     },
     Removed {
-        chunk: u32,
+        chunk: u64,
     },
     /// A prop dressed: each part of its model in its world material, and whether it casts a
     /// shadow.
@@ -431,17 +440,17 @@ pub struct DressedProp {
     pub impostor: Option<AtlasKey>,
 }
 
-/// What a chunk's instances are, as culling reads them: the box their places fill, the largest
-/// scale among them, and each prop among them with its model and how many instances it has.
+/// What a chunk's instances are, as culling reads them: the box their places fill from its
+/// anchor, the largest scale among them, and each prop among them with its model and how many
+/// instances it has.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChunkContents {
     pub low: Vec3,
     pub high: Vec3,
     pub largest_scale: f32,
     pub props: Vec<(u32, AssetId<Gltf>, u32)>,
-    /// Where the chunk stands: near, over the chunk of ground `index` among the area's, or far,
-    /// its instances each carrying the index of the near chunk they lie in.
     pub place: ChunkPlace,
+    pub anchor: ChunkAnchor,
 }
 
 /// Where a chunk of the arena stands: near, over one chunk of the ground, drawn by whatever its
@@ -449,16 +458,28 @@ pub struct ChunkContents {
 /// stand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChunkPlace {
-    Near { index: u32 },
+    Near,
     Far,
 }
 
+/// Where a chunk's instances are told from: the corner `at` of the near chunk `cell` of the
+/// ground, whose near chunks are `side` wide each way, counted east and south from the ground's
+/// corner. A far chunk's instances each lie in the near chunk as far on from `cell` as they lie
+/// from `at`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ChunkAnchor {
+    pub at: Pos<Meters>,
+    pub cell: IVec2,
+    pub side: Meters,
+}
+
 impl ChunkContents {
-    /// What `records` are, each prop's model by `model_of`.
+    /// What `records`, told from `anchor`, are, each prop's model by `model_of`.
     pub fn of(
         records: &[InstanceRecord],
         model_of: impl Fn(u32) -> AssetId<Gltf>,
         place: ChunkPlace,
+        anchor: ChunkAnchor,
     ) -> ChunkContents {
         let mut props: Vec<(u32, AssetId<Gltf>, u32)> = Vec::new();
         let mut low = Vec3::INFINITY;
@@ -480,6 +501,7 @@ impl ChunkContents {
             largest_scale,
             props,
             place,
+            anchor,
         }
     }
 }
@@ -489,27 +511,36 @@ impl Default for InstanceArena {
         InstanceArena {
             space: SlabSpace::new(InstanceRecord::BYTES),
             chunks: HashMap::new(),
+            free_anchors: Vec::new(),
+            anchors: 0,
         }
     }
 }
 
 impl InstanceArena {
-    /// Places `records` as `chunk`'s instances, standing at `place`, in place of those it held,
-    /// each prop's model by `model_of`: the change that writes them, none when there are none to
-    /// write.
+    /// Places `records`, told from `anchor`, as `chunk`'s instances, standing at `place`, in
+    /// place of those it held, each prop's model by `model_of`: the change that writes them, none
+    /// when there are none to write.
     pub fn insert(
         &mut self,
-        chunk: u32,
+        chunk: u64,
         records: &[InstanceRecord],
         model_of: impl Fn(u32) -> AssetId<Gltf>,
-        place: ChunkPlace,
+        (place, anchor): (ChunkPlace, ChunkAnchor),
     ) -> Option<InstanceChange> {
         let removed = self.remove(chunk);
         if records.is_empty() {
             self.chunks.insert(chunk, None);
             return removed;
         }
-        let bytes = instance_bytes(records);
+        let slot = self.free_anchors.pop().unwrap_or_else(|| {
+            self.anchors += 1;
+            self.anchors - 1
+        });
+        let bytes: Vec<u8> = records
+            .iter()
+            .flat_map(|record| record.to_bytes(slot))
+            .collect();
         let block = self.space.alloc(bytes.len() as u64);
         let offset = self
             .space
@@ -517,36 +548,38 @@ impl InstanceArena {
             .expect("a block just given out has its range")
             .start;
         self.chunks
-            .insert(chunk, Some((block, records.len() as u32)));
+            .insert(chunk, Some((block, records.len() as u32, slot)));
         Some(InstanceChange::Placed {
             chunk,
+            anchor: slot,
             offset,
             bytes: bytes.into(),
             instances: records.len() as u32,
             capacity: self.space.capacity(),
-            contents: Arc::new(ChunkContents::of(records, model_of, place)),
+            contents: Arc::new(ChunkContents::of(records, model_of, place, anchor)),
         })
     }
 
     /// Lets go of `chunk`'s instances: the change that lets them go, none when it held none.
-    pub fn remove(&mut self, chunk: u32) -> Option<InstanceChange> {
-        let (block, _) = self.chunks.remove(&chunk)??;
+    pub fn remove(&mut self, chunk: u64) -> Option<InstanceChange> {
+        let (block, _, slot) = self.chunks.remove(&chunk)??;
         self.space.free(block);
+        self.free_anchors.push(slot);
         Some(InstanceChange::Removed { chunk })
     }
 
     /// Where `chunk`'s first instance lies among the arena's, if it holds any.
-    pub fn first_of(&self, chunk: u32) -> Option<u32> {
-        let (block, _) = self.chunks.get(&chunk)?.as_ref()?;
+    pub fn first_of(&self, chunk: u64) -> Option<u32> {
+        let (block, ..) = self.chunks.get(&chunk)?.as_ref()?;
         let range = self.space.range(*block)?;
         Some((range.start / InstanceRecord::BYTES) as u32)
     }
 
     /// The chunk the instance at `instance` among the arena's belongs to, and its place among the
     /// chunk's instances.
-    pub fn chunk_of(&self, instance: u32) -> Option<(u32, u32)> {
+    pub fn chunk_of(&self, instance: u32) -> Option<(u64, u32)> {
         self.chunks.iter().find_map(|(&chunk, held)| {
-            let (block, count) = held.as_ref()?;
+            let (block, count, _) = held.as_ref()?;
             let first = (self.space.range(*block)?.start / InstanceRecord::BYTES) as u32;
             (first..first + count)
                 .contains(&instance)
@@ -570,18 +603,19 @@ pub struct GpuInstances {
     /// How far each instance in the slab shows, by its place there: 1 whole, 0 cleared away
     /// where it hides the camera's subject. An instance placed starts whole.
     pub shown: Slab,
-    pub chunks: HashMap<u32, GpuChunk>,
+    pub chunks: HashMap<u64, GpuChunk>,
     pub dressed: HashMap<u32, Arc<DressedProp>>,
     pub changes: u64,
     pending: Vec<(u64, Arc<[u8]>)>,
     capacity: u64,
 }
 
-/// Where a chunk's instances lie in its arena's slab, in bytes, how many there are, and what
-/// they are.
+/// Where a chunk's instances lie in its arena's slab, in bytes, how many there are, the place of
+/// their anchor among the arena's, and what they are.
 pub struct GpuChunk {
     pub offset: u64,
     pub instances: u32,
+    pub anchor: u32,
     pub contents: Arc<ChunkContents>,
 }
 
@@ -849,6 +883,7 @@ fn extract_instances(mut main: ResMut<MainWorld>, mut arenas: ResMut<InstanceAre
         match change {
             InstanceChange::Placed {
                 chunk,
+                anchor,
                 offset,
                 bytes,
                 instances,
@@ -861,6 +896,7 @@ fn extract_instances(mut main: ResMut<MainWorld>, mut arenas: ResMut<InstanceAre
                     GpuChunk {
                         offset,
                         instances,
+                        anchor,
                         contents,
                     },
                 );
@@ -918,8 +954,4 @@ pub(super) fn write_instances(
 /// Where the share shown of the instance `bytes` into the slab lies among the shares.
 fn shown_bytes(bytes: u64) -> u64 {
     bytes / InstanceRecord::BYTES * 4
-}
-
-fn instance_bytes(records: &[InstanceRecord]) -> Vec<u8> {
-    records.iter().flat_map(InstanceRecord::to_bytes).collect()
 }

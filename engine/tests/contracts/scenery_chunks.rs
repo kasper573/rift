@@ -1,7 +1,6 @@
 use bevy::color::LinearRgba;
 use engine::core::ground::{GroundSize, Heightfield, PaintMap, SAMPLES_PER_METER};
 use engine::core::math::{Pos, Rect, Rng, Size};
-use engine::core::render::camera::ground_pos;
 use engine::core::render::world::cover::{CHUNK_CELLS, Spread};
 use engine::core::units::{MeterSize, Meters};
 use engine::systems::area::prop::{PropDef, ScaleRange, Scatter};
@@ -206,9 +205,7 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
     );
     let bounds = chunk.bounds();
     assert!(
-        strewn
-            .iter()
-            .all(|place| { bounds.contains(ground_pos(place.at)) }),
+        strewn.iter().all(|place| { bounds.contains(place.at) }),
         "every copy stands in its chunk"
     );
     assert_ne!(

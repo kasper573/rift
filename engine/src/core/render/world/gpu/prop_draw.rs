@@ -218,10 +218,11 @@ struct PropPipeline {
 }
 
 /// What a bake binds where a scenery's instances would be: one instance standing at the origin,
-/// grown once and shown whole, drawn once a cell, and the cells after it.
+/// its anchor there, grown once and shown whole, drawn once a cell, and the cells after it.
 struct BakeBindings {
     layout: BindGroupLayoutDescriptor,
     instance: Buffer,
+    anchor: Buffer,
     drawn: Buffer,
 }
 
@@ -267,6 +268,7 @@ fn start(
                 (102, uniform_buffer::<ClearingUniform>(false)),
                 (103, storage_buffer_read_only_sized(false, None)),
                 (104, storage_buffer_read_only_sized(false, None)),
+                (108, storage_buffer_read_only_sized(false, None)),
             ),
         ),
     );
@@ -283,6 +285,7 @@ fn start(
                 (104, storage_buffer_read_only_sized(false, None)),
                 (106, uniform_buffer::<u32>(false)),
                 (107, storage_buffer_read_only_sized(false, None)),
+                (108, storage_buffer_read_only_sized(false, None)),
             ),
         ),
     );
@@ -317,6 +320,7 @@ fn start(
                 (101, storage_buffer_read_only_sized(false, None)),
                 (102, uniform_buffer::<ClearingUniform>(false)),
                 (105, storage_buffer_read_only_sized(false, None)),
+                (108, storage_buffer_read_only_sized(false, None)),
             ),
         ),
     );
@@ -326,7 +330,6 @@ fn start(
         scale: 1.0,
         prop: 0,
         seed: 0,
-        chunk: 0,
         lean: [0.0, 0.0],
     };
     let whole = [0u32, 1.0f32.to_bits(), 1.0f32.to_bits(), 65535 << 1];
@@ -334,7 +337,12 @@ fn start(
         layout: bake_instances,
         instance: device.create_buffer_with_data(&BufferInitDescriptor {
             label: Some("prop_bake_instance"),
-            contents: &origin.to_bytes(),
+            contents: &origin.to_bytes(0),
+            usage: BufferUsages::STORAGE,
+        }),
+        anchor: device.create_buffer_with_data(&BufferInitDescriptor {
+            label: Some("prop_bake_anchor"),
+            contents: &[0; 16],
             usage: BufferUsages::STORAGE,
         }),
         drawn: device.create_buffer_with_data(&BufferInitDescriptor {
@@ -428,9 +436,10 @@ fn bind_props(
         ));
     }
     for (scenery, cull) in &culls.0 {
-        let (Some(records), Some((props, layers))) = (
+        let (Some(records), Some((props, layers)), Some(anchors)) = (
             arenas.0.get(scenery).and_then(|arena| arena.slab.buffer()),
             cull.table.as_ref().and_then(|table| table.prop_bindings()),
+            &cull.anchors,
         ) else {
             continue;
         };
@@ -448,6 +457,7 @@ fn bind_props(
                             (102, clearing.clone()),
                             (103, props.clone()),
                             (104, layers.clone()),
+                            (108, anchors.as_entire_binding()),
                         )),
                     ),
                 );
@@ -543,6 +553,7 @@ fn draw_bakes(bakes: BakeQueue) {
                 (101, pipeline.bake.drawn.as_entire_binding()),
                 (102, clearing.as_entire_binding()),
                 (105, cells.as_entire_binding()),
+                (108, pipeline.bake.anchor.as_entire_binding()),
             )),
         );
         let targets = atlas.bake_targets(job.layer);
@@ -1654,9 +1665,10 @@ impl SingledProps<'_> {
         ) else {
             return;
         };
-        let (Some(culled), Some((props, layers))) = (
+        let (Some(culled), Some((props, layers)), Some(anchors)) = (
             cull.views.get(&view),
             cull.table.as_ref().and_then(|table| table.prop_bindings()),
+            &cull.anchors,
         ) else {
             return;
         };
@@ -1690,6 +1702,7 @@ impl SingledProps<'_> {
                 (104, layers),
                 (106, slot.as_entire_binding()),
                 (107, marks.as_entire_binding()),
+                (108, anchors.as_entire_binding()),
             )),
         );
         pass.set_vertex_buffer(0, *vertices.slice(..));

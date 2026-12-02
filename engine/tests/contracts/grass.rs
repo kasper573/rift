@@ -3,9 +3,8 @@ use bevy::render::render_resource::{BufferDescriptor, BufferUsages};
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use engine::core::ground::{GroundSize, Heightfield, PaintMap, SAMPLES_PER_METER};
 use engine::core::math::Pos;
-use engine::core::render::camera::ground_pos;
 use engine::core::render::world::gpu::grass::{
-    Blade, BladeShape, GrassCell, GrassGround, GrassKernel, GrassPiece,
+    Blade, BladeShape, GrassCell, GrassGround, GrassKernel, GrassPiece, GrowingCell,
 };
 use engine::core::units::{GROUND_ORIGIN, Meters};
 use testkit::HEIGHTS;
@@ -73,16 +72,19 @@ fn a_covers_blades_grow_on_the_gpu_where_its_terrain_paints_rooted_on_the_ground
         "the kernel lays out exactly the blades the main world made room for"
     );
     for blade in &grown.blades {
+        let corner = cells[blade.anchor as usize].bounds().origin;
+        let at = Pos::new(
+            corner.x + f64::from(blade.root.x),
+            corner.y + f64::from(blade.root.z),
+        );
         let (column, row) = (
-            ((f64::from(blade.root.x) - GROUND_ORIGIN.x) / pixel).floor() as u32,
-            ((f64::from(blade.root.z) - GROUND_ORIGIN.y) / pixel).floor() as u32,
+            ((at.x - GROUND_ORIGIN.x) / pixel).floor() as u32,
+            ((at.y - GROUND_ORIGIN.y) / pixel).floor() as u32,
         );
         assert!(
             column < columns && row < rows && painted(column, row),
-            "a blade at {:?} grows where its terrain doesn't paint",
-            blade.root
+            "a blade at {at:?} grows where its terrain doesn't paint",
         );
-        let at = ground_pos(blade.root);
         let ground = heights.height_at(at).0;
         assert!(
             (f64::from(blade.root.y) - ground).abs() < 1e-3,
@@ -192,9 +194,15 @@ fn grow(
         usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     });
-    let cells: Vec<(&GrassGround, &[u32], u32)> = laid
+    let cells: Vec<GrowingCell> = laid
         .iter()
-        .map(|(ground, rows, first)| (*ground, rows.as_slice(), *first))
+        .enumerate()
+        .map(|(anchor, (ground, rows, first))| GrowingCell {
+            ground,
+            rows,
+            first: *first,
+            anchor: anchor as u32,
+        })
         .collect();
     kernel.grow(device, queue, piece, &cells, &buffer);
     let mut blades = GrassKernel::read(device, queue, &buffer);

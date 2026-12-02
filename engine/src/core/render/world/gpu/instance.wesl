@@ -16,12 +16,16 @@ struct Instance {
     scale: f32,
     prop: u32,
     seed: u32,
-    chunk: u32,
+    // Its chunk's anchor, by its place among `anchors`, which it stands east and south of.
+    anchor: u32,
     // How far its up axis leans east and south once turned, as two signed normalized halves.
     lean: u32,
 }
 
 @group(2) @binding(100) var<storage, read> instances: array<Instance>;
+// Where each chunk's anchor lies east and south of the views' origin, and the near chunk of the
+// ground it is a corner of.
+@group(2) @binding(108) var<storage, read> anchors: array<vec4<f32>>;
 // Each instance the commands draw, by its place among `instances`, its scale, how far it shows,
 // and how far it fades in.
 @group(2) @binding(101) var<storage, read> drawn: array<vec4<u32>>;
@@ -92,8 +96,9 @@ struct Placement {
 fn placement(index: u32) -> Placement {
     let listed = drawn[index];
     let instance = instances[listed.x];
+    let offset = anchors[instance.anchor].xy;
     return Placement(
-        vec3<f32>(instance.x, instance.y, instance.z),
+        vec3<f32>(instance.x + offset.x, instance.y, instance.z + offset.y),
         turn_of(instance),
         bitcast<f32>(listed.y),
     );

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use bevy::color::LinearRgba;
 use bevy::math::Vec2;
 use engine::core::content::{Content, FilesystemFolder, FolderReader, LoadPurpose, version};
-use engine::core::ground::{GroundSize, WaterSurface};
+use engine::core::ground::{GroundSize, PaintMap, TileKey, WaterSurface};
 use engine::core::render::world::gpu::impostor::{PLAN_PIXELS, PlanFromAbove};
 use engine::core::units::{MeterSize, Meters};
 use engine::systems::area::prop::PropDef;
@@ -130,6 +130,62 @@ fn a_baked_map_stands_current_in_its_bundle_until_what_a_square_shows_changes() 
         "an area sharper than the game's maps is drawn in squares of its own, which a map baked \
          at the game's detail lacks: {sharper:?}"
     );
+}
+
+/// A map holds the squares of each level only where the area holds what shows that sharply: the
+/// ground its files say as finely as the level's pixels, and its props, with every square above
+/// them up to the one over the whole area. Ground nothing says shows in the squares above, so a
+/// wide area's map costs what it holds, not how wide it is.
+#[test]
+fn a_map_holds_sharp_squares_only_where_the_area_holds_ground_or_props_that_sharp() {
+    let size = GroundSize {
+        width: 2048,
+        height: 2048,
+    };
+    let mut paint = PaintMap::new(size, HEIGHTS);
+    paint.set(200, 200, 1);
+    let content = Game::new()
+        .prop("hut", json!({ "type": "box", "width": 4.0, "depth": 4.0 }))
+        .area(
+            "field",
+            &Map::open(2048, 2048),
+            json!([{ "type": "prop", "prop": path("prop", "hut"), "at": { "x": 1500.0, "y": 1500.0 } }]),
+        )
+        .tiles("field", area::PAINT, &paint)
+        .hero("field", 1.0, 1.0)
+        .edit_settings(|settings| settings["map_detail"] = json!(DETAIL.0))
+        .load();
+    let squares = bake::squares_of(loaded(&content), DETAIL);
+    let sharpest: Vec<(u32, u32)> = squares
+        .iter()
+        .filter(|tile| tile.level == 0)
+        .map(|tile| (tile.column, tile.row))
+        .collect();
+    let painted_tile = TileKey::side(0).0 / MapTile::side(0, DETAIL).0;
+    let painted = (0..painted_tile as u32)
+        .flat_map(|row| (0..painted_tile as u32).map(move |column| (column, row)));
+    let mut wanted: Vec<(u32, u32)> = painted.chain([(23, 23)]).collect();
+    wanted.sort_by_key(|&(column, row)| (row, column));
+    let mut got = sharpest.clone();
+    got.sort_by_key(|&(column, row)| (row, column));
+    assert_eq!(
+        got, wanted,
+        "the sharpest squares are those over the tile of paint said and the hut's alone"
+    );
+    let top = squares.first().expect("a square over the whole area");
+    assert_eq!(
+        (top.column, top.row, MapTile::side(top.level, DETAIL).0),
+        (0, 0, 2048.0),
+        "the coarsest square covers the whole area"
+    );
+    for tile in &squares {
+        if tile.level < top.level {
+            assert!(
+                squares.contains(&tile.parent()),
+                "every square has the one above it: {tile:?}"
+            );
+        }
+    }
 }
 
 /// A field of turf to the west and rock to the east, a pond in its west, and a hut standing at

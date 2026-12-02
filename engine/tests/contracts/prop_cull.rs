@@ -5,19 +5,19 @@ use bevy::camera::{CameraProjection, OrthographicProjection, PerspectiveProjecti
 use bevy::gltf::Gltf;
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    Buffer, BufferInitDescriptor, BufferUsages, Extent3d, TexelCopyBufferLayout, TextureDescriptor,
-    TextureDimension, TextureFormat, TextureUsages,
+    BufferUsages, Extent3d, TexelCopyBufferLayout, TextureDescriptor, TextureDimension,
+    TextureFormat, TextureUsages,
 };
-use bevy::render::renderer::RenderDevice;
 use bevy::shape::{HalfSpace, ViewFrustum};
-use engine::core::math::Rng;
+use engine::core::math::{Pos, Rng};
 use engine::core::render::world::gpu::arena::{
-    ChunkPlace, GpuChunk, InstanceArena, InstanceChange, InstanceRecord, LevelRange, PartRanges,
-    PlacedModel,
+    ChunkAnchor, ChunkPlace, GpuChunk, InstanceArena, InstanceChange, InstanceRecord, LevelRange,
+    PartRanges, PlacedModel,
 };
 use engine::core::render::world::gpu::cull::{
     BAND_PIXELS, CullKernel, CullReadback, CullView, DrawTable, DrawnProp, GpuDrawTable,
-    IMPOSTOR_PIXELS, ListedInstance, ViewCull, lit_frustum, seen_chunks,
+    IMPOSTOR_PIXELS, ListedInstance, ViewCull, anchors_buffer, lit_frustum, seen_chunks,
+    standing_buffer,
 };
 use engine::core::render::world::gpu::impostor::{AtlasKey, atlas_key};
 use engine::core::render::world::gpu::slab::Slab;
@@ -57,8 +57,14 @@ fn the_gpu_draws_each_prop_the_view_sees_at_the_level_its_size_asks_for() {
         let placed: Vec<InstanceRecord> = (0..rng.rand_range(0..300))
             .map(|_| instance(&mut rng, chunk))
             .collect();
-        let change = arena.insert(chunk, &placed, model_id, ChunkPlace::Near { index: chunk });
+        let change = arena.insert(
+            u64::from(chunk),
+            &placed,
+            model_id,
+            (ChunkPlace::Near, at_origin()),
+        );
         if let Some(InstanceChange::Placed {
+            anchor,
             offset,
             bytes,
             instances,
@@ -75,10 +81,11 @@ fn the_gpu_draws_each_prop_the_view_sees_at_the_level_its_size_asks_for() {
                 records[first + at] = Some(*record);
             }
             chunks.insert(
-                chunk,
+                u64::from(chunk),
                 GpuChunk {
                     offset,
                     instances,
+                    anchor,
                     contents,
                 },
             );
@@ -133,9 +140,11 @@ fn the_gpu_draws_each_prop_the_view_sees_at_the_level_its_size_asks_for() {
         })
         .expect("an instance the reference draws and clears, to hide the camera's subject");
     let (frustum, view) = camera(subject);
-    let seen = seen_chunks(&chunks, &table, &frustum, &view);
+    let seen = seen_chunks(&chunks, &table, &frustum, &view, ORIGIN);
     let mut culled = ViewCull::new(&device, &gpu_table);
     let instances = slab.buffer().expect("the instances written");
+    let standing = standing_buffer(&device, &chunks);
+    let anchors = anchors_buffer(&device, &chunks, ORIGIN);
     let mut shown = Slab::new("instances shown", BufferUsages::STORAGE);
     shown.fit(&device, &queue, records.len() as u64 * 4);
     shown.write(&queue, 0, &1.0f32.to_le_bytes().repeat(records.len()));
@@ -158,8 +167,8 @@ fn the_gpu_draws_each_prop_the_view_sees_at_the_level_its_size_asks_for() {
         &gpu_table,
         instances,
         shown.buffer().expect("the shares shown written"),
-        &no_chunk_standing(&device),
-        seen_chunks(&chunks, &table, &everywhere, &overview),
+        (&standing, &anchors),
+        seen_chunks(&chunks, &table, &everywhere, &overview, ORIGIN),
         overview,
     );
     let mut encoder = device.create_command_encoder(&default());
@@ -172,7 +181,7 @@ fn the_gpu_draws_each_prop_the_view_sees_at_the_level_its_size_asks_for() {
         &gpu_table,
         instances,
         shown.buffer().expect("the shares shown written"),
-        &no_chunk_standing(&device),
+        (&standing, &anchors),
         seen,
         view.clearing(subject, STEP),
     );
@@ -456,7 +465,6 @@ fn instance(rng: &mut Rng, chunk: u32) -> InstanceRecord {
         scale: 0.5 + rng.rand_float() * 2.5,
         prop: rng.rand_range(0..PROPS),
         seed: rng.rand_range(0..u32::MAX),
-        chunk,
         lean: [0.0, 0.0],
     }
 }
@@ -531,12 +539,30 @@ fn model_id(prop: u32) -> AssetId<Gltf> {
 
 /// The buffer telling the kernel which near chunks of the ground stand: none, for a scene with no
 /// far field.
-fn no_chunk_standing(device: &RenderDevice) -> Buffer {
-    device.create_buffer_with_data(&BufferInitDescriptor {
-        label: Some("no chunk standing"),
-        contents: &[0; 4],
-        usage: BufferUsages::STORAGE,
-    })
+/// Where the views tell positions from in these tests.
+const ORIGIN: Pos<Meters> = Pos::new(0.0, 0.0);
+
+/// The anchor of a chunk whose instances are told from the views' origin.
+fn at_origin() -> ChunkAnchor {
+    ChunkAnchor {
+        at: ORIGIN,
+        cell: IVec2::ZERO,
+        side: Meters(f64::from(FIELD)),
+    }
+}
+
+/// How far west and north of the views' origin the chunks lie whose instances are told from the
+/// corner of a near chunk of their own, the near chunks so wide that every instance lies in the
+/// one its chunk's anchor is the corner of.
+const CORNER: f32 = 4.0 * FIELD;
+
+/// The anchor of a chunk whose instances lie in the near chunk `cell`.
+fn cornered(cell: i32) -> ChunkAnchor {
+    ChunkAnchor {
+        at: Pos::new(-f64::from(CORNER), -f64::from(CORNER)),
+        cell: IVec2::new(cell, 0),
+        side: Meters(f64::from(4.0 * CORNER)),
+    }
 }
 
 /// Across the impostor band the GPU hands a prop from its model to its impostor: an instance
@@ -572,64 +598,43 @@ fn the_gpu_hands_a_prop_from_its_model_to_its_impostor_across_the_band() {
     let eye = frustum_eye();
     let way = (Vec3::ZERO - eye).normalize();
     let across = |pixels: f32| 2.0 * PIXELS_AT_A_METER / pixels;
-    let standing_at = |prop: u32, distance: f32, chunk: u32| InstanceRecord {
-        position: (eye + way * distance - Vec3::Y).to_array(),
+    let standing_at = |prop: u32, distance: f32| InstanceRecord {
+        position: (eye + way * distance - Vec3::Y + Vec3::new(CORNER, 0.0, CORNER)).to_array(),
         yaw: 0.0,
         scale: 1.0,
         prop,
         seed: 0,
-        chunk,
         lean: [0.0, 0.0],
     };
     let near = [
-        standing_at(
-            DRESSED_WITH_IMPOSTOR,
-            across(IMPOSTOR_PIXELS + BAND_PIXELS),
-            NEAR_CHUNK,
-        ),
-        standing_at(DRESSED_WITH_IMPOSTOR, across(IMPOSTOR_PIXELS), NEAR_CHUNK),
-        standing_at(
-            DRESSED_WITH_IMPOSTOR,
-            across(IMPOSTOR_PIXELS - BAND_PIXELS),
-            NEAR_CHUNK,
-        ),
+        standing_at(DRESSED_WITH_IMPOSTOR, across(IMPOSTOR_PIXELS + BAND_PIXELS)),
+        standing_at(DRESSED_WITH_IMPOSTOR, across(IMPOSTOR_PIXELS)),
+        standing_at(DRESSED_WITH_IMPOSTOR, across(IMPOSTOR_PIXELS - BAND_PIXELS)),
         standing_at(
             DRESSED_WITHOUT_IMPOSTOR,
             across(IMPOSTOR_PIXELS - BAND_PIXELS),
-            NEAR_CHUNK,
         ),
         standing_at(
             UNDRESSED_WITH_IMPOSTOR,
             across(IMPOSTOR_PIXELS + BAND_PIXELS),
-            NEAR_CHUNK,
         ),
         standing_at(
             UNDRESSED_WITHOUT_IMPOSTOR,
             across(IMPOSTOR_PIXELS + BAND_PIXELS),
-            NEAR_CHUNK,
         ),
     ];
-    let far = [
-        standing_at(
-            DRESSED_WITH_IMPOSTOR,
-            across(IMPOSTOR_PIXELS + BAND_PIXELS),
-            NEAR_CHUNK,
-        ),
-        standing_at(
-            DRESSED_WITH_IMPOSTOR,
-            across(IMPOSTOR_PIXELS + BAND_PIXELS),
-            ABSENT_CHUNK,
-        ),
-    ];
+    let far = standing_at(DRESSED_WITH_IMPOSTOR, across(IMPOSTOR_PIXELS + BAND_PIXELS));
     let mut arena = InstanceArena::default();
     let mut slab = Slab::new("instances", BufferUsages::STORAGE);
     let mut chunks = HashMap::new();
     let mut firsts = HashMap::new();
     for (chunk, records, place) in [
-        (0, &near[..], ChunkPlace::Near { index: NEAR_CHUNK }),
-        (1, &far[..], ChunkPlace::Far),
+        (0, &near[..], (ChunkPlace::Near, cornered(NEAR_CHUNK))),
+        (1, &[far][..], (ChunkPlace::Far, cornered(NEAR_CHUNK))),
+        (2, &[far][..], (ChunkPlace::Far, cornered(ABSENT_CHUNK))),
     ] {
         let Some(InstanceChange::Placed {
+            anchor,
             offset,
             bytes,
             instances,
@@ -648,6 +653,7 @@ fn the_gpu_hands_a_prop_from_its_model_to_its_impostor_across_the_band() {
             GpuChunk {
                 offset,
                 instances,
+                anchor,
                 contents,
             },
         );
@@ -677,17 +683,14 @@ fn the_gpu_hands_a_prop_from_its_model_to_its_impostor_across_the_band() {
             .position(|prop| atlas_of(prop) == atlas)
             .map(|layer| layer as u32)
     });
-    let seen = seen_chunks(&chunks, &table, &frustum, &view);
+    let seen = seen_chunks(&chunks, &table, &frustum, &view, ORIGIN);
     let mut culled = ViewCull::new(&device, &gpu_table);
     let mut shown = Slab::new("instances shown", BufferUsages::STORAGE);
-    let records = near.len() + far.len();
+    let records = near.len() + 2;
     shown.fit(&device, &queue, records as u64 * 4);
     shown.write(&queue, 0, &1.0f32.to_le_bytes().repeat(records));
-    let standing = device.create_buffer_with_data(&BufferInitDescriptor {
-        label: Some("near chunks standing"),
-        contents: &(1u32 << NEAR_CHUNK).to_le_bytes(),
-        usage: BufferUsages::STORAGE,
-    });
+    let standing = standing_buffer(&device, &chunks);
+    let anchors = anchors_buffer(&device, &chunks, ORIGIN);
     culled.update(
         &device,
         &queue,
@@ -695,7 +698,7 @@ fn the_gpu_hands_a_prop_from_its_model_to_its_impostor_across_the_band() {
         &gpu_table,
         slab.buffer().expect("the instances written"),
         shown.buffer().expect("the shares shown written"),
-        &standing,
+        (&standing, &anchors),
         seen,
         view,
     );
@@ -721,7 +724,7 @@ fn the_gpu_hands_a_prop_from_its_model_to_its_impostor_across_the_band() {
         listed
     };
     let near_first = firsts[&0];
-    let far_first = firsts[&1];
+    let (far_where_near, far_alone) = (firsts[&1], firsts[&2]);
     let expected: [(&str, u32, Vec<DrawnBy>); 8] = [
         ("wider than the band", near_first, vec![(Drawn::Model, 1.0)]),
         (
@@ -745,8 +748,8 @@ fn the_gpu_hands_a_prop_from_its_model_to_its_impostor_across_the_band() {
             near_first + 5,
             vec![(Drawn::Box, 1.0)],
         ),
-        ("far where the near chunk stands", far_first, vec![]),
-        ("far", far_first + 1, vec![(Drawn::Impostor, 1.0)]),
+        ("far where the near chunk stands", far_where_near, vec![]),
+        ("far", far_alone, vec![(Drawn::Impostor, 1.0)]),
     ];
     let alike = |got: &[DrawnBy], wanted: &[DrawnBy]| {
         got.len() == wanted.len()
@@ -785,7 +788,7 @@ fn the_gpu_hands_a_prop_from_its_model_to_its_impostor_across_the_band() {
             "standing over twice as far off as the focus",
         ),
     ] {
-        let seen = seen_chunks(&chunks, &table, &frustum, &view);
+        let seen = seen_chunks(&chunks, &table, &frustum, &view, ORIGIN);
         culled.update(
             &device,
             &queue,
@@ -793,7 +796,7 @@ fn the_gpu_hands_a_prop_from_its_model_to_its_impostor_across_the_band() {
             &gpu_table,
             slab.buffer().expect("the instances written"),
             shown.buffer().expect("the shares shown written"),
-            &standing,
+            (&standing, &anchors),
             seen,
             view.handing_over_at(2.0 * IMPOSTOR_PIXELS, focus),
         );
@@ -862,7 +865,6 @@ fn a_lights_view_leaves_out_the_casters_whose_shadows_fall_short_of_it() {
         scale: 1.0,
         prop: DRESSED_WITH_IMPOSTOR,
         seed: 0,
-        chunk: NEAR_CHUNK,
         lean: [0.0, 0.0],
     };
     let top = 2.0;
@@ -876,18 +878,14 @@ fn a_lights_view_leaves_out_the_casters_whose_shadows_fall_short_of_it() {
     let mut arena = InstanceArena::default();
     let mut slab = Slab::new("instances", BufferUsages::STORAGE);
     let Some(InstanceChange::Placed {
+        anchor,
         offset,
         bytes,
         instances,
         capacity,
         contents,
         ..
-    }) = arena.insert(
-        0,
-        &casters,
-        model_id,
-        ChunkPlace::Near { index: NEAR_CHUNK },
-    )
+    }) = arena.insert(0, &casters, model_id, (ChunkPlace::Near, at_origin()))
     else {
         panic!("the casters placed");
     };
@@ -899,6 +897,7 @@ fn a_lights_view_leaves_out_the_casters_whose_shadows_fall_short_of_it() {
         GpuChunk {
             offset,
             instances,
+            anchor,
             contents,
         },
     )]);
@@ -924,9 +923,10 @@ fn a_lights_view_leaves_out_the_casters_whose_shadows_fall_short_of_it() {
     let mut shown = Slab::new("instances shown", BufferUsages::STORAGE);
     shown.fit(&device, &queue, casters.len() as u64 * 4);
     shown.write(&queue, 0, &1.0f32.to_le_bytes().repeat(casters.len()));
-    let standing = no_chunk_standing(&device);
+    let standing = standing_buffer(&device, &chunks);
+    let anchors = anchors_buffer(&device, &chunks, ORIGIN);
     let listed = |view: CullView| -> Vec<u32> {
-        let seen = seen_chunks(&chunks, &table, &frustum, &view);
+        let seen = seen_chunks(&chunks, &table, &frustum, &view, ORIGIN);
         let mut culled = ViewCull::new(&device, &gpu_table);
         culled.update(
             &device,
@@ -935,7 +935,7 @@ fn a_lights_view_leaves_out_the_casters_whose_shadows_fall_short_of_it() {
             &gpu_table,
             slab.buffer().expect("the instances written"),
             shown.buffer().expect("the shares shown written"),
-            &standing,
+            (&standing, &anchors),
             seen,
             view,
         );
@@ -989,9 +989,9 @@ const DRESSED_WITHOUT_IMPOSTOR: u32 = 1;
 const UNDRESSED_WITH_IMPOSTOR: u32 = 2;
 const UNDRESSED_WITHOUT_IMPOSTOR: u32 = 3;
 /// The near chunk of the ground the band's instances stand in, which stands in the arena.
-const NEAR_CHUNK: u32 = 7;
+const NEAR_CHUNK: i32 = 7;
 /// A near chunk of the ground that doesn't stand in the arena.
-const ABSENT_CHUNK: u32 = 9;
+const ABSENT_CHUNK: i32 = 9;
 
 /// Once the prepass is drawn, the lit passes leave out every instance whose sphere lies wholly
 /// farther than the farthest depth drawn under its outline, and keep every other: one nearer than
@@ -1027,7 +1027,6 @@ fn the_lit_passes_leave_out_what_the_prepass_depth_hides() {
         scale: 1.0,
         prop: 0,
         seed: 0,
-        chunk: NEAR_CHUNK,
         lean: [0.0, 0.0],
     };
     let table_of = |records: &[InstanceRecord]| {
@@ -1054,18 +1053,14 @@ fn the_lit_passes_leave_out_what_the_prepass_depth_hides() {
         standing_at(WALL + radius + 1.0),
     ];
     let Some(InstanceChange::Placed {
+        anchor,
         offset,
         bytes,
         instances,
         capacity,
         contents,
         ..
-    }) = arena.insert(
-        0,
-        &records,
-        model_id,
-        ChunkPlace::Near { index: NEAR_CHUNK },
-    )
+    }) = arena.insert(0, &records, model_id, (ChunkPlace::Near, at_origin()))
     else {
         panic!("the chunk placed");
     };
@@ -1077,22 +1072,20 @@ fn the_lit_passes_leave_out_what_the_prepass_depth_hides() {
         GpuChunk {
             offset,
             instances,
+            anchor,
             contents,
         },
     )]);
     let table = table_of(&records);
     let kernel = CullKernel::new(&device);
     let gpu_table = GpuDrawTable::new(&device, &queue, table.clone()).expect("a table to draw");
-    let seen = seen_chunks(&chunks, &table, &frustum, &view);
+    let seen = seen_chunks(&chunks, &table, &frustum, &view, ORIGIN);
     let mut culled = ViewCull::new(&device, &gpu_table);
     let mut shown = Slab::new("instances shown", BufferUsages::STORAGE);
     shown.fit(&device, &queue, records.len() as u64 * 4);
     shown.write(&queue, 0, &1.0f32.to_le_bytes().repeat(records.len()));
-    let standing = device.create_buffer_with_data(&BufferInitDescriptor {
-        label: Some("near chunk standing"),
-        contents: &(1u32 << NEAR_CHUNK).to_le_bytes(),
-        usage: BufferUsages::STORAGE,
-    });
+    let standing = standing_buffer(&device, &chunks);
+    let anchors = anchors_buffer(&device, &chunks, ORIGIN);
     let depth_of = |distance: f32| {
         let clip = lens() * Vec4::new(0.0, 0.0, -distance, 1.0);
         clip.z / clip.w
@@ -1139,7 +1132,7 @@ fn the_lit_passes_leave_out_what_the_prepass_depth_hides() {
             &gpu_table,
             slab.buffer().expect("the instances written"),
             shown.buffer().expect("the shares shown written"),
-            &standing,
+            (&standing, &anchors),
             seen.clone(),
             view,
         );

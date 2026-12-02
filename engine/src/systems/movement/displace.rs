@@ -15,6 +15,7 @@ use super::{MoveTarget, Path, RenderPosition, hop_beside, mesh_of, position};
 use crate::core::content::{Content, SchemaMark, serial};
 use crate::core::geometry::{PlacedShape, Shape, facing_from};
 use crate::core::math::Pos;
+use crate::core::render::origin::OriginMoved;
 use crate::core::render::{ground_pos, world_point};
 use crate::core::script::{
     self, Answer, Arrow, Compiler, EffectCall, EffectDef, EffectStep, Expr, FlowKey, NEXT, Reach,
@@ -145,6 +146,12 @@ pub struct Displacement {
 }
 
 impl Displacement {
+    /// The displacement as it lies once the views' origin moves `by` toward it.
+    fn shifted(&mut self, by: Vec3) {
+        self.from -= by;
+        self.to -= by;
+    }
+
     /// Where the mover's feet are `share` of the way through: what is drawn, and what was tested.
     /// One gone from sight is where it left from until it arrives.
     pub fn at(&self, share: f32) -> Vec3 {
@@ -575,4 +582,16 @@ fn now(world: &World) -> Option<UnixMillis> {
         .get_resource::<WallClock>()
         .map(|clock| clock.now)
         .or_else(|| server_now(world))
+}
+
+/// Keeps every displacement under way on the same ground as the views' origin moves under it.
+pub(super) fn keep_over_origin(
+    mut moved: MessageReader<OriginMoved>,
+    mut displaced: Query<&mut Displacement>,
+) {
+    for OriginMoved(by) in moved.read() {
+        for mut displacement in &mut displaced {
+            displacement.shifted(Vec3::new(by.x, 0.0, by.y));
+        }
+    }
 }

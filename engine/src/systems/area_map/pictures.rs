@@ -64,6 +64,35 @@ impl MapTile {
         Meters(f64::from(MAP_PICTURE_PIXELS) / f64::from(detail.0) * f64::from(level).exp2())
     }
 
+    /// The square of `level` that `at` lies in.
+    pub fn at(level: u8, at: Pos<Meters>, detail: MapDetail) -> MapTile {
+        let side = MapTile::side(level, detail).0;
+        MapTile {
+            level,
+            column: (at.x / side).floor().max(0.0) as u32,
+            row: (at.y / side).floor().max(0.0) as u32,
+        }
+    }
+
+    /// The square of the level above that this one is a quarter of.
+    pub fn parent(self) -> MapTile {
+        MapTile {
+            level: self.level + 1,
+            column: self.column / 2,
+            row: self.row / 2,
+        }
+    }
+
+    /// The first square of `level`, as squares are ordered: every square of a level comes
+    /// before every square of the levels above it.
+    pub fn first_of(level: u8) -> MapTile {
+        MapTile {
+            level,
+            column: 0,
+            row: 0,
+        }
+    }
+
     pub fn rect(self, detail: MapDetail) -> Rect<Meters> {
         let side = MapTile::side(self.level, detail).0;
         Rect::new(
@@ -216,7 +245,8 @@ pub(super) fn want_whole(world: &mut World, area: AreaId) {
 }
 
 /// Asks for the pictures of `shown` of `area`, which a map draws at `pixels_per_meter`,
-/// and, for a map on screen, of the ring of squares around it.
+/// and, for a map on screen, of the ring of squares around it: of each square, the picture its
+/// baked map holds of it, or else of the nearest square above it that the map holds.
 pub(super) fn want(
     world: &mut World,
     area: AreaId,
@@ -225,12 +255,22 @@ pub(super) fn want(
     wanted: Wanted,
 ) {
     let content = world.resource::<Content>().clone();
-    let Some(loaded) = area::loaded(&content, area) else {
+    let (Some(loaded), Some(def)) = (
+        area::loaded(&content, area),
+        content.table::<AreaDef>().get(area),
+    ) else {
         return;
     };
     let detail = detail(world, area);
     let most = most_level(loaded, detail);
     let level = MapTile::level_for(detail, pixels_per_meter, most);
+    let held = |tile: MapTile| {
+        let mut at = tile;
+        while at.level < most && !def.map.squares.contains_key(&at) {
+            at = at.parent();
+        }
+        at
+    };
     let side = MapTile::side(level, detail).0;
     let bounds = loaded.size.bounds();
     let ring = match wanted {
@@ -246,7 +286,7 @@ pub(super) fn want(
         .chain([(level, shown, wanted), (most, shown, Wanted::Floor)]);
     for (level, rect, asked) in asks {
         for tile in MapTile::within(level, rect, bounds, detail) {
-            let rank = map.asked.entry((area, tile)).or_insert(asked);
+            let rank = map.asked.entry((area, held(tile))).or_insert(asked);
             *rank = (*rank).min(asked);
         }
     }

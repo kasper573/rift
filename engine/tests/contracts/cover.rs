@@ -2,7 +2,6 @@ use bevy::prelude::*;
 use engine::core::ground::{
     GroundSize, Heightfield, SAMPLES_PER_METER, WaterFalls, shore_distances,
 };
-use engine::core::render::camera::ground_pos;
 use engine::core::render::world::cover::{Patch, Place, Spread, strew_places};
 use engine::core::render::world::lod::GRAIN_PIXELS;
 use engine::core::render::world::water::{SHORE_BACK, SHORE_REACH};
@@ -152,10 +151,10 @@ fn strewn_copies_of_a_prop_stand_on_the_ground_where_the_paint_puts_them() {
         places.len()
     );
     for place in &places {
-        let root = place.at;
         assert!(
-            (f64::from(root.y) - heights.height_at(ground_pos(root)).0).abs() < 1e-4,
-            "a copy at {root:?} stands on the ground"
+            (place.height.0 - heights.height_at(place.at).0).abs() < 1e-4,
+            "a copy at {:?} stands on the ground",
+            place.at
         );
         assert_eq!(place.weight, 1.0);
         assert!(

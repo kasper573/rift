@@ -26,6 +26,7 @@ use bevy::window::PrimaryWindow;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::origin::OriginMoved;
 use crate::core::ground::{GroundGrid, Heightfield, Level, WaterSurface};
 use crate::core::gui;
 use crate::core::math::{Pos, Rect, Rgb};
@@ -177,6 +178,14 @@ struct Staging {
 }
 
 impl Staging {
+    /// The staging as it lies once the origin moves `by` toward it.
+    fn shift(&mut self, by: Vec3) {
+        for shot in self.to.iter_mut().chain([&mut self.goal]) {
+            shot.eye -= by;
+            shot.target -= by;
+        }
+    }
+
     fn resting_on(goal: Shot) -> Staging {
         Staging {
             to: None,
@@ -1264,6 +1273,25 @@ pub(super) fn place(
             None => {
                 commands.entity(camera).insert(CameraFocus(rig.target()));
             }
+        }
+    }
+}
+
+/// Keeps where the rig looks and where it stages its shots on the same ground as the views'
+/// origin moves under them.
+pub(super) fn keep_rig_over_origin(
+    mut moved: MessageReader<OriginMoved>,
+    rig: Option<ResMut<CameraRig>>,
+) {
+    let Some(mut rig) = rig else {
+        moved.clear();
+        return;
+    };
+    for OriginMoved(by) in moved.read() {
+        let by = Vec3::new(by.x, 0.0, by.y);
+        rig.target -= by;
+        if let Some(staging) = &mut rig.staging {
+            staging.shift(by);
         }
     }
 }

@@ -19,7 +19,6 @@ use bevy::shader::Shader;
 use super::lod::GRAIN_PIXELS;
 use crate::core::ground::{Heightfield, SAMPLES_PER_METER};
 use crate::core::math::{Pos, Rng};
-use crate::core::render::camera::world_point;
 use crate::core::units::{GROUND_ORIGIN, Meters, Radians};
 use crate::core::vfx::uniform::{ParamsUniform, SiteUniform, VfxShaderKey};
 
@@ -180,12 +179,13 @@ impl Spread {
     }
 }
 
-/// Where a strewn copy of a prop stands on the ground, how far it is turned about the up axis and
-/// grown, how far its tint lies from its spread's first colour to its second (0 to 1), how heavily
-/// its cell is painted and the seed it carries.
+/// Where a strewn copy of a prop stands on the ground and how high, how far it is turned about the
+/// up axis and grown, how far its tint lies from its spread's first colour to its second (0 to
+/// 1), how heavily its cell is painted and the seed it carries.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Place {
-    pub at: Vec3,
+    pub at: Pos<Meters>,
+    pub height: Meters,
     pub yaw: Radians,
     pub scale: f32,
     pub tint: f32,
@@ -205,7 +205,8 @@ pub fn strew_places(patch: &Patch, spread: &Spread, seed: u64) -> Vec<Place> {
             let yaw = rng.rand_float() * std::f32::consts::TAU;
             let (size, tint) = draw(spread, &mut rng);
             Place {
-                at: world_point(at, ground),
+                at,
+                height: ground,
                 yaw: Radians(yaw),
                 scale: size,
                 tint,
