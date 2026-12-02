@@ -32,17 +32,20 @@ struct MediaProblem {
     expected: &'static str,
 }
 
-/// Every media file is decoded whole, as the game decodes it, so a file damaged anywhere fails the
-/// load rather than showing nothing in play.
+/// Every media file a thorough load checks is decoded whole, as the game decodes it, so a file
+/// damaged anywhere fails the load rather than showing nothing in play. A load to play, and a
+/// file this build already checked as it is, are trusted: only what the game needs of them is
+/// read.
 pub fn check_media(loading: &mut Loading) {
     let mut paths: Vec<String> = loading.media().to_vec();
     paths.extend(loading.media_parts());
     let folder = loading.folder();
     let hashes = loading.content().built::<FileHashes>().0.clone();
+    let thorough = loading.thorough();
     let checked: Vec<(String, MediaCheck)> = loading.each(paths, |path| {
-        let checked_already = folder.checked(&path).is_some();
+        let trusted = !thorough || folder.checked(&path).is_some();
         let read = || match folder.read(&path) {
-            Ok(bytes) if checked_already => measure(&path, &bytes),
+            Ok(bytes) if trusted => measure(&path, &bytes),
             Ok(bytes) => decode(&path, &bytes),
             Err(error) => Err(MediaProblem {
                 rule: "unreadable file",
@@ -51,8 +54,8 @@ pub fn check_media(loading: &mut Loading) {
             }),
         };
         let check = match hashes.get(&path) {
-            Some(hashed) => remembered(&hashed.hash, read),
-            None => read(),
+            Some(hashed) if !trusted => remembered(&hashed.hash, read),
+            _ => read(),
         };
         (path, check)
     });

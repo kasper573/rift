@@ -1035,7 +1035,7 @@ fn module_inspector(
 /// What a fog bank's fields leave unsaid: how high its top stands over the ground it lies on,
 /// what lights it, and how many banks the picture draws of those the area lays.
 fn fog_extras(ui: &mut Ui, area: &AreaDef, bank: &FogBank) {
-    let floor = bank.clone().laid(&area.heights, &area.water).floor;
+    let floor = bank.clone().laid().floor(&area.heights, &area.water);
     form::hint(
         ui,
         &format!(

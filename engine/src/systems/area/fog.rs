@@ -1,6 +1,8 @@
 //! Fog as it lies in an area: banks of thicker air placed over the ground, each fogging what is
 //! seen through it by how much of it the eye looks through, and lit by the sky over it.
 
+use std::sync::OnceLock;
+
 use bevy::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -62,12 +64,13 @@ impl FogShafts {
     }
 }
 
-/// A bank as it lies in an area: over ground and water that lie nowhere lower than `floor`
-/// within it.
+/// A bank as it lies in an area: over ground and water that lie nowhere lower than its floor
+/// within it, worked out the first time it is asked for, so a game loads without reading the
+/// ground under every bank.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LaidFog {
     pub bank: FogBank,
-    pub floor: Meters,
+    floor: OnceLock<Meters>,
 }
 
 impl FogBank {
@@ -89,24 +92,11 @@ impl FogBank {
         }
     }
 
-    /// The bank laid over `ground` under `water`: its floor the lowest that either lies within
-    /// it, as near as a walk across it at every `FLOOR_STEPS`th of its sides finds.
-    pub fn laid(self, ground: &Heightfield, water: &WaterSurface) -> LaidFog {
-        let low = self.rect.min();
-        let size = self.rect.size;
-        let floor = (0..=FLOOR_STEPS)
-            .flat_map(|row| (0..=FLOOR_STEPS).map(move |column| (column, row)))
-            .map(|(column, row)| {
-                let at = Pos::new(
-                    low.x + size.width * column as f64 / FLOOR_STEPS as f64,
-                    low.y + size.height * row as f64 / FLOOR_STEPS as f64,
-                );
-                ground.height_at(at).0 + water.depth_at(ground, at).0
-            })
-            .fold(f64::INFINITY, f64::min);
+    /// The bank as it lies in an area.
+    pub fn laid(self) -> LaidFog {
         LaidFog {
             bank: self,
-            floor: Meters(floor),
+            floor: OnceLock::new(),
         }
     }
 
@@ -167,11 +157,34 @@ impl FogBank {
 }
 
 impl LaidFog {
+    /// The lowest that `ground` and `water` lie within the bank, as near as a walk across it at
+    /// every `FLOOR_STEPS`th of its sides finds, read no finer than the walk's step.
+    pub fn floor(&self, ground: &Heightfield, water: &WaterSurface) -> Meters {
+        *self.floor.get_or_init(|| {
+            let low = self.bank.rect.min();
+            let size = self.bank.rect.size;
+            let step = Meters(size.width.min(size.height) / f64::from(FLOOR_STEPS));
+            let floor = (0..=FLOOR_STEPS)
+                .flat_map(|row| (0..=FLOOR_STEPS).map(move |column| (column, row)))
+                .map(|(column, row)| {
+                    let at = Pos::new(
+                        low.x + size.width * f64::from(column) / f64::from(FLOOR_STEPS),
+                        low.y + size.height * f64::from(row) / f64::from(FLOOR_STEPS),
+                    );
+                    let height = ground.height_at_spacing(at, step).0;
+                    height.max(water.height_at_spacing(at, step).0)
+                })
+                .fold(f64::INFINITY, f64::min);
+            Meters(floor)
+        })
+    }
+
     /// The bank as it fogs what is seen through it in air as moist as `humidity` while it
     /// `rains` round the eye, lying `share` as thick as it gets, a glow of full strength
-    /// shining `white` candela per square metre, told from `origin`.
+    /// shining `white` candela per square metre, told from `origin`, lying over `floor`.
     pub fn seen(
         &self,
+        floor: Meters,
         humidity: f32,
         rains: f32,
         share: f32,
@@ -186,7 +199,7 @@ impl LaidFog {
         HazeBox {
             low: origin.ground_point(low),
             high: origin.ground_point(high),
-            floor: self.floor.0 as f32,
+            floor: floor.0 as f32,
             fall: bank.depth.0 as f32 / SIGHT_LENGTHS,
             thickest: SIGHT_LENGTHS / bank.sight_in(humidity, rains).0 as f32 * share,
             edge: bank.edge.0 as f32,

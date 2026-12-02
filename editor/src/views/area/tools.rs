@@ -679,7 +679,7 @@ fn fog_overlay(editor: &Editor, painter: &egui::Painter, frame: &AreaFrame) {
     let canvas = &frame.canvas;
     let ink = super::overlays::module_color(AreaModuleKind::Fog);
     let area = frame.area();
-    let top = bank.clone().laid(&area.heights, &area.water).floor + bank.depth;
+    let top = bank.clone().laid().floor(&area.heights, &area.water) + bank.depth;
     let corners = engine::core::geometry::corners(bank.rect)
         .map(|corner| canvas.point(canvas.world_point(corner, top)));
     painter.add(egui::Shape::dashed_line(

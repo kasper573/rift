@@ -7,8 +7,9 @@ use bevy::prelude::*;
 
 use crate::core::content::Content;
 use crate::core::geometry::{PlacedShape, Shape};
-use crate::core::math::Pos;
+use crate::core::math::{Pos, Rect, Size};
 use crate::core::render::RenderOrigin;
+use crate::core::render::origin::ORIGIN_REACH;
 use crate::core::render::world::gpu::draw::{GroundSheet, SheetOver};
 use crate::core::render::world::water::{self, WaterLook, WaterMaterial};
 use crate::core::units::{MeterSize, Meters, Radians, Seconds};
@@ -34,8 +35,10 @@ pub(super) fn looks(content: &Content, waters: &[WaterId]) -> Vec<WaterLook> {
         .collect()
 }
 
-/// The sheet of each of `waters`, by its place among them, whose shader has compiled, with `area`
-/// as its site, mirroring the picture of the sky `sky` where the area has one.
+/// The sheet of each of `waters`, by its place among them, whose shader has compiled, mirroring
+/// the picture of the sky `sky` where the area has one. Its site is the area's ground within the
+/// reach of the views' origin, told from it: what a shader reads of the site stays exact however
+/// wide the area, and is laid again as the origin moves.
 pub(super) fn sheets(
     world: &mut World,
     content: &Content,
@@ -43,7 +46,10 @@ pub(super) fn sheets(
     waters: &[WaterId],
     sky: Option<&Handle<Image>>,
 ) -> Vec<GroundSheet> {
-    let bounds = area.size.bounds();
+    let origin = *world.resource::<RenderOrigin>();
+    let reach = ORIGIN_REACH.0;
+    let around = Rect::new(origin.at(), Size::zero()).inflate(reach, reach);
+    let bounds = area.size.bounds().intersection(&around).unwrap_or(around);
     let site = PlacedShape {
         at: Pos::new(
             bounds.origin.x + bounds.size.width / 2.0,
@@ -55,11 +61,7 @@ pub(super) fn sheets(
             height: Meters(bounds.size.height),
         },
     };
-    let frame = SiteFrame::of_area(
-        &site,
-        |at| area.heights.height_at(at),
-        world.resource::<RenderOrigin>(),
-    );
+    let frame = SiteFrame::of_area(&site, |at| area.heights.height_at(at), &origin);
     let run = Run {
         progress: 0.0,
         time: Seconds(0.0),

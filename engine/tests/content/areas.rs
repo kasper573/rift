@@ -384,7 +384,10 @@ fn fog_lies_over_the_ground_where_it_is_placed_no_thicker_than_the_game_lets_a_p
     let lying: Vec<(Rect<Meters>, Meters, Meters, Meters)> = meadow
         .fogs
         .iter()
-        .map(|laid| (laid.bank.rect, laid.bank.sight, laid.bank.depth, laid.floor))
+        .map(|laid| {
+            let floor = laid.floor(&meadow.heights, &meadow.water);
+            (laid.bank.rect, laid.bank.sight, laid.bank.depth, floor)
+        })
         .collect();
     assert_eq!(
         lying,

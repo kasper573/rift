@@ -34,6 +34,7 @@ use std::sync::Arc;
 use bevy::app::Propagate;
 use bevy::camera::visibility::RenderLayers;
 use bevy::ecs::component::Mutable;
+use bevy::ecs::message::MessageCursor;
 use bevy::light::atmosphere::ScatteringMedium;
 use bevy::light::{FogVolume, SunDisk};
 use bevy::math::DVec3;
@@ -57,7 +58,7 @@ use crate::core::ground::{
 use crate::core::jobs::{self, Handoff};
 use crate::core::math::{Pos, Rect, Rng, Size};
 use crate::core::render::camera::WorldPicture;
-use crate::core::render::origin::{OriginFrame, RenderOrigin};
+use crate::core::render::origin::{OriginFrame, OriginMoved, RenderOrigin};
 use crate::core::render::present::AreaGrade;
 use crate::core::render::sample::FrameWork;
 use crate::core::render::video::VideoPreferences;
@@ -128,6 +129,7 @@ impl Plugin for SceneryPlugin {
                 (
                     regrow_grass.run_if(resource_changed::<VideoPreferences>),
                     take_down,
+                    resite_waters,
                     stream,
                     light_by_sky.run_if(resource_exists::<SkyNow>),
                     props::play_by_sky.run_if(resource_exists::<SkyNow>),
@@ -1514,7 +1516,10 @@ pub fn light(
         let boxes: Vec<HazeBox> = banks
             .into_iter()
             .take(MAX_HAZE_BOXES)
-            .map(|(laid, share)| laid.seen(moist, rains, share, white, &origin))
+            .map(|(laid, share)| {
+                let floor = laid.floor(&area.heights, &area.water);
+                laid.seen(floor, moist, rains, share, white, &origin)
+            })
             .filter(|lying| sight.is_none_or(|sight| sight.crosses(lying.low, lying.high)))
             .collect();
         let picture = scenery
@@ -1676,7 +1681,7 @@ fn air_round(
             bank.rect.intersection(&round).map(|within| {
                 sky::air(
                     within,
-                    laid.floor,
+                    laid.floor(&area.heights, &area.water),
                     bank.depth,
                     bank.shafts.air(moist) * share,
                     shape,
@@ -1915,6 +1920,22 @@ impl<'a> ShapedGround<'a> {
             waters: &area.waters,
         }
     }
+}
+
+/// Lays every scenery's waters anew once the origin has moved, so their site lies round it.
+fn resite_waters(world: &mut World, mut cursor: Local<MessageCursor<OriginMoved>>) {
+    let moved = world
+        .get_resource::<Messages<OriginMoved>>()
+        .is_some_and(|moved| cursor.read(moved).count() > 0);
+    if !moved {
+        return;
+    }
+    world.resource_scope(|world, mut streams: Mut<Streams>| {
+        for streaming in streams.0.values_mut() {
+            let (content, waters) = (streaming.content.clone(), streaming.waters.clone());
+            lay_waters(world, streaming, &content, &waters);
+        }
+    });
 }
 
 /// Lays `scenery`'s ground anew as `ground`, as a stroke shapes it.

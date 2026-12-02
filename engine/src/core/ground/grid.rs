@@ -1207,6 +1207,42 @@ impl<T: Level> GroundGrid<T> {
         self.reader().height_at(at)
     }
 
+    /// The height at `at`, between the samples around it at the coarsest level whose samples lie
+    /// no farther apart than `spacing`: what a reader that needs no finer detail reads, making no
+    /// finer tile.
+    pub fn height_at_spacing(&self, at: Pos<Meters>, spacing: Meters) -> Meters {
+        let level = (0..=self.top())
+            .rev()
+            .find(|&level| TileKey::spacing(level).0 <= spacing.0)
+            .unwrap_or(0);
+        let step = TileKey::spacing(level).0;
+        let (last_column, last_row) = self.last_at(level);
+        let x = ((at.x - GROUND_ORIGIN.x) / step).max(0.0);
+        let y = ((at.y - GROUND_ORIGIN.y) / step).max(0.0);
+        let (column, row) = (x.floor(), y.floor());
+        let (u, v) = (x - column, y - row);
+        let height = |column: f64, row: f64| {
+            let value = self.value_at(
+                level,
+                (column as u32).min(last_column),
+                (row as u32).min(last_row),
+            );
+            f64::from(value.millimeters())
+        };
+        let lerp = |a: f64, b: f64, t: f64| a + (b - a) * t;
+        Meters(
+            lerp(
+                lerp(height(column, row), height(column + 1.0, row), u),
+                lerp(
+                    height(column, row + 1.0),
+                    height(column + 1.0, row + 1.0),
+                    u,
+                ),
+                v,
+            ) / 1000.0,
+        )
+    }
+
     /// The steepest slope between neighbouring samples under each metre cell of the `size` cells
     /// from `origin`, row by row.
     pub fn steepest_in(&self, origin: CellPos, size: GridSize) -> Vec<Degrees> {

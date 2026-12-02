@@ -1749,7 +1749,7 @@ fn build_area(
     let fogs: Vec<LaidFog> = modules
         .iter()
         .filter_map(|placed| match &placed.module {
-            AreaModule::Fog(bank) => Some(bank.clone().laid(&ground.heights, &ground.water)),
+            AreaModule::Fog(bank) => Some(bank.clone().laid()),
             _ => None,
         })
         .collect();
