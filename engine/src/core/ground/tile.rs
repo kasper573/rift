@@ -1,9 +1,10 @@
 //! One tile of a level of the ground, and the PNG its file holds it as.
 
+use std::any::{Any, TypeId};
+use std::collections::{BTreeMap, HashMap};
 use std::io::Cursor;
-use std::sync::Arc;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use super::peaks::Peaks;
 use super::values::{Channels, Value};
@@ -11,10 +12,13 @@ use super::{PaintNames, TILE_PIXELS};
 use crate::core::content::ContentProblem;
 
 /// One tile's values row by row, `side` each way, with the file they came from while they are as
-/// it holds them.
+/// it holds them. A tile whose values are all the same, as most of a large ground's water is,
+/// shares them with every other such tile of the same value.
 #[derive(Clone, Debug)]
 pub(super) struct Tile<T> {
-    pub(super) values: Vec<T>,
+    pub(super) values: Arc<[T]>,
+    /// Whether `values` are the ones every tile all of that value shares.
+    uniform: bool,
     /// How many of `values` say nothing, kept as they change so whether the tile says all of
     /// itself is known at once.
     unsaid: usize,
@@ -23,7 +27,8 @@ pub(super) struct Tile<T> {
     /// Which indices a tile of paint holds, once sought.
     pub(super) names: OnceLock<PaintNames>,
     pub(super) encoded: Option<Arc<[u8]>>,
-    /// Which values these are: no other tile, nor this one once a value changes, has the same.
+    /// Which values these are: no other tile, nor this one once a value changes, has the same,
+    /// but for the tile itself let go of and read in again unchanged.
     pub(super) revision: u64,
     /// Whether any of its values were made from the level above, rather than said by a file or
     /// an edit: what an edit of the level above may change.
@@ -39,10 +44,13 @@ impl<T: Value> Tile<T> {
     }
 
     pub(super) fn of(values: Vec<T>) -> Tile<T> {
+        let first = values.first().copied();
+        let uniform = first.filter(|&first| values.iter().all(|&value| value == first));
         Tile {
             names: T::names(&values).map_or_else(OnceLock::new, OnceLock::from),
             unsaid: values.iter().filter(|value| **value == T::UNSAID).count(),
-            values,
+            values: uniform.map_or_else(|| Arc::from(values), shared_all),
+            uniform: uniform.is_some(),
             peaks: OnceLock::new(),
             extremes: OnceLock::new(),
             encoded: None,
@@ -67,7 +75,11 @@ impl<T: Value> Tile<T> {
         } else if value == T::UNSAID {
             self.unsaid += 1;
         }
-        self.values[at] = value;
+        if self.uniform || Arc::get_mut(&mut self.values).is_none() {
+            self.values = Arc::from(&self.values[..]);
+            self.uniform = false;
+        }
+        Arc::get_mut(&mut self.values).expect("values of the tile's own")[at] = value;
         self.encoded = None;
         self.extremes = OnceLock::new();
         self.revision = next_revision();
@@ -83,13 +95,14 @@ impl<T: Value> Tile<T> {
     }
 
     /// The tile with `value` wherever it said nothing.
-    pub(super) fn said_as(mut self, value: T) -> Tile<T> {
+    pub(super) fn said_as(self, value: T) -> Tile<T> {
         if self.unsaid == 0 {
             return self;
         }
-        let values = std::mem::take(&mut self.values)
-            .into_iter()
-            .map(|said| if said == T::UNSAID { value } else { said })
+        let values = self
+            .values
+            .iter()
+            .map(|&said| if said == T::UNSAID { value } else { said })
             .collect();
         Tile {
             made: self.made,
@@ -97,7 +110,11 @@ impl<T: Value> Tile<T> {
         }
     }
 
+    /// The bytes the tile holds of its own: none for values it shares.
     pub(super) fn bytes(&self) -> u64 {
+        if self.uniform {
+            return 0;
+        }
         (self.values.len() * size_of::<T>()) as u64
     }
 
@@ -158,6 +175,28 @@ impl<T: Value> Tile<T> {
             )),
         }
     }
+}
+
+/// A tile's values, all `value`, as every tile all of it shares them while any does.
+fn shared_all<T: Value>(value: T) -> Arc<[T]> {
+    static SHARED: OnceLock<Mutex<HashMap<TypeId, Box<dyn Any + Send>>>> = OnceLock::new();
+    let mut shared = SHARED
+        .get_or_init(Mutex::default)
+        .lock()
+        .expect("the shared tile values");
+    let of_type = shared
+        .entry(TypeId::of::<T>())
+        .or_insert_with(|| Box::new(BTreeMap::<T, Weak<[T]>>::new()))
+        .downcast_mut::<BTreeMap<T, Weak<[T]>>>()
+        .expect("shared values filed by their type");
+    if let Some(values) = of_type.get(&value).and_then(Weak::upgrade) {
+        return values;
+    }
+    of_type.retain(|_, values| values.strong_count() > 0);
+    let side = Tile::<T>::SIDE as usize;
+    let values: Arc<[T]> = Arc::from(vec![value; side * side]);
+    of_type.insert(value, Arc::downgrade(&values));
+    values
 }
 
 pub(super) fn next_revision() -> u64 {

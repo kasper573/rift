@@ -344,12 +344,12 @@ impl<T: Value> GroundGrid<T> {
             .collect();
         let mut tainted = over(changed.iter().copied(), top);
         tainted.extend(changed);
-        kept.cache = from.cache.fork(|key, tile| {
+        kept.cache = from.cache.fork(|key, made| {
             if tainted.contains(&key) {
                 return false;
             }
             let mut above = key;
-            while tile.made && above.level < top {
+            while made && above.level < top {
                 above = above.parent();
                 if tainted.contains(&above) {
                     return false;
@@ -420,9 +420,10 @@ impl<T: Value> GroundGrid<T> {
     }
 
     /// Which values the tile at `key` holds now: the same version only while they are the same
-    /// values, none for a tile not in memory.
+    /// values, in memory or let go of and read in again; none for a tile not read since it last
+    /// changed.
     pub fn version_of(&self, key: TileKey) -> TileVersion {
-        TileVersion(self.cache.with(key, |tile| tile.revision).unwrap_or(0))
+        TileVersion(self.cache.revision(key).unwrap_or(0))
     }
 
     pub fn version(&self, at: TileAt) -> TileVersion {
@@ -438,8 +439,7 @@ impl<T: Value> GroundGrid<T> {
     /// The values of the tile at `key`, read into memory from its file or made from the level
     /// above where it isn't there, `TILE_PIXELS` across and down, and one more for samples.
     pub fn tile_values(&self, key: TileKey) -> Result<Arc<[T]>, ContentProblem> {
-        self.resolve(key)
-            .map(|tile| Arc::from(tile.values.as_slice()))
+        self.resolve(key).map(|tile| tile.values.clone())
     }
 
     /// Calls `read` with the values of the tile at `key`, read into memory where they aren't.
@@ -602,7 +602,7 @@ impl<T: Value> GroundGrid<T> {
                     }
                     base => Arc::new(self.make(key, base.as_deref())?),
                 };
-                self.cache.insert(key, tile.clone());
+                let tile = self.cache.insert_read(key, tile);
                 if key.level >= self.top() {
                     // Every read falls back to the top tile, and reading it in works out what
                     // every tile under it says: held, it is read in once.
@@ -663,7 +663,7 @@ impl<T: Value> GroundGrid<T> {
         }
         let side = Tile::<T>::SIDE;
         let mut values = match self.base(key)? {
-            Some(base) => base.values.clone(),
+            Some(base) => base.values.to_vec(),
             None => vec![T::UNSAID; (side * side) as usize],
         };
         let half = TILE_PIXELS / 2;
@@ -755,7 +755,7 @@ impl<T: Value> GroundGrid<T> {
         let made = self.made_window(key.level, from, (from.0 + last, from.1 + last))?;
         let mut values = made.values;
         if let Some(base) = base {
-            for (value, &said) in values.iter_mut().zip(&base.values) {
+            for (value, &said) in values.iter_mut().zip(base.values.iter()) {
                 if said != T::UNSAID {
                     *value = said;
                 }
@@ -1188,8 +1188,7 @@ impl<T: Value> GroundGrid<T> {
             })
         };
         if count > self.cache.len() as u64 {
-            self.cache
-                .remove_where(|key, tile| tile.made && within(key));
+            self.cache.remove_where(|key, made| made && within(key));
             return;
         }
         for &(below, columns, rows) in &reaches {
@@ -1200,7 +1199,7 @@ impl<T: Value> GroundGrid<T> {
                         column,
                         row,
                     };
-                    self.cache.remove_if(key, |tile| tile.made);
+                    self.cache.remove_if(key, |made| made);
                 }
             }
         }

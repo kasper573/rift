@@ -2,7 +2,8 @@
 //! levels above them as someone asks, and let go of again, the least lately used first, once
 //! every ground of the process together holds more than [`RESIDENT_BUDGET`], so however far its
 //! players and views roam, the ground costs a process no more than that, besides what is held
-//! on purpose.
+//! on purpose. A tile let go of and read in again unchanged is the same revision it was, so what
+//! was drawn of it stays as it is.
 
 use bevy_platform::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -27,11 +28,21 @@ pub(super) struct Cache<T: Value> {
 /// One shard of a cache's tiles, alone on its cache lines so locking it disturbs no other.
 #[repr(align(128))]
 struct Shard<T: Value> {
-    tiles: RwLock<HashMap<TileKey, Resident<T>>>,
+    tiles: RwLock<Filed<T>>,
+}
+
+struct Filed<T> {
+    resident: HashMap<TileKey, Resident<T>>,
+    /// Tiles the budget let go of that nothing changed since, as they were.
+    let_go: HashMap<TileKey, LetGo>,
 }
 
 /// How many shards a cache files its tiles over.
 const SHARDS: usize = 64;
+
+/// How many tiles let go of each shard remembers, the most lately used: a tile it forgot is a new
+/// revision when read in again.
+const LET_GO_PER_SHARD: usize = 256;
 
 struct Resident<T> {
     tile: Arc<Tile<T>>,
@@ -39,12 +50,22 @@ struct Resident<T> {
     holds: AtomicU32,
 }
 
+#[derive(Clone, Copy)]
+struct LetGo {
+    revision: u64,
+    made: bool,
+    used: u64,
+}
+
 impl<T: Value> Cache<T> {
     pub(super) fn new() -> Arc<Cache<T>> {
         let cache = Arc::new(Cache {
             shards: (0..SHARDS)
                 .map(|_| Shard {
-                    tiles: RwLock::new(HashMap::new()),
+                    tiles: RwLock::new(Filed {
+                        resident: HashMap::new(),
+                        let_go: HashMap::new(),
+                    }),
                 })
                 .collect(),
             bytes: AtomicU64::new(0),
@@ -57,17 +78,24 @@ impl<T: Value> Cache<T> {
         cache
     }
 
-    /// A cache of its own holding what this one holds, but for the tiles `keep` refuses.
-    pub(super) fn fork(&self, keep: impl Fn(TileKey, &Tile<T>) -> bool) -> Arc<Cache<T>> {
+    /// A cache of its own holding what this one holds, but for the tiles `keep` refuses, given
+    /// each tile's key and whether it was made from the level above.
+    pub(super) fn fork(&self, keep: impl Fn(TileKey, bool) -> bool) -> Arc<Cache<T>> {
         let forked = Cache::new();
         let mut bytes = 0;
         for (from, to) in self.shards.iter().zip(forked.shards.iter()) {
             let tiles = from.tiles.read().expect("a ground cache lock");
             let mut into = to.tiles.write().expect("a ground cache lock");
-            for (key, resident) in tiles.iter() {
-                if keep(*key, &resident.tile) {
+            into.let_go = tiles
+                .let_go
+                .iter()
+                .filter(|(key, let_go)| keep(**key, let_go.made))
+                .map(|(key, let_go)| (*key, *let_go))
+                .collect();
+            for (key, resident) in tiles.resident.iter() {
+                if keep(*key, resident.tile.made) {
                     bytes += resident.tile.bytes();
-                    into.insert(
+                    into.resident.insert(
                         *key,
                         Resident {
                             tile: resident.tile.clone(),
@@ -86,7 +114,7 @@ impl<T: Value> Cache<T> {
     /// The tile at `key`, while it is resident.
     pub(super) fn get(&self, key: TileKey) -> Option<Arc<Tile<T>>> {
         let tiles = self.read(key);
-        let resident = tiles.get(&key)?;
+        let resident = tiles.resident.get(&key)?;
         resident.touch();
         Some(resident.tile.clone())
     }
@@ -94,23 +122,49 @@ impl<T: Value> Cache<T> {
     /// Reads `read` of the tile at `key` while it is resident, without taking hold of it.
     pub(super) fn with<R>(&self, key: TileKey, read: impl FnOnce(&Tile<T>) -> R) -> Option<R> {
         let tiles = self.read(key);
-        let resident = tiles.get(&key)?;
+        let resident = tiles.resident.get(&key)?;
         resident.touch();
         Some(read(&resident.tile))
     }
 
     pub(super) fn contains(&self, key: TileKey) -> bool {
-        self.read(key).contains_key(&key)
+        self.read(key).resident.contains_key(&key)
+    }
+
+    /// The revision of the tile at `key`, resident or let go of as it was: none where it was never
+    /// read, or changed since it was let go of.
+    pub(super) fn revision(&self, key: TileKey) -> Option<u64> {
+        let tiles = self.read(key);
+        match tiles.resident.get(&key) {
+            Some(resident) => Some(resident.tile.revision),
+            None => tiles.let_go.get(&key).map(|let_go| let_go.revision),
+        }
     }
 
     /// Keeps `tile` resident at `key`, in place of what was, letting go of the least lately used
     /// tiles of every ground once the process holds more than its budget.
     pub(super) fn insert(&self, key: TileKey, tile: Arc<Tile<T>>) {
+        self.keep(key, tile, false);
+    }
+
+    /// Keeps `tile`, read in anew as the tile at `key` reads, resident as [`Cache::insert`] does:
+    /// the revision it was when let go of, where nothing changed it since. The tile as kept.
+    pub(super) fn insert_read(&self, key: TileKey, tile: Arc<Tile<T>>) -> Arc<Tile<T>> {
+        self.keep(key, tile, true)
+    }
+
+    fn keep(&self, key: TileKey, mut tile: Arc<Tile<T>>, as_was: bool) -> Arc<Tile<T>> {
         tick();
         let added = tile.bytes();
         {
             let mut tiles = self.write(key);
-            let holds = match tiles.remove(&key) {
+            if let Some(let_go) = tiles.let_go.remove(&key)
+                && as_was
+                && let_go.revision != tile.revision
+            {
+                Arc::make_mut(&mut tile).revision = let_go.revision;
+            }
+            let holds = match tiles.resident.remove(&key) {
                 Some(old) => {
                     self.bytes.fetch_sub(old.tile.bytes(), Ordering::Relaxed);
                     TOTAL.fetch_sub(old.tile.bytes(), Ordering::Relaxed);
@@ -118,10 +172,10 @@ impl<T: Value> Cache<T> {
                 }
                 None => 0,
             };
-            tiles.insert(
+            tiles.resident.insert(
                 key,
                 Resident {
-                    tile,
+                    tile: tile.clone(),
                     used: AtomicU64::new(now()),
                     holds: AtomicU32::new(holds),
                 },
@@ -131,34 +185,47 @@ impl<T: Value> Cache<T> {
         if TOTAL.fetch_add(added, Ordering::Relaxed) + added > RESIDENT_BUDGET {
             settle_budget();
         }
+        tile
     }
 
-    /// Changes the resident tile at `key` by `change`, in place where nobody else reads it.
+    /// Changes the resident tile at `key` by `change`, in place where nobody else reads it: one
+    /// let go of reads anew when read in again.
     pub(super) fn update(&self, key: TileKey, change: impl FnOnce(&mut Tile<T>)) {
         let mut tiles = self.write(key);
-        if let Some(resident) = tiles.get_mut(&key) {
+        tiles.let_go.remove(&key);
+        if let Some(resident) = tiles.resident.get_mut(&key) {
             change(Arc::make_mut(&mut resident.tile));
         }
     }
 
-    /// Lets go of the tile at `key` where it is resident and `drop` asks for it, held or not.
-    pub(super) fn remove_if(&self, key: TileKey, drop: impl FnOnce(&Tile<T>) -> bool) {
+    /// Lets go of the tile at `key`, held or not, as changed, where `drop` asks for it given
+    /// whether it was made from the level above.
+    pub(super) fn remove_if(&self, key: TileKey, drop: impl FnOnce(bool) -> bool) {
         let mut tiles = self.write(key);
-        if tiles.get(&key).is_some_and(|resident| drop(&resident.tile))
-            && let Some(resident) = tiles.remove(&key)
-        {
+        let made = match (tiles.resident.get(&key), tiles.let_go.get(&key)) {
+            (Some(resident), _) => resident.tile.made,
+            (None, Some(let_go)) => let_go.made,
+            (None, None) => return,
+        };
+        if !drop(made) {
+            return;
+        }
+        tiles.let_go.remove(&key);
+        if let Some(resident) = tiles.resident.remove(&key) {
             self.bytes
                 .fetch_sub(resident.tile.bytes(), Ordering::Relaxed);
             TOTAL.fetch_sub(resident.tile.bytes(), Ordering::Relaxed);
         }
     }
 
-    /// Lets go of every tile `drop` asks for, held or not.
-    pub(super) fn remove_where(&self, drop: impl Fn(TileKey, &Tile<T>) -> bool) {
+    /// Lets go of every tile `drop` asks for, given its key and whether it was made from the level
+    /// above, held or not, as changed.
+    pub(super) fn remove_where(&self, drop: impl Fn(TileKey, bool) -> bool) {
         for shard in &self.shards {
             let mut tiles = shard.tiles.write().expect("a ground cache lock");
-            tiles.retain(|key, resident| {
-                let keep = !drop(*key, &resident.tile);
+            tiles.let_go.retain(|key, let_go| !drop(*key, let_go.made));
+            tiles.resident.retain(|key, resident| {
+                let keep = !drop(*key, resident.tile.made);
                 if !keep {
                     self.bytes
                         .fetch_sub(resident.tile.bytes(), Ordering::Relaxed);
@@ -173,14 +240,21 @@ impl<T: Value> Cache<T> {
     pub(super) fn len(&self) -> usize {
         self.shards
             .iter()
-            .map(|shard| shard.tiles.read().expect("a ground cache lock").len())
+            .map(|shard| {
+                shard
+                    .tiles
+                    .read()
+                    .expect("a ground cache lock")
+                    .resident
+                    .len()
+            })
             .sum()
     }
 
     /// Keeps the tile at `key` from being let go of until as many [`Cache::release`]s.
     pub(super) fn hold(&self, key: TileKey) -> bool {
         let tiles = self.read(key);
-        tiles.get(&key).is_some_and(|resident| {
+        tiles.resident.get(&key).is_some_and(|resident| {
             resident.holds.fetch_add(1, Ordering::Relaxed);
             true
         })
@@ -188,7 +262,7 @@ impl<T: Value> Cache<T> {
 
     pub(super) fn release(&self, key: TileKey) {
         let tiles = self.read(key);
-        if let Some(resident) = tiles.get(&key) {
+        if let Some(resident) = tiles.resident.get(&key) {
             let _ = resident
                 .holds
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |holds| {
@@ -206,12 +280,28 @@ impl<T: Value> Cache<T> {
         &self.shards[(spread >> 32) as usize % SHARDS]
     }
 
-    fn read(&self, key: TileKey) -> RwLockReadGuard<'_, HashMap<TileKey, Resident<T>>> {
+    fn read(&self, key: TileKey) -> RwLockReadGuard<'_, Filed<T>> {
         self.shard(key).tiles.read().expect("a ground cache lock")
     }
 
-    fn write(&self, key: TileKey) -> RwLockWriteGuard<'_, HashMap<TileKey, Resident<T>>> {
+    fn write(&self, key: TileKey) -> RwLockWriteGuard<'_, Filed<T>> {
         self.shard(key).tiles.write().expect("a ground cache lock")
+    }
+}
+
+impl<T> Filed<T> {
+    /// Remembers a tile let go of, forgetting the least lately used one past the shard's share.
+    fn remember(&mut self, key: TileKey, let_go: LetGo) {
+        if self.let_go.len() >= LET_GO_PER_SHARD
+            && let Some(oldest) = self
+                .let_go
+                .iter()
+                .min_by_key(|(_, let_go)| let_go.used)
+                .map(|(key, _)| *key)
+        {
+            self.let_go.remove(&oldest);
+        }
+        self.let_go.insert(key, let_go);
     }
 }
 
@@ -245,6 +335,7 @@ impl<T: Value> Evict for Cache<T> {
             let tiles = shard.tiles.read().expect("a ground cache lock");
             into.extend(
                 tiles
+                    .resident
                     .iter()
                     .filter(|(_, resident)| resident.holds.load(Ordering::Relaxed) == 0)
                     .map(|(key, resident)| {
@@ -261,14 +352,22 @@ impl<T: Value> Evict for Cache<T> {
     /// Lets go of the tile at `key` unless it is held, or was read since `before`.
     fn evict(&self, key: TileKey, before: u64) {
         let mut tiles = self.write(key);
-        let idle = tiles.get(&key).is_some_and(|resident| {
+        let idle = tiles.resident.get(&key).is_some_and(|resident| {
             resident.holds.load(Ordering::Relaxed) == 0
                 && resident.used.load(Ordering::Relaxed) <= before
         });
-        if idle && let Some(resident) = tiles.remove(&key) {
+        if idle && let Some(resident) = tiles.resident.remove(&key) {
             self.bytes
                 .fetch_sub(resident.tile.bytes(), Ordering::Relaxed);
             TOTAL.fetch_sub(resident.tile.bytes(), Ordering::Relaxed);
+            tiles.remember(
+                key,
+                LetGo {
+                    revision: resident.tile.revision,
+                    made: resident.tile.made,
+                    used: resident.used.load(Ordering::Relaxed),
+                },
+            );
         }
     }
 }

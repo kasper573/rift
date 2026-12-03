@@ -456,18 +456,15 @@ impl AtlasGround {
             let far = fall_margin(spacing) as u32;
             let wider = wide + far * 2;
             let around = (around.0 - i64::from(far), around.1 - i64::from(far));
-            let falls = WaterFalls::read(
+            WaterFalls::read(
                 &standing(
                     &self.heights.block_at(level, around, wider, wider),
                     &self.water.block_at(level, around, wider, wider),
                 ),
                 wider as usize,
                 spacing,
-            );
-            (far..far + wide)
-                .flat_map(|row| (far..far + wide).map(move |column| (column, row)))
-                .map(|(column, row)| falls.at(column as usize, row as usize))
-                .collect()
+            )
+            .block((far as usize, far as usize), wide as usize, wide as usize)
         } else {
             vec![Vec2::ZERO; heights.len()]
         };
@@ -503,23 +500,19 @@ impl AtlasGround {
                 .clamp(0.0, f64::from(u16::MAX)) as u16
         };
         let shapes = surface_shapes(&ground, &levels, &falls, wide as usize, spacing);
-        let mut surface = Vec::with_capacity(shapes.len() * 8);
-        for (shape, level) in shapes.iter().zip(&levels) {
-            for value in [shape[0], shape[1], shape[2], steps(*level)] {
-                surface.extend_from_slice(&value.to_le_bytes());
-            }
-        }
-        let mut stepped = Vec::with_capacity(ground.len() * 2);
-        for height in &ground {
-            stepped.extend_from_slice(&steps(*height).to_le_bytes());
-        }
+        let surface: Vec<[u16; 4]> = shapes
+            .iter()
+            .zip(&levels)
+            .map(|(shape, level)| [shape[0], shape[1], shape[2], steps(*level)].map(u16::to_le))
+            .collect();
+        let stepped: Vec<u16> = ground.iter().map(|height| steps(*height).to_le()).collect();
         SlotBytes {
-            heights: inner(&stepped, 2),
+            heights: inner(bytemuck::cast_slice(&stepped), 2),
             paint: paired(
                 &self.paint.block_at(level, first, SLOT_SIDE, SLOT_SIDE),
                 &self.waters.block_at(level, first, SLOT_SIDE, SLOT_SIDE),
             ),
-            surface: inner(&surface, 8),
+            surface: inner(bytemuck::cast_slice(&surface), 8),
             scale: (low as f32, step as f32),
         }
     }
@@ -538,11 +531,10 @@ fn surface_levels(heights: &[GroundHeight], water: &[WaterLevel], columns: usize
     let level_of = |index: usize| water[index].height().map_or(f64::MIN, |level| level.0);
     let around = |here: usize| around(here, columns, rows);
     let mut levels: Vec<Option<f64>> = vec![None; heights.len()];
-    let soaked: Vec<usize> = (0..heights.len()).filter(|&here| wet[here]).collect();
-    for &here in &soaked {
+    for here in (0..heights.len()).filter(|&here| wet[here]) {
         levels[here] = Some(level_of(here));
     }
-    let mut reached = soaked;
+    let mut reached = waterline(&wet, columns);
     for _ in 0..LEVEL_RUNS_ON {
         if reached.is_empty() {
             break;
@@ -591,11 +583,10 @@ fn surface_shapes(
         .map(|(ground, level)| level > ground)
         .collect();
     let mut depths = vec![-DRY_SINK.0; ground.len()];
-    let soaked: Vec<usize> = (0..ground.len()).filter(|&here| wet[here]).collect();
-    for &here in &soaked {
+    for here in (0..ground.len()).filter(|&here| wet[here]) {
         depths[here] = levels[here] - ground[here];
     }
-    let shore = beside_all(&soaked, |here| {
+    let shore = beside_all(&waterline(&wet, columns), |here| {
         around(here, columns, rows).filter(|&there| !wet[there])
     });
     for &here in &shore {
@@ -625,16 +616,34 @@ fn surface_shapes(
         .collect()
 }
 
+/// The wet points of a lattice `columns` across with dry ground beside them: the only ones
+/// anything on the ground lies beside.
+fn waterline(wet: &[bool], columns: usize) -> Vec<usize> {
+    let rows = wet.len() / columns;
+    (0..wet.len())
+        .filter(|&here| wet[here] && around(here, columns, rows).any(|there| !wet[there]))
+        .collect()
+}
+
 /// The points round `here` on a lattice `columns` across and `rows` down.
 fn around(here: usize, columns: usize, rows: usize) -> impl Iterator<Item = usize> {
     let (column, row) = ((here % columns) as isize, (here / columns) as isize);
-    (-1..=1)
-        .flat_map(move |down| (-1..=1).map(move |across| (column + across, row + down)))
-        .filter(move |&(column, row)| {
-            column >= 0 && row >= 0 && (column as usize) < columns && (row as usize) < rows
-        })
-        .map(move |(column, row)| row as usize * columns + column as usize)
-        .filter(move |&there| there != here)
+    [
+        (-1, -1),
+        (0, -1),
+        (1, -1),
+        (-1, 0),
+        (1, 0),
+        (-1, 1),
+        (0, 1),
+        (1, 1),
+    ]
+    .into_iter()
+    .map(move |(across, down)| (column + across, row + down))
+    .filter(move |&(column, row)| {
+        column >= 0 && row >= 0 && (column as usize) < columns && (row as usize) < rows
+    })
+    .map(move |(column, row)| row as usize * columns + column as usize)
 }
 
 /// Whether water stands over each point of the ground.
@@ -658,6 +667,9 @@ fn standing(heights: &[GroundHeight], water: &[WaterLevel]) -> Vec<Option<f64>> 
 
 /// A surface's fall, in metres a metre, as its texel holds it.
 fn fall_texel(fall: f32) -> u16 {
+    if fall == 0.0 {
+        return FALL_MIDDLE as u16;
+    }
     let share = (fall / SURFACE_FALL_MOST).clamp(-1.0, 1.0);
     (share.signum() * share.abs().sqrt() * FALL_LEVELS + FALL_MIDDLE).round() as u16
 }

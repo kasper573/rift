@@ -30,6 +30,7 @@ pub fn shore_distances(
         (nx >= 0 && ny >= 0 && (nx as usize) < columns && (ny as usize) < rows)
             .then(|| ny as usize * columns + nx as usize)
     };
+    let mut lined: Option<((usize, usize), (usize, usize))> = None;
     for y in 0..rows {
         for x in 0..columns {
             let here = y * columns + x;
@@ -44,9 +45,29 @@ pub fn shore_distances(
                 let out = depths[here] / (depths[here] - depths[there]);
                 distance[here] = distance[here].min(out * cost);
                 distance[there] = distance[there].min((1.0 - out) * cost);
+                let ((left, top), (right, bottom)) = lined.unwrap_or(((x, y), (x, y)));
+                lined = Some((
+                    (left.min(x.saturating_sub(1)), top.min(y.saturating_sub(1))),
+                    (right.max(x + 1), bottom.max(y + 1)),
+                ));
             }
         }
     }
+    // A point farther from the waterline than the farthest distance told lies that far off
+    // whatever way leads there, so the sweeps reach no farther round it; where a step between
+    // points is that far already they change nothing.
+    let band = (reach.0.max(back.0) / spacing.0).ceil() as usize;
+    let swept = lined
+        .filter(|_| band > 1)
+        .map(|((left, top), (right, bottom))| {
+            (
+                (left.saturating_sub(band), top.saturating_sub(band)),
+                (
+                    (right + band).min(columns.saturating_sub(1)),
+                    (bottom + band).min(rows.saturating_sub(1)),
+                ),
+            )
+        });
     let mut sweep = |x: usize, y: usize, sign: i64| {
         let here = y * columns + x;
         for (dx, dy) in &AROUND[..4] {
@@ -57,14 +78,16 @@ pub fn shore_distances(
             }
         }
     };
-    for y in 0..rows {
-        for x in 0..columns {
-            sweep(x, y, 1);
+    if let Some(((left, top), (right, bottom))) = swept {
+        for y in top..=bottom {
+            for x in left..=right {
+                sweep(x, y, 1);
+            }
         }
-    }
-    for y in (0..rows).rev() {
-        for x in (0..columns).rev() {
-            sweep(x, y, -1);
+        for y in (top..=bottom).rev() {
+            for x in (left..=right).rev() {
+                sweep(x, y, -1);
+            }
         }
     }
     distance

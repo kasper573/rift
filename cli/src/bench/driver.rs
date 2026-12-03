@@ -281,9 +281,11 @@ impl Driver {
         }
     }
 
-    fn arriving(&mut self) {
+    /// Times an arrival from frame `since`, the one the view began to move on in: a frame the
+    /// client reported then, as the frames read last may be a while behind it.
+    fn arriving(&mut self, since: u32) {
         if let Some(measuring) = &mut self.measuring {
-            measuring.arrival_since = Some(self.frame);
+            measuring.arrival_since = Some(since);
         }
     }
 
@@ -348,7 +350,8 @@ impl Driver {
             Step::Stage(staging) => match staging {
                 Staging::Walk { to } => self.walk(*to)?,
                 Staging::Place { .. } => {
-                    self.arriving();
+                    let now = self.snapshot()?.frame;
+                    self.arriving(now);
                     self.stage(staging)?;
                 }
                 _ => self.stage(staging)?,
@@ -369,10 +372,17 @@ impl Driver {
                     .min_by(|a, b| a.at.distance(me).0.total_cmp(&b.at.distance(me).0))
                     .cloned()
                     .ok_or_else(|| Failure::Harness("the client shows no warp".to_owned()))?;
+                let to = warp.to;
                 self.stage(&Staging::Walk { to: warp.at })?;
-                self.arriving();
+                let taken =
+                    hands::wait_for(self, "the warp to take the player", LONG, |snapshot| {
+                        (snapshot.transition != ScreenTransitionPhase::Idle
+                            || snapshot.sight.area == Some(to))
+                        .then_some(snapshot.frame)
+                    })?;
+                self.arriving(taken);
                 hands::wait_for(self, "the warp to lead on", LONG, move |snapshot| {
-                    (snapshot.sight.area == Some(warp.to)
+                    (snapshot.sight.area == Some(to)
                         && snapshot.sight.me.is_some()
                         && snapshot.transition == ScreenTransitionPhase::Idle)
                         .then_some(())
