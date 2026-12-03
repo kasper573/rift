@@ -349,15 +349,13 @@ fn flood_input(
             .pointer_ground
             .or(tool.flood.as_ref().map(|flood| flood.from));
         if let Some(at) = at {
-            let stands = Meters(area.heights.height_at(at).0.max(area.water.height_at(at).0));
             let shown = tool.flood.as_ref().is_some_and(|flood| {
                 flood.water == water
                     && tool.level.is_none_or(|level| level == flood.level)
                     && (frame.pointer_ground.is_none() || flood.floods(at))
             });
             if !shown {
-                let level = tool.level.unwrap_or(stands + OVER_THE_GROUND);
-                match Flood::begin(area, at, water, level) {
+                match Flood::begin(area, at, water, tool.level) {
                     Ok(flood) => {
                         tool.flood = Some(flood);
                         tool.refused = None;
@@ -760,7 +758,7 @@ fn flood_overlay(editor: &Editor, view_key: &str, frame: &AreaFrame) {
 pub(super) fn flood_said(flood: &Flood) -> String {
     format!(
         "{} · deepest {} m{}",
-        area_said(flood.flooded),
+        area_said(flood.flooded()),
         crate::forms::metres(flood.deepest.0),
         if flood.is_whole() {
             ""
@@ -795,7 +793,7 @@ pub(super) fn refusal_said(refused: FloodRefused, set: Option<Meters>) -> String
 
 /// A stretch of ground of `square_metres` as a designer reads it: in hectares once it is one
 /// tenth of one.
-fn area_said(square_metres: f32) -> String {
+fn area_said(square_metres: f64) -> String {
     if square_metres >= 1000.0 {
         format!("{:.1} ha", square_metres / 10_000.0)
     } else {

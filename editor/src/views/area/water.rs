@@ -23,6 +23,8 @@ pub const OVER_THE_GROUND: Meters = Meters(1.0);
 
 /// How many tiles of ground a flood reaches out from the one it starts on, each way.
 pub const FLOOD_REACH_TILES: u32 = 8;
+/// How many samples a flood comes to between asking whether to go on.
+const SAMPLES_BETWEEN_ASKS: u32 = 4096;
 
 /// What the Water tool does where it is used.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, VariantArray, AsRefStr)]
@@ -129,8 +131,8 @@ pub struct Flood {
     pub level: Meters,
     /// The level as the area's files hold it: within its relief, to the millimetre.
     held: Meters,
-    /// The ground flooded so far, in square metres.
-    pub flooded: f32,
+    /// The samples of ground flooded so far.
+    flooded: u64,
     pub deepest: Meters,
     pub open: OpenSides,
     /// The sides its reach ends on where its basin has no rim yet.
@@ -149,12 +151,14 @@ pub struct Flood {
 }
 
 impl Flood {
-    /// A flood of `water` up to `level`, from the ground of `area` at `at`.
+    /// A flood of `water` from the ground of `area` at `at`, up to `level` once one is set and
+    /// until then [`OVER_THE_GROUND`] over what stands there, as its files say: the levels above
+    /// tell the ground only roughly.
     pub fn begin(
         area: &AreaDef,
         at: Pos<Meters>,
         water: WaterId,
-        level: Meters,
+        level: Option<Meters>,
     ) -> Result<Flood, FloodRefused> {
         let what = StrokeKind::Water {
             water,
@@ -163,16 +167,26 @@ impl Flood {
         let mut stroke = Stroke::begin(area, what).ok_or(FloodRefused::NoRoomForAWater)?;
         let index = water_index(&mut stroke.waters, water).ok_or(FloodRefused::NoRoomForAWater)?;
         let from = stroke.heights.sample_near(at);
-        let held = GroundHeight::of(stroke.water.relief().clamp(level)).meters();
-        let start = tile_holding(&stroke.heights, from);
+        let start = tile_holding(stroke.heights.size().tiles(), from);
         let before = stroke.water.clone();
+        load(&stroke.heights, &before, start);
+        let ground = stroke.heights.sample(from.0, from.1);
+        let surface = before.sample(from.0, from.1);
+        let level = level.unwrap_or(Meters(ground.0.max(surface.0)) + OVER_THE_GROUND);
+        let held = GroundHeight::of(before.relief().clamp(level)).meters();
+        if ground >= held {
+            return Err(FloodRefused::AboveTheLevel { ground });
+        }
+        if surface >= held {
+            return Err(FloodRefused::AlreadyUnder { surface });
+        }
         let mut flood = Flood {
             stroke,
             water,
             from: at,
             level,
             held,
-            flooded: 0.0,
+            flooded: 0,
             deepest: Meters(0.0),
             open: OpenSides::default(),
             past_reach: OpenSides::default(),
@@ -184,18 +198,13 @@ impl Flood {
             waiting: VecDeque::new(),
             reached: HashSet::new(),
         };
-        let tile = flood.tile_of(from);
-        flood.load(tile);
-        let ground = flood.stroke.heights.sample(from.0, from.1);
-        if ground >= flood.held {
-            return Err(FloodRefused::AboveTheLevel { ground });
-        }
-        let surface = flood.stroke.water.sample(from.0, from.1);
-        if surface >= flood.held {
-            return Err(FloodRefused::AlreadyUnder { surface });
-        }
         flood.seed(from);
         Ok(flood)
+    }
+
+    /// The ground flooded so far, in square metres.
+    pub fn flooded(&self) -> f64 {
+        self.flooded as f64 / f64::from(SAMPLES_PER_METER * SAMPLES_PER_METER)
     }
 
     /// Whether the flood stands whole, with nothing left to spread to.
@@ -217,12 +226,15 @@ impl Flood {
         (self.reached.len() - waiting.len(), self.reached.len())
     }
 
-    /// Spreads on, a tile of ground at a time for as long as `go_on` says after each, until
-    /// nothing is left to flood: whether the flood stands whole.
+    /// Spreads on, a tile of ground at a time, for as long as `go_on` says, asked as it goes:
+    /// whether the flood stands whole, with nothing left to flood.
     pub fn spread(&mut self, mut go_on: impl FnMut() -> bool) -> bool {
-        while let Some(tile) = self.waiting.pop_front() {
-            self.flood_tile(tile);
+        while let Some(&tile) = self.waiting.front() {
+            let done = self.flood_tile(tile, &mut go_on);
             self.stroke.revision = next_revision();
+            if done {
+                self.waiting.pop_front();
+            }
             if !go_on() {
                 break;
             }
@@ -230,24 +242,38 @@ impl Flood {
         self.is_whole()
     }
 
-    /// Floods all of `tile` the flood has come to, and leaves what it comes to beyond the tile
-    /// for that ground's turn.
-    fn flood_tile(&mut self, tile: TileAt) {
+    /// Floods what of `tile` the flood has come to, for as long as `go_on` says, and leaves what
+    /// it comes to beyond the tile for that ground's turn: what it lays is written to the ground
+    /// as it stops. Whether it came to the end of the tile.
+    fn flood_tile(&mut self, tile: TileAt, go_on: &mut impl FnMut() -> bool) -> bool {
         self.load(tile);
         let Some(mut reach) = self.seeds.remove(&tile) else {
-            return;
+            return true;
         };
         let (columns, rows) = self.stroke.heights.samples();
         let (pixels_across, pixels_down) = self.stroke.water_map.pixels();
+        let tiles = self.stroke.heights.size().tiles();
         let level = self.held;
+        let first = (tile.column * TILE_PIXELS, tile.row * TILE_PIXELS);
+        let pixels_first = (first.0.saturating_sub(1), first.1.saturating_sub(1));
+        let mut laid = Block::new(first, TILE_PIXELS);
+        let mut named = Block::new(pixels_first, TILE_PIXELS + 1);
         let heights = self.stroke.heights.clone();
         let mut ground = heights.reader();
         let mut standing = self.before.reader();
-        let water = Arc::make_mut(&mut self.stroke.water);
-        let named = Arc::make_mut(&mut self.stroke.water_map);
-        let cell = 1.0 / (SAMPLES_PER_METER * SAMPLES_PER_METER) as f32;
         let seen = self.seen.entry(tile).or_insert_with(|| vec![0; SEEN_WORDS]);
+        let mut done = true;
+        let mut since_asked = 0;
         while let Some((column, row)) = reach.pop() {
+            since_asked += 1;
+            if since_asked == SAMPLES_BETWEEN_ASKS {
+                since_asked = 0;
+                if !go_on() {
+                    reach.push((column, row));
+                    done = false;
+                    break;
+                }
+            }
             let bit = seen_bit(tile, (column, row));
             if seen[bit / 64] & (1 << (bit % 64)) != 0 {
                 continue;
@@ -259,12 +285,12 @@ impl Flood {
                 continue;
             }
             if surface < level {
-                water.set_sample(column, row, level);
+                laid.mark(column, row);
             }
             if stands >= level {
                 continue;
             }
-            self.flooded += cell;
+            self.flooded += 1;
             self.deepest = Meters(self.deepest.0.max(level.0 - stands.0));
             for (across, down) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
                 if let (Some(across), Some(down)) =
@@ -272,7 +298,7 @@ impl Flood {
                     && across < pixels_across
                     && down < pixels_down
                 {
-                    named.set(across, down, self.index);
+                    named.mark(across, down);
                 }
             }
             self.open.west |= column == 0;
@@ -286,7 +312,7 @@ impl Flood {
                 (row + 1 < rows).then_some((column, row + 1)),
             ];
             for next in neighbours.into_iter().flatten() {
-                let holding = tile_holding(&heights, next);
+                let holding = tile_holding(tiles, next);
                 if holding == tile {
                     let bit = seen_bit(tile, next);
                     if seen[bit / 64] & (1 << (bit % 64)) == 0 {
@@ -303,6 +329,27 @@ impl Flood {
                 }
             }
         }
+        if !done {
+            self.seeds.insert(tile, reach);
+        }
+        if let Some((first, columns, rows)) = laid.span() {
+            Arc::make_mut(&mut self.stroke.water).set_samples(
+                first,
+                columns,
+                rows,
+                |column, row| laid.marked(column, row).then_some(level),
+            );
+        }
+        if let Some((first, columns, rows)) = named.span() {
+            let index = self.index;
+            Arc::make_mut(&mut self.stroke.water_map).put_block(
+                first,
+                columns,
+                rows,
+                |column, row| named.marked(column, row).then_some(index),
+            );
+        }
+        done
     }
 
     fn seed(&mut self, from: (u32, u32)) {
@@ -321,21 +368,25 @@ impl Flood {
     }
 
     fn tile_of(&self, sample: (u32, u32)) -> TileAt {
-        tile_holding(&self.stroke.heights, sample)
+        tile_holding(self.stroke.heights.size().tiles(), sample)
     }
 
-    /// Reads the ground and the water of `tile` from their files, where they haven't been: a
-    /// flood told of ground by the levels above would stop at rims that aren't there.
+    /// Reads the ground of `tile` and the water standing on it before the flood from their files,
+    /// where they haven't been: a flood told of ground by the levels above would stop at rims
+    /// that aren't there.
     fn load(&self, tile: TileAt) {
-        for problem in [
-            self.stroke.heights.load(tile).err(),
-            self.stroke.water.load(tile).err(),
-        ]
+        load(&self.stroke.heights, &self.before, tile);
+    }
+}
+
+/// Reads the ground of `tile` and the water standing on it from their files, where they haven't
+/// been.
+fn load(heights: &Heightfield, water: &WaterSurface, tile: TileAt) {
+    for problem in [heights.load(tile).err(), water.load(tile).err()]
         .into_iter()
         .flatten()
-        {
-            bevy::log::warn!("ground tile {} doesn't load: {problem}", tile.key().name());
-        }
+    {
+        bevy::log::warn!("ground tile {} doesn't load: {problem}", tile.key().name());
     }
 }
 
@@ -351,9 +402,13 @@ fn seen_bit(tile: TileAt, (column, row): (u32, u32)) -> usize {
     local(row, tile.row) * SEEN_SIDE + local(column, tile.column)
 }
 
-/// The tile of `heights` whose turn floods sample `(column, row)`.
-fn tile_holding(heights: &Heightfield, (column, row): (u32, u32)) -> TileAt {
-    heights.size().tile_at(Heightfield::sample_pos(column, row))
+/// The tile, of a ground `tiles` across and down, whose turn floods sample `(column, row)`: the
+/// one it lies in, the ground's far edge in the last.
+fn tile_holding(tiles: (u32, u32), (column, row): (u32, u32)) -> TileAt {
+    TileAt {
+        column: (column / TILE_PIXELS).min(tiles.0 - 1),
+        row: (row / TILE_PIXELS).min(tiles.1 - 1),
+    }
 }
 
 /// The side of the reach of a flood from `start` that `tile` lies past, where it does.
@@ -368,5 +423,52 @@ fn past_reach_toward(start: TileAt, tile: TileAt) -> Option<fn(&mut OpenSides)> 
         Some(|sides| sides.south = true)
     } else {
         None
+    }
+}
+
+/// The values of a square of the ground a flood lays in one turn, marked as it lays them, to be
+/// written to the ground at once.
+struct Block {
+    first: (u32, u32),
+    side: u32,
+    marked: Vec<bool>,
+    /// The first and the last of the values marked, across and down.
+    span: Option<((u32, u32), (u32, u32))>,
+}
+
+impl Block {
+    fn new(first: (u32, u32), side: u32) -> Block {
+        Block {
+            first,
+            side,
+            marked: vec![false; (side * side) as usize],
+            span: None,
+        }
+    }
+
+    fn mark(&mut self, column: u32, row: u32) {
+        let index = self.index(column, row);
+        self.marked[index] = true;
+        self.span = Some(match self.span {
+            None => ((column, row), (column, row)),
+            Some((low, high)) => (
+                (low.0.min(column), low.1.min(row)),
+                (high.0.max(column), high.1.max(row)),
+            ),
+        });
+    }
+
+    fn marked(&self, column: u32, row: u32) -> bool {
+        self.marked[self.index(column, row)]
+    }
+
+    /// The first of the values marked and how many across and down hold them all, where any is.
+    fn span(&self) -> Option<((u32, u32), u32, u32)> {
+        let (low, high) = self.span?;
+        Some((low, high.0 - low.0 + 1, high.1 - low.1 + 1))
+    }
+
+    fn index(&self, column: u32, row: u32) -> usize {
+        ((row - self.first.1) * self.side + (column - self.first.0)) as usize
     }
 }

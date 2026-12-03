@@ -1023,25 +1023,77 @@ impl<T: Value> GroundGrid<T> {
     /// from it, the levels above say it, and wherever a finer level already says what lies there,
     /// that stands.
     pub fn put_level(&mut self, level: u8, value: impl Fn(u32, u32) -> Option<T> + Sync) {
-        let top = self.top();
-        if level > top {
+        if level > self.top() {
             return;
         }
+        let (across, down) = self.size.tiles_at(level);
+        let keys = (0..down)
+            .flat_map(|row| (0..across).map(move |column| TileKey { level, column, row }))
+            .collect();
+        self.put_tiles(level, keys, None, value);
+        self.forget_from(level + 1);
+    }
+
+    /// Sets the finest values of the `columns` × `rows` block from `first` that `value` gives one
+    /// for at their `(column, row)`, as [`GroundGrid::put_on`] sets each, but tile by tile at
+    /// once: only the tiles the block reaches are written, and only the levels over them worked
+    /// out again, so a block costs what it covers however wide the ground.
+    pub fn put_block(
+        &mut self,
+        first: (u32, u32),
+        columns: u32,
+        rows: u32,
+        value: impl Fn(u32, u32) -> Option<T> + Sync,
+    ) {
+        if columns == 0 || rows == 0 {
+            return;
+        }
+        let (across, down) = self.size.tiles_at(0);
+        let seam = T::SAMPLED as u32;
+        let tiles = |first: u32, count: u32, tiles: u32| {
+            let last = first + count - 1;
+            let from = (first.saturating_sub(seam) >> TILE_SHIFT).min(tiles - 1);
+            let to = (last >> TILE_SHIFT).min(tiles - 1);
+            from..=to
+        };
+        let rows_of = tiles(first.1, rows, down);
+        let keys = tiles(first.0, columns, across)
+            .flat_map(|column| {
+                rows_of.clone().map(move |row| TileKey {
+                    level: 0,
+                    column,
+                    row,
+                })
+            })
+            .collect();
+        let last = (first.0 + columns - 1, first.1 + rows - 1);
+        let written = self.put_tiles(0, keys, Some((first, last)), value);
+        let top = self.top();
+        for key in over(written, top) {
+            self.said.remove_if(key, |_| true);
+            self.cache.remove_if(key, |_| true);
+        }
+    }
+
+    /// Writes the values `value` gives of the tiles at `keys`, each from what it says now, within
+    /// the first and the last value of `within` across and down where it is given: the keys of
+    /// the tiles written, with what they make of the levels below let go.
+    fn put_tiles(
+        &mut self,
+        level: u8,
+        keys: Vec<TileKey>,
+        within: Option<((u32, u32), (u32, u32))>,
+        value: impl Fn(u32, u32) -> Option<T> + Sync,
+    ) -> Vec<TileKey> {
         self.own();
         let (last_column, last_row) = self.last();
         let reach = |last: u32| (last + (1 << level) - 1) >> level;
         let (reach_column, reach_row) = (reach(last_column), reach(last_row));
-        let (across, down) = self.size.tiles_at(level);
-        let written: Vec<(TileKey, Tile<T>)> = (0..across * down)
+        let written: Vec<(TileKey, Tile<T>)> = keys
             .into_par_iter()
-            .map(|index| {
-                let key = TileKey {
-                    level,
-                    column: index % across,
-                    row: index / across,
-                };
+            .map(|key| {
                 let begun = match self.base(key) {
-                    Ok(Some(base)) => base.values.to_vec(),
+                    Ok(Some(tile)) => tile.values.to_vec(),
                     Ok(None) => vec![T::UNSAID; (Tile::<T>::SIDE * Tile::<T>::SIDE) as usize],
                     Err(problem) => {
                         warn!(
@@ -1053,10 +1105,22 @@ impl<T: Value> GroundGrid<T> {
                 };
                 let finer = level > 0 && self.says_under(key);
                 let mut values = begun;
-                for y in 0..Tile::<T>::SIDE {
-                    let row = (key.row << TILE_SHIFT) + y;
-                    for x in 0..Tile::<T>::SIDE {
-                        let column = (key.column << TILE_SHIFT) + x;
+                let origin = (key.column << TILE_SHIFT, key.row << TILE_SHIFT);
+                let span = |origin: u32, first: u32, last: u32| {
+                    first.saturating_sub(origin)
+                        ..=last.saturating_sub(origin).min(Tile::<T>::SIDE - 1)
+                };
+                let (xs, ys) = match within {
+                    Some((first, last)) => (
+                        span(origin.0, first.0, last.0),
+                        span(origin.1, first.1, last.1),
+                    ),
+                    None => (0..=Tile::<T>::SIDE - 1, 0..=Tile::<T>::SIDE - 1),
+                };
+                for y in ys {
+                    let row = origin.1 + y;
+                    for x in xs.clone() {
+                        let column = origin.0 + x;
                         if column > reach_column
                             || row > reach_row
                             || (finer && self.said_below(level, column, row))
@@ -1071,6 +1135,7 @@ impl<T: Value> GroundGrid<T> {
                 (key, Tile::of(values))
             })
             .collect();
+        let top = self.top();
         let edits = Arc::make_mut(&mut self.edits);
         let mut written_keys = Vec::with_capacity(written.len());
         for (key, tile) in written {
@@ -1090,9 +1155,9 @@ impl<T: Value> GroundGrid<T> {
                 self.cache.insert(*key, edit.clone());
             }
         }
-        self.forget_from(level + 1);
         self.cache
             .remove_where(|key, made| made && key.level < level);
+        written_keys
     }
 
     /// Whether any level finer than `key`'s says anything under it.
@@ -1479,6 +1544,23 @@ impl<T: Level> GroundGrid<T> {
     /// new edge is cut, and new ground is made from the levels above.
     pub fn resized(&self, size: GroundSize) -> GroundGrid<T> {
         resized(self, size)
+    }
+
+    /// Sets the samples of the `columns` × `rows` block from `first` that `height` gives a height
+    /// for, each held within the relief, as [`GroundGrid::set_sample`] sets one, but tile by tile
+    /// at once.
+    pub fn set_samples(
+        &mut self,
+        first: (u32, u32),
+        columns: u32,
+        rows: u32,
+        height: impl Fn(u32, u32) -> Option<Meters> + Sync,
+    ) {
+        let relief = self.relief;
+        self.put_block(first, columns, rows, |column, row| {
+            let height = relief.clamp(height(column, row)?);
+            Some(T::from_millimeters(super::GroundHeight::of(height).0))
+        });
     }
 
     /// Sets sample `(column, row)` to `height`, held within the relief.

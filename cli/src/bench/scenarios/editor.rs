@@ -1,19 +1,22 @@
 //! The editor's scenarios, played as a designer works an area: on the area the game starts in, the
-//! stage turned, panned, zoomed and flown across, its ground sculpted, painted and flooded with
-//! brushes small and wide, props placed, moved, scattered, copied and pasted, edits undone and done
+//! stage turned, panned, zoomed and flown across, its ground sculpted and painted with brushes
+//! small and wide, ponds dug and flooded, props placed, moved, scattered, copied and pasted, edits undone and done
 //! again, the scene's tree browsed and what it holds framed, and another area opened and left; and
 //! on the area of the game's home place, which may be far larger, the stage drawn back over all it
 //! takes in. Every target comes from what the editor's probe reports, and what a scenario picks
-//! from the game (a terrain, a water, another area) from the game's own content, so a scenario
-//! names nothing of any game.
+//! from the game (a prop, a terrain, a water, another area) from the game's own content, so a
+//! scenario names nothing of any game.
 
-use engine::core::content::Content;
+use engine::core::content::{Content, ContentScope, with_content};
 use engine::core::math::{Offset, Pos};
 use engine::core::units::WindowPx;
 use engine::systems::GameSettings;
-use engine::systems::area::AreaDef;
+use engine::systems::area::prop::{Footprint, PropDef};
+use engine::systems::area::{AreaDef, AreaId};
 use engine::systems::input::map::KeyModifiers;
-use engine::systems::probe::{EditorSnapshot, EditorStage, ProbeUiElement};
+use engine::systems::probe::{
+    EditorSnapshot, EditorStage, GameAnswers, ProbeGameQuestion, ProbeUiElement, ProbeWater,
+};
 
 use crate::bench::editor::{CTRL, EditorDriver};
 use crate::bench::frames::Class;
@@ -40,14 +43,18 @@ pub struct EditorScenario {
 
 /// What the scenarios pick from the game: names a designer would type to find them.
 struct Picks {
+    start: AreaId,
+    prop: Option<String>,
     terrain: Option<String>,
     water: Option<String>,
     other_area: Option<String>,
 }
 
 impl Picks {
-    /// The first terrain and the first water the area the game starts in lays, by the name its
-    /// file goes by, and the widest other area of the game, by its path.
+    /// The first prop of the game nobody walks around, so that placing or scattering it anywhere
+    /// changes no walk the game checks; the first terrain and the first water the area the game
+    /// starts in lays, each by the name its file goes by; and the widest other area of the game,
+    /// by its path.
     fn of(content: &Content) -> Picks {
         let start = content.built::<GameSettings>().initial_spawn.area;
         let def = start.get(content);
@@ -56,6 +63,14 @@ impl Picks {
             file.split('.').next().unwrap_or(file).to_owned()
         };
         Picks {
+            start,
+            prop: content
+                .table::<PropDef>()
+                .iter()
+                .filter(|(_, prop)| prop.footprint == Footprint::None)
+                .map(|(id, _)| id.path(content))
+                .min()
+                .map(stem),
             terrain: def.terrains.first().map(|id| stem(id.path(content))),
             water: def.waters.first().map(|id| stem(id.path(content))),
             other_area: content
@@ -97,22 +112,26 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
                 strokes(driver, WIDE_STROKE)
             })
         },
-        EditorScenario {
-            setup: Box::new(|driver| {
+    ];
+    if let Some(prop) = picks.prop.clone() {
+        scenarios.push(EditorScenario {
+            setup: Box::new(move |driver| {
                 take_tool(driver, PLACE)?;
-                pick_palette_prop(driver)
+                pick_palette_prop(driver, &prop)
             }),
             teardown: tool(SELECT),
             ..scenario("editor-place", Class::Busy, place_props)
-        },
-        EditorScenario {
-            setup: tool(SELECT),
-            ..scenario("editor-move", Class::Busy, move_marks)
-        },
-        EditorScenario {
-            setup: Box::new(|driver| {
+        });
+    }
+    scenarios.push(EditorScenario {
+        setup: tool(SELECT),
+        ..scenario("editor-move", Class::Busy, move_marks)
+    });
+    if let Some(prop) = picks.prop {
+        scenarios.push(EditorScenario {
+            setup: Box::new(move |driver| {
                 take_tool(driver, SCATTER)?;
-                pick_palette_prop(driver)?;
+                pick_palette_prop(driver, &prop)?;
                 close_in(driver).map(drop)
             }),
             teardown: Box::new(|driver| {
@@ -120,7 +139,9 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
                 draw_out(driver)
             }),
             ..scenario("editor-scatter", Class::Busy, scatter_regions)
-        },
+        });
+    }
+    scenarios.extend([
         EditorScenario {
             setup: tool(SELECT),
             ..scenario("editor-clipboard", Class::Busy, copy_paste)
@@ -131,7 +152,7 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
             ..scenario("editor-undo", Class::Busy, undo_redo)
         },
         scenario("editor-scene", Class::Typical, browse_scene),
-    ];
+    ]);
     if let Some(terrain) = picks.terrain {
         scenarios.push(EditorScenario {
             setup: Box::new(move |driver| {
@@ -145,13 +166,18 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
         });
     }
     if let Some(water) = picks.water {
+        let land = DryLand {
+            content: content.clone(),
+            area: picks.start,
+        };
         scenarios.push(EditorScenario {
             setup: Box::new(move |driver| {
                 take_tool(driver, WATER)?;
                 pick_in_inspector(driver, "water", &water)
             }),
+            script: Box::new(move |driver| floods(driver, &land)),
             teardown: tool(SELECT),
-            ..scenario("editor-water", Class::Busy, floods)
+            ..scenario("editor-water", Class::Busy, |_| Ok(()))
         });
     }
     if let Some(area) = picks.other_area {
@@ -338,14 +364,31 @@ fn strokes(driver: &mut EditorDriver, reach: f32) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Basins flooded with a click each, round the stage's middle, as many as [`FLOODS`]: a spot
-/// whose ground already lies under water or above the level floods nothing, and the next is tried.
-fn floods(driver: &mut EditorDriver) -> Result<(), Failure> {
-    let middle = driver.stage()?.viewport.center();
+/// Ponds dug on dry land round the stage's middle, as many as [`FLOODS`]: each dug with strokes
+/// of the sculpt brush, Shift lowering it, and flooded with a click of the water tool, which fills
+/// the pit it is clicked in. A pond the game refuses, as where it would drown ground someone must
+/// stand on, is left dry, and the next is dug.
+fn floods(driver: &mut EditorDriver, land: &DryLand) -> Result<(), Failure> {
+    let stage = driver.stage_at_rest()?;
     let mut laid = 0;
-    for spot in ring(middle, PLACE_RING, FLOOD_TRIES) {
+    for site in land.sites(&stage) {
+        take_tool(driver, SCULPT)?;
+        let undug = driver.snapshot()?.undoable;
+        for _ in 0..DIG_STROKES {
+            hands::drag(
+                driver,
+                Button::Left,
+                &SHIFT,
+                site - Offset::new(DIG_REACH, 0.0),
+                site + Offset::new(DIG_REACH, 0.0),
+            )?;
+        }
+        if !driver.edited_since(undug)? {
+            continue;
+        }
         let before = driver.snapshot()?.undoable;
-        hands::move_pointer(driver, spot)?;
+        hands::move_pointer(driver, site)?;
+        hands::key(driver, WATER)?;
         hands::frames(driver, FLOOD_SHOWN)?;
         hands::click(driver, Button::Left, 1)?;
         if driver.edited_since(before)? {
@@ -355,7 +398,46 @@ fn floods(driver: &mut EditorDriver) -> Result<(), Failure> {
             }
         }
     }
-    Err(harness("too few clicks of the water tool flooded anything"))
+    Err(harness("too few ponds dug on dry land flooded"))
+}
+
+/// The ground of the area a scenario plays on, as the game tells where it lies dry.
+struct DryLand {
+    content: Content,
+    area: AreaId,
+}
+
+impl DryLand {
+    /// Where the stage shows dry land round its middle, as many as [`FLOOD_TRIES`]: points spread
+    /// evenly over the ground round what the camera looks at, nearest first, each kept where the
+    /// game says no water lies and it shows well inside the stage.
+    fn sites(&self, stage: &EditorStage) -> Vec<Pos<WindowPx>> {
+        let mut answers = GameAnswers::default();
+        let reach = stage.distance.0 * SITES_REACH;
+        let inside = stage.viewport.inflate(-SITE_MARGIN, -SITE_MARGIN);
+        (1..=SITES_LOOKED_AT)
+            .filter_map(|index| {
+                let turn = f64::from(index) * GOLDEN_TURN;
+                let off = reach * (f64::from(index) / f64::from(SITES_LOOKED_AT)).sqrt();
+                let at = Pos::new(
+                    stage.target.x + off * turn.cos(),
+                    stage.target.y + off * turn.sin(),
+                );
+                let question = ProbeGameQuestion::Water {
+                    area: self.area,
+                    at,
+                };
+                let answer = answers.answer(&self.content, &question);
+                let (water, _) = with_content(ContentScope::of(&self.content), || {
+                    serde_json::from_str::<ProbeWater>(&answer)
+                });
+                let water = water.ok()?;
+                let site = stage.window_point(at, water.ground);
+                (water.water.is_none() && inside.contains(site)).then_some(site)
+            })
+            .take(FLOOD_TRIES as usize)
+            .collect()
+    }
 }
 
 /// Props of the palette's pick put down with a click each, in a ring round the stage's middle.
@@ -584,26 +666,36 @@ fn switch_area(driver: &mut EditorDriver, area: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-/// The first prop the palette shows picked by its card.
-fn pick_palette_prop(driver: &mut EditorDriver) -> Result<(), Failure> {
+/// The prop `name` found in the palette by its name and picked by its card.
+fn pick_palette_prop(driver: &mut EditorDriver, name: &str) -> Result<(), Failure> {
     let snapshot = driver.settled()?;
-    let stage = driver.stage()?;
+    let search = snapshot
+        .ui
+        .iter()
+        .find(|element| element.editable && in_panel(&snapshot, element, "bottom"))
+        .ok_or_else(|| harness("the palette shows no search"))?;
+    hands::move_pointer(driver, search.rect.center())?;
+    hands::click(driver, Button::Left, 1)?;
+    driver.settled()?;
+    hands::type_text(driver, name)?;
+    let snapshot = driver.settled()?;
     let card = snapshot
         .ui
         .iter()
         .filter(|element| {
             element.button
                 && element.rect.height() >= PALETTE_CARD
-                && !stage.viewport.contains(element.rect.center())
+                && in_panel(&snapshot, element, "bottom")
         })
-        .filter(|element| in_panel(&snapshot, element, "bottom"))
-        .min_by(|a, b| {
-            (a.rect.min().y, a.rect.min().x)
-                .partial_cmp(&(b.rect.min().y, b.rect.min().x))
-                .unwrap_or(std::cmp::Ordering::Equal)
+        .find(|element| {
+            element
+                .text
+                .as_deref()
+                .and_then(|text| text.split('.').next())
+                == Some(name)
         })
         .cloned()
-        .ok_or_else(|| harness("the palette shows no prop to pick"))?;
+        .ok_or_else(|| harness(&format!("the palette shows no card of {name}")))?;
     hands::move_pointer(driver, card.rect.center())?;
     hands::click(driver, Button::Left, 1)?;
     driver.settled()?;
@@ -759,6 +851,10 @@ const PAINT: &str = "b";
 const WATER: &str = "w";
 const PLACE: &str = "p";
 const SCATTER: &str = "g";
+const SHIFT: KeyModifiers = KeyModifiers {
+    shift: true,
+    ..KeyModifiers::NONE
+};
 const CTRL_SHIFT: KeyModifiers = KeyModifiers {
     ctrl: true,
     shift: true,
@@ -781,6 +877,17 @@ const STROKE_ROWS: [f32; 3] = [-80.0, 0.0, 80.0];
 const FLOODS: u32 = 3;
 const FLOOD_TRIES: u32 = 12;
 const FLOOD_SHOWN: u32 = 2;
+/// Strokes of the sculpt brush that dig a pond, each `DIG_REACH` pixels either side of it.
+const DIG_STROKES: u32 = 8;
+const DIG_REACH: f32 = 12.0;
+/// How far round what the camera looks at ponds are looked for, as a share of how far the camera
+/// stands off it, how many points over that ground are looked at, and how far inside the stage's
+/// edge a pond must show.
+const SITES_REACH: f64 = 0.6;
+const SITES_LOOKED_AT: u32 = 96;
+const SITE_MARGIN: f32 = 48.0;
+/// The turn between points laid on a sunflower's spiral, spreading them evenly over a disc.
+const GOLDEN_TURN: f64 = 2.399_963_229_728_653;
 /// Lines of the wheel the stage is drawn back from as near as it comes to fly low, and drawn back
 /// from where it opens for the wide brush; the steps that grow the brush to its largest.
 const LOW_LINES: i32 = 6;

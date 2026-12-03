@@ -556,7 +556,10 @@ impl EditorDriver {
             self,
             "the editor to make and check the edit",
             BUDGET,
-            |snapshot| (!snapshot.checking && !snapshot.busy).then_some(snapshot.undoable),
+            |snapshot| {
+                (!snapshot.checking && !snapshot.busy && !snapshot.laying)
+                    .then_some(snapshot.undoable)
+            },
         )?;
         Ok(undoable > before)
     }

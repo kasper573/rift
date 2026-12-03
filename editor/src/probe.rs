@@ -192,6 +192,7 @@ fn snapshot(world: &mut World, ctx: &ui::egui::Context) -> EditorSnapshot {
         on_its_way: latest.as_ref().map_or_default(|pass| pass.on_its_way),
         busy,
         checking,
+        laying: editor.views.area.views.values().any(|view| view.laying()),
         selected,
         undoable,
         redoable,

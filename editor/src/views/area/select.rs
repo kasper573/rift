@@ -61,7 +61,7 @@ pub(super) fn select_input(
             return;
         }
     }
-    let hit = scope.hit(frame, ground);
+    let hit = || scope.hit(frame, ground);
     if response.hovered() && ui.input(|i| i.pointer.primary_pressed()) {
         editor.views.area.view_mut(view_key).press =
             ui.input(|i| i.pointer.press_origin()).and_then(|at| {
@@ -80,10 +80,10 @@ pub(super) fn select_input(
             .view_mut(view_key)
             .press
             .take()
-            .unwrap_or(StagePress {
+            .unwrap_or_else(|| StagePress {
                 at: frame.pointer.unwrap_or_default(),
                 ground,
-                hit,
+                hit: hit(),
             });
         start_select_drag(editor, view_key, frame, &scope, press);
         return;
@@ -96,7 +96,7 @@ pub(super) fn select_input(
         finish_select_drag(editor, view_key, &scope, frame, modifiers);
         return;
     }
-    if response.double_clicked() && scope.double_click(editor, view_key, frame, hit.clone()) {
+    if response.double_clicked() && scope.double_click(editor, view_key, frame, hit()) {
         return;
     }
     if response.clicked() {
@@ -106,7 +106,7 @@ pub(super) fn select_input(
             pins::open_pin(editor, pin);
             return;
         }
-        match hit {
+        match hit() {
             Some(node) => {
                 let parts = toggled(
                     editor,
@@ -169,7 +169,10 @@ impl SelectScope<'_> {
 
     fn hit(&self, frame: &AreaFrame, ground: Pos<Meters>) -> Option<String> {
         match self {
-            SelectScope::Area => frame.hit_pointer().or_else(|| frame.hit(ground)),
+            SelectScope::Area => frame
+                .pointer
+                .and_then(|pointer| frame.hit_screen(pointer))
+                .or_else(|| frame.hit(ground)),
             SelectScope::Blueprint { parts, .. } => part_at(parts, ground),
         }
     }

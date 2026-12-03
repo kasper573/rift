@@ -198,21 +198,31 @@ fn pin(painter: &egui::Painter, at: Pos2, color: Color32) {
 }
 
 pub(crate) fn pin_at(editor: &Editor, frame: &AreaFrame, pointer: Pos2) -> Option<PinHit> {
-    for arrival in arrivals_at_hand(editor, &frame.bundle) {
-        let at = frame.canvas.to_screen(arrival.at);
-        let hit = egui::Rect::from_min_max(at + Vec2::new(-8.0, -20.0), at + Vec2::new(8.0, 2.0));
-        if hit.contains(pointer) {
-            return Some(if arrival.initial_spawn {
+    pins_shown(editor, frame)
+        .into_iter()
+        .find(|(hit, _)| hit.contains(pointer))
+        .map(|(_, pin)| pin)
+}
+
+/// Every pin of an arrival the canvas shows, with the rect a press picks it in.
+pub(crate) fn pins_shown(editor: &Editor, frame: &AreaFrame) -> Vec<(egui::Rect, PinHit)> {
+    arrivals_at_hand(editor, &frame.bundle)
+        .into_iter()
+        .map(|arrival| {
+            let at = frame.canvas.to_screen(arrival.at);
+            let hit =
+                egui::Rect::from_min_max(at + Vec2::new(-8.0, -20.0), at + Vec2::new(8.0, 2.0));
+            let pin = if arrival.initial_spawn {
                 PinHit::InitialSpawn
             } else {
                 PinHit::Place {
                     file: arrival.file,
                     pointer: arrival.pointer,
                 }
-            });
-        }
-    }
-    None
+            };
+            (hit, pin)
+        })
+        .collect()
 }
 
 pub(crate) fn open_pin(editor: &mut Editor, pin: PinHit) {

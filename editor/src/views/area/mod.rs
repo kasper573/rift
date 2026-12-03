@@ -295,6 +295,12 @@ pub struct CameraLook {
 }
 
 impl AreaViewState {
+    /// Whether an edit made here is still on its way into the files: a stroke whose ground is
+    /// still being read, or a flood still spreading.
+    pub fn laying(&self) -> bool {
+        self.stroke.as_ref().is_some_and(Stroke::ended) || self.water.laying
+    }
+
     fn new(bundle: &str) -> AreaViewState {
         AreaViewState {
             bundle: bundle.to_owned(),
@@ -809,7 +815,7 @@ fn canvas(
         labels: AreaLabels::default(),
     };
     if shown::probed(ui.ctx()) {
-        shown::stage(ui.ctx(), shown_stage(&frame, rect));
+        shown::stage(ui.ctx(), shown_stage(editor, &frame, rect));
     }
     let overlays_began = Instant::now();
     overlay_bounds(&painter, &frame);
@@ -874,11 +880,13 @@ fn canvas(
     remember_camera(editor, view_key);
 }
 
-/// The stage as `frame` shows it in `rect`, with what it holds nearest the middle where each shows:
-/// looked for round the ground the camera looks at, which shows in the middle, a square twice as
-/// wide each time until the square holds enough or all the ground the canvas shows things on.
-fn shown_stage(frame: &AreaFrame, rect: ERect) -> shown::ShownStage {
+/// The stage as `frame` shows it in `rect`, with what it holds nearest the middle where each shows
+/// and a press picks it rather than a pin over it: looked for round the ground the camera looks at,
+/// which shows in the middle, a square twice as wide each time until the square holds enough or all
+/// the ground the canvas shows things on.
+fn shown_stage(editor: &Editor, frame: &AreaFrame, rect: ERect) -> shown::ShownStage {
     let middle = rect.center();
+    let pins = pins::pins_shown(editor, frame);
     let whole = frame.drawn_ground();
     let looked_at = frame.canvas.camera.target;
     let mut half = FIRST_MARKS_LOOK.0;
@@ -894,7 +902,8 @@ fn shown_stage(frame: &AreaFrame, rect: ERect) -> shown::ShownStage {
             .filter(|(_, _, target)| target.selectable && target.shown)
             .filter_map(|(id, bounds, target)| {
                 let (at, _) = frame.canvas.glance_from(target.middle, *bounds)?;
-                rect.contains(at).then_some((*id, at))
+                let pressable = rect.contains(at) && !pins.iter().any(|(pin, _)| pin.contains(at));
+                pressable.then_some((*id, at))
             })
             .collect();
         if shown.len() >= STAGE_MARKS || around.contains_rect(&whole) {
@@ -1773,8 +1782,9 @@ impl AreaSnapshot {
     /// The module the pointer at `screen` picks: the one standing the prop the picture shows there,
     /// else the nearest one whose standing body the pointer's ray passes through, else the smallest
     /// one covering the ground under it.
-    fn hit_at(
-        &self,
+    fn hit_at<'a>(
+        &'a self,
+        placed: impl FnOnce() -> Option<&'a Placed>,
         canvas: &AreaCanvas,
         screen: Pos2,
         ground: Option<Pos<Meters>>,
@@ -1789,7 +1799,7 @@ impl AreaSnapshot {
         if let Some(origin) = shown {
             return Some(origin.to_owned());
         }
-        let placed = self.placed()?;
+        let placed = placed()?;
         let standing = self.entered(placed, canvas.origin().ray(canvas.ray(screen)));
         standing.or_else(|| self.smallest_at(placed, ground?, false))
     }
@@ -2223,10 +2233,12 @@ impl AreaFrame<'_> {
         })
     }
 
-    /// The module the pointer picks: by its standing body, else by the ground under it.
+    /// The module the pointer hovers over: by its standing body, else by the ground under it;
+    /// none while the map of a scene that just changed is still being worked out.
     pub(crate) fn hit_pointer(&self) -> Option<String> {
         let screen = self.pointer?;
         self.snapshot.hit_at(
+            || self.snapshot.placed(),
             &self.canvas,
             screen,
             self.pointer_ground,
@@ -2234,9 +2246,11 @@ impl AreaFrame<'_> {
         )
     }
 
-    /// The module a press at `screen` picks, as [`AreaFrame::hit_pointer`] does at the pointer.
+    /// The module a press at `screen` picks, as [`AreaFrame::hit_pointer`] finds it, the map
+    /// worked out first if need be.
     pub(crate) fn hit_screen(&self, screen: Pos2) -> Option<String> {
         self.snapshot.hit_at(
+            || Some(self.snapshot.placed_now()),
             &self.canvas,
             screen,
             self.canvas.to_ground(screen),

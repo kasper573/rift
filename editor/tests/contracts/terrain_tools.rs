@@ -160,16 +160,16 @@ fn a_flood_fills_a_basin_to_its_rim_and_is_undone_as_one_step() {
         .expect("the pond is a water");
     let level = Meters(-0.1);
     assert_eq!(
-        Flood::begin(&basin, beyond, pond, level).err(),
+        Flood::begin(&basin, beyond, pond, Some(level)).err(),
         Some(FloodRefused::AboveTheLevel {
             ground: Meters(0.0)
         }),
         "ground that stands above the level has nothing to flood"
     );
-    let mut flood = Flood::begin(&basin, middle, pond, level).expect("a basin to flood");
+    let mut flood = Flood::begin(&basin, middle, pond, Some(level)).expect("a basin to flood");
     assert!(flood.spread(|| true), "a flood left to spread stands whole");
     assert!(
-        flood.flooded > 1.0 && flood.open == OpenSides::default(),
+        flood.flooded() > 1.0 && flood.open == OpenSides::default(),
         "the flood fills the basin and stops at its rim, short of the area's edges"
     );
     commit(&mut editor, &area(), flood.stroke);
@@ -186,7 +186,7 @@ fn a_flood_fills_a_basin_to_its_rim_and_is_undone_as_one_step() {
     );
     assert_eq!(flooded.waters, [pond], "the area names the water laid");
     assert!(
-        Flood::begin(&flooded, middle, pond, level).is_err(),
+        Flood::begin(&flooded, middle, pond, Some(level)).is_err(),
         "water already standing at the level takes no more"
     );
     editor.undo();

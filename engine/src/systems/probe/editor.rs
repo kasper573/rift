@@ -56,6 +56,9 @@ pub struct EditorSnapshot {
     /// Whether the editor is still loading the folder to check the edits made since it last loaded:
     /// an edit the folder doesn't load with is taken back then, with the edits after it.
     pub checking: bool,
+    /// Whether an edit made on a stage is still on its way into the files: a stroke of the brush
+    /// whose ground is still being read, or a flood still spreading.
+    pub laying: bool,
     /// The rows selected, as the scene tree names them.
     pub selected: Vec<String>,
     /// How many edits undo and redo would step through.
