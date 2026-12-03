@@ -337,7 +337,7 @@ fn start(
         layout: bake_instances,
         instance: device.create_buffer_with_data(&BufferInitDescriptor {
             label: Some("prop_bake_instance"),
-            contents: &origin.to_bytes(0),
+            contents: bytemuck::bytes_of(&origin.in_slab(0)),
             usage: BufferUsages::STORAGE,
         }),
         anchor: device.create_buffer_with_data(&BufferInitDescriptor {

@@ -6,6 +6,8 @@ use std::sync::Arc;
 use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
 use bevy::shape::{Aabb3d, RayCast3d};
+use bevy::tasks::futures::check_ready;
+use bevy::tasks::{AsyncComputeTaskPool, Task};
 
 use super::scenery::{self, Eyes, Scenery, SceneryPlugin, ShowsProp, Sight, SkyEffects};
 use super::shown_weather::ShownWeather;
@@ -41,6 +43,7 @@ impl Plugin for AreaRenderPlugin {
         app.init_resource::<crate::core::render::RenderOrigin>();
         app.add_plugins(SceneryPlugin)
             .init_resource::<ShownArea>()
+            .init_resource::<ReadingTops>()
             .init_resource::<Daylight>()
             .init_resource::<StageSkyLight>()
             .add_systems(
@@ -109,7 +112,7 @@ fn show_area(world: &mut World) {
     let Some(area_id) = viewed(world) else {
         return;
     };
-    if shown(world) == Some(area_id) {
+    if shown(world) == Some(area_id) || !tops_read(world, area_id) {
         return;
     }
     tear_down(world);
@@ -131,6 +134,33 @@ fn show_area(world: &mut World) {
     });
     light_area(world, area_id, &area, &weather);
 }
+
+/// Whether the top tiles of `area`'s grounds are in memory, read on a worker where they aren't
+/// yet: until they are, a read of the ground on a frame could fall back to working them out.
+fn tops_read(world: &mut World, area: AreaId) -> bool {
+    let mut reading = world.resource_mut::<ReadingTops>();
+    if let Some((of, task)) = reading.0.as_mut()
+        && *of == area
+    {
+        if check_ready(task).is_none() {
+            return false;
+        }
+        reading.0 = None;
+        return true;
+    }
+    let content = world.resource::<Content>().clone();
+    let shown = super::shared(&content, area).clone();
+    if shown.tops_read() {
+        return true;
+    }
+    let task = AsyncComputeTaskPool::get().spawn(async move { shown.read_tops() });
+    world.resource_mut::<ReadingTops>().0 = Some((area, task));
+    false
+}
+
+/// The area whose grounds' top tiles are being read before it is shown.
+#[derive(Resource, Default)]
+struct ReadingTops(Option<(AreaId, Task<()>)>);
 
 /// Tells the shown scenery what the camera looks at, from wherever its framing lets it stand,
 /// once the player's character is there for it to follow: so what stands around them follows
@@ -310,13 +340,19 @@ pub fn object_plates(world: &mut World) -> Vec<(Entity, PlateLabel, Pos<Meters>,
 }
 
 /// Gives every object of the shown world a place on the ground, the extent of its shape and the
-/// prop it looks like, so it stands and what plays on it finds it where the area puts it.
+/// prop it looks like, so it stands and what plays on it finds it where the area puts it. An
+/// object waits for its area's ground to be on view, which may come after the object does, so
+/// it never stands on the ground of the area left.
 fn place_objects(world: &mut World) {
+    let Some(shown) = shown(world) else {
+        return;
+    };
     let origin = *world.resource::<RenderOrigin>();
     let objects: Vec<(Entity, AreaObject)> = world
-        .query_filtered::<(Entity, &AreaObject), Without<SiteExtent>>()
+        .query_filtered::<(Entity, &AreaObject, &AreaTag), Without<SiteExtent>>()
         .iter(world)
-        .map(|(entity, object)| (entity, object.clone()))
+        .filter(|(_, _, tag)| tag.area == shown)
+        .map(|(entity, object, _)| (entity, object.clone()))
         .collect();
     for (entity, object) in objects {
         let (center, bounds) = (object.shape.center(), object.shape.bounds());

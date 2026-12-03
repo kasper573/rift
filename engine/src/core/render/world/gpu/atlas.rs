@@ -294,8 +294,11 @@ impl GpuTerrainAtlas {
     }
 }
 
-/// How many slots are read at once, so what waits to be written stays a few frames' worth.
-const FILLS_AT_ONCE: usize = 4;
+/// How many slots are read at once: one for each thread working behind the frame, so what waits
+/// to be written stays a few frames' worth.
+fn fills_at_once() -> usize {
+    AsyncComputeTaskPool::get().thread_num().max(1)
+}
 
 /// The bytes a slot's heights, paint and surface take.
 const SLOT_BYTES: usize = (SLOT_SIDE * SLOT_SIDE) as usize * 12;
@@ -770,7 +773,7 @@ fn keep_atlases(
                 continue;
             }
             if !shown && !laid.residency.has_room(tile)
-                || !laid.filling.contains_key(&tile) && laid.filling.len() >= FILLS_AT_ONCE
+                || !laid.filling.contains_key(&tile) && laid.filling.len() >= fills_at_once()
             {
                 continue;
             }
@@ -831,7 +834,7 @@ fn keep_atlases(
                 continue;
             };
             if laid.canopies.get(&tile) == Some(&revision)
-                || !laid.covering.contains_key(&tile) && laid.covering.len() >= FILLS_AT_ONCE
+                || !laid.covering.contains_key(&tile) && laid.covering.len() >= fills_at_once()
             {
                 continue;
             }

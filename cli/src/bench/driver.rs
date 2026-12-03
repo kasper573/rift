@@ -476,14 +476,21 @@ impl Driver {
             }
             Cond::Arrived(place) => {
                 let place = *place;
-                let mut revealed = None;
+                let (mut covered, mut revealed) = (false, None);
                 let revealed = hands::wait_for(self, "the arrival", LONG, move |snapshot| {
-                    let here =
-                        snapshot.sight.area == Some(place.area) && snapshot.sight.me.is_some();
-                    let shown = matches!(
-                        snapshot.transition,
-                        ScreenTransitionPhase::In | ScreenTransitionPhase::Idle
-                    );
+                    let here = snapshot.sight.area == Some(place.area)
+                        && snapshot
+                            .sight
+                            .me
+                            .as_ref()
+                            .is_some_and(|me| me.at.distance(place.at) <= PUT_DOWN_WITHIN);
+                    let shown = match snapshot.transition {
+                        ScreenTransitionPhase::Out | ScreenTransitionPhase::Hold => {
+                            covered = true;
+                            false
+                        }
+                        ScreenTransitionPhase::In | ScreenTransitionPhase::Idle => covered,
+                    };
                     if here && shown && !snapshot.scenery_standing {
                         revealed.get_or_insert(snapshot.frame);
                     }
@@ -1068,6 +1075,9 @@ impl Measuring {
 }
 
 const LONG: Duration = Duration::from_secs(180);
+/// How far from a staged place the player may stand and still count as put there: the server puts
+/// them beside it when someone else rests there.
+const PUT_DOWN_WITHIN: Meters = Meters(10.0);
 /// Snapshots the zoom must hold still over to have stopped stepping.
 const ZOOM_STILL: u32 = 4;
 /// Steps of the wheel that take the map from one end of its zoom to the other, the frames let

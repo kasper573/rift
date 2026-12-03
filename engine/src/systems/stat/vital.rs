@@ -126,13 +126,14 @@ pub fn revive(world: &mut World, entity: Entity) {
 }
 
 /// Holds every actor's health and mana within their maximums: found on every core among the
-/// actors whose share of either could have risen past it, written in the order the actors were
-/// found. A vital passes its maximum when it changes or when a trait comes or goes; what else
-/// feeds the maximum only ever raises it.
+/// actors whose share of either could have risen past it, and held to the maximum as it stands
+/// when written, in the order the actors were found, so a boost that lands earlier in the same
+/// tick (gear taking hold on an arrival) is counted. A vital passes its maximum when it changes
+/// or when a trait comes or goes; what else feeds the maximum only ever raises it.
 #[derive(Default)]
 pub struct SettleVitals {
     living: Cached<Entity, MaximumMoved>,
-    settled: Vec<(Entity, Vital, f32)>,
+    past: Vec<(Entity, Vital)>,
 }
 
 /// Actors whose health or mana, or the maximum of either, may have changed.
@@ -145,26 +146,34 @@ impl Planner for SettleVitals {
 
     fn plan(&mut self, world: &World) {
         let entities: Vec<Entity> = self.living.query(world).iter().collect();
-        self.settled = entities
+        self.past = entities
             .par_iter()
             .with_min_len(par::grain(entities.len()))
             .flat_map_iter(|&entity| {
-                Vital::BOTH.into_iter().filter_map(move |vital| {
-                    let &held = world.get::<Stats>(entity)?.0.get(&vital.held())?;
-                    let settled = held.min(most(world, entity, vital));
-                    (settled != held).then_some((entity, vital, settled))
-                })
+                Vital::BOTH
+                    .into_iter()
+                    .filter(move |&vital| past_most(world, entity, vital).is_some())
+                    .map(move |vital| (entity, vital))
             })
             .collect();
     }
 
     fn apply(&mut self, world: &mut World) {
-        for (entity, vital, settled) in self.settled.drain(..) {
-            if let Some(mut stats) = world.get_mut::<Stats>(entity) {
-                stats.0.insert(vital.held(), settled);
+        for (entity, vital) in self.past.drain(..) {
+            if let Some(most) = past_most(world, entity, vital)
+                && let Some(mut stats) = world.get_mut::<Stats>(entity)
+            {
+                stats.0.insert(vital.held(), most);
             }
         }
     }
+}
+
+/// The maximum of `vital` the entity holds more than, if it does.
+fn past_most(world: &World, entity: Entity, vital: Vital) -> Option<f32> {
+    let &held = world.get::<Stats>(entity)?.0.get(&vital.held())?;
+    let most = most(world, entity, vital);
+    (held > most).then_some(most)
 }
 
 /// Sets how much of `vital` the entity holds, from what it holds and what it holds at most. An

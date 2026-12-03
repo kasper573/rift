@@ -1,8 +1,10 @@
 use bevy_ecs::prelude::*;
 use engine::core::math::Pos;
-use engine::systems::area::{self, AreaDef};
-use engine::systems::movement::Position;
+use engine::systems::area::warp::warp;
+use engine::systems::area::{self, AreaDef, Place};
+use engine::systems::movement::{Position, position};
 use engine::systems::npc::Npc;
+use engine::systems::player::{self, AreaDrawn, commands_locked};
 use engine::systems::{region, sleep};
 use serde_json::json;
 use testkit::{Game, Map, Sim, path};
@@ -110,4 +112,62 @@ fn every_world_of_an_area_has_the_ground_it_holds_underfoot_at_once() {
             "round {round}: {underfoot:?}"
         );
     }
+}
+
+#[test]
+fn a_warp_to_ground_not_held_yet_puts_the_player_down_once_the_region_holds_it_the_tick_going_on() {
+    let content = Game::new()
+        .area("field", &Map::open(600, 12), json!([]))
+        .hero("field", 4.0, 6.0)
+        .load_to_play();
+    let mut sim = Sim::new(content.clone());
+    sim.serve("field").accept::<AreaDrawn>().add((
+        sleep::settle,
+        region::settle,
+        area::warp::landings,
+        player::arrival_holds,
+    ));
+    let field_id = sim.id::<AreaDef>("field");
+    let field = area::load(&content, field_id);
+    let hero = sim.join(1);
+    sim.tick();
+    let far = Pos::new(540.0, 6.0);
+    assert!(!field.mesh().walkable(far), "the far ground held already");
+
+    warp(
+        &mut sim.world,
+        hero,
+        Place {
+            area: field_id,
+            at: far,
+        },
+    )
+    .expect("a warp within the area");
+    assert!(
+        !field.mesh().walkable(far),
+        "the warp held the far ground in the tick it was asked in"
+    );
+    assert_eq!(
+        position(&sim.world, hero),
+        Some(far),
+        "stands there meanwhile"
+    );
+    let conn = sim.conn(1);
+    sim.send(conn, AreaDrawn);
+    sim.tick();
+    assert!(
+        commands_locked(&sim.world, hero),
+        "let go before it was put down"
+    );
+
+    // The ground is held on a thread of its own, which takes real time, not the world's.
+    assert!(
+        sim.run_until(5.0, |world| {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            !commands_locked(world, hero)
+        }),
+        "never put down"
+    );
+    assert!(field.mesh().walkable(far));
+    assert_eq!(position(&sim.world, hero), Some(far));
 }

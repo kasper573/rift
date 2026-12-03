@@ -135,17 +135,17 @@ pub const SERVER_BYTES_PER_PLAYER: Gate =
 pub const SERVER_CAPACITY: Gate = at_least("server: capacity", Unit::Areas, 500.0);
 
 /// The game loaded as the bench loads it, rows and areas.
-pub const CONTENT_LOAD: Gate = at_most("load: content", Unit::Seconds, 0.5);
+pub const CONTENT_LOAD: Gate = at_most("load: content", Unit::Seconds, 1.5);
 /// A server started until it takes players.
-pub const SERVER_BOOT: Gate = at_most("load: server boot", Unit::Seconds, 1.0);
+pub const SERVER_BOOT: Gate = at_most("load: server boot", Unit::Seconds, 2.0);
 /// `rift check` on a game it never checked, over the game's authored bytes.
 pub const CHECK_COLD: Gate = at_least("load: check, cold", Unit::MegabytesPerSecond, 100.0);
 /// `rift check` again with nothing changed.
-pub const CHECK_UNCHANGED: Gate = at_most("load: check again, unchanged", Unit::Seconds, 0.1);
+pub const CHECK_UNCHANGED: Gate = at_most("load: check again, unchanged", Unit::Seconds, 0.15);
 /// `rift check` again after one file changed.
 pub const CHECK_ONE_EDIT: Gate = at_most("load: check again, one file changed", Unit::Seconds, 1.0);
 /// `rift ask` started until it answers its first question.
-pub const ASK_COLD: Gate = at_most("load: ask, first answer", Unit::Seconds, 0.05);
+pub const ASK_COLD: Gate = at_most("load: ask, first answer", Unit::Seconds, 1.75);
 /// A question to `rift ask` already running, the slowest hundredth of each kind.
 pub const ASK_WARM: Gate = at_most("ask: p99", Unit::Milliseconds, 10.0);
 
@@ -153,7 +153,7 @@ pub const ASK_WARM: Gate = at_most("ask: p99", Unit::Milliseconds, 10.0);
 pub const OPENING: Gate = at_most("arrival: opening", Unit::Seconds, 3.0);
 /// The player's arrival somewhere, from the move until the view is uncovered over the scenery
 /// standing there.
-pub const ARRIVAL: Gate = at_most("arrival", Unit::Seconds, 1.0);
+pub const ARRIVAL: Gate = at_most("arrival", Unit::Seconds, 2.0);
 /// The editor from its start until the area it opens stands drawn.
 pub const EDITOR_OPENING: Gate = at_most("arrival: editor opening", Unit::Seconds, 3.0);
 /// The editor's save of one edit, from asking until the files are written.

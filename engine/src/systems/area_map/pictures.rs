@@ -383,11 +383,12 @@ enum AreaSurvey {
     Made(Arc<Survey>),
 }
 
-/// Moves on the surveys of the areas `order` asks squares of, and lets go of the others.
+/// Moves on the surveys of the areas `order` asks squares of. Each survey is kept until the content
+/// changes, so a return to an area finds its survey made: it is what the area's authored content
+/// already costs.
 fn survey(world: &mut World, content: &Content, order: &[(Place, Wanted)]) {
     let areas: HashSet<AreaId> = order.iter().map(|((area, _), _)| *area).collect();
     let mut surveys = std::mem::take(&mut world.resource_mut::<MapPictures>().surveys);
-    surveys.retain(|area, _| areas.contains(area));
     for area in areas {
         let survey = surveys
             .entry(area)

@@ -6,6 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::AreaId;
+use super::warp::Landing;
 use crate::core::content::Content;
 use crate::core::math::Pos;
 use crate::core::script::{EventDef, EventKind, Instances, RunnerKind, Vocabulary};
@@ -86,9 +87,12 @@ pub fn arrive(world: &mut World, mut traveler: Traveler) -> Entity {
         traveler.dest,
         traveler.state,
     );
-    if let Some(ride) = traveler.ride {
-        mount::arrive(world, entity, ride);
-    }
+    let landing = Landing {
+        at: traveler.dest,
+        instead: None,
+        ride: traveler.ride,
+    };
+    super::warp::arrived(world, entity, landing);
     let arrived = HistoryEntry::of(
         HistoryTopic::Notification,
         LineText::plain(&*traveler.dest_area.get(&content).name),

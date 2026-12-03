@@ -1130,6 +1130,31 @@ impl Area {
     }
 
     /// The tiles holding any ground within `reach` of `at`.
+    /// Reads into memory the top tile of each of its grounds, where they stay, so no read of
+    /// them on a frame works out what the files under them say: what a view of the area does
+    /// before it shows the area.
+    /// Whether the top tiles of every ground of the area are in memory already.
+    pub fn tops_read(&self) -> bool {
+        self.heights.top_read()
+            && self.paint.top_read()
+            && self.water.top_read()
+            && self.water_map.top_read()
+            && self.rain.top_read()
+    }
+
+    pub fn read_tops(&self) {
+        let read = [
+            self.heights.read_top(),
+            self.paint.read_top(),
+            self.water.read_top(),
+            self.water_map.read_top(),
+            self.rain.read_top(),
+        ];
+        for problem in read.into_iter().filter_map(Result::err) {
+            bevy::log::warn!("the ground of an area doesn't load: {problem}");
+        }
+    }
+
     pub fn tiles_around(&self, at: Pos<Meters>, reach: Meters) -> impl Iterator<Item = TileAt> {
         let around = Rect::new(
             Pos::new(at.x - reach.0, at.y - reach.0),

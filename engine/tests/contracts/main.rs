@@ -39,6 +39,7 @@ mod launch;
 mod looks;
 mod loot_names;
 mod mail;
+mod map_zoom;
 mod market;
 mod memory;
 mod mounts;

@@ -19,7 +19,7 @@ use ui::{dusk, float, ink, motion};
 
 use crate::core::content::{Content, ImageRef, RowCheck};
 use crate::core::gui::{self, GuiImage};
-use crate::core::math::{Pos, Rect};
+use crate::core::math::{Pos, Rect, Size};
 use crate::core::render::CameraRig;
 use crate::core::render::world::opacity::Opacity;
 use crate::core::script::Scripts;
@@ -150,6 +150,39 @@ impl MapReaches {
     pub fn closest(&self) -> Meters {
         self.at(MapReachStep(0))
     }
+
+    /// The reaches the full map zooms through over an area within `bounds` on a sheet `sheet`
+    /// points across and down: the game's own, then on in even steps, none wider than the ratio
+    /// of the game's two widest, up to the reach that shows the whole area on the sheet, its
+    /// widest step.
+    pub fn steps_over(&self, bounds: Rect<Meters>, sheet: Vec2) -> Vec<Meters> {
+        let per_point = (bounds.width() / f64::from(sheet.x.max(1.0)))
+            .max(bounds.height() / f64::from(sheet.y.max(1.0)));
+        let whole = Meters(f64::from(minimap::GROUND) * per_point);
+        let mut steps: Vec<Meters> = self
+            .0
+            .iter()
+            .copied()
+            .filter(|reach| reach.0 < whole.0)
+            .collect();
+        if let ([.., closer, wider], Some(from)) = (&self.0[..], steps.last().copied()) {
+            let span = whole.0 / from.0;
+            let count = (span.ln() / (wider.0 / closer.0).ln()).ceil().max(1.0) as i32;
+            let each = span.powf(1.0 / f64::from(count));
+            steps.extend((1..count).map(|step| Meters(from.0 * each.powi(step))));
+        }
+        steps.push(whole);
+        steps
+    }
+}
+
+/// The ground a sheet `sheet` points across and down shows at `reach`, across and down.
+pub fn sheet_span(reach: Meters, sheet: Vec2) -> Size<Meters> {
+    let per_meter = f64::from(minimap::GROUND) / reach.0;
+    Size::new(
+        f64::from(sheet.x) / per_meter,
+        f64::from(sheet.y) / per_meter,
+    )
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

@@ -543,6 +543,25 @@ impl<T: Value> GroundGrid<T> {
         self.value_at(top, column >> top, row >> top)
     }
 
+    /// Reads the top tile into memory, where it stays: every read of a value no finer tile in
+    /// memory holds falls back to it, and reading it in works out what every tile under it says.
+    pub fn read_top(&self) -> Result<(), ContentProblem> {
+        self.resolve(self.top_key()).map(drop)
+    }
+
+    /// Whether the top tile is in memory already, so reading it costs nothing.
+    pub fn top_read(&self) -> bool {
+        self.cache.contains(self.top_key())
+    }
+
+    fn top_key(&self) -> TileKey {
+        TileKey {
+            level: self.top(),
+            column: 0,
+            row: 0,
+        }
+    }
+
     /// The value of `level` at its `(column, row)`, its tile read into memory where it isn't.
     pub fn value_at(&self, level: u8, column: u32, row: u32) -> T {
         let (key, x, y) = self.locate(level, column, row);
@@ -584,6 +603,11 @@ impl<T: Value> GroundGrid<T> {
                     base => Arc::new(self.make(key, base.as_deref())?),
                 };
                 self.cache.insert(key, tile.clone());
+                if key.level >= self.top() {
+                    // Every read falls back to the top tile, and reading it in works out what
+                    // every tile under it says: held, it is read in once.
+                    self.cache.hold(key);
+                }
                 Ok(tile)
             },
         )

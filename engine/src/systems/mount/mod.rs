@@ -37,7 +37,6 @@ use crate::systems::history::HistoryTopic;
 use crate::systems::messages::{self, messages};
 use crate::systems::movement;
 use crate::systems::notification::{self, Notification};
-use crate::systems::region;
 use crate::systems::skill::casting::CastAim;
 use crate::systems::skill::{self, SkillDef, SkillId, Targeting};
 use crate::systems::stat;
@@ -496,13 +495,12 @@ pub fn crossing(world: &World, rider: Entity) -> Option<CrossingRide> {
 }
 
 /// Seats `rider` on what they rode before they crossed into this world, where it may be at the
-/// spot they arrived at. Otherwise they arrive on foot, told why.
+/// spot they were put down at, its ground held. Otherwise they arrive on foot, told why.
 pub fn arrive(world: &mut World, rider: Entity, ride: CrossingRide) {
     let content = world.resource::<Content>().clone();
     let Some(place) = standing(world, rider) else {
         return;
     };
-    region::hold_around(world, place.at);
     let travels = ride.mount.get(&content).travels;
     if carried_to(&content, place, travels) {
         seat(world, rider, Riding { mount: ride.mount });
@@ -512,24 +510,37 @@ pub fn arrive(world: &mut World, rider: Entity, ride: CrossingRide) {
     }
 }
 
-/// Takes `actor` off their mount before a warp to `to`, where it may not be at the spot the warp
-/// leads to, telling them why. Only the world of an area holds its ground, so whether the spot
-/// carries a mount in another world is settled there, as its rider arrives.
+/// Takes `actor` off their mount before a warp into another area, where mounts like it may not
+/// go, telling them why. Whether the spot a warp leads to carries the mount is settled where its
+/// ground is held: within this world as the rider lands, in another world as they arrive there.
 pub fn warping(world: &mut World, actor: Entity, to: Place) {
     let Some(riding) = world.get::<Riding>(actor).copied() else {
         return;
     };
+    if world.get::<AreaTag>(actor).map(|tag| tag.area) == Some(to.area) {
+        return;
+    }
     let content = world.resource::<Content>().clone();
-    let travels = riding.mount.get(&content).travels;
-    let carried = if world.get::<AreaTag>(actor).map(|tag| tag.area) == Some(to.area) {
-        region::hold_around(world, to.at);
-        carried_to(&content, to, travels)
-    } else {
-        welcome_in(&content, to.area, travels)
-    };
-    if !carried {
+    if !welcome_in(&content, to.area, riding.mount.get(&content).travels) {
         unseat(world, actor);
         tell_on_foot(world, actor, riding.mount, to.area);
+    }
+}
+
+/// Takes `rider` off their mount as they are put down at `at` within this world, its ground
+/// held, should it not be at that spot, telling them why.
+pub fn put_down(world: &mut World, rider: Entity, at: Pos<Meters>) {
+    let Some(riding) = world.get::<Riding>(rider).copied() else {
+        return;
+    };
+    let Some(tag) = world.get::<AreaTag>(rider) else {
+        return;
+    };
+    let place = Place { area: tag.area, at };
+    let content = world.resource::<Content>().clone();
+    if !carried_to(&content, place, riding.mount.get(&content).travels) {
+        unseat(world, rider);
+        tell_on_foot(world, rider, riding.mount, place.area);
     }
 }
 

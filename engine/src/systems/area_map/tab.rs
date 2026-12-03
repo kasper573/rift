@@ -58,8 +58,9 @@ pub(super) struct MapTabLook {
     pub(super) sight: Option<MapSight>,
 }
 
-/// Asks for what the map shows at each of its zoom steps when it opens on the player at `at` in
-/// `area`, so neither opening the map nor zooming it waits on a picture.
+/// Asks for what the map shows at its widest zoom steps when it opens on the player at `at` in
+/// `area`, so neither opening the map, which opens at its widest, nor its first zooms wait on a
+/// picture.
 pub(super) fn preload(world: &mut World, area: AreaId, at: Pos<Meters>) {
     let Some(gui) = gui::context(world) else {
         return;
@@ -74,13 +75,11 @@ pub(super) fn preload(world: &mut World, area: AreaId, at: Pos<Meters>) {
         .sheet
         .unwrap_or_else(|| gui.content_rect());
     let reaches = reaches_of(world.resource::<GameSettings>(), Some(bounds), sheet);
-    for reach in reaches {
+    for &reach in reaches.iter().rev().take(PRELOADED_STEPS) {
         let per_meter = f64::from(minimap::GROUND) / reach.0;
         let middle = covering(at, bounds, sheet, per_meter);
-        let (across, down) = (
-            f64::from(sheet.width()) / per_meter / 2.0,
-            f64::from(sheet.height()) / per_meter / 2.0,
-        );
+        let span = super::sheet_span(reach, sheet.size());
+        let (across, down) = (span.width / 2.0, span.height / 2.0);
         let shown = Rect::from_points([
             Pos::new(middle.x - across, middle.y - down),
             Pos::new(middle.x + across, middle.y + down),
@@ -99,6 +98,8 @@ pub(super) fn rest(world: &mut World) {
     }
 }
 
+/// How many of its widest zoom steps the map's pictures are asked for ahead of its opening.
+const PRELOADED_STEPS: usize = 3;
 const INSET: f32 = 18.0;
 const BUTTON_GAP: f32 = 6.0;
 const NAME_ROOM: f32 = 30.0;
@@ -218,27 +219,21 @@ fn map(ui: &mut Ui, world: &mut World, sheet: egui::Rect) {
     look.step = stepped.or(Some(step));
 }
 
-/// The reaches the map can be drawn at: the game's, up to the one at which the area just covers
-/// the sheet, which is the furthest it zooms out, so the map never shows past the area's edge.
+/// The reaches the map can be drawn at: the game's own, or over an area within `bounds` the steps
+/// out to the whole of it.
 fn reaches_of(
     settings: &GameSettings,
     bounds: Option<Rect<Meters>>,
     sheet: egui::Rect,
 ) -> Vec<Meters> {
-    let mut reaches: Vec<Meters> = settings.map_reaches.0.clone();
-    let Some(size) = bounds else {
-        return reaches;
-    };
-    let across = (size.max_x() - size.min_x()).max(1.0);
-    let down = (size.max_y() - size.min_y()).max(1.0);
-    let per_meter = (f64::from(sheet.width()) / across).max(f64::from(sheet.height()) / down);
-    let cover = Meters(f64::from(minimap::GROUND) / per_meter);
-    reaches.retain(|reach| reach.0 < cover.0);
-    reaches.push(cover);
-    reaches
+    match bounds {
+        Some(bounds) => settings.map_reaches.steps_over(bounds, sheet.size()),
+        None => settings.map_reaches.0.clone(),
+    }
 }
 
-/// The middle nearest `at` for a sheet drawn at `per_meter` that shows no ground past `bounds`.
+/// The middle nearest `at` for a sheet drawn at `per_meter` that shows no ground past `bounds`
+/// along a way the area spans the sheet, and the area's middle along a way it doesn't.
 fn covering(
     at: Pos<Meters>,
     bounds: Rect<Meters>,

@@ -8,9 +8,9 @@ use engine::core::math::Pos;
 use engine::core::time::WallClock;
 use engine::core::units::Meters;
 use engine::systems::account::{AccountId, AccountIdentity};
-use engine::systems::area::AreaDef;
 use engine::systems::area::CharacterPlaceIndex;
-use engine::systems::area::transition::{self, Crossing};
+use engine::systems::area::transition::{self, Crossing, Traveler};
+use engine::systems::area::{self, AreaDef};
 use engine::systems::memory::{self, MemoryDef};
 use engine::systems::npc::{self, Pack};
 use engine::systems::player::characters::{CharacterId, SavedAs};
@@ -168,6 +168,15 @@ impl Sim {
         self.hand_over(to)
     }
 
+    /// Takes `traveler` into this world as its server does, put down where they arrive in the
+    /// same step: the character they arrive as.
+    pub fn arrive(&mut self, traveler: Traveler) -> Entity {
+        let arrived = transition::arrive(&mut self.world, traveler);
+        region::hold_asked_at_once(&mut self.world);
+        area::warp::landings(&mut self.world);
+        arrived
+    }
+
     /// Hands everyone on their way out of this area over to `to`'s server, the area they are
     /// bound for, where each draws what they arrive to: the first of them as they arrived, a
     /// driver before their passengers. Each is connected there and no longer here.
@@ -184,7 +193,7 @@ impl Sim {
                 let client = traveler.played.client;
                 self.disconnect(client.0);
                 to.connect(client.0);
-                let arrived = transition::arrive(&mut to.world, traveler);
+                let arrived = to.arrive(traveler);
                 let conn = to.conn(client.0);
                 to.send(conn, AreaDrawn);
                 arrived
@@ -214,6 +223,8 @@ impl Sim {
     fn enter(&mut self, client: u32, conn: Entity) -> Entity {
         self.send(conn, JoinRequest);
         player::join(&mut self.world);
+        region::hold_asked_at_once(&mut self.world);
+        area::warp::landings(&mut self.world);
         self.send(conn, AreaDrawn);
         player::arrival_holds(&mut self.world);
         self.player(client)

@@ -31,6 +31,10 @@ pub struct Region {
     holding: Option<JoinHandle<GroundHold>>,
     /// The chunks characters stood in when the ground around them was last asked for.
     stood: Vec<Chunk>,
+    /// Where something waits to arrive until the ground around it is held.
+    asked: Vec<Pos<Meters>>,
+    /// The places waited on when the ground was last asked for.
+    asked_then: Vec<Pos<Meters>>,
 }
 
 impl Region {
@@ -41,16 +45,19 @@ impl Region {
             held: None,
             holding: None,
             stood: Vec::new(),
+            asked: Vec::new(),
+            asked_then: Vec::new(),
         }
     }
 }
 
-/// Holds the ground within reach of every character, and lets go of the rest, on a thread of its own
-/// so the tick goes on while tiles load and their meshes are laid, and brings to life what stands
-/// on tiles reached for the first time once they are held. Players walk far slower than ground is
-/// held, and the ground is held as far past them as anything awake stands, so they never reach its
-/// edge, and nothing awake stands on ground let go. Runs after the sleep settles, and asks for
-/// ground only when a character stands in a new chunk.
+/// Holds the ground within reach of every character and of every place something waits to arrive
+/// at, and lets go of the rest, on a thread of its own so the tick goes on while tiles load and
+/// their meshes are laid, and brings to life what stands on tiles reached for the first time once
+/// they are held. Players walk far slower than ground is held, and the ground is held as far past
+/// them as anything awake stands, so they never reach its edge, and nothing awake stands on ground
+/// let go. Runs after the sleep settles, and asks for ground only when a character stands in a
+/// new chunk or a place is waited on anew.
 pub fn settle(world: &mut World) {
     let finished = world
         .resource::<Region>()
@@ -61,18 +68,27 @@ pub fn settle(world: &mut World) {
         finish_holding(world);
     }
     let region = world.resource::<Region>();
-    if region.holding.is_some() || region.stood == world.resource::<Sleep>().stood() {
+    if region.holding.is_some()
+        || (region.stood == world.resource::<Sleep>().stood() && region.asked == region.asked_then)
+    {
         return;
     }
     let stood = world.resource::<Sleep>().stood().to_vec();
-    world.resource_mut::<Region>().stood = stood.clone();
+    let asked = {
+        let mut region = world.resource_mut::<Region>();
+        region.stood = stood.clone();
+        region.asked_then = region.asked.clone();
+        region.asked.clone()
+    };
     let content = world.resource::<Content>().clone();
     let area_id = world.resource::<WorldArea>().0;
     let area = area::load(&content, area_id);
     let reach = world.resource::<Region>().reach;
     let wanted: BTreeSet<TileAt> = stood
         .into_iter()
-        .flat_map(|chunk| area.tiles_around(chunk.rect().center(), reach))
+        .map(|chunk| chunk.rect().center())
+        .chain(asked)
+        .flat_map(|at| area.tiles_around(at, reach))
         .collect();
     let mut region = world.resource_mut::<Region>();
     if region
@@ -91,18 +107,51 @@ pub fn settle(world: &mut World) {
     }));
 }
 
-/// Whether the ground within reach of the world's characters is held, with no hold under way.
+/// Whether the ground within reach of the world's characters, and of every place something waits
+/// to arrive at, is held, with no hold under way.
 pub fn settled(world: &World) -> bool {
-    world.resource::<Region>().holding.is_none()
+    let region = world.resource::<Region>();
+    region.holding.is_none() && region.asked.is_empty()
 }
 
-/// Holds the ground within reach of `at` at once, besides what is held, before something arrives
-/// there: a player joining, an actor warped or carried in.
-pub fn hold_around(world: &mut World, at: Pos<Meters>) {
+/// Whether the ground within reach of `at` is held, for something to arrive there. Where it
+/// isn't, the region holds it besides the rest, on its own thread, and the arrival asks again on
+/// a later tick.
+pub fn ground_held(world: &mut World, at: Pos<Meters>) -> bool {
+    let content = world.resource::<Content>().clone();
+    let area = area::load(&content, world.resource::<WorldArea>().0);
+    let mut region = world.resource_mut::<Region>();
+    let reach = region.reach;
+    let held = region.held.as_ref().is_some_and(|held| {
+        area.tiles_around(at, reach)
+            .all(|tile| held.tiles().contains(&tile))
+    });
+    if held {
+        region.asked.retain(|asked| *asked != at);
+    } else if !region.asked.contains(&at) {
+        region.asked.push(at);
+    }
+    held
+}
+
+/// Holds at once, besides what is held, the ground around every place something waits to arrive
+/// at: what a world stepped by hand, as a test's is, asks for to put an arrival down in the step
+/// it arrives in.
+pub fn hold_asked_at_once(world: &mut World) {
+    let asked = world.resource::<Region>().asked.clone();
+    if asked.is_empty() {
+        return;
+    }
     let content = world.resource::<Content>().clone();
     let area = area::load(&content, world.resource::<WorldArea>().0);
     let reach = world.resource::<Region>().reach;
-    hold_more(world, area.tiles_around(at, reach).collect());
+    hold_more(
+        world,
+        asked
+            .into_iter()
+            .flat_map(|at| area.tiles_around(at, reach))
+            .collect(),
+    );
 }
 
 /// Holds every tile of the area and brings all of it to life: what a world small enough to hold

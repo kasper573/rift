@@ -15,10 +15,11 @@ use crate::systems::aim::{self as effects, Aimed, Reaching};
 use crate::systems::area::Place;
 use crate::systems::area_instance::AreaInstanceWorld;
 use crate::systems::messages;
+use crate::systems::mount::CrossingRide;
 use crate::systems::npc::Npc;
 use crate::systems::player::roster::ServerRoster;
 use crate::systems::player::{self, SpawnPoint};
-use crate::systems::{area_instance, dialogue, mount, movement, reach, region};
+use crate::systems::{WorldArea, area_instance, dialogue, mount, movement, reach, region};
 
 pub struct WarpObject {
     pub name: String,
@@ -256,13 +257,95 @@ pub fn cross(world: &mut World, character: Entity, to: Place, instance: Option<A
     ));
 }
 
-/// Puts an actor down at `at` in its own area, or beside it when someone else rests there. A
-/// player's character arrives there as it does in another area: held until its client has drawn
-/// what stands around it.
+/// Puts an actor down at `at` in its own area, or beside it when someone else rests there, off
+/// a mount that may not be there. A player's character arrives there as it does in another area:
+/// held until its client has drawn what stands around it. Where the ground there isn't held yet,
+/// the actor stands at `at` meanwhile and is put down once it is, the tick going on.
 pub fn land(world: &mut World, actor: Entity, at: Pos<Meters>) {
-    region::hold_around(world, at);
-    movement::relocate_beside(world, actor, at);
     player::hold_arrival(world, actor);
+    let landing = Landing {
+        at,
+        instead: None,
+        ride: None,
+    };
+    if let Some(waiting) = put_down(world, actor, landing) {
+        movement::relocate(world, actor, at);
+        world.entity_mut(actor).insert(waiting);
+    }
+}
+
+/// Puts down as `landing` says an actor just come into this world where it says: at once where
+/// the ground there is held, else once it is.
+pub fn arrived(world: &mut World, actor: Entity, landing: Landing) {
+    if let Some(waiting) = put_down(world, actor, landing) {
+        world.entity_mut(actor).insert(waiting);
+    }
+}
+
+/// Where an actor waits to be put down until the ground there is held, standing there meanwhile:
+/// where it goes instead, should that turn out to be no ground anyone walks, and what it rode in
+/// on from another world.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct Landing {
+    pub at: Pos<Meters>,
+    pub instead: Option<Pos<Meters>>,
+    pub ride: Option<CrossingRide>,
+}
+
+/// Puts down every actor waiting to land whose ground is held now.
+pub fn landings(world: &mut World) {
+    let waiting: Vec<(Entity, Landing)> = world
+        .query::<(Entity, &Landing)>()
+        .iter(world)
+        .map(|(actor, landing)| (actor, *landing))
+        .collect();
+    for (actor, landing) in waiting {
+        match put_down(world, actor, landing) {
+            Some(waiting) => {
+                world.entity_mut(actor).insert(waiting);
+            }
+            None => {
+                world.entity_mut(actor).remove::<Landing>();
+            }
+        }
+    }
+}
+
+/// Puts `actor` down as `landing` says where the ground is held: the landing still waited on
+/// where it isn't.
+fn put_down(world: &mut World, actor: Entity, landing: Landing) -> Option<Landing> {
+    if !region::ground_held(world, landing.at) {
+        return Some(landing);
+    }
+    if let Some(instead) = landing.instead {
+        let content = world.resource::<Content>().clone();
+        let area = super::load(&content, world.resource::<WorldArea>().0);
+        if !area.mesh().walkable(landing.at) {
+            let instead = Landing {
+                at: instead,
+                instead: None,
+                ..landing
+            };
+            let waiting = put_down(world, actor, instead);
+            if waiting.is_some() {
+                movement::relocate(world, actor, instead.at);
+            }
+            return waiting;
+        }
+    }
+    match landing.ride {
+        Some(ride) => {
+            if movement::position(world, actor) != Some(landing.at) {
+                movement::relocate(world, actor, landing.at);
+            }
+            mount::arrive(world, actor, ride);
+        }
+        None => {
+            mount::put_down(world, actor, landing.at);
+            movement::relocate_beside(world, actor, landing.at);
+        }
+    }
+    None
 }
 
 fn standing(world: &World, actor: Entity) -> Option<Place> {

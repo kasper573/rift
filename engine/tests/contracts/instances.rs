@@ -27,7 +27,7 @@ use engine::systems::player::{self, AreaDrawn, ClientId, Players, SpawnPoint, Xp
 use engine::systems::prompt;
 use engine::systems::social_request::RequestAnswer;
 use engine::systems::society::SocietyView;
-use engine::systems::{combat, request_sources, stat, window};
+use engine::systems::{combat, region, request_sources, stat, window};
 use serde_json::{Value, json};
 use testkit::{Game, Map, Sim, path};
 
@@ -1051,7 +1051,7 @@ impl Host {
             if connected {
                 to.connect(client);
             }
-            transition::arrive(&mut to.world, traveler);
+            to.arrive(traveler);
             if connected {
                 let conn = to.conn(client);
                 to.send(conn, AreaDrawn);
@@ -1416,6 +1416,7 @@ fn plays(sim: &mut Sim) {
         .accept::<ConversationRequest>()
         .accept::<CallRequest>()
         .accept::<CallReply>()
+        .add((region::hold_asked_at_once, area::warp::landings).chain())
         .add((
             player::arrival_holds,
             item::use_item,

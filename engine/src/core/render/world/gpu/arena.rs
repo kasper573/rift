@@ -362,23 +362,36 @@ pub struct InstanceRecord {
 }
 
 impl InstanceRecord {
-    pub const BYTES: u64 = 36;
+    pub const BYTES: u64 = std::mem::size_of::<SlabRecord>() as u64;
 
     /// The record as the slab holds it, of the chunk whose anchor is the arena's `anchor`th.
-    pub fn to_bytes(&self, anchor: u32) -> Vec<u8> {
-        let floats = self
-            .position
-            .into_iter()
-            .chain([self.yaw, self.scale])
-            .flat_map(f32::to_le_bytes);
+    pub fn in_slab(&self, anchor: u32) -> SlabRecord {
         let lean = self
             .lean
             .map(|way| (way.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16 as u16 as u32);
-        let words = [self.prop, self.seed, anchor, lean[0] | lean[1] << 16]
-            .into_iter()
-            .flat_map(u32::to_le_bytes);
-        floats.chain(words).collect()
+        SlabRecord {
+            position: self.position,
+            yaw: self.yaw,
+            scale: self.scale,
+            prop: self.prop,
+            seed: self.seed,
+            anchor,
+            lean: lean[0] | lean[1] << 16,
+        }
     }
+}
+
+/// An [`InstanceRecord`] laid out as the slab and its shaders read it, each lean packed in 16 bits.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct SlabRecord {
+    position: [f32; 3],
+    yaw: f32,
+    scale: f32,
+    prop: u32,
+    seed: u32,
+    anchor: u32,
+    lean: u32,
 }
 
 /// Where one scenery's prop instances lie in its arena's slab, chunk by chunk, each chunk by a key
@@ -482,6 +495,7 @@ impl ChunkContents {
         anchor: ChunkAnchor,
     ) -> ChunkContents {
         let mut props: Vec<(u32, AssetId<Gltf>, u32)> = Vec::new();
+        let mut place_of: HashMap<u32, usize> = HashMap::new();
         let mut low = Vec3::INFINITY;
         let mut high = Vec3::NEG_INFINITY;
         let mut largest_scale = 0.0f32;
@@ -490,9 +504,12 @@ impl ChunkContents {
             low = low.min(at);
             high = high.max(at);
             largest_scale = largest_scale.max(record.scale);
-            match props.iter_mut().find(|(prop, _, _)| *prop == record.prop) {
-                Some((_, _, instances)) => *instances += 1,
-                None => props.push((record.prop, model_of(record.prop), 1)),
+            match place_of.get(&record.prop) {
+                Some(&place) => props[place].2 += 1,
+                None => {
+                    place_of.insert(record.prop, props.len());
+                    props.push((record.prop, model_of(record.prop), 1));
+                }
             }
         }
         ChunkContents {
@@ -537,10 +554,8 @@ impl InstanceArena {
             self.anchors += 1;
             self.anchors - 1
         });
-        let bytes: Vec<u8> = records
-            .iter()
-            .flat_map(|record| record.to_bytes(slot))
-            .collect();
+        let laid: Vec<SlabRecord> = records.iter().map(|record| record.in_slab(slot)).collect();
+        let bytes: &[u8] = bytemuck::cast_slice(&laid);
         let block = self.space.alloc(bytes.len() as u64);
         let offset = self
             .space
