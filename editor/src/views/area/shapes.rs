@@ -294,12 +294,7 @@ pub(crate) fn draw_footprint(
     for outline in outlines.iter().filter(|outline| outline.len() >= 3) {
         painter.add(egui::Shape::closed_line(canvas.closed(outline), stroke));
         for kept in movement::kept_clear(outline, canvas.area().bodies.radius) {
-            painter.add(egui::Shape::dashed_line(
-                &canvas.closed(&kept),
-                clear,
-                4.0,
-                4.0,
-            ));
+            ui::paint::dashed_line(painter, &canvas.closed(&kept), clear, 4.0, 4.0);
         }
     }
     let heading = at + yaw.rotate(engine::core::math::Offset::new(0.0, -0.5));

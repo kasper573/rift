@@ -43,6 +43,8 @@ struct Options {
     build_info: bool,
 }
 
+service::allocator!();
+
 fn main() {
     let options = Options::parse();
     if options.build_info {

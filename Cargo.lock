@@ -3631,6 +3631,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
+ "service",
  "strip-ansi-escapes",
  "strum",
  "tempfile",

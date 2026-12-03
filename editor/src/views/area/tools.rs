@@ -588,12 +588,13 @@ pub fn overlay(editor: &mut Editor, painter: &egui::Painter, view_key: &str, fra
             if let Some(bounds) = shapes::bounds(&placed, None) {
                 let kind = placed.kind();
                 let color = super::overlays::module_color(kind);
-                painter.add(egui::Shape::dashed_line(
+                ui::paint::dashed_line(
+                    painter,
                     &canvas.outline(bounds),
                     EStroke::new(1.5, color),
                     6.0,
                     4.0,
-                ));
+                );
                 if matches!(
                     kind,
                     AreaModuleKind::Spawner | AreaModuleKind::Resident | AreaModuleKind::Object
@@ -608,12 +609,13 @@ pub fn overlay(editor: &mut Editor, painter: &egui::Painter, view_key: &str, fra
             }
         }
         if let Some(whole) = whole {
-            painter.add(egui::Shape::dashed_line(
+            ui::paint::dashed_line(
+                painter,
                 &canvas.outline(whole),
                 EStroke::new(1.0, Color32::from_rgba_unmultiplied(255, 120, 160, 160)),
                 8.0,
                 6.0,
-            ));
+            );
         }
         frame.labels.chip(
             canvas.to_screen(ground) + Vec2::new(16.0, 8.0),
@@ -648,12 +650,13 @@ pub fn overlay(editor: &mut Editor, painter: &egui::Painter, view_key: &str, fra
             let kind = view.placing.expect("a kind being placed");
             let color = super::overlays::module_color(kind);
             let bounds = super::modules::template_bounds(kind, crate::views::snap(ground, false));
-            painter.add(egui::Shape::dashed_line(
+            ui::paint::dashed_line(
+                painter,
                 &canvas.outline(bounds),
                 EStroke::new(1.5, color),
                 6.0,
                 4.0,
-            ));
+            );
             frame.labels.chip(
                 canvas.rect(bounds).min + Vec2::new(0.0, -4.0),
                 format!("new {}", kind.tag().replace('_', " ")),
@@ -702,12 +705,13 @@ fn fog_overlay(editor: &Editor, painter: &egui::Painter, frame: &AreaFrame) {
             let top = floor + bank.depth;
             let corners = engine::core::geometry::corners(bank.rect)
                 .map(|corner| canvas.point(canvas.world_point(corner, top)));
-            painter.add(egui::Shape::dashed_line(
+            ui::paint::dashed_line(
+                painter,
                 &[corners.as_slice(), &corners[..1]].concat(),
                 EStroke::new(1.0, ink),
                 6.0,
                 4.0,
-            ));
+            );
             frame.labels.chip(
                 corners[0],
                 format!("top {} m", crate::forms::metres(top.0)),

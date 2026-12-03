@@ -73,12 +73,7 @@ fn callout_arrow(painter: &egui::Painter, from: Pos2, to: Pos2) {
         Stroke::NONE,
     );
     let points: Vec<Pos2> = curve.flatten(Some(0.5));
-    painter.add(egui::Shape::dashed_line(
-        &points,
-        Stroke::new(1.5, theme::DANGER),
-        6.0,
-        5.0,
-    ));
+    ui::paint::dashed_line(painter, &points, Stroke::new(1.5, theme::DANGER), 6.0, 5.0);
 }
 
 fn callout_card(ui: &Ui, painter: &egui::Painter, anchor: Rect, callout: &ScriptCallout) {

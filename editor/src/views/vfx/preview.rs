@@ -4,7 +4,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::mem;
 use ui::chip;
-use ui::egui;
 use ui::face;
 use ui::theme;
 
@@ -204,12 +203,13 @@ pub fn preview(
         if let (Some(first), true) = (outline.first().copied(), outline.len() > 1) {
             let mut closed = outline.clone();
             closed.push(first);
-            ui.painter().add(egui::Shape::dashed_line(
+            ui::paint::dashed_line(
+                ui.painter(),
                 &closed,
                 Stroke::new(1.0, theme::WARN),
                 4.0,
                 3.0,
-            ));
+            );
         }
     }
 }

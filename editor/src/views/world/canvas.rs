@@ -12,8 +12,7 @@ use engine::systems::area::world_map::WorldMapDef;
 use engine::systems::area::{self, AreaId};
 use ui::egui::epaint::QuadraticBezierShape;
 use ui::egui::{
-    Align2, Color32, FontId, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui,
-    Vec2,
+    Align2, Color32, FontId, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 use ui::glyph::{self, Mark};
 use ui::ink;
@@ -890,7 +889,7 @@ fn draw_edges(painter: &Painter, edges: &[MapEdge], drawing: &Drawing) {
             painter.line_segment([a, b], stroke);
             glyph::arrow_head(painter, a, a - b, 8.0, stroke.color);
         } else {
-            painter.add(Shape::dashed_line(&[a, b], stroke, 6.0, 4.0));
+            ui::paint::dashed_line(painter, &[a, b], stroke, 6.0, 4.0);
         }
         glyph::arrow_head(painter, b, b - a, 8.0, stroke.color);
         if (a - b).length() >= 70.0 {
@@ -960,7 +959,7 @@ fn draw_quest_line(painter: &Painter, atlas: &WorldAtlas, cards: &[MapCard], cat
                     Stroke::NONE,
                 )
                 .flatten(Some(1.0));
-                painter.add(Shape::dashed_line(&points, stroke, 6.0, 5.0));
+                ui::paint::dashed_line(painter, &points, stroke, 6.0, 5.0);
                 glyph::arrow_head(painter, *to, *to - bend, 8.0, stroke.color);
             }
         }
@@ -1166,7 +1165,7 @@ fn legend(painter: &Painter, rect: Rect) {
             painter.line_segment([a, b], stroke);
             glyph::arrow_head(painter, a, a - b, 8.0, stroke.color);
         } else {
-            painter.add(Shape::dashed_line(&[a, b], stroke, 5.0, 3.0));
+            ui::paint::dashed_line(painter, &[a, b], stroke, 5.0, 3.0);
         }
         glyph::arrow_head(painter, b, b - a, 8.0, stroke.color);
         painter.text(

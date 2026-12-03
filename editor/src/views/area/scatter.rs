@@ -99,12 +99,13 @@ pub fn overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, frame: 
         && let Some(to) = frame.drag_ground()
     {
         let region = Rect::from_points([*from, crate::views::snap(to, fine)]);
-        painter.add(egui::Shape::dashed_line(
+        ui::paint::dashed_line(
+            painter,
             &frame.canvas.outline(region),
             EStroke::new(1.5, color),
             6.0,
             4.0,
-        ));
+        );
         frame.labels.chip(
             frame.canvas.rect(region).min + Vec2::new(0.0, -4.0),
             format!(

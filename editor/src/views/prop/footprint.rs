@@ -6,7 +6,7 @@ use engine::core::math::{Offset, Pos};
 use engine::core::units::{Degrees, Meters};
 use engine::systems::area::AreaModuleKind;
 use engine::systems::area::prop::{Footprint, MAX_POLYGON_POINTS, MIN_POLYGON_POINTS, PropDef};
-use ui::egui::{self, Sense, Shape, Stroke, Ui, Vec2};
+use ui::egui::{self, Sense, Stroke, Ui, Vec2};
 use ui::theme;
 
 use super::super::area::camera::{self, AreaCanvas};
@@ -124,12 +124,13 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef, size: Ve
             (min.x, max.z),
         ]
         .map(|(x, z)| at + Offset::new(f64::from(x), f64::from(z)));
-        painter.add(Shape::dashed_line(
+        ui::paint::dashed_line(
+            &painter,
             &canvas.closed(&corners),
             Stroke::new(1.0, theme::MUTED),
             3.0,
             3.0,
-        ));
+        );
     }
     let working = view
         .drag

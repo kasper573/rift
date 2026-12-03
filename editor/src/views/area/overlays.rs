@@ -45,12 +45,13 @@ pub(super) fn overlay_bounds(painter: &egui::Painter, frame: &AreaFrame) {
     let area = frame.area();
     let bounds = area.size.bounds();
     if matches!(frame.pictured, Pictured::Blueprint(_)) {
-        painter.add(egui::Shape::dashed_line(
+        ui::paint::dashed_line(
+            painter,
             &canvas.outline(bounds),
             EStroke::new(1.5, theme::DROP),
             6.0,
             4.0,
-        ));
+        );
         frame.labels.chip(
             canvas.rect(bounds).right_top() + Vec2::new(6.0, 18.0),
             format!("{} × {} canvas", area.size.width, area.size.height),
@@ -368,12 +369,13 @@ pub(super) fn overlay_away(painter: &egui::Painter, frame: &AreaFrame, marks: &s
         if !frame.canvas.sees(room) {
             continue;
         }
-        painter.add(egui::Shape::dashed_line(
+        ui::paint::dashed_line(
+            painter,
             &frame.canvas.outline(room),
             EStroke::new(1.0, theme::MUTED),
             4.0,
             3.0,
-        ));
+        );
     }
 }
 
@@ -392,12 +394,13 @@ pub(super) fn overlay_modules(
     let view = editor.views.area.view(view_key);
     let row = view.hovered_row().map(str::to_owned);
     if let Some((bounds, label)) = frame.folder_box(&parts) {
-        painter.add(egui::Shape::dashed_line(
+        ui::paint::dashed_line(
+            painter,
             &canvas.outline(bounds.inflate(0.2, 0.2)),
             EStroke::new(1.5, theme::ACCENT),
             6.0,
             4.0,
-        ));
+        );
         if row.as_ref().is_some_and(|row| parts.contains(row)) {
             frame.labels.chip(
                 canvas.rect(bounds).min + Vec2::new(0.0, -4.0),
@@ -512,12 +515,13 @@ pub(super) fn overlay_modules(
         let color = wash(module, node.pointer, held.selected);
         let width = if held.selected { 2.0 } else { 1.0 };
         if !loads(frame, module) {
-            painter.add(egui::Shape::dashed_line(
+            ui::paint::dashed_line(
+                painter,
                 &canvas.outline(bounds),
                 EStroke::new(1.5, theme::DANGER),
                 5.0,
                 3.0,
-            ));
+            );
             frame.labels.chip(
                 footing.screen_box(canvas).min + Vec2::new(0.0, -4.0),
                 format!(
@@ -736,12 +740,13 @@ fn draw_shape(
                 EStroke::new(stroke.width, ink::wash(stroke.color, 0.6)),
             );
             painter.circle_stroke(bulb, 5.0, stroke);
-            painter.add(egui::Shape::dashed_line(
+            ui::paint::dashed_line(
+                painter,
                 &canvas.circle(light.at, light.radius.0),
                 EStroke::new(1.0, ink::wash(stroke.color, 0.5)),
                 6.0,
                 6.0,
-            ));
+            );
         }
         AreaModule::Resident(resident) => {
             painter.add(egui::Shape::closed_line(
@@ -786,12 +791,7 @@ pub(super) fn overlay_soundscape_reach(
         } else {
             canvas.outline(outer)
         };
-        painter.add(egui::Shape::dashed_line(
-            &line,
-            EStroke::new(1.0, color),
-            6.0,
-            6.0,
-        ));
+        ui::paint::dashed_line(painter, &line, EStroke::new(1.0, color), 6.0, 6.0);
         frame.labels.chip(
             canvas.rect(outer).left_bottom() + Vec2::new(0.0, 22.0),
             format!("heard within {} m", forms::metres(reach)),
