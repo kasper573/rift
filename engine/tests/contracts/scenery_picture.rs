@@ -735,6 +735,45 @@ fn looking_up_out_of_a_bank_of_fog_shows_the_air_above_as_it_is() {
     );
 }
 
+/// The world is flat, and all its ground lies under one sun: seen from far above, ground
+/// thousands of kilometres across lies in the same daylight from one edge of the view to the
+/// other under a low sun, never darkening toward a round world's night side.
+#[test]
+fn a_wide_ground_seen_from_far_above_lies_in_one_daylight_from_edge_to_edge() {
+    const ACROSS: f64 = 3_000_000.0;
+    let gpu = crate::gpu::exclusive();
+    let middle = DVec3::new(ACROSS / 2.0, 0.0, ACROSS / 2.0);
+    let eye = middle + DVec3::new(0.0, ACROSS, 1.0);
+    let game = open(json!([])).edit("area", "field", |row| {
+        row["size"] = json!({ "width": ACROSS as u32, "height": ACROSS as u32 });
+        row["lighting"]["sun"]["elevation"] = json!(10.0);
+        row["lighting"]["sun"]["azimuth"] = json!(90.0);
+    });
+    let told = |at: DVec3| ORIGIN.render_point(at);
+    let mut staged = stage(&gpu, game, told(eye), told(middle), plain_video());
+    staged.look(eye, middle);
+    let picture = staged.shoot();
+    let strip = |columns: std::ops::Range<u32>| {
+        let all: Vec<f32> = columns
+            .flat_map(|x| (0..SIDE).map(move |y| (x, y)))
+            .map(|(x, y)| luminance(picture.at(x, y)))
+            .collect();
+        median(&all)
+    };
+    let edge = SIDE / 8;
+    let (west, middle, east) = (
+        strip(0..edge),
+        strip(SIDE / 2 - edge / 2..SIDE / 2 + edge / 2),
+        strip(SIDE - edge..SIDE),
+    );
+    for (side, lit) in [("one edge", west), ("the other", east)] {
+        assert!(
+            (lit - middle).abs() < middle * 0.1,
+            "{side} of the view lies in the daylight its middle does: {lit} against {middle}"
+        );
+    }
+}
+
 fn plain_video() -> VideoPreferences {
     VideoPreferences {
         shadows: ShadowQuality::Low,

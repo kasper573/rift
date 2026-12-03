@@ -36,9 +36,6 @@ pub struct EditorScenario {
     pub setup: Play,
     /// Played over and over until the scenario's least time has passed, then through to its end.
     pub script: Play,
-    /// Played after the frames counted, before the driver dismisses what is left open and undoes
-    /// every edit the scenario made.
-    pub teardown: Play,
 }
 
 /// What the scenarios pick from the game: names a designer would type to find them.
@@ -92,7 +89,6 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
         scenario("editor-jump", Class::Busy, jump_about),
         EditorScenario {
             setup: tool(SCULPT),
-            teardown: tool(SELECT),
             ..scenario("editor-brush", Class::Busy, |driver| {
                 strokes(driver, STROKE)
             })
@@ -102,11 +98,6 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
                 take_tool(driver, SCULPT)?;
                 draw_back_by(driver, WIDE_LINES)?;
                 resize_brush(driver, BRUSH_STEPS)
-            }),
-            teardown: Box::new(|driver| {
-                resize_brush(driver, -BRUSH_STEPS)?;
-                draw_back_by(driver, -WIDE_LINES)?;
-                take_tool(driver, SELECT)
             }),
             ..scenario("editor-brush-wide", Class::Busy, |driver| {
                 strokes(driver, WIDE_STROKE)
@@ -119,7 +110,6 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
                 take_tool(driver, PLACE)?;
                 pick_palette_prop(driver, &prop)
             }),
-            teardown: tool(SELECT),
             ..scenario("editor-place", Class::Busy, place_props)
         });
     }
@@ -134,10 +124,6 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
                 pick_palette_prop(driver, &prop)?;
                 close_in(driver).map(drop)
             }),
-            teardown: Box::new(|driver| {
-                take_tool(driver, SELECT)?;
-                draw_out(driver)
-            }),
             ..scenario("editor-scatter", Class::Busy, scatter_regions)
         });
     }
@@ -148,7 +134,6 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
         },
         EditorScenario {
             setup: tool(SCULPT),
-            teardown: tool(SELECT),
             ..scenario("editor-undo", Class::Busy, undo_redo)
         },
         scenario("editor-scene", Class::Typical, browse_scene),
@@ -159,7 +144,6 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
                 take_tool(driver, PAINT)?;
                 pick_in_inspector(driver, "terrain", &terrain)
             }),
-            teardown: tool(SELECT),
             ..scenario("editor-paint", Class::Busy, |driver| {
                 strokes(driver, STROKE)
             })
@@ -176,7 +160,6 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
                 pick_in_inspector(driver, "water", &water)
             }),
             script: Box::new(move |driver| floods(driver, &land)),
-            teardown: tool(SELECT),
             ..scenario("editor-water", Class::Busy, |_| Ok(()))
         });
     }
@@ -208,7 +191,6 @@ fn scenario(
         class,
         setup: Box::new(|_| Ok(())),
         script: Box::new(script),
-        teardown: Box::new(|_| Ok(())),
     }
 }
 
@@ -270,13 +252,6 @@ fn close_in(driver: &mut EditorDriver) -> Result<EditorStage, Failure> {
     all_the_way(driver, -FLICK)?;
     draw_back_by(driver, LOW_LINES)?;
     Ok(before)
-}
-
-/// The stage drawn back over its middle as far as it goes, as the editor opens it.
-fn draw_out(driver: &mut EditorDriver) -> Result<(), Failure> {
-    let middle = driver.stage_at_rest()?.viewport.center();
-    hands::move_pointer(driver, middle)?;
-    all_the_way(driver, FLICK).map(drop)
 }
 
 /// The stage wheeled `lines` at a time, out when positive, until the camera draws back no farther
@@ -666,7 +641,8 @@ fn switch_area(driver: &mut EditorDriver, area: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-/// The prop `name` found in the palette by its name and picked by its card.
+/// The prop `name` found in the palette by its name, typed over whatever its search held, and
+/// picked by its card.
 fn pick_palette_prop(driver: &mut EditorDriver, name: &str) -> Result<(), Failure> {
     let snapshot = driver.settled()?;
     let search = snapshot
@@ -677,6 +653,7 @@ fn pick_palette_prop(driver: &mut EditorDriver, name: &str) -> Result<(), Failur
     hands::move_pointer(driver, search.rect.center())?;
     hands::click(driver, Button::Left, 1)?;
     driver.settled()?;
+    hands::key(driver, "ctrl+a")?;
     hands::type_text(driver, name)?;
     let snapshot = driver.settled()?;
     let card = snapshot

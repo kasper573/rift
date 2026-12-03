@@ -26,10 +26,6 @@ use crate::core::render::Look;
 use crate::core::render::RenderOrigin;
 use crate::core::units::{Degrees, HourOfDay, Meters, Stops};
 
-/// How many points of each slice of the air between the eye and the farthest it sees the air's
-/// light is summed over: each ray sums its points one after the other, so the GPU's time on the
-/// air is the points' count however few the rays.
-const AIR_SAMPLES: u32 = 4;
 /// How high the air stands over the ground, which every height below is a share of.
 const AIR_HEIGHT: f32 = 100_000.0;
 /// What the gas of the air scatters of each colour a metre, thinning by a factor of e every
@@ -83,9 +79,6 @@ const SKY_LIGHT_WARMED: u8 = DRAWN_FRAMES_AFTER as u8 + 2;
 /// is worked out again: an eye on the move climbs in the small steps its height is told in, and
 /// holds each for a few frames without having come to rest.
 const SKY_RESTED: u8 = 30;
-/// How much of a light that has crossed the air may be left before the eye can no longer tell
-/// what it came from: one step of a colour's 256.
-const LEFT_UNSEEN: f32 = 1.0 / 256.0;
 
 /// How the air over the world looks, and how it and the sun light it through the day.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -141,22 +134,16 @@ impl Sky {
     }
 }
 
-/// Lets `camera` see `sky` and be lit by it: the air drawn
-/// behind the world, hazing the distance as far as `farthest`, the farthest the camera sees
-/// anything, or as far as the clearest air leaves anything to see, and shedding its light from
-/// above, or none from the dark.
-/// The camera keeps the means to draw the air for as long as it lives and only their strength
-/// and reach change from sky to sky, since making them anew fills the GPU's command memory with
-/// the work of making them, which it keeps for good.
-pub fn show(world: &mut World, camera: Entity, sky: Sky, farthest: Meters) {
+/// Lets `camera` be lit by `sky`: the air's light shed from above, or none from the dark. The
+/// camera keeps the means to work that light out for as long as it lives and only its strength
+/// changes from sky to sky, since making them anew fills the GPU's command memory with the work
+/// of making them, which it keeps for good.
+pub fn show(world: &mut World, camera: Entity, sky: Sky) {
     let Some(look) = world.get_resource::<Look>().map(|look| look.sky) else {
         return;
     };
-    let sky_light = look.sky_light;
-    // The air is told its distances in its own metres.
-    let reach = (farthest.0 as f32 * look.air_per_metre).min(hazed_over(&look));
     let intensity = match sky {
-        Sky::Air => sky_light,
+        Sky::Air => look.sky_light,
         Sky::Dark => 0.0,
     };
     let Ok(mut camera) = world.get_entity_mut(camera) else {
@@ -164,10 +151,6 @@ pub fn show(world: &mut World, camera: Entity, sky: Sky, farthest: Meters) {
     };
     if !camera.contains::<AtmosphereEnvironmentMapLight>() {
         camera.insert((
-            AtmosphereSettings {
-                aerial_view_lut_samples: AIR_SAMPLES,
-                ..default()
-            },
             AtmosphereEnvironmentMapLight {
                 size: UVec2::splat(SKY_MAP),
                 intensity,
@@ -176,17 +159,29 @@ pub fn show(world: &mut World, camera: Entity, sky: Sky, farthest: Meters) {
             SkyLight::default(),
         ));
     }
-    if let Some(mut settings) = camera.get_mut::<AtmosphereSettings>()
-        && settings.aerial_view_lut_max_distance != reach
-    {
-        settings.aerial_view_lut_max_distance = reach;
-    }
     if let Some(mut light) = camera.get_mut::<EnvironmentMapLight>()
         && light.intensity != intensity
     {
         light.intensity = intensity;
     }
 }
+
+/// How the camera that works the air's own light out round an eye works it out: the sky as it
+/// shows from there, and how much of a light from beyond the air gets through it to each height,
+/// but none of the air between the eye and the world, which a [`FlatAir`](super::air::FlatAir)
+/// camera gathers along the level ground itself.
+pub fn round_air() -> AtmosphereSettings {
+    AtmosphereSettings {
+        aerial_view_lut_size: UVec3::ONE,
+        aerial_view_lut_samples: 1,
+        ..default()
+    }
+}
+
+/// A light shining on the air from beyond it, which the air's own light is worked out under: a
+/// sun or a moon as it stands above the air, where the world is lit by it as it lands.
+#[derive(Component, Clone, Copy, Debug, Default)]
+pub struct AirLight;
 
 /// Works the sky's light on each camera out anew only when what sheds it has changed. The light
 /// is the sky's picture filtered, the same work every frame for the same light while the suns
@@ -197,7 +192,7 @@ pub fn show(world: &mut World, camera: Entity, sky: Sky, farthest: Meters) {
 pub(super) fn rest_sky_light(
     mut commands: Commands,
     mut cameras: Query<SkyLit, With<EnvironmentMapLight>>,
-    suns: Query<(&DirectionalLight, &GlobalTransform)>,
+    suns: Query<(&DirectionalLight, &GlobalTransform), With<AirLight>>,
     airs: Query<(Entity, Ref<Atmosphere>, Ref<GlobalTransform>)>,
     mut media: MessageReader<AssetEvent<ScatteringMedium>>,
     progress: Option<Res<RenderProgress>>,
@@ -210,7 +205,7 @@ pub(super) fn rest_sky_light(
         || airs
             .iter()
             .any(|(_, air, placed)| air.is_changed() || placed.is_changed());
-    for (camera, mut light, eye, settings, filtering) in &mut cameras {
+    for (camera, mut light, eye, filtering) in &mut cameras {
         light.warmth = match drawing {
             true => light.warmth.saturating_add(1),
             false if light.warmth < SKY_LIGHT_WARMED => 0,
@@ -233,7 +228,7 @@ pub(super) fn rest_sky_light(
         if stale {
             light.filtered = seen;
         }
-        if remade || settings.is_changed() {
+        if remade {
             light.filtered = None;
         }
         match (stale, filtering) {
@@ -787,25 +782,15 @@ fn medium(sky: Sky, scattering: f32, look: &SkyLook) -> ScatteringMedium {
     ScatteringMedium::new(MEDIUM_STEPS, MEDIUM_STEPS, terms)
 }
 
-/// How many metres of the air's own the clearest air near the ground, dry and of the colour it
-/// takes least of, takes to leave nothing behind it to see: past it the distance is all haze.
-fn hazed_over(look: &SkyLook) -> f32 {
-    let thinnest =
-        (GAS_SCATTERS + Vec3::splat((DUST_SCATTERS + DUST_SWALLOWS) * look.dust)).min_element();
-    -LEFT_UNSEEN.ln() / thinnest
-}
-
 /// How many times dry air's dust the air of an atmosphere scatters the light.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 struct Moistened(f32);
 
-/// A camera the sky lights: where its eye stands, how it sees the air, and whether its light is
-/// being filtered.
+/// A camera the sky lights: where its eye stands, and whether its light is being filtered.
 type SkyLit = (
     Entity,
     &'static mut SkyLight,
     &'static GlobalTransform,
-    Ref<'static, AtmosphereSettings>,
     Option<&'static GeneratedEnvironmentMapLight>,
 );
 
@@ -833,7 +818,7 @@ struct Shedding {
 impl Shedding {
     fn seen_from(
         eye: Vec3,
-        suns: &Query<(&DirectionalLight, &GlobalTransform)>,
+        suns: &Query<(&DirectionalLight, &GlobalTransform), With<AirLight>>,
         airs: &Query<(Entity, Ref<Atmosphere>, Ref<GlobalTransform>)>,
     ) -> Self {
         Self {

@@ -14,7 +14,6 @@ use bevy::asset::RenderAssetUsages;
 use bevy::asset::uuid::Uuid;
 use bevy::camera::primitives::{Aabb, Frustum};
 use bevy::camera::visibility::RenderLayers;
-use bevy::core_pipeline::Core3d;
 use bevy::core_pipeline::core_3d::{
     CORE_3D_DEPTH_FORMAT, Opaque3d, Opaque3dBatchSetKey, Opaque3dBinKey, Transparent3d,
     TransparentSortingInfo3d,
@@ -24,7 +23,6 @@ use bevy::core_pipeline::prepass::{
     prepass_target_descriptors,
 };
 use bevy::ecs::query::{QueryItem, ROQueryItem};
-use bevy::ecs::schedule::InternedSystemSet;
 use bevy::ecs::system::SystemParamItem;
 use bevy::ecs::system::lifetimeless::{Read, SRes};
 use bevy::material::MaterialProperties;
@@ -39,7 +37,7 @@ use bevy::pbr::{
     PrepassPipeline, SetMeshViewBindGroup, SetMeshViewBindingArrayBindGroup,
     SetPrepassViewBindGroup, SetPrepassViewEmptyBindGroup, Shadow, ShadowBatchSetKey, ShadowBinKey,
     Transmissive3d, ViewKeyCache, ViewKeyPrepassCache, alpha_mode_pipeline_key,
-    init_prepass_pipeline, main_transmissive_pass_3d,
+    init_prepass_pipeline,
 };
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
@@ -300,35 +298,6 @@ impl Plugin for GroundDrawPlugin {
                         .in_set(RenderSystems::Queue),
                 ),
             );
-    }
-
-    /// Holds the pass that lays bevy's air over the picture until the waters are drawn. That
-    /// pass lays the air on by the depth it finds, and the waters write theirs so that it lies
-    /// on their surface, but bevy orders it only after the solid pass and before the blended
-    /// one, as it orders the pass the waters are drawn in: nothing says which of the two comes
-    /// first. Bevy keeps the air's system to itself, so it is found in the schedule by name,
-    /// once every plugin has added its own.
-    fn finish(&self, app: &mut App) {
-        let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
-            return;
-        };
-        render_app.edit_schedule(Core3d, |schedule| {
-            let air: Vec<InternedSystemSet> = schedule
-                .graph()
-                .systems
-                .iter()
-                .filter(|(_, system, _)| &*system.name() == AIR_PASS)
-                .flat_map(|(_, system, _)| system.default_system_sets())
-                .collect();
-            let [air] = air[..] else {
-                panic!(
-                    "the water is drawn before bevy's air is laid on, which takes ordering \
-                     against exactly one system named {AIR_PASS}: found {}",
-                    air.len()
-                );
-            };
-            schedule.add_systems(waters_drawn.after(main_transmissive_pass_3d).before(air));
-        });
     }
 }
 
@@ -1666,9 +1635,3 @@ impl<P: PhaseItem, const THROUGH: bool> RenderCommand<P> for DrawSheets<THROUGH>
         RenderCommandResult::Success
     }
 }
-
-const AIR_PASS: &str = "bevy_pbr::atmosphere::node::render_sky";
-
-/// Does nothing: stands in a camera's frame between the pass the waters are drawn in and the
-/// pass that lays the air on, for the one to be ordered before it and the other after.
-fn waters_drawn() {}

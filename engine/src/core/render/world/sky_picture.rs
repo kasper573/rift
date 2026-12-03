@@ -6,7 +6,9 @@
 //! A camera of the picture's own draws it, seeing nothing but a face on a layer of its own,
 //! which whoever paints the sky gives a material that draws the sky spread over the picture
 //! (`sky_way` in `sky_picture.wesl`). The camera stands where the eye it draws for stands and is
-//! lit as that eye is, so what is painted reads the same light there as on the screen.
+//! lit as that eye is, so what is painted reads the same light there as on the screen. Standing
+//! there, it is also the camera the air's own light is worked out round for that eye, which the
+//! eye reads every frame ([`FlatAir`](super::air::FlatAir)), so it draws every frame.
 //!
 //! The picture is kept at every coarser size too, each made from the one finer as soon as the
 //! camera has drawn, so a reader takes the sky as widely round a way as it likes in one read:
@@ -56,10 +58,6 @@ impl Plugin for SkyPicturePlugin {
 
 /// How many pixels across the picture is.
 const SIDE: u32 = 256;
-/// The picture is drawn once in this many frames: the sky is slow, and a camera's frame costs
-/// the processor the same however little it draws. No fewer, since the renderer lets go of a
-/// camera's own targets once it has stood still three frames, and would make them anew each time.
-const DRAWN_EVERY: u8 = 2;
 /// The first of the layers the pictures' faces stand on, past every layer a world is seen on.
 const FIRST_LAYER: usize = 1024;
 /// Before every camera that reads the picture.
@@ -70,7 +68,6 @@ const ORDER: isize = -64;
 #[extract_app(RenderApp)]
 pub struct SkyPicture {
     pub image: Handle<Image>,
-    since_drawn: u8,
 }
 
 /// The whole of a sky's picture as a reader binds it, every size of it: the image's own view is
@@ -119,10 +116,7 @@ pub fn camera(images: &mut Assets<Image>, layers: RenderLayers) -> impl Bundle +
         Transform::default(),
         layers,
         PropagateOver::<RenderLayers>::default(),
-        SkyPicture {
-            image,
-            since_drawn: 0,
-        },
+        SkyPicture { image },
     )
 }
 
@@ -177,15 +171,6 @@ pub fn follow(world: &mut World, picture: Entity, eye: Entity) {
         if !same {
             picture.insert(ambient);
         }
-    }
-    let due = picture.get_mut::<SkyPicture>().is_some_and(|mut drawing| {
-        drawing.since_drawn = (drawing.since_drawn + 1) % DRAWN_EVERY;
-        drawing.since_drawn == 0
-    });
-    if let Some(mut camera) = picture.get_mut::<Camera>()
-        && camera.is_active != due
-    {
-        camera.is_active = due;
     }
 }
 

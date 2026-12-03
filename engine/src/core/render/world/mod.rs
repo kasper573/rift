@@ -3,6 +3,7 @@
 //! only knows how it is drawn.
 
 pub mod afloat;
+pub mod air;
 pub mod backdrop;
 pub mod body;
 pub mod clouds;
@@ -107,6 +108,7 @@ impl Plugin for WorldScenePlugin {
             MaterialPlugin::<water::WaterMaterial>::default(),
             MaterialPlugin::<afloat::WaterLidMaterial>::default(),
             sky_picture::SkyPicturePlugin,
+            air::FlatAirPlugin,
         ));
         app.add_plugins((
             MaterialPlugin::<material::WorldMaterial>::default(),

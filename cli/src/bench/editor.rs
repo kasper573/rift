@@ -217,6 +217,9 @@ fn save(
 
 /// Every one of `scenarios` measured on `driver` at `video`, as often as `args` repeats them, the
 /// driver started anew by `start` when it dies.
+/// Plays each of `scenarios` as many times as `args` asks, every run on an editor of its own as
+/// `start` opens it, so no run starts where another left the editor: `driver`, freshly opened,
+/// takes the first. What every editor held at its most is kept in `peak`.
 fn play(
     driver: &mut EditorDriver,
     scenarios: &[EditorScenario],
@@ -226,13 +229,19 @@ fn play(
     start: &dyn Fn(VideoPreset) -> Result<EditorDriver, Failure>,
     peak: &mut Held,
 ) -> Result<(), String> {
+    let mut fresh = true;
     for scenario in scenarios {
         let criteria = Criteria::of(scenario.class, video);
         let mut runs = Vec::new();
         for run in 0..args.repeat.max(1) {
+            if !fresh {
+                driver.end();
+                *driver = start(video).map_err(|failure| failure_text(&failure))?;
+                driver.opened().map_err(|failure| failure_text(&failure))?;
+            }
+            fresh = false;
             let began = Instant::now();
             let measured = driver.measure(scenario);
-            let crashed = matches!(measured, Err(Failure::Crashed(_)));
             runs.push(result_of(
                 scenario.name,
                 Target::Editor,
@@ -250,19 +259,14 @@ fn play(
                 args.repeat.max(1),
                 began.elapsed().as_secs_f64()
             );
-            if crashed || driver.exited().is_some() {
-                driver.end();
-                *driver = start(video).map_err(|failure| failure_text(&failure))?;
-                driver.opened().map_err(|failure| failure_text(&failure))?;
+            if let Ok(held) = driver.memory() {
+                peak.client = peak.client.max(held.client);
+                peak.gpu = peak.gpu.max(held.gpu);
             }
         }
         let result = median_run(runs);
         print_result(&result);
         report.add(result);
-        if let Ok(held) = driver.memory() {
-            peak.client = peak.client.max(held.client);
-            peak.gpu = peak.gpu.max(held.gpu);
-        }
     }
     Ok(())
 }
@@ -375,14 +379,25 @@ impl EditorDriver {
     }
 
     /// Sets `scenario` up once the editor is idle and plays its script, measuring the script's
-    /// frames, then leaves the editor as the scenario found it: its teardown played, whatever was
-    /// left open dismissed, every edit it made undone and what it left selected let go.
+    /// frames. What the scenario leaves behind stays: each is played on an editor of its own.
     pub fn measure(&mut self, scenario: &EditorScenario) -> Result<Window, Failure> {
-        self.note(&format!("=== {}", scenario.name));
         let before = hands::wait_for(self, "the editor to be idle", LONG, |snapshot| {
             (!snapshot.checking && !snapshot.busy).then(|| snapshot.clone())
         })?;
-        let played = (scenario.setup)(self).and_then(|()| {
+        let stands = before.stage.as_ref().map_or_else(
+            || "no stage".to_owned(),
+            |stage| {
+                format!(
+                    "the stage at {:.1}, {:.1} from {:.1} m, {} marks",
+                    stage.target.x,
+                    stage.target.y,
+                    stage.distance.0,
+                    stage.marks.len()
+                )
+            },
+        );
+        self.note(&format!("=== {}: {stands}", scenario.name));
+        (scenario.setup)(self).and_then(|()| {
             let start = self.snapshot()?.frame;
             self.measuring = Some(Measuring::since(start));
             let began = Instant::now();
@@ -400,11 +415,7 @@ impl EditorDriver {
             let mut measuring = self.measuring.take().expect("measuring");
             measuring.window.note_passes(self.logged_passes());
             outcome.map(|()| measuring.window.after_warm_up(Scenario::WARM_UP))
-        });
-        let restored = self.restore(scenario, &before);
-        let window = played?;
-        restored?;
-        Ok(window)
+        })
     }
 
     /// What the editor drew over each frame it has logged so far.
@@ -576,41 +587,6 @@ impl EditorDriver {
         self.editor.try_wait().ok().flatten()
     }
 
-    fn restore(
-        &mut self,
-        scenario: &EditorScenario,
-        before: &EditorSnapshot,
-    ) -> Result<(), Failure> {
-        (scenario.teardown)(self)?;
-        let mut dismissed = 0;
-        while self.snapshot()?.menu_open {
-            if dismissed == DISMISS_TRIES {
-                return Err(Failure::Harness(
-                    "Escape never closed the menu the scenario left open".to_owned(),
-                ));
-            }
-            hands::key(self, "Escape")?;
-            hands::frames(self, EDIT_SETTLE)?;
-            dismissed += 1;
-        }
-        while self.snapshot()?.undoable > before.undoable {
-            self.undo()?;
-        }
-        let mut selected = self.snapshot()?.selected;
-        for _ in 0..DISMISS_TRIES {
-            let middle = self.stage()?.viewport.center();
-            hands::move_pointer(self, middle)?;
-            hands::key(self, "Escape")?;
-            hands::frames(self, EDIT_SETTLE)?;
-            let now = self.snapshot()?.selected;
-            if now == selected {
-                break;
-            }
-            selected = now;
-        }
-        Ok(())
-    }
-
     fn ask<Answer: DeserializeOwned>(
         &mut self,
         question: &EditorFrameQuestion,
@@ -747,4 +723,3 @@ const READ_EVERY: Duration = Duration::from_secs(2);
 const REST_SNAPSHOTS: u32 = 4;
 /// Frames an input has to have its edit show in the history.
 const EDIT_SETTLE: u32 = 6;
-const DISMISS_TRIES: u32 = 4;

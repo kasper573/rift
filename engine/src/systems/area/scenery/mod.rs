@@ -31,13 +31,12 @@ use std::f32::consts::PI;
 use std::ops::Bound;
 use std::sync::Arc;
 
-use bevy::app::Propagate;
+use bevy::app::{Propagate, PropagateOver};
 use bevy::camera::visibility::RenderLayers;
 use bevy::ecs::component::Mutable;
 use bevy::ecs::message::MessageCursor;
 use bevy::light::atmosphere::ScatteringMedium;
 use bevy::light::{FogVolume, SunDisk};
-use bevy::math::DVec3;
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::tasks::futures::check_ready;
@@ -63,6 +62,7 @@ use crate::core::render::present::AreaGrade;
 use crate::core::render::sample::FrameWork;
 use crate::core::render::video::VideoPreferences;
 use crate::core::render::world::SIGHT_LENGTHS;
+use crate::core::render::world::air::FlatAir;
 use crate::core::render::world::backdrop::{BackdropMaterial, backdrop};
 use crate::core::render::world::clouds::{CLOUD_TILE, CloudDrift, CloudSheet};
 use crate::core::render::world::gpu::arena::PropArena;
@@ -73,14 +73,14 @@ use crate::core::render::world::haze::{
 };
 use crate::core::render::world::lights::{self, Lamp};
 use crate::core::render::world::opacity::Opacity;
-use crate::core::render::world::sky::{self, Daylight, SkyAir, SkyLights, SkyLook, SunLight};
+use crate::core::render::world::sky::{self, AirLight, Daylight, SkyAir, SkyLights, SunLight};
 use crate::core::render::world::sky_picture::{self, SkyPicture};
 use crate::core::render::world::terrain::{self, GroundLayer};
 use crate::core::render::world::water;
 use crate::core::render::world::{DRAWN_FRAMES_AFTER, frames_drawn, missing_drawn};
 use crate::core::render::{CameraRig, Look, camera};
 use crate::core::spatial::SpatialIndex;
-use crate::core::units::{MeterSize, Meters};
+use crate::core::units::{Degrees, MeterSize, Meters};
 use crate::core::vfx::board::ShaderBoardImage;
 use crate::core::vfx::render as vfx_render;
 use crate::core::vfx::uniform::{ParamsUniform, ShaderValue, SiteUniform};
@@ -91,10 +91,11 @@ use crate::systems::water::WaterId;
 
 /// An area's scenery as it stands in a world: everything hangs under `root`, the terrain mesh is
 /// `terrain`, `sun` is the light that casts its shadows when the area has a sun, the sun by day
-/// and the full moon by night, `second` the other of the two, which lights the air and casts
-/// none, `atmosphere` the air over it, `sky` the dome its sky is painted on when the area paints
-/// one, `picture` the picture drawn of that sky, and `rain` and `snow` the shells its rain and
-/// its snow fall on when its climate draws them under an open sky.
+/// and the full moon by night, as it lands on the ground under the eye, `second` the other of
+/// the two, which casts none, `atmosphere` the air over it, `sky` the dome its sky is painted on
+/// when the area paints one, `sky_camera` the camera its air is worked out round the eye by under
+/// an open sky, `air` the low air the sun's shafts show in, and `rain` and `snow` the shells its
+/// rain and its snow fall on when its climate draws them under an open sky.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Scenery {
     pub root: Entity,
@@ -103,17 +104,21 @@ pub struct Scenery {
     pub second: Option<Entity>,
     pub atmosphere: Entity,
     pub sky: Option<Entity>,
-    pub picture: Option<PicturedSky>,
+    pub sky_camera: Option<SkyCamera>,
     pub air: Option<Entity>,
     pub rain: Option<Entity>,
     pub snow: Option<Entity>,
 }
 
-/// A sky's picture being drawn: the camera that draws it and the face it paints the sky on.
+/// The camera an open sky's air is worked out round the eye by, which draws the sky's picture:
+/// `sun` and `moon` the lights shining on the air from beyond it, as they stand above the air,
+/// and `face` the face the sky is painted on in the picture, when the area paints its sky.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PicturedSky {
+pub struct SkyCamera {
     pub camera: Entity,
-    pub face: Entity,
+    pub sun: Entity,
+    pub moon: Entity,
+    pub face: Option<Entity>,
 }
 
 /// Stands scenery as the view moves, a few pieces a frame, so the frames keep coming however much
@@ -186,7 +191,7 @@ pub fn spawn(
     );
     let atmosphere = world.spawn((atmosphere, ChildOf(root))).id();
     let mut dome = None;
-    let mut picture = None;
+    let mut sky_camera = None;
     let mut air = None;
     let mut rain = None;
     let mut snow = None;
@@ -205,7 +210,7 @@ pub fn spawn(
             .dome
             .as_ref()
             .and_then(|look| spawn_dome(world, content, look, root));
-        picture = dome.and_then(|dome| picture_sky(world, dome, &layers, root));
+        sky_camera = Some(spawn_sky_camera(world, dome, &layers, root));
         let far = world.resource_scope(|world, mut materials: Mut<Assets<BackdropMaterial>>| {
             backdrop(&mut world.resource_mut::<Assets<Mesh>>(), &mut materials)
         });
@@ -231,10 +236,7 @@ pub fn spawn(
     }
     let terrain = spawn_terrain(world, content, area, &look, root);
     let covers = Covers::new(world, content, area);
-    let sky = picture
-        .as_ref()
-        .and_then(|picture| world.get::<SkyPicture>(picture.camera))
-        .map(|picture| picture.image.clone());
+    let sky = sky_camera.and_then(|sky_camera| picture_of(world, sky_camera));
     let mut sheets = covers.sheets();
     sheets.extend(waters::sheets(
         world,
@@ -284,7 +286,7 @@ pub fn spawn(
         second,
         atmosphere,
         sky: dome,
-        picture,
+        sky_camera,
         air,
         rain,
         snow,
@@ -1440,21 +1442,42 @@ pub fn light(
         (shone, landed, shining, scenery.sun)
     {
         let sun = shone.sun;
-        let sun_casts = landed.sun_stronger();
-        let (caster, other) = shone.caster(sun_casts);
-        shine(world, entity, caster, sky_disc(sun_casts, &look.sky));
+        let (caster, other) = landed.caster(landed.sun_stronger());
+        shine(world, entity, caster);
         if let Some(second) = scenery.second {
-            let unlit = SunLight {
+            let other = other.unwrap_or(SunLight {
                 illuminance: 0.0,
                 ..caster
-            };
-            let other = other.unwrap_or(unlit);
-            shine(world, second, other, sky_disc(!sun_casts, &look.sky));
+            });
+            shine(world, second, other);
             hold(
                 world,
                 second,
                 lights::shining_from(other.elevation, other.azimuth),
             );
+        }
+        if let Some(sky_camera) = scenery.sky_camera {
+            let moon = shone.moon.unwrap_or(SunLight {
+                illuminance: 0.0,
+                ..sun
+            });
+            let (sun_disc, moon_disc) = (
+                lights::disc(look.sky.sun_size, true),
+                // The sky's dome paints the moon.
+                lights::disc(look.sky.moon_size, false),
+            );
+            for (light, lamp, disc) in [
+                (sun, sky_camera.sun, sun_disc),
+                (moon, sky_camera.moon, moon_disc),
+            ] {
+                shine(world, lamp, light);
+                hold_by(world, lamp, disc, same_disc);
+                hold(
+                    world,
+                    lamp,
+                    lights::shining_from(light.elevation, light.azimuth),
+                );
+            }
         }
         let now = world.resource::<Time>().elapsed_secs();
         // The clouds repeat every tile over the ground, so the views, told from the origin, see
@@ -1524,8 +1547,8 @@ pub fn light(
             if let Some(dome) = scenery.sky {
                 light_dome(world, dome, heavens);
             }
-            if let Some(picture) = scenery.picture {
-                light_dome(world, picture.face, heavens);
+            if let Some(face) = scenery.sky_camera.and_then(|sky_camera| sky_camera.face) {
+                light_dome(world, face, heavens);
             }
             for shells in scenery.rain.into_iter().chain(scenery.snow) {
                 light_rain(world, shells, heavens);
@@ -1593,9 +1616,8 @@ pub fn light(
                 .filter(|lying| sight.is_none_or(|sight| sight.crosses(lying.low, lying.high)))
                 .collect();
             let picture = scenery
-                .picture
-                .and_then(|picture| world.get::<SkyPicture>(picture.camera))
-                .map(|picture| picture.image.clone());
+                .sky_camera
+                .and_then(|sky_camera| picture_of(world, sky_camera));
             let lights = fog_lights(landed, &boxes, eye);
             hold(world, camera, Haze::new(lights, picture.is_some(), boxes));
             if let Some(picture) = picture {
@@ -1607,26 +1629,27 @@ pub fn light(
     if let Some(grade) = world.get::<WorldPicture>(camera).map(|picture| picture.0) {
         hold(world, camera, camera::grading(tone, grade));
     }
-    sky::show(world, camera, area.lighting.sky, farthest_seen(area));
-    if let Some(picture) = scenery.picture {
-        sky_picture::follow(world, picture.camera, camera);
+    sky::show(world, camera, area.lighting.sky);
+    match scenery.sky_camera {
+        Some(sky_camera) => {
+            sky_picture::follow(world, sky_camera.camera, camera);
+            hold(
+                world,
+                camera,
+                FlatAir {
+                    from: sky_camera.camera,
+                },
+            );
+        }
+        None => {
+            if let Ok(mut held) = world.get_entity_mut(camera)
+                && held.contains::<FlatAir>()
+            {
+                held.remove::<FlatAir>();
+            }
+        }
     }
     settled
-}
-
-/// The farthest a camera in `area` sees anything of it: from one corner of its ground to the
-/// other, over all its heights.
-fn farthest_seen(area: &Area) -> Meters {
-    let across = area.size.bounds().size;
-    let relief = area.heights.relief();
-    Meters(
-        DVec3::new(
-            across.width,
-            across.height,
-            relief.highest.0 - relief.lowest.0,
-        )
-        .length(),
-    )
 }
 
 /// Where `camera`'s rays run over ground lying nowhere lower than `floor`, once it has a lens
@@ -1822,14 +1845,53 @@ fn spawn_dome(
     Some(world.spawn((dome, ChildOf(root))).id())
 }
 
-/// The picture of the sky painted on `dome`, which a sky seen on `seen_on` is drawn into by the
-/// dome's own shader.
-fn picture_sky(
+/// The camera an open sky seen on `seen_on` is worked out round the eye by, under lights of its
+/// own shining on the air from beyond it, which the sky's dome `dome`, when the area paints one,
+/// is painted into the sky's picture for by the dome's own shader.
+fn spawn_sky_camera(
     world: &mut World,
-    dome: Entity,
+    dome: Option<Entity>,
     seen_on: &RenderLayers,
     root: Entity,
-) -> Option<PicturedSky> {
+) -> SkyCamera {
+    let layers = sky_picture::layers(seen_on);
+    let camera = sky_picture::camera(&mut world.resource_mut::<Assets<Image>>(), layers.clone());
+    let camera = world.spawn((camera, sky::round_air(), ChildOf(root))).id();
+    let mut lamp = || {
+        let unlit = SunLight {
+            elevation: Degrees(0.0),
+            azimuth: Degrees(0.0),
+            color: Color::WHITE,
+            illuminance: 0.0,
+        };
+        world
+            .spawn((
+                lights::unshadowed(unlit),
+                AirLight,
+                layers.clone(),
+                PropagateOver::<RenderLayers>::default(),
+                ChildOf(root),
+            ))
+            .id()
+    };
+    let (sun, moon) = (lamp(), lamp());
+    let face = dome.and_then(|dome| paint_picture(world, dome, layers, root));
+    SkyCamera {
+        camera,
+        sun,
+        moon,
+        face,
+    }
+}
+
+/// The face the sky painted on `dome` is drawn into the sky's picture on, on `layers`, by the
+/// dome's own shader.
+fn paint_picture(
+    world: &mut World,
+    dome: Entity,
+    layers: RenderLayers,
+    root: Entity,
+) -> Option<Entity> {
     let painted = world.get::<MeshMaterial3d<SkyMaterial>>(dome)?.0.clone();
     let mut materials = world.resource_mut::<Assets<SkyMaterial>>();
     let material = SkyMaterial {
@@ -1837,14 +1899,20 @@ fn picture_sky(
         ..materials.get(&painted)?.clone()
     };
     let material = materials.add(material);
-    let layers = sky_picture::layers(seen_on);
-    let camera = sky_picture::camera(&mut world.resource_mut::<Assets<Image>>(), layers.clone());
-    let camera = world.spawn((camera, ChildOf(root))).id();
     let face = sky_picture::face(&mut world.resource_mut::<Assets<Mesh>>(), layers);
-    let face = world
-        .spawn((face, MeshMaterial3d(material), ChildOf(root)))
-        .id();
-    Some(PicturedSky { camera, face })
+    Some(
+        world
+            .spawn((face, MeshMaterial3d(material), ChildOf(root)))
+            .id(),
+    )
+}
+
+/// The picture of the sky `sky_camera` draws, once it paints the sky into one.
+fn picture_of(world: &World, sky_camera: SkyCamera) -> Option<Handle<Image>> {
+    sky_camera.face?;
+    world
+        .get::<SkyPicture>(sky_camera.camera)
+        .map(|picture| picture.image.clone())
 }
 
 /// Tells the sky on `dome` where its lights stand, how deep the night is and how the field of cloud
@@ -1915,26 +1983,18 @@ fn light_rain(world: &mut World, shells: Entity, heavens: Heavens) {
     }
 }
 
-/// Has the light `entity` shine as `light` does above the air, its disc showing as `disc`.
-fn shine(world: &mut World, entity: Entity, light: SunLight, disc: SunDisk) {
+/// Has the light `entity` shine as `light` does.
+fn shine(world: &mut World, entity: Entity, light: SunLight) {
     if let Some(mut held) = world.get_mut::<DirectionalLight>(entity)
         && (held.color, held.illuminance) != (light.color, light.illuminance)
     {
         held.color = light.color;
         held.illuminance = light.illuminance;
     }
-    hold_by(world, entity, disc, |a, b| {
-        (a.angular_size, a.intensity) == (b.angular_size, b.intensity)
-    });
 }
 
-/// The disc of the sun, which the air draws, or of the moon, which the sky's dome paints.
-fn sky_disc(is_sun: bool, look: &SkyLook) -> SunDisk {
-    if is_sun {
-        lights::disc(look.sun_size, true)
-    } else {
-        lights::disc(look.moon_size, false)
-    }
+fn same_disc(a: &SunDisk, b: &SunDisk) -> bool {
+    (a.angular_size, a.intensity) == (b.angular_size, b.intensity)
 }
 
 fn lights_at(area: &Area, weather: &Weather, daylight: Daylight, look: &Look) -> Option<SkyLights> {
