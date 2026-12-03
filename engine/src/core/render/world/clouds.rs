@@ -290,12 +290,16 @@ impl CloudReading {
     /// How much water the cloud at `at`, in tiles, holds, 0 none to 1 as much as a storm cloud:
     /// none where there is no cloud.
     pub fn water(&self, at: Vec2) -> f32 {
+        self.cloudiness(at) * self.held(at)
+    }
+
+    /// How much of the water a cloud at `at`, in tiles, could hold it holds, 0 none to 1 all.
+    fn held(&self, at: Vec2) -> f32 {
         let edge = water_edge(self.weather.1);
         let first = sampled(&self.wet, at);
         let second = sampled(&self.wet, CLOUD_READS[0].at(at));
         let wet = 0.5 + (first + second - 1.0) * std::f32::consts::FRAC_1_SQRT_2;
-        let held = smoothstep(edge, edge + self.look.softness, wet);
-        self.cloudiness(at) * held
+        smoothstep(edge, edge + self.look.softness, wet)
     }
 
     /// The height the field lies at.
@@ -309,12 +313,10 @@ impl CloudReading {
         let over = at + toward * (self.look.height.0 as f32 - at.y) / rise;
         let under = (Vec2::new(over.x, over.z) - drift) / CLOUD_TILE.0 as f32;
         let cloudy = self.cloudiness(under);
-        let held = if cloudy > 0.0 {
-            self.water(under) / cloudy
-        } else {
-            0.0
-        };
-        1.0 - shade(held, &self.look) * cloudy
+        if cloudy <= 0.0 {
+            return 1.0;
+        }
+        1.0 - shade(self.held(under), &self.look) * cloudy
     }
 
     /// The shadows' texels, laid along the rays of `light` with the field carried `drift`. Toward
