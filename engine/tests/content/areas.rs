@@ -385,7 +385,7 @@ fn fog_lies_over_the_ground_where_it_is_placed_no_thicker_than_the_game_lets_a_p
         .fogs
         .iter()
         .map(|laid| {
-            let floor = laid.floor(&meadow.heights, &meadow.water);
+            let floor = laid.bank.floor(&meadow.heights, &meadow.water);
             (laid.bank.rect, laid.bank.sight, laid.bank.depth, floor)
         })
         .collect();

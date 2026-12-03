@@ -155,8 +155,8 @@ fn wanted_cells(streaming: &Streaming, seen: &Seen, quality: GrassQuality) -> Wa
         if distance_to(bounds, at) > reach {
             continue;
         }
-        let ground = streaming.heights.height_at(bounds.center());
-        let from_eye = seen.over(bounds, ground, ground);
+        let (low, high) = super::held_heights(&streaming.heights, bounds);
+        let from_eye = seen.over(bounds, low, high);
         for (piece, range) in ranges.iter().enumerate() {
             let piece = piece as u32;
             if from_eye <= range.0 * KEEP_SHARE {

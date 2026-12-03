@@ -14,9 +14,10 @@ use std::time::{Duration, Instant};
 use editor::app::{DrawnPass, FrameRecord};
 use editor::scenes::SceneStep;
 use editor::user::{EditorSettings, UserFolder};
+use editor::views::area::camera::OrbitCamera;
 use engine::core::content::Content;
-use engine::core::math::{Pos, Size};
-use engine::core::units::{Bytes, Seconds, WindowPx};
+use engine::core::math::{Pos, Rect, Size};
+use engine::core::units::{Bytes, Meters, Seconds, WindowPx};
 use engine::systems::GameSettings;
 use engine::systems::input::map::KeyModifiers;
 use engine::systems::launch::ProbeDriver;
@@ -72,17 +73,14 @@ pub fn run(
         println!("[editor-bench] no scenario to run");
         return Ok(());
     }
-    let area = content
-        .built::<GameSettings>()
-        .initial_spawn
-        .area
-        .path(content)
-        .to_owned();
+    let spawn = content.built::<GameSettings>().initial_spawn;
+    let area = spawn.area.path(content).to_owned();
+    let worked = worked_round(spawn.at);
     let home = slots
         .home
         .map(|place| place.area.path(content).to_owned())
         .ok_or("the scenarios have no home place")?;
-    let start = |video| EditorDriver::start(game, &area, &[], video, steps);
+    let start = |video| EditorDriver::start(game, &area, &worked, video, steps);
     let start_home = |video| EditorDriver::start(game, &home, &[], video, steps);
     for &video in videos {
         let mut openings = Vec::new();
@@ -149,7 +147,7 @@ pub fn run(
         report.gate(preset(gates::editor_gpu_memory(video), peak.gpu));
     }
     if wanted(SAVE) && !args.smoke {
-        let saved = save(game, content, &area, steps)?;
+        let saved = save(game, content, &area, &worked, steps)?;
         report
             .as_mut()
             .expect("a report the editor's scenarios ran into")
@@ -158,21 +156,46 @@ pub fn run(
     Ok(())
 }
 
+/// How much ground round where the game starts the stage frames as the editor opens for the
+/// scenarios: the neighbourhood a designer works over at once.
+const WORKED_ACROSS: Meters = Meters(10_000.0);
+
+/// The view the scenarios open on: the ground round `start`, [`WORKED_ACROSS`] of it in frame.
+fn worked_round(start: Pos<Meters>) -> Vec<SceneStep> {
+    let half = WORKED_ACROSS.0 / 2.0;
+    let around = Rect::new(
+        Pos::new(start.x - half, start.y - half),
+        Size::new(WORKED_ACROSS.0, WORKED_ACROSS.0),
+    );
+    vec![SceneStep::Camera {
+        at: Some(start),
+        distance: OrbitCamera::framing_distance(around),
+        yaw: None,
+        pitch: None,
+    }]
+}
+
 /// What the save of an edit is timed by.
 const SAVE: &str = "editor-save";
 /// The scenario whose edit the save writes.
 const SAVED_EDIT: &str = "editor-place";
 
 /// How long the editor takes to save one edit: the edit of [`SAVED_EDIT`] made in an editor on a
-/// copy of `game`, opened on `area`, then saved.
-fn save(game: &Path, content: &Content, area: &str, steps: &Path) -> Result<Seconds, String> {
+/// copy of `game`, opened on `area` and stood as `worked` has it, then saved.
+fn save(
+    game: &Path,
+    content: &Content,
+    area: &str,
+    worked: &[SceneStep],
+    steps: &Path,
+) -> Result<Seconds, String> {
     let copy = tempfile::tempdir().map_err(|error| format!("a folder to save in: {error}"))?;
     super::load::copy_folder(game, copy.path())?;
     let edit = super::scenarios::editor::catalogue(content)
         .into_iter()
         .find(|scenario| scenario.name == SAVED_EDIT)
         .ok_or_else(|| format!("no {SAVED_EDIT} scenario to save the edit of"))?;
-    let mut driver = EditorDriver::start(copy.path(), area, &[], VideoPreset::Lowest, steps)
+    let mut driver = EditorDriver::start(copy.path(), area, worked, VideoPreset::Lowest, steps)
         .map_err(|failure| failure_text(&failure))?;
     let saved = (|| {
         driver.opened()?;

@@ -111,7 +111,7 @@ impl TypedFiles {
                 .read
                 .entry(key)
                 .or_insert_with(|| Kept {
-                    read: kept_read(read(&reader)),
+                    read: { kept_read(read(&reader)) },
                     from: stamps_of(files, path),
                 })
                 .read
@@ -140,18 +140,23 @@ impl TypedFiles {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let typed = match at.take() {
             Some(typed) if typed.revision == files.revision() => at.insert(typed),
-            last => {
+            mut last => {
                 let folder = Arc::new(files.clone());
-                let (reader, mut read) = match last {
-                    Some(last) if last.paths_revision == files.paths_revision() => {
-                        (last.reader.rereading(folder), last.read)
-                    }
+                let (reader, mut read) = match &mut last {
+                    Some(last) if last.paths_revision == files.paths_revision() => (
+                        last.reader.rereading(folder),
+                        std::mem::take(&mut last.read),
+                    ),
                     _ => (
                         FolderReader::new(systems::making_registry(), folder),
                         HashMap::new(),
                     ),
                 };
-                read.retain(|_, kept| kept.holds(files));
+                let stale: Vec<Kept> = read
+                    .extract_if(|_, kept| !kept.holds(files))
+                    .map(|(_, kept)| kept)
+                    .collect();
+                super::drop_in_background((last, stale));
                 at.insert(Typed {
                     revision: files.revision(),
                     paths_revision: files.paths_revision(),

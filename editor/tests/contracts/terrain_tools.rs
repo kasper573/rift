@@ -41,8 +41,8 @@ fn a_sculpt_stroke_lands_in_the_height_map() {
     let at = Pos::new(4.0, 4.0);
     let before = terrain(&editor);
     let mut stroke =
-        Stroke::begin(&before, at, StrokeKind::Sculpt(SculptMode::Raise)).expect("a sculpt stroke");
-    stroke.apply(&Brush::default(), at, 0.2, Meters(0.0));
+        Stroke::begin(&before, StrokeKind::Sculpt(SculptMode::Raise)).expect("a sculpt stroke");
+    laid(&mut stroke, &Brush::default(), at, 0.2, Meters(0.0));
     commit(&mut editor, &area(), stroke);
     support::settled(&mut editor);
     let written = editor.project.as_ref().expect("a project").files.unsaved();
@@ -62,8 +62,8 @@ fn a_sculpt_stroke_lands_in_the_height_map() {
     );
 
     let mut lowered =
-        Stroke::begin(&raised, at, StrokeKind::Sculpt(SculptMode::Level)).expect("a sculpt stroke");
-    lowered.apply(&Brush::default(), at, 60.0, Meters(0.0));
+        Stroke::begin(&raised, StrokeKind::Sculpt(SculptMode::Level)).expect("a sculpt stroke");
+    laid(&mut lowered, &Brush::default(), at, 60.0, Meters(0.0));
     commit(&mut editor, &area(), lowered);
     support::settled(&mut editor);
     assert!(
@@ -114,8 +114,8 @@ fn a_paint_stroke_lands_in_the_paint_map_on_the_ground_its_mask_lets_it() {
             terrain: rock,
             mask,
         };
-        let mut stroke = Stroke::begin(&before, middle, masked).expect("room for a terrain");
-        stroke.apply(&wide, middle, 0.1, Meters(0.0));
+        let mut stroke = Stroke::begin(&before, masked).expect("room for a terrain");
+        laid(&mut stroke, &wide, middle, 0.1, Meters(0.0));
         commit(&mut editor, &area(), stroke);
         support::settled(&mut editor);
         let after = terrain(&editor);
@@ -144,13 +144,12 @@ fn a_flood_fills_a_basin_to_its_rim_and_is_undone_as_one_step() {
     let mut editor = support::open(support::game().pond(), &scratch);
     let (middle, beyond) = (Pos::new(4.0, 4.0), Pos::new(0.5, 0.5));
     let flat = terrain(&editor);
-    let mut dug =
-        Stroke::begin(&flat, middle, StrokeKind::Sculpt(SculptMode::Lower)).expect("a stroke");
+    let mut dug = Stroke::begin(&flat, StrokeKind::Sculpt(SculptMode::Lower)).expect("a stroke");
     let small = Brush {
         radius: Meters(2.0),
         ..Brush::default()
     };
-    dug.apply(&small, middle, 0.1, Meters(0.0));
+    laid(&mut dug, &small, middle, 0.1, Meters(0.0));
     commit(&mut editor, &area(), dug);
     support::settled(&mut editor);
     let basin = terrain(&editor);
@@ -249,8 +248,8 @@ fn contours_follow_the_whole_metres_of_a_hill() {
     assert!(flat_contours.heights.is_empty() && flat_contours.depths.is_empty());
     let at = Pos::new(8.0, 8.0);
     let mut stroke =
-        Stroke::begin(&flat, at, StrokeKind::Sculpt(SculptMode::Raise)).expect("a sculpt stroke");
-    stroke.apply(&Brush::default(), at, 8.0, Meters(0.0));
+        Stroke::begin(&flat, StrokeKind::Sculpt(SculptMode::Raise)).expect("a sculpt stroke");
+    laid(&mut stroke, &Brush::default(), at, 8.0, Meters(0.0));
     let traced = contours::trace_tile(&stroke.heights, &stroke.water, tile).heights;
     let heights: Vec<f64> = traced.iter().map(|contour| contour.level.0).collect();
     assert!(
@@ -261,4 +260,13 @@ fn contours_follow_the_whole_metres_of_a_hill() {
         traced.iter().all(|contour| !contour.segments.is_empty()),
         "every contour has a line"
     );
+}
+
+/// Dabs `stroke` with `brush` at `at` for `seconds`, waiting until the ground under it is read
+/// and the dab laid.
+fn laid(stroke: &mut Stroke, brush: &Brush, at: Pos<Meters>, seconds: f32, level: Meters) {
+    stroke.dab(brush, at, seconds, level);
+    while !stroke.lay() {
+        std::thread::yield_now();
+    }
 }

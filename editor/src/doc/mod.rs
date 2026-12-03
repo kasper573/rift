@@ -12,6 +12,7 @@ mod index;
 pub mod ops;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use engine::systems::area::AreaModuleKind;
 use engine::systems::area::scene::{ModuleNode, SceneNode};
@@ -24,8 +25,13 @@ pub use ids::NodeId;
 pub use index::NodeGrid;
 
 pub struct SceneDoc {
-    generation: u32,
     bundle: SceneBundle,
+    index: Arc<DocIndex>,
+}
+
+/// How a scene's nodes are known: shared by the documents of bundles whose scenes read alike.
+struct DocIndex {
+    generation: u32,
     /// Every node, folders before what they hold, so what a folder holds follows it.
     entries: Vec<Entry>,
     top: Vec<NodeId>,
@@ -45,17 +51,33 @@ pub struct DocModule<'a> {
 impl SceneDoc {
     /// The document of `bundle`'s scene.
     pub fn of(bundle: SceneBundle) -> SceneDoc {
-        let mut doc = SceneDoc {
+        let mut index = DocIndex {
             generation: ids::next_generation(),
-            bundle: bundle.clone(),
             entries: Vec::new(),
             top: Vec::new(),
             by_pointer: HashMap::new(),
             modules: Vec::new(),
             kinds: HashMap::new(),
         };
-        doc.top = doc.ingest(bundle.nodes(), None, "", &[]);
-        doc
+        index.top = index.ingest(bundle.nodes(), None, "", &[]);
+        SceneDoc {
+            bundle,
+            index: Arc::new(index),
+        }
+    }
+
+    /// The document of `bundle`, whose scene reads as this one's does: its nodes known as they
+    /// are here, by the same ids, without reading the scene again.
+    pub fn reading(&self, bundle: SceneBundle) -> SceneDoc {
+        SceneDoc {
+            bundle,
+            index: self.index.clone(),
+        }
+    }
+
+    /// Whether `other` knows its nodes as this one does: a document read from the same scene.
+    pub fn reads_as(&self, other: &SceneDoc) -> bool {
+        Arc::ptr_eq(&self.index, &other.index)
     }
 
     /// The bundle the document reads, as its files read when it was read.
@@ -70,7 +92,7 @@ impl SceneDoc {
 
     /// The node at `pointer` in the scene file.
     pub fn id(&self, pointer: &str) -> Option<NodeId> {
-        self.by_pointer.get(pointer).copied()
+        self.index.by_pointer.get(pointer).copied()
     }
 
     pub fn node(&self, id: NodeId) -> Option<&SceneNode> {
@@ -111,7 +133,7 @@ impl SceneDoc {
     /// The nodes `folder` holds, the top of the scene for none.
     pub fn children(&self, folder: Option<NodeId>) -> &[NodeId] {
         match folder {
-            None => &self.top,
+            None => &self.index.top,
             Some(id) => self.entry(id).map_or(&[], |entry| &entry.children),
         }
     }
@@ -123,12 +145,16 @@ impl SceneDoc {
 
     /// Every module of the scene in tree order.
     pub fn modules(&self) -> impl Iterator<Item = DocModule<'_>> + '_ {
-        self.modules.iter().filter_map(|&id| self.doc_module(id))
+        self.index
+            .modules
+            .iter()
+            .filter_map(|&id| self.doc_module(id))
     }
 
     /// Every module of the scene of `kind`, in tree order.
     pub fn of_kind(&self, kind: AreaModuleKind) -> impl Iterator<Item = DocModule<'_>> + '_ {
-        self.kinds
+        self.index
+            .kinds
             .get(&kind)
             .into_iter()
             .flatten()
@@ -141,9 +167,10 @@ impl SceneDoc {
             .entry(id)
             .map_or(0..0, |entry| id.index..id.index + 1 + entry.descendants);
         let first = self
+            .index
             .modules
             .partition_point(|module| module.index < range.start);
-        self.modules[first..]
+        self.index.modules[first..]
             .iter()
             .take_while(move |module| module.index < range.end)
             .filter_map(|&id| self.doc_module(id))
@@ -164,15 +191,17 @@ impl SceneDoc {
 
     /// How many modules the scene holds.
     pub fn module_count(&self) -> usize {
-        self.modules.len()
+        self.index.modules.len()
     }
 
     fn entry(&self, id: NodeId) -> Option<&Entry> {
-        (id.generation == self.generation)
-            .then(|| self.entries.get(id.index as usize))
+        (id.generation == self.index.generation)
+            .then(|| self.index.entries.get(id.index as usize))
             .flatten()
     }
+}
 
+impl DocIndex {
     /// Takes in `nodes`, held by `parent` at `prefix` along `path`; the ids it gave them.
     fn ingest(
         &mut self,

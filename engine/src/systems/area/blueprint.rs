@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::io;
+use std::sync::Arc;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -43,7 +44,7 @@ pub struct BlueprintDef {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub variables: BTreeMap<String, Variable>,
     #[serde(skip)]
-    pub scene: Vec<SceneNode>,
+    pub scene: Arc<Vec<SceneNode>>,
 }
 
 impl ContentFile for BlueprintDef {
@@ -57,7 +58,7 @@ impl ContentFile for BlueprintDef {
                 height: 4,
             },
             variables: BTreeMap::new(),
-            scene: Vec::new(),
+            scene: Arc::default(),
         })
     }
 
@@ -88,7 +89,7 @@ impl Bundle for BlueprintDef {
     const WRITTEN: &'static [PartSpec] = &[SCENE];
 
     fn read_parts(&mut self, parts: &mut Parts) {
-        scene::read(&mut self.scene, &self.variables, parts);
+        scene::read(Arc::make_mut(&mut self.scene), &self.variables, parts);
         let used = scene::holes(&self.scene);
         for name in self.variables.keys() {
             if !used.contains(name) {

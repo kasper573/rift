@@ -17,7 +17,7 @@ use engine::core::render::world::sky::Daylight;
 use engine::core::render::{Look, RenderOrigin};
 use engine::core::units::{MeterSize, Meters};
 use engine::systems::area::scenery::{self, Eyes, Scenery, Sight};
-use engine::systems::area::{self, AreaDef};
+use engine::systems::area::{self, Area, AreaDef};
 use ui::egui::{self, Color32, TextureId};
 
 use super::taken;
@@ -93,6 +93,8 @@ struct Drawing {
     target: Handle<Image>,
     readback: Option<Entity>,
     frames: u32,
+    /// Whether the light has settled on what stands, every fog bank in it included.
+    lit: bool,
 }
 
 impl AreaThumbnails {
@@ -201,19 +203,14 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
                             eyes: Eyes::standing(drawing.eye, at, area.heights.height_at(at)),
                         },
                     );
-                    let weather = area.climate.first();
-                    scenery::light(
-                        world,
-                        &area,
-                        &weather,
-                        weather.wind,
-                        Daylight::Fixed,
-                        stood,
-                        drawing.camera,
-                    );
+                    drawing.lit = light(world, &area, stood, drawing.camera);
                     drawing.scenery = Some(stood);
                     drawing.frames = 0;
                 }
+            }
+            (Some(stood), Some(area)) if !drawing.lit => {
+                drawing.lit = light(world, &area, *stood, drawing.camera);
+                drawing.frames = 0;
             }
             (None, None) => {
                 let drawing = thumbnails.drawing.take().expect("an area being drawn");
@@ -224,6 +221,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
         }
         if let Some(stood) = drawing.scenery
             && drawing.readback.is_none()
+            && drawing.lit
             && scenery::stood(world, stood)
             && drawing.frames >= SETTLE_FRAMES
         {
@@ -348,6 +346,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
             target,
             readback: None,
             frames: 0,
+            lit: false,
         });
         break;
     }
@@ -360,4 +359,19 @@ impl Drawing {
         }
         world.despawn(self.camera);
     }
+}
+
+/// Lights `area`'s scenery `stood` as its first weather has it at a fixed hour, seen by
+/// `camera`; says whether the light settled.
+fn light(world: &mut World, area: &Area, stood: Scenery, camera: Entity) -> bool {
+    let weather = area.climate.first();
+    scenery::light(
+        world,
+        area,
+        &weather,
+        weather.wind,
+        Daylight::Fixed,
+        stood,
+        camera,
+    )
 }

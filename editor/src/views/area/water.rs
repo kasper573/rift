@@ -160,7 +160,7 @@ impl Flood {
             water,
             mode: WaterMode::Flood,
         };
-        let mut stroke = Stroke::begin(area, at, what).ok_or(FloodRefused::NoRoomForAWater)?;
+        let mut stroke = Stroke::begin(area, what).ok_or(FloodRefused::NoRoomForAWater)?;
         let index = water_index(&mut stroke.waters, water).ok_or(FloodRefused::NoRoomForAWater)?;
         let from = stroke.heights.sample_near(at);
         let held = GroundHeight::of(stroke.water.relief().clamp(level)).meters();

@@ -233,7 +233,7 @@ pub struct AreaDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub map_detail: Option<MapDetail>,
     #[serde(skip)]
-    pub scene: Vec<SceneNode>,
+    pub scene: Arc<Vec<SceneNode>>,
     #[serde(skip)]
     pub heights: Heightfield,
     #[serde(skip)]
@@ -274,9 +274,9 @@ impl ContentFile for AreaDef {
             bars_mounts: Vec::new(),
             instance: None,
             map_detail: None,
-            scene: vec![SceneNode::Module(scene::ModuleNode::new(AreaModule::Fog(
-                FogBank::light_over(size.bounds()),
-            )))],
+            scene: Arc::new(vec![SceneNode::Module(scene::ModuleNode::new(
+                AreaModule::Fog(FogBank::light_over(size.bounds())),
+            ))]),
             heights: Heightfield::flat(size, relief),
             paint: PaintMap::plain(size),
             water: WaterSurface::dry(size, relief),
@@ -328,7 +328,7 @@ impl Bundle for AreaDef {
     const STREAMED: &'static [PartSpec] = &[HEIGHT, PAINT, WATER, WATER_MAP, RAIN, WARMTH];
 
     fn read_parts(&mut self, parts: &mut Parts) {
-        scene::read(&mut self.scene, &BTreeMap::new(), parts);
+        scene::read(Arc::make_mut(&mut self.scene), &BTreeMap::new(), parts);
         self.heights = Heightfield::flat(self.size, self.relief);
         self.paint = PaintMap::plain(self.size);
         self.water = WaterSurface::dry(self.size, self.relief);

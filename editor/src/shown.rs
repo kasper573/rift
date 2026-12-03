@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use bevy::math::Mat4;
+use engine::core::units::Meters;
 use ui::egui::{self, Context, Id, Pos2, Rect};
 
 use crate::views::area::camera::OrbitCamera;
@@ -41,7 +42,7 @@ pub struct ShownStage {
     pub rect: Rect,
     pub view_proj: Mat4,
     pub camera: OrbitCamera,
-    pub farthest: f32,
+    pub farthest: Meters,
     /// What the stage holds nearest the middle of its rect, each by its scene row, where it shows.
     pub marks: Vec<(String, Pos2)>,
     /// The scene row a click at the pointer picks.

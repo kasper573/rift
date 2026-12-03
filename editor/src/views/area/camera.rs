@@ -81,9 +81,14 @@ impl OrbitCamera {
     /// Looks at the middle of `bounds` from far enough to see all of it.
     pub fn frame(&mut self, bounds: Rect<Meters>) {
         let center = bounds.center();
-        self.target = Pos::new(center.x, center.y);
-        self.origin = self.origin();
+        self.look_at(Pos::new(center.x, center.y));
         self.distance = OrbitCamera::framing_distance(bounds);
+    }
+
+    /// Looks at `at` from where it stands off it.
+    pub fn look_at(&mut self, at: Pos<Meters>) {
+        self.target = at;
+        self.origin = self.origin();
     }
 
     /// How far off the camera sees all of `bounds`.

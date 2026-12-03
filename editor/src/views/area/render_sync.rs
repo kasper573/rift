@@ -118,7 +118,7 @@ impl StandingScene {
         if stood.lit == Some((*weather, daylight)) {
             return;
         }
-        scenery::light(
+        let settled = scenery::light(
             world,
             &stood.area,
             weather,
@@ -127,7 +127,9 @@ impl StandingScene {
             stood.scenery,
             camera,
         );
-        stood.lit = Some((*weather, daylight));
+        if settled {
+            stood.lit = Some((*weather, daylight));
+        }
     }
 
     /// Stands what stands for `sight`.

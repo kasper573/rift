@@ -4,8 +4,10 @@
 //! the game as derived data; what neither says is made from the level above. Tiles are kept in
 //! memory while read.
 
+use std::any::{Any, TypeId};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 
 use bevy::log::warn;
 use rayon::prelude::*;
@@ -17,7 +19,7 @@ use super::{
     GroundSize, PaintNames, Relief, SAMPLES_PER_METER, TILE_PIXELS, TILE_SHIFT, TileAt, TileKey,
     TilesChecked,
 };
-use crate::core::content::{ContentProblem, StoredPart};
+use crate::core::content::{ContentProblem, FileVersion, StoredPart};
 use crate::core::derived::{self, DerivedKey};
 use crate::core::math::Pos;
 use crate::core::units::{CellPos, Celsius, Degrees, GROUND_ORIGIN, GridDims, GridSize, Meters};
@@ -574,6 +576,21 @@ impl<T: Value> GroundGrid<T> {
         }
     }
 
+    /// The finest value at `at` as memory holds it: read from the finest level over it in memory,
+    /// reading no tile; none where no level over it is in memory.
+    pub fn in_memory_at(&self, at: Pos<Meters>) -> Option<T> {
+        let (last_column, last_row) = self.last();
+        let sample = |along: f64, last: u32| {
+            ((along * f64::from(SAMPLES_PER_METER)).floor().max(0.0) as u32).min(last)
+        };
+        let column = sample(at.x - GROUND_ORIGIN.x, last_column);
+        let row = sample(at.y - GROUND_ORIGIN.y, last_row);
+        (0..=self.top()).find_map(|level| {
+            let (key, x, y) = self.locate(level, column >> level, row >> level);
+            self.cache.with(key, |tile| tile.at(x, y))
+        })
+    }
+
     /// A reader of values near one another, for many reads at once.
     pub fn reader(&self) -> GroundReader<'_, T> {
         GroundReader {
@@ -621,10 +638,7 @@ impl<T: Value> GroundGrid<T> {
         let Some(part) = self.stored.get(&key) else {
             return Ok(None);
         };
-        let bytes = part.read().map_err(|error| {
-            ContentProblem::new("unreadable file", error.to_string(), "a readable file")
-        })?;
-        Ok(Some(Arc::new(Tile::decode(&bytes)?)))
+        decoded(part).map(Some)
     }
 
     /// What the tile at `key` says, and what the tiles said under it say there, finer winning: the
@@ -1313,6 +1327,24 @@ impl<T: Value> GroundGrid<T> {
         }
     }
 
+    /// Whether `other` holds the tile at `key` from the same source: the same edit, or the same
+    /// version of the same file with no edit over it.
+    fn same_source(&self, other: &GroundGrid<T>, key: TileKey) -> bool {
+        match (self.edits.get(&key), other.edits.get(&key)) {
+            (Some(mine), Some(theirs)) => Arc::ptr_eq(mine, theirs),
+            (None, None) => match (self.stored.get(&key), other.stored.get(&key)) {
+                (Some(mine), Some(theirs)) => {
+                    mine.path() == theirs.path()
+                        && mine
+                            .version()
+                            .is_some_and(|version| Some(version) == theirs.version())
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     /// Keeps what this copy reads apart from the copies that share it, before a value changes.
     fn own(&mut self) {
         if Arc::strong_count(&self.cache) > 1 {
@@ -1347,17 +1379,64 @@ impl<T: Value> GroundGrid<T> {
     }
 }
 
+/// The tile `part` holds, decoded once for every ground of the process that reads that version
+/// of its file while any of them holds it: a ground read again from the same files, as after an
+/// edit elsewhere in its bundle, finds its tiles decoded, and every copy keeps one of each.
+fn decoded<T: Value>(part: &StoredPart) -> Result<Arc<Tile<T>>, ContentProblem> {
+    let decode = || {
+        let bytes = part.read().map_err(|error| {
+            ContentProblem::new("unreadable file", error.to_string(), "a readable file")
+        })?;
+        Tile::<T>::decode(&bytes).map(Arc::new)
+    };
+    let Some(version) = part.version() else {
+        return decode();
+    };
+    let key = (TypeId::of::<T>(), part.path().to_owned(), version);
+    let shared = || DECODED.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(tile) = shared().get(&key).and_then(Weak::upgrade) {
+        return Ok(tile
+            .downcast::<Tile<T>>()
+            .expect("a tile decoded as the type it is filed under"));
+    }
+    let tile = decode()?;
+    let mut decoded = shared();
+    if decoded.len() >= 2 * DECODED_SWEPT.load(Ordering::Relaxed).max(1024) {
+        decoded.retain(|_, tile| tile.strong_count() > 0);
+        DECODED_SWEPT.store(decoded.len(), Ordering::Relaxed);
+    }
+    let held: Arc<dyn Any + Send + Sync> = tile.clone();
+    decoded.insert(key, Arc::downgrade(&held));
+    Ok(tile)
+}
+
+type DecodedKey = (TypeId, String, FileVersion);
+
+/// The tiles decoded from files, by their type, file and its version, while any ground holds them.
+static DECODED: LazyLock<Mutex<HashMap<DecodedKey, Weak<dyn Any + Send + Sync>>>> =
+    LazyLock::new(Mutex::default);
+
+/// How many tiles `DECODED` filed when those no ground held were last swept out of it.
+static DECODED_SWEPT: AtomicUsize = AtomicUsize::new(0);
+
+/// Alike where every tile says the same: tiles held from the same source are alike without
+/// being read, so grids that share most of their tiles are told apart by the rest alone.
 impl<T: Value> PartialEq for GroundGrid<T> {
     fn eq(&self, other: &GroundGrid<T>) -> bool {
         if self.size != other.size || self.relief != other.relief {
             return false;
         }
+        if Arc::ptr_eq(&self.stored, &other.stored) && Arc::ptr_eq(&self.edits, &other.edits) {
+            return true;
+        }
         let keys: BTreeSet<TileKey> = self.sources().into_iter().chain(other.sources()).collect();
-        keys.into_iter()
-            .all(|key| match (self.resolve(key), other.resolve(key)) {
-                (Ok(a), Ok(b)) => Arc::ptr_eq(&a, &b) || a.values == b.values,
-                _ => false,
-            })
+        keys.into_iter().all(|key| {
+            self.same_source(other, key)
+                || match (self.resolve(key), other.resolve(key)) {
+                    (Ok(a), Ok(b)) => Arc::ptr_eq(&a, &b) || a.values == b.values,
+                    _ => false,
+                }
+        })
     }
 }
 

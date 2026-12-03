@@ -10,7 +10,6 @@ use bevy::window::{CursorOptions, PrimaryWindow};
 use bevy_egui::{EguiContext, EguiPostUpdateSet, PrimaryEguiContext};
 use engine::core::gui;
 use engine::core::math::{Pos, Size};
-use engine::core::units::Meters;
 use engine::systems::probe::socket::ProbeSocket;
 use engine::systems::probe::{
     self, DrawnUi, EditorFrameQuestion, EditorPanel, EditorScenery, EditorSnapshot, EditorStage,
@@ -175,7 +174,7 @@ fn snapshot(world: &mut World, ctx: &ui::egui::Context) -> EditorSnapshot {
             yaw: stage.camera.yaw,
             pitch: stage.camera.pitch,
             distance: stage.camera.distance,
-            farthest: Meters(f64::from(stage.farthest)),
+            farthest: stage.farthest,
             marks: stage
                 .marks
                 .into_iter()

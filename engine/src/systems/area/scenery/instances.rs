@@ -810,8 +810,8 @@ fn wanted_lots(streaming: &Streaming, seen: &Seen, ground: Rect<Meters>) -> Vec<
         }
         wanted.push((chunk, Lot::Props(chunk)));
         if !copies.is_empty() && reaches.copies_over(bounds) {
-            let middle = streaming.heights.height_at(bounds.center());
-            let detail = seen.detail(seen.over(bounds, middle, middle)).max(whole);
+            let (low, high) = super::held_heights(&streaming.heights, bounds);
+            let detail = seen.detail(seen.over(bounds, low, high)).max(whole);
             wanted.push((chunk, Lot::Copies(chunk, detail)));
         }
     }
@@ -827,8 +827,8 @@ fn wanted_lots(streaming: &Streaming, seen: &Seen, ground: Rect<Meters>) -> Vec<
         .filter(|tile| shows(tile.bounds(ground)))
         .map(|tile| {
             let bounds = tile.bounds(ground);
-            let middle = streaming.heights.height_at(bounds.center());
-            let detail = seen.detail(seen.over(bounds, middle, middle).max(reach));
+            let (low, high) = super::held_heights(&streaming.heights, bounds);
+            let detail = seen.detail(seen.over(bounds, low, high).max(reach));
             (distance_to(bounds, at), Lot::Far(tile, detail))
         })
         .collect();
@@ -851,8 +851,8 @@ fn shown(
     share: f64,
 ) -> bool {
     largest.is_none_or(|extent| {
-        let middle = heights.height_at(bounds.center());
-        seen.over(bounds, middle, middle) <= seen.lens().shown_within(extent).0 * share
+        let (low, high) = super::held_heights(heights, bounds);
+        seen.over(bounds, low, high) <= seen.lens().shown_within(extent).0 * share
     })
 }
 

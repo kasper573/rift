@@ -4,11 +4,12 @@
 //! up. A brush edits the level of the ground its size fits: a small one the finest, and each one
 //! twice as wide the level above, so a continent is shaped in as few samples as a hill is.
 
-use std::sync::Arc;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use engine::core::ground::{
-    GroundHeight, Heightfield, Level, PaintMap, TileKey, WaterLevel, WaterMap, WaterSurface,
+    GroundHeight, Heightfield, Level, PaintMap, TileAt, TileKey, WaterLevel, WaterMap, WaterSurface,
 };
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{MeterPos, Meters};
@@ -114,7 +115,8 @@ pub enum PaintMask {
 }
 
 /// A stroke of a terrain brush in progress: the terrain as the stroke has shaped it so far,
-/// numbered anew at every change, and the height a flatten stroke pulls toward.
+/// numbered anew at every change, the height a flatten stroke pulls toward, and the dabs of the
+/// brush still waiting on the ground under them to be read.
 pub struct Stroke {
     pub heights: Arc<Heightfield>,
     pub paint: Arc<PaintMap>,
@@ -126,8 +128,23 @@ pub struct Stroke {
     pub waters: Vec<WaterId>,
     /// Unlike that of any other stroke, and of this one before its last change.
     pub revision: u64,
-    pub anchor: Meters,
+    /// The height under the stroke's first dab, once it is laid.
+    pub anchor: Option<Meters>,
     pub what: StrokeKind,
+    /// The dabs not yet laid, in the order the brush made them.
+    waiting: VecDeque<Dab>,
+    /// The tiles of ground set reading for the dabs, each set once it is read.
+    reading: HashMap<TileAt, Arc<OnceLock<()>>>,
+    ended: bool,
+}
+
+/// The brush as it stood at a moment of a stroke: where, for how long, and the level a level
+/// stroke pulls toward then.
+struct Dab {
+    brush: Brush,
+    at: Pos<Meters>,
+    seconds: f32,
+    level: Meters,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,9 +155,9 @@ pub enum StrokeKind {
 }
 
 impl Stroke {
-    /// A stroke starting on `area`'s ground at `at`; none when the area already names every
-    /// terrain or water it can and `what` lays yet another.
-    pub fn begin(area: &AreaDef, at: Pos<Meters>, what: StrokeKind) -> Option<Stroke> {
+    /// A stroke starting on `area`'s ground; none when the area already names every terrain or
+    /// water it can and `what` lays yet another.
+    pub fn begin(area: &AreaDef, what: StrokeKind) -> Option<Stroke> {
         let mut terrains = area.terrains.clone();
         let mut waters = area.waters.clone();
         match what {
@@ -153,7 +170,7 @@ impl Stroke {
             StrokeKind::Sculpt(_) => {}
         }
         Some(Stroke {
-            anchor: area.heights.height_at(at),
+            anchor: None,
             heights: Arc::new(area.heights.clone()),
             paint: Arc::new(area.paint.clone()),
             water: Arc::new(area.water.clone()),
@@ -162,17 +179,63 @@ impl Stroke {
             waters,
             revision: next_revision(),
             what,
+            waiting: VecDeque::new(),
+            reading: HashMap::new(),
+            ended: false,
         })
     }
 
-    /// Applies the brush at `at` for `seconds` of stroke.
-    pub fn apply(&mut self, brush: &Brush, at: Pos<Meters>, seconds: f32, level: Meters) {
-        self.read_under(brush, at);
+    /// Adds the brush at `at` for `seconds` of stroke, laid once the ground under it is read,
+    /// after every dab before it.
+    pub fn dab(&mut self, brush: &Brush, at: Pos<Meters>, seconds: f32, level: Meters) {
+        self.waiting.push_back(Dab {
+            brush: *brush,
+            at,
+            seconds,
+            level,
+        });
+        self.lay();
+    }
+
+    /// Lays the dabs waiting, in order, as far as the ground under them is read, setting the
+    /// rest of what the next one needs reading off the frame; whether none is left waiting.
+    pub fn lay(&mut self) -> bool {
+        while let Some(dab) = self.waiting.front() {
+            let (brush, at, seconds, level) = (dab.brush, dab.at, dab.seconds, dab.level);
+            if !self.read_under(&brush, at) {
+                return false;
+            }
+            self.waiting.pop_front();
+            self.apply(&brush, at, seconds, level);
+        }
+        true
+    }
+
+    /// Ends the stroke, so no dab comes after those it has.
+    pub fn end(&mut self) {
+        self.ended = true;
+    }
+
+    /// Whether the stroke has ended: no dab comes after those it has.
+    pub fn ended(&self) -> bool {
+        self.ended
+    }
+
+    /// Whether the stroke has ended and every dab of it is laid, so it is whole.
+    pub fn is_whole(&mut self) -> bool {
+        self.ended && self.lay()
+    }
+
+    /// Applies the brush at `at` for `seconds` of stroke, over ground read already.
+    fn apply(&mut self, brush: &Brush, at: Pos<Meters>, seconds: f32, level: Meters) {
+        let anchor = *self
+            .anchor
+            .get_or_insert_with(|| self.heights.height_at(at));
         match self.what {
             StrokeKind::Sculpt(mode) => {
                 let anchor = match mode {
                     SculptMode::Level => level,
-                    _ => self.anchor,
+                    _ => anchor,
                 };
                 sculpt(
                     Arc::make_mut(&mut self.heights),
@@ -222,26 +285,56 @@ impl Stroke {
         self.revision = next_revision();
     }
 
-    /// Reads the ground under the brush at `at` from its files, wherever it hasn't been: until
-    /// then a tile is known by the levels above it alone, and a stroke would shape what isn't
-    /// there.
-    fn read_under(&self, brush: &Brush, at: Pos<Meters>) {
+    /// Whether the ground under the brush at `at` is read from its files, each tile not yet read
+    /// set reading off the frame: until then a tile is known by the levels above it alone, and a
+    /// stroke would shape what isn't there.
+    fn read_under(&mut self, brush: &Brush, at: Pos<Meters>) -> bool {
         let reach = brush.radius.0;
         let under = Rect::new(
             Pos::new(at.x - reach, at.y - reach),
             Size::new(reach * 2.0, reach * 2.0),
         );
+        let mut read = true;
         for tile in self.heights.size().tiles_within(under) {
-            let read = [
-                self.heights.load(tile),
-                self.paint.load(tile),
-                self.water.load(tile),
-                self.water_map.load(tile),
-            ];
-            for problem in read.into_iter().filter_map(Result::err) {
-                bevy::log::warn!("ground tile {} doesn't load: {problem}", tile.key().name());
+            let loaded = self.heights.is_loaded(tile)
+                && self.paint.is_loaded(tile)
+                && self.water.is_loaded(tile)
+                && self.water_map.is_loaded(tile);
+            match self.reading.get(&tile) {
+                // A tile whose file won't read is shaped as the levels above say, as warned.
+                Some(done) if done.get().is_some() => continue,
+                _ if loaded => continue,
+                Some(_) => {}
+                None => {
+                    let done = Arc::new(OnceLock::new());
+                    let (heights, paint, water, water_map, finished) = (
+                        (*self.heights).clone(),
+                        (*self.paint).clone(),
+                        (*self.water).clone(),
+                        (*self.water_map).clone(),
+                        done.clone(),
+                    );
+                    crate::project::background().spawn(move || {
+                        let read = [
+                            heights.load(tile),
+                            paint.load(tile),
+                            water.load(tile),
+                            water_map.load(tile),
+                        ];
+                        for problem in read.into_iter().filter_map(Result::err) {
+                            bevy::log::warn!(
+                                "ground tile {} doesn't load: {problem}",
+                                tile.key().name()
+                            );
+                        }
+                        let _ = finished.set(());
+                    });
+                    self.reading.insert(tile, done);
+                }
             }
+            read = false;
         }
+        read
     }
 }
 

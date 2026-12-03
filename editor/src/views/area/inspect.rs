@@ -25,6 +25,7 @@ use strum::VariantArray;
 use super::brush::{Brush, LARGEST_RADIUS, PaintMask, SMALLEST_RADIUS, SculptMode};
 use super::tools::{flood_said, refusal_said};
 use super::water::WaterMode;
+use engine::core::jobs::Handoff;
 use engine::core::render::world::haze::MAX_HAZE_BOXES;
 use engine::core::script::ScriptModule;
 use engine::core::script::VarValue;
@@ -34,7 +35,7 @@ use engine::systems::area::blueprint;
 use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::object::ObjectDef;
 use engine::systems::area::scene::{self, ModuleNode, SceneNode, scene_file};
-use engine::systems::area::{AreaDef, AreaModule, FogBank, SoundscapeDef};
+use engine::systems::area::{Area, AreaDef, AreaModule, FogBank, SoundscapeDef};
 use engine::systems::spawner::Spawner;
 use engine::systems::water::WaterDef;
 
@@ -947,7 +948,12 @@ fn module_inspector(
         let under_air = area.as_ref().is_some_and(|area| area.lighting.sky.is_air());
         changed |= module_fields(ui, cx, &mut module.module, &path, under_air);
         if let (AreaModule::Fog(bank), Some(area)) = (&module.module, &area) {
-            fog_extras(ui, area, bank);
+            let built = cx.content.as_ref().and_then(|content| {
+                content
+                    .by_path::<AreaDef>(bundle)
+                    .and_then(|id| engine::systems::area::loaded(content, id))
+            });
+            fog_extras(ui, area, built.map(|built| &**built), bank);
         }
         if let AreaModule::Spawner(spawner) = &mut module.module
             && !bounded
@@ -1032,19 +1038,38 @@ fn module_inspector(
     changed
 }
 
-/// What a fog bank's fields leave unsaid: how high its top stands over the ground it lies on,
-/// what lights it, and how many banks the picture draws of those the area lays.
-fn fog_extras(ui: &mut Ui, area: &AreaDef, bank: &FogBank) {
-    let floor = bank.clone().laid().floor(&area.heights, &area.water);
-    form::hint(
-        ui,
-        &format!(
-            "Its top stands at {} m, over the lowest ground or water in it at {} m: whatever is \
-             higher rises out of it.",
-            forms::metres(floor.0 + bank.depth.0),
-            forms::metres(floor.0),
+/// What a fog bank's fields leave unsaid: how high its top stands over the ground it lies on in
+/// the area as `built`, what lights it, and how many banks the picture draws of those the area
+/// lays.
+fn fog_extras(ui: &mut Ui, area: &AreaDef, built: Option<&Area>, bank: &FogBank) {
+    let laid = built.and_then(|built| {
+        built
+            .fogs
+            .iter()
+            .find(|laid| laid.bank == *bank)
+            .map(|laid| (laid, built))
+    });
+    let floor = laid.map(|(laid, built)| laid.floor(&built.heights, &built.water, Handoff::AsDone));
+    match floor.flatten() {
+        Some(floor) => form::hint(
+            ui,
+            &format!(
+                "Its top stands at {} m, over the lowest ground or water in it at {} m: whatever \
+                 is higher rises out of it.",
+                forms::metres(floor.0 + bank.depth.0),
+                forms::metres(floor.0),
+            ),
         ),
-    );
+        None => {
+            form::hint(
+                ui,
+                "How high its top stands is worked out from the lowest ground or water in it.",
+            );
+            if floor.is_some() {
+                ui.ctx().request_repaint();
+            }
+        }
+    }
     if area.lighting.sky.is_air() {
         form::hint(
             ui,

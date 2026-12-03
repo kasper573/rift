@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use engine::core::content::ContentFile;
+use engine::core::math::Pos;
 use engine::core::script::ScriptDef;
 use engine::core::units::{Degrees, HourOfDay, Meters};
 use engine::systems::actor::Action;
@@ -66,9 +67,11 @@ pub enum SceneStep {
     /// Shows every area at this hour of the game's day, each time-driven thing as a player
     /// finds it then.
     Hour(HourOfDay),
-    /// Looks at the middle of the open area or blueprint from `distance` off, turned to `yaw` and
-    /// tilted to `pitch` where given.
+    /// Looks at `at` on the open area or blueprint, its middle where none is given, from
+    /// `distance` off, turned to `yaw` and tilted to `pitch` where given.
     Camera {
+        #[serde(default)]
+        at: Option<Pos<Meters>>,
         distance: Meters,
         #[serde(default)]
         yaw: Option<Degrees>,
@@ -397,6 +400,7 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
         }
         SceneStep::Hour(hour) => editor.views.area.day.show_at(*hour),
         SceneStep::Camera {
+            at,
             distance,
             yaw,
             pitch,
@@ -407,6 +411,7 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
                     .area
                     .ensure_view(&bundle)
                     .look_from(area_view::CameraLook {
+                        at: *at,
                         distance: *distance,
                         yaw: *yaw,
                         pitch: *pitch,

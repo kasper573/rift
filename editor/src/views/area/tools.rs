@@ -1,6 +1,7 @@
 //! The viewport's tools and the hand on the camera: which tool is taken, how the pointer and the
 //! keys drive it, and what each draws over the picture while it works.
 
+use engine::core::jobs::Handoff;
 use engine::core::math::{Offset, Rect};
 use engine::core::units::{MeterSize, Meters};
 use std::time::{Duration, Instant};
@@ -283,7 +284,7 @@ fn level_by_wheel(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &Area
 /// pointer and laid at a click, or a stroke of the brush over water.
 fn water_input(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame) {
     let response = frame.response;
-    let Some(nodes::SceneBundle::Area(area)) = nodes::bundle_of(editor, &frame.bundle) else {
+    let nodes::SceneBundle::Area(area) = frame.doc.bundle().clone() else {
         if response.clicked() || response.drag_started() {
             editor.toast("A blueprint has no ground to lay water on; lay it in an area");
         }
@@ -343,7 +344,7 @@ fn flood_input(
         return;
     };
     let tool = &mut view.water;
-    if !tool.laying {
+    if !tool.laying && !frame.behind {
         let at = frame
             .pointer_ground
             .or(tool.flood.as_ref().map(|flood| flood.from));
@@ -398,7 +399,7 @@ fn brush_input(
     tool: AreaTool,
 ) {
     let response = frame.response;
-    let Some(nodes::SceneBundle::Area(area)) = nodes::bundle_of(editor, &frame.bundle) else {
+    let nodes::SceneBundle::Area(area) = frame.doc.bundle().clone() else {
         if response.clicked() || response.drag_started() {
             editor.toast("A blueprint has no terrain to shape; sculpt and paint in an area");
         }
@@ -408,6 +409,7 @@ fn brush_input(
     let seconds = ui.input(|i| i.stable_dt).min(0.1);
     let view = editor.views.area.view_mut(view_key);
     if (response.drag_started_by(egui::PointerButton::Primary) || response.clicked())
+        && !frame.behind
         && let Some(ground) = frame.drag_ground()
     {
         let what = match tool {
@@ -442,22 +444,33 @@ fn brush_input(
             }
             _ => StrokeKind::Sculpt(sculpt_mode(view.sculpt, modifiers)),
         };
-        let Some(mut stroke) = Stroke::begin(&area, ground, what) else {
+        let Some(mut stroke) = Stroke::begin(&area, what) else {
             editor.toast(format!(
                 "{} already names every terrain or water it can; pick one it has",
                 frame.bundle
             ));
             return;
         };
-        stroke.apply(&view.brush, ground, seconds.max(1.0 / 60.0), view.level);
+        stroke.dab(&view.brush, ground, seconds.max(1.0 / 60.0), view.level);
         view.stroke = Some(stroke);
     } else if response.dragged_by(egui::PointerButton::Primary)
         && let Some(ground) = frame.drag_ground()
         && let Some(stroke) = &mut view.stroke
+        && !stroke.ended()
     {
-        stroke.apply(&view.brush, ground, seconds, view.level);
+        stroke.dab(&view.brush, ground, seconds, view.level);
     }
     if (response.drag_stopped_by(egui::PointerButton::Primary) || response.clicked())
+        && let Some(stroke) = &mut view.stroke
+    {
+        stroke.end();
+    }
+    let Some(stroke) = &mut view.stroke else {
+        return;
+    };
+    if !stroke.lay() {
+        ui.ctx().request_repaint();
+    } else if stroke.is_whole()
         && let Some(stroke) = view.stroke.take()
     {
         super::brush::commit(editor, &frame.bundle, stroke);
@@ -679,20 +692,30 @@ fn fog_overlay(editor: &Editor, painter: &egui::Painter, frame: &AreaFrame) {
     let canvas = &frame.canvas;
     let ink = super::overlays::module_color(AreaModuleKind::Fog);
     let area = frame.area();
-    let top = bank.clone().laid().floor(&area.heights, &area.water) + bank.depth;
-    let corners = engine::core::geometry::corners(bank.rect)
-        .map(|corner| canvas.point(canvas.world_point(corner, top)));
-    painter.add(egui::Shape::dashed_line(
-        &[corners.as_slice(), &corners[..1]].concat(),
-        EStroke::new(1.0, ink),
-        6.0,
-        4.0,
-    ));
-    frame.labels.chip(
-        corners[0],
-        format!("top {} m", crate::forms::metres(top.0)),
-        ink,
-    );
+    let floor = area
+        .fogs
+        .iter()
+        .find(|laid| laid.bank == *bank)
+        .and_then(|laid| laid.floor(&area.heights, &area.water, Handoff::AsDone));
+    match floor {
+        Some(floor) => {
+            let top = floor + bank.depth;
+            let corners = engine::core::geometry::corners(bank.rect)
+                .map(|corner| canvas.point(canvas.world_point(corner, top)));
+            painter.add(egui::Shape::dashed_line(
+                &[corners.as_slice(), &corners[..1]].concat(),
+                EStroke::new(1.0, ink),
+                6.0,
+                4.0,
+            ));
+            frame.labels.chip(
+                corners[0],
+                format!("top {} m", crate::forms::metres(top.0)),
+                ink,
+            );
+        }
+        None => painter.ctx().request_repaint(),
+    }
     if let Some(pointer) = frame.pointer_ground {
         painter.add(egui::Shape::closed_line(
             canvas.circle(pointer, bank.sight.0),

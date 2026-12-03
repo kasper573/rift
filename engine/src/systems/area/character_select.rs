@@ -2,6 +2,8 @@
 //! and never a world. An account's characters wait at its places, and one camera looks on from
 //! its overlook.
 
+use std::sync::Arc;
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -41,7 +43,7 @@ impl Fixture for AreaFixture {
             target_height: Meters(1.0),
             fov: Degrees(40.0),
         };
-        area.scene.extend(
+        Arc::make_mut(&mut area.scene).extend(
             [
                 AreaModule::CharacterPlace(place),
                 AreaModule::Overlook(overlook),

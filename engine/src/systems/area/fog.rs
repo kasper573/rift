@@ -1,14 +1,16 @@
 //! Fog as it lies in an area: banks of thicker air placed over the ground, each fogging what is
 //! seen through it by how much of it the eye looks through, and lit by the sky over it.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, Task};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::{ContentProblem, Loading, RowCheck, serial};
 use crate::core::ground::{Heightfield, WaterSurface};
+use crate::core::jobs::Handoff;
 use crate::core::math::{Pos, Rect, Rgb};
 use crate::core::render::RenderOrigin;
 use crate::core::render::world::SIGHT_LENGTHS;
@@ -65,12 +67,26 @@ impl FogShafts {
 }
 
 /// A bank as it lies in an area: over ground and water that lie nowhere lower than its floor
-/// within it, worked out the first time it is asked for, so a game loads without reading the
-/// ground under every bank.
-#[derive(Clone, Debug, PartialEq)]
+/// within it, worked out off the main thread the first time it is asked for, so neither a game
+/// loading nor a frame waits on reading the ground under every bank.
+#[derive(Clone, Debug)]
 pub struct LaidFog {
     pub bank: FogBank,
-    floor: OnceLock<Meters>,
+    floor: Arc<Mutex<Floor>>,
+}
+
+impl PartialEq for LaidFog {
+    fn eq(&self, other: &LaidFog) -> bool {
+        self.bank == other.bank
+    }
+}
+
+#[derive(Debug, Default)]
+enum Floor {
+    #[default]
+    Unasked,
+    Working(Task<Meters>),
+    Found(Meters),
 }
 
 impl FogBank {
@@ -96,7 +112,7 @@ impl FogBank {
     pub fn laid(self) -> LaidFog {
         LaidFog {
             bank: self,
-            floor: OnceLock::new(),
+            floor: Arc::default(),
         }
     }
 
@@ -114,6 +130,26 @@ impl FogBank {
         let (low, high) = (self.rect.min(), self.rect.max());
         let nearest = Pos::new(at.x.clamp(low.x, high.x), at.y.clamp(low.y, high.y));
         Meters(at.distance_to(nearest))
+    }
+
+    /// The lowest that `ground` and `water` lie within the bank, as near as a walk across it at
+    /// every `FLOOR_STEPS`th of its sides finds, read no finer than the walk's step.
+    pub fn floor(&self, ground: &Heightfield, water: &WaterSurface) -> Meters {
+        let low = self.rect.min();
+        let size = self.rect.size;
+        let step = Meters(size.width.min(size.height) / f64::from(FLOOR_STEPS));
+        let floor = (0..=FLOOR_STEPS)
+            .flat_map(|row| (0..=FLOOR_STEPS).map(move |column| (column, row)))
+            .map(|(column, row)| {
+                let at = Pos::new(
+                    low.x + size.width * f64::from(column) / f64::from(FLOOR_STEPS),
+                    low.y + size.height * f64::from(row) / f64::from(FLOOR_STEPS),
+                );
+                let height = ground.height_at_spacing(at, step).0;
+                height.max(water.height_at_spacing(at, step).0)
+            })
+            .fold(f64::INFINITY, f64::min);
+        Meters(floor)
     }
 
     pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
@@ -157,26 +193,39 @@ impl FogBank {
 }
 
 impl LaidFog {
-    /// The lowest that `ground` and `water` lie within the bank, as near as a walk across it at
-    /// every `FLOOR_STEPS`th of its sides finds, read no finer than the walk's step.
-    pub fn floor(&self, ground: &Heightfield, water: &WaterSurface) -> Meters {
-        *self.floor.get_or_init(|| {
-            let low = self.bank.rect.min();
-            let size = self.bank.rect.size;
-            let step = Meters(size.width.min(size.height) / f64::from(FLOOR_STEPS));
-            let floor = (0..=FLOOR_STEPS)
-                .flat_map(|row| (0..=FLOOR_STEPS).map(move |column| (column, row)))
-                .map(|(column, row)| {
-                    let at = Pos::new(
-                        low.x + size.width * f64::from(column) / f64::from(FLOOR_STEPS),
-                        low.y + size.height * f64::from(row) / f64::from(FLOOR_STEPS),
-                    );
-                    let height = ground.height_at_spacing(at, step).0;
-                    height.max(water.height_at_spacing(at, step).0)
-                })
-                .fold(f64::INFINITY, f64::min);
-            Meters(floor)
-        })
+    /// The bank's floor once it is worked out over `ground` and `water`, as [`FogBank::floor`]
+    /// finds it; none until then, while the working out, begun at the first ask, goes on off the
+    /// main thread and is taken back as `handoff` says.
+    pub fn floor(
+        &self,
+        ground: &Heightfield,
+        water: &WaterSurface,
+        handoff: Handoff,
+    ) -> Option<Meters> {
+        let mut floor = self.floor.lock().unwrap_or_else(PoisonError::into_inner);
+        match std::mem::take(&mut *floor) {
+            Floor::Found(found) => {
+                *floor = Floor::Found(found);
+                Some(found)
+            }
+            Floor::Working(task) => match handoff.take(task) {
+                Ok(found) => {
+                    *floor = Floor::Found(found);
+                    Some(found)
+                }
+                Err(task) => {
+                    *floor = Floor::Working(task);
+                    None
+                }
+            },
+            Floor::Unasked => {
+                let (bank, ground, water) = (self.bank.clone(), ground.clone(), water.clone());
+                *floor = Floor::Working(
+                    AsyncComputeTaskPool::get().spawn(async move { bank.floor(&ground, &water) }),
+                );
+                None
+            }
+        }
     }
 
     /// The bank as it fogs what is seen through it in air as moist as `humidity` while it

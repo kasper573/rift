@@ -59,19 +59,26 @@ pub(super) fn status_bar(
         ));
         if frame.in_map(ground) {
             let area = frame.area();
-            let mut what = match area.walkable_if_held(ground) {
+            let held = area.walkable_if_held(ground);
+            let mut what = match held {
                 Some(true) => "walkable".to_owned(),
                 Some(false) => "blocked".to_owned(),
                 None => "ground loading".to_owned(),
             };
-            let index = usize::from(area.paint.at(ground)).min(area.terrains.len() - 1);
-            let terrain = area.terrains[index].get(&frame.content);
-            what.push_str(&format!(" · {}", terrain.name));
-            let height = area.heights.height_at(ground).0;
-            if height.abs() >= 0.05 {
-                what.push_str(&format!(" · {height:+.1} m"));
+            if let Some(index) = area.paint.in_memory_at(ground) {
+                let index = usize::from(index).min(area.terrains.len() - 1);
+                let terrain = area.terrains[index].get(&frame.content);
+                what.push_str(&format!(" · {}", terrain.name));
             }
-            if let Some(surface) = area.footstep_at(ground) {
+            if let Some(height) = area.heights.in_memory_at(ground) {
+                let height = height.meters().0;
+                if height.abs() >= 0.05 {
+                    what.push_str(&format!(" · {height:+.1} m"));
+                }
+            }
+            if held.is_some()
+                && let Some(surface) = area.footstep_at(ground)
+            {
                 what.push_str(&format!(" · {}", file_title(surface.path(&frame.content))));
             }
             left.push(what);

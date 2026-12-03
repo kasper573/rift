@@ -200,11 +200,11 @@ fn stage_camera(driver: &mut EditorDriver) -> Result<(), Failure> {
     turn(driver, middle, -ORBIT_DRAG)?;
     let far = driver.stage_at_rest()?.distance;
     hands::move_pointer(driver, middle)?;
-    let near = driver.leap(-FLICK)?.distance;
+    let near = all_the_way(driver, -FLICK)?.distance;
     if near.0 >= far.0 {
         return Err(harness("the wheel flicked the camera no nearer"));
     }
-    let stage = driver.leap(FLICK)?;
+    let stage = all_the_way(driver, FLICK)?;
     if stage.distance.0 < stage.farthest.0 {
         return Err(harness(&format!(
             "the wheel flicked the camera out only to {:.0} m of the {:.0} m it draws back to",
@@ -241,7 +241,7 @@ fn close_in(driver: &mut EditorDriver) -> Result<EditorStage, Failure> {
     let middle = driver.stage_at_rest()?.viewport.center();
     hands::move_pointer(driver, middle)?;
     let before = driver.stage_at_rest()?;
-    driver.leap(-FLICK)?;
+    all_the_way(driver, -FLICK)?;
     draw_back_by(driver, LOW_LINES)?;
     Ok(before)
 }
@@ -250,11 +250,17 @@ fn close_in(driver: &mut EditorDriver) -> Result<EditorStage, Failure> {
 fn draw_out(driver: &mut EditorDriver) -> Result<(), Failure> {
     let middle = driver.stage_at_rest()?.viewport.center();
     hands::move_pointer(driver, middle)?;
-    let mut last = driver.leap(FLICK)?;
+    all_the_way(driver, FLICK).map(drop)
+}
+
+/// The stage wheeled `lines` at a time, out when positive, until the camera draws back no farther
+/// or comes no nearer: as far as it draws back, or as near as it comes, however wide the area.
+fn all_the_way(driver: &mut EditorDriver, lines: i32) -> Result<EditorStage, Failure> {
+    let mut last = driver.leap(lines)?;
     loop {
-        let next = driver.leap(FLICK)?;
-        if next.distance.0 <= last.distance.0 {
-            return Ok(());
+        let next = driver.leap(lines)?;
+        if next.distance == last.distance {
+            return Ok(next);
         }
         last = next;
     }
@@ -266,22 +272,20 @@ fn jump_about(driver: &mut EditorDriver) -> Result<(), Failure> {
     let middle = driver.stage_at_rest()?.viewport.center();
     for drag in JUMPS {
         hands::move_pointer(driver, middle)?;
-        driver.leap(FLICK)?;
+        all_the_way(driver, FLICK)?;
         pan(driver, middle, drag)?;
         hands::move_pointer(driver, middle)?;
-        driver.leap(-FLICK)?;
+        all_the_way(driver, -FLICK)?;
     }
     hands::move_pointer(driver, middle)?;
-    driver.leap(FLICK)?;
-    Ok(())
+    all_the_way(driver, FLICK).map(drop)
 }
 
 /// The stage drawn back as far as the camera draws back.
 fn draw_back(driver: &mut EditorDriver) -> Result<(), Failure> {
     let middle = driver.stage_at_rest()?.viewport.center();
     hands::move_pointer(driver, middle)?;
-    hands::wheel(driver, FLICK)?;
-    let stage = driver.stage_at_rest()?;
+    let stage = all_the_way(driver, FLICK)?;
     if stage.distance.0 < stage.farthest.0 {
         return Err(harness(&format!(
             "the wheel drew the camera back only to {:.0} m of the {:.0} m it draws back to",
@@ -493,9 +497,8 @@ fn browse_scene(driver: &mut EditorDriver) -> Result<(), Failure> {
     let tree = trees
         .trees
         .iter()
-        .filter(|tree| tree.rows.iter().any(|row| !row.folder))
-        .max_by_key(|tree| tree.rows.len())
-        .ok_or_else(|| harness("the editor shows no tree with rows"))?
+        .find(|tree| tree.name == SCENE_TREE && !tree.rows.is_empty())
+        .ok_or_else(|| harness("the editor shows no scene tree with rows"))?
         .clone();
     hands::move_pointer(driver, tree.rect.center())?;
     for lines in [-TREE_SCROLL, TREE_SCROLL] {
@@ -764,9 +767,10 @@ const CTRL_SHIFT: KeyModifiers = KeyModifiers {
 /// Pixels of drag that turn the stage, and pan it.
 const ORBIT_DRAG: f32 = 320.0;
 const PAN_DRAG: Offset<WindowPx> = Offset::new(220.0, 120.0);
-/// Lines of the wheel, out when positive, in one quick flick: as many as take the camera from as
-/// far as it draws back to as near as it comes, and back.
+/// Lines of the wheel, out when positive, in one quick flick.
 const FLICK: i32 = 40;
+/// The tree the editor shows an area's scene in, by the name the probe reports it by.
+const SCENE_TREE: &str = "scene";
 const QUICK_TURN: f32 = 480.0;
 const QUICK_STEPS: u32 = 16;
 const STROKE: f32 = 160.0;

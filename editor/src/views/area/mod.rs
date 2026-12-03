@@ -41,7 +41,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rayon::prelude::*;
 use std::ops::Deref;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 use ui::controls;
@@ -284,10 +284,11 @@ pub struct AreaViewState {
     looks_from: Option<CameraLook>,
 }
 
-/// How a camera looks at the middle of what it shows: from `distance` off, turned to `yaw` and
-/// tilted to `pitch` where given, else as it frames the whole.
+/// How a camera looks at `at` on what it shows, its middle where none is given: from `distance`
+/// off, turned to `yaw` and tilted to `pitch` where given, else as it frames the whole.
 #[derive(Clone, Copy, Debug)]
 pub struct CameraLook {
+    pub at: Option<Pos<Meters>>,
     pub distance: Meters,
     pub yaw: Option<Degrees>,
     pub pitch: Option<Degrees>,
@@ -635,12 +636,18 @@ fn fit_once(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot) {
     }
     let framing = OrbitCamera::framing(snapshot.size().bounds());
     view.camera = match view.looks_from.take() {
-        Some(look) => OrbitCamera {
-            distance: look.distance,
-            yaw: look.yaw.map_or(framing.yaw, Degrees::radians),
-            pitch: look.pitch.map_or(framing.pitch, Degrees::radians),
-            ..framing
-        },
+        Some(look) => {
+            let mut camera = OrbitCamera {
+                distance: look.distance,
+                yaw: look.yaw.map_or(framing.yaw, Degrees::radians),
+                pitch: look.pitch.map_or(framing.pitch, Degrees::radians),
+                ..framing
+            };
+            if let Some(at) = look.at {
+                camera.look_at(at);
+            }
+            camera
+        }
         None => remembered.unwrap_or(framing),
     };
     view.fitted = true;
@@ -882,8 +889,8 @@ fn shown_stage(frame: &AreaFrame, rect: ERect) -> shown::ShownStage {
         );
         let shown: Vec<(NodeId, egui::Pos2)> = frame
             .placed()
-            .grid
-            .within(around)
+            .into_iter()
+            .flat_map(|placed| placed.grid.within(around))
             .filter(|(_, _, target)| target.selectable && target.shown)
             .filter_map(|(id, bounds, target)| {
                 let (at, _) = frame.canvas.glance_from(target.middle, *bounds)?;
@@ -911,7 +918,7 @@ fn shown_stage(frame: &AreaFrame, rect: ERect) -> shown::ShownStage {
         rect,
         view_proj: frame.canvas.view().view_proj(),
         camera: frame.canvas.camera,
-        farthest: OrbitCamera::framing_distance(frame.canvas.area().size.bounds()).0 as f32,
+        farthest: OrbitCamera::framing_distance(frame.canvas.area().size.bounds()),
         marks,
         picked: frame
             .response
@@ -1402,10 +1409,14 @@ fn locked_tip(editor: &Editor, view_key: &str, frame: &AreaFrame) {
 
 /// What a view shows of its bundle: the scene as the editor holds it, the picture it makes with
 /// what is hidden left out, and the placements being edited in place.
+#[derive(Clone)]
 pub struct AreaSnapshot {
     pub content: Content,
     pub bundle: String,
     parts: SnapshotParts,
+    /// Whether the bundle's files changed since and are being read again: an edit begun on it
+    /// waits until they are read.
+    pub behind: bool,
 }
 
 impl Deref for AreaSnapshot {
@@ -1436,6 +1447,8 @@ pub struct SnapshotParts {
     pub doc: Arc<SceneDoc>,
     pub reader: Arc<FolderReader>,
     pub flags: Arc<SceneFlags>,
+    /// The row asked to show alone, when one is.
+    shown_only: Option<String>,
     pub in_place: Arc<[placement::AreaPlacement]>,
     pub placement_bounds: Arc<HashMap<String, Rect<Meters>>>,
     mapped: Arc<Mapped>,
@@ -1447,6 +1460,8 @@ struct Mapped {
     content: Content,
     footings: Derived<Option<Footing>>,
     placed: OnceLock<Placed>,
+    /// Whether `placed` is being worked out off the frame.
+    placing: AtomicBool,
     /// The places among the picture's modules of its residents and objects, which may follow
     /// the sky.
     sky_followers: OnceLock<Vec<usize>>,
@@ -1513,15 +1528,27 @@ impl AreaSnapshot {
         if view.cache.is_none() && !nodes::read_yet(project, &bundle) {
             return None;
         }
-        let current = view.cache.as_ref().filter(|cache| {
-            cache.generation == generation
-                && cache.show_only == view.show_only
-                && cache.in_place == view.in_place
-        });
+        let alike = view
+            .cache
+            .as_ref()
+            .filter(|cache| cache.show_only == view.show_only && cache.in_place == view.in_place);
+        let current = alike.filter(|cache| cache.generation == generation);
+        let mut behind = false;
         let parts = match current.filter(|cache| cache.revision == revision) {
             Some(cache) => cache.snapshot.clone(),
+            // The bundle's files changed and it is read again off the frame; until it is, the
+            // view goes on showing it as it was.
+            None if !nodes::read_yet(project, &bundle)
+                && let Some(cache) = &view.cache =>
+            {
+                behind = true;
+                cache.snapshot.clone()
+            }
             None => {
-                let drawn = current.map(|cache| cache.snapshot.clone());
+                let drawn = alike.map(|cache| Drawn {
+                    parts: cache.snapshot.clone(),
+                    same_content: cache.generation == generation,
+                });
                 let show_only = view.show_only.clone();
                 let path = view.in_place.clone();
                 let made = SnapshotParts::read(
@@ -1541,20 +1568,21 @@ impl AreaSnapshot {
                 if parts.in_place.len() != path.len() {
                     view.in_place.truncate(parts.in_place.len());
                 }
-                view.cache = Some(SnapshotCache {
+                let drawn = view.cache.replace(SnapshotCache {
                     generation,
                     revision,
                     show_only,
                     in_place: view.in_place.clone(),
                     snapshot: parts.clone(),
                 });
+                crate::project::drop_in_background(drawn);
                 parts
             }
         };
         let view = editor.views.area.view_mut(view_key);
         let camera = view.camera;
         view.ground.follow(&parts.picture.area, &camera);
-        Some(Self::from_parts(content, bundle, parts))
+        Some(Self::from_parts(content, bundle, parts, behind))
     }
 
     /// The snapshot of `bundle`, through its view when one is open.
@@ -1565,14 +1593,15 @@ impl AreaSnapshot {
         }
         let content = editor.project.as_ref()?.content.clone()?;
         let parts = SnapshotParts::read(editor, &content, bundle, &[], None, None)?;
-        Some(Self::from_parts(content, bundle.to_owned(), parts))
+        Some(Self::from_parts(content, bundle.to_owned(), parts, false))
     }
 
-    fn from_parts(content: Content, bundle: String, parts: SnapshotParts) -> Self {
+    fn from_parts(content: Content, bundle: String, parts: SnapshotParts, behind: bool) -> Self {
         Self {
             content,
             bundle,
             parts,
+            behind,
         }
     }
 
@@ -1709,7 +1738,7 @@ impl AreaSnapshot {
 
     /// Every module of the bundle that takes room on the map within `reach`, in no order.
     pub(crate) fn placed_within(&self, reach: Rect<Meters>) -> impl Iterator<Item = DocModule<'_>> {
-        self.placed()
+        self.placed_now()
             .grid
             .within(reach)
             .filter_map(|(id, _, _)| self.doc.doc_module(*id))
@@ -1722,8 +1751,8 @@ impl AreaSnapshot {
         reach: Rect<Meters>,
     ) -> impl Iterator<Item = DocModule<'_>> {
         self.placed()
-            .drawn_unasked
-            .within(reach)
+            .into_iter()
+            .flat_map(move |placed| placed.drawn_unasked.within(reach))
             .filter_map(|(id, _, _)| self.doc.doc_module(*id))
     }
 
@@ -1738,7 +1767,7 @@ impl AreaSnapshot {
         if !self.in_place.is_empty() {
             return None;
         }
-        self.smallest_at(ground, false)
+        self.smallest_at(self.placed_now(), ground, false)
     }
 
     /// The module the pointer at `screen` picks: the one standing the prop the picture shows there,
@@ -1760,15 +1789,15 @@ impl AreaSnapshot {
         if let Some(origin) = shown {
             return Some(origin.to_owned());
         }
-        let standing = self.entered(canvas.origin().ray(canvas.ray(screen)));
-        standing.or_else(|| self.hit(ground?))
+        let placed = self.placed()?;
+        let standing = self.entered(placed, canvas.origin().ray(canvas.ray(screen)));
+        standing.or_else(|| self.smallest_at(placed, ground?, false))
     }
 
     /// The nearest module the map shows and lets the pointer at whose standing body `ray` enters:
     /// looked for along where the ray passes over the ground between the highest any body stands
     /// and the lowest ground, a step at a time, nearest first.
-    fn entered(&self, ray: WorldRay) -> Option<String> {
-        let placed = self.placed();
+    fn entered(&self, placed: &Placed, ray: WorldRay) -> Option<String> {
         let bounds = self.size().bounds();
         let (from, to) = slab_span(
             ray,
@@ -1809,8 +1838,8 @@ impl AreaSnapshot {
     }
 
     /// The smallest module the map shows under `ground`, among the locked ones or the others.
-    fn smallest_at(&self, ground: Pos<Meters>, locked: bool) -> Option<String> {
-        self.placed()
+    fn smallest_at(&self, placed: &Placed, ground: Pos<Meters>, locked: bool) -> Option<String> {
+        placed
             .grid
             .at(ground)
             .filter(|(_, _, target)| target.selectable && target.shown && target.locked == locked)
@@ -1880,12 +1909,29 @@ impl AreaSnapshot {
             .collect()
     }
 
-    /// The locked module under `ground` a click passes through, for the tip that says what locks it.
+    /// The locked module under `ground` a click passes through, for the tip that says what locks
+    /// it; none until the map is worked out.
     pub(crate) fn locked_hit_at(&self, ground: Pos<Meters>) -> Option<String> {
-        self.smallest_at(ground, true)
+        self.smallest_at(self.placed()?, ground, true)
     }
 
-    fn placed(&self) -> &Placed {
+    /// What the map finds where, once it is worked out: none until then, while it is worked out
+    /// off the frame, so a frame never waits on mapping a scene that just changed.
+    fn placed(&self) -> Option<&Placed> {
+        if let Some(placed) = self.mapped.placed.get() {
+            return Some(placed);
+        }
+        if !self.mapped.placing.swap(true, Ordering::AcqRel) {
+            let parts = self.clone();
+            crate::project::background().spawn(move || {
+                parts.placed_now();
+            });
+        }
+        None
+    }
+
+    /// What the map finds where, worked out now if it isn't yet: for an act that must know.
+    fn placed_now(&self) -> &Placed {
         self.mapped.placed.get_or_init(|| {
             let area = &self.picture.area;
             let modules: Vec<DocModule> = self.doc.modules().collect();
@@ -1968,17 +2014,20 @@ fn slab_span(ray: WorldRay, min: DVec3, max: DVec3) -> Option<(f64, f64)> {
 }
 
 impl SnapshotParts {
-    /// The snapshot of `bundle` as its files read now. Of `drawn`, made from the same content with
-    /// the same rows asked to show alone, it keeps the scene when its file reads alike, the
-    /// picture when the same rows are hidden, and what the map worked out when it keeps both.
+    /// The snapshot of `bundle` as its files read now. Of `drawn`, made with the same rows asked
+    /// to show alone, it keeps the scene when its file reads alike and what the scene's rows show,
+    /// and, made from the same content, the picture when the same rows are hidden and what the
+    /// map worked out when it keeps both.
     fn read(
         editor: &Editor,
         content: &Content,
         bundle: &str,
         in_place: &[String],
         show_only: Option<&str>,
-        drawn: Option<&SnapshotParts>,
+        drawn: Option<&Drawn>,
     ) -> Option<SnapshotParts> {
+        let same_content = drawn.is_some_and(|drawn| drawn.same_content);
+        let drawn = drawn.map(|drawn| &drawn.parts);
         let pictured = match table_of(bundle)? {
             AreaDef::TABLE => Pictured::Area(content.by_path::<AreaDef>(bundle)?),
             BlueprintDef::TABLE => Pictured::Blueprint(content.by_path::<BlueprintDef>(bundle)?),
@@ -1986,9 +2035,10 @@ impl SnapshotParts {
         };
         let def = nodes::bundle_of(editor, bundle)?;
         let reader = editor.reader()?;
-        let doc = match drawn.filter(|drawn| drawn.doc.bundle().same(&def)) {
-            Some(drawn) => drawn.doc.clone(),
-            None => Arc::new(SceneDoc::of(def)),
+        let doc = match drawn {
+            Some(drawn) if drawn.doc.bundle().same(&def) => drawn.doc.clone(),
+            Some(drawn) if drawn.doc.bundle().same_scene(&def) => Arc::new(drawn.doc.reading(def)),
+            _ => Arc::new(SceneDoc::of(def)),
         };
         let in_place: Arc<[placement::AreaPlacement]> =
             placement::resolve_in_place(editor, doc.nodes(), in_place)
@@ -2004,8 +2054,15 @@ impl SnapshotParts {
                 scene: &place.def.scene,
             });
         }
-        let flags = SceneFlags::of(&levels, show_only);
-        let drawn_alike = drawn.filter(|drawn| drawn.flags.hides_alike(&flags));
+        let flags = match drawn.filter(|drawn| {
+            drawn.doc.reads_as(&doc)
+                && drawn.shown_only.as_deref() == show_only
+                && same_places(&drawn.in_place, &in_place)
+        }) {
+            Some(drawn) => drawn.flags.clone(),
+            None => Arc::new(SceneFlags::of(&levels, show_only)),
+        };
+        let drawn_alike = drawn.filter(|drawn| same_content && drawn.flags.hides_alike(&flags));
         let (picture, placement_bounds) = match drawn_alike {
             Some(drawn) => (drawn.picture.clone(), drawn.placement_bounds.clone()),
             None => {
@@ -2028,6 +2085,7 @@ impl SnapshotParts {
                 content: content.clone(),
                 footings: Derived::of(&doc),
                 placed: OnceLock::new(),
+                placing: AtomicBool::new(false),
                 sky_followers: OnceLock::new(),
                 prop_counts: OnceLock::new(),
             }),
@@ -2039,12 +2097,28 @@ impl SnapshotParts {
             picture,
             doc,
             reader,
-            flags: Arc::new(flags),
+            flags,
+            shown_only: show_only.map(str::to_owned),
             in_place,
             placement_bounds,
             mapped,
         })
     }
+}
+
+/// A snapshot drawn before, and whether it was made from the content loaded now.
+struct Drawn {
+    parts: SnapshotParts,
+    same_content: bool,
+}
+
+/// Whether the placements edited in place along `a` and `b` are the same ones, each placing its
+/// blueprint as the same read of it.
+fn same_places(a: &[placement::AreaPlacement], b: &[placement::AreaPlacement]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(a, b)| a.node == b.node && Arc::ptr_eq(&a.def, &b.def))
 }
 
 /// The tree row of the placement edited in place at the end of `chain`.

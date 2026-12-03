@@ -973,8 +973,8 @@ fn draw_ground(world: &mut World, streaming: &mut Streaming, plan: &Arc<Plan>) -
     {
         let nearest_eye = |tile: TileKey| {
             let bounds = tile.rect(size);
-            let ground = streaming.heights.height_at(bounds.center());
-            plan.seen.over(bounds, ground, ground)
+            let (low, high) = held_heights(&streaming.heights, bounds);
+            plan.seen.over(bounds, low, high)
         };
         let mut wanted: Vec<(f64, TileKey)> = plan
             .ground
@@ -1213,6 +1213,18 @@ impl NodeRect {
     }
 }
 
+/// How high the ground of `heights` lies in the middle of `bounds`, as memory holds it, reading
+/// nothing: anywhere in the relief where memory holds nothing of it. Planning what stands runs
+/// every time the view moves, and a tile read there would hold the frame up.
+pub(super) fn held_heights(heights: &Heightfield, bounds: Rect<Meters>) -> (Meters, Meters) {
+    let relief = heights.relief();
+    heights
+        .in_memory_at(bounds.center())
+        .map_or((relief.lowest, relief.highest), |held| {
+            (held.meters(), held.meters())
+        })
+}
+
 /// What a task makes for the scenery, kept once it is made until a frame has room to stand it.
 enum Making<T> {
     Task(Task<T>),
@@ -1375,6 +1387,8 @@ fn parts_of(world: &World, entity: Entity) -> usize {
 /// opened to how strongly they shine, its clouds carried on by its `prevailing` wind, and the ambient light,
 /// the haze and the area's sky put on `camera`; cheap enough to do every frame. Only what comes
 /// out different is written, so what follows the light sees a change only when there is one.
+/// Whether it settled: false while the floor of a fog bank it shows is still being worked out,
+/// so lighting again shows the bank once it is.
 pub fn light(
     world: &mut World,
     area: &Area,
@@ -1383,7 +1397,8 @@ pub fn light(
     daylight: Daylight,
     scenery: Scenery,
     camera: Entity,
-) {
+) -> bool {
+    let mut settled = true;
     // Copied out rather than taken out by `resource_scope`, whose putting back counts as a
     // change to the look and has everything that follows it remade every frame.
     let look = *world.resource::<Look>();
@@ -1407,7 +1422,8 @@ pub fn light(
         sky::centre_air(world, scenery.atmosphere, eye);
     }
     let ground = eye.map_or(Meters(0.0), |eye| {
-        area.heights.height_at(origin.ground_pos(eye))
+        let under = origin.ground_pos(eye);
+        held_heights(&area.heights, Rect::new(under, Size::zero())).0
     });
     let shone = lights_at(area, weather, daylight, look);
     let landed = shone.map(|lights| lights.landed(&air, ground, &look.sky));
@@ -1527,9 +1543,13 @@ pub fn light(
     });
     if let Some(eye) = eye {
         if let Some(air) = scenery.air {
-            let (volume, placed) = air_round(world, area, origin.ground_pos(eye), moist, rains);
-            hold_by(world, air, volume, same_air);
-            hold(world, air, placed);
+            match air_round(world, area, origin.ground_pos(eye), moist, rains) {
+                Some((volume, placed)) => {
+                    hold_by(world, air, volume, same_air);
+                    hold(world, air, placed);
+                }
+                None => settled = false,
+            }
         }
         let mut banks: Vec<(&LaidFog, f32)> = area
             .fogs
@@ -1552,23 +1572,35 @@ pub fn light(
         let sight = sight_of(world, camera, area.heights.relief().lowest);
         // A white face square to the full sun shines at this, which a colour of 1 stands for.
         let white = look.light.sun_lux / PI;
-        let boxes: Vec<HazeBox> = banks
+        let handoff = Handoff::of(world);
+        // Every bank is asked for its floor before any is found missing, so all of them are
+        // worked out at once.
+        let seen: Vec<Option<HazeBox>> = banks
             .into_iter()
             .take(MAX_HAZE_BOXES)
             .map(|(laid, share)| {
-                let floor = laid.floor(&area.heights, &area.water);
-                laid.seen(floor, moist, rains, share, white, &origin)
+                let floor = laid.floor(&area.heights, &area.water, handoff);
+                floor.map(|floor| laid.seen(floor, moist, rains, share, white, &origin))
             })
-            .filter(|lying| sight.is_none_or(|sight| sight.crosses(lying.low, lying.high)))
             .collect();
-        let picture = scenery
-            .picture
-            .and_then(|picture| world.get::<SkyPicture>(picture.camera))
-            .map(|picture| picture.image.clone());
-        let lights = fog_lights(landed, &boxes, eye);
-        hold(world, camera, Haze::new(lights, picture.is_some(), boxes));
-        if let Some(picture) = picture {
-            hold(world, camera, HazeSky(picture));
+        // Until every bank's floor is worked out, the haze held stays, so a bank never blinks
+        // out for the frames its ground takes to read.
+        let seen: Option<Vec<HazeBox>> = seen.into_iter().collect();
+        settled &= seen.is_some();
+        if let Some(boxes) = seen {
+            let boxes: Vec<HazeBox> = boxes
+                .into_iter()
+                .filter(|lying| sight.is_none_or(|sight| sight.crosses(lying.low, lying.high)))
+                .collect();
+            let picture = scenery
+                .picture
+                .and_then(|picture| world.get::<SkyPicture>(picture.camera))
+                .map(|picture| picture.image.clone());
+            let lights = fog_lights(landed, &boxes, eye);
+            hold(world, camera, Haze::new(lights, picture.is_some(), boxes));
+            if let Some(picture) = picture {
+                hold(world, camera, HazeSky(picture));
+            }
         }
     }
     hold_by(world, camera, ambient, same_ambient);
@@ -1579,6 +1611,7 @@ pub fn light(
     if let Some(picture) = scenery.picture {
         sky_picture::follow(world, picture.camera, camera);
     }
+    settled
 }
 
 /// The farthest a camera in `area` sees anything of it: from one corner of its ground to the
@@ -1689,18 +1722,20 @@ fn same_air(a: &FogVolume, b: &FogVolume) -> bool {
 
 /// The low air the sun's shafts show in round the eye standing over `at`: in the bank of fog the
 /// eye stands in, as thick as the bank lies under the sky now, as far round as the fog leaves what
-/// is seen clear, as moist as `moist` while it `rains` round the eye; none outside every bank
-/// lying now.
+/// is seen clear, as moist as `moist` while it `rains` round the eye; no air outside every bank
+/// lying now, and none at all while the floor of the bank is still being worked out.
 fn air_round(
     world: &World,
     area: &Area,
     at: Pos<Meters>,
     moist: f32,
     rains: f32,
-) -> (FogVolume, Transform) {
+) -> Option<(FogVolume, Transform)> {
     let shape = world.resource::<sky::AirShape>();
     let origin = world.resource::<RenderOrigin>();
-    area.fogs
+    let clear = || sky::air(Rect::zero(), Meters(0.0), Meters(0.0), 0.0, shape, origin);
+    let Some((laid, share)) = area
+        .fogs
         .iter()
         .filter(|laid| laid.bank.rect.contains(at))
         .map(|laid| {
@@ -1710,25 +1745,27 @@ fn air_round(
             )
         })
         .find(|(_, share)| *share > 0.0)
-        .and_then(|(laid, share)| {
-            let bank = &laid.bank;
-            let reach = (bank.sight_in(moist, rains).0 / f64::from(SIGHT_LENGTHS)).max(1.0);
-            let round = Rect::new(
-                Pos::new(at.x - reach, at.y - reach),
-                Size::new(reach * 2.0, reach * 2.0),
-            );
-            bank.rect.intersection(&round).map(|within| {
-                sky::air(
-                    within,
-                    laid.floor(&area.heights, &area.water),
-                    bank.depth,
-                    bank.shafts.air(moist) * share,
-                    shape,
-                    origin,
-                )
-            })
-        })
-        .unwrap_or_else(|| sky::air(Rect::zero(), Meters(0.0), Meters(0.0), 0.0, shape, origin))
+    else {
+        return Some(clear());
+    };
+    let bank = &laid.bank;
+    let reach = (bank.sight_in(moist, rains).0 / f64::from(SIGHT_LENGTHS)).max(1.0);
+    let round = Rect::new(
+        Pos::new(at.x - reach, at.y - reach),
+        Size::new(reach * 2.0, reach * 2.0),
+    );
+    let Some(within) = bank.rect.intersection(&round) else {
+        return Some(clear());
+    };
+    let floor = laid.floor(&area.heights, &area.water, Handoff::of(world))?;
+    Some(sky::air(
+        within,
+        floor,
+        bank.depth,
+        bank.shafts.air(moist) * share,
+        shape,
+        origin,
+    ))
 }
 
 /// The sun and the moon as the fog round `eye` throws their light onward: each as it has
