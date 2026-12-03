@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
 use engine::core::content::Content;
-use engine::core::ground::{GroundSize, Heightfield, Level, TILE_PIXELS, TileKey};
+use engine::core::ground::{
+    GroundSize, Heightfield, Level, TILE_PIXELS, TileKey, WaterLevel, WaterSurface,
+};
 use engine::core::units::Meters;
 use engine::systems::area::{self, Area, AreaDef};
 use serde_json::{Value, json};
@@ -73,26 +75,135 @@ fn raising_land_lays_its_sea_ranges_and_grounds_as_weather_would_the_same_every_
 }
 
 /// Raising land over an area that holds ground of its own at a finer level keeps that ground as
-/// it is, and blends the land into it: the land meets the kept ground at its edge without a step,
-/// and stands on its own past the blend.
+/// it is, and blends the land into it: the land meets the kept ground at every edge without a
+/// step, stands on its own past the blend, and lays no lake where it dips toward water the area
+/// keeps, since what runs into that water drains there. Only the samples lying on the ground the
+/// area holds are kept, however the level the land is raised at lines up with its tiles.
 #[test]
 fn raised_land_keeps_the_ground_an_area_holds_finer_and_blends_into_it() {
-    let size = GroundSize {
-        width: KEPT_SIDE,
-        height: KEPT_SIDE,
+    let area = kept_isle(KEPT_LEVEL, 1024, 1, true);
+    let spacing = TileKey::spacing(0).0;
+    let (first, last) = (TILE_PIXELS, 2 * TILE_PIXELS);
+    let height = |column: u32, row: u32| area.heights.value_at(0, column, row).meters().0;
+    let middle = (first + last) / 2;
+    for (column, row) in [(first, first), (last, first), (middle, last)] {
+        assert_eq!(
+            height(column, row),
+            KEPT_HEIGHT,
+            "the ground the area holds stands at sample ({column}, {row})"
+        );
+    }
+    for (column, row) in [(middle, first - 1), (last + 1, middle), (middle, last + 1)] {
+        let beside = height(column, row);
+        assert!(
+            (beside - KEPT_HEIGHT).abs() <= 1.0,
+            "the land meets the kept ground without a step: {beside} m at ({column}, {row}) \
+             beside its {KEPT_HEIGHT} m"
+        );
+    }
+    let shift = KEPT_LEVEL;
+    let (raised_first, raised_last) = (first >> shift, last >> shift);
+    let reach = (2.0 * BLEND / TileKey::spacing(KEPT_LEVEL).0) as u32;
+    let pooled = (raised_first - reach..=raised_last + reach)
+        .flat_map(|row| {
+            (raised_first - reach..=raised_last + reach).map(move |column| (column, row))
+        })
+        .filter(|&(column, row)| {
+            !(raised_first..=raised_last).contains(&column)
+                || !(raised_first..=raised_last).contains(&row)
+        })
+        .filter(|&(column, row)| {
+            let ground = area.heights.value_at(KEPT_LEVEL, column, row).meters().0;
+            area.water
+                .value_at(KEPT_LEVEL, column, row)
+                .height()
+                .is_some_and(|surface| surface.0 > ground)
+        })
+        .count();
+    assert_eq!(
+        pooled, 0,
+        "what runs into the kept water drains there: {pooled} samples round it lie under a lake"
+    );
+    let past_blend = (last + (2.0 * BLEND / spacing) as u32..1024 * 2)
+        .map(|column| (height(column, middle) - KEPT_HEIGHT).abs())
+        .fold(0.0, f64::max);
+    assert!(
+        past_blend >= 2.0,
+        "past the blend the land stands on its own, rising {past_blend} m off the kept ground at \
+         most"
+    );
+
+    let coarse = kept_isle(COARSE_LEVEL, COARSE_SIDE, COARSE_TILE, false);
+    let on_tile = |sample: u32| {
+        let at = f64::from(sample) * TileKey::spacing(COARSE_LEVEL).0;
+        let (from, to) = (
+            f64::from(COARSE_TILE) * TILE_SIDE,
+            f64::from(COARSE_TILE + 1) * TILE_SIDE,
+        );
+        (from..=to).contains(&at)
     };
-    let mut kept = Heightfield::new(size, testkit::HEIGHTS);
-    for row in 0..=KEPT_SAMPLES {
-        for column in 0..=KEPT_SAMPLES {
-            kept.set_sample(column, row, Meters(KEPT_HEIGHT));
+    let around = ((COARSE_TILE * TILE_PIXELS) >> COARSE_LEVEL).saturating_sub(2)
+        ..=(((COARSE_TILE + 1) * TILE_PIXELS) >> COARSE_LEVEL) + 2;
+    for row in around.clone() {
+        for column in around.clone() {
+            if on_tile(column) && on_tile(row) {
+                continue;
+            }
+            let raised = coarse
+                .heights
+                .value_at(COARSE_LEVEL, column, row)
+                .meters()
+                .0;
+            assert!(
+                raised >= KEPT_HEIGHT - 0.5,
+                "the land is raised at ({column}, {row}) off the ground the area holds, not kept \
+                 at the {raised} m it says nothing of"
+            );
         }
     }
-    let content = Game::new()
+}
+
+/// An isle `side` metres wide, raised at `level` round the one finest tile it holds, the
+/// `tile`th each way: its ground at the kept height, with a channel of water sunk under it from
+/// its middle out across its western edge where `channel` says so.
+fn kept_isle(level: u8, side: u32, tile: u32, channel: bool) -> Arc<Area> {
+    let size = GroundSize {
+        width: side,
+        height: side,
+    };
+    let (first, last) = (tile * TILE_PIXELS, (tile + 1) * TILE_PIXELS);
+    let middle = (first + last) / 2;
+    let mut kept = Heightfield::new(size, testkit::HEIGHTS);
+    let mut water = WaterSurface::dry(size, testkit::HEIGHTS);
+    for row in first..=last {
+        for column in first..=last {
+            if channel && column <= middle && row.abs_diff(middle) <= CHANNEL_HALF {
+                kept.set_sample(column, row, Meters(KEPT_HEIGHT - 2.0 * CHANNEL_DEPTH));
+                water.put_on(
+                    0,
+                    column,
+                    row,
+                    WaterLevel::of(Meters(KEPT_HEIGHT - CHANNEL_DEPTH)),
+                );
+            } else {
+                kept.set_sample(column, row, Meters(KEPT_HEIGHT));
+            }
+        }
+    }
+    let game = Game::new()
         .area_of_size("isle", size, &Map::open(32, 32), json!([]))
-        .ground("isle", &kept)
+        .ground("isle", &kept);
+    let game = if channel {
+        game.water("isle", &water)
+    } else {
+        game
+    };
+    let content = game
         .land("isle", design(json!({
-            "level": KEPT_LEVEL,
-            "relief": { "lowlands": 4.0, "rolling": 6.0, "swells": 220.0, "ranges": 0.0, "apart": 640.0, "peaks": 0.0, "ridges": 200.0, "warp": 0.0 },
+            "level": level,
+            "relief": { "lowlands": LAND_HEIGHT, "rolling": 0.0, "swells": 220.0, "ranges": 0.0, "apart": 640.0, "peaks": 0.0, "ridges": 200.0, "warp": 0.0 },
+            "lakes": { "water": path("water", POND), "deeper_than": 0.5 },
+            "wear": { "rain": 0.0, "rest": 38.0 },
             "blend": BLEND,
         })))
         .raised("isle")
@@ -101,32 +212,9 @@ fn raised_land_keeps_the_ground_an_area_holds_finer_and_blends_into_it() {
     let id = content
         .by_path::<AreaDef>(&path("area", "isle"))
         .expect("the isle loads");
-    let area = area::picture(&content, area::Pictured::Area(id), area::Kept::All)
+    area::picture(&content, area::Pictured::Area(id), area::Kept::All)
         .expect("the isle is pictured")
-        .area;
-    let spacing = TileKey::spacing(0).0;
-    let height = |column: u32, row: u32| area.heights.value_at(0, column, row).meters().0;
-    for (column, row) in [(0, 0), (KEPT_SAMPLES, 0), (KEPT_SAMPLES / 2, KEPT_SAMPLES)] {
-        assert_eq!(
-            height(column, row),
-            KEPT_HEIGHT,
-            "the ground the area holds stands at sample ({column}, {row})"
-        );
-    }
-    let edge = KEPT_SAMPLES / 2;
-    let past_edge = height(KEPT_SAMPLES + 1, edge);
-    assert!(
-        (past_edge - KEPT_HEIGHT).abs() <= 1.0,
-        "the land meets the kept ground without a step: {past_edge} m beside its {KEPT_HEIGHT} m"
-    );
-    let past_blend = (KEPT_SAMPLES + (BLEND * 2.0 / spacing) as u32..KEPT_SIDE * 2)
-        .map(|column| (height(column, edge) - KEPT_HEIGHT).abs())
-        .fold(0.0, f64::max);
-    assert!(
-        past_blend >= 2.0,
-        "past the blend the land stands on its own, rising {past_blend} m off the kept ground at \
-         most"
-    );
+        .area
 }
 
 /// The sea's share of the isle, its level, how high its lowlands lie and its peaks rise; how warm
@@ -146,14 +234,21 @@ const FRAY_WARMTH: f64 = 1.5;
 /// How many small islands, each under a square kilometre, the isle's sea holds at the least.
 const ISLANDS_LEAST: usize = 3;
 const ISLAND_MOST: f64 = 1.0e6;
-/// How wide the area holding ground of its own is, the level its land is raised at, the last
-/// sample each way of the finest tile at its corner, which it holds whole, the height it holds it
-/// at, and how far out the land blends into it.
-const KEPT_SIDE: u32 = 1024;
+/// The level land is raised at round finer ground an area holds, the height it holds that ground
+/// at, how deep a channel of its water runs and how far it is sunk under the rest, how many
+/// samples it reaches either side of its middle, how high the land lies round it, and how far out
+/// the land blends into it. And an area raised at a level coarser than its tiles, so wide, holding
+/// the tile so many tiles in each way, which its samples don't line up with.
 const KEPT_LEVEL: u8 = 2;
-const KEPT_SAMPLES: u32 = TILE_PIXELS - 1;
 const KEPT_HEIGHT: f64 = 3.0;
+const CHANNEL_DEPTH: f64 = 1.0;
+const CHANNEL_HALF: u32 = 12;
+const LAND_HEIGHT: f64 = 12.0;
 const BLEND: f64 = 40.0;
+const COARSE_LEVEL: u8 = 10;
+const COARSE_SIDE: u32 = 262_144;
+const COARSE_TILE: u32 = 3;
+const TILE_SIDE: f64 = 256.0;
 
 /// The level of its ground the isle is raised at.
 const LEVEL: u8 = 7;

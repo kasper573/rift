@@ -1,6 +1,6 @@
 //! How much of the world's data the GPU is sent a frame: whatever writes it spends one budget, a
 //! few megabytes a frame, so much arriving at once costs many frames a little rather than one frame
-//! a lot; behind a cover, where a long frame shows nothing, far more.
+//! a lot; behind a cover, or while nobody watches, where a long frame shows nothing, far more.
 //!
 //! Bevy's own assets, the meshes and images, are left out of the budget: bevy 0.20 never draws a
 //! mesh whose upload its per-frame limit put off past the frame that first asked for its pipeline,
@@ -20,18 +20,25 @@ impl Plugin for UploadPlugin {
     }
 }
 
+/// While present, nobody watches the world's frames, as while a tool stands what it is about to
+/// picture: its data goes to the GPU as fast as behind a cover.
+#[derive(Resource)]
+pub struct Unwatched;
+
 /// What is left of the frame's budget for writing the world's data to the GPU.
 #[derive(SystemParam)]
 pub struct UploadBudget<'w> {
     uploads: ResMut<'w, FrameUploads>,
     transition: Option<Res<'w, ActiveTransition>>,
+    unwatched: Option<Res<'w, Unwatched>>,
 }
 
 impl UploadBudget<'_> {
     /// Spends `bytes`, if what is left holds them: what is larger than the whole budget goes
     /// alone in a frame, the first thing spent.
     pub fn spend(&mut self, bytes: usize) -> bool {
-        let covered = self.transition.as_deref().is_some_and(hides_world);
+        let covered =
+            self.unwatched.is_some() || self.transition.as_deref().is_some_and(hides_world);
         self.uploads.spend(bytes, per_frame(covered))
     }
 }
@@ -39,9 +46,10 @@ impl UploadBudget<'_> {
 /// Spends `bytes` of the frame's budget for writing the world's data to the GPU, if what is left
 /// holds them, as [`UploadBudget::spend`] does for a system of its own.
 pub fn spend(world: &mut World, bytes: usize) -> bool {
-    let covered = world
-        .get_resource::<ActiveTransition>()
-        .is_some_and(hides_world);
+    let covered = world.contains_resource::<Unwatched>()
+        || world
+            .get_resource::<ActiveTransition>()
+            .is_some_and(hides_world);
     world
         .get_resource_mut::<FrameUploads>()
         .is_none_or(|mut uploads| uploads.spend(bytes, per_frame(covered)))

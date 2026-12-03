@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::content::{ContentFile, ContentId, Nearby, RowCheck};
 use crate::core::ground::{
-    GroundHeight, GroundSize, MAX_SIDE, RainShare, TILE_PIXELS, TileKey, WaterLevel,
+    GroundHeight, GroundSize, Level, MAX_SIDE, RainShare, TILE_PIXELS, TileKey, WaterLevel,
 };
 use crate::core::math::smoothstep;
 use crate::core::units::{Celsius, Degrees, Meters, SquareKm};
@@ -590,32 +590,48 @@ impl Field {
 /// the height it says there, and how far, in samples, every sample lies from the nearest of them.
 struct Kept {
     heights: Vec<Option<f64>>,
+    wet: Vec<bool>,
     away: Vec<f64>,
 }
 
 impl Kept {
     fn of(area: &AreaDef, level: u8, columns: usize, rows: usize) -> Kept {
         let mut heights = vec![None; columns * rows];
+        let mut wet = vec![false; columns * rows];
         for key in area.heights.sources() {
             if key.level >= level {
                 continue;
             }
             let shift = level - key.level;
-            let first = |tile: u32| ((tile * TILE_PIXELS) >> shift) as usize;
-            let last = |tile: u32| (((tile + 1) * TILE_PIXELS - 1) >> shift) as usize;
+            let first = |tile: u32| (tile * TILE_PIXELS).div_ceil(1 << shift) as usize;
+            let last = |tile: u32| (((tile + 1) * TILE_PIXELS) >> shift) as usize;
             for row in first(key.row)..=last(key.row).min(rows - 1) {
                 for column in first(key.column)..=last(key.column).min(columns - 1) {
-                    let said = area.heights.value_at(level, column as u32, row as u32);
-                    heights[row * columns + column] = Some(said.meters().0);
+                    let (x, y) = (column as u32, row as u32);
+                    let Some(said) = area.heights.said_at(level, x, y) else {
+                        continue;
+                    };
+                    let said = said.meters().0;
+                    heights[row * columns + column] = Some(said);
+                    wet[row * columns + column] = area
+                        .water
+                        .value_at(level, x, y)
+                        .height()
+                        .is_some_and(|surface| surface.0 > said);
                 }
             }
         }
         let away = distances(columns, rows, |at| heights[at].is_some());
-        Kept { heights, away }
+        Kept { heights, wet, away }
     }
 
     fn holds(&self, at: usize) -> bool {
         self.heights[at].is_some()
+    }
+
+    /// Whether the area keeps water over the sample, which takes in whatever runs into it.
+    fn wet(&self, at: usize) -> bool {
+        self.wet[at]
     }
 
     /// Blends `land` into the kept heights over `blend` metres out from them: a kept sample

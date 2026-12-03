@@ -15,7 +15,7 @@ use crate::core::math::Rgba;
 use crate::core::render::world::terrain::{GROUND_PICTURE, WetLook};
 use crate::core::units::Meters;
 use crate::core::vfx::{ParamValue, VfxShaderId};
-use crate::systems::area::prop::{MAX_SCALE, MIN_SCALE, PropId, ScaleRange};
+use crate::systems::area::prop::{MAX_SCALE, MIN_SCALE, PropId, ScaleRange, Wading};
 
 pub type TerrainId = ContentId<TerrainDef>;
 pub type SurfaceId = ContentId<SurfaceDef>;
@@ -72,6 +72,9 @@ pub struct Stand {
     pub scale: ScaleRange,
     #[serde(default, skip_serializing_if = "serial::is_zero_u64")]
     pub seed: u64,
+    /// How it grows where water lies over the ground: without it, it grows on dry ground alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wading: Option<Wading>,
 }
 
 /// The most props a square metre of a stand holds.
@@ -245,6 +248,9 @@ impl ContentFile for TerrainDef {
                 MAX_SCALE,
                 "times the model's size,",
             );
+            if let Some(wading) = &stand.wading {
+                wading.check("/stand/wading", cx);
+            }
         }
         if let Some(cover) = &self.cover {
             if cover.pieces.len() > MAX_PIECES {

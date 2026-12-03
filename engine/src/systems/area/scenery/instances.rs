@@ -89,6 +89,9 @@ pub(super) struct Instances {
 struct Wanted {
     plan: Arc<Plan>,
     lots: Vec<Lot>,
+    /// Whether every area prop's size was known when the lots were worked out: the far field
+    /// reaches as far as the largest shows, so the lots are worked out again once they all are.
+    sized: bool,
     stood: bool,
     carried: bool,
     cleared: bool,
@@ -138,6 +141,16 @@ impl Instances {
             .get(local as usize)
             .copied()
             .flatten()
+    }
+
+    /// How many of the arena's instances, near and in the far field alike, stand for a module
+    /// among the area's prop sources `stood` takes.
+    pub(super) fn count_standing_for(&self, stood: impl Fn(u32) -> bool) -> usize {
+        self.standing
+            .values()
+            .flat_map(|standing| &standing.sources)
+            .filter(|source| source.is_some_and(&stood))
+            .count()
     }
 
     /// Every instance among the arena's that a module among the area's prop sources `stood`
@@ -463,11 +476,13 @@ pub(super) fn stand(
     root: Entity,
 ) -> Shortfalls {
     let ground = streaming.area.size.bounds();
+    let extents = sizes(world, streaming);
+    let sized = extents.is_some();
     let fresh_plan = streaming
         .instances
         .wanted
         .as_ref()
-        .is_none_or(|wanted| !Arc::ptr_eq(&wanted.plan, plan));
+        .is_none_or(|wanted| !Arc::ptr_eq(&wanted.plan, plan) || wanted.sized != sized);
     if fresh_plan {
         let lots = wanted_lots(streaming, &plan.seen, ground);
         let stood = streaming
@@ -478,12 +493,12 @@ pub(super) fn stand(
         streaming.instances.wanted = Some(Wanted {
             plan: plan.clone(),
             lots,
+            sized,
             stood,
             carried: stood,
             cleared: false,
         });
     }
-    let extents = sizes(world, streaming);
     let Some(wanted) = streaming.instances.wanted.as_mut() else {
         return Shortfalls::default();
     };
@@ -1286,40 +1301,47 @@ fn far_expanded(
     };
     let span = tile.chunks(ground);
     let anchor = tile.bounds(ground).origin;
-    let wide = |placed: &PropPlacement| {
-        extents
-            .get(&placed.prop)
-            .is_some_and(|size| size.extent.0 * f64::from(placed.scale) >= least)
-    };
     let sourced = filed
         .sourced_props_within(&span)
         .into_iter()
         .map(|(source, _, placed)| (Some(source), placed));
-    let grown = (tile.level == 0
-        && area
-            .stands
-            .grows_wider_than(least, |prop| extents.get(&prop).map(|size| size.extent.0)))
-    .then(|| {
-        span.iter().flat_map(|chunk| {
-            area.stands
-                .props_apart_in(paint, &area.scatter_clearing, ground, chunk, least)
-                .into_iter()
-                .map(|placed| (None, placed))
+    let grown = (tile.level == 0 && !area.stands.is_empty())
+        .then(|| {
+            span.iter().flat_map(|chunk| {
+                area.stands
+                    .props_apart_in(paint, &area.scatter_clearing, ground, chunk, least)
+                    .into_iter()
+                    .map(|placed| (None, placed))
+            })
         })
-    })
-    .into_iter()
-    .flatten();
+        .into_iter()
+        .flatten();
     for (source, placed) in sourced.chain(grown) {
-        if !wide(&placed) {
+        let Some(extent) = extents.get(&placed.prop).map(|size| size.extent.0) else {
+            continue;
+        };
+        let record = prop_record(heights, &area.snap_surfaces, &placed, anchor);
+        if !shown_from_afar(&record, extent, least) {
             continue;
         }
         expanded.drawn.insert(Drawn::Prop(placed.prop));
-        expanded
-            .records
-            .push(prop_record(heights, &area.snap_surfaces, &placed, anchor));
+        expanded.records.push(record);
         expanded.sources.push(source);
     }
     expanded
+}
+
+/// Whether the GPU may draw `record`, `extent` across at its scale, anywhere at least as far off
+/// the eye as the grain spans `least` metres: one smaller than the grain is drawn by its seed, as
+/// one in as many as it would be grown to stand in for, so props thin out with distance rather
+/// than end at the edge of a lot.
+fn shown_from_afar(record: &InstanceRecord, extent: f64, least: f64) -> bool {
+    let across = extent * f64::from(record.scale);
+    if across >= least {
+        return true;
+    }
+    let grown = least / across.max(f64::EPSILON);
+    f64::from(record.seed >> 8) / f64::from(SEED_STEPS) < 1.0 / (grown * grown)
 }
 
 /// The ground copies are strewn over: its heights, its paint, and the bounds of all of it.

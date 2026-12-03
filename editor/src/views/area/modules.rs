@@ -481,6 +481,7 @@ pub fn module_template(
             per_square_meter: 0.25,
             seed: 1,
             scale: ScaleRange::default(),
+            wading: None,
         }),
         AreaModuleKind::CharacterPlace => AreaModule::CharacterPlace(CharacterPlace {
             at: at.ok_or_else(placed)?,

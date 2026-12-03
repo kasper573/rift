@@ -1796,6 +1796,7 @@ fn build_area(
             })
             .flatten()
             .chain(stands.kinds()),
+        (&ground.heights, &ground.water),
     );
     let mut prop_sources: Vec<AreaModule> = Vec::new();
     let mut prop_origins: Vec<String> = Vec::new();

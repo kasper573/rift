@@ -18,6 +18,7 @@ use engine::core::math::Pos;
 use engine::core::render::camera::Lens;
 use engine::core::render::world::cover::CoverMaterial;
 use engine::core::render::world::gpu::draw::{GroundDraw, PATCH_CELLS};
+use engine::core::render::world::lod::GRAIN_PIXELS;
 use engine::core::render::world::{self, WorldScenePlugin};
 use engine::core::units::{Degrees, MeterSize, Meters};
 use engine::core::vfx::render::VfxMaterialsPlugin;
@@ -392,6 +393,78 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
     clear(&mut app, again, &bare);
 }
 
+/// Props seen from afar thin out with distance as the view shows them, one in as many as it
+/// would be grown to stand in for, however far they lie: past the reach of the props standing
+/// whole, and past the nearest edge of the far field's tiles, they still stand, rather than end
+/// at a line. A view that stands still stands them as far as its largest prop shows, once their
+/// models are known.
+#[test]
+fn props_seen_from_afar_thin_out_with_distance_rather_than_end_at_a_line() {
+    let folder = tempfile::tempdir().expect("a scratch folder");
+    let leaf = [0.2, 0.6, 0.2, 1.0];
+    let mut scene: Vec<serde_json::Value> = vec![json!({
+        "type": "prop", "prop": path("prop", "landmark"), "at": { "x": 4.0, "y": 4.0 },
+    })];
+    for &off in &BANDS {
+        scene.push(json!({
+            "type": "scatter",
+            "props": [path("prop", "shrub")],
+            "region": { "x": EYE.x + off, "y": 0.0, "w": BAND_WIDTH, "h": BAND_DEPTH },
+            "per_square_meter": SHRUBS_PER_SQUARE_METER,
+            "seed": 5,
+        }));
+    }
+    let game = Game::new()
+        .prop_of(
+            "shrub",
+            testkit::box_glb(bevy::math::Vec3::splat(SHRUB as f32), "leaf", leaf),
+            json!({ "footprint": { "type": "none" } }),
+        )
+        .prop_of(
+            "landmark",
+            testkit::box_glb(bevy::math::Vec3::new(4.0, LANDMARK, 4.0), "leaf", leaf),
+            json!({ "footprint": { "type": "none" } }),
+        )
+        .area(
+            "field",
+            &Map::open(FIELD_LENGTH, FIELD_DEPTH as usize),
+            json!(scene),
+        )
+        .hero("field", 1.0, 1.0);
+    let (mut app, area) = client(game, folder.path());
+    let content = app.world().resource::<Content>().clone();
+    let stood = scenery::spawn(app.world_mut(), &content, &area, RenderLayers::default());
+    let lens = Lens::new(720.0, Degrees(60.0));
+    scenery::view_from(
+        app.world_mut(),
+        stood,
+        Sight {
+            at: EYE,
+            reach: Meters(REACH),
+            horizon: None,
+            lens,
+            eyes: Eyes::standing(bevy::math::DVec3::new(EYE.x, 2.0, EYE.y), EYE, Meters(0.0)),
+        },
+    );
+    settle(&mut app, |app| {
+        !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
+    });
+    for (index, &off) in BANDS.iter().enumerate() {
+        let origin = format!("/{}", index + 1);
+        let standing = scenery::props_standing_for(app.world(), stood, |at| at == origin);
+        let farthest = Meters((off + BAND_WIDTH).hypot(FIELD_DEPTH / 2.0));
+        let across = SHRUB as f32 * lens.pixels_per_meter(farthest);
+        let shown = (across / GRAIN_PIXELS).min(1.0).powi(2);
+        let strewn = SHRUBS_PER_SQUARE_METER * BAND_WIDTH * BAND_DEPTH;
+        let least = (strewn * f64::from(shown) / 2.0).max(1.0);
+        assert!(
+            standing as f64 >= least,
+            "{standing} shrubs stand {off} m off the eye, of at least {least:.0} the view shows \
+             there"
+        );
+    }
+}
+
 /// The field of `game` written to `folder`, as its content pictures it.
 fn picture(game: Game, folder: &Path) -> (Content, Arc<Area>) {
     game.write_to(folder);
@@ -437,3 +510,18 @@ fn overhead(at: Pos<Meters>, reach: Meters, height: f32) -> Sight {
         ),
     }
 }
+
+/// The field props are seen across from afar: where the eye stands on it, how far around it the
+/// props stand whole, how long and deep the field is, how far off the eye each band of shrubs
+/// begins, how wide and deep it is, how thickly they grow, how big a shrub is and how tall the landmark
+/// that lets the far field reach across the whole field stands.
+const EYE: Pos<Meters> = Pos::new(8.0, 16.0);
+const REACH: f64 = 64.0;
+const FIELD_LENGTH: usize = 1024;
+const FIELD_DEPTH: f64 = 32.0;
+const BANDS: [f64; 4] = [96.0, 192.0, 384.0, 768.0];
+const BAND_WIDTH: f64 = 32.0;
+const BAND_DEPTH: f64 = FIELD_DEPTH - 1.0;
+const SHRUBS_PER_SQUARE_METER: f64 = 0.15;
+const SHRUB: f64 = 1.0;
+const LANDMARK: f32 = 40.0;

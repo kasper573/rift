@@ -10,7 +10,7 @@ use crate::core::ground::{PaintMap, SAMPLES_PER_METER};
 use crate::core::math::{Offset, Pos, Rect, Rng};
 use crate::core::units::{Degrees, Meters};
 use crate::systems::area::PropPlacement;
-use crate::systems::area::prop::{Footprint, PropId, ScatterClearing};
+use crate::systems::area::prop::{Footprint, PropId, ScatterClearing, Wades};
 use crate::systems::area::scenery::expand::{SceneryChunk, mixed_seed};
 use crate::systems::area::terrain::{Stand, TerrainId};
 
@@ -51,16 +51,6 @@ impl Stands {
     /// Every prop a stand grows, once each.
     pub fn kinds(&self) -> impl Iterator<Item = PropId> + '_ {
         self.footprints.keys().copied()
-    }
-
-    /// Whether a stand grows any prop that, at the largest scale it grows it, spans at least
-    /// `least` metres, as `extent_of` tells how wide each prop's model is.
-    pub fn grows_wider_than(&self, least: f64, extent_of: impl Fn(PropId) -> Option<f64>) -> bool {
-        self.by_slot.iter().flatten().any(|stand| {
-            stand.props.iter().any(|&prop| {
-                extent_of(prop).is_some_and(|extent| extent * f64::from(stand.scale.max) >= least)
-            })
-        })
     }
 
     /// The props the stands grow in `chunk` of `ground`, as `paint` paints it, clear of the ground
@@ -154,6 +144,7 @@ impl Stands {
                 stand.seed,
                 [STAND_SALT, 0, u64::from(chunk.row), u64::from(chunk.column)],
             ));
+            let wades = Wades::new(stand.wading, stand.seed);
             let expected = bounds.area() * f64::from(stand.per_square_meter);
             let count =
                 expected.floor() as u32 + u32::from(f64::from(rng.rand_float()) < expected.fract());
@@ -178,7 +169,7 @@ impl Stands {
                     scale,
                     sunk: Meters::default(),
                 };
-                if clearing.keeps_clear(&placed) {
+                if clearing.lets_grow(&placed, &wades) {
                     props.push(placed);
                 }
             }

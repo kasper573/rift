@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 
+use noise::{Fbm, MultiFractal, NoiseFn, Perlin};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -11,8 +12,8 @@ use crate::core::content::{
     PartSpec, Parts, RowCheck, serial,
 };
 use crate::core::geometry::Capsule;
-use crate::core::ground::TILE_SIDE;
-use crate::core::math::{Offset, Pos, Rect, Rng};
+use crate::core::ground::{Heightfield, TILE_SIDE, WaterSurface};
+use crate::core::math::{Offset, Pos, Rect, Rng, smoothstep};
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::{Degrees, Meters};
 use crate::core::vfx::VfxPlay;
@@ -413,7 +414,108 @@ pub struct Scatter {
     pub seed: u64,
     #[serde(default, skip_serializing_if = "ScaleRange::is_default")]
     pub scale: ScaleRange,
+    /// How it grows where water lies over the ground: without it, it grows on dry ground alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wading: Option<Wading>,
 }
+
+/// How a strewn kind grows where water lies over the ground, as reeds and rushes do: in clumps
+/// about `clumps` wide, dense within them and none between, fewer and smaller as the water
+/// deepens, until none grow where it lies `deepest` deep; and on the dry ground beside the water
+/// in its clumps, as thickly as `ashore` of how thickly it grows in them.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Wading {
+    pub clumps: Meters,
+    pub deepest: Meters,
+    pub ashore: f32,
+}
+
+impl Wading {
+    pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
+        cx.at_least(format!("{pointer}/clumps"), self.clumps.0, 1.0, "metres");
+        cx.range(
+            format!("{pointer}/deepest"),
+            self.deepest.0,
+            0.05,
+            100.0,
+            "metres deep",
+        );
+        cx.range(
+            format!("{pointer}/ashore"),
+            self.ashore,
+            0.0,
+            1.0,
+            "of its clumps",
+        );
+    }
+}
+
+/// Whether what a scatter or a stand strews grows where it would stand, by the water over the
+/// ground there, as its wading has it. Its clumps lie by place alone, so the scatters a stretch of
+/// water is split into join up, and kinds that wade alike share their shallows; which of the
+/// places in them it fills it draws from its seed, the same on every machine.
+pub struct Wades {
+    wading: Option<(Wading, Fbm<Perlin>)>,
+    seed: u64,
+}
+
+impl Wades {
+    pub fn new(wading: Option<Wading>, seed: u64) -> Wades {
+        Wades {
+            wading: wading.map(|wading| {
+                let noise = Fbm::<Perlin>::new(CLUMP_SEED)
+                    .set_octaves(CLUMP_OCTAVES)
+                    .set_persistence(CLUMP_PERSISTENCE)
+                    .set_frequency(1.0 / wading.clumps.0);
+                (wading, noise)
+            }),
+            seed,
+        }
+    }
+
+    /// Whether it grows at `at`, under `depth` of water there, none on dry ground.
+    pub fn grows(&self, at: Pos<Meters>, depth: Option<Meters>) -> bool {
+        let Some((wading, noise)) = &self.wading else {
+            return depth.is_none();
+        };
+        let (deep, thickly) = match depth {
+            None => (0.0, f64::from(wading.ashore)),
+            Some(depth) if depth.0 >= wading.deepest.0 => return false,
+            Some(depth) => (depth.0 / wading.deepest.0, 1.0),
+        };
+        let clumped = (noise.get([at.x, at.y]) + 1.0) / 2.0;
+        let edge = CLUMP_EDGE + CLUMP_EDGE_RISE * deep;
+        let within = f64::from(smoothstep(
+            edge as f32,
+            (edge + CLUMP_BORDER) as f32,
+            clumped as f32,
+        ));
+        drawn_at(at, self.seed) < within * thickly
+    }
+}
+
+/// A draw between 0 and 1 for the place `at`, the same on every machine for the same seed.
+fn drawn_at(at: Pos<Meters>, seed: u64) -> f64 {
+    let mut hash = at.x.to_bits() ^ at.y.to_bits().rotate_left(32) ^ seed;
+    hash ^= hash >> 30;
+    hash = hash.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    hash ^= hash >> 27;
+    hash = hash.wrapping_mul(0x94d0_49bb_1331_11eb);
+    hash ^= hash >> 31;
+    (hash >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// How a wading kind's clumps lie: noise from this seed, of so many octaves, each this much of the last; where in
+/// it, from 0 to 1, a clump's edge lies in the shallowest water and how much higher in the
+/// deepest it grows in, so its clumps grow fewer and smaller; and how far past its edge a clump
+/// grows whole.
+const CLUMP_SEED: u32 = 0x5EED_C1A5;
+const CLUMP_OCTAVES: usize = 2;
+const CLUMP_PERSISTENCE: f64 = 0.4;
+const CLUMP_EDGE: f64 = 0.48;
+const CLUMP_EDGE_RISE: f64 = 0.14;
+const CLUMP_BORDER: f64 = 0.02;
 
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -458,6 +560,9 @@ impl Scatter {
             MAX_SCALE,
             "times the model's size,",
         );
+        if let Some(wading) = &self.wading {
+            wading.check(&format!("{pointer}/wading"), cx);
+        }
         if self.count() > MAX_SCATTERED {
             cx.error(
                 format!("{pointer}/per_square_meter"),
@@ -480,7 +585,9 @@ impl Scatter {
         &'a self,
         clearing: &'a ScatterClearing,
     ) -> impl Iterator<Item = PropPlacement> + 'a {
-        self.drawn().filter(|placed| clearing.keeps_clear(placed))
+        let wades = Wades::new(self.wading, self.seed);
+        self.drawn()
+            .filter(move |placed| clearing.lets_grow(placed, &wades))
     }
 
     /// Every prop the scatter draws, those the ground kept clear leaves out among them.
@@ -514,6 +621,7 @@ pub struct ScatterClearing {
     taken: Vec<Vec<Pos<Meters>>>,
     index: SpatialIndex,
     strewn: HashMap<PropId, Footprint>,
+    ground: Option<(Heightfield, WaterSurface)>,
 }
 
 impl Default for ScatterClearing {
@@ -522,16 +630,19 @@ impl Default for ScatterClearing {
             taken: Vec::new(),
             index: SpatialIndex::new(TILE_SIDE),
             strewn: HashMap::new(),
+            ground: None,
         }
     }
 }
 
 impl ScatterClearing {
-    /// The ground `placed` takes, clear of the props `strewn`, scattered or grown by a stand.
+    /// The ground `placed` takes, clear of the props `strewn`, scattered or grown by a stand, over
+    /// `heights` under `water`, where only what wades grows.
     pub fn of<'a>(
         content: &Content,
         placed: impl IntoIterator<Item = &'a PropPlacement>,
         strewn: impl IntoIterator<Item = PropId>,
+        (heights, water): (&Heightfield, &WaterSurface),
     ) -> ScatterClearing {
         let taken: Vec<Vec<Pos<Meters>>> = placed
             .into_iter()
@@ -554,7 +665,19 @@ impl ScatterClearing {
             taken,
             index,
             strewn,
+            ground: (!water.is_dry()).then(|| (heights.clone(), water.clone())),
         }
+    }
+
+    /// Whether a prop strewn at `placed` grows there: clear of the ground taken, and where water
+    /// lies over the ground, only as `wades` lets it.
+    pub fn lets_grow(&self, placed: &PropPlacement, wades: &Wades) -> bool {
+        let depth = self.ground.as_ref().and_then(|(heights, water)| {
+            water
+                .surface_over(heights, placed.at)
+                .map(|surface| Meters(surface.0 - heights.height_at(placed.at).0))
+        });
+        wades.grows(placed.at, depth) && self.keeps_clear(placed)
     }
 
     /// The footprint of `prop`, where scatters or stands strew it.

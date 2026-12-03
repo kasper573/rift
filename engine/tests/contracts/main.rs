@@ -90,4 +90,5 @@ mod typewriter;
 mod vfx;
 mod video;
 mod view;
+mod wading;
 mod walking;

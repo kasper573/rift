@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use bevy::diagnostic::FrameCount;
 use bevy::prelude::*;
 use bevy::render::render_resource::{
     Extent3d, Origin3d, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureAspect,
@@ -234,14 +235,16 @@ impl TerrainAtlas {
         self.revision
     }
 
-    /// The slot holding `tile`, or the finest tile above it that holds one.
+    /// The slot holding `tile`, or the finest tile above it that holds one: a slot holds a tile
+    /// once its heights are filled in, not while it is only set aside for it.
     pub fn read_for(&self, tile: TileKey) -> Option<SlotRead> {
         let laid = self.laid.as_ref()?;
         let top = laid.layout.size.top();
         let mut at = tile;
         loop {
-            if let Some(slot) = laid.residency.slot(at) {
-                let (base, step) = laid.scales.get(&at).copied().unwrap_or((0.0, 0.0));
+            if let Some(slot) = laid.residency.slot(at)
+                && let Some(&(base, step)) = laid.scales.get(&at)
+            {
                 return Some(SlotRead {
                     slot,
                     tile: at,
@@ -697,26 +700,31 @@ enum AtlasWrite {
     },
 }
 
-/// Work on a worker, and what it came to once taken back.
+/// Work on a worker, and what it came to once taken back: never in the frame it was handed out
+/// in, so the work handed out in one frame runs side by side whatever the handoff.
 enum Job<T> {
-    Working(Task<T>),
+    Working { task: Task<T>, handed: FrameCount },
     Done(T),
     Taken,
 }
 
 impl<T: Send + 'static> Job<T> {
-    fn spawn(work: impl FnOnce() -> T + Send + 'static) -> Job<T> {
-        Job::Working(AsyncComputeTaskPool::get().spawn(async move { work() }))
+    fn spawn(work: impl FnOnce() -> T + Send + 'static, now: FrameCount) -> Job<T> {
+        Job::Working {
+            task: AsyncComputeTaskPool::get().spawn(async move { work() }),
+            handed: now,
+        }
     }
 
-    /// Whether the work is done, taken back as `handoff` takes work.
-    fn is_done(&mut self, handoff: Handoff) -> bool {
-        if matches!(self, Job::Working(_))
-            && let Job::Working(task) = std::mem::replace(self, Job::Taken)
+    /// Whether the work is done, taken back as `handoff` takes work once a frame has passed since
+    /// it was handed out.
+    fn is_done(&mut self, handoff: Handoff, now: FrameCount) -> bool {
+        if matches!(self, Job::Working { handed, .. } if handed.0 != now.0)
+            && let Job::Working { task, handed } = std::mem::replace(self, Job::Taken)
         {
             *self = match handoff.take(task) {
                 Ok(done) => Job::Done(done),
-                Err(task) => Job::Working(task),
+                Err(task) => Job::Working { task, handed },
             };
         }
         matches!(self, Job::Done(_))
@@ -739,8 +747,10 @@ fn keep_atlases(
     mut atlases: Query<&mut TerrainAtlas>,
     mut budget: UploadBudget,
     handoff: Option<Res<Handoff>>,
+    frame: Res<FrameCount>,
 ) {
     let handoff = handoff.as_deref().copied().unwrap_or_default();
+    let now = *frame;
     for mut atlas in &mut atlases {
         let atlas = &mut *atlas;
         let grows = atlas.canopy.as_deref().is_some_and(Canopy::grows);
@@ -779,14 +789,14 @@ fn keep_atlases(
             }
             let (filling, job) = laid.filling.entry(tile).or_insert_with(|| {
                 let ground = laid.ground.clone();
-                (stamp, Job::spawn(move || ground.slot(tile)))
+                (stamp, Job::spawn(move || ground.slot(tile), now))
             });
             if *filling != stamp {
                 let ground = laid.ground.clone();
                 *filling = stamp;
-                *job = Job::spawn(move || ground.slot(tile));
+                *job = Job::spawn(move || ground.slot(tile), now);
             }
-            if !job.is_done(handoff) || !budget.spend(SLOT_BYTES) {
+            if !job.is_done(handoff, now) || !budget.spend(SLOT_BYTES) {
                 continue;
             }
             let Some(SlotBytes {
@@ -841,9 +851,12 @@ fn keep_atlases(
             let cover = || {
                 let canopy = canopy.clone();
                 let paint = laid.ground.paint.clone();
-                Job::spawn(move || {
-                    canopy.map_or_else(CanopyBytes::bare, |canopy| canopy.over(tile, &paint))
-                })
+                Job::spawn(
+                    move || {
+                        canopy.map_or_else(CanopyBytes::bare, |canopy| canopy.over(tile, &paint))
+                    },
+                    now,
+                )
             };
             let (covered_for, job) = laid
                 .covering
@@ -853,7 +866,7 @@ fn keep_atlases(
                 *covered_for = revision;
                 *job = cover();
             }
-            if !job.is_done(handoff) || !budget.spend(CANOPY_BYTES) {
+            if !job.is_done(handoff, now) || !budget.spend(CANOPY_BYTES) {
                 continue;
             }
             let Some(CanopyBytes { colors, extents }) = job.take() else {

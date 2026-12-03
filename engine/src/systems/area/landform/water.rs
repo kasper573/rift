@@ -54,11 +54,11 @@ pub(super) fn lay(heights: &mut Field, land: &LandDef, kept: &Kept) -> Waters {
     let in_sea = |height: f64| sea.is_some_and(|sea| height < sea);
     if let Some(rivers) = land.rivers {
         for _ in 0..BREACH_ROUNDS {
-            let filled = filled(heights, |at| in_sea(heights.values[at]));
+            let filled = filled(heights, |at| in_sea(heights.values[at]) || kept.wet(at));
             breach(heights, &filled, rivers.deepest.0, kept);
         }
     }
-    let filled = filled(heights, |at| in_sea(heights.values[at]));
+    let filled = filled(heights, |at| in_sea(heights.values[at]) || kept.wet(at));
     let square_km = heights.spacing * heights.spacing / 1.0e6;
     let drains: Vec<f32> = flow(&filled)
         .into_iter()

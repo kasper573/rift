@@ -121,6 +121,7 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
             per_square_meter: rng.rand_float() * 0.2,
             seed: seed_of(&mut rng),
             scale: ScaleRange { min: 0.5, max: 2.0 },
+            wading: None,
         };
         let whole: Vec<_> = scatter.expand(&field.scatter_clearing).collect();
         let mut found = 0;

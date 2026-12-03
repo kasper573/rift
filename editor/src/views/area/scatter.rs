@@ -69,6 +69,7 @@ pub fn scatter(
         per_square_meter: DENSITY,
         seed: Rng::random_seed(),
         scale: ScaleRange::default(),
+        wading: None,
     });
     let label = format!(
         "Scatter {} over {} m² of {}",

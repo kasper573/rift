@@ -40,6 +40,7 @@ use engine::core::render::sample::FrameSamplingPlugin;
 use engine::core::render::video::{Quality, VideoPreferences};
 use engine::core::render::world::WorldScenePlugin;
 use engine::core::render::world::clouds::CloudDrift;
+use engine::core::render::world::gpu::upload::Unwatched;
 use engine::core::render::world::sky::Daylight;
 use engine::core::render::{CameraFocus, CameraRig, Look};
 use engine::core::time::{ServerClock, UnixMillis, real_uptime};
@@ -286,8 +287,14 @@ struct Framed {
     eye: Vec3,
     target: Vec3,
     target_ground: Pos<Meters>,
-    target_height: Meters,
     fov: Degrees,
+}
+
+impl Framed {
+    /// How high the target stands, in the world's own metres.
+    fn target_height(&self) -> Meters {
+        Meters(f64::from(self.target.y))
+    }
 }
 
 impl ViewSpec {
@@ -306,7 +313,6 @@ impl ViewSpec {
                 eye: lens.eye.point(ground, origin),
                 target: lens.target.point(ground, origin),
                 target_ground: lens.target.ground(),
-                target_height: lens.target.height,
                 fov: lens.fov,
             },
             ViewSpec::Camera(camera) => {
@@ -314,14 +320,13 @@ impl ViewSpec {
                 rig.look_at(
                     origin,
                     camera.at.ground(),
-                    Meters(ground.height_at(camera.at.ground()).0 + camera.at.height.0),
+                    Meters(ground_under(ground, camera.at.ground()).0 + camera.at.height.0),
                 );
                 rig.put(camera.yaw, camera.pitch, camera.zoom);
                 Framed {
                     eye: rig.eye(),
                     target: rig.target(),
                     target_ground: camera.at.ground(),
-                    target_height: Meters(f64::from(rig.target().y)),
                     fov: look.camera.fov,
                 }
             }
@@ -336,7 +341,7 @@ impl Spot {
 
     fn point(self, ground: &Heightfield, origin: &RenderOrigin) -> Vec3 {
         let at = self.ground();
-        origin.world_point(at, Meters(ground.height_at(at).0 + self.height.0))
+        origin.world_point(at, Meters(ground_under(ground, at).0 + self.height.0))
     }
 }
 
@@ -362,7 +367,7 @@ impl Standing {
         let placed = Transform::from_translation(
             world
                 .resource::<RenderOrigin>()
-                .world_point(at, ground.height_at(at)),
+                .world_point(at, ground_under(ground, at)),
         )
         .with_rotation(camera::facing_rotation(Radians(
             (faces.y - at.y).atan2(faces.x - at.x) as f32,
@@ -460,6 +465,7 @@ pub fn area(folder: &Path, shot: &Path, out: &Path, profile: Option<&Path>) {
         )))
         .insert_resource(Rng::new(seed))
         .insert_resource(Handoff::NextFrame)
+        .insert_resource(Unwatched)
         .insert_resource(profile)
         .add_plugins((
             WorldScenePlugin,
@@ -628,6 +634,7 @@ fn step(world: &mut World) {
                 shine(world, taking.stood.as_ref().expect("the area stood"), false);
                 if all && !scenery::standing(world) && !engine::core::render::world::readying(world)
                 {
+                    world.remove_resource::<Unwatched>();
                     world.resource_mut::<Time<Virtual>>().unpause();
                     world.resource_mut::<FrameCount>().0 = 0;
                     start_clock(world);
@@ -793,7 +800,7 @@ fn set_up(
         ))
         .id();
     let mut rig = CameraRig::new(look.camera);
-    rig.look_at(&told, framed.target_ground, framed.target_height);
+    rig.look_at(&told, framed.target_ground, framed.target_height());
     world.insert_resource(rig);
     world.insert_resource(CloudDrift::carried_for(shot.clouds_time));
     let stood = scenery::spawn(world, content, &picture.area, default());
@@ -849,7 +856,7 @@ fn see(
             eyes: Eyes::standing(
                 world.resource::<RenderOrigin>().world_space(framed.eye),
                 at,
-                heights.height_at(at),
+                ground_under(heights, at),
             ),
         },
     );
@@ -868,7 +875,7 @@ fn jump(world: &mut World, shot: &Shot, stood: &Stood) {
     ));
     world
         .resource_mut::<CameraRig>()
-        .look_at(&told, framed.target_ground, framed.target_height);
+        .look_at(&told, framed.target_ground, framed.target_height());
     see(world, stood.scenery, &stood.area.heights, framed, shot);
 }
 
@@ -919,6 +926,15 @@ fn shine(world: &mut World, stood: &Stood, flashing: bool) {
         &stood.weather,
         flash,
     ));
+}
+
+/// The height of the ground at `at` as the game holds it, its finest tile read first: a tile not
+/// yet read is read from the levels above it, metres off where the ground is steep.
+fn ground_under(ground: &Heightfield, at: Pos<Meters>) -> Meters {
+    ground
+        .load(ground.size().tile_at(at))
+        .expect("a game that loaded reads its ground");
+    ground.height_at(at)
 }
 
 fn save(pixels: Vec<u8>, width: u32, height: u32, path: &std::path::Path) {

@@ -1013,6 +1013,12 @@ impl<T: Value> GroundGrid<T> {
         finer.is_some_and(|value| value != T::UNSAID)
     }
 
+    /// What `level` says at its `(column, row)`, its own or what finer levels say there: none
+    /// where nothing says anything there, and the level is made from the one above.
+    pub fn said_at(&self, level: u8, column: u32, row: u32) -> Option<T> {
+        Some(self.said_value(level, column, row)).filter(|said| *said != T::UNSAID)
+    }
+
     /// What `level` says at its `(column, row)`, its own or what finer levels say there.
     fn said_value(&self, level: u8, column: u32, row: u32) -> T {
         let (key, x, y) = self.locate(level, column, row);

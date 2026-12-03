@@ -169,7 +169,8 @@ pub struct GroundPatch {
 }
 
 /// A patch of the ground as it is drawn: what the shaders read of it, the tile of its own level
-/// it lies on, and the heights it spans, low and high, in metres.
+/// it lies on, and the heights it spans, low and high, in metres: those its slot keeps, which
+/// every point drawn from it lies within.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DrawnPatch {
     pub patch: GroundPatch,
@@ -190,8 +191,8 @@ impl DrawnPatch {
     }
 
     /// The patch of `level` from its sample `first`, beside patches of levels at least `beside`
-    /// across its west, north, east and south edges, over a ground of `size`, reading `read`,
-    /// placed from `origin` and spanning `heights`.
+    /// across its west, north, east and south edges, over a ground of `size`, reading `read` and
+    /// placed from `origin`.
     pub fn new(
         level: u8,
         first: (u32, u32),
@@ -199,7 +200,6 @@ impl DrawnPatch {
         size: GroundSize,
         read: SlotRead,
         origin: Pos<Meters>,
-        heights: (f32, f32),
     ) -> DrawnPatch {
         let edges = beside
             .iter()
@@ -232,7 +232,7 @@ impl DrawnPatch {
                 column: first.0 / TILE_PIXELS,
                 row: first.1 / TILE_PIXELS,
             },
-            heights,
+            heights: (read.base, read.base + read.step * f32::from(u16::MAX)),
         }
     }
 

@@ -688,6 +688,24 @@ pub fn instances_of(world: &World, scenery: Scenery, outlined: impl Fn(&str) -> 
     })
 }
 
+/// How many of `scenery`'s props stand, near the view and in its far field alike, for a module
+/// written at an origin `outlined` takes.
+pub fn props_standing_for(
+    world: &World,
+    scenery: Scenery,
+    outlined: impl Fn(&str) -> bool,
+) -> usize {
+    let Some(streaming) = world.resource::<Streams>().0.get(&scenery.root) else {
+        return 0;
+    };
+    let origins = &streaming.area.prop_origins;
+    streaming.instances.count_standing_for(|source| {
+        origins
+            .get(source as usize)
+            .is_some_and(|origin| outlined(origin))
+    })
+}
+
 /// How many copies of its covers' pieces `scenery` holds in its arena on the GPU.
 pub fn arena_copies(world: &World, scenery: Scenery) -> u32 {
     world
@@ -1056,7 +1074,6 @@ fn patches_of(
             .find(|beside| laid.contains(beside))
             .map_or(node.level, |beside| beside.level)
     };
-    let mut spans: HashMap<TileKey, (f32, f32)> = HashMap::default();
     nodes
         .iter()
         .filter_map(|&node| {
@@ -1068,9 +1085,6 @@ fn patches_of(
                 Some((node.column, node.row + 1)),
             ]
             .map(|beside| level_at(node, beside));
-            let span = *spans
-                .entry(read.tile)
-                .or_insert_with(|| heights_spanned(heights, read.tile));
             Some(DrawnPatch::new(
                 node.level,
                 (node.column * NODE_SAMPLES, node.row * NODE_SAMPLES),
@@ -1078,20 +1092,9 @@ fn patches_of(
                 size,
                 read,
                 origin,
-                span,
             ))
         })
         .collect()
-}
-
-/// The heights the ground of `tile` spans, low and high, as the finest level in memory over it
-/// tells, widened by as much again as finer levels may stray from it.
-fn heights_spanned(heights: &Heightfield, tile: TileKey) -> (f32, f32) {
-    let (low, high) = heights
-        .span_of(tile)
-        .map_or((0.0, 0.0), |(low, high)| (low.0, high.0));
-    let slack = (high - low) * 0.25 + 2.0;
-    ((low - slack) as f32, (high + slack) as f32)
 }
 
 /// How many tiles of ground a view may want at once, so every tile its plan wants has a slot as
