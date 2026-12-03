@@ -7,8 +7,8 @@ use engine::core::audio::playback::SFX_CLIP;
 use engine::core::babble::BABBLE_LETTERS;
 use engine::core::babble::{Semitones, Speech, SpeechGaps, VoiceShift};
 use engine::core::content::{
-    CONFIG_FILE, Content, ContentFile, ContentId, ContentRegistry, FileShape, LoadReport,
-    MemoryFolder, PartSpec, SETTINGS_FILE, content_path, name_of, table_of, version,
+    CONFIG_FILE, Content, ContentFile, ContentId, ContentRegistry, FileShape, FolderReader,
+    LoadReport, MemoryFolder, PartSpec, SETTINGS_FILE, content_path, name_of, table_of, version,
 };
 use engine::core::ground::{
     GroundGrid, GroundSize, GroundValue, Heightfield, MIN_SIDE, PaintMap, Relief,
@@ -33,6 +33,8 @@ use engine::core::vfx::{
 };
 use engine::systems::actor::Action;
 use engine::systems::area;
+use engine::systems::area::AreaDef;
+use engine::systems::area::landform::{self, LandDef};
 use engine::systems::area::prop::PROP_GLB;
 use engine::systems::area::scene::SCENE;
 use engine::systems::item;
@@ -40,7 +42,8 @@ use engine::systems::water::WATER;
 use serde_json::{Value, json};
 use strum::VariantArray;
 
-use crate::art::{glb, library_glb, png, rig, rig_glb, skin_glb, wav, wav_of};
+use crate::art::{glb, library_glb, pixels_png, png, rig, rig_glb, skin_glb, wav, wav_of};
+use crate::landscape::{Material, ground_picture};
 
 /// A game folder held in memory, of only the files a test declares, loaded by the engine's own
 /// loader against every type a game is made of. A file the test leaves out is simply absent, so a
@@ -919,6 +922,79 @@ impl Game {
         game.part("area", name, &SCENE.named("", "json"), json_bytes(&modules))
     }
 
+    /// Declares an area `size` across and the land `name` over it, of `design`, as [`Self::land`]
+    /// declares it, and raises the land over the area as `rift raise` does.
+    pub fn landscape(self, name: &str, size: GroundSize, design: Value) -> Game {
+        let relief = Relief {
+            lowest: Meters(LANDSCAPE_LOWEST),
+            highest: Meters(LANDSCAPE_HIGHEST),
+            detail: LANDSCAPE_DETAIL,
+        };
+        self.area_row(name, size, json!([]))
+            .edit("area", name, |row| row["relief"] = json!(relief))
+            .land(name, design)
+            .raised(name)
+    }
+
+    /// Declares the land `name` over the area `name`, of `design`: the fields of a land file but
+    /// the area it names and, where the design gives none, the rules of where each of its grounds
+    /// lies. Each of the grounds is a terrain of its own under a picture of its own, and the pond
+    /// is its every water.
+    pub fn land(self, name: &str, design: Value) -> Game {
+        let game = Material::VARIANTS
+            .iter()
+            .fold(self.pond(), |game, &material| {
+                let terrain = landscape_terrain(material);
+                let (pixels, tile) = ground_picture(material, LANDSCAPE_PICTURE);
+                let picture = format!("pictures/{terrain}.png");
+                game.asset(&picture, pixels_png(LANDSCAPE_PICTURE, &pixels))
+                    .row(
+                        "terrain",
+                        &terrain,
+                        json!({
+                            "name": terrain,
+                            "color": [255, 255, 255, 255],
+                            "picture": { "image": picture, "tile": tile },
+                            "surface": path("surface", TURF),
+                            "walk": "walkable",
+                        }),
+                    )
+            });
+        let mut land = design;
+        land["area"] = json!(path("area", name));
+        if land.get("grounds").is_none() {
+            land["grounds"] = landscape_grounds();
+        }
+        game.row("land", name, land)
+    }
+
+    /// Raises the land `name` over the area it names, as `rift raise` does.
+    pub fn raised(mut self, name: &str) -> Game {
+        let reader = FolderReader::new(self.registry(), Arc::new(self.folder()));
+        let land_path = path("land", name);
+        let land: LandDef = reader
+            .read(&land_path)
+            .unwrap_or_else(|errors| panic!("{land_path} does not read: {errors:?}"));
+        let area_path = reader
+            .path_of(land.area)
+            .expect("the land's area declared")
+            .to_owned();
+        let mut area: AreaDef = reader
+            .read(&area_path)
+            .unwrap_or_else(|errors| panic!("{area_path} does not read: {errors:?}"));
+        landform::raise(&land, &mut area);
+        let written = reader
+            .write(&area_path, &area)
+            .unwrap_or_else(|error| panic!("{area_path} does not write: {error}"));
+        for (file, bytes) in written.files {
+            self.put(&file, bytes);
+        }
+        for file in written.removed {
+            self.files.remove(&file);
+        }
+        self
+    }
+
     /// Raises the ground of the area `area` to `heights`, which span the heights every declared
     /// area's ground does.
     pub fn ground(self, area: &str, heights: &Heightfield) -> Game {
@@ -1272,3 +1348,38 @@ pub fn look() -> Look {
         presence_fades: Seconds(0.0),
     }
 }
+
+/// The terrain of an area made from a landscape that lies where its ground is `material`.
+fn landscape_terrain(material: Material) -> String {
+    let name: &'static str = material.into();
+    format!("ground_{name}")
+}
+
+/// Where each ground of a landscape lies, as land shaped by weather lays it: sand and gravel
+/// under its waters and sand along them, bare rock on cliffs, glacier ice where it lies coldest and
+/// gentle enough to hold it, snow where it lies cold and gentle enough, scree under the cliffs and
+/// where it lies too cold for anything to grow, dirt where it lies dry or barely warm enough, and
+/// grass everywhere else.
+fn landscape_grounds() -> Value {
+    let terrain = |material: Material| path("terrain", &landscape_terrain(material));
+    json!([
+        { "terrain": terrain(Material::Gravel), "under_water": true, "slope": { "from": 6.0 } },
+        { "terrain": terrain(Material::Sand), "under_water": true },
+        { "terrain": terrain(Material::Sand), "shore": true, "slope": { "to": 14.0 } },
+        { "terrain": terrain(Material::Rock), "slope": { "from": 40.0 } },
+        { "terrain": terrain(Material::Ice), "warmth": { "to": -10.0 }, "slope": { "to": 30.0 } },
+        { "terrain": terrain(Material::Snow), "warmth": { "to": -2.0 }, "slope": { "to": 36.0 } },
+        { "terrain": terrain(Material::Gravel), "slope": { "from": 30.0 } },
+        { "terrain": terrain(Material::Gravel), "warmth": { "to": -1.0 } },
+        { "terrain": terrain(Material::Dirt), "warmth": { "to": 3.0 } },
+        { "terrain": terrain(Material::Dirt), "wetness": { "to": 0.12 } },
+        { "terrain": terrain(Material::Grass) },
+    ])
+}
+
+/// How low and high a landscape's area lies, how rugged it is made below its land's samples, and
+/// how many pixels across each of its terrains' pictures is.
+const LANDSCAPE_LOWEST: f64 = -3000.0;
+const LANDSCAPE_HIGHEST: f64 = 6000.0;
+const LANDSCAPE_DETAIL: u16 = 300;
+const LANDSCAPE_PICTURE: u32 = 512;

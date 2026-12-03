@@ -2,6 +2,7 @@ pub mod blueprint;
 pub mod character_select;
 pub mod fog;
 pub mod heavens;
+pub mod landform;
 pub mod lighting;
 pub mod object;
 pub mod prop;
@@ -119,6 +120,7 @@ pub fn content(registry: &mut ContentRegistry) {
         .bundle::<BlueprintDef>()
         .bundle::<AreaDef>()
         .named::<AreaDef>()
+        .file::<landform::LandDef>()
         .file::<world_map::WorldMapDef>()
         .file::<spawnable::SpawnableDef>()
         .named::<spawnable::SpawnableDef>()

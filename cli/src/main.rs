@@ -9,6 +9,7 @@ mod headless;
 mod loadtest;
 mod play;
 mod profile;
+mod raise;
 mod records;
 mod render;
 mod search;
@@ -51,6 +52,13 @@ enum Command {
         /// a tree's crown fits its trunk alone.
         #[arg(long)]
         tall: Option<f64>,
+    },
+    /// Raises each LAND of GAME, named by its path in the game folder, over the area it names:
+    /// writes the area's ground where the area says nothing finer, as the land file lays it out.
+    Raise {
+        game: PathBuf,
+        #[arg(required = true)]
+        lands: Vec<String>,
     },
     /// Answers the probe's questions about GAME itself, one JSON line each from stdin to stdout, as
     /// a game client playing it would; a snapshot only a client answers.
@@ -202,6 +210,7 @@ fn main() {
         Command::Check { game } => check::run(&game),
         Command::Format { game } => check::format(&game),
         Command::Fit { game, props, tall } => fit::run(&game, tall.map(Meters), &props),
+        Command::Raise { game, lands } => raise::run(&game, &lands),
         Command::Ask { game } => ask::run(&game),
         Command::Render(Render::Area {
             game,

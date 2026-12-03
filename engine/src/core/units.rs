@@ -229,6 +229,20 @@ pub struct PerSquareKm(pub f32);
 #[schemars(transform = SchemaMark::Unit.with("ms"))]
 pub struct Millis(pub f32);
 
+/// How warm something is, in degrees Celsius.
+#[derive(
+    JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, PartialOrd,
+)]
+#[schemars(transform = SchemaMark::Unit.with("°C"))]
+pub struct Celsius(pub f32);
+
+/// A stretch of ground, in square kilometres.
+#[derive(
+    JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, PartialOrd,
+)]
+#[schemars(transform = SchemaMark::Unit.with("km²"))]
+pub struct SquareKm(pub f32);
+
 /// An hour on the clock of a game's day, 0 to 24.
 #[derive(
     JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, PartialOrd,

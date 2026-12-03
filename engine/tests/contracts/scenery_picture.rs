@@ -14,12 +14,13 @@ use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use bevy::window::ExitCondition;
 use engine::core::audio::playback::Listener;
 use engine::core::content::Content;
+use engine::core::ground::{GroundSize, TileKey};
 use engine::core::jobs::Handoff;
 use engine::core::math::{Pos, Rng};
 use engine::core::os::Profile;
 use engine::core::render::RenderOrigin;
 use engine::core::render::camera::{self, Lens};
-use engine::core::render::origin;
+use engine::core::render::origin::{self, ORIGIN_REACH};
 use engine::core::render::video::{
     GrassQuality, PropDetail, Quality, ShadowQuality, VideoPreferences,
 };
@@ -32,7 +33,7 @@ use engine::core::units::{Degrees, Meters};
 use engine::core::vfx::render::VfxMaterialsPlugin;
 use engine::systems::area::rain::{RainField, Shelter};
 use engine::systems::area::scenery::{self, Eyes, SceneryPlugin, Sight};
-use engine::systems::area::{self, AreaDef};
+use engine::systems::area::{self, Area, AreaDef};
 use serde_json::json;
 use tempfile::TempDir;
 use testkit::{Game, Map, box_glb, path, pixels_png, plain_png};
@@ -281,14 +282,9 @@ impl Staged {
     /// origin moved round where it looks as a client's follows its eye, and waits for the
     /// scenery there to stand whole.
     fn look(&mut self, eye: DVec3, toward: DVec3) {
-        let world = self.app.world_mut();
         let at = Pos::new(toward.x, toward.z);
-        origin::move_origin(world, RenderOrigin::around(at));
-        let told = *world.resource::<RenderOrigin>();
-        world.entity_mut(self.camera).insert(
-            Transform::from_translation(told.render_point(eye))
-                .looking_at(told.render_point(toward), Vec3::Y),
-        );
+        self.aim(eye, toward, RenderOrigin::around(at));
+        let world = self.app.world_mut();
         scenery::view_from(
             world,
             self.stood,
@@ -301,6 +297,25 @@ impl Staged {
             },
         );
         stand_whole(&mut self.app);
+    }
+
+    /// Moves the views' origin to `origin`, the camera still looking from `eye` at `toward` and the
+    /// scenery standing as it stood, and waits for it to stand whole there.
+    fn reorigin(&mut self, eye: DVec3, toward: DVec3, origin: RenderOrigin) {
+        self.aim(eye, toward, origin);
+        stand_whole(&mut self.app);
+    }
+
+    /// Moves the views' origin to `origin`, and the camera to look from `eye` at `toward` as told
+    /// from there.
+    fn aim(&mut self, eye: DVec3, toward: DVec3, origin: RenderOrigin) {
+        let world = self.app.world_mut();
+        origin::move_origin(world, origin);
+        let told = *world.resource::<RenderOrigin>();
+        world.entity_mut(self.camera).insert(
+            Transform::from_translation(told.render_point(eye))
+                .looking_at(told.render_point(toward), Vec3::Y),
+        );
     }
 
     /// Takes the camera's picture as the world stands now.
@@ -381,6 +396,243 @@ fn a_view_far_out_on_a_wide_ground_draws_what_it_draws_near_the_corner() {
         SIDE * SIDE,
         far_out().0
     );
+}
+
+/// Land as weather shapes it shows its skyline from where a player stands where the land's own
+/// heights put it, near and far: looking at the highest peak some 10, 40 and 150 km off, every
+/// column's skyline, the peak's or that of a ridge before it, stands where a ray cast over the
+/// ground at the detail a pixel shows meets it, though the eye has only just come to stand where
+/// it looks from. And the skyline holds still: a step of the eye leaves its every far ridge where
+/// it was, to the pixel, so a range never flickers as the player walks, and so does moving the
+/// origin the views are told from.
+#[test]
+fn raised_land_shows_its_skyline_where_its_heights_put_it_and_holds_it_still_as_the_eye_steps() {
+    let gpu = crate::gpu::exclusive();
+    let first = DVec3::new(f64::from(LAND_SIDE) / 2.0, 0.0, f64::from(LAND_SIDE) / 2.0);
+    let mut staged = stage(
+        &gpu,
+        landscape(),
+        ORIGIN.render_point(first + DVec3::Y * 100.0),
+        ORIGIN.render_point(first + DVec3::X),
+        plain_video(),
+    );
+    let camera = staged.camera;
+    staged
+        .app
+        .world_mut()
+        .entity_mut(camera)
+        .remove::<TemporalAntiAliasing>();
+    let content = staged.app.world().resource::<Content>().clone();
+    let land = Land::of(&content);
+    let eye = land.lookout(Pos::new(first.x, first.z));
+    for off in PEAKS_OFF {
+        let peak = land.highest_around(eye, off);
+        let toward = DVec3::new(peak.x - eye.x, 0.0, peak.z - eye.z).normalize();
+        staged.look(eye, eye + toward);
+        let (shown, cast) = {
+            let picture = staged.shoot();
+            (picture.skyline(), land.skyline(&picture, eye))
+        };
+        let astray: Vec<(usize, Option<f32>, f32)> = shown
+            .iter()
+            .zip(&cast)
+            .enumerate()
+            .filter(|(_, (shown, cast))| {
+                shown.is_none_or(|shown| (shown - cast.row).abs() > SKYLINE_SLACK)
+            })
+            .map(|(column, (shown, cast))| (column, *shown, cast.row))
+            .collect();
+        assert!(
+            astray.len() * 100 <= SIDE as usize * SKYLINE_ASTRAY_PERCENT,
+            "looking at the peak {off} m off, the skyline stands where the land's heights put it \
+             in all but {SKYLINE_ASTRAY_PERCENT}% of the columns; these stray (column, shown, \
+             cast): {astray:?}"
+        );
+        let elsewhere = Pos::new(eye.x + ORIGIN_REACH.0 * 3.0, eye.z);
+        staged.reorigin(eye, eye + toward, RenderOrigin::around(elsewhere));
+        let reorigined = staged.shoot().skyline();
+        let shifted: Vec<(usize, Option<f32>, Option<f32>)> = shown
+            .iter()
+            .zip(&reorigined)
+            .enumerate()
+            .filter(|(_, (before, after))| match (before, after) {
+                (Some(before), Some(after)) => (before - after).abs() > 1.0,
+                (before, after) => before.is_some() != after.is_some(),
+            })
+            .map(|(column, (before, after))| (column, *before, *after))
+            .collect();
+        assert!(
+            shifted.is_empty(),
+            "moving the views' origin leaves the skyline toward the peak {off} m off where it \
+             was; these columns moved: {shifted:?}"
+        );
+        let side = DVec3::new(-toward.z, 0.0, toward.x);
+        staged.look(eye + side, eye + side + toward);
+        let stepped = staged.shoot().skyline();
+        let moved: Vec<(usize, f32, f32)> = shown
+            .iter()
+            .zip(&stepped)
+            .zip(&cast)
+            .enumerate()
+            .filter_map(|(column, ((before, after), cast))| {
+                let (before, after) = ((*before)?, (*after)?);
+                let far = cast.off >= STEADY_FROM;
+                (far && (before - after).abs() > 1.0).then_some((column, before, after))
+            })
+            .collect();
+        assert!(
+            moved.is_empty(),
+            "a step of the eye leaves the far skyline toward the peak {off} m off where it was; \
+             these columns moved: {moved:?}"
+        );
+    }
+}
+
+/// How wide the land of [`landscape`] is, the level of its ground it is raised at, and how far off
+/// the peaks looked at stand.
+const LAND_SIDE: u32 = 320_000;
+const LAND_LEVEL: u8 = 9;
+const PEAKS_OFF: [f64; 3] = [10_000.0, 40_000.0, 150_000.0];
+/// How high over the ground the eye stands, and how far round the land's middle it looks for the
+/// highest ground to stand on, so it sees far.
+const EYE_OVER_GROUND: f64 = 2.0;
+const LOOKOUT_REACH: f64 = 3_000.0;
+/// How many pixels a column's skyline may stand from where the ray cast puts it, for the ground's
+/// mesh rounding the heights between its own vertices, and in how many columns in a hundred it may
+/// stand farther, where a crest a pixel thin shows or hides by a hair.
+const SKYLINE_SLACK: f32 = 2.0;
+const SKYLINE_ASTRAY_PERCENT: usize = 8;
+/// How far off a column's skyline must stand for a step of the eye to leave it where it was:
+/// nearer, a step moves it by a pixel and more, as it should.
+const STEADY_FROM: f64 = 1_000.0;
+/// How far a pixel's colour must jump from the one over it, past how far the one over it jumped,
+/// to tell an edge from the sky's shading.
+const OUTLINE_STEP: f32 = 4.0;
+
+/// A field [`LAND_SIDE`] wide of land raised as weather shapes it: ranges some three kilometres
+/// high, the sea round them, rivers and lakes.
+fn landscape() -> Game {
+    let pond = path("water", testkit::POND);
+    Game::new()
+        .landscape(
+            "field",
+            GroundSize {
+                width: LAND_SIDE,
+                height: LAND_SIDE,
+            },
+            json!({
+                "level": LAND_LEVEL,
+                "seed": 7,
+                "relief": {
+                    "lowlands": 250.0, "rolling": 180.0, "ranges": 0.35, "peaks": 3200.0,
+                    "ridges": 22000.0, "apart": 70400.0, "swells": 24200.0, "warp": 9000.0,
+                },
+                "sea": { "water": pond, "share": 0.15, "level": 0.0, "depth": 600.0, "lands": 160000.0 },
+                "wear": { "rain": 0.5, "rest": 38.0 },
+                "rivers": { "water": pond, "gathers": 400.0, "depth": 2.0, "cuts": 30.0, "deepest": 600.0 },
+                "lakes": { "water": pond, "deeper_than": 4.0 },
+                "climate": { "warmth": { "north_west": 12.0, "north_east": 12.0, "south_west": 12.0, "south_east": 12.0 }, "lapse": 6.5, "damp": 40000.0, "soaks": 2000.0 },
+                "fray": { "reach": 3000.0, "warmth": 1.5, "wetness": 0.08, "slope": 4.0 },
+                "blend": 0.0,
+            }),
+        )
+        .hero("field", 2.0, 2.0)
+}
+
+/// The land of the field, as the stage loaded it.
+struct Land {
+    area: Arc<Area>,
+}
+
+/// Where a ray cast toward a column meets the skyline: the row it shows on, and how far off.
+struct Cast {
+    row: f32,
+    off: f64,
+}
+
+impl Land {
+    fn of(content: &Content) -> Land {
+        let id = content
+            .by_path::<AreaDef>(&path("area", "field"))
+            .expect("the field loads");
+        Land {
+            area: area::picture(content, area::Pictured::Area(id), area::Kept::All)
+                .expect("the field is pictured")
+                .area,
+        }
+    }
+
+    /// The eye standing on the highest ground within [`LOOKOUT_REACH`] of `around`.
+    fn lookout(&self, around: Pos<Meters>) -> DVec3 {
+        let step = TileKey::spacing(LAND_LEVEL);
+        let reach = (LOOKOUT_REACH / step.0) as i64;
+        (-reach..=reach)
+            .flat_map(|dy| (-reach..=reach).map(move |dx| (dx, dy)))
+            .map(|(dx, dy)| {
+                let at = Pos::new(around.x + dx as f64 * step.0, around.y + dy as f64 * step.0);
+                DVec3::new(at.x, self.surface(at, step) + EYE_OVER_GROUND, at.y)
+            })
+            .max_by(|a, b| a.y.total_cmp(&b.y))
+            .expect("ground round the middle")
+    }
+
+    /// The highest ground between three quarters and five quarters of `off` from `eye`.
+    fn highest_around(&self, eye: DVec3, off: f64) -> DVec3 {
+        let step = TileKey::spacing(LAND_LEVEL);
+        let rings = (off * 0.5 / step.0) as i64;
+        (0..360)
+            .flat_map(|degree| {
+                let bearing = f64::from(degree).to_radians();
+                (0..=rings).map(move |ring| (bearing, off * 0.75 + ring as f64 * step.0))
+            })
+            .map(|(bearing, away)| {
+                let at = Pos::new(eye.x + bearing.cos() * away, eye.z + bearing.sin() * away);
+                DVec3::new(at.x, self.surface(at, step), at.y)
+            })
+            .max_by(|a, b| a.y.total_cmp(&b.y))
+            .expect("ground round the eye")
+    }
+
+    /// Where the skyline stands in each column of `picture`, looking from `eye`: cast over the
+    /// ground along the column's ray at the detail a pixel shows at each distance.
+    fn skyline(&self, picture: &Picture, eye: DVec3) -> Vec<Cast> {
+        let pixel_angle = f64::from(FOV.0).to_radians() / f64::from(SIDE);
+        let bounds = self.area.heights.size().bounds();
+        (0..SIDE)
+            .map(|column| {
+                let ray = picture.ray(column);
+                let ray = DVec3::new(ray.x, 0.0, ray.z).normalize();
+                let mut best = Cast {
+                    row: SIDE as f32,
+                    off: 0.0,
+                };
+                let mut off = 1.0f64;
+                loop {
+                    let at = eye + ray * off;
+                    let ground = Pos::new(at.x, at.z);
+                    if !bounds.contains(ground) {
+                        break best;
+                    }
+                    let detail = Meters(off * pixel_angle);
+                    let height = self.surface(ground, detail);
+                    let row = picture
+                        .pixel(picture.told(DVec3::new(at.x, height, at.z)))
+                        .y;
+                    if row < best.row {
+                        best = Cast { row, off };
+                    }
+                    off += (detail.0 / 2.0).max(0.5);
+                }
+            })
+            .collect()
+    }
+
+    /// The height of the land at `at`, or of the water over it, at the detail of `spacing`.
+    fn surface(&self, at: Pos<Meters>, spacing: Meters) -> f64 {
+        let ground = self.area.heights.height_at_spacing(at, spacing).0;
+        let water = self.area.water.height_at_spacing(at, spacing).0;
+        ground.max(water)
+    }
 }
 
 /// How far out the far view looks, east and south: some 3,000 km, a whole number of the stretches
@@ -765,6 +1017,30 @@ impl Picture<'_> {
         sum.map(|sum| sum / count.max(1.0))
     }
 
+    /// The first row down each column that no longer shows sky: where the colour jumps from the
+    /// one over it by more than the sky's shading did a row before; none where it never does.
+    fn skyline(&self) -> Vec<Option<f32>> {
+        let jump = |x: u32, y: u32| {
+            let (here, over) = (self.at(x, y), self.at(x, y - 1));
+            here.iter()
+                .zip(over)
+                .map(|(here, over)| (here - over).abs())
+                .fold(0.0, f32::max)
+        };
+        (0..SIDE)
+            .map(|x| {
+                (2..SIDE)
+                    .find(|&y| jump(x, y) > jump(x, y - 1) + OUTLINE_STEP)
+                    .map(|y| y as f32)
+            })
+            .collect()
+    }
+
+    /// Where `at`, in the world's own metres, lies as the views tell it from their origin.
+    fn told(&self, at: DVec3) -> Vec3 {
+        self.app.world().resource::<RenderOrigin>().render_point(at)
+    }
+
     /// The middle luminance of the whole picture.
     fn luminance(&self) -> f32 {
         let all: Vec<f32> = (0..SIDE)
@@ -816,6 +1092,23 @@ impl Picture<'_> {
             f32::from(self.pixels[index + 1]),
             f32::from(self.pixels[index + 2]),
         ]
+    }
+
+    /// The way the camera looks through the middle of `column`, in the world's own axes.
+    fn ray(&self, column: u32) -> DVec3 {
+        let world = self.app.world();
+        let camera = world.entity(self.camera);
+        let ray = camera
+            .get::<Camera>()
+            .expect("the picture's camera")
+            .viewport_to_world(
+                camera
+                    .get::<GlobalTransform>()
+                    .expect("the camera's transform"),
+                Vec2::new(column as f32 + 0.5, SIDE as f32 / 2.0),
+            )
+            .expect("a ray through the picture");
+        ray.direction.as_vec3().as_dvec3()
     }
 
     fn pixel(&self, at: Vec3) -> Vec2 {

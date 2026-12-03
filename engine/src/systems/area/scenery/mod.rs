@@ -129,7 +129,7 @@ impl Plugin for SceneryPlugin {
                 (
                     regrow_grass.run_if(resource_changed::<VideoPreferences>),
                     take_down,
-                    resite_waters,
+                    resite,
                     stream,
                     light_by_sky.run_if(resource_exists::<SkyNow>),
                     props::play_by_sky.run_if(resource_exists::<SkyNow>),
@@ -946,18 +946,7 @@ fn draw_ground(world: &mut World, streaming: &mut Streaming, plan: &Arc<Plan>) -
         streaming.drawn = Some(plan.clone());
         streaming.patched = None;
     }
-    let Some(atlas) = world.get::<TerrainAtlas>(terrain) else {
-        return Shortfall::default();
-    };
-    let origin = *world.resource::<RenderOrigin>();
-    let laid = (atlas.revision(), origin.at());
-    if streaming.patched != Some(laid) {
-        let patches = patches_of(&plan.ground, atlas, &streaming.heights, &origin);
-        streaming.patched = Some(laid);
-        if let Some(mut draw) = world.get_mut::<GroundDraw>(terrain) {
-            draw.patches = patches.into();
-        }
-    }
+    lay_patches(world, streaming, plan);
     let Some(atlas) = world.get::<TerrainAtlas>(terrain) else {
         return Shortfall::default();
     };
@@ -1020,6 +1009,25 @@ fn ground_loaded(streaming: &mut Streaming, bounds: Rect<Meters>) -> bool {
         streaming.loading.insert(tile, task);
     }
     ready
+}
+
+/// Lays the patches `plan`'s ground is drawn as, from the atlas as it holds the tiles and from
+/// where the views' origin stands, whenever either has changed since they were last laid.
+fn lay_patches(world: &mut World, streaming: &mut Streaming, plan: &Plan) {
+    let terrain = streaming.terrain;
+    let Some(atlas) = world.get::<TerrainAtlas>(terrain) else {
+        return;
+    };
+    let origin = *world.resource::<RenderOrigin>();
+    let laid = (atlas.revision(), origin.at());
+    if streaming.patched == Some(laid) {
+        return;
+    }
+    let patches = patches_of(&plan.ground, atlas, &streaming.heights, &origin);
+    streaming.patched = Some(laid);
+    if let Some(mut draw) = world.get_mut::<GroundDraw>(terrain) {
+        draw.patches = patches.into();
+    }
 }
 
 /// The patches `nodes` are drawn as, each meeting a coarser neighbour on its points, each read
@@ -1922,8 +1930,9 @@ impl<'a> ShapedGround<'a> {
     }
 }
 
-/// Lays every scenery's waters anew once the origin has moved, so their site lies round it.
-fn resite_waters(world: &mut World, mut cursor: Local<MessageCursor<OriginMoved>>) {
+/// Lays every scenery's waters and its ground's patches anew once the origin has moved, so they
+/// lie round it: the ground's patches are placed from the origin, however whole the scenery stands.
+fn resite(world: &mut World, mut cursor: Local<MessageCursor<OriginMoved>>) {
     let moved = world
         .get_resource::<Messages<OriginMoved>>()
         .is_some_and(|moved| cursor.read(moved).count() > 0);
@@ -1934,6 +1943,9 @@ fn resite_waters(world: &mut World, mut cursor: Local<MessageCursor<OriginMoved>
         for streaming in streams.0.values_mut() {
             let (content, waters) = (streaming.content.clone(), streaming.waters.clone());
             lay_waters(world, streaming, &content, &waters);
+            if let Some(plan) = streaming.plan.clone() {
+                lay_patches(world, streaming, &plan);
+            }
         }
     });
 }

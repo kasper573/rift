@@ -1,0 +1,749 @@
+//! Land raised over an area where its own ground says nothing finer. A land file says how the
+//! area's seas, ranges, rivers, lakes and climate lie and which terrain lies where, and raising it
+//! writes the area's ground at one level of its pyramid, every level above and below following
+//! from that one. Noise draws the ranges, rain and frost wear them down, rivers cut down the
+//! valleys they leave and lakes fill the hollows, and every sample's terrain follows from its
+//! height, slope, water and climate, as on land shaped by weather. Ground the area holds at finer
+//! levels stands, and the raised land blends into it.
+
+mod ground;
+mod raise;
+mod water;
+mod wear;
+mod wonder;
+
+pub use wonder::{Aura, Sizes, Wonder, WonderShape};
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::core::content::{ContentFile, ContentId, Nearby, RowCheck};
+use crate::core::ground::{
+    GroundHeight, GroundSize, MAX_SIDE, RainShare, TILE_PIXELS, TileKey, WaterLevel,
+};
+use crate::core::math::smoothstep;
+use crate::core::units::{Celsius, Degrees, Meters, SquareKm};
+use crate::systems::area::terrain::TerrainId;
+use crate::systems::area::{AreaDef, AreaId};
+use crate::systems::water::WaterId;
+
+pub type LandId = ContentId<LandDef>;
+
+/// How an area's land lies where its own ground says nothing finer: what raising it writes at
+/// `level` of the area's ground, the same every time for the same file.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LandDef {
+    /// The area the land is raised over.
+    pub area: AreaId,
+    /// The level of the area's ground the land is written at: its samples lie 2^level half metres
+    /// apart, and the levels below it are made from it.
+    pub level: u8,
+    pub seed: u32,
+    pub relief: LandRelief,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sea: Option<Sea>,
+    pub wear: Wear,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rivers: Option<Rivers>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lakes: Option<Lakes>,
+    pub climate: LandClimate,
+    /// Which terrain lies where: on each sample the terrain of the first rule that holds there,
+    /// or of the last rule where none does.
+    pub grounds: Vec<GroundRule>,
+    #[serde(default)]
+    pub fray: Fray,
+    /// The wonders past what weather makes that the land holds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wonders: Vec<Wonder>,
+    /// Where the land's waters freeze, none where they never do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ice: Option<Ice>,
+    /// How far out from the ground the area holds at finer levels the raised land blends into it.
+    pub blend: Meters,
+}
+
+/// Waters frozen over: wherever a sea, river or lake lies colder than `below`, its water is ice, a
+/// ground of `terrain` risen to where its surface would lie, walked on as any ground is.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ice {
+    pub below: Celsius,
+    pub terrain: TerrainId,
+}
+
+/// How the land rises: its lowlands, and the ranges standing over them.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LandRelief {
+    /// How high the lowlands lie over the sea, or over ground level where there is no sea.
+    pub lowlands: Meters,
+    /// How far the land rolls above and below the lowlands, and how high the hills rise away from
+    /// the ranges.
+    pub rolling: Meters,
+    /// How far across the lowlands' swells run.
+    pub swells: Meters,
+    /// The share of the land the ranges stand on, 0 to 1.
+    pub ranges: f32,
+    /// How far apart the ranges run.
+    pub apart: Meters,
+    /// How high the ranges' peaks rise over the lowlands.
+    pub peaks: Meters,
+    /// How far apart the ridges within a range run.
+    pub ridges: Meters,
+    /// How far the land's shapes wander from straight lines and round blobs, in swirls as wide as
+    /// the ranges lie apart.
+    pub warp: Meters,
+}
+
+/// The sea round the land.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sea {
+    pub water: WaterId,
+    /// The share of the area the sea covers, 0 to 1.
+    pub share: f32,
+    /// The height of the sea's surface.
+    pub level: Meters,
+    /// How deep the sea lies off its coasts.
+    pub depth: Meters,
+    /// How far across the land masses between the seas run.
+    pub lands: Meters,
+    /// The small islands scattered over the sea, none where it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub islands: Option<Islands>,
+    /// How far in from the area's edges the sea holds every edge, so the land ends on open water
+    /// all round, its coast as ragged as any other: none leaves the edges to the land's shapes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edges: Option<Meters>,
+}
+
+/// Small islands scattered over the sea, thickest off the coasts, as archipelagos lie.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Islands {
+    /// How far across the islands run.
+    pub across: Meters,
+    /// How thickly they lie, 0 none to 1 as thick as the land masses lie themselves.
+    pub scatter: f32,
+}
+
+/// How weather wears the land.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Wear {
+    /// How many raindrops run down the land for each of its samples.
+    pub rain: f32,
+    /// The steepest loose ground rests at: frost brings down any slope steeper.
+    pub rest: Degrees,
+}
+
+/// The rivers the rain gathers into. A river's water runs deeper, and its valley cuts deeper, by
+/// its depth and its cut where it starts for every power of e by which the land it drains passes
+/// the land it starts from.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rivers {
+    pub water: WaterId,
+    /// How much land a river drains where it starts.
+    pub gathers: SquareKm,
+    /// How deep its water runs where it starts.
+    pub depth: Meters,
+    /// How deep it cuts into the land where it starts.
+    pub cuts: Meters,
+    /// The deepest canyon a river cuts.
+    pub deepest: Meters,
+}
+
+/// The lakes the land's hollows hold.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lakes {
+    pub water: WaterId,
+    /// How deep a hollow must be to hold a lake.
+    pub deeper_than: Meters,
+}
+
+/// How warm and how wet the land lies.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LandClimate {
+    pub warmth: Warmth,
+    /// How much colder it lies for every kilometre up.
+    pub lapse: Celsius,
+    /// How far inland the sea's damp reaches.
+    pub damp: Meters,
+    /// How high over the sea land must rise to keep the sea's damp out as well as twice its own
+    /// breadth of lowland would: ranges cast rain shadows, the land behind them dry. None casts
+    /// no shadow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<Meters>,
+    /// How much land must drain through a place for it to lie soaked: less lies wet by the square
+    /// root of its share of it.
+    pub soaks: SquareKm,
+    /// How far the climate swings warmer and colder, wetter and drier, across the land, in
+    /// stretches as wide as `across`, so its warmth and its damp never lie in straight bands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swings: Option<Swings>,
+    /// Stretches of the land lying warmer or colder, wetter or drier, than the rest of the
+    /// climate has them, as magic would hold them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub oddities: Vec<Oddity>,
+}
+
+/// How far the climate swings either way across the land: up to `warmth` warmer or colder and
+/// `wetness` wetter or drier, in stretches `across` wide.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Swings {
+    pub warmth: Celsius,
+    pub wetness: f32,
+    pub across: Meters,
+}
+
+/// Stretches of the land, as much of it as `share` of the area, each somewhere between the sizes
+/// of `across`, lying warmer by `warmth` and wetter by `wetness` than the climate has them there,
+/// fading to the climate's own over their edges.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Oddity {
+    pub share: f32,
+    pub across: Sizes,
+    pub warmth: Celsius,
+    pub wetness: f32,
+}
+
+/// How warm the area lies at the sea's level, or at ground level where there is no sea, at each of
+/// its corners, the north where its ground's y is least and the west where its x is: between
+/// them, it lies as warm as the corners round it, the nearer the warmer it is.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Warmth {
+    pub north_west: Celsius,
+    pub north_east: Celsius,
+    pub south_west: Celsius,
+    pub south_east: Celsius,
+}
+
+impl Warmth {
+    /// How warm it lies at the sea's level `east` of the way from the west edge to the east, and
+    /// `south` of the way from the north edge to the south, each 0 to 1.
+    fn at(self, east: f64, south: f64) -> f64 {
+        let along = |west: Celsius, east_edge: Celsius| {
+            f64::from(west.0) + (f64::from(east_edge.0) - f64::from(west.0)) * east
+        };
+        let (north, southern) = (
+            along(self.north_west, self.north_east),
+            along(self.south_west, self.south_east),
+        );
+        north + (southern - north) * south
+    }
+}
+
+/// Where a terrain lies: every sample it lies on holds to every bound it gives.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroundRule {
+    pub terrain: TerrainId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warmth: Option<Within<Celsius>>,
+    /// How wet the land lies, 0 dry to 1 soaked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wetness: Option<Within<f32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<Within<Meters>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slope: Option<Within<Degrees>>,
+    /// Whether it lies only under water, or only out of it; anywhere without.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub under_water: Option<bool>,
+    /// Whether it lies only on dry land beside a water, or only away from one; anywhere without.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shore: Option<bool>,
+}
+
+/// A range of values, open at an end it gives no bound for.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Within<T> {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<T>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<T>,
+}
+
+/// How far the borders between terrains wander from where the rules draw them, as weather and soil
+/// wander them: each measure a rule bounds is moved by up to its wander, in patches `reach` across.
+#[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Fray {
+    pub reach: Meters,
+    #[serde(default)]
+    pub warmth: Celsius,
+    #[serde(default)]
+    pub wetness: f32,
+    #[serde(default)]
+    pub height: Meters,
+    #[serde(default)]
+    pub slope: Degrees,
+}
+
+impl ContentFile for LandDef {
+    const TABLE: &'static str = "land";
+
+    fn fresh(near: &Nearby) -> Result<LandDef, String> {
+        Ok(LandDef {
+            area: near.file()?,
+            level: 6,
+            seed: 1,
+            relief: LandRelief {
+                lowlands: Meters(200.0),
+                rolling: Meters(150.0),
+                swells: Meters(9000.0),
+                ranges: 0.3,
+                apart: Meters(25_000.0),
+                peaks: Meters(2500.0),
+                ridges: Meters(8000.0),
+                warp: Meters(3000.0),
+            },
+            sea: None,
+            wear: Wear {
+                rain: 0.5,
+                rest: Degrees(38.0),
+            },
+            rivers: None,
+            lakes: None,
+            climate: LandClimate {
+                warmth: Warmth {
+                    north_west: Celsius(10.0),
+                    north_east: Celsius(10.0),
+                    south_west: Celsius(10.0),
+                    south_east: Celsius(10.0),
+                },
+                lapse: Celsius(6.5),
+                damp: Meters(50_000.0),
+                shadow: None,
+                soaks: SquareKm(100.0),
+                swings: None,
+                oddities: Vec::new(),
+            },
+            grounds: vec![GroundRule {
+                terrain: near.file()?,
+                warmth: None,
+                wetness: None,
+                height: None,
+                slope: None,
+                under_water: None,
+                shore: None,
+            }],
+            fray: Fray::default(),
+            wonders: Vec::new(),
+            ice: None,
+            blend: Meters(500.0),
+        })
+    }
+
+    fn check(&self, cx: &mut RowCheck) {
+        let top = GroundSize {
+            width: MAX_SIDE,
+            height: MAX_SIDE,
+        }
+        .top();
+        cx.range("/level", self.level, 0, top, "levels of a ground");
+        cx.range(
+            "/relief/ranges",
+            self.relief.ranges,
+            0.0,
+            1.0,
+            "of the land",
+        );
+        cx.at_least("/relief/ridges", self.relief.ridges.0, 1.0, "m");
+        cx.at_least("/relief/apart", self.relief.apart.0, 1.0, "m");
+        cx.at_least("/relief/swells", self.relief.swells.0, 1.0, "m");
+        cx.at_least("/relief/warp", self.relief.warp.0, 0.0, "m");
+        cx.at_least("/relief/rolling", self.relief.rolling.0, 0.0, "m");
+        if let Some(sea) = &self.sea {
+            cx.range("/sea/share", sea.share, 0.0, 1.0, "of the area");
+            cx.at_least("/sea/depth", sea.depth.0, 0.0, "m");
+            cx.at_least("/sea/lands", sea.lands.0, 1.0, "m");
+            if let Some(edges) = sea.edges {
+                cx.at_least("/sea/edges", edges.0, 0.0, "m");
+            }
+            if let Some(islands) = &sea.islands {
+                cx.at_least("/sea/islands/across", islands.across.0, 1.0, "m");
+                cx.range(
+                    "/sea/islands/scatter",
+                    islands.scatter,
+                    0.0,
+                    1.0,
+                    "of the land's",
+                );
+            }
+        }
+        cx.at_least("/wear/rain", self.wear.rain, 0.0, "drops a sample");
+        cx.range("/wear/rest", self.wear.rest.0, 1.0, 89.0, "°");
+        if let Some(rivers) = &self.rivers {
+            cx.at_least(
+                "/rivers/gathers",
+                rivers.gathers.0,
+                f32::MIN_POSITIVE,
+                "km²",
+            );
+            cx.at_least("/rivers/depth", rivers.depth.0, 0.0, "m");
+            cx.at_least("/rivers/cuts", rivers.cuts.0, 0.0, "m");
+            cx.at_least("/rivers/deepest", rivers.deepest.0, 0.0, "m");
+        }
+        if let Some(lakes) = &self.lakes {
+            cx.at_least("/lakes/deeper_than", lakes.deeper_than.0, 0.0, "m");
+        }
+        cx.at_least("/climate/damp", self.climate.damp.0, 1.0, "m");
+        if let Some(shadow) = self.climate.shadow {
+            cx.at_least("/climate/shadow", shadow.0, 1.0, "m");
+        }
+        cx.at_least(
+            "/climate/soaks",
+            self.climate.soaks.0,
+            f32::MIN_POSITIVE,
+            "km²",
+        );
+        cx.at_least("/fray/reach", self.fray.reach.0, 0.0, "m");
+        cx.at_least("/blend", self.blend.0, 0.0, "m");
+        for (index, wonder) in self.wonders.iter().enumerate() {
+            let pointer = format!("/wonders/{index}");
+            cx.range(
+                format!("{pointer}/share"),
+                wonder.share,
+                0.0,
+                1.0,
+                "of the land",
+            );
+            wonder.across.check(&format!("{pointer}/across"), cx);
+            if let Some(aura) = &wonder.climate {
+                cx.at_least(format!("{pointer}/climate/reach"), aura.reach.0, 1.0, "m");
+            }
+        }
+        if let Some(swings) = &self.climate.swings {
+            cx.at_least("/climate/swings/across", swings.across.0, 1.0, "m");
+        }
+        for (index, oddity) in self.climate.oddities.iter().enumerate() {
+            let pointer = format!("/climate/oddities/{index}");
+            cx.range(
+                format!("{pointer}/share"),
+                oddity.share,
+                0.0,
+                1.0,
+                "of the area",
+            );
+            oddity.across.check(&format!("{pointer}/across"), cx);
+        }
+        if self.grounds.is_empty() {
+            cx.error("/grounds", "empty", "no rules", "at least one rule");
+        }
+    }
+}
+
+/// Raises `land` over `area`, the area it names: writes the land's heights, terrains, waters and
+/// which water lies where at the land's level wherever no finer level of the area's ground says
+/// what lies there, blends it into what the finer levels say over the land's `blend`, and names
+/// every terrain and water it lays in the area, and how much of a downpour falls where. Its heights
+/// are held within the area's relief.
+/// Where its waters freeze, the ice it lays stands in their place.
+pub fn raise(land: &LandDef, area: &mut AreaDef) {
+    let level = land.level.min(area.heights.top());
+    let spacing = TileKey::spacing(level).0;
+    let (samples_x, samples_y) = area.heights.samples();
+    let at_level = |samples: u32| ((samples - 1 + (1 << level) - 1) >> level) as usize + 1;
+    let (columns, rows) = (at_level(samples_x), at_level(samples_y));
+
+    let kept = Kept::of(area, level, columns, rows);
+    let mut heights = raise::raised(land, columns, rows, spacing);
+    kept.blend(&mut heights, land.blend.0);
+    let wonders = wonder::raise(&mut heights, land, land.sea.map_or(0.0, |sea| sea.level.0));
+    wear::by_rain(&mut heights, land);
+    wear::by_frost(&mut heights, land.wear.rest, &wonders.held);
+    kept.restore(&mut heights);
+    let relief = area.relief;
+    for height in &mut heights.values {
+        *height = relief.clamp(Meters(*height)).0;
+    }
+    let waters = water::lay(&mut heights, land, &kept);
+    let grounds = ground::lay(&heights, &waters, land, &wonders);
+
+    let terrains: Vec<u8> = land
+        .grounds
+        .iter()
+        .map(|rule| index_in(&mut area.terrains, rule.terrain))
+        .collect();
+    let ice = land
+        .ice
+        .map(|ice| index_in(&mut area.terrains, ice.terrain));
+    let named = water::Which::ALL
+        .map(|which| water::id_of(land, which).map(|water| index_in(&mut area.waters, water)));
+    let wets = named.iter().any(Option::is_some) || !area.water.is_dry();
+    for row in 0..rows {
+        for column in 0..columns {
+            let at = row * columns + column;
+            let (x, y) = (column as u32, row as u32);
+            let lying = waters.at(at);
+            let (ground, terrain, water) = match (grounds[at].laid, lying) {
+                (ground::Laid::Ice, Some((surface, _))) => (surface, ice, None),
+                (ground::Laid::Ice, None) => (heights.values[at], ice, None),
+                (ground::Laid::Rule(rule), lying) => {
+                    (heights.values[at], Some(terrains[rule]), lying)
+                }
+            };
+            let ground = relief.clamp(Meters(ground));
+            area.heights.put_on(level, x, y, GroundHeight::of(ground));
+            if let Some(terrain) = terrain {
+                area.paint.put_on(level, x, y, terrain);
+            }
+            area.rain
+                .put_on(level, x, y, RainShare::of(f64::from(grounds[at].rain)));
+            match water {
+                Some((surface, which)) => {
+                    let surface = relief.clamp(Meters(surface));
+                    area.water.put_on(level, x, y, WaterLevel::of(surface));
+                    if let Some(index) = named[which as usize] {
+                        area.water_map.put_on(level, x, y, index);
+                    }
+                }
+                None if wets => area.water.put_on(level, x, y, WaterLevel::DRY),
+                None => {}
+            }
+        }
+    }
+}
+
+/// A round stretch of the land lying warmer by `warmth` and wetter by `wetness` than its climate
+/// has it, `radius` round `middle`, in metres from the land's first sample.
+#[derive(Clone, Copy)]
+struct Spot {
+    middle: [f64; 2],
+    radius: f64,
+    warmth: f64,
+    wetness: f64,
+}
+
+/// The values of a level over the land, row by row, `spacing` metres apart.
+struct Field {
+    columns: usize,
+    rows: usize,
+    spacing: f64,
+    values: Vec<f64>,
+}
+
+impl Field {
+    /// The field whose value at sample `at` is `value(at, place)`, the place in metres from its
+    /// first sample.
+    fn new(
+        columns: usize,
+        rows: usize,
+        spacing: f64,
+        value: impl Fn(usize, [f64; 2]) -> f64 + Sync,
+    ) -> Field {
+        use rayon::prelude::*;
+        let values = (0..columns * rows)
+            .into_par_iter()
+            .map(|at| {
+                let (column, row) = (at % columns, at / columns);
+                value(at, [column as f64 * spacing, row as f64 * spacing])
+            })
+            .collect();
+        Field {
+            columns,
+            rows,
+            spacing,
+            values,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.values.len()
+    }
+
+    /// The eight samples round `at`, within the land.
+    fn neighbours(&self, at: usize) -> impl Iterator<Item = usize> + use<> {
+        neighbours(self.columns, self.rows, at)
+    }
+
+    fn on_edge(&self, at: usize) -> bool {
+        let (column, row) = (at % self.columns, at / self.columns);
+        column == 0 || row == 0 || column == self.columns - 1 || row == self.rows - 1
+    }
+
+    /// The slope at `at`, in degrees.
+    fn slope(&self, at: usize) -> f64 {
+        let (column, row) = (at % self.columns, at / self.columns);
+        let value = |column: usize, row: usize| {
+            self.values[row.min(self.rows - 1) * self.columns + column.min(self.columns - 1)]
+        };
+        let across =
+            (value(column + 1, row) - value(column.saturating_sub(1), row)) / (2.0 * self.spacing);
+        let down =
+            (value(column, row + 1) - value(column, row.saturating_sub(1))) / (2.0 * self.spacing);
+        across.hypot(down).atan().to_degrees()
+    }
+}
+
+/// The samples of the land's level where a finer level of the area's ground says what lies, with
+/// the height it says there, and how far, in samples, every sample lies from the nearest of them.
+struct Kept {
+    heights: Vec<Option<f64>>,
+    away: Vec<f64>,
+}
+
+impl Kept {
+    fn of(area: &AreaDef, level: u8, columns: usize, rows: usize) -> Kept {
+        let mut heights = vec![None; columns * rows];
+        for key in area.heights.sources() {
+            if key.level >= level {
+                continue;
+            }
+            let shift = level - key.level;
+            let first = |tile: u32| ((tile * TILE_PIXELS) >> shift) as usize;
+            let last = |tile: u32| (((tile + 1) * TILE_PIXELS - 1) >> shift) as usize;
+            for row in first(key.row)..=last(key.row).min(rows - 1) {
+                for column in first(key.column)..=last(key.column).min(columns - 1) {
+                    let said = area.heights.value_at(level, column as u32, row as u32);
+                    heights[row * columns + column] = Some(said.meters().0);
+                }
+            }
+        }
+        let away = distances(columns, rows, |at| heights[at].is_some());
+        Kept { heights, away }
+    }
+
+    fn holds(&self, at: usize) -> bool {
+        self.heights[at].is_some()
+    }
+
+    /// Blends `land` into the kept heights over `blend` metres out from them: a kept sample
+    /// takes the height it keeps, and the land rises to its own height over the blend.
+    fn blend(&self, land: &mut Field, blend: f64) {
+        let Some(nearest) = self.nearest_heights(land) else {
+            return;
+        };
+        for (at, nearest) in nearest.into_iter().enumerate() {
+            let away = self.away[at] * land.spacing;
+            if away < blend {
+                let share = f64::from(smoothstep(0.0, blend as f32, away as f32));
+                land.values[at] = nearest + (land.values[at] - nearest) * share;
+            }
+        }
+    }
+
+    /// Gives every kept sample back the height it keeps.
+    fn restore(&self, land: &mut Field) {
+        for (value, kept) in land.values.iter_mut().zip(&self.heights) {
+            if let Some(kept) = kept {
+                *value = *kept;
+            }
+        }
+    }
+
+    /// For each sample, the height kept at the nearest kept sample; none where nothing is kept.
+    fn nearest_heights(&self, land: &Field) -> Option<Vec<f64>> {
+        let mut frontier: Vec<usize> = (0..land.len()).filter(|&at| self.holds(at)).collect();
+        if frontier.is_empty() {
+            return None;
+        }
+        let mut nearest = self.heights.clone();
+        while !frontier.is_empty() {
+            let mut next = Vec::new();
+            for at in frontier {
+                let height = nearest[at];
+                for neighbour in land.neighbours(at) {
+                    if nearest[neighbour].is_none() {
+                        nearest[neighbour] = height;
+                        next.push(neighbour);
+                    }
+                }
+            }
+            frontier = next;
+        }
+        Some(
+            nearest
+                .into_iter()
+                .map(|height| height.unwrap_or_default())
+                .collect(),
+        )
+    }
+}
+
+/// The eight samples round `at` of a level `columns` by `rows`, within it.
+fn neighbours(columns: usize, rows: usize, at: usize) -> impl Iterator<Item = usize> + use<> {
+    let (column, row) = ((at % columns) as i64, (at / columns) as i64);
+    let (columns, rows) = (columns as i64, rows as i64);
+    (-1i64..=1)
+        .flat_map(|dy| (-1i64..=1).map(move |dx| (dx, dy)))
+        .filter(|&step| step != (0, 0))
+        .map(move |(dx, dy)| (column + dx, row + dy))
+        .filter(move |&(x, y)| x >= 0 && y >= 0 && x < columns && y < rows)
+        .map(move |(x, y)| (y * columns + x) as usize)
+}
+
+/// How far, in samples, each sample of a level `columns` by `rows` lies from the nearest one that
+/// `from` holds for, by the eight steps round each: farther than the level reaches where it holds
+/// for none.
+fn distances(columns: usize, rows: usize, from: impl Fn(usize) -> bool) -> Vec<f64> {
+    distances_through(columns, rows, from, |_| 1.0)
+}
+
+/// How far each sample lies from the nearest one that `from` holds for, as [`distances`] gives it,
+/// a step onto a sample counting `through` of it times as far.
+fn distances_through(
+    columns: usize,
+    rows: usize,
+    from: impl Fn(usize) -> bool,
+    through: impl Fn(usize) -> f64,
+) -> Vec<f64> {
+    let far = (columns + rows) as f64 * 2.0;
+    let mut away: Vec<f64> = (0..columns * rows)
+        .map(|at| if from(at) { 0.0 } else { far })
+        .collect();
+    let relax = |away: &mut Vec<f64>, at: usize, steps: &[(i64, i64)]| {
+        let (column, row) = ((at % columns) as i64, (at / columns) as i64);
+        let weight = through(at);
+        for &(dx, dy) in steps {
+            let (x, y) = (column + dx, row + dy);
+            if x < 0 || y < 0 || x >= columns as i64 || y >= rows as i64 {
+                continue;
+            }
+            let step = if dx != 0 && dy != 0 {
+                std::f64::consts::SQRT_2
+            } else {
+                1.0
+            };
+            let reached = away[y as usize * columns + x as usize] + step * weight;
+            if reached < away[at] {
+                away[at] = reached;
+            }
+        }
+    };
+    for _ in 0..DISTANCE_SWEEPS {
+        for at in 0..columns * rows {
+            relax(&mut away, at, &[(-1, 0), (-1, -1), (0, -1), (1, -1)]);
+        }
+        for at in (0..columns * rows).rev() {
+            relax(&mut away, at, &[(1, 0), (1, 1), (0, 1), (-1, 1)]);
+        }
+    }
+    away
+}
+
+/// How many times distances sweep the level each way: once finds every straight way, and more
+/// find the ways that wind round what is costly to cross.
+const DISTANCE_SWEEPS: usize = 2;
+
+/// The place of `id` in `list`, added at its end where it isn't there yet.
+fn index_in<T: PartialEq + Copy>(list: &mut Vec<T>, id: T) -> u8 {
+    let place = list
+        .iter()
+        .position(|listed| *listed == id)
+        .unwrap_or_else(|| {
+            list.push(id);
+            list.len() - 1
+        });
+    u8::try_from(place).expect("an area names at most 255 terrains and 255 waters")
+}

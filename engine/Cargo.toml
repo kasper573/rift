@@ -84,6 +84,7 @@ futures-util = { version = "0.3", default-features = false, features = ["alloc"]
 derive_more = { version = "2", features = ["add", "add_assign"] }
 euclid = { version = "0.22", features = ["serde"] }
 oorandom = "11"
+noise = "0.9"
 getrandom = "0.4"
 num_cpus = "1"
 rayon.workspace = true
