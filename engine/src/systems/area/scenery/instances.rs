@@ -702,9 +702,15 @@ pub(super) fn clear(world: &mut World, streaming: &mut Streaming, plan: &Plan, r
             _ => None,
         })
         .collect();
+    let largest = largest_extent(&streaming.instances);
+    let heights = &streaming.heights;
     let kept = |lot: Lot| match lot {
         Lot::Far(tile, _) => far_wanted.contains(&tile),
-        _ => distance_to(lot.bounds(ground), plan.seen.at()) <= keep,
+        _ => {
+            let bounds = lot.bounds(ground);
+            distance_to(bounds, plan.seen.at()) <= keep
+                && shown(largest, heights, &plan.seen, bounds, KEEP_SHARE)
+        }
     };
     let instances = &mut streaming.instances;
     instances.expanding.retain(|_, (lot, _)| kept(*lot));
@@ -776,12 +782,7 @@ fn wanted_lots(streaming: &Streaming, seen: &Seen, ground: Rect<Meters>) -> Vec<
     let reach = seen.reach.0;
     let lens = seen.lens();
     let copies = &streaming.instances.copies;
-    let largest = streaming
-        .instances
-        .sizes
-        .values()
-        .map(|size| size.extent)
-        .max_by(|a, b| a.0.total_cmp(&b.0));
+    let largest = largest_extent(&streaming.instances);
     let horizon = seen
         .horizon
         .or_else(|| largest.map(|extent| lens.shown_within(extent)))
@@ -796,6 +797,7 @@ fn wanted_lots(streaming: &Streaming, seen: &Seen, ground: Rect<Meters>) -> Vec<
         seen.sight.reach.0 - (OFF_MIDDLE + 2.0 * AHEAD),
     );
     let whole = seen.detail(whole_within(copies, lens).0);
+    let shows = |bounds: Rect<Meters>| shown(largest, &streaming.heights, seen, bounds, 1.0);
     let around = Rect::new(
         at - Offset::new(reach, reach),
         Size::new(2.0 * reach, 2.0 * reach),
@@ -803,7 +805,7 @@ fn wanted_lots(streaming: &Streaming, seen: &Seen, ground: Rect<Meters>) -> Vec<
     let mut wanted: Vec<(SceneryChunk, Lot)> = Vec::new();
     for chunk in SceneryChunk::within(ground, around) {
         let bounds = chunk.bounds(ground);
-        if !reaches.props_over(bounds) {
+        if !reaches.props_over(bounds) || !shows(bounds) {
             continue;
         }
         wanted.push((chunk, Lot::Props(chunk)));
@@ -822,6 +824,7 @@ fn wanted_lots(streaming: &Streaming, seen: &Seen, ground: Rect<Meters>) -> Vec<
     });
     let mut far: Vec<(f64, Lot)> = far_tiles(ground, reaches)
         .into_iter()
+        .filter(|tile| shows(tile.bounds(ground)))
         .map(|tile| {
             let bounds = tile.bounds(ground);
             let middle = streaming.heights.height_at(bounds.center());
@@ -835,6 +838,31 @@ fn wanted_lots(streaming: &Streaming, seen: &Seen, ground: Rect<Meters>) -> Vec<
         .map(|(_, lot)| lot)
         .chain(far.into_iter().map(|(_, lot)| lot))
         .collect()
+}
+
+/// Whether any eye of `seen` stands near enough to `bounds` on `heights` for a prop as large as
+/// `largest` to show a pixel there, its reach stretched `share` times: what lies farther stands
+/// for nothing. Until the props' sizes are known, everything may show.
+fn shown(
+    largest: Option<Meters>,
+    heights: &Heightfield,
+    seen: &Seen,
+    bounds: Rect<Meters>,
+    share: f64,
+) -> bool {
+    largest.is_none_or(|extent| {
+        let middle = heights.height_at(bounds.center());
+        seen.over(bounds, middle, middle) <= seen.lens().shown_within(extent).0 * share
+    })
+}
+
+/// The extent of the largest of the area's props whose size is known.
+fn largest_extent(instances: &Instances) -> Option<Meters> {
+    instances
+        .sizes
+        .values()
+        .map(|size| size.extent)
+        .max_by(|a, b| a.0.total_cmp(&b.0))
 }
 
 /// The tiles of the far field over `ground` that `reaches` takes in: from the coarsest level whose

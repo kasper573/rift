@@ -769,7 +769,8 @@ impl<T: Value> GroundGrid<T> {
     /// The values of `level` from `from` to `to`, both within the level, each made from the
     /// level above as though nothing said it. Each made value comes of its place alone, so a
     /// window of them is made from no more of the level above than it lies under, whichever
-    /// tiles that crosses.
+    /// tiles that crosses; and where that holds one value all over, every value made from it is
+    /// that value.
     fn made_window(
         &self,
         level: u8,
@@ -786,7 +787,16 @@ impl<T: Value> GroundGrid<T> {
         )?;
         let span = span as usize;
         let columns = to.0 - from.0 + 1;
-        let mut values = Vec::with_capacity(columns as usize * (to.1 - from.1 + 1) as usize);
+        let count = columns as usize * (to.1 - from.1 + 1) as usize;
+        if let Some(&first) = above.values.first()
+            && above.values.iter().all(|&value| value == first)
+        {
+            return Ok(Window {
+                columns,
+                values: vec![first; count],
+            });
+        }
+        let mut values = Vec::with_capacity(count);
         for y in from.1..=to.1 {
             let at = ((y >> 1) - under.1) as usize * span;
             let rows = [
@@ -1540,6 +1550,28 @@ impl<T: Level> GroundGrid<T> {
             }
         }
         highest.unwrap_or(T::BLANK)
+    }
+
+    /// The highest the finest level in memory at or above `level` holds over the whole tile of
+    /// `level` at `(column, row)`.
+    pub(super) fn tile_highest(&self, level: u8, column: u32, row: u32) -> T {
+        for above in level..=self.top() {
+            let shift = above - level;
+            let first = (
+                (column << TILE_SHIFT) >> shift,
+                (row << TILE_SHIFT) >> shift,
+            );
+            let reach = TILE_PIXELS >> shift;
+            let (key, x, y) = self.locate(above, first.0, first.1);
+            let last = |at: u32| (at + reach).min(Tile::<T>::SIDE - 1);
+            if let Some(found) = self
+                .cache
+                .with(key, |tile| tile.highest((x, y), (last(x), last(y))))
+            {
+                return found;
+            }
+        }
+        T::BLANK
     }
 
     /// The highest the finest level above `key` in memory holds over its samples from `low` to

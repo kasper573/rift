@@ -1,6 +1,7 @@
 //! Where a ray meets a grid of heights: the ray flies over the grid's blocks from the largest down,
 //! passing over every block it stays above, and is met with the ground exactly in the cells it
-//! comes down to.
+//! comes down to. The largest blocks are the tiles of the coarsest level, so a ray across the
+//! whole ground passes over a few blocks, however large the ground.
 
 use bevy::math::DVec3;
 
@@ -28,7 +29,8 @@ impl<T: Level> GroundGrid<T> {
                 direction.z * per_metre,
             ),
         };
-        let top = TILE_PIXELS.trailing_zeros();
+        let finest_tile = TILE_PIXELS.trailing_zeros();
+        let top = finest_tile + u32::from(self.top());
         let mut level = top;
         let mut t = from;
         let mut node = ray.node(t, level);
@@ -39,7 +41,7 @@ impl<T: Level> GroundGrid<T> {
                 if let Some(hit) = self.cell_hit(&ray, node, t, exit) {
                     return Some(hit);
                 }
-            } else if ray.lowest(t, exit) <= self.block_highest(node, level) {
+            } else if ray.lowest(t, exit) <= self.block_highest(node, level, finest_tile) {
                 level -= 1;
                 node = ray.child(t, level, node);
                 continue;
@@ -63,8 +65,16 @@ impl<T: Level> GroundGrid<T> {
         }
     }
 
-    /// The highest the samples of the block `node` at `level` reach, in metres.
-    fn block_highest(&self, node: (i64, i64), level: u32) -> f64 {
+    /// The highest the samples of the block `node` at `level` reach, in metres: a block wider than
+    /// a tile of the finest level, `finest_tile` levels up, is a tile of a coarser level.
+    fn block_highest(&self, node: (i64, i64), level: u32, finest_tile: u32) -> f64 {
+        if level > finest_tile {
+            let coarser = (level - finest_tile) as u8;
+            let (across, down) = self.size().tiles_at(coarser);
+            let tile = |at: i64, count: u32| at.clamp(0, i64::from(count) - 1) as u32;
+            let highest = self.tile_highest(coarser, tile(node.0, across), tile(node.1, down));
+            return f64::from(highest.millimeters()) / 1000.0;
+        }
         let side = 1i64 << level;
         let sample = |at: i64, count: u32| at.clamp(0, i64::from(count.saturating_sub(1))) as u32;
         let (columns, rows) = self.samples();
@@ -184,5 +194,5 @@ fn first_root(a: f64, b: f64, c: f64) -> Option<f64> {
         .min_by(f64::total_cmp)
 }
 
-// The largest blocks a ray flies over are the tiles themselves, so it reads one tile per block.
+// A ray's blocks are tiles from the finest level's up, so it reads one tile per block.
 const _: () = assert!(TILE_PIXELS.is_power_of_two());
