@@ -17,8 +17,9 @@ import engine::core::render::world::gpu::terrain::{
 import engine::core::render::world::shade::{caster_way, lighting};
 
 // The terrains' pictures as one stack; for each terrain its colour and tile in the first row of
-// `layers`, its picture's place in the stack in the second, how it looks soaked in the third and
-// how far into a tile of its picture the view's origin lies in the fourth;
+// `layers`, its picture's place in the stack in the second, how it looks soaked in the third and,
+// in the fourth, how far into a stretch of its pictures' cells the view's origin lies, in tiles,
+// and how many tiles the stretch spans;
 // and how rough and how reflective the ground is dry.
 @group(3) @binding(100) var pictures: texture_2d_array<f32>;
 @group(3) @binding(101) var pictures_sampler: sampler;
@@ -53,6 +54,18 @@ const NET_NARROWS: f32 = 0.7;
 const NET_GATHERS: f32 = 0.35;
 // The samples along a tile's side.
 const TILE_SAMPLES: f32 = 512.0;
+// The lattice of a picture's cells: each row of cells stands `LATTICE_RISE` cells above the one
+// below and `LATTICE_LEAN` of a cell along, near a regular hexagonal lattice's 0.866 and 0.5 but
+// rational, so the lattice repeats every `STRETCH_CELLS` cells along and every `STRETCH_ROWS` rows
+// up, those rows leaning `STRETCH_ROWS_LEAN` cells back: the stretch the view's origin is told
+// within, so the cells stay where they lie on the ground however far out the origin moves.
+const LATTICE_RISE: f32 = 0.875;
+const LATTICE_LEAN: f32 = 0.5;
+const STRETCH_CELLS: f32 = 56.0;
+const STRETCH_ROWS: f32 = 64.0;
+const STRETCH_ROWS_LEAN: f32 = 32.0;
+// How sharply a cell's share falls toward its edges: higher keeps the blend between cells narrow.
+const CELL_EDGE_SHARPNESS: f32 = 6.0;
 
 struct Vertex {
     @builtin(instance_index) instance: u32,
@@ -176,32 +189,114 @@ fn dancing_noise(at: vec2<f32>, span: f32) -> f32 {
 
 // What the terrains lay at `at` on `patch`, metres from the view's origin: those of the four
 // paint pixels of its level round it, each weighed by how near it lies, as the paint blends
-// wherever the game reads it.
+// wherever the game reads it. A terrain painted at several of them is looked at once, its
+// weights summed.
 fn painted(ground_patch: TerrainPatch, at: vec2<f32>) -> Laid {
     let pixel = sample_space(ground_patch, at) - 0.5;
     let corner = floor(pixel);
     let t = pixel - corner;
-    let a = terrain_at(ground_patch, corner, vec2<f32>(0.0, 0.0), at);
-    let b = terrain_at(ground_patch, corner, vec2<f32>(1.0, 0.0), at);
-    let c = terrain_at(ground_patch, corner, vec2<f32>(0.0, 1.0), at);
-    let d = terrain_at(ground_patch, corner, vec2<f32>(1.0, 1.0), at);
-    return Laid(
-        mix(mix(a.color, b.color, t.x), mix(c.color, d.color, t.x), t.y),
-        mix(mix(a.wet, b.wet, t.x), mix(c.wet, d.wet, t.x), t.y),
+    let terrains = vec4<i32>(
+        terrain_of(ground_patch, corner, vec2<f32>(0.0, 0.0)),
+        terrain_of(ground_patch, corner, vec2<f32>(1.0, 0.0)),
+        terrain_of(ground_patch, corner, vec2<f32>(0.0, 1.0)),
+        terrain_of(ground_patch, corner, vec2<f32>(1.0, 1.0)),
     );
+    let weights = vec4<f32>((1.0 - t.x) * (1.0 - t.y), t.x * (1.0 - t.y), (1.0 - t.x) * t.y, t.x * t.y);
+    let across = vec2<f32>(dpdx(at.x), dpdx(at.y));
+    let down = vec2<f32>(dpdy(at.x), dpdy(at.y));
+    var laid = Laid(vec3<f32>(0.0), vec3<f32>(0.0));
+    for (var corner_at = 0; corner_at < 4; corner_at++) {
+        let terrain = terrains[corner_at];
+        var seen_before = false;
+        for (var before = 0; before < corner_at; before++) {
+            seen_before = seen_before || terrains[before] == terrain;
+        }
+        if seen_before {
+            continue;
+        }
+        var weight = 0.0;
+        for (var other = corner_at; other < 4; other++) {
+            weight += select(0.0, weights[other], terrains[other] == terrain);
+        }
+        let looked = terrain_look(terrain, at, across, down);
+        laid.color += looked.color * weight;
+        laid.wet += looked.wet * weight;
+    }
+    return laid;
 }
 
-// What the terrain painted at the pixel `step` from `corner` of `patch`'s level lays at `at`:
-// its colour under its picture, repeating every tile, and how it looks soaked.
-fn terrain_at(ground_patch: TerrainPatch, corner: vec2<f32>, step: vec2<f32>, at: vec2<f32>) -> Laid {
+// The terrain painted at the pixel `step` from `corner` of `patch`'s level.
+fn terrain_of(ground_patch: TerrainPatch, corner: vec2<f32>, step: vec2<f32>) -> i32 {
     let pixel = min(sample_off(ground_patch, vec2<i32>(corner + step)), ground_patch.last - 1u);
     let painted = paint_of(ground_patch, pixel);
-    let terrain = min(i32(painted), i32(textureDimensions(layers).x) - 1);
+    return min(i32(painted), i32(textureDimensions(layers).x) - 1);
+}
+
+// What `terrain` lays at `at`, whose metres change by `across` a pixel rightward and `down` a
+// pixel downward: its colour under its picture, and how it looks soaked.
+fn terrain_look(terrain: i32, at: vec2<f32>, across: vec2<f32>, down: vec2<f32>) -> Laid {
     let look = textureLoad(layers, vec2<i32>(terrain, 0), 0);
     let picture = i32(textureLoad(layers, vec2<i32>(terrain, 1), 0).r);
     let wet = textureLoad(layers, vec2<i32>(terrain, 2), 0).xyz;
-    let phase = textureLoad(layers, vec2<i32>(terrain, 3), 0).xy;
-    return Laid(look.rgb * textureSample(pictures, pictures_sampler, at / look.w + phase, picture).rgb, wet);
+    let stretch = textureLoad(layers, vec2<i32>(terrain, 3), 0);
+    let tiles = at / look.w + stretch.xy;
+    let shown = unrepeated(picture, tiles, stretch.z / STRETCH_CELLS, across / look.w, down / look.w);
+    return Laid(look.rgb * shown, wet);
+}
+
+// A picture laid over the ground so its repeat shows nowhere, at `tiles`, in tiles of it, whose
+// tiles change by `across` a pixel rightward and `down` a pixel downward: the ground is split
+// into cells `cell` tiles wide on a lattice of near-regular hexagons, each showing the picture
+// shifted by a share of a tile of its own, and a point blends the three cells round it, mostly
+// the nearest, so where one shift gives over to another stays narrow. The shifts are only ever
+// moves, never turns, so a picture with a grain (ripples, cracks running one way) keeps it.
+fn unrepeated(picture: i32, tiles: vec2<f32>, cell: f32, across: vec2<f32>, down: vec2<f32>) -> vec3<f32> {
+    let in_cells = tiles / cell;
+    let skewed = vec2<f32>(in_cells.x - in_cells.y * LATTICE_LEAN / LATTICE_RISE, in_cells.y / LATTICE_RISE);
+    let base = floor(skewed);
+    let into = skewed - base;
+    let rest = 1.0 - into.x - into.y;
+    var weights: vec3<f32>;
+    var first: vec2<f32>;
+    var second: vec2<f32>;
+    var third: vec2<f32>;
+    if rest > 0.0 {
+        weights = vec3<f32>(rest, into.y, into.x);
+        first = base;
+        second = base + vec2<f32>(0.0, 1.0);
+        third = base + vec2<f32>(1.0, 0.0);
+    } else {
+        weights = vec3<f32>(-rest, 1.0 - into.y, 1.0 - into.x);
+        first = base + vec2<f32>(1.0, 1.0);
+        second = base + vec2<f32>(1.0, 0.0);
+        third = base + vec2<f32>(0.0, 1.0);
+    }
+    weights = pow(weights, vec3<f32>(CELL_EDGE_SHARPNESS));
+    weights /= weights.x + weights.y + weights.z;
+    let at_first = textureSampleGrad(pictures, pictures_sampler, tiles + shift_of(first), picture, across, down).rgb;
+    let at_second = textureSampleGrad(pictures, pictures_sampler, tiles + shift_of(second), picture, across, down).rgb;
+    let at_third = textureSampleGrad(pictures, pictures_sampler, tiles + shift_of(third), picture, across, down).rgb;
+    return at_first * weights.x + at_second * weights.y + at_third * weights.z;
+}
+
+// The shift of the cell at `corner` of the lattice, in tiles: alike for every cell the lattice's
+// repeat brings it onto, so a stretch of the lattice is all there is to tell cells apart by.
+fn shift_of(corner: vec2<f32>) -> vec2<f32> {
+    let row = corner.y - STRETCH_ROWS * floor(corner.y / STRETCH_ROWS);
+    let column = corner.x + (corner.y - row) / STRETCH_ROWS * STRETCH_ROWS_LEAN;
+    let folded = vec2<u32>(u32(column - STRETCH_CELLS * floor(column / STRETCH_CELLS)), u32(row));
+    let hashed = hash((folded.x * 73856093u) ^ hash(folded.y * 19349663u + 1u));
+    return vec2<f32>(f32(hashed & 0xffffu), f32(hashed >> 16u)) / 65536.0;
+}
+
+fn hash(value: u32) -> u32 {
+    var x = value;
+    x ^= x >> 16u;
+    x *= 0x7feb352du;
+    x ^= x >> 15u;
+    x *= 0x846ca68bu;
+    x ^= x >> 16u;
+    return x;
 }
 
 // The colour of the props standing over `at` on `patch`, metres from the view's origin, as far as

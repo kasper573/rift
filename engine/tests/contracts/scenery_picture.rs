@@ -26,6 +26,7 @@ use engine::core::render::video::{
 use engine::core::render::world::clouds::CloudDrift;
 use engine::core::render::world::gpu::pick::{self, Outline, Picking};
 use engine::core::render::world::sky::Daylight;
+use engine::core::render::world::terrain::PICTURE_STRETCH;
 use engine::core::render::world::{self, WorldScenePlugin};
 use engine::core::units::{Degrees, Meters};
 use engine::core::vfx::render::VfxMaterialsPlugin;
@@ -366,7 +367,7 @@ fn a_view_far_out_on_a_wide_ground_draws_what_it_draws_near_the_corner() {
         .entity_mut(camera)
         .remove::<TemporalAntiAliasing>();
     let close = staged.shoot().pixels;
-    let far = near + DVec3::new(FAR_OUT.0, 0.0, FAR_OUT.0);
+    let far = near + DVec3::new(far_out().0, 0.0, far_out().0);
     staged.look(eye(far), far);
     let afar = staged.shoot().pixels;
     let differing = close
@@ -378,19 +379,25 @@ fn a_view_far_out_on_a_wide_ground_draws_what_it_draws_near_the_corner() {
         differing * 200 < (SIDE * SIDE) as usize,
         "{differing} of {} pixels differ between the view near the corner and the one {} m out",
         SIDE * SIDE,
-        FAR_OUT.0
+        far_out().0
     );
 }
 
-/// How far out the far view looks, east and south: a whole number of the ground picture's tiles,
-/// so it shows the same of it as the near one.
-const FAR_OUT: Meters = Meters(3_000_000.0);
+/// How far out the far view looks, east and south: some 3,000 km, a whole number of the stretches
+/// the ground lays its picture over before the laying repeats, so it shows the same of it as the
+/// near one.
+fn far_out() -> Meters {
+    let stretch = PICTURE_TILE * PICTURE_STRETCH;
+    Meters((3_000_000.0 / stretch).round() * stretch)
+}
+/// How many metres the ground's picture spans.
+const PICTURE_TILE: f64 = 3.0;
 /// How far in from the ground's corner the near view looks, east and south, far enough that it
 /// sees ground all round as the far one does, and a whole number of the picture's tiles.
 const INWARD: Meters = Meters(300.0);
 
-/// A ground `FAR_OUT` and more wide, its turf under a checkered picture repeating every three
-/// metres, with a block standing `INWARD` of its corner and another as far out as `FAR_OUT` takes
+/// A ground [`far_out`] and more wide, its turf under a checkered picture repeating every three
+/// metres, with a block standing `INWARD` of its corner and another as far out as [`far_out`] takes
 /// it.
 fn wide() -> Game {
     let row = ".".repeat(32);
@@ -405,7 +412,7 @@ fn wide() -> Game {
             }
         })
         .collect();
-    let side = (FAR_OUT.0 + INWARD.0 * 2.0) as u32;
+    let side = (far_out().0 + INWARD.0 * 2.0) as u32;
     Game::new()
         .asset("pictures/checker.png", pixels_png(512, &checker))
         .prop_of(
@@ -425,7 +432,7 @@ fn wide() -> Game {
                 {
                     "type": "prop",
                     "prop": path("prop", "block"),
-                    "at": { "x": BLOCK.x + INWARD.0 + FAR_OUT.0, "y": BLOCK.y + INWARD.0 + FAR_OUT.0 },
+                    "at": { "x": BLOCK.x + INWARD.0 + far_out().0, "y": BLOCK.y + INWARD.0 + far_out().0 },
                 },
             ]),
         )
@@ -434,7 +441,7 @@ fn wide() -> Game {
         })
         .hero("field", 2.0, 2.0)
         .edit("terrain", testkit::TURF, |row| {
-            row["picture"] = json!({ "image": "pictures/checker.png", "tile": 3.0 });
+            row["picture"] = json!({ "image": "pictures/checker.png", "tile": PICTURE_TILE });
         })
 }
 

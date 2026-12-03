@@ -698,17 +698,7 @@ pub fn client_app(
                 custom_layer: probe::timing_layer,
                 ..default()
             })
-            .set(ImagePlugin::default_nearest())
-            .set(bevy::app::TaskPoolPlugin {
-                task_pool_options: bevy::app::TaskPoolOptions {
-                    async_compute: bevy::app::TaskPoolThreadAssignmentPolicy {
-                        max_threads: usize::MAX,
-                        percent: BACKGROUND_SHARE,
-                        ..bevy::app::TaskPoolOptions::default().async_compute
-                    },
-                    ..default()
-                },
-            }),
+            .set(ImagePlugin::default_nearest()),
     );
     // The client shows a world the server plays out in real time, so a frame however long moves it
     // on by all the time the frame took, as the server's world moved on, rather than by the most the
@@ -1497,9 +1487,3 @@ pub fn client_decode_scope(content: &Content) -> bevy_replication::ClientDecodeS
         Box::new(crate::core::content::enter_content(scope.clone()))
     }))
 }
-
-/// The share of the machine's threads the client's work behind the frame runs on: standing the
-/// world in view (expanding its lots, drawing map squares, reading ground) is what an arrival
-/// waits on and it goes as fast as threads are given to it, where the frame's own systems gain
-/// little from more workers than a few.
-const BACKGROUND_SHARE: f32 = 0.5;

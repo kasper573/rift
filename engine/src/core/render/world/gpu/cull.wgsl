@@ -449,6 +449,9 @@ fn sight(index: u32, instance: Instance, far: bool) -> Sighted {
         return sighted;
     }
     let turn = turn_of(instance);
+    if holds_the_eye(instance, prop, turn) {
+        return sighted;
+    }
     let center = center_of(instance, prop, turn, instance.scale);
     if !in_frustum(center, prop.radius * instance.scale) {
         return sighted;
@@ -521,9 +524,9 @@ fn handing_over_at(off: f32) -> f32 {
 
 const EASED_PAST: f32 = 2.0;
 
-// How far the instance at `index` shows this frame, moved a step toward cleared while the eye
-// stands inside its box or the way from the eye to the subject passes through it, and toward whole
-// once neither holds: whole for a view that clears nothing.
+// How far the instance at `index` shows this frame, moved a step toward cleared while the way
+// from the eye to the subject passes through its box, and toward whole once it doesn't: whole for
+// a view that clears nothing.
 fn faded(index: u32, instance: Instance, prop: Prop, turn: vec4<f32>) -> f32 {
     if view.fade_step <= 0.0 || prop.fades == 0u {
         return 1.0;
@@ -533,12 +536,24 @@ fn faded(index: u32, instance: Instance, prop: Prop, turn: vec4<f32>) -> f32 {
     let at = vec3<f32>(instance.x, instance.y, instance.z);
     let eye = local_of(view.eye, at, turn, instance.scale);
     let subject = local_of(view.subject, at, turn, instance.scale);
-    let inside = all(eye >= low) && all(eye <= high);
-    let wanted = select(1.0, 0.0, inside || crosses(eye, subject, low, high));
+    let wanted = select(1.0, 0.0, crosses(eye, subject, low, high));
     let was = shown[index];
     let now = was + clamp(wanted - was, -view.fade_step, view.fade_step);
     shown[index] = now;
     return now;
+}
+
+// Whether the instance is one that clears in a view that clears, and the eye stands inside its
+// box: then it hides the whole picture, not only the subject, and the view leaves it out.
+fn holds_the_eye(instance: Instance, prop: Prop, turn: vec4<f32>) -> bool {
+    if view.fade_step <= 0.0 || prop.fades == 0u {
+        return false;
+    }
+    let low = vec3<f32>(prop.x - prop.half_x, prop.y - prop.half_y, prop.z - prop.half_z);
+    let high = vec3<f32>(prop.x + prop.half_x, prop.y + prop.half_y, prop.z + prop.half_z);
+    let at = vec3<f32>(instance.x, instance.y, instance.z);
+    let eye = local_of(view.eye, at, turn, instance.scale);
+    return all(eye >= low) && all(eye <= high);
 }
 
 // Where `world` lies in the model's own metres, for an instance standing at `at`, turned by

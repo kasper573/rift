@@ -179,10 +179,10 @@ pub(super) fn phase_pictures(
     }
 }
 
-/// `layers`, as [`layers_image`] lays them, with each terrain's picture repeating from where the
-/// ground's corner puts it, told from `origin`: in the fourth row, how far into a tile of it the
-/// origin lies, east and south, as a share of the tile. Worked out in the world's own metres, so
-/// it holds however far out the origin is.
+/// `layers`, as [`layers_image`] lays them, with each terrain's picture laid from where the
+/// ground's corner puts it, told from `origin`: in the fourth row, how far into a stretch of
+/// [`PICTURE_STRETCH`] tiles of it the origin lies, east and south, in tiles, and the stretch's
+/// span. Worked out in the world's own metres, so it holds however far out the origin is.
 fn phased(mut layers: Image, origin: &RenderOrigin) -> Image {
     let width = layers.width() as usize;
     let Some(data) = layers.data.as_mut() else {
@@ -197,8 +197,13 @@ fn phased(mut layers: Image, origin: &RenderOrigin) -> Image {
             data[at + 2],
             data[at + 3],
         ]));
-        let into = |along: f64| ((along / tile).rem_euclid(1.0)) as f32;
-        let phase = [into(origin.at().x), into(origin.at().y), 0.0, 0.0];
+        let into = |along: f64| ((along / tile).rem_euclid(PICTURE_STRETCH)) as f32;
+        let phase = [
+            into(origin.at().x),
+            into(origin.at().y),
+            PICTURE_STRETCH as f32,
+            0.0,
+        ];
         let at = texel(3, column);
         for (index, value) in phase.into_iter().enumerate() {
             data[at + index * 4..at + index * 4 + 4].copy_from_slice(&value.to_le_bytes());
@@ -343,3 +348,8 @@ pub(super) fn grid_indices(across: u32, down: u32) -> impl Iterator<Item = u32> 
         })
     })
 }
+
+/// How many tiles of a terrain's picture the ground lays before its laying repeats: the picture
+/// shows shifted in cells across the ground so its own repeat shows nowhere, and the cells' shifts
+/// repeat only this far apart, farther than a repeat can be made out.
+pub const PICTURE_STRETCH: f64 = 112.0;

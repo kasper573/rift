@@ -40,8 +40,9 @@ const STEP: f32 = 0.25;
 /// seeds and grown to make up for the rest, each part at the coarsest level straying by no more
 /// than a pixel, listed in that level's command once for each part, and nothing of a prop
 /// whose model isn't on the GPU. An instance of a prop that fades, whose box the way from the eye
-/// to the camera's subject passes through or the eye stands in, is drawn a step cleared; every
-/// other one whole. All of it holds the frame after the same view took in the whole field.
+/// to the camera's subject passes through, is drawn a step cleared; one whose box the eye stands
+/// in, which hides the whole picture, isn't drawn at all; every other one whole. All of it holds
+/// the frame after the same view took in the whole field.
 #[test]
 fn the_gpu_draws_each_prop_the_view_sees_at_the_level_its_size_asks_for() {
     let seed = testkit::drawn_seed();
@@ -54,9 +55,12 @@ fn the_gpu_draws_each_prop_the_view_sees_at_the_level_its_size_asks_for() {
     let mut chunks = HashMap::new();
     let mut records = Vec::new();
     for chunk in 0..CHUNKS {
-        let placed: Vec<InstanceRecord> = (0..rng.rand_range(0..300))
+        let mut placed: Vec<InstanceRecord> = (0..rng.rand_range(0..300))
             .map(|_| instance(&mut rng, chunk))
             .collect();
+        if chunk == 0 {
+            placed.push(around_the_eye(&models));
+        }
         let change = arena.insert(
             u64::from(chunk),
             &placed,
@@ -134,8 +138,10 @@ fn the_gpu_draws_each_prop_the_view_sees_at_the_level_its_size_asks_for() {
             let (frustum, _) = camera(subject);
             let drawn = reference(record, &models, &table, &frustum)
                 .is_some_and(|commands| !commands.is_empty());
-            let cleared =
-                faded(record, &models, frustum_eye(), subject).is_some_and(|shown| shown < 1.0);
+            let cleared = matches!(
+                faded(record, &models, frustum_eye(), subject),
+                Some(Shown::At(shown)) if shown < 1.0
+            );
             (drawn && cleared).then_some(subject)
         })
         .expect("an instance the reference draws and clears, to hide the camera's subject");
@@ -200,6 +206,7 @@ fn the_gpu_draws_each_prop_the_view_sees_at_the_level_its_size_asks_for() {
         }
     }
     let mut cleared = 0;
+    let mut hidden = 0;
     let mut expected_drawn = 0;
     let mut judged = 0;
     for (index, record) in records.iter().enumerate() {
@@ -212,8 +219,13 @@ fn the_gpu_draws_each_prop_the_view_sees_at_the_level_its_size_asks_for() {
         let Some(expected) = reference(record, &models, &table, &frustum) else {
             continue;
         };
-        let Some(expected_shown) = faded(record, &models, frustum_eye(), subject) else {
-            continue;
+        let (expected, expected_shown) = match faded(record, &models, frustum_eye(), subject) {
+            None => continue,
+            Some(Shown::Hidden) => {
+                hidden += u32::from(!expected.is_empty());
+                (Vec::new(), 1.0)
+            }
+            Some(Shown::At(shown)) => (expected, shown),
         };
         judged += 1;
         expected_drawn += u32::from(!expected.is_empty());
@@ -247,6 +259,10 @@ fn the_gpu_draws_each_prop_the_view_sees_at_the_level_its_size_asks_for() {
     assert!(
         drawn.is_empty(),
         "nothing but the arena's instances is drawn (test seed {seed})"
+    );
+    assert_eq!(
+        hidden, 1,
+        "the instance the eye stands in is left out of the picture (test seed {seed})"
     );
     assert_eq!(
         read.missing, 0,
@@ -352,15 +368,28 @@ fn fades(prop: u32) -> bool {
     prop.is_multiple_of(2)
 }
 
-/// How far the reference shows `record` after one frame of clearing from all of it shown: none
-/// where the way from the eye to `subject` passes too near the edge of its box for the GPU's
+/// How the reference shows an instance of a prop that fades, in a view that clears.
+enum Shown {
+    /// Left out, for holding the eye.
+    Hidden,
+    /// Drawn this far, 1 whole.
+    At(f32),
+}
+
+/// How the reference shows `record` after one frame of clearing from all of it shown: none where
+/// the eye or the way from it to `subject` lies too near the edge of its box for the GPU's
 /// rounding to be sure to judge it alike.
-fn faded(record: &InstanceRecord, models: &[PlacedModel], eye: Vec3, subject: Vec3) -> Option<f32> {
+fn faded(
+    record: &InstanceRecord,
+    models: &[PlacedModel],
+    eye: Vec3,
+    subject: Vec3,
+) -> Option<Shown> {
     let Some(model) = models
         .get(record.prop as usize)
         .filter(|_| fades(record.prop))
     else {
-        return Some(1.0);
+        return Some(Shown::At(1.0));
     };
     let local_from_world = Transform::from_translation(Vec3::from_array(record.position))
         .with_rotation(Quat::from_rotation_y(record.yaw))
@@ -373,17 +402,23 @@ fn faded(record: &InstanceRecord, models: &[PlacedModel], eye: Vec3, subject: Ve
     );
     let middle = Vec3::from(model.bounds.center);
     let half = Vec3::from(model.bounds.half_extents);
-    let judged = |grown: f32| {
+    let inside = |grown: f32| {
         let (low, high) = (middle - half - grown, middle + half + grown);
-        let inside = from.cmpge(low).all() && from.cmple(high).all();
-        inside || segment_crosses(from, to, low, high)
+        from.cmpge(low).all() && from.cmple(high).all()
     };
+    let crossed =
+        |grown: f32| segment_crosses(from, to, middle - half - grown, middle + half + grown);
     let margin = 1e-3 * (1.0 + half.max_element());
-    let crossed = judged(0.0);
-    if judged(margin) != judged(-margin) {
+    if inside(margin) != inside(-margin) || crossed(margin) != crossed(-margin) {
         return None;
     }
-    Some(if crossed { 1.0 - STEP } else { 1.0 })
+    Some(if inside(0.0) {
+        Shown::Hidden
+    } else if crossed(0.0) {
+        Shown::At(1.0 - STEP)
+    } else {
+        Shown::At(1.0)
+    })
 }
 
 /// Whether the segment from `a` to `b` passes through the box from `low` to `high`.
@@ -520,6 +555,22 @@ fn hides_level_across_the_field(record: &InstanceRecord, model: &PlacedModel) ->
     level.length() > 200.0
         && level.normalize().dot(across_the_field) > 0.9
         && pixels_across > 2.0 * GRAIN_PIXELS
+}
+
+/// An instance of a prop that fades, standing so its box's middle lies at the eye.
+fn around_the_eye(models: &[PlacedModel]) -> InstanceRecord {
+    let prop = (0..MODELLED)
+        .find(|&prop| fades(prop))
+        .expect("a modelled prop that fades");
+    let middle = Vec3::from(models[prop as usize].bounds.center);
+    InstanceRecord {
+        position: (frustum_eye() - middle).to_array(),
+        yaw: 0.0,
+        scale: 1.0,
+        prop,
+        seed: 0,
+        lean: [0.0, 0.0],
+    }
 }
 
 fn frustum_eye() -> Vec3 {
