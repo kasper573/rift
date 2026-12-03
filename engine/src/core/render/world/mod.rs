@@ -35,7 +35,7 @@ use bevy::app::HierarchyPropagatePlugin;
 use bevy::camera::visibility::RenderLayers;
 use bevy::light::cascade::build_directional_light_cascades;
 use bevy::light::cluster::GlobalClusterSettings;
-use bevy::light::{DirectionalLightShadowMap, SimulationLightSystems};
+use bevy::light::{DirectionalLightShadowMap, PointLightShadowMap, SimulationLightSystems};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin, ScreenSpaceTransmission};
 use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
@@ -54,7 +54,7 @@ use super::transition::WorldViewSystems;
 use super::video::VideoPreferences;
 
 /// The width of each cascade of the sun's shadow map in texels.
-const SHADOW_MAP: usize = 2048;
+pub(super) const SHADOW_MAP: usize = 2048;
 
 pub struct WorldScenePlugin;
 
@@ -130,6 +130,7 @@ impl Plugin for WorldScenePlugin {
         // the pane bends.
         .register_required_components::<Camera3d, ScreenSpaceTransmission>()
         .insert_resource(DirectionalLightShadowMap { size: SHADOW_MAP })
+        .init_resource::<PointLightShadowMap>()
         .init_resource::<VideoPreferences>()
         .init_resource::<material::MaterialCache>()
         .init_resource::<material::MaterialPictures>()
@@ -150,6 +151,7 @@ impl Plugin for WorldScenePlugin {
                 super::video::show_window.run_if(resource_changed::<VideoPreferences>),
                 lights::cast_shadows,
                 lights::cast_lamp_shadows,
+                lights::size_shadow_maps.run_if(resource_changed::<VideoPreferences>),
                 mannequin::hold,
                 terrain::stack_pictures,
                 terrain::phase_pictures,

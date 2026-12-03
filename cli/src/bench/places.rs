@@ -5,11 +5,8 @@ use engine::core::content::Content;
 use engine::core::ground::TILE_SIDE;
 use engine::core::math::{Pos, Rect};
 use engine::core::render::transition::ScreenTransitionPhase;
-use engine::core::script::OwnerRow;
-use engine::core::script::Scripts;
 use engine::core::units::{MeterPos, Meters};
 use engine::systems::area;
-use engine::systems::area::Warps;
 use engine::systems::area::{AreaModule, ObjectShape, Place};
 use engine::systems::mount::{MountDef, MountId, Travels};
 use engine::systems::movement::WalkLimits;
@@ -48,11 +45,9 @@ pub fn staged(me: &Playtest, staging: Staging) {
 
 /// Where the warps out of `from` lead.
 pub fn warps_from(content: &Content, from: area::AreaId) -> impl Iterator<Item = Place> + '_ {
-    let scripts = content.built::<Scripts>();
-    area::warp_objects(content, from)
-        .into_iter()
-        .flat_map(move |(index, _)| scripts.may_do(OwnerRow::of_object(from, index)).reaches)
-        .filter_map(|reach| reach.downcast_ref::<Warps>().map(|warps| warps.0))
+    area::warp::warp_objects(content, from)
+        .iter()
+        .map(|warp| warp.to)
 }
 
 /// The legs of a walk from `from` to `to` along the shortest walk there, each no longer than the
@@ -100,7 +95,7 @@ pub fn legs(content: &Content, from: Place, to: Pos<Meters>) -> Vec<Pos<Meters>>
 
 /// Open ground a few steps from the first warp out of `area`, where a walk into it starts.
 pub fn beside_warp(content: &Content, area: area::AreaId) -> Option<Place> {
-    let (_, warp) = area::warp_objects(content, area).into_iter().next()?;
+    let warp = area::warp::warp_objects(content, area).first()?;
     let middle = warp.shape.center();
     let loaded = area::load(content, area);
     let _held = loaded.hold(loaded.tiles_around(middle, Meters(WARP_REACH)));

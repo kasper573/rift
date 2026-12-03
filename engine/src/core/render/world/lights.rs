@@ -4,8 +4,8 @@
 use bevy::ecs::entity::EntityHashMap;
 use bevy::light::cascade::Cascade;
 use bevy::light::{
-    CascadeShadowConfig, CascadeShadowConfigBuilder, Cascades, DirectionalLight, PointLight,
-    SunDisk, VolumetricLight,
+    CascadeShadowConfig, CascadeShadowConfigBuilder, Cascades, DirectionalLight,
+    DirectionalLightShadowMap, PointLight, PointLightShadowMap, SunDisk, VolumetricLight,
 };
 use bevy::math::{DMat3, DQuat, DVec2, DVec3};
 use bevy::pbr::MAX_CASCADES_PER_LIGHT;
@@ -422,6 +422,30 @@ pub(super) fn cast_lamp_shadows(
         }
     }
 }
+
+/// The shadow maps as wide as the player's video preferences draw shadows: the narrowest where
+/// they draw none, as the GPU keeps a map of each kind whether or not any light casts into it.
+pub(super) fn size_shadow_maps(
+    video: Res<VideoPreferences>,
+    mut sun: ResMut<DirectionalLightShadowMap>,
+    mut lamps: ResMut<PointLightShadowMap>,
+) {
+    let (sun_side, lamp_side) = match video.shadows {
+        ShadowQuality::Off => (UNCAST_MAP, UNCAST_MAP),
+        ShadowQuality::Low | ShadowQuality::High => {
+            (super::SHADOW_MAP, PointLightShadowMap::default().size)
+        }
+    };
+    if sun.size != sun_side {
+        sun.size = sun_side;
+    }
+    if lamps.size != lamp_side {
+        lamps.size = lamp_side;
+    }
+}
+
+/// The width in texels of a shadow map no light casts into.
+const UNCAST_MAP: usize = 1;
 
 /// How brightly a lamp's light shines: `full` at its brightest, `flicker` of that coming and
 /// going, `phase` into its wave.

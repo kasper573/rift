@@ -14,7 +14,7 @@ use super::tile::Tile;
 use super::values::Value;
 
 /// The bytes of tiles every ground of a process may keep between them, besides those held.
-pub const RESIDENT_BUDGET: u64 = 768 * 1024 * 1024;
+pub const RESIDENT_BUDGET: u64 = 512 * 1024 * 1024;
 
 /// The tiles of one ground resident in memory, shared by the copies of the ground that say the
 /// same, each with when it was last read and how many hold it.

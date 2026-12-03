@@ -80,7 +80,7 @@ use crate::core::ground::{
     Relief, SAMPLES_PER_METER, TILE_SIDE, TileAt, TileKey, WarmthMap, WaterMap, WaterSurface,
 };
 use crate::core::math::{Offset, Pos, Rect, Size};
-use crate::core::script::{Expr, OwnerRow, ScriptModule, Scripts};
+use crate::core::script::{Expr, ScriptModule, Scripts};
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::{Celsius, Degrees, GridDims, MeterSize, Meters, Seconds};
 use crate::systems::GameSettings;
@@ -918,13 +918,15 @@ pub fn residents(modules: &[Flattened]) -> impl Iterator<Item = NpcId> + '_ {
     })
 }
 
-pub fn warp_objects(content: &Content, area: AreaId) -> Vec<(u32, &ObjectDef)> {
-    if !content.has_built::<Scripts>() {
+/// The objects of `area` its scripts make doorways, each with its index among the area's placed
+/// modules, worked out from the modules: for the checks that run before the area is built, where
+/// [`warp::warp_objects`] has none yet.
+pub fn doorway_objects(content: &Content, area: AreaId) -> Vec<(u32, &ObjectDef)> {
+    let Some(scripts) = content.try_built::<Scripts>() else {
         return Vec::new();
-    }
-    let scripts = content.built::<Scripts>();
-    objects(placed(content, area))
-        .filter(|(index, _)| warp::doorway(scripts, OwnerRow::of_object(area, *index)).is_some())
+    };
+    warp::doorways_among(scripts, area, placed(content, area))
+        .map(|(index, object, _)| (index, object))
         .collect()
 }
 
@@ -1010,6 +1012,8 @@ pub struct Area {
     placements_by_tile: HashMap<TileAt, Vec<u32>>,
     /// The habitats of its scene, as indices among its placed modules.
     habitats: Vec<u32>,
+    /// Its doorways, as its scripts say once the game has loaded.
+    pub doorways: Vec<warp::WarpObject>,
 }
 
 impl Area {
@@ -1703,8 +1707,11 @@ fn build_all(loading: &mut Loading) {
         let ground = def.ground();
         let mut check = RowCheck::default();
         check_bounds(&content, ground.size, modules, &mut check);
-        let (area, budget) =
+        let (mut area, budget) =
             build_area(&content, &ground, bodies, modules, placements(&content, id));
+        if let Some(scripts) = content.try_built::<Scripts>() {
+            area.doorways = warp::doorways(scripts, id, modules);
+        }
         check.extend(budget);
         check_placed(&content, id, modules, &mut check);
         if loading.rechecks(AreaDef::TABLE, id.path(&content)) {
@@ -1981,6 +1988,7 @@ fn build_area(
         ground.size.meters().bounds(),
     ));
     let area = Area {
+        doorways: Vec::new(),
         size: ground.size.meters(),
         max_slope: ground.max_slope,
         bodies,
@@ -2138,7 +2146,7 @@ fn check_bounds(content: &Content, size: GroundSize, modules: &[Flattened], chec
 
 /// The area's warps, each with its display name.
 fn named_warps(content: &Content, area: AreaId) -> Vec<(u32, &ObjectDef, String)> {
-    warp_objects(content, area)
+    doorway_objects(content, area)
         .into_iter()
         .map(|(index, object)| (index, object, object.display_name(index)))
         .collect()
@@ -2380,7 +2388,7 @@ pub fn check_islands(
         };
         let survey = area.survey();
         let modules = placed(content, id);
-        let mut entrances: Vec<(Option<u32>, Rect<Meters>)> = warp_objects(content, id)
+        let mut entrances: Vec<(Option<u32>, Rect<Meters>)> = doorway_objects(content, id)
             .into_iter()
             .map(|(index, object)| (Some(index), object.shape.bounds()))
             .collect();
@@ -2594,11 +2602,10 @@ pub fn standable(content: &Content, place: Place) -> Option<Place> {
         return Some(place);
     }
     let area = loaded(content, place.area)?;
-    let warps = warp_objects(content, place.area);
     let at = area
         .survey()
         .nearest_where(place.at, area.bodies.spacing(), |at| {
-            !warps.iter().any(|(_, object)| object.shape.covers(at))
+            !area.doorways.iter().any(|warp| warp.shape.covers(at))
         })?;
     Some(Place {
         area: place.area,
@@ -2619,11 +2626,10 @@ pub fn check_place(content: &Content, place: Place) -> Result<(), ContentProblem
     };
     let survey = area.survey();
     let key = place.area.path(content);
-    let warps = warp_objects(content, place.area);
     let problem = |rule: &'static str, found: String| {
         let nearest = survey
             .nearest_where(place.at, area.bodies.spacing(), |at| {
-                !warps.iter().any(|(_, object)| object.shape.covers(at))
+                !area.doorways.iter().any(|warp| warp.shape.covers(at))
             })
             .map(describe_point);
         ContentProblem::new(
@@ -2639,7 +2645,7 @@ pub fn check_place(content: &Content, place: Place) -> Result<(), ContentProblem
             format!("{key} {}", describe_point(place.at)),
         ));
     }
-    for &(index, object) in &warps {
+    for (index, object) in doorway_objects(content, place.area) {
         if object.shape.covers(place.at) {
             return Err(problem(
                 "in a warp object",

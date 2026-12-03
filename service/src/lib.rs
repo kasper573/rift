@@ -16,7 +16,9 @@ use tower_http::normalize_path::NormalizePath;
 
 /// jemalloc as the binary's allocator. It hands what is freed back to the system, as the system
 /// allocator does only reluctantly, so a process that loads and drops a lot keeps no more than it
-/// holds; and it does so on threads of its own, so no allocation waits for it.
+/// holds; and it does so on threads of its own, so no allocation waits for it. What is freed is
+/// kept for reuse a second, then handed back outright: pages only marked free would still count
+/// as the process's until the system runs short.
 #[macro_export]
 macro_rules! allocator {
     () => {
@@ -29,8 +31,12 @@ macro_rules! allocator {
         // SAFETY: jemalloc reads its options from this one symbol at startup, and nothing else
         // exports it.
         #[unsafe(export_name = "malloc_conf")]
-        pub static MALLOC_CONF: &[u8] =
-            concat!("background_thread:true", $options, "\0").as_bytes();
+        pub static MALLOC_CONF: &[u8] = concat!(
+            "background_thread:true,dirty_decay_ms:1000,muzzy_decay_ms:0",
+            $options,
+            "\0"
+        )
+        .as_bytes();
     };
 }
 

@@ -14,9 +14,9 @@ use std::sync::Arc;
 use bevy::diagnostic::FrameCount;
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    Extent3d, Origin3d, TexelCopyBufferLayout, TexelCopyTextureInfo, Texture, TextureAspect,
-    TextureDescriptor, TextureDimension, TextureFormat, TextureUsages, TextureView,
-    TextureViewDescriptor, TextureViewDimension,
+    CommandEncoderDescriptor, Extent3d, Origin3d, TexelCopyBufferLayout, TexelCopyTextureInfo,
+    Texture, TextureAspect, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
+    TextureView, TextureViewDescriptor, TextureViewDimension,
 };
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::sync_world::{RenderEntity, SyncToRenderWorld};
@@ -71,9 +71,14 @@ pub struct TerrainAtlas {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AtlasLayout {
     pub size: GroundSize,
-    /// How many tiles the GPU holds at once: as many as a view may want.
+    /// How many tiles the GPU holds at once: as many as the views have wanted at once so far,
+    /// rounded up to [`SLOTS_STEP`].
     pub slots: u32,
 }
+
+/// The slots the atlas grows by at a time, so a view wanting a tile or two more than before
+/// doesn't copy the whole atlas over each time.
+const SLOTS_STEP: u32 = 16;
 
 /// The textures of the atlas, as they are bound to draw: arrays a layer a slot. A slot keeps its
 /// heights in steps of its own over a level of its own, both told with it, so the steps are as
@@ -108,15 +113,16 @@ pub struct SlotRead {
 }
 
 impl TerrainAtlas {
-    /// Holds the ground of `heights`, `paint`, `water` and `waters`, with `slots` tiles at once:
-    /// laid anew for a ground of another size, else each tile filled again as its values change.
+    /// Holds the ground of `heights`, `paint`, `water` and `waters`, with at most `most` tiles
+    /// at once: laid anew for a ground of another size, else each tile filled again as its
+    /// values change. The GPU holds as many slots as the views want at once, up to `most`.
     pub fn lay(
         &mut self,
         heights: &Heightfield,
         paint: &PaintMap,
         water: &WaterSurface,
         waters: &WaterMap,
-        slots: u32,
+        most: u32,
     ) {
         let ground = AtlasGround {
             heights: heights.clone(),
@@ -124,16 +130,18 @@ impl TerrainAtlas {
             water: water.clone(),
             waters: waters.clone(),
         };
-        let layout = AtlasLayout {
-            size: heights.size(),
-            slots,
-        };
+        let size = heights.size();
         match &mut self.laid {
-            Some(laid) if laid.layout == layout => laid.ground = ground,
+            Some(laid) if laid.layout.size == size && laid.most == most => laid.ground = ground,
             _ => {
+                let layout = AtlasLayout {
+                    size,
+                    slots: most.min(SLOTS_STEP),
+                };
                 self.writes.push(AtlasWrite::Lay(layout));
-                self.laid = Some(Laid::new(ground, layout));
+                self.laid = Some(Laid::new(ground, layout, most));
                 self.revision += 1;
+                self.grow_to_wanted();
             }
         }
     }
@@ -191,6 +199,22 @@ impl TerrainAtlas {
     pub fn want(&mut self, tiles: impl IntoIterator<Item = TileKey>) {
         self.wanted.clear();
         self.wanted.extend(tiles);
+        self.grow_to_wanted();
+    }
+
+    /// Grows the GPU's slots to hold every tile wanted, as far as the most it may hold: what
+    /// holds a slot keeps it.
+    fn grow_to_wanted(&mut self) {
+        let Some(laid) = &mut self.laid else {
+            return;
+        };
+        let wanted = (self.wanted.len() as u32).min(laid.most);
+        if wanted <= laid.layout.slots {
+            return;
+        }
+        laid.layout.slots = wanted.next_multiple_of(SLOTS_STEP).min(laid.most);
+        laid.residency.grow(laid.layout.slots);
+        self.writes.push(AtlasWrite::Grow(laid.layout));
     }
 
     /// How many tiles wanted there is a slot for hold no slot yet.
@@ -303,6 +327,13 @@ fn fills_at_once() -> usize {
     AsyncComputeTaskPool::get().thread_num().max(1)
 }
 
+/// How many tiles have the tiles round them read in at once, the most wanted first: those being
+/// filled and as many again, so a fill finds its tiles in memory as the one before it ends, and
+/// what is read in for the tiles waiting stays within the ground's budget.
+fn readied_at_once() -> usize {
+    fills_at_once() * 2
+}
+
 /// The bytes a slot's heights, paint and surface take.
 const SLOT_BYTES: usize = (SLOT_SIDE * SLOT_SIDE) as usize * 12;
 
@@ -336,6 +367,8 @@ struct AtlasGround {
 struct Laid {
     ground: AtlasGround,
     layout: AtlasLayout,
+    /// The most slots the GPU may hold for this ground.
+    most: u32,
     residency: Residency<TileKey, TileStamp>,
     /// The level and the step each tile holding a slot keeps its heights at.
     scales: HashMap<TileKey, (f32, f32)>,
@@ -349,10 +382,11 @@ struct Laid {
 }
 
 impl Laid {
-    fn new(ground: AtlasGround, layout: AtlasLayout) -> Laid {
+    fn new(ground: AtlasGround, layout: AtlasLayout, most: u32) -> Laid {
         Laid {
             ground,
             layout,
+            most,
             residency: Residency::new(layout.slots),
             scales: HashMap::new(),
             canopies: HashMap::new(),
@@ -704,6 +738,9 @@ fn paired(terrains: &[u8], waters: &[u8]) -> Vec<u8> {
 enum AtlasWrite {
     /// The atlas's textures made anew for a ground of `layout`, blank.
     Lay(AtlasLayout),
+    /// The atlas's textures made anew with the slots of `layout`, each slot held before keeping
+    /// what it holds.
+    Grow(AtlasLayout),
     /// `bytes` written into `texture`'s layer `slot`, the whole of it.
     Slot {
         texture: AtlasTexture,
@@ -774,7 +811,21 @@ fn keep_atlases(
         laid.loading.retain(|_, task| !task.is_finished());
         laid.residency.next_frame();
         let size = laid.layout.size;
+        let mut readying = 0;
         for &tile in wanted.iter().take(laid.layout.slots as usize) {
+            let shown = laid.residency.want(tile).is_some();
+            if laid
+                .residency
+                .is_current(tile, &laid.ground.stamp(tile, size))
+            {
+                continue;
+            }
+            if !laid.filling.contains_key(&tile) {
+                if readying >= readied_at_once() {
+                    continue;
+                }
+                readying += 1;
+            }
             let mut loaded = true;
             for near in AtlasGround::round(tile, size).into_iter().flatten() {
                 if laid.ground.is_resident(near) {
@@ -786,10 +837,10 @@ fn keep_atlases(
                     IoTaskPool::get().spawn(async move { ground.load(near) })
                 });
             }
-            let shown = laid.residency.want(tile).is_some();
             if !loaded {
                 continue;
             }
+            // Read again now every tile round it is in memory: one read in anew may have changed.
             let stamp = laid.ground.stamp(tile, size);
             if laid.residency.is_current(tile, &stamp) {
                 continue;
@@ -929,6 +980,13 @@ fn write_atlas(
         for write in writes.0.drain(..) {
             match write {
                 AtlasWrite::Lay(layout) => laid = Some(GpuTerrainAtlas::new(&device, layout)),
+                AtlasWrite::Grow(layout) => {
+                    let grown = GpuTerrainAtlas::new(&device, layout);
+                    if let Some(atlas) = laid.as_ref().or(held) {
+                        grown.take_from(&device, &queue, atlas);
+                    }
+                    laid = Some(grown);
+                }
                 AtlasWrite::Slot {
                     texture,
                     slot,
@@ -976,6 +1034,27 @@ impl GpuTerrainAtlas {
         );
     }
 
+    /// Copies every layer `from` holds into the same layer of this atlas.
+    fn take_from(&self, device: &RenderDevice, queue: &RenderQueue, from: &GpuTerrainAtlas) {
+        let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
+            label: Some("terrain atlas grown"),
+        });
+        for (which, texture, _) in &from.textures {
+            encoder.copy_texture_to_texture(
+                texture.as_image_copy(),
+                self.texture(*which).as_image_copy(),
+                Extent3d {
+                    width: which.side(),
+                    height: which.side(),
+                    depth_or_array_layers: texture
+                        .depth_or_array_layers()
+                        .min(self.texture(*which).depth_or_array_layers()),
+                },
+            );
+        }
+        queue.submit([encoder.finish()]);
+    }
+
     fn new(device: &RenderDevice, layout: AtlasLayout) -> GpuTerrainAtlas {
         let textures = [
             AtlasTexture::Heights,
@@ -997,7 +1076,9 @@ impl GpuTerrainAtlas {
                 sample_count: 1,
                 dimension: TextureDimension::D2,
                 format: which.format(),
-                usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                usage: TextureUsages::TEXTURE_BINDING
+                    | TextureUsages::COPY_SRC
+                    | TextureUsages::COPY_DST,
                 view_formats: &[],
             });
             let view = texture.create_view(&TextureViewDescriptor {

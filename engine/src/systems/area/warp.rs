@@ -21,23 +21,48 @@ use crate::systems::player::roster::ServerRoster;
 use crate::systems::player::{self, SpawnPoint};
 use crate::systems::{WorldArea, area_instance, dialogue, mount, movement, reach, region};
 
+/// An object that surely takes whoever steps onto it to `to`.
+#[derive(Clone, Debug)]
 pub struct WarpObject {
     pub name: String,
     pub shape: ObjectShape,
     pub to: Place,
 }
 
-pub fn warp_objects(content: &Content, scripts: &Scripts, area: AreaId) -> Vec<WarpObject> {
-    super::objects(super::placed(content, area))
-        .filter_map(|(index, object)| {
-            let to = doorway(scripts, OwnerRow::of_object(area, index))?;
-            Some(WarpObject {
-                name: object.name.clone().unwrap_or_default(),
-                shape: object.shape,
-                to,
-            })
+/// The doorways of `area` of `content`.
+pub fn warp_objects(content: &Content, area: AreaId) -> &[WarpObject] {
+    &super::load(content, area).doorways
+}
+
+/// The doorways among `modules`, the placed modules of `area`, as `scripts` say.
+pub(super) fn doorways(
+    scripts: &Scripts,
+    area: AreaId,
+    modules: &[super::Flattened],
+) -> Vec<WarpObject> {
+    doorways_among(scripts, area, modules)
+        .map(|(_, object, to)| WarpObject {
+            name: object.name.clone().unwrap_or_default(),
+            shape: object.shape,
+            to,
         })
         .collect()
+}
+
+/// The objects among `modules`, the placed modules of `area`, that `scripts` make doorways: each
+/// with its index among them and where it takes whoever steps onto it.
+pub(super) fn doorways_among<'a>(
+    scripts: &'a Scripts,
+    area: AreaId,
+    modules: &'a [super::Flattened],
+) -> impl Iterator<Item = (u32, &'a super::ObjectDef, Place)> + 'a {
+    super::objects(modules).filter_map(move |(index, object)| {
+        Some((
+            index,
+            object,
+            doorway(scripts, OwnerRow::of_object(area, index))?,
+        ))
+    })
 }
 
 /// Where an object surely takes whoever steps onto it, if it is a doorway: an object whose

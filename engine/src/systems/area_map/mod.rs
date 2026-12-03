@@ -22,7 +22,6 @@ use crate::core::gui::{self, GuiImage};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::render::CameraRig;
 use crate::core::render::world::opacity::Opacity;
-use crate::core::script::Scripts;
 use crate::core::text::LineText;
 use crate::core::text::{self, TextLook};
 use crate::core::units::{MeterSize, Meters, Radians};
@@ -277,9 +276,8 @@ pub fn marks(world: &mut World, viewer: Entity) -> Vec<MapMark> {
             ..mark
         })
         .collect();
-    let scripts = world.resource::<Scripts>();
-    let ways: Vec<MapMark> = area::warp::warp_objects(&content, scripts, area)
-        .into_iter()
+    let ways: Vec<MapMark> = area::warp::warp_objects(&content, area)
+        .iter()
         .filter(|object| object.to.area != area)
         .map(|object| MapMark {
             kind: MapMarkKind::WayOut,

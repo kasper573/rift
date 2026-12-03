@@ -502,7 +502,7 @@ impl ContentRegistry {
             .get_or_init(|| self.shapes_in(&shape_settings()))
     }
 
-    fn shapes_in(&self, settings: &SchemaSettings) -> ContentShapes {
+    pub(super) fn shapes_in(&self, settings: &SchemaSettings) -> ContentShapes {
         let tables = self
             .rows
             .iter()

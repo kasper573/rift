@@ -72,6 +72,10 @@ impl Plugin for ImpostorPlugin {
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct ImpostorsPrepared;
 
+/// How many atlases are read from their files ahead of the upload budget at most: enough to
+/// fill a covered frame's budget, while what waits to be sent stays a few frames' worth.
+const READS_AHEAD: usize = 12;
+
 /// How many models' bakes are set going in one frame, each about a millisecond of the GPU's time
 /// once its parts' pipelines are built.
 const BAKES_PER_FRAME: usize = 4;
@@ -180,6 +184,13 @@ pub enum ImpostorOrder {
 
 /// Where an atlas is on its way to the GPU, and the model it is baked from.
 enum ImpostorState {
+    /// Kept by the derived store, its file to be read once fewer than [`READS_AHEAD`] atlases
+    /// are read and not yet sent.
+    ToRead {
+        model: AssetId<Gltf>,
+        materials: Arc<[UntypedHandle]>,
+        frame: ImpostorFrame,
+    },
     Reading {
         model: AssetId<Gltf>,
         materials: Arc<[UntypedHandle]>,
@@ -210,7 +221,8 @@ enum ImpostorState {
 impl ImpostorState {
     fn model(&self) -> AssetId<Gltf> {
         match self {
-            ImpostorState::Reading { model, .. }
+            ImpostorState::ToRead { model, .. }
+            | ImpostorState::Reading { model, .. }
             | ImpostorState::Read { model, .. }
             | ImpostorState::ToBake { model, .. }
             | ImpostorState::Baking { model, .. }
@@ -290,12 +302,10 @@ impl ImpostorStore {
             return;
         }
         let state = if derived::store().is_some() {
-            ImpostorState::Reading {
+            ImpostorState::ToRead {
                 model,
                 materials,
                 frame,
-                task: IoTaskPool::get()
-                    .spawn(async move { ImpostorTexels::from_file(&kept(key)?) }),
             }
         } else {
             ImpostorState::ToBake {
@@ -351,9 +361,32 @@ fn keep_impostors(
         spreading,
         ..
     } = &mut *store;
+    let mut ahead = atlases
+        .values()
+        .filter(|state| {
+            matches!(
+                state,
+                ImpostorState::Reading { .. } | ImpostorState::Read { .. }
+            )
+        })
+        .count();
     for (&key, state) in atlases.iter_mut() {
         let model = state.model();
         match state {
+            ImpostorState::ToRead {
+                materials, frame, ..
+            } => {
+                if ahead < READS_AHEAD {
+                    ahead += 1;
+                    *state = ImpostorState::Reading {
+                        model,
+                        materials: materials.clone(),
+                        frame: *frame,
+                        task: IoTaskPool::get()
+                            .spawn(async move { ImpostorTexels::from_file(&kept(key)?) }),
+                    };
+                }
+            }
             ImpostorState::Reading {
                 materials,
                 frame,
@@ -1043,9 +1076,10 @@ pub struct WearBakeKey {
     pub to: [u8; 3],
 }
 
-/// How many models' atlases the GPU has room for to begin with. Every kind of prop dressed wants
-/// its atlas every frame, so the room doubles whenever an area dresses more kinds than it holds.
-const FIRST_LAYERS: u32 = 128;
+/// How many models' atlases the GPU makes room for at a time. Every kind of prop dressed wants
+/// its atlas every frame, so the room grows by this whenever the views dress more kinds than it
+/// holds.
+const LAYERS_STEP: u32 = 32;
 
 /// The albedo with its coverage, as the atlas and its files hold it.
 pub const ALBEDO_FORMAT: TextureFormat = TextureFormat::Rgba8UnormSrgb;
@@ -1138,7 +1172,7 @@ impl ImpostorAtlas {
             albedo_view,
             normal_view,
             depth_view,
-        } = AtlasTextures::holding(device, FIRST_LAYERS);
+        } = AtlasTextures::holding(device, LAYERS_STEP);
         ImpostorAtlas {
             albedo_view,
             normal_view,
@@ -1152,7 +1186,7 @@ impl ImpostorAtlas {
                 min_filter: FilterMode::Linear,
                 ..default()
             }),
-            layers: Residency::new(FIRST_LAYERS),
+            layers: Residency::new(LAYERS_STEP),
             round: 0,
             grown: 0,
             bake_depth: device.create_texture(&TextureDescriptor {
@@ -1172,11 +1206,11 @@ impl ImpostorAtlas {
         }
     }
 
-    /// Doubles the room, as far as the device lets a texture go, every atlas held staying in its
-    /// layer. Says whether there is more room now.
+    /// Grows the room by [`LAYERS_STEP`], as far as the device lets a texture go, every atlas
+    /// held staying in its layer. Says whether there is more room now.
     fn grow(&mut self, device: &RenderDevice, queue: &RenderQueue) -> bool {
         let held = self.layers.slots();
-        let room = (held * 2).min(device.limits().max_texture_array_layers);
+        let room = (held + LAYERS_STEP).min(device.limits().max_texture_array_layers);
         if room <= held {
             return false;
         }

@@ -12,7 +12,6 @@ use crate::core::content::Content;
 use crate::core::geometry::Capsule;
 use crate::core::interpolate::Jumps;
 use crate::core::math::{Pos, PosSchema, Rect, RectSchema};
-use crate::core::script::Scripts;
 use crate::core::time;
 use crate::core::units::{Meters, Percent, Radians, Seconds};
 use crate::systems::actor::held::{self, Held};
@@ -758,11 +757,10 @@ fn warps(world: &World, area: Option<AreaId>) -> Vec<ProbeWarp> {
         return Vec::new();
     };
     let content = world.resource::<Content>();
-    let scripts = world.resource::<Scripts>();
-    let mut warps: Vec<ProbeWarp> = area::warp::warp_objects(content, scripts, area)
-        .into_iter()
+    let mut warps: Vec<ProbeWarp> = area::warp::warp_objects(content, area)
+        .iter()
         .map(|object| ProbeWarp {
-            name: object.name,
+            name: object.name.clone(),
             to: object.to.area,
             at: object.shape.center(),
             rect: object.shape.bounds(),

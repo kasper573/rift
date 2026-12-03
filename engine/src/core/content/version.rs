@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::SchemaMark;
-use super::load::ContentRegistry;
+use super::load::{ContentRegistry, shape_settings};
 
 /// Eight hex digits of the hash over every row shape, so a folder states which engine shapes it
 /// was written for.
@@ -24,8 +24,12 @@ pub fn build() -> &'static str {
     env!("RIFT_BUILD")
 }
 
+/// Works the shapes out anew rather than through [`ContentRegistry::shapes`], which keeps them:
+/// a process that wants only the version, as every game process does, holds them no longer
+/// than it takes to hash them.
 pub fn compute(registry: &ContentRegistry) -> ContentVersion {
-    let shapes = canonical(serde_json::to_value(registry.shapes()).expect("shapes are json"));
+    let shapes = registry.shapes_in(&shape_settings());
+    let shapes = canonical(serde_json::to_value(shapes).expect("shapes are json"));
     let text = serde_json::to_string(&shapes).expect("shapes are json");
     ContentVersion(blake3::hash(text.as_bytes()).to_hex()[..8].to_owned())
 }
