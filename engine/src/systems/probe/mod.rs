@@ -835,7 +835,8 @@ pub struct ProbeTreeView {
 
 /// The weather over the shown area as the client draws it: how much cloud covers the sky, how
 /// much water it holds and how hard it rains under the wettest of it, each 0 to 1; and where the
-/// player stands, how hard it rains, how wet the ground lies, whether they stand sheltered from the rain, and how much of the
+/// player stands, how hard it rains, how hard it snows, how wet the ground lies, how deep snow
+/// covers it, whether they stand sheltered from the rain, and how much of the
 /// sun's or the moon's light the cloud overhead takes from them, 0 none to 1 all of it; how
 /// brightly lightning lights the world this moment; and how far the fog the camera's eye stands
 /// in lets it see, looking level, or null where no fog bank lies over it.
@@ -845,7 +846,9 @@ pub struct ProbeWeather {
     pub water: f32,
     pub rain: f32,
     pub raining: f32,
+    pub snowing: f32,
     pub wetness: f32,
+    pub snow_cover: f32,
     pub sheltered: bool,
     pub shaded: f32,
     pub flash: f32,
@@ -1313,7 +1316,9 @@ fn weather(world: &World, me: Option<Entity>) -> Option<ProbeWeather> {
         water: shown.water,
         rain: shown.rain,
         raining: cell.map_or(0.0, |cell| cell.rain) * open,
+        snowing: cell.map_or(0.0, |cell| cell.snow) * open,
         wetness: cell.map_or(0.0, |cell| cell.wetness) * open,
+        snow_cover: cell.map_or(0.0, |cell| cell.cover) * open,
         sheltered,
         shaded: at
             .zip(world.get_resource::<CloudSheet>())

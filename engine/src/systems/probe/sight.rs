@@ -133,8 +133,8 @@ pub struct ProbeSight {
     /// The time of day that holds, in a game that names its times and once the client has been
     /// told the hour.
     pub time_of_day: Option<TimeOfDayName>,
-    /// The spell of weather under way over the area, by its name, once the client has been told
-    /// the weather's course.
+    /// The spell of weather under way over the region of the area the character stands in, by its
+    /// name, once the client has been told the weather's course.
     pub weather: Option<String>,
 }
 
@@ -541,7 +541,7 @@ pub(super) fn sight_as_held(world: &mut World) -> ProbeSight {
         prompt: prompt(world),
         crafting: crafting(world),
         time_of_day: time_of_day(world),
-        weather: area.and_then(|area| weather(world, area)),
+        weather: area.zip(me).and_then(|(area, me)| weather(world, area, me)),
     }
 }
 
@@ -1057,8 +1057,9 @@ fn time_of_day(world: &World) -> Option<TimeOfDayName> {
     cycle.time_at(hour).map(|time| time.name.clone())
 }
 
-fn weather(world: &World, area: AreaId) -> Option<String> {
+fn weather(world: &mut World, area: AreaId, me: Entity) -> Option<String> {
+    let at = world.get::<Position>(me)?.pos;
+    let spell = area::weather::spell_now(world, area, at)?;
     let climate = &area::load(world.resource::<Content>(), area).climate;
-    let spell = area::weather::spell_now(world, climate)?;
     climate.spells.get(spell).map(|spell| spell.name.clone())
 }

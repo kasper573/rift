@@ -42,8 +42,9 @@ pub use snap::SnapSurfaces;
 pub use terrain::{SurfaceDef, SurfaceId, TerrainDef, TerrainId, Walk};
 pub use walk::{GroundHold, HeldMesh, Survey, SurveyQuestion};
 pub use weather::{
-    Climate, DayCycle, Lightning, MAX_RAIN_SHELLS, NextSpell, RainSound, Rainfall, Spell,
-    SpellCourse, SpellLength, TimeOfDay, TimeOfDayName, Weather, Wind,
+    Air, Climate, DayCycle, FallSound, Lightning, MAX_RAIN_SHELLS, NextSpell, Rainfall, Region,
+    RegionClimate, Snowfall, Spell, SpellBounds, SpellCourse, SpellLength, TimeOfDay,
+    TimeOfDayName, Weather, WeatherRegion, Wind,
 };
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -76,12 +77,12 @@ use crate::core::content::{
 };
 use crate::core::ground::{
     GroundGrid, GroundSize, GroundValue, Heightfield, MAX_TERRAINS, MIN_SIDE, PaintMap, RainMap,
-    Relief, SAMPLES_PER_METER, TILE_SIDE, TileAt, TileKey, WaterMap, WaterSurface,
+    Relief, SAMPLES_PER_METER, TILE_SIDE, TileAt, TileKey, WarmthMap, WaterMap, WaterSurface,
 };
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::script::{Expr, OwnerRow, ScriptModule, Scripts};
 use crate::core::spatial::SpatialIndex;
-use crate::core::units::{Degrees, GridDims, MeterSize, Meters, Seconds};
+use crate::core::units::{Celsius, Degrees, GridDims, MeterSize, Meters, Seconds};
 use crate::systems::GameSettings;
 use crate::systems::actor::Pose;
 use crate::systems::area::sky::SkyCondition;
@@ -157,6 +158,8 @@ pub fn same_area(world: &World, a: Entity, b: Entity) -> bool {
     area(a).is_some() && area(a) == area(b)
 }
 
+/// How many of a region's widths apart the ground is read at for the climate its weather runs in.
+const REGION_READS: f64 = 4.0;
 /// Ground can lean no further than upright.
 const UPRIGHT: Degrees = Degrees(90.0);
 /// Metres a pictured water's shore rises for each metre back from the waterline.
@@ -184,6 +187,12 @@ pub const WATER_MAP: PartSpec = PartSpec::Keyed {
 /// likes: where the bundle has none, rain falls alike everywhere.
 pub const RAIN: PartSpec = PartSpec::Keyed {
     folder: "rain",
+    exts: AssetKind::Image.extensions(),
+};
+/// How warm the air lies at the sea's level over each stretch of the area, in tiles at whatever
+/// level their maker likes: where the bundle has none, the climate's own warmth holds everywhere.
+pub const WARMTH: PartSpec = PartSpec::Keyed {
+    folder: "warmth",
     exts: AssetKind::Image.extensions(),
 };
 
@@ -235,6 +244,8 @@ pub struct AreaDef {
     pub water_map: WaterMap,
     #[serde(skip)]
     pub rain: RainMap,
+    #[serde(skip)]
+    pub warmth: WarmthMap,
 }
 
 impl ContentFile for AreaDef {
@@ -271,6 +282,7 @@ impl ContentFile for AreaDef {
             water: WaterSurface::dry(size, relief),
             water_map: WaterMap::plain(size),
             rain: RainMap::everywhere(size),
+            warmth: WarmthMap::climates(size),
         })
     }
 
@@ -311,9 +323,9 @@ impl NamedContent for AreaDef {
 }
 
 impl Bundle for AreaDef {
-    const PARTS: &'static [PartSpec] = &[SCENE, HEIGHT, PAINT, WATER, WATER_MAP, RAIN];
+    const PARTS: &'static [PartSpec] = &[SCENE, HEIGHT, PAINT, WATER, WATER_MAP, RAIN, WARMTH];
     const WRITTEN: &'static [PartSpec] = Self::PARTS;
-    const STREAMED: &'static [PartSpec] = &[HEIGHT, PAINT, WATER, WATER_MAP, RAIN];
+    const STREAMED: &'static [PartSpec] = &[HEIGHT, PAINT, WATER, WATER_MAP, RAIN, WARMTH];
 
     fn read_parts(&mut self, parts: &mut Parts) {
         scene::read(&mut self.scene, &BTreeMap::new(), parts);
@@ -327,6 +339,8 @@ impl Bundle for AreaDef {
         self.rain = RainMap::everywhere(self.size);
         read_ground(parts, WATER_MAP, &mut self.water_map);
         read_ground(parts, RAIN, &mut self.rain);
+        self.warmth = WarmthMap::climates(self.size);
+        read_ground(parts, WARMTH, &mut self.warmth);
     }
 
     fn write_parts(&self, bundle: &str, writer: &mut FileWriter) -> io::Result<()> {
@@ -355,6 +369,11 @@ impl Bundle for AreaDef {
         for key in self.rain.sources() {
             put(writer, part(RAIN, &key.name()), || {
                 self.rain.encode_tile(key)
+            })?;
+        }
+        for key in self.warmth.sources() {
+            put(writer, part(WARMTH, &key.name()), || {
+                self.warmth.encode_tile(key)
             })?;
         }
         Ok(())
@@ -404,6 +423,11 @@ impl AreaDef {
             both(self.rain.sources(), before.rain.sources()),
             &|key| self.rain.changed(&before.rain, key),
         );
+        changed(
+            WARMTH,
+            both(self.warmth.sources(), before.warmth.sources()),
+            &|key| self.warmth.changed(&before.warmth, key),
+        );
         files
     }
 
@@ -416,6 +440,7 @@ impl AreaDef {
         area.water = self.water.resized(size);
         area.water_map = self.water_map.resized(size);
         area.rain = self.rain.resized(size);
+        area.warmth = self.warmth.resized(size);
         area
     }
 
@@ -434,6 +459,7 @@ impl AreaDef {
             water: self.water.clone(),
             water_map: self.water_map.clone(),
             rain: self.rain.clone(),
+            warmth: self.warmth.clone(),
             lighting: self.lighting.clone(),
             climate: self.climate.clone(),
         }
@@ -936,6 +962,8 @@ pub struct Area {
     pub too_deep: Option<Meters>,
     /// The share of the downpour each stretch of the area gets.
     pub rain: RainMap,
+    /// How warm the air lies at height zero over each stretch of the area.
+    pub warmth: WarmthMap,
     pub lighting: Lighting,
     pub climate: Climate,
     pub safe_zones: Vec<Rect<Meters>>,
@@ -992,6 +1020,39 @@ impl Area {
     /// The share of the downpour that falls at `at`, 0 none to 1 all of it.
     pub fn rain_share(&self, at: Pos<Meters>) -> f32 {
         self.rain.share_at(at, rain::RAIN_CELL) as f32
+    }
+
+    /// How warm the air lies over the ground at `at`, read at the coarsest levels whose samples lie
+    /// no farther apart than `spacing`: none in a climate that tells no air.
+    pub fn warmth_at(&self, at: Pos<Meters>, spacing: Meters) -> Option<Celsius> {
+        let air = self.climate.air?;
+        Some(air.warmth(
+            self.warmth.warmth_at(at, spacing),
+            self.heights.height_at_spacing(at, spacing),
+        ))
+    }
+
+    /// The weather region `at` of the area's climate, and the climate its course runs in: the
+    /// air's warmth over its ground and its share of the downpour, as its middle has them over a
+    /// stretch as wide as a few of the region's own.
+    pub fn weather_region(&self, at: WeatherRegion) -> Region {
+        let bounds = self.size.bounds();
+        let middle = self.climate.region_middle(at, bounds);
+        let wide = self
+            .climate
+            .regions
+            .map_or(bounds.width().max(bounds.height()), |wide| wide.0);
+        let spacing = Meters(wide / REGION_READS);
+        Region {
+            at,
+            climate: RegionClimate {
+                warmth: self.warmth_at(middle, spacing),
+                wetness: self
+                    .rain
+                    .is_said()
+                    .then(|| self.rain.share_at(middle, spacing) as f32),
+            },
+        }
     }
 
     /// The ground everyone walks, as far as the tiles held.
@@ -1142,6 +1203,7 @@ impl Area {
             && self.water.top_read()
             && self.water_map.top_read()
             && self.rain.top_read()
+            && self.warmth.top_read()
     }
 
     pub fn read_tops(&self) {
@@ -1151,6 +1213,7 @@ impl Area {
             self.water.read_top(),
             self.water_map.read_top(),
             self.rain.read_top(),
+            self.warmth.read_top(),
         ];
         for problem in read.into_iter().filter_map(Result::err) {
             bevy::log::warn!("the ground of an area doesn't load: {problem}");
@@ -1387,6 +1450,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 water: WaterSurface::dry(def.size, Relief::default()),
                 water_map: WaterMap::plain(def.size),
                 rain: RainMap::everywhere(def.size),
+                warmth: WarmthMap::climates(def.size),
                 lighting: Lighting::day(),
                 climate: Climate::always(Weather::breezy()),
             };
@@ -1429,6 +1493,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 water: WaterSurface::from_fn(size, relief, |_, _| Meters(0.0)),
                 water_map: WaterMap::plain(size),
                 rain: RainMap::everywhere(size),
+                warmth: WarmthMap::climates(size),
                 lighting: lit_as.map_or_else(Lighting::day, |area| area.lighting.clone()),
                 climate: lit_as.map_or_else(
                     || Climate::always(Weather::breezy()),
@@ -1464,6 +1529,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 },
                 water_map: WaterMap::plain(PROP_STAGE),
                 rain: RainMap::everywhere(PROP_STAGE),
+                warmth: WarmthMap::climates(PROP_STAGE),
                 lighting: Lighting::day(),
                 climate: Climate::always(Weather::breezy()),
             };
@@ -1483,6 +1549,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 water: WaterSurface::dry(PROP_STAGE, Relief::default()),
                 water_map: WaterMap::plain(PROP_STAGE),
                 rain: RainMap::everywhere(PROP_STAGE),
+                warmth: WarmthMap::climates(PROP_STAGE),
                 lighting: Lighting::day(),
                 climate: Climate::always(Weather::breezy()),
             };
@@ -1720,6 +1787,7 @@ pub(super) struct Ground {
     water: WaterSurface,
     water_map: WaterMap,
     rain: RainMap,
+    warmth: WarmthMap,
     lighting: Lighting,
     climate: Climate,
 }
@@ -1927,6 +1995,7 @@ fn build_area(
             .and_then(|settings| settings.wading)
             .map(|wading| wading.too_deep),
         rain: ground.rain.clone(),
+        warmth: ground.warmth.clone(),
         lighting: ground.lighting.clone(),
         climate: ground.climate.clone(),
         safe_zones,

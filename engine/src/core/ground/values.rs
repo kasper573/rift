@@ -3,7 +3,7 @@
 //! makes the same ground.
 
 use super::Relief;
-use crate::core::units::Meters;
+use crate::core::units::{Celsius, Meters};
 
 /// A height over the ground in whole millimetres, from the ground level the area's heights count
 /// from: wide enough for any land and fine enough for any step.
@@ -53,6 +53,31 @@ impl RainShare {
 
     pub fn share(self) -> f64 {
         f64::from(self.0.min(Self::ALL.0)) / f64::from(Self::ALL.0)
+    }
+}
+
+/// How warm the air lies over a pixel of the ground at height zero, in half degrees up from
+/// [`AirWarmth::COLDEST`]; or the climate's own warmth, where nothing says otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AirWarmth(pub u8);
+
+impl AirWarmth {
+    pub const COLDEST: Celsius = Celsius(-63.5);
+    /// The climate's own warmth, where nothing says otherwise.
+    pub const CLIMATES: AirWarmth = AirWarmth(254);
+    const WARMEST: u8 = 253;
+
+    pub fn of(warmth: Celsius) -> AirWarmth {
+        AirWarmth(
+            ((warmth.0 - Self::COLDEST.0) * 2.0)
+                .round()
+                .clamp(0.0, f32::from(Self::WARMEST)) as u8,
+        )
+    }
+
+    /// How warm the air lies at height zero, none where the climate's own warmth holds.
+    pub fn celsius(self) -> Option<Celsius> {
+        (self.0 <= Self::WARMEST).then(|| Celsius(Self::COLDEST.0 + f32::from(self.0) / 2.0))
     }
 }
 
@@ -339,6 +364,68 @@ impl Value for RainShare {
         }
         let count = said.len() as u32;
         RainShare(((said.iter().sum::<u32>() + count / 2) / count) as u8)
+    }
+}
+
+impl Value for AirWarmth {
+    const CHANNELS: Channels = Channels::Grey8;
+    const SAMPLED: bool = false;
+    const BLANK: AirWarmth = AirWarmth::CLIMATES;
+    const UNSAID: AirWarmth = AirWarmth(u8::MAX);
+
+    fn decode(bytes: Vec<u8>) -> Vec<AirWarmth> {
+        bytes.into_iter().map(AirWarmth).collect()
+    }
+
+    fn encode(values: &[AirWarmth]) -> Vec<u8> {
+        values.iter().map(|warmth| warmth.0).collect()
+    }
+
+    /// Between the parent pixel and those beside it the pixel lies toward, by how near their
+    /// middles lie, of those that say a warmth: the air warms and cools smoothly, never in blocks.
+    fn made(
+        parents: &[[AirWarmth; 4]; 4],
+        on_x: bool,
+        on_y: bool,
+        _seed: u32,
+        _relief: Relief,
+    ) -> AirWarmth {
+        if parents[1][1].celsius().is_none() {
+            return parents[1][1];
+        }
+        let toward_x = if on_x { 0 } else { 2 };
+        let toward_y = if on_y { 0 } else { 2 };
+        let (sum, weight) = [
+            (parents[1][1], 9),
+            (parents[1][toward_x], 3),
+            (parents[toward_y][1], 3),
+            (parents[toward_y][toward_x], 1),
+        ]
+        .iter()
+        .filter(|(warmth, _)| warmth.celsius().is_some())
+        .fold((0, 0), |(sum, weight), (warmth, by)| {
+            (sum + u32::from(warmth.0) * by, weight + by)
+        });
+        AirWarmth(((sum + weight / 2) / weight) as u8)
+    }
+
+    /// The mean of those that say a warmth; the climate's own where only it holds, unsaid where
+    /// none is said.
+    fn over(children: [AirWarmth; 4]) -> AirWarmth {
+        let warm: Vec<u32> = children
+            .iter()
+            .filter(|child| child.celsius().is_some())
+            .map(|child| u32::from(child.0))
+            .collect();
+        if warm.is_empty() {
+            return if children.contains(&AirWarmth::CLIMATES) {
+                AirWarmth::CLIMATES
+            } else {
+                Self::UNSAID
+            };
+        }
+        let count = warm.len() as u32;
+        AirWarmth(((warm.iter().sum::<u32>() + count / 2) / count) as u8)
     }
 }
 

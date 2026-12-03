@@ -4,8 +4,8 @@ use engine::core::content::Content;
 use engine::core::ground::{
     GroundSize, Heightfield, Level, TILE_PIXELS, TileKey, WaterLevel, WaterSurface,
 };
-use engine::core::units::Meters;
-use engine::systems::area::{self, Area, AreaDef};
+use engine::core::units::{Celsius, Meters};
+use engine::systems::area::{self, Air, Area, AreaDef};
 use serde_json::{Value, json};
 use testkit::{Game, Map, POND, path};
 
@@ -261,6 +261,10 @@ fn isle() -> Game {
             width: 40_000,
             height: 40_000,
         },
+        Air {
+            warmth: Celsius(NORTH as f32),
+            lapse: Celsius(LAPSE as f32),
+        },
         design(json!({
             "level": LEVEL,
             "relief": {
@@ -270,7 +274,7 @@ fn isle() -> Game {
             "sea": { "water": path("water", POND), "share": SEA_SHARE, "level": SEA_LEVEL, "depth": 300.0, "lands": 30000.0, "islands": { "across": 1500.0, "scatter": 0.4 } },
             "rivers": { "water": path("water", POND), "gathers": 60.0, "depth": 1.5, "cuts": 12.0, "deepest": 200.0 },
             "lakes": { "water": path("water", POND), "deeper_than": 3.0 },
-            "climate": { "warmth": { "north_west": NORTH, "north_east": NORTH, "south_west": SOUTH, "south_east": SOUTH }, "lapse": LAPSE, "damp": 20000.0, "shadow": 1500.0, "soaks": 400.0 },
+            "climate": { "warmth": { "north_west": NORTH, "north_east": NORTH, "south_west": SOUTH, "south_east": SOUTH }, "damp": 20000.0, "shadow": 1500.0, "soaks": 400.0 },
             "ice": { "below": ICE_BELOW, "terrain": path("terrain", "ground_ice") },
         })),
     )
@@ -283,7 +287,7 @@ fn design(fields: Value) -> Value {
     let mut design = json!({
         "seed": 3,
         "wear": { "rain": 0.4, "rest": 38.0 },
-        "climate": { "warmth": { "north_west": 12.0, "north_east": 12.0, "south_west": 12.0, "south_east": 12.0 }, "lapse": 6.5, "damp": 20000.0, "shadow": 1500.0, "soaks": 400.0 },
+        "climate": { "warmth": { "north_west": 12.0, "north_east": 12.0, "south_west": 12.0, "south_east": 12.0 }, "damp": 20000.0, "shadow": 1500.0, "soaks": 400.0 },
         "fray": { "reach": 1500.0, "warmth": FRAY_WARMTH, "wetness": 0.05, "slope": 3.0 },
         "blend": 0.0,
     });
@@ -340,15 +344,18 @@ impl<'a> Raised<'a> {
                     .value_at(level, column, row)
                     .height()
                     .map(|height| height.0);
-                let north_to_south = f64::from(row) / f64::from(at_level(rows));
-                let up = water
-                    .map_or(ground, |water| water.max(ground))
-                    .max(SEA_LEVEL)
-                    / 1000.0;
+                let air = self.area.climate.air.expect("the isle's air");
+                let at_zero = self
+                    .area
+                    .warmth
+                    .value_at(level, column, row)
+                    .celsius()
+                    .expect("the land lays the air's warmth over every sample");
+                let surface = Meters(water.map_or(ground, |water| water.max(ground)));
                 Sample {
                     ground,
                     water,
-                    warmth: NORTH + (SOUTH - NORTH) * north_to_south - LAPSE * up,
+                    warmth: f64::from(air.warmth(Some(at_zero), surface).0),
                     terrain: terrain
                         .rsplit('/')
                         .next()

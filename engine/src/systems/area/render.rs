@@ -28,7 +28,7 @@ use crate::core::vfx::render::SiteExtent;
 use crate::core::vfx::standing::StandingVfx;
 use crate::systems::actor::Hitbox;
 use crate::systems::actor::plate::{self, PlateLabel};
-use crate::systems::area::rain::RainHeard;
+use crate::systems::area::rain::FallHeard;
 use crate::systems::area::sky::{self, Sky};
 use crate::systems::movement::{Position, RenderPosition};
 use crate::systems::player::session::MyCharacter;
@@ -98,14 +98,19 @@ fn viewed(world: &World) -> Option<AreaId> {
         .map(|tag| tag.area)
 }
 
-/// The weather over `area`: the server's, but over the character select scene, which no server
-/// keeps, its climate's first.
-fn weather(world: &mut World, area: AreaId, climate: &super::Climate) -> super::Weather {
+/// The weather over `area` where the camera's subject stands, or at its middle before the camera
+/// has one, and the area's prevailing wind, which carries its clouds: the server's, but over the
+/// character select scene, which no server keeps, its climate's first.
+fn weather(world: &mut World, area: AreaId, shown: &super::Area) -> (super::Weather, super::Wind) {
     if character_select::is_select(world.resource::<Content>(), area) {
-        climate.first()
-    } else {
-        super::weather::weather_now(world, area, climate)
+        let first = shown.climate.first();
+        return (first, first.wind);
     }
+    let at = world.get_resource::<CameraRig>().map_or_else(
+        || shown.size.bounds().center(),
+        |rig| world.resource::<RenderOrigin>().ground_pos(rig.target()),
+    );
+    super::weather::weather_now(world, area, at)
 }
 
 fn show_area(world: &mut World) {
@@ -124,7 +129,7 @@ fn show_area(world: &mut World) {
         bounds: area.size.bounds(),
     });
     world.insert_resource(scenery::grade(&area.lighting));
-    let weather = weather(world, area_id, &area.climate);
+    let (weather, _) = weather(world, area_id, &area);
     world.insert_resource(scenery::shown_weather(&area.climate, &weather, 0.0));
     let stood = scenery::spawn(world, &content, &area, RenderLayers::default());
     world.resource_mut::<ShownArea>().0 = Some(Standing {
@@ -132,7 +137,7 @@ fn show_area(world: &mut World) {
         scenery: stood,
         shone: None,
     });
-    light_area(world, area_id, &area, &weather);
+    light_area(world, area_id, &area, &weather, weather.wind);
 }
 
 /// Whether the top tiles of `area`'s grounds are in memory, read on a worker where they aren't
@@ -218,14 +223,14 @@ fn follow_daylight(world: &mut World) {
     };
     let content = world.resource::<Content>().clone();
     let area = super::shared(&content, area_id).clone();
-    let weather = weather(world, area_id, &area.climate);
+    let (weather, prevailing) = weather(world, area_id, &area);
     let hour = match *world.resource::<Daylight>() {
         Daylight::Hour(hour) => Some(hour),
         Daylight::Fixed => None,
     };
     let rain = world
-        .get_resource::<RainHeard>()
-        .map_or(0.0, |heard| heard.0);
+        .get_resource::<FallHeard>()
+        .map_or(0.0, |heard| heard.rain);
     sky::turn(
         world,
         Sky {
@@ -235,7 +240,7 @@ fn follow_daylight(world: &mut World) {
         },
     );
     sky::answer(world);
-    let flash = light_area(world, area_id, &area, &weather);
+    let flash = light_area(world, area_id, &area, &weather, prevailing);
     let shown = scenery::shown_weather(&area.climate, &weather, flash);
     match world.get_resource_mut::<ShownWeather>() {
         Some(mut was) => {
@@ -252,6 +257,7 @@ fn light_area(
     area_id: AreaId,
     area: &Arc<super::Area>,
     weather: &super::Weather,
+    prevailing: super::Wind,
 ) -> f32 {
     let daylight = *world.resource::<Daylight>();
     let Some(stood) = world
@@ -268,7 +274,7 @@ fn light_area(
     else {
         return 0.0;
     };
-    scenery::light(world, area, weather, daylight, stood, camera);
+    scenery::light(world, area, weather, prevailing, daylight, stood, camera);
     light_cards(world, area, daylight);
     if let Some(mut shown) = world.get_resource_mut::<ShownArea>()
         && shown
@@ -279,7 +285,11 @@ fn light_area(
     {
         standing.shone = Some(daylight);
     }
-    super::rain::fall(world, area_id, area, weather, stood.rain, camera)
+    let shells = super::rain::FallShells {
+        rain: stood.rain,
+        snow: stood.snow,
+    };
+    super::rain::fall(world, area_id, area, weather, shells, camera)
 }
 
 /// Tells the cards the light of `area`'s sky at `daylight` as a clear sky sheds it on the ground,

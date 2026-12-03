@@ -19,9 +19,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::content::{ContentFile, ContentId, Nearby, RowCheck};
 use crate::core::ground::{
-    GroundHeight, GroundSize, Level, MAX_SIDE, RainShare, TILE_PIXELS, TileKey, WaterLevel,
+    AirWarmth, GroundHeight, GroundSize, Level, MAX_SIDE, RainShare, TILE_PIXELS, TileKey,
+    WaterLevel,
 };
-use crate::core::math::smoothstep;
+use crate::core::math::{Within, smoothstep};
 use crate::core::units::{Celsius, Degrees, Meters, SquareKm};
 use crate::systems::area::terrain::TerrainId;
 use crate::systems::area::{AreaDef, AreaId};
@@ -170,8 +171,6 @@ pub struct Lakes {
 #[serde(deny_unknown_fields)]
 pub struct LandClimate {
     pub warmth: Warmth,
-    /// How much colder it lies for every kilometre up.
-    pub lapse: Celsius,
     /// How far inland the sea's damp reaches.
     pub damp: Meters,
     /// How high over the sea land must rise to keep the sea's damp out as well as twice its own
@@ -263,16 +262,6 @@ pub struct GroundRule {
     pub shore: Option<bool>,
 }
 
-/// A range of values, open at an end it gives no bound for.
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Within<T> {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub from: Option<T>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub to: Option<T>,
-}
-
 /// How far the borders between terrains wander from where the rules draw them, as weather and soil
 /// wander them: each measure a rule bounds is moved by up to its wander, in patches `reach` across.
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -321,7 +310,6 @@ impl ContentFile for LandDef {
                     south_west: Celsius(10.0),
                     south_east: Celsius(10.0),
                 },
-                lapse: Celsius(6.5),
                 damp: Meters(50_000.0),
                 shadow: None,
                 soaks: SquareKm(100.0),
@@ -446,8 +434,9 @@ impl ContentFile for LandDef {
 /// Raises `land` over `area`, the area it names: writes the land's heights, terrains, waters and
 /// which water lies where at the land's level wherever no finer level of the area's ground says
 /// what lies there, blends it into what the finer levels say over the land's `blend`, and names
-/// every terrain and water it lays in the area, and how much of a downpour falls where. Its heights
-/// are held within the area's relief.
+/// every terrain and water it lays in the area, how much of a downpour falls where and how warm the
+/// air lies there at height zero, colder up high by the lapse of the area's air, if it tells one.
+/// Its heights are held within the area's relief.
 /// Where its waters freeze, the ice it lays stands in their place.
 pub fn raise(land: &LandDef, area: &mut AreaDef) {
     let level = land.level.min(area.heights.top());
@@ -468,7 +457,8 @@ pub fn raise(land: &LandDef, area: &mut AreaDef) {
         *height = relief.clamp(Meters(*height)).0;
     }
     let waters = water::lay(&mut heights, land, &kept);
-    let grounds = ground::lay(&heights, &waters, land, &wonders);
+    let lapse = area.climate.air.map_or(0.0, |air| f64::from(air.lapse.0));
+    let grounds = ground::lay(&heights, &waters, land, &wonders, lapse);
 
     let terrains: Vec<u8> = land
         .grounds
@@ -500,6 +490,8 @@ pub fn raise(land: &LandDef, area: &mut AreaDef) {
             }
             area.rain
                 .put_on(level, x, y, RainShare::of(f64::from(grounds[at].rain)));
+            area.warmth
+                .put_on(level, x, y, AirWarmth::of(grounds[at].warmth));
             match water {
                 Some((surface, which)) => {
                     let surface = relief.clamp(Meters(surface));

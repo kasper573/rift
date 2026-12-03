@@ -57,8 +57,8 @@ impl Plugin for ShownWeatherPlugin {
 /// The weather over the shown area as the client draws it: the wind as a direction over the
 /// ground (x east, y south) scaled by its strength, from calm at 0 to a gale at 1, how much cloud
 /// covers the sky, how much water the cloud holds, how hard it rains under the wettest, 0 none to
-/// 1 a cloudburst, and how brightly lightning lights the world this moment, 0 none to 1 a strike
-/// close by.
+/// 1 a cloudburst, how brightly lightning lights the world this moment, 0 none to 1 a strike
+/// close by, and the color snow lying on the ground covers it in, as light.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
 pub struct ShownWeather {
     pub wind: Vec2,
@@ -66,6 +66,7 @@ pub struct ShownWeather {
     pub water: f32,
     pub rain: f32,
     pub flash: f32,
+    pub snow_cover: Vec3,
     /// How its rain breaks the water it strikes, none where it leaves the water as it is.
     pub ripples: Option<RippleSource>,
 }
@@ -265,6 +266,7 @@ pub(crate) fn blow(
         weather.wind = climate.wind;
         weather.rain = climate.rain;
         weather.flash = climate.flash;
+        weather.snow_cover = climate.snow_cover;
     }
     let strength = weather.wind.length();
     let carried = *gusts
@@ -355,6 +357,7 @@ struct WeatherBoard {
     water: f32,
     rain: f32,
     flash: f32,
+    snow_cover: Vec3,
     /// At most [`TREADS`].
     treads: Vec<Tread>,
     rippling: Vec2,
@@ -379,6 +382,7 @@ impl Default for WeatherBoard {
             water: 0.0,
             rain: 0.0,
             flash: 0.0,
+            snow_cover: Vec3::ONE,
             treads: Vec::new(),
             rippling: Vec2::ZERO,
         }
@@ -387,15 +391,20 @@ impl Default for WeatherBoard {
 
 /// The texel that tells where the field of the water's ripples lies.
 pub const RIPPLE_WINDOW: usize = 7;
+/// The texel that tells the color snow lying on the ground covers it in.
+const SNOW_COVER: usize = RIPPLE_WINDOW + 1;
 /// Where the first tread's texel lies: after the climate's, the storm's, where the rain field and
-/// the shelter lie, the most the field holds, the gusts', and where the ripples lie.
-const FIRST_TREAD: usize = RIPPLE_WINDOW + 1;
+/// the shelter lie, the most the field holds, the gusts' and the most snow, where the ripples lie
+/// and the snow's color.
+const FIRST_TREAD: usize = SNOW_COVER + 1;
 const FIRST_LIMB: usize = FIRST_TREAD + TREADS;
 const FIRST_RAIN: usize = FIRST_LIMB + TREADS * LIMBS_PER_TREAD * 2;
-const FIRST_SHELTER: usize = FIRST_RAIN + RAIN_SIDE * RAIN_SIDE;
+const FIRST_COVER: usize = FIRST_RAIN + RAIN_SIDE * RAIN_SIDE;
+const FIRST_SHELTER: usize = FIRST_COVER + RAIN_SIDE * RAIN_SIDE / 4;
 /// Texels the board holds: the climate's two, the storm's, where the rain field and the shelter
-/// lie, the field's most, the gusts', where the ripples lie, a texel a tread, two a limb, one a
-/// cell of the rain field and one every four of the shelter's, filling out its last row.
+/// lie, the field's most, the gusts', where the ripples lie, the snow's color, a texel a tread,
+/// two a limb, one a cell of the rain field and one every four of its snow cover's, and one every
+/// four of the shelter's, filling out its last row.
 const WEATHER_TEXELS: usize =
     (FIRST_SHELTER + SHELTER_SIDE * SHELTER_SIDE / 4).div_ceil(BOARD_WIDTH) * BOARD_WIDTH;
 
@@ -416,12 +425,14 @@ impl WeatherBoard {
     /// fifth, their north-west corner, a cell's side and the cells each way, or nothing for one
     /// not held; the wettest ground and the hardest rain over the field in the sixth, so a shader
     /// skips reading the field where it lies dry, and how far the rain leans as it falls; how far
-    /// the gusts have travelled in the seventh; where the field of the water's ripples lies in
-    /// the eighth, as the rain field's is told; then a texel a tread, its ground point, its reach
-    /// and its count of limbs, and after every tread's, [`LIMBS_PER_TREAD`] places of two texels
-    /// for each tread's limbs, a bone's start and girth, then its end and girth; then a texel a
-    /// cell of the rain field, its share of the downpour, its wetness and its rain, and the tops
-    /// of the shelter's cells, four to a texel.
+    /// the gusts have travelled in the seventh, and the most snow lying and the hardest snowfall
+    /// over the field; where the field of the water's ripples lies in the eighth, as the rain
+    /// field's is told; the color of the snow lying in the ninth; then a texel a tread, its ground
+    /// point, its reach and its count of limbs, and after every tread's, [`LIMBS_PER_TREAD`]
+    /// places of two texels for each tread's limbs, a bone's start and girth, then its end and
+    /// girth; then a texel a cell of the rain field, its share of the downpour, its wetness, its
+    /// rain and its snowfall, then the snow lying on its cells, four to a texel, and the tops of
+    /// the shelter's cells, four to a texel.
     fn texels(&self, rain: &RainField, shelter: &Shelter, origin: &RenderOrigin) -> Vec<Vec4> {
         let mut texels = vec![Vec4::ZERO; WEATHER_TEXELS];
         texels[0] = Vec4::new(self.wind.x, self.wind.y, 0.0, self.treads.len() as f32);
@@ -441,13 +452,25 @@ impl WeatherBoard {
                 most.max(Vec4::new(cell.wetness, cell.rain, 0.0, 0.0))
             });
             for (texel, cell) in texels[FIRST_RAIN..].iter_mut().zip(&rain.cells) {
-                *texel = Vec4::new(cell.share, cell.wetness, cell.rain, 0.0);
+                *texel = Vec4::new(cell.share, cell.wetness, cell.rain, cell.snow);
             }
+            let covers: Vec<f32> = rain.cells.iter().map(|cell| cell.cover).collect();
+            let (fours, _) = covers.as_chunks::<4>();
+            for (texel, four) in texels[FIRST_COVER..].iter_mut().zip(fours) {
+                *texel = Vec4::from_array(*four);
+            }
+            let (covered, snowing) = rain.cells.iter().fold((0.0, 0.0), |(cover, snow), cell| {
+                (f32::max(cover, cell.cover), f32::max(snow, cell.snow))
+            });
+            texels[6].z = covered;
+            texels[6].w = snowing;
         }
         texels[5].z = shelter.lean.x;
         texels[5].w = shelter.lean.y;
-        texels[6] = self.gusts.extend(0.0).extend(0.0);
+        texels[6].x = self.gusts.x;
+        texels[6].y = self.gusts.y;
         texels[RIPPLE_WINDOW] = self.rippling.extend(0.0).extend(0.0);
+        texels[SNOW_COVER] = self.snow_cover.extend(0.0);
         if shelter.tops.len() == SHELTER_SIDE * SHELTER_SIDE {
             texels[4] = origin
                 .ground_point(shelter.corner)

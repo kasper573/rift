@@ -20,7 +20,7 @@ use super::{
 use crate::core::content::{ContentProblem, StoredPart};
 use crate::core::derived::{self, DerivedKey};
 use crate::core::math::Pos;
-use crate::core::units::{CellPos, Degrees, GROUND_ORIGIN, GridDims, GridSize, Meters};
+use crate::core::units::{CellPos, Celsius, Degrees, GROUND_ORIGIN, GridDims, GridSize, Meters};
 
 /// A grid of values over the ground. Copies share what they read, and what they keep in memory,
 /// until one of them changes a value: it then keeps what it reads apart from the rest.
@@ -1691,6 +1691,49 @@ impl GroundGrid<super::RainShare> {
         let row = ((at.y - GROUND_ORIGIN.y) / step).floor().max(0.0) as u32;
         self.value_at(level, column.min(last_column), row.min(last_row))
             .share()
+    }
+}
+
+impl GroundGrid<super::AirWarmth> {
+    /// The climate's own warmth everywhere.
+    pub fn climates(size: GroundSize) -> GroundGrid<super::AirWarmth> {
+        GroundGrid::new(size, Relief::default())
+    }
+
+    /// A grid of `size` whose pixel `(column, row)` lies `warmth(column, row)` warm at height
+    /// zero.
+    pub fn from_fn(
+        size: GroundSize,
+        warmth: impl Fn(u32, u32) -> Celsius + Sync,
+    ) -> GroundGrid<super::AirWarmth> {
+        GroundGrid::filled(size, Relief::default(), |column, row| {
+            super::AirWarmth::of(warmth(column, row))
+        })
+    }
+
+    /// This grid over a ground of `size`, kept from the top-left corner: what reaches past the
+    /// new edge is cut, and new ground is made from the levels above.
+    pub fn resized(&self, size: GroundSize) -> GroundGrid<super::AirWarmth> {
+        resized(self, size)
+    }
+
+    /// How warm the air lies at the sea's level at `at`, read at the coarsest level whose pixels
+    /// lie no farther apart than `spacing`, so a reader that needs no finer warmth makes no finer
+    /// tile; none where the climate's own warmth holds.
+    pub fn warmth_at(&self, at: Pos<Meters>, spacing: Meters) -> Option<Celsius> {
+        if !self.is_said() {
+            return None;
+        }
+        let level = (0..=self.top())
+            .rev()
+            .find(|&level| TileKey::spacing(level).0 <= spacing.0)
+            .unwrap_or(0);
+        let step = TileKey::spacing(level).0;
+        let (last_column, last_row) = self.last_at(level);
+        let column = ((at.x - GROUND_ORIGIN.x) / step).floor().max(0.0) as u32;
+        let row = ((at.y - GROUND_ORIGIN.y) / step).floor().max(0.0) as u32;
+        self.value_at(level, column.min(last_column), row.min(last_row))
+            .celsius()
     }
 }
 

@@ -29,11 +29,11 @@ use engine::core::render::world::gpu::pick::{self, Outline, Picking};
 use engine::core::render::world::sky::Daylight;
 use engine::core::render::world::terrain::PICTURE_STRETCH;
 use engine::core::render::world::{self, WorldScenePlugin};
-use engine::core::units::{Degrees, Meters};
+use engine::core::units::{Celsius, Degrees, Meters};
 use engine::core::vfx::render::VfxMaterialsPlugin;
 use engine::systems::area::rain::{RainField, Shelter};
 use engine::systems::area::scenery::{self, Eyes, SceneryPlugin, Sight};
-use engine::systems::area::{self, Area, AreaDef};
+use engine::systems::area::{self, Air, Area, AreaDef};
 use serde_json::json;
 use tempfile::TempDir;
 use testkit::{Game, Map, box_glb, path, pixels_png, plain_png};
@@ -520,6 +520,10 @@ fn landscape() -> Game {
                 width: LAND_SIDE,
                 height: LAND_SIDE,
             },
+            Air {
+                warmth: Celsius(12.0),
+                lapse: Celsius(6.5),
+            },
             json!({
                 "level": LAND_LEVEL,
                 "seed": 7,
@@ -531,7 +535,7 @@ fn landscape() -> Game {
                 "wear": { "rain": 0.5, "rest": 38.0 },
                 "rivers": { "water": pond, "gathers": 400.0, "depth": 2.0, "cuts": 30.0, "deepest": 600.0 },
                 "lakes": { "water": pond, "deeper_than": 4.0 },
-                "climate": { "warmth": { "north_west": 12.0, "north_east": 12.0, "south_west": 12.0, "south_east": 12.0 }, "lapse": 6.5, "damp": 40000.0, "soaks": 2000.0 },
+                "climate": { "warmth": { "north_west": 12.0, "north_east": 12.0, "south_west": 12.0, "south_east": 12.0 }, "damp": 40000.0, "soaks": 2000.0 },
                 "fray": { "reach": 3000.0, "warmth": 1.5, "wetness": 0.08, "slope": 4.0 },
                 "blend": 0.0,
             }),
@@ -836,7 +840,15 @@ fn stage(gpu: &Gpu, game: Game, eye: Vec3, toward: Vec3, video: VideoPreferences
     let weather = area.climate.held_at(0, 0.0);
     let lit = area.clone();
     app.add_systems(Update, move |world: &mut World| {
-        scenery::light(world, &lit, &weather, Daylight::Fixed, stood, camera);
+        scenery::light(
+            world,
+            &lit,
+            &weather,
+            weather.wind,
+            Daylight::Fixed,
+            stood,
+            camera,
+        );
     });
     stand_whole(&mut app);
     Staged {

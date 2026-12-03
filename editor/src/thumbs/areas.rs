@@ -206,6 +206,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
                         world,
                         &area,
                         &weather,
+                        weather.wind,
                         Daylight::Fixed,
                         stood,
                         drawing.camera,

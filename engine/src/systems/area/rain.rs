@@ -1,10 +1,11 @@
-//! The rain as the client watches it fall over the shown area: how hard it rains over each
-//! stretch of the ground round the camera's subject, as the cloud that holds water drifts over
-//! and the lie of the land shares the downpour out; how wet the ground lies there, soaking through
-//! under the rain and drying after it; where the props that shelter keep it off the ground; the
-//! lightning striking under storm cloud, flashing over the world and its thunder rolling in after;
-//! and the rain the listener hears. Beside it, the rain as the server of the area knows it: how
-//! hard it falls on a spot, for the scripts that ask.
+//! The rain as the client watches it fall over the shown area: how hard it rains and snows over
+//! each stretch of the ground round the camera's subject, as the cloud that holds water drifts
+//! over, the lie of the land shares the downpour out and the air's warmth turns it to snow; how
+//! wet the ground lies there, soaking through under the rain and drying after it, and how much
+//! snow lies on it, settling as it falls and melting after; where the props that shelter keep it
+//! off the ground; the lightning striking under storm cloud, flashing over the world and its
+//! thunder rolling in after; and the rain and the snow the listener hears. Beside it, the rain as
+//! the server of the area knows it: how hard it falls on a spot, for the scripts that ask.
 
 use std::sync::{Arc, OnceLock};
 
@@ -15,8 +16,8 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, TaskPool};
 
 use super::prop::PropId;
 use super::scenery::expand::SceneryChunk;
-use super::weather::{RainSound, ServerSky, ThunderHeard};
-use super::{Area, AreaId, AreaModule, Rainfall, Weather};
+use super::weather::{Courses, FallSound, ServerSky, ThunderHeard};
+use super::{Area, AreaId, AreaModule, Rainfall, Snowfall, Weather, WeatherRegion};
 use crate::core::audio::mix::AudioCategory;
 use crate::core::audio::playback::{self, PlaySfx, SfxPlace};
 use crate::core::audio::soundscape::{
@@ -30,6 +31,7 @@ use crate::core::math::{Pos, Rect, Rng, Size};
 use crate::core::render::WorldPlace;
 use crate::core::render::world::clouds::{CLOUD_TILE, CloudDrift, CloudReading, CloudSheet};
 use crate::core::render::{CameraRig, Look, RenderOrigin};
+use crate::core::time::{TimeCourse, UnixMillis, WallClock, WeatherClock};
 use crate::core::units::{MeterSize, Meters};
 use crate::systems::{GameSettings, WorldArea};
 
@@ -136,12 +138,15 @@ fn way_down_to(ground: Pos<Meters>, lean: Vec2) -> impl Iterator<Item = (Pos<Met
 }
 
 /// The rain over a cell: the share of the downpour the lie of the land gives it, how wet its
-/// ground lies and how hard it rains there, each 0 to 1.
+/// ground lies, how hard it rains there, how hard it snows and how much of its ground the snow
+/// lying on it covers, each 0 to 1.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RainCell {
     pub share: f32,
     pub wetness: f32,
     pub rain: f32,
+    pub snow: f32,
+    pub cover: f32,
 }
 
 /// Where the ground round the camera lies under shelter from the rain: the height of the top of
@@ -175,33 +180,42 @@ pub fn rain_at(
     weather.rain * sheet.water(under.as_vec2()) * area.rain_share(at)
 }
 
+/// How much of what falls at `at` in `area` falls as snow, 0 none to 1 all of it, by how warm the
+/// air lies there.
+pub fn snow_share(area: &Area, at: Pos<Meters>) -> f32 {
+    match (&area.climate.snow, area.warmth_at(at, RAIN_CELL)) {
+        (Some(snowfall), Some(warmth)) => snowfall.share(warmth),
+        _ => 0.0,
+    }
+}
+
 /// How hard rain falls on the ground at `at` in the area a server's world serves, 0 none to 1 a
 /// cloudburst, under the sky the server keeps: as hard as it rains over the stretch of ground
-/// `at` lies in, as every client's field of rain has it, and not at all where a prop that
-/// shelters keeps it off.
+/// `at` lies in under its own weather, as every client's field of rain has it, and not at all
+/// where the air turns it to snow or a prop that shelters keeps it off.
 pub fn falling_on(world: &World, at: Pos<Meters>) -> f32 {
     let content = world.resource::<Content>();
     let area = super::shared(content, world.resource::<WorldArea>().0);
     let sky = world.resource::<ServerSky>();
-    let (Some(weather), Some(rainfall)) = (sky.weather(), &area.climate.rain) else {
+    let (Some(_), Some(rainfall)) = (sky.weather(), &area.climate.rain) else {
         return 0.0;
     };
+    let cell = (DVec2::new(at.x, at.y) / RAIN_CELL.0).floor();
+    let middle = (cell + 0.5) * RAIN_CELL.0;
+    let middle = Pos::new(middle.x, middle.y);
+    let course = world
+        .get_resource::<WeatherClock>()
+        .and_then(|clock| clock.0);
+    let now = world.resource::<WallClock>().now;
+    let weather = sky.weather_at(area, course, now, middle);
     if weather.rain <= 0.0 {
         return 0.0;
     }
     let look = content.built::<GameSettings>().look.clouds;
     let clouds = CloudReading::clear(look).covering(weather.clouds, weather.water);
     let lean = rainfall.lean(weather.wind.blowing());
-    let cell = (DVec2::new(at.x, at.y) / RAIN_CELL.0).floor();
-    let middle = (cell + 0.5) * RAIN_CELL.0;
-    let rain = rain_at(
-        area,
-        weather,
-        &clouds,
-        sky.drift(),
-        lean,
-        Pos::new(middle.x, middle.y),
-    );
+    let rain = rain_at(area, &weather, &clouds, sky.drift(), lean, middle)
+        * (1.0 - snow_share(area, middle));
     if rain <= 0.0 {
         return 0.0;
     }
@@ -222,42 +236,60 @@ pub fn falling_on(world: &World, at: Pos<Meters>) -> f32 {
 #[derive(Resource, Default)]
 pub struct ServerShelters(OnceLock<Shelters>);
 
-/// How loud each of `sounds` plays where it rains `rain` hard, in their order: each loudest at its
-/// own rain, fading out toward the next sound's either way, the lightest fading out toward no rain
-/// and the heaviest holding on harder.
-pub fn rain_sound_levels(sounds: &[RainSound], rain: f32) -> Vec<f32> {
+/// How loud each of `sounds` plays where it falls `falls` hard, in their order: each loudest at
+/// its own, fading out toward the next sound's either way, the lightest fading out toward nothing
+/// falling and the heaviest holding on harder.
+pub fn fall_sound_levels(sounds: &[FallSound], falls: f32) -> Vec<f32> {
     let mut order: Vec<usize> = (0..sounds.len()).collect();
-    order.sort_by(|&a, &b| sounds[a].rain.total_cmp(&sounds[b].rain));
+    order.sort_by(|&a, &b| sounds[a].falls.total_cmp(&sounds[b].falls));
     let mut levels = vec![0.0; sounds.len()];
-    if rain <= 0.0 {
+    if falls <= 0.0 {
         return levels;
     }
     for (place, &index) in order.iter().enumerate() {
-        let peak = sounds[index].rain;
+        let peak = sounds[index].falls;
         let below = place
             .checked_sub(1)
-            .map_or(0.0, |lighter| sounds[order[lighter]].rain);
-        let above = order.get(place + 1).map(|&heavier| sounds[heavier].rain);
-        levels[index] = if rain <= peak {
-            ramp(below, peak, rain)
+            .map_or(0.0, |lighter| sounds[order[lighter]].falls);
+        let above = order.get(place + 1).map(|&heavier| sounds[heavier].falls);
+        levels[index] = if falls <= peak {
+            ramp(below, peak, falls)
         } else {
-            above.map_or(1.0, |above| 1.0 - ramp(peak, above, rain))
+            above.map_or(1.0, |above| 1.0 - ramp(peak, above, falls))
         };
     }
     levels
 }
 
-/// The rain the listener hears, 0 none to 1 a cloudburst.
+/// The rain and the snow the listener hears, each 0 none to 1 the heaviest fall.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
-pub struct RainHeard(pub f32);
+pub struct FallHeard {
+    pub rain: f32,
+    pub snow: f32,
+}
 
-/// The zone the shown area's rain sounds in, everywhere over it, each of its rainfall's sounds as
-/// loud as the rain `heard` makes it; none where it rains too lightly for any to sound.
-pub fn rain_zone(area: &Area, heard: RainHeard) -> Option<SoundscapeZone> {
-    let rainfall = area.climate.rain.as_ref()?;
-    let levels = rain_sound_levels(&rainfall.sounds, heard.0);
-    let layers: Vec<SoundscapeLayer> = rainfall
-        .sounds
+/// The zones the shown area's rain and snow sound in, everywhere over it, each of their sounds as
+/// loud as the fall `heard` makes it; none for a fall too light for any of its sounds.
+pub fn fall_zones(area: &Area, heard: FallHeard) -> Vec<SoundscapeZone> {
+    let rain = area
+        .climate
+        .rain
+        .as_ref()
+        .map(|rainfall| (&rainfall.sounds, heard.rain));
+    let snow = area
+        .climate
+        .snow
+        .as_ref()
+        .map(|snowfall| (&snowfall.sounds, heard.snow));
+    rain.into_iter()
+        .chain(snow)
+        .filter_map(|(sounds, falls)| fall_zone(area, sounds, falls))
+        .collect()
+}
+
+fn fall_zone(area: &Area, sounds: &[FallSound], falls: f32) -> Option<SoundscapeZone> {
+    let levels = fall_sound_levels(sounds, falls);
+    let layers: Vec<SoundscapeLayer> = sounds
         .iter()
         .zip(levels)
         .filter(|(_, level)| *level > 0.0)
@@ -277,17 +309,18 @@ pub fn rain_zone(area: &Area, heard: RainHeard) -> Option<SoundscapeZone> {
     })
 }
 
-/// Lets the rain fall over the shown `area` under `weather`: the field of rain and the shelter
-/// round the camera's subject laid for the shaders, the rain's `shells` shown while rain falls
-/// near, lightning struck and its thunder played, and the rain the listener hears told. Returns
-/// how brightly lightning lights the world this moment, 0 none to 1 a strike close by, and lights
+/// Lets the rain and the snow fall over the shown `area` under `weather`, the weather at the
+/// camera's subject: the field of rain and snow and the shelter round the camera's subject laid
+/// for the shaders, the rain's shells and the snow's, `shells`, shown while each falls near,
+/// lightning struck and its thunder played, and the fall the listener hears told. Returns how
+/// brightly lightning lights the world this moment, 0 none to 1 a strike close by, and lights
 /// `camera`'s ambient light with it.
 pub fn fall(
     world: &mut World,
     area_id: AreaId,
     area: &Arc<Area>,
     weather: &Weather,
-    shells: Option<Entity>,
+    shells: FallShells,
     camera: Entity,
 ) -> f32 {
     let Some(subject) = world
@@ -311,12 +344,16 @@ pub fn fall(
                 shelter.lean = lean;
             }
             let near = falling.near(subject);
-            if let Some(mut shown) = shells.and_then(|shells| world.get_mut::<Visibility>(shells)) {
-                shown.set_if_neq(if near > 0.0 {
-                    Visibility::Inherited
-                } else {
-                    Visibility::Hidden
-                });
+            for (shells, falls) in [(shells.rain, near.rain), (shells.snow, near.snow)] {
+                if let Some(mut shown) =
+                    shells.and_then(|shells| world.get_mut::<Visibility>(shells))
+                {
+                    shown.set_if_neq(if falls > 0.0 {
+                        Visibility::Inherited
+                    } else {
+                        Visibility::Hidden
+                    });
+                }
             }
             falling.strike(world, area, weather, subject, now)
         }
@@ -333,9 +370,13 @@ pub fn fall(
     let heard = world
         .resource::<playback::Listener>()
         .0
-        .map_or(0.0, |at| falling.rain_over(at));
-    let heard = RainHeard((heard * HEARD_STEPS).round() / HEARD_STEPS);
-    if world.get_resource::<RainHeard>() != Some(&heard) {
+        .map_or_else(FallHeard::default, |at| falling.over(at));
+    let stepped = |falls: f32| (falls * HEARD_STEPS).round() / HEARD_STEPS;
+    let heard = FallHeard {
+        rain: stepped(heard.rain),
+        snow: stepped(heard.snow),
+    };
+    if world.get_resource::<FallHeard>() != Some(&heard) {
         world.insert_resource(heard);
     }
     if let Some(lightning) = area.climate.lightning
@@ -348,6 +389,14 @@ pub fn fall(
     }
     world.insert_resource(falling);
     flash
+}
+
+/// The shells the rain is drawn falling on round the eye, and the shells the snow is, each none
+/// where the area has none.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FallShells {
+    pub rain: Option<Entity>,
+    pub snow: Option<Entity>,
 }
 
 /// How often the field of rain is laid again, in seconds: the clouds drift slowly.
@@ -384,17 +433,27 @@ struct FallingRain {
     rng: Rng,
 }
 
-/// What laying a field of rain reads: the area and its weather, the clouds as they drifted, the
-/// field's north-west cell, and the field laid before it, `since` seconds earlier.
+/// What laying a field of rain reads: the area, the weather at the camera's subject, or the
+/// courses of the area's regions to tell each cell's own, the clouds as they drifted, the field's
+/// north-west cell, and the field laid before it, `since` seconds earlier.
 struct RainJob {
     area: Arc<Area>,
     weather: Weather,
+    regions: Option<RegionalSky>,
     rainfall: Rainfall,
     clouds: CloudReading,
     drift: Vec2,
     corner: IVec2,
     was: Arc<HashMap<IVec2, RainCell>>,
     since: f32,
+}
+
+/// The courses of an area's regions as the client last walked them, the course they run on and
+/// the server's moment: what tells the weather over each cell of a field.
+struct RegionalSky {
+    courses: Courses,
+    course: TimeCourse<usize>,
+    now: UnixMillis,
 }
 
 /// A field of rain as laid: its cells by their place on the ground, its north-west cell, and the
@@ -406,8 +465,10 @@ struct LaidRain {
 }
 
 impl RainJob {
-    fn lay(self) -> LaidRain {
-        let lean = self.rainfall.lean(self.weather.wind.blowing());
+    fn lay(mut self) -> LaidRain {
+        let area = self.area.clone();
+        let snowfall = area.climate.snow.as_ref();
+        let mut known: HashMap<WeatherRegion, Weather> = HashMap::new();
         let mut field = HashMap::with_capacity(RAIN_SIDE * RAIN_SIDE);
         let mut cells = Vec::with_capacity(RAIN_SIDE * RAIN_SIDE);
         for row in 0..RAIN_SIDE as i32 {
@@ -415,22 +476,43 @@ impl RainJob {
                 let at = self.corner + IVec2::new(column, row);
                 let center = (at.as_dvec2() + 0.5) * RAIN_CELL.0;
                 let center = Pos::new(center.x, center.y);
-                let rain = rain_at(
-                    &self.area,
-                    &self.weather,
+                let weather = match &mut self.regions {
+                    None => self.weather,
+                    Some(sky) => area.climate.regions_round(center).blend(|region| {
+                        *known.entry(region).or_insert_with(|| {
+                            sky.courses
+                                .region_weather(&area, sky.course, sky.now, region)
+                        })
+                    }),
+                };
+                let falls = rain_at(
+                    &area,
+                    &weather,
                     &self.clouds,
                     self.drift,
-                    lean,
+                    self.rainfall.lean(weather.wind.blowing()),
                     center,
                 );
-                let wetness = match self.was.get(&at) {
-                    Some(was) => soaked(was.wetness, rain, self.since, &self.rainfall),
-                    None => (rain / STORM_RAIN).min(1.0),
+                let snowy = snow_share(&area, center);
+                let (rain, snow) = (falls * (1.0 - snowy), falls * snowy);
+                let (wetness, cover) = match self.was.get(&at) {
+                    Some(was) => (
+                        soaked(was.wetness, rain, self.since, &self.rainfall),
+                        snowfall.map_or(0.0, |snowfall| {
+                            covered(was.cover, snow, self.since, snowfall)
+                        }),
+                    ),
+                    None => (
+                        (rain / STORM_RAIN).min(1.0),
+                        snowfall.map_or(0.0, |_| (snow / STORM_RAIN).min(1.0)),
+                    ),
                 };
                 let cell = RainCell {
-                    share: self.area.rain_share(center),
+                    share: area.rain_share(center),
                     wetness,
                     rain,
+                    snow,
+                    cover,
                 };
                 field.insert(at, cell);
                 cells.push(cell);
@@ -654,9 +736,17 @@ impl FallingRain {
         }
         let since = self.laid.map_or(0.0, |laid| now - laid);
         self.laid = Some(now);
+        let regions = area.climate.regions.and_then(|_| {
+            Some(RegionalSky {
+                courses: super::weather::shown_courses(world, self.area)?,
+                course: world.resource::<WeatherClock>().0?,
+                now: crate::core::time::server_now(world)?,
+            })
+        });
         let job = RainJob {
             area: area.clone(),
             weather: *weather,
+            regions,
             rainfall: rainfall.clone(),
             clouds: world.resource::<CloudSheet>().reading(),
             drift: world.resource::<CloudDrift>().drift(),
@@ -708,20 +798,27 @@ impl FallingRain {
             .set_if_neq(Shelter { corner, tops, lean });
     }
 
-    /// The most it rains over the cells round `subject`'s.
-    fn near(&self, subject: Pos<Meters>) -> f32 {
+    /// The most it rains and the most it snows over the cells round `subject`'s.
+    fn near(&self, subject: Pos<Meters>) -> FallHeard {
         let at = cell_of(subject, RAIN_CELL);
         (-1..=1)
             .flat_map(|dy| (-1..=1).map(move |dx| at + IVec2::new(dx, dy)))
             .filter_map(|cell| self.field.get(&cell))
-            .map(|cell| cell.rain)
-            .fold(0.0, f32::max)
+            .fold(FallHeard::default(), |most, cell| FallHeard {
+                rain: most.rain.max(cell.rain),
+                snow: most.snow.max(cell.snow),
+            })
     }
 
-    /// How hard it rains over the cell at `at`, none outside the field.
-    fn rain_over(&self, at: Pos<Meters>) -> f32 {
+    /// How hard it rains and snows over the cell at `at`, none outside the field.
+    fn over(&self, at: Pos<Meters>) -> FallHeard {
         let cell = cell_of(at, RAIN_CELL);
-        self.field.get(&cell).map_or(0.0, |cell| cell.rain)
+        self.field
+            .get(&cell)
+            .map_or_else(FallHeard::default, |cell| FallHeard {
+                rain: cell.rain,
+                snow: cell.snow,
+            })
     }
 
     /// Strikes lightning as often as `weather` says, out of the wettest cloud of a few drawn over
@@ -873,6 +970,18 @@ fn soaked(wetness: f32, rain: f32, since: f32, rainfall: &Rainfall) -> f32 {
         -since / rainfall.dries.0.max(f32::EPSILON)
     };
     (wetness + wetter).clamp(0.0, 1.0)
+}
+
+/// How much of the ground snow lying `cover` over covers `since` seconds on under `snow`: settling
+/// over the snowfall's `settles` under the heaviest fall, longer under lighter, and melting over
+/// its `melts` where none falls.
+fn covered(cover: f32, snow: f32, since: f32, snowfall: &Snowfall) -> f32 {
+    let more = if snow > 0.0 {
+        since * snow / snowfall.settles.0.max(f32::EPSILON)
+    } else {
+        -since / snowfall.melts.0.max(f32::EPSILON)
+    };
+    (cover + more).clamp(0.0, 1.0)
 }
 
 /// How far `at` lies from `from` toward `to`, 0 to 1.

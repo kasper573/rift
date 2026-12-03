@@ -118,7 +118,15 @@ impl StandingScene {
         if stood.lit == Some((*weather, daylight)) {
             return;
         }
-        scenery::light(world, &stood.area, weather, daylight, stood.scenery, camera);
+        scenery::light(
+            world,
+            &stood.area,
+            weather,
+            weather.wind,
+            daylight,
+            stood.scenery,
+            camera,
+        );
         stood.lit = Some((*weather, daylight));
     }
 

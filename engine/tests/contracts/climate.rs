@@ -2,14 +2,17 @@ use bevy::math::DVec2;
 use bevy::prelude::*;
 use engine::core::audio::playback::SfxDef;
 use engine::core::content::gltf::{ModelTop, TOP_SIDE, Triangle};
-use engine::core::ground::{GroundSize, RainMap};
+use engine::core::ground::{GroundSize, RainMap, WarmthMap};
 use engine::core::math::Pos;
 use engine::core::render::world::clouds::{CLOUD_TILE, CloudSheet};
 use engine::core::time::{TimeCourse, UnixMillis};
-use engine::core::units::{Meters, Seconds};
-use engine::systems::area::rain::rain_at;
+use engine::core::units::{Celsius, Meters, Seconds};
+use engine::systems::area::rain::{rain_at, snow_share};
+use engine::systems::area::stages;
 use engine::systems::area::weather::Thunder;
-use engine::systems::area::{self, AreaDef, Climate, RAIN, Weather};
+use engine::systems::area::{
+    self, AreaDef, Climate, RAIN, Region, RegionClimate, WARMTH, Weather, WeatherRegion,
+};
 use serde_json::json;
 use testkit::{Declared, Game, Map, path};
 
@@ -51,8 +54,8 @@ fn a_climate_turns_through_its_spells_alike_for_everyone_and_only_as_each_may_fo
     let mut last_clouds = None;
     for step in 0..10_800 {
         let now = origin.after(Seconds(step as f32 * 2.0));
-        walked = climate.course_at(course, now, walked);
-        let joined = climate.course_at(course, now, None);
+        walked = climate.course_at(course, now, walked, &Region::whole());
+        let joined = climate.course_at(course, now, None, &Region::whole());
         assert_eq!(
             walked, joined,
             "a client that just joined stands where one that watched all along does"
@@ -98,7 +101,7 @@ fn a_climate_turns_through_its_spells_alike_for_everyone_and_only_as_each_may_fo
     }
 
     let later = origin.after(Seconds(5_000.0));
-    let held = climate.course_at(TimeCourse::Held(0), later, None);
+    let held = climate.course_at(TimeCourse::Held(0), later, None, &Region::whole());
     assert_eq!(
         climate.weather_at(held, later),
         climate.spells[0].weather,
@@ -108,6 +111,170 @@ fn a_climate_turns_through_its_spells_alike_for_everyone_and_only_as_each_may_fo
         climate.held(climate.spell_named("storm").expect("the storm")),
         climate.spells[2].weather,
         "a server holding the weather at a named spell keeps that spell"
+    );
+}
+
+/// A climate laid out in regions turns a course of its own over each, and a spell comes over a
+/// region only where its bounds hold for the air's warmth and the ground's wetness there: a
+/// blizzard only where it is cold, a heat wave only where it is hot and dry, and either where the
+/// area tells neither. Regions alike in climate still turn courses of their own.
+#[test]
+fn each_region_turns_a_course_of_its_own_and_a_spell_comes_only_where_its_bounds_hold() {
+    let climate: Climate = serde_json::from_value(json!({
+        "seed": 11,
+        "turns": 30.0,
+        "regions": 1000.0,
+        "spells": [
+            {
+                "name": "fair",
+                "weather": { "clouds": 0.2 },
+                "lasts": { "shortest": 300.0, "longest": 600.0 },
+                "next": [{ "spell": "blizzard", "weight": 1.0 }, { "spell": "heat", "weight": 1.0 }],
+            },
+            {
+                "name": "blizzard",
+                "weather": { "clouds": 1.0, "water": 1.0, "rain": 1.0 },
+                "lasts": { "shortest": 300.0, "longest": 600.0 },
+                "next": [{ "spell": "fair", "weight": 1.0 }],
+                "within": { "warmth": { "to": -2.0 } },
+            },
+            {
+                "name": "heat",
+                "weather": {},
+                "lasts": { "shortest": 300.0, "longest": 600.0 },
+                "next": [{ "spell": "fair", "weight": 1.0 }],
+                "within": { "warmth": { "from": 16.0 }, "wetness": { "to": 0.2 } },
+            },
+        ],
+    }))
+    .expect("a climate");
+    let region = |column: i64, warmth: Option<f32>, wetness: Option<f32>| Region {
+        at: WeatherRegion { column, row: 0 },
+        climate: RegionClimate {
+            warmth: warmth.map(Celsius),
+            wetness,
+        },
+    };
+    let origin = UnixMillis(1_800_000_000_000);
+    let course = TimeCourse::Since(origin);
+    let spells_over = |region: &Region| -> Vec<String> {
+        (0..1_440)
+            .map(|step| {
+                let now = origin.after(Seconds(step as f32 * 30.0));
+                let along = climate
+                    .course_at(course, now, None, region)
+                    .expect("a turning course stands somewhere");
+                climate.spells[along.spell()].name.clone()
+            })
+            .collect()
+    };
+    let has = |spells: &[String], name: &str| spells.iter().any(|spell| spell == name);
+    let cold = spells_over(&region(0, Some(-10.0), Some(0.5)));
+    assert!(
+        has(&cold, "blizzard") && !has(&cold, "heat"),
+        "a cold region gets blizzards and no heat waves"
+    );
+    let hot = spells_over(&region(1, Some(25.0), Some(0.1)));
+    assert!(
+        has(&hot, "heat") && !has(&hot, "blizzard"),
+        "a hot, dry region gets heat waves and no blizzards"
+    );
+    let mild = spells_over(&region(2, Some(8.0), Some(0.5)));
+    assert!(
+        !has(&mild, "heat") && !has(&mild, "blizzard"),
+        "a mild region gets neither"
+    );
+    let untold = spells_over(&region(3, None, None));
+    assert!(
+        has(&untold, "heat") && has(&untold, "blizzard"),
+        "a region whose climate the area doesn't tell gets either"
+    );
+    let other_cold = spells_over(&region(7, Some(-10.0), Some(0.5)));
+    assert_ne!(
+        cold, other_cold,
+        "regions alike in climate turn courses of their own"
+    );
+}
+
+/// The air's warmth over the ground, as the area's warmth map lays it out, decides what falls as
+/// snow: all of it where the air lies colder than the snowfall's bound, none where it lies past
+/// its mixing and the two mixed between; and it is the warmth a region's spells ask of it.
+#[test]
+fn the_warmth_of_the_air_decides_where_snow_falls_and_which_spells_a_region_gets() {
+    const SIDE: u32 = 512;
+    let size = GroundSize {
+        width: SIDE,
+        height: SIDE,
+    };
+    let content = Game::new()
+        .area("fells", &Map::open(SIDE as usize, SIDE as usize), json!([]))
+        .edit("area", "fells", |area| {
+            area["climate"] = json!({
+                "turns": 30.0,
+                "regions": 256.0,
+                "spells": [{ "name": "snowing", "weather": { "clouds": 1.0, "water": 1.0, "rain": 1.0 }, "lasts": { "shortest": 60.0, "longest": 60.0 } }],
+                "air": { "warmth": 20.0, "lapse": 6.0 },
+                "rain": { "shader": path("vfx_shader", "falling"), "shells": [4.0], "slant": 0.0, "wets": 10.0, "dries": 10.0 },
+                "snow": { "shader": path("vfx_shader", "falling"), "shells": [4.0], "below": 0.0, "mixes": 2.0, "settles": 60.0, "melts": 60.0, "cover": [240, 240, 250] },
+            });
+        })
+        .shader_on("falling", stages::RAIN)
+        .hero("fells", 8.0, 8.0)
+        .tiles(
+            "fells",
+            WARMTH,
+            &WarmthMap::from_fn(size, |column, _| {
+                let east = f64::from(column) / 2.0;
+                Celsius(if east < 300.0 {
+                    -6.0
+                } else if east < 400.0 {
+                    1.0
+                } else {
+                    5.0
+                })
+            }),
+        )
+        .load();
+    let fells = area::load(
+        &content,
+        content
+            .by_path::<AreaDef>(&path("area", "fells"))
+            .expect("the fells"),
+    );
+    let (west, middle, east) = (
+        Pos::new(64.0, 64.0),
+        Pos::new(350.0, 64.0),
+        Pos::new(470.0, 64.0),
+    );
+    assert_eq!(
+        snow_share(fells, west),
+        1.0,
+        "where the air lies colder than the bound, all of it falls as snow"
+    );
+    let mixed = snow_share(fells, middle);
+    assert!(
+        (mixed - 0.5).abs() < 0.05,
+        "halfway through the mixing, half of it falls as snow: {mixed}"
+    );
+    assert_eq!(
+        snow_share(fells, east),
+        0.0,
+        "past the mixing, all of it falls as rain"
+    );
+    let warmth = fells
+        .warmth_at(west, Meters(0.5))
+        .expect("the fells tell their air");
+    assert!(
+        (warmth.0 - -6.0).abs() < 0.5,
+        "the warmth map lays the air's warmth at height zero: {warmth:?}"
+    );
+    let west_region = fells.weather_region(fells.climate.region_holding(west));
+    assert!(
+        west_region
+            .climate
+            .warmth
+            .is_some_and(|warmth| (warmth.0 - -6.0).abs() < 0.5),
+        "a region's spells ask the warmth the map lays over it: {west_region:?}"
     );
 }
 

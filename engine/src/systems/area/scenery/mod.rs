@@ -49,7 +49,7 @@ use super::prop::PropDef;
 use super::rain::RainField;
 use super::shown_weather::{ShownWeather, ShownWeatherPlugin};
 use super::terrain::PieceShape;
-use super::{Area, AreaModule, Climate, LaidFog, Lighting, PointLightDef, Rainfall, Weather};
+use super::{Area, AreaModule, Climate, LaidFog, Lighting, PointLightDef, Weather, Wind};
 use crate::core::content::{Content, ContentFile, FileHash, FileHashes, ImageRef};
 use crate::core::ground::{
     GroundGrid, GroundValue, Heightfield, PaintMap, SAMPLES_PER_METER, TILE_PIXELS, TileAt,
@@ -84,6 +84,7 @@ use crate::core::units::{MeterSize, Meters};
 use crate::core::vfx::board::ShaderBoardImage;
 use crate::core::vfx::render as vfx_render;
 use crate::core::vfx::uniform::{ParamsUniform, ShaderValue, SiteUniform};
+use crate::core::vfx::{ParamValue, VfxShaderId};
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::sky::SkyNow;
 use crate::systems::water::WaterId;
@@ -92,8 +93,8 @@ use crate::systems::water::WaterId;
 /// `terrain`, `sun` is the light that casts its shadows when the area has a sun, the sun by day
 /// and the full moon by night, `second` the other of the two, which lights the air and casts
 /// none, `atmosphere` the air over it, `sky` the dome its sky is painted on when the area paints
-/// one, `picture` the picture drawn of that sky, and `rain` the shells its rain falls on when its
-/// climate draws rain under an open sky.
+/// one, `picture` the picture drawn of that sky, and `rain` and `snow` the shells its rain and
+/// its snow fall on when its climate draws them under an open sky.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Scenery {
     pub root: Entity,
@@ -105,6 +106,7 @@ pub struct Scenery {
     pub picture: Option<PicturedSky>,
     pub air: Option<Entity>,
     pub rain: Option<Entity>,
+    pub snow: Option<Entity>,
 }
 
 /// A sky's picture being drawn: the camera that draws it and the face it paints the sky on.
@@ -187,6 +189,7 @@ pub fn spawn(
     let mut picture = None;
     let mut air = None;
     let mut rain = None;
+    let mut snow = None;
     if area.lighting.sky.is_air() {
         let still = sky::air(
             Rect::zero(),
@@ -207,11 +210,24 @@ pub fn spawn(
             backdrop(&mut world.resource_mut::<Assets<Mesh>>(), &mut materials)
         });
         world.spawn((far, ChildOf(root)));
-        rain = area
-            .climate
-            .rain
-            .as_ref()
-            .and_then(|rainfall| spawn_rain(world, content, rainfall, root));
+        rain = area.climate.rain.as_ref().and_then(|rainfall| {
+            spawn_fall(
+                world,
+                content,
+                (rainfall.shader, &rainfall.params),
+                &rainfall.shells,
+                root,
+            )
+        });
+        snow = area.climate.snow.as_ref().and_then(|snowfall| {
+            spawn_fall(
+                world,
+                content,
+                (snowfall.shader, &snowfall.params),
+                &snowfall.shells,
+                root,
+            )
+        });
     }
     let terrain = spawn_terrain(world, content, area, &look, root);
     let covers = Covers::new(world, content, area);
@@ -271,6 +287,7 @@ pub fn spawn(
         picture,
         air,
         rain,
+        snow,
     }
 }
 
@@ -337,6 +354,7 @@ pub fn restand(world: &mut World, scenery: Scenery, content: &Content, area: &Ar
             && area.lighting == before.lighting
             && area.climate == before.climate
             && area.rain == before.rain
+            && area.warmth == before.warmth
             && same_paths::<PropDef>(was, content)
             && terrains(was, &before) == terrains(content, area)
             && Sources::of(was, &before).agree(&Sources::of(content, area));
@@ -460,6 +478,9 @@ impl Sources {
         if let Some(rain) = &area.climate.rain {
             files.insert(rain.shader.path(content));
         }
+        if let Some(snow) = &area.climate.snow {
+            files.insert(snow.shader.path(content));
+        }
         for prop in props {
             let def = prop.get(content);
             files.insert(prop.path(content));
@@ -537,9 +558,15 @@ pub fn shaders_ready(world: &World, content: &Content, area: &Area) -> bool {
         .rain
         .as_ref()
         .is_none_or(|rain| vfx_render::compiled_shader(world, rain.shader).is_some());
+    let snow = area
+        .climate
+        .snow
+        .as_ref()
+        .is_none_or(|snow| vfx_render::compiled_shader(world, snow.shader).is_some());
     covers
         && sky
         && rain
+        && snow
         && area.prop_kinds.iter().all(|prop| {
             prop.get(content).materials.values().all(|material| {
                 material
@@ -1345,13 +1372,14 @@ fn parts_of(world: &World, entity: Entity) -> usize {
 
 /// Lights `area` for the hour under its weather: its sun and its moon turned, whichever lights
 /// the ground the more strongly casting the shadows, the air as moist as the weather, the eye
-/// opened to how strongly they shine, its clouds carried on by the wind, and the ambient light,
+/// opened to how strongly they shine, its clouds carried on by its `prevailing` wind, and the ambient light,
 /// the haze and the area's sky put on `camera`; cheap enough to do every frame. Only what comes
 /// out different is written, so what follows the light sees a change only when there is one.
 pub fn light(
     world: &mut World,
     area: &Area,
     weather: &Weather,
+    prevailing: Wind,
     daylight: Daylight,
     scenery: Scenery,
     camera: Entity,
@@ -1418,7 +1446,7 @@ pub fn light(
         let drifted =
             world
                 .resource_mut::<CloudDrift>()
-                .blown(weather.wind.blowing(), now, &look.clouds)
+                .blown(prevailing.blowing(), now, &look.clouds)
                 - origin.within(CLOUD_TILE);
         // The clouds' shadows reach only so far and repeat past it, so they are laid round the
         // eye, wherever in the area it is.
@@ -1438,7 +1466,7 @@ pub fn light(
             transform.set_if_neq(cast);
         }
         reach_shadows(world, area, entity, camera);
-        if scenery.sky.is_some() || scenery.rain.is_some() {
+        if scenery.sky.is_some() || scenery.rain.is_some() || scenery.snow.is_some() {
             let full = look.light.sun_lux * sky::clouded(clouds, water, look);
             let on_clouds = air.landed(sun, look.sky.sun_size, look.clouds.height);
             let heavens = Heavens::new(
@@ -1483,8 +1511,8 @@ pub fn light(
             if let Some(picture) = scenery.picture {
                 light_dome(world, picture.face, heavens);
             }
-            if let Some(rain) = scenery.rain {
-                light_rain(world, rain, heavens);
+            for shells in scenery.rain.into_iter().chain(scenery.snow) {
+                light_rain(world, shells, heavens);
             }
         }
     }
@@ -1801,17 +1829,18 @@ fn light_dome(world: &mut World, dome: Entity, heavens: Heavens) {
     }
 }
 
-/// The shells the area's rain falls on, its shader filled with the rainfall's parameters, hidden
-/// until rain falls round the eye.
-fn spawn_rain(
+/// The shells what falls is drawn on round the eye, a sphere at each of `shells`, by `shader`
+/// filled with `params`, hidden until it falls near; none until the shader is compiled.
+fn spawn_fall(
     world: &mut World,
     content: &Content,
-    rainfall: &Rainfall,
+    (shader, params): (VfxShaderId, &BTreeMap<String, ParamValue>),
+    shells: &[Meters],
     root: Entity,
 ) -> Option<Entity> {
-    let shader = vfx_render::compiled_shader(world, rainfall.shader)?;
-    let params = ParamsUniform::pack(rainfall.shader.get(content), |name| {
-        rainfall.params.get(name).copied().map(ShaderValue::from)
+    let compiled = vfx_render::compiled_shader(world, shader)?;
+    let params = ParamsUniform::pack(shader.get(content), |name| {
+        params.get(name).copied().map(ShaderValue::from)
     });
     let material = RainMaterial {
         site: SiteUniform::default(),
@@ -1819,14 +1848,10 @@ fn spawn_rain(
         weather: world.resource::<ShaderBoardImage>().image.clone(),
         heavens: Heavens::clear(world.resource::<Look>()),
         clouds: world.resource::<CloudSheet>().field(),
-        shader,
+        shader: compiled,
     };
     let material = world.resource_mut::<Assets<RainMaterial>>().add(material);
-    let shells = heavens::shells(
-        &mut world.resource_mut::<Assets<Mesh>>(),
-        &rainfall.shells,
-        material,
-    );
+    let shells = heavens::shells(&mut world.resource_mut::<Assets<Mesh>>(), shells, material);
     Some(
         world
             .spawn((shells, Visibility::Hidden, ChildOf(root)))
@@ -1890,7 +1915,8 @@ fn lights_at(area: &Area, weather: &Weather, daylight: Daylight, look: &Look) ->
 }
 
 /// The wind, cloud and rain `weather` makes under `climate` for what the client draws, lightning
-/// lighting the world `flash` of the way to a strike close by.
+/// lighting the world `flash` of the way to a strike close by, and the color its snow covers the
+/// ground in.
 pub fn shown_weather(climate: &Climate, weather: &Weather, flash: f32) -> ShownWeather {
     ShownWeather {
         wind: weather.wind.blowing(),
@@ -1898,6 +1924,10 @@ pub fn shown_weather(climate: &Climate, weather: &Weather, flash: f32) -> ShownW
         water: weather.water,
         rain: weather.rain,
         flash,
+        snow_cover: climate.snow.as_ref().map_or(Vec3::ONE, |snow| {
+            let color = snow.cover.color().to_linear();
+            Vec3::new(color.red, color.green, color.blue)
+        }),
         ripples: climate.rain.as_ref().and_then(|rain| rain.ripples),
     }
 }

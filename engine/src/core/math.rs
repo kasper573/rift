@@ -24,6 +24,23 @@ pub fn smoothstep(from: f32, to: f32, at: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// A range of values, open at an end it gives no bound for.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Within<T> {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<T>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<T>,
+}
+
+impl<T: Copy> Within<T> {
+    /// Whether `value` lies within the range, `of` giving each bound's value.
+    pub fn holds(&self, value: f64, of: impl Fn(T) -> f64) -> bool {
+        self.from.is_none_or(|from| value >= of(from)) && self.to.is_none_or(|to| value <= of(to))
+    }
+}
+
 #[derive(Resource)]
 pub struct Rng(oorandom::Rand32);
 

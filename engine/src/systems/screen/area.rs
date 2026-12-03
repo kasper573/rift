@@ -22,7 +22,7 @@ use crate::core::text::{self, LineText, TextLook};
 use crate::core::time;
 use crate::core::units::{Meters, Radians, Seconds};
 use crate::systems::actor::Actor;
-use crate::systems::area::rain::{self, RainHeard};
+use crate::systems::area::rain::{self, FallHeard};
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::sky::SkyNow;
 use crate::systems::area::{self, AreaId, AreaTag, scenery};
@@ -213,13 +213,13 @@ fn leave_area(world: &mut World) {
     };
 }
 
-/// Sounds the area the player's character stands in: its soundscape's zones, and its rain as hard
-/// as the listener hears it fall.
+/// Sounds the area the player's character stands in: its soundscape's zones, and its rain and its
+/// snow as hard as the listener hears them fall.
 fn play_area_soundscape(
     viewpoint: Res<MyCharacter>,
     areas: Query<&AreaTag>,
     content: Res<Content>,
-    heard: Option<Res<RainHeard>>,
+    heard: Option<Res<FallHeard>>,
     sky: Option<Res<SkyNow>>,
     mut soundscape: ResMut<Soundscape>,
 ) {
@@ -237,9 +237,9 @@ fn play_area_soundscape(
         .iter()
         .map(|soundscape| soundscape.zone(share))
         .collect();
-    zones.extend(rain::rain_zone(
+    zones.extend(rain::fall_zones(
         area,
-        heard.map_or(RainHeard::default(), |heard| *heard),
+        heard.map_or(FallHeard::default(), |heard| *heard),
     ));
     if soundscape.0 != zones {
         soundscape.0 = zones;

@@ -7,8 +7,9 @@ use rayon::prelude::*;
 
 use super::water::{Waters, Which};
 use super::wonder::Raised;
-use super::{Field, GroundRule, LandDef, Spot, Within, distances_through};
-use crate::core::math::{Rng, smoothstep};
+use super::{Field, GroundRule, LandDef, Spot, distances_through};
+use crate::core::math::{Rng, Within, smoothstep};
+use crate::core::units::Celsius;
 
 /// What lies on a sample of the land: the terrain of one of the land's rules, by its place among
 /// them, or the ice its frozen water turned to.
@@ -18,12 +19,14 @@ pub(super) enum Laid {
     Ice,
 }
 
-/// What lies on a sample of the land, and the share of a downpour that falls on it: as much as the
-/// air there carries damp, the sea's, the climate's and its wonders', not what drains through it.
+/// What lies on a sample of the land, the share of a downpour that falls on it: as much as the
+/// air there carries damp, the sea's, the climate's and its wonders', not what drains through it;
+/// and how warm the air over it lies at height zero.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Lying {
     pub laid: Laid,
     pub rain: f32,
+    pub warmth: Celsius,
 }
 
 /// What lies on each sample of `heights`, the climates `wonders` carry lying round them.
@@ -32,6 +35,7 @@ pub(super) fn lay(
     waters: &Waters,
     land: &LandDef,
     wonders: &Raised,
+    lapse: f64,
 ) -> Vec<Lying> {
     let climate = &land.climate;
     let base = land.sea.map_or(0.0, |sea| sea.level.0);
@@ -112,12 +116,9 @@ pub(super) fn lay(
             let damp =
                 land.sea.map_or(1.0, |_| sea_damp) + odd_wetness + lean_wetness + swing_wetness;
             let rain = damp.clamp(0.0, 1.0) as f32;
+            let air_at_sea = sea_level_warmth + odd_warmth + lean_warmth + swing_warmth;
             let measures = Measures {
-                warmth: sea_level_warmth - f64::from(climate.lapse.0) * up
-                    + odd_warmth
-                    + lean_warmth
-                    + swing_warmth
-                    + moved(0, f64::from(fray.warmth.0)),
+                warmth: air_at_sea - lapse * up + moved(0, f64::from(fray.warmth.0)),
                 wetness: if wet {
                     1.0
                 } else {
@@ -144,7 +145,11 @@ pub(super) fn lay(
                         .unwrap_or(land.grounds.len() - 1),
                 )
             };
-            Lying { laid, rain }
+            Lying {
+                laid,
+                rain,
+                warmth: Celsius((air_at_sea + lapse * base / 1000.0) as f32),
+            }
         })
         .collect()
 }
@@ -238,10 +243,7 @@ impl Measures {
 /// Whether `value` lies within `bounds`, `of` giving each bound's value; it does where there are
 /// none.
 fn within<T: Copy>(bounds: Option<Within<T>>, value: f64, of: impl Fn(T) -> f64) -> bool {
-    bounds.is_none_or(|bounds| {
-        bounds.from.is_none_or(|from| value >= of(from))
-            && bounds.to.is_none_or(|to| value <= of(to))
-    })
+    bounds.is_none_or(|bounds| bounds.holds(value, of))
 }
 
 /// Where the fray's noise draws its seeds from, past the seeds the land's shapes draw.

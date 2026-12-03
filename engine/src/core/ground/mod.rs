@@ -29,7 +29,7 @@ pub use cache::RESIDENT_BUDGET;
 pub use fall::{WaterFalls, fall_margin};
 pub use grid::{GroundGrid, GroundReader, TileHold, TileVersion, UnreadTile};
 pub use shore::shore_distances;
-pub use values::{GroundHeight, Level, RainShare, Value as GroundValue, WaterLevel};
+pub use values::{AirWarmth, GroundHeight, Level, RainShare, Value as GroundValue, WaterLevel};
 
 /// The widest ground: positions on it are `f64` metres snapped to sixteenths, which stay exact far
 /// past here, and its half-metre samples are counted in `u32`.
@@ -72,6 +72,11 @@ pub type WaterMap = GroundGrid<u8>;
 /// tile at whatever level its maker likes, the levels under it made smoothly from it. With no
 /// tile, rain falls alike everywhere.
 pub type RainMap = GroundGrid<RainShare>;
+
+/// How warm the air lies at height zero over every half metre of an area, as its `warmth/`
+/// tiles hold it, a tile at whatever level its maker likes, the levels under it made smoothly from
+/// it. With no tile, the area's climate's own warmth holds everywhere.
+pub type WarmthMap = GroundGrid<AirWarmth>;
 
 /// A stretch of ground in whole metres, as an area's and a blueprint's canvas are measured.
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

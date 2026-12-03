@@ -902,6 +902,7 @@ fn shine(world: &mut World, stood: &Stood, flashing: bool) {
         world,
         &stood.area,
         &stood.weather,
+        stood.weather.wind,
         daylight,
         stood.scenery,
         stood.camera,
@@ -911,7 +912,10 @@ fn shine(world: &mut World, stood: &Stood, flashing: bool) {
         stood.id,
         &stood.area,
         &stood.weather,
-        stood.scenery.rain,
+        rain::FallShells {
+            rain: stood.scenery.rain,
+            snow: stood.scenery.snow,
+        },
         stood.camera,
     );
     let flash = if flashing { 1.0 } else { 0.0 };

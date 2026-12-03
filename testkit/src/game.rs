@@ -33,10 +33,10 @@ use engine::core::vfx::{
 };
 use engine::systems::actor::Action;
 use engine::systems::area;
-use engine::systems::area::AreaDef;
 use engine::systems::area::landform::{self, LandDef};
 use engine::systems::area::prop::PROP_GLB;
 use engine::systems::area::scene::SCENE;
+use engine::systems::area::{Air, AreaDef, Climate};
 use engine::systems::item;
 use engine::systems::water::WATER;
 use serde_json::{Value, json};
@@ -922,16 +922,24 @@ impl Game {
         game.part("area", name, &SCENE.named("", "json"), json_bytes(&modules))
     }
 
-    /// Declares an area `size` across and the land `name` over it, of `design`, as [`Self::land`]
-    /// declares it, and raises the land over the area as `rift raise` does.
-    pub fn landscape(self, name: &str, size: GroundSize, design: Value) -> Game {
+    /// Declares an area `size` across whose climate's air is `air`, and the land `name` over it, of
+    /// `design`, as [`Self::land`] declares it, and raises the land over the area as `rift raise`
+    /// does.
+    pub fn landscape(self, name: &str, size: GroundSize, air: Air, design: Value) -> Game {
         let relief = Relief {
             lowest: Meters(LANDSCAPE_LOWEST),
             highest: Meters(LANDSCAPE_HIGHEST),
             detail: LANDSCAPE_DETAIL,
         };
+        let climate = Climate {
+            air: Some(air),
+            ..Climate::default()
+        };
         self.area_row(name, size, json!([]))
-            .edit("area", name, |row| row["relief"] = json!(relief))
+            .edit("area", name, |row| {
+                row["relief"] = json!(relief);
+                row["climate"] = json!(climate);
+            })
             .land(name, design)
             .raised(name)
     }

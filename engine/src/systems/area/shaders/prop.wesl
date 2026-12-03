@@ -9,7 +9,8 @@
 // material lit (`sample`), the light falling there on a white face (`light`), the material's own
 // colour unlit (`albedo`), the way its face turns (`normal`), the way to the eye (`toward_eye`)
 // and where it lies in the world (`position`), where the weather's helpers tell how wet it
-// lies. What `vfx` paints is fogged and finished like every pixel of the world, and the prop
+// lies (`wetness`) and how much of it lying snow hides (`snow_lying`, in `snow_color`). What
+// `vfx` paints is fogged and finished like every pixel of the world, and the prop
 // fades where it hides the camera's subject like everything else. Every prop is drawn from the
 // arenas, each vertex passing on to the pixel where its instance stands, how much it is grown and
 // how it is turned. For a view that tells what it points at, the pixel is the instance's id,
@@ -417,4 +418,5 @@ fn still_weather() {
     weather.rain = 0.0;
     weather.flash = 0.0;
     rain_most = vec2<f32>(0.0);
+    snow_most = vec2<f32>(0.0);
 }

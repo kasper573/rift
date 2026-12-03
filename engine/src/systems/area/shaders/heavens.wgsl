@@ -114,6 +114,12 @@ fn rain_under(point: vec3<f32>) -> f32 {
     return rain_field(point.xz).z;
 }
 
+// How hard it snows at a point of the world, 0 none to 1 the heaviest fall, as `rain_under` tells
+// the rain: what falls there as snow where the air is cold enough, the rest falling as rain.
+fn snow_under(point: vec3<f32>) -> f32 {
+    return rain_field(point.xz).w;
+}
+
 // The noise the field is drawn from in `channel`, its cloud in 0 and its water in 1, read where
 // the point lies under it twice and blended, so the clouds never show where the noise repeats.
 fn cloud_read(point: vec3<f32>, channel: i32) -> f32 {

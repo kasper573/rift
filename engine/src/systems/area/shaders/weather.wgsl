@@ -38,6 +38,10 @@ var<private> rain_cells: vec4<f32>;
 var<private> shelter_cells: vec4<f32>;
 // The wettest ground and the hardest rain anywhere over the rain field, in x and y.
 var<private> rain_most: vec2<f32>;
+// The most snow lying and the hardest snowfall anywhere over the rain field, in x and y.
+var<private> snow_most: vec2<f32>;
+// The color snow lying on the ground covers it in, as light.
+var<private> snow_color: vec3<f32>;
 // How far the rain is carried over the ground for every metre it falls.
 var<private> rain_falls: vec2<f32>;
 
@@ -64,8 +68,25 @@ fn read_weather() {
     let falling = weather_texel(5u);
     rain_most = falling.xy;
     rain_falls = falling.zw;
-    weather.gusts = weather_texel(6u).xy;
+    let gusting = weather_texel(6u);
+    weather.gusts = gusting.xy;
+    snow_most = gusting.zw;
+    snow_color = weather_texel(8u).xyz;
 }
+
+// How far toward the sky a surface faces where snow begins to lie on it, and where it lies wholly.
+const SNOW_SLIDES: f32 = 0.55;
+const SNOW_RESTS: f32 = 0.8;
+// Lying snow's drifts are a pattern of cells SNOW_DRIFT metres wide, their edges ragged by
+// SNOW_RAGGED of a finer one of cells SNOW_PATCH wide, a whole number of each filling
+// WORLD_REPEAT, and a patch's edge blurs over SNOW_EDGE of the cover.
+const SNOW_DRIFT: f32 = 4.0;
+const SNOW_PATCH: f32 = 1.0;
+const SNOW_RAGGED: f32 = 0.25;
+const SNOW_EDGE: f32 = 0.15;
+// Where most of the field the patches are drawn from lies, from its low to its high.
+const SNOW_FIELD_LOW: f32 = 0.3;
+const SNOW_FIELD_HIGH: f32 = 0.7;
 
 // How far a blade's tip leans in a gale, in metres.
 const GALE_LEAN: f32 = 0.45;
@@ -92,7 +113,8 @@ fn wind_lean(ground: vec2<f32>) -> vec2<f32> {
     return weather.wind * GALE_LEAN * wind_gust(ground);
 }
 
-// A field of 0 to 1 that rises and falls smoothly from one whole point to the next.
+// A field of 0 to 1 that rises and falls smoothly from one whole point to the next, alike from
+// wherever the views tell positions from as long as a whole number of `span` fills WORLD_REPEAT.
 fn gust_field(at: vec2<f32>, span: f32) -> f32 {
     let cell = floor(at);
     let within = at - cell;
@@ -103,12 +125,12 @@ fn gust_field(at: vec2<f32>, span: f32) -> f32 {
 }
 
 // The rain over a ground point (x east, y south): the share of the downpour that falls there by
-// the lie of the land in x, how wet the ground lies in y and how hard it rains in z, each 0 to 1,
-// read between the field's cells and held at its edge's beyond it. Where there is no field, the
-// whole downpour would fall, and the ground lies dry under no rain.
-fn rain_field(at: vec2<f32>) -> vec3<f32> {
+// the lie of the land in x, how wet the ground lies in y, how hard it rains in z and how hard it
+// snows in w, each 0 to 1, read between the field's cells and held at its edge's beyond it. Where
+// there is no field, the whole downpour would fall, and the ground lies dry under no rain.
+fn rain_field(at: vec2<f32>) -> vec4<f32> {
     if rain_cells.w < 1.0 {
-        return vec3<f32>(1.0, 0.0, 0.0);
+        return vec4<f32>(1.0, 0.0, 0.0, 0.0);
     }
     let cell = (at - rain_cells.xy) / rain_cells.z - 0.5;
     let corner = floor(cell);
@@ -191,10 +213,68 @@ fn wetness(point: vec3<f32>) -> f32 {
     return wet * (1.0 - sheltered(point));
 }
 
-fn rain_cell(at: vec2<f32>) -> vec3<f32> {
+fn rain_cell(at: vec2<f32>) -> vec4<f32> {
     let side = i32(rain_cells.w);
     let cell = clamp(vec2<i32>(at), vec2<i32>(0), vec2<i32>(side - 1));
-    return weather_texel(weather_parts.x + u32(cell.y * side + cell.x)).xyz;
+    return weather_texel(weather_parts.x + u32(cell.y * side + cell.x));
+}
+
+// How much of the ground the snow lying on the rain field's cell `at` covers, held at the field's
+// edge beyond it.
+fn cover_cell(at: vec2<f32>) -> f32 {
+    let side = i32(rain_cells.w);
+    let cell = clamp(vec2<i32>(at), vec2<i32>(0), vec2<i32>(side - 1));
+    let index = u32(cell.y * side + cell.x);
+    let first = weather_parts.x + u32(side * side);
+    return weather_texel(first + index / 4u)[index % 4u];
+}
+
+// How hard it snows on a point, 0 none to 1 the heaviest fall: none under shelter.
+fn snowing(point: vec3<f32>) -> f32 {
+    if snow_most.y <= 0.0 {
+        return 0.0;
+    }
+    let snow = rain_field(point.xz).w;
+    if snow <= 0.0 {
+        return 0.0;
+    }
+    return snow * (1.0 - sheltered(point));
+}
+
+// How much of a surface at a point the snow lying on it covers, 0 none to 1 wholly, read between
+// the field's cells: none under shelter, and none on a surface facing `up` of the way to the sky
+// too steeply for snow to lie on it.
+fn snow_cover(point: vec3<f32>, up: f32) -> f32 {
+    if snow_most.x <= 0.0 || rain_cells.w < 1.0 {
+        return 0.0;
+    }
+    let cell = (point.xz - rain_cells.xy) / rain_cells.z - 0.5;
+    let corner = floor(cell);
+    let t = cell - corner;
+    let upper = mix(cover_cell(corner), cover_cell(corner + vec2<f32>(1.0, 0.0)), t.x);
+    let lower = mix(cover_cell(corner + vec2<f32>(0.0, 1.0)), cover_cell(corner + vec2<f32>(1.0, 1.0)), t.x);
+    let cover = mix(upper, lower, t.y);
+    if cover <= 0.0 {
+        return 0.0;
+    }
+    return cover * smoothstep(SNOW_SLIDES, SNOW_RESTS, up) * (1.0 - sheltered(point));
+}
+
+// How much of a surface at a point, facing `up` of the way to the sky, the snow lying on it hides,
+// 0 none to 1 all of it: the snow lies first in patches, which spread as the cover deepens and
+// close over it whole, alike on the ground and on whatever stands on it there.
+fn snow_lying(point: vec3<f32>, up: f32) -> f32 {
+    let cover = snow_cover(point, up);
+    if cover <= 0.0 {
+        return 0.0;
+    }
+    // Broad drifts with ragged edges: the field gathers round its middle, so spread over the
+    // whole of 0 to 1, the patches open across every depth of the cover alike.
+    let drifts = gust_field(point.xz / SNOW_DRIFT, SNOW_DRIFT) * (1.0 - SNOW_RAGGED)
+        + gust_field(point.xz / SNOW_PATCH, SNOW_PATCH) * SNOW_RAGGED;
+    let field = smoothstep(SNOW_FIELD_LOW, SNOW_FIELD_HIGH, drifts);
+    let lies_from = field * (1.0 - SNOW_EDGE);
+    return smoothstep(lies_from, lies_from + SNOW_EDGE, cover);
 }
 
 // The height of the top of what stands over the shelter's cell `at`, or OPEN_TOP under the open

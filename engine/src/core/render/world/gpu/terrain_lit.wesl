@@ -52,6 +52,8 @@ const NET_BRIGHTEST: f32 = 0.6;
 const NET_SPAN: f32 = 0.5714286;
 const NET_NARROWS: f32 = 0.7;
 const NET_GATHERS: f32 = 0.35;
+// How rough lying snow is to the light.
+const SNOW_ROUGHNESS: f32 = 0.85;
 // The samples along a tile's side.
 const TILE_SAMPLES: f32 = 512.0;
 // The lattice of a picture's cells: each row of cells stands `LATTICE_RISE` cells above the one
@@ -142,11 +144,21 @@ fn fragment(in: Placed) -> @location(0) vec4<f32> {
     let soaked = max(wetness(in.world_position.xyz), lapped) * laid.wet.z;
     let over = canopied(ground_patch, in.world_position.xyz);
     let color = mix(laid.color, over.rgb, over.a) * (1.0 + dancing(ground_patch, in.world_position.xyz, sunk, caster));
-    input.material.base_color = vec4<f32>(color * mix(1.0, laid.wet.x, soaked), 1.0);
+    let snowed = snowed(in.world_position.xyz, input.world_normal.y, under);
+    input.material.base_color = vec4<f32>(mix(color * mix(1.0, laid.wet.x, soaked), snow_color, snowed), 1.0);
     // The water over sunk ground is what mirrors: the ground under it shows no gloss of its own.
     let glossy = soaked * (1.0 - smoothstep(0.0, GLOSS_DROWNS, sunk));
-    input.material.perceptual_roughness = mix(finish.x, laid.wet.y, glossy);
+    input.material.perceptual_roughness = mix(mix(finish.x, laid.wet.y, glossy), SNOW_ROUGHNESS, snowed);
     return main_pass_post_lighting_processing(input, lighting(input));
+}
+
+// How much of the ground at `at`, facing `up` of the way to the sky, `under` metres below the
+// water's level, lying snow hides: none under water, which snow melts into.
+fn snowed(at: vec3<f32>, up: f32, under: f32) -> f32 {
+    if under > 0.0 {
+        return 0.0;
+    }
+    return snow_lying(at, up);
 }
 
 // How much brighter the light the water's surface gathers makes the bed at `at`, `under` metres
@@ -170,21 +182,10 @@ fn dancing(ground_patch: TerrainPatch, at: vec3<f32>, under: f32, caster: vec3<f
     let landed = at.xz - caster.xz * under;
     let drift = weather.time * 0.35;
     let narrow = NET_SPAN * NET_NARROWS;
-    let one = dancing_noise(landed / NET_SPAN + vec2<f32>(drift, drift * 0.6), NET_SPAN);
-    let other = dancing_noise(landed / narrow - vec2<f32>(drift * 0.7, drift) + 11.0, narrow);
+    let one = gust_field(landed / NET_SPAN + vec2<f32>(drift, drift * 0.6), NET_SPAN);
+    let other = gust_field(landed / narrow - vec2<f32>(drift * 0.7, drift) + 11.0, narrow);
     let line = 1.0 - smoothstep(0.0, 0.12, abs(one - other));
     return NET_BRIGHTEST * line * line * gathered * through * shining;
-}
-
-fn dancing_noise(at: vec2<f32>, span: f32) -> f32 {
-    let cell = floor(at);
-    let f = fract(at);
-    let s = f * f * (3.0 - 2.0 * f);
-    let a = world_hash(cell, span);
-    let b = world_hash(cell + vec2<f32>(1.0, 0.0), span);
-    let c = world_hash(cell + vec2<f32>(0.0, 1.0), span);
-    let d = world_hash(cell + vec2<f32>(1.0, 1.0), span);
-    return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
 }
 
 // What the terrains lay at `at` on `patch`, metres from the view's origin: those of the four
