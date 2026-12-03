@@ -23,28 +23,55 @@ use crate::core::units::{Meters, MetersPerSec};
 
 /// How much ground one tile of the field covers, the field repeating past it.
 pub const CLOUD_TILE: Meters = Meters(640.0);
-/// How much ground the field's shadows reach over round where they are laid, repeating past it.
-/// Toward their rim they even out, so each repeat joins the next.
-pub const SHADOW_SPAN: Meters = Meters(512.0);
+/// How much ground the field's shadows reach over round where they are laid: as far as the land
+/// shows them through the haze. Toward their rim they even out to the light they let through
+/// together, which is all a cloud's shadow comes to that far off, and they repeat past it.
+pub const SHADOW_SPAN: Meters = Meters(32_000.0);
 /// The lowest a light stands over the horizon, in degrees, for the field to cast its shadows.
 pub const LOWEST_LIGHT: f32 = 2.0;
-/// Texels a side of the field and of its shadows.
+/// Texels a side of the field and of its shadows: the shadows' texels about as wide as the soft
+/// rim round a real cloud's shadow, where the sun's disc is half hidden.
 const SHEET: u32 = 256;
-const SHADOWS: u32 = 256;
+const SHADOWS: u32 = 2048;
 /// How far the light and the clouds travel before the shadows are laid anew: well within the span
 /// they reach over, so the ground never sees where they repeat.
-const RELAID_AFTER: Meters = Meters(32.0);
+const RELAID_AFTER: Meters = Meters(1000.0);
 /// Cloud cells across a tile at the coarsest; each octave doubles.
 const CELLS: u32 = 4;
 const OCTAVES: u32 = 3;
 /// How far, in tiles, the field's noise is pushed about where it is read.
 const WARP: f32 = 0.12;
-/// The second read of the noise every point blends with its first: turned and scaled by amounts
-/// no small whole numbers relate, so the two only fall in step again far past anything in view,
-/// and the turn crosses the rows the noise's square lattice would otherwise line its clouds up in.
-const SECOND_TURN: f32 = 1.0;
-const SECOND_SCALE: f32 = 0.754_877_7;
-pub const SECOND_SHIFT: Vec2 = Vec2::new(0.373, 0.619);
+/// The reads of the field every point blends, past the first, each turned, scaled and carried
+/// by amounts no small whole numbers relate, so they only fall in step again far past anything
+/// in view, and the turns cross the rows the noise's square lattice would otherwise line its
+/// clouds up in. The cloud's noise is read again as finely, and once more coarser, so clouds of
+/// every size lie among each other; the broad noise is read twice, tens of tiles to a swell, and
+/// thickens the cloud where it swells and thins it where it sinks, so the clouds gather in banks
+/// with clear sky between, as the sky's weather does over a wide land.
+const CLOUD_READS: [Read; 4] = [
+    Read {
+        scale: 0.754_877_7,
+        turn: 1.0,
+        shift: Vec2::new(0.373, 0.619),
+    },
+    Read {
+        scale: 0.371_3,
+        turn: 2.2,
+        shift: Vec2::new(0.211, 0.834),
+    },
+    Read {
+        scale: 0.041_7,
+        turn: 0.6,
+        shift: Vec2::new(0.47, 0.113),
+    },
+    Read {
+        scale: 0.031_48,
+        turn: 1.9,
+        shift: Vec2::new(0.689, 0.307),
+    },
+];
+/// How far, in the cloud's noise, the broad noise's swells move where cloud begins.
+pub const BROAD_SWING: f32 = 1.4;
 
 /// How the clouds look: where they lie, how they drift, how much of the sun they take and how
 /// they thicken with the weather.
@@ -87,6 +114,7 @@ pub struct CloudSheet {
 pub struct CloudReading {
     noise: Arc<[f32]>,
     wet: Arc<[f32]>,
+    broad: Arc<[f32]>,
     weather: (f32, f32),
     look: CloudLook,
 }
@@ -101,15 +129,13 @@ impl CloudSheet {
                 .noise
                 .iter()
                 .zip(reading.wet.iter())
-                .flat_map(|(&noise, &wet)| {
-                    [noise, wet, 0.0, 1.0].map(|value| (value * 255.0) as u8)
+                .zip(reading.broad.iter())
+                .flat_map(|((&noise, &wet), &broad)| {
+                    [noise, wet, broad, 1.0].map(|value| (value * 255.0) as u8)
                 })
                 .collect(),
         ));
-        let shadows = images.add(picture(
-            SHADOWS,
-            vec![255; (SHADOWS * SHADOWS * 4) as usize],
-        ));
+        let shadows = images.add(shadows_picture(vec![255; (SHADOWS * SHADOWS) as usize]));
         CloudSheet {
             field,
             shadows,
@@ -184,7 +210,7 @@ impl CloudSheet {
             match handoff.take(painting) {
                 Ok(data) => {
                     if let Some(mut image) = images.get_mut(&self.shadows) {
-                        *image = picture(SHADOWS, data);
+                        *image = shadows_picture(data);
                     }
                     self.laid = Some(laid);
                 }
@@ -234,11 +260,13 @@ impl CloudReading {
             CloudNoises {
                 noise: drawn(noise),
                 wet: drawn(wet_noise),
+                broad: drawn(broad_noise),
             }
         });
         CloudReading {
             noise: noises.noise.clone(),
             wet: noises.wet.clone(),
+            broad: noises.broad.clone(),
             weather: (0.0, 0.0),
             look,
         }
@@ -256,14 +284,17 @@ impl CloudReading {
     /// How cloudy the sky is at `at`, in tiles, 0 clear to 1 thick, as the sky reads the field.
     pub fn cloudiness(&self, at: Vec2) -> f32 {
         let edge = edge(self.weather.0, &self.look);
-        smoothstep(edge, edge + self.look.softness, read(&self.noise, at))
+        smoothstep(edge, edge + self.look.softness, self.cloud_read(at))
     }
 
     /// How much water the cloud at `at`, in tiles, holds, 0 none to 1 as much as a storm cloud:
     /// none where there is no cloud.
     pub fn water(&self, at: Vec2) -> f32 {
         let edge = water_edge(self.weather.1);
-        let held = smoothstep(edge, edge + self.look.softness, read(&self.wet, at));
+        let first = sampled(&self.wet, at);
+        let second = sampled(&self.wet, CLOUD_READS[0].at(at));
+        let wet = 0.5 + (first + second - 1.0) * std::f32::consts::FRAC_1_SQRT_2;
+        let held = smoothstep(edge, edge + self.look.softness, wet);
         self.cloudiness(at) * held
     }
 
@@ -306,13 +337,12 @@ impl CloudReading {
             .collect();
         let even = lit.iter().sum::<f32>() / lit.len() as f32;
         let relaid = (RELAID_AFTER.0 / (SHADOW_SPAN.0 / 2.0)) as f32;
-        (0..SHADOWS * SHADOWS)
-            .zip(lit)
-            .flat_map(|(texel, lit)| {
-                let out = (uv_of(texel) * 2.0 - 1.0).abs().max_element();
+        lit.into_par_iter()
+            .enumerate()
+            .map(|(texel, lit)| {
+                let out = (uv_of(texel as u32) * 2.0 - 1.0).abs().max_element();
                 let evened = smoothstep(1.0 - 2.0 * relaid, 1.0 - relaid, out);
-                let lit = lit + (even - lit) * evened;
-                [lit, lit, lit, 1.0].map(|value| (value * 255.0) as u8)
+                ((lit + (even - lit) * evened) * 255.0) as u8
             })
             .collect()
     }
@@ -395,17 +425,54 @@ pub fn water_edge(water: f32) -> f32 {
     1.0 - 0.75 * water.clamp(0.0, 1.0)
 }
 
-/// How the second read of the noise is turned and scaled from the first, in tiles; it is then
-/// carried `SECOND_SHIFT`.
-pub fn second_read() -> Mat2 {
-    Mat2::from_scale_angle(Vec2::splat(SECOND_SCALE), SECOND_TURN)
+/// One of the field's reads past the first: where it reads a point `at`, in tiles, the field
+/// turned by `turn` radians and scaled by `scale`, then carried `shift`.
+#[derive(Clone, Copy)]
+struct Read {
+    scale: f32,
+    turn: f32,
+    shift: Vec2,
 }
 
-/// The field's noise at `at`, in tiles: its two reads blended, as varied as either alone.
-fn read(noise: &[f32], at: Vec2) -> f32 {
-    let first = sampled(noise, at);
-    let second = sampled(noise, second_read() * at + SECOND_SHIFT);
-    0.5 + (first + second - 1.0) * std::f32::consts::FRAC_1_SQRT_2
+impl Read {
+    fn turned(self) -> Mat2 {
+        Mat2::from_scale_angle(Vec2::splat(self.scale), self.turn)
+    }
+
+    fn at(self, at: Vec2) -> Vec2 {
+        self.turned() * at + self.shift
+    }
+}
+
+/// The field's reads past the first as a sky's shader takes them: each its turn and scale by
+/// columns, then its shift.
+pub fn cloud_reads() -> [Vec4; 2 * CLOUD_READS.len()] {
+    let mut packed = [Vec4::ZERO; 2 * CLOUD_READS.len()];
+    for (index, read) in CLOUD_READS.iter().enumerate() {
+        let turned = read.turned();
+        packed[2 * index] = Vec4::new(
+            turned.x_axis.x,
+            turned.x_axis.y,
+            turned.y_axis.x,
+            turned.y_axis.y,
+        );
+        packed[2 * index + 1] = read.shift.extend(0.0).extend(0.0);
+    }
+    packed
+}
+
+impl CloudReading {
+    /// The cloud's noise at `at`, in tiles: its three reads blended, as varied as any alone, and
+    /// moved by the broad noise's swell there.
+    fn cloud_read(&self, at: Vec2) -> f32 {
+        let [second, coarser, broad, broad_second] = CLOUD_READS;
+        let reads = sampled(&self.noise, at)
+            + sampled(&self.noise, second.at(at))
+            + sampled(&self.noise, coarser.at(at));
+        let blended = 0.5 + (reads - 1.5) / 3.0f32.sqrt();
+        let swell = sampled(&self.broad, broad.at(at)) + sampled(&self.broad, broad_second.at(at));
+        blended + (swell - 1.0) * std::f32::consts::FRAC_1_SQRT_2 * BROAD_SWING
+    }
 }
 
 /// The field's noise at `at`, in tiles, blended between texels and repeating every tile.
@@ -425,6 +492,15 @@ fn sampled(cloud: &[f32], at: Vec2) -> f32 {
 
 /// A square picture `size` texels a side, repeating every way and blended between texels.
 fn picture(size: u32, data: Vec<u8>) -> Image {
+    texture(size, data, TextureFormat::Rgba8Unorm)
+}
+
+/// The shadows' texels as the light reads them: how much of it each lets through.
+fn shadows_picture(data: Vec<u8>) -> Image {
+    texture(SHADOWS, data, TextureFormat::R8Unorm)
+}
+
+fn texture(size: u32, data: Vec<u8>, format: TextureFormat) -> Image {
     let mut image = Image::new(
         Extent3d {
             width: size,
@@ -433,7 +509,7 @@ fn picture(size: u32, data: Vec<u8>) -> Image {
         },
         TextureDimension::D2,
         data,
-        TextureFormat::Rgba8Unorm,
+        format,
         RenderAssetUsages::RENDER_WORLD,
     );
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
@@ -459,6 +535,12 @@ fn noise(at: Vec2) -> f32 {
 /// apart from it, so it is the weather that says which clouds do, not how thick they are.
 fn wet_noise(at: Vec2) -> f32 {
     octaves(at, 3)
+}
+
+/// The noise the cloud gathers by over the unit square, wrapping at its edges, in 0..1: as smooth
+/// as the cloud's own, read far coarser.
+fn broad_noise(at: Vec2) -> f32 {
+    octaves(at, 4)
 }
 
 /// Octaves of value noise over the unit square, each wrapping at its edges, in 0..1; each `salt`
@@ -501,8 +583,9 @@ fn hash(x: u32, y: u32, octave: u32) -> f32 {
     (state ^ (state >> 16)) as f32 / u32::MAX as f32
 }
 
-/// The two noises every reading of the field shares.
+/// The noises every reading of the field shares.
 struct CloudNoises {
     noise: Arc<[f32]>,
     wet: Arc<[f32]>,
+    broad: Arc<[f32]>,
 }

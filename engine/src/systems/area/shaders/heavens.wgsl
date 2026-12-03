@@ -22,8 +22,10 @@ struct Heavens {
     drift: vec2<f32>,
     cloud_edge: f32,
     cloud_softness: f32,
-    cloud_shift: vec2<f32>,
-    cloud_second: mat2x2<f32>,
+    // The field's reads past the first, two to a read: its turn and scale by columns, then its
+    // shift; and how far the broad noise's swells move where cloud begins.
+    cloud_reads: array<vec4<f32>, 8>,
+    cloud_swing: f32,
     water_edge: f32,
     rain_lean: vec2<f32>,
 }
@@ -120,11 +122,32 @@ fn snow_under(point: vec3<f32>) -> f32 {
     return rain_field(point.xz).w;
 }
 
-// The noise the field is drawn from in `channel`, its cloud in 0 and its water in 1, read where
-// the point lies under it twice and blended, so the clouds never show where the noise repeats.
+// The noise the field is drawn from in `channel`, its cloud in 0 and its water in 1, where the
+// point lies under it: read more than once and blended, so the clouds never show where the noise
+// repeats. The cloud is read three times, finely twice and once coarser, so clouds of every size
+// lie among each other, and moved by the broad noise's swell, so they gather in banks with clear
+// sky between; the water is read twice.
 fn cloud_read(point: vec3<f32>, channel: i32) -> f32 {
     let at = (point.xz - heavens.drift) / heavens.cloud_tile;
-    let first = textureSampleLevel(cloud_picture, cloud_sampler, at, 0.0)[channel];
-    let second = textureSampleLevel(cloud_picture, cloud_sampler, heavens.cloud_second * at + heavens.cloud_shift, 0.0)[channel];
-    return 0.5 + (first + second - 1.0) * 0.70710678;
+    let first = field_read(at, -1, channel);
+    let second = field_read(at, 0, channel);
+    if channel != 0 {
+        return 0.5 + (first + second - 1.0) * 0.70710678;
+    }
+    let coarser = field_read(at, 1, 0);
+    let blended = 0.5 + (first + second + coarser - 1.5) * 0.57735027;
+    let swell = field_read(at, 2, 2) + field_read(at, 3, 2);
+    return blended + (swell - 1.0) * 0.70710678 * heavens.cloud_swing;
+}
+
+// The field's `channel` at `at`, in tiles, by its read `read` past the first, or by the first
+// for -1.
+fn field_read(at: vec2<f32>, read: i32, channel: i32) -> f32 {
+    var where_read = at;
+    if read >= 0 {
+        let turn = heavens.cloud_reads[2 * read];
+        let shift = heavens.cloud_reads[2 * read + 1];
+        where_read = mat2x2<f32>(turn.xy, turn.zw) * at + shift.xy;
+    }
+    return textureSampleLevel(cloud_picture, cloud_sampler, where_read, 0.0)[channel];
 }

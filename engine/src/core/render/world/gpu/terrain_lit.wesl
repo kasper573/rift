@@ -68,6 +68,11 @@ const STRETCH_ROWS: f32 = 64.0;
 const STRETCH_ROWS_LEAN: f32 = 32.0;
 // How sharply a cell's share falls toward its edges: higher keeps the blend between cells narrow.
 const CELL_EDGE_SHARPNESS: f32 = 6.0;
+// How sharply the picture passes from laid from above to laid from the side as the ground
+// steepens: higher keeps the blend to the slopes near the middle, round 45°. Under the least
+// share, the side is left out, so gentle ground reads one picture alone.
+const FACES_SHARPNESS: f32 = 6.0;
+const SIDE_LEAST: f32 = 0.02;
 
 struct Vertex {
     @builtin(instance_index) instance: u32,
@@ -127,7 +132,7 @@ fn fragment(in: Placed) -> @location(0) vec4<f32> {
             saturate(pow(n_dot_v + ssao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ssao);
     }
     let ground_patch = patch_of(in.instance);
-    let laid = painted(ground_patch, in.world_position.xz);
+    let laid = painted(ground_patch, in.world_position.xyz, input.world_normal);
     let under = in.water - in.world_position.y;
     // Ground under the water's level is under water only out from the waterline, and ground
     // lies wet only as far behind the waterline as the water laps: a point of the ground knows
@@ -188,11 +193,13 @@ fn dancing(ground_patch: TerrainPatch, at: vec3<f32>, under: f32, caster: vec3<f
     return NET_BRIGHTEST * line * line * gathered * through * shining;
 }
 
-// What the terrains lay at `at` on `patch`, metres from the view's origin: those of the four
-// paint pixels of its level round it, each weighed by how near it lies, as the paint blends
-// wherever the game reads it. A terrain painted at several of them is looked at once, its
-// weights summed.
-fn painted(ground_patch: TerrainPatch, at: vec2<f32>) -> Laid {
+// What the terrains lay at `at` on `patch`, metres from the view's origin, where the ground faces
+// `normal`: those of the four paint pixels of its level round it, each weighed by how near it
+// lies, as the paint blends wherever the game reads it. A terrain painted at several of them is
+// looked at once, its weights summed.
+fn painted(ground_patch: TerrainPatch, point: vec3<f32>, normal: vec3<f32>) -> Laid {
+    let at = point.xz;
+    let faces = faces_of(point, normal);
     let pixel = sample_space(ground_patch, at) - 0.5;
     let corner = floor(pixel);
     let t = pixel - corner;
@@ -203,8 +210,6 @@ fn painted(ground_patch: TerrainPatch, at: vec2<f32>) -> Laid {
         terrain_of(ground_patch, corner, vec2<f32>(1.0, 1.0)),
     );
     let weights = vec4<f32>((1.0 - t.x) * (1.0 - t.y), t.x * (1.0 - t.y), (1.0 - t.x) * t.y, t.x * t.y);
-    let across = vec2<f32>(dpdx(at.x), dpdx(at.y));
-    let down = vec2<f32>(dpdy(at.x), dpdy(at.y));
     var laid = Laid(vec3<f32>(0.0), vec3<f32>(0.0));
     for (var corner_at = 0; corner_at < 4; corner_at++) {
         let terrain = terrains[corner_at];
@@ -219,7 +224,7 @@ fn painted(ground_patch: TerrainPatch, at: vec2<f32>) -> Laid {
         for (var other = corner_at; other < 4; other++) {
             weight += select(0.0, weights[other], terrains[other] == terrain);
         }
-        let looked = terrain_look(terrain, at, across, down);
+        let looked = terrain_look(terrain, faces);
         laid.color += looked.color * weight;
         laid.wet += looked.wet * weight;
     }
@@ -233,15 +238,69 @@ fn terrain_of(ground_patch: TerrainPatch, corner: vec2<f32>, step: vec2<f32>) ->
     return min(i32(painted), i32(textureDimensions(layers).x) - 1);
 }
 
-// What `terrain` lays at `at`, whose metres change by `across` a pixel rightward and `down` a
-// pixel downward: its colour under its picture, and how it looks soaked.
-fn terrain_look(terrain: i32, at: vec2<f32>, across: vec2<f32>, down: vec2<f32>) -> Laid {
+// How a picture is laid over the ground at a point: from above, and from the side the ground
+// faces most, each its `share`; for each, where the point lies on it in metres (`at`, the side's
+// first coordinate along the ground and its second down the height) and how that changes a pixel
+// rightward (`across`) and a pixel downward (`down`). Laid from above alone, a picture stretches
+// down a steep slope into streaks; laid from the side it keeps its shape on a cliff, and what
+// runs level in it, as beds of rock do, runs level along the cliff's face.
+struct Faces {
+    top_share: f32,
+    top_at: vec2<f32>,
+    top_across: vec2<f32>,
+    top_down: vec2<f32>,
+    side_share: f32,
+    side_at: vec2<f32>,
+    side_across: vec2<f32>,
+    side_down: vec2<f32>,
+    // Whether the side's first coordinate runs along x, the ground facing more along z; else it
+    // runs along z.
+    side_along_x: bool,
+}
+
+// How a picture is laid at `point`, metres from the view's origin, where the ground faces
+// `normal`. Derivatives are taken here, before anything branches.
+fn faces_of(point: vec3<f32>, normal: vec3<f32>) -> Faces {
+    let across = dpdx(point);
+    let down = dpdy(point);
+    let facing = abs(normal);
+    let along_x = facing.z > facing.x;
+    let top = pow(facing.y, FACES_SHARPNESS);
+    var side = pow(max(facing.x, facing.z), FACES_SHARPNESS);
+    side = side / (top + side);
+    side = select(0.0, side, side > SIDE_LEAST);
+    return Faces(
+        1.0 - side,
+        point.xz,
+        across.xz,
+        down.xz,
+        side,
+        vec2<f32>(select(point.z, point.x, along_x), -point.y),
+        vec2<f32>(select(across.z, across.x, along_x), -across.y),
+        vec2<f32>(select(down.z, down.x, along_x), -down.y),
+        along_x,
+    );
+}
+
+// What `terrain` lays where `faces` lay its picture: its colour under its picture, and how it
+// looks soaked.
+fn terrain_look(terrain: i32, faces: Faces) -> Laid {
     let look = textureLoad(layers, vec2<i32>(terrain, 0), 0);
     let picture = i32(textureLoad(layers, vec2<i32>(terrain, 1), 0).r);
     let wet = textureLoad(layers, vec2<i32>(terrain, 2), 0).xyz;
     let stretch = textureLoad(layers, vec2<i32>(terrain, 3), 0);
-    let tiles = at / look.w + stretch.xy;
-    let shown = unrepeated(picture, tiles, stretch.z / STRETCH_CELLS, across / look.w, down / look.w);
+    let cell = stretch.z / STRETCH_CELLS;
+    let top_tiles = faces.top_at / look.w + stretch.xy;
+    var shown = vec3<f32>(0.0);
+    if faces.top_share > 0.0 {
+        shown += faces.top_share
+            * unrepeated(picture, top_tiles, cell, faces.top_across / look.w, faces.top_down / look.w);
+    }
+    if faces.side_share > 0.0 {
+        let side_tiles = faces.side_at / look.w + vec2<f32>(select(stretch.y, stretch.x, faces.side_along_x), 0.0);
+        shown += faces.side_share
+            * unrepeated(picture, side_tiles, cell, faces.side_across / look.w, faces.side_down / look.w);
+    }
     return Laid(look.rgb * shown, wet);
 }
 

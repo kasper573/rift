@@ -49,6 +49,7 @@ use engine::core::vfx::render::VfxRenderPlugin;
 use engine::systems::GameSettings;
 use engine::systems::actor::skeleton::Clip;
 use engine::systems::area::rain::{RainField, Shelter};
+use engine::systems::area::render::view_reach;
 use engine::systems::area::scenery::{self, Eyes, SceneryPlugin, Sight};
 use engine::systems::area::sky::{self, Sky};
 use engine::systems::area::{self, Area, AreaDef, AreaId, Kept, Pictured, Weather, rain};
@@ -60,7 +61,8 @@ mod body;
 pub mod vfx;
 
 /// How far around the target the scenery stands, in times the eye's distance from it: as far as a
-/// lens looking down at the target takes in, and the haze beyond.
+/// lens looking down at the target takes in, and the haze beyond; but never farther than the game
+/// stands it round a player at the shot's video settings, past which the far field shows it.
 const SCENERY_REACH: f32 = 4.0;
 
 /// Frames the picture settles for once every body stands dressed, while what it shows loads and
@@ -843,15 +845,19 @@ fn see(
     shot: &Shot,
 ) {
     let at = framed.target_ground;
+    let video = world.resource::<VideoPreferences>();
+    let framing = world.resource::<Look>().camera;
+    let reach = Meters(
+        f64::from(framed.eye.distance(framed.target) * SCENERY_REACH)
+            .min(view_reach(&framing, video).0),
+    );
     scenery::view_from(
         world,
         stood,
         Sight {
             at,
-            reach: Meters(f64::from(
-                framed.eye.distance(framed.target) * SCENERY_REACH,
-            )),
-            horizon: world.resource::<VideoPreferences>().view_distance.horizon(),
+            reach,
+            horizon: video.view_distance.horizon(),
             lens: camera::Lens::new(shot.height as f32, framed.fov),
             eyes: Eyes::standing(
                 world.resource::<RenderOrigin>().world_space(framed.eye),

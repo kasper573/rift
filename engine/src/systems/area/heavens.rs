@@ -18,7 +18,7 @@ use bevy::render::render_resource::{
 use bevy::shader::Shader;
 
 use crate::core::render::Look;
-use crate::core::render::world::clouds::{self, CLOUD_TILE, CloudLook, SECOND_SHIFT};
+use crate::core::render::world::clouds::{self, CLOUD_TILE, CloudLook};
 use crate::core::render::world::sky::AIR_WAYS;
 
 use crate::core::render::camera::NEAR_PLANE;
@@ -89,8 +89,8 @@ pub struct Heavens {
     pub drift: Vec2,
     pub cloud_edge: f32,
     pub cloud_softness: f32,
-    pub cloud_shift: Vec2,
-    pub cloud_second: Mat2,
+    pub cloud_reads: [Vec4; 8],
+    pub cloud_swing: f32,
     pub water_edge: f32,
     pub rain_lean: Vec2,
 }
@@ -172,8 +172,8 @@ impl Heavens {
             drift: Vec2::ZERO,
             cloud_edge: clouds::edge(0.0, clouds),
             cloud_softness: clouds.softness,
-            cloud_shift: SECOND_SHIFT,
-            cloud_second: clouds::second_read(),
+            cloud_reads: clouds::cloud_reads(),
+            cloud_swing: clouds::BROAD_SWING,
             water_edge: clouds::water_edge(0.0),
             rain_lean: Vec2::ZERO,
         }

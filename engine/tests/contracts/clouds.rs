@@ -53,16 +53,26 @@ fn the_ground_lies_in_the_shadow_of_the_cloud_up_the_suns_rays_as_the_clouds_dri
         let mut off = 0.0;
         let mut mistold = 0.0;
         let mut points = 0.0;
-        for x in (-64..64).step_by(8) {
-            for z in (-64..64).step_by(8) {
-                let ground = Vec3::new(over.x + x as f32, 0.0, over.y + z as f32);
-                let up = ground + toward * sheet.look().height.0 as f32 / toward.y;
-                let cloud = sheet
-                    .reading()
-                    .cloudiness((Vec2::new(up.x, up.z) - drift) / CLOUD_TILE.0 as f32);
-                off += (lit_at(ground) - (1.0 - clouds::shade(WATER, sheet.look()) * cloud)).abs();
-                mistold += (lit_at(ground) - (1.0 - sheet.shade_over(ground, drift))).abs();
-                points += 1.0;
+        // Round the eye, and as far out as the land shows them.
+        let spots = [
+            Vec2::ZERO,
+            Vec2::new(9000.0, 0.0),
+            Vec2::new(-4000.0, 11000.0),
+        ];
+        for spot in spots {
+            for x in (-256..256).step_by(32) {
+                for z in (-256..256).step_by(32) {
+                    let ground =
+                        Vec3::new(over.x + spot.x + x as f32, 0.0, over.y + spot.y + z as f32);
+                    let up = ground + toward * sheet.look().height.0 as f32 / toward.y;
+                    let cloud = sheet
+                        .reading()
+                        .cloudiness((Vec2::new(up.x, up.z) - drift) / CLOUD_TILE.0 as f32);
+                    off +=
+                        (lit_at(ground) - (1.0 - clouds::shade(WATER, sheet.look()) * cloud)).abs();
+                    mistold += (lit_at(ground) - (1.0 - sheet.shade_over(ground, drift))).abs();
+                    points += 1.0;
+                }
             }
         }
         assert!(
@@ -137,15 +147,21 @@ fn the_sky_never_shows_the_same_clouds_a_tile_over_whichever_way_one_looks() {
     }
 }
 
-/// The red of a repeating picture at `uv`, the nearest texel's.
+/// The shadows' texture at `uv`, blended between its texels as the light reads it.
 fn texel(image: &Image, uv: Vec2) -> f32 {
-    let size = image.size();
-    let at = (uv.rem_euclid(Vec2::ONE) * size.as_vec2())
-        .as_uvec2()
-        .min(size - 1);
-    image
-        .get_color_at(at.x, at.y)
-        .expect("a texel")
-        .to_linear()
-        .red
+    let size = image.size().as_ivec2();
+    let at = uv.rem_euclid(Vec2::ONE) * size.as_vec2() - 0.5;
+    let corner = at.floor();
+    let t = at - corner;
+    let read = |dx: i32, dy: i32| {
+        let texel = (corner.as_ivec2() + IVec2::new(dx, dy)).rem_euclid(size);
+        image
+            .get_color_at(texel.x as u32, texel.y as u32)
+            .expect("a texel")
+            .to_linear()
+            .red
+    };
+    let top = read(0, 0) * (1.0 - t.x) + read(1, 0) * t.x;
+    let bottom = read(0, 1) * (1.0 - t.x) + read(1, 1) * t.x;
+    top * (1.0 - t.y) + bottom * t.y
 }

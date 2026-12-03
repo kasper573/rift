@@ -994,6 +994,104 @@ impl<T: Value> GroundGrid<T> {
         }
     }
 
+    /// Sets every value of `level` that `value` gives one for at its `(column, row)`, as
+    /// [`GroundGrid::put_on`] sets each, but tile by tile at once: what lies under it is made
+    /// from it, the levels above say it, and wherever a finer level already says what lies there,
+    /// that stands.
+    pub fn put_level(&mut self, level: u8, value: impl Fn(u32, u32) -> Option<T> + Sync) {
+        let top = self.top();
+        if level > top {
+            return;
+        }
+        self.own();
+        let (last_column, last_row) = self.last();
+        let reach = |last: u32| (last + (1 << level) - 1) >> level;
+        let (reach_column, reach_row) = (reach(last_column), reach(last_row));
+        let (across, down) = self.size.tiles_at(level);
+        let written: Vec<(TileKey, Tile<T>)> = (0..across * down)
+            .into_par_iter()
+            .map(|index| {
+                let key = TileKey {
+                    level,
+                    column: index % across,
+                    row: index / across,
+                };
+                let begun = match self.base(key) {
+                    Ok(Some(base)) => base.values.to_vec(),
+                    Ok(None) => vec![T::UNSAID; (Tile::<T>::SIDE * Tile::<T>::SIDE) as usize],
+                    Err(problem) => {
+                        warn!(
+                            "ground tile {} doesn't load, and is set anew: {problem}",
+                            key.name()
+                        );
+                        vec![T::UNSAID; (Tile::<T>::SIDE * Tile::<T>::SIDE) as usize]
+                    }
+                };
+                let finer = level > 0 && self.says_under(key);
+                let mut values = begun;
+                for y in 0..Tile::<T>::SIDE {
+                    let row = (key.row << TILE_SHIFT) + y;
+                    for x in 0..Tile::<T>::SIDE {
+                        let column = (key.column << TILE_SHIFT) + x;
+                        if column > reach_column
+                            || row > reach_row
+                            || (finer && self.said_below(level, column, row))
+                        {
+                            continue;
+                        }
+                        if let Some(value) = value(column, row) {
+                            values[(y * Tile::<T>::SIDE + x) as usize] = value;
+                        }
+                    }
+                }
+                (key, Tile::of(values))
+            })
+            .collect();
+        let edits = Arc::make_mut(&mut self.edits);
+        let mut written_keys = Vec::with_capacity(written.len());
+        for (key, tile) in written {
+            edits.insert(key, Arc::new(tile));
+            written_keys.push(key);
+        }
+        if level < top {
+            Arc::make_mut(&mut self.over_said).extend(over(written_keys.iter().copied(), top));
+        }
+        for key in &written_keys {
+            self.said.remove_if(*key, |_| true);
+            self.cache.remove_if(*key, |_| true);
+            self.forget_versions_over(*key);
+        }
+        for key in &written_keys {
+            if let Some(edit) = self.edits.get(key).filter(|edit| edit.is_said()) {
+                self.cache.insert(*key, edit.clone());
+            }
+        }
+        self.forget_from(level + 1);
+        self.cache
+            .remove_where(|key, made| made && key.level < level);
+    }
+
+    /// Whether any level finer than `key`'s says anything under it.
+    fn says_under(&self, key: TileKey) -> bool {
+        let (across, down) = self.size.tiles_at(key.level - 1);
+        (0..2).any(|dy| {
+            (0..2).any(|dx| {
+                let (column, row) = ((key.column << 1) + dx, (key.row << 1) + dy);
+                column < across
+                    && row < down
+                    && self
+                        .said_under(TileKey {
+                            level: key.level - 1,
+                            column,
+                            row,
+                        })
+                        .ok()
+                        .flatten()
+                        .is_some()
+            })
+        })
+    }
+
     /// Whether a level finer than `level` says what lies at its `(column, row)`.
     fn said_below(&self, level: u8, column: u32, row: u32) -> bool {
         if level == 0 {

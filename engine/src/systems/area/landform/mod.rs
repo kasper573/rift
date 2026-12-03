@@ -14,6 +14,7 @@ mod wonder;
 
 pub use wonder::{Aura, Sizes, Wonder, WonderShape};
 
+use rayon::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -471,40 +472,56 @@ pub fn raise(land: &LandDef, area: &mut AreaDef) {
     let named = water::Which::ALL
         .map(|which| water::id_of(land, which).map(|water| index_in(&mut area.waters, water)));
     let wets = named.iter().any(Option::is_some) || !area.water.is_dry();
-    for row in 0..rows {
-        for column in 0..columns {
-            let at = row * columns + column;
-            let (x, y) = (column as u32, row as u32);
-            let lying = waters.at(at);
-            let (ground, terrain, water) = match (grounds[at].laid, lying) {
-                (ground::Laid::Ice, Some((surface, _))) => (surface, ice, None),
-                (ground::Laid::Ice, None) => (heights.values[at], ice, None),
-                (ground::Laid::Rule(rule), lying) => {
-                    (heights.values[at], Some(terrains[rule]), lying)
-                }
-            };
-            let ground = relief.clamp(Meters(ground));
-            area.heights.put_on(level, x, y, GroundHeight::of(ground));
-            if let Some(terrain) = terrain {
-                area.paint.put_on(level, x, y, terrain);
-            }
-            area.rain
-                .put_on(level, x, y, RainShare::of(f64::from(grounds[at].rain)));
-            area.warmth
-                .put_on(level, x, y, AirWarmth::of(grounds[at].warmth));
-            match water {
-                Some((surface, which)) => {
-                    let surface = relief.clamp(Meters(surface));
-                    area.water.put_on(level, x, y, WaterLevel::of(surface));
-                    if let Some(index) = named[which as usize] {
-                        area.water_map.put_on(level, x, y, index);
-                    }
-                }
-                None if wets => area.water.put_on(level, x, y, WaterLevel::DRY),
-                None => {}
-            }
-        }
-    }
+    let laid: Vec<Sample> = (0..columns * rows)
+        .into_par_iter()
+        .map(|at| match (grounds[at].laid, waters.at(at)) {
+            (ground::Laid::Ice, Some((surface, _))) => Sample {
+                ground: Meters(surface),
+                terrain: ice,
+                water: None,
+            },
+            (ground::Laid::Ice, None) => Sample {
+                ground: Meters(heights.values[at]),
+                terrain: ice,
+                water: None,
+            },
+            (ground::Laid::Rule(rule), water) => Sample {
+                ground: Meters(heights.values[at]),
+                terrain: Some(terrains[rule]),
+                water,
+            },
+        })
+        .collect();
+    let index = |x: u32, y: u32| y as usize * columns + x as usize;
+    area.heights.put_level(level, |x, y| {
+        Some(GroundHeight::of(relief.clamp(laid[index(x, y)].ground)))
+    });
+    area.paint
+        .put_level(level, |x, y| laid[index(x, y)].terrain);
+    area.rain.put_level(level, |x, y| {
+        Some(RainShare::of(f64::from(grounds[index(x, y)].rain)))
+    });
+    area.warmth.put_level(level, |x, y| {
+        Some(AirWarmth::of(grounds[index(x, y)].warmth))
+    });
+    area.water
+        .put_level(level, |x, y| match laid[index(x, y)].water {
+            Some((surface, _)) => Some(WaterLevel::of(relief.clamp(Meters(surface)))),
+            None => wets.then_some(WaterLevel::DRY),
+        });
+    area.water_map.put_level(level, |x, y| {
+        laid[index(x, y)]
+            .water
+            .and_then(|(_, which)| named[which as usize])
+    });
+}
+
+/// What the land lays on one sample of its level: the ground's height, its terrain where it lays
+/// one, and the water over it with which water that is.
+struct Sample {
+    ground: Meters,
+    terrain: Option<u8>,
+    water: Option<(f64, water::Which)>,
 }
 
 /// A round stretch of the land lying warmer by `warmth` and wetter by `wetness` than its climate
@@ -534,7 +551,6 @@ impl Field {
         spacing: f64,
         value: impl Fn(usize, [f64; 2]) -> f64 + Sync,
     ) -> Field {
-        use rayon::prelude::*;
         let values = (0..columns * rows)
             .into_par_iter()
             .map(|at| {
@@ -681,14 +697,21 @@ impl Kept {
 
 /// The eight samples round `at` of a level `columns` by `rows`, within it.
 fn neighbours(columns: usize, rows: usize, at: usize) -> impl Iterator<Item = usize> + use<> {
-    let (column, row) = ((at % columns) as i64, (at / columns) as i64);
-    let (columns, rows) = (columns as i64, rows as i64);
-    (-1i64..=1)
-        .flat_map(|dy| (-1i64..=1).map(move |dx| (dx, dy)))
-        .filter(|&step| step != (0, 0))
-        .map(move |(dx, dy)| (column + dx, row + dy))
-        .filter(move |&(x, y)| x >= 0 && y >= 0 && x < columns && y < rows)
-        .map(move |(x, y)| (y * columns + x) as usize)
+    let (column, row) = (at % columns, at / columns);
+    let (left, right) = (column > 0, column + 1 < columns);
+    let (up, down) = (row > 0, row + 1 < rows);
+    [
+        (up && left, at.wrapping_sub(columns + 1)),
+        (up, at.wrapping_sub(columns)),
+        (up && right, at.wrapping_sub(columns).wrapping_add(1)),
+        (left, at.wrapping_sub(1)),
+        (right, at + 1),
+        (down && left, (at + columns).wrapping_sub(1)),
+        (down, at + columns),
+        (down && right, at + columns + 1),
+    ]
+    .into_iter()
+    .filter_map(|(inside, beside)| inside.then_some(beside))
 }
 
 /// How far, in samples, each sample of a level `columns` by `rows` lies from the nearest one that

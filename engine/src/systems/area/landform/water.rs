@@ -3,7 +3,7 @@
 //! the hollows the land holds.
 
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, VecDeque};
 
 use rayon::prelude::*;
 
@@ -97,8 +97,10 @@ pub(super) fn lay(heights: &mut Field, land: &LandDef, kept: &Kept) -> Waters {
 
 /// The land with every hollow filled to where water would spill out of it, draining off its edges
 /// and into the samples `drain` holds for (Barnes, Lehman and Mulla's priority flood), each filled
-/// sample a hair above the one it drains to, so water runs off all of it.
-fn filled(heights: &Field, drain: impl Fn(usize) -> bool) -> Field {
+/// sample a hair above the one it drains to, so water runs off all of it. A sample the flood
+/// raises fills from the one it spills from at once, ahead of the lowest still open, so the
+/// hollows fill without passing through the queue by height (their improved variant).
+fn filled(heights: &Field, drain: impl Fn(usize) -> bool + Sync) -> Field {
     let mut filled = Field {
         columns: heights.columns,
         rows: heights.rows,
@@ -107,6 +109,7 @@ fn filled(heights: &Field, drain: impl Fn(usize) -> bool) -> Field {
     };
     let key = |height: f64| Reverse((height * 1000.0).round() as i64);
     let mut done: Vec<bool> = (0..filled.len())
+        .into_par_iter()
         .map(|at| filled.on_edge(at) || drain(at))
         .collect();
     let mut open: BinaryHeap<_> = done
@@ -115,14 +118,20 @@ fn filled(heights: &Field, drain: impl Fn(usize) -> bool) -> Field {
         .filter(|(_, done)| **done)
         .map(|(at, _)| (key(filled.values[at]), at))
         .collect();
-    while let Some((_, at)) = open.pop() {
+    let mut pit = VecDeque::new();
+    while let Some(at) = pit.pop_front().or_else(|| open.pop().map(|(_, at)| at)) {
         for beside in filled.neighbours(at) {
             if done[beside] {
                 continue;
             }
             done[beside] = true;
-            filled.values[beside] = filled.values[beside].max(filled.values[at] + SPILL);
-            open.push((key(filled.values[beside]), beside));
+            let spill = filled.values[at] + SPILL;
+            if filled.values[beside] <= spill {
+                filled.values[beside] = spill;
+                pit.push_back(beside);
+            } else {
+                open.push((key(filled.values[beside]), beside));
+            }
         }
     }
     filled
@@ -202,12 +211,12 @@ fn way_out(
     hollow: u32,
     bottom: usize,
 ) -> Option<Vec<usize>> {
-    use std::collections::HashMap;
+    use bevy::platform::collections::HashMap;
     let floor = heights.values[bottom];
     let cost_of = |at: usize| (heights.values[at] - floor).max(0.0) + WAY_LENGTH * heights.spacing;
     let key = |cost: f64| Reverse((cost * 1000.0).round() as i64);
-    let mut came_from: HashMap<usize, usize> = HashMap::new();
-    let mut best: HashMap<usize, f64> = HashMap::from([(bottom, 0.0)]);
+    let mut came_from: HashMap<usize, usize> = HashMap::default();
+    let mut best: HashMap<usize, f64> = HashMap::from_iter([(bottom, 0.0)]);
     let mut open = BinaryHeap::from([(key(0.0), bottom)]);
     while let Some((Reverse(_), at)) = open.pop() {
         let outside = hollow_of[at] != Some(hollow);
