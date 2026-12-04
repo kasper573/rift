@@ -2,7 +2,7 @@
 //! jobs leave cores idle behind the one slow item (a route to plan, a crowd to scan); too many cost
 //! more to hand out than to run. A few jobs per core balances the two.
 
-use std::sync::{LazyLock, OnceLock};
+use std::sync::{LazyLock, Mutex, OnceLock, mpsc};
 
 /// Starts the pool every parallel pass runs on, with a worker per physical core: hyperthreads
 /// share a core's execution units, and waking twice the workers costs a pass more than they
@@ -18,10 +18,11 @@ pub fn start() {
     });
 }
 
-/// Runs `work`, and every parallel pass within it, on a pool of its own beside the one the tick
-/// runs on: work as long as a tick or longer, such as holding ground, so the tick's passes never
-/// queue behind its jobs.
-pub fn beside<R: Send>(work: impl FnOnce() -> R + Send) -> R {
+/// Begins `work`, and every parallel pass within it, on a pool of its own beside the one the
+/// tick runs on, and hands back what it will have done: work as long as a tick or longer, such
+/// as holding ground, so the tick's passes never queue behind its jobs and the tick never waits
+/// for it.
+pub fn begin_beside<R: Send + 'static>(work: impl FnOnce() -> R + Send + 'static) -> BesideJob<R> {
     static BESIDE: LazyLock<rayon::ThreadPool> = LazyLock::new(|| {
         rayon::ThreadPoolBuilder::new()
             .thread_name(|index| format!("beside-{index}"))
@@ -29,7 +30,35 @@ pub fn beside<R: Send>(work: impl FnOnce() -> R + Send) -> R {
             .build()
             .expect("the pool beside the tick")
     });
-    BESIDE.install(work)
+    let (done, taken) = mpsc::sync_channel(1);
+    BESIDE.spawn(move || {
+        // Whoever began the job may be gone by the time it is done, its world with it.
+        let _ = done.send(work());
+    });
+    BesideJob(Mutex::new(taken))
+}
+
+/// Work under way on the pool beside the tick's.
+pub struct BesideJob<R>(Mutex<mpsc::Receiver<R>>);
+
+impl<R> BesideJob<R> {
+    /// What the job did, once it is done: none while it is under way.
+    pub fn done(&self) -> Option<R> {
+        match self.0.lock().ok()?.try_recv() {
+            Ok(done) => Some(done),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => panic!("a job beside the tick ends"),
+        }
+    }
+
+    /// What the job did, waited for.
+    pub fn wait(self) -> R {
+        let taken = self
+            .0
+            .into_inner()
+            .expect("nobody else takes a job's result");
+        taken.recv().expect("a job beside the tick ends")
+    }
 }
 
 /// Whether a pass over `len` items is too small to hand to the pool: handing it out would cost

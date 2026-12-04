@@ -263,7 +263,8 @@ fn kinds(sim: &mut Sim, npcs: &[Entity]) -> [bool; 2] {
 }
 
 #[test]
-fn an_entry_due_where_nobody_is_near_waits_until_a_player_brings_its_ground_back() {
+fn what_a_spawner_and_a_home_stand_goes_with_their_ground_and_is_back_when_a_player_returns_but_for_what_fell()
+ {
     const RESPAWN: f32 = 10.0;
     const HOME: Pos<Meters> = Pos::new(550.0, 6.0);
     let time = |name: &str, from: f32| json!({ "name": name, "from": from, "eases": 0.0, "color": [0, 0, 0], "icon": "icons/time.png" });
@@ -301,7 +302,6 @@ fn an_entry_due_where_nobody_is_near_waits_until_a_player_brings_its_ground_back
         })
         .load_to_play();
     let mut sim = Sim::new(content.clone());
-    let field = area::load(&content, sim.id::<area::AreaDef>("field"));
     sim.serve("field").add(
         (
             area::weather::turn_sky,
@@ -331,26 +331,26 @@ fn an_entry_due_where_nobody_is_near_waits_until_a_player_brings_its_ground_back
 
     go_to(&mut sim, 545.0, &|sim| standing(sim).len() == 2);
     let hawk = sim.npc("hawk");
-    go_to(&mut sim, 4.0, &|sim| {
-        !region::holds(&sim.world, field, Rect::new(HOME, Size::zero()))
-    });
     sim.world.despawn(hawk);
-    hold(&mut sim, MIDNIGHT);
-    sim.later(RESPAWN + 1.0);
-    hold(&mut sim, NOON);
-    sim.later(1.0);
+    go_to(&mut sim, 4.0, &|sim| {
+        !region::holds(&sim.world, Rect::new(HOME, Size::zero()))
+    });
     assert!(
         standing(&mut sim).is_empty(),
-        "an entry due on ground nobody holds stays empty: a spawner's, and that of a resident \
-         back from its hours away"
+        "what stood on the ground let go is gone with it"
     );
-    go_to(&mut sim, 545.0, &|sim| standing(sim).len() == 2);
+
+    sim.run(RESPAWN / 2.0);
+    go_to(&mut sim, 545.0, &|sim| standing(sim).len() == 1);
     let keeper = sim.npc("keeper");
     assert_eq!(
         (sim.npcs("hawk").len(), position(&sim.world, keeper)),
-        (1, Some(HOME)),
-        "each entry fills once a player brings its ground back, the resident at its home"
+        (0, Some(HOME)),
+        "a player back, the resident stands at its home at once, and what fell stays down for \
+         its wait, which the leave didn't cut short"
     );
+    sim.run(RESPAWN);
+    assert_eq!(sim.npcs("hawk").len(), 1, "its wait over, it is back");
 }
 
 #[test]

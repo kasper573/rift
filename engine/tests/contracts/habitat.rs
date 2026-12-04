@@ -1,12 +1,12 @@
 use bevy_ecs::entity_disabling::Disabled;
 use bevy_ecs::prelude::*;
 use bevy_ecs::query::Allow;
+use engine::core::chunk::ChunkSpan;
 use engine::core::ground::{GroundSize, PaintMap, SAMPLES_PER_METER};
-use engine::core::math::Pos;
-use engine::core::time;
+use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{GROUND_ORIGIN, Meters};
 use engine::systems::area;
-use engine::systems::combat::{self, Fought};
+use engine::systems::combat;
 use engine::systems::habitat::{self, Inhabits};
 use engine::systems::movement::Position;
 use engine::systems::npc::{self, Npc};
@@ -14,40 +14,47 @@ use engine::systems::{GameSettings, region, sleep, stat};
 use serde_json::{Value, json};
 use testkit::{Game, Map, Sim, path};
 
-/// The strip of land the wolves live on: five tiles of ground side by side, the western two turf
-/// and the rest moss.
+/// The strip of land the wolves live on, the western part of it turf and the rest moss.
 const WIDE: u32 = 1280;
-const DEEP: u32 = 100;
+const DEEP: u32 = 96;
 const MOSS_FROM: f64 = 512.0;
-/// As many as stand on a tile of moss: 625 a square kilometre over 256 × 100 m.
-const ON_A_TILE: usize = 16;
+/// The moss the habitat is bound to: whole chunks of it, twenty-three across and two deep.
+const HOME: Rect<Meters> = Rect::new(Pos::new(544.0, 0.0), Size::new(704.0, 64.0));
+/// One wolf to a chunk of moss: a chunk is 32 m a side.
+const DENSITY: f64 = 1_000_000.0 / (32.0 * 32.0);
 const RESPAWN: f32 = 20.0;
 
 #[test]
-fn wildlife_lives_on_its_terrains_as_densely_as_its_habitat_says_on_the_ground_a_player_is_near_and_leaves_when_they_go()
+fn wildlife_lives_on_its_terrains_as_densely_as_its_habitat_says_on_the_ground_a_player_is_near_and_goes_with_it()
  {
     let mut sim = wilds(json!({
         "type": "habitat",
         "spawns": [{ "type": "npc", "npc": path("npc", "wolf") }],
         "terrains": [path("terrain", "moss")],
-        "per_square_km": 625.0,
+        "per_square_km": DENSITY,
         "respawn": RESPAWN,
+        "within": { "x": HOME.origin.x, "y": HOME.origin.y, "w": HOME.width(), "h": HOME.height() },
     }));
     let hero = sim.join(1);
     settle(&mut sim, |wolves| wolves.is_empty());
     assert!(wolves(&mut sim.world).is_empty(), "none lives on turf");
 
     walk(&mut sim, hero, Pos::new(1270.0, 50.0));
-    settle(&mut sim, |wolves| wolves.len() == ON_A_TILE);
+    settle(&mut sim, |wolves| !wolves.is_empty());
     let first = wolves(&mut sim.world);
+    let held = held_moss(&sim.world);
+    assert!(held > 0 && held < 22 * 2, "the moss held: {held} chunks");
     assert_eq!(
         first.len(),
-        ON_A_TILE,
-        "as many as the density gives the tile"
+        held,
+        "as many as the density gives the moss the world holds"
     );
     assert!(
-        first.iter().all(|(_, at)| at.x >= 1024.0 + GROUND_ORIGIN.x),
-        "they live on the tile the player is near, on moss: {first:?}"
+        first.iter().all(
+            |(_, at)| region::holds(&sim.world, Rect::new(*at, Size::zero()))
+                && at.x >= MOSS_FROM + GROUND_ORIGIN.x
+        ),
+        "they live on the ground the player is near, on moss: {first:?}"
     );
 
     let (victim, _) = first[0];
@@ -56,39 +63,26 @@ fn wildlife_lives_on_its_terrains_as_densely_as_its_habitat_says_on_the_ground_a
     sim.run(linger + RESPAWN - 1.0);
     assert_eq!(
         wolves(&mut sim.world).len(),
-        ON_A_TILE - 1,
+        held - 1,
         "its place stays empty for its wait"
     );
     sim.run(2.0);
     let refilled = wolves(&mut sim.world);
-    assert_eq!(refilled.len(), ON_A_TILE, "its place is lived in again");
+    assert_eq!(refilled.len(), held, "its place is lived in again");
     assert!(refilled.iter().all(|(wolf, _)| *wolf != victim));
 
-    let (fighter, _) = refilled[1];
-    let now = time::uptime(&sim.world);
-    sim.world.entity_mut(fighter).insert(Fought { at: now });
     walk(&mut sim, hero, Pos::new(4.0, 50.0));
-    settle(&mut sim, |wolves| wolves.len() == 1);
-    assert_eq!(
-        wolves(&mut sim.world)
-            .iter()
-            .map(|(wolf, _)| *wolf)
-            .collect::<Vec<_>>(),
-        [fighter],
-        "the ground let go, all but the one in a fight leave"
-    );
-    let claims = sim.world.resource::<GameSettings>().claims_last.0;
-    sim.run(claims + 1.0);
+    settle(&mut sim, |wolves| wolves.is_empty());
     assert!(
         wolves(&mut sim.world).is_empty(),
-        "the fight over, it leaves too"
+        "the ground let go, they go with it"
     );
 
     walk(&mut sim, hero, Pos::new(1270.0, 50.0));
-    settle(&mut sim, |wolves| wolves.len() == ON_A_TILE);
+    settle(&mut sim, |wolves| wolves.len() == held);
     assert_eq!(
         wolves(&mut sim.world).len(),
-        ON_A_TILE,
+        held,
         "the ground come to again is lived on afresh"
     );
 }
@@ -188,8 +182,16 @@ fn walk(sim: &mut Sim, hero: Entity, to: Pos<Meters>) {
     sim.world.entity_mut(hero).insert(Position::at(to));
 }
 
-/// Runs until the wolves are as `done` wants them; the ground is held on a thread of its own,
-/// which takes real time, not the world's.
+/// How many chunks of the wolves' moss the world holds.
+fn held_moss(world: &World) -> usize {
+    ChunkSpan::holding(HOME)
+        .chunks()
+        .filter(|chunk| region::holds(world, chunk.rect()))
+        .count()
+}
+
+/// Runs until the wolves are as `done` wants them; the ground is held beside the tick, which
+/// takes real time, not the world's.
 fn settle(sim: &mut Sim, mut done: impl FnMut(&[(Entity, Pos<Meters>)]) -> bool) {
     let settled = sim.run_until(5.0, |world| {
         std::thread::sleep(std::time::Duration::from_millis(5));

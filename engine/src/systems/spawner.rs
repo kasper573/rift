@@ -7,11 +7,11 @@ use bevy_platform::collections::HashMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::core::chunk::{CHUNK_SIDE, Chunk, InChunk};
 use crate::core::content::{Content, RowCheck, SchemaMark, serial};
 use crate::core::content::{ContentProblem, Loading};
 use crate::core::geometry::corners;
-use crate::core::ground::TileAt;
-use crate::core::math::{Pos, Rect, Rng, Size};
+use crate::core::math::{Offset, Pos, Rect, Rng};
 use crate::core::script::{
     Arrow, Compiler, EffectCall, EffectDef, EffectStep, EventDef, EventKind, Instances, NEXT,
     ScriptEvent, ScriptFault, Scripts, Value, ValueType, Vocabulary,
@@ -22,16 +22,19 @@ use crate::core::units::{MeterPos, Meters, Seconds};
 use crate::systems::area::AREA_RUNNER;
 use crate::systems::area::sky;
 use crate::systems::area::sky::SkyCondition;
+use crate::systems::area::warp::Landing;
 use crate::systems::area::{self, Area, AreaId, AreaModule, AreaWalk, TimeOfDayName, Wild};
-use crate::systems::movement::{Position, Spots};
+use crate::systems::movement::{self, Position, Spots};
 use crate::systems::npc::{self, AbsenceSpanAt, Npc, NpcId, Pack, Roams, absence};
-use crate::systems::player::PlayedBy;
+use crate::systems::player::{ArrivalHold, PlayedBy};
 use crate::systems::resource::{self, ResourceAfloat, ResourceId};
 use crate::systems::visibility::Viewers;
 use crate::systems::{WorldArea, combat, dialogue, region, stat, visibility};
 
 /// Keeps what it spawns standing within a rect of the area, from one of its populations at a
 /// time: an endless one for as long as it is there, a finite one until all it spawned has fallen.
+/// They stand only where players are near: of a rect wider than that, as many as the part
+/// players are near is of the whole, at least one.
 #[derive(JsonSchema, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Spawner {
@@ -404,22 +407,29 @@ pub struct Spawned {
     pub turn: u32,
 }
 
-/// The entries of every spawner and resident the world has reached.
+/// The entries of every spawner and resident the world has held ground of. What stood on ground
+/// let go is gone with it; what is kept of it is what has to outlive the leave: where a spawner
+/// stands among its populations, and since when an entry that fell stands empty.
 #[derive(Resource, Default)]
 pub struct SpawnerEntries {
     kept: HashMap<SpawnerAt, Entries>,
-    /// The entries that stand empty, in their order in the scene: all a tick may have to fill.
+    /// The entries that stand empty, of those the world holds ground of, in their order in the
+    /// scene: all a tick may have to fill.
     empty: BTreeSet<(SpawnerAt, u32)>,
-    /// Those of them whose entries come and go with the sky, in their order in the scene.
+    /// Those the world holds ground of whose entries come and go with the sky, in their order in
+    /// the scene.
     under_sky: Vec<SpawnerAt>,
     /// The sky those were last tended under, as far as it matters to them: a tick under the
     /// same one has nothing to take away and nothing idle to wake.
     tended: SkyTended,
-    /// The spawners whose course may still move on from the population it is at: those with a
-    /// finite population, or one that waits.
+    /// Those the world holds ground of whose course may still move on from the population it is
+    /// at: those with a finite population, or one that waits.
     moving: BTreeSet<SpawnerAt>,
     /// The names scripts have woken, so a dormant spawner reached after its waking wakes too.
     woken: BTreeSet<String>,
+    /// Whether entries may be due that no tick has filled yet: ground came to be held, or the
+    /// last tick had more to fill than a tick fills.
+    owing: bool,
 }
 
 #[derive(Default)]
@@ -441,6 +451,43 @@ struct Entries {
     sign: Option<(Entity, AbsenceSpanAt)>,
     /// Where a spawner stands among its populations; a resident has none.
     course: Option<Course>,
+    /// What the world holds of the ground its entries stand on, and that ground's share of all
+    /// of it.
+    held: HeldChunks,
+    share: f64,
+    /// Whether nothing can stand on what the world holds of its ground, which is looked at
+    /// again once the world holds other ground of it.
+    barren: bool,
+}
+
+/// Chunks of ground the world holds, any of which is drawn, added or taken away at once,
+/// however many there are.
+#[derive(Default)]
+struct HeldChunks {
+    chunks: Vec<Chunk>,
+    places: HashMap<Chunk, usize>,
+}
+
+impl HeldChunks {
+    fn insert(&mut self, chunk: Chunk) -> bool {
+        if self.places.contains_key(&chunk) {
+            return false;
+        }
+        self.places.insert(chunk, self.chunks.len());
+        self.chunks.push(chunk);
+        true
+    }
+
+    fn remove(&mut self, chunk: Chunk) -> bool {
+        let Some(place) = self.places.remove(&chunk) else {
+            return false;
+        };
+        self.chunks.swap_remove(place);
+        if let Some(moved) = self.chunks.get(place) {
+            self.places.insert(*moved, place);
+        }
+        true
+    }
 }
 
 /// Where a spawner stands among its populations.
@@ -513,6 +560,22 @@ enum Entry {
     Idle,
 }
 
+impl Entry {
+    /// Empty as of `now`, to be filled as soon as the ground allows.
+    fn due(now: Seconds) -> Entry {
+        Entry::Freed {
+            since: now,
+            wait: Some(Seconds(0.0)),
+        }
+    }
+
+    /// Whether it stands empty with its wait over as of `now`: its own, or else `respawn`.
+    fn is_due(self, respawn: Option<Seconds>, now: Seconds) -> bool {
+        matches!(self, Entry::Freed { since, wait }
+            if wait.or(respawn).is_some_and(|wait| now - since >= wait))
+    }
+}
+
 impl SpawnerEntries {
     /// How many of the spawner's entries stand filled.
     pub fn filled(&self, spawner: SpawnerAt) -> usize {
@@ -525,11 +588,10 @@ impl SpawnerEntries {
         })
     }
 
-    /// Keeps the entries of the module at `at`: a resident's one, empty, and none yet of a
-    /// spawner, whose population fills them as it takes its turn. Looks to the sky for them when
-    /// the module has anything come and go with it.
-    fn keep(&mut self, at: SpawnerAt, pack: Pack, content: &Content, module: &AreaModule) {
-        let (count, course) = match module {
+    /// Keeps the entries of the module at `at`: a resident's one, due as of `now`, and none yet
+    /// of a spawner, whose population makes them as it takes its turn.
+    fn keep(&mut self, at: SpawnerAt, pack: Pack, module: &AreaModule, now: Seconds) {
+        let (entries, course) = match module {
             AreaModule::Spawner(spawner) => {
                 let course = Course {
                     stage: Stage::Dormant,
@@ -538,6 +600,41 @@ impl SpawnerEntries {
                     turn: 0,
                     exhausted: vec![false; spawner.populations.len()],
                 };
+                (Vec::new(), Some(course))
+            }
+            _ => (vec![Entry::due(now)], None),
+        };
+        self.kept.insert(
+            at,
+            Entries {
+                pack,
+                entries,
+                sign: None,
+                course,
+                held: HeldChunks::default(),
+                share: 0.0,
+                barren: false,
+            },
+        );
+    }
+
+    /// Has the ticks tend the module kept at `at`, some of whose ground the world has come to
+    /// hold: its empty entries are theirs to fill, and they look to the sky for it when the
+    /// module has anything come and go with it.
+    fn tend_again(&mut self, at: SpawnerAt, content: &Content, module: &AreaModule) {
+        let Some(kept) = self.kept.get(&at) else {
+            return;
+        };
+        let empty = |entry: &Entry| matches!(entry, Entry::Freed { .. } | Entry::Idle);
+        self.empty.extend(
+            kept.entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| empty(entry))
+                .map(|(entry, _)| (at, entry as u32)),
+        );
+        let shares: Vec<&SpawnShare> = match module {
+            AreaModule::Spawner(spawner) => {
                 let finite = spawner
                     .populations
                     .iter()
@@ -545,23 +642,8 @@ impl SpawnerEntries {
                 if finite || spawner.dormant {
                     self.moving.insert(at);
                 }
-                (0, Some(course))
+                spawner.shares().collect()
             }
-            _ => (1, None),
-        };
-        self.kept.insert(
-            at,
-            Entries {
-                pack,
-                entries: vec![Entry::Idle; count],
-                sign: None,
-                course,
-            },
-        );
-        self.empty
-            .extend((0..count as u32).map(|entry| (at, entry)));
-        let shares: Vec<&SpawnShare> = match module {
-            AreaModule::Spawner(spawner) => spawner.shares().collect(),
             _ => Vec::new(),
         };
         let keeps_hours = keeps_hours(content, module);
@@ -582,36 +664,74 @@ impl SpawnerEntries {
         self.tended.unsettled = true;
     }
 
+    /// Has the ticks tend the module kept at `at` no longer: the world holds none of its ground.
+    fn rest(&mut self, at: SpawnerAt) {
+        let Some(kept) = self.kept.get(&at) else {
+            return;
+        };
+        for entry in 0..kept.entries.len() as u32 {
+            self.empty.remove(&(at, entry));
+        }
+        if let Ok(place) = self.under_sky.binary_search(&at) {
+            self.under_sky.remove(place);
+        }
+        self.moving.remove(&at);
+    }
+
+    /// How many more the module kept at `at` may have standing on what the world holds of its
+    /// ground: as many of its entries as that ground's share of all of its ground calls for,
+    /// rounded up, less those standing.
+    fn room(&self, at: SpawnerAt) -> usize {
+        let Some(kept) = self.kept.get(&at) else {
+            return 0;
+        };
+        if kept.barren || kept.held.chunks.is_empty() {
+            return 0;
+        }
+        let entries = kept.entries.len();
+        let allowed = ((entries as f64 * kept.share).ceil() as usize).min(entries);
+        let standing = kept
+            .entries
+            .iter()
+            .filter(|entry| matches!(entry, Entry::Filled { .. }))
+            .count();
+        allowed.saturating_sub(standing)
+    }
+
     /// The population at its turn in the spawner kept at `at`.
     fn active<'s>(&self, at: SpawnerAt, spawner: &'s Spawner) -> Option<&'s Population> {
         let population = self.kept.get(&at)?.course.as_ref()?.active()?;
         spawner.populations.get(population)
     }
 
-    /// Gives the spawner kept at `at` entries for `count` to stand at once, all of them empty.
-    fn resize(&mut self, at: SpawnerAt, count: u32) {
+    /// Gives the spawner kept at `at` entries for `count` to stand at once, all of them empty
+    /// since `now` and due.
+    fn resize(&mut self, at: SpawnerAt, count: u32, now: Seconds) {
         let Some(kept) = self.kept.get_mut(&at) else {
             return;
         };
         for entry in 0..kept.entries.len() as u32 {
             self.empty.remove(&(at, entry));
         }
-        kept.entries = vec![Entry::Idle; count as usize];
-        self.empty.extend((0..count).map(|entry| (at, entry)));
+        kept.entries = vec![Entry::due(now); count as usize];
+        if !kept.held.chunks.is_empty() {
+            self.empty.extend((0..count).map(|entry| (at, entry)));
+            self.owing = true;
+        }
     }
 
     fn set(&mut self, at: SpawnerAt, entry: u32, state: Entry) {
-        let kept = self
-            .kept
-            .get_mut(&at)
-            .and_then(|entries| entries.entries.get_mut(entry as usize));
-        let Some(kept) = kept else {
+        let Some(entries) = self.kept.get_mut(&at) else {
+            return;
+        };
+        let tended = !entries.held.chunks.is_empty();
+        let Some(kept) = entries.entries.get_mut(entry as usize) else {
             return;
         };
         *kept = state;
         match state {
-            Entry::Filled { .. } | Entry::Spent => self.empty.remove(&(at, entry)),
-            Entry::Freed { .. } | Entry::Idle => self.empty.insert((at, entry)),
+            Entry::Freed { .. } | Entry::Idle if tended => self.empty.insert((at, entry)),
+            _ => self.empty.remove(&(at, entry)),
         };
     }
 
@@ -631,52 +751,152 @@ impl SpawnerEntries {
     }
 }
 
-/// Fills the entries of the spawners and residents placed on the tile at `tile`: a spawner's
-/// from the first population to take its turn, unless it waits for a script to wake it.
-pub fn fill(world: &mut World, tile: TileAt) {
-    let content = world.resource::<Content>().clone();
-    let area_id = world.resource::<WorldArea>().0;
-    let modules = area::load(&content, area_id).modules_in(tile);
-    fill_modules(world, modules);
-}
-
-/// Fills the entries of the spawners bound to no stretch of the area, as the first of its ground
-/// is held.
-pub fn fill_everywhere(world: &mut World) {
-    let content = world.resource::<Content>().clone();
-    let area_id = world.resource::<WorldArea>().0;
-    let modules = area::load(&content, area_id).modules_everywhere();
-    fill_modules(world, modules);
-}
-
-fn fill_modules(world: &mut World, modules: &[u32]) {
+/// Has the spawner or resident at `at` stand what it keeps on `chunk`, ground of its own the
+/// world has come to hold. The first time the world holds any of its ground, a spawner's first
+/// population takes its turn, unless it waits for a script to wake it.
+pub fn hold(world: &mut World, at: SpawnerAt, chunk: Chunk) {
     let content = world.resource::<Content>().clone();
     let area_id = world.resource::<WorldArea>().0;
     let area = area::load(&content, area_id);
-    let placed = area::placed(&content, area_id);
-    for &index in modules {
-        let module = &placed[index as usize].module;
-        if !matches!(module, AreaModule::Spawner(_) | AreaModule::Resident(_)) {
-            continue;
-        }
+    let module = &area::placed(&content, area_id)[at.0 as usize].module;
+    if !matches!(module, AreaModule::Spawner(_) | AreaModule::Resident(_)) {
+        return;
+    }
+    if !world.resource::<SpawnerEntries>().kept.contains_key(&at) {
         let pack = npc::next_pack(world);
-        let at = SpawnerAt(index);
+        let now = time::uptime(world);
         world
             .resource_mut::<SpawnerEntries>()
-            .keep(at, pack, &content, module);
-        match module {
-            AreaModule::Spawner(spawner) => {
-                let woken = spawner
-                    .name
-                    .as_ref()
-                    .is_some_and(|name| world.resource::<SpawnerEntries>().woken.contains(name));
-                if !spawner.dormant || woken {
-                    begin(world, &content, area_id, at, &[]);
-                }
+            .keep(at, pack, module, now);
+        if let AreaModule::Spawner(spawner) = module {
+            let woken = spawner
+                .name
+                .as_ref()
+                .is_some_and(|name| world.resource::<SpawnerEntries>().woken.contains(name));
+            if !spawner.dormant || woken {
+                begin(world, &content, area_id, at);
             }
-            _ => spawn_entry(world, &content, area, area_id, at, 0, &[]),
         }
     }
+    let share = chunk.share_of(area.spawns_on(module));
+    let mut spawners = world.resource_mut::<SpawnerEntries>();
+    let kept = spawners.kept.get_mut(&at).expect("kept as it was reached");
+    if !kept.held.insert(chunk) {
+        return;
+    }
+    kept.share += share;
+    kept.barren = false;
+    let first = kept.held.chunks.len() == 1;
+    spawners.owing = true;
+    if first {
+        spawners.tend_again(at, &content, module);
+    }
+}
+
+/// Has the spawner or resident at `at` stand nothing more on `chunk`, ground of its own the
+/// world has let go. Once the world holds none of its ground, its entries wait as they are for
+/// some of it to be held again, and a resident's sign goes with its home.
+pub fn let_go(world: &mut World, at: SpawnerAt, chunk: Chunk) {
+    let content = world.resource::<Content>().clone();
+    let area_id = world.resource::<WorldArea>().0;
+    let area = area::load(&content, area_id);
+    let module = &area::placed(&content, area_id)[at.0 as usize].module;
+    let share = chunk.share_of(area.spawns_on(module));
+    let mut spawners = world.resource_mut::<SpawnerEntries>();
+    let Some(kept) = spawners.kept.get_mut(&at) else {
+        return;
+    };
+    if !kept.held.remove(chunk) {
+        return;
+    }
+    kept.barren = false;
+    if !kept.held.chunks.is_empty() {
+        kept.share = (kept.share - share).max(0.0);
+        return;
+    }
+    kept.share = 0.0;
+    let sign = kept.sign.take();
+    spawners.rest(at);
+    if let Some((sign, _)) = sign {
+        area::object::remove(world, sign);
+    }
+}
+
+/// Takes `body`, which stands on ground the world has let go, out of the world. One that is
+/// alive did not fall: its entry is due at once, wherever its spawner's ground is held, and its
+/// population still owes it.
+pub fn release(world: &mut World, body: Entity) {
+    let Some(&Spawned {
+        spawner,
+        entry,
+        turn,
+    }) = world.get::<Spawned>(body)
+    else {
+        return;
+    };
+    let fell = stat::is_dead(world, body);
+    match world.get::<Npc>(body) {
+        Some(_) => npc::despawn(world, body),
+        None => {
+            world.despawn(body);
+        }
+    }
+    if fell {
+        return;
+    }
+    let now = time::uptime(world);
+    let mut spawners = world.resource_mut::<SpawnerEntries>();
+    if turn_of(&spawners, spawner) != turn {
+        return;
+    }
+    spawners.set(spawner, entry, Entry::due(now));
+    if let Some(course) = spawners
+        .kept
+        .get_mut(&spawner)
+        .and_then(|kept| kept.course.as_mut())
+    {
+        course.spawned = course.spawned.saturating_sub(1);
+    }
+}
+
+/// Whether entries may be due that no tick has filled yet.
+pub fn owes(world: &World) -> bool {
+    world.resource::<SpawnerEntries>().owing
+}
+
+/// Whether an entry that would stand on `chunk` is due and has room to be filled: what an
+/// arrival in sight of it waits for.
+pub fn owes_on(world: &World, chunk: Chunk) -> bool {
+    let content = world.resource::<Content>();
+    let area_id = world.resource::<WorldArea>().0;
+    let area = area::load(content, area_id);
+    let placed = area::placed(content, area_id);
+    let spawners = world.resource::<SpawnerEntries>();
+    let now = time::uptime(world);
+    let residents = area.modules_in(chunk).iter().copied();
+    residents.chain(area.spawners_reaching(chunk)).any(|index| {
+        let at = SpawnerAt(index);
+        let respawn = match &placed[index as usize].module {
+            AreaModule::Spawner(spawner) => match spawners.active(at, spawner) {
+                Some(population) => population.respawn,
+                None => return false,
+            },
+            AreaModule::Resident(resident) => resident.respawn,
+            _ => return false,
+        };
+        spawners.room(at) > 0
+            && spawners.kept[&at]
+                .entries
+                .iter()
+                .any(|entry| entry.is_due(respawn, now))
+    })
+}
+
+/// Fills every entry that is due, however many: what a world whose ground is held at once asks
+/// for.
+pub fn fill_owed(world: &mut World) {
+    let mut characters: Watching = world.query_filtered();
+    refill(world, &mut characters, false, usize::MAX);
 }
 
 /// Wakes every dormant spawner named `name`: its first population takes its turn at once, and
@@ -704,18 +924,14 @@ pub fn wake(world: &mut World, name: &str) {
         .map(|(at, _)| *at)
         .collect();
     for at in dormant {
-        begin(world, &content, area_id, at, &[]);
+        begin(world, &content, area_id, at);
     }
 }
 
-/// Tends every spawner and home the world has reached: once the sky has turned for them,
-/// takes away what it has there no longer and wakes what stood idle under it; then fills again
-/// every entry whose wait is over.
-pub fn tend(
-    world: &mut World,
-    characters: &mut QueryState<&'static Position, With<PlayedBy>>,
-    sessions: &mut dialogue::Sessions,
-) {
+/// Tends every spawner and home the world holds ground of: once the sky has turned for them,
+/// takes away what it has there no longer and wakes what stood idle under it; then fills the
+/// entries whose wait is over, as many as the tick's share of that work allows.
+pub fn tend(world: &mut World, characters: &mut Watching, sessions: &mut dialogue::Sessions) {
     let turned = world.resource::<SpawnerEntries>().turned(world);
     if turned {
         let settled = retire(world, sessions);
@@ -736,14 +952,19 @@ pub fn tend(
         }
         tended.unsettled = !settled;
     }
-    refill(world, characters, turned);
-    advance(world, characters);
+    let most = region::work_a_tick(world, FILLED_A_TICK);
+    refill(world, characters, turned, most);
+    advance(world);
 }
+
+/// The most entries a tick fills where few characters stand, so ground coming to be held, or a
+/// population taking its turn, never makes a tick long.
+const FILLED_A_TICK: usize = 8;
 
 /// Moves every spawner on whose population is exhausted, once all it spawned has fallen, to the
 /// next after its delay, or to none once no population is left; and begins every turn that is
 /// due.
-fn advance(world: &mut World, characters: &mut QueryState<&'static Position, With<PlayedBy>>) {
+fn advance(world: &mut World) {
     let spawners = world.resource::<SpawnerEntries>();
     if spawners.moving.is_empty() {
         return;
@@ -810,30 +1031,20 @@ fn advance(world: &mut World, characters: &mut QueryState<&'static Position, Wit
         let Some((population, next)) = next else {
             continue;
         };
-        world.resource_mut::<SpawnerEntries>().resize(at, 0);
+        world.resource_mut::<SpawnerEntries>().resize(at, 0, now);
         tell::<PopulationExhausted>(world, spawner, population);
         if next.is_none() {
             world.resource_mut::<SpawnerEntries>().moving.remove(&at);
             tell::<SpawnerExhausted>(world, spawner, population);
         }
     }
-    if due.is_empty() {
-        return;
-    }
-    let watching = watchers(world, characters);
     for (at, population) in due {
-        activate(world, &content, area_id, at, population, &watching);
+        activate(world, &content, area_id, at, population);
     }
 }
 
 /// Has the first population to take a turn in the spawner kept at `at` take it at once.
-fn begin(
-    world: &mut World,
-    content: &Content,
-    area_id: AreaId,
-    at: SpawnerAt,
-    watching: &[Pos<Meters>],
-) {
+fn begin(world: &mut World, content: &Content, area_id: AreaId, at: SpawnerAt) {
     let AreaModule::Spawner(spawner) = &area::placed(content, area_id)[at.0 as usize].module else {
         return;
     };
@@ -846,7 +1057,7 @@ fn begin(
             .and_then(|course| course.next(spawner, &mut rng))
     });
     match first {
-        Some(population) => activate(world, content, area_id, at, population, watching),
+        Some(population) => activate(world, content, area_id, at, population),
         None => {
             if let Some(course) = world
                 .resource_mut::<SpawnerEntries>()
@@ -861,19 +1072,19 @@ fn begin(
 }
 
 /// Begins the turn of the spawner's `population`: its entries made ready for as many as it keeps
-/// standing at once, the area's scripts told, and every entry filled.
+/// standing at once, each due, and the area's scripts told.
 fn activate(
     world: &mut World,
     content: &Content,
     area_id: AreaId,
     at: SpawnerAt,
     population: usize,
-    watching: &[Pos<Meters>],
 ) {
     let AreaModule::Spawner(spawner) = &area::placed(content, area_id)[at.0 as usize].module else {
         return;
     };
     let count = spawner.populations[population].max_spawned_at_once;
+    let now = time::uptime(world);
     let mut spawners = world.resource_mut::<SpawnerEntries>();
     let Some(course) = spawners
         .kept
@@ -886,12 +1097,8 @@ fn activate(
     course.last = Some(population);
     course.spawned = 0;
     course.turn += 1;
-    spawners.resize(at, count);
+    spawners.resize(at, count, now);
     tell::<PopulationActivated>(world, spawner, population);
-    let area = area::load(content, area_id);
-    for entry in 0..count {
-        spawn_entry(world, content, area, area_id, at, entry, watching);
-    }
 }
 
 /// Raises a spawner's event for the area's scripts that answer it under the spawner's name, with
@@ -1000,18 +1207,18 @@ fn retire(world: &mut World, sessions: &mut dialogue::Sessions) -> bool {
     settled
 }
 
-/// Fills again every entry freed longer ago than its wait: its spawner's or resident's respawn
-/// time after a fall, less after a turn of the sky, so a spawner turns from one share to the
-/// next over its respawn and never at a stroke. What stood idle under the sky is looked at
-/// again once that has `turned`. An entry is filled out of every character's sight where the
-/// ground allows.
-fn refill(
-    world: &mut World,
-    characters: &mut QueryState<&'static Position, With<PlayedBy>>,
-    turned: bool,
-) {
+/// Fills again the entries freed longer ago than their wait, `most` of them at the most: its
+/// spawner's or resident's respawn time after a fall, less after a turn of the sky, so a spawner
+/// turns from one share to the next over its respawn and never at a stroke, and none for one
+/// whose ground came to be held. What stood idle under the sky is looked at again once that has
+/// `turned`. An entry is filled on what the world holds of its ground, as far as that ground's
+/// share of all of it has room for, and out of every character's sight where the ground allows.
+fn refill(world: &mut World, characters: &mut Watching, turned: bool, most: usize) {
     let spawners = world.resource::<SpawnerEntries>();
     if spawners.empty.is_empty() {
+        if spawners.owing {
+            world.resource_mut::<SpawnerEntries>().owing = false;
+        }
         return;
     }
     let content = world.resource::<Content>().clone();
@@ -1022,6 +1229,8 @@ fn refill(
     let mut due: Vec<(SpawnerAt, u32)> = Vec::new();
     let mut woken: Vec<(SpawnerAt, u32, Seconds)> = Vec::new();
     let mut looked: Option<(SpawnerAt, bool)> = None;
+    let mut room: Option<(SpawnerAt, usize)> = None;
+    let mut owing = false;
     for &(at, entry) in &spawners.empty {
         let module = &placed[at.0 as usize].module;
         let (respawn, eases_in) = match module {
@@ -1033,10 +1242,19 @@ fn refill(
             _ => continue,
         };
         match (spawners.kept[&at].entries[entry as usize], respawn) {
-            (Entry::Freed { since, wait }, respawn)
-                if wait.or(respawn).is_some_and(|wait| now - since >= wait)
-                    && grounded(world, area, module) =>
-            {
+            (freed, respawn) if freed.is_due(respawn, now) => {
+                let left = match room {
+                    Some((known, left)) if known == at => left,
+                    _ => spawners.room(at),
+                };
+                room = Some((at, left.saturating_sub(1)));
+                if left == 0 {
+                    continue;
+                }
+                if due.len() == most {
+                    owing = true;
+                    continue;
+                }
                 due.push((at, entry));
             }
             (Entry::Idle, respawn) if turned => {
@@ -1051,14 +1269,20 @@ fn refill(
                 match respawn {
                     _ if !holds => {}
                     Some(respawn) if eases_in => woken.push((at, entry, respawn)),
-                    _ => due.push((at, entry)),
+                    _ => woken.push((at, entry, Seconds(0.0))),
                 }
             }
             _ => {}
         }
     }
+    if spawners.owing != owing {
+        world.resource_mut::<SpawnerEntries>().owing = owing;
+    }
     if due.is_empty() && woken.is_empty() {
         return;
+    }
+    if !woken.is_empty() {
+        world.resource_mut::<SpawnerEntries>().owing = true;
     }
     for (at, entry, respawn) in woken {
         let wait = Seconds(world.resource_mut::<Rng>().rand_float() * respawn.0);
@@ -1077,9 +1301,10 @@ fn refill(
     }
 }
 
-/// Fills the entry, away from where `watching` look from as far as the ground allows, or leaves
-/// it idle when nothing of its spawner holds under the sky. An entry whose ground the world
-/// doesn't hold waits, freed, until a character comes near enough that it does.
+/// Fills the entry on what the world holds of its ground, away from where `watching` look from
+/// as far as that allows, or leaves it idle when nothing of its spawner holds under the sky.
+/// Where nothing can stand on that ground, the entry waits for the world to hold other ground
+/// of its spawner.
 fn spawn_entry(
     world: &mut World,
     content: &Content,
@@ -1091,14 +1316,6 @@ fn spawn_entry(
 ) {
     let pack = world.resource::<SpawnerEntries>().kept[&at].pack;
     let module = &area::placed(content, area_id)[at.0 as usize].module;
-    if !grounded(world, area, module) {
-        let waits = Entry::Freed {
-            since: time::uptime(world),
-            wait: Some(Seconds(0.0)),
-        };
-        world.resource_mut::<SpawnerEntries>().set(at, entry, waits);
-        return;
-    }
     let (stands, share) = match module {
         AreaModule::Spawner(spawner) => {
             let spawners = world.resource::<SpawnerEntries>();
@@ -1118,10 +1335,22 @@ fn spawn_entry(
             let drawn = world.resource_scope(|world, mut rng: Mut<Rng>| {
                 population.draw(&mut rng, |share| holding(world, share))
             });
-            let stands = drawn.map(|share| {
-                let what = share.of(population).what;
-                spawn_drawn(world, area, area_id, spawner, what, pack, watching)
-            });
+            let stands = match drawn {
+                Some(share) => {
+                    let what = share.of(population).what;
+                    let stands =
+                        spawn_drawn(world, area, area_id, (at, spawner), what, pack, watching);
+                    if stands.is_none() {
+                        let mut spawners = world.resource_mut::<SpawnerEntries>();
+                        if let Some(kept) = spawners.kept.get_mut(&at) {
+                            kept.barren = true;
+                        }
+                        return;
+                    }
+                    stands
+                }
+                None => None,
+            };
             if stands.is_some()
                 && let Some(course) = world
                     .resource_mut::<SpawnerEntries>()
@@ -1151,20 +1380,15 @@ fn spawn_entry(
             entry,
             turn,
         });
+        file(world, stands);
     }
 }
 
-/// Whether the world holds the ground the module's entries stand on: a spawner's bounds and a
-/// resident's home are held only while a character is near.
-fn grounded(world: &World, area: &Area, module: &AreaModule) -> bool {
-    match module {
-        AreaModule::Spawner(spawner) => spawner
-            .within
-            .is_none_or(|bounds| region::holds(world, area, bounds)),
-        AreaModule::Resident(resident) => {
-            region::holds(world, area, Rect::new(resident.at, Size::zero()))
-        }
-        _ => true,
+/// Files `body` under the chunk it stands in at once: ground let go takes what is filed under
+/// it, and may go before the tick has filed what moved.
+pub(super) fn file(world: &mut World, body: Entity) {
+    if let Some(at) = movement::position(world, body) {
+        world.entity_mut(body).insert(InChunk(Chunk::at(at)));
     }
 }
 
@@ -1274,92 +1498,154 @@ fn keep_residents(
     settled
 }
 
-fn watchers(
-    world: &World,
-    characters: &mut QueryState<&'static Position, With<PlayedBy>>,
-) -> Vec<Pos<Meters>> {
+fn watchers(world: &World, characters: &mut Watching) -> Vec<Pos<Meters>> {
     characters
         .iter(world)
         .map(|position| position.pos)
         .collect()
 }
 
+/// Spawns `what` for the spawner kept at `at`, somewhere on what the world holds of its ground:
+/// nothing where nothing can stand there.
 fn spawn_drawn(
     world: &mut World,
     area: &Area,
     area_id: AreaId,
-    spawner: &Spawner,
+    (at, spawner): (SpawnerAt, &Spawner),
     what: Spawns,
     pack: Pack,
     watching: &[Pos<Meters>],
-) -> Entity {
+) -> Option<Entity> {
+    let bounds = spawner.within.unwrap_or(area.ground_size().bounds());
+    let point = |world: &mut World, ground: &AreaWalk| {
+        free_point(
+            world,
+            area_id,
+            bounds,
+            watching,
+            &|_| true,
+            &|world, rng, fits| {
+                let held = &world.resource::<SpawnerEntries>().kept[&at].held;
+                draw_on(rng, ground, bounds, &held.chunks, fits)
+            },
+        )
+    };
     match what {
         Spawns::Npc { npc } => {
-            let ground = area.walk_for(true, false);
-            let at = free_point(world, &ground, area_id, spawner.within, watching, &|_| true)
-                .expect("checked at load: a spawner has ground outside the safe zones");
+            let at = point(world, &area.walk_for(true, false))?;
             let entity = npc::spawn(world, npc, at, area_id, Some(pack));
             match spawner.within {
                 Some(bounds) => world.entity_mut(entity).insert((Wild, Roams(bounds))),
                 None => world.entity_mut(entity).insert(Wild),
             };
-            entity
+            Some(entity)
         }
         Spawns::Resource { resource: def } => match spawner.on {
             SpawnSurface::Ground => {
-                let ground = area.walk();
-                let at = free_point(world, &ground, area_id, spawner.within, watching, &|_| true)
-                    .expect("checked at load: a spawner has ground to spawn on");
-                resource::spawn(world, def, at, area_id)
+                let at = point(world, &area.walk())?;
+                Some(resource::spawn(world, def, at, area_id))
             }
             SpawnSurface::Water => {
                 let water = area
                     .standing_water()
                     .expect("an area that spawns on water keeps a field of its water");
-                let at = free_point(world, &water, area_id, spawner.within, watching, &|_| true)
-                    .expect("checked at load: a spawner on water has water to spawn on");
+                let at = point(world, &water)?;
                 let afloat = resource::spawn(world, def, at, area_id);
                 world.entity_mut(afloat).insert(ResourceAfloat);
-                afloat
+                Some(afloat)
             }
         },
     }
 }
 
-/// A point of `ground` within `within`, or anywhere without it, where `suits` holds: one nobody
-/// stands on and none of `watching` has in sight if there is one, or else one nobody stands on.
+/// A point `draw` finds within `bounds` where `suits` holds: one nobody stands on and none of
+/// `watching` has in sight if there is one, or else one nobody stands on, or else any. `draw`
+/// finds a point that fits what it is asked, on the ground it draws from.
 pub(super) fn free_point(
     world: &mut World,
-    ground: &AreaWalk,
     area: AreaId,
-    within: Option<Rect<Meters>>,
+    bounds: Rect<Meters>,
     watching: &[Pos<Meters>],
     suits: &dyn Fn(Pos<Meters>) -> bool,
+    draw: &PointDraw,
 ) -> Option<Pos<Meters>> {
     let sight = visibility::sight(world);
     // A character sees a round of ground, so bounds whose every corner one of them sees are
     // seen whole: nowhere in them is hidden, and looking would cost every draw there is.
-    let seen_whole = within.is_some_and(|bounds| {
-        watching.iter().any(|from| {
-            corners(bounds)
-                .iter()
-                .all(|corner| from.distance(*corner) <= sight)
-        })
+    let seen_whole = watching.iter().any(|from| {
+        corners(bounds)
+            .iter()
+            .all(|corner| from.distance(*corner) <= sight)
     });
     world.resource_scope(|world, mut rng: Mut<Rng>| {
         let spots = world.resource::<Spots>();
-        let mut draw = |fits: &dyn Fn(Pos<Meters>) -> bool| match within {
-            Some(bounds) => ground.random_point_within(&mut rng, bounds, fits),
-            None => ground.random_point(&mut rng, fits),
-        };
         let free = |at| suits(at) && spots.crowding(area, at, None) == 0;
         let unseen = |at: Pos<Meters>| watching.iter().all(|from| from.distance(at) > sight);
         let hidden = (!watching.is_empty() && !seen_whole)
-            .then(|| draw(&|at| free(at) && unseen(at)))
+            .then(|| draw(world, &mut rng, &|at| free(at) && unseen(at)))
             .flatten();
-        hidden.or_else(|| draw(&free)).or_else(|| draw(suits))
+        hidden
+            .or_else(|| draw(world, &mut rng, &free))
+            .or_else(|| draw(world, &mut rng, suits))
     })
 }
+
+/// The characters who see the world around them: all but those still on their way into it, who
+/// are shown nothing until they are put down and their client has drawn the place.
+pub(super) type Watching =
+    QueryState<&'static Position, (With<PlayedBy>, Without<ArrivalHold>, Without<Landing>)>;
+
+/// Finds a point that fits what it is asked, on the ground it draws from.
+pub(super) type PointDraw<'a> =
+    dyn Fn(&World, &mut Rng, &dyn Fn(Pos<Meters>) -> bool) -> Option<Pos<Meters>> + 'a;
+
+/// A point of `ground` within `bounds`, on one of `chunks`, that `fits`: each spot bodies stand
+/// on there as likely as any other, and none where the draws keep missing.
+fn draw_on(
+    rng: &mut Rng,
+    ground: &AreaWalk,
+    bounds: Rect<Meters>,
+    chunks: &[Chunk],
+    fits: &dyn Fn(Pos<Meters>) -> bool,
+) -> Option<Pos<Meters>> {
+    if chunks.is_empty() {
+        return None;
+    }
+    let pick = |rng: &mut Rng| {
+        let drawn = (f64::from(rng.rand_float()) * chunks.len() as f64) as usize;
+        chunks[drawn.min(chunks.len() - 1)]
+    };
+    // A chunk is as likely as it holds much of the bounds, against the most one can hold.
+    let most = (CHUNK_SIDE.0 * CHUNK_SIDE.0).min(bounds.width() * bounds.height());
+    for _ in 0..DRAWS {
+        let Some(part) = pick(rng).rect().intersection(&bounds) else {
+            continue;
+        };
+        if f64::from(rng.rand_float()) * most > part.width() * part.height() {
+            continue;
+        }
+        let at = part.origin
+            + Offset::new(
+                f64::from(rng.rand_float()) * part.width(),
+                f64::from(rng.rand_float()) * part.height(),
+            );
+        if ground.walkable(at) && fits(at) {
+            return Some(at);
+        }
+    }
+    // The draws kept missing, so little of that ground is stood on: a few chunks are gone
+    // through for what there is.
+    let from = (f64::from(rng.rand_float()) * chunks.len() as f64) as usize;
+    (0..chunks.len().min(CHUNKS_GONE_THROUGH)).find_map(|step| {
+        let part = chunks[(from + step) % chunks.len()]
+            .rect()
+            .intersection(&bounds)?;
+        ground.random_point_within(rng, part, fits)
+    })
+}
+
+const DRAWS: usize = 16;
+const CHUNKS_GONE_THROUGH: usize = 16;
 
 fn free_entry(mut world: DeferredWorld, context: HookContext) {
     let Spawned {

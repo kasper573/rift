@@ -1,245 +1,510 @@
-//! The ground near characters is all a world holds of its area: where bodies walk on the tiles of
-//! ground within reach of a character is worked out as the character comes near, and what the
-//! area's scene places on a tile comes to life the first time the tile is reached. A land costs
-//! only what its characters have come to, however much of it there is.
+//! The ground near characters is all a world holds of its area, chunk by chunk: where bodies walk
+//! on a chunk is worked out as a character comes within reach of it, what the area's scene places
+//! on it comes to life then, and all of that goes again once every character has left. A land
+//! costs only what its characters are near, however much of it there is and however far they
+//! have roamed.
 
-use std::collections::{BTreeSet, HashSet};
-use std::thread::JoinHandle;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 pub use client::ClientRegionPlugin;
 
 use bevy_ecs::prelude::*;
+use rayon::prelude::*;
 
-use crate::core::chunk::{CHUNK_SIDE, Chunk};
+use crate::core::chunk::{CHUNK_SIDE, Chunk, ChunkIndex, ChunkSpan};
 use crate::core::content::Content;
-use crate::core::ground::TileAt;
-use crate::core::math::{Pos, Rect};
-use crate::core::par;
+use crate::core::math::{Pos, Rect, Size};
+use crate::core::par::{self, BesideJob};
 use crate::core::units::Meters;
-use crate::systems::area::Area;
+use crate::systems::area::spawnable::SpawnedObject;
+use crate::systems::area::{Area, AreaModule};
+use crate::systems::habitat::Inhabits;
+use crate::systems::movement::WalkLimits;
+use crate::systems::npc::{self, Npc};
 use crate::systems::sleep::Sleep;
-use crate::systems::{WorldArea, area, habitat, sleep, spawner};
+use crate::systems::spawner::{Spawned, SpawnerAt};
+use crate::systems::{WorldArea, area, habitat, sleep, spawner, visibility};
 
 mod client;
 
-/// How far around a character the ground is held, which tiles this world has brought to life, the
-/// tiles it holds, where bodies walk on them worked out, and the hold under way, which ends with
-/// the tiles it holds.
+/// The chunks a world holds of its area, and what of them is alive.
 #[derive(Resource)]
 pub struct Region {
     reach: Meters,
-    reached: HashSet<TileAt>,
-    held: BTreeSet<TileAt>,
-    holding: Option<JoinHandle<BTreeSet<TileAt>>>,
-    /// The chunks characters stood in when the ground around them was last asked for.
-    stood: Vec<Chunk>,
-    /// Where something waits to arrive until the ground around it is held.
+    /// The chunks characters stand in and something waits to arrive at, as of the last time the
+    /// ground was asked for, sorted, each once.
+    anchors: Vec<Chunk>,
+    /// Where something waits to arrive since then.
     asked: Vec<Pos<Meters>>,
-    /// The places waited on when the ground was last asked for.
-    asked_then: Vec<Pos<Meters>>,
+    /// Whether all of the area is held, whoever stands where.
+    whole: bool,
+    /// How many of those each chunk is kept for: the chunks within reach of one, and a chunk
+    /// farther, so a character pacing over the edge of a chunk lets nothing go.
+    kept: HashMap<Chunk, u32>,
+    /// The chunks to hold that no hold has taken up yet, in the order they were asked for, some
+    /// of them maybe let go since.
+    fresh: VecDeque<Chunk>,
+    queued: HashSet<Chunk>,
+    /// The hold under way, which ends with its chunks, nearest a character first.
+    holding: Option<BesideJob<Vec<Chunk>>>,
+    taken: HashSet<Chunk>,
+    /// The chunks held: where bodies walk on them is worked out.
+    held: HashSet<Chunk>,
+    /// How many of the things each chunk brings to life have come to life.
+    alive: HashMap<Chunk, u32>,
+    /// The chunks held that not all of their things have come to life on.
+    unwoken: HashSet<Chunk>,
+    waking: VecDeque<Chunk>,
+    /// The chunks let go that what stands on them is still to be taken from.
+    leaving: VecDeque<Chunk>,
 }
 
 impl Region {
     pub fn of(content: &Content) -> Region {
         Region {
-            reach: held_reach(sleep::awake_reach(content)),
-            reached: HashSet::new(),
-            held: BTreeSet::new(),
-            holding: None,
-            stood: Vec::new(),
+            reach: held_reach(content),
+            anchors: Vec::new(),
             asked: Vec::new(),
-            asked_then: Vec::new(),
+            whole: false,
+            kept: HashMap::new(),
+            fresh: VecDeque::new(),
+            queued: HashSet::new(),
+            holding: None,
+            taken: HashSet::new(),
+            held: HashSet::new(),
+            alive: HashMap::new(),
+            unwoken: HashSet::new(),
+            waking: VecDeque::new(),
+            leaving: VecDeque::new(),
         }
+    }
+
+    /// How many chunks the world holds.
+    pub fn held(&self) -> usize {
+        self.held.len()
+    }
+
+    fn alive_at(&self, chunk: Chunk) -> bool {
+        self.held.contains(&chunk) && !self.unwoken.contains(&chunk)
     }
 }
 
-/// Holds the ground within reach of every character and of every place something waits to arrive
-/// at, and lets go of the rest, on a thread of its own so the tick goes on while where bodies walk
-/// on it is worked out, and brings to life what stands on tiles reached for the first time once
-/// they are held. Players walk far slower than ground is held, and the ground is held as far past
-/// them as anything awake stands, so they never reach its edge, and nothing awake stands on ground
-/// let go. Runs after the sleep settles, and asks for ground only when a character stands in a
-/// new chunk or a place is waited on anew.
+/// Holds the chunks within reach of every character and of every place something waits to arrive
+/// at, and lets go of the rest. Where bodies walk on the chunks to hold is worked out beside the
+/// tick, which goes on meanwhile; what stands on them then comes to life, and what stands on
+/// those let go is taken away, a fixed amount of work a tick, so ground coming and going never
+/// makes a tick long. Players walk far slower than ground is held, and it is held as far past
+/// them as anything awake stands and a walk is headed, so they never reach its edge, and nothing
+/// awake stands on ground let go. Runs after the sleep settles.
 pub fn settle(world: &mut World) {
-    let finished = world
-        .resource::<Region>()
-        .holding
-        .as_ref()
-        .is_some_and(JoinHandle::is_finished);
-    if finished {
-        finish_holding(world);
-    }
-    let region = world.resource::<Region>();
-    if region.holding.is_some()
-        || (region.stood == world.resource::<Sleep>().stood() && region.asked == region.asked_then)
-    {
-        return;
-    }
     let stood = world.resource::<Sleep>().stood().to_vec();
-    let asked = {
-        let mut region = world.resource_mut::<Region>();
-        region.stood = stood.clone();
-        region.asked_then = region.asked.clone();
-        region.asked.clone()
-    };
-    let content = world.resource::<Content>().clone();
-    let area_id = world.resource::<WorldArea>().0;
-    let area = area::load(&content, area_id);
-    let reach = world.resource::<Region>().reach;
-    let wanted: BTreeSet<TileAt> = stood
-        .into_iter()
-        .map(|chunk| chunk.rect().center())
-        .chain(asked)
-        .flat_map(|at| area.tiles_around(at, reach))
-        .collect();
-    let mut region = world.resource_mut::<Region>();
-    if region.held == wanted {
-        return;
-    }
-    let fresh: Vec<TileAt> = wanted.difference(&region.held).copied().collect();
-    let area = area::loaded(&content, area_id)
-        .expect("the area loaded")
-        .clone();
-    region.holding = Some(std::thread::spawn(move || {
-        warm(&area, &fresh);
-        wanted
-    }));
+    follow(world, stood);
+    take_up(world, false);
+    let most = work_a_tick(world, WORK_A_TICK);
+    work(world, most as u32);
 }
 
 /// Whether the ground within reach of the world's characters, and of every place something waits
-/// to arrive at, is held, with no hold under way.
+/// to arrive at, is held and alive.
 pub fn settled(world: &World) -> bool {
     let region = world.resource::<Region>();
-    region.holding.is_none() && region.asked.is_empty()
+    region.holding.is_none()
+        && region.fresh.is_empty()
+        && region.unwoken.is_empty()
+        && !spawner::owes(world)
+        && !habitat::owes(world)
 }
 
-/// Whether the ground within reach of `at` is held, for something to arrive there. Where it
-/// isn't, the region holds it besides the rest, on its own thread, and the arrival asks again on
-/// a later tick.
+/// Whether the ground within reach of `at` is held and alive, for something to arrive there.
+/// Asking keeps it held until the next tick, and holds it where it isn't: the arrival asks again
+/// each tick until it is, and from then on stands there.
 pub fn ground_held(world: &mut World, at: Pos<Meters>) -> bool {
-    let content = world.resource::<Content>().clone();
-    let area = area::load(&content, world.resource::<WorldArea>().0);
+    let bounds = ground(world);
     let mut region = world.resource_mut::<Region>();
     let reach = region.reach;
-    let held = area
-        .tiles_around(at, reach)
-        .all(|tile| region.held.contains(&tile));
-    if held {
-        region.asked.retain(|asked| *asked != at);
-    } else if !region.asked.contains(&at) {
+    let alive = within(bounds, Chunk::at(at), reach).all(|chunk| region.alive_at(chunk));
+    if !region.asked.contains(&at) {
         region.asked.push(at);
     }
-    held
+    // What is due in the arrival's sight stands before it does, so nothing comes to be before
+    // its eyes.
+    let sight = visibility::sight(world);
+    alive
+        && !Chunk::around(at, sight)
+            .any(|chunk| spawner::owes_on(world, chunk) || habitat::owes_on(world, chunk))
 }
 
-/// Whether the world holds all the ground of `bounds` of its `area`. A world no region keeps
-/// holds all of its area.
-pub fn holds(world: &World, area: &Area, bounds: Rect<Meters>) -> bool {
-    world.get_resource::<Region>().is_none_or(|region| {
-        area.ground_size()
-            .tiles_within(bounds)
-            .all(|tile| region.held.contains(&tile))
-    })
+/// Whether the world holds all the ground of `bounds`, alive.
+pub fn holds(world: &World, bounds: Rect<Meters>) -> bool {
+    let region = world.resource::<Region>();
+    ChunkSpan::holding(bounds)
+        .chunks()
+        .all(|chunk| region.alive_at(chunk))
 }
 
 /// Holds at once, besides what is held, the ground around every place something waits to arrive
 /// at: what a world stepped by hand, as a test's is, asks for to put an arrival down in the step
 /// it arrives in.
 pub fn hold_asked_at_once(world: &mut World) {
-    let asked = world.resource::<Region>().asked.clone();
-    if asked.is_empty() {
+    if world.resource::<Region>().asked.is_empty() {
         return;
     }
-    let content = world.resource::<Content>().clone();
-    let area = area::load(&content, world.resource::<WorldArea>().0);
-    let reach = world.resource::<Region>().reach;
-    hold_more(
-        world,
-        asked
-            .into_iter()
-            .flat_map(|at| area.tiles_around(at, reach))
-            .collect(),
-    );
+    let standing = world.resource::<Region>().anchors.clone();
+    follow(world, standing);
+    hold_at_once(world);
 }
 
-/// Holds every tile of the area and brings all of it to life: what a world small enough to hold
+/// Holds every chunk of the area and brings all of it to life: what a world small enough to hold
 /// whole asks for, as a test's does.
 pub fn hold_whole(world: &mut World) {
-    let content = world.resource::<Content>().clone();
-    let area = area::load(&content, world.resource::<WorldArea>().0);
-    let size = area.ground_size();
-    hold_more(world, size.tiles_within(size.bounds()).collect());
-}
-
-/// Holds `more` at once besides what is held, once the hold under way is done, and brings to
-/// life what stands on it.
-fn hold_more(world: &mut World, more: BTreeSet<TileAt>) {
-    if world.resource::<Region>().holding.is_some() {
-        finish_holding(world);
-    }
-    let content = world.resource::<Content>().clone();
-    let area = area::load(&content, world.resource::<WorldArea>().0);
-    let held = {
-        let mut region = world.resource_mut::<Region>();
-        let fresh: Vec<TileAt> = more.difference(&region.held).copied().collect();
-        warm(area, &fresh);
-        region.held.extend(fresh);
-        region.held.clone()
-    };
-    habitat::follow_ground(world, &held);
-    come_to_life(world, more);
-}
-
-/// Takes the hold under way once it is done, waiting for it, and brings to life what stands on
-/// the ground it holds.
-fn finish_holding(world: &mut World) {
-    let held = world
-        .resource_mut::<Region>()
-        .holding
-        .take()
-        .expect("the hold under way")
-        .join()
-        .expect("a hold finishes");
-    world.resource_mut::<Region>().held = held.clone();
-    habitat::follow_ground(world, &held);
-    come_to_life(world, held);
-}
-
-/// Works out where bodies walk on each of `tiles`, on the cores beside the tick's.
-fn warm(area: &Area, tiles: &[TileAt]) {
-    par::beside(|| {
-        for tile in tiles {
-            area.warm_walks(tile.rect(area.ground_size()));
+    let bounds = ground(world);
+    let mut region = world.resource_mut::<Region>();
+    if !region.whole {
+        region.whole = true;
+        for chunk in ChunkSpan::holding(bounds).chunks() {
+            region.keep(chunk);
+            region.ask(chunk);
         }
-    });
+    }
+    hold_at_once(world);
 }
 
-/// Brings to life what the scene places on each of `held`, those not reached before: its
-/// placements' scripts, its objects and its npcs.
-fn come_to_life(world: &mut World, held: BTreeSet<TileAt>) {
-    let (first, fresh): (bool, Vec<TileAt>) = {
-        let mut region = world.resource_mut::<Region>();
-        let first = region.reached.is_empty();
-        (
-            first,
-            held.into_iter()
-                .filter(|tile| region.reached.insert(*tile))
-                .collect(),
-        )
+/// How much of what ground coming and going asks for a tick does, at the `least`: as much
+/// again for every [`STOOD_A_SHARE`] chunks characters stand in, as that much more ground comes
+/// and goes in a world they stand all over. The work is bounded each tick, so ground coming
+/// and going never makes a tick long, and keeps up however many they are.
+pub fn work_a_tick(world: &World, least: usize) -> usize {
+    least * (1 + world.resource::<Region>().anchors.len() / STOOD_A_SHARE)
+}
+
+const STOOD_A_SHARE: usize = 32;
+
+/// How much is brought to life or taken away in a tick: a thing that stands in the world counts
+/// [`STANDING`], and anything less (a chunk gone over, a spawner told of its ground) one.
+const WORK_A_TICK: usize = 512;
+const STANDING: u32 = 32;
+
+/// The most chunks one hold works out, so one asked for late never waits behind a hold of
+/// everything asked for before it.
+const HELD_A_HOLD: usize = 256;
+
+/// What a chunk brings to life as it comes to be held.
+#[derive(Clone, Copy)]
+enum Thing {
+    /// The scripts of a blueprint placed on it, by the placement's place among the area's.
+    Scripts(u32),
+    /// An object standing on it, by its place among the area's modules.
+    Object(u32),
+    /// A spawner whose ground it holds some of, or a resident whose home it holds.
+    Spawner(SpawnerAt),
+    /// What the area's habitats have live on it.
+    Wildlife,
+}
+
+impl Thing {
+    fn work(self) -> u32 {
+        match self {
+            Thing::Scripts(_) | Thing::Object(_) => STANDING,
+            Thing::Spawner(_) | Thing::Wildlife => 1,
+        }
+    }
+}
+
+impl Region {
+    fn keep(&mut self, chunk: Chunk) {
+        *self.kept.entry(chunk).or_default() += 1;
+    }
+
+    /// Asks for `chunk` to be held, where it isn't and no hold has taken it up.
+    fn ask(&mut self, chunk: Chunk) {
+        if !self.held.contains(&chunk) && !self.taken.contains(&chunk) && self.queued.insert(chunk)
+        {
+            self.fresh.push_back(chunk);
+        }
+    }
+
+    /// Keeps `chunk` for one fewer, and lets it go once it is kept for none.
+    fn release(&mut self, chunk: Chunk) {
+        let Some(kept) = self.kept.get_mut(&chunk) else {
+            return;
+        };
+        *kept -= 1;
+        if *kept > 0 {
+            return;
+        }
+        self.kept.remove(&chunk);
+        if self.held.remove(&chunk) {
+            self.unwoken.remove(&chunk);
+            self.leaving.push_back(chunk);
+        }
+    }
+}
+
+/// Keeps the chunks around where characters stand now, `stood`, and around every place asked
+/// for since the last time, and no longer those around where nobody stands or waits any more:
+/// only the chunks around what came or went are gone over.
+fn follow(world: &mut World, stood: Vec<Chunk>) {
+    let bounds = ground(world);
+    let mut region = world.resource_mut::<Region>();
+    let mut anchors = stood;
+    anchors.extend(region.asked.drain(..).map(Chunk::at));
+    anchors.sort_unstable();
+    anchors.dedup();
+    if anchors == region.anchors {
+        return;
+    }
+    let reach = region.reach;
+    let farther = Meters(reach.0 + CHUNK_SIDE.0);
+    let came = only_in(&anchors, &region.anchors);
+    let went = only_in(&region.anchors, &anchors);
+    for anchor in came {
+        for chunk in within(bounds, anchor, farther) {
+            region.keep(chunk);
+        }
+        for chunk in within(bounds, anchor, reach) {
+            region.ask(chunk);
+        }
+    }
+    for anchor in went {
+        for chunk in within(bounds, anchor, farther) {
+            region.release(chunk);
+        }
+    }
+    region.anchors = anchors;
+}
+
+/// Takes the hold under way once it is done, `waiting` for it or not, and has its chunks come
+/// to life; then begins the next, of the chunks asked for since.
+fn take_up(world: &mut World, waiting: bool) {
+    let mut region = world.resource_mut::<Region>();
+    let done = if waiting {
+        region.holding.take().map(BesideJob::wait)
+    } else {
+        region.holding.as_ref().and_then(BesideJob::done)
     };
-    if first && !fresh.is_empty() {
-        spawner::fill_everywhere(world);
+    if let Some(chunks) = done {
+        region.holding = None;
+        region.taken.clear();
+        let content = world.resource::<Content>().clone();
+        let area = area::load(&content, world.resource::<WorldArea>().0);
+        let mut region = world.resource_mut::<Region>();
+        for chunk in chunks {
+            if !region.kept.contains_key(&chunk) {
+                continue;
+            }
+            region.held.insert(chunk);
+            let woken = region.alive.get(&chunk).copied().unwrap_or(0) as usize;
+            if woken < things(area, chunk).len() {
+                region.unwoken.insert(chunk);
+                region.waking.push_back(chunk);
+            }
+        }
     }
-    for tile in fresh {
-        area::script::spawn_placed(world, tile);
-        area::object::spawn_in(world, tile);
-        spawner::fill(world, tile);
+    let mut region = world.resource_mut::<Region>();
+    if region.holding.is_some() {
+        return;
+    }
+    let mut chunks = Vec::new();
+    while chunks.len() < HELD_A_HOLD {
+        let Some(chunk) = region.fresh.pop_front() else {
+            break;
+        };
+        region.queued.remove(&chunk);
+        if region.kept.contains_key(&chunk) && !region.held.contains(&chunk) {
+            chunks.push(chunk);
+        }
+    }
+    if chunks.is_empty() {
+        return;
+    }
+    region.taken = chunks.iter().copied().collect();
+    let anchors = region.anchors.clone();
+    let content = world.resource::<Content>().clone();
+    let area = area::loaded(&content, world.resource::<WorldArea>().0)
+        .expect("the area loaded")
+        .clone();
+    world.resource_mut::<Region>().holding = Some(par::begin_beside(move || {
+        chunks
+            .par_iter()
+            .for_each(|chunk| area.warm_walks(chunk.rect()));
+        chunks.sort_by_key(|chunk| anchors.iter().map(|anchor| anchor.apart(*chunk)).min());
+        chunks
+    }));
+}
+
+/// Brings to life what stands on the chunks held, nearest a character first, and then takes
+/// away what stands on those let go, until as much work as `left` is done: what the chunk
+/// brought to life, and every npc and every object a script stood that stands there now, as
+/// nobody is near to see or meet it.
+fn work(world: &mut World, mut left: u32) {
+    let content = world.resource::<Content>().clone();
+    let area_id = world.resource::<WorldArea>().0;
+    let area = area::load(&content, area_id);
+    while left > 0 {
+        let mut region = world.resource_mut::<Region>();
+        let Some(&chunk) = region.waking.front() else {
+            break;
+        };
+        if !region.unwoken.contains(&chunk) {
+            region.waking.pop_front();
+            continue;
+        }
+        let things = things(area, chunk);
+        let mut woken = region.alive.get(&chunk).copied().unwrap_or(0) as usize;
+        while woken < things.len() && left > 0 {
+            wake(world, &content, chunk, things[woken]);
+            left = left.saturating_sub(things[woken].work());
+            woken += 1;
+        }
+        let mut region = world.resource_mut::<Region>();
+        region.alive.insert(chunk, woken as u32);
+        if woken == things.len() {
+            region.unwoken.remove(&chunk);
+            region.waking.pop_front();
+        }
+    }
+    while left > 0 {
+        let mut region = world.resource_mut::<Region>();
+        let Some(&chunk) = region.leaving.front() else {
+            break;
+        };
+        // Held again since: it comes to life on from where its leaving got to.
+        if region.held.contains(&chunk) {
+            region.leaving.pop_front();
+            continue;
+        }
+        left = left.saturating_sub(1);
+        let mut woken = region.alive.get(&chunk).copied().unwrap_or(0) as usize;
+        if woken > 0 {
+            let things = things(area, chunk);
+            while woken > 0 && left > 0 {
+                woken -= 1;
+                take_away(world, chunk, things[woken]);
+                left = left.saturating_sub(things[woken].work());
+            }
+            world
+                .resource_mut::<Region>()
+                .alive
+                .insert(chunk, woken as u32);
+            if woken > 0 {
+                break;
+            }
+        }
+        let standing = world.resource::<ChunkIndex>().in_chunk(chunk).to_vec();
+        for body in standing {
+            if world.get::<Spawned>(body).is_some() {
+                spawner::release(world, body);
+            } else if world.get::<Inhabits>(body).is_some() {
+                habitat::release(world, body);
+            } else if world.get::<Npc>(body).is_some() {
+                npc::despawn(world, body);
+            } else if world.get::<SpawnedObject>(body).is_some() {
+                area::object::remove(world, body);
+            } else {
+                continue;
+            }
+            left = left.saturating_sub(STANDING);
+        }
+        let mut region = world.resource_mut::<Region>();
+        region.alive.remove(&chunk);
+        region.leaving.pop_front();
     }
 }
 
-/// How far around a character ground is held: as far as anything awake stands, the chunks awake
-/// reaching past a character by as far as a client sees and anything there reaches, rounded up to
-/// whole chunks.
-fn held_reach(awake: Meters) -> Meters {
-    Meters(awake.0 + CHUNK_SIDE.0 * 2.0)
+/// Holds at once everything asked for, and brings all of it to life.
+fn hold_at_once(world: &mut World) {
+    loop {
+        take_up(world, true);
+        let region = world.resource::<Region>();
+        if region.holding.is_none() && region.fresh.is_empty() {
+            break;
+        }
+    }
+    work(world, u32::MAX);
+    spawner::fill_owed(world);
+    habitat::fill_owed(world);
+}
+
+/// What `chunk` brings to life, in the order it comes to life in: its placements' scripts, its
+/// objects and residents, the spawners that reach it and its wildlife.
+fn things(area: &Area, chunk: Chunk) -> Vec<Thing> {
+    let scripts = area
+        .placements_in(chunk)
+        .iter()
+        .copied()
+        .map(Thing::Scripts);
+    let modules = area.modules_in(chunk).iter().copied();
+    let spawners = area.spawners_reaching(chunk).into_iter();
+    scripts
+        .chain(modules.map(Thing::Object))
+        .chain(spawners.map(|spawner| Thing::Spawner(SpawnerAt(spawner))))
+        .chain(area.habitats().next().map(|_| Thing::Wildlife))
+        .collect()
+}
+
+fn wake(world: &mut World, content: &Content, chunk: Chunk, thing: Thing) {
+    match thing {
+        Thing::Scripts(placement) => area::script::spawn_placed(world, placement),
+        Thing::Object(index) => match module(world, content, index) {
+            AreaModule::Resident(_) => spawner::hold(world, SpawnerAt(index), chunk),
+            _ => area::object::spawn_placed(world, index),
+        },
+        Thing::Spawner(at) => spawner::hold(world, at, chunk),
+        Thing::Wildlife => habitat::hold(world, chunk),
+    }
+}
+
+fn take_away(world: &mut World, chunk: Chunk, thing: Thing) {
+    let content = world.resource::<Content>().clone();
+    match thing {
+        Thing::Scripts(placement) => area::script::remove_placed(world, placement),
+        Thing::Object(index) => match module(world, &content, index) {
+            AreaModule::Resident(_) => spawner::let_go(world, SpawnerAt(index), chunk),
+            _ => area::object::remove_placed(world, index),
+        },
+        Thing::Spawner(at) => spawner::let_go(world, at, chunk),
+        Thing::Wildlife => habitat::let_go(world, chunk),
+    }
+}
+
+fn module<'c>(world: &World, content: &'c Content, index: u32) -> &'c AreaModule {
+    &area::placed(content, world.resource::<WorldArea>().0)[index as usize].module
+}
+
+/// The chunks of `bounds` holding any ground within `reach` of the middle of `anchor`.
+fn within(
+    bounds: Rect<Meters>,
+    anchor: Chunk,
+    reach: Meters,
+) -> impl Iterator<Item = Chunk> + use<> {
+    let around = Rect::new(anchor.rect().center(), Size::zero()).inflate(reach.0, reach.0);
+    around
+        .intersection(&bounds)
+        .into_iter()
+        .flat_map(|ground| ChunkSpan::holding(ground).chunks())
+}
+
+/// Those of `chunks` that are not among `others`, both sorted.
+fn only_in(chunks: &[Chunk], others: &[Chunk]) -> Vec<Chunk> {
+    chunks
+        .iter()
+        .filter(|chunk| others.binary_search(chunk).is_err())
+        .copied()
+        .collect()
+}
+
+/// All the ground of the area the world serves.
+fn ground(world: &World) -> Rect<Meters> {
+    let content = world.resource::<Content>();
+    area::load(content, world.resource::<WorldArea>().0)
+        .ground_size()
+        .bounds()
+}
+
+/// How far around a character ground is held: as far as anything awake stands, and as far again
+/// as a walk asked for there is headed or, where that is less, two chunks, so what a tick asks
+/// of the ground is worked out before it asks.
+fn held_reach(content: &Content) -> Meters {
+    let headed = WalkLimits::of(content).destination_radius;
+    Meters(sleep::awake_reach(content).0 + headed.0.max(CHUNK_SIDE.0 * 2.0))
 }

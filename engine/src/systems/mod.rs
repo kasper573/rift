@@ -209,6 +209,7 @@ pub fn area_state(world: &mut World, content: &Content) {
     world.init_resource::<crate::core::chunk::ChunkIndex>();
     world.init_resource::<npc::Packs>();
     world.init_resource::<spawner::SpawnerEntries>();
+    world.init_resource::<area::object::PlacedObjects>();
     world.init_resource::<habitat::Inhabitants>();
     world.init_resource::<area::weather::ServerSky>();
     world.init_resource::<area::sky::Sky>();

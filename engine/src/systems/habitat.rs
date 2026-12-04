@@ -1,7 +1,7 @@
 //! Wildlife that lives across the land wherever its terrains are painted, however far the land
-//! reaches: each tile of ground a character comes near is lived on by as many as the habitat's
-//! density gives the share of the tile its terrains cover, and they leave once no character is
-//! near and none of them is in a fight, so a land costs only what its characters are near.
+//! reaches: each chunk of ground the world comes to hold is lived on by as many as the habitat's
+//! density gives the share of the chunk its terrains cover, and they go with the ground they
+//! stand on once the world lets it go, so a land costs only what its characters are near.
 
 use std::collections::BTreeSet;
 
@@ -12,18 +12,16 @@ use bevy_platform::collections::HashMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::core::chunk::{CHUNK_SIDE, Chunk};
 use crate::core::content::{Content, RowCheck, SchemaMark, serial};
-use crate::core::ground::TileAt;
 use crate::core::math::{Pos, Rect, Rng, Size};
 use crate::core::time;
 use crate::core::units::{Meters, PerSquareKm, Seconds};
 use crate::systems::area::{self, Area, AreaModule, TerrainId, Wild};
-use crate::systems::movement::Position;
 use crate::systems::npc::{self, Npc, Roams};
-use crate::systems::player::PlayedBy;
 use crate::systems::resource;
-use crate::systems::spawner::{self, Spawns};
-use crate::systems::{WorldArea, combat};
+use crate::systems::spawner::{self, Spawns, Watching};
+use crate::systems::{WorldArea, region, stat};
 
 /// Wildlife that lives on its terrains within its bounds, or the whole area without them: on a
 /// square kilometre painted wholly with them live `per_square_km` of it, each drawn from its
@@ -151,153 +149,76 @@ impl Habitat {
     }
 }
 
-/// Who lives on each tile of ground the world holds, and on the tiles let go where some are
-/// still in a fight.
+/// Who lives on each chunk of ground the world holds, and on the chunks let go that some who
+/// live there have strayed from onto ground still held.
 #[derive(Resource, Default)]
 pub struct Inhabitants {
-    tiles: HashMap<TileAt, Lived>,
-    /// The tiles let go that some still live on.
-    leaving: BTreeSet<TileAt>,
-    /// The places that fell, of tiles still held, to be lived on again once their wait is over.
-    fallen: BTreeSet<(TileAt, u32)>,
+    chunks: HashMap<Chunk, Lived>,
+    /// The chunks let go that some still live on.
+    leaving: BTreeSet<Chunk>,
+    /// The empty places of chunks still held, each to be lived on once its wait is over.
+    empty: BTreeSet<(Chunk, u32)>,
+    /// Whether places may be due that no tick has had lived on yet: ground came to be held, or
+    /// the last tick had more of them than a tick sees to.
+    owing: bool,
 }
 
 impl Inhabitants {
-    /// How many live on the tile at `at`.
-    pub fn on(&self, at: TileAt) -> usize {
-        self.tiles.get(&at).map_or(0, |lived| {
+    /// How many live on the chunk at `at`.
+    pub fn on(&self, at: Chunk) -> usize {
+        self.chunks.get(&at).map_or(0, |lived| {
             lived
                 .places
                 .iter()
-                .filter(|place| matches!(place.state, Dwelling::Lives(_)))
+                .filter(|place| matches!(place.state, Dwelling::Lives))
                 .count()
         })
     }
 }
 
-/// On whatever lives on a tile of a habitat; removing it leaves its place empty.
+/// On whatever lives on a chunk of a habitat; removing it leaves its place empty.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 #[component(immutable, on_remove = vacate)]
 pub struct Inhabits {
-    pub tile: TileAt,
+    pub chunk: Chunk,
     pub place: u32,
 }
 
-/// Has the habitats of the world's area live on every tile of `held` they don't live on yet, and
-/// begins letting go of every other tile they live on.
-pub fn follow_ground(world: &mut World, held: &BTreeSet<TileAt>) {
-    let content = world.resource::<Content>().clone();
-    let area_id = world.resource::<WorldArea>().0;
-    if area::load(&content, area_id).habitats().next().is_none() {
-        return;
-    }
-    let inhabitants = world.resource::<Inhabitants>();
-    let let_go: Vec<TileAt> = inhabitants
-        .tiles
-        .keys()
-        .filter(|tile| !held.contains(tile) && !inhabitants.leaving.contains(tile))
-        .copied()
-        .collect();
-    let arrived: Vec<TileAt> = held
-        .iter()
-        .filter(|tile| !inhabitants.tiles.contains_key(*tile) || inhabitants.leaving.contains(tile))
-        .copied()
-        .collect();
-    let mut inhabitants = world.resource_mut::<Inhabitants>();
-    for tile in let_go {
-        inhabitants.leaving.insert(tile);
-        inhabitants.fallen.retain(|(fallen, _)| *fallen != tile);
-    }
-    for tile in arrived {
-        if world.resource_mut::<Inhabitants>().leaving.remove(&tile) {
-            come_back(world, &content, tile);
-        } else {
-            settle(world, &content, tile);
-        }
-    }
-    leave(world);
-}
-
-/// Lets go of what lives on tiles let go, but for those in a fight, and has every place that fell
-/// on a tile still held lived on again once its wait is over.
-pub fn tend(world: &mut World, characters: &mut QueryState<&'static Position, With<PlayedBy>>) {
-    let inhabitants = world.resource::<Inhabitants>();
-    if !inhabitants.leaving.is_empty() {
-        leave(world);
-    }
-    if world.resource::<Inhabitants>().fallen.is_empty() {
-        return;
-    }
+/// Has the habitats of the world's area live on `chunk`, which the world has come to hold: as
+/// many of each as its density draws for the ground of the chunk its terrains cover, or, where
+/// some who strayed from it live on, in every place left empty.
+pub fn hold(world: &mut World, chunk: Chunk) {
     let content = world.resource::<Content>().clone();
     let area_id = world.resource::<WorldArea>().0;
     let area = area::load(&content, area_id);
     let placed = area::placed(&content, area_id);
-    let now = time::uptime(world);
-    let inhabitants = world.resource::<Inhabitants>();
-    let due: Vec<(TileAt, u32)> = inhabitants
-        .fallen
-        .iter()
-        .filter(|(tile, place)| {
-            let place = &inhabitants.tiles[tile].places[*place as usize];
-            let AreaModule::Habitat(habitat) = &placed[place.habitat as usize].module else {
-                return false;
-            };
-            match (place.state, habitat.respawn) {
-                (Dwelling::Fell { since }, Some(respawn)) => now - since >= respawn,
-                _ => false,
-            }
-        })
-        .copied()
-        .collect();
-    if due.is_empty() {
+    let mut inhabitants = world.resource_mut::<Inhabitants>();
+    if inhabitants.leaving.remove(&chunk) {
+        let empty: Vec<u32> = inhabitants.chunks[&chunk]
+            .places
+            .iter()
+            .enumerate()
+            .filter(|(_, place)| !matches!(place.state, Dwelling::Lives))
+            .map(|(place, _)| place as u32)
+            .collect();
+        for place in empty {
+            inhabitants.vacate(chunk, place);
+        }
         return;
     }
-    let watching: Vec<Pos<Meters>> = characters.iter(world).map(|at| at.pos).collect();
-    for (tile, place) in due {
-        world
-            .resource_mut::<Inhabitants>()
-            .fallen
-            .remove(&(tile, place));
-        live(world, &content, area, tile, place, &watching);
+    if inhabitants.chunks.contains_key(&chunk) {
+        return;
     }
-}
-
-struct Lived {
-    pack: npc::Pack,
-    places: Vec<Place>,
-}
-
-struct Place {
-    /// The habitat it is a place of, as its module's index among the area's.
-    habitat: u32,
-    /// The ground of the tile the habitat holds, which what lives there roams.
-    ground: Rect<Meters>,
-    state: Dwelling,
-}
-
-#[derive(Clone, Copy)]
-enum Dwelling {
-    Lives(Entity),
-    Fell { since: Seconds },
-}
-
-/// How finely a tile's paint is looked at for the share of it a habitat's terrains cover.
-const PAINT_LOOKS: u32 = 16;
-
-/// Draws how many of each habitat of the area live on the tile at `tile`, and has each of them
-/// live there.
-fn settle(world: &mut World, content: &Content, tile: TileAt) {
-    let area_id = world.resource::<WorldArea>().0;
-    let area = area::load(content, area_id);
-    let placed = area::placed(content, area_id);
-    let tile_ground = tile.rect(area.ground_size());
+    let Some(chunk_ground) = chunk.rect().intersection(&area.ground_size().bounds()) else {
+        return;
+    };
     let mut places = Vec::new();
     for index in area.habitats() {
         let AreaModule::Habitat(habitat) = &placed[index as usize].module else {
             continue;
         };
-        let Some(ground) = habitat.within.map_or(Some(tile_ground), |within| {
-            within.intersection(&tile_ground)
+        let Some(ground) = habitat.within.map_or(Some(chunk_ground), |within| {
+            within.intersection(&chunk_ground)
         }) else {
             continue;
         };
@@ -310,53 +231,216 @@ fn settle(world: &mut World, content: &Content, tile: TileAt) {
         places.extend((0..count).map(|_| Place {
             habitat: index,
             ground,
-            state: Dwelling::Fell {
-                since: Seconds(0.0),
-            },
+            state: Dwelling::Vacant,
         }));
     }
-    // A tile nothing lives on is settled all the same, so it isn't looked at again each time
-    // the ground held changes.
+    if places.is_empty() {
+        return;
+    }
     let pack = npc::next_pack(world);
     let count = places.len() as u32;
-    world
-        .resource_mut::<Inhabitants>()
-        .tiles
-        .insert(tile, Lived { pack, places });
+    let mut inhabitants = world.resource_mut::<Inhabitants>();
+    inhabitants.chunks.insert(chunk, Lived { pack, places });
+    inhabitants
+        .empty
+        .extend((0..count).map(|place| (chunk, place)));
+    inhabitants.owing = true;
+}
+
+/// Has the habitats keep nothing for `chunk`, which the world has let go, but the places of
+/// those who strayed from it onto ground still held, until that ground goes too.
+pub fn let_go(world: &mut World, chunk: Chunk) {
+    let mut inhabitants = world.resource_mut::<Inhabitants>();
+    let Some(lived) = inhabitants.chunks.get(&chunk) else {
+        return;
+    };
+    let count = lived.places.len() as u32;
+    let lived_on = lived.lived_on();
     for place in 0..count {
-        live(world, content, area, tile, place, &[]);
+        inhabitants.empty.remove(&(chunk, place));
+    }
+    if lived_on {
+        inhabitants.leaving.insert(chunk);
+    } else {
+        inhabitants.chunks.remove(&chunk);
     }
 }
 
-/// Has every empty place of the tile at `tile`, which was being let go, lived on again: the ground
-/// is come to anew.
-fn come_back(world: &mut World, content: &Content, tile: TileAt) {
-    let area = area::load(content, world.resource::<WorldArea>().0);
-    let empty: Vec<u32> = world.resource::<Inhabitants>().tiles[&tile]
-        .places
-        .iter()
-        .enumerate()
-        .filter(|(_, place)| matches!(place.state, Dwelling::Fell { .. }))
-        .map(|(index, _)| index as u32)
-        .collect();
-    for place in empty {
-        live(world, content, area, tile, place, &[]);
+/// Takes `body`, which stands on ground the world has let go, out of the world. One that is
+/// alive did not fall: where the chunk it lives on is still held, its place is lived on again
+/// at once.
+pub fn release(world: &mut World, body: Entity) {
+    let Some(&Inhabits { chunk, place }) = world.get::<Inhabits>(body) else {
+        return;
+    };
+    let fell = stat::is_dead(world, body);
+    match world.get::<Npc>(body) {
+        Some(_) => npc::despawn(world, body),
+        None => {
+            world.despawn(body);
+        }
+    }
+    let mut inhabitants = world.resource_mut::<Inhabitants>();
+    if !fell && !inhabitants.leaving.contains(&chunk) {
+        inhabitants.vacate(chunk, place);
     }
 }
 
-/// Has one of its habitat live in the place `place` of the tile at `tile`, somewhere on its
-/// terrains; it stays empty where none of them is walkable.
+/// Whether places may be due that no tick has had lived on yet.
+pub fn owes(world: &World) -> bool {
+    world.resource::<Inhabitants>().owing
+}
+
+/// Whether a place of `chunk` waits to be lived on as soon as may be: what an arrival in sight
+/// of it waits for.
+pub fn owes_on(world: &World, chunk: Chunk) -> bool {
+    let inhabitants = world.resource::<Inhabitants>();
+    inhabitants
+        .empty
+        .range((chunk, 0)..=(chunk, u32::MAX))
+        .any(|(_, place)| {
+            matches!(
+                inhabitants.chunks[&chunk].places[*place as usize].state,
+                Dwelling::Vacant
+            )
+        })
+}
+
+/// Has every place that is due lived on, however many: what a world whose ground is held at
+/// once asks for.
+pub fn fill_owed(world: &mut World) {
+    let mut characters: Watching = world.query_filtered();
+    settle_in(world, &mut characters, usize::MAX);
+}
+
+/// Has the empty places of the chunks held lived on once their wait is over, as many as the
+/// tick's share of that work allows: at once on ground the world came to hold, after the
+/// habitat's respawn where one fell.
+pub fn tend(world: &mut World, characters: &mut Watching) {
+    let most = region::work_a_tick(world, SETTLED_A_TICK);
+    settle_in(world, characters, most);
+}
+
+/// The most places a tick has lived on where few characters stand, so ground coming to be held
+/// never makes a tick long.
+const SETTLED_A_TICK: usize = 8;
+
+fn settle_in(world: &mut World, characters: &mut Watching, most: usize) {
+    let inhabitants = world.resource::<Inhabitants>();
+    if inhabitants.empty.is_empty() {
+        if inhabitants.owing {
+            world.resource_mut::<Inhabitants>().owing = false;
+        }
+        return;
+    }
+    let content = world.resource::<Content>().clone();
+    let area_id = world.resource::<WorldArea>().0;
+    let area = area::load(&content, area_id);
+    let placed = area::placed(&content, area_id);
+    let now = time::uptime(world);
+    let mut due: Vec<(Chunk, u32)> = Vec::new();
+    let mut owing = false;
+    for &(chunk, place) in &inhabitants.empty {
+        let lived = &inhabitants.chunks[&chunk].places[place as usize];
+        let AreaModule::Habitat(habitat) = &placed[lived.habitat as usize].module else {
+            continue;
+        };
+        let is_due = match (lived.state, habitat.respawn) {
+            (Dwelling::Vacant, _) => true,
+            (Dwelling::Fell { since }, Some(respawn)) => now - since >= respawn,
+            _ => false,
+        };
+        if !is_due {
+            continue;
+        }
+        if due.len() == most {
+            owing = true;
+            break;
+        }
+        due.push((chunk, place));
+    }
+    if inhabitants.owing != owing {
+        world.resource_mut::<Inhabitants>().owing = owing;
+    }
+    if due.is_empty() {
+        return;
+    }
+    let watching: Vec<Pos<Meters>> = characters.iter(world).map(|at| at.pos).collect();
+    for (chunk, place) in due {
+        world
+            .resource_mut::<Inhabitants>()
+            .empty
+            .remove(&(chunk, place));
+        live(world, &content, area, chunk, place, &watching);
+    }
+}
+
+struct Lived {
+    pack: npc::Pack,
+    places: Vec<Place>,
+}
+
+impl Lived {
+    fn lived_on(&self) -> bool {
+        self.places
+            .iter()
+            .any(|place| matches!(place.state, Dwelling::Lives))
+    }
+}
+
+struct Place {
+    /// The habitat it is a place of, as its module's index among the area's.
+    habitat: u32,
+    /// The ground of the chunk the habitat holds, which what lives there is put down on.
+    ground: Rect<Meters>,
+    state: Dwelling,
+}
+
+#[derive(Clone, Copy)]
+enum Dwelling {
+    Lives,
+    /// Empty since who lived there fell.
+    Fell {
+        since: Seconds,
+    },
+    /// Empty, to be lived on as soon as may be: on ground the world came to hold, or left by
+    /// one that went with ground let go.
+    Vacant,
+}
+
+impl Inhabitants {
+    /// Leaves the place empty, to be lived on again at once, where its chunk is held.
+    fn vacate(&mut self, chunk: Chunk, place: u32) {
+        let Some(lived) = self
+            .chunks
+            .get_mut(&chunk)
+            .and_then(|lived| lived.places.get_mut(place as usize))
+        else {
+            return;
+        };
+        lived.state = Dwelling::Vacant;
+        self.empty.insert((chunk, place));
+        self.owing = true;
+    }
+}
+
+/// How finely a chunk's paint is looked at for the share of it a habitat's terrains cover.
+const PAINT_LOOKS: u32 = 2;
+
+/// Has one of its habitat live in the place `place` of `chunk`, somewhere on its terrains
+/// there; it stays empty where none of them is walkable. What lives there roams the chunks
+/// around its own.
 fn live(
     world: &mut World,
     content: &Content,
     area: &Area,
-    tile: TileAt,
+    chunk: Chunk,
     place: u32,
     watching: &[Pos<Meters>],
 ) {
     let area_id = world.resource::<WorldArea>().0;
     let placed = area::placed(content, area_id);
-    let Some(lived) = world.resource::<Inhabitants>().tiles.get(&tile) else {
+    let Some(lived) = world.resource::<Inhabitants>().chunks.get(&chunk) else {
         return;
     };
     let pack = lived.pack;
@@ -374,60 +458,30 @@ fn live(
     let suits = |at: Pos<Meters>| lives_on(area, habitat, at);
     let wild = matches!(what, Spawns::Npc { .. });
     let walk = area.walk_for(wild, false);
-    let Some(at) = spawner::free_point(world, &walk, area_id, Some(ground), watching, &suits)
+    let Some(at) =
+        spawner::free_point(world, area_id, ground, watching, &suits, &|_, rng, fits| {
+            walk.random_point_within(rng, ground, fits)
+        })
     else {
         return;
     };
     let lives = match what {
         Spawns::Npc { npc } => {
+            let around = chunk.rect().inflate(CHUNK_SIDE.0, CHUNK_SIDE.0);
+            let roams = habitat
+                .within
+                .and_then(|within| within.intersection(&around))
+                .unwrap_or(around);
             let entity = npc::spawn(world, npc, at, area_id, Some(pack));
-            world.entity_mut(entity).insert((Wild, Roams(ground)));
+            world.entity_mut(entity).insert((Wild, Roams(roams)));
             entity
         }
         Spawns::Resource { resource } => resource::spawn(world, resource, at, area_id),
     };
-    world.entity_mut(lives).insert(Inhabits { tile, place });
-    if let Some(lived) = world.resource_mut::<Inhabitants>().tiles.get_mut(&tile) {
-        lived.places[place as usize].state = Dwelling::Lives(lives);
-    }
-}
-
-/// Lets go of what lives on the tiles let go, but for those in a fight, and of every tile nothing
-/// lives on any more.
-fn leave(world: &mut World) {
-    let leaving: Vec<TileAt> = world
-        .resource::<Inhabitants>()
-        .leaving
-        .iter()
-        .copied()
-        .collect();
-    for tile in leaving {
-        let living: Vec<Entity> = world.resource::<Inhabitants>().tiles[&tile]
-            .places
-            .iter()
-            .filter_map(|place| match place.state {
-                Dwelling::Lives(entity) => Some(entity),
-                Dwelling::Fell { .. } => None,
-            })
-            .collect();
-        let mut stays = false;
-        for entity in living {
-            if combat::in_combat(world, entity) {
-                stays = true;
-                continue;
-            }
-            match world.get::<Npc>(entity) {
-                Some(_) => npc::despawn(world, entity),
-                None => {
-                    world.despawn(entity);
-                }
-            }
-        }
-        if !stays {
-            let mut inhabitants = world.resource_mut::<Inhabitants>();
-            inhabitants.leaving.remove(&tile);
-            inhabitants.tiles.remove(&tile);
-        }
+    world.entity_mut(lives).insert(Inhabits { chunk, place });
+    spawner::file(world, lives);
+    if let Some(lived) = world.resource_mut::<Inhabitants>().chunks.get_mut(&chunk) {
+        lived.places[place as usize].state = Dwelling::Lives;
     }
 }
 
@@ -457,22 +511,25 @@ fn lives_on(area: &Area, habitat: &Habitat, at: Pos<Meters>) -> bool {
 }
 
 fn vacate(mut world: DeferredWorld, context: HookContext) {
-    let Inhabits { tile, place } = *world
+    let Inhabits { chunk, place } = *world
         .get::<Inhabits>(context.entity)
         .expect("the component being removed");
     let since = time::uptime(&world);
     let Some(mut inhabitants) = world.get_resource_mut::<Inhabitants>() else {
         return;
     };
-    let held = !inhabitants.leaving.contains(&tile);
-    let Some(lived) = inhabitants.tiles.get_mut(&tile) else {
+    let Some(lived) = inhabitants.chunks.get_mut(&chunk) else {
         return;
     };
     let Some(state) = lived.places.get_mut(place as usize) else {
         return;
     };
     state.state = Dwelling::Fell { since };
-    if held {
-        inhabitants.fallen.insert((tile, place));
+    let lived_on = lived.lived_on();
+    if !inhabitants.leaving.contains(&chunk) {
+        inhabitants.empty.insert((chunk, place));
+    } else if !lived_on {
+        inhabitants.leaving.remove(&chunk);
+        inhabitants.chunks.remove(&chunk);
     }
 }

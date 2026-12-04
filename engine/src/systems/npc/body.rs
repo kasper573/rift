@@ -290,11 +290,12 @@ fn drive_of(world: &World, npc: Entity, talking: &[Entity]) -> Option<Drive> {
     })
 }
 
-/// The ground a wander may lead an npc over: within `bounds`, no farther than the leash from
-/// where it is leashed to, and what a walk leads it to, as far as that was worked out: no
-/// farther than a walk may be headed from where it stands.
+/// The ground a wander may lead an npc over: the part of where it roams that lies `near`, no
+/// farther than a walk may be headed from where it stands, no farther than the leash from where
+/// it is leashed to, and what a walk leads it to there. However wide it roams, a wander asks
+/// only of the ground around it.
 struct Roam {
-    bounds: Rect<Meters>,
+    near: Rect<Meters>,
     leashed: Option<(Pos<Meters>, Meters)>,
     from: Pos<Meters>,
     headed: Meters,
@@ -327,7 +328,7 @@ fn wander_ground(world: &World, npc: Entity, leash: Option<Meters>) -> Option<Ro
         .intersection(&around(at, headed))
         .unwrap_or(Rect::new(at, Size::zero()));
     walk.walkable(at).then(|| Roam {
-        bounds,
+        near,
         leashed,
         from: at,
         headed,
@@ -335,15 +336,15 @@ fn wander_ground(world: &World, npc: Entity, leash: Option<Meters>) -> Option<Ro
     })
 }
 
-/// Sends the npc wandering to a free spot of `roam`. A spot farther than a walk may be headed
-/// is one it sets out for no walk to.
+/// Sends the npc wandering to a free spot of `roam`.
 fn wander_to(world: &mut World, npc: Entity, roam: Roam) {
     let goal = world.resource_scope(|world, mut rng: Mut<Rng>| {
         let walk = movement::walk_of(world.resource::<Content>(), world, npc)?;
-        walk.random_point_within(&mut rng, roam.bounds, |spot| {
+        walk.random_point_within(&mut rng, roam.near, |spot| {
             roam.leashed
                 .is_none_or(|(center, leash)| center.distance(spot) <= leash)
-                && (roam.from.distance(spot) > roam.headed || roam.reached.holds(&walk, spot))
+                && roam.from.distance(spot) <= roam.headed
+                && roam.reached.holds(&walk, spot)
                 && movement::crowding(world, npc, spot) == 0
         })
     });

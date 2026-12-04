@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use bevy_app::App;
 use bevy_ecs::prelude::*;
@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::content::SchemaMark;
 use crate::core::content::{Content, ContentProblem, Loading};
-use crate::core::ground::TileAt;
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::par;
 use crate::core::script::condition::CompiledCondition;
@@ -251,31 +250,42 @@ pub struct ObjectContact {
     standing: Vec<Entity>,
 }
 
-/// Spawns the objects placed on the tile at `tile`.
-pub fn spawn_in(world: &mut World, tile: TileAt) {
+/// The objects of the area's scene standing in the world, by their place among its modules.
+#[derive(Resource, Default)]
+pub struct PlacedObjects(HashMap<u32, Entity>);
+
+/// Stands the object the area's scene places at `index` among its modules.
+pub fn spawn_placed(world: &mut World, index: u32) {
     let zone = world.resource::<WorldArea>().0;
     let content = world.resource::<Content>().clone();
-    let placed = area::placed(&content, zone);
-    for index in area::load(&content, zone).modules_in(tile) {
-        let AreaModule::Object(object) = &placed[*index as usize].module else {
-            continue;
-        };
-        let standing = AreaObject {
-            index: Some(*index),
-            name: object.name.clone(),
-            title: object.title.clone(),
-            nameplate: object.nameplate,
-            shape: object.shape,
-            look: object.look.map(|look| look.path(&content).to_owned()),
-            yaw: object.yaw,
-            warp: None,
-        };
-        let stood = stand(world, standing, OwnerRow::of_object(zone, *index));
-        if let Some(shown) = &object.shown {
-            world
-                .entity_mut(stood)
-                .insert(Presence::When(CompiledCondition::new(&content, shown)));
-        }
+    let AreaModule::Object(object) = &area::placed(&content, zone)[index as usize].module else {
+        return;
+    };
+    let standing = AreaObject {
+        index: Some(index),
+        name: object.name.clone(),
+        title: object.title.clone(),
+        nameplate: object.nameplate,
+        shape: object.shape,
+        look: object.look.map(|look| look.path(&content).to_owned()),
+        yaw: object.yaw,
+        warp: None,
+    };
+    let stood = stand(world, standing, OwnerRow::of_object(zone, index));
+    if let Some(shown) = &object.shown {
+        world
+            .entity_mut(stood)
+            .insert(Presence::When(CompiledCondition::new(&content, shown)));
+    }
+    world.resource_mut::<PlacedObjects>().0.insert(index, stood);
+}
+
+/// Takes the object the area's scene places at `index` among its modules out of the world,
+/// where it stands still.
+pub fn remove_placed(world: &mut World, index: u32) {
+    let stood = world.resource_mut::<PlacedObjects>().0.remove(&index);
+    if let Some(object) = stood.filter(|object| world.get_entity(*object).is_ok()) {
+        remove(world, object);
     }
 }
 

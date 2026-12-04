@@ -14,8 +14,11 @@ use engine::core::render::RenderOrigin;
 use engine::core::render::camera::ground_hit;
 use engine::core::units::Meters;
 use engine::systems::area;
+use engine::systems::movement::Position;
+use engine::systems::region::{self, Region};
+use engine::systems::sleep;
 use serde_json::{Value, json};
-use testkit::{Game, HEIGHTS, Map, path};
+use testkit::{Game, HEIGHTS, Map, Sim, path};
 
 /// How far out in the larger area each scene is set: whole small areas from its corner, so the
 /// scene lies on the levels of both alike.
@@ -195,5 +198,60 @@ fn a_check_after_an_edit_walks_the_ground_near_the_edit_however_large_its_area()
          of {}",
         small.chunks,
         small_alone.chunks
+    );
+}
+
+/// What a server holds for a player is that player's share, the same wherever they stand and
+/// however much land lies around them: players spread over a continent cost their number of
+/// shares, never the land between them.
+#[test]
+fn players_each_alone_hold_their_number_of_shares_of_ground_however_large_the_area_and_far_apart_they_stand()
+ {
+    let cost = |side: u32, far: u32, players: u32| {
+        let corner = f64::from(far);
+        let size = GroundSize {
+            width: side,
+            height: side,
+        };
+        let content = Game::new()
+            .area_of_size("field", size, &Map::open(4, 4), json!([]))
+            .hero("field", corner + 1000.0, corner + 1000.0)
+            .load_to_play();
+        let mut sim = Sim::new(content.clone());
+        sim.serve("field").add((sleep::settle, region::settle));
+        for player in 0..players {
+            let hero = sim.join(player + 1);
+            let apart = 1000.0 * f64::from(player);
+            sim.world.entity_mut(hero).insert(Position::at(Pos::new(
+                corner + 1000.0 + apart,
+                corner + 1000.0,
+            )));
+        }
+        sim.tick();
+        // The ground is held beside the tick, which takes real time, not the world's.
+        assert!(
+            sim.run_until(30.0, |world| {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+                region::settled(world)
+            }),
+            "the ground around {players} players is held"
+        );
+        let field = content
+            .by_path::<area::AreaDef>(&path("area", "field"))
+            .expect("the area loads");
+        let walks = area::load(&content, field).walks_held();
+        (sim.world.resource::<Region>().held(), walks.chunks)
+    };
+    let (one, three) = (cost(SMALL, 0, 1), cost(SMALL, 0, 3));
+    assert!(one.0 > 0 && one.1 > 0, "a player holds ground: {one:?}");
+    assert_eq!(
+        three,
+        (one.0 * 3, one.1 * 3),
+        "three players apart hold three shares"
+    );
+    assert_eq!(
+        (cost(LARGE, FAR, 1), cost(LARGE, FAR, 3)),
+        (one, three),
+        "the same shares in an area a million times the size"
     );
 }

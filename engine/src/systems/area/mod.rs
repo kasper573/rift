@@ -71,7 +71,7 @@ use crate::core::audio::playback::SfxId;
 use crate::core::audio::soundscape::{
     SoundscapeChannel, SoundscapeLayer, SoundscapeShape, SoundscapeZone,
 };
-use crate::core::chunk::CHUNK_SIDE;
+use crate::core::chunk::{CHUNK_SIDE, Chunk};
 use crate::core::content::ErrorPlace;
 use crate::core::content::media::GltfInfos;
 use crate::core::content::{AssetKind, AudioRef};
@@ -1026,11 +1026,14 @@ pub struct Area {
     fields: walk::WalkFields,
     /// How long a walk the game lets one be, at the most.
     walk_cap: Meters,
-    modules_by_tile: HashMap<TileAt, Vec<u32>>,
-    /// The spawners of its scene that spawn wherever its ground is held, as indices among its
-    /// placed modules: what comes to life with the first ground held.
-    modules_everywhere: Vec<u32>,
-    placements_by_tile: HashMap<TileAt, Vec<u32>>,
+    /// The objects and residents of its scene by the chunk they are anchored in, as indices among
+    /// its placed modules.
+    modules_by_chunk: HashMap<Chunk, Vec<u32>>,
+    /// The spawners of its scene, each with the ground it spawns on, and where each is found
+    /// among them by that ground.
+    spawners: Vec<(u32, Rect<Meters>)>,
+    spawner_index: SpatialIndex,
+    placements_by_chunk: HashMap<Chunk, Vec<u32>>,
     /// The habitats of its scene, as indices among its placed modules.
     habitats: Vec<u32>,
     /// Its doorways, as its scripts say once the game has loaded.
@@ -1250,15 +1253,6 @@ impl Area {
         take_in(&self.warmth, &earlier.warmth, hashes);
     }
 
-    /// The tiles holding any ground within `reach` of `at`.
-    pub fn tiles_around(&self, at: Pos<Meters>, reach: Meters) -> impl Iterator<Item = TileAt> {
-        let around = Rect::new(
-            Pos::new(at.x - reach.0, at.y - reach.0),
-            Size::new(reach.0 * 2.0, reach.0 * 2.0),
-        );
-        self.ground_size().tiles_within(around)
-    }
-
     pub fn ground_size(&self) -> GroundSize {
         self.heights.size()
     }
@@ -1277,16 +1271,35 @@ impl Area {
             .map(|(source, _, placed)| (source, placed))
     }
 
-    /// The modules of the area's scene anchored in the tile at `at`, as indices among its placed
-    /// modules: what comes to life when the tile is first reached.
-    pub fn modules_in(&self, at: TileAt) -> &[u32] {
-        self.modules_by_tile.get(&at).map_or(&[], Vec::as_slice)
+    /// The objects and residents of the area's scene anchored in `chunk`, as indices among its
+    /// placed modules: what comes to life as the chunk comes to be held.
+    pub fn modules_in(&self, chunk: Chunk) -> &[u32] {
+        self.modules_by_chunk.get(&chunk).map_or(&[], Vec::as_slice)
     }
 
-    /// The spawners of the area's scene bound to no stretch of it, as indices among its placed
-    /// modules: what comes to life with the first ground held, and spawns wherever ground is.
-    pub fn modules_everywhere(&self) -> &[u32] {
-        &self.modules_everywhere
+    /// The spawners of the area's scene that spawn on ground of `chunk`, as indices among its
+    /// placed modules, in their order in the scene.
+    pub fn spawners_reaching(&self, chunk: Chunk) -> Vec<u32> {
+        let ground = chunk.rect();
+        let mut reaching: Vec<u32> = self
+            .spawner_index
+            .within(ground)
+            .map(|found| self.spawners[found])
+            .filter(|(_, spawns_on)| chunk.share_of(*spawns_on) > 0.0)
+            .map(|(index, _)| index)
+            .collect();
+        reaching.sort_unstable();
+        reaching
+    }
+
+    /// The ground `module` stands what it keeps on: a spawner's bounds, or all the area's ground
+    /// without them, and a resident's home.
+    pub fn spawns_on(&self, module: &AreaModule) -> Rect<Meters> {
+        match module {
+            AreaModule::Spawner(spawner) => spawner.within.unwrap_or(self.size.bounds()),
+            AreaModule::Resident(resident) => Rect::new(resident.at, Size::zero()),
+            _ => Rect::new(self.size.bounds().origin, Size::zero()),
+        }
     }
 
     /// The habitats of the area's scene, as indices among its placed modules.
@@ -1294,9 +1307,11 @@ impl Area {
         self.habitats.iter().copied()
     }
 
-    /// The blueprint placements anchored in the tile at `at`, as indices among the area's.
-    pub fn placements_in(&self, at: TileAt) -> &[u32] {
-        self.placements_by_tile.get(&at).map_or(&[], Vec::as_slice)
+    /// The blueprint placements anchored in `chunk`, as indices among the area's.
+    pub fn placements_in(&self, chunk: Chunk) -> &[u32] {
+        self.placements_by_chunk
+            .get(&chunk)
+            .map_or(&[], Vec::as_slice)
     }
 
     /// What a foot put down at `at` sounds like: the water's surface where water stands over
@@ -1867,30 +1882,29 @@ fn build_area(
     modules: &[Flattened],
     placements: &[PlacedBlueprint],
 ) -> Area {
-    let mut modules_by_tile: HashMap<TileAt, Vec<u32>> = HashMap::new();
-    let mut modules_everywhere: Vec<u32> = Vec::new();
+    let mut modules_by_chunk: HashMap<Chunk, Vec<u32>> = HashMap::new();
+    let mut spawners: Vec<(u32, Rect<Meters>)> = Vec::new();
     for (index, placed) in modules.iter().enumerate() {
         let anchor = match &placed.module {
             AreaModule::Object(object) => object.shape.center(),
             AreaModule::Resident(resident) => resident.at,
-            AreaModule::Spawner(spawner) => match spawner.within {
-                Some(within) => within.center(),
-                None => {
-                    modules_everywhere.push(index as u32);
-                    continue;
-                }
-            },
+            AreaModule::Spawner(spawner) => {
+                spawners.push((index as u32, spawner.within.unwrap_or(ground.size.bounds())));
+                continue;
+            }
             _ => continue,
         };
-        modules_by_tile
-            .entry(ground.size.tile_at(anchor))
+        modules_by_chunk
+            .entry(Chunk::at(anchor))
             .or_default()
             .push(index as u32);
     }
-    let mut placements_by_tile: HashMap<TileAt, Vec<u32>> = HashMap::new();
+    let mut spawner_index = SpatialIndex::new(TILE_SIDE);
+    spawner_index.refile(spawners.iter().map(|(_, spawns_on)| *spawns_on));
+    let mut placements_by_chunk: HashMap<Chunk, Vec<u32>> = HashMap::new();
     for (index, placement) in placements.iter().enumerate() {
-        placements_by_tile
-            .entry(ground.size.tile_at(placement.at))
+        placements_by_chunk
+            .entry(Chunk::at(placement.at))
             .or_default()
             .push(index as u32);
     }
@@ -2062,9 +2076,10 @@ fn build_area(
         walk_cap: content
             .try_built::<GameSettings>()
             .map_or(TILE_SIDE, |settings| settings.walk_distance_cap),
-        modules_by_tile,
-        modules_everywhere,
-        placements_by_tile,
+        modules_by_chunk,
+        spawners,
+        spawner_index,
+        placements_by_chunk,
         habitats: modules
             .iter()
             .enumerate()

@@ -9,7 +9,6 @@ use super::query;
 use super::scene::scene_file;
 use super::{AreaDef, AreaId, AreaModule, AreaObject};
 use crate::core::content::{Content, ContentProblem, Loading, SchemaMark};
-use crate::core::ground::TileAt;
 use crate::core::math::Pos;
 use crate::core::script::{
     Bind, EventDef, EventKind, Instances, Owner, OwnerRow, PlaceDef, ReachDef, RunnerKind,
@@ -171,24 +170,29 @@ pub fn spawn_area(world: &mut World) {
     });
 }
 
-/// Starts the scripts of the blueprints placed on the tile at `tile`: each placement owns its
-/// scripts, and they start as the ground they stand on is first reached.
-pub fn spawn_placed(world: &mut World, tile: TileAt) {
+/// Starts the scripts of the blueprint placed at `placement` among the area's: each placement
+/// owns its scripts, and they start as the ground it stands on comes to be held.
+pub fn spawn_placed(world: &mut World, placement: u32) {
     let scripts = world.resource::<Scripts>().clone();
-    let content = world.resource::<Content>().clone();
     let area = world.resource::<WorldArea>().0;
-    let mut instances = world.resource_mut::<Instances>();
-    for ordinal in super::load(&content, area).placements_in(tile) {
-        let procedures = scripts.of(OwnerRow::of_placement(area, *ordinal));
-        if procedures.is_empty() {
-            continue;
-        }
-        let owner = Owner::Row(BLUEPRINT_RUNNER, *ordinal);
-        instances.spawn_owner(owner, procedures.to_vec());
-        instances.raise(owner, EventKind::of::<Started>(), None, Vec::new(), |_| {
-            true
-        });
+    let procedures = scripts.of(OwnerRow::of_placement(area, placement));
+    if procedures.is_empty() {
+        return;
     }
+    let owner = Owner::Row(BLUEPRINT_RUNNER, placement);
+    let mut instances = world.resource_mut::<Instances>();
+    instances.spawn_owner(owner, procedures.to_vec());
+    instances.raise(owner, EventKind::of::<Started>(), None, Vec::new(), |_| {
+        true
+    });
+}
+
+/// Ends the scripts of the blueprint placed at `placement` among the area's, as the ground it
+/// stands on is let go.
+pub fn remove_placed(world: &mut World, placement: u32) {
+    world
+        .resource_mut::<Instances>()
+        .remove_owner(Owner::Row(BLUEPRINT_RUNNER, placement));
 }
 
 /// Checks that every place a script may send someone to is somewhere they can stand.

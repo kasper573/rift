@@ -2,16 +2,17 @@ use bevy_ecs::prelude::*;
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::Meters;
 use engine::systems::area::warp::warp;
-use engine::systems::area::{self, Area, AreaDef, Place};
+use engine::systems::area::{self, AreaDef, AreaObject, Place};
 use engine::systems::movement::{Position, position};
 use engine::systems::npc::Npc;
 use engine::systems::player::{self, AreaDrawn, commands_locked};
-use engine::systems::{region, sleep};
+use engine::systems::region::{self, Region};
+use engine::systems::{sleep, spawner};
 use serde_json::json;
 use testkit::{Game, Map, Sim, path};
 
 #[test]
-fn an_areas_ground_and_what_stands_on_it_come_to_life_as_a_player_comes_near_and_the_ground_is_let_go_as_they_leave()
+fn an_areas_ground_and_what_stands_on_it_come_to_life_as_a_player_comes_near_and_go_again_as_they_leave()
  {
     let content = Game::new()
         .npc("crow", 5.0, json!([]))
@@ -27,8 +28,8 @@ fn an_areas_ground_and_what_stands_on_it_come_to_life_as_a_player_comes_near_and
         .hero("field", 4.0, 6.0)
         .load_to_play();
     let mut sim = Sim::new(content.clone());
-    sim.serve("field").add((sleep::settle, region::settle));
-    let field = area::load(&content, sim.id::<AreaDef>("field"));
+    sim.serve("field")
+        .add((sleep::settle, region::settle, spawner::tend).chain());
     let crows = |world: &mut World| -> Vec<f64> {
         let mut crows: Vec<f64> = world
             .query_filtered::<&Position, With<Npc>>()
@@ -46,23 +47,27 @@ fn an_areas_ground_and_what_stands_on_it_come_to_life_as_a_player_comes_near_and
         [10.0],
         "only what stands near the player"
     );
-    assert!(held(&sim.world, field, Pos::new(20.0, 6.0)));
-    assert!(!held(&sim.world, field, Pos::new(540.0, 6.0)));
+    assert!(held(&sim.world, Pos::new(20.0, 6.0)));
+    assert!(!held(&sim.world, Pos::new(540.0, 6.0)));
+    let (entities, ground) = (
+        sim.world.entities().len(),
+        sim.world.resource::<Region>().held(),
+    );
 
     sim.world
         .entity_mut(hero)
         .insert(Position::at(Pos::new(540.0, 6.0)));
-    // The ground is held on a thread of its own, which takes real time, not the world's.
+    // The ground is held beside the tick, which takes real time, not the world's.
     assert!(
         sim.run_until(5.0, |world| {
             std::thread::sleep(std::time::Duration::from_millis(5));
-            crows(world).len() == 2
+            crows(world) == [550.0]
         }),
-        "the far ground reached: {:?}",
+        "the far ground comes to life and the ground left behind goes: {:?}",
         crows(&mut sim.world)
     );
-    assert_eq!(crows(&mut sim.world), [10.0, 550.0]);
-    assert!(held(&sim.world, field, Pos::new(540.0, 6.0)));
+    assert!(held(&sim.world, Pos::new(540.0, 6.0)));
+    assert!(!held(&sim.world, Pos::new(20.0, 6.0)));
 
     sim.world
         .entity_mut(hero)
@@ -70,16 +75,91 @@ fn an_areas_ground_and_what_stands_on_it_come_to_life_as_a_player_comes_near_and
     assert!(
         sim.run_until(5.0, |world| {
             std::thread::sleep(std::time::Duration::from_millis(5));
-            !held(world, field, Pos::new(540.0, 6.0))
+            crows(world) == [10.0]
         }),
-        "the ground left behind is let go"
+        "what stood on the ground come back to is back, once: {:?}",
+        crows(&mut sim.world)
     );
-    assert!(held(&sim.world, field, Pos::new(20.0, 6.0)));
+    assert!(!held(&sim.world, Pos::new(540.0, 6.0)));
     assert_eq!(
-        crows(&mut sim.world),
-        [10.0, 550.0],
-        "what came to life stays, once"
+        (
+            sim.world.entities().len(),
+            sim.world.resource::<Region>().held()
+        ),
+        (entities, ground),
+        "the round trip left nothing behind"
     );
+}
+
+/// A town's worth of things on one spot comes to life over several ticks, never all on the
+/// tick its ground is held, and whoever arrives there is put down only once all of it stands.
+#[test]
+fn ground_that_comes_to_be_held_comes_to_life_a_little_each_tick_and_an_arrival_waits_for_all_of_it()
+ {
+    const THINGS: usize = 60;
+    let far = Pos::new(540.0, 6.0);
+    let things: Vec<serde_json::Value> = (0..THINGS)
+        .map(|nth| {
+            json!({
+                "type": "object",
+                "shape": { "type": "point", "x": 530.0 + (nth % 20) as f64, "y": 3.0 + (nth / 20) as f64 },
+                "title": "Crate",
+            })
+        })
+        .collect();
+    let content = Game::new()
+        .area("field", &Map::open(600, 12), json!(things))
+        .hero("field", 4.0, 6.0)
+        .load_to_play();
+    let mut sim = Sim::new(content.clone());
+    sim.serve("field").accept::<AreaDrawn>().add((
+        sleep::settle,
+        region::settle,
+        area::warp::landings,
+        player::arrival_holds,
+    ));
+    let field_id = sim.id::<AreaDef>("field");
+    let hero = sim.join(1);
+    sim.tick();
+    let standing = |world: &mut World| world.query::<&AreaObject>().iter(world).count();
+    assert_eq!(
+        standing(&mut sim.world),
+        0,
+        "nothing stands where nobody is"
+    );
+
+    warp(
+        &mut sim.world,
+        hero,
+        Place {
+            area: field_id,
+            at: far,
+        },
+    )
+    .expect("a warp within the area");
+    let conn = sim.conn(1);
+    sim.send(conn, AreaDrawn);
+    let mut most_in_a_tick = 0;
+    let mut waited = true;
+    let began = std::time::Instant::now();
+    while standing(&mut sim.world) < THINGS {
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(60),
+            "all of it comes to life"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        let stood = standing(&mut sim.world);
+        sim.tick();
+        most_in_a_tick = most_in_a_tick.max(standing(&mut sim.world) - stood);
+        waited &= standing(&mut sim.world) == THINGS || commands_locked(&sim.world, hero);
+    }
+    assert!(
+        most_in_a_tick < THINGS / 2,
+        "{most_in_a_tick} of {THINGS} came to life on one tick"
+    );
+    assert!(waited, "put down before all of it stood");
+    sim.tick();
+    assert!(!commands_locked(&sim.world, hero), "never put down");
 }
 
 /// Worlds of one area share its ground. Each walks it as soon as it asks, whichever of them
@@ -123,11 +203,10 @@ fn a_warp_to_ground_not_held_yet_puts_the_player_down_once_the_region_holds_it_t
         player::arrival_holds,
     ));
     let field_id = sim.id::<AreaDef>("field");
-    let field = area::load(&content, field_id);
     let hero = sim.join(1);
     sim.tick();
     let far = Pos::new(540.0, 6.0);
-    assert!(!held(&sim.world, field, far), "the far ground held already");
+    assert!(!held(&sim.world, far), "the far ground held already");
 
     warp(
         &mut sim.world,
@@ -139,7 +218,7 @@ fn a_warp_to_ground_not_held_yet_puts_the_player_down_once_the_region_holds_it_t
     )
     .expect("a warp within the area");
     assert!(
-        !held(&sim.world, field, far),
+        !held(&sim.world, far),
         "the warp held the far ground in the tick it was asked in"
     );
     assert_eq!(
@@ -155,7 +234,7 @@ fn a_warp_to_ground_not_held_yet_puts_the_player_down_once_the_region_holds_it_t
         "let go before it was put down"
     );
 
-    // The ground is held on a thread of its own, which takes real time, not the world's.
+    // The ground is held beside the tick, which takes real time, not the world's.
     assert!(
         sim.run_until(5.0, |world| {
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -163,11 +242,11 @@ fn a_warp_to_ground_not_held_yet_puts_the_player_down_once_the_region_holds_it_t
         }),
         "never put down"
     );
-    assert!(held(&sim.world, field, far));
+    assert!(held(&sim.world, far));
     assert_eq!(position(&sim.world, hero), Some(far));
 }
 
-/// Whether `world` holds the ground of `area` at `at`.
-fn held(world: &World, area: &Area, at: Pos<Meters>) -> bool {
-    region::holds(world, area, Rect::new(at, Size::zero()))
+/// Whether `world` holds the ground at `at`.
+fn held(world: &World, at: Pos<Meters>) -> bool {
+    region::holds(world, Rect::new(at, Size::zero()))
 }

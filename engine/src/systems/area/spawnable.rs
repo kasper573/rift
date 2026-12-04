@@ -30,9 +30,9 @@ pub type SpawnableId = ContentId<SpawnableDef>;
 
 /// A thing a script spawns into the world while the game plays: a campfire, a trap, a banner.
 /// Where it is spawned it stands as an object of the area does, under its title, looking like its
-/// prop and running its scripts, for everyone there, until a script despawns it or its time is
-/// up. It keeps no ground, so whoever walks there walks through it, and it is not saved: a server
-/// that restarts starts without it.
+/// prop and running its scripts, for everyone there, until a script despawns it, its time is up
+/// or nobody is anywhere near it any more. It keeps no ground, so whoever walks there walks
+/// through it, and it is not saved: a server that restarts starts without it.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct SpawnableDef {
     pub title: String,
