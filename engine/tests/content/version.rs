@@ -32,6 +32,8 @@ fn only_a_changed_shape_moves_the_version() {
     assert_eq!(version_of::<Narrow>(), version_of::<SameShape>());
     assert_ne!(version_of::<Narrow>(), version_of::<Wide>());
     assert_ne!(version_of::<Narrow>(), version_of::<Retyped>());
+    assert_eq!(version_of::<Holding>(), version_of::<HoldingRenamed>());
+    assert_ne!(version_of::<Holding>(), version_of::<HoldingWide>());
     assert_eq!(version_of::<Narrow>().len(), 8);
 }
 
@@ -90,6 +92,47 @@ impl ContentFile for SameShape {
 
     fn fresh(near: &Nearby) -> Result<SameShape, String> {
         Ok(SameShape { name: near.name() })
+    }
+}
+
+/// A row whose field is a type of its own, which the shapes define once and refer to.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Holding {
+    held: Vec<Narrow>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct HoldingRenamed {
+    held: Vec<SameShape>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct HoldingWide {
+    held: Vec<Wide>,
+}
+
+impl ContentFile for Holding {
+    const TABLE: &'static str = "holding";
+
+    fn fresh(_: &Nearby) -> Result<Holding, String> {
+        Ok(Holding { held: Vec::new() })
+    }
+}
+impl ContentFile for HoldingRenamed {
+    const TABLE: &'static str = "holding";
+
+    fn fresh(_: &Nearby) -> Result<HoldingRenamed, String> {
+        Ok(HoldingRenamed { held: Vec::new() })
+    }
+}
+impl ContentFile for HoldingWide {
+    const TABLE: &'static str = "holding";
+
+    fn fresh(_: &Nearby) -> Result<HoldingWide, String> {
+        Ok(HoldingWide { held: Vec::new() })
     }
 }
 

@@ -716,7 +716,12 @@ impl ContentFolder for FilesystemFolder {
         read.filter_map(Result::ok)
             .filter_map(|entry| {
                 let name = entry.file_name().to_str()?.to_owned();
-                let dir = std::fs::metadata(entry.path()).ok()?.is_dir();
+                let kind = entry.file_type().ok()?;
+                let dir = if kind.is_symlink() {
+                    std::fs::metadata(entry.path()).ok()?.is_dir()
+                } else {
+                    kind.is_dir()
+                };
                 Some(FolderEntry { name, dir })
             })
             .collect()
@@ -859,7 +864,10 @@ pub fn load(
 ) -> Result<Content, LoadReport> {
     let version = registry.version();
     let (listing, errors) = super::files::list_files(folder.as_ref(), &registry.file_types());
-    let unvouched = Unvouched::of(folder.as_ref(), &listing);
+    let unvouched = match purpose {
+        LoadPurpose::Check => Unvouched::of(folder.as_ref(), &listing),
+        LoadPurpose::Play => Unvouched::all(&listing),
+    };
     let mut loading = Loading {
         folder: folder.clone(),
         listing: Arc::new(listing),
@@ -1386,9 +1394,10 @@ impl Loading {
         let mut files = content_files(&self.listing);
         files.extend(self.media.iter().cloned());
         let root = self.folder.clone();
+        let vouched = &self.unvouched.vouched;
         let hashed: Vec<(String, io::Result<(FileHash, bool)>)> = self.each(files, |file| {
-            let hashed = match root.checked(&file) {
-                Some(checked) => Ok((checked, true)),
+            let hashed = match vouched.get(&file) {
+                Some(checked) => Ok((checked.clone(), true)),
                 None => root.read(&file).map(|bytes| (FileHash::of(&bytes), false)),
             };
             (file, hashed)
@@ -1472,20 +1481,41 @@ impl FileHash {
 
 pub struct FileHashes(pub BTreeMap<String, FileHash>);
 
-/// The content files of a folder it doesn't vouch for ([`ContentFolder::checked`]).
-pub(super) struct Unvouched(Vec<String>);
+/// The content files of a folder it doesn't vouch for ([`ContentFolder::checked`]), and the hash
+/// of each it does.
+pub(super) struct Unvouched {
+    files: Vec<String>,
+    vouched: HashMap<String, FileHash>,
+}
 
 impl Unvouched {
     pub(super) fn of(folder: &dyn ContentFolder, listing: &Listing) -> Unvouched {
-        let mut files = content_files(listing);
-        files.retain(|file| folder.checked(file).is_none());
-        Unvouched(files)
+        let (vouched, files): (Vec<_>, Vec<_>) = content_files(listing)
+            .into_par_iter()
+            .map(|file| (folder.checked(&file), file))
+            .partition(|(checked, _)| checked.is_some());
+        Unvouched {
+            files: files.into_iter().map(|(_, file)| file).collect(),
+            vouched: vouched
+                .into_iter()
+                .filter_map(|(checked, file)| Some((file, checked?)))
+                .collect(),
+        }
+    }
+
+    /// Every content file of `listing`, as a load that holds none to the thorough checks takes
+    /// them, never asking the folder which it vouches for.
+    pub(super) fn all(listing: &Listing) -> Unvouched {
+        Unvouched {
+            files: content_files(listing),
+            vouched: HashMap::new(),
+        }
     }
 
     /// Whether any of them is a file of the row at `path` of `table`, or lies outside `table`.
     pub(super) fn reach(&self, listing: &Listing, table: &str, path: &str) -> bool {
         let rows = listing.content.get(table).map_or(&[][..], Vec::as_slice);
-        self.0.iter().any(|file| {
+        self.files.iter().any(|file| {
             let row = listing.bundle_holding(file).unwrap_or(file);
             row == path
                 || rows

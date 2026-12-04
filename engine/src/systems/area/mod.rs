@@ -1575,7 +1575,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
             )
         }
     };
-    let (area, _) = build_area(
+    let area = build_area(
         content,
         &ground,
         Bodies::of(content)?,
@@ -1707,14 +1707,13 @@ fn build_all(loading: &mut Loading) {
         let ground = def.ground();
         let mut check = RowCheck::default();
         check_bounds(&content, ground.size, modules, &mut check);
-        let (mut area, budget) =
-            build_area(&content, &ground, bodies, modules, placements(&content, id));
+        let mut area = build_area(&content, &ground, bodies, modules, placements(&content, id));
         if let Some(scripts) = content.try_built::<Scripts>() {
             area.doorways = warp::doorways(scripts, id, modules);
         }
-        check.extend(budget);
         check_placed(&content, id, modules, &mut check);
         if loading.rechecks(AreaDef::TABLE, id.path(&content)) {
+            check_budgets(&area, modules, &mut check);
             check_terrains(&content, id, def, loading);
             check_waters(&content, id, def, loading);
             check_footing(&content, id, &area, modules, &mut check);
@@ -1807,8 +1806,7 @@ fn build_area(
     bodies: Bodies,
     modules: &[Flattened],
     placements: &[PlacedBlueprint],
-) -> (Area, RowCheck) {
-    let mut check = RowCheck::default();
+) -> Area {
     let mut modules_by_tile: HashMap<TileAt, Vec<u32>> = HashMap::new();
     let mut modules_everywhere: Vec<u32> = Vec::new();
     for (index, placed) in modules.iter().enumerate() {
@@ -1876,50 +1874,14 @@ fn build_area(
     let mut prop_sources: Vec<AreaModule> = Vec::new();
     let mut prop_origins: Vec<String> = Vec::new();
     let mut lights: Vec<PointLightDef> = Vec::new();
-    let mut lit = BlockBudget::new(ground.size, MAX_LIGHTS);
-    let mut propped = BlockBudget::new(ground.size, MAX_PROPS);
-    let strewn: Vec<Vec<Pos<Meters>>> = modules
-        .par_iter()
-        .map(|placed| match &placed.module {
-            AreaModule::Scatter(scatter) => scatter
-                .expand(&scatter_clearing)
-                .map(|strewn| strewn.at)
-                .collect(),
-            _ => Vec::new(),
-        })
-        .collect();
-    for (placed, strewn) in modules.iter().zip(&strewn) {
-        let (over, rule, what, per_tile) = match &placed.module {
-            AreaModule::Prop(prop) => {
+    for placed in modules {
+        match &placed.module {
+            AreaModule::Prop(_) | AreaModule::Scatter(_) => {
                 prop_sources.push(placed.module.clone());
                 prop_origins.push(placed.origin.clone());
-                (propped.add(prop.at), "too many props", "props", MAX_PROPS)
             }
-            AreaModule::Scatter(_) => {
-                prop_sources.push(placed.module.clone());
-                prop_origins.push(placed.origin.clone());
-                let over = strewn.iter().filter_map(|&at| propped.add(at)).last();
-                (over, "too many props", "props", MAX_PROPS)
-            }
-            AreaModule::Light(light) => {
-                lights.push(light.clone());
-                (lit.add(light.at), "too many lights", "lights", MAX_LIGHTS)
-            }
-            _ => continue,
-        };
-        if let Some(over) = over {
-            let side = TILE_SIDE.0 * f64::from(BUDGET_BLOCK);
-            check.error(
-                module_pointer(placed, ""),
-                rule,
-                format!("{over} {what} on a {side} m square of ground"),
-                format!(
-                    "at most {per_tile} {what} a {} m tile of ground on average over each {side} \
-                     m square, {} in all",
-                    TILE_SIDE.0,
-                    BlockBudget::most(per_tile),
-                ),
-            );
+            AreaModule::Light(light) => lights.push(light.clone()),
+            _ => {}
         }
     }
     let placed_props: Vec<&PropPlacement> = prop_sources
@@ -1987,7 +1949,7 @@ fn build_area(
         scatter_clearing.clone(),
         ground.size.meters().bounds(),
     ));
-    let area = Area {
+    Area {
         doorways: Vec::new(),
         size: ground.size.meters(),
         max_slope: ground.max_slope,
@@ -2044,8 +2006,52 @@ fn build_area(
             .filter(|(_, placed)| matches!(placed.module, AreaModule::Habitat(_)))
             .map(|(index, _)| index as u32)
             .collect(),
-    };
-    (area, check)
+    }
+}
+
+/// Whether the props and lights `modules` stand in `area` keep within their budgets, every block
+/// of its ground held to its share: each scatter is strewn over all of its ground for it.
+fn check_budgets(area: &Area, modules: &[Flattened], check: &mut RowCheck) {
+    let size = area.ground_size();
+    let mut lit = BlockBudget::new(size, MAX_LIGHTS);
+    let mut propped = BlockBudget::new(size, MAX_PROPS);
+    let strewn: Vec<Vec<Pos<Meters>>> = modules
+        .par_iter()
+        .map(|placed| match &placed.module {
+            AreaModule::Scatter(scatter) => scatter
+                .expand(&area.scatter_clearing)
+                .map(|strewn| strewn.at)
+                .collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    for (placed, strewn) in modules.iter().zip(&strewn) {
+        let (over, rule, what, per_tile) = match &placed.module {
+            AreaModule::Prop(prop) => (propped.add(prop.at), "too many props", "props", MAX_PROPS),
+            AreaModule::Scatter(_) => {
+                let over = strewn.iter().filter_map(|&at| propped.add(at)).last();
+                (over, "too many props", "props", MAX_PROPS)
+            }
+            AreaModule::Light(light) => {
+                (lit.add(light.at), "too many lights", "lights", MAX_LIGHTS)
+            }
+            _ => continue,
+        };
+        if let Some(over) = over {
+            let side = TILE_SIDE.0 * f64::from(BUDGET_BLOCK);
+            check.error(
+                module_pointer(placed, ""),
+                rule,
+                format!("{over} {what} on a {side} m square of ground"),
+                format!(
+                    "at most {per_tile} {what} a {} m tile of ground on average over each {side} \
+                     m square, {} in all",
+                    TILE_SIDE.0,
+                    BlockBudget::most(per_tile),
+                ),
+            );
+        }
+    }
 }
 
 /// How many tiles a side the blocks of an area's ground are that its budgets of props and lights

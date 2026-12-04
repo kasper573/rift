@@ -518,7 +518,12 @@ pub fn compile_all(loading: &mut Loading) {
                 continue;
             }
         };
-        match def.check_source(&source) {
+        let checked = if loading.rechecks(VfxShaderDef::TABLE, id.path(&content)) {
+            def.check_source(&source)
+        } else {
+            Ok(def.compose(&source))
+        };
+        match checked {
             Ok(composed) => {
                 compiled.insert(id, composed);
             }
