@@ -5,6 +5,7 @@ use engine::core::budget::Budget;
 use engine::core::ground::{GROUND_BLOCKS, GROUND_TILES, GROUND_TILES_DRAWN};
 use engine::core::render::video::ViewDistance;
 use engine::core::units::Bytes;
+use engine::systems::movement::field::WALK_FIELDS;
 
 /// What the editor may hold while its video settings see as far as `view`.
 pub fn editor(view: ViewDistance) -> &'static Budget {
@@ -19,16 +20,19 @@ static NEAR: Budget = Budget(&[
     (&GROUND_TILES, Bytes::mebibytes(256)),
     (&GROUND_BLOCKS, Bytes::mebibytes(128)),
     (&GROUND_TILES_DRAWN, Bytes::mebibytes(256)),
+    (&WALK_FIELDS, Bytes::mebibytes(128)),
 ]);
 
 static MIDDLE: Budget = Budget(&[
     (&GROUND_TILES, Bytes::mebibytes(256)),
     (&GROUND_BLOCKS, Bytes::mebibytes(128)),
     (&GROUND_TILES_DRAWN, Bytes::mebibytes(320)),
+    (&WALK_FIELDS, Bytes::mebibytes(128)),
 ]);
 
 static FAR: Budget = Budget(&[
     (&GROUND_TILES, Bytes::mebibytes(256)),
     (&GROUND_BLOCKS, Bytes::mebibytes(128)),
     (&GROUND_TILES_DRAWN, Bytes::mebibytes(384)),
+    (&WALK_FIELDS, Bytes::mebibytes(128)),
 ]);

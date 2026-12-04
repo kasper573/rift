@@ -1,7 +1,8 @@
-//! On a client, the ground around the player's own character is held: what the client predicts
-//! walks on, and what it checks a click against.
+//! On a client, where bodies walk on the ground around the player's own character is kept worked
+//! out: what the client predicts walks on, and what it checks a click against.
 
 use std::collections::BTreeSet;
+use std::sync::{Arc, Weak};
 
 use bevy::tasks::futures::check_ready;
 use bevy::tasks::{IoTaskPool, Task};
@@ -12,13 +13,13 @@ use super::held_reach;
 use crate::core::content::Content;
 use crate::core::ground::TileAt;
 use crate::core::units::Meters;
-use crate::systems::area::GroundHold;
+use crate::systems::area::Area;
 use crate::systems::movement::Position;
 use crate::systems::player::session::my_character;
 use crate::systems::{area, sleep};
 
-/// A hold fetches and lays ground, so it runs on a task of its own, one at a time, and the frames
-/// go on meanwhile.
+/// A hold reads ground and works out where bodies walk on it, so it runs on a task of its own,
+/// one at a time, and the frames go on meanwhile.
 pub struct ClientRegionPlugin;
 
 impl Plugin for ClientRegionPlugin {
@@ -30,8 +31,9 @@ impl Plugin for ClientRegionPlugin {
 #[derive(Resource)]
 struct Holding {
     reach: Meters,
-    held: Option<GroundHold>,
-    task: Option<Task<GroundHold>>,
+    /// The tiles held, and the area they are of as it was loaded then.
+    held: Option<(Weak<Area>, BTreeSet<TileAt>)>,
+    task: Option<Task<(Weak<Area>, BTreeSet<TileAt>)>>,
 }
 
 fn follow(world: &mut World) {
@@ -66,14 +68,21 @@ fn follow(world: &mut World) {
         holding.held = Some(held);
     }
     let wanted: BTreeSet<TileAt> = area.tiles_around(at, holding.reach).collect();
-    let around = holding
-        .held
-        .as_ref()
-        .is_some_and(|held| held.holds_on(&area) && *held.tiles() == wanted);
-    if around {
+    let of_area =
+        |held: &(Weak<Area>, BTreeSet<TileAt>)| std::ptr::eq(held.0.as_ptr(), Arc::as_ptr(&area));
+    let held = holding.held.take().filter(of_area);
+    if held.as_ref().is_some_and(|(_, held)| *held == wanted) {
+        holding.held = held;
         return;
     }
-    let previous = holding.held.take();
-    holding.task =
-        Some(IoTaskPool::get().spawn(async move { area.hold_instead(previous, wanted) }));
+    let fresh: Vec<TileAt> = match &held {
+        Some((_, held)) => wanted.difference(held).copied().collect(),
+        None => wanted.iter().copied().collect(),
+    };
+    holding.task = Some(IoTaskPool::get().spawn(async move {
+        for tile in fresh {
+            area.warm_walks(tile.rect(area.ground_size()));
+        }
+        (Arc::downgrade(&area), wanted)
+    }));
 }

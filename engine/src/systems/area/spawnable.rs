@@ -79,7 +79,7 @@ pub fn spawn(world: &mut World, spawnable: SpawnableId, at: Pos<Meters>) -> Opti
     let content = world.resource::<Content>().clone();
     let def = spawnable.get(&content);
     let area = super::load(&content, world.resource::<WorldArea>().0);
-    let at = area.mesh().nearest(at)?;
+    let at = area.walk().nearest(at)?;
     let now = world.resource::<WallClock>().now;
     let standing = AreaObject {
         index: None,

@@ -6,7 +6,7 @@ use strum::IntoStaticStr;
 
 use crate::core::content::Content;
 use crate::core::content::SchemaMark;
-use crate::core::math::{Pos, Rng};
+use crate::core::math::{Pos, Rect, Rng, Size};
 use crate::core::par;
 use crate::core::script::{
     Answer, Arrow, Compiler, EffectDef, EffectStep, Eval, FlowCx, ScriptFault, Value, ValueType,
@@ -19,9 +19,9 @@ use crate::core::units::{MeterPos, Meters};
 use crate::systems::actor::{self, Actor};
 use crate::systems::aim;
 use crate::systems::area::Place;
-use crate::systems::area::{self, AreaTag, object};
+use crate::systems::area::{self, AreaTag, WalkReach, object};
 use crate::systems::dialogue::ConversationSession;
-use crate::systems::movement::{self, Approach, ApproachPlan, NavMesh};
+use crate::systems::movement::{self, Approach, ApproachPlan, WalkLimits};
 use crate::systems::npc::NPC_RUNNER;
 use crate::systems::npc::{Home, Npc, Roams};
 use crate::systems::{dialogue, reach, skill, stat};
@@ -201,8 +201,10 @@ impl Planner for DriveBodies {
                     let outcome = step(world, npc, current);
                     carry_on(world, npc, current, outcome);
                 }
-                Drive::Wander(_, ground) => {
-                    wander_to(world, npc, ground);
+                Drive::Wander(_, roam) => {
+                    if let Some(roam) = roam {
+                        wander_to(world, npc, roam);
+                    }
                     mark_started(world, npc);
                 }
                 Drive::Done(current, output) => done(world, npc, current, output),
@@ -233,9 +235,8 @@ enum Drive {
     Step(Running),
     /// Walks on toward where its current act leads, as planned from the world as the tick found it.
     Walk(Running, Option<ApproachPlan>),
-    /// Sets out on its current act, wandering over the ground it may wander: triangles to draw a
-    /// spot from.
-    Wander(Running, Vec<[Pos<Meters>; 3]>),
+    /// Sets out on its current act, wandering over the ground it may wander, if there is any.
+    Wander(Running, Option<Roam>),
     /// Its current act came to an end on its own.
     Done(Running, Outcome),
 }
@@ -289,33 +290,62 @@ fn drive_of(world: &World, npc: Entity, talking: &[Entity]) -> Option<Drive> {
     })
 }
 
+/// The ground a wander may lead an npc over: within `bounds`, no farther than the leash from
+/// where it is leashed to, and what a walk leads it to, as far as that was worked out: no
+/// farther than a walk may be headed from where it stands.
+struct Roam {
+    bounds: Rect<Meters>,
+    leashed: Option<(Pos<Meters>, Meters)>,
+    from: Pos<Meters>,
+    headed: Meters,
+    reached: WalkReach,
+}
+
 /// The ground a wander may lead over: within the leash of the npc's home, within the range it
 /// roams, or within the leash of where it stands when it has neither. The leash is the wander's
 /// own, else the npc's.
-fn wander_ground(world: &World, npc: Entity, leash: Option<Meters>) -> Vec<[Pos<Meters>; 3]> {
+fn wander_ground(world: &World, npc: Entity, leash: Option<Meters>) -> Option<Roam> {
     let content = world.resource::<Content>();
-    let (Some(at), Some(mesh), Some(body)) = (
-        movement::position(world, npc),
-        movement::mesh_of(content, world, npc),
-        world.get::<Npc>(npc),
-    ) else {
-        return Vec::new();
-    };
+    let (at, walk, body) = (
+        movement::position(world, npc)?,
+        movement::walk_of(content, world, npc)?,
+        world.get::<Npc>(npc)?,
+    );
     let leash = leash.unwrap_or(body.def.get(content).leash);
     let home = world.get::<Home>(npc).map(|home| home.0);
     let roams = world.get::<Roams>(npc).map(|roams| roams.0);
-    match (home, roams) {
-        (Some(home), _) => mesh.reachable_near(at, home, leash),
-        (None, Some(roams)) => mesh.reachable_within(at, roams),
-        (None, None) => mesh.reachable_near(at, at, leash),
-    }
+    let around = |center: Pos<Meters>, reach: Meters| {
+        Rect::new(center, Size::zero()).inflate(reach.0, reach.0)
+    };
+    let (bounds, leashed) = match (home, roams) {
+        (Some(home), _) => (around(home, leash), Some((home, leash))),
+        (None, Some(roams)) => (roams, None),
+        (None, None) => (around(at, leash), Some((at, leash))),
+    };
+    let headed = WalkLimits::of(content).destination_radius;
+    let near = bounds
+        .intersection(&around(at, headed))
+        .unwrap_or(Rect::new(at, Size::zero()));
+    walk.walkable(at).then(|| Roam {
+        bounds,
+        leashed,
+        from: at,
+        headed,
+        reached: walk.reach_around(at, near),
+    })
 }
 
-/// Sends the npc wandering to a free spot on `ground`.
-fn wander_to(world: &mut World, npc: Entity, ground: Vec<[Pos<Meters>; 3]>) {
+/// Sends the npc wandering to a free spot of `roam`. A spot farther than a walk may be headed
+/// is one it sets out for no walk to.
+fn wander_to(world: &mut World, npc: Entity, roam: Roam) {
     let goal = world.resource_scope(|world, mut rng: Mut<Rng>| {
-        let free = |spot| movement::crowding(world, npc, spot) == 0;
-        NavMesh::draw_on(&mut rng, ground, free)
+        let walk = movement::walk_of(world.resource::<Content>(), world, npc)?;
+        walk.random_point_within(&mut rng, roam.bounds, |spot| {
+            roam.leashed
+                .is_none_or(|(center, leash)| center.distance(spot) <= leash)
+                && (roam.from.distance(spot) > roam.headed || roam.reached.holds(&walk, spot))
+                && movement::crowding(world, npc, spot) == 0
+        })
     });
     if let Some(goal) = goal {
         movement::goto(world, npc, goal);

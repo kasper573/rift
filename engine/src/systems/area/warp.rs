@@ -345,7 +345,7 @@ fn put_down(world: &mut World, actor: Entity, landing: Landing) -> Option<Landin
     if let Some(instead) = landing.instead {
         let content = world.resource::<Content>().clone();
         let area = super::load(&content, world.resource::<WorldArea>().0);
-        if !area.mesh().walkable(landing.at) {
+        if !area.walk().walkable(landing.at) {
             let instead = Landing {
                 at: instead,
                 instead: None,

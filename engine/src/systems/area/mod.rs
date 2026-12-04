@@ -42,7 +42,7 @@ pub use script::{
 };
 pub use snap::SnapSurfaces;
 pub use terrain::{SurfaceDef, SurfaceId, TerrainDef, TerrainId, Walk};
-pub use walk::{GroundHold, HeldMesh, Survey, SurveyQuestion};
+pub use walk::{AreaWalk, WalkLayer, WalkQuestion, WalkReach, WalksHeld};
 pub use weather::{
     Climate, DayCycle, FallSound, Lightning, MAX_RAIN_SHELLS, NextSpell, Rainfall, Region,
     RegionClimate, Snowfall, Spell, SpellBounds, SpellCourse, SpellLength, TimeOfDay,
@@ -95,7 +95,7 @@ use crate::systems::area_instance::AreaInstanceRules;
 use crate::systems::area_map::pictures::MapDetail;
 use crate::systems::habitat::Habitat;
 use crate::systems::mount::MountKind;
-use crate::systems::movement::{Bodies, NavMesh, SEAM_SNAP, WalkLimits};
+use crate::systems::movement::{Bodies, WalkLimits};
 use crate::systems::npc::NpcId;
 use crate::systems::spawner::{SpawnSurface, Spawner};
 use crate::systems::water::{MAX_WATERS, WaterDef, WaterId};
@@ -966,7 +966,7 @@ pub struct Obstacle {
 pub struct Area {
     pub size: Size<Meters>,
     pub max_slope: Degrees,
-    /// The bodies its walk meshes keep clear of what blocks.
+    /// The bodies its walk fields keep clear of what blocks.
     pub bodies: Bodies,
     pub terrains: Vec<TerrainId>,
     pub waters: Vec<WaterId>,
@@ -1020,7 +1020,9 @@ pub struct Area {
     footprint_index: SpatialIndex,
     /// The farthest a scattered prop's footprint reaches from where it stands.
     strewn_reach: Meters,
-    meshes: Arc<walk::Meshes>,
+    fields: walk::WalkFields,
+    /// How long a walk the game lets one be, at the most.
+    walk_cap: Meters,
     modules_by_tile: HashMap<TileAt, Vec<u32>>,
     /// The spawners of its scene that spawn wherever its ground is held, as indices among its
     /// placed modules: what comes to life with the first ground held.
@@ -1091,69 +1093,45 @@ impl Area {
         }
     }
 
-    /// The ground everyone walks, as far as the tiles held.
-    pub fn mesh(&self) -> HeldMesh {
-        self.mesh_for(false, false)
+    /// Where everyone walks on the area's ground.
+    pub fn walk(&self) -> AreaWalk<'_> {
+        self.walk_for(false, false)
     }
 
-    /// The mesh an actor moves on, as far as the tiles held: the ground or, flying, the air, each
-    /// cut around the safe zones for the wild; with no safe zone the wild moves on everyone's.
-    pub fn mesh_for(&self, wild: bool, flies: bool) -> HeldMesh {
-        walk::mesh(self, wild && !self.safe_zones.is_empty(), flies)
+    /// Where an actor goes: on the ground or, flying, through the air, each kept out of the safe
+    /// zones for the wild.
+    pub fn walk_for(&self, wild: bool, flies: bool) -> AreaWalk<'_> {
+        AreaWalk::of(
+            self,
+            if flies {
+                WalkLayer::Air { wild }
+            } else {
+                WalkLayer::Ground { wild }
+            },
+        )
     }
 
-    /// The mesh whatever draws `draught` of water floats on, as far as the tiles held: none for
-    /// a draught no mount of the game floats at.
-    pub fn water_mesh(&self, draught: Meters) -> Option<HeldMesh> {
+    /// Where whatever draws `draught` of water floats: none for a draught no mount of the game
+    /// floats at.
+    pub fn afloat(&self, draught: Meters) -> Option<AreaWalk<'_>> {
         walk::water(self, draught)
     }
 
-    /// The mesh of wherever water stands, as far as the tiles held: none in an area that spawns
-    /// nothing on water.
-    pub fn standing_water(&self) -> Option<HeldMesh> {
+    /// Wherever water stands: none in an area that spawns nothing on water.
+    pub fn standing_water(&self) -> Option<AreaWalk<'_>> {
         walk::water(self, walk::ANY_WATER)
     }
 
-    /// The ground everyone walks within a tile of `at`, laid for a look at one place of the area
-    /// whether or not its ground is held there, and leaving what is held as it is.
-    pub fn mesh_near(&self, at: Pos<Meters>) -> NavMesh {
-        self.survey().around(at)
+    /// What the area keeps in memory of where its bodies walk.
+    pub fn walks_held(&self) -> WalksHeld {
+        self.fields.held()
     }
 
-    /// Whether everyone walks at `at`, once the ground there is held.
-    pub fn walkable_if_held(&self, at: Pos<Meters>) -> Option<bool> {
-        walk::holds(self, [self.ground_size().tile_at(at)]).then(|| self.mesh().walkable(at))
-    }
-
-    /// The tiles of ground held: those loaded, whose ground the meshes cover.
-    pub fn held(&self) -> BTreeSet<TileAt> {
-        walk::held(self)
-    }
-
-    /// Holds `tiles` for as long as the hold lives: loads their ground and lays the meshes over
-    /// them.
-    pub fn hold(&self, tiles: impl IntoIterator<Item = TileAt>) -> GroundHold {
-        walk::hold(self, None, tiles)
-    }
-
-    /// Holds `tiles` in place of what `previous` held, letting go of the ground no hold wants any
-    /// longer: what a holder that moves over the area, such as a character or a view, holds by.
-    pub fn hold_instead(
-        &self,
-        previous: Option<GroundHold>,
-        tiles: impl IntoIterator<Item = TileAt>,
-    ) -> GroundHold {
-        walk::hold(self, previous, tiles)
-    }
-
-    /// Whether every tile holding ground of `rect` is held, so the meshes cover it.
-    pub fn holds(&self, rect: Rect<Meters>) -> bool {
-        walk::holds(self, self.ground_size().tiles_within(rect))
-    }
-
-    /// The area's ground looked over a tile at a time, for a check of all of it.
-    pub fn survey(&self) -> Survey<'_> {
-        Survey::of(self)
+    /// Works out where bodies walk over `rect`, everyone and the wild, so questions about it find
+    /// it at hand: what whoever can't wait for it (a tick, a frame) asks for ahead, off it.
+    pub fn warm_walks(&self, rect: Rect<Meters>) {
+        self.walk().warm(rect);
+        self.walk_for(true, false).warm(rect);
     }
 
     /// The props placed one by one in the area's scene.
@@ -1256,42 +1234,17 @@ impl Area {
         }
     }
 
-    /// Takes into memory what `earlier`, this area as `was` loaded it, worked out and still holds
-    /// alike in `now`, the content this area loaded from: its grounds where they read the same,
-    /// what blocks walking on each tile whose ground and walking rules are the same, and what its
-    /// surveys found. So an area loaded again starts with what was worked out of it before.
+    /// Takes into memory what `earlier`, this area as `was` loaded it, read and worked out of its
+    /// grounds that reads the same in `now`, the content this area loaded from. So an area loaded
+    /// again starts with what was worked out of its ground before.
     pub fn take_in(&self, earlier: &Area, (was, now): (&Content, &Content)) {
         let hashes = (&was.built::<FileHashes>().0, &now.built::<FileHashes>().0);
-        let heights = take_in(&self.heights, &earlier.heights, hashes);
-        let paint = take_in(&self.paint, &earlier.paint, hashes);
-        let water = take_in(&self.water, &earlier.water, hashes);
+        take_in(&self.heights, &earlier.heights, hashes);
+        take_in(&self.paint, &earlier.paint, hashes);
+        take_in(&self.water, &earlier.water, hashes);
         take_in(&self.water_map, &earlier.water_map, hashes);
         take_in(&self.rain, &earlier.rain, hashes);
-        let warmth = take_in(&self.warmth, &earlier.warmth, hashes);
-        walk::take_in_findings(&self.meshes, &earlier.meshes);
-        let walked_alike = self.size == earlier.size
-            && self.max_slope == earlier.max_slope
-            && self.made_terrains == earlier.made_terrains
-            && self.too_deep == earlier.too_deep
-            && self.underfoot.len() == earlier.underfoot.len()
-            && self
-                .underfoot
-                .iter()
-                .zip(&earlier.underfoot)
-                .all(|(now, was)| now.walkable == was.walkable);
-        if let (true, Some(heights), Some(paint), Some(water)) =
-            (walked_alike, heights, paint, water)
-        {
-            let size = self.ground_size();
-            let reads_warmth = self.made_terrains.reads_warmth();
-            walk::take_in_blocked(&self.meshes, &earlier.meshes, |at| {
-                paint.keeps(at.key())
-                    && (!reads_warmth
-                        || warmth.as_ref().is_some_and(|warmth| warmth.keeps(at.key())))
-                    && walk::blocked_reads(size, at)
-                        .all(|near| heights.keeps(near.key()) && water.keeps(near.key()))
-            });
-        }
+        take_in(&self.warmth, &earlier.warmth, hashes);
     }
 
     /// The tiles holding any ground within `reach` of `at`.
@@ -1355,10 +1308,10 @@ impl Area {
     }
 
     /// Where a character lands in the area with nowhere else to go: the walkable ground nearest its
-    /// middle, within a tile of it whether or not anyone holds the ground there.
+    /// middle, within a tile of it.
     pub fn fallback_spawn(&self) -> Pos<Meters> {
         let middle = self.center();
-        self.mesh_near(middle).nearest(middle).unwrap_or(middle)
+        self.walk().nearest(middle).unwrap_or(middle)
     }
 
     pub fn center(&self) -> Pos<Meters> {
@@ -1488,7 +1441,7 @@ pub enum Kept<'a> {
 
 /// The picture of `pictured`, drawing the module nodes `kept`. A blueprint is pictured on its own
 /// flat canvas with its holes filled by their defaults. An area with every node kept is the one
-/// that loaded; its meshes cover the tiles held, as any area's do.
+/// that loaded.
 pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Picture> {
     if let (Pictured::Area(id), Kept::All) = (pictured, kept)
         && let Some(area) = loaded(content, id)
@@ -1977,7 +1930,7 @@ fn build_area(
         .collect();
     let snap_surfaces = SnapSurfaces::of(content, placed_props.iter().copied().chain(&stood));
     let footprints = walk::footprints(content, placed_props.iter().copied().chain(&stood));
-    let mut footprint_index = SpatialIndex::new(TILE_SIDE);
+    let mut footprint_index = SpatialIndex::new(prop::FOOTPRINT_CELL);
     footprint_index.refile(
         footprints
             .iter()
@@ -2081,7 +2034,11 @@ fn build_area(
         prop_origins,
         lights,
         acting,
-        meshes: walk::Meshes::empty(ground.size.bounds(), walk::draughts(content, modules)),
+        fields: walk::WalkFields::empty(walk::draughts(content, modules)),
+        // A game whose settings didn't load is only told what is wrong with it.
+        walk_cap: content
+            .try_built::<GameSettings>()
+            .map_or(TILE_SIDE, |settings| settings.walk_distance_cap),
         modules_by_tile,
         modules_everywhere,
         placements_by_tile,
@@ -2318,8 +2275,7 @@ fn check_footing(
             .find(|(_, object, _)| object.shape.covers(at))
             .map(|(_, _, name)| name.clone())
     };
-    let survey = area.survey();
-    let nearest_ground = |at: Pos<Meters>| survey.nearest(at).map(describe_point);
+    let nearest_ground = |at: Pos<Meters>| area.walk().nearest(at).map(describe_point);
     let beside = |object: &ObjectDef| {
         let stood = object.standing()?;
         let footprint = &stood.prop.get(content).footprint;
@@ -2333,40 +2289,40 @@ fn check_footing(
     let footing = |placed: &Flattened| match &placed.module {
         AreaModule::Object(object) => match object.shape {
             ObjectShape::Point(at) => Some(match beside(object) {
-                Some(bounds) => SurveyQuestion::Covers {
+                Some(bounds) => WalkQuestion::Covers {
                     bounds,
                     wild: false,
                 },
-                None => SurveyQuestion::Walkable(at),
+                None => WalkQuestion::Walkable(at),
             }),
             ObjectShape::Rect(_) => None,
         },
-        AreaModule::Resident(resident) => Some(SurveyQuestion::Walkable(resident.at)),
+        AreaModule::Resident(resident) => Some(WalkQuestion::Walkable(resident.at)),
         AreaModule::Spawner(spawner) => {
             let bounds = spawner.within?;
             Some(match spawner.on {
-                SpawnSurface::Ground => SurveyQuestion::Covers {
+                SpawnSurface::Ground => WalkQuestion::Covers {
                     bounds,
                     wild: spawner.keeps_wild(),
                 },
-                SpawnSurface::Water => SurveyQuestion::Wet(bounds),
+                SpawnSurface::Water => WalkQuestion::Wet(bounds),
             })
         }
         _ => None,
     };
     let ground_of = |object: &ObjectDef| match object.shape {
-        ObjectShape::Point(at) => SurveyQuestion::Walkable(at),
-        ObjectShape::Rect(rect) => SurveyQuestion::Covers {
+        ObjectShape::Point(at) => WalkQuestion::Walkable(at),
+        ObjectShape::Rect(rect) => WalkQuestion::Covers {
             bounds: rect,
             wild: false,
         },
     };
-    let questions: Vec<SurveyQuestion> = modules
+    let questions: Vec<WalkQuestion> = modules
         .iter()
         .filter_map(footing)
         .chain(warps.iter().map(|(_, object, _)| ground_of(object)))
         .collect();
-    let answers = survey.answer(&questions);
+    let answers = walk::answer(area, &questions);
     let mut answered = answers.into_iter();
     for placed in modules {
         if footing(placed).is_none() {
@@ -2477,7 +2433,7 @@ pub fn check_islands(
         let Some(area) = loaded(content, id) else {
             continue;
         };
-        let survey = area.survey();
+        let walk = area.walk();
         let modules = placed(content, id);
         let mut entrances: Vec<(Option<u32>, Rect<Meters>)> = doorway_objects(content, id)
             .into_iter()
@@ -2490,8 +2446,6 @@ pub fn check_islands(
             continue;
         }
         let several = entrances.len() > 1;
-        let radius = area.bodies.radius.0;
-        let ground = area.size.bounds().inflate(-radius, -radius);
         let scene = scene_file(id.path(content));
         let mut asked: Vec<Asked> = Vec::new();
         for (index, placed) in modules.iter().enumerate() {
@@ -2544,87 +2498,58 @@ pub fn check_islands(
             });
         }
         let window = |at: Pos<Meters>| Rect::new(at, Size::zero()).inflate(reach, reach);
-        let reaching = |place: &AskedPlace| match *place {
-            AskedPlace::At(at) => window(at),
-            AskedPlace::Within(within) => within.inflate(reach, reach),
-        };
-        let walked = ground.inflate(-SEAM_SNAP, -SEAM_SNAP);
-        let size = area.ground_size();
-        for (tiles, members) in clusters(size, asked.iter().map(|asked| reaching(&asked.place))) {
-            let mut points: Vec<Pos<Meters>> = Vec::new();
-            let mut ranges: Vec<Rect<Meters>> = Vec::new();
-            for (_, bounds) in &entrances {
-                points.push(bounds.center());
-                ranges.push(*bounds);
-            }
-            let asking: Vec<usize> = members
-                .iter()
-                .map(|&member| match asked[member].place {
-                    AskedPlace::At(at) => {
-                        points.push(at);
-                        points.len() - 1
-                    }
-                    AskedPlace::Within(within) => {
-                        ranges.push(within);
-                        ranges.len() - 1
-                    }
-                })
-                .collect();
-            let islands = survey.islands(tiles, walked, &points, &ranges);
-            let entered: Vec<BTreeSet<u32>> = entrances
-                .iter()
-                .enumerate()
-                .map(|(entrance, (_, bounds))| {
-                    if bounds.is_empty() {
-                        islands.at_point(entrance).into_iter().collect()
-                    } else {
-                        islands.within_range(entrance).iter().copied().collect()
-                    }
-                })
-                .collect();
-            for (&member, &asking) in members.iter().zip(&asking) {
-                let Asked {
-                    site,
-                    what,
-                    place,
-                    except,
-                } = &asked[member];
-                let found = match place {
-                    AskedPlace::At(at) => islands.at_point(asking).map(|island| (*at, island)),
-                    AskedPlace::Within(_) => islands.first_within(asking),
-                };
-                let Some((at, island)) = found else {
-                    continue;
-                };
-                let around = window(at);
-                let out = |island: u32| {
-                    islands.reaches_past(island, around)
+        let shut_in: Vec<Option<ShutIn>> = asked
+            .par_iter()
+            .map(|asked| {
+                let at = match asked.place {
+                    AskedPlace::At(at) => walk.walkable(at).then_some(at),
+                    AskedPlace::Within(within) => walk.ground_within(within).into_iter().next(),
+                }?;
+                // Whether a walk from `spot` leads out of the ground round it, or to an entrance
+                // other than the one asking: all there is to go over when it doesn't.
+                let led = |spot: Pos<Meters>| {
+                    let reached = walk.reach(spot, window(spot));
+                    let out = reached.leaves()
                         || entrances
                             .iter()
-                            .zip(&entered)
-                            .filter(|((index, _), _)| Some(*index) != *except)
-                            .any(|(_, entered)| entered.contains(&island))
+                            .filter(|(index, _)| Some(*index) != asked.except)
+                            .any(|(_, bounds)| reached.touches(&walk, *bounds));
+                    (out, reached)
                 };
-                if out(island) {
-                    continue;
+                let (out, reached) = led(at);
+                if out {
+                    return None;
                 }
-                let nearest = survey.nearest_where(at, area.bodies.spacing(), |spot| {
-                    islands.island_at(&survey, spot).is_some_and(out)
+                let nearest = walk.nearest_where(at, area.bodies.spacing(), |spot| {
+                    !reached.holds(&walk, spot) && led(spot).0
                 });
-                problems.push((
-                    site.clone(),
-                    ContentProblem::new(
-                        "unreachable",
-                        format!("{what} at {}", describe_point(at)),
-                        "ground a walk leads out of, or a warp into the area or the spawn reaches",
-                    )
-                    .near(nearest.map(describe_point))
-                    .at_spot(nearest),
-                ));
-            }
+                Some(ShutIn { at, nearest })
+            })
+            .collect();
+        for (asked, shut_in) in asked.iter().zip(shut_in) {
+            let Some(ShutIn { at, nearest }) = shut_in else {
+                continue;
+            };
+            problems.push((
+                asked.site.clone(),
+                ContentProblem::new(
+                    "unreachable",
+                    format!("{} at {}", asked.what, describe_point(at)),
+                    "ground a walk leads out of, or a warp into the area or the spawn reaches",
+                )
+                .near(nearest.map(describe_point))
+                .at_spot(nearest),
+            ));
         }
     }
     problems
+}
+
+/// Ground no walk leads out of nor to an entrance: where it was asked about, and the nearest
+/// ground a walk does lead out of.
+struct ShutIn {
+    at: Pos<Meters>,
+    nearest: Option<Pos<Meters>>,
 }
 
 /// A place a check asks whether a walk leads out of: what it is, and where.
@@ -2642,50 +2567,6 @@ enum AskedPlace {
     Within(Rect<Meters>),
 }
 
-/// The tiles of `size` that `windows` reach, gathered where windows reach the same tiles: each
-/// gathering's tiles, and the windows in it by their place among `windows`.
-fn clusters(
-    size: GroundSize,
-    windows: impl Iterator<Item = Rect<Meters>>,
-) -> Vec<(Vec<TileAt>, Vec<usize>)> {
-    let mut owner: HashMap<TileAt, usize> = HashMap::new();
-    let mut parent: Vec<usize> = Vec::new();
-    fn root(parent: &mut [usize], mut at: usize) -> usize {
-        while parent[at] != at {
-            parent[at] = parent[parent[at]];
-            at = parent[at];
-        }
-        at
-    }
-    let mut reaches: Vec<Vec<TileAt>> = Vec::new();
-    for (index, window) in windows.enumerate() {
-        parent.push(index);
-        let tiles: Vec<TileAt> = size.tiles_within(window).collect();
-        for &tile in &tiles {
-            match owner.get(&tile) {
-                Some(&other) => {
-                    let (a, b) = (root(&mut parent, other), root(&mut parent, index));
-                    parent[a] = b;
-                }
-                None => {
-                    owner.insert(tile, index);
-                }
-            }
-        }
-        reaches.push(tiles);
-    }
-    let mut gathered: BTreeMap<usize, (BTreeSet<TileAt>, Vec<usize>)> = BTreeMap::new();
-    for (index, tiles) in reaches.into_iter().enumerate() {
-        let gathering = gathered.entry(root(&mut parent, index)).or_default();
-        gathering.0.extend(tiles);
-        gathering.1.push(index);
-    }
-    gathered
-        .into_values()
-        .map(|(tiles, members)| (tiles.into_iter().collect(), members))
-        .collect()
-}
-
 /// `place` when a character can be put there, else the nearest place of its area where one can:
 /// on walkable ground, outside every warp object. None where the area has no such place.
 pub fn standable(content: &Content, place: Place) -> Option<Place> {
@@ -2694,7 +2575,7 @@ pub fn standable(content: &Content, place: Place) -> Option<Place> {
     }
     let area = loaded(content, place.area)?;
     let at = area
-        .survey()
+        .walk()
         .nearest_where(place.at, area.bodies.spacing(), |at| {
             !area.doorways.iter().any(|warp| warp.shape.covers(at))
         })?;
@@ -2715,10 +2596,10 @@ pub fn check_place(content: &Content, place: Place) -> Result<(), ContentProblem
     let Some(area) = loaded(content, place.area) else {
         return Ok(());
     };
-    let survey = area.survey();
+    let walk = area.walk();
     let key = place.area.path(content);
     let problem = |rule: &'static str, found: String| {
-        let nearest = survey
+        let nearest = walk
             .nearest_where(place.at, area.bodies.spacing(), |at| {
                 !area.doorways.iter().any(|warp| warp.shape.covers(at))
             })
@@ -2730,7 +2611,7 @@ pub fn check_place(content: &Content, place: Place) -> Result<(), ContentProblem
         )
         .near(nearest)
     };
-    if !survey.walkable(place.at) {
+    if !walk.walkable(place.at) {
         return Err(problem(
             "not walkable",
             format!("{key} {}", describe_point(place.at)),

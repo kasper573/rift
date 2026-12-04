@@ -1398,7 +1398,7 @@ fn apply_moment(
         let there = area::load(content, home.area);
         let spacing = there.bodies.spacing();
         let beside = there
-            .mesh_near(home.at)
+            .walk()
             .nearest_where(home.at, spacing, |at| at.distance(home.at) >= spacing)?;
         Some(Place {
             area: sheet.now(content, home.area)?,

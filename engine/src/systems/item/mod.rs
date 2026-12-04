@@ -1878,7 +1878,7 @@ fn scatter_pos(
             f64::from(angle.cos()) * scatter.0,
             f64::from(angle.sin()) * scatter.0,
         );
-    area.mesh().nearest(spread).unwrap_or(from)
+    area.walk().nearest(spread).unwrap_or(from)
 }
 
 /// `items` one after another, with a plus between each two.

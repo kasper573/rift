@@ -5,9 +5,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::displace::clear_between;
-use super::{mesh_of, position};
+use super::{position, walk_of};
 use crate::core::content::Content;
-use crate::core::math::{Offset, Pos};
+use crate::core::math::{Offset, Pos, Rect};
 use crate::core::script::{
     Compiler, Eval, Expr, QueryDef, ScriptFault, Value, ValueType, Vocabulary,
 };
@@ -216,10 +216,11 @@ impl QueryDef for WalkablePoint {
             let content = world.resource::<Content>();
             Value::Point(actor(world, cx, &of).and_then(|who| {
                 let at = placed(world, &point(world, cx))?;
-                let mesh = mesh_of(content, world, who)?;
-                let island = mesh.island(position(world, who)?);
+                let walk = walk_of(content, world, who)?;
+                let stands = position(world, who).filter(|stands| walk.walkable(*stands))?;
+                let reached = walk.reach_around(stands, Rect::from_points([at]));
                 let step = Meters(area::of_in(content, world, who)?.bodies.radius.0 * 2.0);
-                mesh.nearest_where(at, step, |spot| mesh.island(spot) == island)
+                walk.nearest_where(at, step, |spot| reached.holds(&walk, spot))
             }))
         }))
     }

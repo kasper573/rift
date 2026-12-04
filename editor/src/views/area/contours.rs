@@ -142,6 +142,20 @@ fn placing(key: TileKey) -> impl Fn(f64, f64) -> Pos<Meters> {
     }
 }
 
+/// The line between the samples `inside` holds and those it doesn't, over `side` × `side`
+/// samples.
+pub(super) fn outline(
+    side: u32,
+    inside: &impl Fn(u32, u32) -> bool,
+    place: &impl Fn(f64, f64) -> Pos<Meters>,
+) -> Vec<[Pos<Meters>; 2]> {
+    let value = |x, y| if inside(x, y) { 1.5 } else { 0.5 };
+    trace(side, 1.0, &value, place)
+        .into_iter()
+        .flat_map(|contour| contour.segments)
+        .collect()
+}
+
 /// Every contour a whole `interval` of `value` crosses over the `side` × `side` samples.
 fn trace(
     side: u32,

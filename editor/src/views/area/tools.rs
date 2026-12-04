@@ -889,8 +889,8 @@ pub fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame)
                 switched = Some(tool);
             }
         }
-        if pressed(EditorKey::NavmeshOverlay) {
-            view.toggle(super::AreaOverlay::Navmesh);
+        if pressed(EditorKey::WalkOverlay) {
+            view.toggle(super::AreaOverlay::Walk);
         }
         if pressed(EditorKey::ContoursOverlay) {
             view.toggle(super::AreaOverlay::Contours);

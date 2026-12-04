@@ -22,13 +22,13 @@ use crate::core::units::{MeterPos, Meters, Seconds};
 use crate::systems::area::AREA_RUNNER;
 use crate::systems::area::sky;
 use crate::systems::area::sky::SkyCondition;
-use crate::systems::area::{self, Area, AreaId, AreaModule, TimeOfDayName, Wild};
-use crate::systems::movement::{NavMesh, Position, Spots};
+use crate::systems::area::{self, Area, AreaId, AreaModule, AreaWalk, TimeOfDayName, Wild};
+use crate::systems::movement::{Position, Spots};
 use crate::systems::npc::{self, AbsenceSpanAt, Npc, NpcId, Pack, Roams, absence};
 use crate::systems::player::PlayedBy;
 use crate::systems::resource::{self, ResourceAfloat, ResourceId};
 use crate::systems::visibility::Viewers;
-use crate::systems::{WorldArea, combat, dialogue, stat, visibility};
+use crate::systems::{WorldArea, combat, dialogue, region, stat, visibility};
 
 /// Keeps what it spawns standing within a rect of the area, from one of its populations at a
 /// time: an endless one for as long as it is there, a finite one until all it spawned has fallen.
@@ -1035,7 +1035,7 @@ fn refill(
         match (spawners.kept[&at].entries[entry as usize], respawn) {
             (Entry::Freed { since, wait }, respawn)
                 if wait.or(respawn).is_some_and(|wait| now - since >= wait)
-                    && grounded(area, module) =>
+                    && grounded(world, area, module) =>
             {
                 due.push((at, entry));
             }
@@ -1091,7 +1091,7 @@ fn spawn_entry(
 ) {
     let pack = world.resource::<SpawnerEntries>().kept[&at].pack;
     let module = &area::placed(content, area_id)[at.0 as usize].module;
-    if !grounded(area, module) {
+    if !grounded(world, area, module) {
         let waits = Entry::Freed {
             since: time::uptime(world),
             wait: Some(Seconds(0.0)),
@@ -1156,10 +1156,14 @@ fn spawn_entry(
 
 /// Whether the world holds the ground the module's entries stand on: a spawner's bounds and a
 /// resident's home are held only while a character is near.
-fn grounded(area: &Area, module: &AreaModule) -> bool {
+fn grounded(world: &World, area: &Area, module: &AreaModule) -> bool {
     match module {
-        AreaModule::Spawner(spawner) => spawner.within.is_none_or(|bounds| area.holds(bounds)),
-        AreaModule::Resident(resident) => area.holds(Rect::new(resident.at, Size::zero())),
+        AreaModule::Spawner(spawner) => spawner
+            .within
+            .is_none_or(|bounds| region::holds(world, area, bounds)),
+        AreaModule::Resident(resident) => {
+            region::holds(world, area, Rect::new(resident.at, Size::zero()))
+        }
         _ => true,
     }
 }
@@ -1291,8 +1295,8 @@ fn spawn_drawn(
 ) -> Entity {
     match what {
         Spawns::Npc { npc } => {
-            let mesh = area.mesh_for(true, false);
-            let at = free_point(world, &mesh, area_id, spawner.within, watching, &|_| true)
+            let ground = area.walk_for(true, false);
+            let at = free_point(world, &ground, area_id, spawner.within, watching, &|_| true)
                 .expect("checked at load: a spawner has ground outside the safe zones");
             let entity = npc::spawn(world, npc, at, area_id, Some(pack));
             match spawner.within {
@@ -1303,16 +1307,16 @@ fn spawn_drawn(
         }
         Spawns::Resource { resource: def } => match spawner.on {
             SpawnSurface::Ground => {
-                let mesh = area.mesh_for(false, false);
-                let at = free_point(world, &mesh, area_id, spawner.within, watching, &|_| true)
+                let ground = area.walk();
+                let at = free_point(world, &ground, area_id, spawner.within, watching, &|_| true)
                     .expect("checked at load: a spawner has ground to spawn on");
                 resource::spawn(world, def, at, area_id)
             }
             SpawnSurface::Water => {
-                let mesh = area
+                let water = area
                     .standing_water()
-                    .expect("an area that spawns on water lays its water");
-                let at = free_point(world, &mesh, area_id, spawner.within, watching, &|_| true)
+                    .expect("an area that spawns on water keeps a field of its water");
+                let at = free_point(world, &water, area_id, spawner.within, watching, &|_| true)
                     .expect("checked at load: a spawner on water has water to spawn on");
                 let afloat = resource::spawn(world, def, at, area_id);
                 world.entity_mut(afloat).insert(ResourceAfloat);
@@ -1322,11 +1326,11 @@ fn spawn_drawn(
     }
 }
 
-/// A walkable point within `within`, or anywhere without it, where `suits` holds: one nobody
+/// A point of `ground` within `within`, or anywhere without it, where `suits` holds: one nobody
 /// stands on and none of `watching` has in sight if there is one, or else one nobody stands on.
 pub(super) fn free_point(
     world: &mut World,
-    mesh: &NavMesh,
+    ground: &AreaWalk,
     area: AreaId,
     within: Option<Rect<Meters>>,
     watching: &[Pos<Meters>],
@@ -1345,8 +1349,8 @@ pub(super) fn free_point(
     world.resource_scope(|world, mut rng: Mut<Rng>| {
         let spots = world.resource::<Spots>();
         let mut draw = |fits: &dyn Fn(Pos<Meters>) -> bool| match within {
-            Some(bounds) => mesh.random_point_within(&mut rng, bounds, fits),
-            None => mesh.random_point(&mut rng, fits),
+            Some(bounds) => ground.random_point_within(&mut rng, bounds, fits),
+            None => ground.random_point(&mut rng, fits),
         };
         let free = |at| suits(at) && spots.crowding(area, at, None) == 0;
         let unseen = |at: Pos<Meters>| watching.iter().all(|from| from.distance(at) > sight);

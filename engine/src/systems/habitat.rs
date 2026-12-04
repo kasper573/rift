@@ -315,9 +315,8 @@ fn settle(world: &mut World, content: &Content, tile: TileAt) {
             },
         }));
     }
-    if places.is_empty() {
-        return;
-    }
+    // A tile nothing lives on is settled all the same, so it isn't looked at again each time
+    // the ground held changes.
     let pack = npc::next_pack(world);
     let count = places.len() as u32;
     world
@@ -374,8 +373,8 @@ fn live(
     };
     let suits = |at: Pos<Meters>| lives_on(area, habitat, at);
     let wild = matches!(what, Spawns::Npc { .. });
-    let mesh = area.mesh_for(wild, false);
-    let Some(at) = spawner::free_point(world, &mesh, area_id, Some(ground), watching, &suits)
+    let walk = area.walk_for(wild, false);
+    let Some(at) = spawner::free_point(world, &walk, area_id, Some(ground), watching, &suits)
     else {
         return;
     };

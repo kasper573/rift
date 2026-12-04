@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use editor::app::Editor;
 use editor::project::RowSelection;
+use editor::views::area::AreaSnapshot;
 use engine::core::content::ContentFile;
 use engine::systems::area::AreaDef;
 use serde_json::{Value, json};
@@ -70,17 +71,12 @@ fn costs(per_folder: usize) -> Costs {
     let began = Instant::now();
     loop {
         frame(&mut editor, vec![egui::Event::PointerMoved(rest)]);
-        if editor
-            .views
-            .area
-            .view(&editor::views::area::view_key(&area()))
-            .holds_its_ground()
-        {
+        if AreaSnapshot::for_bundle(&mut editor, &area()).is_some_and(|scene| scene.mapped()) {
             break;
         }
         assert!(
             began.elapsed() < Duration::from_secs(30),
-            "the view held its ground"
+            "the scene was mapped"
         );
     }
     let still = |editor: &mut Editor,

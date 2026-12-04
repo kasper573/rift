@@ -381,13 +381,13 @@ pub(crate) fn preview_places(
                 .draw(&mut rng, |share| f32::from(u8::from(holds(share))))?
                 .of(population)
                 .what;
-            let mesh = match what {
-                Spawns::Npc { .. } => area.mesh_for(true, false),
-                Spawns::Resource { .. } => area.mesh_for(false, false),
+            let ground = match what {
+                Spawns::Npc { .. } => area.walk_for(true, false),
+                Spawns::Resource { .. } => area.walk(),
             };
             let at = match spawner.within {
-                Some(bounds) => mesh.random_point_within(&mut rng, bounds, |_| true),
-                None => mesh.random_point(&mut rng, |_| true),
+                Some(bounds) => ground.random_point_within(&mut rng, bounds, |_| true),
+                None => ground.random_point(&mut rng, |_| true),
             }?;
             Some((what, at))
         })

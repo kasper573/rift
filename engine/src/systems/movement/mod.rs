@@ -1,6 +1,6 @@
 mod berth;
 pub mod displace;
-mod navmesh;
+pub mod field;
 mod predict;
 pub mod query;
 mod spots;
@@ -9,7 +9,6 @@ pub use berth::{
     Aim, Approach, ApproachPlan, Berths, approach, hop_beside, place_beside, reachable,
     relocate_beside, settle, vacant_near,
 };
-pub use navmesh::{Island, NavMesh, SEAM_SNAP, TileLayer, kept_clear};
 pub use predict::{request_walk, walk_ahead};
 pub use spots::{Bodies, Spot, Spots, crowding};
 
@@ -33,7 +32,7 @@ use crate::core::render::Pointed;
 use crate::core::tick::{Cached, Planner};
 use crate::core::units::{MeterPos, Meters, MetersPerSec, Millimeters, Radians, Seconds};
 use crate::systems::actor::{Action, Actor, ActorModel, appearance, held, set_facing};
-use crate::systems::area::HeldMesh;
+use crate::systems::area::AreaWalk;
 use crate::systems::mount::{self, Travels};
 use crate::systems::player::{conn_player, may_command};
 use crate::systems::stat::{self, StatKind};
@@ -224,7 +223,7 @@ impl Path {
     /// a time rather than a whole one.
     fn amended(
         &self,
-        mesh: &NavMesh,
+        walk: &AreaWalk,
         at: Pos<Meters>,
         goal: Pos<Meters>,
     ) -> Option<Vec<Pos<Meters>>> {
@@ -239,7 +238,7 @@ impl Path {
             let stretch = from.distance(corner);
             if stretch >= lead {
                 let cut = from.toward(corner, lead);
-                let mut corners = mesh.route(cut, goal)?;
+                let mut corners = walk.route(cut, goal)?;
                 corners.reverse();
                 corners.push(cut);
                 corners.extend(&self.corners[kept..]);
@@ -622,16 +621,16 @@ fn wading_share(world: &World, entity: Entity) -> f32 {
     }
 }
 
-/// The mesh the actor moves on: its area's ground, or its air for a flyer, the wild one when it is
-/// wild. A rider moves on the mesh of what they ride: the ground, the air, or the water deep
-/// enough to float it.
-pub fn mesh_of(content: &Content, world: &World, entity: Entity) -> Option<HeldMesh> {
+/// Where the actor goes: over its area's ground, or through its air for a flyer, kept out of the
+/// safe zones when it is wild. A rider goes where what they ride goes: over the ground, through
+/// the air, or on the water deep enough to float it.
+pub fn walk_of<'a>(content: &'a Content, world: &World, entity: Entity) -> Option<AreaWalk<'a>> {
     let area = area::of_in(content, world, entity)?;
     match mount::travels(content, world, entity) {
-        Some(Travels::Riding) => Some(area.mesh_for(false, false)),
-        Some(Travels::Flying { .. }) => Some(area.mesh_for(false, true)),
-        Some(Travels::Floating { draught }) => area.water_mesh(draught),
-        None => Some(area.mesh_for(area::wild(world, entity), airborne(world, entity))),
+        Some(Travels::Riding) => Some(area.walk_for(false, false)),
+        Some(Travels::Flying { .. }) => Some(area.walk_for(false, true)),
+        Some(Travels::Floating { draught }) => area.afloat(draught),
+        None => Some(area.walk_for(area::wild(world, entity), airborne(world, entity))),
     }
 }
 
@@ -656,11 +655,11 @@ pub fn pointed_spot(world: &World, walker: Entity, pointed: &Pointed) -> Option<
 
 /// Whether `walker` goes to `at` on what they walk.
 pub fn walks_at(world: &World, walker: Entity, at: Pos<Meters>) -> bool {
-    mesh_in(world, walker).is_some_and(|mesh| mesh.walkable(at))
+    walk_in(world, walker).is_some_and(|walk| walk.walkable(at))
 }
 
-fn mesh_in(world: &World, entity: Entity) -> Option<HeldMesh> {
-    mesh_of(world.resource::<Content>(), world, entity)
+fn walk_in(world: &World, entity: Entity) -> Option<AreaWalk<'_>> {
+    walk_of(world.resource::<Content>(), world, entity)
 }
 
 /// The gait the actor's model covers ground at `speed` in, in the stance it stands in.
@@ -704,16 +703,16 @@ fn walk(
 
 fn plan(world: &World, entity: Entity, goal: Pos<Meters>) -> Option<Vec<Pos<Meters>>> {
     let at = position(world, entity)?;
-    let mesh = mesh_in(world, entity)?;
+    let walk = walk_in(world, entity)?;
     let limits = WalkLimits::of(world.resource::<Content>());
-    plan_on(&mesh, limits, at, world.get::<Path>(entity), goal)
+    plan_on(&walk, limits, at, world.get::<Path>(entity), goal)
 }
 
 /// The corners, back to front, of a walk to `goal` by an actor at `at` walking `path`, within the
 /// `limits`. A goal the walk already passes keeps the walk as it is up to there; any other is routed
 /// afresh from where the actor stands.
 fn plan_on(
-    mesh: &NavMesh,
+    walk: &AreaWalk,
     limits: WalkLimits,
     at: Pos<Meters>,
     path: Option<&Path>,
@@ -725,10 +724,10 @@ fn plan_on(
     if let Some(kept) = path.and_then(|path| path.through(at, goal)) {
         return Some(kept);
     }
-    if let Some(led_on) = path.and_then(|path| path.amended(mesh, at, goal)) {
+    if let Some(led_on) = path.and_then(|path| path.amended(walk, at, goal)) {
         return limits.kept(at, led_on);
     }
-    let mut corners = mesh.route(at, goal)?;
+    let mut corners = walk.route(at, goal)?;
     corners.reverse();
     limits.kept(at, corners)
 }

@@ -15,7 +15,7 @@ use crate::systems::class::ClassDef;
 use crate::systems::player::CharacterDef;
 use crate::systems::stat;
 
-/// How much ground a walker's body takes: the walk mesh keeps its middle this far from what
+/// How much ground a walker's body takes: a walk field keeps its middle this far from what
 /// blocks, and walkers keep this far from each other's bodies. Every body walks as the body of the
 /// game's character does.
 #[derive(Resource, Clone, Copy, Debug, PartialEq)]

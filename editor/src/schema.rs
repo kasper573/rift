@@ -760,9 +760,7 @@ impl<'a> Nearby<'a> {
                 content.by_path::<AreaDef>(&nearest)
             })?;
         let corner = Pos::new(0.0, 0.0);
-        let at = area::load(content, area)
-            .mesh_near(corner)
-            .nearest(corner)?;
+        let at = area::load(content, area).walk().nearest(corner)?;
         let place = Place { area, at };
         with_content(ContentScope::of(content), || serde_json::to_value(place))
             .0
@@ -777,9 +775,7 @@ impl<'a> Nearby<'a> {
         let mut place: Place = with_content(scope(), || serde_json::from_value(place.clone()))
             .0
             .ok()?;
-        place.at = area::load(content, place.area)
-            .mesh_near(place.at)
-            .nearest(place.at)?;
+        place.at = area::load(content, place.area).walk().nearest(place.at)?;
         with_content(scope(), || serde_json::to_value(place)).0.ok()
     }
 

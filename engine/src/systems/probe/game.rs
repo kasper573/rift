@@ -1,8 +1,6 @@
 //! Questions about the game itself are answered at once from the client's content rather than on
 //! a frame, as a driver planning a walk asks hundreds of them in a row.
 
-use std::collections::BTreeSet;
-
 use bevy::ecs::entity::Entity;
 use bevy::input::keyboard::KeyCode;
 use bevy::input::mouse::MouseButton;
@@ -13,7 +11,6 @@ use serde_json::Value;
 use crate::core::content::ContentId;
 use crate::core::content::media::GltfInfos;
 use crate::core::content::{Content, ContentScope, Fixture, with_content};
-use crate::core::ground::{TILE_SIDE, TileAt};
 use crate::core::math::{Pos, PosSchema, Rect, RectSchema, Size, SizeSchema};
 use crate::core::units::{MeterPos, Meters, Seconds};
 use crate::systems::GameSettings;
@@ -424,12 +421,10 @@ impl From<InputBinding> for ProbeGesture {
 }
 
 /// What the game answers to the questions a driver asks one after another, each as the line the
-/// probe answers with. The ground an answer is given on stays held for the answers after it, as a
-/// driver planning a walk asks about the same ground over and over while its player crosses it,
-/// and the game as a whole is told as it was last worked out while the content stays the same.
+/// probe answers with. The game as a whole is told as it was last worked out while the content
+/// stays the same.
 #[derive(Default)]
 pub struct GameAnswers {
-    held: HeldGround,
     game: Option<(Content, Value)>,
 }
 
@@ -462,26 +457,24 @@ fn answer_in_scope(
                 .map(|question| answer_in_scope(content, question, answers))
                 .collect(),
         ),
-        &ProbeGameQuestion::Walkable { area, riding, at } => json(
-            &mesh(content, area, riding, &[at], &mut answers.held)
-                .is_some_and(|mesh| mesh.walkable(at)),
-        ),
+        &ProbeGameQuestion::Walkable { area, riding, at } => {
+            json(&walk(content, area, riding).is_some_and(|walk| walk.walkable(at)))
+        }
         &ProbeGameQuestion::Connects {
             area,
             riding,
             from,
             to,
-        } => json(&route(content, area, riding, from, to, &mut answers.held).is_some()),
+        } => json(&route(content, area, riding, from, to).is_some()),
         &ProbeGameQuestion::Route {
             area,
             riding,
             from,
             to,
-        } => json(&route(content, area, riding, from, to, &mut answers.held)),
-        &ProbeGameQuestion::Nearest { area, riding, at } => json(
-            &mesh(content, area, riding, &[at], &mut answers.held)
-                .and_then(|mesh| mesh.nearest(at)),
-        ),
+        } => json(&route(content, area, riding, from, to)),
+        &ProbeGameQuestion::Nearest { area, riding, at } => {
+            json(&walk(content, area, riding).and_then(|walk| walk.nearest(at)))
+        }
         &ProbeGameQuestion::ReachableNear {
             area,
             riding,
@@ -489,11 +482,10 @@ fn answer_in_scope(
             goal,
             spacing,
         } => {
-            let reached =
-                mesh(content, area, riding, &[from, goal], &mut answers.held).and_then(|mesh| {
-                    let from = mesh.nearest(from)?;
-                    mesh.nearest_where(goal, spacing, |point| mesh.connects(from, point))
-                });
+            let reached = walk(content, area, riding).and_then(|walk| {
+                let from = walk.nearest(from)?;
+                walk.nearest_where(goal, spacing, |point| walk.connects(from, point))
+            });
             json(&reached)
         }
         &ProbeGameQuestion::Safe { area, at } => json(&area::load(content, area).safe(at)),
@@ -684,14 +676,12 @@ fn route(
     riding: Option<MountId>,
     from: Pos<Meters>,
     to: Pos<Meters>,
-    held: &mut HeldGround,
 ) -> Option<Vec<Pos<Meters>>> {
     let limits = WalkLimits::of(content);
     if !limits.may_head(from, to) {
         return None;
     }
-    let mesh = mesh(content, id, riding, &[from, to], held)?;
-    let corners = mesh.route(from, to)?;
+    let corners = walk(content, id, riding)?.route(from, to)?;
     let length: f64 = std::iter::once(from)
         .chain(corners.iter().copied())
         .zip(corners.iter().copied())
@@ -700,26 +690,12 @@ fn route(
     (length <= limits.distance_cap.0).then_some(corners)
 }
 
-/// The mesh a walker goes on in the area, or someone `riding` a mount, over the tiles around
-/// `points`, held in `held` in place of what it held before, and whatever a walk between them
-/// within the game's limits may take in besides. None for a mount the area bars or has no water
-/// for.
-fn mesh(
-    content: &Content,
-    id: AreaId,
-    riding: Option<MountId>,
-    points: &[Pos<Meters>],
-    held: &mut HeldGround,
-) -> Option<area::HeldMesh> {
-    let area = area::load(content, id);
-    let span = Rect::from_points(points.iter().copied());
-    let detour = (WalkLimits::of(content).distance_cap.0 - span.size.to_vector().length()) / 2.0;
-    let margin = TILE_SIDE.0.max(detour);
-    let around = span.inflate(margin, margin);
-    held.cover(area, area.ground_size().tiles_within(around));
+/// Where a walker goes in the area, or someone `riding` a mount: none for a mount the area bars
+/// or has no water for.
+fn walk(content: &Content, id: AreaId, riding: Option<MountId>) -> Option<area::AreaWalk<'_>> {
     match riding {
-        Some(mount) => mount::mesh_in(content, id, mount.get(content).travels),
-        None => Some(area.mesh()),
+        Some(mount) => mount::walk_in(content, id, mount.get(content).travels),
+        None => Some(area::load(content, id).walk()),
     }
 }
 
@@ -746,28 +722,4 @@ fn pictured(content: &Content, id: AreaId, at: Pos<Meters>) -> bool {
     area.terrains
         .get(usize::from(area.laid().at(at)))
         .is_some_and(|terrain| terrain.get(content).picture.is_some())
-}
-
-/// The ground the last answer was given on, one hold for each area: what the next question
-/// needs in its place, so answering costs what one question reaches.
-#[derive(Default)]
-struct HeldGround(Vec<area::GroundHold>);
-
-impl HeldGround {
-    fn cover(&mut self, area: &area::Area, tiles: impl IntoIterator<Item = TileAt>) {
-        let previous = self
-            .0
-            .iter()
-            .position(|hold| hold.holds_on(area))
-            .map(|at| self.0.swap_remove(at));
-        let held = previous
-            .as_ref()
-            .map_or_else(BTreeSet::new, |hold| hold.tiles().clone());
-        let wanted: BTreeSet<TileAt> = tiles.into_iter().collect();
-        let hold = match previous {
-            Some(previous) if wanted == held => previous,
-            previous => area.hold_instead(previous, wanted),
-        };
-        self.0.push(hold);
-    }
 }

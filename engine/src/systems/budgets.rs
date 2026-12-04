@@ -8,11 +8,13 @@ use crate::core::budget::Budget;
 use crate::core::ground::{GROUND_BLOCKS, GROUND_TILES, GROUND_TILES_DRAWN};
 use crate::core::render::video::{VideoPreferences, ViewDistance};
 use crate::core::units::Bytes;
+use crate::systems::movement::field::WALK_FIELDS;
 
 /// What a game server may hold, all its worlds together.
 pub static SERVER: Budget = Budget(&[
     (&GROUND_TILES, Bytes::mebibytes(48)),
     (&GROUND_BLOCKS, Bytes::mebibytes(48)),
+    (&WALK_FIELDS, Bytes::mebibytes(96)),
 ]);
 
 /// What a game client may hold while its video settings see as far as `view`.
@@ -43,16 +45,19 @@ static CLIENT_NEAR: Budget = Budget(&[
     (&GROUND_TILES, Bytes::mebibytes(64)),
     (&GROUND_BLOCKS, Bytes::mebibytes(48)),
     (&GROUND_TILES_DRAWN, Bytes::mebibytes(192)),
+    (&WALK_FIELDS, Bytes::mebibytes(32)),
 ]);
 
 static CLIENT_MIDDLE: Budget = Budget(&[
     (&GROUND_TILES, Bytes::mebibytes(96)),
     (&GROUND_BLOCKS, Bytes::mebibytes(64)),
     (&GROUND_TILES_DRAWN, Bytes::mebibytes(256)),
+    (&WALK_FIELDS, Bytes::mebibytes(32)),
 ]);
 
 static CLIENT_FAR: Budget = Budget(&[
     (&GROUND_TILES, Bytes::mebibytes(128)),
     (&GROUND_BLOCKS, Bytes::mebibytes(64)),
     (&GROUND_TILES_DRAWN, Bytes::mebibytes(320)),
+    (&WALK_FIELDS, Bytes::mebibytes(32)),
 ]);

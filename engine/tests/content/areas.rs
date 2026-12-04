@@ -37,11 +37,6 @@ fn tile(heights: &Heightfield) -> Vec<u8> {
         .to_vec()
 }
 
-/// Every finest tile of a ground of `size`.
-fn every_tile(size: GroundSize) -> impl Iterator<Item = TileAt> {
-    size.tiles_within(size.bounds())
-}
-
 /// Eight metres square, flat in the west, rising half a metre per metre through the middle and
 /// two metres per metre in the east.
 fn hill() -> Heightfield {
@@ -73,8 +68,7 @@ fn the_ground_walks_where_it_is_flat_enough_and_painted_walkable() {
         .ground("hill", &hill())
         .load();
     let hill = area::load(&content, area_id(&content, "hill"));
-    let _held = hill.hold(every_tile(hill.ground_size()));
-    let walks = |x: f64, y: f64| hill.mesh().walkable(Pos::new(x, y));
+    let walks = |x: f64, y: f64| hill.walk().walkable(Pos::new(x, y));
 
     assert!(walks(2.0, 2.0), "flat ground");
     assert!(walks(4.0, 2.0), "a gentle slope");
@@ -114,12 +108,11 @@ fn a_props_footprint_blocks_the_ground_under_it_and_a_scatter_strews_the_same_pr
     };
     let content = field(&["tuft"], false).load();
     let field_area = area::load(&content, area_id(&content, "field"));
-    let _held = field_area.hold(every_tile(field_area.ground_size()));
 
-    assert!(!field_area.mesh().walkable(Pos::new(4.0, 4.0)));
-    assert!(field_area.mesh().walkable(Pos::new(5.0, 4.0)));
+    assert!(!field_area.walk().walkable(Pos::new(4.0, 4.0)));
+    assert!(field_area.walk().walkable(Pos::new(5.0, 4.0)));
     assert!(
-        field_area.mesh().walkable(Pos::new(1.0, 6.0)),
+        field_area.walk().walkable(Pos::new(1.0, 6.0)),
         "a tuft takes no ground"
     );
     let region = Rect::new(GROUND_ORIGIN, Size::new(8.0, 8.0));
@@ -304,8 +297,7 @@ fn a_walk_leads_to_every_point_the_ground_holds() {
         .area("field", &Map::open(9, 9), json!(rocks))
         .load();
     let field = area::load(&content, area_id(&content, "field"));
-    let _held = field.hold(every_tile(field.ground_size()));
-    let mesh = field.mesh();
+    let mesh = field.walk();
     let from = Pos::new(0.5, 0.5);
     assert!(mesh.walkable(from));
     let step = 0.04;
@@ -1083,6 +1075,20 @@ fn ground_nothing_reaches_fails_the_load_pointing_at_what_stands_there() {
         west_of_the_wall(*near_resident) && west_of_the_wall(*near_spawner),
         "{near_resident:?} {near_spawner:?}"
     );
+
+    // On ground wider than a walk may be long, a walk leading on past where one may end is way
+    // enough: no entrance has to be within its reach.
+    let far_out = json!([
+        { "type": "resident", "npc": path("npc", "hermit"), "at": { "x": 639.5, "y": 5.5 } },
+    ]);
+    let wide = Game::new()
+        .npc("hermit", 10.0, json!([]))
+        .area("plain", &Map::open(1200, 12), far_out)
+        .hero("plain", 2.0, 6.0)
+        .try_load();
+    if let Err(report) = wide {
+        panic!("{report}");
+    }
 }
 
 fn area_id(content: &Content, name: &str) -> AreaId {

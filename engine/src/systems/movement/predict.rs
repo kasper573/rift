@@ -8,10 +8,11 @@ use crate::core::text::LineText;
 use crate::core::units::{Meters, Radians, Seconds};
 use crate::systems::actor::render::RenderActor;
 use crate::systems::actor::{Action, Actor};
+use crate::systems::area::AreaWalk;
 use crate::systems::movement::displace::Displacement;
 use crate::systems::movement::{
-    HeardMove, MoveRequest, MoveSeq, MoveTarget, NavMesh, Path, Position, RenderPosition,
-    WalkLimits, gait_of, mesh_of, plan_on, speed_of, walk,
+    HeardMove, MoveRequest, MoveSeq, MoveTarget, Path, Position, RenderPosition, WalkLimits,
+    gait_of, plan_on, speed_of, walk, walk_of,
 };
 use crate::systems::player::{commands_locked, session};
 use crate::systems::stat;
@@ -36,7 +37,7 @@ pub fn request_walk(world: &mut World, goal: Pos<Meters>) -> Result<(), LineText
     let free = !stat::is_dead(world, me) && !commands_locked(world, me);
     let content = world.resource::<Content>().clone();
     let limits = WalkLimits::of(&content);
-    let mesh = mesh_of(&content, world, me);
+    let ground = walk_of(&content, world, me);
     let Some(mut stride) = world.get_mut::<Stride>(me) else {
         return Ok(());
     };
@@ -46,8 +47,8 @@ pub fn request_walk(world: &mut World, goal: Pos<Meters>) -> Result<(), LineText
     }
     stride.sent = MoveSeq(stride.sent.0 + 1);
     let seq = stride.sent;
-    if free && let Some(mesh) = mesh {
-        stride.head_for(&mesh, limits, goal);
+    if free && let Some(ground) = ground {
+        stride.head_for(&ground, limits, goal);
     }
     world.write_message(MoveRequest { pos: goal, seq });
     Ok(())
@@ -79,9 +80,9 @@ pub fn walk_ahead(world: &mut World) {
     };
     let content = world.resource::<Content>().clone();
     let limits = WalkLimits::of(&content);
-    let (Some(server), Some(mesh)) = (
+    let (Some(server), Some(ground)) = (
         world.get::<Position>(me).cloned(),
-        mesh_of(&content, world, me),
+        walk_of(&content, world, me),
     ) else {
         return;
     };
@@ -104,7 +105,7 @@ pub fn walk_ahead(world: &mut World) {
     stride.track(&server);
     let heading = if alive {
         if heard >= stride.sent {
-            stride.follow(&mesh, limits, server_goal, server.pos);
+            stride.follow(&ground, limits, server_goal, server.pos);
         }
         stride.advance(speed * dt)
     } else {
@@ -142,8 +143,8 @@ impl Stride {
     }
 
     /// Plans the walk to `goal` as the server does, returning whether it found a way there.
-    fn head_for(&mut self, mesh: &NavMesh, limits: WalkLimits, goal: Pos<Meters>) -> bool {
-        match plan_on(mesh, limits, self.at, Some(&self.path), goal) {
+    fn head_for(&mut self, ground: &AreaWalk, limits: WalkLimits, goal: Pos<Meters>) -> bool {
+        match plan_on(ground, limits, self.at, Some(&self.path), goal) {
             Some(corners) => {
                 self.path = Path { corners };
                 self.target = Some(goal);
@@ -164,7 +165,7 @@ impl Stride {
     /// Heads where the server's walk ends, or with none, where the server has the character stand.
     fn follow(
         &mut self,
-        mesh: &NavMesh,
+        ground: &AreaWalk,
         limits: WalkLimits,
         server_goal: Option<Pos<Meters>>,
         server: Pos<Meters>,
@@ -173,7 +174,7 @@ impl Stride {
         if self.target.unwrap_or(self.at) == goal {
             return;
         }
-        if !self.head_for(mesh, limits, goal) {
+        if !self.head_for(ground, limits, goal) {
             self.snap(server);
         }
     }

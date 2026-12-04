@@ -12,7 +12,7 @@ use crate::core::content::{
     PartSpec, Parts, RowCheck, serial,
 };
 use crate::core::geometry::Capsule;
-use crate::core::ground::{Heightfield, TILE_SIDE, WaterSurface};
+use crate::core::ground::{Heightfield, WaterSurface};
 use crate::core::math::{Offset, Pos, Rect, Rng, smoothstep};
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::{Degrees, Meters};
@@ -35,6 +35,10 @@ pub const MAX_POLYGON_PARTS: usize = 32;
 /// average over each block of tiles its budgets hold over: a draw budget.
 pub const MAX_PROPS: usize = 2000;
 pub const MAX_SCATTERED: u32 = 500;
+/// How wide the cells are that the ground props take is filed under: a few props across, so
+/// asking what stands at a place passes over what stands there and beside it alone, however
+/// much stands on the tile.
+pub const FOOTPRINT_CELL: Meters = Meters(8.0);
 pub const MAX_DENSITY: f32 = 2.0;
 pub const MIN_SCALE: f32 = 0.25;
 pub const MAX_SCALE: f32 = 8.0;
@@ -628,7 +632,7 @@ impl Default for ScatterClearing {
     fn default() -> ScatterClearing {
         ScatterClearing {
             taken: Vec::new(),
-            index: SpatialIndex::new(TILE_SIDE),
+            index: SpatialIndex::new(FOOTPRINT_CELL),
             strewn: HashMap::new(),
             ground: None,
         }
@@ -651,7 +655,7 @@ impl ScatterClearing {
                 def.footprint.outlines(placed.at, placed.yaw, placed.scale)
             })
             .collect();
-        let mut index = SpatialIndex::new(TILE_SIDE);
+        let mut index = SpatialIndex::new(FOOTPRINT_CELL);
         index.refile(
             taken
                 .iter()

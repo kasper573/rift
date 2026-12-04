@@ -21,6 +21,7 @@ use clap::{Parser, Subcommand};
 use engine::core::budget::Budget;
 use engine::core::ground::{GROUND_BLOCKS, GROUND_TILES, GROUND_TILES_DRAWN};
 use engine::core::units::{Bytes, Meters};
+use engine::systems::movement::field::WALK_FIELDS;
 
 // The server's own allocator setup, so the bench's ticks allocate exactly as production does.
 service::heap_profiling!();
@@ -319,4 +320,5 @@ static TOOLS: Budget = Budget(&[
     (&GROUND_TILES, Bytes::mebibytes(512)),
     (&GROUND_BLOCKS, Bytes::mebibytes(256)),
     (&GROUND_TILES_DRAWN, Bytes::mebibytes(256)),
+    (&WALK_FIELDS, Bytes::mebibytes(256)),
 ]);

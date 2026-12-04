@@ -30,8 +30,8 @@ pub mod stamp;
 pub mod status;
 pub mod terrain;
 pub mod tools;
-pub mod view_ground;
 pub mod viewport;
+pub mod walkable;
 pub mod warps;
 pub mod water;
 
@@ -84,7 +84,7 @@ use self::flags::{SceneFlags, SceneLevel};
 use self::hour::{DayPreview, ShownSky, SkyFollowing};
 use self::overlays::{
     AreaLabels, Footing, overlay_bounds, overlay_contours, overlay_footprints, overlay_modules,
-    overlay_navmesh, overlay_soundscape_reach,
+    overlay_soundscape_reach, overlay_walk,
 };
 use self::render_sync::StagePick;
 use self::status::status_bar;
@@ -181,7 +181,7 @@ pub enum AreaPage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AreaOverlay {
-    Navmesh,
+    Walk,
     Contours,
     Footprints,
     Modules,
@@ -268,7 +268,7 @@ pub struct AreaViewState {
     /// the pointer rested there.
     pub held_ground: Option<Pos<Meters>>,
     outlines: overlays::Outlines,
-    ground: view_ground::ViewGround,
+    walk_outlines: walkable::WalkOutlines,
     cache: Option<SnapshotCache>,
     preview_places: HashMap<String, PreviewPlaces>,
     cast: Option<Cast>,
@@ -295,12 +295,6 @@ pub struct CameraLook {
 }
 
 impl AreaViewState {
-    /// Whether the view holds the ground around where its camera looks: until it does, what its
-    /// overlays read of the ground is the levels above.
-    pub fn holds_its_ground(&self) -> bool {
-        self.ground.is_held()
-    }
-
     /// Whether an edit made here is still on its way into the files: a stroke whose ground is
     /// still being read, or a flood still spreading.
     pub fn laying(&self) -> bool {
@@ -843,14 +837,14 @@ fn canvas(
     overlay_soundscape_reach(editor, &painter, &frame);
     let view = editor.views.area.view(view_key);
     let shows = |overlay| view.overlays.contains(&overlay);
-    let (navmesh, footprints, contours, modules) = (
-        shows(AreaOverlay::Navmesh),
+    let (walk, footprints, contours, modules) = (
+        shows(AreaOverlay::Walk),
         shows(AreaOverlay::Footprints),
         shows(AreaOverlay::Contours),
         shows(AreaOverlay::Modules),
     );
-    if navmesh {
-        overlay_navmesh(&painter, &frame);
+    if walk {
+        overlay_walk(editor, &painter, view_key, &frame);
     }
     if footprints {
         overlay_footprints(&painter, &frame);
@@ -1324,10 +1318,8 @@ fn everyone_standing(
                 kept.holds.as_ref(),
             ) == (generation, spawner, preview.seed, holds)
         });
-        let within = spawner.within.unwrap_or_else(|| area.size.bounds());
         let places = match kept {
             Some(kept) => kept.places.clone(),
-            None if !area.holds(within) => continue,
             None => {
                 let places = spawner::preview_places(area, spawner, preview.seed, |share| {
                     sky.spawns(&frame.reader, share)
@@ -1595,9 +1587,6 @@ impl AreaSnapshot {
                 parts
             }
         };
-        let view = editor.views.area.view_mut(view_key);
-        let camera = view.camera;
-        view.ground.follow(&parts.picture.area, &camera);
         Some(Self::from_parts(content, bundle, parts, behind))
     }
 
@@ -1924,6 +1913,12 @@ impl AreaSnapshot {
             });
         own.chain(stamp::object_names(&self.picture.placed))
             .collect()
+    }
+
+    /// Whether the map of the scene is worked out: until it is, off the frame, the stage marks
+    /// and picks nothing of it.
+    pub fn mapped(&self) -> bool {
+        self.placed().is_some()
     }
 
     /// The locked module under `ground` a click passes through, for the tip that says what locks

@@ -50,10 +50,10 @@ pub fn warps_from(content: &Content, from: area::AreaId) -> impl Iterator<Item =
         .map(|warp| warp.to)
 }
 
-/// The legs of a walk from `from` to `to` along the shortest walk there, each no longer than the
-/// ground the server holds past a player, since a walk is routed only over held ground, nor than
-/// the game lets a walk be headed: a long walk is asked for a leg at a time, as a player clicks
-/// ahead. Just `to` where no walk leads there.
+/// The legs of a walk from `from` to `to` along a short walk there, each no longer than the
+/// ground the server keeps awake past a player, nor than the game lets a walk be headed: a long
+/// walk is asked for a leg at a time, as a player clicks ahead. Just `to` where no walk leads
+/// there.
 pub fn legs(content: &Content, from: Place, to: Pos<Meters>) -> Vec<Pos<Meters>> {
     let limits = WalkLimits::of(content);
     let leg = Meters(
@@ -61,11 +61,8 @@ pub fn legs(content: &Content, from: Place, to: Pos<Meters>) -> Vec<Pos<Meters>>
             .0
             .min(limits.destination_radius.0),
     );
-    let area = area::load(content, from.area);
-    let around = Rect::from_points([from.at, to]).inflate(TILE_SIDE.0, TILE_SIDE.0);
-    let _held = area.hold(area.ground_size().tiles_within(around));
-    let mesh = area.mesh();
-    let Some(corners) = mesh.route(from.at, to) else {
+    let ground = area::load(content, from.area).walk();
+    let Some(corners) = ground.route_within(from.at, to, around(from.at, to)) else {
         return vec![to];
     };
     let mut legs = Vec::new();
@@ -81,7 +78,7 @@ pub fn legs(content: &Content, from: Place, to: Pos<Meters>) -> Vec<Pos<Meters>>
                 at = corner;
             } else {
                 at = at.toward(corner, Meters(room));
-                legs.push(mesh.nearest(at).unwrap_or(at));
+                legs.push(ground.nearest(at).unwrap_or(at));
                 since_leg = 0.0;
             }
         }
@@ -97,22 +94,26 @@ pub fn legs(content: &Content, from: Place, to: Pos<Meters>) -> Vec<Pos<Meters>>
 pub fn beside_warp(content: &Content, area: area::AreaId) -> Option<Place> {
     let warp = area::warp::warp_objects(content, area).first()?;
     let middle = warp.shape.center();
-    let loaded = area::load(content, area);
-    let _held = loaded.hold(loaded.tiles_around(middle, Meters(WARP_REACH)));
-    let mesh = loaded.mesh();
+    let ground = area::load(content, area).walk();
     let at = (0..8).find_map(|step| {
         let angle = step as f64 * std::f64::consts::FRAC_PI_4;
         let beside = Pos::new(
             middle.x + angle.cos() * WARP_REACH,
             middle.y + angle.sin() * WARP_REACH,
         );
-        mesh.walkable(beside).then_some(beside)
+        ground.walkable(beside).then_some(beside)
     })?;
     Some(Place { area, at })
 }
 
 /// How far from a warp a walk into it starts.
 const WARP_REACH: f64 = 12.0;
+
+/// The ground a walk between `from` and `to` is looked for on: as far round them as a tile is
+/// wide.
+fn around(from: Pos<Meters>, to: Pos<Meters>) -> Rect<Meters> {
+    Rect::from_points([from, to]).inflate(TILE_SIDE.0, TILE_SIDE.0)
+}
 
 /// Open ground a walk from `from` reaches, as far off as the first of `distances` that has some,
 /// in the first of eight directions round from east that does.
@@ -121,14 +122,8 @@ pub fn walkable_toward(
     from: Place,
     distances: &[Meters],
 ) -> Option<Pos<Meters>> {
-    let area = area::load(content, from.area);
-    let farthest = distances
-        .iter()
-        .map(|distance| distance.0)
-        .fold(0.0, f64::max);
-    let _held = area.hold(area.tiles_around(from.at, Meters(farthest)));
-    let mesh = area.mesh();
-    let start = mesh.nearest(from.at)?;
+    let ground = area::load(content, from.area).walk();
+    let start = ground.nearest(from.at)?;
     distances.iter().find_map(|distance| {
         (0..8).find_map(|step| {
             let angle = step as f64 * std::f64::consts::FRAC_PI_4;
@@ -136,7 +131,8 @@ pub fn walkable_toward(
                 start.x + angle.cos() * distance.0,
                 start.y + angle.sin() * distance.0,
             );
-            (mesh.walkable(to) && mesh.connects(start, to)).then_some(to)
+            (ground.walkable(to) && ground.connects_within(start, to, around(start, to)))
+                .then_some(to)
         })
     })
 }
@@ -155,8 +151,7 @@ pub fn lookout(content: &Content, area: area::AreaId) -> Option<Place> {
         .into_iter()
         .take(LOOKOUT_TRIES)
         .find_map(|(_, at)| {
-            let _held = loaded.hold(loaded.tiles_around(at, LOOKOUT_REACH));
-            let ground = loaded.mesh().nearest(at)?;
+            let ground = loaded.walk().nearest(at)?;
             (ground.distance(at) <= LOOKOUT_REACH).then_some(Place { area, at: ground })
         })
 }
@@ -187,8 +182,7 @@ pub fn journey(content: &Content, area: area::AreaId) -> Vec<Place> {
     taken
         .into_iter()
         .filter_map(|at| {
-            let _held = loaded.hold(loaded.tiles_around(at, TILE_SIDE));
-            let ground = loaded.mesh().nearest(at)?;
+            let ground = loaded.walk().nearest(at)?;
             Some(Place { area, at: ground })
         })
         .collect()

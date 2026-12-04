@@ -59,9 +59,8 @@ fn a_terrains_stand_grows_its_props_wherever_it_paints_the_ground_as_densely_as_
         .iter()
         .find(|tree| bounds.inflate(-8.0, -8.0).contains(tree.at))
         .expect("a tree away from the edges");
-    let _held = wood.hold(wood.tiles_around(tree.at, Meters(1.0)));
     assert!(
-        !wood.mesh().walkable(tree.at),
+        !wood.walk().walkable(tree.at),
         "nobody walks through a tree it grows"
     );
 }

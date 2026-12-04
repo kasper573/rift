@@ -13,7 +13,7 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 use bevy::log::warn;
 use rayon::prelude::*;
 
-use super::blocks::{BLOCK_MARGIN, BLOCK_PIXELS, BLOCK_SHIFT, Block, BlockKey, Blocks};
+use super::blocks::{BLOCK_AGES, BLOCK_MARGIN, BLOCK_PIXELS, BLOCK_SHIFT, Block, BlockKey, Blocks};
 use super::cache::{Cache, DRAWN, SAID};
 use super::tile::Tile;
 use super::values::{Level, MadePoint, Value};
@@ -238,7 +238,7 @@ impl<T: Value> GroundGrid<T> {
             over_said: Arc::new(HashSet::new()),
             cache: Cache::new(&DRAWN),
             said: Cache::new(&SAID),
-            blocks: Blocks::new(),
+            blocks: Blocks::new(&BLOCK_AGES),
             versions: Arc::new(Mutex::new(HashMap::new())),
             working: Arc::default(),
             reading: Arc::default(),

@@ -1,7 +1,8 @@
 use bevy_ecs::prelude::*;
-use engine::core::math::Pos;
+use engine::core::math::{Pos, Rect, Size};
+use engine::core::units::Meters;
 use engine::systems::area::warp::warp;
-use engine::systems::area::{self, AreaDef, Place};
+use engine::systems::area::{self, Area, AreaDef, Place};
 use engine::systems::movement::{Position, position};
 use engine::systems::npc::Npc;
 use engine::systems::player::{self, AreaDrawn, commands_locked};
@@ -45,8 +46,8 @@ fn an_areas_ground_and_what_stands_on_it_come_to_life_as_a_player_comes_near_and
         [10.0],
         "only what stands near the player"
     );
-    assert!(field.mesh().walkable(Pos::new(20.0, 6.0)));
-    assert!(!field.mesh().walkable(Pos::new(540.0, 6.0)));
+    assert!(held(&sim.world, field, Pos::new(20.0, 6.0)));
+    assert!(!held(&sim.world, field, Pos::new(540.0, 6.0)));
 
     sim.world
         .entity_mut(hero)
@@ -61,19 +62,19 @@ fn an_areas_ground_and_what_stands_on_it_come_to_life_as_a_player_comes_near_and
         crows(&mut sim.world)
     );
     assert_eq!(crows(&mut sim.world), [10.0, 550.0]);
-    assert!(field.mesh().walkable(Pos::new(540.0, 6.0)));
+    assert!(held(&sim.world, field, Pos::new(540.0, 6.0)));
 
     sim.world
         .entity_mut(hero)
         .insert(Position::at(Pos::new(4.0, 6.0)));
     assert!(
-        sim.run_until(5.0, |_| {
+        sim.run_until(5.0, |world| {
             std::thread::sleep(std::time::Duration::from_millis(5));
-            !field.mesh().walkable(Pos::new(540.0, 6.0))
+            !held(world, field, Pos::new(540.0, 6.0))
         }),
         "the ground left behind is let go"
     );
-    assert!(field.mesh().walkable(Pos::new(20.0, 6.0)));
+    assert!(held(&sim.world, field, Pos::new(20.0, 6.0)));
     assert_eq!(
         crows(&mut sim.world),
         [10.0, 550.0],
@@ -81,30 +82,24 @@ fn an_areas_ground_and_what_stands_on_it_come_to_life_as_a_player_comes_near_and
     );
 }
 
-/// Worlds of one area share its ground. Each has the ground it holds underfoot as soon as it
-/// holds it, whichever of them laid it.
+/// Worlds of one area share its ground. Each walks it as soon as it asks, whichever of them
+/// works out where bodies walk there.
 #[test]
-fn every_world_of_an_area_has_the_ground_it_holds_underfoot_at_once() {
+fn every_world_of_an_area_walks_its_ground_at_once_whichever_of_them_works_it_out() {
     let content = Game::new()
         .area("field", &Map::open(600, 12), json!([]))
         .hero("field", 4.0, 6.0)
         .load_to_play();
     let field = area::load(&content, Sim::new(content.clone()).id::<AreaDef>("field"));
-    let far = Pos::new(540.0, 6.0);
-    let tile = field.ground_size().tile_at(far);
-    for round in 0..20 {
+    for round in 0..16 {
+        let far = Pos::new(40.0 + 35.0 * f64::from(round), 6.0);
         let underfoot: Vec<bool> = std::thread::scope(|scope| {
             let worlds: Vec<_> = (0..8)
-                .map(|_| {
-                    scope.spawn(|| {
-                        let _held = field.hold([tile]);
-                        field.mesh().walkable(far)
-                    })
-                })
+                .map(|_| scope.spawn(|| field.walk().walkable(far)))
                 .collect();
             worlds
                 .into_iter()
-                .map(|world| world.join().expect("a world holds its ground"))
+                .map(|world| world.join().expect("a world walks its ground"))
                 .collect()
         });
         assert!(
@@ -132,7 +127,7 @@ fn a_warp_to_ground_not_held_yet_puts_the_player_down_once_the_region_holds_it_t
     let hero = sim.join(1);
     sim.tick();
     let far = Pos::new(540.0, 6.0);
-    assert!(!field.mesh().walkable(far), "the far ground held already");
+    assert!(!held(&sim.world, field, far), "the far ground held already");
 
     warp(
         &mut sim.world,
@@ -144,7 +139,7 @@ fn a_warp_to_ground_not_held_yet_puts_the_player_down_once_the_region_holds_it_t
     )
     .expect("a warp within the area");
     assert!(
-        !field.mesh().walkable(far),
+        !held(&sim.world, field, far),
         "the warp held the far ground in the tick it was asked in"
     );
     assert_eq!(
@@ -168,6 +163,11 @@ fn a_warp_to_ground_not_held_yet_puts_the_player_down_once_the_region_holds_it_t
         }),
         "never put down"
     );
-    assert!(field.mesh().walkable(far));
+    assert!(held(&sim.world, field, far));
     assert_eq!(position(&sim.world, hero), Some(far));
+}
+
+/// Whether `world` holds the ground of `area` at `at`.
+fn held(world: &World, area: &Area, at: Pos<Meters>) -> bool {
+    region::holds(world, area, Rect::new(at, Size::zero()))
 }

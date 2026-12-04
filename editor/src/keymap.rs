@@ -52,7 +52,7 @@ pub enum EditorKey {
     ModuleTool,
     TurnClockwise,
     TurnCounter,
-    NavmeshOverlay,
+    WalkOverlay,
     ContoursOverlay,
     FootprintsOverlay,
     BrushSmaller,
@@ -246,7 +246,7 @@ impl EditorKey {
             | ExtendSelection | FineStep | Unsnapped | Pan | Zoom | ContextMenu | FirstLine
             | LastLine => KeyScope::Everywhere,
             SelectTool | SculptTool | PaintTool | WaterTool | PlaceTool | ScatterTool
-            | ModuleTool | TurnClockwise | TurnCounter | NavmeshOverlay | ContoursOverlay
+            | ModuleTool | TurnClockwise | TurnCounter | WalkOverlay | ContoursOverlay
             | FootprintsOverlay | BrushSmaller | BrushLarger | FrameSelection | TopDown
             | SelectAtCursor | PasteInPlace | MakeBlueprint | Listen | HourEarlier | HourLater
             | TurnEarlier | TurnLater | AsAuthored | PlayDay => KeyScope::Area,
@@ -308,7 +308,7 @@ impl EditorKey {
             ModuleTool => "module",
             TurnClockwise => "turn 15° clockwise",
             TurnCounter => "turn 15° counterclockwise",
-            NavmeshOverlay => "navmesh overlay",
+            WalkOverlay => "walk overlay",
             ContoursOverlay => "height contours",
             FootprintsOverlay => "footprints overlay",
             BrushSmaller => "a smaller brush",
@@ -415,7 +415,7 @@ impl EditorKey {
             ModuleTool => press(plain, Key::M),
             TurnClockwise => press(plain, Key::R),
             TurnCounter => press(Modifiers::SHIFT, Key::R),
-            NavmeshOverlay => press(plain, Key::N),
+            WalkOverlay => press(plain, Key::N),
             ContoursOverlay => press(plain, Key::H),
             FootprintsOverlay => press(Modifiers::SHIFT, Key::P),
             BrushSmaller => press(plain, Key::OpenBracket),

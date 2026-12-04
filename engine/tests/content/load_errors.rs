@@ -101,7 +101,7 @@ fn every_rule_names_its_file_line_pointer_and_nearest_value() {
             SETTINGS_FILE,
             json(3, 20, "/initial_spawn"),
             "not walkable",
-            Some("9.15, 7.15"),
+            Some("9.00, 7.00"),
         )],
         "{unwalkable}"
     );

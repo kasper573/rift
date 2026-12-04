@@ -1129,5 +1129,5 @@ fn rides(sim: &Sim, who: Entity) -> Option<&'static str> {
 fn walkable(server: &Server, at: Pos<Meters>) -> bool {
     let content = server.village.world.resource::<Content>();
     let village = server.village.id::<AreaDef>("village");
-    area::load(content, village).mesh().walkable(at)
+    area::load(content, village).walk().walkable(at)
 }

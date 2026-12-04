@@ -733,7 +733,7 @@ fn spawn_position(
         SpawnPolicy::Map if spawn.area == zone => spawn.at,
         SpawnPolicy::Map => fallback(),
         SpawnPolicy::Dist => area
-            .mesh()
+            .walk()
             .random_point(&mut world.resource_mut::<Rng>(), |_| true)
             .unwrap_or_else(fallback),
     }

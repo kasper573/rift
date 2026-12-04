@@ -331,7 +331,9 @@ fn an_entry_due_where_nobody_is_near_waits_until_a_player_brings_its_ground_back
 
     go_to(&mut sim, 545.0, &|sim| standing(sim).len() == 2);
     let hawk = sim.npc("hawk");
-    go_to(&mut sim, 4.0, &|_| !field.mesh().walkable(HOME));
+    go_to(&mut sim, 4.0, &|sim| {
+        !region::holds(&sim.world, field, Rect::new(HOME, Size::zero()))
+    });
     sim.world.despawn(hawk);
     hold(&mut sim, MIDNIGHT);
     sim.later(RESPAWN + 1.0);

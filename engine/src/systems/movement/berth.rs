@@ -3,10 +3,10 @@ use std::cmp::Ordering;
 use bevy_ecs::prelude::*;
 
 use super::spots::{Bodies, Spots, crowding, spot_of};
-use super::{MoveTarget, NavMesh, goto, hop, mesh_in, moving, position, relocate, speed_of};
-use crate::core::math::{Offset, Pos};
+use super::{MoveTarget, goto, hop, moving, position, relocate, speed_of, walk_in};
+use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::units::{MeterPos, Meters, MetersPerSec};
-use crate::systems::area::{AreaId, AreaTag};
+use crate::systems::area::{AreaId, AreaTag, AreaWalk};
 
 /// What an approach ends beside.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -282,18 +282,16 @@ impl Berths {
         reach: Meters,
     ) -> Berths {
         let aimed_at = sight.actor;
-        let Some((mesh, from)) = mesh_in(world, entity).and_then(|mesh| {
-            let island = mesh.island(at)?;
-            Some((mesh, island))
-        }) else {
+        let Some(walk) = walk_in(world, entity).filter(|walk| walk.walkable(at)) else {
             return Berths {
                 aimed_at,
                 candidates: Vec::new(),
                 bodies: sight.bodies,
             };
         };
+        let reached = walk.reach_around(at, within_reach(sight.origin, reach));
         let mut candidates: Vec<Candidate> = around(sight.origin, reach, sight.bodies)
-            .filter(|&point| mesh.island(point) == Some(from))
+            .filter(|&point| reached.holds(&walk, point))
             .map(|point| Candidate {
                 at: point,
                 distance: at.distance(point),
@@ -350,12 +348,17 @@ impl Berths {
     }
 }
 
-/// `spot` when it is on the mesh and no body rests on it, else the nearest point on the mesh where a
-/// body fits beside those already there.
-pub fn place_beside(world: &World, area: AreaId, mesh: &NavMesh, spot: Pos<Meters>) -> Pos<Meters> {
+/// `spot` when a body stands there and none rests on it, else the nearest point a body stands at
+/// where one fits beside those already there.
+pub fn place_beside(
+    world: &World,
+    area: AreaId,
+    walk: &AreaWalk,
+    spot: Pos<Meters>,
+) -> Pos<Meters> {
     let spots = world.resource::<Spots>();
     let spacing = world.resource::<Bodies>().spacing();
-    mesh.nearest_where(spot, spacing, |at| spots.crowding(area, at, None) == 0)
+    walk.nearest_where(spot, spacing, |at| spots.crowding(area, at, None) == 0)
         .unwrap_or(spot)
 }
 
@@ -378,9 +381,9 @@ fn free_beside(world: &mut World, entity: Entity, spot: Pos<Meters>) -> Pos<Mete
     world.entity_mut(entity).remove::<super::Spot>();
     match (
         world.get::<AreaTag>(entity).map(|tag| tag.area),
-        mesh_in(world, entity),
+        walk_in(world, entity),
     ) {
-        (Some(area), Some(mesh)) => place_beside(world, area, &mesh, spot),
+        (Some(area), Some(walk)) => place_beside(world, area, &walk, spot),
         _ => spot,
     }
 }
@@ -388,29 +391,34 @@ fn free_beside(world: &mut World, entity: Entity, spot: Pos<Meters>) -> Pos<Mete
 /// `spot` while some point within `reach` of it is free for the actor, else the nearest free point
 /// it can walk to, so an actor sent to a taken spot stops beside it rather than on someone.
 pub fn vacant_near(world: &World, entity: Entity, spot: Pos<Meters>, reach: Meters) -> Pos<Meters> {
-    let (Some(at), Some(mesh)) = (position(world, entity), mesh_in(world, entity)) else {
+    let (Some(at), Some(walk)) = (position(world, entity), walk_in(world, entity)) else {
         return spot;
     };
-    let Some(from) = mesh.island(at) else {
+    if !walk.walkable(at) {
         return spot;
-    };
-    let free = |point: Pos<Meters>| {
-        mesh.island(point) == Some(from) && crowding(world, entity, point) == 0
-    };
+    }
+    let reached = walk.reach_around(at, within_reach(spot, reach));
+    let free =
+        |point: Pos<Meters>| reached.holds(&walk, point) && crowding(world, entity, point) == 0;
     let bodies = *world.resource::<Bodies>();
     if around(spot, reach, bodies).any(free) {
         return spot;
     }
-    mesh.nearest_where(spot, bodies.spacing(), free)
+    walk.nearest_where(spot, bodies.spacing(), free)
         .unwrap_or(spot)
 }
 
 /// Whether the actor can walk from where it is to `point`.
 pub fn reachable(world: &World, entity: Entity, point: Pos<Meters>) -> bool {
-    let (Some(at), Some(mesh)) = (position(world, entity), mesh_in(world, entity)) else {
+    let (Some(at), Some(walk)) = (position(world, entity), walk_in(world, entity)) else {
         return false;
     };
-    mesh.connects(at, point)
+    walk.connects(at, point)
+}
+
+/// The ground within `reach` of `origin`.
+fn within_reach(origin: Pos<Meters>, reach: Meters) -> Rect<Meters> {
+    Rect::new(origin, Size::zero()).inflate(reach.0, reach.0)
 }
 
 fn halt_if(world: &mut World, entity: Entity, halt: bool) {

@@ -9,7 +9,7 @@ use engine::systems::area::prop::Footprint;
 use engine::systems::area::prop::Scatter;
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{AreaModule, ObjectShape, sixteenth};
-use engine::systems::movement;
+use engine::systems::movement::field;
 use engine::systems::spawner::Spawns;
 use ui::egui;
 use ui::egui::Stroke as EStroke;
@@ -275,7 +275,7 @@ impl Dots {
     }
 }
 
-/// A prop's footprint on the ground and, outside it, the outline the navmesh keeps walkers clear
+/// A prop's footprint on the ground and, outside it, the outline walkers keep clear
 /// of; a stake where the prop takes no ground.
 pub(crate) fn draw_footprint(
     painter: &egui::Painter,
@@ -293,7 +293,8 @@ pub(crate) fn draw_footprint(
     let clear = EStroke::new(1.0, ui::ink::wash(stroke.color, 0.5));
     for outline in outlines.iter().filter(|outline| outline.len() >= 3) {
         painter.add(egui::Shape::closed_line(canvas.closed(outline), stroke));
-        for kept in movement::kept_clear(outline, canvas.area().bodies.radius) {
+        let kept = field::kept_clear(outline, canvas.area().bodies.radius);
+        if !kept.is_empty() {
             ui::paint::dashed_line(painter, &canvas.closed(&kept), clear, 4.0, 4.0);
         }
     }

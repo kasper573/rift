@@ -11,7 +11,7 @@ use engine::core::render::RenderOrigin;
 use engine::core::render::camera::ground_hit;
 use engine::core::units::Meters;
 use engine::systems::area;
-use serde_json::json;
+use serde_json::{Value, json};
 use testkit::{Game, HEIGHTS, Map, path};
 
 /// How far out in the larger area each scene is set: whole small areas from its corner, so the
@@ -77,5 +77,62 @@ fn ground_read_the_same_way_costs_the_same_however_large_its_area_and_far_out_th
         "keeping {} bytes where the small area keeps {}",
         large.bytes.0,
         small.bytes.0
+    );
+}
+
+#[test]
+fn walks_asked_the_same_way_cost_the_same_however_large_their_area_and_far_out_the_scene() {
+    let cost = |side: u32, far: u32| {
+        let corner = f64::from(far);
+        let rocks: Vec<Value> = (0..12)
+            .map(|rock| {
+                let at = (
+                    corner + 300.0 + 7.0 * f64::from(rock),
+                    corner + 308.0 + 3.0 * f64::from(rock % 4),
+                );
+                json!({ "type": "prop", "prop": path("prop", "boulder"), "at": { "x": at.0, "y": at.1 } })
+            })
+            .collect();
+        let size = GroundSize {
+            width: side,
+            height: side,
+        };
+        let content = Game::new()
+            .prop("boulder", json!({ "type": "circle", "radius": 2.5 }))
+            .area_of_size("field", size, &Map::open(4, 4), json!(rocks))
+            .hero("field", 1.0, 1.0)
+            .load_to_play();
+        let field = content
+            .by_path::<area::AreaDef>(&path("area", "field"))
+            .expect("the area loads");
+        let field = area::load(&content, field);
+        let walk = field.walk();
+        let (from, to) = (
+            Pos::new(corner + 290.0, corner + 312.0),
+            Pos::new(corner + 388.0, corner + 311.0),
+        );
+        let from_scene = |at: Pos<Meters>| {
+            (
+                ((at.x - corner) * 1000.0).round() as i64,
+                ((at.y - corner) * 1000.0).round() as i64,
+            )
+        };
+        let route: Vec<(i64, i64)> = walk
+            .route(from, to)
+            .expect("a way round the rocks")
+            .into_iter()
+            .map(from_scene)
+            .collect();
+        assert!(route.len() > 1, "the rocks stand in the way: {route:?}");
+        let beside = walk
+            .nearest(Pos::new(corner + 300.0, corner + 308.0))
+            .map(from_scene);
+        (route, beside, field.walks_held())
+    };
+    let small = cost(SMALL, 0);
+    let large = cost(LARGE, FAR);
+    assert_eq!(
+        large, small,
+        "the same walk, the same chunks worked out and the same bytes kept"
     );
 }

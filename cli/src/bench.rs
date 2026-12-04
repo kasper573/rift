@@ -879,6 +879,10 @@ fn server_at(content: &Content, layout: sim::Layout, areas: usize, repeat: u32) 
         "[bench] as the run ended: {} players walking, {} in a conversation",
         median.walking, median.talking
     );
+    println!(
+        "[bench] as the run ended: {} npcs standing, {} of everything walking",
+        median.alive.0, median.alive.1
+    );
     let pools = engine::core::budget::pools();
     for pool in &pools {
         let most = pool
@@ -924,6 +928,8 @@ struct Point {
     /// How many players were walking, and how many talking, as the run ended.
     walking: usize,
     talking: usize,
+    /// How many npcs stood in the worlds, and how many of everything walked, as the run ended.
+    alive: (usize, usize),
 }
 
 /// The market over a run: how many listings it held at the end, and what its traders asked of
@@ -977,12 +983,14 @@ fn point(areas: usize, layout: sim::Layout, content: &Content) -> Point {
     bench.connect();
     let full = measure_ticks(&mut bench);
     let (walking, talking) = bench.playing();
+    let alive = bench.alive();
     Point {
         full,
         sim,
         market: Market::of(&bench),
         walking,
         talking,
+        alive,
     }
 }
 

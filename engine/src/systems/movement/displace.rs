@@ -11,10 +11,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::query::{place, placed};
-use super::{MoveTarget, Path, RenderPosition, hop_beside, mesh_of, position};
+use super::{MoveTarget, Path, RenderPosition, hop_beside, position, walk_of};
 use crate::core::content::{Content, SchemaMark, serial};
 use crate::core::geometry::{PlacedShape, Shape, facing_from};
-use crate::core::math::Pos;
+use crate::core::math::{Pos, Rect};
 use crate::core::script::{
     self, Answer, Arrow, Compiler, EffectCall, EffectDef, EffectStep, Expr, FlowKey, NEXT, Reach,
     ReachDef, ScriptFault, Value, ValueType, Vocabulary,
@@ -181,20 +181,21 @@ pub struct Displaces(pub Way);
 impl ReachDef for Displaces {}
 
 /// Where a move by `way` from where `mover` stands toward `to` would land: the farthest point of
-/// the line that is on its island and, when the way needs it, whose own line is clear. The
+/// the line that a walk leads to and, when the way needs it, whose own line is clear. The
 /// server lands by it and the aim draws its marker by it.
 pub fn landing(world: &World, mover: Entity, to: Pos<Meters>, way: &Way) -> Option<Pos<Meters>> {
     let content = world.resource::<Content>();
     let area = area::of_in(content, world, mover)?;
-    let mesh = mesh_of(content, world, mover)?;
-    let island = mesh.island(position(world, mover)?)?;
+    let walk = walk_of(content, world, mover)?;
+    let stands = position(world, mover).filter(|at| walk.walkable(*at))?;
     let from = standing(world, mover)?;
     let start = Pos::new(from.x, from.z);
+    let reached = walk.reach_around(stands, Rect::from_points([start, to]));
     let reach = start.distance(to);
     let steps = (reach.0 / STEP.0).ceil().max(1.0) as usize;
     let stride = reach.0 / steps as f64;
     let point = |step: usize| start.toward(to, Meters(stride * step as f64));
-    let lands = |step: usize| mesh.island(point(step)) == Some(island);
+    let lands = |step: usize| reached.holds(&walk, point(step));
     let landed = match *way {
         Way::Dash { .. } => (1..=steps).take_while(|&step| lands(step)).last(),
         Way::Blink { clear: false, .. } | Way::Leap { clear: false, .. } => {

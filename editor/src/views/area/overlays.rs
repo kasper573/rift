@@ -1,5 +1,5 @@
 //! What the view draws over the viewport's picture: the area's edge, its modules as outlines on
-//! the ground, the navmesh, the height contours and every prop's footprint, each bent over the
+//! the ground, where bodies walk, the height contours and every prop's footprint, each bent over the
 //! terrain the way the picture shows it: the modules shaped as rectangles as lines the viewport
 //! draws in its picture, the rest over it. Scatters and blueprint placements, which can tile a
 //! whole area, are outlined only when selected or hovered, and a module is named only when
@@ -65,16 +65,27 @@ pub(super) fn overlay_bounds(painter: &egui::Painter, frame: &AreaFrame) {
     }
 }
 
-/// The navmesh's polygons and the safe zones.
-pub(super) fn overlay_navmesh(painter: &egui::Painter, frame: &AreaFrame) {
+/// The line round the ground bodies walk on, wherever the view comes close enough to tell it,
+/// and the safe zones.
+pub(super) fn overlay_walk(
+    editor: &mut Editor,
+    painter: &egui::Painter,
+    view_key: &str,
+    frame: &AreaFrame,
+) {
     let canvas = &frame.canvas;
     let area = frame.area();
     let outline = EStroke::new(1.0, ink::wash(theme::BLOCKED, 0.43));
-    for polygon in area.mesh().polygons() {
-        if !canvas.sees(Rect::from_points(polygon.iter().copied())) {
-            continue;
+    let shown = editor
+        .views
+        .area
+        .view_mut(view_key)
+        .walk_outlines
+        .shown(canvas);
+    for [from, to] in shown.iter().flat_map(|segments| segments.iter()) {
+        if canvas.sees(Rect::from_points([*from, *to])) {
+            painter.line_segment([canvas.to_screen(*from), canvas.to_screen(*to)], outline);
         }
-        painter.add(egui::Shape::closed_line(canvas.closed(polygon), outline));
     }
     for zone in &area.safe_zones {
         let corners = engine::core::geometry::corners(*zone).map(|corner| canvas.to_screen(corner));
@@ -146,8 +157,8 @@ fn draw_contour(
 }
 
 /// Every prop the area stands, those its objects stand as too, and the scattered ones wherever
-/// the view comes close enough to tell them apart, as its footprint and the outline the navmesh
-/// keeps clear of it.
+/// the view comes close enough to tell them apart, as its footprint and the outline walkers
+/// keep clear of.
 pub(super) fn overlay_footprints(painter: &egui::Painter, frame: &AreaFrame) {
     let color = ink::wash(module_color(AreaModuleKind::Prop), 0.6);
     let mut dots = shapes::Dots::default();

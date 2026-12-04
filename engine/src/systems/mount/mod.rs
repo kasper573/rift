@@ -32,7 +32,7 @@ use crate::systems::actor::model::{ActorModel, ModelId};
 use crate::systems::actor::skeleton::{self, Declared, JointName, MoveName, SkeletonDef};
 use crate::systems::actor::{Appearance, Hitbox, playing};
 use crate::systems::area::Place;
-use crate::systems::area::{self, AreaId, AreaTag, HeldMesh};
+use crate::systems::area::{self, AreaId, AreaTag, AreaWalk};
 use crate::systems::history::HistoryTopic;
 use crate::systems::messages::{self, messages};
 use crate::systems::movement;
@@ -311,17 +311,16 @@ pub fn draughts(content: &Content) -> Vec<Meters> {
     draughts
 }
 
-/// The mesh a mount that travels as `travels` goes on in `area`, as far as the tiles held: none
-/// in an area that bars its kind.
-pub fn mesh_in(content: &Content, area: AreaId, travels: Travels) -> Option<HeldMesh> {
+/// Where a mount that travels as `travels` goes in `area`: none in an area that bars its kind.
+pub fn walk_in(content: &Content, area: AreaId, travels: Travels) -> Option<AreaWalk<'_>> {
     if !welcome_in(content, area, travels) {
         return None;
     }
     let area = area::load(content, area);
     match travels {
-        Travels::Riding => Some(area.mesh()),
-        Travels::Flying { .. } => Some(area.mesh_for(false, true)),
-        Travels::Floating { draught } => area.water_mesh(draught),
+        Travels::Riding => Some(area.walk()),
+        Travels::Flying { .. } => Some(area.walk_for(false, true)),
+        Travels::Floating { draught } => area.afloat(draught),
     }
 }
 
@@ -387,7 +386,7 @@ pub fn uncallable(world: &World, caster: Entity, mount: MountId, aim: CastAim) -
         Travels::Floating { draught } => {
             let floats = match aim {
                 CastAim::Point(spot) => area::load(content, tag.area)
-                    .water_mesh(draught)
+                    .afloat(draught)
                     .is_some_and(|water| water.walkable(spot)),
                 CastAim::Actor(_) | CastAim::None => false,
             };
@@ -462,7 +461,7 @@ pub fn landing(
     ) else {
         return Err(refusal());
     };
-    let ground = area::load(content, tag.area).mesh();
+    let ground = area::load(content, tag.area).walk();
     let toward = at.unwrap_or(from);
     if at.is_some_and(|at| !ground.walkable(at)) || ground.nearest(toward).is_none() {
         return Err(refusal());
@@ -551,7 +550,7 @@ pub fn over_ground(world: &World, rider: Entity) -> bool {
         movement::position(world, rider),
         world.get::<AreaTag>(rider),
     ) {
-        (Some(at), Some(tag)) => area::load(content, tag.area).mesh().walkable(at),
+        (Some(at), Some(tag)) => area::load(content, tag.area).walk().walkable(at),
         _ => false,
     }
 }
@@ -654,7 +653,7 @@ pub fn check_all(loading: &mut Loading) {
 
 /// Whether a mount that travels as `travels` may be ridden at `at` in `area`.
 fn rides_at(content: &Content, area: AreaId, travels: Travels, at: Pos<Meters>) -> bool {
-    mesh_in(content, area, travels).is_some_and(|mesh| mesh.walkable(at))
+    walk_in(content, area, travels).is_some_and(|walk| walk.walkable(at))
 }
 
 /// Whether `area` lets in mounts that travel as `travels`.

@@ -14,6 +14,7 @@ use engine::systems::area::Place;
 use engine::systems::dialogue::Conversation;
 use engine::systems::launch::{ServerDay, ServerWeather};
 use engine::systems::movement::MoveTarget;
+use engine::systems::npc::Npc;
 use engine::systems::player::snapshot::CharacterSnapshot;
 use engine::systems::player::{ClientId, JoinRequest, SpawnPolicy, SpawnRules};
 use engine::systems::region;
@@ -200,6 +201,22 @@ impl Bench {
             }
         }
         (walking, talking)
+    }
+
+    /// How many npcs stand in the worlds now, and how many of everything in them are walking
+    /// somewhere: how much of the world the run has brought to life.
+    pub fn alive(&mut self) -> (usize, usize) {
+        let mut npcs = 0;
+        let mut walking = 0;
+        for app in &mut self.worlds {
+            let world = app.world_mut();
+            npcs += world.query_filtered::<(), With<Npc>>().iter(world).count();
+            walking += world
+                .query_filtered::<(), With<MoveTarget>>()
+                .iter(world)
+                .count();
+        }
+        (npcs, walking)
     }
 
     /// Whether every world holds the ground within reach of its players, with no hold under way.

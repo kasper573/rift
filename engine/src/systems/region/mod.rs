@@ -1,7 +1,7 @@
-//! The ground near characters is all a world holds of its area: the tiles of ground within reach of
-//! a character are loaded and their meshes laid as the character comes near, and what the area's scene
-//! places on a tile comes to life the first time the tile is reached. A land costs only what its
-//! characters have come to, however much of it there is.
+//! The ground near characters is all a world holds of its area: where bodies walk on the tiles of
+//! ground within reach of a character is worked out as the character comes near, and what the
+//! area's scene places on a tile comes to life the first time the tile is reached. A land costs
+//! only what its characters have come to, however much of it there is.
 
 use std::collections::{BTreeSet, HashSet};
 use std::thread::JoinHandle;
@@ -13,22 +13,24 @@ use bevy_ecs::prelude::*;
 use crate::core::chunk::{CHUNK_SIDE, Chunk};
 use crate::core::content::Content;
 use crate::core::ground::TileAt;
-use crate::core::math::Pos;
+use crate::core::math::{Pos, Rect};
+use crate::core::par;
 use crate::core::units::Meters;
-use crate::systems::area::GroundHold;
+use crate::systems::area::Area;
 use crate::systems::sleep::Sleep;
 use crate::systems::{WorldArea, area, habitat, sleep, spawner};
 
 mod client;
 
 /// How far around a character the ground is held, which tiles this world has brought to life, the
-/// ground it holds and the hold under way, which has the ground held meanwhile.
+/// tiles it holds, where bodies walk on them worked out, and the hold under way, which ends with
+/// the tiles it holds.
 #[derive(Resource)]
 pub struct Region {
     reach: Meters,
     reached: HashSet<TileAt>,
-    held: Option<GroundHold>,
-    holding: Option<JoinHandle<GroundHold>>,
+    held: BTreeSet<TileAt>,
+    holding: Option<JoinHandle<BTreeSet<TileAt>>>,
     /// The chunks characters stood in when the ground around them was last asked for.
     stood: Vec<Chunk>,
     /// Where something waits to arrive until the ground around it is held.
@@ -42,7 +44,7 @@ impl Region {
         Region {
             reach: held_reach(sleep::awake_reach(content)),
             reached: HashSet::new(),
-            held: None,
+            held: BTreeSet::new(),
             holding: None,
             stood: Vec::new(),
             asked: Vec::new(),
@@ -52,8 +54,8 @@ impl Region {
 }
 
 /// Holds the ground within reach of every character and of every place something waits to arrive
-/// at, and lets go of the rest, on a thread of its own so the tick goes on while tiles load and
-/// their meshes are laid, and brings to life what stands on tiles reached for the first time once
+/// at, and lets go of the rest, on a thread of its own so the tick goes on while where bodies walk
+/// on it is worked out, and brings to life what stands on tiles reached for the first time once
 /// they are held. Players walk far slower than ground is held, and the ground is held as far past
 /// them as anything awake stands, so they never reach its edge, and nothing awake stands on ground
 /// let go. Runs after the sleep settles, and asks for ground only when a character stands in a
@@ -91,19 +93,16 @@ pub fn settle(world: &mut World) {
         .flat_map(|at| area.tiles_around(at, reach))
         .collect();
     let mut region = world.resource_mut::<Region>();
-    if region
-        .held
-        .as_ref()
-        .is_some_and(|held| *held.tiles() == wanted)
-    {
+    if region.held == wanted {
         return;
     }
-    let previous = region.held.take();
+    let fresh: Vec<TileAt> = wanted.difference(&region.held).copied().collect();
     let area = area::loaded(&content, area_id)
         .expect("the area loaded")
         .clone();
     region.holding = Some(std::thread::spawn(move || {
-        area.hold_instead(previous, wanted)
+        warm(&area, &fresh);
+        wanted
     }));
 }
 
@@ -122,16 +121,25 @@ pub fn ground_held(world: &mut World, at: Pos<Meters>) -> bool {
     let area = area::load(&content, world.resource::<WorldArea>().0);
     let mut region = world.resource_mut::<Region>();
     let reach = region.reach;
-    let held = region.held.as_ref().is_some_and(|held| {
-        area.tiles_around(at, reach)
-            .all(|tile| held.tiles().contains(&tile))
-    });
+    let held = area
+        .tiles_around(at, reach)
+        .all(|tile| region.held.contains(&tile));
     if held {
         region.asked.retain(|asked| *asked != at);
     } else if !region.asked.contains(&at) {
         region.asked.push(at);
     }
     held
+}
+
+/// Whether the world holds all the ground of `bounds` of its `area`. A world no region keeps
+/// holds all of its area.
+pub fn holds(world: &World, area: &Area, bounds: Rect<Meters>) -> bool {
+    world.get_resource::<Region>().is_none_or(|region| {
+        area.ground_size()
+            .tiles_within(bounds)
+            .all(|tile| region.held.contains(&tile))
+    })
 }
 
 /// Holds at once, besides what is held, the ground around every place something waits to arrive
@@ -171,16 +179,14 @@ fn hold_more(world: &mut World, more: BTreeSet<TileAt>) {
     }
     let content = world.resource::<Content>().clone();
     let area = area::load(&content, world.resource::<WorldArea>().0);
-    let previous = world.resource_mut::<Region>().held.take();
-    let mut wanted = previous
-        .as_ref()
-        .map(|held| held.tiles().clone())
-        .unwrap_or_default();
-    wanted.extend(more.iter().copied());
-    let held = area.hold_instead(previous, wanted);
-    let tiles = held.tiles().clone();
-    world.resource_mut::<Region>().held = Some(held);
-    habitat::follow_ground(world, &tiles);
+    let held = {
+        let mut region = world.resource_mut::<Region>();
+        let fresh: Vec<TileAt> = more.difference(&region.held).copied().collect();
+        warm(area, &fresh);
+        region.held.extend(fresh);
+        region.held.clone()
+    };
+    habitat::follow_ground(world, &held);
     come_to_life(world, more);
 }
 
@@ -194,10 +200,18 @@ fn finish_holding(world: &mut World) {
         .expect("the hold under way")
         .join()
         .expect("a hold finishes");
-    let tiles = held.tiles().clone();
-    world.resource_mut::<Region>().held = Some(held);
-    habitat::follow_ground(world, &tiles);
-    come_to_life(world, tiles);
+    world.resource_mut::<Region>().held = held.clone();
+    habitat::follow_ground(world, &held);
+    come_to_life(world, held);
+}
+
+/// Works out where bodies walk on each of `tiles`, on the cores beside the tick's.
+fn warm(area: &Area, tiles: &[TileAt]) {
+    par::beside(|| {
+        for tile in tiles {
+            area.warm_walks(tile.rect(area.ground_size()));
+        }
+    });
 }
 
 /// Brings to life what the scene places on each of `held`, those not reached before: its
