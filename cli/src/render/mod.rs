@@ -942,7 +942,7 @@ fn shine(world: &mut World, stood: &Stood, flashing: bool) {
 /// yet read is read from the levels above it, metres off where the ground is steep.
 fn ground_under(ground: &Heightfield, at: Pos<Meters>) -> Meters {
     ground
-        .load(ground.size().tile_at(at))
+        .load(ground.size().tile_at(at).key())
         .expect("a game that loaded reads its ground");
     ground.height_at(at)
 }

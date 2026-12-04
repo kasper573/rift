@@ -245,8 +245,9 @@ pub(crate) fn navigate(
     )
 }
 
-/// How long a frame lets a flood spread for.
-const FLOOD_A_FRAME: Duration = Duration::from_millis(6);
+/// How long a frame lets a brush or a flood work the ground for: the rest waits for the frames
+/// after.
+const GROUND_WORK_A_FRAME: Duration = Duration::from_millis(3);
 /// How far a notch of the wheel moves a flood's level, and how many points the wheel scrolls a
 /// notch.
 const LEVEL_A_NOTCH: Meters = Meters(0.25);
@@ -354,7 +355,10 @@ fn flood_input(
                     && tool.level.is_none_or(|level| level == flood.level)
                     && (frame.pointer_ground.is_none() || flood.floods(at))
             });
-            if !shown {
+            let start = super::water::start_tile(area, at);
+            if !shown && !super::water::read(&mut tool.reads, &area.heights, &area.water, start) {
+                ui.ctx().request_repaint();
+            } else if !shown {
                 match Flood::begin(area, at, water, tool.level) {
                     Ok(flood) => {
                         tool.flood = Some(flood);
@@ -375,7 +379,7 @@ fn flood_input(
         return;
     };
     if !flood.is_whole() {
-        let until = Instant::now() + FLOOD_A_FRAME;
+        let until = Instant::now() + GROUND_WORK_A_FRAME;
         flood.spread(|| Instant::now() < until);
         ui.ctx().request_repaint();
     }
@@ -466,7 +470,7 @@ fn brush_input(
     let Some(stroke) = &mut view.stroke else {
         return;
     };
-    if !stroke.lay() {
+    if !stroke.lay(Instant::now() + GROUND_WORK_A_FRAME) {
         ui.ctx().request_repaint();
     } else if stroke.is_whole()
         && let Some(stroke) = view.stroke.take()

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use bevy::math::{Vec2, Vec3};
 use engine::core::content::{
     Content, ContentFolder, FileHash, FileVersion, FolderEntry, FolderReader, LoadPurpose,
-    LoadReport, LoadWarnings, MemoryFolder, SETTINGS_FILE, load, version, write,
+    LoadReport, LoadWarnings, MemoryFolder, SETTINGS_FILE, load, load_again, version, write,
 };
 use engine::core::ground::{
     self as ground, GroundHeight, GroundSize, Heightfield, PaintMap, RainMap, Relief, TileAt,
@@ -503,7 +503,7 @@ fn ground_reads_in_blocks_and_its_coarser_levels_follow_its_edits_each_tile_vers
     let paint = PaintMap::from_fn(size, pixel);
     let (west, east) = (TileAt { column: 0, row: 0 }, TileAt { column: 1, row: 0 });
     for tile in [west, east] {
-        paint.load(tile).expect("a tile of the paint");
+        paint.load(tile.key()).expect("a tile of the paint");
     }
     let read = [paint.version(west), paint.version(east)];
     let mut edited = paint.clone();
@@ -727,7 +727,7 @@ fn an_areas_heights_paint_waters_and_rain_write_back_as_they_were_read() {
         "an edit writes the level above it as it would read from the whole ground"
     );
     assert!(
-        !edited.is_loaded(west),
+        !edited.is_loaded(west.key()),
         "an edit reads nothing of the tiles it leaves as they are"
     );
     let content = ridge_game().load();
@@ -756,6 +756,71 @@ fn an_areas_heights_paint_waters_and_rain_write_back_as_they_were_read() {
             .iter()
             .any(|error| error.problem.rule == "outside the relief"),
         "{report}"
+    );
+}
+
+#[test]
+fn an_area_loaded_again_takes_in_the_ground_the_earlier_load_worked_out_where_it_reads_the_same() {
+    let size = GroundSize {
+        width: 4096,
+        height: 1024,
+    };
+    let tile = |column: u32| TileKey {
+        level: 0,
+        column,
+        row: 0,
+    };
+    let (west, edited, made) = (tile(0), tile(1), tile(14));
+    let heights = |edited_height: f64| {
+        let mut heights = Heightfield::new(size, HEIGHTS);
+        heights.set_samples(
+            (0, 0),
+            ground::TILE_PIXELS + 1,
+            ground::TILE_PIXELS + 1,
+            |_, _| Some(Meters(2.0)),
+        );
+        heights.set_sample(700, 100, Meters(edited_height));
+        heights.put_on(2, 1800, 50, GroundHeight::of(Meters(5.0)));
+        heights
+    };
+    let field = |edited_height: f64, name: &str| {
+        crate::support::game()
+            .area_of_size("field", size, &Map::open(4, 4), json!([]))
+            .edit("area", "field", |row| row["name"] = json!(name))
+            .ground("field", &heights(edited_height))
+    };
+    let earlier_content = field(3.0, "Field").load_to_play();
+    let earlier = area::shared(&earlier_content, area_id(&earlier_content, "field"));
+    let read = |area: &area::Area| {
+        [(100, 100), (700, 100), (7200, 200)]
+            .map(|(column, row)| area.heights.value_at(0, column, row))
+    };
+    let was = read(earlier);
+    let held = |area: &area::Area| [west, edited, made].map(|key| area.heights.is_loaded(key));
+    assert_eq!(held(earlier), [true; 3]);
+
+    let renamed_content = field(3.0, "Meadow").load_to_play();
+    let renamed = area::shared(&renamed_content, area_id(&renamed_content, "field"));
+    renamed.take_in(earlier, (&earlier_content, &renamed_content));
+    assert_eq!(
+        held(renamed),
+        [true; 3],
+        "an edit that leaves the ground as it was keeps every tile read or made of it"
+    );
+    assert_eq!(read(renamed), was);
+
+    let raised_content = field(9.0, "Field").load_to_play();
+    let raised = area::shared(&raised_content, area_id(&raised_content, "field"));
+    raised.take_in(earlier, (&earlier_content, &raised_content));
+    assert_eq!(
+        held(raised),
+        [true, false, false],
+        "a tile whose file changed, and one made from the levels over it, are read anew"
+    );
+    assert_eq!(
+        read(raised),
+        [was[0], heights(9.0).value_at(0, 700, 100), was[2]],
+        "and read as the files now say"
     );
 }
 
@@ -1065,6 +1130,77 @@ impl ContentFolder for Vouching {
 
     fn version(&self, file: &str) -> Option<FileVersion> {
         self.folder.version(file)
+    }
+}
+
+#[test]
+fn a_check_of_a_folder_loaded_again_finds_what_a_check_of_it_alone_finds() {
+    let open = Map::of(&[
+        "............",
+        "............",
+        "............",
+        "............",
+    ]);
+    let walled = Map::of(&[
+        "............",
+        "............",
+        ".........#..",
+        "............",
+    ]);
+    let field = |map: &Map, shed: bool| {
+        let mut scene = vec![
+            json!({ "type": "resident", "npc": path("npc", "hermit"), "at": { "x": 9.5, "y": 2.5 } }),
+        ];
+        if shed {
+            scene.push(json!({ "type": "prop", "prop": path("prop", "shed"), "at": { "x": 9.5, "y": 2.5 } }));
+        }
+        Game::new()
+            .npc("hermit", 10.0, json!([]))
+            .prop("shed", json!({ "type": "box", "width": 3.0, "depth": 2.0 }))
+            .area("field", map, json!(scene))
+            .hero("field", 2.0, 2.0)
+    };
+    let check = |game: Game, earlier: Option<Content>| {
+        let found = load_again(
+            game.registry(),
+            Arc::new(game.folder()),
+            version::build(),
+            "the test game did not load",
+            LoadPurpose::Check,
+            earlier,
+        );
+        let mut found: Vec<(String, &str, String)> = found
+            .err()
+            .map(|report| report.errors)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|error| {
+                (
+                    error.file,
+                    error.problem.rule,
+                    error.at.pointer().to_owned(),
+                )
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    let earlier = field(&open, false).load();
+    assert_eq!(check(field(&open, false), Some(earlier.clone())), []);
+    for (what, edited) in [
+        (
+            "ground painted unwalkable under the hermit",
+            (&walled, false),
+        ),
+        ("a shed put down over the hermit", (&open, true)),
+    ] {
+        let alone = check(field(edited.0, edited.1), None);
+        assert!(!alone.is_empty(), "{what} is refused");
+        assert_eq!(
+            check(field(edited.0, edited.1), Some(earlier.clone())),
+            alone,
+            "{what}"
+        );
     }
 }
 

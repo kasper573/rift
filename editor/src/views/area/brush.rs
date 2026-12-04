@@ -7,9 +7,10 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
 use engine::core::ground::{
-    GroundHeight, Heightfield, Level, PaintMap, TileAt, TileKey, WaterLevel, WaterMap, WaterSurface,
+    GroundHeight, Heightfield, Level, PaintMap, TileKey, WaterLevel, WaterMap, WaterSurface,
 };
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{MeterPos, Meters};
@@ -133,8 +134,8 @@ pub struct Stroke {
     pub what: StrokeKind,
     /// The dabs not yet laid, in the order the brush made them.
     waiting: VecDeque<Dab>,
-    /// The tiles of ground set reading for the dabs, each set once it is read.
-    reading: HashMap<TileAt, Arc<OnceLock<()>>>,
+    /// The tiles of ground read off the frame for the dabs.
+    reads: GroundReads,
     ended: bool,
 }
 
@@ -180,7 +181,7 @@ impl Stroke {
             revision: next_revision(),
             what,
             waiting: VecDeque::new(),
-            reading: HashMap::new(),
+            reads: GroundReads::default(),
             ended: false,
         })
     }
@@ -194,19 +195,25 @@ impl Stroke {
             seconds,
             level,
         });
-        self.lay();
     }
 
-    /// Lays the dabs waiting, in order, as far as the ground under them is read, setting the
-    /// rest of what the next one needs reading off the frame; whether none is left waiting.
-    pub fn lay(&mut self) -> bool {
+    /// Lays the dabs waiting, in order, as far as the ground under them is read and until `until`
+    /// passes, setting the rest of what the next one needs reading off the frame: a stroke
+    /// dragged faster than its dabs lay catches up over the frames after, never in one. Whether
+    /// none is left waiting.
+    pub fn lay(&mut self, until: Instant) -> bool {
+        let mut laid = false;
         while let Some(dab) = self.waiting.front() {
+            if laid && Instant::now() >= until {
+                return false;
+            }
             let (brush, at, seconds, level) = (dab.brush, dab.at, dab.seconds, dab.level);
             if !self.read_under(&brush, at) {
                 return false;
             }
             self.waiting.pop_front();
             self.apply(&brush, at, seconds, level);
+            laid = true;
         }
         true
     }
@@ -222,8 +229,8 @@ impl Stroke {
     }
 
     /// Whether the stroke has ended and every dab of it is laid, so it is whole.
-    pub fn is_whole(&mut self) -> bool {
-        self.ended && self.lay()
+    pub fn is_whole(&self) -> bool {
+        self.ended && self.waiting.is_empty()
     }
 
     /// Applies the brush at `at` for `seconds` of stroke, over ground read already.
@@ -285,56 +292,79 @@ impl Stroke {
         self.revision = next_revision();
     }
 
-    /// Whether the ground under the brush at `at` is read from its files, each tile not yet read
-    /// set reading off the frame: until then a tile is known by the levels above it alone, and a
-    /// stroke would shape what isn't there.
+    /// Whether the ground under the brush at `at` is read from its files, at the level the brush
+    /// works on, each tile not yet read set reading off the frame: until then a tile is known by
+    /// the levels above it alone, and a stroke would shape what isn't there.
     fn read_under(&mut self, brush: &Brush, at: Pos<Meters>) -> bool {
-        let reach = brush.radius.0;
+        let level = brush.level();
+        let reach = brush.radius.0 + TileKey::spacing(level).0;
         let under = Rect::new(
             Pos::new(at.x - reach, at.y - reach),
             Size::new(reach * 2.0, reach * 2.0),
         );
         let mut read = true;
-        for tile in self.heights.size().tiles_within(under) {
+        for tile in self.heights.size().keys_within(level, under) {
             let loaded = self.heights.is_loaded(tile)
                 && self.paint.is_loaded(tile)
                 && self.water.is_loaded(tile)
                 && self.water_map.is_loaded(tile);
-            match self.reading.get(&tile) {
-                // A tile whose file won't read is shaped as the levels above say, as warned.
-                Some(done) if done.get().is_some() => continue,
-                _ if loaded => continue,
-                Some(_) => {}
-                None => {
-                    let done = Arc::new(OnceLock::new());
-                    let (heights, paint, water, water_map, finished) = (
-                        (*self.heights).clone(),
-                        (*self.paint).clone(),
-                        (*self.water).clone(),
-                        (*self.water_map).clone(),
-                        done.clone(),
-                    );
-                    crate::project::background().spawn(move || {
-                        let read = [
-                            heights.load(tile),
-                            paint.load(tile),
-                            water.load(tile),
-                            water_map.load(tile),
-                        ];
-                        for problem in read.into_iter().filter_map(Result::err) {
-                            bevy::log::warn!(
-                                "ground tile {} doesn't load: {problem}",
-                                tile.key().name()
-                            );
-                        }
-                        let _ = finished.set(());
-                    });
-                    self.reading.insert(tile, done);
+            let (heights, paint, water, water_map) = (
+                (*self.heights).clone(),
+                (*self.paint).clone(),
+                (*self.water).clone(),
+                (*self.water_map).clone(),
+            );
+            read &= self.reads.ready(tile, loaded, move || {
+                let read = [
+                    heights.load(tile),
+                    paint.load(tile),
+                    water.load(tile),
+                    water_map.load(tile),
+                ];
+                let mut whole = true;
+                for problem in read.into_iter().filter_map(Result::err) {
+                    bevy::log::warn!("ground tile {} doesn't load: {problem}", tile.name());
+                    whole = false;
                 }
-            }
-            read = false;
+                whole
+            });
         }
         read
+    }
+}
+
+/// The tiles of ground set reading off the frame for a brush or a flood, so a frame never waits
+/// on a tile's files or on making it from the levels above.
+#[derive(Default)]
+pub struct GroundReads(HashMap<TileKey, Arc<OnceLock<bool>>>);
+
+impl GroundReads {
+    /// Whether `tile` is read: `loaded` now, or tried off the frame by `read` and found not to
+    /// read, so that it is shaped as the levels above say. Where it is neither and no read is
+    /// under way, `read` is set off, saying whether it read the tile whole; a tile read whole
+    /// that is no longer `loaded` was let go of since, and is read again.
+    pub fn ready(
+        &mut self,
+        tile: TileKey,
+        loaded: bool,
+        read: impl FnOnce() -> bool + Send + 'static,
+    ) -> bool {
+        if loaded {
+            return true;
+        }
+        match self.0.get(&tile).map(|done| done.get().copied()) {
+            Some(Some(false)) => true,
+            Some(None) => false,
+            Some(Some(true)) | None => {
+                let done = Arc::new(OnceLock::new());
+                let finished = done.clone();
+                crate::project::background().spawn(move || {
+                    let _ = finished.set(read());
+                });
+                self.0.insert(tile, done);
+                false
+            }
+        }
     }
 }
 

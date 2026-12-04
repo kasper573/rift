@@ -547,7 +547,7 @@ fn pointing_at_the_ground_meets_it_where_a_fine_march_does() {
         .expect("the area loads");
     let mut heights = area::load(&content, rolling).heights.clone();
     heights
-        .load(TileAt { column: 1, row: 0 })
+        .load(TileAt { column: 1, row: 0 }.key())
         .expect("the tile reads");
     let bounds = size.bounds().inflate(2.0, 2.0);
     let mound: Pos<Meters> = Pos::new(300.0, 100.0);
@@ -603,7 +603,7 @@ fn pointing_at_the_ground_meets_it_where_a_fine_march_does() {
     };
     agree(&heights, "a tile read, the rest from the levels above");
     heights
-        .load(TileAt { column: 2, row: 0 })
+        .load(TileAt { column: 2, row: 0 }.key())
         .expect("the tile reads");
     agree(&heights, "another tile read since");
 

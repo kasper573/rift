@@ -17,6 +17,7 @@ pub use scene_files::SceneChange;
 pub(crate) use scene_files::scene_file;
 pub use typed::IdPaths;
 
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, TryRecvError};
@@ -33,7 +34,7 @@ use engine::core::content::{
 };
 use engine::core::script::Expr;
 use engine::core::text::LineText;
-use engine::systems::area::TimeOfDayName;
+use engine::systems::area::{self, AreaDef, AreaId, TimeOfDayName};
 use engine::systems::class::ClassId;
 use engine::systems::memory::MemoryId;
 use engine::systems::mention::Mention;
@@ -509,10 +510,11 @@ impl Project {
     fn reader_of(&self, files: &ProjectFiles) -> FolderReader {
         let folder = Arc::new(files.clone());
         if files.paths_revision() == self.files.paths_revision() {
-            self.reader().rereading(folder)
-        } else {
-            FolderReader::new(systems::making_registry(), folder)
+            return self.reader().rereading(folder);
         }
+        self.reader()
+            .relisting(folder.clone(), &files.changed_since(&self.files))
+            .unwrap_or_else(|| FolderReader::new(systems::making_registry(), folder))
     }
 
     /// What finds, on any thread, what keeps the game from being played as it is now, though it
@@ -560,7 +562,7 @@ impl Project {
         self.loading = None;
         self.stale = false;
         self.unverified = None;
-        match Loaded::of(&self.files, LoadPurpose::Play, None) {
+        match Loaded::of(&self.files, LoadPurpose::Play, None, self.content.as_ref()) {
             Ok(loaded) => {
                 self.report = None;
                 self.install(loaded);
@@ -1050,12 +1052,16 @@ impl Project {
             self.stale = true;
             return;
         }
-        let (files, last) = (self.files.clone(), self.usages.clone());
+        let (files, last, earlier) = (
+            self.files.clone(),
+            self.usages.clone(),
+            self.content.clone(),
+        );
         let (sender, receiver) = mpsc::channel();
         self.loading = Some(ChannelInbox::new(receiver));
         std::thread::spawn(move || {
-            let outcome =
-                background().install(|| Loaded::of(&files, LoadPurpose::Check, Some(&last)));
+            let outcome = background()
+                .install(|| Loaded::of(&files, LoadPurpose::Check, Some(&last), earlier.as_ref()));
             let _ = sender.send(outcome);
         });
     }
@@ -1292,15 +1298,17 @@ impl ContentNames for Project {
 
 impl Loaded {
     /// The files loaded for `purpose`, and the usages they hold, worked out side by side: anew
-    /// only in the files `last` didn't read as they stand.
+    /// only in the files `last` didn't read as they stand, and taking in what the `earlier`
+    /// content worked out that still holds alike.
     fn of(
         files: &ProjectFiles,
         purpose: LoadPurpose,
         last: Option<&ContentUsages>,
+        earlier: Option<&Content>,
     ) -> Result<Loaded, LoadReport> {
         let reader = FolderReader::new(systems::making_registry(), Arc::new(files.clone()));
         let (loaded, (usages, usages_took)) = rayon::join(
-            || load_for(files, purpose),
+            || load_for(files, purpose, earlier.cloned()),
             || {
                 let started = Instant::now();
                 (
@@ -1310,6 +1318,7 @@ impl Loaded {
             },
         );
         let (content, took) = loaded?;
+        read_area_tops(&content);
         let unused = UnusedContent::find(files, &usages);
         let vouched = (purpose == LoadPurpose::Check)
             .then(|| Arc::new(Vouched::of(files, content.built::<FileHashes>())));
@@ -1323,6 +1332,15 @@ impl Loaded {
             usages_took,
         })
     }
+}
+
+/// Reads the top tiles of every area's grounds into memory, as the game does before it shows an
+/// area, so no view of one works out on a frame what the files under them say.
+fn read_area_tops(content: &Content) {
+    let ids: Vec<AreaId> = content.ids::<AreaDef>().collect();
+    ids.into_par_iter()
+        .filter_map(|id| area::loaded(content, id))
+        .for_each(|area| area.read_tops());
 }
 
 static NO_CATALOGUE: NodeCatalogue = NodeCatalogue {
@@ -1430,10 +1448,13 @@ impl PreparedEdit {
     /// part, and an image's cost is its pixels, not its file.
     pub fn checks_within(&self, budget: usize) -> bool {
         let mut read: BTreeSet<String> = self.touched.iter().cloned().collect();
-        for file in &self.touched {
-            if let Some(content) = content_holding(file) {
-                read.extend(self.next.files_of(content));
-            }
+        let holding: BTreeSet<&str> = self
+            .touched
+            .iter()
+            .filter_map(|file| content_holding(file))
+            .collect();
+        for content in holding {
+            read.extend(self.next.files_of(content));
         }
         let mut decoded = 0;
         for file in &read {
@@ -1707,14 +1728,18 @@ pub(crate) fn drop_in_background<T: Send + 'static>(value: T) {
 }
 
 pub fn load(files: &ProjectFiles) -> Result<(Content, Duration), LoadReport> {
-    load_for(files, LoadPurpose::Check)
+    load_for(files, LoadPurpose::Check, None)
 }
 
 /// The files loaded for `purpose`, and how long it took.
-fn load_for(files: &ProjectFiles, purpose: LoadPurpose) -> Result<(Content, Duration), LoadReport> {
+fn load_for(
+    files: &ProjectFiles,
+    purpose: LoadPurpose,
+    earlier: Option<Content>,
+) -> Result<(Content, Duration), LoadReport> {
     let started = Instant::now();
     let folder = Arc::new(files.clone());
-    systems::load_making(folder, "the folder did not load", purpose)
+    systems::load_making(folder, "the folder did not load", purpose, earlier)
         .map(|content| (content, started.elapsed()))
 }
 

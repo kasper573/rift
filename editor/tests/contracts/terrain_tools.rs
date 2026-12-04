@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use editor::views::area::brush::{Brush, PaintMask, SculptMode, Stroke, StrokeKind, commit};
 use editor::views::area::water::{Flood, FloodRefused, OpenSides};
 use editor::views::area::{AreaSnapshot, contours, nodes, place, scatter};
@@ -27,9 +29,10 @@ fn terrain(editor: &editor::app::Editor) -> AreaDef {
         .clone();
     let size = area.heights.size();
     for at in size.tiles_within(size.bounds()) {
-        area.heights.load(at).expect("the heights load");
-        area.paint.load(at).expect("the paint loads");
-        area.water.load(at).expect("the water loads");
+        let key = at.key();
+        area.heights.load(key).expect("the heights load");
+        area.paint.load(key).expect("the paint loads");
+        area.water.load(key).expect("the water loads");
     }
     area
 }
@@ -167,7 +170,14 @@ fn a_flood_fills_a_basin_to_its_rim_and_is_undone_as_one_step() {
         "ground that stands above the level has nothing to flood"
     );
     let mut flood = Flood::begin(&basin, middle, pond, Some(level)).expect("a basin to flood");
-    assert!(flood.spread(|| true), "a flood left to spread stands whole");
+    let began = Instant::now();
+    while !flood.spread(|| true) {
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "a flood left to spread stands whole"
+        );
+        std::thread::yield_now();
+    }
     assert!(
         flood.flooded() > 1.0 && flood.open == OpenSides::default(),
         "the flood fills the basin and stops at its rim, short of the area's edges"
@@ -266,7 +276,7 @@ fn contours_follow_the_whole_metres_of_a_hill() {
 /// and the dab laid.
 fn laid(stroke: &mut Stroke, brush: &Brush, at: Pos<Meters>, seconds: f32, level: Meters) {
     stroke.dab(brush, at, seconds, level);
-    while !stroke.lay() {
+    while !stroke.lay(Instant::now() + Duration::from_secs(60)) {
         std::thread::yield_now();
     }
 }

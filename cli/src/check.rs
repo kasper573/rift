@@ -1,8 +1,11 @@
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
-use engine::core::content::{Content, FileVersion, LoadPurpose, LoadWarnings, version, write};
+use engine::core::content::{
+    Content, FileHash, FileVersion, LoadPurpose, LoadWarnings, version, write,
+};
 use engine::core::derived::{self, DerivedKey, DerivedStore};
 use engine::core::vfx;
 use engine::systems::actor::model::{ActorModel, ModelDef};
@@ -10,6 +13,7 @@ use engine::systems::actor::skeleton::{SkeletonDef, SkeletonId};
 use engine::systems::actor::stance;
 use engine::systems::item::ItemDef;
 use engine::systems::{GameSettings, registry};
+use rayon::prelude::*;
 use walkdir::WalkDir;
 
 use crate::folder;
@@ -211,15 +215,19 @@ fn first_difference(ours: &str, editors: &str) -> String {
 }
 
 /// A note in the derived store that this build checked the game in a folder whole and found no
-/// problem, named by every file the folder holds as it is on disk: a check of the same folder
-/// with nothing changed says what that one said without reading the game again.
+/// problem, named by every file the folder holds as it is on disk, and another named by what each
+/// holds: a check of the same folder with nothing changed, or only written again as it was, says
+/// what that one said without loading the game again.
 struct CheckedWhole {
     store: &'static DerivedStore,
-    key: DerivedKey,
+    folder: PathBuf,
+    files: Vec<String>,
+    by_version: DerivedKey,
+    by_bytes: OnceLock<Option<DerivedKey>>,
 }
 
 impl CheckedWhole {
-    /// The note for the game at `game` as it is now, where this program keeps a derived store.
+    /// The notes for the game at `game` as it is now, where this program keeps a derived store.
     fn of(game: &Path) -> Option<CheckedWhole> {
         let store = derived::store()?;
         let mut files: Vec<(String, FileVersion)> = WalkDir::new(game)
@@ -235,31 +243,71 @@ impl CheckedWhole {
             .collect();
         files.sort_by(|a, b| a.0.cmp(&b.0));
         let folder = game.canonicalize().ok()?;
-        let named: Vec<&[u8]> = [
-            version::build().as_bytes(),
-            folder.as_os_str().as_encoded_bytes(),
-        ]
-        .into_iter()
-        .chain(
+        let by_version = named(
+            "checked game",
+            &folder,
             files
                 .iter()
                 .flat_map(|(file, version)| [file.as_bytes(), version.0.as_bytes()]),
-        )
-        .collect();
+        );
         Some(CheckedWhole {
             store,
-            key: DerivedKey::of("checked game", named),
+            folder,
+            files: files.into_iter().map(|(file, _)| file).collect(),
+            by_version,
+            by_bytes: OnceLock::new(),
         })
     }
 
-    /// The warnings the check that left the note printed, where it left one.
+    /// The warnings the check that left either note printed, where it left one.
     fn kept(&self) -> Option<Vec<String>> {
-        serde_json::from_slice(&self.store.read(&self.key)?).ok()
+        let bytes = self.store.read(&self.by_version).or_else(|| {
+            let bytes = self.store.read(self.by_bytes()?)?;
+            self.store.write(&self.by_version, &bytes);
+            Some(bytes)
+        })?;
+        serde_json::from_slice(&bytes).ok()
     }
 
     fn keep(&self, warnings: &[String]) {
         if let Ok(bytes) = serde_json::to_vec(warnings) {
-            self.store.write(&self.key, &bytes);
+            self.store.write(&self.by_version, &bytes);
+            if let Some(by_bytes) = self.by_bytes() {
+                self.store.write(by_bytes, &bytes);
+            }
         }
     }
+
+    /// The name of the note by what each file holds, none where a file can't be read.
+    fn by_bytes(&self) -> Option<&DerivedKey> {
+        self.by_bytes
+            .get_or_init(|| {
+                let hashes: Vec<String> = self
+                    .files
+                    .par_iter()
+                    .map(|file| Some(FileHash::of(&fs::read(self.folder.join(file)).ok()?).hash))
+                    .collect::<Option<_>>()?;
+                Some(named(
+                    "checked game holding",
+                    &self.folder,
+                    self.files
+                        .iter()
+                        .zip(&hashes)
+                        .flat_map(|(file, hash)| [file.as_bytes(), hash.as_bytes()]),
+                ))
+            })
+            .as_ref()
+    }
+}
+
+/// The name of a note of `kind` about the game in `folder`, told by `files`.
+fn named<'a>(kind: &str, folder: &'a Path, files: impl Iterator<Item = &'a [u8]>) -> DerivedKey {
+    let named: Vec<&[u8]> = [
+        version::build().as_bytes(),
+        folder.as_os_str().as_encoded_bytes(),
+    ]
+    .into_iter()
+    .chain(files)
+    .collect();
+    DerivedKey::of(kind, named)
 }

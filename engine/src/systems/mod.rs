@@ -807,13 +807,22 @@ pub fn load_content(
     load_through(registry(), folder, outcome, purpose)
 }
 
-/// Loads a game still being made, through `making_registry`, for `purpose`.
+/// Loads a game still being made, through `making_registry`, for `purpose`: again, where
+/// `earlier` is what an earlier load of the same folder made, taking in what still holds alike.
 pub fn load_making(
     folder: std::sync::Arc<dyn ContentFolder>,
     outcome: &str,
     purpose: LoadPurpose,
+    earlier: Option<Content>,
 ) -> Result<Content, LoadReport> {
-    load_through(making_registry(), folder, outcome, purpose)
+    crate::core::content::load_again(
+        making_registry(),
+        folder,
+        crate::core::content::version::build(),
+        outcome,
+        purpose,
+        earlier,
+    )
 }
 
 fn load_through(

@@ -16,7 +16,7 @@ use engine::systems::area::AreaDef;
 use engine::systems::water::WaterId;
 use strum::{AsRefStr, VariantArray};
 
-use super::brush::{Stroke, StrokeKind, next_revision, water_index};
+use super::brush::{GroundReads, Stroke, StrokeKind, next_revision, water_index};
 
 /// How far over the ground under the pointer a flood's level stands until one is set.
 pub const OVER_THE_GROUND: Meters = Meters(1.0);
@@ -25,6 +25,8 @@ pub const OVER_THE_GROUND: Meters = Meters(1.0);
 pub const FLOOD_REACH_TILES: u32 = 8;
 /// How many samples a flood comes to between asking whether to go on.
 const SAMPLES_BETWEEN_ASKS: u32 = 4096;
+/// How many of the tiles a flood waits to spread to are read ahead of it, off the frame.
+const READ_AHEAD: usize = 8;
 
 /// What the Water tool does where it is used.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, VariantArray, AsRefStr)]
@@ -69,6 +71,8 @@ pub struct WaterTool {
     pub picking_level: bool,
     /// The flood shown from under the pointer before it is laid, and spreading once it is.
     pub flood: Option<Flood>,
+    /// The tiles of ground read off the frame for floods to begin on.
+    pub reads: GroundReads,
     /// Why nothing floods where the pointer is.
     pub refused: Option<FloodRefused>,
     /// Whether the flood shown is being laid: it lands in the area's files once it stands whole.
@@ -148,6 +152,7 @@ pub struct Flood {
     seeds: HashMap<TileAt, Vec<(u32, u32)>>,
     waiting: VecDeque<TileAt>,
     reached: HashSet<TileAt>,
+    reads: GroundReads,
 }
 
 impl Flood {
@@ -197,6 +202,7 @@ impl Flood {
             seeds: HashMap::new(),
             waiting: VecDeque::new(),
             reached: HashSet::new(),
+            reads: GroundReads::default(),
         };
         flood.seed(from);
         Ok(flood)
@@ -212,12 +218,13 @@ impl Flood {
         self.waiting.is_empty()
     }
 
-    /// Whether the flood has laid its water over the ground at `at`.
+    /// Whether the flood has laid its water over the ground at `at`: everywhere it came to
+    /// where both the ground and the water that stood before lie under its level.
     pub fn floods(&self, at: Pos<Meters>) -> bool {
         let sample = self.stroke.heights.sample_near(at);
         self.saw(sample)
             && self.stroke.heights.sample(sample.0, sample.1) < self.held
-            && self.stroke.water.sample(sample.0, sample.1) == self.held
+            && self.before.sample(sample.0, sample.1) < self.held
     }
 
     /// The tiles of ground the flood is done with, of those it has reached.
@@ -226,10 +233,22 @@ impl Flood {
         (self.reached.len() - waiting.len(), self.reached.len())
     }
 
-    /// Spreads on, a tile of ground at a time, for as long as `go_on` says, asked as it goes:
-    /// whether the flood stands whole, with nothing left to flood.
+    /// Spreads on, a tile of ground at a time, for as long as `go_on` says, asked as it goes, and
+    /// as far as the ground it comes to is read, setting what it comes to next reading off the
+    /// frame: whether the flood stands whole, with nothing left to flood.
     pub fn spread(&mut self, mut go_on: impl FnMut() -> bool) -> bool {
         while let Some(&tile) = self.waiting.front() {
+            let ahead: Vec<TileAt> = self.waiting.iter().take(READ_AHEAD).copied().collect();
+            let mut read = true;
+            for (index, next) in ahead.into_iter().enumerate() {
+                let ready = self.read(next);
+                if index == 0 {
+                    read = ready;
+                }
+            }
+            if !read {
+                break;
+            }
             let done = self.flood_tile(tile, &mut go_on);
             self.stroke.revision = next_revision();
             if done {
@@ -246,7 +265,6 @@ impl Flood {
     /// it comes to beyond the tile for that ground's turn: what it lays is written to the ground
     /// as it stops. Whether it came to the end of the tile.
     fn flood_tile(&mut self, tile: TileAt, go_on: &mut impl FnMut() -> bool) -> bool {
-        self.load(tile);
         let Some(mut reach) = self.seeds.remove(&tile) else {
             return true;
         };
@@ -371,23 +389,45 @@ impl Flood {
         tile_holding(self.stroke.heights.size().tiles(), sample)
     }
 
-    /// Reads the ground of `tile` and the water standing on it before the flood from their files,
-    /// where they haven't been: a flood told of ground by the levels above would stop at rims
-    /// that aren't there.
-    fn load(&self, tile: TileAt) {
-        load(&self.stroke.heights, &self.before, tile);
+    /// Whether the ground of `tile` and the water standing on it before the flood are read from
+    /// their files, setting them reading off the frame where they aren't: a flood told of ground
+    /// by the levels above would stop at rims that aren't there.
+    fn read(&mut self, tile: TileAt) -> bool {
+        read(&mut self.reads, &self.stroke.heights, &self.before, tile)
     }
+}
+
+/// The tile of `area`'s ground a flood from `at` begins on.
+pub fn start_tile(area: &AreaDef, at: Pos<Meters>) -> TileAt {
+    tile_holding(area.heights.size().tiles(), area.heights.sample_near(at))
+}
+
+/// Whether the ground of `tile` and the water standing on it are read from their files, setting
+/// them reading off the frame with `reads` where they aren't.
+pub fn read(
+    reads: &mut GroundReads,
+    heights: &Heightfield,
+    water: &WaterSurface,
+    tile: TileAt,
+) -> bool {
+    let key = tile.key();
+    let loaded = heights.is_loaded(key) && water.is_loaded(key);
+    let (heights, water) = (heights.clone(), water.clone());
+    reads.ready(key, loaded, move || load(&heights, &water, tile))
 }
 
 /// Reads the ground of `tile` and the water standing on it from their files, where they haven't
 /// been.
-fn load(heights: &Heightfield, water: &WaterSurface, tile: TileAt) {
-    for problem in [heights.load(tile).err(), water.load(tile).err()]
+fn load(heights: &Heightfield, water: &WaterSurface, tile: TileAt) -> bool {
+    let mut whole = true;
+    for problem in [heights.load(tile.key()).err(), water.load(tile.key()).err()]
         .into_iter()
         .flatten()
     {
         bevy::log::warn!("ground tile {} doesn't load: {problem}", tile.key().name());
+        whole = false;
     }
+    whole
 }
 
 /// The samples along a tile's side, the ground's far edge among them, a seen bit each across its

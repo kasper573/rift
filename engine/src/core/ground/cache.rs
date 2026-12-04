@@ -111,6 +111,44 @@ impl<T: Value> Cache<T> {
         forked
     }
 
+    /// Takes in what `from` holds that this one holds nothing of, but for the tiles `keep`
+    /// refuses, given each tile's key and whether it was made from the level above.
+    pub(super) fn take_in(&self, from: &Cache<T>, keep: impl Fn(TileKey, bool) -> bool) {
+        let mut bytes = 0;
+        for (from, to) in from.shards.iter().zip(self.shards.iter()) {
+            let tiles = from.tiles.read().expect("a ground cache lock");
+            let mut into = to.tiles.write().expect("a ground cache lock");
+            let into = &mut *into;
+            for (key, let_go) in &tiles.let_go {
+                if !into.resident.contains_key(key)
+                    && !into.let_go.contains_key(key)
+                    && keep(*key, let_go.made)
+                {
+                    into.let_go.insert(*key, *let_go);
+                }
+            }
+            for (key, resident) in &tiles.resident {
+                if into.resident.contains_key(key) || !keep(*key, resident.tile.made) {
+                    continue;
+                }
+                into.let_go.remove(key);
+                bytes += resident.tile.bytes();
+                into.resident.insert(
+                    *key,
+                    Resident {
+                        tile: resident.tile.clone(),
+                        used: AtomicU64::new(resident.used.load(Ordering::Relaxed)),
+                        holds: AtomicU32::new(0),
+                    },
+                );
+            }
+        }
+        self.bytes.fetch_add(bytes, Ordering::Relaxed);
+        if TOTAL.fetch_add(bytes, Ordering::Relaxed) + bytes > RESIDENT_BUDGET {
+            settle_budget();
+        }
+    }
+
     /// The tile at `key`, while it is resident.
     pub(super) fn get(&self, key: TileKey) -> Option<Arc<Tile<T>>> {
         let tiles = self.read(key);
@@ -125,6 +163,16 @@ impl<T: Value> Cache<T> {
         let resident = tiles.resident.get(&key)?;
         resident.touch();
         Some(read(&resident.tile))
+    }
+
+    /// Whether the tile at `key` was made from the level above, as it is resident or was when let
+    /// go of: none where the cache holds nothing of it.
+    pub(super) fn made(&self, key: TileKey) -> Option<bool> {
+        let tiles = self.read(key);
+        match tiles.resident.get(&key) {
+            Some(resident) => Some(resident.tile.made),
+            None => tiles.let_go.get(&key).map(|let_go| let_go.made),
+        }
     }
 
     pub(super) fn contains(&self, key: TileKey) -> bool {

@@ -318,11 +318,14 @@ fn an_entry_due_where_nobody_is_near_waits_until_a_player_brings_its_ground_back
         sim.world
             .entity_mut(hero)
             .insert(movement::Position::at(Pos::new(x, 6.0)));
-        let mut waited = 0;
-        while !until(sim) && waited < 1000 {
+        let began = std::time::Instant::now();
+        while !until(sim) {
+            assert!(
+                began.elapsed() < std::time::Duration::from_secs(60),
+                "the ground at {x} came or went"
+            );
             std::thread::sleep(std::time::Duration::from_millis(5));
             sim.tick();
-            waited += 1;
         }
     };
 

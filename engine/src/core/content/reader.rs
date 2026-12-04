@@ -1,9 +1,9 @@
 use std::any::Any;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::{Arc, OnceLock};
 
-use super::files::{Listing, fields_file, list_files, table_of};
+use super::files::{Listing, fields_file, list_files, relist_bundles, table_of};
 use super::fresh::Nearby;
 use super::id::{ContentId, ContentScope, with_content};
 use super::load::{
@@ -68,6 +68,46 @@ impl FolderReader {
             listed: self.listed.clone(),
             unvouched: OnceLock::new(),
         }
+    }
+
+    /// What reads `folder`, which holds this reader's folder's paths but for the parts of bundles
+    /// at `changed`, added, taken away or rewritten, without listing more of it again than those
+    /// bundles: none where a path of `changed` lies outside every bundle this reader's folder
+    /// holds, or a bundle holding one is gone, so only listing the whole folder tells what it
+    /// holds.
+    pub fn relisting(
+        &self,
+        folder: Arc<dyn ContentFolder>,
+        changed: &[String],
+    ) -> Option<FolderReader> {
+        let listing = &self.listed.listing;
+        let bundles = changed
+            .iter()
+            .map(|path| listing.bundle_holding(path))
+            .collect::<Option<BTreeSet<&str>>>()?;
+        if bundles
+            .iter()
+            .any(|bundle| folder.entries(bundle).is_empty())
+        {
+            return None;
+        }
+        let (listing, errors) = relist_bundles(
+            listing,
+            &self.listed.errors,
+            folder.as_ref(),
+            &bundles,
+            &self.registry.file_types(),
+        );
+        Some(FolderReader {
+            registry: self.registry,
+            folder,
+            listed: Arc::new(Listed {
+                listing: Arc::new(listing),
+                errors,
+                scope: self.listed.scope.clone(),
+            }),
+            unvouched: OnceLock::new(),
+        })
     }
 
     /// The problems the files at `files` have on their own, as a load reports them: what their
@@ -428,7 +468,7 @@ impl FolderReader {
     /// check load would.
     fn rechecks(&self, table: &str, path: &str) -> bool {
         self.unvouched
-            .get_or_init(|| Unvouched::of(self.folder.as_ref(), &self.listed.listing))
+            .get_or_init(|| Unvouched::of_in_turn(self.folder.as_ref(), &self.listed.listing))
             .reach(&self.listed.listing, table, path)
     }
 }

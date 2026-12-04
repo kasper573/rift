@@ -22,6 +22,11 @@ pub struct ViewGround {
 }
 
 impl ViewGround {
+    /// Whether the ground around where the camera looks is held, with no hold under way.
+    pub fn is_held(&self) -> bool {
+        self.held.is_some() && self.holding.is_none()
+    }
+
     /// Holds the ground of `area` around where `camera` looks, once the hold under way is done,
     /// letting go of what was held for a view elsewhere.
     pub fn follow(&mut self, area: &Arc<Area>, camera: &OrbitCamera) {

@@ -48,11 +48,12 @@ use super::prop::PropDef;
 use super::rain::RainField;
 use super::shown_weather::{ShownWeather, ShownWeatherPlugin};
 use super::terrain::PieceShape;
-use super::{Area, AreaModule, Climate, LaidFog, Lighting, PointLightDef, Weather, Wind};
+use super::{
+    Area, AreaModule, Climate, LaidFog, Lighting, PointLightDef, Weather, Wind, tile_alike,
+};
 use crate::core::content::{Content, ContentFile, FileHash, FileHashes, ImageRef};
 use crate::core::ground::{
-    GroundGrid, GroundValue, Heightfield, PaintMap, SAMPLES_PER_METER, TILE_PIXELS, TileAt,
-    TileKey, TileVersion, WaterMap, WaterSurface,
+    Heightfield, PaintMap, SAMPLES_PER_METER, TILE_PIXELS, TileAt, TileKey, WaterMap, WaterSurface,
 };
 use crate::core::jobs::{self, Handoff};
 use crate::core::math::{Pos, Rect, Rng, Size};
@@ -1033,7 +1034,8 @@ fn ground_loaded(streaming: &mut Streaming, bounds: Rect<Meters>) -> bool {
     let (heights, paint, water) = (&streaming.heights, &streaming.paint, &streaming.water);
     let mut ready = true;
     for tile in heights.size().tiles_within(bounds) {
-        if heights.is_loaded(tile) && paint.is_loaded(tile) && water.is_loaded(tile) {
+        let key = tile.key();
+        if heights.is_loaded(key) && paint.is_loaded(key) && water.is_loaded(key) {
             continue;
         }
         ready = false;
@@ -1043,9 +1045,9 @@ fn ground_loaded(streaming: &mut Streaming, bounds: Rect<Meters>) -> bool {
         let (heights, paint, water) = (heights.clone(), paint.clone(), water.clone());
         let task = IoTaskPool::get().spawn(async move {
             for problem in [
-                heights.load(tile).err(),
-                paint.load(tile).err(),
-                water.load(tile).err(),
+                heights.load(key).err(),
+                paint.load(key).err(),
+                water.load(key).err(),
             ]
             .into_iter()
             .flatten()
@@ -2290,28 +2292,6 @@ fn planner_of(area: &Arc<Area>) -> Making<Arc<Planner>> {
             area,
         })
     }))
-}
-
-/// Whether the tile at `at` holds the same values in `standing` as in `new`: the very same tile,
-/// both blank, or both as read from the same file holding the same, by `hashes`, the files of the
-/// contents each was read from.
-fn tile_alike<T: GroundValue>(
-    standing: &GroundGrid<T>,
-    new: &GroundGrid<T>,
-    key: TileKey,
-    (was, now): (&BTreeMap<String, FileHash>, &BTreeMap<String, FileHash>),
-) -> bool {
-    let version = standing.version_of(key);
-    if version != TileVersion::default() && version == new.version_of(key) {
-        return true;
-    }
-    if !standing.says(key) && !new.says(key) {
-        return true;
-    }
-    match (standing.stored_at(key), new.stored_at(key)) {
-        (Some(a), Some(b)) => a == b && was.get(a).is_some_and(|hash| now.get(b) == Some(hash)),
-        _ => false,
-    }
 }
 
 /// Whether two contents name the same files of `Row` by the same ids.

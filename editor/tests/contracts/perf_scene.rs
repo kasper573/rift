@@ -4,6 +4,7 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::time::{Duration, Instant};
 
 use editor::app::Editor;
 use editor::project::RowSelection;
@@ -66,6 +67,22 @@ fn costs(per_folder: usize) -> Costs {
         })
     };
     let rest = egui::pos2(1590.0, 890.0);
+    let began = Instant::now();
+    loop {
+        frame(&mut editor, vec![egui::Event::PointerMoved(rest)]);
+        if editor
+            .views
+            .area
+            .view(&editor::views::area::view_key(&area()))
+            .holds_its_ground()
+        {
+            break;
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(30),
+            "the view held its ground"
+        );
+    }
     let still = |editor: &mut Editor,
                  frame: &mut dyn FnMut(&mut Editor, Vec<egui::Event>) -> usize| {
         (0..4)

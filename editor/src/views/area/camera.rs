@@ -162,8 +162,13 @@ impl OrbitCamera {
     }
 
     pub fn view(&self, heights: &Heightfield, viewport: Vec2) -> View {
-        View::new(self.transform(heights), viewport, LENS)
+        view_from(self.transform(heights), viewport)
     }
+}
+
+/// What the area camera standing at `transform` sees over a `viewport` of pixels.
+pub fn view_from(transform: Transform, viewport: Vec2) -> View {
+    View::new(transform, viewport, LENS)
 }
 
 /// Moves `camera` as the pointer asks of `response`: the right button orbits, the middle button or
@@ -208,19 +213,27 @@ pub(crate) fn navigate(
 pub struct AreaCanvas {
     pub screen: ERect,
     pub camera: OrbitCamera,
+    transform: Transform,
     view: View,
     area: Arc<Area>,
 }
 
 impl AreaCanvas {
     pub fn new(screen: ERect, camera: OrbitCamera, area: Arc<Area>) -> AreaCanvas {
-        let view = camera.view(&area.heights, Vec2::new(screen.width(), screen.height()));
+        let transform = camera.transform(&area.heights);
+        let view = view_from(transform, Vec2::new(screen.width(), screen.height()));
         AreaCanvas {
             screen,
             camera,
+            transform,
             view,
             area,
         }
+    }
+
+    /// Where the camera stands, tilted clear of the ground.
+    pub fn transform(&self) -> Transform {
+        self.transform
     }
 
     pub fn area(&self) -> &Arc<Area> {

@@ -417,16 +417,18 @@ impl From<InputBinding> for ProbeGesture {
 
 /// What the game answers to the questions a driver asks one after another, each as the line the
 /// probe answers with. The ground an answer is given on stays held for the answers after it, as a
-/// driver planning a walk asks about the same ground over and over while its player crosses it.
+/// driver planning a walk asks about the same ground over and over while its player crosses it,
+/// and the game as a whole is told as it was last worked out while the content stays the same.
 #[derive(Default)]
 pub struct GameAnswers {
     held: HeldGround,
+    game: Option<(Content, Value)>,
 }
 
 impl GameAnswers {
     pub fn answer(&mut self, content: &Content, question: &ProbeGameQuestion) -> String {
         let (answer, _) = with_content(ContentScope::of(content), || {
-            answer_in_scope(content, question, &mut self.held)
+            answer_in_scope(content, question, self)
         });
         answer.to_string()
     }
@@ -435,34 +437,43 @@ impl GameAnswers {
 fn answer_in_scope(
     content: &Content,
     question: &ProbeGameQuestion,
-    held: &mut HeldGround,
+    answers: &mut GameAnswers,
 ) -> Value {
     match question {
-        ProbeGameQuestion::Game => json(&game(content)),
+        ProbeGameQuestion::Game => match &answers.game {
+            Some((known, answer)) if known.is(content) => answer.clone(),
+            _ => {
+                let answer = json(&game(content));
+                answers.game = Some((content.clone(), answer.clone()));
+                answer
+            }
+        },
         ProbeGameQuestion::Batch { questions } => Value::Array(
             questions
                 .iter()
-                .map(|question| answer_in_scope(content, question, held))
+                .map(|question| answer_in_scope(content, question, answers))
                 .collect(),
         ),
-        &ProbeGameQuestion::Walkable { area, riding, at } => {
-            json(&mesh(content, area, riding, &[at], held).is_some_and(|mesh| mesh.walkable(at)))
-        }
+        &ProbeGameQuestion::Walkable { area, riding, at } => json(
+            &mesh(content, area, riding, &[at], &mut answers.held)
+                .is_some_and(|mesh| mesh.walkable(at)),
+        ),
         &ProbeGameQuestion::Connects {
             area,
             riding,
             from,
             to,
-        } => json(&route(content, area, riding, from, to, held).is_some()),
+        } => json(&route(content, area, riding, from, to, &mut answers.held).is_some()),
         &ProbeGameQuestion::Route {
             area,
             riding,
             from,
             to,
-        } => json(&route(content, area, riding, from, to, held)),
-        &ProbeGameQuestion::Nearest { area, riding, at } => {
-            json(&mesh(content, area, riding, &[at], held).and_then(|mesh| mesh.nearest(at)))
-        }
+        } => json(&route(content, area, riding, from, to, &mut answers.held)),
+        &ProbeGameQuestion::Nearest { area, riding, at } => json(
+            &mesh(content, area, riding, &[at], &mut answers.held)
+                .and_then(|mesh| mesh.nearest(at)),
+        ),
         &ProbeGameQuestion::ReachableNear {
             area,
             riding,
@@ -470,10 +481,11 @@ fn answer_in_scope(
             goal,
             spacing,
         } => {
-            let reached = mesh(content, area, riding, &[from, goal], held).and_then(|mesh| {
-                let from = mesh.nearest(from)?;
-                mesh.nearest_where(goal, spacing, |point| mesh.connects(from, point))
-            });
+            let reached =
+                mesh(content, area, riding, &[from, goal], &mut answers.held).and_then(|mesh| {
+                    let from = mesh.nearest(from)?;
+                    mesh.nearest_where(goal, spacing, |point| mesh.connects(from, point))
+                });
             json(&reached)
         }
         &ProbeGameQuestion::Safe { area, at } => json(&area::load(content, area).safe(at)),
@@ -705,7 +717,7 @@ fn mesh(
 
 fn water(content: &Content, id: AreaId, at: Pos<Meters>) -> ProbeWater {
     let area = area::load(content, id);
-    let tile = area.ground_size().tile_at(at);
+    let tile = area.ground_size().tile_at(at).key();
     area.heights
         .load(tile)
         .and(area.water.load(tile))

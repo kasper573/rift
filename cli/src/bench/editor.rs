@@ -572,15 +572,29 @@ impl EditorDriver {
     /// input.
     pub fn edited_since(&mut self, before: usize) -> Result<bool, Failure> {
         hands::frames(self, EDIT_SETTLE)?;
+        let mut under_way = Vec::new();
         let undoable = hands::wait_for(
             self,
             "the editor to make and check the edit",
             BUDGET,
             |snapshot| {
-                (!snapshot.checking && !snapshot.busy && !snapshot.laying)
-                    .then_some(snapshot.undoable)
+                under_way = [
+                    (snapshot.checking, "checking"),
+                    (snapshot.busy, "busy"),
+                    (snapshot.laying, "laying"),
+                ]
+                .into_iter()
+                .filter_map(|(on, what)| on.then_some(what))
+                .collect();
+                under_way.is_empty().then_some(snapshot.undoable)
             },
-        )?;
+        )
+        .map_err(|failure| match failure {
+            Failure::Harness(said) => {
+                Failure::Harness(format!("{said}, still {}", under_way.join(" and ")))
+            }
+            failure => failure,
+        })?;
         Ok(undoable > before)
     }
 

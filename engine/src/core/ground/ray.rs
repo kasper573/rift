@@ -5,7 +5,7 @@
 
 use bevy::math::DVec3;
 
-use super::{GroundGrid, Level, SAMPLES_PER_METER, TILE_PIXELS};
+use super::{GroundGrid, GroundReader, Level, SAMPLES_PER_METER, TILE_PIXELS};
 use crate::core::units::GROUND_ORIGIN;
 
 impl<T: Level> GroundGrid<T> {
@@ -31,6 +31,7 @@ impl<T: Level> GroundGrid<T> {
         };
         let finest_tile = TILE_PIXELS.trailing_zeros();
         let top = finest_tile + u32::from(self.top());
+        let mut reader = self.reader();
         let mut level = top;
         let mut t = from;
         let mut node = ray.node(t, level);
@@ -38,10 +39,12 @@ impl<T: Level> GroundGrid<T> {
             let (exit_x, exit_z) = ray.exits(node, level);
             let exit = exit_x.min(exit_z).min(to).max(t);
             if level == 0 {
-                if let Some(hit) = self.cell_hit(&ray, node, t, exit) {
+                if let Some(hit) = cell_hit(&mut reader, self.samples(), &ray, node, t, exit) {
                     return Some(hit);
                 }
-            } else if ray.lowest(t, exit) <= self.block_highest(node, level, finest_tile) {
+            } else if ray.lowest(t, exit)
+                <= self.block_highest(&mut reader, node, level, finest_tile)
+            {
                 level -= 1;
                 node = ray.child(t, level, node);
                 continue;
@@ -65,9 +68,16 @@ impl<T: Level> GroundGrid<T> {
         }
     }
 
-    /// The highest the samples of the block `node` at `level` reach, in metres: a block wider than
-    /// a tile of the finest level, `finest_tile` levels up, is a tile of a coarser level.
-    fn block_highest(&self, node: (i64, i64), level: u32, finest_tile: u32) -> f64 {
+    /// The highest the samples of the block `node` at `level` reach, in metres, as `reader` reads
+    /// them: a block wider than a tile of the finest level, `finest_tile` levels up, is a tile of a
+    /// coarser level.
+    fn block_highest(
+        &self,
+        reader: &mut GroundReader<'_, T>,
+        node: (i64, i64),
+        level: u32,
+        finest_tile: u32,
+    ) -> f64 {
         if level > finest_tile {
             let coarser = (level - finest_tile) as u8;
             let (across, down) = self.size().tiles_at(coarser);
@@ -83,35 +93,41 @@ impl<T: Level> GroundGrid<T> {
             sample(node.0 * side + side, columns),
             sample(node.1 * side + side, rows),
         );
-        f64::from(self.highest_in(low, high).millimeters()) / 1000.0
+        f64::from(reader.highest_in(low, high).millimeters()) / 1000.0
     }
+}
 
-    /// Where along the ray from `from` to `to` it first lies at or under the ground of the cell
-    /// `cell`, the heights there lying between its four corners.
-    fn cell_hit(&self, ray: &SampleRay, cell: (i64, i64), from: f64, to: f64) -> Option<f64> {
-        let sample = |at: i64, count: u32| at.clamp(0, i64::from(count.saturating_sub(1))) as u32;
-        let (columns, rows) = self.samples();
-        let (left, right) = (sample(cell.0, columns), sample(cell.0 + 1, columns));
-        let (top, bottom) = (sample(cell.1, rows), sample(cell.1 + 1, rows));
-        let height = |column: u32, row: u32| self.sample(column, row).0;
-        let corner = height(left, top);
-        let along_x = height(right, top) - corner;
-        let along_z = height(left, bottom) - corner;
-        let twist = height(right, bottom) - corner - along_x - along_z;
-        let entry = ray.at(from);
-        let (u, v) = (entry.x - cell.0 as f64, entry.z - cell.1 as f64);
-        let (du, dv, dy) = (ray.direction.x, ray.direction.z, ray.direction.y);
-        let above = entry.y - corner - along_x * u - along_z * v - twist * u * v;
-        if above <= 0.0 {
-            return Some(from);
-        }
-        let falling = dy - along_x * du - along_z * dv - twist * (u * dv + v * du);
-        let bending = -twist * du * dv;
-        let length = to - from;
-        first_root(bending, falling, above)
-            .filter(|&root| root <= length)
-            .map(|root| from + root)
+/// Where along the ray from `from` to `to` it first lies at or under the ground of the cell
+/// `cell`, the heights there lying between its four corners, of a grid `samples` across and down.
+fn cell_hit<T: Level>(
+    reader: &mut GroundReader<'_, T>,
+    (columns, rows): (u32, u32),
+    ray: &SampleRay,
+    cell: (i64, i64),
+    from: f64,
+    to: f64,
+) -> Option<f64> {
+    let sample = |at: i64, count: u32| at.clamp(0, i64::from(count.saturating_sub(1))) as u32;
+    let (left, right) = (sample(cell.0, columns), sample(cell.0 + 1, columns));
+    let (top, bottom) = (sample(cell.1, rows), sample(cell.1 + 1, rows));
+    let mut height = |column: u32, row: u32| reader.sample(column, row).0;
+    let corner = height(left, top);
+    let along_x = height(right, top) - corner;
+    let along_z = height(left, bottom) - corner;
+    let twist = height(right, bottom) - corner - along_x - along_z;
+    let entry = ray.at(from);
+    let (u, v) = (entry.x - cell.0 as f64, entry.z - cell.1 as f64);
+    let (du, dv, dy) = (ray.direction.x, ray.direction.z, ray.direction.y);
+    let above = entry.y - corner - along_x * u - along_z * v - twist * u * v;
+    if above <= 0.0 {
+        return Some(from);
     }
+    let falling = dy - along_x * du - along_z * dv - twist * (u * dv + v * du);
+    let bending = -twist * du * dv;
+    let length = to - from;
+    first_root(bending, falling, above)
+        .filter(|&root| root <= length)
+        .map(|root| from + root)
 }
 
 /// The ray in the grid's samples: across and down a sample at a time, heights in metres.

@@ -10,7 +10,9 @@ use super::{Area, Obstacle};
 use crate::core::audio::playback::SfxId;
 use crate::core::content::Content;
 use crate::core::geometry::corners;
-use crate::core::ground::{GroundHeight, TILE_SIDE, TileAt, TileHold, UnreadTile, WaterLevel};
+use crate::core::ground::{
+    GroundHeight, GroundSize, TILE_SIDE, TileAt, TileHold, UnreadTile, WaterLevel,
+};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::par;
 use crate::core::units::{CellPos, GridSize, GroundCell, MeterSize, Meters};
@@ -40,6 +42,8 @@ pub struct Meshes {
     draughts: Vec<Meters>,
     /// The patches of each tile too shallow for a draught, by the tile and the draught's place.
     shallows: RwLock<BTreeMap<(TileAt, usize), Patches>>,
+    /// What surveys found on the tiles they laid, by what each was laid from.
+    findings: Mutex<SurveyFindings>,
     meshes: Vec<ArcSwap<NavMesh>>,
     /// The tiles the meshes cover, swapped in after them: a tile is held only once a mesh over it
     /// can be read, though a hold takes it while its mesh is still being laid.
@@ -51,6 +55,9 @@ pub struct Meshes {
 
 /// The patches of a tile that something keeps a mesh off.
 type Patches = Arc<[Rect<Meters>]>;
+
+/// The ground found on a tile within a stretch, each point of it with its island on the tile.
+type IslandGround = Arc<[(Pos<Meters>, u32)]>;
 
 /// A mesh as it is read: the one laid when the read began, kept whole until the read ends.
 pub type HeldMesh = Guard<Arc<NavMesh>>;
@@ -95,6 +102,7 @@ impl Meshes {
             covered: ArcSwap::from_pointee(BTreeSet::new()),
             draughts,
             shallows: RwLock::new(BTreeMap::new()),
+            findings: Mutex::new(SurveyFindings::default()),
             joined: Mutex::new(0),
         })
     }
@@ -310,7 +318,8 @@ impl<'a> Survey<'a> {
     }
 
     /// The answers to `questions`, in their order: each tile they ask about is laid once, on a
-    /// core of its own, however many ask about it.
+    /// core of its own, however many ask about it, unless an earlier survey found the same of a
+    /// tile laid from the same.
     pub fn answer(&self, questions: &[SurveyQuestion]) -> Vec<bool> {
         let size = self.area.ground_size();
         let mut asked: BTreeMap<TileAt, Vec<usize>> = BTreeMap::new();
@@ -330,11 +339,32 @@ impl<'a> Survey<'a> {
                 let wet = asking
                     .iter()
                     .any(|index| matches!(questions[*index], SurveyQuestion::Wet(_)));
-                let tile = SurveyedTile::of(self.area, at, wild, wet);
-                asking
+                let ground = TileGround::of(self.area, at);
+                let laid_from = (!wet).then(|| ground.laid_from(self.area, wild));
+                let findings = || self.area.meshes.findings.lock().expect("the findings lock");
+                if let Some(laid_from) = &laid_from
+                    && let Some(found) = findings().read(laid_from, |found| {
+                        asking
+                            .iter()
+                            .map(|index| Some((*index, found.answer(&questions[*index])?)))
+                            .collect::<Option<Vec<_>>>()
+                    })
+                {
+                    return found;
+                }
+                let tile = SurveyedTile::laid(self.area, at, ground, wild, wet);
+                let answered: Vec<(usize, bool)> = asking
                     .iter()
                     .map(|index| (*index, tile.answer(&questions[*index])))
-                    .collect()
+                    .collect();
+                if let Some(laid_from) = laid_from {
+                    findings().note(laid_from, |found| {
+                        for (index, yes) in &answered {
+                            found.keep(&questions[*index], *yes);
+                        }
+                    });
+                }
+                answered
             })
             .collect();
         let mut answers = vec![false; questions.len()];
@@ -363,7 +393,7 @@ impl<'a> Survey<'a> {
     /// The islands of the ground everyone walks on `tiles`, those meeting across a seam one, how
     /// far each reaches over `walked`, the island at each of `points` and the ground and islands
     /// within each of `ranges`: each tile triangulated once, on a core of its own, and let go once
-    /// answered.
+    /// answered, unless an earlier survey found the same of a tile laid from the same.
     pub fn islands(
         &self,
         tiles: Vec<TileAt>,
@@ -375,7 +405,35 @@ impl<'a> Survey<'a> {
         let answered: Vec<IslandTile> = tiles
             .into_par_iter()
             .map(|at| {
-                let tile = SurveyedTile::of(self.area, at, false, false);
+                let here: Vec<(usize, Pos<Meters>)> = points
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .filter(|(_, point)| size.tile_at(*point) == at)
+                    .collect();
+                let within = |rect: Rect<Meters>| {
+                    ranges
+                        .iter()
+                        .copied()
+                        .enumerate()
+                        .filter(move |(_, range)| {
+                            range.intersects(&rect) || rect.contains(range.origin)
+                        })
+                };
+                let ground = TileGround::of(self.area, at);
+                let laid_from = ground.laid_from(self.area, false);
+                let findings = || self.area.meshes.findings.lock().expect("the findings lock");
+                let found = findings().read(&laid_from, |found| {
+                    found
+                        .islands
+                        .as_ref()
+                        .filter(|islands| islands.walked == RectKey::of(walked))?
+                        .tile(at, &here, within)
+                });
+                if let Some(found) = found {
+                    return found;
+                }
+                let tile = SurveyedTile::laid(self.area, at, ground, false, false);
                 let rect = tile.layer.rect();
                 let mut extents: HashMap<u32, Rect<Meters>> = HashMap::new();
                 for (corner, island) in tile.walks.corners_by_island() {
@@ -390,28 +448,50 @@ impl<'a> Survey<'a> {
                 let island = |point: Pos<Meters>| {
                     tile.walks.island(point).map(|island| island.index() as u32)
                 };
-                IslandTile {
-                    at,
-                    rims: Rims::of(&tile.walks, rect),
-                    extents,
-                    points: points
+                let islands_at: Vec<(Pos<Meters>, Option<u32>)> = here
+                    .iter()
+                    .map(|(_, point)| (*point, island(*point)))
+                    .collect();
+                let grounds: Vec<(Rect<Meters>, IslandGround)> = within(rect)
+                    .map(|(_, range)| {
+                        let ground: IslandGround = tile
+                            .walks
+                            .ground_within(range)
+                            .into_iter()
+                            .filter_map(|point| Some((point, island(point)?)))
+                            .collect();
+                        (range, ground)
+                    })
+                    .collect();
+                let mut found = TileIslands {
+                    walked: RectKey::of(walked),
+                    rect,
+                    rims: Arc::new(Rims::of(&tile.walks, rect)),
+                    extents: Arc::new(extents),
+                    points: HashMap::new(),
+                    ranges: HashMap::new(),
+                };
+                found.points.extend(
+                    islands_at
                         .iter()
-                        .enumerate()
-                        .filter(|(_, point)| size.tile_at(**point) == at)
-                        .filter_map(|(index, point)| Some((index, island(*point)?)))
-                        .collect(),
-                    ranges: ranges
+                        .map(|(point, island)| (PointKey::of(*point), *island)),
+                );
+                found.ranges.extend(
+                    grounds
                         .iter()
-                        .enumerate()
-                        .filter(|(_, range)| range.intersects(&rect) || rect.contains(range.origin))
-                        .flat_map(|(index, range)| {
-                            tile.walks
-                                .ground_within(*range)
-                                .into_iter()
-                                .filter_map(move |point| Some((index, point, island(point)?)))
-                        })
-                        .collect(),
-                }
+                        .map(|(range, ground)| (RectKey::of(*range), ground.clone())),
+                );
+                let tile = found
+                    .tile(at, &here, within)
+                    .expect("the islands found on the tile just laid");
+                findings().note(laid_from, |kept| match &mut kept.islands {
+                    Some(islands) if islands.walked == found.walked => {
+                        islands.points.extend(found.points);
+                        islands.ranges.extend(found.ranges);
+                    }
+                    _ => kept.islands = Some(found),
+                });
+                tile
             })
             .collect();
         SurveyIslands::joining(answered, points.len(), ranges.len())
@@ -507,7 +587,7 @@ impl SurveyIslands {
         let mut in_rows: Vec<&IslandTile> = tiles.iter().collect();
         in_rows.sort_by_key(|tile| (tile.at.row, tile.at.column));
         for tile in in_rows {
-            for (&local, extent) in &tile.extents {
+            for (&local, extent) in tile.extents.iter() {
                 extents
                     .entry(global(tile.at, local))
                     .and_modify(|whole| *whole = whole.union(extent))
@@ -575,8 +655,8 @@ impl SurveyIslands {
 /// own islands at the points and within the ranges asked, by their index.
 struct IslandTile {
     at: TileAt,
-    rims: Rims,
-    extents: HashMap<u32, Rect<Meters>>,
+    rims: Arc<Rims>,
+    extents: Arc<HashMap<u32, Rect<Meters>>>,
     points: Vec<(usize, u32)>,
     ranges: Vec<(usize, Pos<Meters>, u32)>,
 }
@@ -677,11 +757,16 @@ struct SurveyedTile {
 impl SurveyedTile {
     /// The tile at `at`, with the wild's ground where `wild` and its water where `wet`.
     fn of(area: &Area, at: TileAt, wild: bool, wet: bool) -> SurveyedTile {
+        SurveyedTile::laid(area, at, TileGround::of(area, at), wild, wet)
+    }
+
+    /// The tile at `at` laid from its `ground`, as [`SurveyedTile::of`] lays it.
+    fn laid(area: &Area, at: TileAt, ground: TileGround, wild: bool, wet: bool) -> SurveyedTile {
         let TileGround {
             tile,
             ground,
             zones,
-        } = TileGround::of(area, at);
+        } = ground;
         let bounds = area.size.bounds();
         let radius = area.bodies.radius;
         let (layer, wild) = if wild {
@@ -923,10 +1008,10 @@ fn shallow(area: &Area, at: TileAt, draught: usize) -> Arc<[Rect<Meters>]> {
     {
         return patches.clone();
     }
-    if let Err(problem) = area.heights.load(at) {
+    if let Err(problem) = area.heights.load(at.key()) {
         bevy::log::warn!("ground tile {} doesn't load: {problem}", at.key().name());
     }
-    if let Err(problem) = area.water.load(at) {
+    if let Err(problem) = area.water.load(at.key()) {
         bevy::log::warn!("water tile {} doesn't load: {problem}", at.key().name());
     }
     let grid = area.size.grid();
@@ -984,6 +1069,38 @@ impl TileGround {
             zones,
         }
     }
+
+    /// All a tile of `area` is laid from with this ground: the area's bounds, the radius of its
+    /// bodies, and whether the wild's ground is laid too.
+    fn laid_from(&self, area: &Area, wild: bool) -> SurveyKey {
+        let (bounds, radius) = (area.size.bounds(), area.bodies.radius);
+        let mut hasher = blake3::Hasher::new();
+        let mut rect = |rect: Rect<Meters>| {
+            for value in [
+                rect.origin.x,
+                rect.origin.y,
+                rect.size.width,
+                rect.size.height,
+            ] {
+                hasher.update(&value.to_le_bytes());
+            }
+        };
+        rect(self.tile);
+        rect(bounds);
+        hasher.update(&radius.0.to_le_bytes());
+        hasher.update(&[u8::from(wild)]);
+        for outlines in [&self.ground, &self.zones] {
+            hasher.update(&(outlines.len() as u64).to_le_bytes());
+            for outline in outlines {
+                hasher.update(&(outline.len() as u64).to_le_bytes());
+                for point in outline {
+                    hasher.update(&point.x.to_le_bytes());
+                    hasher.update(&point.y.to_le_bytes());
+                }
+            }
+        }
+        SurveyKey(*hasher.finalize().as_bytes())
+    }
 }
 
 /// The patches of ground blocked on tile `at`, computed once: terrain that doesn't walk, ground
@@ -1001,17 +1118,15 @@ fn blocked(area: &Area, at: TileAt) -> Arc<[Rect<Meters>]> {
     {
         return patches.clone();
     }
-    let size = area.heights.size();
-    let tile = at.rect(size);
-    for near in size.tiles_within(Rect::new(tile.origin, tile.size + Size::new(1.0, 1.0))) {
-        if let Err(problem) = area.heights.load(near) {
+    for near in blocked_reads(area.heights.size(), at) {
+        if let Err(problem) = area.heights.load(near.key()) {
             bevy::log::warn!("ground tile {} doesn't load: {problem}", near.key().name());
         }
-        if let Err(problem) = area.water.load(near) {
+        if let Err(problem) = area.water.load(near.key()) {
             bevy::log::warn!("water tile {} doesn't load: {problem}", near.key().name());
         }
     }
-    if let Err(problem) = area.paint.load(at) {
+    if let Err(problem) = area.paint.load(at.key()) {
         bevy::log::warn!("paint tile {} doesn't load: {problem}", at.key().name());
     }
     let grid = area.size.grid();
@@ -1047,6 +1162,209 @@ fn blocked(area: &Area, at: TileAt) -> Arc<[Rect<Meters>]> {
         .entry(at)
         .or_insert(patches)
         .clone()
+}
+
+/// The tiles whose heights and water the patches blocked on tile `at` read: the tile, and those
+/// past its last row and column.
+pub(super) fn blocked_reads(size: GroundSize, at: TileAt) -> impl Iterator<Item = TileAt> {
+    let tile = at.rect(size);
+    size.tiles_within(Rect::new(tile.origin, tile.size + Size::new(1.0, 1.0)))
+}
+
+/// Takes into `meshes` the patches blocked on each tile that `earlier`, the meshes of an earlier
+/// load of the area, worked out and `keeps` says read the same now.
+pub(super) fn take_in_blocked(meshes: &Meshes, earlier: &Meshes, keeps: impl Fn(TileAt) -> bool) {
+    let worked_out = earlier.patches.read().expect("the patches lock");
+    let mut patches = meshes.patches.write().expect("the patches lock");
+    for (at, blocked) in worked_out.iter() {
+        if !patches.contains_key(at) && keeps(*at) {
+            patches.insert(*at, blocked.clone());
+        }
+    }
+}
+
+/// Takes into `meshes` what the surveys of `earlier`, the meshes of an earlier load of the area,
+/// found: each tile's findings are known by all it was laid from, so they stand for any tile laid
+/// from the same.
+pub(super) fn take_in_findings(meshes: &Meshes, earlier: &Meshes) {
+    let found = earlier
+        .findings
+        .lock()
+        .expect("the findings lock")
+        .tiles
+        .clone();
+    let mut findings = meshes.findings.lock().expect("the findings lock");
+    for (laid_from, (tile, _)) in found {
+        if !findings.tiles.contains_key(&laid_from) {
+            findings.note(laid_from, |kept| *kept = tile);
+        }
+    }
+}
+
+/// What a surveyed tile was laid from, hashed.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct SurveyKey([u8; 32]);
+
+/// A point asked about, by its bits.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct PointKey([u64; 2]);
+
+impl PointKey {
+    fn of(point: Pos<Meters>) -> PointKey {
+        PointKey([point.x.to_bits(), point.y.to_bits()])
+    }
+}
+
+/// A stretch asked about, by its bits.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct RectKey([u64; 4]);
+
+impl RectKey {
+    fn of(rect: Rect<Meters>) -> RectKey {
+        RectKey([
+            rect.origin.x.to_bits(),
+            rect.origin.y.to_bits(),
+            rect.size.width.to_bits(),
+            rect.size.height.to_bits(),
+        ])
+    }
+}
+
+/// How many tiles an area keeps what surveys found on at most, for the next survey of the same
+/// ground.
+const FINDINGS_AT_MOST: usize = 16384;
+
+/// What surveys found on the tiles they laid, each by what it was laid from and when it was last
+/// used: at most [`FINDINGS_AT_MOST`] tiles, the least lately used let go first.
+#[derive(Default)]
+struct SurveyFindings {
+    tiles: HashMap<SurveyKey, (TileFindings, u64)>,
+    uses: u64,
+}
+
+impl SurveyFindings {
+    /// What `read` makes of the findings on the tile laid from `laid_from`, where there are any.
+    fn read<R>(
+        &mut self,
+        laid_from: &SurveyKey,
+        read: impl FnOnce(&TileFindings) -> Option<R>,
+    ) -> Option<R> {
+        self.uses += 1;
+        let (found, used) = self.tiles.get_mut(laid_from)?;
+        *used = self.uses;
+        read(found)
+    }
+
+    /// Notes what `note` adds to the findings on the tile laid from `laid_from`.
+    fn note(&mut self, laid_from: SurveyKey, note: impl FnOnce(&mut TileFindings)) {
+        if !self.tiles.contains_key(&laid_from) && self.tiles.len() >= FINDINGS_AT_MOST {
+            let mut by_use: Vec<(u64, SurveyKey)> = self
+                .tiles
+                .iter()
+                .map(|(laid_from, (_, used))| (*used, *laid_from))
+                .collect();
+            by_use.sort_unstable_by_key(|(used, _)| *used);
+            for (_, oldest) in by_use.into_iter().take(FINDINGS_AT_MOST / 8) {
+                self.tiles.remove(&oldest);
+            }
+        }
+        self.uses += 1;
+        let (found, used) = self.tiles.entry(laid_from).or_default();
+        *used = self.uses;
+        note(found);
+    }
+}
+
+/// What surveys found on one tile.
+#[derive(Clone, Default)]
+struct TileFindings {
+    /// Whether everyone walks at each point asked.
+    walkable: HashMap<PointKey, bool>,
+    /// Whether some ground within each stretch asked is walked, by the wild where asked.
+    covers: HashMap<(RectKey, bool), bool>,
+    /// The tile's islands, as a survey of islands found them.
+    islands: Option<TileIslands>,
+}
+
+impl TileFindings {
+    /// The answer found to `question`, where it was asked: never one about water.
+    fn answer(&self, question: &SurveyQuestion) -> Option<bool> {
+        match *question {
+            SurveyQuestion::Walkable(point) => self.walkable.get(&PointKey::of(point)).copied(),
+            SurveyQuestion::Covers { bounds, wild } => {
+                self.covers.get(&(RectKey::of(bounds), wild)).copied()
+            }
+            SurveyQuestion::Wet(_) => None,
+        }
+    }
+
+    fn keep(&mut self, question: &SurveyQuestion, yes: bool) {
+        match *question {
+            SurveyQuestion::Walkable(point) => {
+                self.walkable.insert(PointKey::of(point), yes);
+            }
+            SurveyQuestion::Covers { bounds, wild } => {
+                self.covers.insert((RectKey::of(bounds), wild), yes);
+            }
+            SurveyQuestion::Wet(_) => {}
+        }
+    }
+}
+
+/// A tile's islands as a survey of islands over `walked` found them: the tile's ground, its rims
+/// and how far each island reaches, the island at each point asked, and the ground and islands
+/// within each stretch asked.
+#[derive(Clone)]
+struct TileIslands {
+    walked: RectKey,
+    rect: Rect<Meters>,
+    rims: Arc<Rims>,
+    extents: Arc<HashMap<u32, Rect<Meters>>>,
+    points: HashMap<PointKey, Option<u32>>,
+    ranges: HashMap<RectKey, IslandGround>,
+}
+
+impl TileIslands {
+    /// The tile at `at` as a survey of islands asking of `points`, and of the stretches `within`
+    /// gives for the tile's ground, finds it: none where it asks what wasn't found.
+    fn tile<I: Iterator<Item = (usize, Rect<Meters>)>>(
+        &self,
+        at: TileAt,
+        points: &[(usize, Pos<Meters>)],
+        within: impl Fn(Rect<Meters>) -> I,
+    ) -> Option<IslandTile> {
+        let points = points
+            .iter()
+            .map(|(index, point)| {
+                let island = self.points.get(&PointKey::of(*point))?;
+                Some(island.map(|island| (*index, island)))
+            })
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .flatten()
+            .collect();
+        let ranges = within(self.rect)
+            .map(|(index, range)| {
+                let ground = self.ranges.get(&RectKey::of(range))?;
+                Some(
+                    ground
+                        .iter()
+                        .map(move |(point, island)| (index, *point, *island))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .flatten()
+            .collect();
+        Some(IslandTile {
+            at,
+            rims: self.rims.clone(),
+            extents: self.extents.clone(),
+            points,
+            ranges,
+        })
+    }
 }
 
 /// The blocked cells of a tile of `size` cells from `origin` as rectangles: each row's runs, and

@@ -737,11 +737,20 @@ impl ContentFolder for FilesystemFolder {
     }
 
     /// Vouched for where the program's derived store notes this build checked the file as it is
-    /// on disk now.
+    /// on disk now, or holding what it holds now, however often it was written since.
     fn checked(&self, file: &str) -> Option<FileHash> {
         let store = crate::core::derived::store()?;
-        let key = self.vouched_key(file, &self.version(file)?);
-        serde_json::from_slice(&store.read(&key)?).ok()
+        let version = self.version(file)?;
+        let noted = store
+            .read(&self.vouched_key(file, &version))
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        if noted.is_some() {
+            return noted;
+        }
+        let hash = FileHash::of(&self.read(file).ok()?);
+        let held = store.read(&self.held_key(file, &hash))?;
+        store.write(&self.vouched_key(file, &version), &held);
+        Some(hash)
     }
 
     fn vouch_for(&self, files: &[(String, FileHash)]) {
@@ -751,6 +760,7 @@ impl ContentFolder for FilesystemFolder {
         for (file, hash) in files {
             if let (Some(version), Ok(bytes)) = (self.version(file), serde_json::to_vec(hash)) {
                 store.write(&self.vouched_key(file, &version), &bytes);
+                store.write(&self.held_key(file, hash), &bytes);
             }
         }
     }
@@ -766,6 +776,19 @@ impl FilesystemFolder {
                 self.0.as_os_str().as_encoded_bytes(),
                 file.as_bytes(),
                 version.0.as_bytes(),
+            ],
+        )
+    }
+
+    /// What names the note that this build checked `file` holding what hashes to `hash`.
+    fn held_key(&self, file: &str, hash: &FileHash) -> crate::core::derived::DerivedKey {
+        crate::core::derived::DerivedKey::of(
+            "checked file holding",
+            [
+                super::version::build().as_bytes(),
+                self.0.as_os_str().as_encoded_bytes(),
+                file.as_bytes(),
+                hash.hash.as_bytes(),
             ],
         )
     }
@@ -862,6 +885,20 @@ pub fn load(
     outcome: &str,
     purpose: LoadPurpose,
 ) -> Result<Content, LoadReport> {
+    load_again(registry, folder, build, outcome, purpose, None)
+}
+
+/// Loads the game in `folder` as [`load`] does, where `earlier` is the content an earlier load of
+/// the same folder made: what it worked out that still holds alike is taken in rather than
+/// worked out again.
+pub fn load_again(
+    registry: &ContentRegistry,
+    folder: Arc<dyn ContentFolder>,
+    build: &str,
+    outcome: &str,
+    purpose: LoadPurpose,
+    earlier: Option<Content>,
+) -> Result<Content, LoadReport> {
     let version = registry.version();
     let (listing, errors) = super::files::list_files(folder.as_ref(), &registry.file_types());
     let unvouched = match purpose {
@@ -885,6 +922,7 @@ pub fn load(
         media: Vec::new(),
         hashed: Vec::new(),
         purpose,
+        earlier,
     };
     loading.parse(registry, None);
     loading.check_rows(registry);
@@ -975,6 +1013,7 @@ pub(super) fn check_files(
         media: Vec::new(),
         hashed: Vec::new(),
         purpose: LoadPurpose::Check,
+        earlier: None,
     };
     loading.parse(registry, Some(&contents));
     let misread: HashSet<String> = loading
@@ -1052,12 +1091,19 @@ pub struct Loading {
     /// The files the folder didn't vouch for, hashed by this load.
     hashed: Vec<(String, FileHash)>,
     purpose: LoadPurpose,
+    earlier: Option<Content>,
 }
 
 /// A content file, by the name of its type and its path.
 pub(super) type FileKey = (&'static str, String);
 
 impl Loading {
+    /// The content an earlier load of the same folder made, where this one loads it again: what a
+    /// step may take in rather than work out again, where it holds alike.
+    pub fn earlier(&self) -> Option<&Content> {
+        self.earlier.as_ref()
+    }
+
     /// Whether the load runs the checks that build what play builds only once it needs it, such
     /// as where every area walks.
     pub fn thorough(&self) -> bool {
@@ -1489,10 +1535,32 @@ pub(super) struct Unvouched {
 }
 
 impl Unvouched {
+    /// The content files of `listing` that `folder` doesn't vouch for, the folder asked of each
+    /// file on many cores at once.
     pub(super) fn of(folder: &dyn ContentFolder, listing: &Listing) -> Unvouched {
-        let (vouched, files): (Vec<_>, Vec<_>) = content_files(listing)
-            .into_par_iter()
-            .map(|file| (folder.checked(&file), file))
+        Unvouched::partitioned(
+            content_files(listing)
+                .into_par_iter()
+                .map(|file| (folder.checked(&file), file))
+                .collect(),
+        )
+    }
+
+    /// The content files of `listing` that `folder` doesn't vouch for, the folder asked of each
+    /// file in turn on this thread: what a reader works out lazily, behind a lock the workers of
+    /// a parallel load may be waiting on, where work handed to those workers would never run.
+    pub(super) fn of_in_turn(folder: &dyn ContentFolder, listing: &Listing) -> Unvouched {
+        Unvouched::partitioned(
+            content_files(listing)
+                .into_iter()
+                .map(|file| (folder.checked(&file), file))
+                .collect(),
+        )
+    }
+
+    fn partitioned(checked: Vec<(Option<FileHash>, String)>) -> Unvouched {
+        let (vouched, files): (Vec<_>, Vec<_>) = checked
+            .into_iter()
             .partition(|(checked, _)| checked.is_some());
         Unvouched {
             files: files.into_iter().map(|(_, file)| file).collect(),

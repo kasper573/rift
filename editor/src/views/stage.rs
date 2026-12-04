@@ -396,6 +396,7 @@ pub fn request(editor: &mut Editor, ui: &Ui, view_key: &str, rect: Rect, shot: S
         key: view_key.to_owned(),
         size,
         camera,
+        transform: camera.transform(&picture.area.heights),
         weather: lit.weather.unwrap_or(picture.area.climate.first()),
         hour: lit.hour,
         picture,

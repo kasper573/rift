@@ -48,7 +48,7 @@ use engine::systems::item::{PropHold, Steady};
 use engine::systems::water::{WaterDef, WaterId};
 use ui::egui;
 
-use super::camera::OrbitCamera;
+use super::camera::{OrbitCamera, view_from};
 use super::overlays::OutlineSet;
 use super::render_sync::{StagePick, StandingScene};
 use crate::app::Editor;
@@ -62,6 +62,8 @@ pub struct Request {
     pub key: String,
     pub size: [u32; 2],
     pub camera: OrbitCamera,
+    /// Where the camera stands, tilted clear of the ground as the view worked it out.
+    pub transform: Transform,
     /// What the view shows: a new picture stands the scenery again.
     pub picture: Arc<Picture>,
     /// The weather the area is shown under, and the hour of the game's day: none in the light
@@ -415,7 +417,7 @@ impl RenderedView {
         let ground = area.heights.height_at(request.camera.target);
         {
             let viewport = Vec2::new(request.size[0] as f32, request.size[1] as f32);
-            let view = request.camera.view(&area.heights, viewport);
+            let view = view_from(request.transform, viewport);
             let at = request.camera.target;
             let near_eye = within_reach_of(
                 request.camera.origin().world_space(view.eye()),
@@ -447,7 +449,7 @@ impl RenderedView {
         }
         if let Ok(mut camera) = world.get_entity_mut(self.camera) {
             camera.insert((
-                request.camera.transform(&area.heights),
+                request.transform,
                 CameraFocus(
                     request
                         .camera

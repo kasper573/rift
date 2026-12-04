@@ -109,7 +109,12 @@ impl<T: Value> Drop for TileHold<T> {
 pub struct GroundReader<'a, T: Value> {
     ground: &'a GroundGrid<T>,
     held: Option<Held<T>>,
+    /// The finest tile in memory over each of the finest tiles it asked the highest of lately.
+    over: Vec<(TileKey, Option<ResidentTile<T>>)>,
 }
+
+/// How many finest tiles a reader remembers the tile in memory over.
+const READER_REMEMBERS: usize = 4;
 
 /// The finest values of the finest tile a reader read in last, from the first to the last, and
 /// what it read there in its place.
@@ -150,27 +155,19 @@ impl<T: Value> GroundReader<'_, T> {
                 .map_or(T::BLANK, |resident| resident.over(column, row));
         }
         let top = ground.top();
-        let resident = (0..=top)
-            .find_map(|level| {
-                let (key, ..) = ground.locate(level, column >> level, row >> level);
-                Some(ResidentTile {
-                    key,
-                    tile: ground.cache.get(key)?,
-                })
+        let (finest, ..) = ground.locate(0, column, row);
+        let resident = ground.finest_resident(finest).or_else(|| {
+            let (key, ..) = ground.locate(top, column >> top, row >> top);
+            Some(ResidentTile {
+                key,
+                tile: ground.resolve(key).ok()?,
             })
-            .or_else(|| {
-                let (key, ..) = ground.locate(top, column >> top, row >> top);
-                Some(ResidentTile {
-                    key,
-                    tile: ground.resolve(key).ok()?,
-                })
-            });
+        });
         let value = resident.as_ref().map_or(T::BLANK, |resident| {
             let key = resident.key;
             let (_, x, y) = ground.locate(key.level, column >> key.level, row >> key.level);
             resident.tile.at(x, y)
         });
-        let (finest, ..) = ground.locate(0, column, row);
         let first = (finest.column << TILE_SHIFT, finest.row << TILE_SHIFT);
         let last = (first.0 + TILE_PIXELS - 1, first.1 + TILE_PIXELS - 1);
         self.held = Some(Held {
@@ -179,6 +176,39 @@ impl<T: Value> GroundReader<'_, T> {
             resident,
         });
         value
+    }
+}
+
+impl<T: Level> GroundReader<'_, T> {
+    /// The highest any of the samples from `low` to `high` reach, both included, at least: a
+    /// tile in memory answers exactly, one not from the finest level above that is.
+    pub(super) fn highest_in(&mut self, low: (u32, u32), high: (u32, u32)) -> T {
+        let ground = self.ground;
+        let (low, high) = ground.within(low, high);
+        let mut highest = None;
+        for row in (low.1 >> TILE_SHIFT)..=(high.1 >> TILE_SHIFT) {
+            for column in (low.0 >> TILE_SHIFT)..=(high.0 >> TILE_SHIFT) {
+                let key = TileKey {
+                    level: 0,
+                    column,
+                    row,
+                };
+                let (held_low, held_high) = held_within(key, low, high);
+                let at = match self.over.iter().position(|(over, _)| *over == key) {
+                    Some(at) => at,
+                    None => {
+                        if self.over.len() == READER_REMEMBERS {
+                            self.over.remove(0);
+                        }
+                        self.over.push((key, ground.finest_resident(key)));
+                        self.over.len() - 1
+                    }
+                };
+                let value = highest_over(self.over[at].1.as_ref(), key, held_low, held_high);
+                highest = highest.max(Some(value));
+            }
+        }
+        highest.unwrap_or(T::BLANK)
     }
 }
 
@@ -334,8 +364,33 @@ impl<T: Value> GroundGrid<T> {
     /// changed. Nothing is kept where the two differ in size or relief.
     pub fn keeping(&self, from: &GroundGrid<T>, alike: impl Fn(TileKey) -> bool) -> GroundGrid<T> {
         let mut kept = self.clone();
+        if let Some(kept_from) = self.kept_from(from, alike) {
+            kept.cache = from.cache.fork(|key, made| kept_from.keeps_made(key, made));
+            kept.said = from.said.fork(|key, _| !kept_from.tainted.contains(&key));
+        }
+        kept
+    }
+
+    /// Takes into memory what the earlier load of this ground `kept` is of holds of it and this
+    /// ground holds nothing of yet, as [`GroundGrid::keeping`] keeps it: so a ground loaded again
+    /// starts with what an earlier load of it worked out, where that still reads the same.
+    pub fn take_in(&self, kept: &KeptGround<T>) {
+        self.cache
+            .take_in(&kept.from.cache, |key, made| kept.keeps_made(key, made));
+        self.said
+            .take_in(&kept.from.said, |key, _| !kept.tainted.contains(&key));
+    }
+
+    /// Which tiles of `from`, an earlier load of this ground, read the same in this one, given
+    /// each tile `alike` says the files of both say alike; none where the two differ in size or
+    /// relief.
+    pub fn kept_from(
+        &self,
+        from: &GroundGrid<T>,
+        alike: impl Fn(TileKey) -> bool,
+    ) -> Option<KeptGround<T>> {
         if from.size != self.size || from.relief != self.relief {
-            return kept;
+            return None;
         }
         let top = self.top();
         let changed: Vec<TileKey> = self
@@ -346,21 +401,11 @@ impl<T: Value> GroundGrid<T> {
             .collect();
         let mut tainted = over(changed.iter().copied(), top);
         tainted.extend(changed);
-        kept.cache = from.cache.fork(|key, made| {
-            if tainted.contains(&key) {
-                return false;
-            }
-            let mut above = key;
-            while made && above.level < top {
-                above = above.parent();
-                if tainted.contains(&above) {
-                    return false;
-                }
-            }
-            true
-        });
-        kept.said = from.said.fork(|key, _| !tainted.contains(&key));
-        kept
+        Some(KeptGround {
+            tainted,
+            top,
+            from: from.clone(),
+        })
     }
 
     /// The tile at `key` as its PNG, none where no file nor edit says anything of it.
@@ -415,10 +460,10 @@ impl<T: Value> GroundGrid<T> {
         TilesChecked { refused }
     }
 
-    /// Whether the tile at `at` is in memory, so its values are read exactly rather than from a
+    /// Whether the tile at `key` is in memory, so its values are read exactly rather than from a
     /// level above.
-    pub fn is_loaded(&self, at: TileAt) -> bool {
-        self.cache.contains(at.key())
+    pub fn is_loaded(&self, key: TileKey) -> bool {
+        self.cache.contains(key)
     }
 
     /// Which values the tile at `key` holds now: the same version only while they are the same
@@ -432,10 +477,10 @@ impl<T: Value> GroundGrid<T> {
         self.version_of(at.key())
     }
 
-    /// Reads the tile at `at` into memory, from its file or made from the level above, unless it
-    /// is there already; refuses a file that isn't the tile's picture.
-    pub fn load(&self, at: TileAt) -> Result<(), ContentProblem> {
-        self.resolve(at.key()).map(|_| ())
+    /// Reads the tile at `key` into memory, from its file or made from the level above, unless
+    /// it is there already; refuses a file that isn't the tile's picture.
+    pub fn load(&self, key: TileKey) -> Result<(), ContentProblem> {
+        self.resolve(key).map(|_| ())
     }
 
     /// The values of the tile at `key`, read into memory from its file or made from the level
@@ -591,11 +636,28 @@ impl<T: Value> GroundGrid<T> {
         })
     }
 
+    /// The finest tile in memory at or over the finest tile at `finest`.
+    fn finest_resident(&self, finest: TileKey) -> Option<ResidentTile<T>> {
+        (0..=self.top()).find_map(|level| {
+            let shift = level;
+            let key = TileKey {
+                level,
+                column: finest.column >> shift,
+                row: finest.row >> shift,
+            };
+            Some(ResidentTile {
+                key,
+                tile: self.cache.get(key)?,
+            })
+        })
+    }
+
     /// A reader of values near one another, for many reads at once.
     pub fn reader(&self) -> GroundReader<'_, T> {
         GroundReader {
             ground: self,
             held: None,
+            over: Vec::with_capacity(READER_REMEMBERS),
         }
     }
 
@@ -1683,34 +1745,11 @@ impl<T: Level> GroundGrid<T> {
             .collect()
     }
 
-    /// The highest any of the samples from `low` to `high` reach, both included, at least: a
-    /// tile in memory answers exactly, one not from the finest level above that is.
-    pub(super) fn highest_in(&self, low: (u32, u32), high: (u32, u32)) -> T {
+    /// The samples from `low` to `high` cut to the ground, `low` no further than `high`.
+    fn within(&self, low: (u32, u32), high: (u32, u32)) -> ((u32, u32), (u32, u32)) {
         let (last_column, last_row) = self.last();
         let high = (high.0.min(last_column), high.1.min(last_row));
-        let low = (low.0.min(high.0), low.1.min(high.1));
-        let mut highest = None;
-        for row in (low.1 >> TILE_SHIFT)..=(high.1 >> TILE_SHIFT) {
-            for column in (low.0 >> TILE_SHIFT)..=(high.0 >> TILE_SHIFT) {
-                let first = (column << TILE_SHIFT, row << TILE_SHIFT);
-                let held_low = (low.0.max(first.0) - first.0, low.1.max(first.1) - first.1);
-                let held_high = (
-                    high.0.min(first.0 + TILE_PIXELS) - first.0,
-                    high.1.min(first.1 + TILE_PIXELS) - first.1,
-                );
-                let key = TileKey {
-                    level: 0,
-                    column,
-                    row,
-                };
-                let value = self
-                    .cache
-                    .with(key, |tile| tile.highest(held_low, held_high))
-                    .unwrap_or_else(|| self.highest_above(key, held_low, held_high));
-                highest = highest.max(Some(value));
-            }
-        }
-        highest.unwrap_or(T::BLANK)
+        ((low.0.min(high.0), low.1.min(high.1)), high)
     }
 
     /// The highest the finest level in memory at or above `level` holds over the whole tile of
@@ -1729,35 +1768,6 @@ impl<T: Level> GroundGrid<T> {
                 .cache
                 .with(key, |tile| tile.highest((x, y), (last(x), last(y))))
             {
-                return found;
-            }
-        }
-        T::BLANK
-    }
-
-    /// The highest the finest level above `key` in memory holds over its samples from `low` to
-    /// `high`.
-    fn highest_above(&self, key: TileKey, low: (u32, u32), high: (u32, u32)) -> T {
-        for level in 1..=self.top() {
-            let global = |at: (u32, u32)| {
-                (
-                    ((key.column << TILE_SHIFT) + at.0) >> level,
-                    ((key.row << TILE_SHIFT) + at.1) >> level,
-                )
-            };
-            let (from, to) = (global(low), global(high));
-            let (above, x, y) = self.locate(level, from.0, from.1);
-            let found = self.cache.with(above, |tile| {
-                let reach = (to.0 - from.0 + 1, to.1 - from.1 + 1);
-                tile.highest(
-                    (x, y),
-                    (
-                        (x + reach.0).min(Tile::<T>::SIDE - 1),
-                        (y + reach.1).min(Tile::<T>::SIDE - 1),
-                    ),
-                )
-            });
-            if let Some(found) = found {
                 return found;
             }
         }
@@ -2104,5 +2114,84 @@ impl Turns {
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&key);
         worked
+    }
+}
+/// The samples of the finest tile at `key` from `low` to `high`, as the tile counts them: its
+/// own from the first, and the first of the next, which it holds too.
+fn held_within(key: TileKey, low: (u32, u32), high: (u32, u32)) -> ((u32, u32), (u32, u32)) {
+    let first = (key.column << TILE_SHIFT, key.row << TILE_SHIFT);
+    (
+        (low.0.max(first.0) - first.0, low.1.max(first.1) - first.1),
+        (
+            high.0.min(first.0 + TILE_PIXELS) - first.0,
+            high.1.min(first.1 + TILE_PIXELS) - first.1,
+        ),
+    )
+}
+
+/// The highest `resident`, the finest tile in memory over the finest tile at `key`, holds over
+/// that tile's samples from `low` to `high`: exactly where it is that tile, else from the level
+/// it is of.
+fn highest_over<T: Value>(
+    resident: Option<&ResidentTile<T>>,
+    key: TileKey,
+    low: (u32, u32),
+    high: (u32, u32),
+) -> T {
+    let Some(resident) = resident else {
+        return T::BLANK;
+    };
+    let level = resident.key.level;
+    if level == 0 {
+        return resident.tile.highest(low, high);
+    }
+    let global = |at: (u32, u32)| {
+        (
+            ((key.column << TILE_SHIFT) + at.0) >> level,
+            ((key.row << TILE_SHIFT) + at.1) >> level,
+        )
+    };
+    let (from, to) = (global(low), global(high));
+    let (x, y) = (
+        from.0 - (resident.key.column << TILE_SHIFT),
+        from.1 - (resident.key.row << TILE_SHIFT),
+    );
+    let reach = (to.0 - from.0 + 1, to.1 - from.1 + 1);
+    resident.tile.highest(
+        (x, y),
+        (
+            (x + reach.0).min(Tile::<T>::SIDE - 1),
+            (y + reach.1).min(Tile::<T>::SIDE - 1),
+        ),
+    )
+}
+
+/// The tiles of an earlier load of a ground that read the same in a later one: none whose files
+/// changed or that lie over them, nor any made from one of those.
+pub struct KeptGround<T: Value> {
+    tainted: HashSet<TileKey>,
+    top: u8,
+    from: GroundGrid<T>,
+}
+
+impl<T: Value> KeptGround<T> {
+    /// Whether the tile at `key` reads the same in both: where the earlier load holds nothing of
+    /// it, as though it was made from the levels above.
+    pub fn keeps(&self, key: TileKey) -> bool {
+        self.keeps_made(key, self.from.cache.made(key).unwrap_or(true))
+    }
+
+    fn keeps_made(&self, key: TileKey, made: bool) -> bool {
+        if self.tainted.contains(&key) {
+            return false;
+        }
+        let mut above = key;
+        while made && above.level < self.top {
+            above = above.parent();
+            if self.tainted.contains(&above) {
+                return false;
+            }
+        }
+        true
     }
 }

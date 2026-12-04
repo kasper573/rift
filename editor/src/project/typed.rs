@@ -19,8 +19,8 @@ pub(super) struct TypedFiles {
 }
 
 struct Typed {
-    revision: u64,
-    paths_revision: u64,
+    /// The files the reader reads.
+    files: ProjectFiles,
     reader: Arc<FolderReader>,
     read: HashMap<(TypeId, String), Kept>,
     /// Reads under way in the background, each until it is taken in as read.
@@ -139,27 +139,39 @@ impl TypedFiles {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let typed = match at.take() {
-            Some(typed) if typed.revision == files.revision() => at.insert(typed),
+            Some(typed) if typed.files.revision() == files.revision() => at.insert(typed),
             mut last => {
                 let folder = Arc::new(files.clone());
-                let (reader, mut read) = match &mut last {
-                    Some(last) if last.paths_revision == files.paths_revision() => (
-                        last.reader.rereading(folder),
-                        std::mem::take(&mut last.read),
-                    ),
-                    _ => (
+                let reread = last.as_mut().and_then(|last| {
+                    if last.files.paths_revision() == files.paths_revision() {
+                        let reader = last.reader.rereading(folder.clone());
+                        return Some((reader, std::mem::take(&mut last.read)));
+                    }
+                    let changed = files.changed_since(&last.files);
+                    let reader = last.reader.relisting(folder.clone(), &changed)?;
+                    let mut read = std::mem::take(&mut last.read);
+                    // A bundle read before parts came or went read none of those it gained.
+                    read.retain(|(_, path), _| {
+                        !changed.iter().any(|file| {
+                            file.strip_prefix(path.as_str())
+                                .is_some_and(|rest| rest.starts_with('/'))
+                        })
+                    });
+                    Some((reader, read))
+                });
+                let (reader, mut read) = reread.unwrap_or_else(|| {
+                    (
                         FolderReader::new(systems::making_registry(), folder),
                         HashMap::new(),
-                    ),
-                };
+                    )
+                });
                 let stale: Vec<Kept> = read
                     .extract_if(|_, kept| !kept.holds(files))
                     .map(|(_, kept)| kept)
                     .collect();
                 super::drop_in_background((last, stale));
                 at.insert(Typed {
-                    revision: files.revision(),
-                    paths_revision: files.paths_revision(),
+                    files: files.clone(),
                     reader: Arc::new(reader),
                     read,
                     reading: HashMap::new(),

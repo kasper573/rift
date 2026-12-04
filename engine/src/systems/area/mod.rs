@@ -71,13 +71,14 @@ use crate::core::content::ErrorPlace;
 use crate::core::content::media::GltfInfos;
 use crate::core::content::{AssetKind, AudioRef};
 use crate::core::content::{
-    Bundle, Content, ContentFile, ContentId, ContentProblem, ContentRegistry, FileShape,
-    FileWriter, LoadStep, Loading, NamedContent, Nearby, PartSpec, Parts, RowCheck, fields_file,
-    serial,
+    Bundle, Content, ContentFile, ContentId, ContentProblem, ContentRegistry, FileHash, FileHashes,
+    FileShape, FileWriter, LoadStep, Loading, NamedContent, Nearby, PartSpec, Parts, RowCheck,
+    fields_file, serial,
 };
 use crate::core::ground::{
-    GroundGrid, GroundSize, GroundValue, Heightfield, MAX_TERRAINS, MIN_SIDE, PaintMap, RainMap,
-    Relief, SAMPLES_PER_METER, TILE_SIDE, TileAt, TileKey, WarmthMap, WaterMap, WaterSurface,
+    GroundGrid, GroundSize, GroundValue, Heightfield, KeptGround, MAX_TERRAINS, MIN_SIDE, PaintMap,
+    RainMap, Relief, SAMPLES_PER_METER, TILE_SIDE, TileAt, TileKey, TileVersion, WarmthMap,
+    WaterMap, WaterSurface,
 };
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::script::{Expr, ScriptModule, Scripts};
@@ -1196,10 +1197,6 @@ impl Area {
             .max_by(|a, b| a.0.total_cmp(&b.0))
     }
 
-    /// The tiles holding any ground within `reach` of `at`.
-    /// Reads into memory the top tile of each of its grounds, where they stay, so no read of
-    /// them on a frame works out what the files under them say: what a view of the area does
-    /// before it shows the area.
     /// Whether the top tiles of every ground of the area are in memory already.
     pub fn tops_read(&self) -> bool {
         self.heights.top_read()
@@ -1210,6 +1207,9 @@ impl Area {
             && self.warmth.top_read()
     }
 
+    /// Reads into memory the top tile of each of its grounds, where they stay, so no read of
+    /// them on a frame works out what the files under them say: what a view of the area does
+    /// before it shows the area.
     pub fn read_tops(&self) {
         let read = [
             self.heights.read_top(),
@@ -1224,6 +1224,41 @@ impl Area {
         }
     }
 
+    /// Takes into memory what `earlier`, this area as `was` loaded it, worked out and still holds
+    /// alike in `now`, the content this area loaded from: its grounds where they read the same,
+    /// what blocks walking on each tile whose ground and walking rules are the same, and what its
+    /// surveys found. So an area loaded again starts with what was worked out of it before.
+    pub fn take_in(&self, earlier: &Area, (was, now): (&Content, &Content)) {
+        let hashes = (&was.built::<FileHashes>().0, &now.built::<FileHashes>().0);
+        let heights = take_in(&self.heights, &earlier.heights, hashes);
+        let paint = take_in(&self.paint, &earlier.paint, hashes);
+        let water = take_in(&self.water, &earlier.water, hashes);
+        take_in(&self.water_map, &earlier.water_map, hashes);
+        take_in(&self.rain, &earlier.rain, hashes);
+        take_in(&self.warmth, &earlier.warmth, hashes);
+        walk::take_in_findings(&self.meshes, &earlier.meshes);
+        let walked_alike = self.size == earlier.size
+            && self.max_slope == earlier.max_slope
+            && self.too_deep == earlier.too_deep
+            && self.underfoot.len() == earlier.underfoot.len()
+            && self
+                .underfoot
+                .iter()
+                .zip(&earlier.underfoot)
+                .all(|(now, was)| now.walkable == was.walkable);
+        if let (true, Some(heights), Some(paint), Some(water)) =
+            (walked_alike, heights, paint, water)
+        {
+            let size = self.ground_size();
+            walk::take_in_blocked(&self.meshes, &earlier.meshes, |at| {
+                paint.keeps(at.key())
+                    && walk::blocked_reads(size, at)
+                        .all(|near| heights.keeps(near.key()) && water.keeps(near.key()))
+            });
+        }
+    }
+
+    /// The tiles holding any ground within `reach` of `at`.
     pub fn tiles_around(&self, at: Pos<Meters>, reach: Meters) -> impl Iterator<Item = TileAt> {
         let around = Rect::new(
             Pos::new(at.x - reach.0, at.y - reach.0),
@@ -1672,6 +1707,7 @@ fn flatten_all(loading: &mut Loading) {
 
 fn build_all(loading: &mut Loading) {
     let content = loading.content();
+    let earlier = loading.earlier().cloned();
     let mut areas: Vec<Option<Arc<Area>>> = content.ids::<AreaDef>().map(|_| None).collect();
     let mut reported: BTreeSet<(String, String)> = BTreeSet::new();
     let bodies = Bodies::of(&content);
@@ -1708,6 +1744,13 @@ fn build_all(loading: &mut Loading) {
         let mut check = RowCheck::default();
         check_bounds(&content, ground.size, modules, &mut check);
         let mut area = build_area(&content, &ground, bodies, modules, placements(&content, id));
+        if let Some(earlier) = &earlier
+            && let Some(was) = earlier
+                .by_path::<AreaDef>(id.path(&content))
+                .and_then(|was| loaded(earlier, was))
+        {
+            area.take_in(was, (earlier, &content));
+        }
         if let Some(scripts) = content.try_built::<Scripts>() {
             area.doorways = warp::doorways(scripts, id, modules);
         }
@@ -2685,4 +2728,36 @@ fn put<Bytes: AsRef<[u8]>>(
         Some(bytes) => writer.file(&file, bytes.as_ref()),
         None => Ok(()),
     }
+}
+
+/// Whether the tile at `at` holds the same values in `standing` as in `new`: the very same tile,
+/// both blank, or both as read from the same file holding the same, by `hashes`, the files of the
+/// contents each was read from.
+pub(crate) fn tile_alike<T: GroundValue>(
+    standing: &GroundGrid<T>,
+    new: &GroundGrid<T>,
+    key: TileKey,
+    (was, now): (&BTreeMap<String, FileHash>, &BTreeMap<String, FileHash>),
+) -> bool {
+    let version = standing.version_of(key);
+    if version != TileVersion::default() && version == new.version_of(key) {
+        return true;
+    }
+    if !standing.says(key) && !new.says(key) {
+        return true;
+    }
+    match (standing.stored_at(key), new.stored_at(key)) {
+        (Some(a), Some(b)) => a == b && was.get(a).is_some_and(|hash| now.get(b) == Some(hash)),
+        _ => false,
+    }
+}
+
+fn take_in<T: GroundValue>(
+    ground: &GroundGrid<T>,
+    earlier: &GroundGrid<T>,
+    hashes: (&BTreeMap<String, FileHash>, &BTreeMap<String, FileHash>),
+) -> Option<KeptGround<T>> {
+    let kept = ground.kept_from(earlier, |key| tile_alike(earlier, ground, key, hashes))?;
+    ground.take_in(&kept);
+    Some(kept)
 }

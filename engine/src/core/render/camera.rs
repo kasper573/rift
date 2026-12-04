@@ -77,7 +77,7 @@ impl Orbit {
     /// The orbit tilted no less far down than it takes for its line of sight to pass over the
     /// ground of `heights`, clear of it by [`EYE_CLEARANCE`].
     pub fn over(self, heights: &Heightfield, origin: &RenderOrigin) -> Orbit {
-        let least = self.least_pitch_over(heights, origin, EYE_CLEARANCE);
+        let least = self.least_pitch_from(self.pitch.0, heights, origin, EYE_CLEARANCE);
         Orbit {
             pitch: Radians(self.pitch.0.max(least.0)),
             ..self
@@ -95,12 +95,25 @@ impl Orbit {
         origin: &RenderOrigin,
         clearance: Meters,
     ) -> Radians {
+        self.least_pitch_from(-STEEPEST.radians().0, heights, origin, clearance)
+    }
+
+    /// The least tilt down, no less than `from`, that clears the ground of `heights` as
+    /// [`Orbit::least_pitch_over`] tells it: `from` itself where it clears, at the cost of a
+    /// single look along the line of sight.
+    fn least_pitch_from(
+        &self,
+        from: f32,
+        heights: &Heightfield,
+        origin: &RenderOrigin,
+        clearance: Meters,
+    ) -> Radians {
         let tilted = |pitch: f32| Orbit {
             pitch: Radians(pitch),
             ..*self
         };
         let steepest = STEEPEST.radians().0;
-        let (mut under, mut over) = (-steepest, steepest);
+        let (mut under, mut over) = (from.min(steepest), steepest);
         if tilted(under).clears(heights, origin, clearance) {
             return Radians(under);
         }

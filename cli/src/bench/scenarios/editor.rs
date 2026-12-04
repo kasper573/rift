@@ -364,7 +364,25 @@ fn floods(driver: &mut EditorDriver, land: &DryLand) -> Result<(), Failure> {
         let before = driver.snapshot()?.undoable;
         hands::move_pointer(driver, site)?;
         hands::key(driver, WATER)?;
-        hands::frames(driver, FLOOD_SHOWN)?;
+        let would = hands::wait_for(
+            driver,
+            "the water tool to read the ground",
+            BUDGET,
+            |snapshot| {
+                let says = |starts: &str| {
+                    snapshot.ui.iter().any(|element| {
+                        element
+                            .text
+                            .as_deref()
+                            .is_some_and(|text| text.starts_with(starts))
+                    })
+                };
+                (!says(FLOOD_READING)).then(|| says(FLOOD_WOULD))
+            },
+        )?;
+        if !would {
+            continue;
+        }
         hands::click(driver, Button::Left, 1)?;
         if driver.edited_since(before)? {
             laid += 1;
@@ -849,11 +867,13 @@ const QUICK_STEPS: u32 = 16;
 const STROKE: f32 = 160.0;
 const WIDE_STROKE: f32 = 320.0;
 const STROKE_ROWS: [f32; 3] = [-80.0, 0.0, 80.0];
-/// How many floods the water scenario lays, of how many spots it tries, and the frames it lets the
-/// tool show a flood under the pointer before clicking.
+/// How many floods the water scenario lays, of how many spots it tries.
 const FLOODS: u32 = 3;
 const FLOOD_TRIES: u32 = 12;
-const FLOOD_SHOWN: u32 = 2;
+/// What the Water tool's inspector says while it reads the ground under the pointer, and once it
+/// shows the flood a click lays there.
+const FLOOD_READING: &str = "Point at the ground to see what a flood would fill";
+const FLOOD_WOULD: &str = "Would flood";
 /// Strokes of the sculpt brush that dig a pond, each `DIG_REACH` pixels either side of it.
 const DIG_STROKES: u32 = 8;
 const DIG_REACH: f32 = 12.0;

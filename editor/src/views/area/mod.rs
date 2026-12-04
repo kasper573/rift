@@ -100,7 +100,7 @@ use crate::views::ViewMap;
 use crate::widgets;
 
 /// The key of the view of an area or blueprint bundle.
-pub(crate) fn view_key(bundle: &str) -> String {
+pub fn view_key(bundle: &str) -> String {
     format!("bundle:{bundle}")
 }
 
@@ -295,6 +295,12 @@ pub struct CameraLook {
 }
 
 impl AreaViewState {
+    /// Whether the view holds the ground around where its camera looks: until it does, what its
+    /// overlays read of the ground is the levels above.
+    pub fn holds_its_ground(&self) -> bool {
+        self.ground.is_held()
+    }
+
     /// Whether an edit made here is still on its way into the files: a stroke whose ground is
     /// still being read, or a flood still spreading.
     pub fn laying(&self) -> bool {
@@ -980,6 +986,7 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         key: view_key.to_owned(),
         size,
         camera,
+        transform: frame.canvas.transform(),
         picture: frame.picture.clone(),
         weather,
         hour,
