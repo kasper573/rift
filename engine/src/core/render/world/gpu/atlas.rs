@@ -26,6 +26,7 @@ use bevy::tasks::{AsyncComputeTaskPool, IoTaskPool, Task};
 use super::canopy::{CANOPY_BYTES, CANOPY_TEXELS, Canopy, CanopyBytes};
 use super::residency::Residency;
 use super::upload::UploadBudget;
+use crate::core::budget::{Held, Pool, Taken};
 use crate::core::ground::{
     GroundHeight, GroundSize, Heightfield, LaidGround, Level, MadeTerrains, PaintMap, TILE_PIXELS,
     TileKey, TileVersion, WarmthMap, WaterFalls, WaterLevel, WaterMap, WaterSurface, fall_margin,
@@ -304,6 +305,7 @@ impl TerrainAtlas {
 pub struct GpuTerrainAtlas {
     pub layout: AtlasLayout,
     textures: Vec<(AtlasTexture, Texture, TextureView)>,
+    _held: Taken,
 }
 
 impl GpuTerrainAtlas {
@@ -1110,9 +1112,27 @@ impl GpuTerrainAtlas {
             (which, texture, view)
         })
         .collect();
-        GpuTerrainAtlas { layout, textures }
+        let layers = u64::from(layout.slots.max(2));
+        let layer: u64 = [
+            AtlasTexture::Heights,
+            AtlasTexture::Paint,
+            AtlasTexture::Surface,
+            AtlasTexture::Canopy,
+            AtlasTexture::CanopyExtent,
+        ]
+        .into_iter()
+        .map(|which| u64::from(which.side() * which.side() * which.texel_bytes()))
+        .sum();
+        GpuTerrainAtlas {
+            layout,
+            textures,
+            _held: ATLASES.hold(layers * layer),
+        }
     }
 }
+
+/// The textures of every terrain atlas of the program.
+pub static ATLASES: Pool = Pool::new("terrain atlases", Held::Gpu);
 
 impl AtlasTexture {
     fn format(self) -> TextureFormat {

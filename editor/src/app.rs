@@ -21,6 +21,7 @@ use engine::core::render::camera;
 use engine::core::render::video::VideoPreferences;
 use engine::core::render::world::OnItsWay;
 use engine::core::stage::card as card_stage;
+use engine::core::timeline;
 use engine::core::units::{Meters, Millis};
 use engine::systems;
 use engine::systems::area::scenery;
@@ -532,7 +533,9 @@ impl Editor {
                     .map(|report| (folder.to_path_buf(), report.to_string()));
                 self.start.watch = Some(watcher);
             }
-            Ok(project) => self.enter(project, folder, watcher, recovered),
+            Ok(project) => timeline::time("editor: project entered", || {
+                self.enter(project, folder, watcher, recovered)
+            }),
             Err(reason) => {
                 self.start.failed = Some((folder.to_path_buf(), reason.clone()));
                 self.say(reason);

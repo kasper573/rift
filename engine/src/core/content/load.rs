@@ -6,6 +6,7 @@ use std::marker::PhantomData;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 use schemars::JsonSchema;
@@ -32,6 +33,7 @@ use super::table::{
     Table,
 };
 use super::version::ContentVersion;
+use crate::core::timeline;
 
 // The steps a load runs its hooks at, in order. From `Files` on, a step sees only the files that
 // loaded whole along with every file they name, down to the last: a file that didn't, and every
@@ -59,6 +61,9 @@ pub enum LoadStep {
     Compile,
 }
 
+/// The shortest a hook must run to be noted on the program's timeline.
+const NOTED_HOOK: Duration = Duration::from_millis(1);
+
 /// A step of a load.
 type Hook = Box<dyn Fn(&mut Loading) + Send + Sync>;
 type FixtureCheck = Box<dyn Fn(&mut Loading, bool) + Send + Sync>;
@@ -82,7 +87,8 @@ pub struct ContentRegistry {
     rows: Vec<Box<dyn TableLoader>>,
     fixtures: Vec<FixtureEntry>,
     fixtures_required: bool,
-    hooks: Vec<(LoadStep, Hook)>,
+    /// Each hook with the step it runs at and the name of its type, which tells whose it is.
+    hooks: Vec<(LoadStep, &'static str, Hook)>,
     settings: Option<Box<dyn SettingsLoader>>,
     writers: Vec<FolderWriter>,
     module_sets: Vec<ModuleSetOf>,
@@ -380,7 +386,8 @@ impl ContentRegistry {
     where
         F: Fn(&mut Loading) + Send + Sync + 'static,
     {
-        self.hooks.push((step, Box::new(hook)));
+        self.hooks
+            .push((step, std::any::type_name::<F>(), Box::new(hook)));
         self
     }
 
@@ -939,11 +946,13 @@ pub fn load_again(
     earlier: Option<Content>,
 ) -> Result<Content, LoadReport> {
     let version = registry.version();
-    let (listing, errors) = super::files::list_files(folder.as_ref(), &registry.file_types());
-    let unvouched = match purpose {
+    let (listing, errors) = timeline::time("load: list files", || {
+        super::files::list_files(folder.as_ref(), &registry.file_types())
+    });
+    let unvouched = timeline::time("load: vouching", || match purpose {
         LoadPurpose::Check => Unvouched::of(folder.as_ref(), &listing),
         LoadPurpose::Play => Unvouched::all(&listing),
-    };
+    });
     let mut loading = Loading {
         folder: folder.clone(),
         listing: Arc::new(listing),
@@ -963,26 +972,26 @@ pub fn load_again(
         purpose,
         earlier,
     };
-    loading.parse(registry, None);
-    loading.check_rows(registry);
+    timeline::time("load: parse rows", || loading.parse(registry, None));
+    timeline::time("load: check rows", || loading.check_rows(registry));
     loading.check_version(registry, &version);
-    loading.run_hooks(registry, LoadStep::Rows);
+    loading.run_step(registry, LoadStep::Rows);
     loading.set_aside(registry);
-    loading.hash_files();
-    loading.run_hooks(registry, LoadStep::Files);
-    loading.run_hooks(registry, LoadStep::Expand);
-    loading.run_hooks(registry, LoadStep::Assemble);
-    loading.run_hooks(registry, LoadStep::Across);
+    timeline::time("load: hash files", || loading.hash_files());
+    loading.run_step(registry, LoadStep::Files);
+    loading.run_step(registry, LoadStep::Expand);
+    loading.run_step(registry, LoadStep::Assemble);
+    loading.run_step(registry, LoadStep::Across);
     loading.check_fixtures(registry);
     if loading.has_settings(registry) {
-        loading.run_hooks(registry, LoadStep::Settings);
+        loading.run_step(registry, LoadStep::Settings);
     }
     if loading.failed.is_empty() {
-        loading.run_hooks(registry, LoadStep::Whole);
+        loading.run_step(registry, LoadStep::Whole);
     }
     loading.built(version.clone());
     if loading.errors.is_empty() {
-        loading.run_hooks(registry, LoadStep::Compile);
+        loading.run_step(registry, LoadStep::Compile);
     }
     if loading.errors.is_empty() {
         let mut warnings = std::mem::take(&mut loading.warnings);
@@ -1515,9 +1524,15 @@ impl Loading {
             .is_some_and(|loader| loader.built(&self.content()))
     }
 
-    fn run_hooks(&mut self, registry: &ContentRegistry, step: LoadStep) {
-        for (_, hook) in registry.hooks.iter().filter(|(at, _)| *at == step) {
+    /// Runs the hooks of `step`, each noted on the program's timeline by the step and its name.
+    fn run_step(&mut self, registry: &ContentRegistry, step: LoadStep) {
+        for (_, name, hook) in registry.hooks.iter().filter(|(at, ..)| *at == step) {
+            let began = Instant::now();
             hook(self);
+            let lasted = began.elapsed();
+            if lasted >= NOTED_HOOK {
+                timeline::note(format!("load: {step:?}: {name}"), began, lasted);
+            }
         }
     }
 

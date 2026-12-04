@@ -23,7 +23,7 @@ use engine::systems::input::map::KeyModifiers;
 use engine::systems::launch::ProbeDriver;
 use engine::systems::probe::{
     EditorFrameQuestion, EditorScenery, EditorSnapshot, EditorStage, EditorTrees, ProbeFrames,
-    ProbeInput, ProbeInputSeen, ProbeUiElement,
+    ProbeInput, ProbeInputSeen, ProbeMeasures, ProbeUiElement,
 };
 use serde::de::DeserializeOwned;
 use tempfile::TempDir;
@@ -81,8 +81,8 @@ pub fn run(
         .home
         .map(|place| place.area.path(content).to_owned())
         .ok_or("the scenarios have no home place")?;
-    let start = |video| EditorDriver::start(game, &area, &worked, video, steps);
-    let start_home = |video| EditorDriver::start(game, &home, &[], video, steps);
+    let start = |video| EditorDriver::start(game, &area, &worked, video, steps, args.systems);
+    let start_home = |video| EditorDriver::start(game, &home, &[], video, steps, args.systems);
     let editing = opening || !scenarios.is_empty() || !overviews.is_empty();
     for &video in videos.iter().filter(|_| editing) {
         let mut openings = Vec::new();
@@ -195,8 +195,9 @@ fn save(
         .into_iter()
         .find(|scenario| scenario.name == SAVED_EDIT)
         .ok_or_else(|| format!("no {SAVED_EDIT} scenario to save the edit of"))?;
-    let mut driver = EditorDriver::start(copy.path(), area, worked, VideoPreset::Lowest, steps)
-        .map_err(|failure| failure_text(&failure))?;
+    let mut driver =
+        EditorDriver::start(copy.path(), area, worked, VideoPreset::Lowest, steps, false)
+            .map_err(|failure| failure_text(&failure))?;
     let saved = (|| {
         driver.opened()?;
         (edit.setup)(&mut driver)?;
@@ -292,18 +293,22 @@ pub struct EditorDriver {
     measuring: Option<Measuring>,
     steps: File,
     launched: Instant,
+    /// Whether the editor times every run of its systems through what is measured.
+    systems: bool,
 }
 
 impl EditorDriver {
     /// The editor opened on `game` with `area` in view and `then` played after, shown as `video`
     /// asks, on a desktop of its own, every step it is put through noted in the log at `steps`.
-    /// Its frames count from its first, for [`EditorDriver::opened`].
+    /// Its frames count from its first, for [`EditorDriver::opened`]. It times every run of its
+    /// systems through what is measured where `systems` asks, which costs the frames measured.
     pub fn start(
         game: &Path,
         area: &str,
         then: &[SceneStep],
         video: VideoPreset,
         steps: &Path,
+        systems: bool,
     ) -> Result<EditorDriver, Failure> {
         let folder = tempfile::tempdir().expect("a folder for the editor's settings and log");
         let user = folder.path().join("user");
@@ -357,7 +362,7 @@ impl EditorDriver {
             .create(true)
             .open(steps)
             .map_err(|error| Failure::Harness(format!("{}: {error}", steps.display())))?;
-        Ok(EditorDriver {
+        let mut driver = EditorDriver {
             editor,
             probe,
             desktop,
@@ -368,7 +373,18 @@ impl EditorDriver {
             measuring: Some(Measuring::since(0)),
             steps,
             launched,
-        })
+            systems,
+        };
+        if systems {
+            driver.measures(true)?;
+        }
+        Ok(driver)
+    }
+
+    /// What the editor measured of itself since it was last asked, every run of its systems
+    /// timed from now on where `systems` asks.
+    fn measures(&mut self, systems: bool) -> Result<ProbeMeasures, Failure> {
+        self.ask(&EditorFrameQuestion::Measures { systems })
     }
 
     /// The frames from the editor's first until the area it opened on stands whole in view, and
@@ -381,9 +397,10 @@ impl EditorDriver {
         });
         let opening = Seconds(self.launched.elapsed().as_secs_f32());
         let measured = self.read_frames(true);
-        let measuring = self.measuring.take().expect("measuring the opening");
+        let mut measuring = self.measuring.take().expect("measuring the opening");
         outcome?;
         measured?;
+        measuring.window.note_measures(self.measures(false)?);
         Ok((measuring.window, opening))
     }
 
@@ -407,6 +424,7 @@ impl EditorDriver {
         );
         self.note(&format!("=== {}: {stands}", scenario.name));
         (scenario.setup)(self).and_then(|()| {
+            self.measures(self.systems)?;
             let start = self.snapshot()?.frame;
             self.measuring = Some(Measuring::since(start));
             let began = Instant::now();
@@ -423,7 +441,10 @@ impl EditorDriver {
             };
             let mut measuring = self.measuring.take().expect("measuring");
             measuring.window.note_passes(self.logged_passes());
-            outcome.map(|()| measuring.window.after_warm_up(Scenario::WARM_UP))
+            outcome?;
+            let mut window = measuring.window.after_warm_up(Scenario::WARM_UP);
+            window.note_measures(self.measures(false)?);
+            Ok(window)
         })
     }
 

@@ -59,6 +59,7 @@ use super::slab::{Slab, SlabBlock, SlabSpace};
 use crate::core::ground::{LaidGround, SAMPLES_PER_METER};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::render::origin::{OriginPlugin, RenderOrigin};
+use crate::core::render::sample::{DrawnCount, DrawnViews, ViewsOf};
 use crate::core::render::world::RenderProgress;
 use crate::core::render::world::cover::CoverMaterial;
 use crate::core::render::world::lod::GRAIN_PIXELS;
@@ -1022,6 +1023,7 @@ fn queue_grass(
         Option<&GrassBindings>,
     )>,
     origin: Res<RenderOrigin>,
+    counts: Option<Res<DrawnViews>>,
 ) {
     let Some(mut pipeline) = pipeline else {
         return;
@@ -1089,6 +1091,20 @@ fn queue_grass(
                 })
                 .collect();
             drawn.sort_by(|a, b| b.0.total_cmp(&a.0));
+            if let Some(counts) = &counts {
+                counts.count(
+                    ViewsOf::Cameras,
+                    "grass cells",
+                    DrawnCount {
+                        draws: drawn.len() as u32,
+                        triangles: (drawn.iter())
+                            .map(|(_, _, draw)| u64::from(draw.blades.end - draw.blades.start))
+                            .sum(),
+                        tested: grass.cells.len() as u32,
+                        drawn: drawn.len() as u32,
+                    },
+                );
+            }
             for (index, (_, center, draw)) in drawn.iter().enumerate() {
                 phase.add_transient(Transparent3d {
                     sorting_info: TransparentSortingInfo3d::Sorted {

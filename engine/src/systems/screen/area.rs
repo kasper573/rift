@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use ui::egui;
 use ui::float;
 
@@ -17,9 +19,10 @@ use crate::core::render::camera::CameraRigSystems;
 use crate::core::render::transition::{
     self, ActiveTransition, ScreenTransitionPhase, WorldViewSystems,
 };
-use crate::core::render::world::readying;
+use crate::core::render::world::on_its_way;
 use crate::core::text::{self, LineText, TextLook};
 use crate::core::time;
+use crate::core::timeline;
 use crate::core::units::{Meters, Radians, Seconds};
 use crate::systems::actor::Actor;
 use crate::systems::area::rain::{self, FallHeard};
@@ -83,7 +86,33 @@ struct Held {
     /// The first frame that draws a newly shown area is a long one. The view is revealed only
     /// after it, so that frame passes under the full cover.
     rendered: bool,
+    /// How long each of [`WAITS`] has kept the view covered, as of `waited_until`.
+    waited: [Seconds; WAITS.len()],
+    waited_until: Seconds,
 }
+
+/// What a held view waits on before it is uncovered: the cover drawn over it, the area shown,
+/// each part of its scenery standing and drawn, each thing the world draws with made, and the
+/// area's map.
+const WAITS: [&str; 17] = [
+    "the cover",
+    "the area shown",
+    "ground",
+    "props",
+    "copies",
+    "the far field",
+    "canopy",
+    "grass",
+    "the scenery drawn",
+    "ground pictures",
+    "skins",
+    "pipelines",
+    "a draw left out",
+    "impostors",
+    "models",
+    "textures",
+    "the map",
+];
 
 /// The view is revealed when no crossing is held under the veil and no transition plays over it.
 pub fn settled(world: &World) -> bool {
@@ -112,14 +141,11 @@ pub fn carry_view_across(world: &mut World) {
                 (Some(pose), Some(Held::new(now, pose)))
             }
             (Some(pose), Some(held), _) => {
-                let covering =
-                    world.resource::<ActiveTransition>().phase() == ScreenTransitionPhase::Out;
-                let drawable = !covering
-                    && area::render::shown(world) == Some(pose.area)
-                    && !scenery::standing(world)
-                    && !readying(world)
-                    && area_map::ready_for(world, pose.area);
+                let waits = waits(world, pose.area);
+                let held = held.waited(waits, now);
+                let drawable = !waits.contains(&true);
                 if now - held.since > ARRIVAL_PATIENCE || (drawable && held.rendered) {
+                    held.tell(now);
                     reveal(world, pose);
                     (Some(pose), None)
                 } else {
@@ -175,8 +201,65 @@ impl Held {
             since,
             pose,
             rendered: false,
+            waited: [Seconds(0.0); WAITS.len()],
+            waited_until: since,
         }
     }
+
+    /// Counts the time since it was last told against each of `waits` the view still waits on.
+    fn waited(mut self, waits: [bool; WAITS.len()], now: Seconds) -> Held {
+        let passed = now - self.waited_until;
+        for (waited, _) in self
+            .waited
+            .iter_mut()
+            .zip(waits)
+            .filter(|(_, waits)| *waits)
+        {
+            *waited += passed;
+        }
+        self.waited_until = now;
+        self
+    }
+
+    /// Notes on the timeline how long the view was held, and how long for each thing it waited on.
+    fn tell(&self, now: Seconds) {
+        let held = Duration::from_secs_f64(f64::from((now - self.since).0).max(0.0));
+        let Some(began) = Instant::now().checked_sub(held) else {
+            return;
+        };
+        timeline::note("arrival: view held".to_owned(), began, held);
+        for (name, waited) in WAITS.iter().zip(self.waited) {
+            if waited.0 > 0.0 {
+                let waited = Duration::from_secs_f64(f64::from(waited.0));
+                timeline::note(format!("arrival: waited on {name}"), began, waited);
+            }
+        }
+    }
+}
+
+/// Which of [`WAITS`] the view of `area` still waits on.
+fn waits(world: &mut World, area: AreaId) -> [bool; WAITS.len()] {
+    let coming = on_its_way(world);
+    let short = scenery::shortfalls(world);
+    [
+        world.resource::<ActiveTransition>().phase() == ScreenTransitionPhase::Out,
+        area::render::shown(world) != Some(area),
+        short.ground.any(),
+        short.props.any(),
+        short.copies.any(),
+        short.far.any(),
+        short.canopy.any(),
+        short.grass.any(),
+        scenery::standing(world),
+        coming.pictures > 0,
+        coming.skins > 0,
+        coming.compiling > 0,
+        coming.left_out,
+        coming.baking > 0,
+        coming.models > 0,
+        coming.textures > 0,
+        !area_map::ready_for(world, area),
+    ]
 }
 
 fn pose_of(world: &World, character: Entity) -> Option<Pose> {

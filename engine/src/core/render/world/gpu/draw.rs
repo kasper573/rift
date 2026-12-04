@@ -78,6 +78,7 @@ use crate::core::ground::{
     GroundSize, PaintNames, SAMPLES_PER_METER, TILE_PIXELS, TileKey, TileVersion,
 };
 use crate::core::math::Pos;
+use crate::core::render::sample::{DrawnCount, DrawnViews, ViewsOf};
 use crate::core::render::video::{VideoPreferences, WaterMirrors};
 use crate::core::render::world::RenderProgress;
 use crate::core::render::world::lod::{GRAIN_PIXELS, horizon_band};
@@ -478,6 +479,8 @@ const GROUND_GROUP: usize = 2;
 const PAINT_GROUP: usize = 3;
 /// The points of the grid along each side of a patch.
 const GRID_POINTS: u32 = PATCH_CELLS + 1;
+/// The triangles a patch is drawn as: two a cell of its grid.
+const PATCH_TRIANGLES: u64 = (PATCH_CELLS * PATCH_CELLS * 2) as u64;
 
 /// What every patch of a terrain shares, as the shaders read it.
 #[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
@@ -921,6 +924,7 @@ fn prepare_grounds(
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     video: Res<VideoPreferences>,
+    counts: Option<Res<DrawnViews>>,
     mut grounds: Query<
         (Entity, &ExtractedGround, Option<&mut GroundBuffers>),
         With<GpuTerrainAtlas>,
@@ -978,6 +982,18 @@ fn prepare_grounds(
             if past > first {
                 buffers.views.insert(view.retained_view_entity, first..past);
             }
+            if let Some(counts) = &counts {
+                counts.count(
+                    ViewsOf::of(light),
+                    "ground patches",
+                    DrawnCount {
+                        draws: u32::from(past > first),
+                        triangles: u64::from(past - first) * PATCH_TRIANGLES,
+                        tested: seen.len() as u32,
+                        drawn: past - first,
+                    },
+                );
+            }
             if light || ground.sheets.is_empty() {
                 continue;
             }
@@ -990,6 +1006,20 @@ fn prepare_grounds(
                     }
                 }
                 sheets.push(first..buffers.shown.len() as u32);
+            }
+            if let Some(counts) = &counts {
+                let patches: u32 = sheets.iter().map(|sheet| sheet.end - sheet.start).sum();
+                counts.count(
+                    ViewsOf::Cameras,
+                    "ground sheets",
+                    DrawnCount {
+                        draws: sheets.iter().filter(|sheet| !sheet.is_empty()).count() as u32,
+                        triangles: u64::from(patches) * PATCH_TRIANGLES,
+                        tested: (ground.sheet_patches.iter().map(|patches| patches.len()))
+                            .sum::<usize>() as u32,
+                        drawn: patches,
+                    },
+                );
             }
             buffers
                 .sheet_views

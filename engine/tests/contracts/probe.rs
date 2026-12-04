@@ -290,6 +290,7 @@ fn a_driver_reads_the_frames_on_from_the_last_it_saw_and_is_told_what_the_ring_l
         gpu_ms: Millis(4.0),
         passes: vec![("main_opaque_pass_3d".to_owned(), Millis(4.0))],
         props_drawn: Some(120),
+        props_cast: None,
     });
     let read = frames.since(4);
     assert_eq!(read.samples[0].cpu_render_ms, Some(Millis(3.0)));
@@ -351,6 +352,7 @@ fn a_slow_frame_keeps_the_gpus_time_by_pass_and_the_systems_it_waited_on() {
         gpu_ms: Millis(50.0),
         passes: vec![("shadows".to_owned(), Millis(50.0))],
         props_drawn: None,
+        props_cast: None,
     });
     let read = frames.since(0);
     let slow: Vec<u32> = read.slow.iter().map(|slow| slow.frame).collect();
@@ -386,6 +388,7 @@ fn sample(frame: u32, dt_ms: Millis) -> FrameSample {
         cpu_render_ms: None,
         gpu_ms: None,
         props_drawn: None,
+        props_cast: None,
         missing: 0,
         missing_parts: MissingParts::default(),
         stale: 0,

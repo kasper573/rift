@@ -21,6 +21,12 @@ pub enum EditorFrameQuestion {
     Frames { since: u32 },
     /// Answered with the [`EditorTrees`] a frame after the question drew.
     TreeRows,
+    /// What the editor measured of itself beside its frames, as a client tells it. Answered with
+    /// [`super::ProbeMeasures`].
+    Measures {
+        #[serde(default)]
+        systems: bool,
+    },
 }
 
 /// One frame of the editor.

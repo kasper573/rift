@@ -34,6 +34,7 @@ use engine::core::content::{
 };
 use engine::core::script::Expr;
 use engine::core::text::LineText;
+use engine::core::timeline;
 use engine::systems::area::{self, AreaDef, AreaId, TimeOfDayName};
 use engine::systems::class::ClassId;
 use engine::systems::memory::MemoryId;
@@ -427,8 +428,10 @@ impl Project {
         }
         save::clean_leftovers(root);
         progress.doing("Listing the folder's files", None);
-        let files = ProjectFiles::open(root, &|listed| progress.done(listed))
-            .map_err(|error| error.to_string())?;
+        let files = timeline::time("editor: files listed", || {
+            ProjectFiles::open(root, &|listed| progress.done(listed))
+        })
+        .map_err(|error| error.to_string())?;
         progress.doing("Loading the game", None);
         let catalogue = NodeCatalogue::build();
         let mut project = Project {
@@ -1306,6 +1309,7 @@ impl Loaded {
         last: Option<&ContentUsages>,
         earlier: Option<&Content>,
     ) -> Result<Loaded, LoadReport> {
+        let began = Instant::now();
         let reader = FolderReader::new(systems::making_registry(), Arc::new(files.clone()));
         let (loaded, (usages, usages_took)) = rayon::join(
             || load_for(files, purpose, earlier.cloned()),
@@ -1318,14 +1322,24 @@ impl Loaded {
             },
         );
         let (content, took) = loaded?;
-        read_area_tops(&content);
-        let unused = UnusedContent::find(files, &usages);
+        timeline::note(
+            format!("editor: content loaded to {purpose:?}"),
+            began,
+            took,
+        );
+        timeline::note("editor: usages built".to_owned(), began, usages_took);
+        timeline::time("editor: area tops read", || read_area_tops(&content));
+        let unused = timeline::time("editor: unused content found", || {
+            UnusedContent::find(files, &usages)
+        });
         let vouched = (purpose == LoadPurpose::Check).then(|| {
-            Arc::new(Vouched::of(
-                files,
-                content.built::<FileHashes>(),
-                content.built::<BundlePartLists>(),
-            ))
+            timeline::time("editor: files vouched", || {
+                Arc::new(Vouched::of(
+                    files,
+                    content.built::<FileHashes>(),
+                    content.built::<BundlePartLists>(),
+                ))
+            })
         });
         Ok(Loaded {
             vouched,

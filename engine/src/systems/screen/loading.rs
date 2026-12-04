@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task};
@@ -21,6 +22,7 @@ use crate::core::net::auth::Credentials;
 use crate::core::os::{FetchFailure, Http, Profile, StartParams};
 use crate::core::render::transition::{ActiveTransition, ScreenTransitionPhase};
 use crate::core::time;
+use crate::core::timeline;
 use crate::core::units::Seconds;
 use crate::core::update::{self, OtherBuildAnswer, ReleaseSource, UpdateFailure, UpdateStep};
 use crate::systems::launch::ClientConfig;
@@ -202,6 +204,7 @@ fn start(world: &mut World, retry: Retry) {
         let status = status.clone();
         async move {
             let source = Arc::new(ServerContent { http, base });
+            let began = Instant::now();
             let synced = sync(
                 source,
                 &store,
@@ -210,15 +213,18 @@ fn start(world: &mut World, retry: Retry) {
                 status.clone(),
             )
             .await?;
+            timeline::since("content synced", began);
             if installed.is_some_and(|installed| installed.same_content(&synced.manifest)) {
                 return Ok(None);
             }
             status.update(|progress| progress.phase = SyncPhase::Building);
-            let content = load_content(
-                Arc::new(synced.folder()),
-                "the content did not load",
-                LoadPurpose::Play,
-            )
+            let content = timeline::time("content loaded", || {
+                load_content(
+                    Arc::new(synced.folder()),
+                    "the content did not load",
+                    LoadPurpose::Play,
+                )
+            })
             .map_err(|report| SyncError::Failed(report.to_string()))?;
             Ok(Some(Brought { synced, content }))
         }
@@ -259,7 +265,9 @@ fn poll(world: &mut World) {
         Ok(brought) => {
             world.resource_mut::<Shown>().progress = syncing.status.latest();
             if let Some(Brought { synced, content }) = brought {
-                install_content(world, synced, content);
+                timeline::time("content installed", || {
+                    install_content(world, synced, content)
+                });
             }
             let next = match (
                 world.contains_resource::<Credentials>(),

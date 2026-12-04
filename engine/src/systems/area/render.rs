@@ -23,6 +23,7 @@ use crate::core::render::world::sky::{Daylight, SkyAir, SkyLights};
 use crate::core::render::{CameraFraming, CameraRig, Look, camera};
 use crate::core::render::{GroundHeights, RenderOrigin, WorldCamera, ground_height};
 use crate::core::stage::{SkyLampLight, StageSkyLight};
+use crate::core::timeline;
 use crate::core::units::{MeterSize, Meters};
 use crate::core::vfx::render::SiteExtent;
 use crate::core::vfx::standing::StandingVfx;
@@ -131,7 +132,9 @@ fn show_area(world: &mut World) {
     world.insert_resource(scenery::grade(&area.lighting));
     let (weather, _) = weather(world, area_id, &area);
     world.insert_resource(scenery::shown_weather(&area.climate, &weather, 0.0));
-    let stood = scenery::spawn(world, &content, &area, RenderLayers::default());
+    let stood = timeline::time("area: scenery spawned", || {
+        scenery::spawn(world, &content, &area, RenderLayers::default())
+    });
     world.resource_mut::<ShownArea>().0 = Some(Standing {
         area: area_id,
         scenery: stood,
@@ -158,7 +161,8 @@ fn tops_read(world: &mut World, area: AreaId) -> bool {
     if shown.tops_read() {
         return true;
     }
-    let task = AsyncComputeTaskPool::get().spawn(async move { shown.read_tops() });
+    let task = AsyncComputeTaskPool::get()
+        .spawn(async move { timeline::time("area: ground tops read", || shown.read_tops()) });
     world.resource_mut::<ReadingTops>().0 = Some((area, task));
     false
 }

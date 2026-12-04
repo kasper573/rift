@@ -9,6 +9,8 @@ use std::ops::Range;
 use bevy::render::render_resource::{Buffer, BufferDescriptor, BufferUsages};
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 
+use crate::core::budget::{Held, Pool, Taken};
+
 /// Where the blocks of one buffer lie: each a power of two of `unit` bytes, split off a larger
 /// free one and joined back with its twin once both are free.
 #[derive(Debug)]
@@ -152,7 +154,11 @@ pub struct Slab {
     label: &'static str,
     usage: BufferUsages,
     buffer: Option<Buffer>,
+    _held: Option<Taken>,
 }
+
+/// The buffers of every slab of the program.
+pub static SLABS: Pool = Pool::new("gpu slabs", Held::Gpu);
 
 impl Slab {
     pub fn new(label: &'static str, usage: BufferUsages) -> Slab {
@@ -160,6 +166,7 @@ impl Slab {
             label,
             usage: usage | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
             buffer: None,
+            _held: None,
         }
     }
 
@@ -185,6 +192,7 @@ impl Slab {
             queue.submit([encoder.finish()]);
         }
         self.buffer = Some(grown);
+        self._held = Some(SLABS.hold(capacity));
     }
 
     /// Writes `bytes` at `offset`, in the block its space gave out there.

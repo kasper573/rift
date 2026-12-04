@@ -16,6 +16,7 @@ use bevy::tasks::block_on;
 use engine::core::content::store::ContentStore;
 use engine::core::content::sync::{ContentSource, SyncPolicy, SyncStatus, sync};
 use engine::core::os::{FetchFailure, Http};
+use engine::core::timeline::{self, Timeline};
 use futures_util::future::BoxFuture;
 
 use engine::core::content::{Content, ContentScope, with_content};
@@ -36,7 +37,10 @@ pub fn run(
     content: &Content,
     loaded: f64,
 ) -> Result<(Vec<LoadTiming>, Vec<GateResult>), String> {
-    let mut timings = vec![timing("content", loaded)];
+    let mut timings = vec![LoadTiming {
+        stretches: timeline::told().stretches,
+        ..timing("content", loaded)
+    }];
     let mut gated = vec![gates::CONTENT_LOAD.judge(loaded)];
 
     let began = Instant::now();
@@ -46,6 +50,7 @@ pub fn run(
     let booted = began.elapsed().as_secs_f64();
     timings.push(LoadTiming {
         memory: Some(server.memory()),
+        stretches: server.started.stretches.clone(),
         ..timing("server-boot", booted)
     });
     gated.push(gates::SERVER_BOOT.judge(booted));
@@ -58,15 +63,15 @@ pub fn run(
         .map_err(|error| format!("a folder for rift's derived data: {error}"))?;
     let check = |folder: &Path| check(folder, derived.path());
     let cold = check(copy.path())?;
-    timings.push(timing("check", cold));
-    gated.push(gates::CHECK_COLD.judge(megabytes(authored) / cold.max(f64::EPSILON)));
+    gated.push(gates::CHECK_COLD.judge(megabytes(authored) / cold.seconds.max(f64::EPSILON)));
+    timings.push(cold.named("check"));
     let unchanged = check(copy.path())?;
-    timings.push(timing("check-again", unchanged));
-    gated.push(gates::CHECK_UNCHANGED.judge(unchanged));
+    gated.push(gates::CHECK_UNCHANGED.judge(unchanged.seconds));
+    timings.push(unchanged.named("check-again"));
     touch_largest(copy.path())?;
     let one_edit = check(copy.path())?;
-    timings.push(timing("check-one-edit", one_edit));
-    gated.push(gates::CHECK_ONE_EDIT.judge(one_edit));
+    gated.push(gates::CHECK_ONE_EDIT.judge(one_edit.seconds));
+    timings.push(one_edit.named("check-one-edit"));
 
     let (whole, after_edit) = synced(copy.path())?;
     gated.push(gates::FULL_SYNC.judge(whole as f64 - authored as f64));
@@ -164,25 +169,50 @@ fn timing(name: &str, seconds: f64) -> LoadTiming {
         name: name.to_owned(),
         seconds,
         memory: None,
+        stretches: Vec::new(),
     }
 }
 
-/// Seconds `rift check` took over the game at `folder`, keeping what it derives in `derived`.
-fn check(folder: &Path, derived: &Path) -> Result<f64, String> {
+/// How long a `rift check` took, as whoever ran it waited, and what it says it spent that on.
+struct Checked {
+    seconds: f64,
+    timeline: Timeline,
+}
+
+impl Checked {
+    fn named(self, name: &str) -> LoadTiming {
+        LoadTiming {
+            stretches: self.timeline.stretches,
+            ..timing(name, self.seconds)
+        }
+    }
+}
+
+/// `rift check` over the game at `folder`, keeping what it derives in `derived`.
+fn check(folder: &Path, derived: &Path) -> Result<Checked, String> {
+    let timings = tempfile::NamedTempFile::new()
+        .map_err(|error| format!("a file for rift check's timings: {error}"))?;
     let began = Instant::now();
     let status = Command::new(rift())
         .arg("--derived")
         .arg(derived)
         .arg("check")
         .arg(folder)
+        .arg("--timings")
+        .arg(timings.path())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .map_err(|error| format!("rift check: {error}"))?;
+    let seconds = began.elapsed().as_secs_f64();
     if !status.success() {
         return Err(format!("rift check failed on the game with {status}"));
     }
-    Ok(began.elapsed().as_secs_f64())
+    let told =
+        std::fs::read(timings.path()).map_err(|error| format!("rift check's timings: {error}"))?;
+    let timeline =
+        serde_json::from_slice(&told).map_err(|error| format!("rift check's timings: {error}"))?;
+    Ok(Checked { seconds, timeline })
 }
 
 /// A `rift ask` on a game, asked one question at a time.

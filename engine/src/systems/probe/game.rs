@@ -66,6 +66,14 @@ pub enum ProbeFrameQuestion {
         #[schemars(with = "Vec<PosSchema>")]
         spots: Vec<Pos<Meters>>,
     },
+    /// What the client measured of itself beside its frames. With `systems`, every run of every
+    /// system is timed from this question until the next, which costs the frames between them:
+    /// for telling where their time goes, never for holding them to a frame rate. Answered with
+    /// [`super::ProbeMeasures`].
+    Measures {
+        #[serde(default)]
+        systems: bool,
+    },
 }
 
 /// A question for the probe about the game itself, which `rift ask` answers as well as a client,

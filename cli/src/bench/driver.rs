@@ -20,8 +20,8 @@ use engine::systems::input::map::{InputAction, InputBinding, InputMap, KeyModifi
 use engine::systems::input::scope::InputScope;
 use engine::systems::player::snapshot::CharacterSnapshot;
 use engine::systems::probe::{
-    ProbeFrameQuestion, ProbeFrames, ProbeInput, ProbeInputSeen, ProbeShown, ProbeSnapshot,
-    ProbeUiElement, ProbeView,
+    ProbeFrameQuestion, ProbeFrames, ProbeInput, ProbeInputSeen, ProbeMeasures, ProbeShown,
+    ProbeSnapshot, ProbeUiElement, ProbeView,
 };
 use engine::systems::staging::Staging;
 
@@ -42,12 +42,15 @@ pub struct Driver {
     screen: Option<Size<WindowPx>>,
     measuring: Option<Measuring>,
     steps: File,
+    /// Whether the client times every run of its systems through what is measured.
+    systems: bool,
 }
 
 impl Driver {
     /// A client on a server of its own, its profile kept under `profile` as [`Playtest::start`]
     /// keeps it, every step it is put through noted in the log at `steps`, which a run's drivers
-    /// share. Its frames count from its first, for [`Driver::opened`].
+    /// share. Its frames count from its first, for [`Driver::opened`]. It times every run of its
+    /// systems through what is measured where `systems` asks, which costs the frames measured.
     pub fn start(
         game: &Path,
         content: &Content,
@@ -55,6 +58,7 @@ impl Driver {
         video: VideoPreset,
         profile: &Path,
         steps: &Path,
+        systems: bool,
     ) -> Result<Driver, Failure> {
         let play = Playtest::start(
             game,
@@ -79,7 +83,11 @@ impl Driver {
             screen: None,
             measuring: None,
             steps,
+            systems,
         };
+        if systems {
+            driver.measures(true)?;
+        }
         let arrived = hands::wait_for(
             &mut driver,
             "the player in the world or at character select",
@@ -115,10 +123,18 @@ impl Driver {
         });
         let opening = Seconds(self.play.launched.elapsed().as_secs_f32());
         let measured = self.read_frames(true);
-        let measuring = self.measuring.take().expect("measuring the opening");
+        let mut measuring = self.measuring.take().expect("measuring the opening");
         outcome?;
         measured?;
+        measuring.window.note_measures(self.measures(false)?);
         Ok((measuring.window, opening))
+    }
+
+    /// What the client measured of itself since it was last asked, every run of its systems
+    /// timed from now on where `systems` asks.
+    fn measures(&mut self, systems: bool) -> Result<ProbeMeasures, Failure> {
+        let answer = self.play.ask(&ProbeFrameQuestion::Measures { systems });
+        answer.map_err(|problem| self.died_or(problem))
     }
 
     /// Ends the client before another starts, so the two never draw at once.
@@ -154,12 +170,15 @@ impl Driver {
     /// the world by the scenario before, and the scene staged standing before the setup plays.
     pub fn run(&mut self, scenario: &Scenario) -> Result<Window, Failure> {
         self.set_scene(&scenario.name, &scenario.stage, &scenario.setup)?;
+        self.measures(self.systems)?;
         let start = self.snapshot()?.frame;
         self.measuring = Some(Measuring::since(start));
         let outcome = self.play_script(scenario);
         let measuring = self.measuring.take().expect("measuring");
         outcome?;
-        Ok(measuring.window.after_warm_up(scenario.warm_up))
+        let mut window = measuring.window.after_warm_up(scenario.warm_up);
+        window.note_measures(self.measures(false)?);
+        Ok(window)
     }
 
     /// Stages `stage` and plays `setup`, with nothing left open over the world by the scene

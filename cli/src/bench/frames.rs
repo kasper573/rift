@@ -7,8 +7,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use editor::app::DrawnPass;
+use engine::core::timeline::Timeline;
 use engine::core::units::{Bytes, Millis, Seconds};
-use engine::systems::probe::{FrameSample, MissingParts, ProbeFramePasses, ProbeSlowFrame};
+use engine::systems::probe::{
+    FrameSample, MissingParts, ProbeFramePasses, ProbeMeasures, ProbeSlowFrame,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -165,7 +168,14 @@ pub struct Window {
     /// the area stood there: the view takes in what is still standing then, and is timed for it
     /// rather than faulted.
     arrivals: Vec<(u32, u32)>,
+    /// What the program measured of itself over the window, as it stood at its end.
+    measures: Option<ProbeMeasures>,
 }
+
+/// How many of a window's systems the report keeps, the longest first.
+const SYSTEMS_KEPT: usize = 120;
+/// How many of the labels the GPU holds anything under the report keeps, the largest first.
+const GPU_LABELS_KEPT: usize = 60;
 
 impl Window {
     pub fn extend(&mut self, samples: impl IntoIterator<Item = FrameSample>) {
@@ -219,6 +229,23 @@ impl Window {
         self.passes.extend(passes);
     }
 
+    /// What the program measured of itself over the window, as it stood at its end.
+    pub fn note_measures(&mut self, measures: ProbeMeasures) {
+        self.measures = Some(measures);
+    }
+
+    /// What the program measured of itself over the window, as the report keeps it: its longest
+    /// systems, and its timeline only of an `opening`, which is what a timeline tells of.
+    pub fn measures(self, opening: bool) -> Option<ProbeMeasures> {
+        let mut measures = self.measures?;
+        measures.systems.truncate(SYSTEMS_KEPT);
+        measures.gpu.truncate(GPU_LABELS_KEPT);
+        if !opening {
+            measures.timeline = Timeline::default();
+        }
+        Some(measures)
+    }
+
     pub fn first_frame(&self) -> Option<u32> {
         self.samples.first().map(|sample| sample.frame)
     }
@@ -240,6 +267,7 @@ impl Window {
             timed: self.timed.clone(),
             passes: self.passes.clone(),
             arrivals: self.arrivals.clone(),
+            measures: self.measures.clone(),
         }
     }
 
@@ -364,6 +392,7 @@ impl Window {
             draws: median_u32(self.samples.iter().map(|sample| sample.draws)),
             instances: median_u32(self.samples.iter().map(|sample| sample.instances)),
             props_drawn: median_u32(self.samples.iter().filter_map(|sample| sample.props_drawn)),
+            props_cast: median_u32(self.samples.iter().filter_map(|sample| sample.props_cast)),
             upload_bytes: median_u64(self.samples.iter().map(|sample| sample.upload_bytes.0))
                 .map(Bytes),
             vfx_writes: median_u32(self.samples.iter().map(|sample| sample.vfx_writes)),
@@ -410,6 +439,9 @@ pub struct FrameStats {
     pub instances: Option<u32>,
     /// The prop instances the GPU drew a frame, where its views culled any.
     pub props_drawn: Option<u32>,
+    /// The prop instances the GPU drew a frame into its light views, where they culled any.
+    #[serde(default)]
+    pub props_cast: Option<u32>,
     /// What a frame commonly sent the GPU, and how many vfx materials it painted anew and bodies it
     /// posed: the work it did for what changed on screen.
     pub upload_bytes: Option<Bytes>,

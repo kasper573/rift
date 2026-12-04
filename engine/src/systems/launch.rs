@@ -15,6 +15,7 @@ use crate::core::content::{Content, version};
 use crate::core::net::auth::TokenClaims;
 use crate::core::store::RecordStoreAddress;
 use crate::core::time::{TimeCourse, UnixMillis, UtcHour};
+use crate::core::timeline::Timeline;
 use crate::core::units::{Bytes, HourOfDay, Seconds};
 use crate::systems::GameSettings;
 use crate::systems::area::Place;
@@ -128,6 +129,8 @@ impl BuildInfo {
 pub struct ReadyLine {
     pub ready: ServerReady,
     pub build: BuildInfo,
+    /// What the server did from its start until players could connect.
+    pub started: Timeline,
 }
 
 /// The ports a started server listens on, announced once players can connect.
@@ -341,7 +344,7 @@ pub fn start_game_server(
     binary: &Path,
     envs: impl IntoIterator<Item = (String, String)>,
     ready_within: Duration,
-) -> Result<(Child, ServerReady), String> {
+) -> Result<(Child, ReadyLine), String> {
     let mut process = Command::new(binary)
         .envs(envs)
         .stdin(Stdio::piped())
@@ -354,7 +357,7 @@ pub fn start_game_server(
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             match serde_json::from_str::<ReadyLine>(&line) {
                 Ok(line) => {
-                    let _ = ready.send(line.ready);
+                    let _ = ready.send(line);
                 }
                 Err(_) => println!("[game-server] {line}"),
             }

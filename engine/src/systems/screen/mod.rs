@@ -23,6 +23,7 @@ use crate::core::math::Rng;
 use crate::core::net::auth::Credentials;
 use crate::core::net::transport::Connection;
 use crate::core::time::Backoff;
+use crate::core::timeline;
 use crate::core::units::Seconds;
 use crate::systems::messages::messages;
 use ui::dialog;
@@ -104,10 +105,15 @@ impl Plugin for ClientScreenPlugin {
                 connection::poll_session,
                 drive,
                 connection::join_once_welcomed,
+                mark_screen.run_if(state_changed::<ClientScreen>),
             )
                 .chain(),
         );
     }
+}
+
+fn mark_screen(screen: Res<State<ClientScreen>>) {
+    timeline::mark(format!("screen: {:?}", screen.get()));
 }
 
 fn drive(

@@ -27,6 +27,7 @@ use engine::core::store::{RecordStore, RecordStoreProblem};
 use engine::core::time::{
     DayClock, DayTold, ServedDay, TimeCourse, UnixMillis, UtcHour, WallClock,
 };
+use engine::core::timeline;
 use engine::core::units::HourOfDay;
 use engine::systems::account::{AccountId, AccountIdentity};
 use engine::systems::area::{self, AreaDef, AreaId, character_select, transition};
@@ -59,6 +60,7 @@ use transport::{TOKEN_LIFETIME, TokenMinter, UdpTransport};
 service::heap_profiling!();
 
 fn main() {
+    timeline::start();
     if std::env::args().any(|arg| arg == BUILD_INFO_FLAG) {
         println!("{}", build_info_line());
         return;
@@ -74,51 +76,57 @@ fn main() {
     let udp_bind = SocketAddr::new(config.bind, config.udp_port);
 
     let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
-    let store = runtime
-        .block_on(RecordStore::open(&config.store))
-        .unwrap_or_else(|problem| {
-            eprintln!(
-                "the server did not start: nothing can be saved to {}: {problem}",
-                config.store
-            );
-            std::process::exit(2);
-        });
+    let store = timeline::time("records opened", || {
+        runtime.block_on(RecordStore::open(&config.store))
+    })
+    .unwrap_or_else(|problem| {
+        eprintln!(
+            "the server did not start: nothing can be saved to {}: {problem}",
+            config.store
+        );
+        std::process::exit(2);
+    });
 
-    let content = load_content(
-        Arc::new(FilesystemFolder(config.content_dir.clone())),
-        "the server did not start",
-        LoadPurpose::Play,
-    )
+    let content = timeline::time("content loaded", || {
+        load_content(
+            Arc::new(FilesystemFolder(config.content_dir.clone())),
+            "the server did not start",
+            LoadPurpose::Play,
+        )
+    })
     .unwrap_or_else(|report| {
         eprint!("{report}");
         std::process::exit(2);
     });
     let settings = content.built::<GameSettings>();
-    let served = ServedContent::new(
-        engine::systems::registry(),
-        &content,
-        Arc::new(FilesystemFolder(config.content_dir.clone())),
-        version::build(),
-        &settings.name,
-    )
+    let served = timeline::time("content served", || {
+        ServedContent::new(
+            engine::systems::registry(),
+            &content,
+            Arc::new(FilesystemFolder(config.content_dir.clone())),
+            version::build(),
+            &settings.name,
+        )
+    })
     .unwrap_or_else(|error| {
         eprintln!("{}: {error}", config.content_dir.display());
         std::process::exit(2);
     });
 
-    let society = runtime
-        .block_on(Society::read(
+    let society = timeline::time("society read", || {
+        runtime.block_on(Society::read(
             &store,
             &content,
             engine::systems::request_sources(),
         ))
-        .unwrap_or_else(|problem| {
-            eprintln!(
-                "the server did not start: what {} holds cannot be read: {problem}",
-                config.store
-            );
-            std::process::exit(2);
-        });
+    })
+    .unwrap_or_else(|problem| {
+        eprintln!(
+            "the server did not start: what {} holds cannot be read: {problem}",
+            config.store
+        );
+        std::process::exit(2);
+    });
     let above = AboveWorlds {
         roster: Default::default(),
         society: ServerSociety::of(society.hosting(config.max_instances)),
@@ -220,7 +228,9 @@ fn main() {
             app
         }),
     };
-    worlds.app(lobby.spawn);
+    timeline::time("first world made", || {
+        worlds.app(lobby.spawn);
+    });
     // Opened only once players can connect, so a passing health check means the game is playable.
     runtime.spawn(api);
 
@@ -230,6 +240,7 @@ fn main() {
             udp: transport.first_port(),
         },
         build: BuildInfo::current(),
+        started: timeline::told(),
     };
     println!("{}", serde_json::to_string(&ready).expect("a ready line"));
     simulate(

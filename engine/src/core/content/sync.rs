@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
 use std::ops::Bound;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bevy::tasks::block_on;
 use bevy::tasks::futures_lite::future;
@@ -22,6 +22,7 @@ use super::table::Content;
 use crate::core::math::Rng;
 use crate::core::os::FetchFailure;
 use crate::core::time::Backoff;
+use crate::core::timeline;
 use crate::core::units::Seconds;
 
 /// Where the server serves its content's manifest.
@@ -569,7 +570,9 @@ impl Run<'_> {
                 ..SyncProgress::default()
             }
         });
+        let began = Instant::now();
         let manifest = self.fetch_with_retries(MANIFEST, None).await?;
+        timeline::since("sync: manifest", began);
         let manifest: Manifest = serde_json::from_slice(&manifest)
             .map_err(|error| Attempt::Failed(format!("the manifest did not parse: {error}")))?;
         self.status
@@ -577,8 +580,10 @@ impl Run<'_> {
         if manifest.build != build {
             return Err(Attempt::OtherBuild(manifest.build));
         }
+        let began = Instant::now();
         let stored: HashSet<String> = self.store.list().into_iter().collect();
         let (files, pages) = self.index(&manifest.index, &stored).await?;
+        timeline::since(format!("sync: index of {} files", files.len()), began);
         let updating = !stored.is_empty();
 
         let mut missing: Vec<IndexedFile> = files
@@ -596,23 +601,29 @@ impl Run<'_> {
         let mut held: HashMap<String, Arc<[u8]>> = HashMap::new();
         let rows_missing = missing.iter().filter(|file| file.is_row()).count();
         let assets_missing = missing.split_off(rows_missing);
+        let began = Instant::now();
         for (path, bytes, kept) in self.download(missing).await? {
             if !kept {
                 held.insert(path, bytes);
             }
         }
+        timeline::since(format!("sync: {rows_missing} rows downloaded"), began);
+        let began = Instant::now();
         let rows = self.rows(&files, &mut held).await?;
+        timeline::since(format!("sync: {} rows read", rows.len()), began);
         self.status.rows_arrived(Arc::new(MemoryFolder {
             name: format!("the rows of {}", manifest.name),
             files: rows.iter().cloned().collect(),
         }));
         self.status
             .update(|progress| progress.phase = SyncPhase::Downloading { updating });
+        let (began, assets) = (Instant::now(), assets_missing.len());
         for (path, bytes, kept) in self.download(assets_missing).await? {
             if !kept {
                 held.insert(path, bytes);
             }
         }
+        timeline::since(format!("sync: {assets} assets downloaded"), began);
 
         let keep: HashSet<&str> = files
             .iter()

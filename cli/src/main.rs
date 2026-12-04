@@ -38,7 +38,12 @@ struct Rift {
 #[derive(Subcommand)]
 enum Command {
     /// Checks that a game folder loads whole and that every file reads as the editor writes it.
-    Check { game: PathBuf },
+    Check {
+        game: PathBuf,
+        /// Writes what the check spent its time on, stretch by stretch, to this file as JSON.
+        #[arg(long, value_name = "PATH")]
+        timings: Option<PathBuf>,
+    },
     /// Rewrites every file of a game folder that doesn't read as the editor writes it, as the editor
     /// writes it.
     Format { game: PathBuf },
@@ -111,6 +116,11 @@ enum Command {
         /// One short scenario per target without criteria, proving the harness alone.
         #[arg(long)]
         smoke: bool,
+        /// Has the client and the editor time every run of every system through each scenario,
+        /// for the report to tell where a frame's time goes. The timing costs frames, so a run
+        /// with it tells nothing of how fast they are.
+        #[arg(long)]
+        systems: bool,
     },
     /// Simulated players against a running game server that takes any account's sign-in:
     /// COUNT of them, or as many as it holds within its tick budget.
@@ -201,13 +211,14 @@ enum Schema {
 }
 
 fn main() {
+    engine::core::timeline::start();
     engine::core::par::start();
     let rift = Rift::parse();
     if let Some(folder) = rift.derived {
         engine::core::derived::install(folder, engine::systems::launch::LOCAL_DERIVED_MOST);
     }
     match rift.command {
-        Command::Check { game } => check::run(&game),
+        Command::Check { game, timings } => check::run(&game, timings.as_deref()),
         Command::Format { game } => check::format(&game),
         Command::Fit { game, props, tall } => fit::run(&game, tall.map(Meters), &props),
         Command::Raise { game, lands } => raise::run(&game, &lands),
@@ -251,6 +262,7 @@ fn main() {
             compare,
             adapter,
             smoke,
+            systems,
         } => {
             let args = bench::BenchArgs {
                 game,
@@ -266,6 +278,7 @@ fn main() {
                 compare,
                 adapter,
                 smoke,
+                systems,
             };
             match bench::run(&args) {
                 Ok(code) => std::process::exit(code),

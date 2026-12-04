@@ -95,6 +95,7 @@ fn answer(world: &mut World) {
                 to_json(&world.resource::<FrameSamples>().since(since))
             }
             EditorFrameQuestion::TreeRows => to_json(&trees(&ctx)),
+            EditorFrameQuestion::Measures { systems } => to_json(&probe::measures(world, systems)),
         };
         answers.give(&answer);
     }

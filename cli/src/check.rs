@@ -7,6 +7,7 @@ use engine::core::content::{
     Content, FileHash, FileVersion, LoadPurpose, LoadWarnings, version, write,
 };
 use engine::core::derived::{self, DerivedKey, DerivedStore};
+use engine::core::timeline;
 use engine::core::vfx;
 use engine::systems::actor::model::{ActorModel, ModelDef};
 use engine::systems::actor::skeleton::{SkeletonDef, SkeletonId};
@@ -21,9 +22,12 @@ use crate::folder;
 /// Exits with an error when the game folder isn't whole: it must load as a game, and every file of
 /// a kind the editor writes must read exactly as the editor writes it, so saving the game in the
 /// editor changes only what was edited.
-pub fn run(game: &Path) {
-    let checked = CheckedWhole::of(game);
-    let (warnings, problems) = match checked.as_ref().and_then(CheckedWhole::kept) {
+pub fn run(game: &Path, timings: Option<&Path>) {
+    let checked = timeline::time("check: files listed", || CheckedWhole::of(game));
+    let kept = timeline::time("check: earlier check looked up", || {
+        checked.as_ref().and_then(CheckedWhole::kept)
+    });
+    let (warnings, problems) = match kept {
         Some(warnings) => (warnings, Vec::new()),
         None => problems(game),
     };
@@ -32,18 +36,20 @@ pub fn run(game: &Path) {
     }
     if problems.is_empty() {
         if let Some(checked) = checked {
-            checked.keep(&warnings);
+            timeline::time("check: check kept", || checked.keep(&warnings));
         }
         println!(
             "{}: loads whole, every file as the editor writes it",
             game.display()
         );
+        tell(timings);
         return;
     }
     for problem in &problems {
         eprintln!("{problem}");
     }
     eprintln!("\n{}: {} problem(s)", game.display(), problems.len());
+    tell(timings);
     std::process::exit(1);
 }
 
@@ -63,11 +69,22 @@ pub fn format(game: &Path) {
     );
 }
 
+/// Writes what the check spent its time on to `timings`, where it was asked to.
+fn tell(timings: Option<&Path>) {
+    if let Some(timings) = timings {
+        let told = serde_json::to_vec_pretty(&timeline::told()).expect("a timeline serializes");
+        fs::write(timings, told).expect("write the check's timings");
+    }
+}
+
 /// The loader's warnings about the game at `game`, the designer's to accept, and every problem
 /// it has.
 fn problems(game: &Path) -> (Vec<String>, Vec<String>) {
     let mut out = Vec::new();
-    let content = match folder::load(game, "check", LoadPurpose::Check) {
+    let loaded = timeline::time("check: game loaded", || {
+        folder::load(game, "check", LoadPurpose::Check)
+    });
+    let content = match loaded {
         Ok(content) => content,
         Err(report) => {
             out.push(format!("does not load:\n{report}"));
@@ -80,8 +97,8 @@ fn problems(game: &Path) -> (Vec<String>, Vec<String>) {
         .iter()
         .map(ToString::to_string)
         .collect();
-    check_bodies(&content, &mut out);
-    check_shaders(&content, &mut out);
+    timeline::time("check: bodies", || check_bodies(&content, &mut out));
+    timeline::time("check: shaders", || check_shaders(&content, &mut out));
     let rewritten = as_the_editor_writes(game, content);
     for file in &rewritten.unwritten {
         out.push(format!("{file}: a file the editor never writes"));
@@ -128,18 +145,21 @@ impl Rewritten {
 
 fn as_the_editor_writes(game: &Path, content: Content) -> Rewritten {
     let scratch = tempfile::tempdir().expect("a scratch folder to write the game into");
-    let writer =
-        write(registry(), content, scratch.path()).expect("write the game to the scratch folder");
+    let writer = timeline::time("check: written as the editor writes", || {
+        write(registry(), content, scratch.path()).expect("write the game to the scratch folder")
+    });
     let written: BTreeSet<String> = writer.written().iter().cloned().collect();
-    let shipped = written_kinds(game);
-    let differing = written
-        .intersection(&shipped)
-        .filter(|file| {
-            fs::read(game.join(file)).expect("a file of the game")
-                != fs::read(scratch.path().join(file)).expect("a written file")
-        })
-        .cloned()
-        .collect();
+    let shipped = timeline::time("check: written kinds listed", || written_kinds(game));
+    let differing = timeline::time("check: written files compared", || {
+        written
+            .intersection(&shipped)
+            .filter(|file| {
+                fs::read(game.join(file)).expect("a file of the game")
+                    != fs::read(scratch.path().join(file)).expect("a written file")
+            })
+            .cloned()
+            .collect()
+    });
     Rewritten {
         unwritten: shipped.difference(&written).cloned().collect(),
         differing,

@@ -12,9 +12,13 @@ use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 use super::TileKey;
 use super::tile::Tile;
 use super::values::Value;
+use crate::core::budget::{Held, Pool};
 
 /// The bytes of tiles every ground of a process may keep between them, besides those held.
 pub const RESIDENT_BUDGET: u64 = 512 * 1024 * 1024;
+
+/// The tiles every ground of the process keeps in memory between them.
+pub static RESIDENT: Pool = Pool::new("ground tiles", Held::Memory);
 
 /// The tiles of one ground resident in memory, shared by the copies of the ground that say the
 /// same, each with when it was last read and how many hold it.
@@ -70,6 +74,7 @@ impl<T: Value> Cache<T> {
                 .collect(),
             bytes: AtomicU64::new(0),
         });
+        RESIDENT.bound(crate::core::units::Bytes(RESIDENT_BUDGET));
         let weak: Weak<dyn Evict> = Arc::downgrade(&cache) as Weak<dyn Evict>;
         let mut registry = registry().lock().expect("the ground registry");
         registry.retain(|cache| cache.strong_count() > 0);
@@ -107,7 +112,7 @@ impl<T: Value> Cache<T> {
             }
         }
         forked.bytes.store(bytes, Ordering::Relaxed);
-        TOTAL.fetch_add(bytes, Ordering::Relaxed);
+        RESIDENT.take(bytes);
         forked
     }
 
@@ -144,7 +149,7 @@ impl<T: Value> Cache<T> {
             }
         }
         self.bytes.fetch_add(bytes, Ordering::Relaxed);
-        if TOTAL.fetch_add(bytes, Ordering::Relaxed) + bytes > RESIDENT_BUDGET {
+        if RESIDENT.take(bytes).0 > RESIDENT_BUDGET {
             settle_budget();
         }
     }
@@ -215,7 +220,7 @@ impl<T: Value> Cache<T> {
             let holds = match tiles.resident.remove(&key) {
                 Some(old) => {
                     self.bytes.fetch_sub(old.tile.bytes(), Ordering::Relaxed);
-                    TOTAL.fetch_sub(old.tile.bytes(), Ordering::Relaxed);
+                    RESIDENT.free(old.tile.bytes());
                     old.holds.load(Ordering::Relaxed)
                 }
                 None => 0,
@@ -230,7 +235,7 @@ impl<T: Value> Cache<T> {
             );
         }
         self.bytes.fetch_add(added, Ordering::Relaxed);
-        if TOTAL.fetch_add(added, Ordering::Relaxed) + added > RESIDENT_BUDGET {
+        if RESIDENT.take(added).0 > RESIDENT_BUDGET {
             settle_budget();
         }
         tile
@@ -262,7 +267,7 @@ impl<T: Value> Cache<T> {
         if let Some(resident) = tiles.resident.remove(&key) {
             self.bytes
                 .fetch_sub(resident.tile.bytes(), Ordering::Relaxed);
-            TOTAL.fetch_sub(resident.tile.bytes(), Ordering::Relaxed);
+            RESIDENT.free(resident.tile.bytes());
         }
     }
 
@@ -277,7 +282,7 @@ impl<T: Value> Cache<T> {
                 if !keep {
                     self.bytes
                         .fetch_sub(resident.tile.bytes(), Ordering::Relaxed);
-                    TOTAL.fetch_sub(resident.tile.bytes(), Ordering::Relaxed);
+                    RESIDENT.free(resident.tile.bytes());
                 }
                 keep
             });
@@ -366,7 +371,7 @@ impl<T> Resident<T> {
 
 impl<T: Value> Drop for Cache<T> {
     fn drop(&mut self) {
-        TOTAL.fetch_sub(*self.bytes.get_mut(), Ordering::Relaxed);
+        RESIDENT.free(*self.bytes.get_mut());
     }
 }
 
@@ -407,7 +412,7 @@ impl<T: Value> Evict for Cache<T> {
         if idle && let Some(resident) = tiles.resident.remove(&key) {
             self.bytes
                 .fetch_sub(resident.tile.bytes(), Ordering::Relaxed);
-            TOTAL.fetch_sub(resident.tile.bytes(), Ordering::Relaxed);
+            RESIDENT.free(resident.tile.bytes());
             tiles.remember(
                 key,
                 LetGo {
@@ -426,8 +431,6 @@ fn registry() -> &'static Mutex<Vec<Weak<dyn Evict>>> {
 }
 
 static CLOCK: AtomicU64 = AtomicU64::new(1);
-/// The bytes every cache of the process holds between them.
-static TOTAL: AtomicU64 = AtomicU64::new(0);
 
 fn now() -> u64 {
     CLOCK.load(Ordering::Relaxed)
@@ -444,7 +447,7 @@ fn settle_budget() {
     registry.retain(|cache| cache.strong_count() > 0);
     let caches: Vec<Arc<dyn Evict>> = registry.iter().filter_map(Weak::upgrade).collect();
     drop(registry);
-    let total = TOTAL.load(Ordering::Relaxed);
+    let total = RESIDENT.held().0;
     if total <= RESIDENT_BUDGET {
         return;
     }

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use engine::core::os::{Http, Profile, SignIn, StartParams, exit_when_stdin_closes};
+use engine::core::timeline;
 use engine::core::update;
 use engine::systems::client_app;
 use engine::systems::launch::{
@@ -10,6 +11,7 @@ use engine::systems::launch::{
 service::allocator!();
 
 fn main() {
+    timeline::start();
     if std::env::args().any(|arg| arg == BUILD_INFO_FLAG) {
         println!("{}", build_info_line());
         return;

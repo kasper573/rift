@@ -87,6 +87,8 @@ pub struct BenchArgs {
     pub adapter: Option<String>,
     /// One short scenario per target, proving the harness alone, without criteria.
     pub smoke: bool,
+    /// Has the client and the editor time every run of their systems through each scenario.
+    pub systems: bool,
 }
 
 /// The server bench on the crowd, or on `game` followed by the client, editor and memory benches,
@@ -227,8 +229,16 @@ fn client(
     for &video in videos {
         let mut profile = profiles.path().join(video.name());
         let start = |profile: &Path| {
-            Driver::start(game, content, slots.character, video, profile, &steps)
-                .map_err(|failure| failure_text(&failure))
+            Driver::start(
+                game,
+                content,
+                slots.character,
+                video,
+                profile,
+                &steps,
+                args.systems,
+            )
+            .map_err(|failure| failure_text(&failure))
         };
         let mut driver = None;
         let mut openings = Vec::new();
@@ -334,8 +344,16 @@ fn desktop_check(
     };
     let video = VideoPreset::Lowest;
     let profile = folder.path().join("profile");
-    let mut driver = Driver::start(&checked, &content, slots.character, video, &profile, steps)
-        .map_err(|failure| failure_text(&failure))?;
+    let mut driver = Driver::start(
+        &checked,
+        &content,
+        slots.character,
+        video,
+        &profile,
+        steps,
+        false,
+    )
+    .map_err(|failure| failure_text(&failure))?;
     let report = client_report(report, &mut driver, game, args)?;
     let restart = Restart {
         game: &checked,
@@ -553,6 +571,7 @@ fn measure(
                 video,
                 restart.profile,
                 restart.steps,
+                args.systems,
             ) {
                 Ok(fresh) => *driver = fresh,
                 Err(failure) => {
@@ -566,6 +585,7 @@ fn measure(
                         stats: None,
                         runs: 1,
                         mean_spread: None,
+                        measures: None,
                     });
                     break;
                 }
@@ -609,6 +629,7 @@ fn result_of(
                 stats,
                 runs: 1,
                 mean_spread: None,
+                measures: window.measures(opening.is_some()),
             }
         }
         Err(failure) => ScenarioResult {
@@ -624,6 +645,7 @@ fn result_of(
             stats: None,
             runs: 1,
             mean_spread: None,
+            measures: None,
         },
     }
 }

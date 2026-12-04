@@ -55,6 +55,7 @@ use super::impostor::{self, AtlasKey, ImpostorAtlas};
 use crate::core::math::Pos;
 use crate::core::render::camera::{CameraFocus, NEAR_PLANE};
 use crate::core::render::origin::{OriginPlugin, RenderOrigin};
+use crate::core::render::sample::{DrawnCount, DrawnViews, ViewsOf};
 use crate::core::render::video::VideoPreferences;
 use crate::core::render::world::RenderProgress;
 use crate::core::render::world::lod::{DRAWN_STRAY_PIXELS, GRAIN_PIXELS, horizon_band};
@@ -111,6 +112,8 @@ impl Plugin for PropCullPlugin {
 /// The name the props a frame's views drew, read back from the GPU, go by among the render
 /// diagnostics: one measurement for each scenery a view culled.
 pub const PROPS_DRAWN: &str = "props_drawn";
+/// The diagnostic the lights' views count the prop instances they drew into shadow maps under.
+pub const PROPS_CAST: &str = "props_cast";
 
 /// The name the passes culling a view's props and its shadows' go by among the render
 /// diagnostics.
@@ -1192,6 +1195,7 @@ pub(super) fn prepare_culls(
     sceneries: Query<(&MainEntity, &ExtractedPropArena)>,
     views: Query<CulledView>,
     origin: Res<RenderOrigin>,
+    counts: Option<Res<DrawnViews>>,
 ) {
     let origin = origin.at();
     let Some(kernel) = kernel else {
@@ -1251,6 +1255,25 @@ pub(super) fn prepare_culls(
                 culled = culled.clearing(clearing.target, clearing.step);
             }
             let seen = seen_chunks(&arena.chunks, &table.table, frustum, &culled, origin);
+            if let Some(counts) = &counts {
+                counts.count(
+                    ViewsOf::of(light),
+                    "prop chunks",
+                    DrawnCount {
+                        tested: arena.chunks.len() as u32,
+                        drawn: seen.spans.len() as u32,
+                        ..default()
+                    },
+                );
+                counts.count(
+                    ViewsOf::of(light),
+                    "prop instances",
+                    DrawnCount {
+                        tested: seen.instances,
+                        ..default()
+                    },
+                );
+            }
             cull.views
                 .entry(view.retained_view_entity)
                 .or_insert_with(|| ViewCull::new(&device, table))
@@ -1454,6 +1477,9 @@ fn cull_props(
         for light in &shadows {
             if let Some(culled) = cull.views.get(light) {
                 culled.encode(&kernel, table, encoder);
+                if let Some(recorder) = recorder {
+                    recorder.record_u32(encoder, &culled.commands.slice(0..4), PROPS_CAST);
+                }
             }
         }
     }

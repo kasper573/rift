@@ -7,7 +7,9 @@ use std::path::Path;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use engine::core::timeline::Stretch;
 use engine::core::units::Millis;
+use engine::systems::probe::ProbeMeasures;
 
 use super::frames::{Class, FrameStats};
 use super::gates::GateResult;
@@ -47,6 +49,9 @@ pub struct LoadTiming {
     pub name: String,
     pub seconds: f64,
     pub memory: Option<engine::core::units::Bytes>,
+    /// What the process that loaded spent the time on, stretch by stretch, where it told.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stretches: Vec<Stretch>,
 }
 
 impl BenchReport {
@@ -345,6 +350,10 @@ pub struct ScenarioResult {
     pub runs: u32,
     /// Over the runs, how far the mean strayed from the median run's, as a share of it.
     pub mean_spread: Option<f64>,
+    /// What the program measured of itself over the scenario, as it stood at its end; its
+    /// timeline for an opening alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measures: Option<ProbeMeasures>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]

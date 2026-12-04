@@ -27,6 +27,9 @@ pub struct FrameSample {
     /// Prop instances the GPU drew over every view: unknown until its counts have come back, or
     /// for good where no view culled any.
     pub props_drawn: Option<u32>,
+    /// Prop instances the GPU drew into shadow maps over every light's view, known as
+    /// `props_drawn` is.
+    pub props_cast: Option<u32>,
     /// Chunks of ground and scenery the view takes in that stand coarser than wanted, or not yet.
     pub missing: u32,
     /// The same, by what is missing.
@@ -96,6 +99,15 @@ pub struct ProbeSlowFrame {
 pub struct ProbeSystem {
     pub name: String,
     pub ms: Millis,
+}
+
+/// A system, or any other span, and how long and how often it ran in all over the frames it was
+/// timed.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct ProbeSystemRuns {
+    pub name: String,
+    pub ms: Millis,
+    pub runs: u32,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
@@ -204,6 +216,7 @@ impl FrameSamples {
         if let Some(sample) = self.sample_mut(report.frame) {
             sample.gpu_ms = Some(report.gpu_ms);
             sample.props_drawn = report.props_drawn;
+            sample.props_cast = report.props_cast;
         }
         let passes: Vec<ProbePass> = report
             .passes

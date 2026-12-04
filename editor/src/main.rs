@@ -15,6 +15,7 @@ use engine::core::math::Rng;
 use engine::core::render::world::WorldScenePlugin;
 use engine::core::stage::StagePlugin;
 use engine::core::text::StyledTextPlugin;
+use engine::core::timeline;
 use engine::core::vfx::render::VfxMaterialsPlugin;
 use engine::systems::actor::portrait::PortraitPlugin;
 use engine::systems::area::scenery::SceneryPlugin;
@@ -46,6 +47,7 @@ struct Options {
 service::allocator!();
 
 fn main() {
+    timeline::start();
     let options = Options::parse();
     if options.build_info {
         println!("{}", launch::build_info_line());

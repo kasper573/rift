@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use super::arena::{self, InstanceArenas, LevelRange, ModelArena, PartRanges, PlacedModel};
 use super::residency::Residency;
 use super::upload::UploadBudget;
+use crate::core::budget::{Held, Pool, Taken};
 use crate::core::derived::{self, DerivedKey};
 use crate::core::jobs::Handoff;
 use crate::core::render::world::RenderProgress;
@@ -1109,7 +1110,14 @@ pub struct ImpostorAtlas {
     /// longer draws from.
     pub grown: u64,
     bake_depth: Texture,
+    _held: Taken,
 }
+
+/// The textures of the impostor atlas.
+pub static IMPOSTORS: Pool = Pool::new("impostor atlas", Held::Gpu);
+
+/// The bytes the atlas's three textures take together for a model.
+const LAYER_BYTES: u64 = (ATLAS_PIXELS as u64) * (ATLAS_PIXELS as u64) * 7;
 
 /// The three textures of an atlas with room for some number of models, and each seen whole.
 struct AtlasTextures {
@@ -1187,6 +1195,7 @@ impl ImpostorAtlas {
                 ..default()
             }),
             layers: Residency::new(LAYERS_STEP),
+            _held: IMPOSTORS.hold(u64::from(LAYERS_STEP) * LAYER_BYTES),
             round: 0,
             grown: 0,
             bake_depth: device.create_texture(&TextureDescriptor {
@@ -1242,6 +1251,7 @@ impl ImpostorAtlas {
         self.normal_view = grown.normal_view;
         self.depth_view = grown.depth_view;
         self.layers.grow(room);
+        self._held = IMPOSTORS.hold(u64::from(room) * LAYER_BYTES);
         self.grown += 1;
         true
     }

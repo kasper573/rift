@@ -14,15 +14,23 @@ use bevy::prelude::*;
 use bevy::render::diagnostic::{DiagnosticsRecorder, RecordDiagnostics, RenderDiagnosticsPlugin};
 use bevy::render::mesh::RenderMesh;
 use bevy::render::render_asset::{ExtractedAssets, prepare_assets};
-use bevy::render::render_phase::{BinnedPhaseItem, ViewBinnedRenderPhases, ViewSortedRenderPhases};
-use bevy::render::render_resource::{Buffer, BufferDescriptor, BufferUsages};
+use bevy::render::render_phase::{
+    BinnedPhaseItem, BinnedRenderPhase, ViewBinnedRenderPhases, ViewSortedRenderPhases,
+};
+use bevy::render::render_resource::{
+    Buffer, BufferDescriptor, BufferUsages, CachedPipelineState, PipelineCache, PipelineDescriptor,
+};
 use bevy::render::renderer::{
     PendingCommandBuffers, RenderDevice, RenderGraph, RenderGraphSystems, RenderQueue,
 };
 use bevy::render::texture::GpuImage;
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
 use crate::core::render::world::gpu::cull;
+use crate::core::timeline;
 use crate::core::units::{Bytes, Millis};
 
 /// Measures every frame the renderer draws, for whoever reads [`RenderReports`] and
@@ -33,19 +41,23 @@ impl Plugin for FrameSamplingPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(RenderDiagnosticsPlugin)
             .init_resource::<RenderReports>()
+            .init_resource::<DrawnViews>()
             .init_resource::<GpuReportsRead>();
     }
 
     // The recorder the frame stamps go through exists only once the renderer does.
     fn finish(&self, app: &mut App) {
         let reports = app.world().resource::<RenderReports>().clone();
+        let drawn = app.world().resource::<DrawnViews>().clone();
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
         render_app
             .insert_resource(reports)
+            .insert_resource(drawn)
             .init_resource::<RenderFrame>()
             .init_resource::<UploadedBytes>()
+            .init_resource::<PipelinesTimed>()
             .add_systems(RenderStartup, make_stamp)
             .add_systems(
                 Render,
@@ -59,9 +71,64 @@ impl Plugin for FrameSamplingPlugin {
                         .after(RenderSystems::PrepareResourcesFlush)
                         .before(RenderSystems::Render),
                     end_render.in_set(RenderSystems::PostCleanup),
+                    time_pipelines.in_set(RenderSystems::Cleanup),
                 ),
             )
             .add_systems(RenderGraph, stamp_frame.in_set(RenderGraphSystems::Begin));
+    }
+}
+
+/// When the render world first saw each pipeline of the cache, in the cache's order, none once its
+/// making was noted, and how many it found waiting last.
+#[derive(Resource, Default)]
+struct PipelinesTimed {
+    seen: Vec<Option<Instant>>,
+    waiting: usize,
+}
+
+/// Notes on the program's timeline how long each pipeline took from when it was asked for until
+/// the GPU had it, by its label and the shader its first stage runs: bevy makes a pipeline on a
+/// thread of its own, linking and validating its shaders there before the driver compiles them.
+fn time_pipelines(cache: Res<PipelineCache>, mut timed: ResMut<PipelinesTimed>) {
+    let waiting = cache.waiting_pipelines().count();
+    let count = cache.pipelines().count();
+    if waiting == 0 && timed.waiting == 0 && count == timed.seen.len() {
+        return;
+    }
+    timed.waiting = waiting;
+    let now = Instant::now();
+    timed.seen.resize(count, Some(now));
+    for (pipeline, seen) in cache.pipelines().zip(timed.seen.iter_mut()) {
+        let Some(since) = *seen else {
+            continue;
+        };
+        let made = match pipeline.state {
+            CachedPipelineState::Ok(_) => "made",
+            CachedPipelineState::Err(_) => "refused",
+            CachedPipelineState::Queued | CachedPipelineState::Creating(_) => continue,
+        };
+        let (kind, label, shader) = match &pipeline.descriptor {
+            PipelineDescriptor::RenderPipelineDescriptor(descriptor) => {
+                ("render", &descriptor.label, &descriptor.vertex.shader)
+            }
+            PipelineDescriptor::ComputePipelineDescriptor(descriptor) => {
+                ("compute", &descriptor.label, &descriptor.shader)
+            }
+            PipelineDescriptor::MeshPipelineDescriptor(descriptor) => {
+                ("mesh", &descriptor.label, &descriptor.mesh.shader)
+            }
+        };
+        let shader = shader
+            .path()
+            .map_or_else(|| "a shader made in code".to_owned(), ToString::to_string);
+        timeline::since(
+            format!(
+                "{kind} pipeline {made}: {} [{shader}]",
+                label.as_deref().unwrap_or("unlabelled")
+            ),
+            since,
+        );
+        *seen = None;
     }
 }
 
@@ -100,6 +167,104 @@ impl RenderReports {
     }
 }
 
+/// Whose eyes a view is: a camera's, or a light's, which draws what casts a shadow.
+#[derive(
+    Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ViewsOf {
+    Cameras,
+    Lights,
+}
+
+impl ViewsOf {
+    pub fn of(light: bool) -> ViewsOf {
+        if light {
+            ViewsOf::Lights
+        } else {
+            ViewsOf::Cameras
+        }
+    }
+}
+
+/// What the views of a kind drew of one kind of thing over a frame: how many views drew any, the
+/// draws they issued, the triangles those came to where the render world knows them, and how many
+/// of the things were tested against the views and how many drawn, where it knows that.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+pub struct ViewDrawn {
+    pub views: ViewsOf,
+    pub what: String,
+    pub view_count: u32,
+    pub draws: u32,
+    pub triangles: u64,
+    pub tested: u32,
+    pub drawn: u32,
+}
+
+/// What every view drew, by whose views and what was drawn: counted by whoever draws it as the
+/// render world prepares a frame, and kept whole of the latest frame for the main world to read.
+#[derive(Resource, Clone, Default)]
+pub struct DrawnViews(Arc<Mutex<DrawnFrames>>);
+
+#[derive(Default)]
+struct DrawnFrames {
+    counting: Vec<ViewDrawn>,
+    latest: Vec<ViewDrawn>,
+}
+
+/// What one view drew of one kind of thing, as whoever draws it counts it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct DrawnCount {
+    pub draws: u32,
+    pub triangles: u64,
+    pub tested: u32,
+    pub drawn: u32,
+}
+
+impl DrawnViews {
+    /// Counts what one view of `views` drew of `what` this frame.
+    pub fn count(&self, views: ViewsOf, what: &str, count: DrawnCount) {
+        let mut frames = self.0.lock().expect("the drawn views");
+        let at = match frames
+            .counting
+            .iter()
+            .position(|drawn| drawn.views == views && drawn.what == what)
+        {
+            Some(at) => at,
+            None => {
+                frames.counting.push(ViewDrawn {
+                    views,
+                    what: what.to_owned(),
+                    view_count: 0,
+                    draws: 0,
+                    triangles: 0,
+                    tested: 0,
+                    drawn: 0,
+                });
+                frames.counting.len() - 1
+            }
+        };
+        let drawn = &mut frames.counting[at];
+        drawn.view_count += 1;
+        drawn.draws += count.draws;
+        drawn.triangles += count.triangles;
+        drawn.tested += count.tested;
+        drawn.drawn += count.drawn;
+    }
+
+    /// What the views drew over the latest frame counted whole.
+    pub fn latest(&self) -> Vec<ViewDrawn> {
+        self.0.lock().expect("the drawn views").latest.clone()
+    }
+
+    fn end_frame(&self) {
+        let mut frames = self.0.lock().expect("the drawn views");
+        let mut counted = std::mem::take(&mut frames.counting);
+        counted.sort_by(|a, b| (a.views, &a.what).cmp(&(b.views, &b.what)));
+        frames.latest = counted;
+    }
+}
+
 /// What the GPU measured of a frame: its passes' times, their sum, and the prop instances its
 /// views drew, where any culled them.
 #[derive(Clone, Debug, PartialEq)]
@@ -108,6 +273,8 @@ pub struct GpuReport {
     pub gpu_ms: Millis,
     pub passes: Vec<(String, Millis)>,
     pub props_drawn: Option<u32>,
+    /// The prop instances the lights' views drew into their shadow maps, where any culled them.
+    pub props_cast: Option<u32>,
 }
 
 /// The GPU reports that have landed in the diagnostics since last asked.
@@ -124,8 +291,16 @@ pub fn gpu_reports(store: &DiagnosticsStore, read: &mut GpuReportsRead) -> Vec<G
         return Vec::new();
     };
     read.0 = Some(*latest);
-    let props_drawn_path =
-        bevy::diagnostic::DiagnosticPath::from_components(["render", cull::PROPS_DRAWN]);
+    let counted = |name: &str, time: Instant| {
+        let path = bevy::diagnostic::DiagnosticPath::from_components(["render", name]);
+        store.get(&path).and_then(|drawn| {
+            drawn
+                .measurements()
+                .filter(|measured| measured.time == time)
+                .map(|measured| measured.value as u32)
+                .reduce(|all, drawn| all + drawn)
+        })
+    };
     batches
         .into_iter()
         .map(|(time, frame)| {
@@ -148,18 +323,12 @@ pub fn gpu_reports(store: &DiagnosticsStore, read: &mut GpuReportsRead) -> Vec<G
                     Some((name.to_owned(), Millis(measured)))
                 })
                 .collect();
-            let props_drawn = store.get(&props_drawn_path).and_then(|drawn| {
-                drawn
-                    .measurements()
-                    .filter(|measured| measured.time == time)
-                    .map(|measured| measured.value as u32)
-                    .reduce(|all, drawn| all + drawn)
-            });
             GpuReport {
                 frame,
                 gpu_ms: Millis(passes.iter().map(|(_, ms)| ms.0).sum()),
                 passes,
-                props_drawn,
+                props_drawn: counted(cull::PROPS_DRAWN, time),
+                props_cast: counted(cull::PROPS_CAST, time),
             }
         })
         .collect()
@@ -229,54 +398,70 @@ fn count_uploads(
 
 fn count_draws(
     mut frame: ResMut<RenderFrame>,
+    views: Res<DrawnViews>,
     opaque: Option<Res<ViewBinnedRenderPhases<Opaque3d>>>,
     alpha_mask: Option<Res<ViewBinnedRenderPhases<AlphaMask3d>>>,
     shadow: Option<Res<ViewBinnedRenderPhases<Shadow>>>,
     transparent: Option<Res<ViewSortedRenderPhases<Transparent3d>>>,
 ) {
     let mut counted = (0, 0);
-    let mut add = |(draws, instances): (u32, u32)| {
+    let mut add = |views_of: ViewsOf, what: &str, (draws, instances): (u32, u32)| {
         counted.0 += draws;
         counted.1 += instances;
+        if draws > 0 {
+            views.count(
+                views_of,
+                what,
+                DrawnCount {
+                    draws,
+                    drawn: instances,
+                    ..default()
+                },
+            );
+        }
     };
     if let Some(opaque) = opaque {
-        add(binned(&opaque));
+        for phase in opaque.0.values() {
+            add(ViewsOf::Cameras, "opaque phase", binned(phase));
+        }
     }
     if let Some(alpha_mask) = alpha_mask {
-        add(binned(&alpha_mask));
+        for phase in alpha_mask.0.values() {
+            add(ViewsOf::Cameras, "alpha mask phase", binned(phase));
+        }
     }
     if let Some(shadow) = shadow {
-        add(binned(&shadow));
+        for phase in shadow.0.values() {
+            add(ViewsOf::Lights, "shadow phase", binned(phase));
+        }
     }
     if let Some(transparent) = transparent {
-        let items: usize = transparent.0.values().map(|phase| phase.items.len()).sum();
-        add((items as u32, items as u32));
+        for phase in transparent.0.values() {
+            let items = phase.items.len() as u32;
+            add(ViewsOf::Cameras, "transparent phase", (items, items));
+        }
     }
     frame.draws = counted.0;
     frame.instances = counted.1;
 }
 
-/// The draws and instances of every view's binned phase: a draw per bin of batchable meshes, and
-/// one per mesh that batches with nothing.
-fn binned<BPI: BinnedPhaseItem>(phases: &ViewBinnedRenderPhases<BPI>) -> (u32, u32) {
-    let mut draws = 0;
-    let mut instances = 0;
-    for phase in phases.0.values() {
-        draws += phase.batchable_meshes.len();
-        instances += phase
-            .batchable_meshes
-            .values()
-            .map(|bin| bin.entities().len())
-            .sum::<usize>();
-        let single: usize = phase
-            .unbatchable_meshes
-            .values()
-            .map(|bin| bin.entities.len())
-            .chain(phase.non_mesh_items.values().map(|bin| bin.entities.len()))
-            .sum();
-        draws += single;
-        instances += single;
-    }
+/// The draws and instances of a view's binned phase: a draw per bin of batchable meshes, and one
+/// per mesh that batches with nothing.
+fn binned<BPI: BinnedPhaseItem>(phase: &BinnedRenderPhase<BPI>) -> (u32, u32) {
+    let mut draws = phase.batchable_meshes.len();
+    let mut instances = phase
+        .batchable_meshes
+        .values()
+        .map(|bin| bin.entities().len())
+        .sum::<usize>();
+    let single: usize = phase
+        .unbatchable_meshes
+        .values()
+        .map(|bin| bin.entities.len())
+        .chain(phase.non_mesh_items.values().map(|bin| bin.entities.len()))
+        .sum();
+    draws += single;
+    instances += single;
     (draws as u32, instances as u32)
 }
 
@@ -302,7 +487,13 @@ fn end_render(
     mut written: ResMut<UploadedBytes>,
     frame_count: Option<Res<FrameCount>>,
     reports: Res<RenderReports>,
+    drawn: Res<DrawnViews>,
+    mut rendered: Local<bool>,
 ) {
+    if !std::mem::replace(&mut *rendered, true) {
+        timeline::mark("first frame rendered");
+    }
+    drawn.end_frame();
     frame.uploads += std::mem::take(&mut written.0);
     let (Some(started), Some(frame_count)) = (frame.started.take(), frame_count) else {
         return;

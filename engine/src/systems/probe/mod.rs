@@ -2,6 +2,7 @@ mod editor;
 mod frames;
 mod game;
 mod hitches;
+mod measures;
 mod sight;
 pub mod socket;
 
@@ -12,7 +13,7 @@ pub use editor::{
 
 pub use frames::{
     FRAMES_KEPT, FrameSample, FrameSamples, HITCH, LONGEST_SYSTEMS, MissingParts, ProbeFramePasses,
-    ProbeFrames, ProbePass, ProbeSlowFrame, ProbeSystem, SETTLE_FRAMES, SLOW_KEPT,
+    ProbeFrames, ProbePass, ProbeSlowFrame, ProbeSystem, ProbeSystemRuns, SETTLE_FRAMES, SLOW_KEPT,
 };
 pub use game::{
     GameAnswers, ProbeArea, ProbeBinding, ProbeBindings, ProbeButton, ProbeFrameQuestion,
@@ -20,6 +21,7 @@ pub use game::{
     ProbeNpc, ProbeProp, ProbeResident, ProbeSkill, ProbeSpawner, ProbeWater,
 };
 pub use hitches::{SystemTimes, time_systems, timing_layer};
+pub use measures::{ProbeMeasures, measures};
 pub use sight::{
     ProbeAnswer, ProbeBody, ProbeCasting, ProbeChatLine, ProbeConversation, ProbeCrafting,
     ProbeFinishedQuest, ProbeGathering, ProbeGroundItem, ProbeHand, ProbeLetter, ProbeObject,
@@ -158,6 +160,7 @@ pub struct ProbeProtocol {
     pub water: ProbeWater,
     pub batch: Vec<serde_json::Value>,
     pub frames: ProbeFrames,
+    pub measures: ProbeMeasures,
     pub shown: Vec<Option<ProbeShown>>,
     pub editor_question: EditorFrameQuestion,
     pub editor_snapshot: EditorSnapshot,
@@ -299,6 +302,7 @@ pub fn sample_frame(world: &mut World) {
             cpu_render_ms: None,
             gpu_ms: None,
             props_drawn: None,
+            props_cast: None,
             missing,
             missing_parts,
             stale,
@@ -1051,6 +1055,10 @@ fn publish(world: &mut World) {
             ProbeFrameQuestion::Show { spots } => {
                 let shown = show(world, &spots);
                 answers.give(&serde_json::to_string(&shown).expect("serializable spots"));
+            }
+            ProbeFrameQuestion::Measures { systems } => {
+                let measures = measures(world, systems);
+                answers.give(&serde_json::to_string(&measures).expect("serializable measures"));
             }
             ProbeFrameQuestion::Picture { path } => {
                 let answers = answers.clone();
