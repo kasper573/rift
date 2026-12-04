@@ -7,6 +7,7 @@ use std::path::Path;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use engine::core::budget::PoolHeld;
 use engine::core::timeline::Stretch;
 use engine::core::units::Millis;
 use engine::systems::probe::ProbeMeasures;
@@ -304,6 +305,9 @@ pub struct ServerRun {
     pub runs: u32,
     /// Over the runs, how far apart the slowest and fastest mean ticks lay.
     pub spread: Millis,
+    /// What the worlds held as the runs ended, pool by pool, with the most each held over them.
+    #[serde(default)]
+    pub pools: Vec<PoolHeld>,
 }
 
 /// Kilobytes a second.
@@ -350,8 +354,8 @@ pub struct ScenarioResult {
     pub runs: u32,
     /// Over the runs, how far the mean strayed from the median run's, as a share of it.
     pub mean_spread: Option<f64>,
-    /// What the program measured of itself over the scenario, as it stood at its end; its
-    /// timeline for an opening alone.
+    /// What the program measured of itself over the scenario, as it stood at its end, with what
+    /// it noted on its timeline meanwhile: an opening's from the program's start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub measures: Option<ProbeMeasures>,
 }

@@ -1,10 +1,11 @@
 //! Where a ray meets a grid of heights: the ray flies over the grid's blocks from the largest down,
 //! passing over every block it stays above, and is met with the ground exactly in the cells it
-//! comes down to. The largest blocks are the tiles of the coarsest level, so a ray across the
-//! whole ground passes over a few blocks, however large the ground.
+//! comes down to. A block wider than the finest level's is a block of a coarser level, so a ray
+//! across the whole ground passes over a few blocks, however large the ground.
 
 use bevy::math::DVec3;
 
+use super::blocks::BLOCK_SHIFT;
 use super::{GroundGrid, GroundReader, Level, SAMPLES_PER_METER, TILE_PIXELS};
 use crate::core::units::GROUND_ORIGIN;
 
@@ -42,9 +43,7 @@ impl<T: Level> GroundGrid<T> {
                 if let Some(hit) = cell_hit(&mut reader, self.samples(), &ray, node, t, exit) {
                     return Some(hit);
                 }
-            } else if ray.lowest(t, exit)
-                <= self.block_highest(&mut reader, node, level, finest_tile)
-            {
+            } else if ray.lowest(t, exit) <= self.block_highest(&mut reader, node, level) {
                 level -= 1;
                 node = ray.child(t, level, node);
                 continue;
@@ -68,22 +67,12 @@ impl<T: Level> GroundGrid<T> {
         }
     }
 
-    /// The highest the samples of the block `node` at `level` reach, in metres, as `reader` reads
-    /// them: a block wider than a tile of the finest level, `finest_tile` levels up, is a tile of a
-    /// coarser level.
-    fn block_highest(
-        &self,
-        reader: &mut GroundReader<'_, T>,
-        node: (i64, i64),
-        level: u32,
-        finest_tile: u32,
-    ) -> f64 {
-        if level > finest_tile {
-            let coarser = (level - finest_tile) as u8;
-            let (across, down) = self.size().tiles_at(coarser);
-            let tile = |at: i64, count: u32| at.clamp(0, i64::from(count) - 1) as u32;
-            let highest = self.tile_highest(coarser, tile(node.0, across), tile(node.1, down));
-            return f64::from(highest.millimeters()) / 1000.0;
+    /// At least as high as the samples of the block `node` at `level` reach, in metres: exactly,
+    /// as `reader` reads them, for a block no wider than a block of the finest level, and as the
+    /// coarser level whose block it is bounds it for a wider one.
+    fn block_highest(&self, reader: &mut GroundReader<'_, T>, node: (i64, i64), level: u32) -> f64 {
+        if level > BLOCK_SHIFT {
+            return self.highest_over(level - BLOCK_SHIFT, node);
         }
         let side = 1i64 << level;
         let sample = |at: i64, count: u32| at.clamp(0, i64::from(count.saturating_sub(1))) as u32;
@@ -210,5 +199,5 @@ fn first_root(a: f64, b: f64, c: f64) -> Option<f64> {
         .min_by(f64::total_cmp)
 }
 
-// A ray's blocks are tiles from the finest level's up, so it reads one tile per block.
+// A ray's blocks split in four down to single cells, the tiles of every level among them.
 const _: () = assert!(TILE_PIXELS.is_power_of_two());

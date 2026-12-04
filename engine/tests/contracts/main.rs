@@ -60,6 +60,7 @@ mod ripples;
 mod safe_zone;
 mod saves;
 mod saving;
+mod scale;
 mod scenery;
 mod scenery_chunks;
 mod scenery_picture;

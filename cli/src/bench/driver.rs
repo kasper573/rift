@@ -126,7 +126,7 @@ impl Driver {
         let mut measuring = self.measuring.take().expect("measuring the opening");
         outcome?;
         measured?;
-        measuring.window.note_measures(self.measures(false)?);
+        measuring.window.note_measures(self.measures(false)?, 0);
         Ok((measuring.window, opening))
     }
 
@@ -170,14 +170,14 @@ impl Driver {
     /// the world by the scenario before, and the scene staged standing before the setup plays.
     pub fn run(&mut self, scenario: &Scenario) -> Result<Window, Failure> {
         self.set_scene(&scenario.name, &scenario.stage, &scenario.setup)?;
-        self.measures(self.systems)?;
+        let noted = self.measures(self.systems)?.timeline.stretches.len();
         let start = self.snapshot()?.frame;
         self.measuring = Some(Measuring::since(start));
         let outcome = self.play_script(scenario);
         let measuring = self.measuring.take().expect("measuring");
         outcome?;
         let mut window = measuring.window.after_warm_up(scenario.warm_up);
-        window.note_measures(self.measures(false)?);
+        window.note_measures(self.measures(false)?, noted);
         Ok(window)
     }
 

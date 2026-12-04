@@ -66,6 +66,7 @@ fn main() {
         return;
     }
     engine::core::par::start();
+    engine::systems::budgets::SERVER.adopt();
     let launch = LaunchSettings::of_this_binary();
     let mut config: ServerConfig = launch.get(SERVER_ENV_PREFIX);
     config.content_dir = launch.path(&config.content_dir);

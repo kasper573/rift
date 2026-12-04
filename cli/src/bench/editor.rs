@@ -400,7 +400,7 @@ impl EditorDriver {
         let mut measuring = self.measuring.take().expect("measuring the opening");
         outcome?;
         measured?;
-        measuring.window.note_measures(self.measures(false)?);
+        measuring.window.note_measures(self.measures(false)?, 0);
         Ok((measuring.window, opening))
     }
 
@@ -424,7 +424,7 @@ impl EditorDriver {
         );
         self.note(&format!("=== {}: {stands}", scenario.name));
         (scenario.setup)(self).and_then(|()| {
-            self.measures(self.systems)?;
+            let noted = self.measures(self.systems)?.timeline.stretches.len();
             let start = self.snapshot()?.frame;
             self.measuring = Some(Measuring::since(start));
             let began = Instant::now();
@@ -443,7 +443,7 @@ impl EditorDriver {
             measuring.window.note_passes(self.logged_passes());
             outcome?;
             let mut window = measuring.window.after_warm_up(Scenario::WARM_UP);
-            window.note_measures(self.measures(false)?);
+            window.note_measures(self.measures(false)?, noted);
             Ok(window)
         })
     }

@@ -2,6 +2,7 @@ pub mod app;
 pub mod audio;
 pub mod body_names;
 pub mod browser;
+pub mod budget;
 pub mod busy;
 mod clipboard;
 mod condition;

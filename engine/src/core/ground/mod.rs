@@ -4,9 +4,10 @@
 //! size at every level, so a tile of a coarser level spans four of the level below it. A tile a
 //! file of the area's bundle holds is what its level is there; where no file says, the level is
 //! made from the one above it, the same way on every machine, so ground of any size is only as
-//! large on disk as what its maker said of it, and a reader holds only the tiles it reads, at the
-//! level it reads them. The renderer draws each stretch from the level it needs, the loader
-//! checks the files, and the server reads slopes and blocking paint from the finest level.
+//! large on disk as what its maker said of it, and a reader reads a window of the level it needs,
+//! the same whatever the process holds in memory. The renderer draws each stretch from the level
+//! it needs, the loader checks the files, and the server reads slopes and blocking paint from the
+//! finest level.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -16,19 +17,20 @@ use crate::core::content::{ContentProblem, RowCheck};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::units::{CellPos, GROUND_ORIGIN, GridSize, Meters};
 
+mod blocks;
 mod cache;
 mod fall;
 mod grid;
 mod laid;
-mod peaks;
 mod ray;
 mod shore;
 mod tile;
 mod values;
 
-pub use cache::RESIDENT_BUDGET;
+pub use blocks::BLOCKS as GROUND_BLOCKS;
+pub use cache::{DRAWN as GROUND_TILES_DRAWN, SAID as GROUND_TILES};
 pub use fall::{WaterFalls, fall_margin};
-pub use grid::{GroundGrid, GroundReader, KeptGround, TileHold, TileVersion, UnreadTile};
+pub use grid::{GroundGrid, GroundHeld, GroundReader, GroundWindow, KeptGround, TileVersion};
 pub use laid::{Air, LaidGround, MadeTerrainRule, MadeTerrains};
 pub use shore::shore_distances;
 pub use values::{

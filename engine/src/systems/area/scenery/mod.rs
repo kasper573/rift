@@ -278,6 +278,7 @@ pub fn spawn(
         patched: None,
         shortfalls: Shortfalls::default(),
         loading: HashMap::default(),
+        worked_out: HashSet::default(),
     };
     world.resource_mut::<Streams>().0.insert(root, streaming);
     Scenery {
@@ -823,8 +824,10 @@ struct Streaming {
     patched: Option<(u64, Pos<Meters>)>,
     /// How much of each part of what the plan takes in has yet to stand as it is now.
     shortfalls: Shortfalls,
-    /// The tiles of ground being loaded for what stands on them.
+    /// The tiles of ground being worked out for what stands on them.
     loading: HashMap<TileAt, Task<()>>,
+    /// The tiles of ground worked out since, the latest of them.
+    worked_out: HashSet<TileAt>,
 }
 
 impl Streaming {
@@ -946,9 +949,17 @@ fn stream_plan(world: &mut World, root: Entity, streaming: &mut Streaming) {
     if streaming.whole {
         return;
     }
-    streaming
-        .loading
-        .retain(|_, task| check_ready(task).is_none());
+    if streaming.worked_out.len() > WORKED_OUT_KEPT {
+        streaming.worked_out.clear();
+    }
+    let worked_out = &mut streaming.worked_out;
+    streaming.loading.retain(|tile, task| {
+        let done = check_ready(task).is_some();
+        if done {
+            worked_out.insert(*tile);
+        }
+        !done
+    });
     let ground = draw_ground(world, streaming, &plan);
     let mut shortfalls = instances::stand(world, streaming, &plan, root);
     instances::clear(world, streaming, &plan, root);
@@ -1028,15 +1039,20 @@ fn draw_ground(world: &mut World, streaming: &mut Streaming, plan: &Arc<Plan>) -
     shortfall
 }
 
-/// Whether every finest tile of ground under `bounds` is in memory, each not yet being read set
-/// reading on a task. What stands on the ground waits for it: until a tile is read, its values
-/// are read from the levels above, and what stood from those would stay as it stood.
+/// How many tiles of ground the scenery remembers having worked out: past it, it forgets them
+/// all and works out anew those it still stands things on, which costs little while they are at
+/// hand.
+const WORKED_OUT_KEPT: usize = 1024;
+
+/// Whether every finest tile of ground under `bounds` has been worked out, each not yet being
+/// worked out set to it on a task. What stands on the ground waits for it, so the frame that
+/// stands it reads ground already at hand.
 fn ground_loaded(streaming: &mut Streaming, bounds: Rect<Meters>) -> bool {
     let (heights, paint, water) = (&streaming.heights, &streaming.paint, &streaming.water);
+    let size = heights.size();
     let mut ready = true;
-    for tile in heights.size().tiles_within(bounds) {
-        let key = tile.key();
-        if heights.is_loaded(key) && paint.is_loaded(key) && water.is_loaded(key) {
+    for tile in size.tiles_within(bounds) {
+        if streaming.worked_out.contains(&tile) {
             continue;
         }
         ready = false;
@@ -1044,17 +1060,11 @@ fn ground_loaded(streaming: &mut Streaming, bounds: Rect<Meters>) -> bool {
             continue;
         }
         let (heights, paint, water) = (heights.clone(), paint.clone(), water.clone());
+        let rect = tile.rect(size);
         let task = IoTaskPool::get().spawn(async move {
-            for problem in [
-                heights.load(key).err(),
-                paint.load(key).err(),
-                water.load(key).err(),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                warn!("ground tile {} doesn't load: {problem}", tile.key().name());
-            }
+            heights.warm(rect);
+            paint.warm(rect);
+            water.warm(rect);
         });
         streaming.loading.insert(tile, task);
     }
@@ -1218,16 +1228,13 @@ impl NodeRect {
     }
 }
 
-/// How high the ground of `heights` lies in the middle of `bounds`, as memory holds it, reading
-/// nothing: anywhere in the relief where memory holds nothing of it. Planning what stands runs
-/// every time the view moves, and a tile read there would hold the frame up.
+/// How high the ground of `heights` lies in the middle of `bounds`, read no finer than `bounds`
+/// are wide: planning what stands runs every time the view moves, and reads what a few coarse
+/// blocks hold.
 pub(super) fn held_heights(heights: &Heightfield, bounds: Rect<Meters>) -> (Meters, Meters) {
-    let relief = heights.relief();
-    heights
-        .in_memory_at(bounds.center())
-        .map_or((relief.lowest, relief.highest), |held| {
-            (held.meters(), held.meters())
-        })
+    let spacing = Meters(bounds.size.width.max(bounds.size.height).max(1.0));
+    let height = heights.height_at_spacing(bounds.center(), spacing);
+    (height, height)
 }
 
 /// What a task makes for the scenery, kept once it is made until a frame has room to stand it.

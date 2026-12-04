@@ -1,24 +1,26 @@
 //! The tiles of the ground a process holds in memory: read from their files or made from the
 //! levels above them as someone asks, and let go of again, the least lately used first, once
-//! every ground of the process together holds more than [`RESIDENT_BUDGET`], so however far its
-//! players and views roam, the ground costs a process no more than that, besides what is held
-//! on purpose. A tile let go of and read in again unchanged is the same revision it was, so what
-//! was drawn of it stays as it is.
+//! every ground of the process together holds more of their pool than it may, so however far its
+//! players and views roam, the ground costs a process no more than that. A tile let go of and
+//! read in again unchanged is the same revision it was, so what was drawn of it stays as it is.
 
 use bevy_platform::collections::HashMap;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 
 use super::TileKey;
 use super::tile::Tile;
 use super::values::Value;
 use crate::core::budget::{Held, Pool};
+use crate::core::units::Bytes;
 
-/// The bytes of tiles every ground of a process may keep between them, besides those held.
-pub const RESIDENT_BUDGET: u64 = 512 * 1024 * 1024;
+/// What the files and edits of every ground of the process say, as the grounds keep it in
+/// memory between them.
+pub static SAID: Pool = Pool::new("ground tiles", Held::Memory);
 
-/// The tiles every ground of the process keeps in memory between them.
-pub static RESIDENT: Pool = Pool::new("ground tiles", Held::Memory);
+/// The whole tiles every ground of the process keeps in memory between them for those who draw
+/// the ground a tile at a time.
+pub static DRAWN: Pool = Pool::new("ground tiles drawn", Held::Memory);
 
 /// The tiles of one ground resident in memory, shared by the copies of the ground that say the
 /// same, each with when it was last read and how many hold it.
@@ -27,6 +29,7 @@ pub(super) struct Cache<T: Value> {
     /// once mostly take different locks.
     shards: Box<[Shard<T>]>,
     bytes: AtomicU64,
+    pool: &'static Pool,
 }
 
 /// One shard of a cache's tiles, alone on its cache lines so locking it disturbs no other.
@@ -51,7 +54,6 @@ const LET_GO_PER_SHARD: usize = 256;
 struct Resident<T> {
     tile: Arc<Tile<T>>,
     used: AtomicU64,
-    holds: AtomicU32,
 }
 
 #[derive(Clone, Copy)]
@@ -62,7 +64,8 @@ struct LetGo {
 }
 
 impl<T: Value> Cache<T> {
-    pub(super) fn new() -> Arc<Cache<T>> {
+    /// A cache of tiles counted in `pool`.
+    pub(super) fn new(pool: &'static Pool) -> Arc<Cache<T>> {
         let cache = Arc::new(Cache {
             shards: (0..SHARDS)
                 .map(|_| Shard {
@@ -73,8 +76,8 @@ impl<T: Value> Cache<T> {
                 })
                 .collect(),
             bytes: AtomicU64::new(0),
+            pool,
         });
-        RESIDENT.bound(crate::core::units::Bytes(RESIDENT_BUDGET));
         let weak: Weak<dyn Evict> = Arc::downgrade(&cache) as Weak<dyn Evict>;
         let mut registry = registry().lock().expect("the ground registry");
         registry.retain(|cache| cache.strong_count() > 0);
@@ -86,7 +89,7 @@ impl<T: Value> Cache<T> {
     /// A cache of its own holding what this one holds, but for the tiles `keep` refuses, given
     /// each tile's key and whether it was made from the level above.
     pub(super) fn fork(&self, keep: impl Fn(TileKey, bool) -> bool) -> Arc<Cache<T>> {
-        let forked = Cache::new();
+        let forked = Cache::new(self.pool);
         let mut bytes = 0;
         for (from, to) in self.shards.iter().zip(forked.shards.iter()) {
             let tiles = from.tiles.read().expect("a ground cache lock");
@@ -105,14 +108,13 @@ impl<T: Value> Cache<T> {
                         Resident {
                             tile: resident.tile.clone(),
                             used: AtomicU64::new(resident.used.load(Ordering::Relaxed)),
-                            holds: AtomicU32::new(0),
                         },
                     );
                 }
             }
         }
         forked.bytes.store(bytes, Ordering::Relaxed);
-        RESIDENT.take(bytes);
+        self.pool.take(bytes);
         forked
     }
 
@@ -143,14 +145,14 @@ impl<T: Value> Cache<T> {
                     Resident {
                         tile: resident.tile.clone(),
                         used: AtomicU64::new(resident.used.load(Ordering::Relaxed)),
-                        holds: AtomicU32::new(0),
                     },
                 );
             }
         }
         self.bytes.fetch_add(bytes, Ordering::Relaxed);
-        if RESIDENT.take(bytes).0 > RESIDENT_BUDGET {
-            settle_budget();
+        self.pool.take(bytes);
+        if self.pool.over() {
+            settle_budget(self.pool);
         }
     }
 
@@ -195,7 +197,7 @@ impl<T: Value> Cache<T> {
     }
 
     /// Keeps `tile` resident at `key`, in place of what was, letting go of the least lately used
-    /// tiles of every ground once the process holds more than its budget.
+    /// tiles of every ground once the process holds more of the pool than it may.
     pub(super) fn insert(&self, key: TileKey, tile: Arc<Tile<T>>) {
         self.keep(key, tile, false);
     }
@@ -217,26 +219,22 @@ impl<T: Value> Cache<T> {
             {
                 Arc::make_mut(&mut tile).revision = let_go.revision;
             }
-            let holds = match tiles.resident.remove(&key) {
-                Some(old) => {
-                    self.bytes.fetch_sub(old.tile.bytes(), Ordering::Relaxed);
-                    RESIDENT.free(old.tile.bytes());
-                    old.holds.load(Ordering::Relaxed)
-                }
-                None => 0,
-            };
+            if let Some(old) = tiles.resident.remove(&key) {
+                self.bytes.fetch_sub(old.tile.bytes(), Ordering::Relaxed);
+                self.pool.free(old.tile.bytes());
+            }
             tiles.resident.insert(
                 key,
                 Resident {
                     tile: tile.clone(),
                     used: AtomicU64::new(now()),
-                    holds: AtomicU32::new(holds),
                 },
             );
         }
         self.bytes.fetch_add(added, Ordering::Relaxed);
-        if RESIDENT.take(added).0 > RESIDENT_BUDGET {
-            settle_budget();
+        self.pool.take(added);
+        if self.pool.over() {
+            settle_budget(self.pool);
         }
         tile
     }
@@ -251,8 +249,8 @@ impl<T: Value> Cache<T> {
         }
     }
 
-    /// Lets go of the tile at `key`, held or not, as changed, where `drop` asks for it given
-    /// whether it was made from the level above.
+    /// Lets go of the tile at `key`, as changed, where `drop` asks for it given whether it was
+    /// made from the level above.
     pub(super) fn remove_if(&self, key: TileKey, drop: impl FnOnce(bool) -> bool) {
         let mut tiles = self.write(key);
         let made = match (tiles.resident.get(&key), tiles.let_go.get(&key)) {
@@ -267,12 +265,12 @@ impl<T: Value> Cache<T> {
         if let Some(resident) = tiles.resident.remove(&key) {
             self.bytes
                 .fetch_sub(resident.tile.bytes(), Ordering::Relaxed);
-            RESIDENT.free(resident.tile.bytes());
+            self.pool.free(resident.tile.bytes());
         }
     }
 
     /// Lets go of every tile `drop` asks for, given its key and whether it was made from the level
-    /// above, held or not, as changed.
+    /// above, as changed.
     pub(super) fn remove_where(&self, drop: impl Fn(TileKey, bool) -> bool) {
         for shard in &self.shards {
             let mut tiles = shard.tiles.write().expect("a ground cache lock");
@@ -282,11 +280,16 @@ impl<T: Value> Cache<T> {
                 if !keep {
                     self.bytes
                         .fetch_sub(resident.tile.bytes(), Ordering::Relaxed);
-                    RESIDENT.free(resident.tile.bytes());
+                    self.pool.free(resident.tile.bytes());
                 }
                 keep
             });
         }
+    }
+
+    /// The bytes the tiles the cache holds take of memory.
+    pub(super) fn bytes(&self) -> Bytes {
+        Bytes(self.bytes.load(Ordering::Relaxed))
     }
 
     /// How many tiles the cache holds.
@@ -302,26 +305,6 @@ impl<T: Value> Cache<T> {
                     .len()
             })
             .sum()
-    }
-
-    /// Keeps the tile at `key` from being let go of until as many [`Cache::release`]s.
-    pub(super) fn hold(&self, key: TileKey) -> bool {
-        let tiles = self.read(key);
-        tiles.resident.get(&key).is_some_and(|resident| {
-            resident.holds.fetch_add(1, Ordering::Relaxed);
-            true
-        })
-    }
-
-    pub(super) fn release(&self, key: TileKey) {
-        let tiles = self.read(key);
-        if let Some(resident) = tiles.resident.get(&key) {
-            let _ = resident
-                .holds
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |holds| {
-                    holds.checked_sub(1)
-                });
-        }
     }
 }
 
@@ -371,48 +354,47 @@ impl<T> Resident<T> {
 
 impl<T: Value> Drop for Cache<T> {
     fn drop(&mut self) {
-        RESIDENT.free(*self.bytes.get_mut());
+        self.pool.free(*self.bytes.get_mut());
     }
 }
 
-/// What the budget asks of each ground's cache.
+/// What its pool asks of each ground's cache.
 trait Evict: Send + Sync {
-    /// When each tile not held was last read, with its key, and how many bytes it holds.
+    fn pool(&self) -> &'static Pool;
+    /// When each tile was last read, with its key, and how many bytes it holds.
     fn idle(&self, into: &mut Vec<(u64, TileKey, u64)>);
     fn evict(&self, key: TileKey, before: u64);
 }
 
 impl<T: Value> Evict for Cache<T> {
+    fn pool(&self) -> &'static Pool {
+        self.pool
+    }
+
     fn idle(&self, into: &mut Vec<(u64, TileKey, u64)>) {
         for shard in &self.shards {
             let tiles = shard.tiles.read().expect("a ground cache lock");
-            into.extend(
-                tiles
-                    .resident
-                    .iter()
-                    .filter(|(_, resident)| resident.holds.load(Ordering::Relaxed) == 0)
-                    .map(|(key, resident)| {
-                        (
-                            resident.used.load(Ordering::Relaxed),
-                            *key,
-                            resident.tile.bytes(),
-                        )
-                    }),
-            );
+            into.extend(tiles.resident.iter().map(|(key, resident)| {
+                (
+                    resident.used.load(Ordering::Relaxed),
+                    *key,
+                    resident.tile.bytes(),
+                )
+            }));
         }
     }
 
-    /// Lets go of the tile at `key` unless it is held, or was read since `before`.
+    /// Lets go of the tile at `key` unless it was read since `before`.
     fn evict(&self, key: TileKey, before: u64) {
         let mut tiles = self.write(key);
-        let idle = tiles.resident.get(&key).is_some_and(|resident| {
-            resident.holds.load(Ordering::Relaxed) == 0
-                && resident.used.load(Ordering::Relaxed) <= before
-        });
+        let idle = tiles
+            .resident
+            .get(&key)
+            .is_some_and(|resident| resident.used.load(Ordering::Relaxed) <= before);
         if idle && let Some(resident) = tiles.resident.remove(&key) {
             self.bytes
                 .fetch_sub(resident.tile.bytes(), Ordering::Relaxed);
-            RESIDENT.free(resident.tile.bytes());
+            self.pool.free(resident.tile.bytes());
             tiles.remember(
                 key,
                 LetGo {
@@ -440,15 +422,22 @@ fn tick() {
     CLOCK.fetch_add(1, Ordering::Relaxed);
 }
 
-/// Lets go of the least lately used tiles of every ground, those not held, until the process
-/// holds a tenth less than its budget, once it holds more.
-fn settle_budget() {
+/// Lets go of the least lately used tiles every ground keeps in `pool`, until it holds a tenth
+/// less than it may, once it holds more.
+fn settle_budget(pool: &'static Pool) {
+    let Some(most) = pool.most() else {
+        return;
+    };
     let mut registry = registry().lock().expect("the ground registry");
     registry.retain(|cache| cache.strong_count() > 0);
-    let caches: Vec<Arc<dyn Evict>> = registry.iter().filter_map(Weak::upgrade).collect();
+    let caches: Vec<Arc<dyn Evict>> = registry
+        .iter()
+        .filter_map(Weak::upgrade)
+        .filter(|cache| std::ptr::eq(cache.pool(), pool))
+        .collect();
     drop(registry);
-    let total = RESIDENT.held().0;
-    if total <= RESIDENT_BUDGET {
+    let total = pool.held().0;
+    if total <= most.0 {
         return;
     }
     let mut idle: Vec<(u64, usize, TileKey, u64)> = Vec::new();
@@ -463,7 +452,7 @@ fn settle_budget() {
         );
     }
     idle.sort_unstable_by_key(|&(used, ..)| used);
-    let target = RESIDENT_BUDGET - RESIDENT_BUDGET / 10;
+    let target = most.0 - most.0 / 10;
     let mut left = total;
     for (used, index, key, bytes) in idle {
         if left <= target {

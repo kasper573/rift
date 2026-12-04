@@ -65,16 +65,12 @@ pub(super) fn status_bar(
                 Some(false) => "blocked".to_owned(),
                 None => "ground loading".to_owned(),
             };
-            if let Some(index) = area.laid().in_memory_at(ground) {
-                let index = usize::from(index).min(area.terrains.len() - 1);
-                let terrain = area.terrains[index].get(&frame.content);
-                what.push_str(&format!(" · {}", terrain.name));
-            }
-            if let Some(height) = area.heights.in_memory_at(ground) {
-                let height = height.meters().0;
-                if height.abs() >= 0.05 {
-                    what.push_str(&format!(" · {height:+.1} m"));
-                }
+            let index = usize::from(area.laid().at(ground)).min(area.terrains.len() - 1);
+            let terrain = area.terrains[index].get(&frame.content);
+            what.push_str(&format!(" · {}", terrain.name));
+            let height = area.heights.height_at(ground).0;
+            if height.abs() >= 0.05 {
+                what.push_str(&format!(" · {height:+.1} m"));
             }
             if held.is_some()
                 && let Some(surface) = area.footstep_at(ground)

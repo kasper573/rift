@@ -174,9 +174,12 @@ impl Value for GroundHeight {
     }
 
     /// By the four-point rule between the points of the level above, lifted or lowered by up to
-    /// the relief's detail of how far those points lie apart in height. On gentle ground the lift
-    /// is the point's own draw; the steeper the ground, the more it follows gullies running down
-    /// the slope, so every level made finer carves the slopes of the level above it as water would.
+    /// the relief's detail of how far those points lie apart in height. On gentle ground the point
+    /// is drawn from a little beside where it lies, by the level's drift there, so banks, shores
+    /// and ridges wander and a river laid on the level above keeps meandering, and its own draw
+    /// roughens it a little. The steeper the ground, the more the lift follows gullies running
+    /// down the slope instead, so every level made finer carves the slopes of the level above it
+    /// as water would.
     fn made(parents: &[[GroundHeight; 4]; 4], at: MadePoint, relief: Relief) -> GroundHeight {
         let height = |y: usize, x: usize| i64::from(parents[y][x].0);
         let row = |y: usize| along(height(y, 0), height(y, 1), height(y, 2), height(y, 3));
@@ -207,13 +210,24 @@ impl Value for GroundHeight {
         let step = f64::from(1000 / SAMPLES_PER_METER) * f64::from(2u32 << at.level.min(30));
         let steepness = ((east * east + south * south).sqrt() / 2.0 / step).min(4.0);
         let gullied = smoothstep(GENTLE_SLOPE, STEEP_SLOPE, steepness);
-        let own = f64::from(at.draw() >> 16) / 32768.0 - 1.0;
+        let own = (f64::from(at.draw() >> 16) / 32768.0 - 1.0) * OWN_SHARE;
         let shape = if gullied > 0.0 {
             own * (1.0 - gullied) + gullies(at, (east, south)) * gullied
         } else {
             own
         };
-        let lift = (shape * spread as f64 * f64::from(relief.detail) / 1000.0) as i64;
+        let detail = f64::from(relief.detail) / 1000.0;
+        let most = spread as f64 * detail;
+        let drifted = if most > 0.0 && gullied < 1.0 {
+            // Ground drawn from `drift` points beside where it lies stands as much lower as it
+            // falls that way; `east` and `south` are twice the fall over one point.
+            let (drift_east, drift_south) = drift(at);
+            let fall = (drift_east * east + drift_south * south) / 2.0;
+            -fall * DRIFT_MOST * detail * (1.0 - gullied)
+        } else {
+            0.0
+        };
+        let lift = (shape * most + drifted).clamp(-most, most) as i64;
         let (lowest, highest) = (
             i64::from(GroundHeight::of(relief.lowest).0),
             i64::from(GroundHeight::of(relief.highest).0),
@@ -488,6 +502,46 @@ fn gullies(at: MadePoint, (east, south): (f64, f64)) -> f64 {
         }
     }
     if weight == 0.0 { 0.0 } else { sum / weight }
+}
+
+/// How far apart, in points of the level above, the draws lie that a made level's drift is
+/// blended between, and the furthest it draws a point from beside where it lies, in points of the
+/// level above at the relief's whole detail.
+const DRIFT_SPACING: f64 = 4.0;
+const DRIFT_MOST: f64 = 1.0;
+
+/// The share of the relief's detail a made point's own draw may lift or lower it by: little, so
+/// the drift moves the lines of gentle ground without the draws breaking them up.
+const OWN_SHARE: f64 = 0.3;
+
+/// The drift of a made level at `at`: how far east and south of where it lies, each from -1 to 1
+/// of the furthest, the ground there is drawn from. Blended smoothly between draws scattered
+/// [`DRIFT_SPACING`] apart, so points near each other drift together, and whatever runs between
+/// them, a bank or a shore or a ridge, runs on as a wandering line. Plain arithmetic only, so
+/// every machine drifts alike.
+fn drift(at: MadePoint) -> (f64, f64) {
+    let cell = 2.0 * DRIFT_SPACING;
+    let (x, y) = (f64::from(at.column) / cell, f64::from(at.row) / cell);
+    let (cell_x, cell_y) = (x.floor(), y.floor());
+    let (u, v) = (
+        smoothstep(0.0, 1.0, x - cell_x),
+        smoothstep(0.0, 1.0, y - cell_y),
+    );
+    let draw = |dx: u32, dy: u32| {
+        let draw = seed(at.level | 0x40, cell_x as u32 + dx, cell_y as u32 + dy);
+        (
+            f64::from(draw & 0xffff) / 32767.5 - 1.0,
+            f64::from(draw >> 16) / 32767.5 - 1.0,
+        )
+    };
+    let blend = |from: (f64, f64), to: (f64, f64), t: f64| {
+        (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t)
+    };
+    blend(
+        blend(draw(0, 0), draw(1, 0), u),
+        blend(draw(0, 1), draw(1, 1), u),
+        v,
+    )
 }
 
 /// A smooth wave of period one: 1 at whole numbers, -1 halfway between.

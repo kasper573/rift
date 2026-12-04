@@ -322,7 +322,7 @@ impl ViewSpec {
                 rig.look_at(
                     origin,
                     camera.at.ground(),
-                    Meters(ground_under(ground, camera.at.ground()).0 + camera.at.height.0),
+                    Meters(ground.height_at(camera.at.ground()).0 + camera.at.height.0),
                 );
                 rig.put(camera.yaw, camera.pitch, camera.zoom);
                 Framed {
@@ -343,7 +343,7 @@ impl Spot {
 
     fn point(self, ground: &Heightfield, origin: &RenderOrigin) -> Vec3 {
         let at = self.ground();
-        origin.world_point(at, Meters(ground_under(ground, at).0 + self.height.0))
+        origin.world_point(at, Meters(ground.height_at(at).0 + self.height.0))
     }
 }
 
@@ -369,7 +369,7 @@ impl Standing {
         let placed = Transform::from_translation(
             world
                 .resource::<RenderOrigin>()
-                .world_point(at, ground_under(ground, at)),
+                .world_point(at, ground.height_at(at)),
         )
         .with_rotation(camera::facing_rotation(Radians(
             (faces.y - at.y).atan2(faces.x - at.x) as f32,
@@ -862,7 +862,7 @@ fn see(
             eyes: Eyes::standing(
                 world.resource::<RenderOrigin>().world_space(framed.eye),
                 at,
-                ground_under(heights, at),
+                heights.height_at(at),
             ),
         },
     );
@@ -936,15 +936,6 @@ fn shine(world: &mut World, stood: &Stood, flashing: bool) {
         &stood.weather,
         flash,
     ));
-}
-
-/// The height of the ground at `at` as the game holds it, its finest tile read first: a tile not
-/// yet read is read from the levels above it, metres off where the ground is steep.
-fn ground_under(ground: &Heightfield, at: Pos<Meters>) -> Meters {
-    ground
-        .load(ground.size().tile_at(at).key())
-        .expect("a game that loaded reads its ground");
-    ground.height_at(at)
 }
 
 fn save(pixels: Vec<u8>, width: u32, height: u32, path: &std::path::Path) {

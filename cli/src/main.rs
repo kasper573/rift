@@ -18,7 +18,9 @@ mod server;
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
-use engine::core::units::Meters;
+use engine::core::budget::Budget;
+use engine::core::ground::{GROUND_BLOCKS, GROUND_TILES, GROUND_TILES_DRAWN};
+use engine::core::units::{Bytes, Meters};
 
 // The server's own allocator setup, so the bench's ticks allocate exactly as production does.
 service::heap_profiling!();
@@ -213,6 +215,7 @@ enum Schema {
 fn main() {
     engine::core::timeline::start();
     engine::core::par::start();
+    TOOLS.adopt();
     let rift = Rift::parse();
     if let Some(folder) = rift.derived {
         engine::core::derived::install(folder, engine::systems::launch::LOCAL_DERIVED_MOST);
@@ -310,3 +313,10 @@ fn main() {
         }
     }
 }
+
+/// What `rift` may hold while one of its commands works through a game.
+static TOOLS: Budget = Budget(&[
+    (&GROUND_TILES, Bytes::mebibytes(512)),
+    (&GROUND_BLOCKS, Bytes::mebibytes(256)),
+    (&GROUND_TILES_DRAWN, Bytes::mebibytes(256)),
+]);

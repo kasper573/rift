@@ -118,6 +118,8 @@ impl Bench {
         content: &Content,
         share: f64,
     ) -> Bench {
+        // The worlds here stand in for a game server's, so they hold what one may.
+        engine::systems::budgets::SERVER.adopt();
         let spawn = content.built::<GameSettings>().initial_spawn;
         let size = area::load(content, spawn.area).size;
         let peopled = size.height * share;

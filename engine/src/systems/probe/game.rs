@@ -725,12 +725,6 @@ fn mesh(
 
 fn water(content: &Content, id: AreaId, at: Pos<Meters>) -> ProbeWater {
     let area = area::load(content, id);
-    let tile = area.ground_size().tile_at(at).key();
-    area.heights
-        .load(tile)
-        .and(area.water.load(tile))
-        .and(area.water_map.load(tile))
-        .expect("a game that loaded reads its ground");
     let depth = area.water.depth_at(&area.heights, at);
     let surface = area.water.surface_over(&area.heights, at);
     let wading = content.built::<GameSettings>().wading;

@@ -629,7 +629,7 @@ fn result_of(
                 stats,
                 runs: 1,
                 mean_spread: None,
-                measures: window.measures(opening.is_some()),
+                measures: window.measures(),
             }
         }
         Err(failure) => ScenarioResult {
@@ -879,6 +879,18 @@ fn server_at(content: &Content, layout: sim::Layout, areas: usize, repeat: u32) 
         "[bench] as the run ended: {} players walking, {} in a conversation",
         median.walking, median.talking
     );
+    let pools = engine::core::budget::pools();
+    for pool in &pools {
+        let most = pool
+            .most
+            .map_or(String::new(), |most| format!(" of {:.0}", most.megabytes()));
+        println!(
+            "[bench] pool {}: {:.1} MB held, {:.1} at most{most}",
+            pool.name,
+            pool.held.megabytes(),
+            pool.peak.megabytes(),
+        );
+    }
     let ms = |value: f64| Millis(value as f32);
     ServerRun {
         areas,
@@ -898,6 +910,7 @@ fn server_at(content: &Content, layout: sim::Layout, areas: usize, repeat: u32) 
         ),
         runs: repeat,
         spread: ms(spread),
+        pools,
     }
 }
 

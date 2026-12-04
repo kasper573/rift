@@ -50,6 +50,10 @@ impl Millimeters {
 pub struct Bytes(pub u64);
 
 impl Bytes {
+    pub const fn mebibytes(count: u64) -> Bytes {
+        Bytes(count * 1024 * 1024)
+    }
+
     pub fn megabytes(self) -> f64 {
         self.0 as f64 / (1024.0 * 1024.0)
     }

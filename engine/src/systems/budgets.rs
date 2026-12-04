@@ -1,0 +1,58 @@
+//! What the game server and the game client may each hold: a budget table for each, with every
+//! pool it fills and the most that pool may hold.
+
+use bevy_app::{App, Plugin, Update};
+use bevy_ecs::prelude::*;
+
+use crate::core::budget::Budget;
+use crate::core::ground::{GROUND_BLOCKS, GROUND_TILES, GROUND_TILES_DRAWN};
+use crate::core::render::video::{VideoPreferences, ViewDistance};
+use crate::core::units::Bytes;
+
+/// What a game server may hold, all its worlds together.
+pub static SERVER: Budget = Budget(&[
+    (&GROUND_TILES, Bytes::mebibytes(48)),
+    (&GROUND_BLOCKS, Bytes::mebibytes(48)),
+]);
+
+/// What a game client may hold while its video settings see as far as `view`.
+pub fn client(view: ViewDistance) -> &'static Budget {
+    match view {
+        ViewDistance::Near => &CLIENT_NEAR,
+        ViewDistance::Middle => &CLIENT_MIDDLE,
+        ViewDistance::Far => &CLIENT_FAR,
+    }
+}
+
+/// Keeps the app under the budget its table gives for how far its video settings see, from its
+/// first frame and whenever they change.
+pub struct VideoBudgetPlugin(pub fn(ViewDistance) -> &'static Budget);
+
+impl Plugin for VideoBudgetPlugin {
+    fn build(&self, app: &mut App) {
+        let table = self.0;
+        app.add_systems(
+            Update,
+            (move |video: Res<VideoPreferences>| table(video.view_distance).adopt())
+                .run_if(resource_changed::<VideoPreferences>),
+        );
+    }
+}
+
+static CLIENT_NEAR: Budget = Budget(&[
+    (&GROUND_TILES, Bytes::mebibytes(64)),
+    (&GROUND_BLOCKS, Bytes::mebibytes(48)),
+    (&GROUND_TILES_DRAWN, Bytes::mebibytes(192)),
+]);
+
+static CLIENT_MIDDLE: Budget = Budget(&[
+    (&GROUND_TILES, Bytes::mebibytes(96)),
+    (&GROUND_BLOCKS, Bytes::mebibytes(64)),
+    (&GROUND_TILES_DRAWN, Bytes::mebibytes(256)),
+]);
+
+static CLIENT_FAR: Budget = Budget(&[
+    (&GROUND_TILES, Bytes::mebibytes(128)),
+    (&GROUND_BLOCKS, Bytes::mebibytes(64)),
+    (&GROUND_TILES_DRAWN, Bytes::mebibytes(320)),
+]);

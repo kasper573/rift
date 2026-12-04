@@ -6,6 +6,7 @@ pub mod area_instance;
 pub mod area_map;
 pub mod attention;
 pub mod belongings;
+pub mod budgets;
 pub mod chat;
 pub mod class;
 pub mod combat;
@@ -746,6 +747,7 @@ pub fn client_app(
             region::ClientRegionPlugin,
             emote::wheel::EmoteWheelPlugin,
         ))
+        .add_plugins(budgets::VideoBudgetPlugin(budgets::client))
         .add_plugins((
             settings::plugin,
             hud::HudPlugin,

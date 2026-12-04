@@ -19,22 +19,14 @@ fn game_with_a_stone() -> Game {
     support::game().prop(STONE, json!({ "type": "box", "width": 1.0, "depth": 1.0 }))
 }
 
-/// The area as its files hold it, every tile of its ground read exactly.
+/// The area as its files hold it.
 fn terrain(editor: &editor::app::Editor) -> AreaDef {
-    let area = editor
+    editor
         .read::<AreaDef>(&area())
         .expect("the area is in the project")
         .expect("the area reads")
         .as_ref()
-        .clone();
-    let size = area.heights.size();
-    for at in size.tiles_within(size.bounds()) {
-        let key = at.key();
-        area.heights.load(key).expect("the heights load");
-        area.paint.load(key).expect("the paint loads");
-        area.water.load(key).expect("the water loads");
-    }
-    area
+        .clone()
 }
 
 #[test]

@@ -7,7 +7,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use editor::app::DrawnPass;
-use engine::core::timeline::Timeline;
 use engine::core::units::{Bytes, Millis, Seconds};
 use engine::systems::probe::{
     FrameSample, MissingParts, ProbeFramePasses, ProbeMeasures, ProbeSlowFrame,
@@ -229,20 +228,20 @@ impl Window {
         self.passes.extend(passes);
     }
 
-    /// What the program measured of itself over the window, as it stood at its end.
-    pub fn note_measures(&mut self, measures: ProbeMeasures) {
+    /// What the program measured of itself over the window, as it stood at its end, its timeline
+    /// from the stretch `since` on: those it noted while the window was measured.
+    pub fn note_measures(&mut self, mut measures: ProbeMeasures, since: usize) {
+        let stretches = &mut measures.timeline.stretches;
+        stretches.drain(..since.min(stretches.len()));
         self.measures = Some(measures);
     }
 
     /// What the program measured of itself over the window, as the report keeps it: its longest
-    /// systems, and its timeline only of an `opening`, which is what a timeline tells of.
-    pub fn measures(self, opening: bool) -> Option<ProbeMeasures> {
+    /// systems and the labels the GPU holds the most under.
+    pub fn measures(self) -> Option<ProbeMeasures> {
         let mut measures = self.measures?;
         measures.systems.truncate(SYSTEMS_KEPT);
         measures.gpu.truncate(GPU_LABELS_KEPT);
-        if !opening {
-            measures.timeline = Timeline::default();
-        }
         Some(measures)
     }
 

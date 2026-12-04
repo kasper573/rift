@@ -35,6 +35,12 @@ pub struct Taken {
     bytes: u64,
 }
 
+impl Taken {
+    pub fn bytes(&self) -> Bytes {
+        Bytes(self.bytes)
+    }
+}
+
 impl Drop for Taken {
     fn drop(&mut self) {
         self.pool.free(self.bytes);
@@ -50,6 +56,18 @@ pub struct PoolHeld {
     pub held: Bytes,
     pub peak: Bytes,
     pub most: Option<Bytes>,
+}
+
+/// What a program may hold, pool by pool: each of its pools with the most it may hold.
+pub struct Budget(pub &'static [(&'static Pool, Bytes)]);
+
+impl Budget {
+    /// Bounds every pool of the budget by its row, from now on.
+    pub fn adopt(&self) {
+        for (pool, most) in self.0 {
+            pool.bound(*most);
+        }
+    }
 }
 
 impl Pool {

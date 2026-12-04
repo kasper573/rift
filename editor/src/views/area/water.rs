@@ -411,7 +411,7 @@ pub fn read(
     tile: TileAt,
 ) -> bool {
     let key = tile.key();
-    let loaded = heights.is_loaded(key) && water.is_loaded(key);
+    let loaded = heights.is_read(key) && water.is_read(key);
     let (heights, water) = (heights.clone(), water.clone());
     reads.ready(key, loaded, move || load(&heights, &water, tile))
 }
@@ -420,7 +420,7 @@ pub fn read(
 /// been.
 fn load(heights: &Heightfield, water: &WaterSurface, tile: TileAt) -> bool {
     let mut whole = true;
-    for problem in [heights.load(tile.key()).err(), water.load(tile.key()).err()]
+    for problem in [heights.read(tile.key()).err(), water.read(tile.key()).err()]
         .into_iter()
         .flatten()
     {

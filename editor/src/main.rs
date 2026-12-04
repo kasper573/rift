@@ -19,6 +19,7 @@ use engine::core::timeline;
 use engine::core::vfx::render::VfxMaterialsPlugin;
 use engine::systems::actor::portrait::PortraitPlugin;
 use engine::systems::area::scenery::SceneryPlugin;
+use engine::systems::budgets::VideoBudgetPlugin;
 use engine::systems::launch;
 use strum::VariantNames;
 
@@ -105,6 +106,7 @@ fn main() {
     .add_plugins((SfxPlugin, StyledTextPlugin, BabblePlugin))
     .add_plugins((WorldScenePlugin, VfxMaterialsPlugin, SceneryPlugin))
     .add_plugins((StagePlugin, PortraitPlugin))
+    .add_plugins(VideoBudgetPlugin(editor::budget::editor))
     .add_plugins(EditorPlugin { launch })
     .run();
 }

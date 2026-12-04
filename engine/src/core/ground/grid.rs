@@ -1,8 +1,9 @@
 //! A grid of values over the ground: a pyramid of levels whose tiles its files hold where a
 //! designer said something, at whatever level they said it. A tile reads what it says itself and,
 //! finer winning, what the tiles said under it say there, worked out from them and kept apart from
-//! the game as derived data; what neither says is made from the level above. Tiles are kept in
-//! memory while read.
+//! the game as derived data; what neither says is made from the level above. Whoever reads it
+//! reads a window of a level's values, the same whatever the process holds in memory: what the
+//! files and edits say is kept while read, and what is made is made as it is read.
 
 use std::any::{Any, TypeId};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -12,7 +13,8 @@ use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 use bevy::log::warn;
 use rayon::prelude::*;
 
-use super::cache::Cache;
+use super::blocks::{BLOCK_MARGIN, BLOCK_PIXELS, BLOCK_SHIFT, Block, BlockKey, Blocks};
+use super::cache::{Cache, DRAWN, SAID};
 use super::tile::Tile;
 use super::values::{Level, MadePoint, Value};
 use super::{
@@ -21,8 +23,10 @@ use super::{
 };
 use crate::core::content::{ContentProblem, FileVersion, StoredPart};
 use crate::core::derived::{self, DerivedKey};
-use crate::core::math::Pos;
-use crate::core::units::{CellPos, Celsius, Degrees, GROUND_ORIGIN, GridDims, GridSize, Meters};
+use crate::core::math::{Pos, Rect};
+use crate::core::units::{
+    Bytes, CellPos, Celsius, Degrees, GROUND_ORIGIN, GridDims, GridSize, Meters,
+};
 
 /// A grid of values over the ground. Copies share what they read, and what they keep in memory,
 /// until one of them changes a value: it then keeps what it reads apart from the rest.
@@ -33,9 +37,14 @@ pub struct GroundGrid<T: Value> {
     edits: Arc<BTreeMap<TileKey, Arc<Tile<T>>>>,
     /// Every tile a finer tile of a file or an edit lies under.
     over_said: Arc<HashSet<TileKey>>,
+    /// Whole tiles as they finally read, for those who draw the ground a tile at a time.
     cache: Arc<Cache<T>>,
-    /// What each tile over said tiles says with them, apart from what is made of the rest.
+    /// What each tile says, with what the tiles said under it say there, apart from what is made
+    /// of the rest.
     said: Arc<Cache<T>>,
+    /// The values of each level as they finally read, a block at a time, for those who read the
+    /// ground a point at a time.
+    blocks: Arc<Blocks<T>>,
     /// The hash of the versions of the files under each tile over said tiles, none where an edit
     /// lies under it.
     versions: Arc<Mutex<HashMap<TileKey, Option<[u8; 32]>>>>,
@@ -55,6 +64,7 @@ impl<T: Value> Clone for GroundGrid<T> {
             over_said: self.over_said.clone(),
             cache: self.cache.clone(),
             said: self.said.clone(),
+            blocks: self.blocks.clone(),
             versions: self.versions.clone(),
             working: self.working.clone(),
             reading: self.reading.clone(),
@@ -82,129 +92,59 @@ impl<T: Value> Default for GroundGrid<T> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TileVersion(u64);
 
-/// Tiles of a ground kept in memory for as long as it lives, however much else the process reads.
-/// A tile of a ground that couldn't be read into memory, and why.
-#[derive(Debug)]
-pub struct UnreadTile {
-    pub key: TileKey,
-    pub problem: Box<ContentProblem>,
-}
-
-pub struct TileHold<T: Value> {
-    cache: Arc<Cache<T>>,
-    keys: Vec<TileKey>,
-}
-
-impl<T: Value> Drop for TileHold<T> {
-    fn drop(&mut self) {
-        for key in &self.keys {
-            self.cache.release(*key);
-        }
-    }
-}
-
-/// Reads a grid's values as [`GroundGrid::index`] does, keeping hold of the tile it read last, so
-/// reads that fall in one tile look it up once: the finest tile there where it is in memory, else
-/// the finest tile above it that is, else the top tile, read into memory.
+/// Reads a grid's values as [`GroundGrid::index`] does, keeping hold of the block it read last, so
+/// reads that fall near one another look it up once.
 pub struct GroundReader<'a, T: Value> {
     ground: &'a GroundGrid<T>,
-    held: Option<Held<T>>,
-    /// The finest tile in memory over each of the finest tiles it asked the highest of lately.
-    over: Vec<(TileKey, Option<ResidentTile<T>>)>,
-}
-
-/// How many finest tiles a reader remembers the tile in memory over.
-const READER_REMEMBERS: usize = 4;
-
-/// The finest values of the finest tile a reader read in last, from the first to the last, and
-/// what it read there in its place.
-struct Held<T: Value> {
-    first: (u32, u32),
-    last: (u32, u32),
-    resident: Option<ResidentTile<T>>,
-}
-
-/// A tile in memory, and where it lies.
-struct ResidentTile<T: Value> {
-    key: TileKey,
-    tile: Arc<Tile<T>>,
-}
-
-impl<T: Value> ResidentTile<T> {
-    /// Its value over the finest value `(column, row)`, which lies under it.
-    fn over(&self, column: u32, row: u32) -> T {
-        let key = self.key;
-        self.tile.at(
-            (column >> key.level) - (key.column << TILE_SHIFT),
-            (row >> key.level) - (key.row << TILE_SHIFT),
-        )
-    }
+    held: Option<(BlockKey, Arc<Block<T>>)>,
+    /// How many blocks the finest level is across and down.
+    blocks: (u32, u32),
 }
 
 impl<T: Value> GroundReader<'_, T> {
     pub fn index(&mut self, column: u32, row: u32) -> T {
-        let ground = self.ground;
-        let (column, row) = ground.clamp(column, row);
-        if let Some(held) = &self.held
-            && (held.first.0..=held.last.0).contains(&column)
-            && (held.first.1..=held.last.1).contains(&row)
-        {
-            return held
-                .resident
-                .as_ref()
-                .map_or(T::BLANK, |resident| resident.over(column, row));
+        let (column, row) = self.ground.clamp(column, row);
+        let (key, x, y) = BlockKey::holding::<T>(0, (column, row), self.blocks);
+        self.block(key).at(x, y)
+    }
+
+    fn block(&mut self, key: BlockKey) -> &Block<T> {
+        if self.held.as_ref().is_none_or(|(held, _)| *held != key) {
+            self.held = Some((key, self.ground.block_of(key)));
         }
-        let top = ground.top();
-        let (finest, ..) = ground.locate(0, column, row);
-        let resident = ground.finest_resident(finest).or_else(|| {
-            let (key, ..) = ground.locate(top, column >> top, row >> top);
-            Some(ResidentTile {
-                key,
-                tile: ground.resolve(key).ok()?,
-            })
-        });
-        let value = resident.as_ref().map_or(T::BLANK, |resident| {
-            let key = resident.key;
-            let (_, x, y) = ground.locate(key.level, column >> key.level, row >> key.level);
-            resident.tile.at(x, y)
-        });
-        let first = (finest.column << TILE_SHIFT, finest.row << TILE_SHIFT);
-        let last = (first.0 + TILE_PIXELS - 1, first.1 + TILE_PIXELS - 1);
-        self.held = Some(Held {
-            first,
-            last,
-            resident,
-        });
-        value
+        &self.held.as_ref().expect("the block just held").1
     }
 }
 
 impl<T: Level> GroundReader<'_, T> {
-    /// The highest any of the samples from `low` to `high` reach, both included, at least: a
-    /// tile in memory answers exactly, one not from the finest level above that is.
+    /// The highest any of the samples from `low` to `high` reach, both included.
     pub(super) fn highest_in(&mut self, low: (u32, u32), high: (u32, u32)) -> T {
-        let ground = self.ground;
-        let (low, high) = ground.within(low, high);
+        let (low, high) = self.ground.within(low, high);
+        let (across, down) = self.blocks;
+        let first = |low: u32, count: u32| (low >> BLOCK_SHIFT).min(count - 1);
+        let last = |low: u32, high: u32, count: u32| {
+            // A block holds the first sample of the next one too, so a span that ends on a
+            // seam ends in the block before it.
+            (high.saturating_sub(u32::from(high > low)) >> BLOCK_SHIFT).min(count - 1)
+        };
         let mut highest = None;
-        for row in (low.1 >> TILE_SHIFT)..=(high.1 >> TILE_SHIFT) {
-            for column in (low.0 >> TILE_SHIFT)..=(high.0 >> TILE_SHIFT) {
-                let key = TileKey {
+        for row in first(low.1, down)..=last(low.1, high.1, down) {
+            for column in first(low.0, across)..=last(low.0, high.0, across) {
+                let key = BlockKey {
                     level: 0,
                     column,
                     row,
                 };
-                let (held_low, held_high) = held_within(key, low, high);
-                let at = match self.over.iter().position(|(over, _)| *over == key) {
-                    Some(at) => at,
-                    None => {
-                        if self.over.len() == READER_REMEMBERS {
-                            self.over.remove(0);
-                        }
-                        self.over.push((key, ground.finest_resident(key)));
-                        self.over.len() - 1
-                    }
+                let from = key.first();
+                let within = |low: u32, high: u32, from: u32| {
+                    (
+                        low.max(from) - from,
+                        high.min(from + Block::<T>::SIDE - 1) - from,
+                    )
                 };
-                let value = highest_over(self.over[at].1.as_ref(), key, held_low, held_high);
+                let (left, right) = within(low.0, high.0, from.0);
+                let (upper, lower) = within(low.1, high.1, from.1);
+                let value = self.block(key).highest((left, upper), (right, lower));
                 highest = highest.max(Some(value));
             }
         }
@@ -240,6 +180,41 @@ impl<T: Level> GroundReader<'_, T> {
     }
 }
 
+/// What a ground keeps in memory of itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GroundHeld {
+    /// The tiles kept as files and edits say them, and as they are drawn.
+    pub tiles: usize,
+    /// The blocks of values kept as they finally read.
+    pub blocks: usize,
+    pub bytes: Bytes,
+}
+
+/// A window of a level's values, row by row, as [`GroundGrid::window`] reads it.
+pub struct GroundWindow<T> {
+    pub columns: u32,
+    pub values: Vec<T>,
+    /// Which of the values were made from the level above, where the reader asked.
+    made: Vec<bool>,
+}
+
+impl<T: Value> GroundWindow<T> {
+    pub fn at(&self, column: u32, row: u32) -> T {
+        self.values[(row * self.columns + column) as usize]
+    }
+
+    /// Whether the value at `(column, row)` was made from the level above, rather than said by a
+    /// file or an edit.
+    pub fn is_made(&self, column: u32, row: u32) -> bool {
+        self.made[(row * self.columns + column) as usize]
+    }
+
+    /// Whether any of the values was made from the level above.
+    pub fn any_made(&self) -> bool {
+        self.made.contains(&true)
+    }
+}
+
 /// A window of values read out of the tiles, row by row.
 struct Window<T> {
     columns: u32,
@@ -261,8 +236,9 @@ impl<T: Value> GroundGrid<T> {
             stored: Arc::new(BTreeMap::new()),
             edits: Arc::new(BTreeMap::new()),
             over_said: Arc::new(HashSet::new()),
-            cache: Cache::new(),
-            said: Cache::new(),
+            cache: Cache::new(&DRAWN),
+            said: Cache::new(&SAID),
+            blocks: Blocks::new(),
             versions: Arc::new(Mutex::new(HashMap::new())),
             working: Arc::default(),
             reading: Arc::default(),
@@ -329,6 +305,7 @@ impl<T: Value> GroundGrid<T> {
         let top = self.top();
         Arc::make_mut(&mut self.over_said).extend(over([key], top));
         self.forget_over(key);
+        self.blocks.clear();
     }
 
     /// Every tile a file or an edit says anything of, by level, coarsest last.
@@ -367,6 +344,9 @@ impl<T: Value> GroundGrid<T> {
         if let Some(kept_from) = self.kept_from(from, alike) {
             kept.cache = from.cache.fork(|key, made| kept_from.keeps_made(key, made));
             kept.said = from.said.fork(|key, _| !kept_from.tainted.contains(&key));
+            if kept_from.tainted.is_empty() {
+                kept.blocks = from.blocks.fork();
+            }
         }
         kept
     }
@@ -379,6 +359,9 @@ impl<T: Value> GroundGrid<T> {
             .take_in(&kept.from.cache, |key, made| kept.keeps_made(key, made));
         self.said
             .take_in(&kept.from.said, |key, _| !kept.tainted.contains(&key));
+        if kept.tainted.is_empty() {
+            self.blocks.take_in(&kept.from.blocks);
+        }
     }
 
     /// Which tiles of `from`, an earlier load of this ground, read the same in this one, given
@@ -460,12 +443,6 @@ impl<T: Value> GroundGrid<T> {
         TilesChecked { refused }
     }
 
-    /// Whether the tile at `key` is in memory, so its values are read exactly rather than from a
-    /// level above.
-    pub fn is_loaded(&self, key: TileKey) -> bool {
-        self.cache.contains(key)
-    }
-
     /// Which values the tile at `key` holds now: the same version only while they are the same
     /// values, in memory or let go of and read in again; none for a tile not read since it last
     /// changed.
@@ -475,12 +452,6 @@ impl<T: Value> GroundGrid<T> {
 
     pub fn version(&self, at: TileAt) -> TileVersion {
         self.version_of(at.key())
-    }
-
-    /// Reads the tile at `key` into memory, from its file or made from the level above, unless
-    /// it is there already; refuses a file that isn't the tile's picture.
-    pub fn load(&self, key: TileKey) -> Result<(), ContentProblem> {
-        self.resolve(key).map(|_| ())
     }
 
     /// The values of the tile at `key`, read into memory from its file or made from the level
@@ -498,61 +469,33 @@ impl<T: Value> GroundGrid<T> {
         self.resolve(key).map(|tile| read(&tile.values))
     }
 
-    /// Keeps the tiles at `keys` in memory for as long as the hold lives, reading those that
-    /// aren't: what a holder reading them exactly holds them by.
-    pub fn hold(&self, keys: impl IntoIterator<Item = TileKey>) -> Result<TileHold<T>, UnreadTile> {
-        let mut hold = TileHold {
-            cache: self.cache.clone(),
-            keys: Vec::new(),
-        };
-        for key in keys {
-            loop {
-                self.resolve(key).map_err(|problem| UnreadTile {
-                    key,
-                    problem: Box::new(problem),
-                })?;
-                if self.cache.hold(key) {
-                    break;
-                }
-            }
-            hold.keys.push(key);
-        }
-        Ok(hold)
-    }
-
-    /// This ground as it reads with nothing of it in memory yet, apart from this one.
-    pub fn unloaded(&self) -> GroundGrid<T> {
-        let mut unloaded = self.clone();
-        unloaded.cache = Cache::new();
-        unloaded
-    }
-
-    /// The `columns` × `rows` finest values from `first`, row by row, which may begin before the
-    /// grid does: each as [`GroundGrid::index`] gives it, the nearest past every edge.
-    pub fn block(&self, first: (i64, i64), columns: u32, rows: u32) -> Vec<T> {
-        let (last_column, last_row) = self.last();
-        let clamp = |at: i64, last: u32| at.clamp(0, i64::from(last)) as u32;
-        let mut reader = self.reader();
-        let mut values = Vec::with_capacity((columns * rows) as usize);
-        for row in 0..rows {
-            let row = clamp(first.1 + i64::from(row), last_row);
-            for column in 0..columns {
-                values.push(reader.index(clamp(first.0 + i64::from(column), last_column), row));
-            }
-        }
-        values
-    }
-
-    /// Whether the tile at `key` is in memory.
+    /// Whether the tile at `key` is in memory whole.
     pub fn is_resident(&self, key: TileKey) -> bool {
         self.cache.contains(key)
     }
 
     /// The `columns` × `rows` values of `level` from `first`, row by row, which may begin before
-    /// the level does: each the nearest within the level, its tiles read into memory where they
-    /// aren't, and what nothing says where a tile doesn't load.
+    /// the level does: each the nearest within the level, as its files and edits say it and made
+    /// from the level above where they say nothing, with which of them were made. What nothing
+    /// says where a file doesn't load.
+    pub fn window(&self, level: u8, first: (i64, i64), columns: u32, rows: u32) -> GroundWindow<T> {
+        match self.window_at(level, first, columns, rows, true) {
+            Ok(window) => window,
+            Err(problem) => {
+                warn!("ground of level {level} doesn't load: {problem}");
+                let count = (columns * rows) as usize;
+                GroundWindow {
+                    columns,
+                    values: vec![T::BLANK; count],
+                    made: vec![false; count],
+                }
+            }
+        }
+    }
+
+    /// The values [`GroundGrid::window`] reads, alone.
     pub fn block_at(&self, level: u8, first: (i64, i64), columns: u32, rows: u32) -> Vec<T> {
-        match self.window_at(level, first, columns, rows) {
+        match self.window_at(level, first, columns, rows, false) {
             Ok(window) => window.values,
             Err(problem) => {
                 warn!("ground of level {level} doesn't load: {problem}");
@@ -561,41 +504,73 @@ impl<T: Value> GroundGrid<T> {
         }
     }
 
-    /// Which of the `columns` × `rows` values of `level` from `first`, laid out as
-    /// [`GroundGrid::block_at`] lays them, are made from the level above rather than said by a file
-    /// or an edit.
-    pub fn made_at(&self, level: u8, first: (i64, i64), columns: u32, rows: u32) -> Vec<bool> {
-        let (last_x, last_y) = self.last_at(level);
-        let clamp = |at: i64, last: u32| at.clamp(0, i64::from(last)) as u32;
-        let mut tiles: HashMap<TileKey, Option<Arc<Tile<T>>>> = HashMap::new();
-        let mut made = Vec::with_capacity((columns * rows) as usize);
-        for row in 0..rows {
-            let y = clamp(first.1 + i64::from(row), last_y);
-            for column in 0..columns {
-                let x = clamp(first.0 + i64::from(column), last_x);
-                let (key, local_x, local_y) = self.locate(level, x, y);
-                let said = tiles.entry(key).or_insert_with(|| self.said_of(key));
-                made.push(
-                    said.as_ref()
-                        .is_none_or(|said| said.at(local_x, local_y) == T::UNSAID),
-                );
-            }
+    /// The `columns` × `rows` finest values from `first`, row by row, which may begin before the
+    /// grid does: each as [`GroundGrid::index`] gives it, the nearest past every edge.
+    pub fn block(&self, first: (i64, i64), columns: u32, rows: u32) -> Vec<T> {
+        if columns == 0 || rows == 0 {
+            return Vec::new();
         }
-        made
+        let (last_column, last_row) = self.last();
+        let clamp = |at: i64, last: u32| at.clamp(0, i64::from(last)) as u32;
+        let xs: Vec<u32> = (0..columns)
+            .map(|column| clamp(first.0 + i64::from(column), last_column))
+            .collect();
+        let ys: Vec<u32> = (0..rows)
+            .map(|row| clamp(first.1 + i64::from(row), last_row))
+            .collect();
+        let (from, to) = ((xs[0], ys[0]), (xs[xs.len() - 1], ys[ys.len() - 1]));
+        let read = self.block_at(
+            0,
+            (i64::from(from.0), i64::from(from.1)),
+            to.0 - from.0 + 1,
+            to.1 - from.1 + 1,
+        );
+        let across = (to.0 - from.0 + 1) as usize;
+        let mut values = Vec::with_capacity((columns * rows) as usize);
+        for &y in &ys {
+            let row = (y - from.1) as usize * across;
+            values.extend(xs.iter().map(|&x| read[row + (x - from.0) as usize]));
+        }
+        values
     }
 
-    /// What files and edits say of the tile at `key`, unsaid where its values are made: none where
-    /// they say nothing of it.
-    fn said_of(&self, key: TileKey) -> Option<Arc<Tile<T>>> {
-        if let Some(tile) = self.cache.get(key)
-            && !tile.made
-        {
-            return Some(tile);
+    /// Whether what the files and edits say of the tile at `key` is in memory, so reading it
+    /// reads no file.
+    pub fn is_read(&self, key: TileKey) -> bool {
+        if self.over_said.contains(&key) {
+            return self.said.contains(key);
         }
-        self.said_under(key).unwrap_or_else(|problem| {
-            warn!("ground tile {} doesn't load: {problem}", key.name());
-            None
-        })
+        self.edits.contains_key(&key) || !self.stored.contains_key(&key) || self.said.contains(key)
+    }
+
+    /// Reads what the files and edits say of the tile at `key` into memory, unless it is there
+    /// already; refuses a file that isn't the tile's picture.
+    pub fn read(&self, key: TileKey) -> Result<(), ContentProblem> {
+        self.said_under(key).map(drop)
+    }
+
+    /// Works out the finest values of the ground within `rect`, so whoever reads them a point at
+    /// a time next reads them at once.
+    pub fn warm(&self, rect: Rect<Meters>) {
+        for key in self.blocks_within(rect) {
+            self.block_of(key);
+        }
+    }
+
+    /// Whether the finest values of all the ground within `rect` are at hand, so reading any of
+    /// them a point at a time works nothing out.
+    pub fn is_warm(&self, rect: Rect<Meters>) -> bool {
+        self.blocks_within(rect)
+            .all(|key| self.blocks.contains(key))
+    }
+
+    /// What the ground keeps in memory now, besides what its edits say.
+    pub fn held(&self) -> GroundHeld {
+        GroundHeld {
+            tiles: self.said.len() + self.cache.len(),
+            blocks: self.blocks.len(),
+            bytes: Bytes(self.said.bytes().0 + self.cache.bytes().0 + self.blocks.bytes().0),
+        }
     }
 
     /// The highest value of the coarsest level: as high as anything the ground holds stands,
@@ -612,28 +587,18 @@ impl<T: Value> GroundGrid<T> {
         }
     }
 
-    /// The finest value at `(column, row)`, the nearest one past the edge: from its tile where
-    /// that is in memory, else from the finest level above that is, else from the top level, read
-    /// into memory.
+    /// The finest value at `(column, row)`, the nearest one past the edge.
     pub fn index(&self, column: u32, row: u32) -> T {
         let (column, row) = self.clamp(column, row);
-        let top = self.top();
-        for level in 0..=top {
-            let (key, x, y) = self.locate(level, column >> level, row >> level);
-            if let Some(value) = self.cache.with(key, |tile| tile.at(x, y)) {
-                return value;
-            }
-        }
-        self.value_at(top, column >> top, row >> top)
+        self.value_at(0, column, row)
     }
 
-    /// Reads the top tile into memory, where it stays: every read of a value no finer tile in
-    /// memory holds falls back to it, and reading it in works out what every tile under it says.
+    /// Reads the top tile into memory whole, for those who draw the ground a tile at a time.
     pub fn read_top(&self) -> Result<(), ContentProblem> {
         self.resolve(self.top_key()).map(drop)
     }
 
-    /// Whether the top tile is in memory already, so reading it costs nothing.
+    /// Whether the top tile is in memory whole already, so reading it costs nothing.
     pub fn top_read(&self) -> bool {
         self.cache.contains(self.top_key())
     }
@@ -646,47 +611,10 @@ impl<T: Value> GroundGrid<T> {
         }
     }
 
-    /// The value of `level` at its `(column, row)`, its tile read into memory where it isn't.
+    /// The value of `level` at its `(column, row)`, the nearest within the level.
     pub fn value_at(&self, level: u8, column: u32, row: u32) -> T {
-        let (key, x, y) = self.locate(level, column, row);
-        match self.resolve(key) {
-            Ok(tile) => tile.at(x, y),
-            Err(problem) => {
-                warn!("ground tile {} doesn't load: {problem}", key.name());
-                T::BLANK
-            }
-        }
-    }
-
-    /// The finest value at `at` as memory holds it: read from the finest level over it in memory,
-    /// reading no tile; none where no level over it is in memory.
-    pub fn in_memory_at(&self, at: Pos<Meters>) -> Option<T> {
-        let (last_column, last_row) = self.last();
-        let sample = |along: f64, last: u32| {
-            ((along * f64::from(SAMPLES_PER_METER)).floor().max(0.0) as u32).min(last)
-        };
-        let column = sample(at.x - GROUND_ORIGIN.x, last_column);
-        let row = sample(at.y - GROUND_ORIGIN.y, last_row);
-        (0..=self.top()).find_map(|level| {
-            let (key, x, y) = self.locate(level, column >> level, row >> level);
-            self.cache.with(key, |tile| tile.at(x, y))
-        })
-    }
-
-    /// The finest tile in memory at or over the finest tile at `finest`.
-    fn finest_resident(&self, finest: TileKey) -> Option<ResidentTile<T>> {
-        (0..=self.top()).find_map(|level| {
-            let shift = level;
-            let key = TileKey {
-                level,
-                column: finest.column >> shift,
-                row: finest.row >> shift,
-            };
-            Some(ResidentTile {
-                key,
-                tile: self.cache.get(key)?,
-            })
-        })
+        let (key, x, y) = BlockKey::holding::<T>(level, (column, row), self.blocks_at(level));
+        self.block_of(key).at(x, y)
     }
 
     /// A reader of values near one another, for many reads at once.
@@ -694,8 +622,62 @@ impl<T: Value> GroundGrid<T> {
         GroundReader {
             ground: self,
             held: None,
-            over: Vec::with_capacity(READER_REMEMBERS),
+            blocks: self.blocks_at(0),
         }
+    }
+
+    /// How many blocks `level` is across and down.
+    fn blocks_at(&self, level: u8) -> (u32, u32) {
+        let (across, down) = self.size.tiles_at(level);
+        let per_tile = TILE_PIXELS / BLOCK_PIXELS;
+        (across * per_tile, down * per_tile)
+    }
+
+    /// The finest blocks holding any ground of `rect`, row by row.
+    fn blocks_within(&self, rect: Rect<Meters>) -> impl Iterator<Item = BlockKey> + use<T> {
+        let (across, down) = self.blocks_at(0);
+        let side = f64::from(BLOCK_PIXELS) / f64::from(SAMPLES_PER_METER);
+        let along = |value: f64, origin: f64, count: u32| {
+            (((value - origin) / side).floor().max(0.0) as u64).min(u64::from(count - 1)) as u32
+        };
+        let (left, upper) = (
+            along(rect.min_x(), GROUND_ORIGIN.x, across),
+            along(rect.min_y(), GROUND_ORIGIN.y, down),
+        );
+        let (right, lower) = (
+            along(rect.max_x(), GROUND_ORIGIN.x, across),
+            along(rect.max_y(), GROUND_ORIGIN.y, down),
+        );
+        (upper..=lower).flat_map(move |row| {
+            (left..=right).map(move |column| BlockKey {
+                level: 0,
+                column,
+                row,
+            })
+        })
+    }
+
+    /// The block at `key` as its level finally reads there, worked out where it isn't at hand.
+    fn block_of(&self, key: BlockKey) -> Arc<Block<T>> {
+        if let Some(block) = self.blocks.get(key) {
+            return block;
+        }
+        let side = Block::<T>::SIDE + 2 * BLOCK_MARGIN;
+        let (column, row) = key.first();
+        let first = (
+            i64::from(column) - i64::from(BLOCK_MARGIN),
+            i64::from(row) - i64::from(BLOCK_MARGIN),
+        );
+        let padded = match self.window_at(key.level, first, side, side, false) {
+            Ok(window) => window.values,
+            Err(problem) => {
+                warn!("ground of level {} doesn't load: {problem}", key.level);
+                vec![T::BLANK; (side * side) as usize]
+            }
+        };
+        let block = Arc::new(Block::of(&padded));
+        self.blocks.insert(key, block.clone());
+        block
     }
 
     /// The tile at `key` in memory, reading it from its file or making it from the level above
@@ -718,13 +700,7 @@ impl<T: Value> GroundGrid<T> {
                     }
                     base => Arc::new(self.make(key, base.as_deref())?),
                 };
-                let tile = self.cache.insert_read(key, tile);
-                if key.level >= self.top() {
-                    // Every read falls back to the top tile, and reading it in works out what
-                    // every tile under it says: held, it is read in once.
-                    self.cache.hold(key);
-                }
-                Ok(tile)
+                Ok(self.cache.insert_read(key, tile))
             },
         )
     }
@@ -744,7 +720,18 @@ impl<T: Value> GroundGrid<T> {
     /// files and edits of the tile alone where nothing is said under it.
     fn said_under(&self, key: TileKey) -> Result<Option<Arc<Tile<T>>>, ContentProblem> {
         if !self.over_said.contains(&key) {
-            return self.base(key);
+            if let Some(edit) = self.edits.get(&key) {
+                return Ok(Some(edit.clone()));
+            }
+            let Some(part) = self.stored.get(&key) else {
+                return Ok(None);
+            };
+            if let Some(tile) = self.said.get(key) {
+                return Ok(Some(tile));
+            }
+            let tile = decoded(part)?;
+            self.said.insert(key, tile.clone());
+            return Ok(Some(tile));
         }
         if let Some(tile) = self.said.get(key) {
             return Ok(Some(tile));
@@ -897,6 +884,7 @@ impl<T: Value> GroundGrid<T> {
             (i64::from(under.0) - 1, i64::from(under.1) - 1),
             span,
             (to.1 >> 1) - under.1 + 4,
+            false,
         )?;
         let span = span as usize;
         let columns = to.0 - from.0 + 1;
@@ -941,16 +929,25 @@ impl<T: Value> GroundGrid<T> {
     }
 
     /// The `columns` × `rows` values of `level` from `first`, row by row, each the nearest within
-    /// the level: from the tiles in memory and those anything says anything of, read into memory
-    /// where they aren't, and made from the level above, without keeping them, where nothing
-    /// says anything.
+    /// the level: what its tiles say, read into memory where they aren't, and made from the level
+    /// above, without keeping it, where they say nothing. With which of them were made where
+    /// `masked` asks.
     fn window_at(
         &self,
         level: u8,
         first: (i64, i64),
         columns: u32,
         rows: u32,
-    ) -> Result<Window<T>, ContentProblem> {
+        masked: bool,
+    ) -> Result<GroundWindow<T>, ContentProblem> {
+        let count = columns as usize * rows as usize;
+        if count == 0 {
+            return Ok(GroundWindow {
+                columns,
+                values: Vec::new(),
+                made: Vec::new(),
+            });
+        }
         let (last_x, last_y) = self.last_at(level);
         let clamp = |at: i64, last: u32| at.clamp(0, i64::from(last)) as u32;
         let xs: Vec<u32> = (0..columns)
@@ -963,18 +960,18 @@ impl<T: Value> GroundGrid<T> {
         let (first_key, ..) = self.locate(level, from.0, from.1);
         let (last_key, ..) = self.locate(level, to.0, to.1);
         let across = (last_key.column - first_key.column + 1) as usize;
+        let top = level >= self.top();
         let mut tiles = Vec::with_capacity(across * (last_key.row - first_key.row + 1) as usize);
         let mut unsaid: Option<((u32, u32), (u32, u32))> = None;
         for row in first_key.row..=last_key.row {
             for column in first_key.column..=last_key.column {
-                let key = TileKey { level, column, row };
-                let tile = self.found(key)?;
-                if tile.is_none() {
+                let said = self.said_under(TileKey { level, column, row })?;
+                if !top && !said.as_ref().is_some_and(|said| said.is_said()) {
                     let last = Tile::<T>::SIDE - 1;
-                    let (left, top) = (column * TILE_PIXELS, row * TILE_PIXELS);
+                    let (left, upper) = (column * TILE_PIXELS, row * TILE_PIXELS);
                     let (tile_from, tile_to) = (
-                        (from.0.max(left), from.1.max(top)),
-                        (to.0.min(left + last), to.1.min(top + last)),
+                        (from.0.max(left), from.1.max(upper)),
+                        (to.0.min(left + last), to.1.min(upper + last)),
                     );
                     unsaid = Some(match unsaid {
                         Some((was_from, was_to)) => (
@@ -984,38 +981,38 @@ impl<T: Value> GroundGrid<T> {
                         None => (tile_from, tile_to),
                     });
                 }
-                tiles.push(tile);
+                tiles.push(said);
             }
         }
         let made = unsaid
             .map(|(from, to)| self.made_window(level, from, to).map(|made| (from, made)))
             .transpose()?;
-        let mut values = Vec::with_capacity((columns * rows) as usize);
+        let mut values = Vec::with_capacity(count);
+        let mut mask = Vec::with_capacity(if masked { count } else { 0 });
         for &y in &ys {
             for &x in &xs {
                 let (key, local_x, local_y) = self.locate(level, x, y);
                 let at = (key.row - first_key.row) as usize * across
                     + (key.column - first_key.column) as usize;
-                values.push(match (&tiles[at], &made) {
-                    (Some(tile), _) => tile.at(local_x, local_y),
+                let said = tiles[at]
+                    .as_ref()
+                    .map(|tile| tile.at(local_x, local_y))
+                    .filter(|said| *said != T::UNSAID);
+                values.push(match (said, &made) {
+                    (Some(said), _) => said,
                     (None, Some((from, made))) => made.at(x - from.0, y - from.1),
-                    (None, None) => unreachable!("a tile nothing says is made"),
+                    (None, None) => T::BLANK,
                 });
+                if masked {
+                    mask.push(said.is_none());
+                }
             }
         }
-        Ok(Window { columns, values })
-    }
-
-    /// The tile at `key` where it is in memory or anything says anything of it, read into memory
-    /// then; none where it is only made from the level above.
-    fn found(&self, key: TileKey) -> Result<Option<Arc<Tile<T>>>, ContentProblem> {
-        if let Some(tile) = self.cache.get(key) {
-            return Ok(Some(tile));
-        }
-        if key.level >= self.top() || self.says(key) || self.over_said.contains(&key) {
-            return self.resolve(key).map(Some);
-        }
-        Ok(None)
+        Ok(GroundWindow {
+            columns,
+            values,
+            made: mask,
+        })
     }
 
     /// The tile of `level` holding its value `(column, row)`, and where in the tile it lies:
@@ -1117,6 +1114,7 @@ impl<T: Value> GroundGrid<T> {
             let shift = highest - level;
             self.forget_made_below(highest, column >> shift, row >> shift);
         }
+        self.forget_blocks(level, (column, row), (column, row), highest);
     }
 
     /// Sets every value of `level` that `value` gives one for at its `(column, row)`, as
@@ -1258,6 +1256,12 @@ impl<T: Value> GroundGrid<T> {
         }
         self.cache
             .remove_where(|key, made| made && key.level < level);
+        match within {
+            Some((first, last)) => {
+                self.forget_blocks(level, first, last, self.carried(level, first, last));
+            }
+            None => self.blocks.clear(),
+        }
         written_keys
     }
 
@@ -1381,6 +1385,7 @@ impl<T: Value> GroundGrid<T> {
     fn forget_from(&self, level: u8) {
         self.said.remove_where(|key, _| key.level >= level);
         self.cache.remove_where(|key, _| key.level >= level);
+        self.blocks.clear();
         self.versions
             .lock()
             .expect("the versions lock")
@@ -1493,6 +1498,86 @@ impl<T: Value> GroundGrid<T> {
         }
     }
 
+    /// The highest level that says any of the values of `level` from `low` to `high` too: a level
+    /// says a sample of the level below that lies on one of its own, and a pixel wherever most of
+    /// the four under it agree.
+    fn carried(&self, level: u8, low: (u32, u32), high: (u32, u32)) -> u8 {
+        let top = self.top();
+        if !T::SAMPLED {
+            return top;
+        }
+        let (mut low, mut high, mut carried) = (low, high, level);
+        while carried < top {
+            let above = (
+                (low.0.div_ceil(2), low.1.div_ceil(2)),
+                (high.0 / 2, high.1 / 2),
+            );
+            if above.0.0 > above.1.0 || above.0.1 > above.1.1 {
+                break;
+            }
+            (low, high) = above;
+            carried += 1;
+        }
+        carried
+    }
+
+    /// Lets go of every block holding, or made from, the values of `level` from `low` to `high`
+    /// that changed, where the levels up to `carried` say them too.
+    fn forget_blocks(&self, level: u8, low: (u32, u32), high: (u32, u32), carried: u8) {
+        if self.blocks.is_empty() {
+            return;
+        }
+        let shift = carried.max(level) - level;
+        let mut reach = (
+            (i64::from(low.0 >> shift), i64::from(low.1 >> shift)),
+            (i64::from(high.0 >> shift), i64::from(high.1 >> shift)),
+        );
+        let mut reaches = Vec::with_capacity(usize::from(carried) + 1);
+        let mut count = 0u64;
+        for at in (0..=carried.max(level)).rev() {
+            let (across, down) = self.blocks_at(at);
+            // A block reads its own values and those within its margin of them.
+            let blocks = |low: i64, high: i64, count: u32| {
+                let margin = i64::from(BLOCK_MARGIN);
+                let last = i64::from(count) - 1;
+                let first = ((low - margin - 1) >> BLOCK_SHIFT).clamp(0, last) as u32;
+                let last = ((high + margin) >> BLOCK_SHIFT).clamp(0, last) as u32;
+                (first, last)
+            };
+            let columns = blocks(reach.0.0, reach.1.0, across);
+            let rows = blocks(reach.0.1, reach.1.1, down);
+            count += u64::from(columns.1 - columns.0 + 1) * u64::from(rows.1 - rows.0 + 1);
+            reaches.push((at, columns, rows));
+            // A value is made from the values of the level above from one before the two it
+            // lies between to one after them.
+            reach = (
+                (reach.0.0 * 2 - 4, reach.0.1 * 2 - 4),
+                (reach.1.0 * 2 + 3, reach.1.1 * 2 + 3),
+            );
+        }
+        if count > self.blocks.len() as u64 {
+            self.blocks.remove_where(|key| {
+                reaches.iter().any(|&(at, columns, rows)| {
+                    key.level == at
+                        && (columns.0..=columns.1).contains(&key.column)
+                        && (rows.0..=rows.1).contains(&key.row)
+                })
+            });
+            return;
+        }
+        for &(at, columns, rows) in &reaches {
+            for row in rows.0..=rows.1 {
+                for column in columns.0..=columns.1 {
+                    self.blocks.remove(BlockKey {
+                        level: at,
+                        column,
+                        row,
+                    });
+                }
+            }
+        }
+    }
+
     /// Whether `other` holds the tile at `key` from the same source: the same edit, or the same
     /// version of the same file with no edit over it.
     fn same_source(&self, other: &GroundGrid<T>, key: TileKey) -> bool {
@@ -1518,6 +1603,9 @@ impl<T: Value> GroundGrid<T> {
         }
         if Arc::strong_count(&self.said) > 1 {
             self.said = self.said.fork(|_, _| true);
+        }
+        if Arc::strong_count(&self.blocks) > 1 {
+            self.blocks = self.blocks.fork();
         }
         if Arc::strong_count(&self.versions) > 1 {
             let versions = self.versions.lock().expect("the versions lock").clone();
@@ -1607,24 +1695,6 @@ impl<T: Value> PartialEq for GroundGrid<T> {
 }
 
 impl<T: Level> GroundGrid<T> {
-    /// The lowest and highest the tile at `key` holds, or the finest tile above it in memory,
-    /// as heights: none where no tile over it is in memory.
-    pub fn span_of(&self, key: TileKey) -> Option<(Meters, Meters)> {
-        let mut at = key;
-        loop {
-            if let Some(span) = self.cache.with(at, |tile| {
-                let (low, high) = tile.extremes();
-                (millimeters(low), millimeters(high))
-            }) {
-                return Some(span);
-            }
-            if at.level >= self.top() {
-                return None;
-            }
-            at = at.parent();
-        }
-    }
-
     /// A grid of `size` whose finest sample `(column, row)` is `height(column, row)`.
     pub fn from_fn(
         size: GroundSize,
@@ -1696,8 +1766,7 @@ impl<T: Level> GroundGrid<T> {
         )
     }
 
-    /// Sample `(column, row)`, the nearest past the edge; from a level above where its tile isn't
-    /// in memory.
+    /// Sample `(column, row)`, the nearest past the edge.
     pub fn sample(&self, column: u32, row: u32) -> Meters {
         millimeters(self.index(column, row))
     }
@@ -1791,26 +1860,46 @@ impl<T: Level> GroundGrid<T> {
         ((low.0.min(high.0), low.1.min(high.1)), high)
     }
 
-    /// The highest the finest level in memory at or above `level` holds over the whole tile of
-    /// `level` at `(column, row)`.
-    pub(super) fn tile_highest(&self, level: u8, column: u32, row: u32) -> T {
-        for above in level..=self.top() {
-            let shift = above - level;
-            let first = (
-                (column << TILE_SHIFT) >> shift,
-                (row << TILE_SHIFT) >> shift,
-            );
-            let reach = TILE_PIXELS >> shift;
-            let (key, x, y) = self.locate(above, first.0, first.1);
-            let last = |at: u32| (at + reach).min(Tile::<T>::SIDE - 1);
-            if let Some(found) = self
-                .cache
-                .with(key, |tile| tile.highest((x, y), (last(x), last(y))))
-            {
-                return found;
-            }
+    /// At least as high, in metres, as the ground stands anywhere over the block of `level` at
+    /// `(column, row)`, the nearest block past the edge: the highest the level holds there and
+    /// around it, and as much again as finer levels may make of it. Without bound where a finer
+    /// level says anything under the block's tile, which the level alone doesn't tell, and past
+    /// the coarsest level.
+    pub(super) fn highest_over(&self, level: u32, (column, row): (i64, i64)) -> f64 {
+        let Some(level) = u8::try_from(level)
+            .ok()
+            .filter(|level| *level <= self.top())
+        else {
+            return f64::INFINITY;
+        };
+        let (across, down) = self.blocks_at(level);
+        let block = |at: i64, count: u32| at.clamp(0, i64::from(count) - 1) as u32;
+        let key = BlockKey {
+            level,
+            column: block(column, across),
+            row: block(row, down),
+        };
+        let tile_shift = TILE_SHIFT - BLOCK_SHIFT;
+        if level > 0
+            && self.over_said.contains(&TileKey {
+                level,
+                column: key.column >> tile_shift,
+                row: key.row >> tile_shift,
+            })
+        {
+            return f64::INFINITY;
         }
-        T::BLANK
+        let (lowest, highest) = self.block_of(key).extremes_around();
+        let (lowest, highest) = (
+            f64::from(lowest.millimeters()),
+            f64::from(highest.millimeters()),
+        );
+        let finer = if level == 0 {
+            0.0
+        } else {
+            (highest - lowest) * (MADE_OVERSHOOT + f64::from(self.relief.detail) / 500.0)
+        };
+        (highest + finer) / 1000.0
     }
 
     fn sample_space(&self, at: Pos<Meters>) -> (f64, f64) {
@@ -1854,13 +1943,20 @@ impl GroundGrid<super::WaterLevel> {
         origin: CellPos,
         size: GridSize,
     ) -> Vec<Meters> {
-        let (mut water, mut heights) = (self.reader(), ground.reader());
-        let sample = |at: i32| (at.max(0) as u32) * SAMPLES_PER_METER + SAMPLES_PER_METER / 2;
+        let sample = |at: i32| {
+            i64::from(at.max(0)) * i64::from(SAMPLES_PER_METER) + i64::from(SAMPLES_PER_METER / 2)
+        };
+        let first = (sample(origin.x), sample(origin.y));
+        let span = |cells: u32| cells.saturating_sub(1) * SAMPLES_PER_METER + 1;
+        let (columns, rows) = (span(size.width), span(size.height));
+        let water = self.block(first, columns, rows);
+        let heights = ground.block(first, columns, rows);
         size.cells()
             .map(|cell| {
-                let (column, row) = (sample(origin.x + cell.x), sample(origin.y + cell.y));
-                let depth = i64::from(water.index(column, row).millimeters())
-                    - i64::from(heights.index(column, row).millimeters());
+                let at = (cell.y as u32 * SAMPLES_PER_METER * columns
+                    + cell.x as u32 * SAMPLES_PER_METER) as usize;
+                let depth =
+                    i64::from(water[at].millimeters()) - i64::from(heights[at].millimeters());
                 Meters(depth.max(0) as f64 / 1000.0)
             })
             .collect()
@@ -2134,55 +2230,10 @@ impl Turns {
         worked
     }
 }
-/// The samples of the finest tile at `key` from `low` to `high`, as the tile counts them: its
-/// own from the first, and the first of the next, which it holds too.
-fn held_within(key: TileKey, low: (u32, u32), high: (u32, u32)) -> ((u32, u32), (u32, u32)) {
-    let first = (key.column << TILE_SHIFT, key.row << TILE_SHIFT);
-    (
-        (low.0.max(first.0) - first.0, low.1.max(first.1) - first.1),
-        (
-            high.0.min(first.0 + TILE_PIXELS) - first.0,
-            high.1.min(first.1 + TILE_PIXELS) - first.1,
-        ),
-    )
-}
-
-/// The highest `resident`, the finest tile in memory over the finest tile at `key`, holds over
-/// that tile's samples from `low` to `high`: exactly where it is that tile, else from the level
-/// it is of.
-fn highest_over<T: Value>(
-    resident: Option<&ResidentTile<T>>,
-    key: TileKey,
-    low: (u32, u32),
-    high: (u32, u32),
-) -> T {
-    let Some(resident) = resident else {
-        return T::BLANK;
-    };
-    let level = resident.key.level;
-    if level == 0 {
-        return resident.tile.highest(low, high);
-    }
-    let global = |at: (u32, u32)| {
-        (
-            ((key.column << TILE_SHIFT) + at.0) >> level,
-            ((key.row << TILE_SHIFT) + at.1) >> level,
-        )
-    };
-    let (from, to) = (global(low), global(high));
-    let (x, y) = (
-        from.0 - (resident.key.column << TILE_SHIFT),
-        from.1 - (resident.key.row << TILE_SHIFT),
-    );
-    let reach = (to.0 - from.0 + 1, to.1 - from.1 + 1);
-    resident.tile.highest(
-        (x, y),
-        (
-            (x + reach.0).min(Tile::<T>::SIDE - 1),
-            (y + reach.1).min(Tile::<T>::SIDE - 1),
-        ),
-    )
-}
+/// How far over the highest of the values it lies between a level made from them may rise, in
+/// shares of how far those values differ, every finer level together: the four-point rule
+/// overshoots by up to an eighth of it at each level, each level half as much as the one above.
+const MADE_OVERSHOOT: f64 = 0.3;
 
 /// The tiles of an earlier load of a ground that read the same in a later one: none whose files
 /// changed or that lie over them, nor any made from one of those.

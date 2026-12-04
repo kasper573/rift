@@ -10,9 +10,7 @@ use super::{Area, Obstacle};
 use crate::core::audio::playback::SfxId;
 use crate::core::content::Content;
 use crate::core::geometry::corners;
-use crate::core::ground::{
-    GroundHeight, GroundSize, TILE_SIDE, TileAt, TileHold, UnreadTile, WaterLevel,
-};
+use crate::core::ground::{GroundSize, TILE_SIDE, TileAt};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::par;
 use crate::core::units::{CellPos, GridSize, GroundCell, MeterSize, Meters};
@@ -119,37 +117,6 @@ struct Held {
 struct HeldTile {
     layers: Arc<[TileLayer]>,
     holds: usize,
-    /// The tile's ground, kept in memory while the tile is held, so whatever stands on it reads
-    /// its ground exactly.
-    _ground: Option<GroundPins>,
-}
-
-/// One tile of an area's ground kept in memory: its heights, paint, water and water map.
-struct GroundPins {
-    _heights: TileHold<GroundHeight>,
-    _paint: TileHold<u8>,
-    _water: TileHold<WaterLevel>,
-    _water_map: TileHold<u8>,
-}
-
-impl GroundPins {
-    fn of(area: &Area, at: TileAt) -> Option<GroundPins> {
-        let pinned = (|| {
-            Ok::<_, UnreadTile>(GroundPins {
-                _heights: area.heights.hold([at.key()])?,
-                _paint: area.paint.hold([at.key()])?,
-                _water: area.water.hold([at.key()])?,
-                _water_map: area.water_map.hold([at.key()])?,
-            })
-        })();
-        match pinned {
-            Ok(pins) => Some(pins),
-            Err(UnreadTile { key, problem }) => {
-                bevy::log::warn!("ground tile {} doesn't load: {problem}", key.name());
-                None
-            }
-        }
-    }
 }
 
 /// The meshes every area has: the ground and the air, each for everyone and for the wild.
@@ -167,8 +134,8 @@ pub(super) fn holds(area: &Area, tiles: impl IntoIterator<Item = TileAt>) -> boo
 }
 
 /// Holds `tiles` of `area` for as long as the hold lives, letting go of those `previous` held
-/// that it no longer wants: loads the ground of tiles not held yet, triangulates each on a core of
-/// its own and joins the meshes anew once.
+/// that it no longer wants: triangulates each tile not held yet on a core of its own and joins the
+/// meshes anew once.
 pub(super) fn hold(
     area: &Area,
     previous: Option<GroundHold>,
@@ -183,10 +150,10 @@ pub(super) fn hold(
             .copied()
             .collect()
     };
-    let laid: BTreeMap<TileAt, (Arc<[TileLayer]>, Option<GroundPins>)> = par::beside(|| {
+    let laid: BTreeMap<TileAt, Arc<[TileLayer]>> = par::beside(|| {
         missing
             .into_par_iter()
-            .map(|at| (at, (triangulate(area, at), GroundPins::of(area, at))))
+            .map(|at| (at, triangulate(area, at)))
             .collect()
     });
     let mut laid = laid;
@@ -197,17 +164,8 @@ pub(super) fn hold(
             match held.tiles.get_mut(at) {
                 Some(tile) => tile.holds += 1,
                 None => {
-                    let (layers, ground) = laid
-                        .remove(at)
-                        .unwrap_or_else(|| (triangulate(area, *at), GroundPins::of(area, *at)));
-                    held.tiles.insert(
-                        *at,
-                        HeldTile {
-                            layers,
-                            holds: 1,
-                            _ground: ground,
-                        },
-                    );
+                    let layers = laid.remove(at).unwrap_or_else(|| triangulate(area, *at));
+                    held.tiles.insert(*at, HeldTile { layers, holds: 1 });
                     changed = true;
                 }
             }
@@ -1008,12 +966,6 @@ fn shallow(area: &Area, at: TileAt, draught: usize) -> Arc<[Rect<Meters>]> {
     {
         return patches.clone();
     }
-    if let Err(problem) = area.heights.load(at.key()) {
-        bevy::log::warn!("ground tile {} doesn't load: {problem}", at.key().name());
-    }
-    if let Err(problem) = area.water.load(at.key()) {
-        bevy::log::warn!("water tile {} doesn't load: {problem}", at.key().name());
-    }
     let grid = area.size.grid();
     let side = TILE_SIDE.0 as u32;
     let origin = CellPos::new((at.column * side) as i32, (at.row * side) as i32);
@@ -1117,17 +1069,6 @@ fn blocked(area: &Area, at: TileAt) -> Arc<[Rect<Meters>]> {
         .get(&at)
     {
         return patches.clone();
-    }
-    for near in blocked_reads(area.heights.size(), at) {
-        if let Err(problem) = area.heights.load(near.key()) {
-            bevy::log::warn!("ground tile {} doesn't load: {problem}", near.key().name());
-        }
-        if let Err(problem) = area.water.load(near.key()) {
-            bevy::log::warn!("water tile {} doesn't load: {problem}", near.key().name());
-        }
-    }
-    if let Err(problem) = area.paint.load(at.key()) {
-        bevy::log::warn!("paint tile {} doesn't load: {problem}", at.key().name());
     }
     let grid = area.size.grid();
     let side = TILE_SIDE.0 as u32;

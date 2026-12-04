@@ -6,7 +6,6 @@ use std::io::Cursor;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use super::peaks::Peaks;
 use super::values::{Channels, Value};
 use super::{PaintNames, TILE_PIXELS};
 use crate::core::content::ContentProblem;
@@ -22,8 +21,6 @@ pub(super) struct Tile<T> {
     /// How many of `values` say nothing, kept as they change so whether the tile says all of
     /// itself is known at once.
     unsaid: usize,
-    pub(super) peaks: OnceLock<Peaks<T>>,
-    extremes: OnceLock<(T, T)>,
     /// Which indices a tile of paint holds, once sought.
     pub(super) names: OnceLock<PaintNames>,
     pub(super) encoded: Option<Arc<[u8]>>,
@@ -51,8 +48,6 @@ impl<T: Value> Tile<T> {
             unsaid: values.iter().filter(|value| **value == T::UNSAID).count(),
             values: uniform.map_or_else(|| Arc::from(values), shared_all),
             uniform: uniform.is_some(),
-            peaks: OnceLock::new(),
-            extremes: OnceLock::new(),
             encoded: None,
             revision: next_revision(),
             made: false,
@@ -81,12 +76,8 @@ impl<T: Value> Tile<T> {
         }
         Arc::get_mut(&mut self.values).expect("values of the tile's own")[at] = value;
         self.encoded = None;
-        self.extremes = OnceLock::new();
         self.revision = next_revision();
         self.names = OnceLock::new();
-        if let Some(peaks) = self.peaks.get_mut() {
-            peaks.raise(column, row, value);
-        }
     }
 
     /// Whether every value says what lies there, none left for the level above to make.
@@ -116,24 +107,6 @@ impl<T: Value> Tile<T> {
             return 0;
         }
         (self.values.len() * size_of::<T>()) as u64
-    }
-
-    /// At least the highest of the tile's values from `low` to `high`, both included.
-    pub(super) fn highest(&self, low: (u32, u32), high: (u32, u32)) -> T {
-        self.peaks
-            .get_or_init(|| Peaks::of(Self::SIDE, Self::SIDE, &self.values))
-            .highest(&self.values, low, high)
-    }
-
-    /// The lowest and the highest of the tile's values.
-    pub(super) fn extremes(&self) -> (T, T) {
-        *self.extremes.get_or_init(|| {
-            self.values
-                .iter()
-                .fold((self.values[0], self.values[0]), |(low, high), &value| {
-                    (low.min(value), high.max(value))
-                })
-        })
     }
 
     pub(super) fn names(&self) -> PaintNames {

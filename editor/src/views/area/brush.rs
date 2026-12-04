@@ -304,10 +304,10 @@ impl Stroke {
         );
         let mut read = true;
         for tile in self.heights.size().keys_within(level, under) {
-            let loaded = self.heights.is_loaded(tile)
-                && self.paint.is_loaded(tile)
-                && self.water.is_loaded(tile)
-                && self.water_map.is_loaded(tile);
+            let loaded = self.heights.is_read(tile)
+                && self.paint.is_read(tile)
+                && self.water.is_read(tile)
+                && self.water_map.is_read(tile);
             let (heights, paint, water, water_map) = (
                 (*self.heights).clone(),
                 (*self.paint).clone(),
@@ -316,10 +316,10 @@ impl Stroke {
             );
             read &= self.reads.ready(tile, loaded, move || {
                 let read = [
-                    heights.load(tile),
-                    paint.load(tile),
-                    water.load(tile),
-                    water_map.load(tile),
+                    heights.read(tile),
+                    paint.read(tile),
+                    water.read(tile),
+                    water_map.read(tile),
                 ];
                 let mut whole = true;
                 for problem in read.into_iter().filter_map(Result::err) {

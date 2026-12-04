@@ -9,8 +9,8 @@ use engine::core::content::{
 };
 use engine::core::ground::{
     self as ground, Air, GroundHeight, GroundSize, Heightfield, LaidGround, MadeTerrainRule,
-    MadeTerrains, PaintMap, PaintNames, RainMap, Relief, TileAt, TileKey, WarmthMap, WaterMap,
-    WaterSurface,
+    MadeTerrains, PaintMap, PaintNames, RainMap, Relief, TileAt, TileKey, WarmthMap, WaterLevel,
+    WaterMap, WaterSurface,
 };
 use engine::core::math::{Pos, Rect, Size, Within};
 use engine::core::units::{Celsius, Degrees, GROUND_ORIGIN, MeterSize, Meters};
@@ -504,7 +504,7 @@ fn ground_reads_in_blocks_and_its_coarser_levels_follow_its_edits_each_tile_vers
     let paint = PaintMap::from_fn(size, pixel);
     let (west, east) = (TileAt { column: 0, row: 0 }, TileAt { column: 1, row: 0 });
     for tile in [west, east] {
-        paint.load(tile.key()).expect("a tile of the paint");
+        paint.tile_values(tile.key()).expect("a tile of the paint");
     }
     let read = [paint.version(west), paint.version(east)];
     let mut edited = paint.clone();
@@ -588,10 +588,13 @@ fn ground_made_from_the_levels_above_reads_alike_however_it_is_reached() {
         highest: Meters(100.0),
         detail: 600,
     };
-    let mut ground = Heightfield::new(size, relief);
-    for (column, row, meters) in [(3, 3, 40.0), (4, 3, -20.0), (3, 4, 15.0), (5, 5, 70.0)] {
-        ground.put_on(5, column, row, GroundHeight::of(Meters(meters)));
-    }
+    let ground = || {
+        let mut ground = Heightfield::new(size, relief);
+        for (column, row, meters) in [(3, 3, 40.0), (4, 3, -20.0), (3, 4, 15.0), (5, 5, 70.0)] {
+            ground.put_on(5, column, row, GroundHeight::of(Meters(meters)));
+        }
+        ground
+    };
     let seams = [250, 255, 256, 257, 511, 512, 700];
     let read = |ground: &Heightfield| -> Vec<GroundHeight> {
         seams
@@ -600,8 +603,8 @@ fn ground_made_from_the_levels_above_reads_alike_however_it_is_reached() {
             .map(|(column, row)| ground.value_at(0, column, row))
             .collect()
     };
-    let straight = ground.unloaded();
-    let from_above = ground.unloaded();
+    let straight = ground();
+    let from_above = ground();
     for level in (1..=4).rev() {
         for &at in &seams {
             from_above.value_at(level, at >> level, at >> level);
@@ -612,7 +615,7 @@ fn ground_made_from_the_levels_above_reads_alike_however_it_is_reached() {
         read(&from_above),
         "read at once, or after the levels above it were read"
     );
-    let block = ground.unloaded().block_at(0, (250, 250), 12, 12);
+    let block = ground().block_at(0, (250, 250), 12, 12);
     let one_by_one: Vec<GroundHeight> = (250..262)
         .flat_map(|row| (250..262).map(move |column| (column, row)))
         .map(|(column, row)| straight.value_at(0, column, row))
@@ -666,6 +669,75 @@ fn ground_made_on_a_steep_slope_is_carved_into_gullies_down_it_and_flat_ground_s
     assert!(
         across > 1.0 && across > 1.5 * down,
         "gullies run down the slope: {across:.2} m across it, {down:.2} m down it"
+    );
+}
+
+#[test]
+fn a_river_laid_on_a_coarse_level_wanders_through_the_levels_made_under_it_and_keeps_its_water() {
+    let size = GroundSize {
+        width: 32768,
+        height: 32768,
+    };
+    let relief = Relief {
+        lowest: Meters(-100.0),
+        highest: Meters(2000.0),
+        detail: 500,
+    };
+    let level = 6;
+    let spacing = TileKey::spacing(level).0;
+    // A valley running east, a river three metres deep along the one row of the level in its bed.
+    let bed_row = 100;
+    let bed = f64::from(bed_row) * spacing;
+    let mut ground = Heightfield::new(size, relief);
+    ground.put_level(level, |_, row| {
+        let off = (f64::from(row) * spacing - bed).abs();
+        Some(GroundHeight::of(Meters(100.0 + 0.2 * off)))
+    });
+    let mut water = WaterSurface::dry(size, relief);
+    water.put_level(level, |_, row| {
+        (row == bed_row).then(|| WaterLevel::of(Meters(103.0)))
+    });
+
+    let sample = TileKey::spacing(0).0;
+    let (columns, rows) = (6000, 256);
+    let first = (4000, (bed / sample) as i64 - i64::from(rows / 2));
+    let heights = ground.block_at(0, first, columns, rows);
+    let levels = water.block_at(0, first, columns, rows);
+    let courses: Vec<(f64, f64)> = (0..columns as usize)
+        .map(|column| {
+            let wet: Vec<f64> = (0..rows as usize)
+                .filter(|row| {
+                    let at = row * columns as usize + column;
+                    ground::Level::height(levels[at])
+                        .is_some_and(|level| level > heights[at].meters())
+                })
+                .map(|row| (first.1 as f64 + row as f64) * sample - bed)
+                .collect();
+            assert!(!wet.is_empty(), "the river runs dry {column} samples along");
+            let middle = wet.iter().sum::<f64>() / wet.len() as f64;
+            (middle, wet.len() as f64 * sample)
+        })
+        .collect();
+    let middles = courses.iter().map(|(middle, _)| *middle);
+    let (south, north) = (
+        middles.clone().fold(f64::MIN, f64::max),
+        middles.fold(f64::MAX, f64::min),
+    );
+    let narrowest = courses
+        .iter()
+        .map(|(_, width)| *width)
+        .fold(f64::MAX, f64::min);
+    assert!(
+        south - north > 15.0,
+        "the river wanders: its middle lies from {north:.1} to {south:.1} m off the row laying it"
+    );
+    assert!(
+        north > -spacing && south < spacing,
+        "and stays by the row laying it: from {north:.1} to {south:.1} m off it"
+    );
+    assert!(
+        narrowest > 10.0,
+        "its banks wander together: it never runs narrower than {narrowest:.1} m"
     );
 }
 
@@ -848,7 +920,7 @@ fn an_areas_heights_paint_waters_and_rain_write_back_as_they_were_read() {
         "an edit writes the level above it as it would read from the whole ground"
     );
     assert!(
-        !edited.is_loaded(west.key()),
+        !edited.is_read(west.key()),
         "an edit reads nothing of the tiles it leaves as they are"
     );
     let content = ridge_game().load();
@@ -891,7 +963,7 @@ fn an_area_loaded_again_takes_in_the_ground_the_earlier_load_worked_out_where_it
         column,
         row: 0,
     };
-    let (west, edited, made) = (tile(0), tile(1), tile(14));
+    let (west, edited) = (tile(0), tile(1));
     let heights = |edited_height: f64| {
         let mut heights = Heightfield::new(size, HEIGHTS);
         heights.set_samples(
@@ -917,7 +989,14 @@ fn an_area_loaded_again_takes_in_the_ground_the_earlier_load_worked_out_where_it
             .map(|(column, row)| area.heights.value_at(0, column, row))
     };
     let was = read(earlier);
-    let held = |area: &area::Area| [west, edited, made].map(|key| area.heights.is_loaded(key));
+    let held = |area: &area::Area| {
+        let made = Rect::from_points([Heightfield::sample_pos(7200, 200)]);
+        [
+            area.heights.is_read(west),
+            area.heights.is_read(edited),
+            area.heights.is_warm(made),
+        ]
+    };
     assert_eq!(held(earlier), [true; 3]);
 
     let renamed_content = field(3.0, "Meadow").load_to_play();
@@ -926,7 +1005,7 @@ fn an_area_loaded_again_takes_in_the_ground_the_earlier_load_worked_out_where_it
     assert_eq!(
         held(renamed),
         [true; 3],
-        "an edit that leaves the ground as it was keeps every tile read or made of it"
+        "an edit that leaves the ground as it was keeps what was read and made of it"
     );
     assert_eq!(read(renamed), was);
 
@@ -936,7 +1015,7 @@ fn an_area_loaded_again_takes_in_the_ground_the_earlier_load_worked_out_where_it
     assert_eq!(
         held(raised),
         [true, false, false],
-        "a tile whose file changed, and one made from the levels over it, are read anew"
+        "a tile whose file changed, and ground made from the levels over it, are read anew"
     );
     assert_eq!(
         read(raised),

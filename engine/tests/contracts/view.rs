@@ -14,9 +14,7 @@ use bevy::window::PrimaryWindow;
 use bevy::world_serialization::WorldSerializationPlugin;
 use engine::core::audio::playback::{Listener, PlaySfx, SfxDef, SfxId, SfxPlace};
 use engine::core::content::gltf::PLACEHOLDER_LIFT;
-use engine::core::ground::{
-    GroundSize, Heightfield, Relief, SAMPLES_PER_METER, TileAt, WaterSurface,
-};
+use engine::core::ground::{GroundSize, Heightfield, Relief, SAMPLES_PER_METER, WaterSurface};
 use engine::core::math::{Pos, Rect};
 use engine::core::render::camera::{WorldCamera, ground_hit};
 use engine::core::render::transition::WorldViewSystems;
@@ -527,8 +525,7 @@ fn the_pointer_ray_lands_where_the_ground_shows() {
 
 #[test]
 fn pointing_at_the_ground_meets_it_where_a_fine_march_does() {
-    // Three tiles by two of rolling ground, held as play holds it: one tile read, the others
-    // answered by the levels above until they are.
+    // Three tiles by two of rolling ground, read from its files as play reads it.
     let size = GroundSize {
         width: 600,
         height: 300,
@@ -546,9 +543,6 @@ fn pointing_at_the_ground_meets_it_where_a_fine_march_does() {
         .by_path::<area::AreaDef>(&path("area", "rolling"))
         .expect("the area loads");
     let mut heights = area::load(&content, rolling).heights.clone();
-    heights
-        .load(TileAt { column: 1, row: 0 }.key())
-        .expect("the tile reads");
     let bounds = size.bounds().inflate(2.0, 2.0);
     let mound: Pos<Meters> = Pos::new(300.0, 100.0);
     let pit: Pos<Meters> = Pos::new(380.0, 60.0);
@@ -601,11 +595,7 @@ fn pointing_at_the_ground_meets_it_where_a_fine_march_does() {
             }
         }
     };
-    agree(&heights, "a tile read, the rest from the levels above");
-    heights
-        .load(TileAt { column: 2, row: 0 }.key())
-        .expect("the tile reads");
-    agree(&heights, "another tile read since");
+    agree(&heights, "the ground as its files say it");
 
     let samples = |at: Pos<Meters>| {
         let column = ((at.x + 0.5) * f64::from(SAMPLES_PER_METER)) as u32;

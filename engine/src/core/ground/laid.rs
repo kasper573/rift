@@ -7,7 +7,7 @@ use std::sync::Arc;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Heightfield, PaintMap, PaintNames, SAMPLES_PER_METER, TILE_SHIFT, TileKey, WarmthMap};
+use super::{Heightfield, PaintMap, PaintNames, SAMPLES_PER_METER, TileKey, WarmthMap};
 use crate::core::math::{Pos, Within};
 use crate::core::units::{CellPos, Celsius, Degrees, GridDims, GridSize, Meters};
 
@@ -140,13 +140,12 @@ impl LaidGround<'_> {
     /// [`super::GroundGrid::block_at`] lays its values: the paint there, each made pixel taking
     /// the terrain the heights at its corners and the air over them give it.
     pub fn block_at(&self, level: u8, first: (i64, i64), columns: u32, rows: u32) -> Vec<u8> {
-        let mut paint = self.paint.block_at(level, first, columns, rows);
         if self.made.rules.is_empty() {
-            return paint;
+            return self.paint.block_at(level, first, columns, rows);
         }
-        let made = self.paint.made_at(level, first, columns, rows);
-        if !made.contains(&true) {
-            return paint;
+        let painted = self.paint.window(level, first, columns, rows);
+        if !painted.any_made() {
+            return painted.values;
         }
         let corners = self.heights.block_at(level, first, columns + 1, rows + 1);
         let warmth = self
@@ -155,10 +154,11 @@ impl LaidGround<'_> {
             .then(|| self.warmth.block_at(level, first, columns, rows));
         let spacing = 1.0 / f64::from(SAMPLES_PER_METER) * f64::from(1u32 << level.min(31));
         let across = (columns + 1) as usize;
+        let mut paint = painted.values.clone();
         for row in 0..rows as usize {
             for column in 0..columns as usize {
                 let at = row * columns as usize + column;
-                if !made[at] {
+                if !painted.is_made(column as u32, row as u32) {
                     continue;
                 }
                 let corner =
@@ -181,25 +181,6 @@ impl LaidGround<'_> {
     pub fn at(&self, at: Pos<Meters>) -> u8 {
         let (column, row) = self.paint.pixel_at(at);
         self.block_at(0, (i64::from(column), i64::from(row)), 1, 1)[0]
-    }
-
-    /// The terrain on the finest pixel under `at` as the ground in memory lays it: from the finest
-    /// level whose tiles there are all in memory, none where no level's are.
-    pub fn in_memory_at(&self, at: Pos<Meters>) -> Option<u8> {
-        let (column, row) = self.paint.pixel_at(at);
-        (0..=self.paint.top()).find_map(|level| {
-            let (column, row) = (column >> level, row >> level);
-            let key = TileKey {
-                level,
-                column: column >> TILE_SHIFT,
-                row: row >> TILE_SHIFT,
-            };
-            let resident = self.paint.is_resident(key)
-                && (self.made.rules.is_empty()
-                    || self.heights.is_resident(key)
-                        && (!self.made.reads_warmth() || self.warmth.is_resident(key)));
-            resident.then(|| self.block_at(level, (i64::from(column), i64::from(row)), 1, 1)[0])
-        })
     }
 
     /// The terrain lying on most of each metre cell of the `size` cells from `origin`, row by
