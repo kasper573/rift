@@ -36,6 +36,7 @@ pub fn extent_of(info: &GltfInfo, scale: f32) -> SiteExtent {
 /// dropped item. Its model stands once the pictures of the prop's own materials are ready,
 /// dressed in them.
 #[derive(Component, Clone, Copy, Debug)]
+#[require(Transform, Visibility)]
 pub struct ShowsProp(pub PropId);
 
 /// Stands the model of every prop shown whose materials have become ready since.

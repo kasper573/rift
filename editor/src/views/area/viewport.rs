@@ -750,12 +750,7 @@ fn hang_props(world: &mut World) {
             .iter()
             .zip(joints.into_iter().flatten())
             .map(|(prop, joint)| {
-                let mut hung = world.spawn((
-                    ShowsProp(prop.prop),
-                    prop.transform,
-                    Visibility::default(),
-                    ChildOf(joint),
-                ));
+                let mut hung = world.spawn((ShowsProp(prop.prop), prop.transform, ChildOf(joint)));
                 if let Some(plumb) = prop.plumb {
                     hung.insert(plumb);
                 }

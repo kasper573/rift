@@ -69,7 +69,8 @@ pub fn run(
         .filter(|scenario| wanted(scenario.name))
         .collect();
     let opening = wanted(OPENING);
-    if scenarios.is_empty() && overviews.is_empty() && !opening {
+    let saving = wanted(SAVE) && !args.smoke;
+    if scenarios.is_empty() && overviews.is_empty() && !opening && !saving {
         println!("[editor-bench] no scenario to run");
         return Ok(());
     }
@@ -82,7 +83,8 @@ pub fn run(
         .ok_or("the scenarios have no home place")?;
     let start = |video| EditorDriver::start(game, &area, &worked, video, steps);
     let start_home = |video| EditorDriver::start(game, &home, &[], video, steps);
-    for &video in videos {
+    let editing = opening || !scenarios.is_empty() || !overviews.is_empty();
+    for &video in videos.iter().filter(|_| editing) {
         let mut openings = Vec::new();
         let mut driver = None;
         for _ in 0..if opening { args.repeat.max(1) } else { 1 } {
@@ -113,7 +115,7 @@ pub fn run(
             print_result(&result);
             report.add(result);
         }
-        let mut peak = Held::default();
+        let mut peak = driver.memory().unwrap_or_default();
         play(
             &mut driver,
             &scenarios,
@@ -146,12 +148,8 @@ pub fn run(
         report.gate(preset(gates::editor_memory(video), peak.client));
         report.gate(preset(gates::editor_gpu_memory(video), peak.gpu));
     }
-    if wanted(SAVE) && !args.smoke {
-        let saved = save(game, content, &area, &worked, steps)?;
-        report
-            .as_mut()
-            .expect("a report the editor's scenarios ran into")
-            .gate(gates::EDITOR_SAVE.judge(f64::from(saved.0)));
+    if saving {
+        save(game, content, &area, &worked, steps, args, report)?;
     }
     Ok(())
 }
@@ -180,15 +178,17 @@ const SAVE: &str = "editor-save";
 /// The scenario whose edit the save writes.
 const SAVED_EDIT: &str = "editor-place";
 
-/// How long the editor takes to save one edit: the edit of [`SAVED_EDIT`] made in an editor on a
-/// copy of `game`, opened on `area` and stood as `worked` has it, then saved.
+/// Gates how long the editor takes to save one edit: the edit of [`SAVED_EDIT`] made in an editor
+/// on a copy of `game`, opened on `area` and stood as `worked` has it, then saved.
 fn save(
     game: &Path,
     content: &Content,
     area: &str,
     worked: &[SceneStep],
     steps: &Path,
-) -> Result<Seconds, String> {
+    args: &BenchArgs,
+    report: &mut Option<BenchReport>,
+) -> Result<(), String> {
     let copy = tempfile::tempdir().map_err(|error| format!("a folder to save in: {error}"))?;
     super::load::copy_folder(game, copy.path())?;
     let edit = super::scenarios::editor::catalogue(content)
@@ -211,8 +211,17 @@ fn save(
         })?;
         Ok(Seconds(asked.elapsed().as_secs_f32()))
     })();
+    let report = report_of(
+        report,
+        driver.adapter().map_err(|failure| failure_text(&failure))?,
+        driver.screen().map_err(|failure| failure_text(&failure))?,
+        game,
+        args,
+    )?;
     driver.end();
-    saved.map_err(|failure: Failure| failure_text(&failure))
+    let saved = saved.map_err(|failure: Failure| failure_text(&failure))?;
+    report.gate(gates::EDITOR_SAVE.judge(f64::from(saved.0)));
+    Ok(())
 }
 
 /// Every one of `scenarios` measured on `driver` at `video`, as often as `args` repeats them, the

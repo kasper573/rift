@@ -795,7 +795,11 @@ pub(crate) fn list(
     let walk = jwalk::WalkDir::new(root)
         .follow_links(true)
         .skip_hidden(false)
-        .process_read_dir(|_, _, _, children| {
+        .process_read_dir(|depth, _, _, children| {
+            // The root comes through as the only child of no folder: its own name may be hidden.
+            if depth.is_none() {
+                return;
+            }
             children.retain(|child| {
                 child.as_ref().map_or(true, |child| {
                     child.file_name().to_str().is_none_or(|name| !hidden(name))
