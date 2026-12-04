@@ -634,6 +634,7 @@ impl Project {
             Ok(loaded) if verified => {
                 self.report = None;
                 self.keep_rows(&loaded);
+                self.content = self.content.as_ref().map(Content::passed_thorough);
                 drop_in_background(loaded);
             }
             Ok(loaded) => {

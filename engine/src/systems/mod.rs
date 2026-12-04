@@ -82,8 +82,8 @@ use crate::core::babble::{BabblePlugin, Speech};
 use crate::core::card::{CardHandling, CardStyleDef, CardStyleFixture};
 use crate::core::content::sync::SyncedContent;
 use crate::core::content::{
-    Content, ContentFile, ContentFolder, ContentProblem, ContentRegistry, ContentVersion,
-    LoadPurpose, LoadReport, Loading, MODULES, RowCheck, SETTINGS_FILE, SettingsFile,
+    Content, ContentFolder, ContentProblem, ContentRegistry, ContentVersion, LoadPurpose,
+    LoadReport, Loading, MODULES, RowCheck, SETTINGS_FILE, SettingsFile,
 };
 use crate::core::gui::GuiPlugin;
 use crate::core::interpolate::SnapshotPlugin;
@@ -1393,8 +1393,7 @@ fn check_reach(loading: &mut Loading, content: &Content, spawn: area::Place) {
                 .near(problem.nearest),
         );
     }
-    let rechecks = |id: area::AreaId| loading.rechecks(area::AreaDef::TABLE, id.path(content));
-    for (site, problem) in area::check_islands(content, spawn, rechecks) {
+    for (site, problem) in area::check_islands(content, spawn) {
         match site {
             area::IslandSite::Scene(file, pointer) => loading.json_error(&file, &pointer, problem),
             area::IslandSite::Spawn => loading.json_error(SETTINGS_FILE, "/initial_spawn", problem),

@@ -2017,10 +2017,12 @@ impl GroundGrid<u8> {
         self.index(column, row)
     }
 
-    /// The highest index any tile a file or edit holds names, reading every one of them.
-    pub fn highest(&self) -> u8 {
+    /// The highest index any of the tiles `among` that a file or edit holds names, reading every
+    /// one of those.
+    pub fn highest(&self, among: impl Fn(TileKey) -> bool + Sync) -> u8 {
         self.sources()
             .into_par_iter()
+            .filter(|key| among(*key))
             .filter_map(|key| self.base(key).ok().flatten())
             .filter_map(|tile| {
                 tile.values

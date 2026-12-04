@@ -1358,6 +1358,12 @@ fn a_check_of_a_folder_loaded_again_finds_what_a_check_of_it_alone_finds() {
         ".........#..",
         "............",
     ]);
+    let split = Map::of(&[
+        "......#.....",
+        "......#.....",
+        "......#.....",
+        "......#.....",
+    ]);
     let field = |map: &Map, shed: bool| {
         let mut scene = vec![
             json!({ "type": "resident", "npc": path("npc", "hermit"), "at": { "x": 9.5, "y": 2.5 } }),
@@ -1404,6 +1410,10 @@ fn a_check_of_a_folder_loaded_again_finds_what_a_check_of_it_alone_finds() {
             (&walled, false),
         ),
         ("a shed put down over the hermit", (&open, true)),
+        (
+            "ground painted unwalkable between the hermit and where the game starts",
+            (&split, false),
+        ),
     ] {
         let alone = check(field(edited.0, edited.1), None);
         assert!(!alone.is_empty(), "{what} is refused");

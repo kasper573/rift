@@ -10,6 +10,7 @@ pub mod prop;
 pub mod prop_material;
 pub mod query;
 pub mod rain;
+pub mod recheck;
 pub mod render;
 pub mod scene;
 pub mod scenery;
@@ -64,11 +65,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use strum::{EnumString, IntoStaticStr, VariantArray};
 
+use self::recheck::{AreasRechecked, Rechecked};
 use crate::core::audio::mix::AudioCategory;
 use crate::core::audio::playback::SfxId;
 use crate::core::audio::soundscape::{
     SoundscapeChannel, SoundscapeLayer, SoundscapeShape, SoundscapeZone,
 };
+use crate::core::chunk::CHUNK_SIDE;
 use crate::core::content::ErrorPlace;
 use crate::core::content::media::GltfInfos;
 use crate::core::content::{AssetKind, AudioRef};
@@ -1702,6 +1705,7 @@ fn build_all(loading: &mut Loading) {
     let content = loading.content();
     let earlier = loading.earlier().cloned();
     let mut areas: Vec<Option<Arc<Area>>> = content.ids::<AreaDef>().map(|_| None).collect();
+    let mut rechecked: Vec<Rechecked> = areas.iter().map(|_| Rechecked::Whole).collect();
     let mut reported: BTreeSet<(String, String)> = BTreeSet::new();
     let bodies = Bodies::of(&content);
     let mut sky = SkyTable::default();
@@ -1748,12 +1752,14 @@ fn build_all(loading: &mut Loading) {
             area.doorways = warp::doorways(scripts, id, modules);
         }
         check_placed(&content, id, modules, &mut check);
-        if loading.rechecks(AreaDef::TABLE, id.path(&content)) {
-            check_budgets(&area, modules, &mut check);
-            check_terrains(&content, id, def, loading);
-            check_waters(&content, id, def, loading);
-            check_footing(&content, id, &area, modules, &mut check);
+        let again = Rechecked::of(loading, &content, id, def, modules);
+        if again.anything() {
+            check_budgets(&area, modules, &again, &mut check);
+            check_terrains(&content, id, def, &again, loading);
+            check_waters(&content, id, def, &again, loading);
+            check_footing(&content, id, &area, modules, &again, &mut check);
         }
+        rechecked[id.index()] = again;
         let scene = scene_file(id.path(&content));
         for error in check.into_errors() {
             loading.json_error(&scene, &error.pointer, error.problem);
@@ -1778,12 +1784,21 @@ fn build_all(loading: &mut Loading) {
         loading.row_errors(id, check);
     }
     loading.built(Areas(areas));
+    loading.built(AreasRechecked(rechecked));
     loading.built(sky);
 }
 
-/// Every terrain the paint names must be listed: a check over every tile of the paint.
-fn check_terrains(content: &Content, id: AreaId, def: &AreaDef, loading: &mut Loading) {
-    let highest = usize::from(def.paint.highest());
+/// Every terrain the paint names must be listed: a check over every tile of the paint held to
+/// the rules `again`.
+fn check_terrains(
+    content: &Content,
+    id: AreaId,
+    def: &AreaDef,
+    again: &Rechecked,
+    loading: &mut Loading,
+) {
+    let under = |key: TileKey| again.reaches(key.rect(def.size), Meters(0.0));
+    let highest = usize::from(def.paint.highest(under));
     if highest >= def.terrains.len() {
         loading.json_error(
             fields_file(id.path(content)),
@@ -1798,9 +1813,17 @@ fn check_terrains(content: &Content, id: AreaId, def: &AreaDef, loading: &mut Lo
 }
 
 /// Every water the water map names must be listed, in an area that keeps any water: a check over
-/// every tile of the map. An area without water names none, and its map says nothing.
-fn check_waters(content: &Content, id: AreaId, def: &AreaDef, loading: &mut Loading) {
-    let highest = usize::from(def.water_map.highest());
+/// every tile of the map held to the rules `again`. An area without water names none, and its
+/// map says nothing.
+fn check_waters(
+    content: &Content,
+    id: AreaId,
+    def: &AreaDef,
+    again: &Rechecked,
+    loading: &mut Loading,
+) {
+    let under = |key: TileKey| again.reaches(key.rect(def.size), Meters(0.0));
+    let highest = usize::from(def.water_map.highest(under));
     let wet = !def.water.is_dry();
     if (wet || highest > 0) && highest >= def.waters.len() {
         loading.json_error(
@@ -2052,15 +2075,18 @@ fn build_area(
 }
 
 /// Whether the props and lights `modules` stand in `area` keep within their budgets, every block
-/// of its ground held to its share: each scatter is strewn over all of its ground for it.
-fn check_budgets(area: &Area, modules: &[Flattened], check: &mut RowCheck) {
+/// of its ground held to its share: each scatter that strews a block held to the rules `again`
+/// is strewn over all of its ground for it. A block none of them reaches counts fewer than it
+/// holds, and held its share when it was last counted whole.
+fn check_budgets(area: &Area, modules: &[Flattened], again: &Rechecked, check: &mut RowCheck) {
     let size = area.ground_size();
+    let block = Meters(TILE_SIDE.0 * f64::from(BUDGET_BLOCK));
     let mut lit = BlockBudget::new(size, MAX_LIGHTS);
     let mut propped = BlockBudget::new(size, MAX_PROPS);
     let strewn: Vec<Vec<Pos<Meters>>> = modules
         .par_iter()
         .map(|placed| match &placed.module {
-            AreaModule::Scatter(scatter) => scatter
+            AreaModule::Scatter(scatter) if again.reaches(scatter.region, block) => scatter
                 .expand(&area.scatter_clearing)
                 .map(|strewn| strewn.at)
                 .collect(),
@@ -2080,7 +2106,7 @@ fn check_budgets(area: &Area, modules: &[Flattened], check: &mut RowCheck) {
             _ => continue,
         };
         if let Some(over) = over {
-            let side = TILE_SIDE.0 * f64::from(BUDGET_BLOCK);
+            let side = block.0;
             check.error(
                 module_pointer(placed, ""),
                 rule,
@@ -2260,12 +2286,14 @@ fn check_placed(content: &Content, id: AreaId, modules: &[Flattened], check: &mu
     }
 }
 
-/// Whether everything placed in the area that stands on its ground has ground to stand on.
+/// Whether everything placed in the area that stands on its ground has ground to stand on: asked
+/// of what stands near the ground held to the rules `again`.
 fn check_footing(
     content: &Content,
     id: AreaId,
     area: &Area,
     modules: &[Flattened],
+    again: &Rechecked,
     check: &mut RowCheck,
 ) {
     let warps = named_warps(content, id);
@@ -2322,8 +2350,21 @@ fn check_footing(
         .filter_map(footing)
         .chain(warps.iter().map(|(_, object, _)| ground_of(object)))
         .collect();
-    let answers = walk::answer(area, &questions);
-    let mut answered = answers.into_iter();
+    // A walk chunk reads the ground of the chunks beside it for the stands that reach into it.
+    let near = Meters(CHUNK_SIDE.0 * 2.0 + area.strewn_reach.0 * 2.0 + area.bodies.spacing().0);
+    let asked: Vec<bool> = questions
+        .iter()
+        .map(|question| again.reaches(question.bounds(), near))
+        .collect();
+    let questions: Vec<WalkQuestion> = questions
+        .into_iter()
+        .zip(&asked)
+        .filter_map(|(question, asked)| asked.then_some(question))
+        .collect();
+    let mut answers = walk::answer(area, &questions).into_iter();
+    let mut answered = asked
+        .into_iter()
+        .map(|asked| !asked || answers.next().unwrap_or(true));
     for placed in modules {
         if footing(placed).is_none() {
             continue;
@@ -2422,15 +2463,13 @@ pub enum IslandSite {
 /// a warp into its area or the spawn. An area nothing enters is left alone. Each is looked at only
 /// as far round it as such a walk goes, so the check costs what the area places, however wide it
 /// is.
-pub fn check_islands(
-    content: &Content,
-    spawn: Place,
-    rechecks: impl Fn(AreaId) -> bool,
-) -> Vec<(IslandSite, ContentProblem)> {
+pub fn check_islands(content: &Content, spawn: Place) -> Vec<(IslandSite, ContentProblem)> {
     let reach = WalkLimits::of(content).distance_cap.0.max(TILE_SIDE.0);
+    let rechecked = content.built::<AreasRechecked>();
     let mut problems = Vec::new();
-    for id in content.ids::<AreaDef>().filter(|id| rechecks(*id)) {
-        let Some(area) = loaded(content, id) else {
+    for id in content.ids::<AreaDef>() {
+        let again = rechecked.of(id);
+        let Some(area) = loaded(content, id).filter(|_| again.anything()) else {
             continue;
         };
         let walk = area.walk();
@@ -2497,6 +2536,9 @@ pub fn check_islands(
                 except: Some(None),
             });
         }
+        // A walk is held to its window, and the chunks it crosses read the ground beside them.
+        let near = Meters(reach + CHUNK_SIDE.0 * 2.0 + area.strewn_reach.0 * 2.0);
+        asked.retain(|asked| again.reaches(asked.place.bounds(), near));
         let window = |at: Pos<Meters>| Rect::new(at, Size::zero()).inflate(reach, reach);
         let shut_in: Vec<Option<ShutIn>> = asked
             .par_iter()
@@ -2565,6 +2607,15 @@ struct Asked {
 enum AskedPlace {
     At(Pos<Meters>),
     Within(Rect<Meters>),
+}
+
+impl AskedPlace {
+    fn bounds(&self) -> Rect<Meters> {
+        match *self {
+            AskedPlace::At(at) => Rect::new(at, Size::zero()),
+            AskedPlace::Within(within) => within,
+        }
+    }
 }
 
 /// `place` when a character can be put there, else the nearest place of its area where one can:

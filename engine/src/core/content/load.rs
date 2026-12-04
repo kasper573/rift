@@ -997,6 +997,9 @@ pub fn load_again(
         let mut warnings = std::mem::take(&mut loading.warnings);
         warnings.sort_by(|a, b| (&a.file, &a.problem.found).cmp(&(&b.file, &b.problem.found)));
         loading.built(LoadWarnings(warnings));
+        if purpose == LoadPurpose::Check {
+            loading.built(PassedThorough);
+        }
         let content = loading.content();
         if purpose == LoadPurpose::Check {
             folder.vouch_for(&loading.hashed);
@@ -1017,6 +1020,18 @@ pub fn load_again(
 /// What a game that loaded costs or leaves unseen, by the file each is about: the loader's warnings,
 /// the designer's to accept.
 pub struct LoadWarnings(pub Vec<LoadError>);
+
+/// Built into content a thorough load made: every rule held when it loaded, so a load of the
+/// same folder after it need only hold to them what differs.
+struct PassedThorough;
+
+impl Content {
+    /// This content as one a thorough load made, for content loaded to play that a thorough load
+    /// of the very files it was loaded from has passed since.
+    pub fn passed_thorough(&self) -> Content {
+        self.with_built(PassedThorough)
+    }
+}
 
 pub(super) fn check_files(
     registry: &ContentRegistry,
@@ -1152,6 +1167,14 @@ impl Loading {
     /// step may take in rather than work out again, where it holds alike.
     pub fn earlier(&self) -> Option<&Content> {
         self.earlier.as_ref()
+    }
+
+    /// The content an earlier thorough load of the same folder made, every rule held: what this
+    /// load may hold to the rules only where it differs.
+    pub fn passed_earlier(&self) -> Option<&Content> {
+        self.earlier
+            .as_ref()
+            .filter(|earlier| earlier.has_built::<PassedThorough>())
     }
 
     /// Whether the load runs the checks that build what play builds only once it needs it, such

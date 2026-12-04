@@ -3,6 +3,9 @@
 //! same.
 
 use bevy::prelude::{Dir3, Ray3d, Vec3};
+use std::sync::Arc;
+
+use engine::core::content::{Content, LoadPurpose, load_again, version};
 use engine::core::ground::{
     GroundHeight, GroundHeld, GroundSize, Heightfield, SAMPLES_PER_METER, TILE_PIXELS,
 };
@@ -134,5 +137,63 @@ fn walks_asked_the_same_way_cost_the_same_however_large_their_area_and_far_out_t
     assert_eq!(
         large, small,
         "the same walk, the same chunks worked out and the same bytes kept"
+    );
+}
+
+#[test]
+fn a_check_after_an_edit_walks_the_ground_near_the_edit_however_large_its_area() {
+    let cost = |side: u32, far: u32| {
+        let corner = f64::from(far);
+        let at = |x: f64, y: f64| json!({ "x": corner + x, "y": corner + y });
+        let game = |boulder: bool| {
+            let mut scene = vec![
+                json!({ "type": "resident", "npc": path("npc", "hermit"), "at": at(300.0, 300.0) }),
+                json!({ "type": "resident", "npc": path("npc", "warden"), "at": at(3300.0, 3300.0) }),
+            ];
+            if boulder {
+                scene.push(json!({ "type": "prop", "prop": path("prop", "boulder"), "at": at(310.0, 300.0) }));
+            }
+            let size = GroundSize {
+                width: side,
+                height: side,
+            };
+            Game::new()
+                .npc("hermit", 10.0, json!([]))
+                .npc("warden", 10.0, json!([]))
+                .prop("boulder", json!({ "type": "circle", "radius": 2.5 }))
+                .area_of_size("field", size, &Map::open(4, 4), json!(scene))
+                .hero("field", 1.0, 1.0)
+        };
+        let walked = |content: &Content| {
+            let field = content
+                .by_path::<area::AreaDef>(&path("area", "field"))
+                .expect("the area loads");
+            area::load(content, field).walks_held()
+        };
+        let earlier = game(false).load();
+        let edited = game(true);
+        let again = load_again(
+            edited.registry(),
+            Arc::new(edited.folder()),
+            version::build(),
+            "the edited game did not load",
+            LoadPurpose::Check,
+            Some(earlier),
+        )
+        .unwrap_or_else(|report| panic!("{report}"));
+        (walked(&again), walked(&game(true).load()))
+    };
+    let (small, small_alone) = cost(SMALL, 0);
+    let (large, _) = cost(LARGE, FAR);
+    assert_eq!(
+        large, small,
+        "the check after the edit walks the same ground in both"
+    );
+    assert!(
+        small.chunks < small_alone.chunks,
+        "and less than a check of the game alone, which walks out from every resident: {} chunks \
+         of {}",
+        small.chunks,
+        small_alone.chunks
     );
 }

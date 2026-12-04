@@ -14,7 +14,7 @@ use crate::core::aged::Aged;
 use crate::core::audio::playback::SfxId;
 use crate::core::content::Content;
 use crate::core::ground::TILE_SIDE;
-use crate::core::math::{Pos, Rect, Rng};
+use crate::core::math::{Pos, Rect, Rng, Size};
 use crate::core::units::{Bytes, CellPos, GridSize, GroundCell, MeterPos, MeterSize, Meters};
 use crate::systems::movement::field::{
     BlockedOutline, CELL, WALK_FIELD_AGES, WalkBlocking, WalkChunk, WalkChunkAt, WalkChunkSource,
@@ -293,6 +293,16 @@ pub enum WalkQuestion {
     /// Whether water stands somewhere within the bounds, clear of every prop. Asked only of an
     /// area that spawns on water.
     Wet(Rect<Meters>),
+}
+
+impl WalkQuestion {
+    /// The ground the question is about.
+    pub(super) fn bounds(&self) -> Rect<Meters> {
+        match *self {
+            WalkQuestion::Walkable(at) => Rect::new(at, Size::zero()),
+            WalkQuestion::Covers { bounds, .. } | WalkQuestion::Wet(bounds) => bounds,
+        }
+    }
 }
 
 /// The answers to `questions` about `area`, in their order, each worked out on a core of its own.

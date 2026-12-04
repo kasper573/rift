@@ -253,6 +253,17 @@ impl Content {
         self.table::<Row>().id_of(path)
     }
 
+    /// This content with `value` built into it too, all else shared with it.
+    pub(super) fn with_built<T: Any + Send + Sync>(&self, value: T) -> Content {
+        let mut built = self.0.built.clone();
+        built.insert(TypeId::of::<T>(), Arc::new(value));
+        Content(Arc::new(Loaded {
+            tables: self.0.tables.clone(),
+            built,
+            scope: self.0.scope.clone(),
+        }))
+    }
+
     /// What was built into this content as `T`, if it was: a build that failed leaves none.
     pub fn try_built<T: Any + Send + Sync>(&self) -> Option<&T> {
         self.0
