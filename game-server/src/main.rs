@@ -14,6 +14,7 @@ use axum::routing::{delete, get, post};
 use bevy_app::App;
 use bevy_ecs::prelude::*;
 use bevy_replication::ClientLink;
+use engine::core::budget;
 use engine::core::content::id::Leaf;
 use engine::core::content::sync::{FILES, MANIFEST, ServedContent, well_formed_hash};
 use engine::core::content::{
@@ -584,6 +585,7 @@ fn simulate(
         gauge!("rift_clients_connected").set(conns.len() as f64);
         if counted.is_none_or(|counted| counted.elapsed() >= WORLDS_COUNTED_EVERY) {
             record_ecs_metrics(&mut worlds);
+            record_pool_metrics();
             counted = Some(Instant::now());
         }
         record_network_metrics(&mut transport, &conns);
@@ -711,6 +713,17 @@ fn record_ecs_metrics(worlds: &mut AreaWorlds) {
     gauge!("rift_components").set(components as f64);
     gauge!("rift_archetypes").set(archetypes as f64);
     gauge!("rift_tables").set(tables as f64);
+}
+
+/// What every pool of the server holds and the most it may: a pool too small for the ground
+/// its players hold reads over its most for as long as they hold it.
+fn record_pool_metrics() {
+    for pool in budget::pools() {
+        gauge!("rift_pool_bytes", "pool" => pool.name.clone()).set(pool.held.0 as f64);
+        if let Some(most) = pool.most {
+            gauge!("rift_pool_bytes_most", "pool" => pool.name).set(most.0 as f64);
+        }
+    }
 }
 
 fn record_network_metrics(transport: &mut UdpTransport, conns: &HashMap<u64, Conn>) {

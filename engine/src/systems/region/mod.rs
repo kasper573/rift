@@ -11,6 +11,7 @@ pub use client::ClientRegionPlugin;
 use bevy_ecs::prelude::*;
 use rayon::prelude::*;
 
+use crate::core::aged::AgedHold;
 use crate::core::chunk::{CHUNK_SIDE, Chunk, ChunkIndex, ChunkSpan};
 use crate::core::content::Content;
 use crate::core::math::{Pos, Rect, Size};
@@ -46,10 +47,11 @@ pub struct Region {
     fresh: VecDeque<Chunk>,
     queued: HashSet<Chunk>,
     /// The hold under way, which ends with its chunks, nearest a character first.
-    holding: Option<BesideJob<Vec<Chunk>>>,
+    holding: Option<BesideJob<Vec<(Chunk, AgedHold)>>>,
     taken: HashSet<Chunk>,
-    /// The chunks held: where bodies walk on them is worked out.
-    held: HashSet<Chunk>,
+    /// The chunks held, each with its ground: where bodies walk on it and how it lies stay at
+    /// hand for as long as the chunk is held, however long nobody asks.
+    held: HashMap<Chunk, AgedHold>,
     /// How many of the things each chunk brings to life have come to life.
     alive: HashMap<Chunk, u32>,
     /// The chunks held that not all of their things have come to life on.
@@ -71,7 +73,7 @@ impl Region {
             queued: HashSet::new(),
             holding: None,
             taken: HashSet::new(),
-            held: HashSet::new(),
+            held: HashMap::new(),
             alive: HashMap::new(),
             unwoken: HashSet::new(),
             waking: VecDeque::new(),
@@ -85,7 +87,7 @@ impl Region {
     }
 
     fn alive_at(&self, chunk: Chunk) -> bool {
-        self.held.contains(&chunk) && !self.unwoken.contains(&chunk)
+        self.held.contains_key(&chunk) && !self.unwoken.contains(&chunk)
     }
 }
 
@@ -217,7 +219,9 @@ impl Region {
 
     /// Asks for `chunk` to be held, where it isn't and no hold has taken it up.
     fn ask(&mut self, chunk: Chunk) {
-        if !self.held.contains(&chunk) && !self.taken.contains(&chunk) && self.queued.insert(chunk)
+        if !self.held.contains_key(&chunk)
+            && !self.taken.contains(&chunk)
+            && self.queued.insert(chunk)
         {
             self.fresh.push_back(chunk);
         }
@@ -233,7 +237,7 @@ impl Region {
             return;
         }
         self.kept.remove(&chunk);
-        if self.held.remove(&chunk) {
+        if self.held.remove(&chunk).is_some() {
             self.unwoken.remove(&chunk);
             self.leaving.push_back(chunk);
         }
@@ -288,11 +292,11 @@ fn take_up(world: &mut World, waiting: bool) {
         let content = world.resource::<Content>().clone();
         let area = area::load(&content, world.resource::<WorldArea>().0);
         let mut region = world.resource_mut::<Region>();
-        for chunk in chunks {
+        for (chunk, ground) in chunks {
             if !region.kept.contains_key(&chunk) {
                 continue;
             }
-            region.held.insert(chunk);
+            region.held.insert(chunk, ground);
             let woken = region.alive.get(&chunk).copied().unwrap_or(0) as usize;
             if woken < things(area, chunk).len() {
                 region.unwoken.insert(chunk);
@@ -310,7 +314,7 @@ fn take_up(world: &mut World, waiting: bool) {
             break;
         };
         region.queued.remove(&chunk);
-        if region.kept.contains_key(&chunk) && !region.held.contains(&chunk) {
+        if region.kept.contains_key(&chunk) && !region.held.contains_key(&chunk) {
             chunks.push(chunk);
         }
     }
@@ -324,11 +328,12 @@ fn take_up(world: &mut World, waiting: bool) {
         .expect("the area loaded")
         .clone();
     world.resource_mut::<Region>().holding = Some(par::begin_beside(move || {
-        chunks
+        let mut held: Vec<(Chunk, AgedHold)> = chunks
             .par_iter()
-            .for_each(|chunk| area.warm_walks(chunk.rect()));
-        chunks.sort_by_key(|chunk| anchors.iter().map(|anchor| anchor.apart(*chunk)).min());
-        chunks
+            .map(|chunk| (*chunk, area.hold_ground(chunk.rect())))
+            .collect();
+        held.sort_by_key(|(chunk, _)| anchors.iter().map(|anchor| anchor.apart(*chunk)).min());
+        held
     }));
 }
 
@@ -369,7 +374,7 @@ fn work(world: &mut World, mut left: u32) {
             break;
         };
         // Held again since: it comes to life on from where its leaving got to.
-        if region.held.contains(&chunk) {
+        if region.held.contains_key(&chunk) {
             region.leaving.pop_front();
             continue;
         }

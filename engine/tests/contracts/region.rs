@@ -49,10 +49,16 @@ fn an_areas_ground_and_what_stands_on_it_come_to_life_as_a_player_comes_near_and
     );
     assert!(held(&sim.world, Pos::new(20.0, 6.0)));
     assert!(!held(&sim.world, Pos::new(540.0, 6.0)));
-    let (entities, ground) = (
+    let field = content
+        .by_path::<AreaDef>(&path("area", "field"))
+        .expect("the area loads");
+    let walks_held = || area::load(&content, field).walks_held().held;
+    let (entities, ground, walks) = (
         sim.world.entities().len(),
         sim.world.resource::<Region>().held(),
+        walks_held(),
     );
+    assert!(walks > 0, "where bodies walk on the ground held is held");
 
     sim.world
         .entity_mut(hero)
@@ -84,10 +90,11 @@ fn an_areas_ground_and_what_stands_on_it_come_to_life_as_a_player_comes_near_and
     assert_eq!(
         (
             sim.world.entities().len(),
-            sim.world.resource::<Region>().held()
+            sim.world.resource::<Region>().held(),
+            walks_held(),
         ),
-        (entities, ground),
-        "the round trip left nothing behind"
+        (entities, ground, walks),
+        "the round trip left nothing behind, and nothing held of the ground left"
     );
 }
 

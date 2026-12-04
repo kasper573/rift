@@ -203,7 +203,8 @@ fn a_check_after_an_edit_walks_the_ground_near_the_edit_however_large_its_area()
 
 /// What a server holds for a player is that player's share, the same wherever they stand and
 /// however much land lies around them: players spread over a continent cost their number of
-/// shares, never the land between them.
+/// shares, never the land between them. Where bodies walk on a share is held with it, so it
+/// stays at hand however long its player stands still.
 #[test]
 fn players_each_alone_hold_their_number_of_shares_of_ground_however_large_the_area_and_far_apart_they_stand()
  {
@@ -240,13 +241,20 @@ fn players_each_alone_hold_their_number_of_shares_of_ground_however_large_the_ar
             .by_path::<area::AreaDef>(&path("area", "field"))
             .expect("the area loads");
         let walks = area::load(&content, field).walks_held();
-        (sim.world.resource::<Region>().held(), walks.chunks)
+        (
+            sim.world.resource::<Region>().held(),
+            walks.chunks,
+            walks.held,
+        )
     };
     let (one, three) = (cost(SMALL, 0, 1), cost(SMALL, 0, 3));
-    assert!(one.0 > 0 && one.1 > 0, "a player holds ground: {one:?}");
+    assert!(
+        one.0 > 0 && one.1 > 0 && one.2 > 0,
+        "a player holds ground: {one:?}"
+    );
     assert_eq!(
         three,
-        (one.0 * 3, one.1 * 3),
+        (one.0 * 3, one.1 * 3, one.2 * 3),
         "three players apart hold three shares"
     );
     assert_eq!(

@@ -66,6 +66,7 @@ use serde::{Deserialize, Serialize};
 use strum::{EnumString, IntoStaticStr, VariantArray};
 
 use self::recheck::{AreasRechecked, Rechecked};
+use crate::core::aged::AgedHold;
 use crate::core::audio::mix::AudioCategory;
 use crate::core::audio::playback::SfxId;
 use crate::core::audio::soundscape::{
@@ -1133,11 +1134,16 @@ impl Area {
         self.fields.held()
     }
 
-    /// Works out where bodies walk over `rect`, everyone and the wild, so questions about it find
-    /// it at hand: what whoever can't wait for it (a tick, a frame) asks for ahead, off it.
-    pub fn warm_walks(&self, rect: Rect<Meters>) {
-        self.walk().warm(rect);
-        self.walk_for(true, false).warm(rect);
+    /// Holds the ground of `rect` at hand for as long as what this hands back lives: where
+    /// bodies walk over it, everyone and the wild, and how high it and its water lie, worked out
+    /// where they aren't. Whoever can't wait for any of it (a tick, a frame) asks for it ahead,
+    /// off the tick or the frame, and keeps the hold while it has bodies there.
+    pub fn hold_ground(&self, rect: Rect<Meters>) -> AgedHold {
+        self.walk()
+            .hold(rect)
+            .and(self.walk_for(true, false).hold(rect))
+            .and(self.heights.hold(rect))
+            .and(self.water.hold(rect))
     }
 
     /// The props placed one by one in the area's scene.

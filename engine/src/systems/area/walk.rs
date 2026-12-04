@@ -1,7 +1,7 @@
 //! Where an area's bodies go: a field for each way of going (the ground and the air, each for
 //! everyone and for the wild, and the water deep enough for each draught), built a chunk at a time
-//! from the area's ground and what stands on it, when a question first reaches the chunk. Nobody
-//! holds ground to walk on it: an area as wide as a continent costs what was asked of it lately.
+//! from the area's ground and what stands on it, when a question first reaches the chunk. An area
+//! as wide as a continent costs what was asked of it lately, and what someone holds of it.
 
 use std::sync::Arc;
 
@@ -10,7 +10,7 @@ use rayon::prelude::*;
 use super::prop::PropPlacement;
 use super::terrain::{TerrainId, Walk as TerrainWalk};
 use super::{Area, Obstacle};
-use crate::core::aged::Aged;
+use crate::core::aged::{Aged, AgedHold};
 use crate::core::audio::playback::SfxId;
 use crate::core::content::Content;
 use crate::core::ground::TILE_SIDE;
@@ -66,15 +66,18 @@ impl WalkFields {
         WalksHeld {
             chunks: self.chunks.len(),
             bytes: self.chunks.bytes(),
+            held: self.chunks.held(),
         }
     }
 }
 
-/// What an area's fields keep in memory: how many chunks, and the bytes they take.
+/// What an area's fields keep in memory: how many chunks, the bytes they take, and how many
+/// chunks someone holds, which stay however long nobody asks about them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WalksHeld {
     pub chunks: usize,
     pub bytes: Bytes,
+    pub held: usize,
 }
 
 /// One of an area's fields, to ask where its bodies go.
@@ -225,12 +228,17 @@ impl<'a> AreaWalk<'a> {
         self.field().clear_points(at)
     }
 
-    /// Works out the field over `rect` on every core, so questions about it find it at hand.
-    pub fn warm(&self, rect: Rect<Meters>) {
+    /// Holds the field over `rect` at hand, worked out on every core where it isn't, through
+    /// every age for as long as what this hands back lives, so questions about it never wait
+    /// for it.
+    pub fn hold(&self, rect: Rect<Meters>) -> AgedHold {
         let chunks: Vec<WalkChunkAt> = WalkChunkAt::within(rect).collect();
+        let keys = chunks.iter().map(|&at| (self.settled(at), at));
+        let hold = self.area.fields.chunks.hold(keys);
         chunks.par_iter().for_each(|at| {
             self.chunk(*at);
         });
+        hold
     }
 
     fn field(&self) -> WalkField<'_, AreaWalk<'a>> {

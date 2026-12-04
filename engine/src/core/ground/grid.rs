@@ -21,6 +21,7 @@ use super::{
     GroundSize, PaintNames, Relief, SAMPLES_PER_METER, TILE_PIXELS, TILE_SHIFT, TileAt, TileKey,
     TilesChecked,
 };
+use crate::core::aged::AgedHold;
 use crate::core::content::{ContentProblem, FileVersion, StoredPart};
 use crate::core::derived::{self, DerivedKey};
 use crate::core::math::{Pos, Rect};
@@ -547,6 +548,15 @@ impl<T: Value> GroundGrid<T> {
     /// already; refuses a file that isn't the tile's picture.
     pub fn read(&self, key: TileKey) -> Result<(), ContentProblem> {
         self.said_under(key).map(drop)
+    }
+
+    /// Holds the finest values of the ground within `rect` at hand, worked out where they
+    /// aren't, through every age for as long as what this hands back lives: for whoever reads
+    /// them a point at a time and can't wait for them to be worked out again.
+    pub fn hold(&self, rect: Rect<Meters>) -> AgedHold {
+        let hold = self.blocks.hold(self.blocks_within(rect));
+        self.warm(rect);
+        hold
     }
 
     /// Works out the finest values of the ground within `rect`, so whoever reads them a point at

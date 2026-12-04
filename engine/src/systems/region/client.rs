@@ -1,7 +1,8 @@
 //! On a client, where bodies walk on the ground around the player's own character is kept worked
-//! out: what the client predicts walks on, and what it checks a click against.
+//! out, however long the player stands still: what the client predicts walks on, and what it
+//! checks a click against.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 
 use bevy::tasks::futures::check_ready;
@@ -10,6 +11,7 @@ use bevy_app::{App, Plugin, PreUpdate};
 use bevy_ecs::prelude::*;
 
 use super::{held_reach, within};
+use crate::core::aged::AgedHold;
 use crate::core::chunk::Chunk;
 use crate::core::content::Content;
 use crate::core::units::Meters;
@@ -31,10 +33,12 @@ impl Plugin for ClientRegionPlugin {
 #[derive(Resource)]
 struct Holding {
     reach: Meters,
-    /// The chunks held, and the area they are of as it was loaded then.
-    held: Option<(Weak<Area>, BTreeSet<Chunk>)>,
-    task: Option<Task<(Weak<Area>, BTreeSet<Chunk>)>>,
+    /// The chunks held, each with its ground, and the area they are of as it was loaded then.
+    held: Option<HeldAround>,
+    task: Option<Task<HeldAround>>,
 }
+
+type HeldAround = (Weak<Area>, BTreeMap<Chunk, AgedHold>);
 
 fn follow(world: &mut World) {
     let Some(content) = world.get_resource::<Content>().cloned() else {
@@ -67,23 +71,28 @@ fn follow(world: &mut World) {
         holding.task = None;
         holding.held = Some(held);
     }
-    let wanted: BTreeSet<Chunk> =
+    let wanted: Vec<Chunk> =
         within(area.ground_size().bounds(), Chunk::at(at), holding.reach).collect();
-    let of_area =
-        |held: &(Weak<Area>, BTreeSet<Chunk>)| std::ptr::eq(held.0.as_ptr(), Arc::as_ptr(&area));
-    let held = holding.held.take().filter(of_area);
-    if held.as_ref().is_some_and(|(_, held)| *held == wanted) {
-        holding.held = held;
+    let of_area = |held: &HeldAround| std::ptr::eq(held.0.as_ptr(), Arc::as_ptr(&area));
+    let mut held = holding
+        .held
+        .take()
+        .filter(of_area)
+        .map_or_else(BTreeMap::new, |(_, held)| held);
+    if held.len() == wanted.len() && wanted.iter().all(|chunk| held.contains_key(chunk)) {
+        holding.held = Some((Arc::downgrade(&area), held));
         return;
     }
-    let fresh: Vec<Chunk> = match &held {
-        Some((_, held)) => wanted.difference(held).copied().collect(),
-        None => wanted.iter().copied().collect(),
-    };
     holding.task = Some(IoTaskPool::get().spawn(async move {
-        for chunk in fresh {
-            area.warm_walks(chunk.rect());
-        }
-        (Arc::downgrade(&area), wanted)
+        let around = wanted
+            .into_iter()
+            .map(|chunk| {
+                let ground = held
+                    .remove(&chunk)
+                    .unwrap_or_else(|| area.hold_ground(chunk.rect()));
+                (chunk, ground)
+            })
+            .collect();
+        (Arc::downgrade(&area), around)
     }));
 }
