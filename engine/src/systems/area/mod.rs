@@ -1211,14 +1211,15 @@ impl Area {
     /// them on a frame works out what the files under them say: what a view of the area does
     /// before it shows the area.
     pub fn read_tops(&self) {
-        let read = [
-            self.heights.read_top(),
-            self.paint.read_top(),
-            self.water.read_top(),
-            self.water_map.read_top(),
-            self.rain.read_top(),
-            self.warmth.read_top(),
+        let reads: [&(dyn Fn() -> Result<(), ContentProblem> + Sync); 6] = [
+            &|| self.heights.read_top(),
+            &|| self.paint.read_top(),
+            &|| self.water.read_top(),
+            &|| self.water_map.read_top(),
+            &|| self.rain.read_top(),
+            &|| self.warmth.read_top(),
         ];
+        let read: Vec<Result<(), ContentProblem>> = reads.par_iter().map(|read| read()).collect();
         for problem in read.into_iter().filter_map(Result::err) {
             bevy::log::warn!("the ground of an area doesn't load: {problem}");
         }

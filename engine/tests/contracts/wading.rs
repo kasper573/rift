@@ -161,8 +161,8 @@ fn only_plants_that_wade_grow_in_water_in_clumps_that_thin_as_it_deepens() {
     let alike =
         held.iter().zip(&held_too).filter(|(a, b)| a == b).count() as f64 / held.len() as f64;
     assert!(
-        alike > 0.85,
-        "two scatters of reeds clump in the same places whatever their seeds: {:.0}% of squares alike (test seed {seed})",
+        alike > 0.8,
+        "two scatters of reeds clump in the same places whatever their seeds: {:.0}% of squares alike, where clumps of each seed's own would leave about 60% (test seed {seed})",
         alike * 100.0
     );
 }

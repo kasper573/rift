@@ -84,13 +84,14 @@ const LOWER: UVec2 = UVec2::new(CELL_PIXELS / 2, 5 * CELL_PIXELS / 8);
 /// from there instead of baking them again: kept atlases made read-only are still as they were.
 #[test]
 fn a_prop_models_impostor_is_baked_once_and_read_from_the_profile_after() {
-    let gpu = crate::gpu::exclusive();
+    let alone = crate::gpu::alone();
+    let gpu = &alone.gpu;
     let folder = tempfile::tempdir().expect("a scratch folder");
     let profile = tempfile::tempdir().expect("a scratch profile");
     field().write_to(folder.path());
     Profile(profile.path().to_path_buf()).install_derived(LOCAL_DERIVED_MOST);
 
-    let (mut baked, image) = stand(&gpu, field(), folder.path(), profile.path(), FAR);
+    let (mut baked, image) = stand(gpu, field(), folder.path(), profile.path(), FAR);
     let atlases = kept_atlases(profile.path());
     let written: Vec<(std::path::PathBuf, Vec<u8>)> = atlases
         .iter()
@@ -158,7 +159,7 @@ fn a_prop_models_impostor_is_baked_once_and_read_from_the_profile_after() {
         rows(&blue)
     );
 
-    let (mut again, image) = stand(&gpu, field(), folder.path(), profile.path(), NEAR);
+    let (mut again, image) = stand(gpu, field(), folder.path(), profile.path(), NEAR);
     let near = picture(&mut again, &image);
     for (what, wanted) in [
         ("the painted block", is_painted as fn([u8; 3]) -> bool),

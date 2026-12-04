@@ -669,6 +669,17 @@ pub trait ContentFolder: Send + Sync {
     /// changes.
     fn vouch_for(&self, _files: &[(String, FileHash)]) {}
 
+    /// Whether the folder vouches for the bundle at `bundle` holding the parts `parts` hashes
+    /// the names of, as it held them in a folder that loaded whole: a part that came or went
+    /// changes what the bundle's row holds, though the folder vouches for every part left.
+    fn checked_parts(&self, _bundle: &str, _parts: &FileHash) -> bool {
+        false
+    }
+
+    /// Notes that this build's loader checked each bundle of `bundles` holding the parts hashed
+    /// beside it, in this folder as it loaded whole.
+    fn vouch_for_parts(&self, _bundles: &BundlePartLists) {}
+
     /// What tells this version of `file` from every other without reading it: its hash where the
     /// folder knows it, else its size and the time it last changed. None where there is no such
     /// file.
@@ -764,6 +775,20 @@ impl ContentFolder for FilesystemFolder {
             }
         }
     }
+
+    fn checked_parts(&self, bundle: &str, parts: &FileHash) -> bool {
+        crate::core::derived::store()
+            .is_some_and(|store| store.read(&self.parts_key(bundle, parts)).is_some())
+    }
+
+    fn vouch_for_parts(&self, bundles: &BundlePartLists) {
+        let Some(store) = crate::core::derived::store() else {
+            return;
+        };
+        for (bundle, parts) in &bundles.0 {
+            store.write(&self.parts_key(bundle, parts), parts.hash.as_bytes());
+        }
+    }
 }
 
 impl FilesystemFolder {
@@ -776,6 +801,20 @@ impl FilesystemFolder {
                 self.0.as_os_str().as_encoded_bytes(),
                 file.as_bytes(),
                 version.0.as_bytes(),
+            ],
+        )
+    }
+
+    /// What names the note that this build checked the bundle at `bundle` holding the parts
+    /// `parts` hashes the names of.
+    fn parts_key(&self, bundle: &str, parts: &FileHash) -> crate::core::derived::DerivedKey {
+        crate::core::derived::DerivedKey::of(
+            "checked bundle holding",
+            [
+                super::version::build().as_bytes(),
+                self.0.as_os_str().as_encoded_bytes(),
+                bundle.as_bytes(),
+                parts.hash.as_bytes(),
             ],
         )
     }
@@ -949,10 +988,12 @@ pub fn load_again(
         let mut warnings = std::mem::take(&mut loading.warnings);
         warnings.sort_by(|a, b| (&a.file, &a.problem.found).cmp(&(&b.file, &b.problem.found)));
         loading.built(LoadWarnings(warnings));
+        let content = loading.content();
         if purpose == LoadPurpose::Check {
             folder.vouch_for(&loading.hashed);
+            folder.vouch_for_parts(content.built::<BundlePartLists>());
         }
-        Ok(loading.content())
+        Ok(content)
     } else {
         Err(LoadReport::new(
             folder.name(),
@@ -1465,6 +1506,7 @@ impl Loading {
             }
         }
         self.built(FileHashes(hashes));
+        self.built(BundlePartLists::of(&self.listing));
     }
 
     fn has_settings(&mut self, registry: &ContentRegistry) -> bool {
@@ -1527,6 +1569,28 @@ impl FileHash {
 
 pub struct FileHashes(pub BTreeMap<String, FileHash>);
 
+/// What each bundle of a folder holds, by a hash of the names of its parts.
+pub struct BundlePartLists(pub BTreeMap<String, FileHash>);
+
+impl BundlePartLists {
+    fn of(listing: &Listing) -> BundlePartLists {
+        BundlePartLists(
+            listing
+                .parts
+                .iter()
+                .map(|(bundle, parts)| (bundle.clone(), parts_hash(parts)))
+                .collect(),
+        )
+    }
+}
+
+/// The hash of the names of a bundle's `parts`, in whatever order they are listed.
+fn parts_hash(parts: &[String]) -> FileHash {
+    let mut names: Vec<&str> = parts.iter().map(String::as_str).collect();
+    names.sort_unstable();
+    FileHash::of(names.join("\n").as_bytes())
+}
+
 /// The content files of a folder it doesn't vouch for ([`ContentFolder::checked`]), and the hash
 /// of each it does.
 pub(super) struct Unvouched {
@@ -1544,6 +1608,7 @@ impl Unvouched {
                 .map(|file| (folder.checked(&file), file))
                 .collect(),
         )
+        .with_bundles(folder, listing)
     }
 
     /// The content files of `listing` that `folder` doesn't vouch for, the folder asked of each
@@ -1556,6 +1621,20 @@ impl Unvouched {
                 .map(|file| (folder.checked(&file), file))
                 .collect(),
         )
+        .with_bundles(folder, listing)
+    }
+
+    /// These, and every bundle of `listing` whose parts `folder` doesn't vouch for: one a part
+    /// came to or went from since.
+    fn with_bundles(mut self, folder: &dyn ContentFolder, listing: &Listing) -> Unvouched {
+        self.files.extend(
+            listing
+                .parts
+                .iter()
+                .filter(|(bundle, parts)| !folder.checked_parts(bundle, &parts_hash(parts)))
+                .map(|(bundle, _)| bundle.clone()),
+        );
+        self
     }
 
     fn partitioned(checked: Vec<(Option<FileHash>, String)>) -> Unvouched {

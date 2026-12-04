@@ -35,9 +35,10 @@ pub use id::{
     ContentId, ContentScope, EnteredContent, enter_content, nearest, rescoped, with_content,
 };
 pub use load::{
-    CheckedFiles, ContentFolder, ContentRegistry, FileHash, FileHashes, FileVersion, FileWriter,
-    FilesystemFolder, FolderEntry, JsonPart, LoadPurpose, LoadStep, LoadWarnings, Loading,
-    MemoryFolder, Reference, SettingsFile, entries_in, load, load_again, pointer_of, write,
+    BundlePartLists, CheckedFiles, ContentFolder, ContentRegistry, FileHash, FileHashes,
+    FileVersion, FileWriter, FilesystemFolder, FolderEntry, JsonPart, LoadPurpose, LoadStep,
+    LoadWarnings, Loading, MemoryFolder, Reference, SettingsFile, entries_in, load, load_again,
+    pointer_of, write,
 };
 pub use mark::SchemaMark;
 pub use reader::{FolderReader, Unreadable, WrittenFiles};

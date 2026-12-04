@@ -9,8 +9,8 @@ use std::time::SystemTime;
 
 use engine::core::content::files;
 use engine::core::content::{
-    ContentFolder, FileHash, FileHashes, FileVersion, FolderEntry, SETTINGS_FILE, entries_in,
-    table_of,
+    BundlePartLists, ContentFolder, FileHash, FileHashes, FileVersion, FolderEntry, SETTINGS_FILE,
+    entries_in, table_of,
 };
 use engine::systems::registry;
 use imbl::ordmap::DiffItem;
@@ -44,18 +44,23 @@ pub struct ProjectFiles {
     vouched: Option<Arc<Vouched>>,
 }
 
-/// The files of a copy that loaded whole, by their stamps there, with their hashes: what the
-/// folder vouches for to the loader while a file keeps its stamp and no path came or went.
+/// The files of a copy that loaded whole, by their stamps there, with their hashes, and the parts
+/// its bundles held: what the folder vouches for to the loader while a file keeps its stamp, and
+/// a bundle the parts it held.
 pub(crate) struct Vouched {
-    paths_revision: u64,
     files: HashMap<String, (FileStamp, FileHash)>,
+    parts: BundlePartLists,
 }
 
 impl Vouched {
-    /// The files of `sound`, a copy that loaded whole with `hashes`.
-    pub(crate) fn of(sound: &ProjectFiles, hashes: &FileHashes) -> Vouched {
+    /// The files of `sound`, a copy that loaded whole with `hashes`, its bundles holding `parts`.
+    pub(crate) fn of(
+        sound: &ProjectFiles,
+        hashes: &FileHashes,
+        parts: &BundlePartLists,
+    ) -> Vouched {
         Vouched {
-            paths_revision: sound.paths_revision,
+            parts: BundlePartLists(parts.0.clone()),
             files: hashes
                 .0
                 .iter()
@@ -598,12 +603,15 @@ impl ContentFolder for ProjectFiles {
     }
 
     fn checked(&self, file: &str) -> Option<FileHash> {
-        let vouched = self
-            .vouched
-            .as_ref()
-            .filter(|vouched| vouched.paths_revision == self.paths_revision)?;
-        let (stamp, hash) = vouched.files.get(file)?;
+        let (stamp, hash) = self.vouched.as_ref()?.files.get(file)?;
         (self.stamp_of(file) == Some(*stamp)).then(|| hash.clone())
+    }
+
+    fn checked_parts(&self, bundle: &str, parts: &FileHash) -> bool {
+        self.vouched
+            .as_ref()
+            .and_then(|vouched| vouched.parts.0.get(bundle))
+            .is_some_and(|held| held == parts)
     }
 
     fn version(&self, file: &str) -> Option<FileVersion> {

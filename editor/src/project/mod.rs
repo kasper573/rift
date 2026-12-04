@@ -28,9 +28,9 @@ use engine::core::content::ErrorPlace::WholeFile;
 use engine::core::content::check::RowError;
 use engine::core::content::media;
 use engine::core::content::{
-    CheckedFiles, Content, ContentFile, ContentId, ContentNames, ContentProblem, FileHashes,
-    FolderReader, LoadError, LoadPurpose, LoadReport, MISSING_FILE, NamedContent, ReadRow,
-    SETTINGS_FILE, Unreadable, parent_of, table_of,
+    BundlePartLists, CheckedFiles, Content, ContentFile, ContentId, ContentNames, ContentProblem,
+    FileHashes, FolderReader, LoadError, LoadPurpose, LoadReport, MISSING_FILE, NamedContent,
+    ReadRow, SETTINGS_FILE, Unreadable, parent_of, table_of,
 };
 use engine::core::script::Expr;
 use engine::core::text::LineText;
@@ -1320,8 +1320,13 @@ impl Loaded {
         let (content, took) = loaded?;
         read_area_tops(&content);
         let unused = UnusedContent::find(files, &usages);
-        let vouched = (purpose == LoadPurpose::Check)
-            .then(|| Arc::new(Vouched::of(files, content.built::<FileHashes>())));
+        let vouched = (purpose == LoadPurpose::Check).then(|| {
+            Arc::new(Vouched::of(
+                files,
+                content.built::<FileHashes>(),
+                content.built::<BundlePartLists>(),
+            ))
+        });
         Ok(Loaded {
             vouched,
             content,

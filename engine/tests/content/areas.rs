@@ -1097,11 +1097,12 @@ fn an_areas_scenery_stands_again_only_when_a_file_it_is_made_from_changes() {
     }
 }
 
-/// A folder vouching for every file it holds but those under `unvouched`, as one whose files
-/// loaded whole elsewhere does.
+/// A folder vouching for every file it holds but those under `unvouched`, and for the parts of
+/// every bundle but those `regrouped`, as one whose files loaded whole elsewhere does.
 struct Vouching {
     folder: MemoryFolder,
     unvouched: Vec<String>,
+    regrouped: Vec<String>,
 }
 
 impl ContentFolder for Vouching {
@@ -1126,6 +1127,10 @@ impl ContentFolder for Vouching {
             return None;
         }
         Some(FileHash::of(&self.folder.read(file).ok()?))
+    }
+
+    fn checked_parts(&self, bundle: &str, _parts: &FileHash) -> bool {
+        !self.regrouped.iter().any(|path| path == bundle)
     }
 
     fn version(&self, file: &str) -> Option<FileVersion> {
@@ -1222,10 +1227,11 @@ fn a_check_holds_an_area_to_the_rules_its_ground_and_paths_need_again_only_when_
         .area("field", &split, stranded)
         .area("meadow", &open, json!([]))
         .hero("field", 2.0, 2.0);
-    let refuses = |unvouched: &[&str]| {
+    let refuses_after = |unvouched: &[&str], regrouped: &[&str]| {
         let folder = Vouching {
             folder: game.folder(),
             unvouched: unvouched.iter().map(|path| path.to_string()).collect(),
+            regrouped: regrouped.iter().map(|path| path.to_string()).collect(),
         };
         let loaded = load(
             game.registry(),
@@ -1241,6 +1247,7 @@ fn a_check_holds_an_area_to_the_rules_its_ground_and_paths_need_again_only_when_
                 .any(|error| error.problem.rule == "unreachable")
         })
     };
+    let refuses = |unvouched: &[&str]| refuses_after(unvouched, &[]);
     let field = path("area", "field");
     let meadow = path("area", "meadow");
     let hermit = path("npc", "hermit");
@@ -1248,6 +1255,10 @@ fn a_check_holds_an_area_to_the_rules_its_ground_and_paths_need_again_only_when_
     assert!(refuses(&[field.as_str()]), "the area itself changed");
     assert!(refuses(&[hermit.as_str()]), "what the area names changed");
     assert!(refuses(&[SETTINGS_FILE]), "the game's settings changed");
+    assert!(
+        refuses_after(&[], &[field.as_str()]),
+        "a part came to or went from the area, every part left as it was"
+    );
     assert!(!refuses(&[meadow.as_str()]), "only another area changed");
     assert!(
         !refuses(&[]),
