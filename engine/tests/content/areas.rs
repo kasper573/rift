@@ -8,11 +8,12 @@ use engine::core::content::{
     LoadReport, LoadWarnings, MemoryFolder, SETTINGS_FILE, load, load_again, version, write,
 };
 use engine::core::ground::{
-    self as ground, GroundHeight, GroundSize, Heightfield, PaintMap, RainMap, Relief, TileAt,
-    TileKey, WaterMap, WaterSurface,
+    self as ground, Air, GroundHeight, GroundSize, Heightfield, LaidGround, MadeTerrainRule,
+    MadeTerrains, PaintMap, PaintNames, RainMap, Relief, TileAt, TileKey, WarmthMap, WaterMap,
+    WaterSurface,
 };
-use engine::core::math::{Pos, Rect, Size};
-use engine::core::units::{GROUND_ORIGIN, MeterSize, Meters};
+use engine::core::math::{Pos, Rect, Size, Within};
+use engine::core::units::{Celsius, Degrees, GROUND_ORIGIN, MeterSize, Meters};
 use engine::systems::area::scenery::Sources;
 use engine::systems::area::{self, AreaDef, AreaId, PropDef, PropPlacement};
 use engine::systems::player;
@@ -617,6 +618,126 @@ fn ground_made_from_the_levels_above_reads_alike_however_it_is_reached() {
         .map(|(column, row)| straight.value_at(0, column, row))
         .collect();
     assert_eq!(block, one_by_one, "in a block across a seam, or one by one");
+}
+
+#[test]
+fn ground_made_on_a_steep_slope_is_carved_into_gullies_down_it_and_flat_ground_stays_flat() {
+    let size = GroundSize {
+        width: 32768,
+        height: 32768,
+    };
+    let relief = Relief {
+        lowest: Meters(-100.0),
+        highest: Meters(2000.0),
+        detail: 500,
+    };
+    let level = 6;
+    let spacing = TileKey::spacing(level).0;
+    let laid = |x: f64| 100.0 + 0.4 * (x - 2048.0).clamp(0.0, 2048.0);
+    let mut ground = Heightfield::new(size, relief);
+    ground.put_level(level, |column, _| {
+        Some(GroundHeight::of(Meters(laid(f64::from(column) * spacing))))
+    });
+    let sample = TileKey::spacing(0).0;
+    let line = |first: (i64, i64), columns: u32, rows: u32| -> Vec<f64> {
+        ground
+            .block_at(0, first, columns, rows)
+            .iter()
+            .enumerate()
+            .map(|(index, height)| {
+                let column = first.0 + (index as i64 % i64::from(columns));
+                height.meters().0 - laid(column as f64 * sample)
+            })
+            .collect()
+    };
+    assert!(
+        line((800, 3000), 2000, 1)
+            .iter()
+            .chain(&line((1600, 2000), 1, 2000))
+            .all(|&off| off == 0.0),
+        "flat ground stays as flat as the level above lays it"
+    );
+    let spread = |offs: Vec<f64>| {
+        let mean = offs.iter().sum::<f64>() / offs.len() as f64;
+        (offs.iter().map(|off| (off - mean).powi(2)).sum::<f64>() / offs.len() as f64).sqrt()
+    };
+    let across = spread(line((6000, 3000), 1, 2000));
+    let down = spread(line((5400, 5000), 2000, 1));
+    assert!(
+        across > 1.0 && across > 1.5 * down,
+        "gullies run down the slope: {across:.2} m across it, {down:.2} m down it"
+    );
+}
+
+#[test]
+fn made_ground_takes_the_terrain_its_slope_and_air_lay_on_every_level_and_painted_ground_stands() {
+    let size = GroundSize {
+        width: 32768,
+        height: 32768,
+    };
+    let relief = Relief {
+        lowest: Meters(-100.0),
+        highest: Meters(2000.0),
+        detail: 0,
+    };
+    let level = 6;
+    let spacing = TileKey::spacing(level).0;
+    let mut heights = Heightfield::new(size, relief);
+    heights.put_level(level, |column, _| {
+        let x = f64::from(column) * spacing;
+        Some(GroundHeight::of(Meters((x - 1024.0).clamp(0.0, 1024.0))))
+    });
+    let mut paint = PaintMap::plain(size);
+    paint.put_on(0, 3000, 2000, 3);
+    let warmth = WarmthMap::climates(size);
+    let made = MadeTerrains::new(
+        vec![
+            MadeTerrainRule {
+                terrain: 1,
+                over: PaintNames::of(&[0]),
+                slope: Some(Within {
+                    from: Some(Degrees(35.0)),
+                    to: None,
+                }),
+                warmth: None,
+            },
+            MadeTerrainRule {
+                terrain: 2,
+                over: PaintNames::default(),
+                slope: None,
+                warmth: Some(Within {
+                    from: None,
+                    to: Some(Celsius(0.0)),
+                }),
+            },
+        ],
+        Some(Air {
+            warmth: Celsius(5.0),
+            lapse: Celsius(10.0),
+        }),
+    );
+    let laid = LaidGround {
+        paint: &paint,
+        heights: &heights,
+        warmth: &warmth,
+        made: &made,
+    };
+    let at = |x: f64, y: f64| laid.at(Pos::new(GROUND_ORIGIN.x + x, GROUND_ORIGIN.y + y));
+    assert_eq!(at(500.0, 2000.0), 0, "low flat ground keeps its paint");
+    assert_eq!(at(1500.0, 2000.0), 1, "a steep slope lies bare");
+    assert_eq!(
+        at(3000.0, 2000.0),
+        2,
+        "high ground under cold air lies under snow"
+    );
+    assert_eq!(at(1500.25, 1000.25), 3, "painted ground stands as painted");
+    let coarse = 4;
+    let pixel = |x: f64| (x / TileKey::spacing(coarse).0) as i64;
+    assert_eq!(
+        laid.block_at(coarse, (pixel(1500.0), pixel(2000.0)), 1, 1),
+        [1],
+        "a coarser level lays the slope alike"
+    );
 }
 
 #[test]

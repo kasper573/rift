@@ -121,6 +121,6 @@ pub fn listen(editor: &mut Editor, frame: &AreaFrame, ground: Pos<Meters>) {
 fn underfoot(editor: &Editor, bundle: &str, at: Pos<Meters>) -> Option<String> {
     let content = editor.project.as_ref()?.content.as_ref()?;
     let area = area::loaded(content, content.by_path::<AreaDef>(bundle)?)?;
-    let terrain = area.terrains.get(usize::from(area.paint.at(at)))?;
+    let terrain = area.terrains.get(usize::from(area.laid().at(at)))?;
     Some(terrain.path(content).to_owned())
 }

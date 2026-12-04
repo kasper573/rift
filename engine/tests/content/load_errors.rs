@@ -5,7 +5,7 @@ use engine::systems::area::prop::MAX_PROP_TRIANGLES;
 use engine::systems::area::{self, AreaDef};
 use engine::systems::input::map::InputFixture;
 use serde_json::{Value, json};
-use testkit::{Game, Map, glb_of, path, png};
+use testkit::{Game, Map, ROCK, TURF, glb_of, path, png};
 
 use crate::support::game;
 
@@ -211,6 +211,34 @@ fn an_areas_terrain_parts_are_held_to_its_size_and_depth() {
                 .iter()
                 .any(|(found, _)| *found == rule),
             "{lowest} to {highest} m: {report}"
+        );
+    }
+
+    // An area's made terrains name only terrains it lists, and bound a warmth only under an air.
+    for (made, rule) in [
+        (
+            json!([{ "terrain": path("terrain", ROCK), "slope": { "from": 30.0 } }]),
+            "names a terrain the area doesn't list",
+        ),
+        (
+            json!([{ "terrain": path("terrain", TURF), "warmth": { "to": 0.0 } }]),
+            "bounds a warmth the area can't tell",
+        ),
+    ] {
+        let report = game()
+            .area("cove", &Map::open(8, 8), json!([]))
+            .edit("area", "cove", |cove| {
+                cove["terrains"] = json!([path("terrain", TURF)]);
+                cove["made_terrains"] = made;
+            })
+            .try_load()
+            .err()
+            .expect("refused");
+        assert!(
+            rules_in(&report, "cove.area/config.json")
+                .iter()
+                .any(|(found, _)| *found == rule),
+            "{rule}: {report}"
         );
     }
 

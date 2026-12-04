@@ -742,7 +742,7 @@ fn water(content: &Content, id: AreaId, at: Pos<Meters>) -> ProbeWater {
 fn pictured(content: &Content, id: AreaId, at: Pos<Meters>) -> bool {
     let area = area::load(content, id);
     area.terrains
-        .get(usize::from(area.paint.at(at)))
+        .get(usize::from(area.laid().at(at)))
         .is_some_and(|terrain| terrain.get(content).picture.is_some())
 }
 

@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use crate::core::content::Content;
-use crate::core::ground::{PaintMap, SAMPLES_PER_METER};
+use crate::core::ground::{LaidGround, SAMPLES_PER_METER};
 use crate::core::math::{Offset, Pos, Rect, Rng};
 use crate::core::units::{Degrees, Meters};
 use crate::systems::area::PropPlacement;
@@ -53,29 +53,29 @@ impl Stands {
         self.footprints.keys().copied()
     }
 
-    /// The props the stands grow in `chunk` of `ground`, as `paint` paints it, clear of the ground
+    /// The props the stands grow in `chunk` of `ground`, as `laid` lays it, clear of the ground
     /// `clearing` keeps: the same, bit for bit and in the same order, on every machine.
     pub fn props_in(
         &self,
-        paint: &PaintMap,
+        laid: LaidGround<'_>,
         clearing: &ScatterClearing,
         ground: Rect<Meters>,
         chunk: SceneryChunk,
     ) -> Vec<PropPlacement> {
-        self.grown_in(paint, clearing, ground, chunk, |_| true)
+        self.grown_in(laid, clearing, ground, chunk, |_| true)
     }
 
     /// The props of [`Stands::props_in`] that stands growing their props at least `apart` metres
     /// apart on the whole grow.
     pub fn props_apart_in(
         &self,
-        paint: &PaintMap,
+        laid: LaidGround<'_>,
         clearing: &ScatterClearing,
         ground: Rect<Meters>,
         chunk: SceneryChunk,
         apart: f64,
     ) -> Vec<PropPlacement> {
-        self.grown_in(paint, clearing, ground, chunk, |stand| {
+        self.grown_in(laid, clearing, ground, chunk, |stand| {
             f64::from(stand.per_square_meter) * apart * apart <= 1.0
         })
     }
@@ -83,7 +83,7 @@ impl Stands {
     /// The props the stands grow in every chunk of `ground` that `rect` reaches into.
     pub fn props_within(
         &self,
-        paint: &PaintMap,
+        laid: LaidGround<'_>,
         clearing: &ScatterClearing,
         ground: Rect<Meters>,
         rect: Rect<Meters>,
@@ -93,7 +93,7 @@ impl Stands {
         }
         SceneryChunk::within(ground, rect)
             .iter()
-            .flat_map(|chunk| self.props_in(paint, clearing, ground, chunk))
+            .flat_map(|chunk| self.props_in(laid, clearing, ground, chunk))
             .collect()
     }
 
@@ -101,12 +101,12 @@ impl Stands {
     /// `rect` reaches into take up.
     pub fn outlines_within(
         &self,
-        paint: &PaintMap,
+        laid: LaidGround<'_>,
         clearing: &ScatterClearing,
         ground: Rect<Meters>,
         rect: Rect<Meters>,
     ) -> Vec<Vec<Pos<Meters>>> {
-        self.props_within(paint, clearing, ground, rect)
+        self.props_within(laid, clearing, ground, rect)
             .iter()
             .flat_map(|placed| {
                 self.footprints
@@ -119,7 +119,7 @@ impl Stands {
 
     fn grown_in(
         &self,
-        paint: &PaintMap,
+        laid: LaidGround<'_>,
         clearing: &ScatterClearing,
         ground: Rect<Meters>,
         chunk: SceneryChunk,
@@ -134,7 +134,7 @@ impl Stands {
             i64::from(chunk.column) * i64::from(side),
             i64::from(chunk.row) * i64::from(side),
         );
-        let pixels = paint.block_at(0, first, side, side);
+        let pixels = laid.block_at(0, first, side, side);
         let mut props = Vec::new();
         for (slot, stand) in self.by_slot.iter().enumerate() {
             let Some(stand) = stand.as_ref().filter(|stand| grows(stand)) else {

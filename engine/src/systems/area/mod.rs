@@ -4,6 +4,7 @@ pub mod fog;
 pub mod heavens;
 pub mod landform;
 pub mod lighting;
+pub mod made_terrain;
 pub mod object;
 pub mod prop;
 pub mod prop_material;
@@ -32,6 +33,7 @@ pub use character_select::{AreaFixture, CharacterPlace, CharacterPlaceIndex, Ove
 pub use fog::{FogBank, FogShafts, LaidFog};
 
 pub use lighting::{Lighting, PointLightDef};
+pub use made_terrain::MadeTerrain;
 pub use object::{AreaObject, ObjectDef, ObjectShape};
 pub use prop::{Footprint, PropDef, PropId, PropPlacement, Scatter, ScatterClearing};
 pub use scene::SceneNode;
@@ -42,7 +44,7 @@ pub use snap::SnapSurfaces;
 pub use terrain::{SurfaceDef, SurfaceId, TerrainDef, TerrainId, Walk};
 pub use walk::{GroundHold, HeldMesh, Survey, SurveyQuestion};
 pub use weather::{
-    Air, Climate, DayCycle, FallSound, Lightning, MAX_RAIN_SHELLS, NextSpell, Rainfall, Region,
+    Climate, DayCycle, FallSound, Lightning, MAX_RAIN_SHELLS, NextSpell, Rainfall, Region,
     RegionClimate, Snowfall, Spell, SpellBounds, SpellCourse, SpellLength, TimeOfDay,
     TimeOfDayName, Weather, WeatherRegion, Wind,
 };
@@ -76,9 +78,9 @@ use crate::core::content::{
     fields_file, serial,
 };
 use crate::core::ground::{
-    GroundGrid, GroundSize, GroundValue, Heightfield, KeptGround, MAX_TERRAINS, MIN_SIDE, PaintMap,
-    RainMap, Relief, SAMPLES_PER_METER, TILE_SIDE, TileAt, TileKey, TileVersion, WarmthMap,
-    WaterMap, WaterSurface,
+    GroundGrid, GroundSize, GroundValue, Heightfield, KeptGround, LaidGround, MAX_TERRAINS,
+    MIN_SIDE, MadeTerrains, PaintMap, RainMap, Relief, SAMPLES_PER_METER, TILE_SIDE, TileAt,
+    TileKey, TileVersion, WarmthMap, WaterMap, WaterSurface,
 };
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::script::{Expr, ScriptModule, Scripts};
@@ -217,6 +219,10 @@ pub struct AreaDef {
     /// first laid.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waters: Vec<WaterId>,
+    /// The terrains its made ground takes by its slope and the air over it, finer than any file
+    /// of its paint says: the first that holds for a made pixel wins.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub made_terrains: Vec<MadeTerrain>,
     pub lighting: Lighting,
     #[serde(default, skip_serializing_if = "Climate::is_still")]
     pub climate: Climate,
@@ -270,6 +276,7 @@ impl ContentFile for AreaDef {
             max_slope: Degrees(38.0),
             terrains: vec![near.file()?],
             waters: Vec::new(),
+            made_terrains: Vec::new(),
             lighting: Lighting::day(),
             climate: Climate::always(Weather::breezy()),
             bars_mounts: Vec::new(),
@@ -306,6 +313,7 @@ impl ContentFile for AreaDef {
             "terrains",
         );
         cx.range("/waters", self.waters.len(), 0, MAX_WATERS, "waters");
+        made_terrain::check(&self.made_terrains, &self.terrains, self.climate.air, cx);
         self.lighting.check("/lighting", cx);
         self.climate.check("/climate", cx);
         if let Some(rules) = &self.instance {
@@ -455,6 +463,11 @@ impl AreaDef {
             max_slope: self.max_slope,
             terrains: self.terrains.clone(),
             waters: self.waters.clone(),
+            made_terrains: made_terrain::rules(
+                &self.made_terrains,
+                &self.terrains,
+                self.climate.air,
+            ),
             heights: self.heights.clone(),
             paint: self.paint.clone(),
             water: self.water.clone(),
@@ -959,6 +972,8 @@ pub struct Area {
     pub waters: Vec<WaterId>,
     pub heights: Heightfield,
     pub paint: PaintMap,
+    /// What its made paint takes by its slope and the air over it.
+    pub made_terrains: MadeTerrains,
     pub water: WaterSurface,
     pub water_map: WaterMap,
     /// How deep water carries nobody on foot, in a game whose water stops anyone.
@@ -1018,6 +1033,22 @@ pub struct Area {
 }
 
 impl Area {
+    /// Its paint as it lies on its heights under its air: what reads which terrain lies where.
+    pub fn laid(&self) -> LaidGround<'_> {
+        self.laid_on(&self.heights, &self.paint)
+    }
+
+    /// `paint` as it lies on `heights` under the area's air: the area's ground as a stroke being
+    /// laid on it changes it.
+    pub fn laid_on<'a>(&'a self, heights: &'a Heightfield, paint: &'a PaintMap) -> LaidGround<'a> {
+        LaidGround {
+            paint,
+            heights,
+            warmth: &self.warmth,
+            made: &self.made_terrains,
+        }
+    }
+
     pub fn safe(&self, at: Pos<Meters>) -> bool {
         self.safe_zones.iter().any(|zone| zone.contains(at))
     }
@@ -1236,10 +1267,11 @@ impl Area {
         let water = take_in(&self.water, &earlier.water, hashes);
         take_in(&self.water_map, &earlier.water_map, hashes);
         take_in(&self.rain, &earlier.rain, hashes);
-        take_in(&self.warmth, &earlier.warmth, hashes);
+        let warmth = take_in(&self.warmth, &earlier.warmth, hashes);
         walk::take_in_findings(&self.meshes, &earlier.meshes);
         let walked_alike = self.size == earlier.size
             && self.max_slope == earlier.max_slope
+            && self.made_terrains == earlier.made_terrains
             && self.too_deep == earlier.too_deep
             && self.underfoot.len() == earlier.underfoot.len()
             && self
@@ -1251,8 +1283,11 @@ impl Area {
             (walked_alike, heights, paint, water)
         {
             let size = self.ground_size();
+            let reads_warmth = self.made_terrains.reads_warmth();
             walk::take_in_blocked(&self.meshes, &earlier.meshes, |at| {
                 paint.keeps(at.key())
+                    && (!reads_warmth
+                        || warmth.as_ref().is_some_and(|warmth| warmth.keeps(at.key())))
                     && walk::blocked_reads(size, at)
                         .all(|near| heights.keeps(near.key()) && water.keeps(near.key()))
             });
@@ -1316,7 +1351,7 @@ impl Area {
             .wading
             .get(usize::from(self.water_map.at(at)))
             .filter(|_| self.water.depth_at(&self.heights, at).0 > 0.0);
-        Some(wading.unwrap_or_else(|| &self.underfoot_of(self.paint.dominant(cell)).footstep))
+        Some(wading.unwrap_or_else(|| &self.underfoot_of(self.laid().dominant(cell)).footstep))
     }
 
     /// Where a character lands in the area with nowhere else to go: the walkable ground nearest its
@@ -1485,6 +1520,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 max_slope: UPRIGHT,
                 terrains: vec![home_terrain(content)?],
                 waters: Vec::new(),
+                made_terrains: MadeTerrains::default(),
                 heights: Heightfield::flat(def.size, Relief::default()),
                 paint: PaintMap::plain(def.size),
                 water: WaterSurface::dry(def.size, Relief::default()),
@@ -1521,6 +1557,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 max_slope: UPRIGHT,
                 terrains: beds,
                 waters: vec![water],
+                made_terrains: MadeTerrains::default(),
                 heights: Heightfield::from_fn(size, relief, |column, _| {
                     let out = f64::from(column) / f64::from(SAMPLES_PER_METER) - PICTURED_SHORE.0;
                     if out < 0.0 {
@@ -1561,6 +1598,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 max_slope: UPRIGHT,
                 terrains: vec![terrain],
                 waters: under.into_iter().collect(),
+                made_terrains: MadeTerrains::default(),
                 heights: Heightfield::from_fn(PROP_STAGE, relief, |_, _| bed),
                 paint: PaintMap::plain(PROP_STAGE),
                 water: match under {
@@ -1584,6 +1622,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 max_slope: UPRIGHT,
                 terrains: vec![home_terrain(content)?],
                 waters: Vec::new(),
+                made_terrains: MadeTerrains::default(),
                 heights: Heightfield::flat(PROP_STAGE, Relief::default()),
                 paint: PaintMap::plain(PROP_STAGE),
                 water: WaterSurface::dry(PROP_STAGE, Relief::default()),
@@ -1631,7 +1670,7 @@ pub fn home_terrain(content: &Content) -> Option<TerrainId> {
     let spawn = content.built::<GameSettings>().initial_spawn;
     let home = loaded(content, spawn.area).and_then(|area| {
         area.terrains
-            .get(usize::from(area.paint.at(spawn.at)))
+            .get(usize::from(area.laid().at(spawn.at)))
             .copied()
     });
     home.or_else(|| content.ids::<TerrainDef>().next())
@@ -1832,6 +1871,7 @@ pub(super) struct Ground {
     max_slope: Degrees,
     terrains: Vec<TerrainId>,
     waters: Vec<WaterId>,
+    made_terrains: MadeTerrains,
     heights: Heightfield,
     paint: PaintMap,
     water: WaterSurface,
@@ -2002,6 +2042,7 @@ fn build_area(
         waters: ground.waters.clone(),
         heights: ground.heights.clone(),
         paint: ground.paint.clone(),
+        made_terrains: ground.made_terrains.clone(),
         water: ground.water.clone(),
         water_map: ground.water_map.clone(),
         too_deep: content

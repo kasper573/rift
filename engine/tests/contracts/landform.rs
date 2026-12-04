@@ -1,11 +1,12 @@
 use std::sync::Arc;
 
 use engine::core::content::Content;
+use engine::core::ground::Air;
 use engine::core::ground::{
     GroundSize, Heightfield, Level, TILE_PIXELS, TileKey, WaterLevel, WaterSurface,
 };
 use engine::core::units::{Celsius, Meters};
-use engine::systems::area::{self, Air, Area, AreaDef};
+use engine::systems::area::{self, Area, AreaDef};
 use serde_json::{Value, json};
 use testkit::{Game, Map, POND, path};
 

@@ -24,7 +24,7 @@ fn a_terrains_stand_grows_its_props_wherever_it_paints_the_ground_as_densely_as_
     let bounds = wood.size.bounds();
     let grown = |area: &area::Area| -> Vec<PropPlacement> {
         area.stands
-            .props_within(&area.paint, &area.scatter_clearing, bounds, bounds)
+            .props_within(area.laid(), &area.scatter_clearing, bounds, bounds)
     };
     let trees = grown(wood);
 

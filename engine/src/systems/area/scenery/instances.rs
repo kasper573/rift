@@ -25,7 +25,7 @@ use super::{Shortfall, Shortfalls, Streaming, distance_to, ground_loaded};
 use crate::core::assets;
 use crate::core::content::load::FileHashes;
 use crate::core::content::{Content, ImageRef};
-use crate::core::ground::{Heightfield, PaintMap};
+use crate::core::ground::{Heightfield, LaidGround, PaintMap};
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::render::camera::Lens;
 use crate::core::render::world::cover::{self, Place};
@@ -1257,8 +1257,7 @@ fn expansion(
             ),
             Lot::Copies(chunk, detail) => {
                 let ground = Ground {
-                    heights: &heights,
-                    paint: &paint,
+                    laid: area.laid_on(&heights, &paint),
                     bounds: ground,
                 };
                 copies_expanded(&ground, &copies, props, chunk, (lens, detail), anchor)
@@ -1290,7 +1289,12 @@ fn props_expanded(
         .map(|(source, placed)| (Some(source), placed))
         .chain(
             area.stands
-                .props_in(paint, &area.scatter_clearing, ground, chunk)
+                .props_in(
+                    area.laid_on(heights, paint),
+                    &area.scatter_clearing,
+                    ground,
+                    chunk,
+                )
                 .into_iter()
                 .map(|placed| (None, placed)),
         )
@@ -1337,7 +1341,13 @@ fn far_expanded(
         .then(|| {
             span.iter().flat_map(|chunk| {
                 area.stands
-                    .props_apart_in(paint, &area.scatter_clearing, ground, chunk, least)
+                    .props_apart_in(
+                        area.laid_on(heights, paint),
+                        &area.scatter_clearing,
+                        ground,
+                        chunk,
+                        least,
+                    )
                     .into_iter()
                     .map(|placed| (None, placed))
             })
@@ -1372,10 +1382,9 @@ fn shown_from_afar(record: &InstanceRecord, extent: f64, least: f64) -> bool {
     f64::from(record.seed >> 8) / f64::from(SEED_STEPS) < 1.0 / (grown * grown)
 }
 
-/// The ground copies are strewn over: its heights, its paint, and the bounds of all of it.
+/// The ground copies are strewn over, and the bounds of all of it.
 struct Ground<'a> {
-    heights: &'a Heightfield,
-    paint: &'a PaintMap,
+    laid: LaidGround<'a>,
     bounds: Rect<Meters>,
 }
 
@@ -1409,8 +1418,7 @@ fn copies_expanded(
         };
         let before = records.len();
         for paint in paint_chunks(bounds) {
-            let places =
-                expand::strewn_in(ground.heights, ground.paint, piece.cover, &spread, paint);
+            let places = expand::strewn_in(ground.laid, piece.cover, &spread, paint);
             records.extend(
                 places
                     .iter()

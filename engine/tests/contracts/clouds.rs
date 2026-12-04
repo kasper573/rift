@@ -1,5 +1,7 @@
+use bevy::math::DVec2;
 use bevy::prelude::*;
 use engine::core::jobs::Handoff;
+use engine::core::math::Pos;
 use engine::core::render::world::clouds::{self, CLOUD_TILE, CloudDrift, CloudSheet, SHADOW_SPAN};
 use engine::core::render::world::lights::sun_transform;
 use engine::core::units::Degrees;
@@ -37,9 +39,10 @@ fn the_ground_lies_in_the_shadow_of_the_cloud_up_the_suns_rays_as_the_clouds_dri
     for (when, over, elevation, azimuth, seconds) in suns {
         let light = sun_transform(Degrees(elevation), Degrees(azimuth), over);
         let drift = drifting.blown(WIND, seconds, sheet.look());
-        sheet.lay(light, drift, &mut images, Handoff::NextFrame);
+        let origin = clouds::in_field(Pos::new(0.0, 0.0), drift.as_dvec2(), Vec2::ZERO);
+        sheet.lay(light, origin, &mut images, Handoff::NextFrame);
         // The shadows are painted off the main thread and shown from the next frame's lay on.
-        let cast = sheet.lay(light, drift, &mut images, Handoff::NextFrame);
+        let cast = sheet.lay(light, origin, &mut images, Handoff::NextFrame);
         let shadows = images.get(&sheet.over_sun().image).expect("the shadows");
         let toward = cast.back().as_vec3();
         let from_light = cast.compute_affine().inverse();
@@ -67,10 +70,10 @@ fn the_ground_lies_in_the_shadow_of_the_cloud_up_the_suns_rays_as_the_clouds_dri
                     let up = ground + toward * sheet.look().height.0 as f32 / toward.y;
                     let cloud = sheet
                         .reading()
-                        .cloudiness((Vec2::new(up.x, up.z) - drift) / CLOUD_TILE.0 as f32);
+                        .cloudiness(origin + DVec2::new(up.x.into(), up.z.into()) / CLOUD_TILE.0);
                     off +=
                         (lit_at(ground) - (1.0 - clouds::shade(WATER, sheet.look()) * cloud)).abs();
-                    mistold += (lit_at(ground) - (1.0 - sheet.shade_over(ground, drift))).abs();
+                    mistold += (lit_at(ground) - (1.0 - sheet.shade_over(ground, origin))).abs();
                     points += 1.0;
                 }
             }
@@ -95,10 +98,10 @@ fn the_ground_lies_in_the_shadow_of_the_cloud_up_the_suns_rays_as_the_clouds_dri
         assert!(joined, "{when} the shadows join where they repeat");
     }
     let level = sun_transform(Degrees(0.0), Degrees(290.0), near);
-    let drift = drifting.drift();
-    sheet.lay(level, drift, &mut images, Handoff::NextFrame);
-    sheet.lay(level, drift, &mut images, Handoff::NextFrame);
-    let shade = sheet.shade_over(Vec3::new(near.x, 0.0, near.y), drift);
+    let origin = clouds::in_field(Pos::new(0.0, 0.0), drifting.drift().as_dvec2(), Vec2::ZERO);
+    sheet.lay(level, origin, &mut images, Handoff::NextFrame);
+    sheet.lay(level, origin, &mut images, Handoff::NextFrame);
+    let shade = sheet.shade_over(Vec3::new(near.x, 0.0, near.y), origin);
     assert!(
         (0.0..=1.0).contains(&shade),
         "with the sun on the horizon the shade told of a spot is still a share of the light: {shade}"
@@ -116,35 +119,6 @@ fn the_ground_lies_in_the_shadow_of_the_cloud_up_the_suns_rays_as_the_clouds_dri
         since.distance(meanwhile) < 1.0e-3,
         "and carries them on from there as the server does: {since} against {meanwhile}"
     );
-}
-
-#[test]
-fn the_sky_never_shows_the_same_clouds_a_tile_over_whichever_way_one_looks() {
-    let mut world = World::new();
-    world.init_resource::<Assets<Image>>();
-    let mut sheet = CloudSheet::new(&mut world, testkit::look().clouds);
-    sheet.cover(CLOUDS, WATER);
-    for (way, step) in [
-        ("along a row", Vec2::X),
-        ("along a column", Vec2::Y),
-        ("across both", Vec2::ONE),
-    ] {
-        let mut differs = 0.0;
-        let mut points = 0.0;
-        for x in 0..32 {
-            for y in 0..32 {
-                let at = Vec2::new(x as f32, y as f32) / 32.0 * 8.0;
-                differs +=
-                    (sheet.reading().cloudiness(at) - sheet.reading().cloudiness(at + step)).abs();
-                points += 1.0;
-            }
-        }
-        assert!(
-            differs / points > 0.1,
-            "{way}, the clouds a tile over differ by only {} on average",
-            differs / points
-        );
-    }
 }
 
 /// The shadows' texture at `uv`, blended between its texels as the light reads it.

@@ -102,7 +102,10 @@ pub(super) fn grow(world: &mut World, streaming: &mut Streaming, seen: &Seen) ->
             }
             continue;
         }
-        let ground = Arc::new(GrassGround::of(cell, &streaming.heights, &streaming.paint));
+        let ground = Arc::new(GrassGround::of(
+            cell,
+            streaming.area.laid_on(&streaming.heights, &streaming.paint),
+        ));
         let grass = &mut streaming.grass;
         grass.stale.remove(&(piece, cell));
         changes.extend(grass.arena.grow(&grass.pieces, piece, ground));

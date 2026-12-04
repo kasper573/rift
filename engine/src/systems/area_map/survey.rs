@@ -22,8 +22,8 @@ use super::pictures::{MAP_PICTURE_PIXELS, MapDetail, MapTile, Pixels};
 use crate::core::content::media::GltfInfos;
 use crate::core::content::{Content, ContentProblem, FileHashes};
 use crate::core::ground::{
-    GroundGrid, GroundSize, GroundValue as Value, Heightfield, Level, PaintMap, SAMPLES_PER_METER,
-    TileKey, WaterMap, WaterSurface,
+    GroundGrid, GroundSize, GroundValue as Value, Heightfield, LaidGround, Level, MadeTerrains,
+    PaintMap, SAMPLES_PER_METER, TileKey, WarmthMap, WaterMap, WaterSurface,
 };
 use crate::core::math::{Pos, Rect};
 use crate::core::render::world::gpu::impostor::{PLAN_PIXELS, PlanFromAbove};
@@ -181,6 +181,7 @@ impl Survey {
         whole.update(&SURVEY_STYLE.to_le_bytes());
         whole.update(&detail.0.to_le_bytes());
         whole.update(&MAP_PICTURE_PIXELS.to_le_bytes());
+        area.made_terrains.hash_into(&mut whole);
         for terrain in &area.terrains {
             whole.update(hash_of(terrain.path(content)).as_bytes());
         }
@@ -206,6 +207,8 @@ impl Survey {
         let ground = SurveyGround {
             heights: area.heights.clone(),
             paint: area.paint.clone(),
+            warmth: area.warmth.clone(),
+            made: area.made_terrains.clone(),
             water: area.water.clone(),
             waters: area.water_map.clone(),
         };
@@ -477,7 +480,7 @@ impl Survey {
         let grown: Vec<Placed> = if grown_outlined {
             self.grown
                 .props_within(
-                    &self.ground.paint,
+                    self.ground.laid(),
                     &self.clearing,
                     self.size.bounds(),
                     reached(rect),
@@ -934,15 +937,27 @@ impl Field {
 struct SurveyGround {
     heights: Heightfield,
     paint: PaintMap,
+    warmth: WarmthMap,
+    made: MadeTerrains,
     water: WaterSurface,
     waters: WaterMap,
 }
 
 impl SurveyGround {
+    fn laid(&self) -> LaidGround<'_> {
+        LaidGround {
+            paint: &self.paint,
+            heights: &self.heights,
+            warmth: &self.warmth,
+            made: &self.made,
+        }
+    }
+
     /// The paths of the files every grid's tiles are read from.
     fn stored_paths(&self) -> Vec<&str> {
         let mut paths = stored_paths_of(&self.heights);
         paths.extend(stored_paths_of(&self.paint));
+        paths.extend(stored_paths_of(&self.warmth));
         paths.extend(stored_paths_of(&self.water));
         paths.extend(stored_paths_of(&self.waters));
         paths
@@ -956,6 +971,7 @@ impl SurveyGround {
         for hash in [
             file_of(&self.heights, key, hashes),
             file_of(&self.paint, key, hashes),
+            file_of(&self.warmth, key, hashes),
             file_of(&self.water, key, hashes),
             file_of(&self.waters, key, hashes),
         ] {
@@ -982,7 +998,9 @@ impl Grids {
         let last = canvas.ground_at(GRID - 1, GRID - 1);
         let heights = Block::of(&ground.heights, level, first, last, true);
         let surface = Block::of(&ground.water, level, first, last, true);
-        let paint = Block::of(&ground.paint, level, first, last, false);
+        let paint = Block::read(level, first, last, false, |first, columns, rows| {
+            ground.laid().block_at(level, first, columns, rows)
+        });
         let waters = Block::of(&ground.waters, level, first, last, false);
         let cells = GRID * GRID;
         let mut grids = Grids {
@@ -1048,6 +1066,20 @@ impl<T: Value> Block<T> {
         to: Pos<Meters>,
         sampled: bool,
     ) -> Block<T> {
+        Block::read(level, from, to, sampled, |first, columns, rows| {
+            grid.block_at(level, first, columns, rows)
+        })
+    }
+
+    /// The values `read` gives of `level` from `from` to `to`, as samples where `sampled` says
+    /// so, else as pixels: `read` is handed the first value, and how many columns and rows.
+    fn read(
+        level: u8,
+        from: Pos<Meters>,
+        to: Pos<Meters>,
+        sampled: bool,
+        read: impl FnOnce((i64, i64), u32, u32) -> Vec<T>,
+    ) -> Block<T> {
         let spacing = TileKey::spacing(level).0;
         let index = |at: f64, origin: f64| ((at - origin) / spacing).floor() as i64;
         let first = (
@@ -1067,7 +1099,7 @@ impl<T: Value> Block<T> {
             ),
             spacing,
             columns,
-            values: grid.block_at(level, first, columns, rows),
+            values: read(first, columns, rows),
         }
     }
 

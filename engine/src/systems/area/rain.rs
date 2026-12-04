@@ -177,7 +177,7 @@ pub fn rain_at(
     let fallen = (sheet.height().0 - area.heights.height_at(at).0).max(0.0);
     let source = DVec2::new(at.x, at.y) - DVec2::from(lean) * fallen;
     let under = (source - DVec2::from(drift)) / CLOUD_TILE.0;
-    weather.rain * sheet.water(under.as_vec2()) * area.rain_share(at)
+    weather.rain * sheet.water(under) * area.rain_share(at)
 }
 
 /// How much of what falls at `at` in `area` falls as snow, 0 none to 1 all of it, by how warm the
@@ -642,7 +642,7 @@ impl Shelters {
             .map(|(_, placed)| placed)
             .chain(
                 area.stands
-                    .props_in(&area.paint, &area.scatter_clearing, ground, chunk),
+                    .props_in(area.laid(), &area.scatter_clearing, ground, chunk),
             );
         let found: Arc<[Sheltering]> = standing
             .filter_map(|placed| {

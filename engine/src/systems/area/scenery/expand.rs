@@ -2,7 +2,7 @@
 //! area's content alone: a worker works any chunk out on its own, and the same seeds place the
 //! same props and copies on every machine, whichever chunks they are worked out by.
 
-use crate::core::ground::{Heightfield, PaintMap, SAMPLES_PER_METER};
+use crate::core::ground::{LaidGround, SAMPLES_PER_METER};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -366,13 +366,12 @@ pub struct StrewnCover {
 /// `heights` painted by `paint`: drawn from the chunk's own seed over the cells of the chunk alone,
 /// so a chunk strews alike whatever lies around it.
 pub fn strewn_in(
-    heights: &Heightfield,
-    paint: &PaintMap,
+    laid: LaidGround<'_>,
     cover: StrewnCover,
     spread: &Spread,
     chunk: PaintChunk,
 ) -> Vec<Place> {
-    let (columns, rows) = paint.pixels();
+    let (columns, rows) = laid.paint.pixels();
     let first = chunk.first_cell();
     if first.0 >= columns || first.1 >= rows {
         return Vec::new();
@@ -381,7 +380,7 @@ pub fn strewn_in(
         cover::CHUNK_CELLS.min(columns - first.0),
         cover::CHUNK_CELLS.min(rows - first.1),
     );
-    let painted = paint.block((i64::from(first.0), i64::from(first.1)), columns, rows);
+    let painted = laid.block_at(0, (i64::from(first.0), i64::from(first.1)), columns, rows);
     let share = |column: u32, row: u32| {
         let at = (row - first.1) * columns + (column - first.0);
         if usize::from(painted[at as usize]) == cover.slot {
@@ -391,7 +390,7 @@ pub fn strewn_in(
         }
     };
     let patch = cover::Patch {
-        heights,
+        heights: laid.heights,
         first,
         columns,
         rows,

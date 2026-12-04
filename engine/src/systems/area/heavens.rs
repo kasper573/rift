@@ -9,6 +9,7 @@
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
+use bevy::math::DVec2;
 use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
 use bevy::pbr::{Material, MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
@@ -67,10 +68,12 @@ pub struct SkyShaderKey {
 /// clouds, how the sky has turned with its sun (what carries a way of the world to the way of
 /// the sky's own it looks along), whether the stars twinkle, 1 or 0, how much air a light from
 /// beyond it crosses along each of the air's ways up from the horizon, and the field of cloud:
-/// the height it lies at, the ground a tile of it covers, how far the wind has carried it, where
-/// in its noise cloud begins and how far past that it is thick, and how its second read is
-/// carried, turned and scaled from its first; where in the noise cloud holds water, and how far
-/// the wind carries the rain sideways for every metre it falls.
+/// the height it lies at, the ground a tile of it covers, how far the wind has carried its finer
+/// make, where in its noise cloud begins and how far past that it is thick, how each of its reads
+/// is turned, scaled and carried for points told from the render origin, and how far its broad
+/// swells move where cloud begins; where in the
+/// noise cloud holds water, and how far the wind carries the rain sideways for every metre it
+/// falls.
 #[derive(ShaderType, Clone, Copy, Debug, PartialEq)]
 pub struct Heavens {
     pub toward: Vec3,
@@ -89,7 +92,7 @@ pub struct Heavens {
     pub drift: Vec2,
     pub cloud_edge: f32,
     pub cloud_softness: f32,
-    pub cloud_reads: [Vec4; 8],
+    pub cloud_reads: [Vec4; 10],
     pub cloud_swing: f32,
     pub water_edge: f32,
     pub rain_lean: Vec2,
@@ -140,11 +143,19 @@ impl Heavens {
         }
     }
 
-    /// These heavens under `weather`'s clouds, carried `drift` along: covering as much of the
-    /// sky as they do, as much of them holding water, their rain carried as far.
-    pub fn covered(self, weather: SkyWeather, drift: Vec2, look: &CloudLook) -> Heavens {
+    /// These heavens under `weather`'s clouds: covering as much of the sky as they do, as much of
+    /// them holding water, their rain carried as far. The field is read for points told from a
+    /// place `origin` lies at in it, in tiles; the clouds' finer make, which repeats, is carried
+    /// `drift` along.
+    pub fn covered(
+        self,
+        weather: SkyWeather,
+        (drift, origin): (Vec2, DVec2),
+        look: &CloudLook,
+    ) -> Heavens {
         Heavens {
             drift,
+            cloud_reads: clouds::cloud_reads(origin),
             cloud_edge: clouds::edge(weather.clouds, look),
             water_edge: clouds::water_edge(weather.water),
             rain_lean: weather.rain_lean,
@@ -172,7 +183,7 @@ impl Heavens {
             drift: Vec2::ZERO,
             cloud_edge: clouds::edge(0.0, clouds),
             cloud_softness: clouds.softness,
-            cloud_reads: clouds::cloud_reads(),
+            cloud_reads: clouds::cloud_reads(DVec2::ZERO),
             cloud_swing: clouds::BROAD_SWING,
             water_edge: clouds::water_edge(0.0),
             rain_lean: Vec2::ZERO,

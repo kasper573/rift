@@ -65,7 +65,7 @@ use crate::core::render::video::VideoPreferences;
 use crate::core::render::world::SIGHT_LENGTHS;
 use crate::core::render::world::air::FlatAir;
 use crate::core::render::world::backdrop::{BackdropMaterial, backdrop};
-use crate::core::render::world::clouds::{CLOUD_TILE, CloudDrift, CloudSheet};
+use crate::core::render::world::clouds::{self, CLOUD_TILE, CloudDrift, CloudSheet};
 use crate::core::render::world::gpu::arena::PropArena;
 use crate::core::render::world::gpu::atlas::TerrainAtlas;
 use crate::core::render::world::gpu::draw::{DrawnPatch, GroundDraw, PATCH_CELLS, SheetOver};
@@ -358,6 +358,7 @@ pub fn restand(world: &mut World, scenery: Scenery, content: &Content, area: &Ar
             && area.climate == before.climate
             && area.rain == before.rain
             && area.warmth == before.warmth
+            && area.made_terrains == before.made_terrains
             && same_paths::<PropDef>(was, content)
             && terrains(was, &before) == terrains(content, area)
             && Sources::of(was, &before).agree(&Sources::of(content, area));
@@ -1482,13 +1483,14 @@ pub fn light(
             }
         }
         let now = world.resource::<Time>().elapsed_secs();
-        // The clouds repeat every tile over the ground, so the views, told from the origin, see
-        // them carried as far less how far into a tile the origin lies.
-        let drifted =
+        let drift =
             world
                 .resource_mut::<CloudDrift>()
-                .blown(prevailing.blowing(), now, &look.clouds)
-                - origin.within(CLOUD_TILE);
+                .blown(prevailing.blowing(), now, &look.clouds);
+        // The field's finer make repeats every tile over the ground, so the views, told from the
+        // origin, see it carried as far less how far into a tile the origin lies.
+        let drifted = drift - origin.within(CLOUD_TILE);
+        let in_field = clouds::in_field(origin.at(), drift.as_dvec2(), Vec2::ZERO);
         // The clouds' shadows reach only so far and repeat past it, so they are laid round the
         // eye, wherever in the area it is.
         let middle = origin.world_point(area.size.bounds().center(), Meters(0.0));
@@ -1498,7 +1500,7 @@ pub fn light(
         let cast = world.resource_scope(|world, mut sheet: Mut<CloudSheet>| {
             sheet.lay(
                 placed,
-                drifted,
+                in_field,
                 &mut world.resource_mut::<Assets<Image>>(),
                 handoff,
             )
@@ -1543,7 +1545,7 @@ pub fn light(
                         .as_ref()
                         .map_or(Vec2::ZERO, |rainfall| rainfall.lean(weather.wind.blowing())),
                 },
-                drifted,
+                (drifted, in_field),
                 &look.clouds,
             );
             if let Some(dome) = scenery.sky {
@@ -2142,8 +2144,7 @@ fn lay_streamed_ground(world: &mut World, streaming: &mut Streaming, ground: Sha
     streaming.water_map = ground.water_map.clone();
     if let Some(mut atlas) = world.get_mut::<TerrainAtlas>(streaming.terrain) {
         atlas.lay(
-            ground.heights,
-            ground.paint,
+            streaming.area.laid_on(ground.heights, ground.paint),
             ground.water,
             ground.water_map,
             detail_slots(size),
@@ -2188,8 +2189,7 @@ fn spawn_terrain(
     });
     let mut atlas = TerrainAtlas::default();
     atlas.lay(
-        &area.heights,
-        &area.paint,
+        area.laid(),
         &area.water,
         &area.water_map,
         detail_slots(area.ground_size()),

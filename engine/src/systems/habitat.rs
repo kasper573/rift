@@ -453,7 +453,7 @@ fn painted_share(area: &Area, habitat: &Habitat, ground: Rect<Meters>) -> f32 {
 
 fn lives_on(area: &Area, habitat: &Habitat, at: Pos<Meters>) -> bool {
     area.terrains
-        .get(usize::from(area.paint.at(at)))
+        .get(usize::from(area.laid().at(at)))
         .is_some_and(|terrain| habitat.terrains.contains(terrain))
 }
 

@@ -10,7 +10,7 @@ use crate::core::audio::playback::SfxId;
 use crate::core::content::{
     AudioRef, Content, ContentProblem, ImageRef, RowCheck, SchemaMark, nearest, serial,
 };
-use crate::core::ground::AirWarmth;
+use crate::core::ground::{Air, AirWarmth};
 use crate::core::math::{Pos, Rect, Rgb, Rng, Within};
 use crate::core::render::world::clouds::CloudDrift;
 use crate::core::render::world::sky::Daylight;
@@ -82,25 +82,6 @@ pub struct Climate {
     pub snow: Option<Snowfall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lightning: Option<Lightning>,
-}
-
-/// How warm an area's air lies: as warm at height zero as its warmth map says, or `warmth` where it
-/// says nothing, and `lapse` colder for every kilometre up. Air lies no lower than height zero, so
-/// the air over ground sunk under it, a sea's bed, is as warm as at height zero.
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Air {
-    pub warmth: Celsius,
-    pub lapse: Celsius,
-}
-
-impl Air {
-    /// How warm the air lies over ground `height` up where it lies `at_zero` warm at height zero,
-    /// or the air's own warmth there where nothing says.
-    pub fn warmth(&self, at_zero: Option<Celsius>, height: Meters) -> Celsius {
-        let at_zero = at_zero.unwrap_or(self.warmth);
-        Celsius(at_zero.0 - self.lapse.0 * (height.0.max(0.0) / 1000.0) as f32)
-    }
 }
 
 /// How an area's snow falls: wherever its rain would fall, as snow where the air lies colder than

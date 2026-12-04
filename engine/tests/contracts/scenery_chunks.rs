@@ -1,5 +1,7 @@
 use bevy::color::LinearRgba;
-use engine::core::ground::{GroundSize, Heightfield, PaintMap, SAMPLES_PER_METER};
+use engine::core::ground::{
+    GroundSize, Heightfield, LaidGround, MadeTerrains, PaintMap, SAMPLES_PER_METER, WarmthMap,
+};
 use engine::core::math::{Pos, Rect, Rng, Size};
 use engine::core::render::world::cover::{CHUNK_CELLS, Spread};
 use engine::core::units::{MeterSize, Meters};
@@ -193,11 +195,18 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
         color: (LinearRgba::BLACK, LinearRgba::WHITE),
     };
     let cover = StrewnCover { slot: 1, seed: 9 };
-    let strewn = strewn_in(&heights, &paint, cover, &spread, chunk);
+    let (warmth, made) = (WarmthMap::climates(GROUND), MadeTerrains::default());
+    let laid = |paint| LaidGround {
+        paint,
+        heights: &heights,
+        warmth: &warmth,
+        made: &made,
+    };
+    let strewn = strewn_in(laid(&paint), cover, &spread, chunk);
     assert!(!strewn.is_empty(), "the chunk's painted cells strew copies");
     assert_eq!(
         strewn,
-        strewn_in(&heights, &elsewhere, cover, &spread, chunk),
+        strewn_in(laid(&elsewhere), cover, &spread, chunk),
         "paint outside the chunk changes nothing in it"
     );
     let bounds = chunk.bounds();
@@ -208,8 +217,7 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
     assert_ne!(
         strewn,
         strewn_in(
-            &heights,
-            &paint,
+            laid(&paint),
             StrewnCover { seed: 10, ..cover },
             &spread,
             chunk

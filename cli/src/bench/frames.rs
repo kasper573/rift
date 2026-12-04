@@ -4,7 +4,7 @@
 //! frames that may come slower than that, a stall no frame may reach, nothing the view takes in
 //! left missing, and how long the view may take to stand after it moves somewhere new.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use editor::app::DrawnPass;
 use engine::core::units::{Bytes, Millis, Seconds};
@@ -300,32 +300,20 @@ impl Window {
             .iter()
             .max_by(|a, b| a.dt_ms.0.total_cmp(&b.dt_ms.0))
             .map(|&frame| frame.clone());
-        let mut by_pass: BTreeMap<&str, Vec<f32>> = BTreeMap::new();
-        for frame in self
-            .timed
+        let in_window = |timed: &&ProbeFramePasses| timed.frame >= first && timed.frame <= last;
+        let passes = pass_summaries(self.timed.iter().filter(in_window));
+        let slow_numbers: BTreeSet<u32> = self
+            .samples
             .iter()
-            .filter(|timed| timed.frame >= first && timed.frame <= last)
-        {
-            for pass in &frame.passes {
-                by_pass
-                    .entry(pass.name.as_str())
-                    .or_default()
-                    .push(pass.gpu_ms.0);
-            }
-        }
-        let mut passes: Vec<PassSummary> = by_pass
-            .into_iter()
-            .map(|(name, mut times)| {
-                times.sort_by(f32::total_cmp);
-                PassSummary {
-                    name: name.to_owned(),
-                    median: Millis(times[times.len() / 2]),
-                    worst: Millis(times[times.len() - 1]),
-                    frames: times.len() as u32,
-                }
-            })
+            .filter(|sample| sample.dt_ms.0 > period.0)
+            .map(|sample| sample.frame)
             .collect();
-        passes.sort_by(|a, b| b.median.0.total_cmp(&a.median.0));
+        let slow_passes = pass_summaries(
+            self.timed
+                .iter()
+                .filter(in_window)
+                .filter(|timed| slow_numbers.contains(&timed.frame)),
+        );
         let trace = self
             .samples
             .iter()
@@ -385,6 +373,7 @@ impl Window {
             worst_frame: worst,
             stalled_frames: stalled,
             passes,
+            slow_passes,
         })
     }
 }
@@ -439,6 +428,9 @@ pub struct FrameStats {
     /// The GPU's passes over the window's frames, the costliest first: each pass's median and
     /// longest time, and how many of the frames timed it.
     pub passes: Vec<PassSummary>,
+    /// The GPU's passes over the window's frames slower than the floor's period alone, as
+    /// `passes` summarises them: set beside `passes`, what makes the slow frames slow.
+    pub slow_passes: Vec<PassSummary>,
     /// Every frame of the window in order, for the course of a scenario's frame times: where its
     /// slow frames fall, and what the main world, the render world and the GPU took on each.
     pub trace: Vec<FrameTrace>,
@@ -511,4 +503,31 @@ pub struct FrameTrace {
     pub missing_parts: MissingParts,
     /// What the frame wrote to the GPU for the world.
     pub upload_bytes: Bytes,
+}
+
+/// Each pass of the GPU over `frames`, the costliest first.
+fn pass_summaries<'a>(frames: impl Iterator<Item = &'a ProbeFramePasses>) -> Vec<PassSummary> {
+    let mut by_pass: BTreeMap<&str, Vec<f32>> = BTreeMap::new();
+    for frame in frames {
+        for pass in &frame.passes {
+            by_pass
+                .entry(pass.name.as_str())
+                .or_default()
+                .push(pass.gpu_ms.0);
+        }
+    }
+    let mut passes: Vec<PassSummary> = by_pass
+        .into_iter()
+        .map(|(name, mut times)| {
+            times.sort_by(f32::total_cmp);
+            PassSummary {
+                name: name.to_owned(),
+                median: Millis(times[times.len() / 2]),
+                worst: Millis(times[times.len() - 1]),
+                frames: times.len() as u32,
+            }
+        })
+        .collect();
+    passes.sort_by(|a, b| b.median.0.total_cmp(&a.median.0));
+    passes
 }

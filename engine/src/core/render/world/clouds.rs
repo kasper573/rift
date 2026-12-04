@@ -10,6 +10,7 @@ use std::sync::{Arc, OnceLock};
 use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::light::DirectionalLightTexture;
+use bevy::math::DVec2;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::tasks::{AsyncComputeTaskPool, Task, TaskPool};
@@ -18,7 +19,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::jobs::Handoff;
-use crate::core::math::smoothstep;
+use crate::core::math::{Pos, smoothstep};
 use crate::core::units::{Meters, MetersPerSec};
 
 /// How much ground one tile of the field covers, the field repeating past it.
@@ -41,14 +42,19 @@ const CELLS: u32 = 4;
 const OCTAVES: u32 = 3;
 /// How far, in tiles, the field's noise is pushed about where it is read.
 const WARP: f32 = 0.12;
-/// The reads of the field every point blends, past the first, each turned, scaled and carried
+/// The reads of the field every point blends: the first as the field lies, the rest each turned, scaled and carried
 /// by amounts no small whole numbers relate, so they only fall in step again far past anything
 /// in view, and the turns cross the rows the noise's square lattice would otherwise line its
 /// clouds up in. The cloud's noise is read again as finely, and once more coarser, so clouds of
 /// every size lie among each other; the broad noise is read twice, tens of tiles to a swell, and
 /// thickens the cloud where it swells and thins it where it sinks, so the clouds gather in banks
 /// with clear sky between, as the sky's weather does over a wide land.
-const CLOUD_READS: [Read; 4] = [
+const CLOUD_READS: [Read; 5] = [
+    Read {
+        scale: 1.0,
+        turn: 0.0,
+        shift: Vec2::ZERO,
+    },
     Read {
         scale: 0.754_877_7,
         turn: 1.0,
@@ -171,10 +177,11 @@ impl CloudSheet {
     }
 
     /// How much of the light the cloud up its rays takes from `at`, 0 none to 1 all of it, as the
-    /// shadows last laid show it with the field carried `drift`: none before any are laid.
-    pub fn shade_over(&self, at: Vec3, drift: Vec2) -> f32 {
+    /// shadows last laid show it, `at` told from a place `origin` lies at in the field: none
+    /// before any are laid.
+    pub fn shade_over(&self, at: Vec3, origin: DVec2) -> f32 {
         self.laid.map_or(0.0, |laid| {
-            1.0 - self.reading.lit(at, laid.light.back().as_vec3(), drift)
+            1.0 - self.reading.lit(at, laid.light.back().as_vec3(), origin)
         })
     }
 
@@ -192,17 +199,17 @@ impl CloudSheet {
         }
     }
 
-    /// Lays the field's shadows along the rays of a light standing as `light` does, the field
-    /// carried `drift` along the ground, and returns where the light stands to cast the shadows
-    /// shown. The shadows are laid anew only once the light has turned far enough to slip them a
-    /// texel, or it and the clouds have travelled `RELAID_AFTER` since, or the clouds changed;
-    /// they are painted off the main thread and shown from the next lay on. Until then the light
-    /// is carried along with the clouds, so the shadows last laid fall where the clouds have
-    /// drifted since.
+    /// Lays the field's shadows along the rays of a light standing as `light` does, told from a
+    /// place `origin` lies at in the field, in tiles, and returns where the light stands to cast
+    /// the shadows shown. The shadows are laid anew only once the light has turned far enough to
+    /// slip them a texel, or it and the clouds have travelled `RELAID_AFTER` since, or the clouds
+    /// changed; they are painted off the main thread and shown from the next lay on. Until then
+    /// the light is carried along with the clouds, so the shadows last laid fall where the clouds
+    /// have drifted since.
     pub fn lay(
         &mut self,
         light: Transform,
-        drift: Vec2,
+        origin: DVec2,
         images: &mut Assets<Image>,
         handoff: Handoff,
     ) -> Transform {
@@ -222,18 +229,18 @@ impl CloudSheet {
             && (self.stale
                 || !self
                     .laid
-                    .is_some_and(|laid| laid.holds(light, drift, height)))
+                    .is_some_and(|laid| laid.holds(light, origin, height)))
         {
             self.stale = false;
             let reading = self.reading.clone();
             let painting = AsyncComputeTaskPool::get_or_init(TaskPool::default)
-                .spawn(async move { reading.shadows(light, drift) });
-            self.painting = Some((painting, Laid { light, drift }));
+                .spawn(async move { reading.shadows(light, origin) });
+            self.painting = Some((painting, Laid { light, origin }));
         }
         let Some(laid) = self.laid else {
             return light;
         };
-        let carried = drift - laid.drift;
+        let carried = ((laid.origin - origin) * CLOUD_TILE.0).as_vec2();
         Transform {
             translation: laid.light.translation + Vec3::new(carried.x, 0.0, carried.y),
             ..light
@@ -282,24 +289,21 @@ impl CloudReading {
     }
 
     /// How cloudy the sky is at `at`, in tiles, 0 clear to 1 thick, as the sky reads the field.
-    pub fn cloudiness(&self, at: Vec2) -> f32 {
+    pub fn cloudiness(&self, at: DVec2) -> f32 {
         let edge = edge(self.weather.0, &self.look);
         smoothstep(edge, edge + self.look.softness, self.cloud_read(at))
     }
 
     /// How much water the cloud at `at`, in tiles, holds, 0 none to 1 as much as a storm cloud:
     /// none where there is no cloud.
-    pub fn water(&self, at: Vec2) -> f32 {
+    pub fn water(&self, at: DVec2) -> f32 {
         self.cloudiness(at) * self.held(at)
     }
 
     /// How much of the water a cloud at `at`, in tiles, could hold it holds, 0 none to 1 all.
-    fn held(&self, at: Vec2) -> f32 {
+    fn held(&self, at: DVec2) -> f32 {
         let edge = water_edge(self.weather.1);
-        let first = sampled(&self.wet, at);
-        let second = sampled(&self.wet, CLOUD_READS[0].at(at));
-        let wet = 0.5 + (first + second - 1.0) * std::f32::consts::FRAC_1_SQRT_2;
-        smoothstep(edge, edge + self.look.softness, wet)
+        smoothstep(edge, edge + self.look.softness, self.wet_read(at))
     }
 
     /// The height the field lies at.
@@ -307,11 +311,12 @@ impl CloudReading {
         self.look.height
     }
 
-    /// How much of a light shining from `toward` reaches `at` through the field carried `drift`.
-    fn lit(&self, at: Vec3, toward: Vec3, drift: Vec2) -> f32 {
+    /// How much of a light shining from `toward` reaches `at`, told from a place `origin` lies at
+    /// in the field, in tiles.
+    fn lit(&self, at: Vec3, toward: Vec3, origin: DVec2) -> f32 {
         let rise = toward.y.max(LOWEST_LIGHT.to_radians().sin());
         let over = at + toward * (self.look.height.0 as f32 - at.y) / rise;
-        let under = (Vec2::new(over.x, over.z) - drift) / CLOUD_TILE.0 as f32;
+        let under = origin + DVec2::new(f64::from(over.x), f64::from(over.z)) / CLOUD_TILE.0;
         let cloudy = self.cloudiness(under);
         if cloudy <= 0.0 {
             return 1.0;
@@ -319,11 +324,12 @@ impl CloudReading {
         1.0 - shade(self.held(under), &self.look) * cloudy
     }
 
-    /// The shadows' texels, laid along the rays of `light` with the field carried `drift`. Toward
+    /// The shadows' texels, laid along the rays of `light` told from a place `origin` lies at in
+    /// the field. Toward
     /// the rim they even out to the light all of them let through together, over the ground that
     /// passes from one repeat to the next when they are laid anew and as much again before it: so
     /// the repeats join, and no ground shows the shadows changing as they are laid.
-    fn shadows(&self, light: Transform, drift: Vec2) -> Vec<u8> {
+    fn shadows(&self, light: Transform, origin: DVec2) -> Vec<u8> {
         let toward = light.back().as_vec3();
         let uv_of = |texel: u32| {
             (Vec2::new((texel % SHADOWS) as f32, (texel / SHADOWS) as f32) + 0.5) / SHADOWS as f32
@@ -334,7 +340,7 @@ impl CloudReading {
                 let uv = uv_of(texel);
                 let near =
                     light.transform_point(Vec3::new(1.0 - 2.0 * uv.x, 2.0 * uv.y - 1.0, 0.0));
-                self.lit(near, toward, drift)
+                self.lit(near, toward, origin)
             })
             .collect();
         let even = lit.iter().sum::<f32>() / lit.len() as f32;
@@ -393,20 +399,21 @@ impl CloudDrift {
     }
 }
 
-/// Where the shadows were last laid: along the rays of `light`, the field carried `drift`.
+/// Where the shadows were last laid: along the rays of `light`, told from a place `origin` lies
+/// at in the field, in tiles.
 #[derive(Clone, Copy)]
 struct Laid {
     light: Transform,
-    drift: Vec2,
+    origin: DVec2,
 }
 
 impl Laid {
-    /// Whether the shadows laid here still fall true under `light` with the field carried `drift`.
-    fn holds(&self, light: Transform, drift: Vec2, height: Meters) -> bool {
+    /// Whether the shadows laid here still fall true under `light` told from `origin`.
+    fn holds(&self, light: Transform, origin: DVec2, height: Meters) -> bool {
         let slip = height.0 as f32 * (lean(self.light) - lean(light)).length();
-        let travelled =
-            self.light.translation.distance(light.translation) + self.drift.distance(drift);
-        slip < SHADOW_SPAN.0 as f32 / SHADOWS as f32 && travelled < RELAID_AFTER.0 as f32
+        let travelled = f64::from(self.light.translation.distance(light.translation))
+            + self.origin.distance(origin) * CLOUD_TILE.0;
+        slip < SHADOW_SPAN.0 as f32 / SHADOWS as f32 && travelled < RELAID_AFTER.0
     }
 }
 
@@ -427,8 +434,8 @@ pub fn water_edge(water: f32) -> f32 {
     1.0 - 0.75 * water.clamp(0.0, 1.0)
 }
 
-/// One of the field's reads past the first: where it reads a point `at`, in tiles, the field
-/// turned by `turn` radians and scaled by `scale`, then carried `shift`.
+/// One of the field's reads: where it reads a point `at`, in tiles, the field turned by `turn`
+/// radians and scaled by `scale`, then carried `shift`.
 #[derive(Clone, Copy)]
 struct Read {
     scale: f32,
@@ -441,14 +448,21 @@ impl Read {
         Mat2::from_scale_angle(Vec2::splat(self.scale), self.turn)
     }
 
-    fn at(self, at: Vec2) -> Vec2 {
-        self.turned() * at + self.shift
+    /// Where in its tile of the noise it reads `at`, worked out in the world's own precision, so
+    /// a read anywhere on the widest ground lands on the texel it should.
+    fn at(self, at: DVec2) -> Vec2 {
+        let (sin, cos) = f64::from(self.turn).sin_cos();
+        let scale = f64::from(self.scale);
+        let x = scale * (cos * at.x - sin * at.y) + f64::from(self.shift.x);
+        let y = scale * (sin * at.x + cos * at.y) + f64::from(self.shift.y);
+        Vec2::new(x.rem_euclid(1.0) as f32, y.rem_euclid(1.0) as f32)
     }
 }
 
-/// The field's reads past the first as a sky's shader takes them: each its turn and scale by
-/// columns, then its shift.
-pub fn cloud_reads() -> [Vec4; 2 * CLOUD_READS.len()] {
+/// The field's reads as a sky's shader takes them, for points told from a place `origin` lies at
+/// in the field, in tiles: each read's turn and scale by columns, then where it reads that place,
+/// so the shader reads every point from how far it lies from the place alone.
+pub fn cloud_reads(origin: DVec2) -> [Vec4; 2 * CLOUD_READS.len()] {
     let mut packed = [Vec4::ZERO; 2 * CLOUD_READS.len()];
     for (index, read) in CLOUD_READS.iter().enumerate() {
         let turned = read.turned();
@@ -458,22 +472,35 @@ pub fn cloud_reads() -> [Vec4; 2 * CLOUD_READS.len()] {
             turned.y_axis.x,
             turned.y_axis.y,
         );
-        packed[2 * index + 1] = read.shift.extend(0.0).extend(0.0);
+        packed[2 * index + 1] = read.at(origin).extend(0.0).extend(0.0);
     }
     packed
+}
+
+/// Where a place told from the render origin lies in the field drifted `drift` over the world's
+/// own ground, in tiles: the origin's own place, less the drift, and the place's distance from it.
+pub fn in_field(origin: Pos<Meters>, drift: DVec2, from_origin: Vec2) -> DVec2 {
+    (DVec2::new(origin.x, origin.y) - drift + from_origin.as_dvec2()) / CLOUD_TILE.0
 }
 
 impl CloudReading {
     /// The cloud's noise at `at`, in tiles: its three reads blended, as varied as any alone, and
     /// moved by the broad noise's swell there.
-    fn cloud_read(&self, at: Vec2) -> f32 {
-        let [second, coarser, broad, broad_second] = CLOUD_READS;
-        let reads = sampled(&self.noise, at)
+    fn cloud_read(&self, at: DVec2) -> f32 {
+        let [first, second, coarser, broad, broad_second] = CLOUD_READS;
+        let reads = sampled(&self.noise, first.at(at))
             + sampled(&self.noise, second.at(at))
             + sampled(&self.noise, coarser.at(at));
         let blended = 0.5 + (reads - 1.5) / 3.0f32.sqrt();
         let swell = sampled(&self.broad, broad.at(at)) + sampled(&self.broad, broad_second.at(at));
         blended + (swell - 1.0) * std::f32::consts::FRAC_1_SQRT_2 * BROAD_SWING
+    }
+
+    /// The water's noise at `at`, in tiles: its two reads blended, as varied as either alone.
+    fn wet_read(&self, at: DVec2) -> f32 {
+        let [first, second, ..] = CLOUD_READS;
+        let reads = sampled(&self.wet, first.at(at)) + sampled(&self.wet, second.at(at));
+        0.5 + (reads - 1.0) * std::f32::consts::FRAC_1_SQRT_2
     }
 }
 

@@ -27,8 +27,9 @@ use super::canopy::{CANOPY_BYTES, CANOPY_TEXELS, Canopy, CanopyBytes};
 use super::residency::Residency;
 use super::upload::UploadBudget;
 use crate::core::ground::{
-    GroundHeight, GroundSize, Heightfield, Level, PaintMap, TILE_PIXELS, TileKey, TileVersion,
-    WaterFalls, WaterLevel, WaterMap, WaterSurface, fall_margin, shore_distances,
+    GroundHeight, GroundSize, Heightfield, LaidGround, Level, MadeTerrains, PaintMap, TILE_PIXELS,
+    TileKey, TileVersion, WarmthMap, WaterFalls, WaterLevel, WaterMap, WaterSurface, fall_margin,
+    shore_distances,
 };
 use crate::core::jobs::Handoff;
 use crate::core::math::Rect;
@@ -113,26 +114,28 @@ pub struct SlotRead {
 }
 
 impl TerrainAtlas {
-    /// Holds the ground of `heights`, `paint`, `water` and `waters`, with at most `most` tiles
-    /// at once: laid anew for a ground of another size, else each tile filled again as its
-    /// values change. The GPU holds as many slots as the views want at once, up to `most`.
-    pub fn lay(
-        &mut self,
-        heights: &Heightfield,
-        paint: &PaintMap,
-        water: &WaterSurface,
-        waters: &WaterMap,
-        most: u32,
-    ) {
+    /// Holds the ground `laid`, with `water` and `waters`, with at most `most` tiles at once: laid
+    /// anew for a ground of another size or laid by other made terrains, else each tile filled
+    /// again as its values change. The GPU holds as many slots as the views want at once, up to
+    /// `most`.
+    pub fn lay(&mut self, laid: LaidGround, water: &WaterSurface, waters: &WaterMap, most: u32) {
         let ground = AtlasGround {
-            heights: heights.clone(),
-            paint: paint.clone(),
+            heights: laid.heights.clone(),
+            paint: laid.paint.clone(),
+            warmth: laid.warmth.clone(),
+            made: laid.made.clone(),
             water: water.clone(),
             waters: waters.clone(),
         };
-        let size = heights.size();
+        let size = laid.heights.size();
         match &mut self.laid {
-            Some(laid) if laid.layout.size == size && laid.most == most => laid.ground = ground,
+            Some(laid)
+                if laid.layout.size == size
+                    && laid.most == most
+                    && laid.ground.made == ground.made =>
+            {
+                laid.ground = ground
+            }
             _ => {
                 let layout = AtlasLayout {
                     size,
@@ -283,9 +286,9 @@ impl TerrainAtlas {
         }
     }
 
-    /// The paint of the ground laid.
-    pub fn paint(&self) -> Option<&PaintMap> {
-        self.laid.as_ref().map(|laid| &laid.ground.paint)
+    /// The paint of the ground laid, as it lies on its heights under its air.
+    pub fn laid(&self) -> Option<LaidGround<'_>> {
+        self.laid.as_ref().map(|laid| laid.ground.laid())
     }
 
     /// The water of the ground laid: its surface, and which water lies where.
@@ -359,6 +362,8 @@ const FALL_MIDDLE: f32 = FALL_LEVELS + 1.0;
 struct AtlasGround {
     heights: Heightfield,
     paint: PaintMap,
+    warmth: WarmthMap,
+    made: MadeTerrains,
     water: WaterSurface,
     waters: WaterMap,
 }
@@ -409,13 +414,23 @@ struct SlotBytes {
 /// The versions of the values of a tile and of every tile round it at its level, which its slot
 /// holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct TileStamp([[TileVersion; 4]; 9]);
+struct TileStamp([[TileVersion; 5]; 9]);
 
 impl AtlasGround {
-    fn versions(&self, tile: TileKey) -> [TileVersion; 4] {
+    fn laid(&self) -> LaidGround<'_> {
+        LaidGround {
+            paint: &self.paint,
+            heights: &self.heights,
+            warmth: &self.warmth,
+            made: &self.made,
+        }
+    }
+
+    fn versions(&self, tile: TileKey) -> [TileVersion; 5] {
         [
             self.heights.version_of(tile),
             self.paint.version_of(tile),
+            self.warmth.version_of(tile),
             self.water.version_of(tile),
             self.waters.version_of(tile),
         ]
@@ -424,6 +439,7 @@ impl AtlasGround {
     fn is_resident(&self, tile: TileKey) -> bool {
         self.heights.is_resident(tile)
             && self.paint.is_resident(tile)
+            && (!self.made.reads_warmth() || self.warmth.is_resident(tile))
             && self.water.is_resident(tile)
             && self.waters.is_resident(tile)
     }
@@ -462,6 +478,10 @@ impl AtlasGround {
         for problem in [
             self.heights.read_tile(tile, |_| ()).err(),
             self.paint.read_tile(tile, |_| ()).err(),
+            self.made
+                .reads_warmth()
+                .then(|| self.warmth.read_tile(tile, |_| ()).err())
+                .flatten(),
             self.water.read_tile(tile, |_| ()).err(),
             self.waters.read_tile(tile, |_| ()).err(),
         ]
@@ -543,7 +563,7 @@ impl AtlasGround {
         SlotBytes {
             heights: inner(bytemuck::cast_slice(&stepped), 2),
             paint: paired(
-                &self.paint.block_at(level, first, SLOT_SIDE, SLOT_SIDE),
+                &self.laid().block_at(level, first, SLOT_SIDE, SLOT_SIDE),
                 &self.waters.block_at(level, first, SLOT_SIDE, SLOT_SIDE),
             ),
             surface: inner(bytemuck::cast_slice(&surface), 8),
@@ -913,10 +933,12 @@ fn keep_atlases(
             }
             let cover = || {
                 let canopy = canopy.clone();
-                let paint = laid.ground.paint.clone();
+                let ground = laid.ground.clone();
                 Job::spawn(
                     move || {
-                        canopy.map_or_else(CanopyBytes::bare, |canopy| canopy.over(tile, &paint))
+                        canopy.map_or_else(CanopyBytes::bare, |canopy| {
+                            canopy.over(tile, ground.laid())
+                        })
                     },
                     now,
                 )

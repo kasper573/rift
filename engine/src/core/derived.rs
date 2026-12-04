@@ -22,8 +22,9 @@ pub struct DerivedStore {
     held: AtomicU64,
 }
 
-/// What an entry was worked out from, hashed: the same inputs name the same entry, whoever works it
-/// out.
+/// What an entry was worked out from, hashed, with the build that worked it out: the same inputs
+/// name the same entry, whoever works it out, and another build, which may work them out otherwise,
+/// names its own.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct DerivedKey(String);
 
@@ -54,6 +55,7 @@ impl DerivedKey {
     /// The key of what `kind` works out from `inputs`, each told apart from the next.
     pub fn of<'a>(kind: &str, inputs: impl IntoIterator<Item = &'a [u8]>) -> DerivedKey {
         let mut hasher = blake3::Hasher::new();
+        hasher.update(crate::core::content::version::build().as_bytes());
         hasher.update(kind.as_bytes());
         for input in inputs {
             hasher.update(&(input.len() as u64).to_le_bytes());

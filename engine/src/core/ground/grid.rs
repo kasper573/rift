@@ -14,7 +14,7 @@ use rayon::prelude::*;
 
 use super::cache::Cache;
 use super::tile::Tile;
-use super::values::{Level, Value, seed};
+use super::values::{Level, MadePoint, Value};
 use super::{
     GroundSize, PaintNames, Relief, SAMPLES_PER_METER, TILE_PIXELS, TILE_SHIFT, TileAt, TileKey,
     TilesChecked,
@@ -561,6 +561,43 @@ impl<T: Value> GroundGrid<T> {
         }
     }
 
+    /// Which of the `columns` × `rows` values of `level` from `first`, laid out as
+    /// [`GroundGrid::block_at`] lays them, are made from the level above rather than said by a file
+    /// or an edit.
+    pub fn made_at(&self, level: u8, first: (i64, i64), columns: u32, rows: u32) -> Vec<bool> {
+        let (last_x, last_y) = self.last_at(level);
+        let clamp = |at: i64, last: u32| at.clamp(0, i64::from(last)) as u32;
+        let mut tiles: HashMap<TileKey, Option<Arc<Tile<T>>>> = HashMap::new();
+        let mut made = Vec::with_capacity((columns * rows) as usize);
+        for row in 0..rows {
+            let y = clamp(first.1 + i64::from(row), last_y);
+            for column in 0..columns {
+                let x = clamp(first.0 + i64::from(column), last_x);
+                let (key, local_x, local_y) = self.locate(level, x, y);
+                let said = tiles.entry(key).or_insert_with(|| self.said_of(key));
+                made.push(
+                    said.as_ref()
+                        .is_none_or(|said| said.at(local_x, local_y) == T::UNSAID),
+                );
+            }
+        }
+        made
+    }
+
+    /// What files and edits say of the tile at `key`, unsaid where its values are made: none where
+    /// they say nothing of it.
+    fn said_of(&self, key: TileKey) -> Option<Arc<Tile<T>>> {
+        if let Some(tile) = self.cache.get(key)
+            && !tile.made
+        {
+            return Some(tile);
+        }
+        self.said_under(key).unwrap_or_else(|problem| {
+            warn!("ground tile {} doesn't load: {problem}", key.name());
+            None
+        })
+    }
+
     /// The highest value of the coarsest level: as high as anything the ground holds stands,
     /// give or take what finer levels make of it.
     pub fn highest_said(&self) -> T {
@@ -891,9 +928,11 @@ impl<T: Value> GroundGrid<T> {
                 ];
                 values.push(T::made(
                     &parents,
-                    x % 2 == 0,
-                    y % 2 == 0,
-                    seed(level, x, y),
+                    MadePoint {
+                        level,
+                        column: x,
+                        row: y,
+                    },
                     self.relief,
                 ));
             }
@@ -1896,27 +1935,6 @@ impl GroundGrid<u8> {
             })
             .max()
             .unwrap_or(0)
-    }
-
-    /// The terrain painting most of each metre cell of the `size` cells from `origin`, row by
-    /// row; of equals, the first.
-    pub fn dominant_in(&self, origin: CellPos, size: GridSize) -> Vec<u8> {
-        let columns = size.width * SAMPLES_PER_METER;
-        let pixels = self.block(
-            (
-                i64::from(origin.x.max(0)) * i64::from(SAMPLES_PER_METER),
-                i64::from(origin.y.max(0)) * i64::from(SAMPLES_PER_METER),
-            ),
-            columns,
-            size.height * SAMPLES_PER_METER,
-        );
-        let window = Window {
-            columns,
-            values: pixels,
-        };
-        size.cells()
-            .map(|cell| super::dominant_of(cell, |column, row| window.at(column, row)))
-            .collect()
     }
 
     /// The indices the finest tile at `at` names, as it is read now: all it holds where it is in

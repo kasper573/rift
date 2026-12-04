@@ -19,6 +19,7 @@ use crate::core::units::{CellPos, GROUND_ORIGIN, GridSize, Meters};
 mod cache;
 mod fall;
 mod grid;
+mod laid;
 mod peaks;
 mod ray;
 mod shore;
@@ -28,8 +29,11 @@ mod values;
 pub use cache::RESIDENT_BUDGET;
 pub use fall::{WaterFalls, fall_margin};
 pub use grid::{GroundGrid, GroundReader, KeptGround, TileHold, TileVersion, UnreadTile};
+pub use laid::{Air, LaidGround, MadeTerrainRule, MadeTerrains};
 pub use shore::shore_distances;
-pub use values::{AirWarmth, GroundHeight, Level, RainShare, Value as GroundValue, WaterLevel};
+pub use values::{
+    AirWarmth, GroundHeight, Level, MadePoint, RainShare, Value as GroundValue, WaterLevel,
+};
 
 /// The widest ground: positions on it are `f64` metres snapped to sixteenths, which stay exact far
 /// past here, and its half-metre samples are counted in `u32`.
@@ -383,13 +387,6 @@ fn is_smooth(detail: &u16) -> bool {
     *detail == 0
 }
 
-impl GroundGrid<u8> {
-    /// The terrain painting most of the metre cell `cell`; of equals, the first.
-    pub fn dominant(&self, cell: CellPos) -> u8 {
-        dominant_of(cell, |column, row| self.index(column, row))
-    }
-}
-
 /// Which of the indices a paint map can hold a stretch of one names, a bit each.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PaintNames([u64; 4]);
@@ -403,7 +400,21 @@ impl PaintNames {
         self.0[usize::from(index / 64)] & (1 << (index % 64)) != 0
     }
 
-    fn of(pixels: &[u8]) -> PaintNames {
+    /// The bits naming its indices.
+    pub fn words(self) -> [u64; 4] {
+        self.0
+    }
+
+    /// Whether it names any index `other` names.
+    pub fn meets(self, other: PaintNames) -> bool {
+        self.0
+            .iter()
+            .zip(other.0)
+            .any(|(mine, theirs)| mine & theirs != 0)
+    }
+
+    /// The names of the indices `pixels` hold.
+    pub fn of(pixels: &[u8]) -> PaintNames {
         let mut names = PaintNames::default();
         for &index in pixels {
             names.0[usize::from(index / 64)] |= 1 << (index % 64);

@@ -9,7 +9,7 @@ use bevy::color::{LinearRgba, Srgba};
 use bevy::math::Vec3;
 use rstar::{AABB, RTree, RTreeObject};
 
-use crate::core::ground::{PaintMap, TILE_PIXELS, TileKey};
+use crate::core::ground::{LaidGround, TILE_PIXELS, TileKey};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::units::Meters;
 
@@ -115,11 +115,11 @@ impl Canopy {
         Some(changed)
     }
 
-    /// The canopy over `tile`, as its slot holds it, its stands where `paint` paints their
+    /// The canopy over `tile`, as its slot holds it, its stands where `laid` lays their
     /// terrains at the tile's level: where more than one spot or stand covers a texel their
     /// colours and extents are weighed by how much each covers, and the cover tops out at the
     /// whole texel.
-    pub fn over(&self, tile: TileKey, paint: &PaintMap) -> CanopyBytes {
+    pub fn over(&self, tile: TileKey, laid: LaidGround) -> CanopyBytes {
         let bounds = tile.whole_rect();
         let side = CANOPY_SIDE as usize;
         let texel = bounds.size.width / f64::from(CANOPY_SIDE);
@@ -166,7 +166,7 @@ impl Canopy {
                 i64::from(tile.column) * i64::from(TILE_PIXELS),
                 i64::from(tile.row) * i64::from(TILE_PIXELS),
             );
-            let pixels = paint.block_at(tile.level, first, TILE_PIXELS, TILE_PIXELS);
+            let pixels = laid.block_at(tile.level, first, TILE_PIXELS, TILE_PIXELS);
             let per_texel = (TILE_PIXELS / CANOPY_SIDE) as usize;
             let pixel_share = 1.0 / (per_texel * per_texel) as f32;
             for (at, &pixel) in pixels.iter().enumerate() {

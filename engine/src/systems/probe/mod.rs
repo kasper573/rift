@@ -63,7 +63,7 @@ use crate::core::render::sample::{
     self, FrameSamplingPlugin, FrameWork, GpuReportsRead, RenderReports,
 };
 use crate::core::render::transition::{ActiveTransition, ScreenTransitionPhase};
-use crate::core::render::world::clouds::{CLOUD_TILE, CloudDrift, CloudSheet};
+use crate::core::render::world::clouds::{self, CloudDrift, CloudSheet};
 use crate::core::render::world::haze::Haze;
 use crate::core::render::world::layers::Layered;
 use crate::core::render::world::outline::Outline;
@@ -1323,9 +1323,9 @@ fn weather(world: &World, me: Option<Entity>) -> Option<ProbeWeather> {
         shaded: at
             .zip(world.get_resource::<CloudSheet>())
             .map_or(0.0, |(at, sheet)| {
-                let origin = world.resource::<RenderOrigin>();
-                let drift = world.resource::<CloudDrift>().drift() - origin.within(CLOUD_TILE);
-                sheet.shade_over(at, drift)
+                let origin = world.resource::<RenderOrigin>().at();
+                let drift = world.resource::<CloudDrift>().drift().as_dvec2();
+                sheet.shade_over(at, clouds::in_field(origin, drift, Vec2::ZERO))
             }),
         flash: shown.flash,
         sight: world

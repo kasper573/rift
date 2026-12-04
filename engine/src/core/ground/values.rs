@@ -2,7 +2,7 @@
 //! file says what it holds: from the level above it, deterministically, so every reader anywhere
 //! makes the same ground.
 
-use super::Relief;
+use super::{Relief, SAMPLES_PER_METER};
 use crate::core::units::{Celsius, Meters};
 
 /// A height over the ground in whole millimetres, from the ground level the area's heights count
@@ -139,11 +139,11 @@ pub trait Value: Copy + Eq + Ord + Send + Sync + std::fmt::Debug + 'static {
     fn within(self, _relief: Relief) -> bool {
         true
     }
-    /// The value at a point of a level made from the level above it, `seed` the point's own
-    /// draw, the same wherever it is made. `parents` are the points of the level above round the
-    /// point: the four along each way, the point lying between the second and third, or on the
-    /// second where `on_x` or `on_y` says it lies on a point of the level above that way.
-    fn made(parents: &[[Self; 4]; 4], on_x: bool, on_y: bool, seed: u32, relief: Relief) -> Self;
+    /// The value at the point `at` of a level made from the level above it, the same wherever it
+    /// is made. `parents` are the points of the level above round the point: the four along each
+    /// way, the point lying between the second and third, or on the second where it lies on a
+    /// point of the level above that way.
+    fn made(parents: &[[Self; 4]; 4], at: MadePoint, relief: Relief) -> Self;
     /// The value a coarser level holds over `children`, the four values of the level below it
     /// that one of its values stands for: for samples, the one on the same point, `children[0]`.
     fn over(children: [Self; 4]) -> Self;
@@ -173,32 +173,47 @@ impl Value for GroundHeight {
             .collect()
     }
 
-    fn made(
-        parents: &[[GroundHeight; 4]; 4],
-        on_x: bool,
-        on_y: bool,
-        seed: u32,
-        relief: Relief,
-    ) -> GroundHeight {
-        let at = |y: usize, x: usize| i64::from(parents[y][x].0);
-        let row = |y: usize| along(at(y, 0), at(y, 1), at(y, 2), at(y, 3));
-        let between = match (on_x, on_y) {
+    /// By the four-point rule between the points of the level above, lifted or lowered by up to
+    /// the relief's detail of how far those points lie apart in height. On gentle ground the lift
+    /// is the point's own draw; the steeper the ground, the more it follows gullies running down
+    /// the slope, so every level made finer carves the slopes of the level above it as water would.
+    fn made(parents: &[[GroundHeight; 4]; 4], at: MadePoint, relief: Relief) -> GroundHeight {
+        let height = |y: usize, x: usize| i64::from(parents[y][x].0);
+        let row = |y: usize| along(height(y, 0), height(y, 1), height(y, 2), height(y, 3));
+        let between = match (at.on_x(), at.on_y()) {
             (true, true) => return parents[1][1],
-            (true, false) => along(at(0, 1), at(1, 1), at(2, 1), at(3, 1)),
+            (true, false) => along(height(0, 1), height(1, 1), height(2, 1), height(3, 1)),
             (false, true) => row(1),
             (false, false) => along(row(0), row(1), row(2), row(3)),
         };
-        let (last_x, last_y) = (if on_x { 1 } else { 2 }, if on_y { 1 } else { 2 });
         let (mut low, mut high) = (i64::MAX, i64::MIN);
-        for y in 1..=last_y {
-            for x in 1..=last_x {
-                low = low.min(at(y, x));
-                high = high.max(at(y, x));
+        for y in 1..=2 {
+            for x in 1..=2 {
+                low = low.min(height(y, x));
+                high = high.max(height(y, x));
             }
         }
         let spread = high - low;
-        let draw = i64::from(seed >> 16) - 32768;
-        let lift = draw * spread * i64::from(relief.detail) / (32768 * 1000);
+        let fall = [1, 2].map(|i| {
+            [
+                height(i, 2) - height(i, 1),
+                height(i, 3) - height(i, 0),
+                height(2, i) - height(1, i),
+                height(3, i) - height(0, i),
+            ]
+        });
+        let east = (fall[0][0] + fall[1][0]) as f64 / 2.0 + (fall[0][1] + fall[1][1]) as f64 / 6.0;
+        let south = (fall[0][2] + fall[1][2]) as f64 / 2.0 + (fall[0][3] + fall[1][3]) as f64 / 6.0;
+        let step = f64::from(1000 / SAMPLES_PER_METER) * f64::from(2u32 << at.level.min(30));
+        let steepness = ((east * east + south * south).sqrt() / 2.0 / step).min(4.0);
+        let gullied = smoothstep(GENTLE_SLOPE, STEEP_SLOPE, steepness);
+        let own = f64::from(at.draw() >> 16) / 32768.0 - 1.0;
+        let shape = if gullied > 0.0 {
+            own * (1.0 - gullied) + gullies(at, (east, south)) * gullied
+        } else {
+            own
+        };
+        let lift = (shape * spread as f64 * f64::from(relief.detail) / 1000.0) as i64;
         let (lowest, highest) = (
             i64::from(GroundHeight::of(relief.lowest).0),
             i64::from(GroundHeight::of(relief.highest).0),
@@ -234,14 +249,8 @@ impl Value for WaterLevel {
 
     /// Between the wet points beside it, evenly; dry where none is wet. Water spreads no further
     /// than the ground lets it lie, so a surface carried on past its shore is never seen.
-    fn made(
-        parents: &[[WaterLevel; 4]; 4],
-        on_x: bool,
-        on_y: bool,
-        _seed: u32,
-        _relief: Relief,
-    ) -> WaterLevel {
-        let (last_x, last_y) = (if on_x { 1 } else { 2 }, if on_y { 1 } else { 2 });
+    fn made(parents: &[[WaterLevel; 4]; 4], at: MadePoint, _relief: Relief) -> WaterLevel {
+        let (last_x, last_y) = (if at.on_x() { 1 } else { 2 }, if at.on_y() { 1 } else { 2 });
         let (mut sum, mut wet) = (0i64, 0i64);
         for row in &parents[1..=last_y] {
             for level in &row[1..=last_x] {
@@ -290,11 +299,11 @@ impl Value for u8 {
 
     /// The parent pixel's, or now and then the one beside it the pixel lies toward, so the
     /// borders between indices fray as they are made finer rather than stand as blocks.
-    /// `parents[1][1]` is the parent; `on_x` and `on_y` say the pixel is its left or top half.
-    fn made(parents: &[[u8; 4]; 4], on_x: bool, on_y: bool, seed: u32, _relief: Relief) -> u8 {
-        let toward_x = if on_x { 0 } else { 2 };
-        let toward_y = if on_y { 0 } else { 2 };
-        match seed % 8 {
+    /// `parents[1][1]` is the parent; `at` on an even column or row lies in its left or top half.
+    fn made(parents: &[[u8; 4]; 4], at: MadePoint, _relief: Relief) -> u8 {
+        let toward_x = if at.on_x() { 0 } else { 2 };
+        let toward_y = if at.on_y() { 0 } else { 2 };
+        match at.draw() % 8 {
             0 | 1 => parents[1][toward_x],
             2 | 3 => parents[toward_y][1],
             _ => parents[1][1],
@@ -330,15 +339,9 @@ impl Value for RainShare {
 
     /// Between the parent pixel and those beside it the pixel lies toward, by how near their
     /// middles lie: rain shares change smoothly, never in blocks.
-    fn made(
-        parents: &[[RainShare; 4]; 4],
-        on_x: bool,
-        on_y: bool,
-        _seed: u32,
-        _relief: Relief,
-    ) -> RainShare {
-        let toward_x = if on_x { 0 } else { 2 };
-        let toward_y = if on_y { 0 } else { 2 };
+    fn made(parents: &[[RainShare; 4]; 4], at: MadePoint, _relief: Relief) -> RainShare {
+        let toward_x = if at.on_x() { 0 } else { 2 };
+        let toward_y = if at.on_y() { 0 } else { 2 };
         let weighed = [
             (parents[1][1], 9),
             (parents[1][toward_x], 3),
@@ -383,18 +386,12 @@ impl Value for AirWarmth {
 
     /// Between the parent pixel and those beside it the pixel lies toward, by how near their
     /// middles lie, of those that say a warmth: the air warms and cools smoothly, never in blocks.
-    fn made(
-        parents: &[[AirWarmth; 4]; 4],
-        on_x: bool,
-        on_y: bool,
-        _seed: u32,
-        _relief: Relief,
-    ) -> AirWarmth {
+    fn made(parents: &[[AirWarmth; 4]; 4], at: MadePoint, _relief: Relief) -> AirWarmth {
         if parents[1][1].celsius().is_none() {
             return parents[1][1];
         }
-        let toward_x = if on_x { 0 } else { 2 };
-        let toward_y = if on_y { 0 } else { 2 };
+        let toward_x = if at.on_x() { 0 } else { 2 };
+        let toward_y = if at.on_y() { 0 } else { 2 };
         let (sum, weight) = [
             (parents[1][1], 9),
             (parents[1][toward_x], 3),
@@ -429,8 +426,83 @@ impl Value for AirWarmth {
     }
 }
 
+/// A point of a level being made from the level above it.
+#[derive(Clone, Copy, Debug)]
+pub struct MadePoint {
+    pub(super) level: u8,
+    pub(super) column: u32,
+    pub(super) row: u32,
+}
+
+impl MadePoint {
+    /// Whether the point lies on a column of the level above.
+    pub fn on_x(self) -> bool {
+        self.column.is_multiple_of(2)
+    }
+
+    /// Whether the point lies on a row of the level above.
+    pub fn on_y(self) -> bool {
+        self.row.is_multiple_of(2)
+    }
+
+    /// The point's own draw: the same on every machine.
+    pub fn draw(self) -> u32 {
+        seed(self.level, self.column, self.row)
+    }
+}
+
+/// How steep ground must be, in height over distance, before a made level carves gullies into
+/// it, and how steep before it carves nothing else.
+const GENTLE_SLOPE: f64 = 0.05;
+const STEEP_SLOPE: f64 = 0.5;
+
+/// How many of the level above's points apart a made level's gullies lie.
+const GULLY_SPACING: f64 = 1.5;
+
+/// Gullies round `at` running down the fall `(east, south)`, from -1 in a gully's bed to 1 on the
+/// ridge between two: waves across the fall from scattered points, each at its own point's place
+/// so the waves of points near each other line up into gullies, blended by how near each lies.
+/// Plain arithmetic only, so every machine carves the same gullies.
+fn gullies(at: MadePoint, (east, south): (f64, f64)) -> f64 {
+    let length = (east * east + south * south).sqrt();
+    if length == 0.0 {
+        return 0.0;
+    }
+    let across = (-south / length, east / length);
+    let (x, y) = (f64::from(at.column) / 2.0, f64::from(at.row) / 2.0);
+    let (cell_x, cell_y) = (x.floor(), y.floor());
+    let (mut sum, mut weight) = (0.0, 0.0);
+    for dy in -1..=1 {
+        for dx in -1..=1 {
+            let (column, row) = (cell_x as i64 + dx, cell_y as i64 + dy);
+            let draw = seed(at.level | 0x80, column as u32, row as u32);
+            let jitter = |bits: u32| f64::from(bits & 0xff) / 512.0 + 0.25;
+            let off = (
+                x - (column as f64 + jitter(draw)),
+                y - (row as f64 + jitter(draw >> 8)),
+            );
+            let near = (1.0 - (off.0 * off.0 + off.1 * off.1) / 1.5625).max(0.0);
+            let near = near * near * near;
+            sum += near * wave((off.0 * across.0 + off.1 * across.1) / GULLY_SPACING);
+            weight += near;
+        }
+    }
+    if weight == 0.0 { 0.0 } else { sum / weight }
+}
+
+/// A smooth wave of period one: 1 at whole numbers, -1 halfway between.
+fn wave(turns: f64) -> f64 {
+    let along = 2.0 * (turns - turns.round()).abs();
+    1.0 - 2.0 * smoothstep(0.0, 1.0, along)
+}
+
+fn smoothstep(from: f64, to: f64, value: f64) -> f64 {
+    let t = ((value - from) / (to - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// The draw of the point `(column, row)` of `level`: the same on every machine.
-pub(super) fn seed(level: u8, column: u32, row: u32) -> u32 {
+fn seed(level: u8, column: u32, row: u32) -> u32 {
     let mut hash = u64::from(level) << 56 ^ u64::from(column) << 28 ^ u64::from(row);
     hash ^= hash >> 33;
     hash = hash.wrapping_mul(0xff51_afd7_ed55_8ccd);

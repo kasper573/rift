@@ -380,7 +380,7 @@ impl Default for SheetPatches {
 /// them change.
 fn find_sheet_patches(mut grounds: Query<(&GroundDraw, &TerrainAtlas, &mut SheetPatches)>) {
     for (draw, atlas, mut found) in &mut grounds {
-        let (Some(paint), Some((surface, waters))) = (atlas.paint(), atlas.water()) else {
+        let (Some(laid), Some((surface, waters))) = (atlas.laid(), atlas.water()) else {
             continue;
         };
         let found = found.bypass_change_detection();
@@ -389,7 +389,7 @@ fn find_sheet_patches(mut grounds: Query<(&GroundDraw, &TerrainAtlas, &mut Sheet
         for patch in draw.patches.iter() {
             let tile = patch.tile;
             let versions = [
-                paint.version_of(tile),
+                laid.paint.version_of(tile),
                 surface.version_of(tile),
                 waters.version_of(tile),
             ];
@@ -407,7 +407,7 @@ fn find_sheet_patches(mut grounds: Query<(&GroundDraw, &TerrainAtlas, &mut Sheet
             };
             found
                 .tiles
-                .insert(tile, (versions, paint.names_on_key(tile), lying));
+                .insert(tile, (versions, laid.names_on_key(tile), lying));
             changed = true;
         }
         if !changed {

@@ -65,7 +65,7 @@ pub(super) fn status_bar(
                 Some(false) => "blocked".to_owned(),
                 None => "ground loading".to_owned(),
             };
-            if let Some(index) = area.paint.in_memory_at(ground) {
+            if let Some(index) = area.laid().in_memory_at(ground) {
                 let index = usize::from(index).min(area.terrains.len() - 1);
                 let terrain = area.terrains[index].get(&frame.content);
                 what.push_str(&format!(" · {}", terrain.name));

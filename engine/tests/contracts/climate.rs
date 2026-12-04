@@ -322,7 +322,7 @@ fn rain_falls_only_from_cloud_that_holds_water_carried_downwind_as_hard_as_the_s
                 let drift = Vec2::new(x as f32, y as f32) * CLOUD_TILE.0 as f32 / 16.0;
                 let fallen = sheet.reading().height().0 - vale.heights.height_at(wet).0;
                 let upwind = DVec2::new(wet.x, wet.y) - DVec2::from(lean) * fallen;
-                let under = ((upwind - DVec2::from(drift)) / CLOUD_TILE.0).as_vec2();
+                let under = (upwind - DVec2::from(drift)) / CLOUD_TILE.0;
                 let rain = rain_at(vale, &weather, &sheet.reading(), drift, lean, wet);
                 let water = sheet.reading().water(under);
                 assert!(

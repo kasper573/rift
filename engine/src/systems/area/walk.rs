@@ -987,7 +987,7 @@ fn taken_within(area: &Area, reach: Rect<Meters>) -> Vec<Vec<Pos<Meters>>> {
         .map(|footprint| footprint.outline)
         .collect();
     taken.extend(area.stands.outlines_within(
-        &area.paint,
+        area.laid(),
         &area.scatter_clearing,
         area.size.bounds(),
         reach,
@@ -1145,7 +1145,7 @@ fn blocked(area: &Area, at: TileAt) -> Arc<[Rect<Meters>]> {
             .is_some_and(|(too_deep, depths)| depths[index] > *too_deep)
     };
     let cells: Vec<bool> = area
-        .paint
+        .laid()
         .dominant_in(origin, dims)
         .into_iter()
         .zip(area.heights.steepest_in(origin, dims))

@@ -10,6 +10,7 @@ use engine::core::content::{
     CONFIG_FILE, Content, ContentFile, ContentId, ContentRegistry, FileShape, FolderReader,
     LoadReport, MemoryFolder, PartSpec, SETTINGS_FILE, content_path, name_of, table_of, version,
 };
+use engine::core::ground::Air;
 use engine::core::ground::{
     GroundGrid, GroundSize, GroundValue, Heightfield, MIN_SIDE, PaintMap, Relief,
     SAMPLES_PER_METER, WaterSurface,
@@ -36,7 +37,7 @@ use engine::systems::area;
 use engine::systems::area::landform::{self, LandDef};
 use engine::systems::area::prop::PROP_GLB;
 use engine::systems::area::scene::SCENE;
-use engine::systems::area::{Air, AreaDef, Climate};
+use engine::systems::area::{AreaDef, Climate};
 use engine::systems::item;
 use engine::systems::water::WATER;
 use serde_json::{Value, json};

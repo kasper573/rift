@@ -56,7 +56,7 @@ use bevy::shader::ShaderDefVal;
 use super::cull::read_buffer;
 use super::draw::ExtractedGround;
 use super::slab::{Slab, SlabBlock, SlabSpace};
-use crate::core::ground::{Heightfield, PaintMap, SAMPLES_PER_METER};
+use crate::core::ground::{LaidGround, SAMPLES_PER_METER};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::render::origin::{OriginPlugin, RenderOrigin};
 use crate::core::render::world::RenderProgress;
@@ -212,22 +212,30 @@ pub struct GrassGround {
 }
 
 impl GrassGround {
-    /// The ground `cell` grows on, of `heights` and `paint`.
-    pub fn of(cell: GrassCell, heights: &Heightfield, paint: &PaintMap) -> GrassGround {
-        let (columns, rows) = paint.pixels();
+    /// The ground `cell` grows on, as `laid` lays it.
+    pub fn of(cell: GrassCell, laid: LaidGround) -> GrassGround {
+        let (columns, rows) = laid.paint.pixels();
         let (first_column, first_row) = cell.first_pixel();
+        let laid_out = laid.block_at(
+            0,
+            (i64::from(first_column), i64::from(first_row)),
+            GRASS_CELL_PIXELS,
+            GRASS_CELL_PIXELS,
+        );
         let paint = (first_row..first_row + GRASS_CELL_PIXELS)
             .flat_map(|row| {
                 (first_column..first_column + GRASS_CELL_PIXELS).map(move |column| (column, row))
             })
-            .map(|(column, row)| {
+            .zip(laid_out)
+            .map(|((column, row), terrain)| {
                 if column < columns && row < rows {
-                    paint.index(column, row)
+                    terrain
                 } else {
                     NO_TERRAIN
                 }
             })
             .collect();
+        let heights = laid.heights;
         let sample = 1.0 / SAMPLES_PER_METER as f64;
         let heights = (0..GRASS_HEIGHT_SIDE)
             .flat_map(|row| (0..GRASS_HEIGHT_SIDE).map(move |column| (column, row)))
