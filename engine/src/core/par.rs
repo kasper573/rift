@@ -4,29 +4,29 @@
 
 use std::sync::{LazyLock, Mutex, OnceLock, mpsc};
 
-/// Starts the pool every parallel pass runs on, with a worker per physical core: hyperthreads
-/// share a core's execution units, and waking twice the workers costs a pass more than they
-/// bring. `RAYON_NUM_THREADS` chooses otherwise. A pool started already stays.
+/// Starts the pool every parallel pass runs on, with a worker for every hardware thread the
+/// process may use: a tick chases pointers through its worlds, and the two threads of a core
+/// get more of that done than one. `RAYON_NUM_THREADS` chooses otherwise. A pool started
+/// already stays.
 pub fn start() {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
-        let mut pool = rayon::ThreadPoolBuilder::new().thread_name(|index| format!("par-{index}"));
-        if std::env::var_os("RAYON_NUM_THREADS").is_none() {
-            pool = pool.num_threads(num_cpus::get_physical());
-        }
-        let _ = pool.build_global();
+        let _ = rayon::ThreadPoolBuilder::new()
+            .thread_name(|index| format!("par-{index}"))
+            .build_global();
     });
 }
 
 /// Begins `work`, and every parallel pass within it, on a pool of its own beside the one the
 /// tick runs on, and hands back what it will have done: work as long as a tick or longer, such
 /// as holding ground, so the tick's passes never queue behind its jobs and the tick never waits
-/// for it.
+/// for it. That pool has half the workers of the tick's, which leaves a tick two shares in
+/// three of the cores while a job runs beside it.
 pub fn begin_beside<R: Send + 'static>(work: impl FnOnce() -> R + Send + 'static) -> BesideJob<R> {
     static BESIDE: LazyLock<rayon::ThreadPool> = LazyLock::new(|| {
         rayon::ThreadPoolBuilder::new()
             .thread_name(|index| format!("beside-{index}"))
-            .num_threads(num_cpus::get_physical())
+            .num_threads(rayon::current_num_threads().div_ceil(2))
             .build()
             .expect("the pool beside the tick")
     });

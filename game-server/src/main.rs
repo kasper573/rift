@@ -45,7 +45,7 @@ use engine::systems::player::characters::{
 use engine::systems::player::snapshot::{
     self, CharacterSnapshot, CharacterStart, JoinAs, JoinOrigin,
 };
-use engine::systems::player::{ClientId, Players, SpawnPolicy, SpawnRules};
+use engine::systems::player::{self, ClientId, Players, SpawnPolicy, SpawnRules};
 use engine::systems::save::load::{self, LoadedCharacter};
 use engine::systems::save::{self, Checkpoints, GameChange, Returned};
 use engine::systems::society::{ServerSociety, Society};
@@ -461,6 +461,7 @@ fn simulate(
     let mut conns: HashMap<u64, Conn> = HashMap::new();
     let frame = TICK_HZ.period();
     let mut last = Instant::now();
+    let mut counted: Option<Instant> = None;
     loop {
         // A server told to stop saves the game as it stands and then says goodbye, so its
         // players' clients know at once rather than once it falls silent, and reconnect to
@@ -581,7 +582,10 @@ fn simulate(
         histogram!(TICK_METRIC).record(started.elapsed().as_secs_f64());
         histogram!("rift_tick_interval_seconds").record(dt.as_secs_f64());
         gauge!("rift_clients_connected").set(conns.len() as f64);
-        record_ecs_metrics(&mut worlds);
+        if counted.is_none_or(|counted| counted.elapsed() >= WORLDS_COUNTED_EVERY) {
+            record_ecs_metrics(&mut worlds);
+            counted = Some(Instant::now());
+        }
         record_network_metrics(&mut transport, &conns);
         record_saving_metrics(&mut above.checkpoints);
 
@@ -682,6 +686,10 @@ fn wall_clock(reset: UtcHour) -> WallClock {
         reset,
     }
 }
+
+/// How often what the worlds hold is counted: a walk over every one of them, where a gauge is
+/// read every few seconds at the most.
+const WORLDS_COUNTED_EVERY: Duration = Duration::from_secs(1);
 
 fn record_ecs_metrics(worlds: &mut AreaWorlds) {
     let worlds: Vec<&mut App> = worlds.made().collect();
@@ -795,6 +803,7 @@ fn spawn_conn(
 fn travel(worlds: &mut AreaWorlds, conns: &mut HashMap<u64, Conn>, lobby: &mut Lobby) {
     let travelers: Vec<_> = worlds
         .made()
+        .filter(|app| player::any_present(app.world()))
         .flat_map(|app| transition::departing(app.world_mut()))
         .collect();
     for traveler in travelers {

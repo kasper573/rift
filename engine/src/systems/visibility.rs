@@ -312,35 +312,47 @@ pub fn reveal(world: &mut World, actor: Entity) {
     }
 }
 
-/// Keeps every concealed player's character told who sees through its concealment.
+/// Keeps every concealed player's character told who sees through its concealment, as often as
+/// its client is told anything.
 pub fn tell_perceivers(
     world: &mut World,
-    hidden: &mut QueryState<Entity, (With<Concealed>, With<PlayedBy>)>,
+    hidden: &mut QueryState<(Entity, &Position, &AreaTag), Hiding>,
 ) {
-    let hidden: Vec<Entity> = hidden.iter(world).collect();
-    for hider in hidden {
-        let mut seers: Vec<Entity> = world
-            .get_resource::<TickRoster>()
-            .zip(position(world, hider))
-            .into_iter()
-            .flat_map(|(roster, at)| roster.near(Among::Anyone, at, sight(world)))
+    if !crate::systems::replication_tick(world) {
+        return;
+    }
+    let hidden: Vec<(Entity, Pos<Meters>, AreaId)> = hidden
+        .iter(world)
+        .map(|(hider, at, tag)| (hider, at.pos, tag.area))
+        .collect();
+    for (hider, at, area) in hidden {
+        let Some(roster) = world.get_resource::<TickRoster>() else {
+            continue;
+        };
+        let party = party::companions(world, hider);
+        let mut seers: Vec<Entity> = roster
+            .near(Among::Anyone, at, sight(world))
+            .filter(|listed| listed.entity != hider && listed.area == area)
             .map(|listed| listed.entity)
             .filter(|&seer| {
-                seer != hider
-                    && !accompanies(world, seer, hider)
-                    && area::same_area(world, seer, hider)
+                position(world, seer)
+                    .is_some_and(|there| traits::perceives(world, seer, at.distance(there)))
+                    && !world
+                        .get::<PlayedBy>(seer)
+                        .is_some_and(|seer| party.contains(&seer.client))
                     && present(world, hider, seer)
-                    && perceives(world, seer, hider)
             })
             .collect();
         seers.sort_unstable();
-        let known = world.get::<Perceivers>(hider).cloned().unwrap_or_default();
-        if known.0 == seers {
+        let known = world.get::<Perceivers>(hider);
+        if known.map_or(&[][..], |known| &known.0) == seers {
             continue;
         }
         world.entity_mut(hider).insert(Perceivers(seers));
     }
 }
+
+type Hiding = (With<Concealed>, With<PlayedBy>);
 
 /// Whether `subject` is among what `viewer` is shown: there for it to see, sharing its world, in
 /// the same area within [`sight`]. What a player may aim at, reach for or pick up, since their
@@ -388,11 +400,28 @@ pub fn show_among(world: &mut World, subject: Entity, viewers: Option<Viewers>) 
 #[derive(Default)]
 pub struct ClientSight {
     sight: Meters,
+    queries: Option<SightQueries>,
     unplaced: Vec<Entity>,
     /// Every replicated entity that stands somewhere, by its index, as a view checks it: read
     /// once per send rather than once per client that looks its way.
     standing: Vec<Option<Standing>>,
 }
+
+/// What a send asks the world, kept from one send to the next.
+struct SightQueries {
+    unplaced: QueryState<Entity, (With<Replicated>, Without<Position>)>,
+    placed: QueryState<Sited, With<Replicated>>,
+}
+
+/// What a send reads of every replicated entity that stands somewhere.
+type Sited = (
+    Entity,
+    &'static Position,
+    Option<&'static AreaTag>,
+    Option<&'static Presence>,
+    Has<Concealed>,
+    Option<&'static VfxInstance>,
+);
 
 /// What a view checks of an entity standing in a chunk.
 #[derive(Clone, Copy)]
@@ -417,21 +446,14 @@ enum Shown {
 impl Interest for ClientSight {
     fn prepare(&mut self, world: &mut World) {
         self.sight = sight(world);
-        self.unplaced = world
-            .query_filtered::<Entity, (With<Replicated>, Without<Position>)>()
-            .iter(world)
-            .collect();
+        let SightQueries { unplaced, placed } = self.queries.get_or_insert_with(|| SightQueries {
+            unplaced: world.query_filtered(),
+            placed: world.query_filtered(),
+        });
+        self.unplaced.clear();
+        self.unplaced.extend(unplaced.iter(world));
         self.standing.clear();
         self.standing.resize(world.entities().len() as usize, None);
-        type Placed<'a> = (
-            Entity,
-            &'a Position,
-            Option<&'a AreaTag>,
-            Option<&'a Presence>,
-            Has<Concealed>,
-            Option<&'a VfxInstance>,
-        );
-        let mut placed = world.query_filtered::<Placed, With<Replicated>>();
         for (entity, position, tag, presence, concealed, vfx) in placed.iter(world) {
             let played_on = vfx.and_then(|vfx| match &vfx.site {
                 VfxSite::Actor(on) => world.get::<Concealed>(*on).map(|_| *on),

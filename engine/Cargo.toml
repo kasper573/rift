@@ -86,7 +86,6 @@ euclid = { version = "0.22", features = ["serde"] }
 oorandom = "11"
 noise = "0.9"
 getrandom = "0.4"
-num_cpus = "1"
 rayon.workspace = true
 rstar.workspace = true
 strum = { workspace = true, features = ["derive"] }

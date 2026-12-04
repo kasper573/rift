@@ -253,8 +253,8 @@ impl Berths {
         let (Some(at), Some(sight)) = (position(world, entity), aim.sight(world)) else {
             return None;
         };
-        let berths = Berths::within(world, entity, at, &sight, reach);
-        berths.worth_leaving(world, entity, at).then_some(berths)
+        worth_leaving(world, entity, at, sight.actor, &sight.bodies)
+            .then(|| Berths::within(world, entity, at, &sight, reach))
     }
 
     /// Moves the actor to the best of these berths when that evens the crowd out, as it stands now.
@@ -262,14 +262,15 @@ impl Berths {
         let Some(at) = position(world, entity) else {
             return;
         };
-        if !self.worth_leaving(world, entity, at) {
+        if !worth_leaving(world, entity, at, self.aimed_at, &self.bodies) {
             return;
         }
         let Some(best) = self.pick(world, entity, false) else {
             return;
         };
         let crowd = crowding(world, entity, at) + 1;
-        if best != at && (self.on_target(world, at) || crowding(world, entity, best) + 2 <= crowd) {
+        let on_target = on_target(world, at, self.aimed_at, &self.bodies);
+        if best != at && (on_target || crowding(world, entity, best) + 2 <= crowd) {
             goto(world, entity, best);
         }
     }
@@ -336,16 +337,24 @@ impl Berths {
         }
         best.map(|(_, candidate)| candidate.at)
     }
+}
 
-    fn worth_leaving(&self, world: &World, entity: Entity, at: Pos<Meters>) -> bool {
-        self.on_target(world, at) || crowding(world, entity, at) >= 1
-    }
+/// Whether a berth at `at` is worth leaving for an actor aiming at `aimed_at`: it overlaps the
+/// body of the actor aimed at, or another crowds it.
+fn worth_leaving(
+    world: &World,
+    entity: Entity,
+    at: Pos<Meters>,
+    aimed_at: Option<Entity>,
+    bodies: &Bodies,
+) -> bool {
+    on_target(world, at, aimed_at, bodies) || crowding(world, entity, at) >= 1
+}
 
-    fn on_target(&self, world: &World, at: Pos<Meters>) -> bool {
-        self.aimed_at
-            .and_then(|actor| spot_of(world, actor))
-            .is_some_and(|spot| self.bodies.overlap(spot.at, at))
-    }
+fn on_target(world: &World, at: Pos<Meters>, aimed_at: Option<Entity>, bodies: &Bodies) -> bool {
+    aimed_at
+        .and_then(|actor| spot_of(world, actor))
+        .is_some_and(|spot| bodies.overlap(spot.at, at))
 }
 
 /// `spot` when a body stands there and none rests on it, else the nearest point a body stands at

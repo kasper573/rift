@@ -1,5 +1,5 @@
 use std::ops::Range;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use bevy_app::{App, Plugin, PostUpdate, PreUpdate};
@@ -218,9 +218,13 @@ impl FromWorld for LastSend {
 }
 
 /// The bytes every replicated entity some client sees last went out as, each under its entity's
-/// index.
+/// index, and the indices that hold any: a send goes through those and what its clients see,
+/// however many entities the world holds.
 #[derive(Resource, Default)]
-struct LastSent(Vec<Option<Sent>>);
+struct LastSent {
+    bytes: Vec<Option<Sent>>,
+    held: Vec<u32>,
+}
 
 /// The bytes an entity last went out as, kind by kind: what every client holding that kind of it
 /// holds, as each was told every change since.
@@ -322,8 +326,10 @@ pub struct Sender {
     links: Option<QueryState<(Entity, &'static mut ClientLink)>>,
     ticks: Option<(Tick, Tick)>,
     clients: Vec<Held>,
-    last_sent: Vec<Option<Sent>>,
+    last_sent: LastSent,
     subjects: Vec<OnceLock<Option<Subject>>>,
+    /// The indices of the subjects this send's clients reached.
+    reached: Mutex<Vec<u32>>,
     frames: Vec<Option<Vec<u8>>>,
     /// The kinds an entity of each archetype has, by the archetype's index; none for an
     /// archetype that isn't replicated. Archetypes are never removed, so each is worked out once.
@@ -338,7 +344,7 @@ impl Sender {
         world.resource_scope(|world, mut interest: Mut<ReplicationInterest>| {
             interest.0.prepare(world);
         });
-        self.last_sent = std::mem::take(&mut world.resource_mut::<LastSent>().0);
+        self.last_sent = std::mem::take(&mut *world.resource_mut::<LastSent>());
         let links = self.links.get_or_insert_with(|| world.query());
         self.clients = links
             .iter_mut(world)
@@ -379,14 +385,19 @@ impl Sender {
             .fold(0, |mask, (kind, _)| mask | bit(kind));
 
         let indices = world.entities().len() as usize;
-        self.last_sent.resize_with(indices, || None);
+        self.last_sent.bytes.resize_with(indices, || None);
         self.subjects.resize_with(indices, OnceLock::new);
-        let last_sent = &self.last_sent;
+        let last_sent = &self.last_sent.bytes;
         let subjects = &self.subjects;
+        let reached = &self.reached;
         let subject = |entity: Entity| -> Option<&Subject> {
-            let index = entity.index_u32() as usize;
-            subjects[index]
+            let index = entity.index_u32();
+            subjects[index as usize]
                 .get_or_init(|| {
+                    reached
+                        .lock()
+                        .expect("nothing panics while it lists a subject")
+                        .push(index);
                     let summary =
                         summarize(world, protocol, archetype_kinds, entity, last_run, this_run)?;
                     Some(Subject {
@@ -401,11 +412,13 @@ impl Sender {
         };
 
         let clients = &mut self.clients;
-        let client_grain = grain(clients.len());
+        let client_count = clients.len();
+        let client_grain = grain(client_count);
         self.frames = clients
             .par_iter_mut()
+            .enumerate()
             .with_min_len(client_grain)
-            .map_init(Scratch::default, |scratch, held| {
+            .map_init(Scratch::default, |scratch, (turn, held)| {
                 let Scratch {
                     seen,
                     known,
@@ -417,6 +430,17 @@ impl Sender {
                 interest.seen_by(world, held.client, seen);
                 seen.sort_unstable();
                 seen.dedup();
+                // The clients of a crowd see the same entities. Going through them in one order,
+                // each would wait at every entity for whichever client reached it first to work
+                // it out, so each starts at a place of its own.
+                let first = turn * seen.len() / client_count;
+                for &entity in seen[first..].iter().chain(&seen[..first]) {
+                    if let Some(subject) = subject(entity) {
+                        for kind in kinds_of(subject.summary.changed) {
+                            subject.serialization(world, protocol, last_sent, kind);
+                        }
+                    }
+                }
                 known.clear();
                 left.clear();
                 changes.clear();
@@ -494,42 +518,56 @@ impl Sender {
             })
             .collect();
 
-        self.subjects
-            .par_iter_mut()
-            .zip(self.last_sent.par_iter_mut())
-            .with_min_len(grain(indices))
-            .for_each(|(slot, last_sent)| {
-                let Some(subject) = slot.take().flatten() else {
-                    *last_sent = None;
-                    return;
-                };
-                let last = last_sent
-                    .take()
-                    .filter(|sent| sent.entity == subject.entity)
-                    .map(|sent| sent.kinds)
-                    .unwrap_or_default();
-                let mut last = last.into_iter().peekable();
-                let mut kinds = Vec::with_capacity(subject.kinds.len());
-                for (kind, serialization) in kinds_of(subject.summary.present).zip(subject.kinds) {
-                    let bytes = match serialization.into_inner() {
-                        Some(serialization) => Some(serialization.whole),
-                        None => {
-                            while last.peek().is_some_and(|(sent, _)| *sent < kind) {
-                                last.next();
-                            }
-                            last.next_if(|(sent, _)| *sent == kind)
-                                .map(|(_, bytes)| bytes)
+        let mut reached = std::mem::take(
+            self.reached
+                .get_mut()
+                .expect("nothing panics while it lists a subject"),
+        );
+        reached.sort_unstable();
+        let LastSent { bytes, held } = &mut self.last_sent;
+        for index in held.drain(..) {
+            if reached.binary_search(&index).is_err() {
+                bytes[index as usize] = None;
+            }
+        }
+        for &index in &reached {
+            let last_sent = &mut bytes[index as usize];
+            let Some(subject) = self.subjects[index as usize].take().flatten() else {
+                *last_sent = None;
+                continue;
+            };
+            let last = last_sent
+                .take()
+                .filter(|sent| sent.entity == subject.entity)
+                .map(|sent| sent.kinds)
+                .unwrap_or_default();
+            let mut last = last.into_iter().peekable();
+            let mut kinds = Vec::with_capacity(subject.kinds.len());
+            for (kind, serialization) in kinds_of(subject.summary.present).zip(subject.kinds) {
+                let bytes = match serialization.into_inner() {
+                    Some(serialization) => Some(serialization.whole),
+                    None => {
+                        while last.peek().is_some_and(|(sent, _)| *sent < kind) {
+                            last.next();
                         }
-                    };
-                    if let Some(bytes) = bytes {
-                        kinds.push((kind, bytes));
+                        last.next_if(|(sent, _)| *sent == kind)
+                            .map(|(_, bytes)| bytes)
                     }
+                };
+                if let Some(bytes) = bytes {
+                    kinds.push((kind, bytes));
                 }
-                *last_sent = (!kinds.is_empty()).then_some(Sent {
+            }
+            if !kinds.is_empty() {
+                held.push(index);
+                *last_sent = Some(Sent {
                     entity: subject.entity,
                     kinds,
                 });
-            });
+            }
+        }
+        reached.clear();
+        self.reached = Mutex::new(reached);
     }
 
     /// Hands the planned frames to the links.
@@ -537,7 +575,7 @@ impl Sender {
         if self.ticks.take().is_none() {
             return;
         }
-        world.resource_mut::<LastSent>().0 = std::mem::take(&mut self.last_sent);
+        *world.resource_mut::<LastSent>() = std::mem::take(&mut self.last_sent);
         for (held, frame) in self.clients.drain(..).zip(self.frames.drain(..)) {
             let Some(mut link) = world.get_mut::<ClientLink>(held.client) else {
                 continue;
