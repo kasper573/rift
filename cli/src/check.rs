@@ -27,6 +27,7 @@ pub fn run(game: &Path, timings: Option<&Path>) {
     let kept = timeline::time("check: earlier check looked up", || {
         checked.as_ref().and_then(CheckedWhole::kept)
     });
+    let again = kept.is_some();
     let (warnings, problems) = match kept {
         Some(warnings) => (warnings, Vec::new()),
         None => problems(game),
@@ -35,7 +36,7 @@ pub fn run(game: &Path, timings: Option<&Path>) {
         println!("warning: {warning}");
     }
     if problems.is_empty() {
-        if let Some(checked) = checked {
+        if let Some(checked) = checked.filter(|_| !again) {
             timeline::time("check: check kept", || checked.keep(&warnings));
         }
         println!(

@@ -200,8 +200,8 @@ impl<'a> AreaWalk<'a> {
         self.field().covers(bounds)
     }
 
-    /// A point on each piece of the ground bodies stand on within `bounds`.
-    pub fn ground_within(&self, bounds: Rect<Meters>) -> Vec<Pos<Meters>> {
+    /// A point within `bounds` that a body stands on, where there is one.
+    pub fn ground_within(&self, bounds: Rect<Meters>) -> Option<Pos<Meters>> {
         self.field().ground_within(bounds)
     }
 

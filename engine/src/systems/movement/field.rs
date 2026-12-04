@@ -743,16 +743,9 @@ impl<'a, S: WalkChunkSource> WalkField<'a, S> {
                 row: first.row + (nth / columns) as i32,
             };
             let corner = at.first();
-            let among = |low: i64, high: i64, corner: i64| {
-                let (from, to) = (
-                    low.max(corner) - corner,
-                    high.min(corner + SIDE - 1) - corner,
-                );
-                (from <= to).then_some((from as usize, to as usize))
-            };
             let (Some(across), Some(down)) = (
-                among(low.x, high.x, corner.x),
-                among(low.y, high.y, corner.y),
+                span_within(low.x, high.x, corner.x),
+                span_within(low.y, high.y, corner.y),
             ) else {
                 continue;
             };
@@ -785,12 +778,26 @@ impl<'a, S: WalkChunkSource> WalkField<'a, S> {
 
     /// Whether a body stands anywhere within `bounds`.
     pub fn covers(&self, bounds: Rect<Meters>) -> bool {
-        !self.points_within(bounds, true).is_empty()
+        self.ground_within(bounds).is_some()
     }
 
-    /// A point on each piece of ground bodies stand on within `bounds`.
-    pub fn ground_within(&self, bounds: Rect<Meters>) -> Vec<Pos<Meters>> {
-        self.points_within(bounds, false)
+    /// A point within `bounds` that a body stands on, where there is one.
+    pub fn ground_within(&self, bounds: Rect<Meters>) -> Option<Pos<Meters>> {
+        let mut chunks = Chunks::of(self.source);
+        let (low, high) = lattice_span(bounds);
+        WalkChunkAt::within(bounds).find_map(|at| {
+            let corner = at.first();
+            let across = span_within(low.x, high.x, corner.x)?;
+            let down = span_within(low.y, high.y, corner.y)?;
+            let (x, y) = chunks.at(at).nth_clear_among(across, down, 0)?;
+            Some(
+                Node {
+                    x: corner.x + x as i64,
+                    y: corner.y + y as i64,
+                }
+                .pos(),
+            )
+        })
     }
 
     /// The ground a walk from `from` leads over without leaving `window`, or as much of it as
@@ -814,40 +821,46 @@ impl<'a, S: WalkChunkSource> WalkField<'a, S> {
         let Some(from) = chunks.footing(from) else {
             return reach;
         };
-        // Farthest from where it set out first: a walk that leads out is known before the ground
-        // round it is gone over.
+        // The side whose chunk lies farthest from where the walk set out is crossed first, and a
+        // chunk is built only once the walk crosses into it: a walk that leads out is known by
+        // the chunks on its way there, before the ground round it is gone over.
         let home = from.at;
-        let far = |piece: Piece| {
-            let middle = piece.chunk.rect().center();
-            (middle.distance(home).0 * 16.0) as i64
-        };
-        let mut open: BinaryHeap<(i64, Piece)> = BinaryHeap::new();
-        for piece in chunks.pieces_stood(&from) {
-            if reach.pieces.insert(piece) {
-                open.push((far(piece), piece));
-            }
-        }
-        while let Some((_, piece)) = open.pop() {
-            let chunk = chunks.get(piece.chunk);
-            let stretch = chunk.pieces[usize::from(piece.index)];
-            if !(window.contains(stretch.low.pos()) && window.contains(stretch.high.pos())) {
-                reach.leaves = true;
-                if until_out {
-                    return reach;
+        let far = |chunk: WalkChunkAt| (chunk.rect().center().distance(home).0 * 16.0) as i64;
+        let mut open: BinaryHeap<(i64, Piece, usize)> = BinaryHeap::new();
+        let mut met = chunks.pieces_stood(&from);
+        loop {
+            for piece in met.drain(..) {
+                if !reach.pieces.insert(piece) {
+                    continue;
                 }
-            }
-            for beside in chunks.beside(piece) {
-                if !beside.chunk.rect().intersects(&window) {
+                let chunk = chunks.get(piece.chunk);
+                let stretch = chunk.pieces[usize::from(piece.index)];
+                if !(window.contains(stretch.low.pos()) && window.contains(stretch.high.pos())) {
                     reach.leaves = true;
                     if until_out {
                         return reach;
                     }
-                } else if reach.pieces.insert(beside) {
-                    open.push((far(beside), beside));
+                }
+                for edge in 0..EDGES.len() {
+                    if chunk.edges[edge].iter().any(|run| run.piece == piece.index) {
+                        open.push((far(piece.chunk.beside(edge)), piece, edge));
+                    }
+                }
+            }
+            let Some((_, piece, edge)) = open.pop() else {
+                return reach;
+            };
+            for across in chunks.across(piece, edge) {
+                if across.chunk.rect().intersects(&window) {
+                    met.push(across);
+                } else {
+                    reach.leaves = true;
+                    if until_out {
+                        return reach;
+                    }
                 }
             }
         }
-        reach
     }
 
     /// Which lattice points of the chunk at `at` are clear, row by row, with the first row and
@@ -865,61 +878,6 @@ impl<'a, S: WalkChunkSource> WalkField<'a, S> {
                 })
             })
             .collect()
-    }
-
-    fn points_within(&self, bounds: Rect<Meters>, first_only: bool) -> Vec<Pos<Meters>> {
-        let mut chunks = Chunks::of(self.source);
-        let (low, high) = lattice_span(bounds);
-        let mut seen: HashSet<Piece> = HashSet::new();
-        let mut points = Vec::new();
-        for at in WalkChunkAt::within(bounds) {
-            let chunk = chunks.get(at);
-            let first = at.first();
-            let (from, to) = (
-                Node {
-                    x: low.x.max(first.x),
-                    y: low.y.max(first.y),
-                },
-                Node {
-                    x: high.x.min(first.x + SIDE - 1),
-                    y: high.y.min(first.y + SIDE - 1),
-                },
-            );
-            if from.x > to.x || from.y > to.y {
-                continue;
-            }
-            match chunk.points {
-                Points::Blocked => continue,
-                Points::Open => {
-                    if seen.insert(Piece {
-                        chunk: at,
-                        index: 0,
-                    }) {
-                        points.push(from.pos());
-                    }
-                }
-                Points::Each(..) => {
-                    for y in from.y..=to.y {
-                        for x in from.x..=to.x {
-                            let node = Node { x, y };
-                            let index = node.within();
-                            if chunk.clear(index)
-                                && seen.insert(Piece {
-                                    chunk: at,
-                                    index: chunk.piece_of(index),
-                                })
-                            {
-                                points.push(node.pos());
-                            }
-                        }
-                    }
-                }
-            }
-            if first_only && !points.is_empty() {
-                break;
-            }
-        }
-        points
     }
 }
 
@@ -1349,29 +1307,35 @@ impl<'a, S: WalkChunkSource> Chunks<'a, S> {
 
     /// The pieces of the chunks beside `piece`'s that it meets across their shared edge.
     fn beside(&mut self, piece: Piece) -> Vec<Piece> {
+        (0..EDGES.len())
+            .flat_map(|edge| self.across(piece, edge))
+            .collect()
+    }
+
+    /// The pieces of the chunk across `edge` of `piece`'s that it meets there. The chunk across
+    /// is looked at only where the piece comes to that edge.
+    fn across(&mut self, piece: Piece, edge: usize) -> Vec<Piece> {
         let chunk = self.get(piece.chunk);
-        let mut beside = Vec::new();
-        for edge in 0..4 {
-            let runs = &chunk.edges[edge];
-            if !runs.iter().any(|run| run.piece == piece.index) {
-                continue;
-            }
-            let other_at = piece.chunk.beside(edge);
-            let other = self.get(other_at);
-            for theirs in &other.edges[edge ^ 1] {
-                let meets = runs.iter().any(|run| {
-                    run.piece == piece.index && run.from <= theirs.to && theirs.from <= run.to
-                });
-                let met = Piece {
-                    chunk: other_at,
-                    index: theirs.piece,
-                };
-                if meets && !beside.contains(&met) {
-                    beside.push(met);
-                }
+        let runs = &chunk.edges[edge];
+        if !runs.iter().any(|run| run.piece == piece.index) {
+            return Vec::new();
+        }
+        let other_at = piece.chunk.beside(edge);
+        let other = self.get(other_at);
+        let mut across = Vec::new();
+        for theirs in &other.edges[edge ^ 1] {
+            let meets = runs.iter().any(|run| {
+                run.piece == piece.index && run.from <= theirs.to && theirs.from <= run.to
+            });
+            let met = Piece {
+                chunk: other_at,
+                index: theirs.piece,
+            };
+            if meets && !across.contains(&met) {
+                across.push(met);
             }
         }
-        beside
+        across
     }
 
     /// Whether a walk leads from `from` to `to` through the pieces of the chunks `within` reaches
@@ -1701,6 +1665,16 @@ fn lattice_span(bounds: Rect<Meters>) -> (Node, Node) {
             y: high.1.floor() as i64,
         },
     )
+}
+
+/// The columns or rows of the chunk whose first lattice point is `corner` that lie from `low` to
+/// `high`, counted from the chunk's first: none where the chunk lies outside them.
+fn span_within(low: i64, high: i64, corner: i64) -> Option<(usize, usize)> {
+    let (from, to) = (
+        low.max(corner) - corner,
+        high.min(corner + SIDE - 1) - corner,
+    );
+    (from <= to).then_some((from as usize, to as usize))
 }
 
 /// Calls `open` with each unit square the line from `from` to `to` passes through, by its first

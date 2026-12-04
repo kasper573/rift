@@ -2503,7 +2503,7 @@ pub fn check_islands(
             .map(|asked| {
                 let at = match asked.place {
                     AskedPlace::At(at) => walk.walkable(at).then_some(at),
-                    AskedPlace::Within(within) => walk.ground_within(within).into_iter().next(),
+                    AskedPlace::Within(within) => walk.ground_within(within),
                 }?;
                 // Whether a walk from `spot` leads out of the ground round it, or to an entrance
                 // other than the one asking: all there is to go over when it doesn't.

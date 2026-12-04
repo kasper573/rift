@@ -12,6 +12,7 @@ use bevy::render::RenderPlugin;
 use bevy::render::settings::{RenderCreation, WgpuSettings};
 use bevy::shader::{ShaderCache, ShaderCacheError, ShaderCacheSource};
 use bevy::window::ExitCondition;
+use rayon::prelude::*;
 
 use super::render::{VfxMaterialsPlugin, compiled_shader};
 use super::shader::{VfxShaderDef, VfxShaderId};
@@ -53,31 +54,43 @@ pub fn uncompiled(content: &Content, look: Look) -> Vec<UncompiledShader> {
     .insert_resource(look)
     .insert_resource(content.clone());
     settle(&mut app);
-    let mut cache: ShaderCache<(), ()> = ShaderCache::new((), validate);
-    for (id, shader) in app.world().resource::<Assets<Shader>>().iter() {
-        cache.set_shader(id, shader.clone());
-    }
-    let mut failed = Vec::new();
-    for id in content.ids::<VfxShaderDef>() {
-        let Some(handle) = compiled_shader(app.world(), id) else {
-            continue;
-        };
-        for ShaderPass { name, defs } in (id.get(content).stage.spec().passes)() {
-            let message = match cache.get(0, handle.id(), &defs) {
-                Ok(_) => continue,
-                Err(ShaderCacheError::ShaderImportNotYetAvailable) => {
-                    "imports a module no shader library holds".to_owned()
+    let world = app.world();
+    let libraries: Vec<(AssetId<Shader>, &Shader)> =
+        world.resource::<Assets<Shader>>().iter().collect();
+    let asked: Vec<(VfxShaderId, AssetId<Shader>)> = content
+        .ids::<VfxShaderDef>()
+        .filter_map(|id| Some((id, compiled_shader(world, id)?.id())))
+        .collect();
+    // A cache compiles one shader at a time, so each core takes a share of the shaders into a
+    // cache of its own.
+    let share = asked.len().div_ceil(rayon::current_num_threads()).max(1);
+    asked
+        .par_chunks(share)
+        .flat_map_iter(|asked| {
+            let mut cache: ShaderCache<(), ()> = ShaderCache::new((), validate);
+            for (id, shader) in &libraries {
+                cache.set_shader(*id, (*shader).clone());
+            }
+            let mut failed = Vec::new();
+            for &(id, handle) in asked {
+                for ShaderPass { name, defs } in (id.get(content).stage.spec().passes)() {
+                    let message = match cache.get(0, handle, &defs) {
+                        Ok(_) => continue,
+                        Err(ShaderCacheError::ShaderImportNotYetAvailable) => {
+                            "imports a module no shader library holds".to_owned()
+                        }
+                        Err(error) => error.to_string(),
+                    };
+                    failed.push(UncompiledShader {
+                        shader: id,
+                        pass: name.to_owned(),
+                        message,
+                    });
                 }
-                Err(error) => error.to_string(),
-            };
-            failed.push(UncompiledShader {
-                shader: id,
-                pass: name.to_owned(),
-                message,
-            });
-        }
-    }
-    failed
+            }
+            failed
+        })
+        .collect()
 }
 
 /// Updates `app` until its shaders have loaded: the content's composed, and every library's,
