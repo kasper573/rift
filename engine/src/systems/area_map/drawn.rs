@@ -129,6 +129,29 @@ pub(super) fn picture(survey: &Survey, tile: super::pictures::MapTile) -> Option
     Some(pixels)
 }
 
+/// Sees that the derived store keeps the picture of `tile` as `survey` draws it, drawing it where
+/// it doesn't yet, so whoever shows the square later reads it. Whether it is kept: not where it
+/// doesn't draw, nor in a program that keeps no store.
+pub(super) fn keep(survey: &Survey, tile: super::pictures::MapTile) -> bool {
+    let Some(store) = derived::store() else {
+        return false;
+    };
+    let kept = DerivedKey::of(KIND, [survey.key(tile).0.as_bytes()]);
+    if store.read(&kept).is_some() {
+        return true;
+    }
+    match survey.draw(tile) {
+        Ok(pixels) => {
+            store.write(&kept, &encode(&pixels));
+            true
+        }
+        Err(problem) => {
+            warn!("Couldn't draw the map's square {tile:?}: {problem}");
+            false
+        }
+    }
+}
+
 /// What the derived store keeps a picture of a square as.
 const KIND: &str = "map-square";
 

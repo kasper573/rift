@@ -126,6 +126,7 @@ image.workspace = true
 webp.workspace = true
 contour.workspace = true
 tiny-skia.workspace = true
+thread-priority.workspace = true
 wgpu = { workspace = true, features = ["counters"] }
 opener = "0.9"
 oidc = { path = "../oidc" }

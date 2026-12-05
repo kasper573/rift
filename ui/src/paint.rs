@@ -259,6 +259,21 @@ pub fn faded_image(
     painter.add(Shape::mesh(mesh));
 }
 
+/// The tint that lays a picture `share` of the way over what is drawn under it: at a half, half
+/// the light of each, so one laid over a picture like it shows as either does. The renderer
+/// blends in linear light, where a white scaled the way egui scales a colour, in gamma space,
+/// adds less of the picture than it takes away of what lies under it.
+pub fn laid_over(share: f32) -> Color32 {
+    let share = share.clamp(0.0, 1.0);
+    let lit = egui::ecolor::gamma_u8_from_linear_f32(share);
+    Color32::from_rgba_premultiplied(
+        lit,
+        lit,
+        lit,
+        egui::ecolor::linear_u8_from_linear_f32(share),
+    )
+}
+
 pub fn row_wash(painter: &Painter, rect: Rect) {
     painter.rect_filled(rect, 3.0, theme::ACCENT_SOFT);
 }

@@ -59,8 +59,8 @@ pub(super) struct MapTabLook {
 }
 
 /// Asks for what the map shows at its widest zoom steps when it opens on the player at `at` in
-/// `area`, so neither opening the map, which opens at its widest, nor its first zooms wait on a
-/// picture.
+/// `area` to be drawn ahead, so neither opening the map, which opens at its widest, nor its
+/// first zooms wait on a square being drawn: each is read as it was kept.
 pub(super) fn preload(world: &mut World, area: AreaId, at: Pos<Meters>) {
     let Some(gui) = gui::context(world) else {
         return;

@@ -3794,6 +3794,7 @@ dependencies = [
  "tar",
  "tempfile",
  "testkit",
+ "thread-priority",
  "tiny-skia",
  "tokio",
  "ui",

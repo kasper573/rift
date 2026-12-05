@@ -23,6 +23,7 @@ use super::drawn::{self, Planning};
 use super::survey::Survey;
 use crate::core::content::Content;
 use crate::core::gui;
+use crate::core::jobs;
 use crate::core::math::{Pos, Rect};
 use crate::core::units::{MeterSize, Meters};
 use crate::systems::area::{self, Area, AreaDef, AreaId};
@@ -141,10 +142,12 @@ impl MapTile {
 
 /// Which map wants a square, most pressing first: what the minimap shows, then what the Map tab
 /// shows, then the squares of the highest level over the whole area, which show wherever a finer
-/// square is still on its way, then the ring just past each map, which a walk or a drag shows
-/// next, then what the Map tab shows at each of its zoom steps when it opens. Last come the
-/// pictures of another level kept under squares whose own picture hasn't faded in yet, so a
-/// change of zoom never shows the bare ground through.
+/// square is still on its way and so are drawn before any, then the ring just past each map,
+/// which a walk or a drag shows
+/// next, then what the Map tab shows at each of its zoom steps when it opens: those are drawn
+/// ahead and kept in the derived store, to be read when the tab shows them, and held by no
+/// picture until then. Last come the pictures of another level kept under squares whose own
+/// picture hasn't faded in yet, so a change of zoom never shows the bare ground through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Wanted {
     Minimap,
@@ -166,6 +169,11 @@ impl Wanted {
     /// while the map is already seen.
     fn awaited(self) -> bool {
         matches!(self, Wanted::Minimap | Wanted::Map | Wanted::Floor)
+    }
+
+    /// Whether the square is held as a picture: one drawn only to be kept for later holds none.
+    fn pictured(self) -> bool {
+        self != Wanted::Preload
     }
 }
 
@@ -201,7 +209,9 @@ pub struct MapPictures {
     surveys: HashMap<AreaId, AreaSurvey>,
     asked: HashMap<Place, Wanted>,
     pictures: HashMap<Place, MapPicture>,
-    reading: HashMap<Place, Task<Option<Mipmapped>>>,
+    reading: HashMap<Place, Reading>,
+    /// The squares asked for ahead of their showing that the derived store keeps.
+    kept: HashSet<Place>,
     absent: HashSet<Place>,
     told: MapTileCounts,
     /// The areas the maps asked squares of on the last frame, and whether each holds all of them.
@@ -311,9 +321,8 @@ pub(super) fn want(
     }
 }
 
-/// Keeps what the maps asked for this frame: draws it, or reads it where it was drawn before, as
-/// many squares at a time as there are threads to spare, and lets go of what no map shows any
-/// more.
+/// Keeps what the maps asked for this frame: draws it, or reads it where it was drawn before,
+/// off the frame, and lets go of what no map shows any more.
 pub(super) fn keep(world: &mut World) {
     let content = world.resource::<Content>().clone();
     if world
@@ -332,8 +341,10 @@ pub(super) fn keep(world: &mut World) {
     let mut released = Vec::new();
     {
         let mut map = world.resource_mut::<MapPictures>();
-        let had = |map: &MapPictures, place: &Place| {
-            map.pictures.contains_key(place) || map.absent.contains(place)
+        let come = |map: &MapPictures, place: &Place, wanted: Wanted| {
+            map.pictures.contains_key(place)
+                || map.absent.contains(place)
+                || (!wanted.pictured() && map.kept.contains(place))
         };
         map.told = MapTileCounts {
             wanted: asked.values().filter(|wanted| wanted.shown()).count() as u32,
@@ -343,25 +354,26 @@ pub(super) fn keep(world: &mut World) {
                 .count() as u32,
             ahead: asked
                 .iter()
-                .filter(|(place, wanted)| {
-                    matches!(wanted, Wanted::Floor | Wanted::Preload) && !had(&map, place)
+                .filter(|&(place, &wanted)| {
+                    matches!(wanted, Wanted::Floor | Wanted::Preload) && !come(&map, place, wanted)
                 })
                 .count() as u32,
         };
         let mut ready = HashMap::new();
-        for (place, wanted) in &asked {
-            let held = !wanted.awaited() || had(&map, place);
+        for (place, &wanted) in &asked {
+            let held = !wanted.awaited() || come(&map, place, wanted);
             *ready.entry(place.0).or_insert(true) &= held;
         }
         map.ready = ready;
         map.pictures.retain(|place, picture| {
-            let kept = asked.contains_key(place);
+            let kept = asked.get(place).is_some_and(|wanted| wanted.pictured());
             if !kept {
                 released.push(picture.image.clone());
             }
             kept
         });
         map.reading.retain(|place, _| asked.contains_key(place));
+        map.kept.retain(|place| asked.contains_key(place));
     }
     for image in released {
         world
@@ -369,7 +381,8 @@ pub(super) fn keep(world: &mut World) {
             .remove_image(&image);
     }
     let mut order: Vec<(Place, Wanted)> = asked.into_iter().collect();
-    order.sort_by_key(|&(place, wanted)| (wanted, place.1));
+    // The floor stands in for every finer square, so it is drawn before any of them.
+    order.sort_by_key(|&(place, wanted)| (wanted != Wanted::Floor, wanted, place.1));
     survey(world, &content, &order);
     start_reading(world, &order);
     finish_reading(world, now);
@@ -454,6 +467,20 @@ pub type Pixels = Vec<u8>;
 
 type Place = (AreaId, MapTile);
 
+/// A square on its way, and whether it is drawn among the view's own work, as what a map waits
+/// for is, or behind the view.
+struct Reading {
+    task: Task<Option<Drawn>>,
+    awaited: bool,
+}
+
+/// What came of a square asked for: its picture, or for one asked for ahead of its showing,
+/// that the derived store keeps it.
+enum Drawn {
+    Picture(Mipmapped),
+    Kept,
+}
+
 /// A picture with its smaller copies, premultiplied, ready to hand the renderer.
 struct Mipmapped {
     data: Vec<u8>,
@@ -463,33 +490,58 @@ struct Mipmapped {
 /// How long a picture takes to fade in over what was there before.
 const FADE_SECS: f64 = 0.25;
 
-/// Draws the squares asked for, or reads them where they were drawn before, as many at a time as
-/// there are threads to spare, each once its area's survey is made. While the scenery stands, the
-/// threads are the scenery's but for the squares a map waits on: one wanted ahead of its showing
-/// waits until the view stands.
+/// Draws the squares asked for, or reads them where they were drawn before, each once its area's
+/// survey is made. What a map waits for is the view's own work, drawn on its threads, on no more
+/// than half of them at a time so the ground and the props coming into view never queue after
+/// the maps; a square asked for ahead of its showing is drawn behind the view, as many at a time
+/// as there are threads there, and again among the view's work once a map comes to wait for it.
 fn start_reading(world: &mut World, order: &[(Place, Wanted)]) {
-    let threads = AsyncComputeTaskPool::get().thread_num().max(1);
-    let view_stands = !area::scenery::standing(world);
+    let view = AsyncComputeTaskPool::get();
+    let room = [jobs::behind_threads(), (view.thread_num() / 2).max(1)];
     let mut map = world.resource_mut::<MapPictures>();
+    let mut busy = [false, true].map(|awaited| {
+        (map.reading.values())
+            .filter(|reading| reading.awaited == awaited)
+            .count()
+    });
     for (place, wanted) in order {
-        if map.reading.len() >= threads || !(view_stands || wanted.awaited()) {
-            return;
+        let awaited = wanted.awaited();
+        let among = usize::from(awaited);
+        if busy[among] >= room[among] {
+            continue;
         }
+        let moves_up = (map.reading.get(place)).is_some_and(|reading| awaited && !reading.awaited);
         if map.pictures.contains_key(place)
-            || map.reading.contains_key(place)
+            || (map.reading.contains_key(place) && !moves_up)
             || map.absent.contains(place)
+            || (!wanted.pictured() && map.kept.contains(place))
         {
             continue;
         }
         let Some(AreaSurvey::Made(survey)) = map.surveys.get(&place.0) else {
             continue;
         };
-        let (survey, tile) = (survey.clone(), place.1);
-        map.reading.insert(
-            *place,
-            AsyncComputeTaskPool::get()
-                .spawn(async move { drawn::picture(&survey, tile).map(mipmapped) }),
-        );
+        let (survey, tile, pictured) = (survey.clone(), place.1, wanted.pictured());
+        let work = async move {
+            if pictured {
+                drawn::picture(&survey, tile).map(|pixels| Drawn::Picture(mipmapped(pixels)))
+            } else {
+                drawn::keep(&survey, tile).then_some(Drawn::Kept)
+            }
+        };
+        let task = if awaited {
+            view.spawn(work)
+        } else {
+            jobs::behind(work)
+        };
+        if map
+            .reading
+            .insert(*place, Reading { task, awaited })
+            .is_some()
+        {
+            busy[0] -= 1;
+        }
+        busy[among] += 1;
     }
 }
 
@@ -499,18 +551,24 @@ fn finish_reading(world: &mut World, now: f64) {
     let mut made = Vec::new();
     {
         let mut map = world.resource_mut::<MapPictures>();
-        let mut absent = Vec::new();
-        map.reading.retain(|place, task| match check_ready(task) {
-            Some(Some(mipmapped)) => {
-                made.push((*place, mipmapped));
-                false
-            }
-            Some(None) => {
-                absent.push(*place);
-                false
-            }
-            None => true,
-        });
+        let (mut kept, mut absent) = (Vec::new(), Vec::new());
+        map.reading
+            .retain(|place, reading| match check_ready(&mut reading.task) {
+                Some(Some(Drawn::Picture(mipmapped))) => {
+                    made.push((*place, mipmapped));
+                    false
+                }
+                Some(Some(Drawn::Kept)) => {
+                    kept.push(*place);
+                    false
+                }
+                Some(None) => {
+                    absent.push(*place);
+                    false
+                }
+                None => true,
+            });
+        map.kept.extend(kept);
         map.absent.extend(absent);
     }
     for (place, made) in made {

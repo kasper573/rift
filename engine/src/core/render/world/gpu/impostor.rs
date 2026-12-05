@@ -34,7 +34,7 @@ use super::residency::Residency;
 use super::upload::UploadBudget;
 use crate::core::budget::{Held, Pool, Taken};
 use crate::core::derived::{self, DerivedKey};
-use crate::core::jobs::Handoff;
+use crate::core::jobs::{self, Handoff};
 use crate::core::render::world::RenderProgress;
 use crate::core::render::world::lod::STRAY_PIXELS;
 use crate::core::units::Meters;
@@ -271,15 +271,12 @@ impl ImpostorStore {
             None => return PlanAsked::Missing,
             Some(ImpostorState::Read { texels, frame, .. }) => {
                 let (texels, frame) = (texels.clone(), *frame);
-                AsyncComputeTaskPool::get()
-                    .spawn(async move { Some(PlanFromAbove::of(&texels, frame)) })
+                jobs::behind(async move { Some(PlanFromAbove::of(&texels, frame)) })
             }
-            Some(&ImpostorState::Sent { frame, .. }) => {
-                AsyncComputeTaskPool::get().spawn(async move {
-                    let texels = ImpostorTexels::from_file(&kept(key)?)?;
-                    Some(PlanFromAbove::of(&texels, frame))
-                })
-            }
+            Some(&ImpostorState::Sent { frame, .. }) => jobs::behind(async move {
+                let texels = ImpostorTexels::from_file(&kept(key)?)?;
+                Some(PlanFromAbove::of(&texels, frame))
+            }),
             Some(_) => return PlanAsked::Coming,
         };
         let mut asked = PlanState::Working(task);

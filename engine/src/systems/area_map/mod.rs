@@ -567,9 +567,9 @@ const PARTY_MEMBER: Color32 = Color32::from_rgb(0xE6, 0xC2, 0x5B);
 const PIN: Color32 = Color32::from_rgb(0xD9, 0x4F, 0x4F);
 const EDGE: Color32 = ink::FRAME;
 
-/// Asks, whether a map shows them or not, for the pictures of the whole area the player is in
-/// and of what the full map shows round the player at each of its zoom steps. The ground under a
-/// map never changes, so what a map opens on, or zooms to, is already there.
+/// Asks, whether a map shows them or not, for the pictures of the whole area the player is in,
+/// and for what the full map shows round the player at each of its zoom steps to be drawn ahead.
+/// The ground under a map never changes, so what a map opens on, or zooms to, is already drawn.
 fn preload(world: &mut World) {
     let Some(me) = session::me(world) else {
         return;
@@ -673,7 +673,7 @@ fn ground_under(ui: &Ui, world: &mut World, view: &MapView) {
     {
         let shown = picture.shown(now);
         fading |= shown < 1.0;
-        let tint = Color32::WHITE.gamma_multiply(shown);
+        let tint = ui::paint::laid_over(shown);
         if let Some(ground) = picture.rect.intersection(&bounds) {
             pictured(
                 painter,
