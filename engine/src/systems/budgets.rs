@@ -10,7 +10,11 @@ use crate::core::render::video::{VideoPreferences, ViewDistance};
 use crate::core::units::Bytes;
 use crate::systems::movement::field::WALK_FIELDS;
 
-/// What a game server may hold, all its worlds together.
+/// What a game server may hold of what it works out of its areas' ground, all its worlds
+/// together. The ground its players hold counts toward a pool first and stays for as long as
+/// they hold it, over the pool if it must; what nobody holds keeps to what that leaves. So a
+/// server's memory follows its game's content, who plays and how far apart, and this table,
+/// never how much land its areas hold or how far its players have roamed.
 pub static SERVER: Budget = Budget(&[
     (&GROUND_TILES, Bytes::mebibytes(48)),
     (&GROUND_BLOCKS, Bytes::mebibytes(48)),

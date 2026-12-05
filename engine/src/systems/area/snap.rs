@@ -12,7 +12,7 @@ use bevy::math::{DAffine3, DMat2, DQuat, DVec2, DVec3};
 use bevy::prelude::*;
 
 use crate::core::content::Content;
-use crate::core::content::gltf::{FaceCrossing, ModelTop};
+use crate::core::content::gltf::ModelTop;
 use crate::core::content::media::GltfInfos;
 use crate::core::ground::Heightfield;
 use crate::core::math::{Pos, Rect};
@@ -106,7 +106,7 @@ impl SnapSurfaces {
     /// looking up under it; and never under the ground.
     fn rest_at(&self, heights: &Heightfield, ground: DVec2, foot: f64) -> f64 {
         let under = heights.height_at(Pos::new(ground.x, ground.y)).0;
-        let models: Vec<Vec<FaceCrossing>> = self
+        let models: Vec<Vec<StoodFace>> = self
             .index
             .within(Rect::new(Pos::new(ground.x, ground.y), Default::default()))
             .map(|index| self.floors[index].faces_over(heights, ground))
@@ -133,12 +133,19 @@ impl SnapSurfaces {
     }
 }
 
+/// Where a face of a prop's model crosses a line straight up through the prop as it stands in
+/// the area: how high over the area's ground level, and whether the face looks up.
+struct StoodFace {
+    height: f64,
+    looks_up: bool,
+}
+
 /// Where a foot at `at` comes out of the model whose faces cross the line up through it at `faces`,
 /// lowest first: counted up from below the model, the line goes in through each face looking down
 /// and out through each looking up, never further out than outside, which an open face (a roof
 /// with no underside) would take it. A foot inside comes out where the count is back outside;
 /// none where it lies outside.
-fn way_out(faces: &[FaceCrossing], at: f64) -> Option<f64> {
+fn way_out(faces: &[StoodFace], at: f64) -> Option<f64> {
     let mut depth = 0usize;
     for face in faces {
         let over = face.height > at + LEVEL;
@@ -208,7 +215,7 @@ impl Floor {
 
     /// Where the model's faces cross the line straight up through the ground point `ground`,
     /// lowest first, as the prop stands on `heights`.
-    fn faces_over(&self, heights: &Heightfield, ground: DVec2) -> Vec<FaceCrossing> {
+    fn faces_over(&self, heights: &Heightfield, ground: DVec2) -> Vec<StoodFace> {
         let standing = standing(&self.placed, self.foot(heights));
         let local = standing
             .inverse()
@@ -217,9 +224,9 @@ impl Floor {
         self.top
             .faces_over(local.as_vec2())
             .iter()
-            .map(|face| FaceCrossing {
+            .map(|face| StoodFace {
                 height: standing
-                    .transform_point3(DVec3::new(local.x, face.height, local.y))
+                    .transform_point3(DVec3::new(local.x, f64::from(face.height), local.y))
                     .y,
                 looks_up: face.looks_up,
             })

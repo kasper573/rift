@@ -220,11 +220,11 @@ pub struct ModelTop {
     faces_from: Vec<usize>,
 }
 
-/// Where a face of a model crosses a line straight up through it: how high, and whether the face
-/// looks up, as a floor's does, or down, as a ceiling's does.
+/// Where a face of a model crosses a line straight up through it: how high in the model, and
+/// whether the face looks up, as a floor's does, or down, as a ceiling's does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FaceCrossing {
-    pub height: f64,
+    pub height: f32,
     pub looks_up: bool,
 }
 
@@ -274,13 +274,14 @@ impl ModelTop {
                     let [at_a, at_b, at_c] = triangle.corners.map(|corner| corner.y);
                     let height = at_a + (at_b - at_a) * toward_b + (at_c - at_a) * toward_c;
                     top.raise((column, row), height);
-                    faces[row * columns + column].push(FaceCrossing {
-                        height: f64::from(height),
-                        looks_up,
-                    });
+                    faces[row * columns + column].push(FaceCrossing { height, looks_up });
                 }
             }
         }
+        // Every model of a game keeps its top for as long as the game is loaded: exactly as
+        // much as it tells, with no room to spare.
+        top.faces.reserve_exact(faces.iter().map(Vec::len).sum());
+        top.faces_from.reserve_exact(faces.len() + 1);
         for mut cell in faces {
             cell.sort_by(|a, b| a.height.total_cmp(&b.height));
             top.faces_from.push(top.faces.len());

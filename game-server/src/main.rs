@@ -585,7 +585,7 @@ fn simulate(
         gauge!("rift_clients_connected").set(conns.len() as f64);
         if counted.is_none_or(|counted| counted.elapsed() >= WORLDS_COUNTED_EVERY) {
             record_ecs_metrics(&mut worlds);
-            record_pool_metrics();
+            record_memory_metrics();
             counted = Some(Instant::now());
         }
         record_network_metrics(&mut transport, &conns);
@@ -715,9 +715,13 @@ fn record_ecs_metrics(worlds: &mut AreaWorlds) {
     gauge!("rift_tables").set(tables as f64);
 }
 
-/// What every pool of the server holds and the most it may: a pool too small for the ground
-/// its players hold reads over its most for as long as they hold it.
-fn record_pool_metrics() {
+/// What the server's heap holds in all, and of that what every pool holds and the most it may:
+/// a pool too small for the ground its players hold reads over its most for as long as they
+/// hold it, and what the pools don't account for is the game's content and its worlds.
+fn record_memory_metrics() {
+    if let Some(heap) = service::allocated_bytes() {
+        gauge!("rift_heap_bytes").set(heap as f64);
+    }
     for pool in budget::pools() {
         gauge!("rift_pool_bytes", "pool" => pool.name.clone()).set(pool.held.0 as f64);
         if let Some(most) = pool.most {
