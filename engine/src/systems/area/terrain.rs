@@ -11,7 +11,7 @@ use crate::core::content::media::{GltfInfos, ImageSizes};
 use crate::core::content::{
     ContentFile, ContentId, Loading, NamedContent, Nearby, RowCheck, serial,
 };
-use crate::core::ground::Groves;
+use crate::core::ground::{GroveField, Groves};
 use crate::core::math::Rgba;
 use crate::core::render::world::terrain::{GROUND_PICTURE, WetLook};
 use crate::core::units::Meters;
@@ -87,8 +87,14 @@ pub struct Stand {
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub apart: f32,
     /// Where among the terrain's groves and glades it grows.
-    #[serde(default, skip_serializing_if = "StandGrows::is_anywhere")]
-    pub grows: StandGrows,
+    #[serde(default, skip_serializing_if = "GroveSide::is_anywhere")]
+    pub grows: GroveSide,
+    /// Clumps of its own it grows in and nowhere else, thickest and largest at their hearts: an
+    /// outcrop's rocks, a thicket, a bed of ferns. Two stands or cover pieces whose fields
+    /// share a seed and a width lie in the same places, the one open over less ground inside
+    /// the other. Without it, it grows wherever the terrain's groves let it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clumps: Option<Groves>,
     /// How its kinds keep to patches of their own; mixed evenly without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patches: Option<StandPatches>,
@@ -132,22 +138,36 @@ impl StandKeepsTo {
     }
 }
 
-/// Where a stand grows among its terrain's groves and glades. In the groves or in the glades it
-/// takes root as often as the growth there is thick or open, and grows no larger than that
-/// share of its range of sizes, so trees thin out and shrink toward a glade and what fills the
-/// glade dwindles under the trees.
+/// Where a stand or a piece of a cover grows among its terrain's groves and glades. In the
+/// groves or in the glades it takes root as often as the growth there is thick or open, and a
+/// stand grows no larger than that share of its range of sizes, so trees thin out and shrink
+/// toward a glade and what fills the glade dwindles under the trees.
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum StandGrows {
+pub enum GroveSide {
     #[default]
     Anywhere,
     Thick,
     Open,
 }
 
-impl StandGrows {
+impl GroveSide {
     pub fn is_anywhere(&self) -> bool {
-        *self == StandGrows::Anywhere
+        *self == GroveSide::Anywhere
+    }
+
+    /// The field something on this side of `groves` grows by, within the field of its `own` if
+    /// it has one: none where it grows evenly.
+    pub fn grown_by(self, groves: Option<Groves>, own: Option<Groves>) -> Option<GroveField> {
+        let sided = groves.and_then(|groves| match self {
+            GroveSide::Anywhere => None,
+            GroveSide::Thick => Some(GroveField::thick(groves)),
+            GroveSide::Open => Some(GroveField::open(groves)),
+        });
+        match (sided, own.map(GroveField::thick)) {
+            (Some(sided), Some(own)) => Some(sided.within(own)),
+            (sided, own) => sided.or(own),
+        }
     }
 }
 
@@ -208,6 +228,14 @@ pub struct CoverPiece {
     #[serde(default = "SizeRange::one", skip_serializing_if = "SizeRange::is_one")]
     pub size: SizeRange,
     pub color: ColorRange,
+    /// Where among the terrain's groves and glades its copies lie: litter under the trees,
+    /// flowers in the open. Copies of a prop only: blades grow evenly.
+    #[serde(default, skip_serializing_if = "GroveSide::is_anywhere")]
+    pub grows: GroveSide,
+    /// Drifts of its own its copies lie in and nowhere else, as a stand's clumps: a drift of
+    /// one flower here and none there. Copies of a prop only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drifts: Option<Groves>,
 }
 
 /// What a piece is: a blade standing up from the ground, `width` across at its root and `height`
@@ -383,17 +411,12 @@ impl ContentFile for TerrainDef {
             if let Some(wading) = &stand.wading {
                 wading.check(&format!("{at}/wading"), cx);
             }
+            if let Some(clumps) = &stand.clumps {
+                check_groves(&format!("{at}/clumps"), clumps, cx);
+            }
         }
         if let Some(groves) = &self.groves {
-            cx.range(
-                "/groves/across",
-                groves.across.0,
-                NARROWEST_GROVE.0,
-                WIDEST_GROVE.0,
-                "m",
-            );
-            cx.range("/groves/open", groves.open, 0.0, 1.0, "of its ground");
-            cx.range("/groves/rim", groves.rim, 0.0, 1.0, "of its ground");
+            check_groves("/groves", groves, cx);
         }
         if let Some(cover) = &self.cover {
             if cover.pieces.len() > MAX_PIECES {
@@ -430,10 +453,33 @@ impl ContentFile for TerrainDef {
                 if let PieceShape::Blade { width, height } = piece.shape {
                     cx.range(format!("{at}/shape/width"), width.0, 0.01, 0.5, "m");
                     cx.range(format!("{at}/shape/height"), height.0, 0.05, 1.5, "m");
+                    if !piece.grows.is_anywhere() || piece.drifts.is_some() {
+                        cx.error(
+                            format!("{at}/shape"),
+                            "blades grow evenly",
+                            "a blade told where to grow",
+                            "copies of a prop, or no grows and no drifts",
+                        );
+                    }
+                }
+                if let Some(drifts) = &piece.drifts {
+                    check_groves(&format!("{at}/drifts"), drifts, cx);
                 }
             }
         }
     }
+}
+
+fn check_groves(at: &str, groves: &Groves, cx: &mut RowCheck) {
+    cx.range(
+        format!("{at}/across"),
+        groves.across.0,
+        NARROWEST_GROVE.0,
+        WIDEST_GROVE.0,
+        "m",
+    );
+    cx.range(format!("{at}/open"), groves.open, 0.0, 1.0, "of its ground");
+    cx.range(format!("{at}/rim"), groves.rim, 0.0, 1.0, "of its ground");
 }
 
 /// Every ground's picture is the size the ground draws its pictures at.

@@ -10,7 +10,7 @@ use engine::core::content::{
 use engine::core::ground::{
     self as ground, Air, GroundHeight, GroundSize, Heightfield, LaidGround, MadeTerrainRule,
     MadeTerrains, PaintMap, PaintNames, RainMap, Relief, TileAt, TileKey, WarmthMap, WaterLevel,
-    WaterMap, WaterSurface,
+    WaterMap, WaterSurface, Ways,
 };
 use engine::core::math::{Pos, Rect, Size, Within};
 use engine::core::units::{Celsius, Degrees, GROUND_ORIGIN, MeterSize, Meters};
@@ -764,6 +764,7 @@ fn made_ground_takes_the_terrain_its_slope_and_air_lay_on_every_level_and_painte
                     to: None,
                 }),
                 warmth: None,
+                way: None,
             },
             MadeTerrainRule {
                 terrain: 2,
@@ -773,6 +774,7 @@ fn made_ground_takes_the_terrain_its_slope_and_air_lay_on_every_level_and_painte
                     from: None,
                     to: Some(Celsius(0.0)),
                 }),
+                way: None,
             },
         ],
         Some(Air {
@@ -801,6 +803,110 @@ fn made_ground_takes_the_terrain_its_slope_and_air_lay_on_every_level_and_painte
         laid.block_at(coarse, (pixel(1500.0), pixel(2000.0)), 1, 1),
         [1],
         "a coarser level lays the slope alike"
+    );
+}
+
+/// Made ground lays a way along a network that follows from its seed and the place alone: a
+/// thin path that hangs together, the same whichever stretch of ground is asked about, and
+/// none on a level whose pixels lie further apart than the way is wide.
+#[test]
+fn made_ground_lays_a_way_along_its_network_alike_whoever_asks() {
+    let size = GroundSize {
+        width: 2048,
+        height: 2048,
+    };
+    let relief = Relief {
+        lowest: Meters(-100.0),
+        highest: Meters(2000.0),
+        detail: 0,
+    };
+    let (heights, paint) = (Heightfield::new(size, relief), PaintMap::plain(size));
+    let warmth = WarmthMap::climates(size);
+    let way = Ways {
+        across: Meters(256.0),
+        width: Meters(3.0),
+        wander: Meters(20.0),
+        share: 1.0,
+        seed: 5,
+    };
+    let made = MadeTerrains::new(
+        vec![MadeTerrainRule {
+            terrain: 1,
+            over: PaintNames::of(&[0]),
+            slope: None,
+            warmth: None,
+            way: Some(way),
+        }],
+        None,
+    );
+    let laid = LaidGround {
+        paint: &paint,
+        heights: &heights,
+        warmth: &warmth,
+        made: &made,
+    };
+    let side = 1024usize;
+    let whole = laid.block_at(0, (0, 0), side as u32, side as u32);
+    let trodden = whole.iter().filter(|&&terrain| terrain == 1).count();
+    let share = trodden as f64 / whole.len() as f64;
+    assert!(
+        (0.015..0.045).contains(&share),
+        "the ways take the ground two links of a way's width to a cell take: {share}"
+    );
+
+    let (first, part) = ((300i64, 200i64), 400usize);
+    let asked_apart = laid.block_at(0, first, part as u32, part as u32);
+    assert!(
+        (0..part * part).all(|at| {
+            let (column, row) = (at % part + first.0 as usize, at / part + first.1 as usize);
+            asked_apart[at] == whole[row * side + column]
+        }),
+        "a stretch asked about on its own lays the ways the whole lays there"
+    );
+
+    let mut reached = vec![false; whole.len()];
+    let start = whole
+        .iter()
+        .position(|&terrain| terrain == 1)
+        .expect("a way");
+    let mut open = vec![start];
+    reached[start] = true;
+    let mut joined = 0;
+    while let Some(at) = open.pop() {
+        joined += 1;
+        let (column, row) = ((at % side) as i64, (at / side) as i64);
+        for (across, down) in [
+            (-1, 0),
+            (1, 0),
+            (0, -1),
+            (0, 1),
+            (-1, -1),
+            (1, 1),
+            (-1, 1),
+            (1, -1),
+        ] {
+            let (column, row) = (column + across, row + down);
+            if !(0..side as i64).contains(&column) || !(0..side as i64).contains(&row) {
+                continue;
+            }
+            let next = row as usize * side + column as usize;
+            if whole[next] == 1 && !reached[next] {
+                reached[next] = true;
+                open.push(next);
+            }
+        }
+    }
+    assert!(
+        joined * 10 > trodden * 8,
+        "the ways hang together: {joined} of {trodden} pixels in one piece"
+    );
+
+    let coarse = 3;
+    assert!(
+        laid.block_at(coarse, (0, 0), 128, 128)
+            .iter()
+            .all(|&terrain| terrain == 0),
+        "a level too coarse to show a way lays none"
     );
 }
 

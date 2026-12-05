@@ -16,7 +16,7 @@ use crate::core::units::{Degrees, Meters};
 use crate::systems::area::PropPlacement;
 use crate::systems::area::prop::{Footprint, PropId, ScatterClearing, Wades};
 use crate::systems::area::scenery::expand::{SceneryChunk, mixed_seed};
-use crate::systems::area::terrain::{Stand, StandGrows, StandKeepsTo, TerrainId};
+use crate::systems::area::terrain::{Stand, StandKeepsTo, TerrainId};
 
 /// The stands of an area's terrains, every terrain's one after another in the order the area
 /// lists its terrains.
@@ -311,11 +311,7 @@ impl GrownStand {
         groves: Option<Groves>,
     ) -> GrownStand {
         let thick = groves.map(GroveField::thick);
-        let groves = groves.and_then(|groves| match stand.grows {
-            StandGrows::Anywhere => None,
-            StandGrows::Thick => Some(GroveField::thick(groves)),
-            StandGrows::Open => Some(GroveField::open(groves)),
-        });
+        let groves = stand.grows.grown_by(groves, stand.clumps);
         let patches = stand
             .patches
             .iter()
@@ -339,12 +335,12 @@ impl GrownStand {
     }
 
     /// How thickly the stand takes root at `at`, 0 none of its sites to 1 all of them: by its
-    /// terrain's groves, and all of them on a terrain without.
+    /// terrain's groves and its own clumps, and all of them where it follows neither.
     pub fn thick_at(&self, at: Pos<Meters>) -> f64 {
         self.groves.as_ref().map_or(1.0, |groves| groves.at(at))
     }
 
-    /// The field its sites take root by, if its terrain lies in groves and it follows them.
+    /// The field its sites take root by, if it follows its terrain's groves or clumps of its own.
     pub fn groves(&self) -> Option<&GroveField> {
         self.groves.as_ref()
     }

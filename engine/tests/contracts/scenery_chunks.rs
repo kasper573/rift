@@ -1,10 +1,11 @@
 use bevy::color::LinearRgba;
 use engine::core::ground::{
-    GroundSize, Heightfield, LaidGround, MadeTerrains, PaintMap, SAMPLES_PER_METER, WarmthMap,
+    GroundSize, GroveField, Groves, Heightfield, LaidGround, MadeTerrains, PaintMap,
+    SAMPLES_PER_METER, WarmthMap,
 };
 use engine::core::math::{Pos, Rect, Rng, Size};
 use engine::core::render::world::cover::{CHUNK_CELLS, Spread};
-use engine::core::units::{MeterSize, Meters};
+use engine::core::units::{GROUND_ORIGIN, MeterSize, Meters};
 use engine::systems::area::prop::{PropDef, ScaleRange, Scatter};
 use engine::systems::area::scenery::expand::{
     PaintChunk, SceneryChunk, StrewnCover, scattered_in, strewn_in,
@@ -24,7 +25,8 @@ const AREA_SCATTERS: usize = 20;
 /// A chunk's scenery is worked out from the chunk alone: the props an area stands in a chunk, and
 /// those a scatter strews there clear of the ground the area's placed props take, come out the same, bit for bit and in order, as the whole area's
 /// or the whole scatter's that stand there, every prop in one chunk; and a cover's copies in a chunk
-/// come out the same whatever the ground around the chunk holds.
+/// come out the same whatever the ground around the chunk holds, a piece that lies in drifts
+/// strewing them in its drifts alone.
 #[test]
 fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
     let seed = testkit::drawn_seed();
@@ -202,11 +204,11 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
         warmth: &warmth,
         made: &made,
     };
-    let strewn = strewn_in(laid(&paint), cover, &spread, chunk);
+    let strewn = strewn_in(laid(&paint), cover, &spread, None, chunk);
     assert!(!strewn.is_empty(), "the chunk's painted cells strew copies");
     assert_eq!(
         strewn,
-        strewn_in(laid(&elsewhere), cover, &spread, chunk),
+        strewn_in(laid(&elsewhere), cover, &spread, None, chunk),
         "paint outside the chunk changes nothing in it"
     );
     let bounds = chunk.bounds();
@@ -220,9 +222,35 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
             laid(&paint),
             StrewnCover { seed: 10, ..cover },
             &spread,
+            None,
             chunk
         ),
         "another cover seed strews anew"
+    );
+    let drifts = GroveField::thick(Groves {
+        across: Meters(8.0),
+        open: 0.6,
+        rim: 0.0,
+        seed: 4,
+    });
+    let drifted = strewn_in(laid(&paint), cover, &spread, Some(&drifts), chunk);
+    assert!(
+        !drifted.is_empty() && drifted.len() * 3 < strewn.len() * 2,
+        "a piece lying in drifts strews fewer copies: {} of {}",
+        drifted.len(),
+        strewn.len()
+    );
+    let cell = 1.0 / f64::from(SAMPLES_PER_METER);
+    let middle = |at: f64, origin: f64| origin + (((at - origin) / cell).floor() + 0.5) * cell;
+    assert!(
+        drifted.iter().all(|place| {
+            let within = Pos::new(
+                middle(place.at.x, GROUND_ORIGIN.x),
+                middle(place.at.y, GROUND_ORIGIN.y),
+            );
+            drifts.at(within) > 0.0
+        }),
+        "every copy lies in a drift"
     );
 }
 

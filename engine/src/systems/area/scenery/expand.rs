@@ -2,7 +2,7 @@
 //! area's content alone: a worker works any chunk out on its own, and the same seeds place the
 //! same props and copies on every machine, whichever chunks they are worked out by.
 
-use crate::core::ground::{LaidGround, SAMPLES_PER_METER};
+use crate::core::ground::{GroveField, LaidGround, SAMPLES_PER_METER};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -403,12 +403,14 @@ pub struct StrewnCover {
 }
 
 /// Where the piece of `cover` spread by `spread` strews its copies in `chunk` of the ground of
-/// `heights` painted by `paint`: drawn from the chunk's own seed over the cells of the chunk alone,
-/// so a chunk strews alike whatever lies around it.
+/// `heights` painted by `paint`, as thickly as `grown` says at each place where the piece keeps
+/// to a field: drawn from the chunk's own seed over the cells of the chunk alone, so a chunk
+/// strews alike whatever lies around it.
 pub fn strewn_in(
     laid: LaidGround<'_>,
     cover: StrewnCover,
     spread: &Spread,
+    grown: Option<&GroveField>,
     chunk: PaintChunk,
 ) -> Vec<Place> {
     let (columns, rows) = laid.paint.pixels();
@@ -421,14 +423,27 @@ pub fn strewn_in(
         cover::CHUNK_CELLS.min(rows - first.1),
     );
     let painted = laid.block_at(0, (i64::from(first.0), i64::from(first.1)), columns, rows);
-    let share = |column: u32, row: u32| {
-        let at = (row - first.1) * columns + (column - first.0);
-        if usize::from(painted[at as usize]) == cover.slot {
-            1.0
-        } else {
-            0.0
-        }
-    };
+    let corner = chunk.bounds().origin;
+    let cell = 1.0 / f64::from(SAMPLES_PER_METER);
+    let shares: Vec<f32> = painted
+        .iter()
+        .enumerate()
+        .map(|(at, &terrain)| {
+            if usize::from(terrain) != cover.slot {
+                return 0.0;
+            }
+            grown.map_or(1.0, |grown| {
+                let (column, row) = (at as u32 % columns, at as u32 / columns);
+                let middle = Pos::new(
+                    corner.x + (f64::from(column) + 0.5) * cell,
+                    corner.y + (f64::from(row) + 0.5) * cell,
+                );
+                grown.at(middle) as f32
+            })
+        })
+        .collect();
+    let share =
+        |column: u32, row: u32| shares[((row - first.1) * columns + (column - first.0)) as usize];
     let patch = cover::Patch {
         heights: laid.heights,
         first,

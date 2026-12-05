@@ -1449,7 +1449,13 @@ fn copies_expanded(
         };
         let before = records.len();
         for paint in paint_chunks(bounds) {
-            let places = expand::strewn_in(ground.laid, piece.cover, &spread, paint);
+            let places = expand::strewn_in(
+                ground.laid,
+                piece.cover,
+                &spread,
+                piece.grown.as_ref(),
+                paint,
+            );
             records.extend(
                 places
                     .iter()

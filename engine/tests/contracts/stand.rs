@@ -214,9 +214,69 @@ fn a_wood_sown_thick_grows_spaced_apart_in_groves_with_bushes_in_its_glades_and_
     );
 }
 
+/// A stand that grows in clumps of its own grows there alone, the largest at their hearts, and
+/// a stand whose clumps share its seed and leave less of the ground open lies round it: an
+/// outcrop's crags, and the loose stone about them.
+#[test]
+fn a_stand_grows_in_clumps_of_its_own_and_one_of_the_same_clumps_lies_round_it() {
+    let content = copse().load_to_play();
+    let id = content
+        .by_path::<AreaDef>(&path("area", "copse"))
+        .expect("the copse");
+    let copse = area::load(&content, id);
+    let bounds = copse.size.bounds();
+    let grown = copse
+        .stands
+        .props_within(copse.laid(), &copse.scatter_clearing, bounds, bounds);
+    let of = |prop: &str| -> Vec<&PropPlacement> {
+        grown
+            .iter()
+            .filter(|placed| placed.prop.path(&content) == path("prop", prop))
+            .collect()
+    };
+    let (crags, stones) = (of("crag"), of("stone"));
+    let (heart, skirt) = (GroveField::thick(CRAGS), GroveField::thick(STONES));
+    assert!(
+        crags.len() > 20 && stones.len() > crags.len(),
+        "crags crop out, and more loose stone than crags lies about: {} and {}",
+        crags.len(),
+        stones.len()
+    );
+    assert!(
+        crags.iter().all(|crag| heart.at(crag.at) > 0.0)
+            && stones.iter().all(|stone| skirt.at(stone.at) > 0.0),
+        "each grows in its own clumps alone"
+    );
+    assert!(
+        crags.iter().all(|crag| skirt.at(crag.at) > 0.0),
+        "every crag stands within the stone lying round it"
+    );
+    let outside = stones
+        .iter()
+        .filter(|stone| heart.at(stone.at) == 0.0)
+        .count();
+    assert!(
+        outside * 4 > stones.len(),
+        "the stone lies out past the crags: {outside} of {} beyond them",
+        stones.len()
+    );
+    let (least, most) = (f64::from(CRAG_SCALE.0), f64::from(CRAG_SCALE.1));
+    assert!(
+        crags.iter().all(|crag| {
+            f64::from(crag.scale) <= least + heart.at(crag.at) * (most - least) + 1e-4
+        }),
+        "a crag grows no larger than its place in the clump allows"
+    );
+    let largest = crags.iter().map(|crag| crag.scale).fold(0.0, f32::max);
+    assert!(
+        f64::from(largest) > least + 0.8 * (most - least),
+        "the hearts grow crags near the largest: {largest}"
+    );
+}
+
 /// A copse all of one terrain, which lies in groves and grows two stands: oaks and pines sown
 /// thick in the groves, each kind in patches of its own, with birches at their edges, and
-/// bushes in the open.
+/// bushes in the open; and an outcrop's crags in clumps of their own, with stone round them.
 fn copse() -> Game {
     let green = [0.2, 0.5, 0.2, 1.0];
     Game::new()
@@ -257,6 +317,16 @@ fn copse() -> Game {
             ),
             json!({ "footprint": { "type": "none" } }),
         )
+        .prop_of(
+            "crag",
+            box_glb(Vec3::new(3.0, 3.0, 3.0), "stone", [0.5, 0.5, 0.5, 1.0]),
+            json!({ "footprint": { "type": "none" } }),
+        )
+        .prop_of(
+            "stone",
+            box_glb(Vec3::new(0.8, 0.5, 0.8), "stone", [0.5, 0.5, 0.5, 1.0]),
+            json!({ "footprint": { "type": "none" } }),
+        )
         .area(
             "copse",
             &Map::open(GROVE_SIDE as usize, GROVE_SIDE as usize),
@@ -284,6 +354,19 @@ fn copse() -> Game {
                     "seed": 9,
                     "grows": "open",
                 },
+                {
+                    "props": [{ "prop": path("prop", "crag") }],
+                    "per_square_meter": 0.05,
+                    "scale": { "min": CRAG_SCALE.0, "max": CRAG_SCALE.1 },
+                    "seed": 11,
+                    "clumps": CRAGS,
+                },
+                {
+                    "props": [{ "prop": path("prop", "stone") }],
+                    "per_square_meter": 0.1,
+                    "seed": 13,
+                    "clumps": STONES,
+                },
             ]);
         })
         .hero("copse", 4.0, 4.0)
@@ -304,6 +387,14 @@ const GROVES: Groves = Groves {
     rim: 0.15,
     seed: 3,
 };
+const CRAG_SCALE: (f32, f32) = (1.0, 2.0);
+const CRAGS: Groves = Groves {
+    across: Meters(48.0),
+    open: 0.85,
+    rim: 0.05,
+    seed: 21,
+};
+const STONES: Groves = Groves { open: 0.7, ..CRAGS };
 
 /// Turf to the west, a wood to the east whose terrain grows a stand of trees, and a rock placed
 /// in the wood.

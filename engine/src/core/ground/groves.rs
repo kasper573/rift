@@ -26,9 +26,14 @@ pub struct Groves {
     pub seed: u64,
 }
 
-/// How thick the growth of a ground's groves lies at each place, or how open its glades.
+/// How thick the growth of a ground's groves lies at each place, or how open its glades; or
+/// how thick what grows by several such fields at once lies, which is thick only where all of
+/// them are.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroveField(Vec<GroveLayer>);
+
 #[derive(Clone, Debug)]
-pub struct GroveField {
+struct GroveLayer {
     noise: RankedNoise,
     groves: Groves,
     glades: bool,
@@ -52,8 +57,8 @@ impl RankedNoise {
     }
 }
 
-impl PartialEq for GroveField {
-    fn eq(&self, other: &GroveField) -> bool {
+impl PartialEq for GroveLayer {
+    fn eq(&self, other: &GroveLayer) -> bool {
         self.groves == other.groves && self.glades == other.glades
     }
 }
@@ -69,8 +74,34 @@ impl GroveField {
         GroveField::of(groves, true)
     }
 
+    /// What grows by this field and by `other` at once: thick only where both are.
+    pub fn within(mut self, other: GroveField) -> GroveField {
+        self.0.extend(other.0);
+        self
+    }
+
     /// How much of the growth stands at `at`, 0 none to 1 all of it.
     pub fn at(&self, at: Pos<Meters>) -> f64 {
+        self.0.iter().map(|layer| layer.at(at)).product()
+    }
+
+    /// How much of the growth stands over all the ground, on average, its fields taken to lie
+    /// each where it will.
+    pub fn mean(&self) -> f64 {
+        self.0.iter().map(GroveLayer::mean).product()
+    }
+
+    fn of(groves: Groves, glades: bool) -> GroveField {
+        GroveField(vec![GroveLayer {
+            noise: RankedNoise::new(groves.seed, groves.across),
+            groves,
+            glades,
+        }])
+    }
+}
+
+impl GroveLayer {
+    fn at(&self, at: Pos<Meters>) -> f64 {
         let rank = self.noise.at(at);
         let (open, rim) = (f64::from(self.groves.open), f64::from(self.groves.rim));
         let thick = if rim > 0.0 {
@@ -81,19 +112,10 @@ impl GroveField {
         if self.glades { 1.0 - thick } else { thick }
     }
 
-    /// How much of the growth stands over all the ground, on average.
-    pub fn mean(&self) -> f64 {
+    fn mean(&self) -> f64 {
         let (open, rim) = (f64::from(self.groves.open), f64::from(self.groves.rim));
         let thick = (1.0 - open - rim / 2.0).clamp(0.0, 1.0);
         if self.glades { 1.0 - thick } else { thick }
-    }
-
-    fn of(groves: Groves, glades: bool) -> GroveField {
-        GroveField {
-            noise: RankedNoise::new(groves.seed, groves.across),
-            groves,
-            glades,
-        }
     }
 }
 

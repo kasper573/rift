@@ -11,6 +11,7 @@ use super::expand::StrewnCover;
 use crate::core::content::Content;
 use crate::core::content::media::GltfInfos;
 use crate::core::geometry::{PlacedShape, Shape};
+use crate::core::ground::GroveField;
 use crate::core::math::Pos;
 use crate::core::render::RenderOrigin;
 use crate::core::render::world::cover::{self, CoverMaterial, StrewnPiece};
@@ -47,6 +48,7 @@ struct CoverLayer {
 pub(super) struct CopyPiece {
     pub cover: StrewnCover,
     pub spread: cover::Spread,
+    pub grown: Option<GroveField>,
     pub prop: PropId,
     pub extent: Meters,
     pub material: Handle<CoverMaterial>,
@@ -187,6 +189,7 @@ fn cover_layers(world: &mut World, content: &Content, area: &Area) -> Vec<CoverL
                             seed: cover_def.seed,
                         },
                         spread,
+                        grown: piece.grows.grown_by(ground.groves, piece.drifts),
                         prop: *prop,
                         extent,
                         material: material(world, Some(&strewn)),

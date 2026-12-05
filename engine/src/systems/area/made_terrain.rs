@@ -3,9 +3,9 @@ use serde::{Deserialize, Serialize};
 
 use super::TerrainId;
 use crate::core::content::RowCheck;
-use crate::core::ground::{Air, MadeTerrainRule, MadeTerrains, PaintNames};
+use crate::core::ground::{Air, MadeTerrainRule, MadeTerrains, PaintNames, Ways};
 use crate::core::math::Within;
-use crate::core::units::{Celsius, Degrees};
+use crate::core::units::{Celsius, Degrees, Meters};
 
 /// A terrain made ground takes where the land and the air over it lie so, as the made heights
 /// carve the land finer than any file of it says: bare rock on the steep sides of the gullies
@@ -22,7 +22,16 @@ pub struct MadeTerrain {
     /// How warm the air over the ground lies, by the area's air.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warmth: Option<Within<Celsius>>,
+    /// A network of ways it lies along and nowhere else: a path worn through the land.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub way: Option<Ways>,
 }
+
+/// How wide a way may be, how far apart its junctions lie, and how far it may wander.
+const NARROWEST_WAY: Meters = Meters(1.0);
+const WIDEST_WAY: Meters = Meters(32.0);
+const CLOSEST_JUNCTIONS: Meters = Meters(64.0);
+const FARTHEST_JUNCTIONS: Meters = Meters(100_000.0);
 
 /// Refuses a rule naming a terrain the area doesn't list, or bounding a warmth where the area has
 /// no air to tell one.
@@ -48,6 +57,36 @@ pub(super) fn check(
                     "one of the area's terrains",
                 );
             }
+        }
+        if let Some(way) = &rule.way {
+            cx.range(
+                format!("{pointer}/way/across"),
+                way.across.0,
+                CLOSEST_JUNCTIONS.0,
+                FARTHEST_JUNCTIONS.0,
+                "m",
+            );
+            cx.range(
+                format!("{pointer}/way/width"),
+                way.width.0,
+                NARROWEST_WAY.0,
+                WIDEST_WAY.0,
+                "m",
+            );
+            cx.range(
+                format!("{pointer}/way/wander"),
+                way.wander.0,
+                0.0,
+                way.across.0 / 4.0,
+                "m, at most a quarter of the way between junctions,",
+            );
+            cx.range(
+                format!("{pointer}/way/share"),
+                way.share,
+                0.0,
+                1.0,
+                "of the links",
+            );
         }
         if rule.warmth.is_some() && air.is_none() {
             cx.error(
@@ -82,6 +121,7 @@ pub(super) fn rules(
                 over: PaintNames::of(&over?),
                 slope: rule.slope,
                 warmth: rule.warmth,
+                way: rule.way,
             })
         })
         .collect();

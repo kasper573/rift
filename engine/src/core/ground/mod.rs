@@ -27,6 +27,7 @@ mod ray;
 mod shore;
 mod tile;
 mod values;
+mod ways;
 
 pub use blocks::BLOCKS as GROUND_BLOCKS;
 pub use cache::{DRAWN as GROUND_TILES_DRAWN, SAID as GROUND_TILES};
@@ -38,6 +39,7 @@ pub use shore::shore_distances;
 pub use values::{
     AirWarmth, GroundHeight, Level, MadePoint, RainShare, Value as GroundValue, WaterLevel,
 };
+pub use ways::{Ways, WaysNear};
 
 /// The widest ground: positions on it are `f64` metres snapped to sixteenths, which stay exact far
 /// past here, and its half-metre samples are counted in `u32`.

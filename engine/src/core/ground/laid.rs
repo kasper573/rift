@@ -7,9 +7,9 @@ use std::sync::Arc;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Heightfield, PaintMap, PaintNames, SAMPLES_PER_METER, TileKey, WarmthMap};
-use crate::core::math::{Pos, Within};
-use crate::core::units::{CellPos, Celsius, Degrees, GridDims, GridSize, Meters};
+use super::{Heightfield, PaintMap, PaintNames, SAMPLES_PER_METER, TileKey, WarmthMap, Ways};
+use crate::core::math::{Pos, Rect, Size, Within};
+use crate::core::units::{CellPos, Celsius, Degrees, GROUND_ORIGIN, GridDims, GridSize, Meters};
 
 /// How warm an area's air lies: as warm at height zero as its warmth map says, or `warmth` where it
 /// says nothing, and `lapse` colder for every kilometre up. Air lies no lower than height zero, so
@@ -41,13 +41,14 @@ pub struct MadeTerrains {
 
 /// Where a made pixel takes `terrain`, the index of a terrain of its paint: over the terrains of
 /// `over`, or any where it names none, where its slope and the warmth of the air over it lie
-/// within the bounds it gives.
+/// within the bounds it gives, and on a way of `way`'s network where it names one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MadeTerrainRule {
     pub terrain: u8,
     pub over: PaintNames,
     pub slope: Option<Within<Degrees>>,
     pub warmth: Option<Within<Celsius>>,
+    pub way: Option<Ways>,
 }
 
 /// An area's paint as it lies on its heights under its air: what everything that reads which
@@ -93,6 +94,14 @@ impl MadeTerrains {
                 bound(hasher, from);
                 bound(hasher, to);
             }
+            hasher.update(&[u8::from(rule.way.is_some())]);
+            if let Some(way) = rule.way {
+                for part in [way.across.0, way.width.0, way.wander.0] {
+                    hasher.update(&part.to_le_bytes());
+                }
+                hasher.update(&way.share.to_le_bytes());
+                hasher.update(&way.seed.to_le_bytes());
+            }
         }
         bound(hasher, self.air.map(|air| air.warmth.0));
         bound(hasher, self.air.map(|air| air.lapse.0));
@@ -115,14 +124,24 @@ impl MadeTerrains {
     }
 
     /// The terrain a made pixel painted `painted` takes, where its ground slopes by `slope` (rise
-    /// over run) and lies `height` up under air `at_zero` warm at height zero.
-    fn terrain(&self, painted: u8, slope: f64, height: Meters, at_zero: Option<Celsius>) -> u8 {
+    /// over run) and lies `height` up under air `at_zero` warm at height zero, `on_way` telling
+    /// of each rule that names a network whether a way of it lies there.
+    fn terrain(
+        &self,
+        painted: u8,
+        slope: f64,
+        height: Meters,
+        at_zero: Option<Celsius>,
+        on_way: impl Fn(usize) -> bool,
+    ) -> u8 {
         let degrees = || slope.atan().to_degrees();
         let warmth = || self.air.map(|air| f64::from(air.warmth(at_zero, height).0));
         self.rules
             .iter()
-            .find(|rule| {
+            .enumerate()
+            .find(|(index, rule)| {
                 (rule.over == PaintNames::default() || rule.over.contains(painted))
+                    && (rule.way.is_none() || on_way(*index))
                     && rule
                         .slope
                         .is_none_or(|bounds| bounds.holds(degrees(), |bound| f64::from(bound.0)))
@@ -131,7 +150,7 @@ impl MadeTerrains {
                             .is_some_and(|warmth| bounds.holds(warmth, |bound| f64::from(bound.0)))
                     })
             })
-            .map_or(painted, |rule| rule.terrain)
+            .map_or(painted, |(_, rule)| rule.terrain)
     }
 }
 
@@ -153,6 +172,20 @@ impl LaidGround<'_> {
             .reads_warmth()
             .then(|| self.warmth.block_at(level, first, columns, rows));
         let spacing = 1.0 / f64::from(SAMPLES_PER_METER) * f64::from(1u32 << level.min(31));
+        let block_corner = Pos::new(
+            GROUND_ORIGIN.x + first.0 as f64 * spacing,
+            GROUND_ORIGIN.y + first.1 as f64 * spacing,
+        );
+        let block = Rect::new(
+            block_corner,
+            Size::new(f64::from(columns) * spacing, f64::from(rows) * spacing),
+        );
+        let ways: Vec<_> = self
+            .made
+            .rules
+            .iter()
+            .map(|rule| rule.way.and_then(|way| way.near(block, spacing)))
+            .collect();
         let across = (columns + 1) as usize;
         let mut paint = painted.values.clone();
         for row in 0..rows as usize {
@@ -169,9 +202,15 @@ impl LaidGround<'_> {
                 let south = (south_west - north_west + south_east - north_east) / 2.0 / spacing;
                 let height = Meters((north_west + north_east + south_west + south_east) / 4.0);
                 let at_zero = warmth.as_ref().and_then(|warmth| warmth[at].celsius());
-                paint[at] = self
-                    .made
-                    .terrain(paint[at], east.hypot(south), height, at_zero);
+                let middle = Pos::new(
+                    block_corner.x + (column as f64 + 0.5) * spacing,
+                    block_corner.y + (row as f64 + 0.5) * spacing,
+                );
+                let on_way =
+                    |rule: usize| ways[rule].as_ref().is_some_and(|ways| ways.holds(middle));
+                paint[at] =
+                    self.made
+                        .terrain(paint[at], east.hypot(south), height, at_zero, on_way);
             }
         }
         paint
