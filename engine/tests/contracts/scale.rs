@@ -133,6 +133,7 @@ fn a_wide_node_of_props_costs_the_same_however_large_its_area_and_far_out_the_no
             pine,
             ModelSize {
                 extent: Meters(8.0),
+                tall: Meters(8.0),
                 radius: Meters(4.0),
             },
         )]

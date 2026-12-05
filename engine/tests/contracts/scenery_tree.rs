@@ -21,7 +21,8 @@ const MOST: u32 = 96;
 /// A forest's props stand in the tree a node at a time, a parent's always among its children's:
 /// a leaf holds every prop its chunk stands, placed, scattered and grown by the turf's stand, and
 /// each node above holds only props the four under it hold, never more than twice its count of a
-/// source, whatever the land holds, and fewer the wider it is than the stand fills.
+/// source, whatever the land holds, and fewer the wider it is than the stand fills: of what a
+/// stand grows the largest, which are what shows from as far off as a wide node stands.
 #[test]
 fn a_node_of_the_tree_holds_only_props_its_children_hold_and_no_more_than_its_count() {
     let seed = testkit::drawn_seed();
@@ -77,6 +78,7 @@ fn a_node_of_the_tree_holds_only_props_its_children_hold_and_no_more_than_its_co
     };
     let sized = |extent: f64| ModelSize {
         extent: Meters(extent),
+        tall: Meters(extent),
         radius: Meters(extent / 2.0),
     };
     let extents: HashMap<PropId, ModelSize> = [
@@ -112,7 +114,7 @@ fn a_node_of_the_tree_holds_only_props_its_children_hold_and_no_more_than_its_co
                 Thinning::of(node.level, lens, MOST),
             )
             .into_iter()
-            .map(|(_, placed)| placed)
+            .map(|shown| shown.placed)
             .collect(),
         }
     };
@@ -140,12 +142,24 @@ fn a_node_of_the_tree_holds_only_props_its_children_hold_and_no_more_than_its_co
         }
         held_by_level.push(held_at_level);
     }
-    let leaves: usize = SceneryChunk::all(ground)
-        .map(|chunk| in_leaf(chunk).len())
-        .sum();
+    let grown: Vec<PropPlacement> = SceneryChunk::all(ground).flat_map(in_leaf).collect();
+    let leaves = grown.len();
     assert!(
         leaves > 30_000,
         "the forest grows over all its ground: {leaves} props (test seed {seed})"
+    );
+    let widest: Vec<PropPlacement> = SceneryNode::within(ground, 5, ground)
+        .flat_map(in_node)
+        .collect();
+    let mean_scale = |props: &[PropPlacement]| {
+        props.iter().map(|prop| f64::from(prop.scale)).sum::<f64>() / props.len() as f64
+    };
+    assert!(
+        mean_scale(&widest) > mean_scale(&grown) + 0.1,
+        "the widest node holds the largest the forest grows: its props are {:.2} of their \
+         models' size at the mean, the forest's {:.2} (test seed {seed})",
+        mean_scale(&widest),
+        mean_scale(&grown)
     );
     assert!(
         held_by_level.windows(2).all(|pair| pair[1] < pair[0]) && held_by_level[0] <= leaves,

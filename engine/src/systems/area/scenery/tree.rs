@@ -5,6 +5,7 @@
 //! children's, and a view stands a bounded number of nodes of a bounded number of props however
 //! much the land holds and however far it reaches.
 
+use std::cell::OnceCell;
 use std::collections::BinaryHeap;
 
 use bevy::platform::collections::HashMap;
@@ -16,10 +17,10 @@ use crate::core::ground::{Heightfield, LaidGround, TileKey};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::render::camera::Lens;
 use crate::core::render::world::gpu::arena::ModelSize;
-use crate::core::render::world::lod::{self, GRAIN_PIXELS};
+use crate::core::render::world::lod::{self, GRAIN_PIXELS, SPLIT_SHARE};
 use crate::core::units::Meters;
 use crate::systems::area::prop::{PropId, ScaleRange};
-use crate::systems::area::stand::{PaintBlock, StandAsked};
+use crate::systems::area::stand::{GrownProp, GrownStand, PaintBlock, StandsShown};
 use crate::systems::area::{Area, AreaModule, PropPlacement};
 
 /// A node of the tree over an area's ground: at level 0 a chunk, and at each level above the
@@ -164,11 +165,6 @@ impl SceneryNode {
     }
 }
 
-/// How wide a node stands at the most, as a share of how near any eye may come to it: a node
-/// wider is split into its four, so however far a view reaches it stands a few nodes for each
-/// doubling of the distance.
-pub const SPLIT_SHARE: f64 = 0.5;
-
 /// How much sooner than the sight itself asks for them a plan stands the nodes of a split, as a
 /// share of how far off the split lies: the finer nodes of ground a view moves toward stand
 /// before the sight counts them missing, with a lead that grows with the distance as the nodes'
@@ -309,12 +305,8 @@ impl Thinning {
     /// over the ground shows it.
     pub fn least(self, per_square_meter: f64, extents: &[f64], scale: ScaleRange) -> Option<f64> {
         let largest = extents.iter().copied().fold(0.0, f64::max) * f64::from(scale.max);
-        if lod::share_drawn(largest / self.grain) <= 0.0 {
-            return None;
-        }
-        let strewn = per_square_meter * self.ground;
-        let kept = |least: f64| {
-            let share: f64 = extents
+        self.least_keeping(per_square_meter, largest, |least| {
+            extents
                 .iter()
                 .flat_map(|extent| {
                     (0..SCALE_STEPS).map(move |step| {
@@ -324,17 +316,51 @@ impl Thinning {
                     })
                 })
                 .sum::<f64>()
-                / (extents.len() as f64 * f64::from(SCALE_STEPS));
-            strewn * share
-        };
+                / (extents.len() as f64 * f64::from(SCALE_STEPS))
+        })
+    }
+
+    /// [`Thinning::least`] of a stand, whose sites grow the larger the lower the share they
+    /// draw, a site drawing a share growing to the scale `grows_to` gives for it: the share of
+    /// a kind's sites that show is then the share under which a site grows large enough to.
+    pub fn least_ranked(
+        self,
+        per_square_meter: f64,
+        extents: &[f64],
+        grows_to: impl Fn(f64) -> f64,
+    ) -> Option<f64> {
+        let largest = extents.iter().copied().fold(0.0, f64::max) * grows_to(0.0);
+        self.least_keeping(per_square_meter, largest, |least| {
+            extents
+                .iter()
+                .map(|extent| ranked_share_shown(*extent, least, &grows_to))
+                .sum::<f64>()
+                / extents.len() as f64
+        })
+    }
+
+    /// The least a prop of a source must show as to stand in the node: the grain, or as much
+    /// more as leaves the node its count of the source's props, the source strewing
+    /// `per_square_meter` of them of which the share `shown` shows at a least, and none where
+    /// its `largest` is too small for a view to draw where the node is nearest shown.
+    fn least_keeping(
+        self,
+        per_square_meter: f64,
+        largest: f64,
+        shown: impl Fn(f64) -> f64,
+    ) -> Option<f64> {
+        if lod::share_drawn(largest / self.grain) <= 0.0 {
+            return None;
+        }
+        let strewn = per_square_meter * self.ground;
         let most = f64::from(self.most);
-        if kept(self.grain) <= most {
+        if strewn * shown(self.grain) <= most {
             return Some(self.grain);
         }
         let (mut low, mut high) = (self.grain, lod::coarsest_grain_drawn_at(largest, 0.0));
         for _ in 0..LEAST_STEPS {
             let middle = (low + high) / 2.0;
-            if kept(middle) > most {
+            if strewn * shown(middle) > most {
                 low = middle;
             } else {
                 high = middle;
@@ -349,31 +375,83 @@ impl Thinning {
     }
 }
 
-/// How large a prop `extent` across at its model's size shows, standing at `placed`: the
-/// coarsest grain a view still draws it at, by the share its seed draws, so the props showing
-/// at least as large as a grain are those the GPU draws where the grain is that coarse, the
-/// ones it thins away left out.
-pub fn shown_as(placed: &PropPlacement, extent: f64) -> f64 {
-    shown_as_at(placed.at, extent * f64::from(placed.scale))
+/// The share under which a site of a stand shows a prop `extent` across at its model's size at
+/// least as large as `least`, a site drawing a share growing to the scale `grows_to` gives for
+/// it: the lower the share the larger it grows and the coarser the grain it is still drawn at,
+/// so one share parts those that show from those that don't.
+pub fn ranked_share_shown(extent: f64, least: f64, grows_to: impl Fn(f64) -> f64) -> f64 {
+    let (mut low, mut high) = (0.0, 1.0);
+    for _ in 0..SHARE_STEPS {
+        let middle = (low + high) / 2.0;
+        if lod::share_drawn(extent * grows_to(middle) / least) > middle {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    high
 }
 
-/// [`shown_as`] for anything `across` wide standing at `at`.
-fn shown_as_at(at: Pos<Meters>, across: f64) -> f64 {
-    let share = f64::from(seed_at(at) >> 8) / SEED_SHARES;
-    lod::coarsest_grain_drawn_at(across, share)
+/// A prop standing in a node: the place among the area's prop sources of the module standing
+/// it, none for one a stand grows, and the share it draws, which a view thins it by.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShownProp {
+    pub source: Option<u32>,
+    pub placed: PropPlacement,
+    pub share: f64,
 }
 
-/// The seed of a prop standing at `at`: drawn from where it stands, so it is the same in every
-/// node holding the prop.
-pub fn seed_at(at: Pos<Meters>) -> u32 {
+impl ShownProp {
+    /// A prop placed by itself or strewn by a scatter, which draws its share from where it
+    /// stands.
+    pub fn sourced(source: u32, placed: PropPlacement) -> ShownProp {
+        ShownProp {
+            source: Some(source),
+            share: share_at(placed.at),
+            placed,
+        }
+    }
+
+    /// A prop a stand grows, which draws the share of its site.
+    pub fn grown(grown: GrownProp) -> ShownProp {
+        ShownProp {
+            source: None,
+            placed: grown.placed,
+            share: grown.share,
+        }
+    }
+
+    /// The prop's seed as the GPU holds it: its share in the upper bits, which the kernel thins
+    /// it by, and bits drawn from where it stands under them.
+    pub fn seed(&self) -> u32 {
+        let share = ((self.share * SEED_SHARES) as u32).min(SEED_SHARES as u32 - 1);
+        share << 8 | seed_at(self.placed.at) & 0xff
+    }
+}
+
+/// How large a prop `extent` across at its model's size, standing as `placed` and drawing
+/// `share`, shows: the coarsest grain a view still draws it at, so the props showing at least
+/// as large as a grain are those the GPU draws where the grain is that coarse, the ones it
+/// thins away left out.
+pub fn shown_as(placed: &PropPlacement, share: f64, extent: f64) -> f64 {
+    lod::coarsest_grain_drawn_at(extent * f64::from(placed.scale), share)
+}
+
+/// The share a prop standing at `at` by itself draws: from where it stands, so it is the same
+/// in every node holding the prop.
+pub fn share_at(at: Pos<Meters>) -> f64 {
+    f64::from(seed_at(at) >> 8) / SEED_SHARES
+}
+
+/// Bits drawn from where a prop stands.
+fn seed_at(at: Pos<Meters>) -> u32 {
     folded(at.x.to_bits()).rotate_left(16) ^ folded(at.y.to_bits())
 }
 
 /// The props standing in `node` of `area`'s `ground` as a view shows them from where the node
-/// stands, each with the place among the area's prop sources of the module standing it, none
-/// for one a stand grows: of every source, those showing at least as large as `thinning` asks
-/// of it, growing where `laid` lays the source's ground at the node's level. Never more than
-/// twice the node's count: past it, those showing largest.
+/// stands: of every source, those showing at least as large as `thinning` asks of it, growing
+/// where `laid` lays the source's ground at the node's level. Never more than twice the node's
+/// count: past it, those showing largest.
 pub fn node_props(
     area: &Area,
     filed: &SourcesByChunk,
@@ -381,14 +459,15 @@ pub fn node_props(
     (ground, node): (Rect<Meters>, SceneryNode),
     extents: &HashMap<PropId, ModelSize>,
     thinning: Thinning,
-) -> Vec<(Option<u32>, PropPlacement)> {
+) -> Vec<ShownProp> {
     let extent_of = |prop: PropId| extents.get(&prop).map_or(0.0, |size| size.extent.0);
     let extents_of =
         |props: &[PropId]| -> Vec<f64> { props.iter().map(|&prop| extent_of(prop)).collect() };
-    let shows_as = |placed: &PropPlacement| shown_as(placed, extent_of(placed.prop));
+    let shows_as =
+        |placed: &PropPlacement, share: f64| shown_as(placed, share, extent_of(placed.prop));
     let spacing = node.ground_spacing();
     let span = node.chunks(ground);
-    let mut props: Vec<(Option<u32>, PropPlacement)> = filed
+    let mut props: Vec<ShownProp> = filed
         .shown_props_within(
             &span,
             spacing,
@@ -401,61 +480,130 @@ pub fn node_props(
                 ),
                 _ => None,
             },
-            shows_as,
+            |placed| shows_as(placed, share_at(placed.at)),
         )
         .into_iter()
-        .map(|(source, placed)| (Some(source), placed))
+        .map(|(source, placed)| ShownProp::sourced(source, placed))
         .collect();
-    let grown: Vec<Option<(f64, f64)>> = area
-        .stands
-        .grown()
-        .iter()
-        .map(|grown| {
-            let stand = &grown.stand;
-            let kinds: Vec<PropId> = stand.props.iter().map(|kind| kind.prop).collect();
-            let extents = extents_of(&kinds);
-            let least = thinning.least(f64::from(stand.per_square_meter), &extents, stand.scale)?;
-            let largest = extents.iter().copied().fold(0.0, f64::max) * f64::from(stand.scale.max);
-            Some((least, largest))
-        })
-        .collect();
-    if grown.iter().any(Option::is_some) {
+    let stands = NodeStands {
+        grown: area.stands.grown(),
+        least: area
+            .stands
+            .grown()
+            .iter()
+            .map(|_| OnceCell::new())
+            .collect(),
+        thinning,
+        extents,
+    };
+    let shows_some = area.stands.grown().iter().any(|grown| {
+        let largest = stands.largest_of(grown) * f64::from(grown.grows_to(0.0));
+        lod::share_drawn(largest / thinning.grain) > 0.0
+    });
+    if shows_some {
         let paint = PaintBlock::over(
             laid,
             ground,
             (node.first_chunk(), node.chunks_across()),
             node.ground_level(),
         );
-        for chunk in span.iter() {
-            props.extend(
-                area.stands
-                    .props_shown_in(
-                        &paint,
-                        &area.scatter_clearing,
-                        (ground, chunk),
-                        spacing,
-                        |stand, asked| match (grown[stand], asked) {
-                            (None, _) => false,
-                            (Some(_), StandAsked::Stand) => true,
-                            (Some((least, largest)), StandAsked::Site(at)) => {
-                                shown_as_at(at, largest) >= least
-                            }
-                            (Some((least, _)), StandAsked::Prop(placed)) => {
-                                shows_as(placed) >= least
-                            }
-                        },
-                    )
-                    .into_iter()
-                    .map(|placed| (None, placed)),
-            );
-        }
+        props.extend(
+            area.stands
+                .props_shown_in(
+                    &paint,
+                    &area.scatter_clearing,
+                    (ground, node.bounds(ground)),
+                    spacing,
+                    &stands,
+                )
+                .into_iter()
+                .map(ShownProp::grown),
+        );
     }
     let most = 2 * thinning.most as usize;
     if props.len() > most {
-        props.sort_by(|(_, a), (_, b)| shows_as(b).total_cmp(&shows_as(a)));
+        let shows = |prop: &ShownProp| shows_as(&prop.placed, prop.share);
+        props.sort_by(|a, b| shows(b).total_cmp(&shows(a)));
         props.truncate(most);
     }
     props
+}
+
+/// What a node shows of an area's stands: of each, the props showing at least as large as the
+/// least the node's thinning asks of it, reckoned when the stand is first asked about, so only
+/// for the stands whose terrain lies under the node.
+struct NodeStands<'a> {
+    grown: &'a [GrownStand],
+    least: Vec<OnceCell<Option<StandLeast>>>,
+    thinning: Thinning,
+    extents: &'a HashMap<PropId, ModelSize>,
+}
+
+/// The least a stand's props must show as to stand in a node, the share its sites must draw
+/// under for its largest kind to, and that kind's extent at its model's size.
+#[derive(Clone, Copy)]
+struct StandLeast {
+    least: f64,
+    below: f64,
+    largest: f64,
+}
+
+impl NodeStands<'_> {
+    fn extent_of(&self, prop: PropId) -> f64 {
+        self.extents.get(&prop).map_or(0.0, |size| size.extent.0)
+    }
+
+    /// The extent of the largest kind `grown` grows, at its model's size.
+    fn largest_of(&self, grown: &GrownStand) -> f64 {
+        let extents = grown
+            .stand
+            .props
+            .iter()
+            .map(|kind| self.extent_of(kind.prop));
+        extents.fold(0.0, f64::max)
+    }
+
+    fn least_of(&self, stand: usize) -> Option<StandLeast> {
+        *self.least[stand].get_or_init(|| {
+            let grown = &self.grown[stand];
+            let extents: Vec<f64> = grown
+                .stand
+                .props
+                .iter()
+                .map(|kind| self.extent_of(kind.prop))
+                .collect();
+            let grows_to = |share: f64| f64::from(grown.grows_to(share));
+            let least = self.thinning.least_ranked(
+                f64::from(grown.stand.per_square_meter),
+                &extents,
+                grows_to,
+            )?;
+            let largest = self.largest_of(grown);
+            Some(StandLeast {
+                least,
+                below: ranked_share_shown(largest, least, grows_to),
+                largest,
+            })
+        })
+    }
+}
+
+impl StandsShown for NodeStands<'_> {
+    fn below(&self, stand: usize) -> Option<f64> {
+        self.least_of(stand).map(|stand| stand.below)
+    }
+
+    fn could_show(&self, stand: usize, share: f64, scale: f32) -> bool {
+        self.least_of(stand).is_some_and(|stand| {
+            lod::coarsest_grain_drawn_at(stand.largest * f64::from(scale), share) >= stand.least
+        })
+    }
+
+    fn shows(&self, stand: usize, prop: &GrownProp) -> bool {
+        let extent = self.extent_of(prop.placed.prop);
+        self.least_of(stand)
+            .is_some_and(|stand| shown_as(&prop.placed, prop.share, extent) >= stand.least)
+    }
 }
 
 /// The levels up to which a node stands its props on the finest ground.
@@ -466,6 +614,9 @@ const SCALE_STEPS: u32 = 5;
 
 /// How many times the least a source's props must show as is halved in on.
 const LEAST_STEPS: u32 = 24;
+
+/// How many times the share under which a stand's sites show is halved in on.
+const SHARE_STEPS: u32 = 24;
 
 /// How many shares a seed draws, as the GPU reads them off its upper bits.
 const SEED_SHARES: f64 = 16_777_216.0;

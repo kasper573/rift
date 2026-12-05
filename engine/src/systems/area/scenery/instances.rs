@@ -24,7 +24,7 @@ use super::expand::{self, PaintChunk, SceneryChunk, SourcesByChunk};
 use super::kinds::{PropKindAsked, PropKinds};
 use super::plan::{Detail, KEEP_SHARE, Plan, Seen, Sight};
 use super::props;
-use super::tree::{self, AHEAD_SHARE, SceneryNode, Thinning};
+use super::tree::{self, AHEAD_SHARE, SceneryNode, ShownProp, Thinning};
 use super::{Shortfall, Shortfalls, Streaming, distance_to, ground_loaded};
 use crate::core::assets;
 use crate::core::content::load::FileHashes;
@@ -1092,30 +1092,28 @@ fn canopy_spots(
     sizes: &HashMap<PropId, ModelSize>,
     looks: &HashMap<PropId, LookFromAbove>,
 ) -> Vec<CanopySpot> {
-    let hides = |prop: PropId| -> Option<Hiding> {
-        let (size, look) = (sizes.get(&prop)?, looks.get(&prop)?);
-        let framed = 2.0 * size.radius.0 as f32;
-        Some(Hiding {
-            ground: look.cover * framed * framed,
-            color: Vec3::new(look.color.red, look.color.green, look.color.blue),
-            extent: size.extent.0 as f32,
-        })
-    };
+    let hides = |prop: PropId| Some(Hiding::of(sizes.get(&prop)?, looks.get(&prop)?));
     area.prop_sources
         .iter()
         .filter_map(|module| match module {
             AreaModule::Prop(placed) => {
-                let (size, look) = (sizes.get(&placed.prop)?, looks.get(&placed.prop)?);
+                let size = sizes.get(&placed.prop)?;
+                let hiding = hides(placed.prop)?;
                 let scale = f64::from(placed.scale);
                 let framed = 2.0 * size.radius.0 * scale;
+                let strewn = (framed * framed).recip() as f32;
+                let scaled = placed.scale * placed.scale;
                 Some(CanopySpot {
                     region: Rect::new(
                         Pos::new(placed.at.x - framed / 2.0, placed.at.y - framed / 2.0),
                         Size::new(framed, framed),
                     ),
-                    cover: look.cover,
-                    color: Vec3::new(look.color.red, look.color.green, look.color.blue),
+                    cover: strewn * hiding.ground * scaled,
+                    side: strewn * hiding.side * scaled,
+                    color: hiding.color,
+                    lit: hiding.lit,
                     extent: Meters(size.extent.0 * scale),
+                    per_square_meter: strewn,
                 })
             }
             AreaModule::Scatter(scatter) => {
@@ -1125,8 +1123,11 @@ fn canopy_spots(
                 Some(CanopySpot {
                     region: scatter.region,
                     cover: scatter.per_square_meter * hiding.ground * mean_square,
+                    side: scatter.per_square_meter * hiding.side * mean_square,
                     color: hiding.color,
+                    lit: hiding.lit,
                     extent: Meters(f64::from(hiding.extent * (min + max) / 2.0)),
+                    per_square_meter: scatter.per_square_meter,
                 })
             }
             _ => None,
@@ -1142,20 +1143,12 @@ fn stand_looks(
     sizes: &HashMap<PropId, ModelSize>,
     looks: &HashMap<PropId, LookFromAbove>,
 ) -> Vec<Vec<StandLook>> {
-    let hides = |prop: PropId| -> Option<Hiding> {
-        let (size, look) = (sizes.get(&prop)?, looks.get(&prop)?);
-        let framed = 2.0 * size.radius.0 as f32;
-        Some(Hiding {
-            ground: look.cover * framed * framed,
-            color: Vec3::new(look.color.red, look.color.green, look.color.blue),
-            extent: size.extent.0 as f32,
-        })
-    };
+    let hides = |prop: PropId| Some(Hiding::of(sizes.get(&prop)?, looks.get(&prop)?));
     let mut by_slot: Vec<Vec<StandLook>> = vec![Vec::new(); area.terrains.len()];
     for grown in area.stands.grown() {
         let stand = &grown.stand;
-        let kinds: Vec<PropId> = stand.props.iter().map(|kind| kind.prop).collect();
-        let Some(hiding) = props_hiding(&kinds, &hides) else {
+        let kinds = stand.props.iter().map(|kind| (kind.prop, kind.share));
+        let Some(hiding) = props_hiding(kinds, &hides) else {
             continue;
         };
         let (min, max) = (stand.scale.min, stand.scale.max);
@@ -1165,52 +1158,94 @@ fn stand_looks(
         };
         looks.push(StandLook {
             cover: grown.grown_per_square_meter() as f32 * hiding.ground * mean_square,
+            side: grown.grown_per_square_meter() as f32 * hiding.side * mean_square,
             color: hiding.color,
+            lit: hiding.lit,
             extent: Meters(f64::from(hiding.extent * (min + max) / 2.0)),
+            per_square_meter: grown.grown_per_square_meter() as f32,
             thick: grown.groves().cloned(),
         });
     }
     by_slot
 }
 
-/// The ground a prop hides from above at its model's size, its colour there, and how wide it is.
+/// The ground a prop hides from above at its model's size, how much of itself it shows from the
+/// side, its colour from above and how much of a light from above it turns back, and how wide
+/// it is.
 #[derive(Clone, Copy)]
 struct Hiding {
     ground: f32,
+    side: f32,
     color: Vec3,
+    lit: f32,
     extent: f32,
 }
 
-/// What `scatter`'s props hide from above, one of them on average: each weighs by the ground it
-/// hides, as the scatter strews them alike.
+impl Hiding {
+    /// What a prop of a model of `size` hides, looking as `look` from above: the ground under
+    /// its look's cover of the square framing its model's sphere, and from the side as tall as
+    /// its model stands and as wide as that ground is across.
+    fn of(size: &ModelSize, look: &LookFromAbove) -> Hiding {
+        let framed = 2.0 * size.radius.0 as f32;
+        let ground = look.cover * framed * framed;
+        Hiding {
+            ground,
+            side: size.tall.0 as f32 * ground.sqrt(),
+            color: Vec3::new(look.color.red, look.color.green, look.color.blue),
+            lit: look.lit,
+            extent: size.extent.0 as f32,
+        }
+    }
+}
+
+/// What `scatter`'s props hide from above, one of them on average, as the scatter strews them
+/// alike.
 fn scattered_hiding(
     scatter: &Scatter,
     hides: &impl Fn(PropId) -> Option<Hiding>,
 ) -> Option<Hiding> {
-    props_hiding(&scatter.props, hides)
+    props_hiding(scatter.props.iter().map(|&prop| (prop, 1.0)), hides)
 }
 
-/// What one of `props` hides from above on average, each drawn alike: each weighs by the ground
-/// it hides.
-fn props_hiding(props: &[PropId], hides: &impl Fn(PropId) -> Option<Hiding>) -> Option<Hiding> {
-    let hidings: Vec<Hiding> = props.iter().filter_map(|&prop| hides(prop)).collect();
-    if hidings.is_empty() {
+/// What one of `props` hides from above on average, each as common among them as its share
+/// says: how they look weighs by the ground each hides as well.
+fn props_hiding(
+    props: impl Iterator<Item = (PropId, f32)>,
+    hides: &impl Fn(PropId) -> Option<Hiding>,
+) -> Option<Hiding> {
+    let hidings: Vec<(Hiding, f32)> = props
+        .filter_map(|(prop, share)| Some((hides(prop)?, share)))
+        .collect();
+    let shares: f32 = hidings.iter().map(|(_, share)| share).sum();
+    if shares <= 0.0 {
         return None;
     }
-    let ground: f32 = hidings.iter().map(|hiding| hiding.ground).sum();
-    let weight = ground.max(f32::EPSILON);
+    let ground: f32 = hidings
+        .iter()
+        .map(|(hiding, share)| hiding.ground * share)
+        .sum();
+    let seen = ground.max(f32::EPSILON);
+    let mean = |of: fn(&Hiding) -> f32| {
+        hidings
+            .iter()
+            .map(|(hiding, share)| of(hiding) * hiding.ground * share)
+            .sum::<f32>()
+            / seen
+    };
     Some(Hiding {
-        ground: ground / hidings.len() as f32,
+        ground: ground / shares,
+        side: hidings
+            .iter()
+            .map(|(hiding, share)| hiding.side * share)
+            .sum::<f32>()
+            / shares,
         color: hidings
             .iter()
-            .map(|hiding| hiding.color * hiding.ground)
+            .map(|(hiding, share)| hiding.color * hiding.ground * *share)
             .sum::<Vec3>()
-            / weight,
-        extent: hidings
-            .iter()
-            .map(|hiding| hiding.extent * hiding.ground)
-            .sum::<f32>()
-            / weight,
+            / seen,
+        lit: mean(|hiding| hiding.lit),
+        extent: mean(|hiding| hiding.extent),
     })
 }
 
@@ -1226,6 +1261,7 @@ fn sizes_of(content: &Content, props: &[PropId]) -> Extents {
                 let size = infos.0.get(def.model.as_str()).map_or(
                     ModelSize {
                         extent: Meters(0.0),
+                        tall: Meters(0.0),
                         radius: Meters(0.0),
                     },
                     |info| ModelSize::filling(info.bounds.min, info.bounds.max),
@@ -1345,34 +1381,38 @@ fn props_expanded(
     chunk: SceneryChunk,
 ) -> Expanded {
     let anchor = chunk.bounds(ground).origin;
-    let placed: Vec<(Option<u32>, PropPlacement)> = filed
+    let shown: Vec<ShownProp> = filed
         .sourced_props_in(chunk)
         .into_iter()
-        .map(|(source, placed)| (Some(source), placed))
+        .map(|(source, placed)| ShownProp::sourced(source, placed))
         .chain(
             area.stands
-                .props_in(
+                .shared_props_in(
                     area.laid_on(heights, paint),
                     &area.scatter_clearing,
                     ground,
                     chunk,
                 )
                 .into_iter()
-                .map(|placed| (None, placed)),
+                .map(ShownProp::grown),
         )
         .collect();
     Expanded {
-        drawn: placed
+        drawn: shown
             .iter()
-            .map(|(_, placed)| Drawn::Prop(placed.prop))
+            .map(|shown| Drawn::Prop(shown.placed.prop))
             .collect(),
-        records: placed
+        records: shown
             .iter()
-            .map(|(_, placed)| {
-                prop_record(area.snap_surfaces.stand(heights, placed), placed, anchor)
+            .map(|shown| {
+                prop_record(
+                    area.snap_surfaces.stand(heights, &shown.placed),
+                    shown,
+                    anchor,
+                )
             })
             .collect(),
-        sources: placed.iter().map(|(source, _)| *source).collect(),
+        sources: shown.iter().map(|shown| shown.source).collect(),
     }
 }
 
@@ -1388,7 +1428,7 @@ fn node_expanded(
     thinning: Thinning,
 ) -> Expanded {
     let anchor = node.bounds(ground).origin;
-    let placed = tree::node_props(
+    let shown = tree::node_props(
         area,
         filed,
         area.laid_on(heights, paint),
@@ -1401,15 +1441,15 @@ fn node_expanded(
         None => area.snap_surfaces.stand(heights, placed),
     };
     Expanded {
-        drawn: placed
+        drawn: shown
             .iter()
-            .map(|(_, placed)| Drawn::Prop(placed.prop))
+            .map(|shown| Drawn::Prop(shown.placed.prop))
             .collect(),
-        records: placed
+        records: shown
             .iter()
-            .map(|(_, placed)| prop_record(stands(placed), placed, anchor))
+            .map(|shown| prop_record(stands(&shown.placed), shown, anchor))
             .collect(),
-        sources: placed.iter().map(|(source, _)| *source).collect(),
+        sources: shown.iter().map(|shown| shown.source).collect(),
     }
 }
 
@@ -1902,7 +1942,8 @@ fn changed(world: &mut World, root: Entity, changes: impl IntoIterator<Item = In
 
 /// The instance of `placed`, told from `anchor`, standing as `stands` has it, with a seed drawn
 /// from where it stands.
-fn prop_record(stands: WorldPlace, placed: &PropPlacement, anchor: Pos<Meters>) -> InstanceRecord {
+fn prop_record(stands: WorldPlace, shown: &ShownProp, anchor: Pos<Meters>) -> InstanceRecord {
+    let placed = &shown.placed;
     InstanceRecord {
         position: [
             (placed.at.x - anchor.x) as f32,
@@ -1912,7 +1953,7 @@ fn prop_record(stands: WorldPlace, placed: &PropPlacement, anchor: Pos<Meters>) 
         yaw: -placed.yaw.radians().0,
         scale: placed.scale,
         prop: placed.prop.index() as u32,
-        seed: tree::seed_at(placed.at),
+        seed: shown.seed(),
         lean: (stands.rotation * Vec3::Y).xz().to_array(),
     }
 }

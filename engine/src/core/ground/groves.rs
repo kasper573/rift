@@ -85,6 +85,20 @@ impl GroveField {
         self.0.iter().map(|layer| layer.at(at)).product()
     }
 
+    /// How much of the growth stands over a stretch of ground `across` wide round `at`: what
+    /// stands at `at` for a stretch its shapes are far wider than, and toward what stands over
+    /// all the ground as the stretch grows to the shapes' width, past which it holds groves and
+    /// glades alike.
+    pub fn over(&self, at: Pos<Meters>, across: Meters) -> f64 {
+        self.0
+            .iter()
+            .map(|layer| {
+                let spans = (across.0 / layer.groves.across.0).clamp(0.0, 1.0);
+                layer.at(at) * (1.0 - spans) + layer.mean() * spans
+            })
+            .product()
+    }
+
     /// How much of the growth stands over all the ground, on average, its fields taken to lie
     /// each where it will.
     pub fn mean(&self) -> f64 {

@@ -35,6 +35,11 @@ use crate::core::units::{Degrees, Meters, Radians, Seconds, Stops};
 
 /// How near the eye the camera draws anything.
 pub const NEAR_PLANE: Meters = Meters(0.5);
+
+/// How far off the camera's far plane lies: past all a view shows, however far the ground and
+/// what stands on it reach. Nothing is drawn by it, but what lies beyond it is left out of a
+/// view, and left to itself a camera has it a kilometre off.
+const FAR_PLANE: Meters = Meters(1.0e9);
 /// How many pixels a thing must span to be drawn: smaller, a view shows only what lies behind it.
 pub const FEWEST_PIXELS: f32 = 1.0;
 /// How near the angle it eases to the camera comes to rest on it, too near to see.
@@ -476,6 +481,7 @@ pub fn lens(fov: Degrees, width: u32, height: u32) -> Projection {
     Projection::Perspective(PerspectiveProjection {
         fov: fov.radians().0,
         near: NEAR_PLANE.0 as f32,
+        far: FAR_PLANE.0 as f32,
         aspect_ratio: width as f32 / height.max(1) as f32,
         ..default()
     })

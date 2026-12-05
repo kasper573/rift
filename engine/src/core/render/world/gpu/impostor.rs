@@ -34,7 +34,7 @@ use super::residency::Residency;
 use super::upload::UploadBudget;
 use crate::core::budget::{Held, Pool, Taken};
 use crate::core::derived::{self, DerivedKey};
-use crate::core::jobs::{self, Handoff};
+use crate::core::jobs::Handoff;
 use crate::core::render::world::RenderProgress;
 use crate::core::render::world::lod::STRAY_PIXELS;
 use crate::core::units::Meters;
@@ -87,24 +87,49 @@ const BAKES_PER_FRAME: usize = 4;
 #[derive(Resource)]
 pub struct ImpostorStore {
     atlases: HashMap<AtlasKey, ImpostorState>,
-    looks: HashMap<AtlasKey, LookFromAbove>,
-    plans: HashMap<AtlasKey, PlanState>,
+    seen: HashMap<AtlasKey, SeenFromAbove>,
     outgoing: Vec<ImpostorOrder>,
     baked: Baked,
     /// The baked atlases come back whose texels are being spread past their models' edges and
     /// written to their files, off the main thread: a spread walks every texel of an atlas a few
     /// times over.
-    spreading: Vec<(AtlasKey, Task<ImpostorTexels>)>,
+    spreading: Vec<(AtlasKey, Task<SpreadAtlas>)>,
+}
+
+/// A baked atlas with its texels spread, and what it shows from above where its frame was
+/// still known when it came back.
+struct SpreadAtlas {
+    texels: ImpostorTexels,
+    seen: Option<SeenFromAbove>,
+}
+
+/// What an atlas shows from straight above, worked out from its texels while they are in hand:
+/// once they are on the GPU nothing here holds them, and the derived store may not either.
+#[derive(Clone)]
+struct SeenFromAbove {
+    look: LookFromAbove,
+    plan: Arc<PlanFromAbove>,
+}
+
+impl SeenFromAbove {
+    fn of(texels: &ImpostorTexels, frame: ImpostorFrame) -> SeenFromAbove {
+        SeenFromAbove {
+            look: LookFromAbove::of(texels),
+            plan: Arc::new(PlanFromAbove::of(texels, frame)),
+        }
+    }
 }
 
 /// What a model looks like from straight above, as its atlas's cells nearest that way show it:
-/// the mean colour of what they see, and how much of a cell it fills. A cell frames the model's
-/// bounding sphere, so the cover times the sphere's diameter squared is the ground the model
-/// hides from above.
+/// the mean colour of what they see, how much of a cell it fills, and how much of a light from
+/// straight above it turns back beside a flat face of that colour, by how far its normals face
+/// up. A cell frames the model's bounding sphere, so the cover times the sphere's diameter
+/// squared is the ground the model hides from above.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LookFromAbove {
     pub color: LinearRgba,
     pub cover: f32,
+    pub lit: f32,
 }
 
 /// The plan of a model seen from straight above, as its atlas's cells nearest that way show it,
@@ -126,31 +151,8 @@ pub struct PlanFromAbove {
 pub enum PlanAsked {
     Coming,
     Come(Arc<PlanFromAbove>),
-    /// Its atlas is kept nowhere, so it has no plan.
+    /// Nothing wants its atlas, or the atlas's bake lost its texels, so it has no plan.
     Missing,
-}
-
-/// A plan from above as it is worked out once asked for.
-enum PlanState {
-    Working(Task<Option<PlanFromAbove>>),
-    Come(Arc<PlanFromAbove>),
-    Missing,
-}
-
-impl PlanState {
-    /// Takes the plan in once it is worked out, and tells how far it has come.
-    fn come(&mut self) -> PlanAsked {
-        if let PlanState::Working(task) = self
-            && let Some(worked) = check_ready(task)
-        {
-            *self = worked.map_or(PlanState::Missing, |plan| PlanState::Come(Arc::new(plan)));
-        }
-        match self {
-            PlanState::Working(_) => PlanAsked::Coming,
-            PlanState::Come(plan) => PlanAsked::Come(plan.clone()),
-            PlanState::Missing => PlanAsked::Missing,
-        }
-    }
 }
 
 /// How many texels a plan from above is across.
@@ -196,11 +198,10 @@ enum ImpostorState {
         model: AssetId<Gltf>,
         materials: Arc<[UntypedHandle]>,
         frame: ImpostorFrame,
-        task: Task<Option<ImpostorTexels>>,
+        task: Task<Option<(ImpostorTexels, SeenFromAbove)>>,
     },
     Read {
         model: AssetId<Gltf>,
-        frame: ImpostorFrame,
         texels: Arc<ImpostorTexels>,
     },
     ToBake {
@@ -215,7 +216,6 @@ enum ImpostorState {
     },
     Sent {
         model: AssetId<Gltf>,
-        frame: ImpostorFrame,
     },
 }
 
@@ -247,8 +247,7 @@ impl ImpostorStore {
     fn new(baked: Baked) -> ImpostorStore {
         ImpostorStore {
             atlases: HashMap::new(),
-            looks: HashMap::new(),
-            plans: HashMap::new(),
+            seen: HashMap::new(),
             outgoing: Vec::new(),
             baked,
             spreading: Vec::new(),
@@ -257,32 +256,16 @@ impl ImpostorStore {
 
     /// What the atlas kept under `key` shows from above, once it has been read or baked.
     pub fn look_from_above(&self, key: AtlasKey) -> Option<LookFromAbove> {
-        self.looks.get(&key).copied()
+        self.seen.get(&key).map(|seen| seen.look)
     }
 
-    /// The plan the atlas kept under `key` shows from above. Asking starts working it out, off
-    /// the main thread, once the atlas has been read or baked: from its texels while they are in
-    /// hand, else as the derived store keeps it. An atlas kept nowhere has none.
-    pub fn plan_from_above(&mut self, key: AtlasKey) -> PlanAsked {
-        if let Some(asked) = self.plans.get_mut(&key) {
-            return asked.come();
+    /// The plan the atlas kept under `key` shows from above, once it has been read or baked.
+    pub fn plan_from_above(&self, key: AtlasKey) -> PlanAsked {
+        match (self.seen.get(&key), self.atlases.get(&key)) {
+            (Some(seen), _) => PlanAsked::Come(seen.plan.clone()),
+            (None, None | Some(ImpostorState::Sent { .. })) => PlanAsked::Missing,
+            (None, Some(_)) => PlanAsked::Coming,
         }
-        let task = match self.atlases.get(&key) {
-            None => return PlanAsked::Missing,
-            Some(ImpostorState::Read { texels, frame, .. }) => {
-                let (texels, frame) = (texels.clone(), *frame);
-                jobs::behind(async move { Some(PlanFromAbove::of(&texels, frame)) })
-            }
-            Some(&ImpostorState::Sent { frame, .. }) => jobs::behind(async move {
-                let texels = ImpostorTexels::from_file(&kept(key)?)?;
-                Some(PlanFromAbove::of(&texels, frame))
-            }),
-            Some(_) => return PlanAsked::Coming,
-        };
-        let mut asked = PlanState::Working(task);
-        let come = asked.come();
-        self.plans.insert(key, asked);
-        come
     }
 
     /// Wants the atlas kept under `key` on the GPU: read as the derived store keeps it, else baked
@@ -345,15 +328,14 @@ fn keep_impostors(
                 .collect();
             for key in gone {
                 store.atlases.remove(&key);
-                store.looks.remove(&key);
-                store.plans.remove(&key);
+                store.seen.remove(&key);
                 store.outgoing.push(ImpostorOrder::Forget { key });
             }
         }
     }
     let ImpostorStore {
         atlases,
-        looks,
+        seen,
         outgoing,
         baked,
         spreading,
@@ -376,12 +358,16 @@ fn keep_impostors(
             } => {
                 if ahead < READS_AHEAD {
                     ahead += 1;
+                    let framed = *frame;
                     *state = ImpostorState::Reading {
                         model,
                         materials: materials.clone(),
-                        frame: *frame,
-                        task: IoTaskPool::get()
-                            .spawn(async move { ImpostorTexels::from_file(&kept(key)?) }),
+                        frame: framed,
+                        task: IoTaskPool::get().spawn(async move {
+                            let texels = ImpostorTexels::from_file(&kept(key)?)?;
+                            let seen = SeenFromAbove::of(&texels, framed);
+                            Some((texels, seen))
+                        }),
                     };
                 }
             }
@@ -393,11 +379,10 @@ fn keep_impostors(
             } => {
                 if let Some(read) = check_ready(task) {
                     *state = match read {
-                        Some(texels) => {
-                            looks.insert(key, LookFromAbove::of(&texels));
+                        Some((texels, from_above)) => {
+                            seen.insert(key, from_above);
                             ImpostorState::Read {
                                 model,
-                                frame: *frame,
                                 texels: Arc::new(texels),
                             }
                         }
@@ -409,16 +394,13 @@ fn keep_impostors(
                     };
                 }
             }
-            ImpostorState::Read { texels, frame, .. } => {
+            ImpostorState::Read { texels, .. } => {
                 if budget.spend(texels.albedo.len() + texels.normal.len() + texels.depth.len()) {
                     outgoing.push(ImpostorOrder::Read {
                         key,
                         texels: texels.clone(),
                     });
-                    *state = ImpostorState::Sent {
-                        model,
-                        frame: *frame,
-                    };
+                    *state = ImpostorState::Sent { model };
                 }
             }
             ImpostorState::ToBake {
@@ -443,6 +425,10 @@ fn keep_impostors(
     {
         match texels {
             Some(mut texels) => {
+                let framed = match atlases.get(&key) {
+                    Some(&ImpostorState::Baking { frame, .. }) => Some(frame),
+                    _ => None,
+                };
                 spreading.push((
                     key,
                     AsyncComputeTaskPool::get().spawn(async move {
@@ -450,36 +436,40 @@ fn keep_impostors(
                         if let Some(store) = derived::store() {
                             store.write(&derived_key(key), &texels.to_file());
                         }
-                        texels
+                        let seen = framed.map(|frame| SeenFromAbove::of(&texels, frame));
+                        SpreadAtlas { texels, seen }
                     }),
                 ));
             }
             // Nothing of it is kept, so it is baked anew at the next start.
             None => {
                 if let Some(state) = atlases.get_mut(&key)
-                    && let ImpostorState::Baking { model, frame } = *state
+                    && let ImpostorState::Baking { model, .. } = *state
                 {
-                    *state = ImpostorState::Sent { model, frame };
+                    *state = ImpostorState::Sent { model };
                 }
             }
         }
     }
     for (key, task) in std::mem::take(spreading) {
-        let texels = match handoff.take(task) {
-            Ok(texels) => Arc::new(texels),
+        let SpreadAtlas {
+            texels,
+            seen: from_above,
+        } = match handoff.take(task) {
+            Ok(spread) => spread,
             Err(task) => {
                 spreading.push((key, task));
                 continue;
             }
         };
         if let Some(state) = atlases.get_mut(&key)
-            && let ImpostorState::Baking { model, frame } = *state
+            && let ImpostorState::Baking { model, .. } = *state
+            && let Some(from_above) = from_above
         {
-            looks.insert(key, LookFromAbove::of(&texels));
+            seen.insert(key, from_above);
             *state = ImpostorState::Read {
                 model,
-                frame,
-                texels,
+                texels: Arc::new(texels),
             };
         }
     }
@@ -741,13 +731,32 @@ pub fn fold(direction: Vec3) -> Vec2 {
     ((folded + Vec2::ONE) * 0.5).clamp(Vec2::ZERO, Vec2::ONE)
 }
 
+/// The normal `texels` keep at `texel`, unfolded from the whole octahedron the bake folds it on.
+fn normal_at(texels: &ImpostorTexels, texel: usize) -> Vec3 {
+    let folded = Vec2::new(
+        f32::from(texels.normal[texel * NORMAL_BYTES]),
+        f32::from(texels.normal[texel * NORMAL_BYTES + 1]),
+    ) / f32::from(u8::MAX)
+        * 2.0
+        - Vec2::ONE;
+    let up = 1.0 - folded.x.abs() - folded.y.abs();
+    let under = (-up).max(0.0);
+    Vec3::new(
+        folded.x - under.copysign(folded.x),
+        up,
+        folded.y - under.copysign(folded.y),
+    )
+    .normalize_or_zero()
+}
+
 impl LookFromAbove {
     /// How `texels` look from straight above: the four cells round the way up, each texel's
-    /// colour weighed by its coverage.
+    /// colour and normal weighed by its coverage.
     fn of(texels: &ImpostorTexels) -> LookFromAbove {
         let up = cell_of(Vec3::Y);
         let first = up.floor().as_uvec2().min(UVec2::splat(CELLS - 2));
         let mut color = LinearRgba::NONE;
+        let mut lit = 0.0;
         let mut covered = 0.0;
         let mut pixels = 0.0f32;
         for cell in [
@@ -758,12 +767,14 @@ impl LookFromAbove {
         ] {
             for row in cell.y * CELL_PIXELS..(cell.y + 1) * CELL_PIXELS {
                 for column in cell.x * CELL_PIXELS..(cell.x + 1) * CELL_PIXELS {
-                    let at = ((row * ATLAS_PIXELS + column) as usize) * ALBEDO_BYTES;
+                    let texel = (row * ATLAS_PIXELS + column) as usize;
+                    let at = texel * ALBEDO_BYTES;
                     let [r, g, b, a]: [u8; ALBEDO_BYTES] = texels.albedo[at..at + ALBEDO_BYTES]
                         .try_into()
                         .expect("four bytes an albedo texel");
                     let cover = f32::from(a) / 255.0;
                     color += LinearRgba::from(Srgba::rgb_u8(r, g, b)) * cover;
+                    lit += normal_at(texels, texel).y.max(0.0) * cover;
                     covered += cover;
                     pixels += 1.0;
                 }
@@ -776,6 +787,7 @@ impl LookFromAbove {
                 LinearRgba::BLACK
             },
             cover: covered / pixels.max(1.0),
+            lit: if covered > 0.0 { lit / covered } else { 0.0 },
         }
     }
 }

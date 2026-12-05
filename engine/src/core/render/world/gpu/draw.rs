@@ -72,7 +72,7 @@ use bevy::render::view::{ExtractedView, RetainedViewEntity};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::{Shader, ShaderDefVal};
 
-use super::canopy::CANOPY_EXTENT_MAX;
+use super::canopy::{CANOPY_EXTENT_MAX, CANOPY_SIDE_MAX};
 use super::clipmap::{
     ClipmapLayout, ClipmapShown, ClipmapTexture, GpuClipmap, GroundClipmap, SampleRect,
 };
@@ -82,9 +82,9 @@ use crate::core::ground::{PaintNames, SAMPLES_PER_METER, TILE_PIXELS};
 use crate::core::math::Pos;
 use crate::core::render::origin::RenderOrigin;
 use crate::core::render::sample::{DrawnCount, DrawnViews, ViewsOf};
-use crate::core::render::video::{VideoPreferences, WaterMirrors};
+use crate::core::render::video::{VideoPreferences, ViewDistance, WaterMirrors};
 use crate::core::render::world::RenderProgress;
-use crate::core::render::world::lod::{GRAIN_PIXELS, horizon_band};
+use crate::core::render::world::lod::{GRAIN_PIXELS, horizon_band, node_share};
 use crate::core::render::world::sky_picture;
 use crate::core::render::world::water::{OPEN_REACH, SHORE_BACK, SHORE_REACH};
 use crate::core::units::{GROUND_ORIGIN, Meters};
@@ -283,10 +283,16 @@ struct TerrainGround {
     /// The cells along a piece's side, and the samples along a layer's.
     grid_cells: u32,
     side: u32,
-    /// The widest a canopy's props are told to be.
+    /// The widest a canopy's props are told to be, and the most they are told to show from
+    /// the side.
     canopy_extent_max: f32,
+    canopy_side_max: f32,
     /// How many pixels across a prop must span for the view to draw it rather than thin it away.
     grain_pixels: f32,
+    /// How many props of one source a node of the tree they stand in holds at the most, and how
+    /// wide a node stands as a share of how far off the eye it lies.
+    node_props: f32,
+    node_share: f32,
     /// From where off the eye the props thin out toward the view's horizon, and the horizon: 0
     /// and 0 where they stand as far as the ground goes.
     horizon_start: f32,
@@ -352,8 +358,8 @@ struct LaidPiece {
 #[derive(Component)]
 struct GroundBuffers {
     /// What the pieces were laid for: what the clipmap shows, where the views' origin stands
-    /// and the view's horizon.
-    laid_for: Option<(Arc<ClipmapShown>, Pos<Meters>, Option<Meters>)>,
+    /// and how far the player has the view reach.
+    laid_for: Option<(Arc<ClipmapShown>, Pos<Meters>, ViewDistance)>,
     laid: Vec<LaidPiece>,
     /// The cells along a piece's side.
     cells: u32,
@@ -799,8 +805,13 @@ fn prepare_grounds(
             Some(buffers) => buffers.into_inner(),
             None => fresh.insert(GroundBuffers::new()),
         };
-        let horizon = video.view_distance.horizon();
-        buffers.lay(&ground.shown, origin.at(), horizon, &device, &queue);
+        buffers.lay(
+            &ground.shown,
+            origin.at(),
+            video.view_distance,
+            &device,
+            &queue,
+        );
         grid.make(buffers.cells, &device, &queue);
         buffers.views.clear();
         buffers.sheet_views.clear();
@@ -959,16 +970,16 @@ impl GroundBuffers {
         &mut self,
         shown: &Arc<ClipmapShown>,
         origin: Pos<Meters>,
-        horizon: Option<Meters>,
+        distance: ViewDistance,
         device: &RenderDevice,
         queue: &RenderQueue,
     ) {
         if (self.laid_for.as_ref()).is_some_and(|(laid, at, far)| {
-            Arc::ptr_eq(laid, shown) && *at == origin && *far == horizon
+            Arc::ptr_eq(laid, shown) && *at == origin && *far == distance
         }) {
             return;
         }
-        self.laid_for = Some((shown.clone(), origin, horizon));
+        self.laid_for = Some((shown.clone(), origin, distance));
         self.laid.clear();
         let Some(layout) = shown.layout else {
             return;
@@ -1075,7 +1086,7 @@ impl GroundBuffers {
         self.span = (high - low).max(0.0);
         self.levels.set(levels);
         self.levels.write_buffer(device, queue);
-        let (horizon_start, horizon) = horizon_band(horizon);
+        let (horizon_start, horizon) = horizon_band(distance.horizon());
         self.ground.set(TerrainGround {
             anchor: Vec2::new(
                 (GROUND_ORIGIN.x + anchor.0 as f64 / per_metre - origin.x) as f32,
@@ -1084,7 +1095,10 @@ impl GroundBuffers {
             grid_cells: layout.piece(),
             side: layout.side,
             canopy_extent_max: CANOPY_EXTENT_MAX.0 as f32,
+            canopy_side_max: CANOPY_SIDE_MAX,
             grain_pixels: GRAIN_PIXELS,
+            node_props: distance.most_props_a_node() as f32,
+            node_share: node_share(),
             horizon_start,
             horizon,
             shore_reach: SHORE_REACH.0 as f32,
@@ -1151,7 +1165,7 @@ fn bind_grounds(
                         (103, &layers.texture_view),
                         (104, finish),
                         (105, clipmap.view(ClipmapTexture::Canopy)),
-                        (106, clipmap.view(ClipmapTexture::CanopyExtent)),
+                        (106, clipmap.view(ClipmapTexture::CanopyProps)),
                         (107, &pipeline.canopy_sampler),
                         (108, &waters.texture_view),
                     )),

@@ -31,6 +31,7 @@ impl KindSeenFromAbove {
             look: LookFromAbove {
                 color: LinearRgba::from_f32_array(kept.look_color),
                 cover: kept.look_cover,
+                lit: kept.look_lit,
             },
             plan: Arc::new(PlanFromAbove {
                 middle: Vec2::from_array(kept.plan_middle),
@@ -50,6 +51,7 @@ impl KindSeenFromAbove {
         let kept = Kept {
             look_color: self.look.color.to_f32_array(),
             look_cover: self.look.cover,
+            look_lit: self.look.lit,
             plan_middle: self.plan.middle.to_array(),
             plan_reach: self.plan.reach,
             plan_cover: self.plan.cover.clone(),
@@ -67,6 +69,7 @@ impl KindSeenFromAbove {
 struct Kept {
     look_color: [f32; 4],
     look_cover: f32,
+    look_lit: f32,
     plan_middle: [f32; 2],
     plan_reach: Meters,
     plan_cover: Vec<f32>,

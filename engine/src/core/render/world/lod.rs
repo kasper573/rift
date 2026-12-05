@@ -10,6 +10,18 @@ use crate::core::derived::{self, DerivedKey};
 use crate::core::render::camera::FEWEST_PIXELS;
 use crate::core::units::Meters;
 
+/// How wide a node of the tree an area's props stand in stands at the most, as a share of how
+/// near any eye may come to it: a node wider is split into its four, so however far a view
+/// reaches it stands a few nodes for each doubling of the distance.
+pub const SPLIT_SHARE: f64 = 0.5;
+
+/// How wide a node stands for how far off the eye it lies, as the ground's shader reckons what a
+/// node's count of props leaves out: between half of [`SPLIT_SHARE`] and all of it, the middle
+/// of the two by ratio.
+pub fn node_share() -> f32 {
+    (SPLIT_SHARE / std::f64::consts::SQRT_2) as f32
+}
+
 /// How many pixels across a thing among many alike must span for the view to tell it apart from
 /// its neighbours: smaller, some of them may be dropped and the rest grown to this size, and the
 /// crowd looks the same.

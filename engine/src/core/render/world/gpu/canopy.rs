@@ -16,6 +16,10 @@ use crate::core::units::Meters;
 /// The widest a canopy texel's props are told to be: an extent past it reads as this wide.
 pub const CANOPY_EXTENT_MAX: Meters = Meters(256.0);
 
+/// The most side cover a canopy texel tells: props showing that much of themselves from the side
+/// leave nothing of the ground between them to a view at any slant.
+pub const CANOPY_SIDE_MAX: f32 = 16.0;
+
 /// The canopy keeps the props over a texel in bands of their extent, so the view thins each band
 /// on its own: a band holds the props up to its extent that the band below doesn't, the last
 /// every wider one. A level keeps each band in a layer of its own.
@@ -27,23 +31,33 @@ pub const CANOPY_BANDS: [Meters; 4] = [Meters(1.0), Meters(4.0), Meters(16.0), M
 pub const CANOPY_TEXEL_SAMPLES: u32 = 8;
 
 /// Something standing over the ground as it shows from above: over `region`, props `extent`
-/// wide hide `cover` of the ground, in `color`, linear.
+/// wide, `per_square_meter` of them, hide `cover` of the ground, in `color`, linear, turning
+/// back `lit` of a light from above beside flat ground of that colour. Seen from the side they
+/// show `side` square metres of themselves a square metre of the ground, which is what hides
+/// the ground behind them from a view at a slant.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CanopySpot {
     pub region: Rect<Meters>,
     pub cover: f32,
+    pub side: f32,
     pub color: Vec3,
+    pub lit: f32,
     pub extent: Meters,
+    pub per_square_meter: f32,
 }
 
 /// What a stand of a terrain looks like from above wherever the terrain paints the ground: its
-/// props hide `cover` of it where it grows thickest, in `color`, linear, each `extent` wide, and
-/// as much less of it as `thick` has it grow thinner.
+/// props, `per_square_meter` of them where it grows thickest, hide `cover` of it there, in
+/// `color`, linear, lit as a spot's are, each `extent` wide, showing `side` of themselves from
+/// the side as a spot's do, and as much less of it all as `thick` has it grow thinner.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StandLook {
     pub cover: f32,
+    pub side: f32,
     pub color: Vec3,
+    pub lit: f32,
     pub extent: Meters,
+    pub per_square_meter: f32,
     pub thick: Option<GroveField>,
 }
 
@@ -55,11 +69,13 @@ pub struct Canopy {
 }
 
 /// The canopy over a stretch of a level as the GPU takes it, band after band: the colours of
-/// each band with how much of the ground they cover, in sRGB, and their extents as a share of
-/// [`CANOPY_EXTENT_MAX`] in 16 bits, a texel each, row by row.
+/// each band with how much of the ground they cover, in sRGB, and of its props how wide they
+/// are and how far apart they stand, each as a share of [`CANOPY_EXTENT_MAX`], how much of
+/// themselves they show from the side, as a share of [`CANOPY_SIDE_MAX`], and how much of a
+/// light from above they turn back, in 16 bits each of a texel of four, row by row.
 pub struct CanopyBytes {
     pub colors: Vec<u8>,
-    pub extents: Vec<u8>,
+    pub props: Vec<u8>,
 }
 
 impl Canopy {
@@ -125,6 +141,9 @@ impl Canopy {
         let mut covers = vec![0.0f32; texels];
         let mut colors = vec![Vec3::ZERO; texels];
         let mut extents = vec![0.0f32; texels];
+        let mut strewn = vec![0.0f32; texels];
+        let mut sides = vec![0.0f32; texels];
+        let mut lits = vec![0.0f32; texels];
         let envelope = AABB::from_corners(
             [bounds.min_x(), bounds.min_y()],
             [bounds.max_x(), bounds.max_y()],
@@ -151,11 +170,15 @@ impl Canopy {
                     let Some(overlap) = cell.intersection(&within) else {
                         continue;
                     };
-                    let share = spot.cover * (overlap.area() / (texel * texel)) as f32;
+                    let overlaps = (overlap.area() / (texel * texel)) as f32;
+                    let share = spot.cover * overlaps;
                     let at = band + row * across + column;
                     covers[at] += share;
                     colors[at] += spot.color * share;
                     extents[at] += spot.extent.0 as f32 * share;
+                    strewn[at] += spot.per_square_meter * overlaps;
+                    sides[at] += spot.side * overlaps;
+                    lits[at] += spot.lit * share;
                 }
             }
         }
@@ -178,7 +201,7 @@ impl Canopy {
                                 bounds.min_x() + ((within % across) as f64 + 0.5) * texel,
                                 bounds.min_y() + ((within / across) as f64 + 0.5) * texel,
                             );
-                            field.at(middle) as f32
+                            field.over(middle, Meters(texel)) as f32
                         })
                     });
                     let texel = band_of(look.extent) * band_texels + within;
@@ -186,12 +209,15 @@ impl Canopy {
                     covers[texel] += share;
                     colors[texel] += look.color * share;
                     extents[texel] += look.extent.0 as f32 * share;
+                    strewn[texel] += look.per_square_meter * grown * pixel_share;
+                    sides[texel] += look.side * grown * pixel_share;
+                    lits[texel] += look.lit * share;
                 }
             }
         }
         let mut laid = CanopyBytes {
             colors: vec![0; texels * 4],
-            extents: vec![0; texels * 2],
+            props: vec![0; texels * 8],
         };
         for (at, &covered) in covers
             .iter()
@@ -207,9 +233,18 @@ impl Canopy {
                 byte(srgb.blue),
                 byte(covered),
             ]);
-            let extent = extents[at] / covered / CANOPY_EXTENT_MAX.0 as f32;
-            let extent = (extent.clamp(0.0, 1.0) * f32::from(u16::MAX)).round() as u16;
-            laid.extents[at * 2..at * 2 + 2].copy_from_slice(&extent.to_le_bytes());
+            let told = |share: f32| {
+                ((share.clamp(0.0, 1.0) * f32::from(u16::MAX)).round() as u16).to_le_bytes()
+            };
+            let widest = CANOPY_EXTENT_MAX.0 as f32;
+            let apart = strewn[at].max(f32::MIN_POSITIVE).sqrt().recip();
+            let props = [
+                told(extents[at] / covered / widest),
+                told(apart / widest),
+                told(sides[at] / CANOPY_SIDE_MAX),
+                told(lits[at] / covered),
+            ];
+            laid.props[at * 8..at * 8 + 8].copy_from_slice(props.as_flattened());
         }
         laid
     }
@@ -239,7 +274,7 @@ impl RTreeObject for Filed {
 
 /// A spot told apart from every other by the bits of its values.
 #[derive(PartialEq, Eq, Hash)]
-struct SpotKey([u64; 8]);
+struct SpotKey([u64; 9]);
 
 impl SpotKey {
     fn of(spot: &CanopySpot) -> SpotKey {
@@ -249,10 +284,11 @@ impl SpotKey {
             region.origin.y.to_bits(),
             region.size.width.to_bits(),
             region.size.height.to_bits(),
-            u64::from(spot.cover.to_bits()),
+            u64::from(spot.cover.to_bits()) << 32 | u64::from(spot.per_square_meter.to_bits()),
             u64::from(spot.color.x.to_bits()) << 32 | u64::from(spot.color.y.to_bits()),
             u64::from(spot.color.z.to_bits()),
             spot.extent.0.to_bits(),
+            u64::from(spot.side.to_bits()) << 32 | u64::from(spot.lit.to_bits()),
         ])
     }
 }

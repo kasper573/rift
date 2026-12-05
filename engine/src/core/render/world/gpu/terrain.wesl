@@ -43,10 +43,16 @@ struct TerrainGround {
     // The cells along a piece's side, and the samples along a layer's.
     grid_cells: u32,
     side: u32,
-    // The widest a canopy's props are told to be, in metres.
+    // The widest a canopy's props are told to be, in metres, and the most they are told to show
+    // from the side.
     canopy_extent_max: f32,
+    canopy_side_max: f32,
     // How many pixels across a prop must span for the view to draw it rather than thin it away.
     grain_pixels: f32,
+    // How many props of one source a node of the tree they stand in holds at the most, and how
+    // wide a node stands as a share of how far off the eye it lies.
+    node_props: f32,
+    node_share: f32,
     // From where off the eye the props thin out toward the view's horizon, and the horizon: 0 and
     // 0 where they stand as far as the ground goes.
     horizon_start: f32,

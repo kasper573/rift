@@ -190,7 +190,7 @@ fn worked_out(
         return Some(None);
     }
     let atlas = instances::impostor_of(world, &asked.content, asked.prop, model)?;
-    let mut store = world.resource_mut::<ImpostorStore>();
+    let store = world.resource::<ImpostorStore>();
     match store.plan_from_above(atlas) {
         PlanAsked::Coming => None,
         PlanAsked::Missing => Some(None),

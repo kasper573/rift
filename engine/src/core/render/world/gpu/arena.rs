@@ -674,11 +674,12 @@ impl PropModels {
     }
 }
 
-/// How big a prop model is: how wide across its widest side, and the radius of the sphere its
-/// impostor is framed to.
+/// How big a prop model is: how wide across its widest side, how tall it stands, and the radius
+/// of the sphere its impostor is framed to.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ModelSize {
     pub extent: Meters,
+    pub tall: Meters,
     pub radius: Meters,
 }
 
@@ -688,6 +689,7 @@ impl ModelSize {
         let half = (high - low) / 2.0;
         ModelSize {
             extent: Meters(f64::from(2.0 * half.max_element())),
+            tall: Meters(f64::from(2.0 * half.y)),
             radius: Meters(f64::from(half.length())),
         }
     }
@@ -696,6 +698,7 @@ impl ModelSize {
     pub fn grown(self, by: Meters) -> ModelSize {
         ModelSize {
             extent: Meters(self.extent.0 + 2.0 * by.0),
+            tall: Meters(self.tall.0 + 2.0 * by.0),
             radius: Meters(self.radius.0 + by.0),
         }
     }

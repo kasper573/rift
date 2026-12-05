@@ -573,8 +573,9 @@ pub enum ClipmapTexture {
     /// much of the ground it covers, each of its bands in a layer of its own, a level's bands
     /// after those of the level under it.
     Canopy,
-    /// How wide the props of the canopy's bands are, laid out as the canopy is.
-    CanopyExtent,
+    /// How wide the props of the canopy's bands are, how far apart they stand, how much they
+    /// show from the side and how they are lit, laid out as the canopy is.
+    CanopyProps,
 }
 
 impl GpuClipmap {
@@ -995,25 +996,25 @@ impl Read<'_> {
             );
             canopy.over(bounds, (across, down), &painted)
         });
-        let bare = (vec![0u8; band_texels * 4], vec![0u8; band_texels * 2]);
+        let bare = (vec![0u8; band_texels * 4], vec![0u8; band_texels * 8]);
         let side = layout.side / CANOPY_TEXEL_SAMPLES;
         (0..CANOPY_BANDS.len())
             .flat_map(|band| {
                 let layer = u32::from(self.level) * CANOPY_BANDS.len() as u32 + band as u32;
-                let (colors, extents) = match &over {
+                let (colors, props) = match &over {
                     Some(over) => (
                         &over.colors[band * band_texels * 4..(band + 1) * band_texels * 4],
-                        &over.extents[band * band_texels * 2..(band + 1) * band_texels * 2],
+                        &over.props[band * band_texels * 8..(band + 1) * band_texels * 8],
                     ),
                     None => (&bare.0[..], &bare.1[..]),
                 };
                 let mut writes =
                     texel_writes((ClipmapTexture::Canopy, layer), texels, side, colors);
                 writes.extend(texel_writes(
-                    (ClipmapTexture::CanopyExtent, layer),
+                    (ClipmapTexture::CanopyProps, layer),
                     texels,
                     side,
-                    extents,
+                    props,
                 ));
                 writes
             })
@@ -1447,7 +1448,7 @@ impl GpuClipmap {
             ClipmapTexture::Heights,
             ClipmapTexture::Surface,
             ClipmapTexture::Canopy,
-            ClipmapTexture::CanopyExtent,
+            ClipmapTexture::CanopyProps,
         ];
         let textures = all
             .into_iter()
@@ -1528,15 +1529,14 @@ impl ClipmapTexture {
             ClipmapTexture::Heights => TextureFormat::Rg32Float,
             ClipmapTexture::Surface => TextureFormat::Rgba16Uint,
             ClipmapTexture::Canopy => TextureFormat::Rgba8UnormSrgb,
-            ClipmapTexture::CanopyExtent => TextureFormat::R16Unorm,
+            ClipmapTexture::CanopyProps => TextureFormat::Rgba16Unorm,
         }
     }
 
     fn texel_bytes(self) -> usize {
         match self {
-            ClipmapTexture::Heights | ClipmapTexture::Surface => 8,
+            ClipmapTexture::Heights | ClipmapTexture::Surface | ClipmapTexture::CanopyProps => 8,
             ClipmapTexture::Canopy => 4,
-            ClipmapTexture::CanopyExtent => 2,
         }
     }
 
@@ -1544,7 +1544,7 @@ impl ClipmapTexture {
     fn side(self, layout: ClipmapLayout) -> u32 {
         match self {
             ClipmapTexture::Heights | ClipmapTexture::Surface => layout.side,
-            ClipmapTexture::Canopy | ClipmapTexture::CanopyExtent => {
+            ClipmapTexture::Canopy | ClipmapTexture::CanopyProps => {
                 layout.side / CANOPY_TEXEL_SAMPLES
             }
         }
@@ -1555,7 +1555,7 @@ impl ClipmapTexture {
         let levels = u32::from(layout.levels);
         match self {
             ClipmapTexture::Heights | ClipmapTexture::Surface => levels.max(2),
-            ClipmapTexture::Canopy | ClipmapTexture::CanopyExtent => {
+            ClipmapTexture::Canopy | ClipmapTexture::CanopyProps => {
                 levels * CANOPY_BANDS.len() as u32
             }
         }

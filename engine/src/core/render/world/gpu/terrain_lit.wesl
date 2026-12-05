@@ -28,9 +28,10 @@ import engine::core::render::world::shade::{caster_way, lighting};
 // What the props standing over each level's window look like from above, a texel a square of the
 // level's samples at its place modulo the layer's side, the four bands of their extent in four
 // layers, a level's after those of the level under it: their colour with how much of the ground
-// they cover, and how wide they are as a share of the widest told.
+// they cover, and how wide they are and how far apart they stand, each as a share of the widest
+// told.
 @group(3) @binding(105) var canopy: texture_2d_array<f32>;
-@group(3) @binding(106) var canopy_extent: texture_2d_array<f32>;
+@group(3) @binding(106) var canopy_props: texture_2d_array<f32>;
 @group(3) @binding(107) var canopy_sampler: sampler;
 // For each of the area's waters how fast it fades each colour, in the first row.
 @group(3) @binding(108) var waters: texture_2d<f32>;
@@ -55,6 +56,11 @@ const NET_NARROWS: f32 = 0.7;
 const NET_GATHERS: f32 = 0.35;
 // How rough lying snow is to the light.
 const SNOW_ROUGHNESS: f32 = 0.85;
+// The shortest normal the canopy is lit by: none at all has no way to face.
+const LEAST_LIT: f32 = 0.001;
+// The least cosine between the ground's way up and the way to the eye the canopy reckons its
+// slant by: past it the ground is seen edge on, and the slant would grow without end.
+const STEEPEST_SLANT: f32 = 0.02;
 // The lattice of a picture's cells: each row of cells stands `LATTICE_RISE` cells above the one
 // below and `LATTICE_LEAN` of a cell along, near a regular hexagonal lattice's 0.866 and 0.5 but
 // rational, so the lattice repeats every `STRETCH_CELLS` cells along and every `STRETCH_ROWS` rows
@@ -149,8 +155,11 @@ fn fragment(in: Placed) -> @location(0) vec4<f32> {
         }
     }
     let soaked = max(wetness(in.world_position.xyz), lapped) * laid.wet.z;
-    let over = canopied(level, in.world_position.xyz);
-    let color = mix(laid.color, over.rgb, over.a) * (1.0 + dancing(level, in.world_position.xyz, sunk, caster));
+    let over = canopied(level, in.world_position.xyz, dot(input.world_normal, input.V));
+    // The canopy is lit as its props are: a normal as short as their own face away from the
+    // way up takes as much of the sun's light as they do, and all of the sky's.
+    input.N = mix(input.world_normal, vec3<f32>(0.0, max(over.lit, LEAST_LIT), 0.0), over.cover);
+    let color = mix(laid.color, over.color, over.cover) * (1.0 + dancing(level, in.world_position.xyz, sunk, caster));
     let snowed = snowed(in.world_position.xyz, input.world_normal.y, under);
     input.material.base_color = vec4<f32>(mix(color * mix(1.0, laid.wet.x, soaked), snow_color, snowed), 1.0);
     // The water over sunk ground is what mirrors: the ground under it shows no gloss of its own.
@@ -357,12 +366,25 @@ fn hash(value: u32) -> u32 {
     return x;
 }
 
-// The colour of the props standing over `at` on `level`, metres from the views' origin, as far as
-// the view thins them away: each band of them whole where its typical prop spans no more than
-// the grain, from where it spans twice that, and every band whole past the view's horizon, from
-// where the props thin toward it, by how much of the ground it covers. Up close, where the props
-// themselves stand, nothing shows of it.
-fn canopied(level: u32, at: vec3<f32>) -> vec4<f32> {
+// The props standing over a point of the ground as the view shows them where it thins them
+// away: their colour, how much of the ground they hide from the eye, and how much of a light from
+// above they turn back beside flat ground of their colour.
+struct Canopied {
+    color: vec3<f32>,
+    cover: f32,
+    lit: f32,
+}
+
+// The props standing over `at` on `level`, metres from the views' origin, as far as the view
+// thins them away: each band of them whole where its typical prop spans no more than the grain,
+// from where it spans twice that; the share of a band that a node as wide as one stands that far
+// off leaves out for holding more than its count; and every band whole past the view's horizon,
+// from where the props thin toward it; by how much of the ground it hides from the eye, the
+// ground `facing` it by that cosine. A band leaves showing what its props don't cover from
+// above, less what they hide behind them at the eye's slant, as standing things strewn apart do;
+// the bands hide one after the other, the widest first, which stand over the rest. Up close,
+// where the props themselves stand, nothing shows of it.
+fn canopied(level: u32, at: vec3<f32>, facing: f32) -> Canopied {
     let uv = (sample_space(level, at.xz) + vec2<f32>(levels[level].wrap)) / f32(ground.side);
     let away = max(distance(at, view.world_position), 1e-3);
     let pixels_per_metre = view.viewport.w * 0.5 * view.clip_from_view[1][1] / away;
@@ -370,21 +392,30 @@ fn canopied(level: u32, at: vec3<f32>) -> vec4<f32> {
     if ground.horizon > 0.0 {
         past = clamp((away - ground.horizon_start) / (ground.horizon - ground.horizon_start), 0.0, 1.0);
     }
+    let steep = clamp(facing, STEEPEST_SLANT, 1.0);
+    let slant = sqrt(1.0 - steep * steep) / steep;
     var color = vec3<f32>(0.0);
-    var cover = 0.0;
-    for (var band = 0u; band < 4u; band++) {
-        let layer = level * 4u + band;
+    var lit = 0.0;
+    var shows = 1.0;
+    for (var under = 0u; under < 4u; under++) {
+        let layer = level * 4u + 3u - under;
         let look = textureSampleLevel(canopy, canopy_sampler, uv, layer, 0.0);
-        let extent = textureSampleLevel(canopy_extent, canopy_sampler, uv, layer, 0.0).r
-            * ground.canopy_extent_max;
-        let across = extent * pixels_per_metre;
-        let thinned = max(clamp((2.0 * ground.grain_pixels - across) / ground.grain_pixels, 0.0, 1.0), past);
-        let hidden = look.a * thinned;
+        let told = textureSampleLevel(canopy_props, canopy_sampler, uv, layer, 0.0);
+        let props = told.rg * ground.canopy_extent_max;
+        let side = told.b * ground.canopy_side_max;
+        let across = props.x * pixels_per_metre;
+        let grained = clamp((2.0 * ground.grain_pixels - across) / ground.grain_pixels, 0.0, 1.0);
+        let strewn = away * ground.node_share / max(props.y, 1e-3);
+        let counted = 1.0 - clamp(ground.node_props / max(strewn * strewn, 1.0), 0.0, 1.0);
+        let thinned = max(max(grained, counted), past);
+        let hidden = (1.0 - (1.0 - look.a) * exp(-side * slant)) * thinned * shows;
         color += look.rgb * hidden;
-        cover += hidden;
+        lit += told.a * hidden;
+        shows -= hidden;
     }
+    let cover = 1.0 - shows;
     if cover <= 0.0 {
-        return vec4<f32>(0.0);
+        return Canopied(vec3<f32>(0.0), 0.0, 0.0);
     }
-    return vec4<f32>(color / cover, min(cover, 1.0));
+    return Canopied(color / cover, cover, lit / cover);
 }

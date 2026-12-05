@@ -76,6 +76,9 @@ pub const LARGEST_TILE: Meters = Meters(64.0);
 pub struct Stand {
     pub props: Vec<StandProp>,
     pub per_square_meter: f32,
+    /// How large its props grow, of their models' own size: the larger the thicker the stand
+    /// takes root, and the largest of them lying evenly among the rest, the ones a view shows
+    /// from farthest.
     #[serde(default, skip_serializing_if = "ScaleRange::is_default")]
     pub scale: ScaleRange,
     #[serde(default, skip_serializing_if = "serial::is_zero_u64")]

@@ -627,11 +627,13 @@ fn coarsest_within(part: Part, allowed: f32) -> u32 {
 
 // Whether an instance standing at `center` is left out for lying toward the view's horizon: all
 // of them past it, and a share of them growing from none to all over the band before it, by
-// their seeds, so the far field thins out instead of ending on a line.
+// their seeds, so the far field thins out instead of ending on a line. Those drawing the highest
+// shares go first: the ones a view thins away soonest for their size too, which of a stand are
+// its smallest.
 fn past_horizon(center: vec3<f32>, seed: u32) -> bool {
     let off = distance(center, view.eye);
     let thinned = clamp((off - view.horizon_start) / (view.horizon - view.horizon_start), 0.0, 1.0);
-    return seed_share(seed) < thinned;
+    return seed_share(seed) >= 1.0 - thinned;
 }
 
 // An instance's seed as a share between 0 and 1.
