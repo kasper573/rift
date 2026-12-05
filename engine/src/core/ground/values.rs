@@ -147,6 +147,11 @@ pub trait Value: Copy + Eq + Ord + Send + Sync + std::fmt::Debug + 'static {
     /// The value a coarser level holds over `children`, the four values of the level below it
     /// that one of its values stands for: for samples, the one on the same point, `children[0]`.
     fn over(children: [Self; 4]) -> Self;
+    /// What a level gives of a value a finer level says there to the ground made beside it: the
+    /// value itself, but for one that holds only on the ground it is said on.
+    fn lent(self) -> Self {
+        self
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -283,6 +288,13 @@ impl Value for WaterLevel {
 
     fn over(children: [WaterLevel; 4]) -> WaterLevel {
         children[0]
+    }
+
+    /// Dry: water a finer level says stays on the ground it is said on. A coarser level holds it
+    /// only where its own points fall, a brook as readily as a lake, and ground made beside it
+    /// from that would lie under a sheet of that water as wide as those points lie apart.
+    fn lent(self) -> WaterLevel {
+        WaterLevel::DRY
     }
 
     fn within(self, relief: Relief) -> bool {

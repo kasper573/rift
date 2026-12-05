@@ -438,7 +438,8 @@ impl ContentFile for LandDef {
 /// every terrain and water it lays in the area, how much of a downpour falls where and how warm the
 /// air lies there at height zero, colder up high by the lapse of the area's air, if it tells one.
 /// Its heights are held within the area's relief.
-/// Where its waters freeze, the ice it lays stands in their place.
+/// Where its waters freeze, the ice it lays stands in their place, as high as any open water
+/// beside it stands, so a river that freezes on its way down meets its ice level with it.
 pub fn raise(land: &LandDef, area: &mut AreaDef) {
     let level = land.level.min(area.heights.top());
     let spacing = TileKey::spacing(level).0;
@@ -446,18 +447,18 @@ pub fn raise(land: &LandDef, area: &mut AreaDef) {
     let at_level = |samples: u32| ((samples - 1 + (1 << level) - 1) >> level) as usize + 1;
     let (columns, rows) = (at_level(samples_x), at_level(samples_y));
 
-    let kept = Kept::of(area, level, columns, rows);
+    let kept = Kept::of(area, level, columns, rows, land.blend.0);
     let mut heights = raise::raised(land, columns, rows, spacing);
-    kept.blend(&mut heights, land.blend.0);
     let wonders = wonder::raise(&mut heights, land, land.sea.map_or(0.0, |sea| sea.level.0));
     wear::by_rain(&mut heights, land);
     wear::by_frost(&mut heights, land.wear.rest, &wonders.held);
-    kept.restore(&mut heights);
+    kept.blend(&mut heights, land.blend.0);
     let relief = area.relief;
     for height in &mut heights.values {
         *height = relief.clamp(Meters(*height)).0;
     }
-    let waters = water::lay(&mut heights, land, &kept);
+    let roughened = f64::from(relief.detail) / 1000.0;
+    let waters = water::lay(&mut heights, land, &kept, roughened);
     let lapse = area.climate.air.map_or(0.0, |air| f64::from(air.lapse.0));
     let grounds = ground::lay(&heights, &waters, land, &wonders, lapse);
 
@@ -476,7 +477,13 @@ pub fn raise(land: &LandDef, area: &mut AreaDef) {
         .into_par_iter()
         .map(|at| match (grounds[at].laid, waters.at(at)) {
             (ground::Laid::Ice, Some((surface, _))) => Sample {
-                ground: Meters(surface),
+                ground: Meters(
+                    heights
+                        .neighbours(at)
+                        .filter(|&beside| grounds[beside].laid != ground::Laid::Ice)
+                        .filter_map(|beside| waters.at(beside))
+                        .fold(surface, |ice, (open, _)| ice.max(open)),
+                ),
                 terrain: ice,
                 water: None,
             },
@@ -509,11 +516,25 @@ pub fn raise(land: &LandDef, area: &mut AreaDef) {
             Some((surface, _)) => Some(WaterLevel::of(relief.clamp(Meters(surface)))),
             None => wets.then_some(WaterLevel::DRY),
         });
-    area.water_map.put_level(level, |x, y| {
-        laid[index(x, y)]
-            .water
-            .and_then(|(_, which)| named[which as usize])
-    });
+    // A sample's water lies over the four pixels it is a corner of, so a pixel takes the water
+    // of its corners: the one standing highest, which runs onto the others. A pixel no water
+    // lies on names the water nearest it: the grid keeps what a pixel said where nothing is
+    // said of it, an earlier raise's water too, and a name's edge frays as it is made finer, so
+    // it is laid as far from either water as it can lie.
+    let over_pixels = (0..columns * rows)
+        .into_par_iter()
+        .map(|at| {
+            let (x, y) = (at % columns, at / columns);
+            let (right, down) = ((x + 1).min(columns - 1), (y + 1).min(rows - 1));
+            [(x, y), (right, y), (x, down), (right, down)]
+                .into_iter()
+                .filter_map(|(x, y)| laid[y * columns + x].water)
+                .max_by(|a, b| a.0.total_cmp(&b.0))
+                .and_then(|(_, which)| named[which as usize])
+        })
+        .collect();
+    let nearest = nearest(columns, rows, over_pixels);
+    area.water_map.put_level(level, |x, y| nearest[index(x, y)]);
 }
 
 /// What the land lays on one sample of its level: the ground's height, its terrain where it lays
@@ -575,6 +596,17 @@ impl Field {
         neighbours(self.columns, self.rows, at)
     }
 
+    /// The two samples that lie beside both `at` and `to`, which touch at a corner; none where
+    /// they lie beside one another along a row or a column.
+    fn corners(&self, at: usize, to: usize) -> Option<[usize; 2]> {
+        let (column, row) = (at % self.columns, at / self.columns);
+        let (to_column, to_row) = (to % self.columns, to / self.columns);
+        (column != to_column && row != to_row).then_some([
+            row * self.columns + to_column,
+            to_row * self.columns + column,
+        ])
+    }
+
     fn on_edge(&self, at: usize) -> bool {
         let (column, row) = (at % self.columns, at / self.columns);
         column == 0 || row == 0 || column == self.columns - 1 || row == self.rows - 1
@@ -594,18 +626,25 @@ impl Field {
     }
 }
 
-/// The samples of the land's level where a finer level of the area's ground says what lies, with
-/// the height it says there, and how far, in samples, every sample lies from the nearest of them.
+/// The ground of the area that levels finer than the land's say: for the samples of the land's
+/// level lying on it, the height it says there and the surface of the water it keeps over it;
+/// and for the samples the land blends into it over, how far from it each lies and the height it
+/// says at its point nearest them, the surface of its water where water stands there, so the land
+/// holds that water where the kept ground ends. That point is of the kept ground itself, not of
+/// the land's level, which may sample the floor of ground whose edges stand high, or none of it.
 struct Kept {
     heights: Vec<Option<f64>>,
-    wet: Vec<bool>,
-    away: Vec<f64>,
+    water: Vec<Option<f64>>,
+    nearest: Vec<Option<(f64, f64)>>,
 }
 
 impl Kept {
-    fn of(area: &AreaDef, level: u8, columns: usize, rows: usize) -> Kept {
+    /// What `area` keeps of the `columns` by `rows` samples of `level`, and of those within
+    /// `reach` metres of what it keeps.
+    fn of(area: &AreaDef, level: u8, columns: usize, rows: usize, reach: f64) -> Kept {
         let mut heights = vec![None; columns * rows];
-        let mut wet = vec![false; columns * rows];
+        let mut water = vec![None; columns * rows];
+        let mut nearest: Vec<Option<(f64, f64)>> = vec![None; columns * rows];
         for key in area.heights.sources() {
             if key.level >= level {
                 continue;
@@ -616,21 +655,52 @@ impl Kept {
             for row in first(key.row)..=last(key.row).min(rows - 1) {
                 for column in first(key.column)..=last(key.column).min(columns - 1) {
                     let (x, y) = (column as u32, row as u32);
-                    let Some(said) = area.heights.said_at(level, x, y) else {
+                    let Some(said) = area.heights.said_finer(level, x, y) else {
                         continue;
                     };
                     let said = said.meters().0;
                     heights[row * columns + column] = Some(said);
-                    wet[row * columns + column] = area
+                    water[row * columns + column] = area
                         .water
                         .value_at(level, x, y)
                         .height()
-                        .is_some_and(|surface| surface.0 > said);
+                        .map(|surface| surface.0)
+                        .filter(|surface| *surface > said);
+                }
+            }
+
+            let spacing = TileKey::spacing(key.level).0;
+            let low = (key.column * TILE_PIXELS, key.row * TILE_PIXELS);
+            let high = (low.0 + TILE_PIXELS, low.1 + TILE_PIXELS);
+            let out = (reach / spacing).ceil() as u32;
+            let from = |low: u32| (low.saturating_sub(out) >> shift) as usize;
+            let to =
+                |high: u32, samples: usize| (((high + out) >> shift) as usize).min(samples - 1);
+            for row in from(low.1)..=to(high.1, rows) {
+                for column in from(low.0)..=to(high.0, columns) {
+                    let (x, y) = ((column as u32) << shift, (row as u32) << shift);
+                    let on = (x.clamp(low.0, high.0), y.clamp(low.1, high.1));
+                    let away =
+                        f64::from(x.abs_diff(on.0)).hypot(f64::from(y.abs_diff(on.1))) * spacing;
+                    let at = row * columns + column;
+                    if away >= reach || nearest[at].is_some_and(|(nearer, _)| nearer <= away) {
+                        continue;
+                    }
+                    if let Some(said) = area.heights.said_at(key.level, on.0, on.1) {
+                        let surface = area.water.said_at(key.level, on.0, on.1);
+                        let surface = surface.and_then(WaterLevel::height);
+                        let stands = surface
+                            .map_or(said.meters().0, |surface| surface.0.max(said.meters().0));
+                        nearest[at] = Some((away, stands));
+                    }
                 }
             }
         }
-        let away = distances(columns, rows, |at| heights[at].is_some());
-        Kept { heights, wet, away }
+        Kept {
+            heights,
+            water,
+            nearest,
+        }
     }
 
     fn holds(&self, at: usize) -> bool {
@@ -639,60 +709,48 @@ impl Kept {
 
     /// Whether the area keeps water over the sample, which takes in whatever runs into it.
     fn wet(&self, at: usize) -> bool {
-        self.wet[at]
+        self.water[at].is_some()
     }
 
-    /// Blends `land` into the kept heights over `blend` metres out from them: a kept sample
-    /// takes the height it keeps, and the land rises to its own height over the blend.
+    /// The surface of the water the area keeps over the sample, none where it keeps none.
+    fn water(&self, at: usize) -> Option<f64> {
+        self.water[at]
+    }
+
+    /// Blends `land` into the kept ground over `blend` metres out from it: a kept sample takes
+    /// the height it keeps, and the land beside it the height kept where the kept ground ends
+    /// nearest it, rising to its own height over the blend. It is the land as weather left it
+    /// that is blended: worn afterwards, the land would wear away from the ground it was to meet.
     fn blend(&self, land: &mut Field, blend: f64) {
-        let Some(nearest) = self.nearest_heights(land) else {
-            return;
-        };
-        for (at, nearest) in nearest.into_iter().enumerate() {
-            let away = self.away[at] * land.spacing;
-            if away < blend {
+        for (at, value) in land.values.iter_mut().enumerate() {
+            if let Some(kept) = self.heights[at] {
+                *value = kept;
+            } else if let Some((away, kept)) = self.nearest[at] {
                 let share = f64::from(smoothstep(0.0, blend as f32, away as f32));
-                land.values[at] = nearest + (land.values[at] - nearest) * share;
+                *value = kept + (*value - kept) * share;
             }
         }
     }
+}
 
-    /// Gives every kept sample back the height it keeps.
-    fn restore(&self, land: &mut Field) {
-        for (value, kept) in land.values.iter_mut().zip(&self.heights) {
-            if let Some(kept) = kept {
-                *value = *kept;
-            }
-        }
-    }
-
-    /// For each sample, the height kept at the nearest kept sample; none where nothing is kept.
-    fn nearest_heights(&self, land: &Field) -> Option<Vec<f64>> {
-        let mut frontier: Vec<usize> = (0..land.len()).filter(|&at| self.holds(at)).collect();
-        if frontier.is_empty() {
-            return None;
-        }
-        let mut nearest = self.heights.clone();
-        while !frontier.is_empty() {
-            let mut next = Vec::new();
-            for at in frontier {
-                let height = nearest[at];
-                for neighbour in land.neighbours(at) {
-                    if nearest[neighbour].is_none() {
-                        nearest[neighbour] = height;
-                        next.push(neighbour);
-                    }
+/// For each sample of a level `columns` by `rows`, what `held` holds at the sample nearest it that
+/// holds anything, by the eight steps round each; nothing where no sample holds anything.
+fn nearest<T: Copy>(columns: usize, rows: usize, mut held: Vec<Option<T>>) -> Vec<Option<T>> {
+    let mut frontier: Vec<usize> = (0..held.len()).filter(|&at| held[at].is_some()).collect();
+    while !frontier.is_empty() {
+        let mut next = Vec::new();
+        for at in frontier {
+            let value = held[at];
+            for beside in neighbours(columns, rows, at) {
+                if held[beside].is_none() {
+                    held[beside] = value;
+                    next.push(beside);
                 }
             }
-            frontier = next;
         }
-        Some(
-            nearest
-                .into_iter()
-                .map(|height| height.unwrap_or_default())
-                .collect(),
-        )
+        frontier = next;
     }
+    held
 }
 
 /// The eight samples round `at` of a level `columns` by `rows`, within it.
@@ -715,14 +773,8 @@ fn neighbours(columns: usize, rows: usize, at: usize) -> impl Iterator<Item = us
 }
 
 /// How far, in samples, each sample of a level `columns` by `rows` lies from the nearest one that
-/// `from` holds for, by the eight steps round each: farther than the level reaches where it holds
-/// for none.
-fn distances(columns: usize, rows: usize, from: impl Fn(usize) -> bool) -> Vec<f64> {
-    distances_through(columns, rows, from, |_| 1.0)
-}
-
-/// How far each sample lies from the nearest one that `from` holds for, as [`distances`] gives it,
-/// a step onto a sample counting `through` of it times as far.
+/// `from` holds for, by the eight steps round each, a step onto a sample counting `through` of it
+/// times as far: farther than the level reaches where it holds for none.
 fn distances_through(
     columns: usize,
     rows: usize,

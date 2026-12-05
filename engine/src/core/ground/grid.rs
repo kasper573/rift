@@ -889,13 +889,9 @@ impl<T: Value> GroundGrid<T> {
     ) -> Result<Window<T>, ContentProblem> {
         let under = (from.0 >> 1, from.1 >> 1);
         let span = (to.0 >> 1) - under.0 + 4;
-        let above = self.window_at(
-            level + 1,
-            (i64::from(under.0) - 1, i64::from(under.1) - 1),
-            span,
-            (to.1 >> 1) - under.1 + 4,
-            false,
-        )?;
+        let first = (i64::from(under.0) - 1, i64::from(under.1) - 1);
+        let mut above = self.window_at(level + 1, first, span, (to.1 >> 1) - under.1 + 4, false)?;
+        self.lend(level + 1, first, &mut above);
         let span = span as usize;
         let columns = to.0 - from.0 + 1;
         let count = columns as usize * (to.1 - from.1 + 1) as usize;
@@ -936,6 +932,55 @@ impl<T: Value> GroundGrid<T> {
             }
         }
         Ok(Window { columns, values })
+    }
+
+    /// Leaves in `window`, read of `level` from `first`, of every value a finer level says only
+    /// what the ground made beside it takes of it ([`Value::lent`]).
+    fn lend(&self, level: u8, first: (i64, i64), window: &mut GroundWindow<T>) {
+        let (last_x, last_y) = self.last_at(level);
+        let clamp = |at: i64, last: u32| at.clamp(0, i64::from(last)) as u32;
+        let rows = window.values.len() as u32 / window.columns;
+        let (first_key, ..) = self.locate(level, clamp(first.0, last_x), clamp(first.1, last_y));
+        let (last_key, ..) = self.locate(
+            level,
+            clamp(first.0 + i64::from(window.columns) - 1, last_x),
+            clamp(first.1 + i64::from(rows) - 1, last_y),
+        );
+        let finer_says = (first_key.row..=last_key.row).any(|row| {
+            (first_key.column..=last_key.column)
+                .any(|column| self.over_said.contains(&TileKey { level, column, row }))
+        });
+        if !finer_says {
+            return;
+        }
+        for (index, value) in window.values.iter_mut().enumerate() {
+            let lent = value.lent();
+            if lent == *value {
+                continue;
+            }
+            let x = clamp(first.0 + i64::from(index as u32 % window.columns), last_x);
+            let y = clamp(first.1 + i64::from(index as u32 / window.columns), last_y);
+            let (key, local_x, local_y) = self.locate(level, x, y);
+            if self.said_from_below(key, local_x, local_y) {
+                *value = lent;
+            }
+        }
+    }
+
+    /// Whether what the tile at `key` says at `(x, y)` within it is said by a tile under it.
+    fn said_from_below(&self, key: TileKey, x: u32, y: u32) -> bool {
+        if !self.over_said.contains(&key) {
+            return false;
+        }
+        let column = ((key.column << TILE_SHIFT) + x) << 1;
+        let row = ((key.row << TILE_SHIFT) + y) << 1;
+        self.holders(key.level - 1, column, row)
+            .into_iter()
+            .filter(|(below, ..)| below.parent() == key)
+            .any(|(below, x, y)| {
+                let said = self.said_under(below).ok().flatten();
+                said.is_some_and(|tile| tile.at(x, y) != T::UNSAID)
+            })
     }
 
     /// The `columns` × `rows` values of `level` from `first`, row by row, each the nearest within
@@ -1319,6 +1364,14 @@ impl<T: Value> GroundGrid<T> {
     /// where nothing says anything there, and the level is made from the one above.
     pub fn said_at(&self, level: u8, column: u32, row: u32) -> Option<T> {
         Some(self.said_value(level, column, row)).filter(|said| *said != T::UNSAID)
+    }
+
+    /// What the levels finer than `level` say at its `(column, row)`, none where none of them
+    /// says anything there, whatever the level itself says.
+    pub fn said_finer(&self, level: u8, column: u32, row: u32) -> Option<T> {
+        let (key, x, y) = self.locate(level, column, row);
+        self.said_from_below(key, x, y)
+            .then(|| self.said_value(level, column, row))
     }
 
     /// What `level` says at its `(column, row)`, its own or what finer levels say there.

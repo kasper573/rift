@@ -734,6 +734,50 @@ fn a_river_laid_on_a_coarse_level_wanders_through_the_levels_made_under_it_and_k
 }
 
 #[test]
+fn water_said_at_a_fine_level_stands_only_where_it_is_said() {
+    let size = GroundSize {
+        width: 8192,
+        height: 8192,
+    };
+    let relief = Relief {
+        lowest: Meters(-100.0),
+        highest: Meters(100.0),
+        detail: 0,
+    };
+    // A pond said on the finest level round a point every level samples, over ground that lies
+    // under its surface all round it: the coarser levels hold its water on their points in it.
+    let (middle, reach) = (4096u32, 40u32);
+    let mut water = WaterSurface::dry(size, relief);
+    water.put_block(
+        (middle - reach, middle - reach),
+        2 * reach + 1,
+        2 * reach + 1,
+        |_, _| Some(WaterLevel::of(Meters(5.0))),
+    );
+
+    let (first, side) = (middle - 4 * reach, 8 * reach + 1);
+    let levels = water.block_at(0, (i64::from(first), i64::from(first)), side, side);
+    let in_pond = |at: u32| at.abs_diff(middle) <= reach;
+    let (mut wet_in, mut wet_out) = (0, 0);
+    for (index, level) in levels.iter().enumerate() {
+        let (column, row) = (first + index as u32 % side, first + index as u32 / side);
+        if ground::Level::height(*level).is_none() {
+            continue;
+        }
+        if in_pond(column) && in_pond(row) {
+            wet_in += 1;
+        } else {
+            wet_out += 1;
+        }
+    }
+    assert_eq!(
+        (wet_in, wet_out),
+        ((2 * reach + 1).pow(2), 0),
+        "the pond's water stands on every sample it is said on and on none made beside them"
+    );
+}
+
+#[test]
 fn made_ground_takes_the_terrain_its_slope_and_air_lay_on_every_level_and_painted_ground_stands() {
     let size = GroundSize {
         width: 32768,
