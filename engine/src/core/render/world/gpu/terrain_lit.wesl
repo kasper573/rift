@@ -11,7 +11,7 @@ import bevy_pbr::render::mesh_view_bindings::screen_space_ambient_occlusion_text
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION)
 import bevy_pbr::ssao::utils::ssao_multibounce;
 import engine::core::render::world::gpu::terrain::{
-    TerrainPatch, ground, ground_point, paint_of, patch_of, patch_point, sample_off, sample_space, shore_at,
+    ground, ground_point, level_of, levels, paint_of, piece_point, sample_space, shore_at,
     water_level, water_of,
 };
 import engine::core::render::world::shade::{caster_way, lighting};
@@ -25,9 +25,10 @@ import engine::core::render::world::shade::{caster_way, lighting};
 @group(3) @binding(101) var pictures_sampler: sampler;
 @group(3) @binding(103) var layers: texture_2d<f32>;
 @group(3) @binding(104) var<uniform> finish: vec2<f32>;
-// What the props standing over each slot's tile look like from above, its four bands of their
-// extent laid two by two: their colour with how much of the ground they cover, and how wide
-// they are as a share of the widest told.
+// What the props standing over each level's window look like from above, a texel a square of the
+// level's samples at its place modulo the layer's side, the four bands of their extent in four
+// layers, a level's after those of the level under it: their colour with how much of the ground
+// they cover, and how wide they are as a share of the widest told.
 @group(3) @binding(105) var canopy: texture_2d_array<f32>;
 @group(3) @binding(106) var canopy_extent: texture_2d_array<f32>;
 @group(3) @binding(107) var canopy_sampler: sampler;
@@ -54,8 +55,6 @@ const NET_NARROWS: f32 = 0.7;
 const NET_GATHERS: f32 = 0.35;
 // How rough lying snow is to the light.
 const SNOW_ROUGHNESS: f32 = 0.85;
-// The samples along a tile's side.
-const TILE_SAMPLES: f32 = 512.0;
 // The lattice of a picture's cells: each row of cells stands `LATTICE_RISE` cells above the one
 // below and `LATTICE_LEAN` of a cell along, near a regular hexagonal lattice's 0.866 and 0.5 but
 // rational, so the lattice repeats every `STRETCH_CELLS` cells along and every `STRETCH_ROWS` rows
@@ -99,8 +98,11 @@ struct Laid {
 fn vertex(in: Vertex) -> Placed {
     let point = ground_point(in.position, in.instance);
     let world = vec4<f32>(point.world, 1.0);
-    let at = patch_point(in.position, in.instance);
-    let water = water_level(at.ground_patch, at.sample);
+    let at = piece_point(in.position, in.instance);
+    var water = water_level(at.level, at.sample);
+    if at.morphed > 0.0 {
+        water = mix(water, water_level(at.level + 1u, at.onto), at.morphed);
+    }
     return Placed(position_world_to_clip(point.world), world, point.normal, in.instance, water);
 }
 
@@ -131,8 +133,8 @@ fn fragment(in: Placed) -> @location(0) vec4<f32> {
         input.specular_occlusion =
             saturate(pow(n_dot_v + ssao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ssao);
     }
-    let ground_patch = patch_of(in.instance);
-    let laid = painted(ground_patch, in.world_position.xyz, input.world_normal);
+    let level = level_of(in.instance);
+    let laid = painted(level, in.world_position.xyz, input.world_normal);
     let under = in.water - in.world_position.y;
     // Ground under the water's level is under water only out from the waterline, and ground
     // lies wet only as far behind the waterline as the water laps: a point of the ground knows
@@ -140,15 +142,15 @@ fn fragment(in: Placed) -> @location(0) vec4<f32> {
     var sunk = under;
     var lapped = 1.0 - smoothstep(0.0, LAPPED, -under);
     if lapped > 0.0 && under < BESIDE {
-        let offshore = shore_at(ground_patch, in.world_position.xz);
+        let offshore = shore_at(level, in.world_position.xz);
         if offshore <= 0.0 {
             sunk = 0.0;
             lapped *= 1.0 - smoothstep(0.0, LAPPED_BACK, -offshore);
         }
     }
     let soaked = max(wetness(in.world_position.xyz), lapped) * laid.wet.z;
-    let over = canopied(ground_patch, in.world_position.xyz);
-    let color = mix(laid.color, over.rgb, over.a) * (1.0 + dancing(ground_patch, in.world_position.xyz, sunk, caster));
+    let over = canopied(level, in.world_position.xyz);
+    let color = mix(laid.color, over.rgb, over.a) * (1.0 + dancing(level, in.world_position.xyz, sunk, caster));
     let snowed = snowed(in.world_position.xyz, input.world_normal.y, under);
     input.material.base_color = vec4<f32>(mix(color * mix(1.0, laid.wet.x, soaked), snow_color, snowed), 1.0);
     // The water over sunk ground is what mirrors: the ground under it shows no gloss of its own.
@@ -170,15 +172,12 @@ fn snowed(at: vec3<f32>, up: f32, under: f32) -> f32 {
 // of water, lit from the way `caster`: a net of bright lines drifting over the bed where the sun
 // or the moon shines through the surface, brightest a little under it and gone where the water
 // fades the light away or the sky is overcast.
-fn dancing(ground_patch: TerrainPatch, at: vec3<f32>, under: f32, caster: vec3<f32>) -> f32 {
+fn dancing(level: u32, at: vec3<f32>, under: f32, caster: vec3<f32>) -> f32 {
     if under <= 0.0 {
         return 0.0;
     }
-    let pixel = min(
-        sample_off(ground_patch, vec2<i32>(floor(sample_space(ground_patch, at.xz)))),
-        ground_patch.last - 1u,
-    );
-    let water = min(i32(water_of(ground_patch, pixel)), i32(textureDimensions(waters).x) - 1);
+    let pixel = vec2<i32>(floor(sample_space(level, at.xz)));
+    let water = min(i32(water_of(level, pixel)), i32(textureDimensions(waters).x) - 1);
     let fading = textureLoad(waters, vec2<i32>(water, 0), 0).rgb;
     let through = exp(-max(fading.r, max(fading.g, fading.b)) * under);
     let gathered = under / NET_GATHERS * exp(1.0 - under / NET_GATHERS);
@@ -193,21 +192,21 @@ fn dancing(ground_patch: TerrainPatch, at: vec3<f32>, under: f32, caster: vec3<f
     return NET_BRIGHTEST * line * line * gathered * through * shining;
 }
 
-// What the terrains lay at `at` on `patch`, metres from the view's origin, where the ground faces
+// What the terrains lay at `at` on `level`, metres from the views' origin, where the ground faces
 // `normal`: those of the four paint pixels of its level round it, each weighed by how near it
 // lies, as the paint blends wherever the game reads it. A terrain painted at several of them is
 // looked at once, its weights summed.
-fn painted(ground_patch: TerrainPatch, point: vec3<f32>, normal: vec3<f32>) -> Laid {
+fn painted(level: u32, point: vec3<f32>, normal: vec3<f32>) -> Laid {
     let at = point.xz;
     let faces = faces_of(point, normal);
-    let pixel = sample_space(ground_patch, at) - 0.5;
+    let pixel = sample_space(level, at) - 0.5;
     let corner = floor(pixel);
     let t = pixel - corner;
     let terrains = vec4<i32>(
-        terrain_of(ground_patch, corner, vec2<f32>(0.0, 0.0)),
-        terrain_of(ground_patch, corner, vec2<f32>(1.0, 0.0)),
-        terrain_of(ground_patch, corner, vec2<f32>(0.0, 1.0)),
-        terrain_of(ground_patch, corner, vec2<f32>(1.0, 1.0)),
+        terrain_of(level, corner, vec2<f32>(0.0, 0.0)),
+        terrain_of(level, corner, vec2<f32>(1.0, 0.0)),
+        terrain_of(level, corner, vec2<f32>(0.0, 1.0)),
+        terrain_of(level, corner, vec2<f32>(1.0, 1.0)),
     );
     let weights = vec4<f32>((1.0 - t.x) * (1.0 - t.y), t.x * (1.0 - t.y), (1.0 - t.x) * t.y, t.x * t.y);
     var laid = Laid(vec3<f32>(0.0), vec3<f32>(0.0));
@@ -231,10 +230,9 @@ fn painted(ground_patch: TerrainPatch, point: vec3<f32>, normal: vec3<f32>) -> L
     return laid;
 }
 
-// The terrain painted at the pixel `step` from `corner` of `patch`'s level.
-fn terrain_of(ground_patch: TerrainPatch, corner: vec2<f32>, step: vec2<f32>) -> i32 {
-    let pixel = min(sample_off(ground_patch, vec2<i32>(corner + step)), ground_patch.last - 1u);
-    let painted = paint_of(ground_patch, pixel);
+// The terrain painted at the pixel `step` from `corner` of `level`.
+fn terrain_of(level: u32, corner: vec2<f32>, step: vec2<f32>) -> i32 {
+    let painted = paint_of(level, vec2<i32>(corner + step));
     return min(i32(painted), i32(textureDimensions(layers).x) - 1);
 }
 
@@ -359,16 +357,13 @@ fn hash(value: u32) -> u32 {
     return x;
 }
 
-// The colour of the props standing over `at` on `patch`, metres from the view's origin, as far as
+// The colour of the props standing over `at` on `level`, metres from the views' origin, as far as
 // the view thins them away: each band of them whole where its typical prop spans no more than
 // the grain, from where it spans twice that, and every band whole past the view's horizon, from
 // where the props thin toward it, by how much of the ground it covers. Up close, where the props
 // themselves stand, nothing shows of it.
-fn canopied(ground_patch: TerrainPatch, at: vec3<f32>) -> vec4<f32> {
-    let side = f32(textureDimensions(canopy).x / 2u);
-    let into_slot = vec2<f32>(ground_patch.first - (ground_patch.slot_first << vec2<u32>(ground_patch.shift)));
-    let local = (into_slot + sample_space(ground_patch, at.xz)) / f32(1u << ground_patch.shift);
-    let texel = clamp(local / TILE_SAMPLES * side, vec2<f32>(0.5), vec2<f32>(side - 0.5));
+fn canopied(level: u32, at: vec3<f32>) -> vec4<f32> {
+    let uv = (sample_space(level, at.xz) + vec2<f32>(levels[level].wrap)) / f32(ground.side);
     let away = max(distance(at, view.world_position), 1e-3);
     let pixels_per_metre = view.viewport.w * 0.5 * view.clip_from_view[1][1] / away;
     var past = 0.0;
@@ -378,9 +373,9 @@ fn canopied(ground_patch: TerrainPatch, at: vec3<f32>) -> vec4<f32> {
     var color = vec3<f32>(0.0);
     var cover = 0.0;
     for (var band = 0u; band < 4u; band++) {
-        let uv = (vec2<f32>(f32(band % 2u), f32(band / 2u)) * side + texel) / (2.0 * side);
-        let look = textureSampleLevel(canopy, canopy_sampler, uv, ground_patch.slot, 0.0);
-        let extent = textureSampleLevel(canopy_extent, canopy_sampler, uv, ground_patch.slot, 0.0).r
+        let layer = level * 4u + band;
+        let look = textureSampleLevel(canopy, canopy_sampler, uv, layer, 0.0);
+        let extent = textureSampleLevel(canopy_extent, canopy_sampler, uv, layer, 0.0).r
             * ground.canopy_extent_max;
         let across = extent * pixels_per_metre;
         let thinned = max(clamp((2.0 * ground.grain_pixels - across) / ground.grain_pixels, 0.0, 1.0), past);

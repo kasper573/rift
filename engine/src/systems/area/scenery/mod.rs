@@ -24,7 +24,7 @@ pub use props::{ShowsProp, compiled_looks, extent_of};
 use covers::Covers;
 use grass::Grass;
 use instances::Instances;
-use plan::{Plan, Planner, Seen};
+use plan::{Plan, Planner};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f32::consts::PI;
@@ -52,9 +52,7 @@ use super::{
     Area, AreaModule, Climate, LaidFog, Lighting, PointLightDef, Weather, Wind, tile_alike,
 };
 use crate::core::content::{Content, ContentFile, FileHash, FileHashes, ImageRef};
-use crate::core::ground::{
-    Heightfield, PaintMap, SAMPLES_PER_METER, TILE_PIXELS, TileAt, TileKey, WaterMap, WaterSurface,
-};
+use crate::core::ground::{Heightfield, PaintMap, TileAt, WaterMap, WaterSurface};
 use crate::core::jobs::{self, Handoff};
 use crate::core::math::{Pos, Rect, Rng, Size};
 use crate::core::render::camera::WorldPicture;
@@ -67,8 +65,8 @@ use crate::core::render::world::air::FlatAir;
 use crate::core::render::world::backdrop::{BackdropMaterial, backdrop};
 use crate::core::render::world::clouds::{self, CLOUD_TILE, CloudDrift, CloudSheet};
 use crate::core::render::world::gpu::arena::PropArena;
-use crate::core::render::world::gpu::atlas::TerrainAtlas;
-use crate::core::render::world::gpu::draw::{DrawnPatch, GroundDraw, PATCH_CELLS, SheetOver};
+use crate::core::render::world::gpu::clipmap::{ClipmapLayout, GroundClipmap, WINDOW_SAMPLES};
+use crate::core::render::world::gpu::draw::{GroundDraw, SheetOver};
 use crate::core::render::world::haze::{
     Haze, HazeBox, HazeLight, HazeSight, HazeSky, MAX_HAZE_BOXES,
 };
@@ -274,8 +272,6 @@ pub fn spawn(
         whole: false,
         stood_at: None,
         stood: Stood::default(),
-        drawn: None,
-        patched: None,
         shortfalls: Shortfalls::default(),
         loading: HashMap::default(),
         worked_out: HashSet::default(),
@@ -300,16 +296,56 @@ pub fn spawn(
 /// each view shows, and how finely, the GPU works out frame by frame. The ground stands whole,
 /// finer the nearer the ground the sight looks at. What stands follows over the frames.
 pub fn view_from(world: &mut World, scenery: Scenery, sight: Sight) {
-    if let Some(streaming) = world
-        .resource_mut::<Streams>()
-        .bypass_change_detection()
-        .0
-        .get_mut(&scenery.root)
-    {
+    world.resource_scope(|world, mut streams: Mut<Streams>| {
+        let Some(streaming) = streams.bypass_change_detection().0.get_mut(&scenery.root) else {
+            return;
+        };
+        let moved = streaming.sight != Some(sight);
         streaming.sight = Some(sight);
         streaming.seen = true;
-    }
+        if !moved {
+            return;
+        }
+        let nearest = nearest_ground(&sight, &streaming.heights);
+        if let Some(mut clipmap) = world.get_mut::<GroundClipmap>(streaming.terrain) {
+            clipmap.follow(sight.at, nearest);
+            if ground_shortfall(&clipmap).any() {
+                streaming.whole = false;
+            }
+        }
+    });
 }
+
+/// How near the ground any eye of `sight` may come: as high as they stand over the ground they
+/// look at, less as far as the ground between rises over it. Eyes too low for it to matter how
+/// the ground lies are as near as they stand high, and read nothing of the ground.
+fn nearest_ground(sight: &Sight, heights: &Heightfield) -> Meters {
+    let eyes = sight.eyes;
+    let layout = ClipmapLayout::of(heights.size(), WINDOW_SAMPLES);
+    if eyes.lowest < layout.coarsens_past() {
+        return eyes.lowest;
+    }
+    let reach = eyes.farthest.0.max(eyes.lowest.0);
+    let spacing = Meters(reach / f64::from(RISE_STEPS));
+    let under = heights.height_at_spacing(sight.at, spacing).0;
+    let steps = -RISE_STEPS..=RISE_STEPS;
+    let rise = steps
+        .clone()
+        .flat_map(|row| steps.clone().map(move |column| (column, row)))
+        .map(|(column, row)| {
+            let at = Pos::new(
+                sight.at.x + f64::from(column) * spacing.0,
+                sight.at.y + f64::from(row) * spacing.0,
+            );
+            heights.height_at_spacing(at, spacing).0 - under
+        })
+        .fold(0.0, f64::max);
+    Meters((eyes.lowest.0 - rise).max(0.0))
+}
+
+/// How many steps out each way from the ground a sight looks at the rise of the ground round it
+/// is read, as far as its eyes may stand off.
+const RISE_STEPS: i32 = 2;
 
 /// Tells the scenery no eye looks at it until it is viewed again.
 pub fn unseen(world: &mut World, scenery: Scenery) {
@@ -756,14 +792,20 @@ pub fn grass_blades(world: &World, scenery: Scenery) -> u64 {
         .map_or(0, |streaming| streaming.grass.blades())
 }
 
-/// How many patches of ground are drawn for the sights.
+/// How many pieces of ground are drawn for the sights.
 pub fn stood_chunks(world: &World) -> u32 {
     world
         .resource::<Streams>()
         .0
         .values()
-        .filter_map(|streaming| world.get::<GroundDraw>(streaming.terrain))
-        .map(|draw| draw.patches.len() as u32)
+        .filter_map(|streaming| world.get::<GroundClipmap>(streaming.terrain))
+        .flat_map(|clipmap| {
+            clipmap
+                .shown()
+                .levels
+                .iter()
+                .map(|level| level.pieces.len() as u32)
+        })
         .sum()
 }
 
@@ -817,11 +859,6 @@ struct Streaming {
     /// How many frames the render world had drawn when it last came to stand whole.
     stood_at: Option<u64>,
     stood: Stood,
-    /// The plan whose ground the terrain draws.
-    drawn: Option<Arc<Plan>>,
-    /// Which slots of the atlas held which tiles, and where the views' origin stood, when the
-    /// patches the terrain draws were last laid.
-    patched: Option<(u64, Pos<Meters>)>,
     /// How much of each part of what the plan takes in has yet to stand as it is now.
     shortfalls: Shortfalls,
     /// The tiles of ground being worked out for what stands on them.
@@ -860,33 +897,6 @@ struct Stood {
     acting: HashMap<usize, Entity>,
 }
 
-/// A chunk of the ground at a level of detail: the node of the quadtree over the samples of that
-/// level of the ground, by its level and its place among the nodes of that level. A node is drawn
-/// from the tile of its own level it lies in.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct Node {
-    level: u8,
-    column: u32,
-    row: u32,
-}
-
-impl Node {
-    /// The tile of the node's level it lies in.
-    fn tile(self) -> TileKey {
-        TileKey {
-            level: self.level,
-            column: self.column / NODES_PER_TILE,
-            row: self.row / NODES_PER_TILE,
-        }
-    }
-}
-
-/// The samples along a node's side, at its own level: a node is drawn as a patch.
-const NODE_SAMPLES: u32 = PATCH_CELLS;
-/// The nodes of a level along a tile of it.
-const NODES_PER_TILE: u32 = TILE_PIXELS / NODE_SAMPLES;
-/// How near the view a node of the ground must lie, in its own sides, to be cut into finer ones.
-const SPLIT_WITHIN: f64 = 1.5;
 /// How placements are filed to be found near the view, and the side of the leaves of the
 /// quadtree the props stand over.
 const PLACEMENT_CELL: Meters = Meters(32.0);
@@ -960,10 +970,12 @@ fn stream_plan(world: &mut World, root: Entity, streaming: &mut Streaming) {
         }
         !done
     });
-    let ground = draw_ground(world, streaming, &plan);
     let mut shortfalls = instances::stand(world, streaming, &plan, root);
     instances::clear(world, streaming, &plan, root);
-    shortfalls.ground = ground;
+    shortfalls.ground = world
+        .get::<GroundClipmap>(streaming.terrain)
+        .map(ground_shortfall)
+        .unwrap_or_default();
     shortfalls.canopy = instances::lay_canopy(world, streaming);
     shortfalls.grass = grass::grow(world, streaming, &plan.seen);
     streaming.shortfalls = shortfalls;
@@ -975,68 +987,16 @@ fn stream_plan(world: &mut World, root: Entity, streaming: &mut Streaming) {
     }
 }
 
-/// Draws the ground `plan` wants, each node from its tile of its own level as the terrain's atlas
-/// takes the tiles in, those any eye may come nearest first, and from the finest tile above it
-/// the atlas holds until then; how much of it has yet to reach the GPU as it is now.
-fn draw_ground(world: &mut World, streaming: &mut Streaming, plan: &Arc<Plan>) -> Shortfall {
-    let terrain = streaming.terrain;
-    let size = streaming.heights.size();
-    if streaming
-        .drawn
-        .as_ref()
-        .is_none_or(|drawn| !Arc::ptr_eq(drawn, plan))
-    {
-        let nearest_eye = |tile: TileKey| {
-            let bounds = tile.rect(size);
-            let (low, high) = held_heights(&streaming.heights, bounds);
-            plan.seen.over(bounds, low, high)
-        };
-        let mut wanted: Vec<(f64, TileKey)> = plan
-            .ground
-            .iter()
-            .map(|node| node.tile())
-            .collect::<HashSet<TileKey>>()
-            .into_iter()
-            .map(|tile| (nearest_eye(tile), tile))
-            .collect();
-        wanted.sort_by(|(a, at), (b, bt)| a.total_cmp(b).then(at.cmp(bt)));
-        if let Some(mut atlas) = world.get_mut::<TerrainAtlas>(terrain) {
-            atlas.want(wanted.into_iter().map(|(_, tile)| tile));
-        }
-        streaming.drawn = Some(plan.clone());
-        streaming.patched = None;
+/// How much of the ground the sight wants has yet to reach the GPU as it is now: a level it
+/// holds nothing of stands coarser than wanted, and one on its way to where the sight has gone
+/// stands whole behind it.
+fn ground_shortfall(clipmap: &GroundClipmap) -> Shortfall {
+    let shortfall = clipmap.shortfall();
+    Shortfall {
+        missing: shortfall.missing,
+        stale: shortfall.stale,
+        ahead: shortfall.ahead,
     }
-    lay_patches(world, streaming, plan);
-    let Some(atlas) = world.get::<TerrainAtlas>(terrain) else {
-        return Shortfall::default();
-    };
-    let mut shortfall = Shortfall {
-        missing: 0,
-        stale: atlas.stale(),
-        ahead: 0,
-    };
-    let mut missing = atlas.missing_tiles().peekable();
-    if missing.peek().is_none() {
-        return shortfall;
-    }
-    let taken_in: Option<HashSet<TileKey>> = streaming.sight.map(|sight| {
-        nodes_for(
-            &streaming.heights,
-            &Seen::of(sight, &streaming.heights),
-            0.0,
-        )
-        .into_iter()
-        .map(Node::tile)
-        .collect()
-    });
-    for tile in missing {
-        if taken_in.as_ref().is_none_or(|taken| taken.contains(&tile)) {
-            shortfall.missing += 1;
-        } else {
-            shortfall.ahead += 1;
-        }
-    }
-    shortfall
 }
 
 /// How many tiles of ground the scenery remembers having worked out: past it, it forgets them
@@ -1069,163 +1029,6 @@ fn ground_loaded(streaming: &mut Streaming, bounds: Rect<Meters>) -> bool {
         streaming.loading.insert(tile, task);
     }
     ready
-}
-
-/// Lays the patches `plan`'s ground is drawn as, from the atlas as it holds the tiles and from
-/// where the views' origin stands, whenever either has changed since they were last laid.
-fn lay_patches(world: &mut World, streaming: &mut Streaming, plan: &Plan) {
-    let terrain = streaming.terrain;
-    let Some(atlas) = world.get::<TerrainAtlas>(terrain) else {
-        return;
-    };
-    let origin = *world.resource::<RenderOrigin>();
-    let laid = (atlas.revision(), origin.at());
-    if streaming.patched == Some(laid) {
-        return;
-    }
-    let patches = patches_of(&plan.ground, atlas, &streaming.heights, &origin);
-    streaming.patched = Some(laid);
-    if let Some(mut draw) = world.get_mut::<GroundDraw>(terrain) {
-        draw.patches = patches.into();
-    }
-}
-
-/// The patches `nodes` are drawn as, each meeting a coarser neighbour on its points, each read
-/// from the slot of `atlas` that holds its tile or the finest tile above it: none for a node the
-/// atlas holds nothing of yet.
-fn patches_of(
-    nodes: &[Node],
-    atlas: &TerrainAtlas,
-    heights: &Heightfield,
-    origin: &RenderOrigin,
-) -> Vec<DrawnPatch> {
-    let size = heights.size();
-    let laid: HashSet<Node> = nodes.iter().copied().collect();
-    let top = nodes.iter().map(|node| node.level).max().unwrap_or(0);
-    let origin = origin.at();
-    let level_at = |node: Node, beside: Option<(u32, u32)>| {
-        let Some((column, row)) = beside else {
-            return node.level;
-        };
-        (node.level..=top)
-            .map(|level| Node {
-                level,
-                column: column >> (level - node.level),
-                row: row >> (level - node.level),
-            })
-            .find(|beside| laid.contains(beside))
-            .map_or(node.level, |beside| beside.level)
-    };
-    nodes
-        .iter()
-        .filter_map(|&node| {
-            let read = atlas.read_for(node.tile())?;
-            let beside = [
-                node.column.checked_sub(1).map(|column| (column, node.row)),
-                node.row.checked_sub(1).map(|row| (node.column, row)),
-                Some((node.column + 1, node.row)),
-                Some((node.column, node.row + 1)),
-            ]
-            .map(|beside| level_at(node, beside));
-            Some(DrawnPatch::new(
-                node.level,
-                (node.column * NODE_SAMPLES, node.row * NODE_SAMPLES),
-                beside,
-                size,
-                read,
-                origin,
-            ))
-        })
-        .collect()
-}
-
-/// How many tiles of ground a view may want at once, so every tile its plan wants has a slot as
-/// soon as it is wanted: at every level, the tiles under the nodes of that level, which lie as
-/// far round its eyes as the plan splits a node a level above, each at most half as wide as that
-/// node, and never more than the level has, for each level of a ground of `size`.
-fn detail_slots(size: crate::core::ground::GroundSize) -> u32 {
-    let node = f64::from(NODE_SAMPLES * 2) / f64::from(SAMPLES_PER_METER);
-    let reach = node * SPLIT_WITHIN + plan::OFF_MIDDLE + plan::AHEAD + node / 2.0;
-    let tile = f64::from(TILE_PIXELS) / f64::from(SAMPLES_PER_METER);
-    let across = (2.0 * reach / tile).ceil() as u32 + 1;
-    (0..=size.top())
-        .map(|level| {
-            let (columns, rows) = size.tiles_at(level);
-            across.min(columns) * across.min(rows)
-        })
-        .sum()
-}
-
-/// The nodes of the quadtree over the ground's levels that stand for `seen` looking at ground
-/// within `off` of where it looks: every node is cut in four while it may lie within
-/// `SPLIT_WITHIN` of its sides from that ground, with its eyes standing as high above the ground
-/// as they may, and is coarser than the finest level; what remains covers the ground once over,
-/// finer the nearer the view. The coarsest nodes are those of the ground's top level.
-fn nodes_for(heights: &Heightfield, seen: &Seen, off: f64) -> Vec<Node> {
-    let at = seen.at();
-    let above = seen.above(heights.highest_said().meters());
-    let size = heights.size();
-    let top = size.top();
-    let (columns, rows) = size.paint_pixels();
-    let mut nodes = Vec::new();
-    let mut open: Vec<Node> = (0..NODES_PER_TILE)
-        .flat_map(|row| (0..NODES_PER_TILE).map(move |column| (column, row)))
-        .map(|(column, row)| Node {
-            level: top,
-            column,
-            row,
-        })
-        .collect();
-    while let Some(node) = open.pop() {
-        let rect = node_rect(node);
-        if rect.first.0 >= u64::from(columns) || rect.first.1 >= u64::from(rows) {
-            continue;
-        }
-        let bounds = rect.bounds();
-        let along = (distance_to(bounds, at) - off).max(0.0);
-        let near = along.hypot(above) < bounds.size.width * SPLIT_WITHIN;
-        if node.level > 0 && near {
-            for (dc, dr) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                open.push(Node {
-                    level: node.level - 1,
-                    column: node.column * 2 + dc,
-                    row: node.row * 2 + dr,
-                });
-            }
-        } else {
-            nodes.push(node);
-        }
-    }
-    nodes
-}
-
-/// Where a node's finest samples begin and how many lie along its side.
-struct NodeRect {
-    first: (u64, u64),
-    side: u64,
-}
-
-fn node_rect(node: Node) -> NodeRect {
-    let side = u64::from(NODE_SAMPLES) << node.level;
-    NodeRect {
-        first: (u64::from(node.column) * side, u64::from(node.row) * side),
-        side,
-    }
-}
-
-impl NodeRect {
-    /// The ground the node's samples span.
-    fn bounds(&self) -> Rect<Meters> {
-        let per_metre = f64::from(SAMPLES_PER_METER);
-        let side = self.side as f64 / per_metre;
-        Rect::new(
-            Pos::new(
-                crate::core::units::GROUND_ORIGIN.x + self.first.0 as f64 / per_metre,
-                crate::core::units::GROUND_ORIGIN.y + self.first.1 as f64 / per_metre,
-            ),
-            Size::new(side, side),
-        )
-    }
 }
 
 /// How high the ground of `heights` lies in the middle of `bounds`, read no finer than `bounds`
@@ -2071,8 +1874,7 @@ impl<'a> ShapedGround<'a> {
     }
 }
 
-/// Lays every scenery's waters and its ground's patches anew once the origin has moved, so they
-/// lie round it: the ground's patches are placed from the origin, however whole the scenery stands.
+/// Lays every scenery's waters anew once the origin has moved, so they lie round it.
 fn resite(world: &mut World, mut cursor: Local<MessageCursor<OriginMoved>>) {
     let moved = world
         .get_resource::<Messages<OriginMoved>>()
@@ -2084,9 +1886,6 @@ fn resite(world: &mut World, mut cursor: Local<MessageCursor<OriginMoved>>) {
         for streaming in streams.0.values_mut() {
             let (content, waters) = (streaming.content.clone(), streaming.waters.clone());
             lay_waters(world, streaming, &content, &waters);
-            if let Some(plan) = streaming.plan.clone() {
-                lay_patches(world, streaming, &plan);
-            }
         }
     });
 }
@@ -2149,12 +1948,13 @@ fn lay_streamed_ground(world: &mut World, streaming: &mut Streaming, ground: Sha
     streaming.paint = ground.paint.clone();
     streaming.water = ground.water.clone();
     streaming.water_map = ground.water_map.clone();
-    if let Some(mut atlas) = world.get_mut::<TerrainAtlas>(streaming.terrain) {
-        atlas.lay(
+    if let Some(mut clipmap) = world.get_mut::<GroundClipmap>(streaming.terrain) {
+        clipmap.lay(
             streaming.area.laid_on(ground.heights, ground.paint),
             ground.water,
             ground.water_map,
-            detail_slots(size),
+            WINDOW_SAMPLES,
+            &changed,
         );
     }
     streaming
@@ -2170,7 +1970,7 @@ fn lay_streamed_ground(world: &mut World, streaming: &mut Streaming, ground: Sha
 const EDGE_REACH: Meters = Meters(2.0);
 
 /// Stands the terrain of `area` under `root`: its ground drawn in the terrains laid under it, the
-/// pictures white until they load, from an atlas holding the area's ground.
+/// pictures white until they load, from a clipmap of the area's ground.
 fn spawn_terrain(
     world: &mut World,
     content: &Content,
@@ -2194,21 +1994,21 @@ fn spawn_terrain(
             &mut images,
         )
     });
-    let mut atlas = TerrainAtlas::default();
-    atlas.lay(
+    let mut clipmap = GroundClipmap::default();
+    clipmap.lay(
         area.laid(),
         &area.water,
         &area.water_map,
-        detail_slots(area.ground_size()),
+        WINDOW_SAMPLES,
+        &[],
     );
     world
         .spawn((
             GroundDraw {
-                patches: Arc::new([]),
                 paint,
                 sheets: Arc::new([]),
             },
-            atlas,
+            clipmap,
             pictures,
             Transform::default(),
             Visibility::default(),

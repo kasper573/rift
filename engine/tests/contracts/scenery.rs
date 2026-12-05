@@ -17,7 +17,7 @@ use engine::core::ground;
 use engine::core::math::Pos;
 use engine::core::render::camera::Lens;
 use engine::core::render::world::cover::CoverMaterial;
-use engine::core::render::world::gpu::draw::{GroundDraw, PATCH_CELLS};
+use engine::core::render::world::gpu::clipmap::GroundClipmap;
 use engine::core::render::world::lod::GRAIN_PIXELS;
 use engine::core::render::world::{self, WorldScenePlugin};
 use engine::core::units::{Degrees, MeterSize, Meters};
@@ -465,6 +465,100 @@ fn props_seen_from_afar_thin_out_with_distance_rather_than_end_at_a_line() {
     }
 }
 
+/// The ground a view draws follows the view and the window it is held in, never the area: the same
+/// hill seen the same way in the middle of a small area and far out in one over a million times
+/// larger stands in the same pieces of the same levels, each level read as one window and one
+/// window more for each level the larger ground has; and a view that steps on reads the pieces
+/// that come in, never a window again.
+#[test]
+fn the_ground_a_view_draws_follows_the_view_however_large_its_area_and_far_out_the_view() {
+    const SMALL: u32 = 4096;
+    const LARGE: u32 = 1 << 30;
+    const FAR: u32 = SMALL * 100_000;
+    let drawn = |side: u32, far: u32| {
+        let folder = tempfile::tempdir().expect("a scratch folder");
+        let size = ground::GroundSize {
+            width: side,
+            height: side,
+        };
+        let from = far * ground::SAMPLES_PER_METER;
+        let mut laid = ground::Heightfield::new(size, testkit::HEIGHTS);
+        let middle = from + SMALL / 2 * ground::SAMPLES_PER_METER;
+        laid.set_samples((middle - 300, middle - 300), 600, 600, |column, row| {
+            Some(Meters(f64::from((column + row) % 40) * 0.1))
+        });
+        let game = Game::new()
+            .area_of_size("field", size, &Map::open(4, 4), json!([]))
+            .ground("field", &laid)
+            .hero("field", 1.0, 1.0);
+        let (mut app, area) = client(game, folder.path());
+        let content = app.world().resource::<Content>().clone();
+        let stood = scenery::spawn(app.world_mut(), &content, &area, RenderLayers::default());
+        let middle = f64::from(far + SMALL / 2);
+        let seen = |app: &mut App, east: f64| {
+            let at = Pos::new(middle + east, middle);
+            scenery::view_from(app.world_mut(), stood, overhead(at, Meters(64.0), 10.0));
+            settle(app, |app| {
+                !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
+            });
+            let world = app.world_mut();
+            let clipmap = (world.query::<&GroundClipmap>().iter(world).next())
+                .expect("the terrain's clipmap");
+            let layout = clipmap.layout().expect("its ground is laid");
+            let piece = i64::from(layout.piece());
+            let levels: Vec<_> = (clipmap.shown().levels.iter())
+                .map(|level| {
+                    let off = i64::from(from >> level.level);
+                    let local = |sample: (i64, i64)| (sample.0 - off, sample.1 - off);
+                    let pieces: Vec<_> = (level.pieces.iter())
+                        .map(|(at, _)| (at.0 - off / piece, at.1 - off / piece))
+                        .collect();
+                    (
+                        level.level,
+                        local(level.drawn.low),
+                        local(level.drawn.high),
+                        pieces,
+                    )
+                })
+                .collect();
+            (layout, levels, clipmap.samples_read())
+        };
+        let (layout, levels, stood_read) = seen(&mut app, 0.0);
+        let (_, _, stepped_read) = seen(&mut app, 16.0);
+        (layout, levels, stood_read, stepped_read - stood_read)
+    };
+    let (small_layout, small, small_read, small_step) = drawn(SMALL, 0);
+    let (large_layout, large, large_read, large_step) = drawn(LARGE, FAR);
+    // The levels whose windows lie within the smaller ground, so both grounds lie under them.
+    let within = 4;
+    assert!(
+        large_layout.levels > small_layout.levels + 12,
+        "the larger ground has many levels more: {} against {}",
+        large_layout.levels,
+        small_layout.levels
+    );
+    assert_eq!(
+        large[..within],
+        small[..within],
+        "the levels round the view draw the same pieces of the same ground"
+    );
+    let window = u64::from(small_layout.side).pow(2);
+    assert_eq!(
+        (small_read, large_read),
+        (
+            u64::from(small_layout.levels) * window,
+            u64::from(large_layout.levels) * window
+        ),
+        "a view reads one window of every level its ground has"
+    );
+    let strip = u64::from(small_layout.side * small_layout.piece());
+    assert_eq!(
+        (small_step, large_step),
+        (strip, strip),
+        "a step onto the next piece reads the pieces that come into the finest window"
+    );
+}
+
 /// The field of `game` written to `folder`, as its content pictures it.
 fn picture(game: Game, folder: &Path) -> (Content, Arc<Area>) {
     game.write_to(folder);
@@ -481,16 +575,16 @@ fn picture(game: Game, folder: &Path) -> (Content, Arc<Area>) {
 /// Every how many samples the ground is drawn `x` metres along the field.
 fn ground_stride_at(app: &mut App, x: f64) -> u32 {
     let world = app.world_mut();
-    let column = (x * ground::SAMPLES_PER_METER as f64) as u32;
+    let column = (x * ground::SAMPLES_PER_METER as f64) as i64;
     world
-        .query::<&GroundDraw>()
+        .query::<&GroundClipmap>()
         .iter(world)
-        .flat_map(|draw| draw.patches.iter())
-        .find(|patch| {
-            let (first, _) = patch.first();
-            (first..first + PATCH_CELLS * patch.stride()).contains(&column)
+        .flat_map(|clipmap| clipmap.shown().levels.clone())
+        .find(|level| {
+            let stride = 1 << level.level;
+            (level.drawn.low.0 * stride..level.drawn.high.0 * stride).contains(&column)
         })
-        .map(|patch| patch.stride())
+        .map(|level| 1 << level.level)
         .expect("ground drawn there")
 }
 

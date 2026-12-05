@@ -12,7 +12,7 @@
 // (a sheet's vertex is its own root). The cover's colours come from
 // its vertices: a blade's own, a copy's tint over its prop's, a sheet's ground colour. A copy is
 // an instance of its prop's model the scenery's arena holds, standing at its instance's origin,
-// its tint and seed riding on the instance. A sheet is drawn over the ground's patches, its points
+// its tint and seed riding on the instance. A sheet is drawn over the ground's pieces, its points
 // read from the ground as they are drawn, and blades from the blades the GPU laid out for the
 // ground; both are lit as a white, rough, blended face of their colour.
 @if(PREPASS_PIPELINE)
@@ -29,19 +29,19 @@ import engine::core::render::world::shade::lighting;
 @if(!PREPASS_PIPELINE)
 import bevy_pbr::render::pbr_types::PbrInput;
 import bevy_pbr::render::mesh_view_bindings::view;
-@if(SHEET_PATCH)
+@if(SHEET_PIECE)
 import engine::core::render::world::gpu::sheet::{drawn_sheet, sheet_point};
 @if(GRASS_BLADE)
 import engine::core::render::world::gpu::grass::blade_point;
-@if(!SHEET_PATCH && !GRASS_BLADE)
+@if(!SHEET_PIECE && !GRASS_BLADE)
 import engine::core::render::world::gpu::instance::{placement, seed_of, turned, world_of};
-@if(SHEET_PATCH || GRASS_BLADE)
+@if(SHEET_PIECE || GRASS_BLADE)
 import bevy_pbr::render::mesh_types::{MESH_FLAGS_SHADOW_RECEIVER_BIT, MESH_FLAGS_SIGN_DETERMINANT_MODEL_3X3_BIT};
-@if(SHEET_PATCH || GRASS_BLADE)
+@if(SHEET_PIECE || GRASS_BLADE)
 import bevy_pbr::render::pbr_functions::calculate_view;
-@if(SHEET_PATCH || GRASS_BLADE)
+@if(SHEET_PIECE || GRASS_BLADE)
 import bevy_pbr::render::pbr_lighting::perceptualRoughnessToRoughness;
-@if(SHEET_PATCH || GRASS_BLADE)
+@if(SHEET_PIECE || GRASS_BLADE)
 import bevy_pbr::render::pbr_types::{pbr_input_new, STANDARD_MATERIAL_FLAGS_ALPHA_MODE_BLEND, STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT};
 @if(SCREEN_SPACE_AMBIENT_OCCLUSION)
 import bevy_pbr::render::mesh_view_bindings::screen_space_ambient_occlusion_texture;
@@ -122,7 +122,7 @@ fn mark(uv_b: vec2<f32>) {
     salt = (steps - f32(part) * 256.0) / 255.0;
 }
 
-@if(SHEET_PATCH)
+@if(SHEET_PIECE)
 @vertex
 fn vertex(@builtin(instance_index) instance: u32, @location(0) grid: vec3<f32>) -> VertexOutput {
     let point = sheet_point(grid, instance);
@@ -178,7 +178,7 @@ fn vertex(@builtin(vertex_index) index: u32) -> VertexOutput {
 // `instance_index`th, at the locations bevy's prepass and main pass each lay a mesh out at. Not
 // bevy's own vertex, which under `VERTEX_UVS_B` (the marks the copies hand their pixels) would
 // read a second uv the slab doesn't hold.
-@if(!SHEET_PATCH && !GRASS_BLADE)
+@if(!SHEET_PIECE && !GRASS_BLADE)
 struct CopyVertex {
     @builtin(instance_index) instance_index: u32,
     @location(0) position: vec3<f32>,
@@ -196,7 +196,7 @@ struct CopyVertex {
     @location(5) color: vec4<f32>,
 }
 
-@if(!SHEET_PATCH && !GRASS_BLADE)
+@if(!SHEET_PIECE && !GRASS_BLADE)
 @vertex
 fn vertex(in: CopyVertex) -> VertexOutput {
     let placed = placement(in.instance_index);
@@ -241,7 +241,7 @@ fn vertex(in: CopyVertex) -> VertexOutput {
 
 // What the fragment lights: a mesh's material as bevy's standard material reads it, or a sheet or
 // a blade lit as a white, rough face of its colour.
-@if(!PREPASS_PIPELINE && (SHEET_PATCH || GRASS_BLADE))
+@if(!PREPASS_PIPELINE && (SHEET_PIECE || GRASS_BLADE))
 fn material_input(in: VertexOutput, is_front: bool) -> PbrInput {
     var input = pbr_input_new();
     input.flags = MESH_FLAGS_SHADOW_RECEIVER_BIT | MESH_FLAGS_SIGN_DETERMINANT_MODEL_3X3_BIT;
@@ -292,7 +292,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         mark(in.uv_b);
     }
     // The lighting is most of what a pixel costs, and a sheet lies over every pixel of its
-    // patches, those its terrain isn't painted on included: where the paint gives the cover
+    // pieces, those its terrain isn't painted on included: where the paint gives the cover
     // nothing, it has nothing to lay, and the pixel is dropped before the lighting is paid for.
     if painted <= 0.0 {
         discard;

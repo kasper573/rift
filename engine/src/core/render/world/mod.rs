@@ -123,7 +123,7 @@ impl Plugin for WorldScenePlugin {
             gpu::grass::GrassPlugin,
             gpu::pick::PickPlugin,
             gpu::impostor::ImpostorPlugin,
-            gpu::atlas::TerrainAtlasPlugin,
+            gpu::clipmap::GroundClipmapPlugin,
             haze::HazePlugin,
             layers::JointLayersPlugin,
         ))

@@ -71,6 +71,6 @@ fn helpers() -> String {
 fn passes() -> Vec<ShaderPass> {
     vec![ShaderPass {
         name: "sheet",
-        defs: with_defs(main_defs(), &["SHEET_PATCH"]),
+        defs: with_defs(main_defs(), &["SHEET_PIECE"]),
     }]
 }

@@ -44,7 +44,7 @@ import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
 @if(DEPTH_PREPASS)
 import bevy_pbr::ssr::raymarch::{depth_ray_march_from_cs, depth_ray_march_march, depth_ray_march_new_from_depth, depth_ray_march_to_ws_dir};
 import engine::core::render::world::gpu::sheet::{drawn_sheet, sheet_point, sky_picture, sky_picture_sampler};
-import engine::core::render::world::gpu::terrain::{patch_of, shore_at};
+import engine::core::render::world::gpu::terrain::{level_of, shore_at};
 import engine::core::render::world::shade::{caster_way, lighting};
 import engine::core::render::world::sky_picture::sky_round;
 
@@ -357,7 +357,7 @@ fn fragment(in: WaterOutput) -> FragmentOutput {
     // sheet's own points would turn it at each of them.
     var offshore = in.lies.y;
     if abs(offshore) < SHORE_READ {
-        offshore = mix(shore_at(patch_of(in.instance), in.world_position.xz), offshore, smoothstep(0.6 * SHORE_READ, SHORE_READ, abs(offshore)));
+        offshore = mix(shore_at(level_of(in.instance), in.world_position.xz), offshore, smoothstep(0.6 * SHORE_READ, SHORE_READ, abs(offshore)));
     }
     // A point belongs to the water that leads among the pixels round it, and no water lies
     // where none stands over the ground, or behind the waterline.

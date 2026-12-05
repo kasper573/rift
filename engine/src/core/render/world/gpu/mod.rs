@@ -3,9 +3,9 @@
 //! pipeline's view layouts, so it is lit, shadowed, occluded and smoothed like every mesh.
 
 pub mod arena;
-pub mod atlas;
 pub mod canopy;
 pub mod clearing;
+pub mod clipmap;
 pub mod cull;
 pub mod draw;
 pub mod grass;
@@ -14,4 +14,5 @@ pub mod pick;
 pub mod prop_draw;
 pub mod residency;
 pub mod slab;
+pub mod surface;
 pub mod upload;

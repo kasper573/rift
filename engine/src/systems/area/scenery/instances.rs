@@ -33,8 +33,8 @@ use crate::core::render::world::gpu::arena::{
     ChunkAnchor, ChunkPlace, DressedProp, InstanceArena, InstanceChange, InstanceChanges,
     InstanceRecord, ModelSize, PropModels,
 };
-use crate::core::render::world::gpu::atlas::TerrainAtlas;
 use crate::core::render::world::gpu::canopy::{Canopy, CanopySpot, StandLook};
+use crate::core::render::world::gpu::clipmap::GroundClipmap;
 use crate::core::render::world::gpu::impostor::{
     self, AtlasKey, BakeMaterialKey, ImpostorFrame, ImpostorStore, LookBakeKey, LookFromAbove,
     WearBakeKey,
@@ -962,7 +962,7 @@ fn farthest_from(bounds: Rect<Meters>, at: Pos<Meters>) -> f64 {
     .fold(0.0, f64::max)
 }
 
-/// Lays the canopy over the terrain's atlas as the area's props stand now, worked out off the
+/// Lays the canopy over the terrain's clipmap as the area's props stand now, worked out off the
 /// frame once every prop's size and look from above are known: how much of it has yet to be laid.
 pub(super) fn lay_canopy(world: &mut World, streaming: &mut Streaming) -> Shortfall {
     if !world.contains_resource::<ImpostorStore>() {
@@ -978,8 +978,8 @@ pub(super) fn lay_canopy(world: &mut World, streaming: &mut Streaming) -> Shortf
     if let Some(made) = finished {
         instances.canopy.making = None;
         if let Some((canopy, changed)) = made {
-            if let Some(mut atlas) = world.get_mut::<TerrainAtlas>(streaming.terrain) {
-                atlas.cover(canopy.clone(), changed);
+            if let Some(mut clipmap) = world.get_mut::<GroundClipmap>(streaming.terrain) {
+                clipmap.cover(canopy.clone(), changed);
             }
             instances.canopy.laid = Some((wanted, canopy));
         }
@@ -1006,20 +1006,11 @@ pub(super) fn lay_canopy(world: &mut World, streaming: &mut Streaming) -> Shortf
         });
         instances.canopy.making = Some((wanted, task));
     }
-    let (missing, stale) = world
-        .get::<TerrainAtlas>(streaming.terrain)
-        .map_or((0, 0), TerrainAtlas::uncovered);
-    match laid_for {
-        None => Shortfall {
-            missing: missing.max(1),
-            stale,
-            ahead: 0,
-        },
-        Some(laid) => Shortfall {
-            missing,
-            stale: if laid == wanted { stale } else { stale.max(1) },
-            ahead: 0,
-        },
+    // What a canopy laid has yet to reach of the ground's levels is the ground's to tell.
+    Shortfall {
+        missing: u32::from(laid_for.is_none()),
+        stale: u32::from(laid_for.is_some_and(|laid| laid != wanted)),
+        ahead: 0,
     }
 }
 

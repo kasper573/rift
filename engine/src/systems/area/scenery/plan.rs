@@ -1,5 +1,5 @@
-//! What the scenery stands for a sight, planned off the frame: the chunks of ground, the lights
-//! and the props acting of their own accord a view could take in from anywhere its eye may stand,
+//! What the scenery stands for a sight, planned off the frame: the lights and the props acting
+//! of their own accord a view could take in from anywhere its eye may stand,
 //! so a view turning, tilting or zooming within its sight plans nothing anew, and one moving
 //! across the ground plans anew only as it crosses into another cell of it. An eye that may stand any
 //! way round the ground stands near everything at its distance from it, so a view whose eye keeps
@@ -11,7 +11,7 @@ use std::sync::Arc;
 use bevy::math::DVec3;
 use bevy::platform::collections::HashSet;
 
-use super::{Node, distance_to, nodes_for};
+use super::distance_to;
 use crate::core::ground::Heightfield;
 use crate::core::math::{Pos, Rect};
 use crate::core::render::camera::{CameraFraming, Lens};
@@ -262,11 +262,6 @@ impl Seen {
         )
     }
 
-    /// How far above ground `highest` high its lowest eye may stand.
-    pub(super) fn above(&self, highest: Meters) -> f64 {
-        (self.heights.0 - highest.0).max(0.0)
-    }
-
     /// How finely the view shows what lies `from_eye` off it.
     pub(super) fn detail(&self, from_eye: f64) -> Detail {
         Detail((2.0 * from_eye.max(NEAREST_GROUND.0).log2()).floor() as i32)
@@ -348,12 +343,9 @@ pub(super) struct Planner {
     pub acting: SpatialIndex,
 }
 
-/// What the scenery stands for a sight: where it is seen from, the ground's chunks and the
-/// lights.
+/// What the scenery stands for a sight: where it is seen from, and the lights.
 pub(super) struct Plan {
     pub seen: Seen,
-    /// The chunks of ground, finest first.
-    pub ground: Vec<Node>,
     pub lights: NearPlan,
     /// Of the area's props that act of their own accord, by their place among those.
     pub acting: NearPlan,
@@ -373,10 +365,7 @@ pub(super) const KEEP_SHARE: f64 = 1.25;
 impl Planner {
     pub(super) fn plan(&self, sight: Sight, heights: &Heightfield) -> Plan {
         let seen = Seen::of(sight, heights);
-        let mut ground = nodes_for(heights, &seen, OFF_MIDDLE + AHEAD);
-        ground.sort_by_key(|node| node.level);
         Plan {
-            ground,
             lights: plan_near(&self.lights, &seen, |index| self.area.lights[index].at),
             acting: plan_near(&self.acting, &seen, |index| self.area.acting[index].at),
             seen,

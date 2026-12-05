@@ -1,7 +1,7 @@
 //! What the props standing over the ground look like from above, for the ground to show where the
-//! view thins them away. Each atlas slot holds the canopy over its own tile, worked out from the
-//! spots of the canopy that reach into it, so however large the ground, only the canopy over the
-//! tiles the views want is ever worked out.
+//! view thins them away. Each level of the ground's clipmap holds the canopy over its own window,
+//! worked out from the spots of the canopy that reach into the pieces read, so however large the
+//! ground, only the canopy over what the views hold is ever worked out.
 
 use std::collections::HashSet;
 
@@ -9,7 +9,6 @@ use bevy::color::{LinearRgba, Srgba};
 use bevy::math::Vec3;
 use rstar::{AABB, RTree, RTreeObject};
 
-use crate::core::ground::{LaidGround, TILE_PIXELS, TileKey};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::units::Meters;
 
@@ -18,19 +17,13 @@ pub const CANOPY_EXTENT_MAX: Meters = Meters(256.0);
 
 /// The canopy keeps the props over a texel in bands of their extent, so the view thins each band
 /// on its own: a band holds the props up to its extent that the band below doesn't, the last
-/// every wider one. A slot lays its four bands out two by two.
+/// every wider one. A level keeps each band in a layer of its own.
 pub const CANOPY_BANDS: [Meters; 4] = [Meters(1.0), Meters(4.0), Meters(16.0), Meters(64.0)];
 
-/// The texels along a band's side of a slot's canopy: a tile's 512 samples in squares of 8, which
-/// the view, drawing each level of the ground as far off as it shows its samples alike, sees no
-/// coarser than the props it thins away.
-pub const CANOPY_SIDE: u32 = 64;
-
-/// The texels along a slot's canopy, its bands two by two.
-pub const CANOPY_TEXELS: u32 = CANOPY_SIDE * 2;
-
-/// The bytes a slot's canopy takes: its colours and its extents.
-pub const CANOPY_BYTES: usize = (CANOPY_TEXELS * CANOPY_TEXELS) as usize * 6;
+/// The samples of a level along a canopy texel's side: squares of 8, which the view, drawing
+/// each level of the ground as far off as it shows its samples alike, sees no coarser than the
+/// props it thins away.
+pub const CANOPY_TEXEL_SAMPLES: u32 = 8;
 
 /// Something standing over the ground as it shows from above: over `region`, props `extent`
 /// wide hide `cover` of the ground, in `color`, linear.
@@ -58,9 +51,9 @@ pub struct Canopy {
     stands: Vec<Option<StandLook>>,
 }
 
-/// A slot's canopy as the GPU takes it: the colours of its bands with how much of the ground
-/// they cover, in sRGB, and their extents as a share of [`CANOPY_EXTENT_MAX`] in 16 bits, a texel
-/// each, row by row.
+/// The canopy over a stretch of a level as the GPU takes it, band after band: the colours of
+/// each band with how much of the ground they cover, in sRGB, and their extents as a share of
+/// [`CANOPY_EXTENT_MAX`] in 16 bits, a texel each, row by row.
 pub struct CanopyBytes {
     pub colors: Vec<u8>,
     pub extents: Vec<u8>,
@@ -115,15 +108,20 @@ impl Canopy {
         Some(changed)
     }
 
-    /// The canopy over `tile`, as its slot holds it, its stands where `laid` lays their
-    /// terrains at the tile's level: where more than one spot or stand covers a texel their
-    /// colours and extents are weighed by how much each covers, and the cover tops out at the
-    /// whole texel.
-    pub fn over(&self, tile: TileKey, laid: LaidGround) -> CanopyBytes {
-        let bounds = tile.whole_rect();
-        let side = CANOPY_SIDE as usize;
-        let texel = bounds.size.width / f64::from(CANOPY_SIDE);
-        let texels = side * side * CANOPY_BANDS.len();
+    /// The canopy over `bounds`, in `across` × `down` texels: where more than one spot or stand
+    /// covers a texel their colours and extents are weighed by how much each covers, and the
+    /// cover tops out at the whole texel. Its stands grow where `painted` lays their terrains:
+    /// the terrain at each pixel of the level under `bounds`, [`CANOPY_TEXEL_SAMPLES`] a texel
+    /// each way, row by row.
+    pub fn over(
+        &self,
+        bounds: Rect<Meters>,
+        (across, down): (usize, usize),
+        painted: &[u8],
+    ) -> CanopyBytes {
+        let texel = bounds.size.width / across as f64;
+        let band_texels = across * down;
+        let texels = band_texels * CANOPY_BANDS.len();
         let mut covers = vec![0.0f32; texels];
         let mut colors = vec![Vec3::ZERO; texels];
         let mut extents = vec![0.0f32; texels];
@@ -135,14 +133,14 @@ impl Canopy {
             let Some(within) = spot.region.intersection(&bounds) else {
                 continue;
             };
-            let band = band_of(spot.extent) * side * side;
-            let cells = |low: f64, high: f64, origin: f64| {
+            let band = band_of(spot.extent) * band_texels;
+            let cells = |low: f64, high: f64, origin: f64, count: usize| {
                 let first = ((low - origin) / texel).floor().max(0.0) as usize;
-                let past = (((high - origin) / texel).ceil().max(0.0) as usize).min(side);
+                let past = (((high - origin) / texel).ceil().max(0.0) as usize).min(count);
                 first..past
             };
-            for row in cells(within.min_y(), within.max_y(), bounds.min_y()) {
-                for column in cells(within.min_x(), within.max_x(), bounds.min_x()) {
+            for row in cells(within.min_y(), within.max_y(), bounds.min_y(), down) {
+                for column in cells(within.min_x(), within.max_x(), bounds.min_x(), across) {
                     let cell = Rect::new(
                         Pos::new(
                             bounds.min_x() + column as f64 * texel,
@@ -154,7 +152,7 @@ impl Canopy {
                         continue;
                     };
                     let share = spot.cover * (overlap.area() / (texel * texel)) as f32;
-                    let at = band + row * side + column;
+                    let at = band + row * across + column;
                     covers[at] += share;
                     colors[at] += spot.color * share;
                     extents[at] += spot.extent.0 as f32 * share;
@@ -162,20 +160,16 @@ impl Canopy {
             }
         }
         if self.grows() {
-            let first = (
-                i64::from(tile.column) * i64::from(TILE_PIXELS),
-                i64::from(tile.row) * i64::from(TILE_PIXELS),
-            );
-            let pixels = laid.block_at(tile.level, first, TILE_PIXELS, TILE_PIXELS);
-            let per_texel = (TILE_PIXELS / CANOPY_SIDE) as usize;
+            let per_texel = CANOPY_TEXEL_SAMPLES as usize;
+            let pixels_across = across * per_texel;
             let pixel_share = 1.0 / (per_texel * per_texel) as f32;
-            for (at, &pixel) in pixels.iter().enumerate() {
+            for (at, &pixel) in painted.iter().enumerate() {
                 let Some(Some(look)) = self.stands.get(usize::from(pixel)) else {
                     continue;
                 };
-                let (column, row) = (at % TILE_PIXELS as usize, at / TILE_PIXELS as usize);
-                let texel = band_of(look.extent) * side * side
-                    + row / per_texel * side
+                let (column, row) = (at % pixels_across, at / pixels_across);
+                let texel = band_of(look.extent) * band_texels
+                    + row / per_texel * across
                     + column / per_texel;
                 let share = look.cover * pixel_share;
                 covers[texel] += share;
@@ -183,44 +177,29 @@ impl Canopy {
                 extents[texel] += look.extent.0 as f32 * share;
             }
         }
-        let mut laid = CanopyBytes::bare();
-        for band in 0..CANOPY_BANDS.len() {
-            let (across, down) = (band % 2 * side, band / 2 * side);
-            for row in 0..side {
-                for column in 0..side {
-                    let from = band * side * side + row * side + column;
-                    let covered = covers[from];
-                    if covered <= 0.0 {
-                        continue;
-                    }
-                    let to = (down + row) * CANOPY_TEXELS as usize + across + column;
-                    let color = colors[from] / covered;
-                    let srgb = Srgba::from(LinearRgba::new(color.x, color.y, color.z, 1.0));
-                    let byte = |share: f32| (share.clamp(0.0, 1.0) * 255.0).round() as u8;
-                    laid.colors[to * 4..to * 4 + 4].copy_from_slice(&[
-                        byte(srgb.red),
-                        byte(srgb.green),
-                        byte(srgb.blue),
-                        byte(covered),
-                    ]);
-                    let extent = extents[from] / covered / CANOPY_EXTENT_MAX.0 as f32;
-                    let extent = (extent.clamp(0.0, 1.0) * f32::from(u16::MAX)).round() as u16;
-                    laid.extents[to * 2..to * 2 + 2].copy_from_slice(&extent.to_le_bytes());
-                }
-            }
-        }
-        laid
-    }
-}
-
-impl CanopyBytes {
-    /// A canopy over ground nothing stands on.
-    pub fn bare() -> CanopyBytes {
-        let texels = (CANOPY_TEXELS * CANOPY_TEXELS) as usize;
-        CanopyBytes {
+        let mut laid = CanopyBytes {
             colors: vec![0; texels * 4],
             extents: vec![0; texels * 2],
+        };
+        for (at, &covered) in covers
+            .iter()
+            .enumerate()
+            .filter(|(_, covered)| **covered > 0.0)
+        {
+            let color = colors[at] / covered;
+            let srgb = Srgba::from(LinearRgba::new(color.x, color.y, color.z, 1.0));
+            let byte = |share: f32| (share.clamp(0.0, 1.0) * 255.0).round() as u8;
+            laid.colors[at * 4..at * 4 + 4].copy_from_slice(&[
+                byte(srgb.red),
+                byte(srgb.green),
+                byte(srgb.blue),
+                byte(covered),
+            ]);
+            let extent = extents[at] / covered / CANOPY_EXTENT_MAX.0 as f32;
+            let extent = (extent.clamp(0.0, 1.0) * f32::from(u16::MAX)).round() as u16;
+            laid.extents[at * 2..at * 2 + 2].copy_from_slice(&extent.to_le_bytes());
         }
+        laid
     }
 }
 
