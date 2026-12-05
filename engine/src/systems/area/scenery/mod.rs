@@ -12,6 +12,7 @@ mod covers;
 pub mod expand;
 mod grass;
 mod instances;
+mod kinds;
 mod plan;
 mod props;
 pub mod tree;
@@ -19,7 +20,7 @@ pub mod tree;
 pub use props::SkyEffects;
 mod waters;
 
-pub use instances::impostor_of;
+pub use kinds::{PropKindAsked, PropKinds};
 pub use plan::{Eyes, Sight};
 pub use props::{ShowsProp, compiled_looks, extent_of};
 
@@ -132,6 +133,7 @@ impl Plugin for SceneryPlugin {
         app.add_plugins(ShownWeatherPlugin)
             .init_resource::<TakenDown>()
             .init_resource::<Streams>()
+            .init_resource::<PropKinds>()
             .add_systems(
                 Update,
                 (
@@ -139,6 +141,7 @@ impl Plugin for SceneryPlugin {
                     take_down,
                     resite,
                     stream,
+                    kinds::work_out_kinds,
                     light_by_sky.run_if(resource_exists::<SkyNow>),
                     props::play_by_sky.run_if(resource_exists::<SkyNow>),
                 )
@@ -478,9 +481,10 @@ pub fn restand(world: &mut World, scenery: Scenery, content: &Content, area: &Ar
                     .map(|taken| taken.inflate(EDGE_REACH.0, EDGE_REACH.0)),
             )
             .collect();
+        let content = streaming.content.clone();
         streaming
             .instances
-            .sources_changed(area, &touched, |source| {
+            .sources_changed(&content, area, &touched, |source| {
                 let source = source as usize;
                 if source < first {
                     Some(source as u32)

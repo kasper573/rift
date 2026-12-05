@@ -181,8 +181,7 @@ pub(super) struct Seen {
     pub sight: Sight,
     /// How far around the cell's middle the scenery stands, out to the far side of the cell.
     pub reach: Meters,
-    /// How far around the cell's middle the far field stands, as far past the horizon as the
-    /// scenery stands past the reach, where the sight has a horizon.
+    /// How far off the sight the far field stands, where the sight has a horizon.
     pub horizon: Option<Meters>,
     /// How far an eye may stand along the ground off the ground looked at.
     across: (f64, f64),
@@ -210,9 +209,7 @@ impl Seen {
         Seen {
             sight,
             reach: Meters(sight.reach.0 + OFF_MIDDLE + AHEAD),
-            horizon: sight
-                .horizon
-                .map(|horizon| Meters(horizon.0 + OFF_MIDDLE + AHEAD)),
+            horizon: sight.horizon,
             across: (eyes.nearest.0, eyes.farthest.0),
             arc: eyes.bearings.arc(),
             heights: (
@@ -224,6 +221,12 @@ impl Seen {
 
     pub(super) fn at(&self) -> Pos<Meters> {
         self.sight.at
+    }
+
+    /// How far around the cell's middle a plan stands what the sight takes in within
+    /// `distance`: out to the far side of the cell, and a cell ahead.
+    pub(super) fn ahead_of(&self, distance: Meters) -> Meters {
+        Meters(distance.0 + OFF_MIDDLE + AHEAD)
     }
 
     pub(super) fn lens(&self) -> Lens {

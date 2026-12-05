@@ -21,13 +21,16 @@ use bevy::tasks::{AsyncComputeTaskPool, Task};
 
 use super::covers::CopyPiece;
 use super::expand::{self, PaintChunk, SceneryChunk, SourcesByChunk};
+use super::kinds::{PropKindAsked, PropKinds};
 use super::plan::{Detail, KEEP_SHARE, Plan, Seen, Sight};
 use super::props;
 use super::tree::{self, AHEAD_SHARE, SceneryNode, Thinning};
 use super::{Shortfall, Shortfalls, Streaming, distance_to, ground_loaded};
 use crate::core::assets;
 use crate::core::content::load::FileHashes;
+use crate::core::content::media::GltfInfos;
 use crate::core::content::{Content, ImageRef};
+use crate::core::derived::DerivedKey;
 use crate::core::ground::{Heightfield, LaidGround, PaintMap};
 use crate::core::jobs::Handoff;
 use crate::core::math::{Offset, Pos, Rect, Size};
@@ -50,7 +53,9 @@ use crate::core::render::world::lod::{self, GRAIN_PIXELS};
 use crate::core::render::world::material::{self, MaterialLook, WorldMaterial};
 use crate::core::units::{GROUND_ORIGIN, MeterSize, Meters};
 use crate::core::vfx::shader::CompiledVfxShaders;
+use crate::core::vfx::uniform::{ParamsUniform, ShaderValue};
 use crate::systems::area::prop::{PropDef, PropId, Scatter};
+use crate::systems::area::prop_material::PropMaterialDef;
 use crate::systems::area::snap;
 use crate::systems::area::{Area, AreaModule, PropPlacement};
 
@@ -61,19 +66,15 @@ use crate::systems::area::{Area, AreaModule, PropPlacement};
 pub(super) struct Instances {
     arena: InstanceArena,
     copies: Arc<[CopyPiece]>,
-    /// Every prop the area stands, placed or scattered: the far field keeps those of them whose
-    /// models are wide enough to show, and the canopy shows the rest from above, so every one's
-    /// model is wanted until its size and its look from above are known.
-    area_props: Arc<[PropId]>,
     /// Which of the area's prop sources reach each chunk, for the lots worked out off the frame.
     filed: Arc<SourcesByChunk>,
-    /// How big each area prop's model is, as far as the models have been prepared.
-    sizes: HashMap<PropId, ModelSize>,
-    /// What each area prop looks like from above, as far as the impostors have been baked or read.
+    /// How big the model of every prop the area stands is, placed or scattered, as the content
+    /// measured it: the nodes above the leaves keep those wide enough to show.
+    sizes: Extents,
+    /// What the area's props look like from above, as far as that is known, for the canopy, and
+    /// those still asked about, each by the key its kind is kept under.
     looks: HashMap<PropId, LookFromAbove>,
-    /// The atlas each area prop is drawn from afar by, as far as their dress is known, wanted for
-    /// its look from above.
-    impostor_keys: HashMap<PropId, AtlasKey>,
+    looks_asked: Vec<(PropId, DerivedKey)>,
     canopy: CanopyLaying,
     /// How many props the content holds: the arena draws the copies of a cover's pieces after
     /// them.
@@ -91,20 +92,19 @@ pub(super) struct Instances {
     picking: Option<(PickedFor, Task<Picked>)>,
 }
 
-/// What a plan's lots are picked for: the plan, whether every area prop's size was known (the
-/// tree reaches as far as the largest shows, so the lots are picked again once they all are),
-/// and the view's budget.
+/// What a plan's lots are picked for: the plan, the sizes of the area's props (the tree reaches
+/// as far as the largest shows), and the view's budget.
 #[derive(Clone)]
 struct PickedFor {
     plan: Arc<Plan>,
-    sized: bool,
+    sizes: Extents,
     budget: TreeBudget,
 }
 
 impl PickedFor {
     fn same(&self, other: &PickedFor) -> bool {
         Arc::ptr_eq(&self.plan, &other.plan)
-            && self.sized == other.sized
+            && Arc::ptr_eq(&self.sizes, &other.sizes)
             && self.budget == other.budget
     }
 }
@@ -151,11 +151,10 @@ impl Instances {
         Instances {
             arena: InstanceArena::default(),
             copies,
-            area_props: area.prop_kinds.clone(),
             filed: area.sources_by_chunk.clone(),
-            sizes: HashMap::default(),
+            sizes: sizes_of(content, &area.prop_kinds),
             looks: HashMap::default(),
-            impostor_keys: HashMap::default(),
+            looks_asked: looks_to_ask(content, &area.prop_kinds),
             canopy: CanopyLaying::default(),
             props: content.table::<PropDef>().len() as u32,
             expanding: HashMap::default(),
@@ -229,12 +228,18 @@ impl Instances {
     /// `moved` tells, by its place before.
     pub(super) fn sources_changed(
         &mut self,
+        content: &Content,
         area: &Area,
         touched: &[Rect<Meters>],
         moved: impl Fn(u32) -> Option<u32>,
     ) {
         let ground = area.size.bounds();
-        self.area_props = area.prop_kinds.clone();
+        self.sizes = sizes_of(content, &area.prop_kinds);
+        self.looks.retain(|prop, _| self.sizes.contains_key(prop));
+        self.looks_asked = looks_to_ask(content, &area.prop_kinds)
+            .into_iter()
+            .filter(|(prop, _)| !self.looks.contains_key(prop))
+            .collect();
         self.filed = area.sources_by_chunk.clone();
         let props = |lot: &Lot| matches!(lot, Lot::Node(_));
         self.expanding.retain(|_, (lot, _)| !props(lot));
@@ -412,16 +417,13 @@ pub(super) fn stand(
     plan: &Arc<Plan>,
     root: Entity,
 ) -> Shortfalls {
-    let extents = sizes(world, streaming);
+    let extents = streaming.instances.sizes.clone();
     let picked_for = PickedFor {
         plan: plan.clone(),
-        sized: extents.is_some(),
+        sizes: extents.clone(),
         budget: TreeBudget::of(world),
     };
-    let mut picking = pick(world, streaming, &picked_for);
-    // What stands above the leaves is told by the props' sizes: until every one is known, the
-    // far field is yet to come, whatever the plan picked without them.
-    picking.far.missing += u32::from(!picked_for.sized);
+    let picking = pick(world, streaming, &picked_for);
     let Some(wanted) = streaming.instances.wanted.as_mut() else {
         return picking;
     };
@@ -519,15 +521,18 @@ fn stand_lots(
     streaming: &mut Streaming,
     plan: &Plan,
     root: Entity,
-    (wanted, extents, (budget, split_over)): (&[Lot], Option<Extents>, (TreeBudget, f64)),
+    (wanted, extents, (budget, split_over)): (&[Lot], Extents, (TreeBudget, f64)),
 ) -> Shortfalls {
     let ground = streaming.area.size.bounds();
     let wanted_at: HashMap<[u64; 2], Lot> = wanted.iter().map(|&lot| (lot.keys(), lot)).collect();
-    // What is missing is told by the sight itself: its reach, without what a plan adds ahead.
+    // What is missing is told by the sight itself: its reach and its horizon, without what a
+    // plan adds ahead of them.
+    let largest = largest_extent(&streaming.instances);
     let now = streaming.sight.map(|sight| {
         let mut now = Seen::of(sight, &streaming.heights);
         now.reach = sight.reach;
-        now
+        let horizon = tree_reach(sight.horizon, largest, sight.lens).unwrap_or(sight.reach);
+        (now, horizon.0)
     });
     let taken_in = streaming
         .sight
@@ -607,9 +612,10 @@ fn stand_lots(
                 .filter(|standing| standing.lot.same_place(lot))
         };
         let asked_for = match lot {
-            Lot::Node(node) => now
-                .as_ref()
-                .is_none_or(|now| tree::due(node, ground, (now, &streaming.heights), split_over)),
+            Lot::Node(node) => now.as_ref().is_none_or(|(now, horizon)| {
+                let heights = &streaming.heights;
+                tree::due(node, ground, (now, heights), (*horizon, split_over))
+            }),
             Lot::Copies(..) => {
                 taken_in.is_none_or(|reaches| reaches.copies_over(lot.bounds(ground)))
             }
@@ -639,13 +645,7 @@ fn stand_lots(
         if waiting || instances.expanding.len() >= EXPANDING_AT_ONCE {
             continue;
         }
-        let far = matches!(lot, Lot::Node(node) if node.level > 0);
         let finest = !matches!(lot, Lot::Node(node) if node.ground_spacing().is_some());
-        let extents = match (&extents, far) {
-            (Some(extents), true) => Some(extents.clone()),
-            (None, true) => continue,
-            (_, false) => None,
-        };
         if finest && !ground_loaded(streaming, lot.bounds(ground)) {
             continue;
         }
@@ -681,7 +681,7 @@ fn stand_lots(
             (&plan.seen, &*shared),
             ground,
             lot,
-            (extents, budget),
+            (extents.clone(), budget),
         );
         streaming
             .instances
@@ -880,10 +880,7 @@ pub(super) fn clear(world: &mut World, streaming: &mut Streaming, plan: &Plan, r
         .iter()
         .map(|drawn| prop_of(&instances.copies, *drawn))
         .collect();
-    let Instances {
-        models, area_props, ..
-    } = &mut *instances;
-    models.retain(|prop, _| props.contains(prop) || area_props.binary_search(prop).is_ok());
+    instances.models.retain(|prop, _| props.contains(prop));
     let undressed: Vec<Drawn> = instances
         .dressed
         .extract_if(|dressed| !drawn.contains(dressed))
@@ -927,10 +924,8 @@ fn wanted_lots(
 ) -> Picked {
     let at = seen.at();
     let lens = seen.lens();
-    let horizon = seen
-        .horizon
-        .or_else(|| largest.map(|extent| lens.shown_within(extent)))
-        .unwrap_or(seen.reach);
+    let horizon = tree_reach(seen.horizon, largest, lens)
+        .map_or(seen.reach, |horizon| seen.ahead_of(horizon));
     let ahead = 1.0 + AHEAD_SHARE;
     let cut = tree::wanted_nodes(ground, seen, heights, horizon.0, (nodes, ahead));
     let split_over = (cut.split_over / ahead).max(1.0);
@@ -982,7 +977,7 @@ fn wanted_lots(
 
 /// Whether any eye of `seen` stands near enough to `bounds` on `heights` for a prop as large as
 /// `largest` to show a pixel there, its reach stretched `share` times: what lies farther stands
-/// for nothing. Until the props' sizes are known, everything may show.
+/// for nothing. Where the area stands no prop, everything may show.
 fn shown(
     largest: Option<Meters>,
     heights: &Heightfield,
@@ -996,7 +991,14 @@ fn shown(
     })
 }
 
-/// The extent of the largest of the area's props whose size is known.
+/// How far off a sight the tree of its props reaches: to its `horizon` where it has one, else
+/// as far as its `lens` still draws the largest prop of the area, `largest` across. None where
+/// the area stands no prop.
+fn tree_reach(horizon: Option<Meters>, largest: Option<Meters>, lens: Lens) -> Option<Meters> {
+    horizon.or_else(|| largest.map(|extent| lens.shown_within(extent)))
+}
+
+/// The extent of the largest of the area's props, none where it stands none.
 fn largest_extent(instances: &Instances) -> Option<Meters> {
     instances
         .sizes
@@ -1032,11 +1034,12 @@ impl Reaches {
 }
 
 /// Lays the canopy over the terrain's clipmap as the area's props stand now, worked out off the
-/// frame once every prop's size and look from above are known: how much of it has yet to be laid.
+/// frame once every prop's look from above is known: how much of it has yet to be laid.
 pub(super) fn lay_canopy(world: &mut World, streaming: &mut Streaming) -> Shortfall {
     if !world.contains_resource::<ImpostorStore>() {
         return Shortfall::default();
     }
+    let known = take_looks(world, streaming);
     let instances = &mut streaming.instances;
     let wanted = instances.canopy.sources_revision;
     let finished = match &mut instances.canopy.making {
@@ -1058,8 +1061,6 @@ pub(super) fn lay_canopy(world: &mut World, streaming: &mut Streaming) -> Shortf
         .laid
         .as_ref()
         .map(|(revision, _)| *revision);
-    let known = instances.sizes.len() == instances.area_props.len()
-        && instances.looks.len() == instances.area_props.len();
     if laid_for != Some(wanted) && instances.canopy.making.is_none() && known {
         let area = streaming.area.clone();
         let sizes = instances.sizes.clone();
@@ -1208,62 +1209,57 @@ fn props_hiding(props: &[PropId], hides: &impl Fn(PropId) -> Option<Hiding>) -> 
     })
 }
 
-/// How big each model of the area's props is, once every one has been prepared; until then the
-/// ones whose size isn't known yet are wanted, and kept, so each is prepared once. Each model is
-/// kept as well until its look from above is known, its impostor wanted for it once the model is
-/// on the GPU and dressed.
-fn sizes(world: &mut World, streaming: &mut Streaming) -> Option<Extents> {
-    let looks_wanted = world.contains_resource::<ImpostorStore>();
-    let area_props = streaming.instances.area_props.clone();
-    for prop in area_props.iter().copied() {
-        let instances = &streaming.instances;
-        let known = instances.sizes.contains_key(&prop)
-            && (!looks_wanted || instances.looks.contains_key(&prop));
-        if known {
-            continue;
-        }
-        let model = streaming
-            .instances
-            .models
-            .entry(prop)
-            .or_insert_with(|| {
-                let path = prop.get(&streaming.content).model.path();
-                let model = assets::model(world.resource::<AssetServer>(), path);
-                if let Some(mut models) = world.get_resource_mut::<PropModels>() {
-                    models.want(&model);
-                }
-                model
+/// How big the model of each of `props` of `content` is, as the content measured it, with how far
+/// its shaders draw past it.
+fn sizes_of(content: &Content, props: &[PropId]) -> Extents {
+    let infos = content.built::<GltfInfos>();
+    Arc::new(
+        props
+            .iter()
+            .map(|&prop| {
+                let def = prop.get(content);
+                let size = infos.0.get(def.model.as_str()).map_or(
+                    ModelSize {
+                        extent: Meters(0.0),
+                        radius: Meters(0.0),
+                    },
+                    |info| ModelSize::filling(info.bounds.min, info.bounds.max),
+                );
+                (prop, size.grown(props::overhang(content, def)))
             })
-            .clone();
-        if let Some(size) = world
-            .get_resource::<PropModels>()
-            .and_then(|models| models.size(model.id()))
-        {
-            let def = prop.get(&streaming.content);
-            let size = size.grown(props::overhang(&streaming.content, def));
-            streaming.instances.sizes.insert(prop, size);
-        }
-        if !looks_wanted {
-            continue;
-        }
-        let key = match streaming.instances.impostor_keys.get(&prop) {
-            Some(key) => Some(*key),
-            None => {
-                let key = impostor_of(world, &streaming.content, prop, &model);
-                if let Some(key) = key {
-                    streaming.instances.impostor_keys.insert(prop, key);
-                }
-                key
-            }
-        };
-        if let Some(key) = key
-            && let Some(look) = world.resource::<ImpostorStore>().look_from_above(key)
-        {
-            streaming.instances.looks.insert(prop, look);
-        }
+            .collect(),
+    )
+}
+
+/// Each of `props` of `content` with the key how its kind is seen from above is kept under.
+fn looks_to_ask(content: &Content, props: &[PropId]) -> Vec<(PropId, DerivedKey)> {
+    props
+        .iter()
+        .map(|&prop| (prop, PropKinds::key(content, prop)))
+        .collect()
+}
+
+/// Takes in what the area's props look like from above as far as it has come, of those still
+/// asked about: whether every one is known now, a kind nothing sees from above with no look.
+fn take_looks(world: &mut World, streaming: &mut Streaming) -> bool {
+    let instances = &mut streaming.instances;
+    if instances.looks_asked.is_empty() {
+        return true;
     }
-    let instances = &streaming.instances;
-    (instances.sizes.len() == instances.area_props.len()).then(|| Arc::new(instances.sizes.clone()))
+    let mut kinds = world.resource_mut::<PropKinds>();
+    let content = &streaming.content;
+    let looks = &mut instances.looks;
+    instances
+        .looks_asked
+        .retain(|(prop, key)| match kinds.ask(key, content, *prop) {
+            PropKindAsked::Coming => true,
+            PropKindAsked::Seen(seen) => {
+                looks.insert(*prop, seen.look);
+                false
+            }
+            PropKindAsked::Unseen => false,
+        });
+    instances.looks_asked.is_empty()
 }
 
 /// How near the eye every piece's copies stand as they are strewn: each told apart from the next,
@@ -1294,7 +1290,7 @@ fn expansion(
     (seen, shared): (&Seen, &SharedGround),
     ground: Rect<Meters>,
     lot: Lot,
-    (extents, budget): (Option<Extents>, TreeBudget),
+    (extents, budget): (Extents, TreeBudget),
 ) -> impl Future<Output = Expanded> + Send + 'static {
     let anchor = lot.bounds(ground).origin;
     let area = streaming.area.clone();
@@ -1312,7 +1308,7 @@ fn expansion(
                     &filed,
                     (&heights, &paint),
                     (ground, node),
-                    &extents.unwrap_or_default(),
+                    &extents,
                     Thinning::of(node.level, lens, budget.props),
                 ),
             },
@@ -1647,7 +1643,7 @@ fn dress(world: &mut World, streaming: &mut Streaming, root: Entity) {
 
 /// The atlas `prop` of `content` is drawn from far off, its impostor wanted, once its `model`
 /// is on the GPU and can be dressed.
-pub fn impostor_of(
+pub(super) fn impostor_of(
     world: &mut World,
     content: &Content,
     prop: PropId,
@@ -1753,32 +1749,7 @@ fn want_impostor(
                 })
                 .and_then(|handle| world.resource::<Assets<StandardMaterial>>().get(&handle));
             let look = look.and_then(|look| {
-                let material = def.materials.get(&look.material)?.get(content);
-                let hashes = content.built::<FileHashes>();
-                let held = |picture: &Option<ImageRef>| {
-                    let hash = hashes.0.get(picture.as_ref()?.as_str())?;
-                    Some(hash.hash.clone())
-                };
-                let shader = match material.shader {
-                    Some(shader) => {
-                        let source = content.built::<CompiledVfxShaders>().0.get(&shader)?;
-                        Some(blake3::hash(source.as_bytes()).to_hex().to_string())
-                    }
-                    None => None,
-                };
-                Some(LookBakeKey {
-                    color: held(&material.color),
-                    normal: held(&material.normal),
-                    shader,
-                    params: look.params.bits(),
-                    translucency: look.translucency,
-                    wear: material.wear.as_ref().map(|wear| WearBakeKey {
-                        mask: held(&Some(wear.mask.clone())),
-                        mottle: held(&Some(wear.mottle.clone())),
-                        from: wear.colors.from.0,
-                        to: wear.colors.to.0,
-                    }),
-                })
+                look_bake_key(content, def.materials.get(&look.material)?.get(content))
             });
             match standard {
                 Some(standard) => BakeMaterialKey {
@@ -1825,6 +1796,43 @@ fn want_impostor(
             .want(model.id(), key, materials, frame);
     }
     Some(key)
+}
+
+/// What of the look `material` gives a part its bake shows, as the content tells it: the
+/// pictures and the shader it is drawn with, each by what it holds, its shader's parameters, how
+/// translucent it is and how it wears. None for a shader the content didn't compile.
+pub(super) fn look_bake_key(content: &Content, material: &PropMaterialDef) -> Option<LookBakeKey> {
+    let hashes = content.built::<FileHashes>();
+    let held = |picture: &Option<ImageRef>| {
+        let hash = hashes.0.get(picture.as_ref()?.as_str())?;
+        Some(hash.hash.clone())
+    };
+    let (shader, params) = match material.shader {
+        Some(shader) => {
+            let source = content.built::<CompiledVfxShaders>().0.get(&shader)?;
+            let params = ParamsUniform::pack(shader.get(content), |param| {
+                material.params.get(param).copied().map(ShaderValue::from)
+            });
+            (
+                Some(blake3::hash(source.as_bytes()).to_hex().to_string()),
+                params,
+            )
+        }
+        None => (None, ParamsUniform::default()),
+    };
+    Some(LookBakeKey {
+        color: held(&material.color),
+        normal: held(&material.normal),
+        shader,
+        params: params.bits(),
+        translucency: material.translucency,
+        wear: material.wear.as_ref().map(|wear| WearBakeKey {
+            mask: held(&Some(wear.mask.clone())),
+            mottle: held(&Some(wear.mottle.clone())),
+            from: wear.colors.from.0,
+            to: wear.colors.to.0,
+        }),
+    })
 }
 
 /// How the arena draws the copies `piece` strews, its prop's model drawn in `parts`: casting no

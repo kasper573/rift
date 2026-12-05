@@ -22,12 +22,14 @@ use engine::core::render::world::clouds::CloudDrift;
 use engine::core::render::world::gpu::impostor::{
     ATLAS_PIXELS, CELL_PIXELS, CellView, ImpostorStore, ImpostorTexels, cell_of,
 };
+use engine::core::render::world::gpu::kind::KindSeenFromAbove;
 use engine::core::render::world::sky::Daylight;
 use engine::core::render::world::{self, WorldScenePlugin};
 use engine::core::units::{Degrees, Meters};
 use engine::core::vfx::render::VfxMaterialsPlugin;
+use engine::systems::area::prop::PropDef;
 use engine::systems::area::rain::{RainField, Shelter};
-use engine::systems::area::scenery::{self, Eyes, SceneryPlugin, Sight};
+use engine::systems::area::scenery::{self, Eyes, PropKindAsked, PropKinds, SceneryPlugin, Sight};
 use engine::systems::area::{self, AreaDef};
 use engine::systems::launch::LOCAL_DERIVED_MOST;
 use serde_json::json;
@@ -82,6 +84,8 @@ const LOWER: UVec2 = UVec2::new(CELL_PIXELS / 2, 5 * CELL_PIXELS / 8);
 /// game's, as bright as the camera sees its mesh from the same side up close. The atlases are
 /// kept under the profile, and the next start of the same game on the same profile reads them
 /// from there instead of baking them again: kept atlases made read-only are still as they were.
+/// How each model is seen from above is kept there with them, and the next start knows it as it
+/// is kept.
 #[test]
 fn a_prop_models_impostor_is_baked_once_and_read_from_the_profile_after() {
     let alone = crate::gpu::alone();
@@ -193,6 +197,23 @@ fn a_prop_models_impostor_is_baked_once_and_read_from_the_profile_after() {
         0,
         "every impostor stands"
     );
+    let content = again.world().resource::<Content>().clone();
+    for name in ["block", "plain"] {
+        let prop = content
+            .by_path::<PropDef>(&path("prop", name))
+            .expect("the prop loads");
+        let key = PropKinds::key(&content, prop);
+        let kept = KindSeenFromAbove::kept(&key);
+        let asked = again
+            .world_mut()
+            .resource_mut::<PropKinds>()
+            .ask(&key, &content, prop);
+        assert!(
+            matches!((&kept, &asked), (Some(kept), PropKindAsked::Seen(seen)) if **seen == *kept),
+            "how the {name} is seen from above is kept under the profile, and the next start \
+             knows it as it is kept"
+        );
+    }
 }
 
 /// A field with the two blocks on it, standing before a camera `eye` off the field's middle

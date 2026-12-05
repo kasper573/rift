@@ -405,7 +405,7 @@ fn survey(world: &mut World, content: &Content, order: &[(Place, Wanted)]) {
     for area in areas {
         let survey = surveys
             .entry(area)
-            .or_insert_with(|| AreaSurvey::Planning(Planning::begin(world, content, area)));
+            .or_insert_with(|| AreaSurvey::Planning(Planning::begin(content, area)));
         match survey {
             AreaSurvey::Planning(planning) => {
                 if let Some(plans) = planning.advance(world, content) {

@@ -1,26 +1,21 @@
 //! The maps' pictures as the game client draws them (see [`super::survey`]): each square drawn the
 //! first time it is looked at and kept in the derived store under its key, so it is drawn again
 //! only once what it shows changed. Drawing a square needs the plan from above of every prop it
-//! shows, which each prop's impostor gives once its model is on the GPU.
+//! shows, which the kinds of prop are known by ([`PropKinds`]).
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use bevy::gltf::Gltf;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use super::pictures::{MAP_PICTURE_PIXELS, Pixels};
 use super::survey::{PropPlans, Survey};
-use crate::core::assets;
 use crate::core::content::Content;
 use crate::core::derived::{self, DerivedKey};
-use crate::core::render::world::gpu::arena::PropModels;
-use crate::core::render::world::gpu::impostor::{
-    AtlasKey, ImpostorStore, PlanAsked, PlanFromAbove,
-};
+use crate::core::render::world::gpu::impostor::PlanFromAbove;
 use crate::systems::area::prop::Footprint;
-use crate::systems::area::scenery;
+use crate::systems::area::scenery::{PropKindAsked, PropKinds};
 use crate::systems::area::{self, AreaId, PropId};
 
 /// What a picture of a square was drawn from: the files of everything it shows, its square, the
@@ -29,66 +24,41 @@ use crate::systems::area::{self, AreaId, PropId};
 #[serde(transparent)]
 pub struct MapTileKey(pub String);
 
-/// The plans from above of the props an area's map shows, on their way: each prop's model loading,
-/// its impostor read or baked, or come.
+/// The plans from above of the props an area's map shows, on their way: each asked about under
+/// the key its kind is kept by until it has come, so the maps load no model themselves.
 pub(super) struct Planning {
     wanted: HashMap<PropId, Plan>,
 }
 
-/// Where a prop's plan from above is: its model loading, its impostor read or baked, or come.
-/// None comes for a prop whose model doesn't load.
+/// Where a prop's plan from above is: asked about, come, or never to come, for a prop nothing
+/// sees from above.
 enum Plan {
-    Loading(Handle<Gltf>),
-    /// The model is held until its impostor has come, so it stays on the GPU to be baked from.
-    Dressed {
-        _model: Handle<Gltf>,
-        key: AtlasKey,
-    },
+    Asked(DerivedKey),
     Come(Arc<PlanFromAbove>),
     Missing,
 }
 
 impl Planning {
     /// Sets the plans of the props `area` shows on their way.
-    pub fn begin(world: &mut World, content: &Content, area: AreaId) -> Planning {
-        let mut wanted = HashMap::new();
-        for prop in drawn_props(content, area) {
-            let model = assets::model(
-                world.resource::<AssetServer>(),
-                prop.get(content).model.path(),
-            );
-            world.resource_mut::<PropModels>().want(&model);
-            wanted.insert(prop, Plan::Loading(model));
+    pub fn begin(content: &Content, area: AreaId) -> Planning {
+        Planning {
+            wanted: drawn_props(content, area)
+                .into_iter()
+                .map(|prop| (prop, Plan::Asked(PropKinds::key(content, prop))))
+                .collect(),
         }
-        Planning { wanted }
     }
 
-    /// Every prop's plan once each has come or is known never to come; until then each is moved
-    /// on its way.
+    /// Every prop's plan once each has come or is known never to come; until then each is asked
+    /// about again.
     pub fn advance(&mut self, world: &mut World, content: &Content) -> Option<PropPlans> {
+        let mut kinds = world.resource_mut::<PropKinds>();
         for (prop, plan) in self.wanted.iter_mut() {
-            if let Plan::Loading(model) = plan {
-                let failed = world
-                    .resource::<AssetServer>()
-                    .get_load_state(model.id())
-                    .is_some_and(|state| state.is_failed());
-                *plan = if failed {
-                    Plan::Missing
-                } else {
-                    match scenery::impostor_of(world, content, *prop, model) {
-                        Some(key) => Plan::Dressed {
-                            _model: model.clone(),
-                            key,
-                        },
-                        None => continue,
-                    }
-                };
-            }
-            if let Plan::Dressed { key, .. } = plan {
-                match world.resource_mut::<ImpostorStore>().plan_from_above(*key) {
-                    PlanAsked::Coming => {}
-                    PlanAsked::Come(come) => *plan = Plan::Come(come),
-                    PlanAsked::Missing => *plan = Plan::Missing,
+            if let Plan::Asked(key) = plan {
+                match kinds.ask(key, content, *prop) {
+                    PropKindAsked::Coming => {}
+                    PropKindAsked::Seen(seen) => *plan = Plan::Come(seen.plan.clone()),
+                    PropKindAsked::Unseen => *plan = Plan::Missing,
                 }
             }
         }

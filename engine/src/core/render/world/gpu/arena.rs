@@ -664,15 +664,6 @@ impl PropModels {
         }
     }
 
-    /// How big `gltf`'s model is, once it is prepared.
-    pub fn size(&self, gltf: AssetId<Gltf>) -> Option<ModelSize> {
-        let bounds = self.bounds(gltf)?;
-        Some(ModelSize {
-            extent: Meters(f64::from(2.0 * bounds.half_extents.max_element())),
-            radius: Meters(f64::from(Vec3::from(bounds.half_extents).length())),
-        })
-    }
-
     /// The material of each part of `gltf`'s model, once the model is on the GPU or on its way
     /// there this frame.
     pub fn parts(&self, gltf: AssetId<Gltf>) -> Option<&[Option<Handle<GltfMaterial>>]> {
@@ -692,6 +683,15 @@ pub struct ModelSize {
 }
 
 impl ModelSize {
+    /// The size of a model filling the box from `low` to `high`.
+    pub fn filling(low: Vec3, high: Vec3) -> ModelSize {
+        let half = (high - low) / 2.0;
+        ModelSize {
+            extent: Meters(f64::from(2.0 * half.max_element())),
+            radius: Meters(f64::from(half.length())),
+        }
+    }
+
     /// The size grown `by` on every side, as a prop's shaders draw past its model.
     pub fn grown(self, by: Meters) -> ModelSize {
         ModelSize {

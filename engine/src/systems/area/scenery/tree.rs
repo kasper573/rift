@@ -258,15 +258,19 @@ pub(super) fn wanted_nodes(
     }
 }
 
-/// Whether the sight of `seen` itself asks for `node` over `ground`: a node whose parent it
-/// would split, as many times wider than it stands a node as `split_over`, or one of the
-/// coarsest. What a plan stands ahead of that is not yet missed.
+/// Whether the sight of `seen` itself asks for `node` over `ground`: one within its `horizon`
+/// whose parent it would split, as many times wider than it stands a node as `split_over`, or
+/// one of the coarsest. What a plan stands ahead of that, past the horizon as well as finer, is
+/// not yet missed.
 pub(super) fn due(
     node: SceneryNode,
     ground: Rect<Meters>,
     (seen, heights): (&Seen, &Heightfield),
-    split_over: f64,
+    (horizon, split_over): (f64, f64),
 ) -> bool {
+    if distance_to(node.bounds(ground), seen.at()) > horizon {
+        return false;
+    }
     let parent = node.parent();
     let whole = SceneryNode::side(node.level) >= ground.size.width.max(ground.size.height);
     whole

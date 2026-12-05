@@ -1001,6 +1001,17 @@ impl ImpostorTexels {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AtlasKey([u8; blake3::OUT_LEN]);
 
+impl AtlasKey {
+    /// The key `bytes` spell, as [`AtlasKey::as_bytes`] told them.
+    pub fn from_bytes(bytes: [u8; blake3::OUT_LEN]) -> AtlasKey {
+        AtlasKey(bytes)
+    }
+
+    pub fn as_bytes(&self) -> &[u8; blake3::OUT_LEN] {
+        &self.0
+    }
+}
+
 impl fmt::Display for AtlasKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", blake3::Hash::from(self.0).to_hex())
@@ -1018,19 +1029,7 @@ pub fn atlas_key(model_hash: &str, overhang: Meters, materials: &[BakeMaterialKe
         hasher.update(material.texture.as_deref().unwrap_or("").as_bytes());
         hasher.update(&material.cutoff.to_le_bytes());
         if let Some(look) = &material.look {
-            for part in [&look.color, &look.normal, &look.shader] {
-                hasher.update(part.as_deref().unwrap_or("").as_bytes());
-                hasher.update(&[0]);
-            }
-            hasher.update(&look.params.map(u32::to_le_bytes).concat());
-            hasher.update(&look.translucency.to_le_bytes());
-            if let Some(wear) = &look.wear {
-                for picture in [&wear.mask, &wear.mottle] {
-                    hasher.update(picture.as_deref().unwrap_or("").as_bytes());
-                    hasher.update(&[0]);
-                }
-                hasher.update(&[wear.from, wear.to].concat());
-            }
+            look.hash_into(&mut hasher);
         }
     }
     let header = ImpostorHeader::current();
@@ -1062,6 +1061,31 @@ pub struct LookBakeKey {
     pub params: [u32; PARAMS_BYTES / 4],
     pub translucency: f32,
     pub wear: Option<WearBakeKey>,
+}
+
+impl LookBakeKey {
+    /// A hash of all the bake shows of the look.
+    pub fn hashed(&self) -> [u8; blake3::OUT_LEN] {
+        let mut hasher = blake3::Hasher::new();
+        self.hash_into(&mut hasher);
+        *hasher.finalize().as_bytes()
+    }
+
+    fn hash_into(&self, hasher: &mut blake3::Hasher) {
+        for part in [&self.color, &self.normal, &self.shader] {
+            hasher.update(part.as_deref().unwrap_or("").as_bytes());
+            hasher.update(&[0]);
+        }
+        hasher.update(&self.params.map(u32::to_le_bytes).concat());
+        hasher.update(&self.translucency.to_le_bytes());
+        if let Some(wear) = &self.wear {
+            for picture in [&wear.mask, &wear.mottle] {
+                hasher.update(picture.as_deref().unwrap_or("").as_bytes());
+                hasher.update(&[0]);
+            }
+            hasher.update(&[wear.from, wear.to].concat());
+        }
+    }
 }
 
 /// What of a look's wear the bake shows: what its mask and mottle hold, and the colours it runs

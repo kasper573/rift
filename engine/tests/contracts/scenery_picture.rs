@@ -232,12 +232,13 @@ fn a_picture_of_a_scenery_shows_its_props_names_the_one_pointed_at_and_edges_the
 }
 
 /// The field standing whole before a camera whose picture is read back: the app, kept so what
-/// it holds can be asked.
+/// it holds can be asked, and the game's folder, kept for as long as the app reads it.
 struct Staged {
     app: App,
     camera: Entity,
     image: Handle<Image>,
     stood: scenery::Scenery,
+    _folder: TempDir,
     _profile: TempDir,
 }
 
@@ -897,6 +898,7 @@ fn stage(gpu: &Gpu, game: Game, eye: Vec3, toward: Vec3, video: VideoPreferences
         camera,
         image,
         stood,
+        _folder: folder,
         _profile: profile,
     }
 }
