@@ -844,7 +844,8 @@ fn the_gpu_hands_a_prop_from_its_model_to_its_impostor_across_the_band() {
 /// into what it sees: with the sun `sine` of the way up the sky, a caster no farther behind than
 /// its top stands over the lowest ground, over that sine, and leaves out one farther. A caster up
 /// a hill throws its shadow down onto the low ground, so it reaches farther than one standing on
-/// that ground. A light at the horizon keeps them all.
+/// that ground. A light at the horizon keeps them all. A light whose shadows only one camera
+/// sees leaves out, besides, every caster whose shadow falls nowhere that camera sees.
 #[test]
 fn a_lights_view_leaves_out_the_casters_whose_shadows_fall_short_of_it() {
     let gpu = crate::gpu::exclusive();
@@ -971,7 +972,12 @@ fn a_lights_view_leaves_out_the_casters_whose_shadows_fall_short_of_it() {
         culled.encode(&kernel, &gpu_table, &mut encoder);
         queue.submit([encoder.finish()]);
         let read = culled.read(&device, &queue);
-        let mut listed: Vec<u32> = read.listed.iter().map(|listed| listed.record).collect();
+        let mut listed: Vec<u32> = read
+            .commands
+            .iter()
+            .flat_map(|region| &read.listed[region.start as usize..region.end as usize])
+            .map(|listed| listed.record)
+            .collect();
         listed.sort_unstable();
         listed.dedup();
         listed
@@ -986,6 +992,27 @@ fn a_lights_view_leaves_out_the_casters_whose_shadows_fall_short_of_it() {
         listed(at_the_rim.lit_from(sine, Meters(f64::from(lowest)))),
         vec![first, first + 2],
         "a light up the sky keeps the casters whose shadows reach it, the one up a hill among them, and leaves out the one on the low ground whose shadow falls short"
+    );
+    let near = on_the_near_plane.z;
+    let past_the_short_shadow = Frustum(ViewFrustum {
+        half_spaces: [
+            Vec4::new(1.0, 0.0, 0.0, 5.0),
+            Vec4::new(-1.0, 0.0, 0.0, 5.0),
+            Vec4::new(0.0, 1.0, 0.0, 1.0),
+            Vec4::new(0.0, -1.0, 0.0, 3.0),
+            Vec4::new(0.0, 0.0, -1.0, near + 9.0),
+            Vec4::new(0.0, 0.0, 1.0, -(near + 5.5)),
+        ]
+        .map(HalfSpace::new),
+    });
+    assert_eq!(
+        listed(
+            at_the_rim
+                .lit_from(sine, Meters(f64::from(lowest)))
+                .seen_through(&past_the_short_shadow, -sun)
+        ),
+        vec![first + 2],
+        "a light whose shadows a camera sees casts only what throws its shadow into what the camera sees: the caster up the hill, whose long shadow reaches there, and not the near one, whose shadow ends short of it"
     );
 }
 

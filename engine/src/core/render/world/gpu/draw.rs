@@ -33,9 +33,9 @@ use bevy::mesh::{
     Mesh, MeshVertexBufferLayoutRef, MeshVertexBufferLayouts, PrimitiveTopology, VertexBufferLayout,
 };
 use bevy::pbr::{
-    LightEntity, LightKeyCache, MATERIAL_BIND_GROUP_INDEX, MaterialFragmentShader,
-    MaterialPipeline, MaterialVertexShader, MeshPipeline, MeshPipelineKey, PreparedMaterial,
-    PrepassPipeline, SetMeshViewBindGroup, SetMeshViewBindingArrayBindGroup,
+    ExtractedDirectionalLight, LightEntity, LightKeyCache, MATERIAL_BIND_GROUP_INDEX,
+    MaterialFragmentShader, MaterialPipeline, MaterialVertexShader, MeshPipeline, MeshPipelineKey,
+    PreparedMaterial, PrepassPipeline, SetMeshViewBindGroup, SetMeshViewBindingArrayBindGroup,
     SetPrepassViewBindGroup, SetPrepassViewEmptyBindGroup, Shadow, ShadowBatchSetKey, ShadowBinKey,
     Transmissive3d, ViewKeyCache, ViewKeyPrepassCache, alpha_mode_pipeline_key,
     init_prepass_pipeline,
@@ -191,6 +191,9 @@ impl Plugin for GroundDrawPlugin {
             .add_systems(
                 Render,
                 (
+                    lay_grounds
+                        .after(RenderSystems::PrepareViews)
+                        .before(cull::prepare_culls),
                     (prepare_grounds, bind_grounds, bind_sheets)
                         .chain()
                         .in_set(RenderSystems::PrepareBindGroups),
@@ -363,8 +366,8 @@ struct GroundBuffers {
     laid: Vec<LaidPiece>,
     /// The cells along a piece's side.
     cells: u32,
-    /// How far the heights the pieces span lie apart, low to high, in metres.
-    span: f32,
+    /// The lowest ground the pieces span.
+    lowest: f32,
     levels: StorageBuffer<Vec<GroundLevel>>,
     pieces: RawBufferVec<GroundPiece>,
     ground: UniformBuffer<TerrainGround>,
@@ -780,25 +783,21 @@ fn grid_layout() -> VertexBufferLayout {
     }
 }
 
-/// Puts each terrain's levels and pieces on the GPU as they change, and the pieces each view
-/// draws: those whose bounds lie in its frustum, of the terrains its layers show.
+/// Lays each terrain's levels and pieces on the GPU as they change, and tells the lowest ground
+/// each light's view holds, before the props' casters are bounded by it.
 #[allow(clippy::too_many_arguments)]
-fn prepare_grounds(
+fn lay_grounds(
     mut commands: Commands,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     video: Res<VideoPreferences>,
     origin: Res<RenderOrigin>,
-    counts: Option<Res<DrawnViews>>,
     mut grid: ResMut<GroundGrid>,
-    mut grounds: Query<(Entity, &ExtractedGround, Option<&mut GroundBuffers>), With<GpuClipmap>>,
-    views: Query<(
-        &ExtractedView,
-        &Frustum,
-        Option<&RenderLayers>,
-        Has<LightEntity>,
-    )>,
+    mut floors: ResMut<cull::LitFloors>,
+    mut grounds: Query<(Entity, &ExtractedGround, Option<&mut GroundBuffers>)>,
+    lights: Query<(&ExtractedView, &Frustum, Option<&RenderLayers>), With<LightEntity>>,
 ) {
+    floors.clear();
     for (entity, ground, buffers) in &mut grounds {
         let mut fresh = None;
         let buffers = match buffers {
@@ -813,32 +812,67 @@ fn prepare_grounds(
             &queue,
         );
         grid.make(buffers.cells, &device, &queue);
+        for (view, frustum, layers) in &lights {
+            if !layers.unwrap_or_default().intersects(&ground.layers) {
+                continue;
+            }
+            let lit = cull::lit_frustum(&cull::clip_from_world_of(view), frustum);
+            let held = (buffers.laid.iter())
+                .filter(|piece| lit.intersects_obb(&piece.bounds, &Affine3A::IDENTITY, true, true))
+                .map(|piece| piece.bounds.min().y)
+                .reduce(f32::min);
+            if let Some(floor) = held {
+                floors.hold(view.retained_view_entity, floor);
+            }
+        }
+        if let Some(fresh) = fresh {
+            commands.entity(entity).insert(fresh);
+        }
+    }
+}
+
+/// Tells the pieces each view draws: those whose bounds lie in its frustum, of the terrains its
+/// layers show.
+fn prepare_grounds(
+    device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    counts: Option<Res<DrawnViews>>,
+    floors: Res<cull::LitFloors>,
+    mut grounds: Query<(&ExtractedGround, &mut GroundBuffers), With<GpuClipmap>>,
+    views: Query<(
+        &ExtractedView,
+        &Frustum,
+        Option<&RenderLayers>,
+        Option<&LightEntity>,
+    )>,
+    suns: Query<&ExtractedDirectionalLight>,
+) {
+    for (ground, buffers) in &mut grounds {
+        let buffers = buffers.into_inner();
         buffers.views.clear();
         buffers.sheet_views.clear();
         buffers.pieces.clear();
         let piece_triangles = u64::from(buffers.cells).pow(2) * 2;
-        for (view, frustum, layers, light) in &views {
+        for (view, frustum, layers, of_light) in &views {
             if !layers.unwrap_or_default().intersects(&ground.layers) {
                 continue;
             }
-            let casters = light.then(|| {
-                let span = buffers.span;
-                let sine = cull::sun_sine(view);
-                (sine > cull::SUN_RIM).then(|| {
-                    let lit = cull::lit_frustum(&cull::clip_from_world_of(view), frustum);
-                    cull::casting_frustum(&lit, span / sine)
-                })
+            let light = of_light.is_some();
+            let casting = of_light.map(|of_light| {
+                let lit = cull::lit_frustum(&cull::clip_from_world_of(view), frustum);
+                let floor = floors
+                    .of(view.retained_view_entity)
+                    .unwrap_or(Meters(f64::from(buffers.lowest)));
+                let cameras = (views.iter()).map(|(camera, seen, ..)| (camera, seen));
+                let seen = cull::shadows_seen(view, of_light, &suns, cameras);
+                (cull::CullView::lit(view, &lit, floor, seen.as_ref()), lit)
             });
-            let (frustum, near) = match &casters {
-                Some(Some(casting)) => (casting, true),
-                Some(None) => (frustum, false),
-                None => (frustum, true),
-            };
             let seen: Vec<&LaidPiece> = buffers
                 .laid
                 .iter()
-                .filter(|piece| {
-                    frustum.intersects_obb(&piece.bounds, &Affine3A::IDENTITY, near, light)
+                .filter(|piece| match &casting {
+                    Some((culled, lit)) => culled.reaches(lit, &piece.bounds),
+                    None => frustum.intersects_obb(&piece.bounds, &Affine3A::IDENTITY, true, false),
                 })
                 .collect();
             let first = buffers.pieces.len() as u32;
@@ -900,9 +934,6 @@ fn prepare_grounds(
             buffers.pieces.push(GroundPiece::default());
         }
         buffers.pieces.write_buffer(&device, &queue);
-        if let Some(fresh) = fresh {
-            commands.entity(entity).insert(fresh);
-        }
     }
 }
 
@@ -955,7 +986,7 @@ impl GroundBuffers {
             laid_for: None,
             laid: Vec::new(),
             cells: 0,
-            span: 0.0,
+            lowest: 0.0,
             levels: StorageBuffer::default(),
             pieces: RawBufferVec::new(BufferUsages::STORAGE),
             ground: UniformBuffer::default(),
@@ -1077,13 +1108,9 @@ impl GroundBuffers {
                 });
             }
         }
-        let (low, high) = (self.laid.iter()).fold((f32::MAX, f32::MIN), |(low, high), piece| {
-            (
-                low.min(piece.bounds.min().y),
-                high.max(piece.bounds.max().y),
-            )
-        });
-        self.span = (high - low).max(0.0);
+        self.lowest = (self.laid.iter())
+            .map(|piece| piece.bounds.min().y)
+            .fold(f32::MAX, f32::min);
         self.levels.set(levels);
         self.levels.write_buffer(device, queue);
         let (horizon_start, horizon) = horizon_band(distance.horizon());

@@ -28,6 +28,14 @@ struct CullView {
     // over the sine, throws its shadow short of what the view sees. A sine of 0 for any other view.
     casting_sine: f32,
     floor: f32,
+    // For a light's view whose shadows are seen through one view alone: the half-spaces of what
+    // that view sees of them, the way the shadows fall, whether there is such a view, and how far
+    // past a shadow's edge the view still reads it, softened. What throws its shadow into none of
+    // that casts nothing anyone sees.
+    seen_through: array<vec4<f32>, 6>,
+    falls: vec3<f32>,
+    seen_through_any: u32,
+    softened: f32,
     // How many pixels across a thing among many alike must span to be told apart and how few to
     // be drawn at all, how far a level may stray from the full mesh in pixels, and how near the
     // eye nothing is measured from.
@@ -602,6 +610,16 @@ fn in_frustum(center: vec3<f32>, radius: f32) -> bool {
         }
         if dot(view.planes[plane], vec4<f32>(center, 1.0)) + beyond <= 0.0 {
             return false;
+        }
+    }
+    if view.seen_through_any != 0u && view.casting_sine > 0.0 {
+        let fallen = view.falls * (max(center.y + radius - view.floor, 0.0) / view.casting_sine);
+        for (var plane = 0u; plane < 6u; plane++) {
+            let stands = dot(view.seen_through[plane], vec4<f32>(center, 1.0));
+            let falls = stands + dot(view.seen_through[plane].xyz, fallen);
+            if max(stands, falls) + radius + view.softened <= 0.0 {
+                return false;
+            }
         }
     }
     return true;

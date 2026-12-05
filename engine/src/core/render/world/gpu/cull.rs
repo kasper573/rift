@@ -23,7 +23,8 @@ use bevy::core_pipeline::mip_generation::experimental::depth::{
 use bevy::core_pipeline::{Core3d, Core3dSystems};
 use bevy::math::{Affine3A, Vec3A};
 use bevy::pbr::{
-    EARLY_SHADOW_PASS, LightEntity, ViewLightEntities, per_view_shadow_pass, shared_shadow_pass,
+    EARLY_SHADOW_PASS, ExtractedDirectionalLight, LightEntity, ViewLightEntities,
+    per_view_shadow_pass, shared_shadow_pass,
 };
 use bevy::prelude::*;
 use bevy::render::diagnostic::RecordDiagnostics;
@@ -80,6 +81,7 @@ impl Plugin for PropCullPlugin {
         };
         render_app
             .init_resource::<PropCulls>()
+            .init_resource::<LitFloors>()
             .init_resource::<MissingReadbacks>()
             .add_systems(RenderStartup, make_kernel)
             .add_systems(
@@ -137,6 +139,10 @@ pub struct CullView {
     test_near: u32,
     casting_sine: f32,
     floor: f32,
+    seen_through: [Vec4; 6],
+    falls: Vec3,
+    seen_through_any: u32,
+    softened: f32,
     grain_pixels: f32,
     fewest_pixels: f32,
     stray_pixels: f32,
@@ -171,6 +177,10 @@ impl CullView {
             test_near: u32::from(!light),
             casting_sine: 0.0,
             floor: 0.0,
+            seen_through: [Vec4::ZERO; 6],
+            falls: Vec3::ZERO,
+            seen_through_any: 0,
+            softened: 0.0,
             grain_pixels: GRAIN_PIXELS,
             fewest_pixels: FEWEST_PIXELS,
             stray_pixels: DRAWN_STRAY_PIXELS,
@@ -256,8 +266,65 @@ impl CullView {
         }
     }
 
+    /// A light's view casting only what throws its shadow into `seen`, what the view its shadows
+    /// are seen through sees of them, the shadows falling the way of `falls`: a light's own
+    /// frustum is a box about that, and holds much whose shadow never reaches it. A shadow is
+    /// read softened, so what throws one within [`SOFTENED_TEXELS`] of `seen` casts too.
+    pub fn seen_through(self, seen: &Frustum, falls: Vec3) -> CullView {
+        CullView {
+            seen_through: seen.half_spaces.map(|half_space| half_space.normal_d()),
+            falls: falls.normalize_or_zero(),
+            seen_through_any: 1,
+            softened: SOFTENED_TEXELS / self.pixels_at_a_meter.max(f32::EPSILON),
+            ..self
+        }
+    }
+
+    /// A light's `view` through `lit`, its frustum, over ground no lower than `floor`, its
+    /// shadows seen through `seen` where one view alone sees them.
+    pub fn lit(
+        view: &ExtractedView,
+        lit: &Frustum,
+        floor: Meters,
+        seen: Option<&Frustum>,
+    ) -> CullView {
+        let culled = CullView::of(view, lit, Some(floor));
+        match seen {
+            Some(seen) => culled.seen_through(seen, view.world_from_view.forward().as_vec3()),
+            None => culled,
+        }
+    }
+
+    /// Whether what stands within `bounds` may show through `frustum`, the view's own: for a
+    /// light's view, whether it may throw its shadow into what the view shows.
+    pub fn reaches(&self, frustum: &Frustum, bounds: &Aabb) -> bool {
+        let top = bounds.max().y;
+        let casting = casting_frustum(frustum, self.casting_from(top));
+        casting.intersects_obb(bounds, &Affine3A::IDENTITY, self.intersect_near(), true)
+            && self.casts_into_sight(
+                Vec3::from(bounds.center),
+                Vec3::from(bounds.half_extents).length(),
+                top,
+            )
+    }
+
     fn intersect_near(&self) -> bool {
         self.test_near != 0
+    }
+
+    /// Whether what stands within `radius` of `center`, its top at `top`, may throw its shadow
+    /// into the view the light's shadows are seen through: always for a view that tells none, or
+    /// whose sun stands too low to bound its shadows.
+    fn casts_into_sight(&self, center: Vec3, radius: f32, top: f32) -> bool {
+        if self.seen_through_any == 0 || self.casting_sine <= 0.0 {
+            return true;
+        }
+        let fallen = self.falls * self.casting_from(top);
+        self.seen_through.iter().all(|half_space| {
+            let stands = half_space.dot(center.extend(1.0));
+            let falls = stands + half_space.truncate().dot(fallen);
+            stands.max(falls) + radius + self.softened > 0.0
+        })
     }
 
     /// How far behind the near half-space a caster whose top stands at `top` may still throw its
@@ -294,6 +361,42 @@ pub fn lit_frustum(clip_from_world: &Mat4, frustum: &Frustum) -> Frustum {
 /// The matrix an extracted view projects the world through.
 pub fn clip_from_world_of(view: &ExtractedView) -> Mat4 {
     view.clip_from_view * view.world_from_view.to_matrix().inverse()
+}
+
+/// How many texels past a shadow's edge a view still reads it, softened.
+const SOFTENED_TEXELS: f32 = 3.0;
+
+/// What the view the shadows of a light's `view` are seen through sees of them, for a light
+/// that casts into cascades, each for one camera: of the camera's among `cameras`, the depths
+/// along its gaze its cascade shades, from where the cascade before it has handed over in full
+/// to where its own bound ends. A cascade's own frustum is a box about that, far larger.
+pub fn shadows_seen<'a>(
+    view: &ExtractedView,
+    light: &LightEntity,
+    suns: &Query<&ExtractedDirectionalLight>,
+    mut cameras: impl Iterator<Item = (&'a ExtractedView, &'a Frustum)>,
+) -> Option<Frustum> {
+    let LightEntity::Directional {
+        light_entity,
+        cascade_index,
+    } = *light
+    else {
+        return None;
+    };
+    let cascades = &suns.get(light_entity).ok()?.cascade_shadow_config;
+    let (camera, frustum) = cameras.find(|(camera, _)| {
+        Some(camera.retained_view_entity.main_entity) == view.retained_view_entity.auxiliary_entity
+    })?;
+    let far = *cascades.bounds.get(cascade_index)?;
+    let near = cascade_index.checked_sub(1).map_or(0.0, |before| {
+        cascades.bounds[before] * (1.0 - cascades.overlap_proportion)
+    });
+    let eye = camera.world_from_view.translation();
+    let gaze = camera.world_from_view.forward().as_vec3();
+    let mut seen = *frustum;
+    seen.half_spaces[4] = HalfSpace::new(gaze.extend(-gaze.dot(eye) - near));
+    seen.half_spaces[5] = HalfSpace::new((-gaze).extend(gaze.dot(eye) + far));
+    Some(seen)
 }
 
 /// `frustum` with its near half-space moved `beyond` metres back, so a light's view keeps the
@@ -1057,9 +1160,7 @@ pub fn seen_chunks(
             let from = anchor_offset(chunk.contents.anchor, origin);
             let low = chunk.contents.low + from - Vec3::splat(reach);
             let high = chunk.contents.high + from + Vec3::splat(reach);
-            let bounds = Aabb::from_min_max(low, high);
-            let casting = casting_frustum(frustum, view.casting_from(high.y));
-            casting.intersects_obb(&bounds, &Affine3A::IDENTITY, view.intersect_near(), true)
+            view.reaches(frustum, &Aabb::from_min_max(low, high))
         })
         .map(|(&key, chunk)| {
             for &(prop, _, instances) in &chunk.contents.props {
@@ -1092,6 +1193,30 @@ pub fn seen_chunks(
         props,
         instances,
         listed,
+    }
+}
+
+/// The lowest ground each light's view holds, for the views that hold any: a shadow the view
+/// shows falls no lower. An area's ground may lie far lower elsewhere, and a caster's shadow
+/// bounded by that reaches much farther than any ground near it lets it fall.
+#[derive(Resource, Default)]
+pub struct LitFloors(HashMap<RetainedViewEntity, f32>);
+
+impl LitFloors {
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// Tells that ground as low as `floor` lies in `view`.
+    pub fn hold(&mut self, view: RetainedViewEntity, floor: f32) {
+        self.0
+            .entry(view)
+            .and_modify(|lowest| *lowest = lowest.min(floor))
+            .or_insert(floor);
+    }
+
+    pub fn of(&self, view: RetainedViewEntity) -> Option<Meters> {
+        self.0.get(&view).map(|floor| Meters(f64::from(*floor)))
     }
 }
 
@@ -1173,7 +1298,7 @@ type CulledView = (
     &'static Frustum,
     Option<&'static RenderLayers>,
     Option<&'static CameraFocus>,
-    Has<LightEntity>,
+    Option<&'static LightEntity>,
 );
 
 /// Makes each scenery's table anew once its arena or the models have changed, and what each view
@@ -1189,8 +1314,10 @@ pub(super) fn prepare_culls(
     clearing: Res<Clearing>,
     video: Res<VideoPreferences>,
     mut culls: ResMut<PropCulls>,
+    floors: Res<LitFloors>,
     sceneries: Query<(&MainEntity, &ExtractedPropArena)>,
     views: Query<CulledView>,
+    suns: Query<&ExtractedDirectionalLight>,
     origin: Res<RenderOrigin>,
     counts: Option<Res<DrawnViews>>,
 ) {
@@ -1228,13 +1355,22 @@ pub(super) fn prepare_culls(
             continue;
         };
         let mut shown = HashSet::new();
-        for (view, frustum, layers, focus, light) in &views {
+        for (view, frustum, layers, focus, of_light) in &views {
             if !layers.unwrap_or_default().intersects(&drawn.layers) {
                 continue;
             }
+            let light = of_light.is_some();
             let lit = light.then(|| lit_frustum(&clip_from_world_of(view), frustum));
             let frustum = lit.as_ref().unwrap_or(frustum);
-            let mut culled = CullView::of(view, frustum, light.then_some(drawn.floor));
+            let mut culled = match of_light {
+                Some(of_light) => {
+                    let floor = (floors.of(view.retained_view_entity)).unwrap_or(drawn.floor);
+                    let cameras = (views.iter()).map(|(camera, seen, ..)| (camera, seen));
+                    let seen = shadows_seen(view, of_light, &suns, cameras);
+                    CullView::lit(view, frustum, floor, seen.as_ref())
+                }
+                None => CullView::of(view, frustum, None),
+            };
             if !light {
                 culled = culled
                     .within(video.view_distance.horizon())
