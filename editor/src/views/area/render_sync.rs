@@ -132,6 +132,13 @@ impl StandingScene {
         }
     }
 
+    /// Reaches the sun's shadows as far as `camera` sees the ground.
+    pub fn shade(&self, world: &mut World, camera: Entity) {
+        if let Some(stood) = &self.stood {
+            scenery::reach_shadows(world, stood.scenery, camera);
+        }
+    }
+
     /// Stands what stands for `sight`.
     pub fn see(&mut self, world: &mut World, sight: Sight) {
         if let Some(stood) = &self.stood {

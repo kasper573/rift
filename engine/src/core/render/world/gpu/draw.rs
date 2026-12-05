@@ -1019,7 +1019,7 @@ impl GroundBuffers {
             let place = |sample: i64, ground: f64, origin: f64| {
                 (ground + sample as f64 * spacing - origin) as f32
             };
-            for &(at, told) in &level.pieces {
+            for (at, &told) in level.pieces.iter() {
                 let first = (at.0 * piece, at.1 * piece);
                 let whole = SampleRect {
                     low: first,

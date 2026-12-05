@@ -889,6 +889,7 @@ fn stage(gpu: &Gpu, game: Game, eye: Vec3, toward: Vec3, video: VideoPreferences
             stood,
             camera,
         );
+        scenery::reach_shadows(world, stood, camera);
     });
     stand_whole(&mut app);
     Staged {

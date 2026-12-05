@@ -347,6 +347,30 @@ fn nearest_ground(sight: &Sight, heights: &Heightfield) -> Meters {
 /// is read, as far as its eyes may stand off.
 const RISE_STEPS: i32 = 2;
 
+/// Reaches the shadows of the scenery's sun as far as `camera` sees its ground as it is drawn,
+/// which follows the view over the frames: told every frame the camera shows the scenery, and
+/// cheap enough for each.
+pub fn reach_shadows(world: &mut World, scenery: Scenery, camera: Entity) {
+    let (Some(sun), Some(lens), Some(eye), Some(ground)) = (
+        scenery.sun,
+        world.get::<Camera>(camera),
+        world.get::<GlobalTransform>(camera),
+        world.get::<GroundClipmap>(scenery.terrain),
+    ) else {
+        return;
+    };
+    let needed = lights::ShadowReach::seen(
+        lens.clip_from_view(),
+        eye,
+        world.resource::<RenderOrigin>(),
+        ground.shown(),
+    );
+    if let Some(mut reach) = world.get_mut::<lights::ShadowReach>(sun) {
+        let next = reach.following(needed);
+        reach.set_if_neq(next);
+    }
+}
+
 /// Tells the scenery no eye looks at it until it is viewed again.
 pub fn unseen(world: &mut World, scenery: Scenery) {
     if let Some(streaming) = world
@@ -804,7 +828,7 @@ pub fn stood_chunks(world: &World) -> u32 {
                 .shown()
                 .levels
                 .iter()
-                .map(|level| level.pieces.len() as u32)
+                .map(|level| level.pieces.iter().count() as u32)
         })
         .sum()
 }
@@ -1318,7 +1342,6 @@ pub fn light(
         if let Some(mut transform) = world.get_mut::<Transform>(entity) {
             transform.set_if_neq(cast);
         }
-        reach_shadows(world, area, entity, camera);
         if scenery.sky.is_some() || scenery.rain.is_some() || scenery.snow.is_some() {
             let full = look.light.sun_lux * sky::clouded(clouds, water, look);
             let on_clouds = air.landed(sun, look.sky.sun_size, look.clouds.height);
@@ -1474,27 +1497,6 @@ fn sight_of(world: &World, camera: Entity, floor: Meters) -> Option<HazeSight> {
         world.get::<GlobalTransform>(camera)?,
         floor.0 as f32,
     ))
-}
-
-/// Reaches the sun's shadows as far as `camera` sees the ground of `area`.
-fn reach_shadows(world: &mut World, area: &Area, sun: Entity, camera: Entity) {
-    let (Some(lens), Some(eye)) = (
-        world.get::<Camera>(camera),
-        world.get::<GlobalTransform>(camera),
-    ) else {
-        return;
-    };
-    let needed = lights::ShadowReach::seen(
-        lens.clip_from_view(),
-        eye,
-        world.resource::<RenderOrigin>(),
-        &area.heights,
-        area.size.bounds(),
-    );
-    if let Some(mut reach) = world.get_mut::<lights::ShadowReach>(sun) {
-        let next = reach.following(needed);
-        reach.set_if_neq(next);
-    }
 }
 
 /// Gives `entity` `value`, unless it holds it already.

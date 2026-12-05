@@ -279,6 +279,7 @@ fn light_area(
         return 0.0;
     };
     scenery::light(world, area, weather, prevailing, daylight, stood, camera);
+    scenery::reach_shadows(world, stood, camera);
     light_cards(world, area, daylight);
     if let Some(mut shown) = world.get_resource_mut::<ShownArea>()
         && shown

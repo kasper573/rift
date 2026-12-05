@@ -219,6 +219,9 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
             }
             (Some(_), _) => {}
         }
+        if let Some(stood) = drawing.scenery {
+            scenery::reach_shadows(world, stood, drawing.camera);
+        }
         if let Some(stood) = drawing.scenery
             && drawing.readback.is_none()
             && drawing.lit

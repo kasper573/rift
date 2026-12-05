@@ -108,11 +108,13 @@ pub struct PieceTold {
     pub waters: PaintNames,
 }
 
-/// What is drawn of a clipmap: each level drawn, from the finest, every one up to the coarsest.
+/// What is drawn of a clipmap: each level drawn, from the finest, every one up to the coarsest,
+/// and the highest any of their pieces tells its ground to lie.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ClipmapShown {
     pub layout: Option<ClipmapLayout>,
     pub levels: Vec<ShownLevel>,
+    pub highest: f32,
 }
 
 /// A level as it is drawn: over `drawn`, less what the level under it draws. Toward the edges
@@ -126,8 +128,16 @@ pub struct ShownLevel {
     pub drawn: SampleRect,
     /// The samples the level's layer holds.
     pub held: SampleRect,
-    /// Every piece with any of `drawn` on it, by its place among the level's pieces.
-    pub pieces: Vec<((i64, i64), PieceTold)>,
+    /// Every piece with any of `drawn` on it.
+    pub pieces: ShownPieces,
+}
+
+/// What each of a block of a level's pieces tells, by its place among the level's pieces.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShownPieces {
+    first: (i64, i64),
+    columns: i64,
+    told: Vec<PieceTold>,
 }
 
 /// How much of what a clipmap's sight wants the GPU doesn't hold as it is now: levels it holds
@@ -390,6 +400,46 @@ impl ClipmapLayout {
                 high(rect.max_y(), GROUND_ORIGIN.y),
             ),
         }
+    }
+}
+
+impl ShownPieces {
+    /// The pieces whose samples take in `drawn`, a piece `piece` samples across, each telling
+    /// what `told` tells of its place.
+    fn over(drawn: SampleRect, piece: i64, told: impl Fn((i64, i64)) -> PieceTold) -> ShownPieces {
+        let first = (drawn.low.0.div_euclid(piece), drawn.low.1.div_euclid(piece));
+        let last = (
+            (drawn.high.0 - 1).div_euclid(piece),
+            (drawn.high.1 - 1).div_euclid(piece),
+        );
+        ShownPieces {
+            first,
+            columns: last.0 - first.0 + 1,
+            told: (first.1..=last.1)
+                .flat_map(|row| (first.0..=last.0).map(move |column| (column, row)))
+                .map(told)
+                .collect(),
+        }
+    }
+
+    /// Every piece, row by row, with its place.
+    pub fn iter(&self) -> impl Iterator<Item = ((i64, i64), &PieceTold)> {
+        let (first, columns) = (self.first, self.columns);
+        (0i64..).zip(&self.told).map(move |(nth, told)| {
+            (
+                (first.0 + nth % columns, first.1 + nth.div_euclid(columns)),
+                told,
+            )
+        })
+    }
+
+    /// What the piece at `place` tells, none for a piece not among these.
+    pub fn at(&self, place: (i64, i64)) -> Option<&PieceTold> {
+        let (column, row) = (place.0 - self.first.0, place.1 - self.first.1);
+        if !(0..self.columns).contains(&column) || row < 0 {
+            return None;
+        }
+        self.told.get((row * self.columns + column) as usize)
     }
 }
 
@@ -1296,37 +1346,31 @@ impl Laid {
             };
             let unmorphed = morphs.shrunk(piece);
             let above = levels.last().map(|above| above.level);
-            let pieces = (drawn.low.1.div_euclid(piece)..=(drawn.high.1 - 1).div_euclid(piece))
-                .flat_map(|row| {
-                    (drawn.low.0.div_euclid(piece)..=(drawn.high.0 - 1).div_euclid(piece))
-                        .map(move |column| (column, row))
-                })
-                .map(|place| {
-                    let mut told = state.pieces[piece_slot(place)];
-                    let first = (place.0 * piece, place.1 * piece);
-                    let inside = unmorphed.contains(first)
-                        && unmorphed.contains((first.0 + piece, first.1 + piece));
-                    if let Some(above) = above.filter(|_| !inside) {
-                        // A piece that morphs takes heights of the level above.
-                        let coarse = &self.levels[usize::from(above)];
-                        for corner in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                            let beside = (
-                                (place.0 + corner.0).div_euclid(2),
-                                (place.1 + corner.1).div_euclid(2),
-                            );
-                            let lies = coarse.held.is_some_and(|held| {
-                                held.contains((beside.0 * piece, beside.1 * piece))
-                            });
-                            if lies {
-                                let over = coarse.pieces[piece_slot(beside)];
-                                told.low = told.low.min(over.low);
-                                told.high = told.high.max(over.high);
-                            }
+            let pieces = ShownPieces::over(drawn, piece, |place| {
+                let mut told = state.pieces[piece_slot(place)];
+                let first = (place.0 * piece, place.1 * piece);
+                let inside = unmorphed.contains(first)
+                    && unmorphed.contains((first.0 + piece, first.1 + piece));
+                if let Some(above) = above.filter(|_| !inside) {
+                    // A piece that morphs takes heights of the level above.
+                    let coarse = &self.levels[usize::from(above)];
+                    for corner in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        let beside = (
+                            (place.0 + corner.0).div_euclid(2),
+                            (place.1 + corner.1).div_euclid(2),
+                        );
+                        let lies = coarse.held.is_some_and(|held| {
+                            held.contains((beside.0 * piece, beside.1 * piece))
+                        });
+                        if lies {
+                            let over = coarse.pieces[piece_slot(beside)];
+                            told.low = told.low.min(over.low);
+                            told.high = told.high.max(over.high);
                         }
                     }
-                    (place, told)
-                })
-                .collect();
+                }
+                told
+            });
             levels.push(ShownLevel {
                 level,
                 morphs,
@@ -1336,9 +1380,14 @@ impl Laid {
             });
         }
         levels.reverse();
+        let highest = (levels.iter())
+            .flat_map(|level| level.pieces.iter())
+            .map(|(_, told)| told.high)
+            .fold(f32::MIN, f32::max);
         ClipmapShown {
             layout: Some(layout),
             levels,
+            highest,
         }
     }
 }

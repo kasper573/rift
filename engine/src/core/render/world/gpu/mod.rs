@@ -13,6 +13,7 @@ pub mod impostor;
 pub mod pick;
 pub mod prop_draw;
 pub mod residency;
+mod shown;
 pub mod slab;
 pub mod surface;
 pub mod upload;

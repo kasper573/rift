@@ -402,6 +402,7 @@ impl RenderedView {
         let daylight = request.hour.map_or(Daylight::Fixed, Daylight::Hour);
         self.scene
             .light(world, &request.weather, daylight, self.camera);
+        self.scene.shade(world, self.camera);
         if world.contains_resource::<Content>() {
             sky::turn(
                 world,

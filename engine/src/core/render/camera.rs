@@ -1053,27 +1053,6 @@ fn reach_along<T: Level>(
     heights.first_under(ray.origin, ray.direction, from, to)
 }
 
-/// How far along a ray it can show the ground within `bounds`, no farther than `reach` along
-/// it: to where it comes down to the ground, or where a ray that never does passes out over the
-/// edge of the bounds. None for a ray that never runs over them.
-pub fn ground_sight(
-    heights: &Heightfield,
-    bounds: Rect<Meters>,
-    ray: WorldRay,
-    reach: Meters,
-) -> Option<f64> {
-    let (enters, leaves) = over(bounds, ray);
-    if enters.is_nan() || leaves.is_nan() || enters > leaves {
-        return None;
-    }
-    let (from, to) = among_heights(heights, ray, (enters, leaves));
-    Some(
-        heights
-            .first_under(ray.origin, ray.direction, from, to.min(reach.0))
-            .unwrap_or(leaves.min(reach.0)),
-    )
-}
-
 /// From where to where along a ray it runs over `bounds`. A ray that never does ends before it
 /// begins.
 fn over(bounds: Rect<Meters>, ray: WorldRay) -> (f64, f64) {

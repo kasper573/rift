@@ -8,6 +8,7 @@ use bevy::asset::AssetPlugin;
 use bevy::camera::visibility::{RenderLayers, VisibilityPlugin};
 use bevy::gltf::{Gltf, GltfPlugin};
 use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats};
+use bevy::light::CascadeShadowConfig;
 use bevy::light::atmosphere::ScatteringMedium;
 use bevy::prelude::*;
 use bevy::shader::{Shader, ShaderLoader};
@@ -15,9 +16,12 @@ use bevy::world_serialization::WorldSerializationPlugin;
 use engine::core::content::Content;
 use engine::core::ground;
 use engine::core::math::Pos;
-use engine::core::render::camera::Lens;
+use engine::core::render::RenderOrigin;
+use engine::core::render::camera::{self, Lens};
+use engine::core::render::video::{ShadowQuality, VideoPreferences};
 use engine::core::render::world::cover::CoverMaterial;
 use engine::core::render::world::gpu::clipmap::GroundClipmap;
+use engine::core::render::world::lights::{self, ShadowReach};
 use engine::core::render::world::lod::GRAIN_PIXELS;
 use engine::core::render::world::{self, WorldScenePlugin};
 use engine::core::units::{Degrees, MeterSize, Meters};
@@ -557,6 +561,125 @@ fn the_ground_a_view_draws_follows_the_view_however_large_its_area_and_far_out_t
         (strip, strip),
         "a step onto the next piece reads the pieces that come into the finest window"
     );
+}
+
+/// The sun's shadows fall as far as its camera sees the ground as it is drawn: no farther than
+/// the ground a camera looking down on it has in view, out to where the ground ends under one
+/// looking out over its edge, and over land that runs on, on past a kilometre, in more cascades
+/// the farther they reach. From a single cascade they fall only as near as under a sun no camera
+/// has reached.
+#[test]
+fn the_suns_shadows_reach_as_far_as_its_camera_sees_the_ground() {
+    const LAND: u32 = 4096;
+    const TO_EDGE: f32 = 64.0;
+    let folder = tempfile::tempdir().expect("a scratch folder");
+    let size = ground::GroundSize {
+        width: LAND,
+        height: LAND,
+    };
+    let game = Game::new()
+        .area_of_size("field", size, &Map::open(4, 4), json!([]))
+        .hero("field", 1.0, 1.0);
+    let (mut app, area) = client(game, folder.path());
+    let content = app.world().resource::<Content>().clone();
+    let stood = scenery::spawn(app.world_mut(), &content, &area, RenderLayers::default());
+    let look = testkit::look();
+    let sun = app
+        .world_mut()
+        .spawn(lights::sun(
+            Color::WHITE,
+            look.light.sun_lux,
+            Degrees(45.0),
+            Degrees(180.0),
+        ))
+        .id();
+    let lens = camera::lens(Degrees(50.0), 1280, 720).get_clip_from_view();
+    let eye = |south: f32, down: f32| {
+        GlobalTransform::from(
+            Transform::from_xyz(LAND as f32 / 2.0, EYE_HEIGHT, south)
+                .with_rotation(Quat::from_rotation_x(-down.to_radians())),
+        )
+    };
+    let mut cascades = |south: f32, down: f32, shadows: ShadowQuality| {
+        app.world_mut().resource_mut::<VideoPreferences>().shadows = shadows;
+        let at = Pos::new(f64::from(LAND / 2), f64::from(south));
+        scenery::view_from(
+            app.world_mut(),
+            stood,
+            overhead(at, Meters(64.0), EYE_HEIGHT),
+        );
+        settle(&mut app, |app| {
+            !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
+        });
+        let world = app.world_mut();
+        let clipmap =
+            (world.query::<&GroundClipmap>().iter(world).next()).expect("the terrain's clipmap");
+        let reach = ShadowReach::seen(
+            lens,
+            &eye(south, down),
+            &RenderOrigin::CORNER,
+            clipmap.shown(),
+        );
+        world.entity_mut(sun).insert(reach);
+        app.update();
+        app.world()
+            .entity(sun)
+            .get::<CascadeShadowConfig>()
+            .expect("the sun's cascades")
+            .bounds
+            .clone()
+    };
+    let middle = LAND as f32 / 2.0;
+
+    let down = cascades(middle, 55.0, ShadowQuality::High);
+    let seen = farthest_ground(lens, &eye(middle, 55.0));
+    let reach = *down.last().expect("a cascade");
+    assert!(
+        (seen..seen * A_STEP).contains(&reach),
+        "looking down, the shadows reach the farthest ground in view, {seen} m off, and little \
+         farther: {reach} m"
+    );
+
+    let over_edge = cascades(TO_EDGE, 0.0, ShadowQuality::High);
+    let reach = *over_edge.last().expect("a cascade");
+    assert!(
+        (TO_EDGE..TO_EDGE * A_STEP).contains(&reach),
+        "looking out over the ground's edge, the shadows reach it, {TO_EDGE} m off, and little \
+         farther: {reach} m"
+    );
+
+    let over_land = cascades(middle, 0.0, ShadowQuality::High);
+    assert!(
+        over_land.last().is_some_and(|reach| *reach > 1000.0),
+        "looking out over the land, the shadows reach on past a kilometre: {over_land:?}"
+    );
+    assert!(
+        over_land.len() > over_edge.len() && over_land.is_sorted(),
+        "the farther the shadows reach, the more cascades they fall in: {over_land:?} over the \
+         land, {over_edge:?} to the edge"
+    );
+
+    let single = cascades(middle, 0.0, ShadowQuality::Low);
+    assert_eq!(
+        single,
+        [ShadowReach::CLOSE.0.0 as f32],
+        "a single cascade reaches no farther than close by, whatever the camera sees"
+    );
+}
+
+/// How high the eye stands over the ground the shadows fall on.
+const EYE_HEIGHT: f32 = 10.0;
+/// How much farther than a camera sees a reach may lie: it moves in steps, four to a doubling.
+const A_STEP: f32 = 1.2;
+
+/// How far along its gaze a camera with `lens` at `eye` over level ground sees the ground at the
+/// farthest: where the rays through the top corners of its view land.
+fn farthest_ground(lens: Mat4, eye: &GlobalTransform) -> f32 {
+    let way = eye
+        .affine()
+        .transform_vector3(lens.inverse().project_point3(Vec3::new(1.0, 1.0, 0.5)))
+        .normalize();
+    EYE_HEIGHT / -way.y * way.dot(*eye.forward())
 }
 
 /// The field of `game` written to `folder`, as its content pictures it.
