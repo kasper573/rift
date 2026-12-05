@@ -7,12 +7,33 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::content::version;
 use crate::core::derived::{self, DerivedKey};
+use crate::core::render::camera::FEWEST_PIXELS;
 use crate::core::units::Meters;
 
 /// How many pixels across a thing among many alike must span for the view to tell it apart from
 /// its neighbours: smaller, some of them may be dropped and the rest grown to this size, and the
 /// crowd looks the same.
 pub const GRAIN_PIXELS: f32 = 2.0;
+
+/// The share of the things alike spanning `grains` of the grain that a view draws, each grown to
+/// the grain: every one spanning it, of the smaller as few as cover as much ground once grown,
+/// and under that ever fewer down to none of those spanning [`FEWEST_PIXELS`], so a crowd thins
+/// out to nothing where it is too small to show rather than ends at a line.
+pub fn share_drawn(grains: f64) -> f64 {
+    let spanned = grains.min(1.0).powi(2);
+    spanned.min(2.0 * (spanned - fewest_spanned())).max(0.0)
+}
+
+/// The coarsest grain a view still draws a thing `across` at, in the unit `across` is in, where
+/// the thing's seed draws `share`: what [`share_drawn`] says, the other way round.
+pub fn coarsest_grain_drawn_at(across: f64, share: f64) -> f64 {
+    across / share.max(share / 2.0 + fewest_spanned()).sqrt()
+}
+
+/// How much of a grain's square the smallest thing a view draws spans.
+fn fewest_spanned() -> f64 {
+    f64::from(FEWEST_PIXELS / GRAIN_PIXELS).powi(2)
+}
 
 /// The share of the horizon over which the far field thins out to nothing at it, by the props'
 /// seeds in the kernel and by the canopy over the ground.

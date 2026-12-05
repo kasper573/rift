@@ -336,6 +336,26 @@ impl ViewDistance {
             ViewDistance::Far => None,
         }
     }
+
+    /// How many nodes of the tree its props stand in a view stands at the most: past them, what
+    /// lies farthest stands in wider nodes than its distance asks for.
+    pub fn most_scenery_nodes(self) -> usize {
+        match self {
+            ViewDistance::Near => 512,
+            ViewDistance::Middle => 1024,
+            ViewDistance::Far => 2048,
+        }
+    }
+
+    /// How many props of one source a node above the tree's leaves holds at the most: past
+    /// them, those showing largest from where the node stands.
+    pub fn most_props_a_node(self) -> u32 {
+        match self {
+            ViewDistance::Near => 1024,
+            ViewDistance::Middle => 1536,
+            ViewDistance::Far => 2048,
+        }
+    }
 }
 
 /// What water's mirror looks for: the sky alone, or the land, the boats and whatever else

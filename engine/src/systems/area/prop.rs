@@ -594,6 +594,25 @@ impl Scatter {
             .filter(move |placed| clearing.lets_grow(placed, &wades))
     }
 
+    /// The props of [`Scatter::expand`] that `shows` takes: by the water and the ground read no
+    /// finer than `spacing`, or at their finest with none. A prop is asked about its ground only
+    /// once `shows` takes it, so a view from far off, which takes few, reads little.
+    pub fn expand_shown<'a>(
+        &'a self,
+        clearing: &'a ScatterClearing,
+        spacing: Option<Meters>,
+        shows: impl Fn(&PropPlacement) -> bool + 'a,
+    ) -> impl Iterator<Item = PropPlacement> + 'a {
+        let wades = Wades::new(self.wading, self.seed);
+        self.drawn().filter(move |placed| {
+            shows(placed)
+                && match spacing {
+                    Some(spacing) => clearing.lets_grow_from_afar(placed, &wades, spacing),
+                    None => clearing.lets_grow(placed, &wades),
+                }
+        })
+    }
+
     /// Every prop the scatter draws, those the ground kept clear leaves out among them.
     fn drawn(&self) -> impl Iterator<Item = PropPlacement> + '_ {
         let mut rng = Rng::new(self.seed);
@@ -680,6 +699,22 @@ impl ScatterClearing {
             water
                 .surface_over(heights, placed.at)
                 .map(|surface| Meters(surface.0 - heights.height_at(placed.at).0))
+        });
+        wades.grows(placed.at, depth) && self.keeps_clear(placed)
+    }
+
+    /// [`ScatterClearing::lets_grow`] by the water and the ground read no finer than `spacing`,
+    /// making no finer tile of either.
+    pub fn lets_grow_from_afar(
+        &self,
+        placed: &PropPlacement,
+        wades: &Wades,
+        spacing: Meters,
+    ) -> bool {
+        let depth = self.ground.as_ref().and_then(|(heights, water)| {
+            water
+                .surface_over_spacing(heights, placed.at, spacing)
+                .map(|surface| Meters(surface.0 - heights.height_at_spacing(placed.at, spacing).0))
         });
         wades.grows(placed.at, depth) && self.keeps_clear(placed)
     }

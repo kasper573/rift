@@ -1,0 +1,524 @@
+//! The tree an area's props stand in: a quadtree over its ground whose leaves are the chunks. A
+//! leaf holds every prop standing in its chunk. A node above holds those of its children's that
+//! show from as far off as it stands, as many of each source as its share of the node's count
+//! allows, picked by what each prop is by itself: so a parent's props are always among its
+//! children's, and a view stands a bounded number of nodes of a bounded number of props however
+//! much the land holds and however far it reaches.
+
+use std::collections::BinaryHeap;
+
+use bevy::platform::collections::HashMap;
+
+use super::distance_to;
+use super::expand::{ChunkSpan, SceneryChunk, SourcesByChunk};
+use super::plan::Seen;
+use crate::core::ground::{Heightfield, LaidGround, TileKey};
+use crate::core::math::{Pos, Rect, Size};
+use crate::core::render::camera::Lens;
+use crate::core::render::world::gpu::arena::ModelSize;
+use crate::core::render::world::lod::{self, GRAIN_PIXELS};
+use crate::core::units::Meters;
+use crate::systems::area::prop::{PropId, ScaleRange};
+use crate::systems::area::stand::PaintBlock;
+use crate::systems::area::{Area, AreaModule, PropPlacement};
+
+/// A node of the tree over an area's ground: at level 0 a chunk, and at each level above the
+/// four nodes under it, by its place among the nodes of its level across and down from the
+/// ground's corner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SceneryNode {
+    pub level: u8,
+    pub column: u32,
+    pub row: u32,
+}
+
+impl SceneryNode {
+    /// The coarsest level of the tree, whose nodes span a ground of any size in a few.
+    pub const TOP: u8 = 27;
+
+    /// The node that is `chunk` alone.
+    pub fn leaf(chunk: SceneryChunk) -> SceneryNode {
+        SceneryNode {
+            level: 0,
+            column: chunk.column,
+            row: chunk.row,
+        }
+    }
+
+    /// The chunk a leaf is, none for a node above the leaves.
+    pub fn chunk(self) -> Option<SceneryChunk> {
+        (self.level == 0).then_some(SceneryChunk {
+            column: self.column,
+            row: self.row,
+        })
+    }
+
+    /// How far a node of `level` reaches along each side.
+    pub fn side(level: u8) -> f64 {
+        SceneryChunk::SIDE.0 * (1u64 << level) as f64
+    }
+
+    /// Every node of `level` of `ground` that `rect` reaches into, row by row.
+    pub fn within(
+        ground: Rect<Meters>,
+        level: u8,
+        rect: Rect<Meters>,
+    ) -> impl Iterator<Item = SceneryNode> {
+        let side = SceneryNode::side(level);
+        let across = (ground.size.width / side).ceil() as u32;
+        let down = (ground.size.height / side).ceil() as u32;
+        let first = |at: f64, origin: f64, count: u32| {
+            (((at - origin) / side).floor() as i64).clamp(0, i64::from(count)) as u32
+        };
+        let past = |at: f64, origin: f64, count: u32| {
+            ((((at - origin) / side).floor() as i64) + 1).clamp(0, i64::from(count)) as u32
+        };
+        let columns = first(rect.min_x(), ground.origin.x, across)
+            ..past(rect.max_x(), ground.origin.x, across);
+        let rows =
+            first(rect.min_y(), ground.origin.y, down)..past(rect.max_y(), ground.origin.y, down);
+        rows.flat_map(move |row| {
+            columns
+                .clone()
+                .map(move |column| SceneryNode { level, column, row })
+        })
+    }
+
+    /// The ground the node stands over, past the ground's far edges where it lies on them.
+    pub fn bounds(self, ground: Rect<Meters>) -> Rect<Meters> {
+        let side = SceneryNode::side(self.level);
+        Rect::new(
+            Pos::new(
+                ground.origin.x + f64::from(self.column) * side,
+                ground.origin.y + f64::from(self.row) * side,
+            ),
+            Size::new(side, side),
+        )
+    }
+
+    /// The four nodes of the level below that make this one up.
+    pub fn children(self) -> [SceneryNode; 4] {
+        let level = self.level - 1;
+        let (column, row) = (self.column * 2, self.row * 2);
+        [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(x, y)| SceneryNode {
+            level,
+            column: column + x,
+            row: row + y,
+        })
+    }
+
+    /// The node of the level above that this one is a quarter of.
+    pub fn parent(self) -> SceneryNode {
+        SceneryNode {
+            level: self.level + 1,
+            column: self.column / 2,
+            row: self.row / 2,
+        }
+    }
+
+    /// Whether `other` is this node or stands within it.
+    pub fn holds(self, other: SceneryNode) -> bool {
+        other.level <= self.level && {
+            let down = self.level - other.level;
+            other.column >> down == self.column && other.row >> down == self.row
+        }
+    }
+
+    /// The first chunk of the ground the node covers.
+    pub fn first_chunk(self) -> SceneryChunk {
+        SceneryChunk {
+            column: self.column << self.level,
+            row: self.row << self.level,
+        }
+    }
+
+    /// How many chunks the node spans each way.
+    pub fn chunks_across(self) -> u32 {
+        1 << self.level
+    }
+
+    /// The chunks of `ground` the node covers.
+    pub fn chunks(self, ground: Rect<Meters>) -> ChunkSpan {
+        let first = self.first_chunk();
+        let chunks = self.chunks_across();
+        let across = (ground.size.width / SceneryChunk::SIDE.0).ceil().max(1.0) as u32;
+        let down = (ground.size.height / SceneryChunk::SIDE.0).ceil().max(1.0) as u32;
+        ChunkSpan {
+            columns: first.column.min(across)..(first.column + chunks).min(across),
+            rows: first.row.min(down)..(first.row + chunks).min(down),
+        }
+    }
+
+    /// The level of the ground the node's props stand on and grow by: the coarsest whose
+    /// samples lie no farther apart than a 256th of its side, so a node reads as much ground
+    /// whatever its size, and the finest up to level 2.
+    pub fn ground_level(self) -> u8 {
+        self.level.saturating_sub(FINEST_GROUND_UP_TO)
+    }
+
+    /// How far apart the samples of the ground the node reads lie: none for the finest, which is
+    /// read as everything standing on the ground reads it.
+    pub fn ground_spacing(self) -> Option<Meters> {
+        let level = self.ground_level();
+        (level > 0).then(|| TileKey::spacing(level))
+    }
+}
+
+/// How wide a node stands at the most, as a share of how near any eye may come to it: a node
+/// wider is split into its four, so however far a view reaches it stands a few nodes for each
+/// doubling of the distance.
+pub const SPLIT_SHARE: f64 = 0.5;
+
+/// How much sooner than the sight itself asks for them a plan stands the nodes of a split, as a
+/// share of how far off the split lies: the finer nodes of ground a view moves toward stand
+/// before the sight counts them missing, with a lead that grows with the distance as the nodes'
+/// size does.
+pub const AHEAD_SHARE: f64 = 0.25;
+
+/// The nodes a view stands, and how many times wider than a view stands it a node had to be
+/// to be split: 1 where the view's count of nodes held all it asked for, more where it ran out.
+pub(super) struct Cut {
+    pub nodes: Vec<SceneryNode>,
+    pub split_over: f64,
+}
+
+/// Every node a view of `seen` stands over `ground`, nearest first: from the nodes that reach
+/// the `horizon`, a node is split while it lies within the view's reach, where everything
+/// stands, or is wider than [`SPLIT_SHARE`] of how near any eye may come to it, `ahead` times as
+/// far off as that for a plan made ahead of the sight; the most urgent first, until `most`
+/// nodes stand. Nodes wholly past the horizon stand for nothing.
+pub(super) fn wanted_nodes(
+    ground: Rect<Meters>,
+    seen: &Seen,
+    heights: &Heightfield,
+    horizon: f64,
+    (most, ahead): (usize, f64),
+) -> Cut {
+    let at = seen.at();
+    if !horizon.is_finite() || ground.size.width <= 0.0 || ground.size.height <= 0.0 {
+        return Cut {
+            nodes: Vec::new(),
+            split_over: 1.0,
+        };
+    }
+    let reaches = |node: SceneryNode| distance_to(node.bounds(ground), at) <= horizon;
+    let mut top = 0u8;
+    while SceneryNode::side(top) < 2.0 * horizon
+        && SceneryNode::side(top) < ground.size.width.max(ground.size.height)
+        && top < SceneryNode::TOP
+    {
+        top += 1;
+    }
+    let around = Rect::new(at, Size::zero()).inflate(horizon, horizon);
+    let mut open: BinaryHeap<Urgent> = SceneryNode::within(ground, top, around)
+        .filter(|node| reaches(*node))
+        .map(|node| Urgent::of(node, ground, seen, heights, ahead))
+        .collect();
+    let mut stood = Vec::new();
+    let mut split_over = 1.0;
+    while let Some(urgent) = open.pop() {
+        let node = urgent.node;
+        let splits = node.level > 0 && urgent.urgency > 1.0;
+        if !splits {
+            stood.push(node);
+            continue;
+        }
+        let children: Vec<SceneryNode> = node
+            .children()
+            .into_iter()
+            .filter(|child| {
+                let bounds = child.bounds(ground);
+                bounds.min_x() < ground.max_x()
+                    && bounds.min_y() < ground.max_y()
+                    && reaches(*child)
+            })
+            .collect();
+        if stood.len() + open.len() + children.len() > most {
+            split_over = urgent.urgency;
+            stood.push(node);
+            stood.extend(open.drain().map(|urgent| urgent.node));
+            break;
+        }
+        open.extend(
+            children
+                .into_iter()
+                .map(|child| Urgent::of(child, ground, seen, heights, ahead)),
+        );
+    }
+    stood.sort_by(|a, b| {
+        let (a, b) = (
+            seen.order(a.bounds(ground).center()),
+            seen.order(b.bounds(ground).center()),
+        );
+        a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+    });
+    Cut {
+        nodes: stood,
+        split_over,
+    }
+}
+
+/// Whether the sight of `seen` itself asks for `node` over `ground`: a node whose parent it
+/// would split, as many times wider than it stands a node as `split_over`, or one of the
+/// coarsest. What a plan stands ahead of that is not yet missed.
+pub(super) fn due(
+    node: SceneryNode,
+    ground: Rect<Meters>,
+    (seen, heights): (&Seen, &Heightfield),
+    split_over: f64,
+) -> bool {
+    let parent = node.parent();
+    let whole = SceneryNode::side(node.level) >= ground.size.width.max(ground.size.height);
+    whole
+        || node.level >= SceneryNode::TOP
+        || urgency(parent, ground, seen, heights, 1.0) > split_over
+}
+
+/// What a node above the leaves keeps of what stands in it: how large a prop must show to be
+/// told apart where the node is nearest shown, and how many props the node holds at the most.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Thinning {
+    /// The grain where the node is nearest shown, in metres.
+    grain: f64,
+    most: u32,
+    /// How much ground the node covers, in square metres.
+    ground: f64,
+}
+
+impl Thinning {
+    /// What a node of `level` keeps for a view through `lens` holding `most` props a node.
+    pub fn of(level: u8, lens: Lens, most: u32) -> Thinning {
+        let side = SceneryNode::side(level);
+        let nearest = Meters(side / SPLIT_SHARE);
+        Thinning {
+            grain: f64::from(GRAIN_PIXELS / lens.pixels_per_meter(nearest)),
+            most,
+            ground: side * side,
+        }
+    }
+
+    /// The least a prop must show as ([`shown_as`]) to stand in the node, of a source strewing
+    /// `per_square_meter` props, each one of those `extents` across at a scale within `scale`:
+    /// the grain, or as much more as leaves the node its count of the source's props where it
+    /// strews all of it. None for a source whose largest prop is too small for a view to draw
+    /// any of where the node is nearest shown: the node stands nothing of it, and the canopy
+    /// over the ground shows it.
+    pub fn least(self, per_square_meter: f64, extents: &[f64], scale: ScaleRange) -> Option<f64> {
+        let largest = extents.iter().copied().fold(0.0, f64::max) * f64::from(scale.max);
+        if lod::share_drawn(largest / self.grain) <= 0.0 {
+            return None;
+        }
+        let strewn = per_square_meter * self.ground;
+        let kept = |least: f64| {
+            let share: f64 = extents
+                .iter()
+                .flat_map(|extent| {
+                    (0..SCALE_STEPS).map(move |step| {
+                        let along = (f64::from(step) + 0.5) / f64::from(SCALE_STEPS);
+                        let scale = f64::from(scale.min) + along * f64::from(scale.max - scale.min);
+                        lod::share_drawn(extent * scale / least)
+                    })
+                })
+                .sum::<f64>()
+                / (extents.len() as f64 * f64::from(SCALE_STEPS));
+            strewn * share
+        };
+        let most = f64::from(self.most);
+        if kept(self.grain) <= most {
+            return Some(self.grain);
+        }
+        let (mut low, mut high) = (self.grain, lod::coarsest_grain_drawn_at(largest, 0.0));
+        for _ in 0..LEAST_STEPS {
+            let middle = (low + high) / 2.0;
+            if kept(middle) > most {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        Some(high)
+    }
+
+    /// The least a prop placed by itself must show as to stand in the node: the grain.
+    pub fn least_placed(self) -> f64 {
+        self.grain
+    }
+}
+
+/// How large a prop `extent` across at its model's size shows, standing at `placed`: the
+/// coarsest grain a view still draws it at, by the share its seed draws, so the props showing
+/// at least as large as a grain are those the GPU draws where the grain is that coarse, the
+/// ones it thins away left out.
+pub fn shown_as(placed: &PropPlacement, extent: f64) -> f64 {
+    let share = f64::from(seed_at(placed.at) >> 8) / SEED_SHARES;
+    lod::coarsest_grain_drawn_at(extent * f64::from(placed.scale), share)
+}
+
+/// The seed of a prop standing at `at`: drawn from where it stands, so it is the same in every
+/// node holding the prop.
+pub fn seed_at(at: Pos<Meters>) -> u32 {
+    folded(at.x.to_bits()).rotate_left(16) ^ folded(at.y.to_bits())
+}
+
+/// The props standing in `node` of `area`'s `ground` as a view shows them from where the node
+/// stands, each with the place among the area's prop sources of the module standing it, none
+/// for one a stand grows: of every source, those showing at least as large as `thinning` asks
+/// of it, growing where `laid` lays the source's ground at the node's level. Never more than
+/// twice the node's count: past it, those showing largest.
+pub fn node_props(
+    area: &Area,
+    filed: &SourcesByChunk,
+    laid: LaidGround<'_>,
+    (ground, node): (Rect<Meters>, SceneryNode),
+    extents: &HashMap<PropId, ModelSize>,
+    thinning: Thinning,
+) -> Vec<(Option<u32>, PropPlacement)> {
+    let extent_of = |prop: PropId| extents.get(&prop).map_or(0.0, |size| size.extent.0);
+    let extents_of =
+        |props: &[PropId]| -> Vec<f64> { props.iter().map(|&prop| extent_of(prop)).collect() };
+    let shows_as = |placed: &PropPlacement| shown_as(placed, extent_of(placed.prop));
+    let spacing = node.ground_spacing();
+    let span = node.chunks(ground);
+    let mut props: Vec<(Option<u32>, PropPlacement)> = filed
+        .shown_props_within(
+            &span,
+            spacing,
+            |module| match module {
+                AreaModule::Prop(_) => Some(thinning.least_placed()),
+                AreaModule::Scatter(scatter) => thinning.least(
+                    f64::from(scatter.per_square_meter),
+                    &extents_of(&scatter.props),
+                    scatter.scale,
+                ),
+                _ => None,
+            },
+            shows_as,
+        )
+        .into_iter()
+        .map(|(source, placed)| (Some(source), placed))
+        .collect();
+    let least: Vec<Option<f64>> = area
+        .stands
+        .slots()
+        .iter()
+        .map(|stand| {
+            let stand = stand.as_ref()?;
+            thinning.least(
+                f64::from(stand.per_square_meter),
+                &extents_of(&stand.props),
+                stand.scale,
+            )
+        })
+        .collect();
+    if least.iter().any(Option::is_some) {
+        let paint = PaintBlock::over(
+            laid,
+            ground,
+            (node.first_chunk(), node.chunks_across()),
+            node.ground_level(),
+        );
+        for chunk in span.iter() {
+            props.extend(
+                area.stands
+                    .props_shown_in(
+                        &paint,
+                        &area.scatter_clearing,
+                        (ground, chunk),
+                        spacing,
+                        |slot, placed| match (least[slot], placed) {
+                            (None, _) => false,
+                            (Some(_), None) => true,
+                            (Some(least), Some(placed)) => shows_as(placed) >= least,
+                        },
+                    )
+                    .into_iter()
+                    .map(|placed| (None, placed)),
+            );
+        }
+    }
+    let most = 2 * thinning.most as usize;
+    if props.len() > most {
+        props.sort_by(|(_, a), (_, b)| shows_as(b).total_cmp(&shows_as(a)));
+        props.truncate(most);
+    }
+    props
+}
+
+/// The levels up to which a node stands its props on the finest ground.
+const FINEST_GROUND_UP_TO: u8 = 2;
+
+/// How many scales between a source's smallest and largest its props are weighed at.
+const SCALE_STEPS: u32 = 5;
+
+/// How many times the least a source's props must show as is halved in on.
+const LEAST_STEPS: u32 = 24;
+
+/// How many shares a seed draws, as the GPU reads them off its upper bits.
+const SEED_SHARES: f64 = 16_777_216.0;
+
+/// A node waiting to be split or stood, by how much wider it is than a view stands it.
+struct Urgent {
+    node: SceneryNode,
+    urgency: f64,
+}
+
+impl Urgent {
+    fn of(
+        node: SceneryNode,
+        ground: Rect<Meters>,
+        seen: &Seen,
+        heights: &Heightfield,
+        ahead: f64,
+    ) -> Urgent {
+        Urgent {
+            node,
+            urgency: urgency(node, ground, seen, heights, ahead),
+        }
+    }
+}
+
+impl PartialEq for Urgent {
+    fn eq(&self, other: &Urgent) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Urgent {}
+
+impl PartialOrd for Urgent {
+    fn partial_cmp(&self, other: &Urgent) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Urgent {
+    fn cmp(&self, other: &Urgent) -> std::cmp::Ordering {
+        let place = |urgent: &Urgent| (urgent.node.level, urgent.node.row, urgent.node.column);
+        self.urgency
+            .total_cmp(&other.urgency)
+            .then_with(|| place(self).cmp(&place(other)))
+    }
+}
+
+/// How many times wider `node` is than a view of `seen` stands it, over 1 where it is split:
+/// without end within the view's reach, where everything stands.
+fn urgency(
+    node: SceneryNode,
+    ground: Rect<Meters>,
+    seen: &Seen,
+    heights: &Heightfield,
+    ahead: f64,
+) -> f64 {
+    let bounds = node.bounds(ground);
+    if distance_to(bounds, seen.at()) < seen.reach.0 {
+        return f64::INFINITY;
+    }
+    let (low, high) = super::held_heights(heights, bounds);
+    let nearest = seen.over(bounds, low, high).max(f64::EPSILON);
+    SceneryNode::side(node.level) * ahead / (SPLIT_SHARE * nearest)
+}
+
+/// The bits of `bits` folded into half as many, each of the halves mixed into all of them.
+fn folded(bits: u64) -> u32 {
+    (bits ^ (bits >> 32)) as u32
+}

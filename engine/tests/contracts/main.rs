@@ -65,6 +65,7 @@ mod scale;
 mod scenery;
 mod scenery_chunks;
 mod scenery_picture;
+mod scenery_tree;
 mod server;
 mod settings;
 mod shields;

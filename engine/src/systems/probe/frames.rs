@@ -51,8 +51,9 @@ pub struct FrameSample {
 }
 
 /// What the view takes in that stands coarser than wanted, or not yet, by what it is: the
-/// ground's tiles, lots of props, of the covers' copies and of the far field, the canopy over
-/// the ground, the covers' blades, and the props the GPU drew coarser than their size asks.
+/// ground's tiles, the chunks of props standing whole, the lots of the covers' copies, the wider
+/// nodes of props standing far off, the canopy over the ground, the covers' blades, and the
+/// props the GPU drew coarser than their size asks.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MissingParts {
     pub ground: u32,

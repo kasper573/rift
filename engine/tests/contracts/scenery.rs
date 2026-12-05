@@ -22,7 +22,7 @@ use engine::core::render::video::{ShadowQuality, VideoPreferences};
 use engine::core::render::world::cover::CoverMaterial;
 use engine::core::render::world::gpu::clipmap::GroundClipmap;
 use engine::core::render::world::lights::{self, ShadowReach};
-use engine::core::render::world::lod::GRAIN_PIXELS;
+use engine::core::render::world::lod::{self, GRAIN_PIXELS};
 use engine::core::render::world::{self, WorldScenePlugin};
 use engine::core::units::{Degrees, MeterSize, Meters};
 use engine::core::vfx::render::VfxMaterialsPlugin;
@@ -397,11 +397,10 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
     clear(&mut app, again, &bare);
 }
 
-/// Props seen from afar thin out with distance as the view shows them, one in as many as it
-/// would be grown to stand in for, however far they lie: past the reach of the props standing
-/// whole, and past the nearest edge of the far field's tiles, they still stand, rather than end
-/// at a line. A view that stands still stands them as far as its largest prop shows, once their
-/// models are known.
+/// Props seen from afar thin out with distance as the view shows them, down to none where one
+/// is too small to show: past the reach of the props standing whole, in the wider nodes of the
+/// tree, as many still stand as the view draws there, ever fewer, rather than end at a line. A
+/// view that stands still stands them once their models are known.
 #[test]
 fn props_seen_from_afar_thin_out_with_distance_rather_than_end_at_a_line() {
     let folder = tempfile::tempdir().expect("a scratch folder");
@@ -409,7 +408,7 @@ fn props_seen_from_afar_thin_out_with_distance_rather_than_end_at_a_line() {
     let mut scene: Vec<serde_json::Value> = vec![json!({
         "type": "prop", "prop": path("prop", "landmark"), "at": { "x": 4.0, "y": 4.0 },
     })];
-    for &off in &BANDS {
+    for &off in BANDS.iter().chain([&TOO_FAR]) {
         scene.push(json!({
             "type": "scatter",
             "props": [path("prop", "shrub")],
@@ -458,15 +457,111 @@ fn props_seen_from_afar_thin_out_with_distance_rather_than_end_at_a_line() {
         let standing = scenery::props_standing_for(app.world(), stood, |at| at == origin);
         let farthest = Meters((off + BAND_WIDTH).hypot(FIELD_DEPTH / 2.0));
         let across = SHRUB as f32 * lens.pixels_per_meter(farthest);
-        let shown = (across / GRAIN_PIXELS).min(1.0).powi(2);
+        let shown = lod::share_drawn(f64::from(across / GRAIN_PIXELS));
         let strewn = SHRUBS_PER_SQUARE_METER * BAND_WIDTH * BAND_DEPTH;
-        let least = (strewn * f64::from(shown) / 2.0).max(1.0);
+        let least = (strewn * shown / 2.0).max(1.0);
         assert!(
             standing as f64 >= least,
             "{standing} shrubs stand {off} m off the eye, of at least {least:.0} the view shows \
              there"
         );
     }
+    let origin = format!("/{}", BANDS.len() + 1);
+    let standing = scenery::props_standing_for(app.world(), stood, |at| at == origin);
+    assert_eq!(
+        standing, 0,
+        "no shrub stands {TOO_FAR} m off the eye, where one spans an eighth of a pixel"
+    );
+}
+
+/// What a view draws of ground it nears is drawn all the while: a wood far off stands in a wide
+/// node of the tree, and as the view comes nearer and finer nodes take its ground over, no frame
+/// draws fewer of its trees than the frame before the step did, until, near it, every tree it
+/// strews is drawn; and no fewer either on the way back out, than stand once the view is back.
+#[test]
+fn a_wood_far_off_stays_drawn_while_finer_nodes_take_its_ground_over() {
+    const WOOD: f64 = 1200.0;
+    const WOOD_WIDTH: f64 = 256.0;
+    const WOOD_DEPTH: f64 = 63.0;
+    const TREES_PER_SQUARE_METER: f64 = 0.02;
+    let folder = tempfile::tempdir().expect("a scratch folder");
+    let leaf = [0.2, 0.6, 0.2, 1.0];
+    let game = Game::new()
+        .prop_of(
+            "pine",
+            testkit::box_glb(bevy::math::Vec3::new(2.0, 10.0, 2.0), "leaf", leaf),
+            json!({ "footprint": { "type": "none" } }),
+        )
+        .area(
+            "field",
+            &Map::open(2048, 64),
+            json!([{
+                "type": "scatter",
+                "props": [path("prop", "pine")],
+                "region": { "x": WOOD, "y": 0.0, "w": WOOD_WIDTH, "h": WOOD_DEPTH },
+                "per_square_meter": TREES_PER_SQUARE_METER,
+                "seed": 3,
+            }]),
+        )
+        .hero("field", 1.0, 1.0);
+    let (mut app, area) = client(game, folder.path());
+    let content = app.world().resource::<Content>().clone();
+    let stood = scenery::spawn(app.world_mut(), &content, &area, RenderLayers::default());
+    let lens = Lens::new(720.0, Degrees(60.0));
+    let sight = |east: f64| {
+        let at = Pos::new(east, 32.0);
+        Sight {
+            at,
+            reach: Meters(48.0),
+            horizon: None,
+            lens,
+            eyes: Eyes::standing(bevy::math::DVec3::new(at.x, 2.0, at.y), at, Meters(0.0)),
+        }
+    };
+    let drawn =
+        |app: &App| scenery::props_standing_for(app.world(), stood, |origin| origin == "/0");
+    let stands =
+        |app: &mut App| !scenery::standing(app.world_mut()) && !world::readying(app.world_mut());
+    scenery::view_from(app.world_mut(), stood, sight(64.0));
+    settle(&mut app, stands);
+    let from_afar = drawn(&app);
+    assert!(from_afar > 0, "the wood shows from over a kilometre off");
+    let mut before = from_afar;
+    let steps: Vec<f64> = (1..=18).map(|step| 64.0 + f64::from(step) * 64.0).collect();
+    for &east in &steps {
+        scenery::view_from(app.world_mut(), stood, sight(east));
+        testkit::until(&mut app, |app| {
+            let now = drawn(app);
+            assert!(
+                now >= before,
+                "nearing the wood, {now} of its trees are drawn {east} m east, of the {before} \
+                 drawn before the step"
+            );
+            stands(app)
+        });
+        before = drawn(&app);
+    }
+    let strewn = (TREES_PER_SQUARE_METER * WOOD_WIDTH * WOOD_DEPTH).ceil() as usize;
+    assert_eq!(before, strewn, "in the wood, every tree it strews is drawn");
+    for &east in steps.iter().rev().skip(1).chain([64.0].iter()) {
+        scenery::view_from(app.world_mut(), stood, sight(east));
+        let mut least = before;
+        testkit::until(&mut app, |app| {
+            least = least.min(drawn(app));
+            stands(app)
+        });
+        let after = drawn(&app);
+        assert!(
+            least >= after,
+            "leaving the wood, {least} of its trees are drawn {east} m east at the fewest, of \
+             the {after} that stand once the view stands"
+        );
+        before = after;
+    }
+    assert_eq!(
+        before, from_afar,
+        "back where it began, the view draws of the wood what it drew"
+    );
 }
 
 /// The ground a view draws follows the view and the window it is held in, never the area: the same
@@ -734,9 +829,12 @@ fn overhead(at: Pos<Meters>, reach: Meters, height: f32) -> Sight {
 /// that lets the far field reach across the whole field stands.
 const EYE: Pos<Meters> = Pos::new(8.0, 16.0);
 const REACH: f64 = 64.0;
-const FIELD_LENGTH: usize = 1024;
+const FIELD_LENGTH: usize = 8192;
 const FIELD_DEPTH: f64 = 32.0;
-const BANDS: [f64; 4] = [96.0, 192.0, 384.0, 768.0];
+const BANDS: [f64; 4] = [96.0, 192.0, 384.0, 512.0];
+/// How far off the eye a shrub spans an eighth of a pixel: too small to show from any node of
+/// the tree a view stands there.
+const TOO_FAR: f64 = 5000.0;
 const BAND_WIDTH: f64 = 32.0;
 const BAND_DEPTH: f64 = FIELD_DEPTH - 1.0;
 const SHRUBS_PER_SQUARE_METER: f64 = 0.15;

@@ -62,21 +62,36 @@ impl Stands {
         ground: Rect<Meters>,
         chunk: SceneryChunk,
     ) -> Vec<PropPlacement> {
-        self.grown_in(laid, clearing, ground, chunk, |_| true)
+        if self.is_empty() {
+            return Vec::new();
+        }
+        let paint = PaintBlock::under(laid, ground, chunk);
+        self.grown_in(
+            &paint,
+            ground,
+            chunk,
+            |_, _| true,
+            |placed, wades| clearing.lets_grow(placed, wades),
+        )
     }
 
-    /// The props of [`Stands::props_in`] that stands growing their props at least `apart` metres
-    /// apart on the whole grow.
-    pub fn props_apart_in(
+    /// The props of [`Stands::props_in`] that `shows` takes, of the stands it takes when asked
+    /// with no prop, each stand by its terrain's place: where `paint`, the paint of a stretch of
+    /// the ground holding the chunk at whatever level, has the stand's terrain, and by the water
+    /// and the ground read no finer than `spacing`, or at their finest with none. A prop is asked
+    /// about its ground only once `shows` takes it, so a view from far off, which takes few,
+    /// reads little.
+    pub fn props_shown_in(
         &self,
-        laid: LaidGround<'_>,
+        paint: &PaintBlock,
         clearing: &ScatterClearing,
-        ground: Rect<Meters>,
-        chunk: SceneryChunk,
-        apart: f64,
+        (ground, chunk): (Rect<Meters>, SceneryChunk),
+        spacing: Option<Meters>,
+        shows: impl Fn(usize, Option<&PropPlacement>) -> bool,
     ) -> Vec<PropPlacement> {
-        self.grown_in(laid, clearing, ground, chunk, |stand| {
-            f64::from(stand.per_square_meter) * apart * apart <= 1.0
+        self.grown_in(paint, ground, chunk, shows, |placed, wades| match spacing {
+            Some(spacing) => clearing.lets_grow_from_afar(placed, wades, spacing),
+            None => clearing.lets_grow(placed, wades),
         })
     }
 
@@ -117,27 +132,21 @@ impl Stands {
             .collect()
     }
 
+    /// The props the stands `shows` takes (asked with no prop, by the place of the stand's
+    /// terrain) grow in `chunk`, those it takes of them, where `paint` has the stand's terrain
+    /// and `lets` lets them grow.
     fn grown_in(
         &self,
-        laid: LaidGround<'_>,
-        clearing: &ScatterClearing,
+        paint: &PaintBlock,
         ground: Rect<Meters>,
         chunk: SceneryChunk,
-        grows: impl Fn(&Stand) -> bool,
+        shows: impl Fn(usize, Option<&PropPlacement>) -> bool,
+        lets: impl Fn(&PropPlacement, &Wades) -> bool,
     ) -> Vec<PropPlacement> {
-        if !self.by_slot.iter().flatten().any(&grows) {
-            return Vec::new();
-        }
         let bounds = chunk.bounds(ground);
-        let side = CHUNK_PIXELS;
-        let first = (
-            i64::from(chunk.column) * i64::from(side),
-            i64::from(chunk.row) * i64::from(side),
-        );
-        let pixels = laid.block_at(0, first, side, side);
         let mut props = Vec::new();
         for (slot, stand) in self.by_slot.iter().enumerate() {
-            let Some(stand) = stand.as_ref().filter(|stand| grows(stand)) else {
+            let Some(stand) = stand.as_ref().filter(|_| shows(slot, None)) else {
                 continue;
             };
             let mut rng = Rng::new(mixed_seed(
@@ -159,9 +168,6 @@ impl Stands {
                         f64::from(x) * bounds.size.width,
                         f64::from(y) * bounds.size.height,
                     );
-                if !ground.contains(at) || painted(&pixels, bounds, at) != Some(slot) {
-                    continue;
-                }
                 let placed = PropPlacement {
                     prop,
                     at,
@@ -169,7 +175,11 @@ impl Stands {
                     scale,
                     sunk: Meters::default(),
                 };
-                if clearing.lets_grow(&placed, &wades) {
+                let grows = ground.contains(at)
+                    && shows(slot, Some(&placed))
+                    && paint.at(at) == Some(slot)
+                    && lets(&placed, &wades);
+                if grows {
                     props.push(placed);
                 }
             }
@@ -178,19 +188,55 @@ impl Stands {
     }
 }
 
+/// The paint under a stretch of the ground at one of its levels, as the stands read which
+/// terrain lies where: a chunk's own at the finest, or a wider stretch's at a coarser level, so
+/// what stands far off reads no fine ground.
+pub struct PaintBlock {
+    pixels: Vec<u8>,
+    origin: Pos<Meters>,
+    per_meter: f64,
+    columns: u32,
+    rows: u32,
+}
+
+impl PaintBlock {
+    /// The finest paint under `chunk` of `ground`, as `laid` lays it.
+    pub fn under(laid: LaidGround<'_>, ground: Rect<Meters>, chunk: SceneryChunk) -> PaintBlock {
+        PaintBlock::over(laid, ground, (chunk, 1), 0)
+    }
+
+    /// The paint of `level` under the `chunks` chunks each way of `ground` from `first`, as
+    /// `laid` lays it: `chunks` a power of two, and `level` no coarser than leaves the stretch a
+    /// pixel.
+    pub fn over(
+        laid: LaidGround<'_>,
+        ground: Rect<Meters>,
+        (first, chunks): (SceneryChunk, u32),
+        level: u8,
+    ) -> PaintBlock {
+        let pixel = |chunk: u32| (i64::from(chunk) * i64::from(CHUNK_PIXELS)) >> level;
+        let side = ((chunks * CHUNK_PIXELS) >> level).max(1);
+        PaintBlock {
+            pixels: laid.block_at(level, (pixel(first.column), pixel(first.row)), side, side),
+            origin: first.bounds(ground).origin,
+            per_meter: f64::from(SAMPLES_PER_METER) / f64::from(1u32 << level),
+            columns: side,
+            rows: side,
+        }
+    }
+
+    /// The terrain's place painting `at`, the nearest pixel's past the stretch's edges.
+    fn at(&self, at: Pos<Meters>) -> Option<usize> {
+        let column = ((at.x - self.origin.x) * self.per_meter).floor();
+        let row = ((at.y - self.origin.y) * self.per_meter).floor();
+        let index = row.clamp(0.0, f64::from(self.rows - 1)) as usize * self.columns as usize
+            + column.clamp(0.0, f64::from(self.columns - 1)) as usize;
+        self.pixels.get(index).map(|&pixel| usize::from(pixel))
+    }
+}
+
 /// The pixels of paint along a chunk's side.
 const CHUNK_PIXELS: u32 = SceneryChunk::SIDE.0 as u32 * SAMPLES_PER_METER;
 
 /// Sets the seeds of stands apart from those of covers drawn from the same seed.
 const STAND_SALT: u64 = 0x0053_5441_4e44;
-
-/// The terrain's place painting `at`, among `pixels` of the chunk with `bounds`.
-fn painted(pixels: &[u8], bounds: Rect<Meters>, at: Pos<Meters>) -> Option<usize> {
-    let per_meter = f64::from(SAMPLES_PER_METER);
-    let column = ((at.x - bounds.origin.x) * per_meter).floor();
-    let row = ((at.y - bounds.origin.y) * per_meter).floor();
-    let last = f64::from(CHUNK_PIXELS - 1);
-    let index =
-        row.clamp(0.0, last) as usize * CHUNK_PIXELS as usize + column.clamp(0.0, last) as usize;
-    pixels.get(index).map(|&pixel| usize::from(pixel))
-}

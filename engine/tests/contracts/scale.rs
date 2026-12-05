@@ -10,10 +10,13 @@ use engine::core::ground::{
     GroundHeight, GroundHeld, GroundSize, Heightfield, SAMPLES_PER_METER, TILE_PIXELS,
 };
 use engine::core::math::{Pos, Rect, Size};
-use engine::core::render::camera::ground_hit;
+use engine::core::render::camera::{Lens, ground_hit};
+use engine::core::render::world::gpu::arena::ModelSize;
 use engine::core::render::{GroundHeights, Pointed, RenderOrigin};
-use engine::core::units::{MeterSize, Meters};
+use engine::core::units::{Degrees, MeterSize, Meters};
 use engine::systems::area;
+use engine::systems::area::prop::PropDef;
+use engine::systems::area::scenery::tree::{self, SceneryNode, Thinning};
 use engine::systems::input::claims::{self, ClickClaim};
 use engine::systems::item::plates::PointedItem;
 use engine::systems::movement::Position;
@@ -88,6 +91,86 @@ fn ground_read_the_same_way_costs_the_same_however_large_its_area_and_far_out_th
         "keeping {} bytes where the small area keeps {}",
         large.bytes.0,
         small.bytes.0
+    );
+}
+
+/// A wide node of the tree an area's props stand in costs what it holds, never the ground under
+/// it: a forest a kilometre across stands as many props in the node over it, and works out the
+/// same few blocks of ground for them, in a small area and far out in one over a million times
+/// larger, a block more for each level more at the most; never the thousand blocks of finest
+/// ground that lie under the node.
+#[test]
+fn a_wide_node_of_props_costs_the_same_however_large_its_area_and_far_out_the_node() {
+    const NODE_LEVEL: u8 = 5;
+    const MOST: u32 = 2048;
+    let cost = |side: u32, far: u32| -> (u8, usize, usize) {
+        let size = GroundSize {
+            width: side,
+            height: side,
+        };
+        let content = Game::new()
+            .prop("pine", json!({ "type": "none" }))
+            .area_of_size("forest", size, &Map::open(4, 4), json!([]))
+            .edit("terrain", testkit::TURF, |turf| {
+                turf["stand"] = json!({
+                    "props": [path("prop", "pine")],
+                    "per_square_meter": 0.05,
+                    "seed": 7,
+                });
+            })
+            .hero("forest", 1.0, 1.0)
+            .load_to_play();
+        let id = content
+            .by_path::<area::AreaDef>(&path("area", "forest"))
+            .expect("the forest loads");
+        let forest = area::load(&content, id);
+        let ground = forest.size.bounds();
+        let pine = content
+            .by_path::<PropDef>(&path("prop", "pine"))
+            .expect("the pine loads");
+        let extents = [(
+            pine,
+            ModelSize {
+                extent: Meters(8.0),
+                radius: Meters(4.0),
+            },
+        )]
+        .into_iter()
+        .collect();
+        let within = Pos::new(f64::from(far) + 2500.0, f64::from(far) + 2500.0);
+        let node = SceneryNode::within(ground, NODE_LEVEL, Rect::new(within, Size::zero()))
+            .next()
+            .expect("a node over the forest");
+        let held = || forest.heights.held().blocks + forest.paint.held().blocks;
+        let before = held();
+        let props = tree::node_props(
+            forest,
+            &forest.sources_by_chunk,
+            forest.laid(),
+            (ground, node),
+            &extents,
+            Thinning::of(NODE_LEVEL, Lens::new(1080.0, Degrees(60.0)), MOST),
+        );
+        (forest.heights.top(), props.len(), held() - before)
+    };
+    let (small_top, small_props, small_blocks) = cost(SMALL, 0);
+    let (large_top, large_props, large_blocks) = cost(LARGE, FAR);
+    let levels = usize::from(large_top - small_top);
+    let most = MOST as usize;
+    assert!(
+        (most / 2..=2 * most).contains(&small_props)
+            && (most / 2..=2 * most).contains(&large_props),
+        "the node holds about its count of the forest's props in both: {small_props} and \
+         {large_props} of {most}"
+    );
+    assert!(
+        small_blocks < 200,
+        "the node works out {small_blocks} blocks of ground, not the finest under it"
+    );
+    assert!(
+        (small_blocks..=small_blocks + 8 * levels).contains(&large_blocks),
+        "the node works out {large_blocks} blocks far out in the larger area, {small_blocks} in \
+         the small one and no more than a few for each of the {levels} levels more"
     );
 }
 

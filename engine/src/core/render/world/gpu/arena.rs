@@ -407,8 +407,10 @@ pub struct InstanceArena {
 }
 
 /// A change to a scenery's arena the render world takes in: a chunk's instances written at an
-/// offset, with the bytes the slab must hold for them; a chunk let go; a prop dressed or its dress
-/// let go; or the whole arena gone.
+/// offset, with the bytes the slab must hold for them, drawn from then on or held unseen; a
+/// chunk held unseen drawn from then on; a chunk let go; a prop dressed or its dress let go; or
+/// the whole arena gone. The changes of a frame are taken in together, so what one chunk gives
+/// over to others changes hands between two frames.
 #[derive(Clone)]
 pub enum InstanceChange {
     Placed {
@@ -420,6 +422,10 @@ pub enum InstanceChange {
         instances: u32,
         capacity: u64,
         contents: Arc<ChunkContents>,
+        shown: bool,
+    },
+    Shown {
+        chunk: u64,
     },
     Removed {
         chunk: u64,
@@ -462,28 +468,8 @@ pub struct ChunkContents {
     pub high: Vec3,
     pub largest_scale: f32,
     pub props: Vec<(u32, AssetId<Gltf>, u32)>,
-    pub place: ChunkPlace,
-    pub anchor: ChunkAnchor,
-}
-
-/// Where a chunk of the arena stands: near, over one chunk of the ground, drawn by whatever its
-/// instances' sizes ask, or far, drawn only where the near chunk an instance lies in doesn't
-/// stand.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ChunkPlace {
-    Near,
-    Far,
-}
-
-/// Where a chunk's instances are told from: the corner `at` of the near chunk `cell` of the
-/// ground, whose near chunks are `side` wide each way, counted east and south from the ground's
-/// corner. A far chunk's instances each lie in the near chunk as far on from `cell` as they lie
-/// from `at`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ChunkAnchor {
-    pub at: Pos<Meters>,
-    pub cell: IVec2,
-    pub side: Meters,
+    /// The corner of the ground the chunk's instances are told from.
+    pub anchor: Pos<Meters>,
 }
 
 impl ChunkContents {
@@ -491,8 +477,7 @@ impl ChunkContents {
     pub fn of(
         records: &[InstanceRecord],
         model_of: impl Fn(u32) -> AssetId<Gltf>,
-        place: ChunkPlace,
-        anchor: ChunkAnchor,
+        anchor: Pos<Meters>,
     ) -> ChunkContents {
         let mut props: Vec<(u32, AssetId<Gltf>, u32)> = Vec::new();
         let mut place_of: HashMap<u32, usize> = HashMap::new();
@@ -517,7 +502,6 @@ impl ChunkContents {
             high,
             largest_scale,
             props,
-            place,
             anchor,
         }
     }
@@ -535,15 +519,15 @@ impl Default for InstanceArena {
 }
 
 impl InstanceArena {
-    /// Places `records`, told from `anchor`, as `chunk`'s instances, standing at `place`, in
-    /// place of those it held, each prop's model by `model_of`: the change that writes them, none
-    /// when there are none to write.
+    /// Places `records`, told from `anchor`, as `chunk`'s instances, drawn from now on if `shown`
+    /// and held unseen otherwise, in place of those it held, each prop's model by `model_of`:
+    /// the change that writes them, none when there are none to write.
     pub fn insert(
         &mut self,
         chunk: u64,
         records: &[InstanceRecord],
         model_of: impl Fn(u32) -> AssetId<Gltf>,
-        (place, anchor): (ChunkPlace, ChunkAnchor),
+        (anchor, shown): (Pos<Meters>, bool),
     ) -> Option<InstanceChange> {
         let removed = self.remove(chunk);
         if records.is_empty() {
@@ -571,7 +555,8 @@ impl InstanceArena {
             bytes: bytes.into(),
             instances: records.len() as u32,
             capacity: self.space.capacity(),
-            contents: Arc::new(ChunkContents::of(records, model_of, place, anchor)),
+            contents: Arc::new(ChunkContents::of(records, model_of, anchor)),
+            shown,
         })
     }
 
@@ -626,12 +611,13 @@ pub struct GpuInstances {
 }
 
 /// Where a chunk's instances lie in its arena's slab, in bytes, how many there are, the place of
-/// their anchor among the arena's, and what they are.
+/// their anchor among the arena's, what they are, and whether the views draw them.
 pub struct GpuChunk {
     pub offset: u64,
     pub instances: u32,
     pub anchor: u32,
     pub contents: Arc<ChunkContents>,
+    pub shown: bool,
 }
 
 impl Default for GpuInstances {
@@ -904,6 +890,7 @@ fn extract_instances(mut main: ResMut<MainWorld>, mut arenas: ResMut<InstanceAre
                 instances,
                 capacity,
                 contents,
+                shown,
             } => {
                 let arena = arenas.0.entry(scenery).or_default();
                 arena.chunks.insert(
@@ -913,11 +900,20 @@ fn extract_instances(mut main: ResMut<MainWorld>, mut arenas: ResMut<InstanceAre
                         instances,
                         anchor,
                         contents,
+                        shown,
                     },
                 );
                 arena.changes += 1;
                 arena.pending.push((offset, bytes));
                 arena.capacity = arena.capacity.max(capacity);
+            }
+            InstanceChange::Shown { chunk } => {
+                if let Some(arena) = arenas.0.get_mut(&scenery)
+                    && let Some(held) = arena.chunks.get_mut(&chunk)
+                {
+                    held.shown = true;
+                    arena.changes += 1;
+                }
             }
             InstanceChange::Removed { chunk } => {
                 if let Some(arena) = arenas.0.get_mut(&scenery) {

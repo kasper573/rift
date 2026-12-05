@@ -47,13 +47,13 @@ use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shape::HalfSpace;
 
 use super::arena::{
-    self, BOX_INDICES, ChunkAnchor, ChunkPlace, ExtractedPropArena, GpuChunk, GpuInstances,
-    InstanceArenas, InstanceRecord, ModelArena, PlacedModel, QUAD_INDICES,
+    self, BOX_INDICES, ExtractedPropArena, GpuChunk, GpuInstances, InstanceArenas, InstanceRecord,
+    ModelArena, PlacedModel, QUAD_INDICES,
 };
 use super::clearing::{self, Clearing};
 use super::impostor::{self, AtlasKey, ImpostorAtlas};
 use crate::core::math::Pos;
-use crate::core::render::camera::{CameraFocus, NEAR_PLANE};
+use crate::core::render::camera::{CameraFocus, FEWEST_PIXELS, NEAR_PLANE};
 use crate::core::render::origin::{OriginPlugin, RenderOrigin};
 use crate::core::render::sample::{DrawnCount, DrawnViews, ViewsOf};
 use crate::core::render::video::VideoPreferences;
@@ -138,6 +138,7 @@ pub struct CullView {
     casting_sine: f32,
     floor: f32,
     grain_pixels: f32,
+    fewest_pixels: f32,
     stray_pixels: f32,
     near: f32,
     impostor_pixels: f32,
@@ -171,6 +172,7 @@ impl CullView {
             casting_sine: 0.0,
             floor: 0.0,
             grain_pixels: GRAIN_PIXELS,
+            fewest_pixels: FEWEST_PIXELS,
             stray_pixels: DRAWN_STRAY_PIXELS,
             near: NEAR_PLANE.0 as f32,
             impostor_pixels: IMPOSTOR_PIXELS,
@@ -561,7 +563,6 @@ impl CullKernel {
                     storage_buffer_sized(false, None),
                     storage_buffer_read_only_sized(false, None),
                     storage_buffer_read_only_sized(false, None),
-                    storage_buffer_read_only_sized(false, None),
                 ),
             ),
         );
@@ -843,8 +844,8 @@ impl ViewCull {
     }
 
     /// Culls the chunks `seen` of the instances `records` holds through `view` this frame, `shown`
-    /// holding how far each shows, `standing` which near chunks of the ground stand, and
-    /// `anchors` where each chunk's anchor lies from the views' origin.
+    /// holding how far each shows and `anchors` where each chunk's anchor lies from the views'
+    /// origin.
     #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
@@ -854,7 +855,7 @@ impl ViewCull {
         table: &GpuDrawTable,
         records: &Buffer,
         shown: &Buffer,
-        (standing, anchors): (&Buffer, &Buffer),
+        anchors: &Buffer,
         seen: SeenChunks,
         view: CullView,
     ) {
@@ -896,7 +897,6 @@ impl ViewCull {
                         .impostors
                         .binding()
                         .expect("a table written when made"),
-                    standing.as_entire_binding(),
                     anchors.as_entire_binding(),
                 )),
             ),
@@ -1020,9 +1020,8 @@ pub struct ListedInstance {
     pub faded_in: f32,
 }
 
-/// The chunks of an arena a view may see: each by its first instance among the arena's, how
-/// many it holds and whether it stands in the far field, and how many drawn instances they can
-/// list at most.
+/// The chunks of an arena a view may see: each by its first instance among the arena's and how
+/// many it holds, and how many drawn instances they can list at most.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SeenChunks {
     pub spans: Vec<UVec4>,
@@ -1033,8 +1032,8 @@ pub struct SeenChunks {
     pub listed: u32,
 }
 
-/// The chunks of an arena whose box reaches into `view`'s frustum, the views telling positions
-/// from `origin`, in the order of their keys.
+/// The chunks an arena draws whose box reaches into `view`'s frustum, the views telling
+/// positions from `origin`, in the order of their keys: a chunk held unseen is in no view.
 pub fn seen_chunks(
     chunks: &HashMap<u64, GpuChunk>,
     table: &DrawTable,
@@ -1046,6 +1045,7 @@ pub fn seen_chunks(
     let mut props = HashSet::new();
     let mut seen: Vec<(u64, UVec4)> = chunks
         .iter()
+        .filter(|(_, chunk)| chunk.shown)
         .filter(|(_, chunk)| {
             let reach = chunk
                 .contents
@@ -1054,7 +1054,7 @@ pub fn seen_chunks(
                 .map(|(prop, _, _)| table.radius_of(*prop))
                 .fold(0.0, f32::max)
                 * chunk.contents.largest_scale;
-            let from = anchor_offset(&chunk.contents.anchor, origin);
+            let from = anchor_offset(chunk.contents.anchor, origin);
             let low = chunk.contents.low + from - Vec3::splat(reach);
             let high = chunk.contents.high + from + Vec3::splat(reach);
             let bounds = Aabb::from_min_max(low, high);
@@ -1071,7 +1071,7 @@ pub fn seen_chunks(
                 UVec4::new(
                     (chunk.offset / InstanceRecord::BYTES) as u32,
                     chunk.instances,
-                    u32::from(chunk.contents.place == ChunkPlace::Far),
+                    0,
                     0,
                 ),
             )
@@ -1104,9 +1104,6 @@ pub struct SceneryCull {
     pub table: Option<GpuDrawTable>,
     /// The arena's and the models' changes the table was made after.
     made_after: Option<(u64, u64)>,
-    /// Which near chunks of the ground the arena holds, a bit each over the stretch of them its
-    /// near chunks span.
-    standing: Option<Buffer>,
     /// Where each chunk's anchor lies from the views' origin, by its place among the arena's
     /// anchors, as told for the arena's changes and the origin they were told for.
     pub anchors: Option<Buffer>,
@@ -1212,7 +1209,6 @@ pub(super) fn prepare_culls(
         let changes = (arena.changes, models.changes);
         if cull.made_after != Some(changes) {
             cull.table = GpuDrawTable::new(&device, &queue, draw_table(arena, &models));
-            cull.standing = Some(standing_buffer(&device, &arena.chunks));
             cull.made_after = Some(changes);
             cull.views.clear();
         }
@@ -1223,11 +1219,10 @@ pub(super) fn prepare_culls(
         if let (Some(table), Some(atlas)) = (&mut cull.table, atlas.as_deref()) {
             table.place_impostors(&device, &queue, atlas.round, |key| atlas.layers.slot(key));
         }
-        let (Some(table), Some(records), Some(shares), Some(standing), Some(anchors)) = (
+        let (Some(table), Some(records), Some(shares), Some(anchors)) = (
             &cull.table,
             arena.slab.buffer(),
             arena.shown.buffer(),
-            &cull.standing,
             &cull.anchors,
         ) else {
             continue;
@@ -1278,15 +1273,7 @@ pub(super) fn prepare_culls(
                 .entry(view.retained_view_entity)
                 .or_insert_with(|| ViewCull::new(&device, table))
                 .update(
-                    &device,
-                    &queue,
-                    &kernel,
-                    table,
-                    records,
-                    shares,
-                    (standing, anchors),
-                    seen,
-                    culled,
+                    &device, &queue, &kernel, table, records, shares, anchors, seen, culled,
                 );
             shown.insert(view.retained_view_entity);
         }
@@ -1523,55 +1510,8 @@ fn read_missing(mut readbacks: ResMut<MissingReadbacks>, progress: Res<RenderPro
     }
 }
 
-/// Which near chunks of the ground `arena` holds: the first of the stretch they span, how many
-/// that stretch spans across, how wide a near chunk is, then a bit each over the stretch, row by
-/// row. However large the ground, the stretch spans only the near chunks standing round the eye.
-pub fn standing_buffer(device: &RenderDevice, chunks: &HashMap<u64, GpuChunk>) -> Buffer {
-    let near: Vec<&ChunkAnchor> = chunks
-        .values()
-        .filter(|chunk| chunk.contents.place == ChunkPlace::Near)
-        .map(|chunk| &chunk.contents.anchor)
-        .collect();
-    let first = near
-        .iter()
-        .map(|anchor| anchor.cell)
-        .reduce(IVec2::min)
-        .unwrap_or_default();
-    let last = near
-        .iter()
-        .map(|anchor| anchor.cell)
-        .reduce(IVec2::max)
-        .unwrap_or_default();
-    let span = (last - first + IVec2::ONE).as_uvec2();
-    let side = near.first().map_or(0.0, |anchor| anchor.side.0 as f32);
-    // The header's pair of signed words aligns the whole to eight bytes, so the bits come in
-    // pairs of words.
-    let mut words = vec![0u32; (span.x * span.y).div_ceil(64).max(1) as usize * 2];
-    for anchor in near {
-        let at = (anchor.cell - first).as_uvec2();
-        let bit = at.y * span.x + at.x;
-        words[(bit / 32) as usize] |= 1 << (bit % 32);
-    }
-    let header = [
-        first.x.to_le_bytes(),
-        first.y.to_le_bytes(),
-        span.x.to_le_bytes(),
-        side.to_le_bytes(),
-    ];
-    let bytes: Vec<u8> = header
-        .into_iter()
-        .flatten()
-        .chain(words.iter().flat_map(|word| word.to_le_bytes()))
-        .collect();
-    device.create_buffer_with_data(&BufferInitDescriptor {
-        label: Some("near chunks standing"),
-        contents: &bytes,
-        usage: BufferUsages::STORAGE,
-    })
-}
-
-/// Where the anchor of each of `chunks` lies from `origin`, east and south, with the near chunk it
-/// is a corner of, by its place among the arena's anchors.
+/// Where the anchor of each of `chunks` lies from `origin`, east and south, by its place among
+/// the arena's anchors.
 pub fn anchors_buffer(
     device: &RenderDevice,
     chunks: &HashMap<u64, GpuChunk>,
@@ -1584,15 +1524,9 @@ pub fn anchors_buffer(
         .unwrap_or(1);
     let mut bytes = vec![0u8; places * ANCHOR_BYTES];
     for chunk in chunks.values() {
-        let anchor = &chunk.contents.anchor;
-        let from = anchor_offset(anchor, origin);
+        let from = anchor_offset(chunk.contents.anchor, origin);
         let at = chunk.anchor as usize * ANCHOR_BYTES;
-        let fields = [
-            from.x.to_le_bytes(),
-            from.z.to_le_bytes(),
-            anchor.cell.x.to_le_bytes(),
-            anchor.cell.y.to_le_bytes(),
-        ];
+        let fields = [from.x.to_le_bytes(), from.z.to_le_bytes()];
         bytes[at..at + ANCHOR_BYTES].copy_from_slice(&fields.concat());
     }
     device.create_buffer_with_data(&BufferInitDescriptor {
@@ -1602,15 +1536,15 @@ pub fn anchors_buffer(
     })
 }
 
-/// The bytes an anchor takes on the GPU: where it lies from the origin, then its near chunk.
-const ANCHOR_BYTES: usize = 16;
+/// The bytes an anchor takes on the GPU: how far east and south of the origin it lies.
+const ANCHOR_BYTES: usize = 8;
 
 /// Where `anchor` lies from `origin`, in the world the views see.
-fn anchor_offset(anchor: &ChunkAnchor, origin: Pos<Meters>) -> Vec3 {
+fn anchor_offset(anchor: Pos<Meters>, origin: Pos<Meters>) -> Vec3 {
     Vec3::new(
-        (anchor.at.x - origin.x) as f32,
+        (anchor.x - origin.x) as f32,
         0.0,
-        (anchor.at.y - origin.y) as f32,
+        (anchor.y - origin.y) as f32,
     )
 }
 

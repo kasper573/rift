@@ -133,6 +133,20 @@ impl SnapSurfaces {
     }
 }
 
+/// How `placed` stands on the ground of `heights` read no finer than `spacing`, as a view from far
+/// off shows it: its foot under its middle, `sunk` into it, whether it snaps or not, so standing
+/// it there makes no finer tile of the ground.
+pub fn stand_from_afar(
+    heights: &Heightfield,
+    placed: &PropPlacement,
+    spacing: Meters,
+) -> WorldPlace {
+    stood(
+        placed,
+        heights.height_at_spacing(placed.at, spacing) - placed.sunk,
+    )
+}
+
 /// Where a face of a prop's model crosses a line straight up through the prop as it stands in
 /// the area: how high over the area's ground level, and whether the face looks up.
 struct StoodFace {

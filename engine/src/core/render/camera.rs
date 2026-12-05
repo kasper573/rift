@@ -36,7 +36,7 @@ use crate::core::units::{Degrees, Meters, Radians, Seconds, Stops};
 /// How near the eye the camera draws anything.
 pub const NEAR_PLANE: Meters = Meters(0.5);
 /// How many pixels a thing must span to be drawn: smaller, a view shows only what lies behind it.
-const FEWEST_PIXELS: f32 = 1.0;
+pub const FEWEST_PIXELS: f32 = 1.0;
 /// How near the angle it eases to the camera comes to rest on it, too near to see.
 const REST_ANGLE: Radians = Radians(0.001);
 /// How near the distance it eases to the camera comes to rest on it, too near to see.

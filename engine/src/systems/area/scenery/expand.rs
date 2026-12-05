@@ -245,6 +245,46 @@ impl SourcesByChunk {
         props
     }
 
+    /// The props of [`SourcesByChunk::sourced_props_within`] that a view from far off shows, each
+    /// with the place among the sources of the module standing it: of each source `least` gives
+    /// a least for, those `shown_as` tells at least as large, by the water and the ground read
+    /// no finer than `spacing`, or at their finest with none. A scatter is drawn anew each time,
+    /// and its props asked about their ground only once they show, so it reads little.
+    pub fn shown_props_within(
+        &self,
+        span: &ChunkSpan,
+        spacing: Option<Meters>,
+        least: impl Fn(&AreaModule) -> Option<f64>,
+        shown_as: impl Fn(&PropPlacement) -> f64,
+    ) -> Vec<(u32, PropPlacement)> {
+        let ground = self.ground;
+        let shows = |placed: &PropPlacement, least: f64| {
+            SceneryChunk::at(ground, placed.at).is_some_and(|chunk| span.holds(chunk))
+                && shown_as(placed) >= least
+        };
+        let mut props = Vec::new();
+        for source in self.reaching(span) {
+            let module = &self.modules[source as usize];
+            let Some(least) = least(module) else {
+                continue;
+            };
+            match module {
+                AreaModule::Prop(prop) => {
+                    if shows(prop, least) {
+                        props.push((source, prop.clone()));
+                    }
+                }
+                AreaModule::Scatter(scatter) => props.extend(
+                    scatter
+                        .expand_shown(&self.clearing, spacing, |placed| shows(placed, least))
+                        .map(|placed| (source, placed)),
+                ),
+                _ => {}
+            }
+        }
+        props
+    }
+
     /// What `scatter`, the source at `source`, strews: kept from the last time it was worked out
     /// where it still is.
     fn strewn_by(&self, source: u32, scatter: &Scatter) -> Arc<[PropPlacement]> {

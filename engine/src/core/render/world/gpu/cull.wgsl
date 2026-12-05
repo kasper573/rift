@@ -28,9 +28,11 @@ struct CullView {
     // over the sine, throws its shadow short of what the view sees. A sine of 0 for any other view.
     casting_sine: f32,
     floor: f32,
-    // How many pixels across a thing among many alike must span to be told apart, how far a level
-    // may stray from the full mesh in pixels, and how near the eye nothing is measured from.
+    // How many pixels across a thing among many alike must span to be told apart and how few to
+    // be drawn at all, how far a level may stray from the full mesh in pixels, and how near the
+    // eye nothing is measured from.
     grain_pixels: f32,
+    fewest_pixels: f32,
     stray_pixels: f32,
     near: f32,
     // How many pixels across an instance spans at the middle of the band where its model gives
@@ -68,22 +70,6 @@ struct Instance {
     anchor: u32,
     // How far its up axis leans east and south once turned, as two signed normalized halves.
     lean: u32,
-}
-
-// Where a chunk's instances are told from: how far east and south of the views' origin, and the
-// near chunk of the ground it is a corner of.
-struct Anchor {
-    offset: vec2<f32>,
-    cell: vec2<i32>,
-}
-
-// Which near chunks of the ground stand in the arena: the first of the stretch their bits span,
-// how many the stretch spans across, how wide a near chunk is, and a bit each, row by row.
-struct Standing {
-    first: vec2<i32>,
-    across: u32,
-    side: f32,
-    bits: array<u32>,
 }
 
 // A prop as the view draws it: the middle of its model's box and the radius round it holding the
@@ -137,8 +123,7 @@ struct Commands {
 @group(0) @binding(0) var<uniform> view: CullView;
 @group(0) @binding(1) var<storage, read> instances: array<Instance>;
 // The chunks the view may see: each one's first instance among `instances`, how many it has,
-// whether it stands in the far field, drawn by impostors alone, and how many instances the chunks
-// before it hold, so every thread finds its instance.
+// and last how many instances the chunks before it hold, so every thread finds its instance.
 @group(0) @binding(2) var<storage, read> chunks: array<vec4<u32>>;
 @group(0) @binding(3) var<storage, read> props: array<Prop>;
 @group(0) @binding(4) var<storage, read> parts: array<Part>;
@@ -151,10 +136,9 @@ struct Commands {
 @group(0) @binding(8) var<storage, read_write> shown: array<f32>;
 // Each prop's layer of the impostor atlas, one more than it is: 0 for none.
 @group(0) @binding(9) var<storage, read> impostors: array<u32>;
-// Which near chunks of the ground stand in the arena: a far instance is drawn only where the near
-// chunk it lies in doesn't.
-@group(0) @binding(10) var<storage, read> standing: Standing;
-@group(0) @binding(11) var<storage, read> anchors: array<Anchor>;
+// Where each chunk's anchor lies east and south of the views' origin, by its place among the
+// arena's anchors.
+@group(0) @binding(10) var<storage, read> anchors: array<vec2<f32>>;
 
 // What the lit passes keep of the listed instances: the view's own matrices, the pyramid of the
 // depth the prepass drew (each texel of a level the farthest of the four under it, 0 where
@@ -183,13 +167,13 @@ fn nth_of(group: vec3<u32>, thread: u32) -> u32 {
 fn count(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) thread: u32) {
     let chunk = chunk_of(nth_of(group, thread));
     if chunk.y > 0u {
-        count_instance(chunk.x, chunk.z != 0u);
+        count_instance(chunk.x);
     }
 }
 
 // The chunk holding the `nth` instance of all the chunks hold: the instance's place among
-// `instances`, 1 while there is one, and whether the chunk stands in the far field.
-fn chunk_of(nth: u32) -> vec3<u32> {
+// `instances`, and 1 while there is one.
+fn chunk_of(nth: u32) -> vec2<u32> {
     var low = 0u;
     var high = view.chunks_seen;
     while high - low > 1u {
@@ -202,7 +186,7 @@ fn chunk_of(nth: u32) -> vec3<u32> {
     }
     let chunk = chunks[low];
     let at = nth - chunk.w;
-    return vec3<u32>(chunk.x + at, u32(at < chunk.y), chunk.z);
+    return vec2<u32>(chunk.x + at, u32(at < chunk.y));
 }
 
 var<workgroup> stripes: array<u32, 256>;
@@ -241,7 +225,7 @@ fn place(@builtin(local_invocation_index) thread: u32) {
 fn list(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) thread: u32) {
     let chunk = chunk_of(nth_of(group, thread));
     if chunk.y > 0u {
-        list_instance(chunk.x, chunk.z != 0u);
+        list_instance(chunk.x);
     }
 }
 
@@ -366,9 +350,9 @@ struct Sighted {
     missing: bool,
 }
 
-fn count_instance(index: u32, far: bool) {
+fn count_instance(index: u32) {
     let instance = instance_at(index);
-    let sighted = sight(index, instance, far);
+    let sighted = sight(instance);
     if !sighted.seen {
         return;
     }
@@ -391,9 +375,9 @@ fn count_instance(index: u32, far: bool) {
     }
 }
 
-fn list_instance(index: u32, far: bool) {
+fn list_instance(index: u32) {
     let instance = instance_at(index);
-    let sighted = sight(index, instance, far);
+    let sighted = sight(instance);
     if !sighted.seen {
         return;
     }
@@ -429,13 +413,13 @@ fn listing(index: u32, scale: f32, fade: f32, faded_in: f32) -> vec4<u32> {
 // The instance at `index` among `instances`, where it stands from the views' origin.
 fn instance_at(index: u32) -> Instance {
     var instance = instances[index];
-    let offset = anchors[instance.anchor].offset;
+    let offset = anchors[instance.anchor];
     instance.x += offset.x;
     instance.z += offset.y;
     return instance;
 }
 
-fn sight(index: u32, instance: Instance, far: bool) -> Sighted {
+fn sight(instance: Instance) -> Sighted {
     var sighted: Sighted;
     sighted.seen = false;
     if instance.prop >= arrayLength(&props) {
@@ -443,9 +427,6 @@ fn sight(index: u32, instance: Instance, far: bool) -> Sighted {
     }
     let prop = props[instance.prop];
     if prop.radius <= 0.0 {
-        return sighted;
-    }
-    if far && near_stands(index) {
         return sighted;
     }
     let turn = turn_of(instance);
@@ -464,11 +445,13 @@ fn sight(index: u32, instance: Instance, far: bool) -> Sighted {
     var scale = instance.scale;
     let across = prop.extent * scale * pixels_per_meter;
     if across < view.grain_pixels {
-        let grown = view.grain_pixels / max(across, 1e-6);
-        if seed_share(instance.seed) >= 1.0 / (grown * grown) {
+        let grains = across / view.grain_pixels;
+        let spanned = grains * grains;
+        let fewest = view.fewest_pixels / view.grain_pixels;
+        if seed_share(instance.seed) >= min(spanned, 2.0 * (spanned - fewest * fewest)) {
             return sighted;
         }
-        scale *= grown;
+        scale /= max(grains, 1e-6);
     }
     sighted.seen = true;
     sighted.scale = scale;
@@ -476,10 +459,7 @@ fn sight(index: u32, instance: Instance, far: bool) -> Sighted {
     sighted.prop = prop;
     sighted.turn = turn;
     // How far across the band the instance lies: 1 all model, 0 all impostor.
-    var share = clamp((across - handing_over_at(off)) / max(view.band_pixels, 1e-6) + 0.5, 0.0, 1.0);
-    if far {
-        share = 0.0;
-    }
+    let share = clamp((across - handing_over_at(off)) / max(view.band_pixels, 1e-6) + 0.5, 0.0, 1.0);
     let has_model = prop.parts > 0u;
     let has_impostor = impostors[instance.prop] != 0u;
     sighted.model = 0.0;
@@ -643,25 +623,6 @@ fn coarsest_within(part: Part, allowed: f32) -> u32 {
         }
     }
     return chosen;
-}
-
-// Whether the near chunk of the ground the instance at `index` lies in stands in the arena.
-fn near_stands(index: u32) -> bool {
-    let record = instances[index];
-    if standing.side <= 0.0 {
-        return false;
-    }
-    let local = vec2<i32>(floor(vec2<f32>(record.x, record.z) / standing.side));
-    let at = anchors[record.anchor].cell + local - standing.first;
-    if any(at < vec2<i32>(0)) || at.x >= i32(standing.across) {
-        return false;
-    }
-    let bit = u32(at.y) * standing.across + u32(at.x);
-    let word = bit / 32u;
-    if word >= arrayLength(&standing.bits) {
-        return false;
-    }
-    return (standing.bits[word] & (1u << (bit % 32u))) != 0u;
 }
 
 // Whether an instance standing at `center` is left out for lying toward the view's horizon: all

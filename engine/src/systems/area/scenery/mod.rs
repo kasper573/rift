@@ -4,8 +4,9 @@
 //! in; the editor stands the area it edits, on render layers of its own, and both light it alike
 //! for the hour. The ground stands whole, finer the nearer the view, and the covers, props and
 //! lights stand within the view's reach alone, a few a frame through `SceneryPlugin` as the view
-//! moves, the props and the covers' copies in the GPU's arenas chunk by chunk, thinned far off the
-//! eye as the view shows them, so an area costs what the view takes in, however far it stretches.
+//! moves, the covers' copies in the GPU's arenas chunk by chunk and the props node by node of a
+//! tree over the ground, wider and thinned the farther off the eye, so an area costs what the
+//! view takes in, however far it stretches.
 
 mod covers;
 pub mod expand;
@@ -13,6 +14,7 @@ mod grass;
 mod instances;
 mod plan;
 mod props;
+pub mod tree;
 
 pub use props::SkyEffects;
 mod waters;
@@ -703,8 +705,8 @@ impl std::ops::AddAssign for Shortfall {
 }
 
 /// How much of each part of what a plan takes in has yet to stand as it is now: the ground's
-/// tiles, the lots of props, of the covers' copies and of the far field, the canopy over the
-/// ground, and the covers' blades.
+/// tiles, the leaves of the tree its props stand in, the lots of the covers' copies, the tree's
+/// nodes above its leaves (`far`), the canopy over the ground, and the covers' blades.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Shortfalls {
     pub ground: Shortfall,
@@ -780,7 +782,7 @@ pub fn instances_of(world: &World, scenery: Scenery, outlined: impl Fn(&str) -> 
     })
 }
 
-/// How many of `scenery`'s props stand, near the view and in its far field alike, for a module
+/// How many of the props `scenery` draws, near the view and far off it alike, stand for a module
 /// written at an origin `outlined` takes.
 pub fn props_standing_for(
     world: &World,

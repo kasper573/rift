@@ -1979,6 +1979,18 @@ impl GroundGrid<super::WaterLevel> {
         (surface.0 > ground.height_at(at).0).then_some(surface)
     }
 
+    /// [`GroundGrid::surface_over`] as the water and the ground lie at the coarsest level whose
+    /// samples lie no farther apart than `spacing`, making no finer tile of either.
+    pub fn surface_over_spacing(
+        &self,
+        ground: &super::Heightfield,
+        at: Pos<Meters>,
+        spacing: Meters,
+    ) -> Option<Meters> {
+        let surface = self.height_at_spacing(at, spacing);
+        (surface.0 > ground.height_at_spacing(at, spacing).0).then_some(surface)
+    }
+
     /// Sets sample `(column, row)` dry.
     pub fn set_dry(&mut self, column: u32, row: u32) {
         self.put(column, row, super::WaterLevel::DRY);
