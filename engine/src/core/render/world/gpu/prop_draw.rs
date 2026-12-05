@@ -467,7 +467,7 @@ fn bind_props(
 }
 
 /// Bakes every impostor waiting whose parts' pipelines are built and materials bound: each model
-/// drawn into its layer of the atlas by its parts' own shaders, the view bound as the lit pass
+/// drawn into the atlas's bake targets by its parts' own shaders, the view bound as the lit pass
 /// binds it and the atlas's cells where the instances would be, and its texels sent for.
 fn draw_bakes(bakes: BakeQueue) {
     let BakeQueue {
@@ -556,7 +556,7 @@ fn draw_bakes(bakes: BakeQueue) {
                 (108, pipeline.bake.anchor.as_entire_binding()),
             )),
         );
-        let targets = atlas.bake_targets(job.layer);
+        let targets = atlas.bake_targets();
         let mut pass = targets.begin(&mut encoder);
         pass.set_vertex_buffer(0, *vertices.slice(..));
         pass.set_index_buffer(*indices.slice(..), IndexFormat::Uint32);
@@ -577,8 +577,8 @@ fn draw_bakes(bakes: BakeQueue) {
             &device,
             &mut encoder,
             &atlas,
-            job.layer,
             job.key,
+            job.frame(),
         ));
         baked = true;
     }

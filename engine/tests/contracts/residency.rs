@@ -125,7 +125,7 @@ fn an_atlas_gives_its_slots_to_the_tiles_wanted_last_and_never_takes_one_wanted_
         atlas.want(tile);
     }
     assert_eq!(atlas.admit(5, 0), None, "every slot is wanted again");
-    atlas.grow(6);
+    atlas.resize(6);
     assert_eq!(atlas.slots(), 6);
     assert_eq!(
         atlas.want(4),
@@ -140,6 +140,15 @@ fn an_atlas_gives_its_slots_to_the_tiles_wanted_last_and_never_takes_one_wanted_
         }),
         "the room it grew by is free"
     );
+
+    atlas.resize(2);
+    assert_eq!(atlas.slots(), 2);
+    assert_eq!(
+        atlas.want(4),
+        Some((1, &1)),
+        "what held a slot that is still there keeps it as the atlas shrinks"
+    );
+    assert_eq!(atlas.want(5), None, "what held a slot past them holds none");
 }
 
 #[test]

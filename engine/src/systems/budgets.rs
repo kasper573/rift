@@ -8,6 +8,7 @@ use crate::core::audio::playback::SOUND_CLIPS;
 use crate::core::budget::Budget;
 use crate::core::ground::{GROUND_BLOCKS, GROUND_TILES, GROUND_TILES_DRAWN};
 use crate::core::render::video::{VideoPreferences, ViewDistance};
+use crate::core::render::world::gpu::impostor::IMPOSTORS;
 use crate::core::units::Bytes;
 use crate::systems::movement::field::WALK_FIELDS;
 
@@ -52,6 +53,7 @@ static CLIENT_NEAR: Budget = Budget(&[
     (&GROUND_TILES_DRAWN, Bytes::mebibytes(192)),
     (&WALK_FIELDS, Bytes::mebibytes(32)),
     (&SOUND_CLIPS, Bytes::mebibytes(24)),
+    (&IMPOSTORS, Bytes::mebibytes(144)),
 ]);
 
 static CLIENT_MIDDLE: Budget = Budget(&[
@@ -60,6 +62,7 @@ static CLIENT_MIDDLE: Budget = Budget(&[
     (&GROUND_TILES_DRAWN, Bytes::mebibytes(256)),
     (&WALK_FIELDS, Bytes::mebibytes(32)),
     (&SOUND_CLIPS, Bytes::mebibytes(24)),
+    (&IMPOSTORS, Bytes::mebibytes(176)),
 ]);
 
 static CLIENT_FAR: Budget = Budget(&[
@@ -68,4 +71,5 @@ static CLIENT_FAR: Budget = Budget(&[
     (&GROUND_TILES_DRAWN, Bytes::mebibytes(320)),
     (&WALK_FIELDS, Bytes::mebibytes(32)),
     (&SOUND_CLIPS, Bytes::mebibytes(24)),
+    (&IMPOSTORS, Bytes::mebibytes(208)),
 ]);

@@ -137,6 +137,7 @@ blocking = "1"
 arc-swap.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
+texpresso = { version = "2.0.2", default-features = false }
 
 [dev-dependencies]
 testkit = { path = "../testkit" }

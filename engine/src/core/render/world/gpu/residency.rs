@@ -36,11 +36,11 @@ impl<K: Copy + Eq + Hash, S: PartialEq> Residency<K, S> {
         self.slots.len() as u32
     }
 
-    /// Adds free slots until there are `slots`: what holds a slot keeps it.
-    pub fn grow(&mut self, slots: u32) {
-        if slots as usize > self.slots.len() {
-            self.slots.resize_with(slots as usize, || None);
-        }
+    /// Makes there be `slots`: what holds a slot that is still there keeps it, and what held one
+    /// past them holds none.
+    pub fn resize(&mut self, slots: u32) {
+        self.slots.resize_with(slots as usize, || None);
+        self.by_key.retain(|_, slot| *slot < slots);
     }
 
     /// Begins a frame: what was wanted before it may now give up its slot.

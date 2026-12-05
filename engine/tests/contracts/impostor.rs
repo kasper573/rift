@@ -20,12 +20,13 @@ use engine::core::render::camera::{self, Lens};
 use engine::core::render::video::{Quality, VideoPreferences};
 use engine::core::render::world::clouds::CloudDrift;
 use engine::core::render::world::gpu::impostor::{
-    ATLAS_PIXELS, CELL_PIXELS, CellView, ImpostorStore, ImpostorTexels, cell_of,
+    ATLAS_PIXELS, CELL_PIXELS, CellView, IMPOSTORS, ImpostorBlocks, ImpostorStore, ImpostorTexels,
+    cell_of,
 };
 use engine::core::render::world::gpu::kind::KindSeenFromAbove;
 use engine::core::render::world::sky::Daylight;
 use engine::core::render::world::{self, WorldScenePlugin};
-use engine::core::units::{Degrees, Meters};
+use engine::core::units::{Bytes, Degrees, Meters};
 use engine::core::vfx::render::VfxMaterialsPlugin;
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::rain::{RainField, Shelter};
@@ -86,6 +87,11 @@ const LOWER: UVec2 = UVec2::new(CELL_PIXELS / 2, 5 * CELL_PIXELS / 8);
 /// from there instead of baking them again: kept atlases made read-only are still as they were.
 /// How each model is seen from above is kept there with them, and the next start knows it as it
 /// is kept.
+///
+/// The atlas holds no more than its pool may. With both blocks standing as their impostors, the
+/// pool is bounded to one atlas: the block whose atlas loses its layer draws as its model, so
+/// the camera sees both as bright as before, and the pool holds what it may. Once the bound is
+/// lifted the atlas grows for the one that lost its layer, read from the profile as it was kept.
 #[test]
 fn a_prop_models_impostor_is_baked_once_and_read_from_the_profile_after() {
     let alone = crate::gpu::alone();
@@ -118,7 +124,39 @@ fn a_prop_models_impostor_is_baked_once_and_read_from_the_profile_after() {
         })
         .expect("the painted block's atlas, red from above");
     let seen = picture(&mut baked, &image);
+    let bound = PoolBound::of_one_atlas();
+    assert!(
+        settle(&mut baked, Duration::from_secs(60), |app| {
+            IMPOSTORS.held() <= ONE_ATLAS && !world::readying(app.world_mut())
+        }),
+        "the pool holds no more than it may: {:?}",
+        IMPOSTORS.held()
+    );
+    let crowded = picture(&mut baked, &image);
+    drop(bound);
+    assert!(
+        settle(&mut baked, Duration::from_secs(60), |app| {
+            IMPOSTORS.held() > ONE_ATLAS && !world::readying(app.world_mut())
+        }),
+        "with room again, the atlas grows for the one that lost its layer"
+    );
+    let back = picture(&mut baked, &image);
     drop(baked);
+    for (what, wanted) in [
+        ("the painted block", is_painted as fn([u8; 3]) -> bool),
+        ("the plain block", is_magenta),
+    ] {
+        let before = mean_luma(&pixels_of(&seen, FAR_WINDOW, wanted));
+        for (when, seen) in [("without room", &crowded), ("with room again", &back)] {
+            let pixels = pixels_of(seen, FAR_WINDOW, wanted);
+            assert!(!pixels.is_empty(), "{what} shows {when}");
+            let now = mean_luma(&pixels);
+            assert!(
+                (now - before).abs() <= ALIKE * before,
+                "{what} is as bright {when} as it was: {now} against {before}"
+            );
+        }
+    }
 
     let middle = middle_of(&texels, from_above);
     assert!(
@@ -213,6 +251,25 @@ fn a_prop_models_impostor_is_baked_once_and_read_from_the_profile_after() {
             "how the {name} is seen from above is kept under the profile, and the next start \
              knows it as it is kept"
         );
+    }
+}
+
+/// Room for one atlas and not for two.
+const ONE_ATLAS: Bytes = Bytes::mebibytes(1);
+
+/// The impostors' pool bounded to one atlas for as long as this lives.
+struct PoolBound;
+
+impl PoolBound {
+    fn of_one_atlas() -> PoolBound {
+        IMPOSTORS.bound(ONE_ATLAS);
+        PoolBound
+    }
+}
+
+impl Drop for PoolBound {
+    fn drop(&mut self) {
+        IMPOSTORS.bound(Bytes(0));
     }
 }
 
@@ -436,7 +493,8 @@ fn field() -> Game {
         .hero("field", 2.0, 2.0)
 }
 
-/// The atlas files under `profile` that read whole, sorted by path, each with its texels.
+/// The atlas files under `profile` that read whole, sorted by path, each with the texels its
+/// blocks show.
 fn kept_atlases(profile: &Path) -> Vec<(std::path::PathBuf, ImpostorTexels)> {
     let mut folders = vec![profile.to_path_buf()];
     let mut kept = Vec::new();
@@ -447,7 +505,8 @@ fn kept_atlases(profile: &Path) -> Vec<(std::path::PathBuf, ImpostorTexels)> {
                 folders.push(path);
             } else if let Some(texels) = std::fs::read(&path)
                 .ok()
-                .and_then(|file| ImpostorTexels::from_file(&file))
+                .and_then(|file| ImpostorBlocks::from_file(&file))
+                .map(|blocks| blocks.texels())
             {
                 kept.push((path, texels));
             }

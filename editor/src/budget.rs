@@ -5,6 +5,7 @@ use engine::core::audio::playback::SOUND_CLIPS;
 use engine::core::budget::Budget;
 use engine::core::ground::{GROUND_BLOCKS, GROUND_TILES, GROUND_TILES_DRAWN};
 use engine::core::render::video::ViewDistance;
+use engine::core::render::world::gpu::impostor::IMPOSTORS;
 use engine::core::units::Bytes;
 use engine::systems::movement::field::WALK_FIELDS;
 
@@ -23,6 +24,7 @@ static NEAR: Budget = Budget(&[
     (&GROUND_TILES_DRAWN, Bytes::mebibytes(256)),
     (&WALK_FIELDS, Bytes::mebibytes(128)),
     (&SOUND_CLIPS, Bytes::mebibytes(24)),
+    (&IMPOSTORS, Bytes::mebibytes(256)),
 ]);
 
 static MIDDLE: Budget = Budget(&[
@@ -31,6 +33,7 @@ static MIDDLE: Budget = Budget(&[
     (&GROUND_TILES_DRAWN, Bytes::mebibytes(320)),
     (&WALK_FIELDS, Bytes::mebibytes(128)),
     (&SOUND_CLIPS, Bytes::mebibytes(24)),
+    (&IMPOSTORS, Bytes::mebibytes(256)),
 ]);
 
 static FAR: Budget = Budget(&[
@@ -39,4 +42,5 @@ static FAR: Budget = Budget(&[
     (&GROUND_TILES_DRAWN, Bytes::mebibytes(384)),
     (&WALK_FIELDS, Bytes::mebibytes(128)),
     (&SOUND_CLIPS, Bytes::mebibytes(24)),
+    (&IMPOSTORS, Bytes::mebibytes(256)),
 ]);
