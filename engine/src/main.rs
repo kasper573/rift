@@ -8,7 +8,7 @@ use engine::systems::launch::{
     AuthMode, BUILD_INFO_FLAG, CLIENT_ENV_PREFIX, ClientConfig, LaunchSettings, build_info_line,
 };
 
-service::allocator!();
+service::windowed_allocator!();
 
 fn main() {
     timeline::start();

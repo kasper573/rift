@@ -21,9 +21,6 @@ use tower_http::normalize_path::NormalizePath;
 /// as the process's until the system runs short.
 #[macro_export]
 macro_rules! allocator {
-    () => {
-        $crate::allocator!($crate::ServiceAllocator, $crate::ServiceAllocator, "");
-    };
     ($allocator:ty, $init:expr, $options:literal) => {
         #[global_allocator]
         static GLOBAL_ALLOCATOR: $allocator = $init;
@@ -37,6 +34,21 @@ macro_rules! allocator {
             "\0"
         )
         .as_bytes();
+    };
+}
+
+/// [`allocator!`] for a program someone sits at, whose work is one frame loop with helpers
+/// beside it. jemalloc gives a program four arenas a core, each keeping part-filled runs of its
+/// own, so on a machine of many cores such a program holds a fifth more than it has allocated;
+/// with eight it holds what it uses, and its frames and its loading measured no slower.
+#[macro_export]
+macro_rules! windowed_allocator {
+    () => {
+        $crate::allocator!(
+            $crate::ServiceAllocator,
+            $crate::ServiceAllocator,
+            ",narenas:8"
+        );
     };
 }
 

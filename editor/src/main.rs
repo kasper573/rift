@@ -45,7 +45,7 @@ struct Options {
     build_info: bool,
 }
 
-service::allocator!();
+service::windowed_allocator!();
 
 fn main() {
     timeline::start();
