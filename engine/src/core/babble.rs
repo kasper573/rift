@@ -6,7 +6,6 @@ use bevy_replication::AppReplicationExt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::audio::loader::SoundClip;
 use crate::core::audio::mix::AudioCategory;
 use crate::core::audio::playback::{HushVoice, PlayClip, SfxPlace, SfxTune};
 use crate::core::content::{AssetKind, AudioRef};
@@ -88,6 +87,13 @@ pub struct BabbleBankDef {
     #[serde(skip)]
     pub letters: Vec<Option<AudioRef>>,
     pub volume: f32,
+}
+
+impl BabbleBankDef {
+    /// The clip `letter` is voiced with, where the bank has one.
+    pub fn letter(&self, letter: char) -> Option<AudioRef> {
+        self.letters.get(LETTERS.find(letter)?)?.clone()
+    }
 }
 
 pub const BABBLE_LETTERS: PartSpec = PartSpec::Keyed {
@@ -197,44 +203,15 @@ pub struct BabblePlugin;
 
 impl Plugin for BabblePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<BabbleClips>().add_systems(
+        app.add_systems(
             Update,
-            (
-                load_clips.run_if(resource_exists_and_changed::<Content>),
-                babble
-                    .run_if(resource_exists::<Content>)
-                    .run_if(resource_exists::<TypingPace>)
-                    .run_if(resource_exists::<Speech>)
-                    .after(advance_typewriters),
-            )
-                .chain(),
+            babble
+                .run_if(resource_exists::<Content>)
+                .run_if(resource_exists::<TypingPace>)
+                .run_if(resource_exists::<Speech>)
+                .after(advance_typewriters),
         );
     }
-}
-
-#[derive(Resource, Default)]
-struct BabbleClips(Vec<Vec<Option<Handle<SoundClip>>>>);
-
-impl BabbleClips {
-    fn letter(&self, bank: BabbleBankId, letter: char) -> Option<Handle<SoundClip>> {
-        let index = LETTERS.find(letter)?;
-        self.0.get(bank.index())?.get(index)?.clone()
-    }
-}
-
-fn load_clips(assets: Res<AssetServer>, content: Res<Content>, mut clips: ResMut<BabbleClips>) {
-    let table = content.table::<BabbleBankDef>();
-    clips.0 = table
-        .ids()
-        .map(|id| {
-            table
-                .row(id)
-                .letters
-                .iter()
-                .map(|clip| clip.as_ref().map(|clip| assets.load(clip.path())))
-                .collect()
-        })
-        .collect();
 }
 
 /// A line is voiced whole the moment it starts: every letter that will sound is handed to the
@@ -256,7 +233,6 @@ struct Delivery<'w> {
 
 #[derive(SystemParam)]
 struct Voice<'w> {
-    clips: Res<'w, BabbleClips>,
     sounds: MessageWriter<'w, PlayClip>,
     hushes: MessageWriter<'w, HushVoice>,
 }
@@ -312,7 +288,7 @@ fn babble(
             continue;
         };
         busy_until = moment + babble.pace.period();
-        let Some(clip) = voice.clips.letter(babble.babble_bank, letter) else {
+        let Some(clip) = babble_bank.letter(letter) else {
             continue;
         };
         ends_at = now + moment.saturating_sub(typewriter.elapsed());

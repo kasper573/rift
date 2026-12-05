@@ -15,6 +15,13 @@ use crate::core::units::Seconds;
 #[derive(Asset, TypePath, Clone)]
 pub struct SoundClip(pub StaticSoundData);
 
+impl SoundClip {
+    /// How much memory its decoded frames take.
+    pub fn bytes(&self) -> u64 {
+        std::mem::size_of_val::<[kira::Frame]>(&self.0.frames) as u64
+    }
+}
+
 /// A sound kept as its file, decoded only as it plays: a soundscape's long tracks.
 #[derive(Asset, TypePath, Clone)]
 pub struct SoundTrack {

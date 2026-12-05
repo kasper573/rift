@@ -4,6 +4,7 @@
 use bevy_app::{App, Plugin, Update};
 use bevy_ecs::prelude::*;
 
+use crate::core::audio::playback::SOUND_CLIPS;
 use crate::core::budget::Budget;
 use crate::core::ground::{GROUND_BLOCKS, GROUND_TILES, GROUND_TILES_DRAWN};
 use crate::core::render::video::{VideoPreferences, ViewDistance};
@@ -50,6 +51,7 @@ static CLIENT_NEAR: Budget = Budget(&[
     (&GROUND_BLOCKS, Bytes::mebibytes(48)),
     (&GROUND_TILES_DRAWN, Bytes::mebibytes(192)),
     (&WALK_FIELDS, Bytes::mebibytes(32)),
+    (&SOUND_CLIPS, Bytes::mebibytes(24)),
 ]);
 
 static CLIENT_MIDDLE: Budget = Budget(&[
@@ -57,6 +59,7 @@ static CLIENT_MIDDLE: Budget = Budget(&[
     (&GROUND_BLOCKS, Bytes::mebibytes(64)),
     (&GROUND_TILES_DRAWN, Bytes::mebibytes(256)),
     (&WALK_FIELDS, Bytes::mebibytes(32)),
+    (&SOUND_CLIPS, Bytes::mebibytes(24)),
 ]);
 
 static CLIENT_FAR: Budget = Budget(&[
@@ -64,4 +67,5 @@ static CLIENT_FAR: Budget = Budget(&[
     (&GROUND_BLOCKS, Bytes::mebibytes(64)),
     (&GROUND_TILES_DRAWN, Bytes::mebibytes(320)),
     (&WALK_FIELDS, Bytes::mebibytes(32)),
+    (&SOUND_CLIPS, Bytes::mebibytes(24)),
 ]);

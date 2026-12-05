@@ -15,6 +15,7 @@ use crate::core::audio::decibels;
 use crate::core::audio::loader::{ClipLoader, SoundClip, SoundTrack, TrackLoader};
 use crate::core::audio::mix::{AudioCategory, AudioMix};
 use crate::core::audio::output::AudioOutput;
+use crate::core::budget::{Held, Pool};
 use crate::core::content::{AssetKind, AudioRef};
 use crate::core::content::{
     Bundle, Content, ContentFile, ContentId, FileShape, FileWriter, Nearby, PartSpec, Parts,
@@ -37,6 +38,8 @@ impl Plugin for SfxPlugin {
             .init_resource::<Played>()
             .init_resource::<Sounding>()
             .init_resource::<VoiceClips>()
+            .init_resource::<SoundClips>()
+            .init_resource::<Waiting>()
             .add_message::<PlaySfx>()
             .add_message::<PlayClip>()
             .add_message::<HushVoice>()
@@ -44,9 +47,11 @@ impl Plugin for SfxPlugin {
                 Update,
                 (
                     load.run_if(resource_exists_and_changed::<Content>),
+                    play_waiting,
                     mix.run_if(resource_exists::<Hearing>),
                     hush,
                     play_clips.run_if(resource_exists::<Hearing>),
+                    let_clips_go,
                 )
                     .chain(),
             );
@@ -120,7 +125,7 @@ pub struct PlaySfx {
 /// it starts on that moment whatever the frame rate, since the audio engine holds it until then.
 #[derive(Message)]
 pub struct PlayClip {
-    pub clip: Handle<SoundClip>,
+    pub clip: AudioRef,
     pub category: AudioCategory,
     pub place: SfxPlace,
     pub tune: SfxTune,
@@ -294,14 +299,89 @@ impl Sounding {
     }
 }
 
+/// The clips decoded, by the name of what holds them.
+pub static SOUND_CLIPS: Pool = Pool::new("sound clips", Held::Memory);
+
+/// The clips asked for, each decoded from when it is first asked for and held while it is among
+/// those asked for most recently: past what the program may hold of them the one asked for
+/// longest ago is let go, to be decoded again when it is next asked for.
+#[derive(Resource, Default)]
+pub struct SoundClips {
+    held: HashMap<AudioRef, HeldClip>,
+    asks: u64,
+}
+
+struct HeldClip {
+    handle: Handle<SoundClip>,
+    asked: u64,
+}
+
+impl SoundClips {
+    /// The clip of `file`, on its way from now if it wasn't held.
+    pub fn ask(&mut self, assets: &AssetServer, file: &AudioRef) -> Handle<SoundClip> {
+        self.asks += 1;
+        let asked = self.asks;
+        let held = self.held.entry(file.clone()).or_insert_with(|| HeldClip {
+            handle: assets.load(file.path()),
+            asked,
+        });
+        held.asked = asked;
+        held.handle.clone()
+    }
+}
+
+fn let_clips_go(
+    mut held: ResMut<SoundClips>,
+    clips: Res<Assets<SoundClip>>,
+    mut decoded: MessageReader<AssetEvent<SoundClip>>,
+) {
+    if decoded.read().count() == 0 && !held.is_changed() {
+        return;
+    }
+    let bytes = |clip: &HeldClip| clips.get(&clip.handle).map_or(0, SoundClip::bytes);
+    let mut holds: u64 = held.held.values().map(bytes).sum();
+    // The clip asked for last stays, however large: let go, it would be decoded again at once.
+    while held.held.len() > 1 && SOUND_CLIPS.most().is_some_and(|most| holds > most.0) {
+        let oldest = held
+            .held
+            .iter()
+            .min_by_key(|(_, clip)| clip.asked)
+            .map(|(file, _)| file.clone());
+        let Some(gone) = oldest.and_then(|file| held.held.remove(&file)) else {
+            break;
+        };
+        holds -= bytes(&gone);
+    }
+    SOUND_CLIPS.holds(holds);
+}
+
 #[derive(Resource, Default)]
 struct Catalog(Vec<Sound>);
 
 struct Sound {
-    handle: Handle<SoundClip>,
+    file: AudioRef,
     volume: SfxScalar,
     pitch: SfxScalar,
 }
+
+/// A clip asked to sound at `due`, an sfx's or one handed over as it is.
+struct DueClip {
+    sfx: Option<SfxId>,
+    clip: Handle<SoundClip>,
+    category: AudioCategory,
+    tune: SfxTune,
+    pan: f32,
+    due: Duration,
+}
+
+/// The clips asked to sound that are still being decoded: each sounds once it is, unless that is
+/// more than [`LATE_AT_MOST`] past its moment.
+#[derive(Resource, Default)]
+struct Waiting(Vec<DueClip>);
+
+/// How long past its moment a clip may still start: later than that it would be heard apart from
+/// what it sounds for.
+const LATE_AT_MOST: Duration = Duration::from_millis(200);
 
 #[derive(Resource, Default)]
 struct Played(HashMap<SfxId, Seconds>);
@@ -310,24 +390,36 @@ struct Played(HashMap<SfxId, Seconds>);
 struct Cue {
     proximity: f32,
     pan: f32,
-    handle: Handle<SoundClip>,
+    file: AudioRef,
     volume: SfxScalar,
     pitch: SfxScalar,
 }
 
-fn load(assets: Res<AssetServer>, content: Res<Content>, mut catalog: ResMut<Catalog>) {
+fn load(content: Res<Content>, mut catalog: ResMut<Catalog>) {
     let table = content.table::<SfxDef>();
     catalog.0 = table
         .ids()
         .map(|id| {
             let def = table.row(id);
             Sound {
-                handle: assets.load(def.file.path()),
+                file: def.file.clone(),
                 volume: def.volume,
                 pitch: def.pitch,
             }
         })
         .collect();
+}
+
+fn play_waiting(mut speakers: Speakers) {
+    if speakers.waiting.0.is_empty() {
+        return;
+    }
+    let now = speakers.time.elapsed();
+    for due in std::mem::take(&mut speakers.waiting.0) {
+        if now <= due.due + LATE_AT_MOST {
+            speakers.start(due);
+        }
+    }
 }
 
 fn mix(
@@ -352,7 +444,7 @@ fn mix(
         let cue = Cue {
             proximity,
             pan,
-            handle: sound.handle.clone(),
+            file: sound.file.clone(),
             volume: sound.volume,
             pitch: sound.pitch,
         };
@@ -369,15 +461,29 @@ fn mix(
             pitch: PlaybackRate(cue.pitch.resolve(&mut rng)),
             volume: cue.volume.resolve(&mut rng) * cue.proximity,
         };
-        speakers.play_sfx(id, &cue.handle, tune, cue.pan);
+        let clip = speakers.held.ask(&speakers.assets, &cue.file);
+        let due = speakers.time.elapsed();
+        speakers.start(DueClip {
+            sfx: Some(id),
+            clip,
+            category: AudioCategory::Effects,
+            tune,
+            pan: cue.pan,
+            due,
+        });
     }
 }
 
-fn hush(mut hushes: MessageReader<HushVoice>, mut voices: ResMut<VoiceClips>) {
+fn hush(
+    mut hushes: MessageReader<HushVoice>,
+    mut voices: ResMut<VoiceClips>,
+    mut waiting: ResMut<Waiting>,
+) {
     if hushes.read().next().is_some() {
         for mut clip in voices.0.drain(..) {
             clip.stop(Tween::default());
         }
+        waiting.0.retain(|due| due.category != AudioCategory::Voice);
     }
 }
 
@@ -396,13 +502,15 @@ fn play_clips(
             volume: clip.tune.volume * proximity,
             ..clip.tune
         };
-        let delay = clip.due.saturating_sub(speakers.time.elapsed());
-        let Some(playing) = speakers.play(&clip.clip, clip.category, tune, pan, delay) else {
-            continue;
-        };
-        if clip.category == AudioCategory::Voice {
-            speakers.voices.keep(playing);
-        }
+        let held = speakers.held.ask(&speakers.assets, &clip.clip);
+        speakers.start(DueClip {
+            sfx: None,
+            clip: held,
+            category: clip.category,
+            tune,
+            pan,
+            due: clip.due,
+        });
     }
 }
 
@@ -425,6 +533,9 @@ struct Speakers<'w> {
     sounding: ResMut<'w, Sounding>,
     voices: ResMut<'w, VoiceClips>,
     clips: Res<'w, Assets<SoundClip>>,
+    held: ResMut<'w, SoundClips>,
+    waiting: ResMut<'w, Waiting>,
+    assets: Res<'w, AssetServer>,
 }
 
 impl Speakers<'_> {
@@ -432,41 +543,44 @@ impl Speakers<'_> {
         Seconds(self.time.elapsed_secs())
     }
 
-    fn play_sfx(&mut self, id: SfxId, clip: &Handle<SoundClip>, tune: SfxTune, pan: f32) {
-        if let Some(playing) = self.play(clip, AudioCategory::Effects, tune, pan, Duration::ZERO) {
-            let now = self.now();
-            self.sounding.begun(id, playing, now);
+    /// Starts `due` on its category's track at its moment, or has it wait while its clip is
+    /// still being decoded; nothing when it would be silent or there is no sound device.
+    fn start(&mut self, due: DueClip) {
+        if due.tune.volume * self.audio_mix.gain(due.category) <= 0.0 {
+            return;
         }
-    }
-
-    /// Starts `clip` on `category`'s track, `delay` from now; none when it would be silent, isn't
-    /// loaded yet or there is no sound device.
-    fn play(
-        &mut self,
-        clip: &Handle<SoundClip>,
-        category: AudioCategory,
-        tune: SfxTune,
-        pan: f32,
-        delay: Duration,
-    ) -> Option<StaticSoundHandle> {
-        if tune.volume * self.audio_mix.gain(category) <= 0.0 {
-            return None;
-        }
+        let Some(clip) = self.clips.get(&due.clip) else {
+            self.waiting.0.push(due);
+            return;
+        };
+        let delay = due.due.saturating_sub(self.time.elapsed());
         let start = if delay.is_zero() {
             StartTime::Immediate
         } else {
             StartTime::Delayed(delay)
         };
-        let sound = self
-            .clips
-            .get(clip)?
+        let sound = clip
             .0
             .clone()
-            .volume(decibels(tune.volume))
-            .playback_rate(f64::from(tune.pitch.0))
-            .panning(Panning(pan))
+            .volume(decibels(due.tune.volume))
+            .playback_rate(f64::from(due.tune.pitch.0))
+            .panning(Panning(due.pan))
             .start_time(start);
-        self.output.as_mut()?.play(category, sound)
+        let Some(playing) = self
+            .output
+            .as_mut()
+            .and_then(|output| output.play(due.category, sound))
+        else {
+            return;
+        };
+        match due.sfx {
+            Some(id) => {
+                let now = self.now();
+                self.sounding.begun(id, playing, now);
+            }
+            None if due.category == AudioCategory::Voice => self.voices.keep(playing),
+            None => {}
+        }
     }
 }
 

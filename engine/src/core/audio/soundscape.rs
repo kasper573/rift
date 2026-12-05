@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
 
 use bevy::prelude::*;
@@ -27,7 +27,7 @@ impl Plugin for SoundscapePlugin {
             .add_systems(
                 Update,
                 (
-                    load_sources.run_if(resource_changed::<Soundscape>),
+                    restart_clock.run_if(resource_changed::<Soundscape>),
                     mix.run_if(resource_exists::<Hearing>),
                 )
                     .chain(),
@@ -86,6 +86,9 @@ pub struct SoundscapeLayer {
 #[derive(Resource, Default)]
 pub struct SoundscapeMixer {
     clock_start: Duration,
+    /// Every track the soundscape plays somewhere.
+    tracks: HashSet<AudioRef>,
+    /// The files of the tracks heard now, each held while a zone that plays it is heard.
     sources: HashMap<AudioRef, Handle<SoundTrack>>,
     voices: Vec<SoundscapeVoice>,
     refused: Option<Vec<WantedLayer>>,
@@ -197,25 +200,24 @@ impl WantedLayer {
     }
 }
 
-fn load_sources(
+/// Starts the tracks' shared clock anew when the soundscape plays other tracks than it did.
+fn restart_clock(
     soundscape: Res<Soundscape>,
     time: Res<Time<Real>>,
-    assets: Res<AssetServer>,
     mut mixer: ResMut<SoundscapeMixer>,
 ) {
-    let layers = || soundscape.0.iter().flat_map(|zone| &zone.layers);
-    let same = layers().all(|layer| mixer.sources.contains_key(&layer.src))
-        && mixer
-            .sources
-            .keys()
-            .all(|src| layers().any(|layer| layer.src == *src));
-    if same {
+    let tracks: HashSet<AudioRef> = soundscape
+        .0
+        .iter()
+        .flat_map(|zone| &zone.layers)
+        .map(|layer| layer.src.clone())
+        .collect();
+    if tracks == mixer.tracks {
         return;
     }
     mixer.clock_start = time.elapsed();
-    mixer.sources = layers()
-        .map(|layer| (layer.src.clone(), assets.load(layer.src.path())))
-        .collect();
+    mixer.sources.retain(|src, _| tracks.contains(src));
+    mixer.tracks = tracks;
 }
 
 fn mix(
@@ -223,7 +225,7 @@ fn mix(
     listener: Res<Listener>,
     hearing: Res<Hearing>,
     time: Res<Time<Real>>,
-    tracks: Res<Assets<SoundTrack>>,
+    (assets, tracks): (Res<AssetServer>, Res<Assets<SoundTrack>>),
     output: Option<NonSendMut<AudioOutput>>,
     mut mixer: ResMut<SoundscapeMixer>,
 ) {
@@ -234,6 +236,16 @@ fn mix(
     let wanted = listener
         .0
         .map_or_else(Vec::new, |at| wanted_layers(&soundscape, at, &hearing));
+    mixer
+        .sources
+        .retain(|src, _| wanted.iter().any(|layer| layer.src == *src));
+    for layer in &wanted {
+        if !mixer.sources.contains_key(&layer.src) {
+            mixer
+                .sources
+                .insert(layer.src.clone(), assets.load(layer.src.path()));
+        }
+    }
     let clock = time.elapsed().saturating_sub(mixer.clock_start);
     let elapsed = Seconds(time.delta_secs());
     if mixer

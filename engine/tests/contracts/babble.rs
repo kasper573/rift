@@ -136,13 +136,8 @@ struct Spoken(Vec<(String, u32, u32)>);
 
 fn note_clips(mut clips: MessageReader<PlayClip>, mut spoken: ResMut<Spoken>) {
     for clip in clips.read() {
-        let file = clip
-            .clip
-            .path()
-            .map(|path| path.to_string())
-            .unwrap_or_default();
         spoken.0.push((
-            file,
+            clip.clip.as_str().to_owned(),
             (clip.tune.pitch.0 * 1000.0).round() as u32,
             clip.due.as_millis() as u32,
         ));
