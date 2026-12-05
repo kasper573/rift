@@ -588,10 +588,9 @@ impl Shelters {
             })
             .chain(
                 area.stands
-                    .slots()
+                    .grown()
                     .iter()
-                    .flatten()
-                    .map(|stand| stand.scale.max),
+                    .map(|grown| grown.stand.scale.max),
             )
             .fold(0.0, f32::max);
         let reach = kinds

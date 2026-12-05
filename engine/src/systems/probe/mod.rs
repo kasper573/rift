@@ -18,7 +18,8 @@ pub use frames::{
 pub use game::{
     GameAnswers, ProbeArea, ProbeBinding, ProbeBindings, ProbeButton, ProbeFrameQuestion,
     ProbeGame, ProbeGameQuestion, ProbeGesture, ProbeInterfaceIcon, ProbeItem, ProbeNamedObject,
-    ProbeNpc, ProbeProp, ProbeResident, ProbeSkill, ProbeSpawner, ProbeWater,
+    ProbeNpc, ProbeProp, ProbeResident, ProbeSkill, ProbeSpawner, ProbeStanding, ProbeWater,
+    STANDING_ASKED_AT_MOST,
 };
 pub use hitches::{SystemTimes, time_systems, timing_layer};
 pub use measures::{ProbeMeasures, measures};
@@ -89,6 +90,7 @@ use crate::systems::actor::stance::HandIndex;
 use crate::systems::actor::{self, Actor, ActorModel, Aloft, Appearance, Hitbox, Motion, Playing};
 use crate::systems::area::rain::{RainField, Shelter};
 use crate::systems::area::shown_weather::ShownWeather;
+use crate::systems::area::terrain::TerrainId;
 use crate::systems::area::{self, AreaId, AreaObject, AreaTag, PropId};
 use crate::systems::area_instance;
 use crate::systems::area_instance::entrance::ShownEntrancePanel;
@@ -158,6 +160,8 @@ pub struct ProbeProtocol {
     #[schemars(with = "Vec<PosSchema>")]
     pub points: Vec<Pos<Meters>>,
     pub water: ProbeWater,
+    pub terrain: Option<TerrainId>,
+    pub standing: Option<Vec<ProbeStanding>>,
     pub batch: Vec<serde_json::Value>,
     pub frames: ProbeFrames,
     pub measures: ProbeMeasures,

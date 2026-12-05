@@ -52,12 +52,16 @@ fn a_node_of_the_tree_holds_only_props_its_children_hold_and_no_more_than_its_co
             json!(scene),
         )
         .edit("terrain", testkit::TURF, |turf| {
-            turf["stand"] = json!({
-                "props": [path("prop", "pine"), path("prop", "rock")],
+            turf["groves"] = json!({ "across": 48.0, "open": 0.25, "rim": 0.25, "seed": 2 });
+            turf["stands"] = json!([{
+                "props": [{ "prop": path("prop", "pine") }, { "prop": path("prop", "rock") }],
                 "per_square_meter": 0.05,
                 "scale": { "min": 0.6, "max": 1.4 },
                 "seed": 11,
-            });
+                "apart": 0.8,
+                "grows": "thick",
+                "patches": { "across": 64.0, "dominance": 100.0 },
+            }]);
         })
         .hero("forest", 1.0, 1.0)
         .load();
@@ -140,7 +144,7 @@ fn a_node_of_the_tree_holds_only_props_its_children_hold_and_no_more_than_its_co
         .map(|chunk| in_leaf(chunk).len())
         .sum();
     assert!(
-        leaves > 40_000,
+        leaves > 30_000,
         "the forest grows over all its ground: {leaves} props (test seed {seed})"
     );
     assert!(

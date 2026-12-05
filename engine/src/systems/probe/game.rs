@@ -12,12 +12,13 @@ use crate::core::content::ContentId;
 use crate::core::content::media::GltfInfos;
 use crate::core::content::{Content, ContentScope, Fixture, with_content};
 use crate::core::math::{Pos, PosSchema, Rect, RectSchema, Size, SizeSchema};
-use crate::core::units::{MeterPos, Meters, Seconds};
+use crate::core::units::{Degrees, MeterPos, MeterSize, Meters, Seconds, SquareKm};
 use crate::systems::GameSettings;
 use crate::systems::actor::ActorModel;
 use crate::systems::actor::skeleton::BuildName;
 use crate::systems::actor::stance::{self, StanceId};
 use crate::systems::area::Place;
+use crate::systems::area::terrain::TerrainId;
 use crate::systems::area::{self, AreaDef, AreaId, AreaModule, PropId};
 use crate::systems::area_instance::AreaInstanceRules;
 use crate::systems::input::map::{InputAction, InputBinding, InputMap, KeyModifiers, WheelTurn};
@@ -155,6 +156,38 @@ pub enum ProbeGameQuestion {
         #[schemars(with = "PosSchema")]
         at: Pos<Meters>,
     },
+    /// The terrain the ground at `at` is painted with. Answered with the terrain, or null where
+    /// the area names none for it.
+    Terrain {
+        area: AreaId,
+        #[schemars(with = "PosSchema")]
+        at: Pos<Meters>,
+    },
+    /// The props standing within `within` of the area's ground: those its scene places and
+    /// scatters, and those its terrains grow. Answered with a list of [`ProbeStanding`], or null
+    /// for more ground than [`STANDING_ASKED_AT_MOST`].
+    Standing {
+        area: AreaId,
+        #[schemars(with = "RectSchema")]
+        within: Rect<Meters>,
+    },
+}
+
+/// The most ground a question about what stands takes in: an answer lists every prop on it.
+pub const STANDING_ASKED_AT_MOST: SquareKm = SquareKm(1.0);
+
+/// A prop standing in an area, as it stands there.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct ProbeStanding {
+    pub prop: PropId,
+    #[schemars(with = "PosSchema")]
+    pub at: Pos<Meters>,
+    pub yaw: Degrees,
+    pub scale: f32,
+    /// How wide it lies over the ground along its wider side, at its scale.
+    pub across: Meters,
+    /// How tall it stands over the ground, at its scale and as far as it is sunk.
+    pub tall: Meters,
 }
 
 /// The water at a point of an area: the height of the ground, which water lies over it and the
@@ -491,6 +524,8 @@ fn answer_in_scope(
         &ProbeGameQuestion::Safe { area, at } => json(&area::load(content, area).safe(at)),
         &ProbeGameQuestion::Pictured { area, at } => json(&pictured(content, area, at)),
         &ProbeGameQuestion::Water { area, at } => json(&water(content, area, at)),
+        &ProbeGameQuestion::Terrain { area, at } => json(&terrain(content, area, at)),
+        &ProbeGameQuestion::Standing { area, within } => json(&standing(content, area, within)),
     }
 }
 
@@ -715,6 +750,48 @@ fn water(content: &Content, id: AreaId, at: Pos<Meters>) -> ProbeWater {
         depth,
         pace: wading.map_or(1.0, |wading| wading.share_at(depth)),
     }
+}
+
+fn terrain(content: &Content, id: AreaId, at: Pos<Meters>) -> Option<TerrainId> {
+    let area = area::load(content, id);
+    area.terrains.get(usize::from(area.laid().at(at))).copied()
+}
+
+fn standing(content: &Content, id: AreaId, within: Rect<Meters>) -> Option<Vec<ProbeStanding>> {
+    if within.area() / 1_000_000.0 > f64::from(STANDING_ASKED_AT_MOST.0) {
+        return None;
+    }
+    let area = area::load(content, id);
+    let models = content.built::<GltfInfos>();
+    let grown = area.stands.props_within(
+        area.laid(),
+        &area.scatter_clearing,
+        area.size.bounds(),
+        within,
+    );
+    let standing = area
+        .props_within(within)
+        .into_iter()
+        .chain(grown)
+        .filter(|placed| within.contains(placed.at))
+        .map(|placed| {
+            let model = placed.prop.get(content).model.path();
+            let (across, top) = models.0.get(&model).map_or((0.0, 0.0), |model| {
+                let spread = model.bounds.max - model.bounds.min;
+                (spread.x.max(spread.z), model.bounds.max.y)
+            });
+            let scale = f64::from(placed.scale);
+            ProbeStanding {
+                prop: placed.prop,
+                at: placed.at,
+                yaw: placed.yaw,
+                scale: placed.scale,
+                across: Meters(f64::from(across) * scale),
+                tall: Meters((f64::from(top) * scale - placed.sunk.0).max(0.0)),
+            }
+        })
+        .collect();
+    Some(standing)
 }
 
 fn pictured(content: &Content, id: AreaId, at: Pos<Meters>) -> bool {

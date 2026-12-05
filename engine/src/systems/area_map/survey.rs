@@ -22,8 +22,8 @@ use super::pictures::{MAP_PICTURE_PIXELS, MapDetail, MapTile, Pixels};
 use crate::core::content::media::GltfInfos;
 use crate::core::content::{Content, ContentProblem, FileHashes};
 use crate::core::ground::{
-    GroundGrid, GroundSize, GroundValue as Value, Heightfield, LaidGround, Level, MadeTerrains,
-    PaintMap, SAMPLES_PER_METER, TileKey, WarmthMap, WaterMap, WaterSurface,
+    GroundGrid, GroundSize, GroundValue as Value, GroveField, Heightfield, LaidGround, Level,
+    MadeTerrains, PaintMap, SAMPLES_PER_METER, TileKey, WarmthMap, WaterMap, WaterSurface,
 };
 use crate::core::math::{Pos, Rect};
 use crate::core::render::world::gpu::impostor::{PLAN_PIXELS, PlanFromAbove};
@@ -53,7 +53,7 @@ pub struct Survey {
     placed: Vec<Placed>,
     /// What each terrain's stand grows, by the terrain's place, its props by their place among
     /// `shapes`.
-    stands: Vec<Option<SurveyStand>>,
+    stands: Vec<SurveyStand>,
     /// The stands themselves, for the props they grow where the pictures outline them.
     grown: Stands,
     /// What each scatter strews, as the maps draw it, and the scatters filed by their regions.
@@ -134,21 +134,26 @@ impl Survey {
             .collect();
         let stands = area
             .stands
-            .slots()
+            .grown()
             .iter()
-            .map(|stand| {
-                let stand = stand.as_ref()?;
+            .map(|grown| {
+                let stand = &grown.stand;
                 let (min, max) = (stand.scale.min, stand.scale.max);
-                Some(SurveyStand {
+                let per_square_meter = grown.grown_per_square_meter();
+                SurveyStand {
+                    slot: grown.slot,
                     props: stand
                         .props
                         .iter()
-                        .filter_map(|prop| index.get(prop).copied())
+                        .zip(grown.shares())
+                        .filter_map(|(kind, share)| {
+                            Some((*index.get(&kind.prop)?, (per_square_meter * share) as f32))
+                        })
                         .collect(),
-                    per_prop: stand.per_square_meter / stand.props.len() as f32,
                     mean_square: (min * min + min * max + max * max) / 3.0,
                     largest: max,
-                })
+                    thick: grown.groves().cloned(),
+                }
             })
             .collect();
         let scatters: Vec<SurveyScatter> = strewn
@@ -419,11 +424,21 @@ impl Survey {
         let mut outlined: Vec<(&Placed, &PropShape)> = Vec::new();
         let mut stands: Vec<Option<Vec<f32>>> = vec![None; self.group_fills.len()];
         let mut grown_outlined = false;
-        for (slot, stand) in self.stands.iter().enumerate() {
-            let Some(stand) = stand else {
-                continue;
+        for stand in &self.stands {
+            let thick: Vec<f32> = match &stand.thick {
+                Some(field)
+                    if grids
+                        .terrains
+                        .iter()
+                        .any(|&at| usize::from(at) == stand.slot) =>
+                {
+                    (0..GRID * GRID)
+                        .map(|at| field.at(canvas.ground_at(at % GRID, at / GRID)) as f32)
+                        .collect()
+                }
+                _ => Vec::new(),
             };
-            for &prop in &stand.props {
+            for &(prop, per_prop) in &stand.props {
                 let Some(shape) = &self.shapes[prop as usize] else {
                     continue;
                 };
@@ -431,11 +446,11 @@ impl Survey {
                     grown_outlined = true;
                     continue;
                 }
-                let share = stand.per_prop * shape.area * stand.mean_square;
+                let share = per_prop * shape.area * stand.mean_square;
                 let cover = stands[shape.group].get_or_insert_with(|| vec![0.0; GRID * GRID]);
                 for (at, &terrain) in grids.terrains.iter().enumerate() {
-                    if usize::from(terrain) == slot {
-                        cover[at] += share;
+                    if usize::from(terrain) == stand.slot {
+                        cover[at] += share * thick.get(at).copied().unwrap_or(1.0);
                     }
                 }
             }
@@ -492,8 +507,7 @@ impl Survey {
                     let largest = self
                         .stands
                         .iter()
-                        .flatten()
-                        .find(|stand| stand.props.contains(&prop))?
+                        .find(|stand| stand.props.iter().any(|(kind, _)| *kind == prop))?
                         .largest;
                     (shape.diameter * largest / canvas.pixel >= shape.outlined_from()).then(|| {
                         Placed {
@@ -627,15 +641,17 @@ impl Survey {
     }
 }
 
-/// What a terrain's stand grows, as the maps draw it: its props by their place among the
-/// survey's shapes, how many of each a square metre the terrain paints holds, the mean of the
-/// squares of the scales they grow at, and the largest.
+/// What a stand of the terrain at `slot` grows, as the maps draw it: its props by their place
+/// among the survey's shapes, each with how many of it a square metre holds where the stand
+/// grows thickest, the mean of the squares of the scales they grow at and the largest, and how
+/// thick it grows where.
 #[derive(Clone, Debug)]
 struct SurveyStand {
-    props: Vec<u32>,
-    per_prop: f32,
+    slot: usize,
+    props: Vec<(u32, f32)>,
     mean_square: f32,
     largest: f32,
+    thick: Option<GroveField>,
 }
 
 /// What a scatter strews, as the maps draw it: its props by their place among the survey's

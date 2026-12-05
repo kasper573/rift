@@ -8,6 +8,7 @@ use engine::core::math::{Pos, Rect, Size};
 use engine::core::render::sample::{GpuReport, RenderReport};
 use engine::core::render::{CameraPreferences, CameraRig, GroundHeights, RenderOrigin, Shot};
 use engine::core::units::{Bytes, MeterSize, Meters, Millis, Radians, Seconds};
+use engine::systems::area::terrain::TerrainId;
 use engine::systems::area::{self, AreaDef};
 use engine::systems::input::claims::{self, ClickClaim};
 use engine::systems::item::plates::PointedItem;
@@ -15,7 +16,8 @@ use engine::systems::player::ClientId;
 use engine::systems::player::session::{MyCharacter, MyClient};
 use engine::systems::probe::{
     FrameSample, FrameSamples, GameAnswers, HITCH, MissingParts, ProbeFrames, ProbeGame,
-    ProbeGameQuestion, ProbeSystem, ProbeView, ProbeWater, show,
+    ProbeGameQuestion, ProbeStanding, ProbeSystem, ProbeView, ProbeWater, STANDING_ASKED_AT_MOST,
+    show,
 };
 use engine::systems::skill::aim::Aiming;
 use serde::de::DeserializeOwned;
@@ -37,8 +39,10 @@ fn a_driver_finds_the_games_things_through_the_probe() {
             ]),
             json!([
                 { "type": "resident", "npc": path("npc", "keeper"), "at": { "x": 1.5, "y": 1.5 } },
+                { "type": "prop", "prop": path("prop", "crate"), "at": { "x": 7.0, "y": 4.5 }, "scale": 2.0 },
             ]),
         )
+        .prop("crate", json!({ "type": "none" }))
         .hero("yard", 8.0, 1.0)
         .sword()
         .npc("keeper", 40.0, json!([]))
@@ -130,6 +134,37 @@ fn a_driver_finds_the_games_things_through_the_probe() {
     );
     let surface = wet.surface.expect("a surface where the pond lies");
     assert!((surface.0 - wet.ground.0 - 0.5).abs() < 0.01 && (wet.depth.0 - 0.5).abs() < 0.01);
+
+    let painted: Vec<Option<String>> = [Pos::new(1.5, 1.5), Pos::new(4.5, 2.5)]
+        .map(|at| {
+            let terrain: Option<TerrainId> =
+                ask(&content, &ProbeGameQuestion::Terrain { area, at });
+            terrain.map(|terrain| terrain.path(&content).to_owned())
+        })
+        .to_vec();
+    assert_eq!(
+        painted,
+        [
+            Some(path("terrain", testkit::TURF)),
+            Some(path("terrain", testkit::ROCK))
+        ]
+    );
+
+    let standing = |origin: Pos<Meters>, side: f64| -> Option<Vec<ProbeStanding>> {
+        let within = Rect::new(origin, Size::new(side, side));
+        ask(&content, &ProbeGameQuestion::Standing { area, within })
+    };
+    let stood = standing(Pos::new(6.0, 4.0), 2.0).expect("an answer for a few metres of ground");
+    assert_eq!(
+        stood
+            .iter()
+            .map(|stood| (stood.prop.path(&content).to_owned(), stood.at, stood.scale))
+            .collect::<Vec<_>>(),
+        [(path("prop", "crate"), Pos::new(7.0, 4.5), 2.0)]
+    );
+    assert_eq!(standing(Pos::new(0.0, 0.0), 2.0), Some(Vec::new()));
+    let too_wide = f64::from(STANDING_ASKED_AT_MOST.0).sqrt() * 1000.0 + 1.0;
+    assert_eq!(standing(Pos::new(0.0, 0.0), too_wide), None);
 }
 
 fn ask<Answer: DeserializeOwned>(content: &Content, question: &ProbeGameQuestion) -> Answer {

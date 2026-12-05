@@ -1134,14 +1134,14 @@ fn canopy_spots(
         .collect()
 }
 
-/// What the stand of each of `area`'s terrains looks like from above, by the terrain's place: a
-/// square metre painted by the terrain hides what its props do, as many a square metre as the
-/// stand grows.
+/// What the stands of each of `area`'s terrains look like from above, by the terrain's place: a
+/// square metre painted by the terrain hides what a stand's props do, as many a square metre as
+/// the stand grows.
 fn stand_looks(
     area: &Area,
     sizes: &HashMap<PropId, ModelSize>,
     looks: &HashMap<PropId, LookFromAbove>,
-) -> Vec<Option<StandLook>> {
+) -> Vec<Vec<StandLook>> {
     let hides = |prop: PropId| -> Option<Hiding> {
         let (size, look) = (sizes.get(&prop)?, looks.get(&prop)?);
         let framed = 2.0 * size.radius.0 as f32;
@@ -1151,21 +1151,26 @@ fn stand_looks(
             extent: size.extent.0 as f32,
         })
     };
-    area.stands
-        .slots()
-        .iter()
-        .map(|stand| {
-            let stand = stand.as_ref()?;
-            let hiding = props_hiding(&stand.props, &hides)?;
-            let (min, max) = (stand.scale.min, stand.scale.max);
-            let mean_square = (min * min + min * max + max * max) / 3.0;
-            Some(StandLook {
-                cover: stand.per_square_meter * hiding.ground * mean_square,
-                color: hiding.color,
-                extent: Meters(f64::from(hiding.extent * (min + max) / 2.0)),
-            })
-        })
-        .collect()
+    let mut by_slot: Vec<Vec<StandLook>> = vec![Vec::new(); area.terrains.len()];
+    for grown in area.stands.grown() {
+        let stand = &grown.stand;
+        let kinds: Vec<PropId> = stand.props.iter().map(|kind| kind.prop).collect();
+        let Some(hiding) = props_hiding(&kinds, &hides) else {
+            continue;
+        };
+        let (min, max) = (stand.scale.min, stand.scale.max);
+        let mean_square = (min * min + min * max + max * max) / 3.0;
+        let Some(looks) = by_slot.get_mut(grown.slot) else {
+            continue;
+        };
+        looks.push(StandLook {
+            cover: grown.grown_per_square_meter() as f32 * hiding.ground * mean_square,
+            color: hiding.color,
+            extent: Meters(f64::from(hiding.extent * (min + max) / 2.0)),
+            thick: grown.groves().cloned(),
+        });
+    }
+    by_slot
 }
 
 /// The ground a prop hides from above at its model's size, its colour there, and how wide it is.

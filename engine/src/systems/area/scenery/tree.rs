@@ -19,7 +19,7 @@ use crate::core::render::world::gpu::arena::ModelSize;
 use crate::core::render::world::lod::{self, GRAIN_PIXELS};
 use crate::core::units::Meters;
 use crate::systems::area::prop::{PropId, ScaleRange};
-use crate::systems::area::stand::PaintBlock;
+use crate::systems::area::stand::{PaintBlock, StandAsked};
 use crate::systems::area::{Area, AreaModule, PropPlacement};
 
 /// A node of the tree over an area's ground: at level 0 a chunk, and at each level above the
@@ -354,8 +354,13 @@ impl Thinning {
 /// at least as large as a grain are those the GPU draws where the grain is that coarse, the
 /// ones it thins away left out.
 pub fn shown_as(placed: &PropPlacement, extent: f64) -> f64 {
-    let share = f64::from(seed_at(placed.at) >> 8) / SEED_SHARES;
-    lod::coarsest_grain_drawn_at(extent * f64::from(placed.scale), share)
+    shown_as_at(placed.at, extent * f64::from(placed.scale))
+}
+
+/// [`shown_as`] for anything `across` wide standing at `at`.
+fn shown_as_at(at: Pos<Meters>, across: f64) -> f64 {
+    let share = f64::from(seed_at(at) >> 8) / SEED_SHARES;
+    lod::coarsest_grain_drawn_at(across, share)
 }
 
 /// The seed of a prop standing at `at`: drawn from where it stands, so it is the same in every
@@ -401,20 +406,20 @@ pub fn node_props(
         .into_iter()
         .map(|(source, placed)| (Some(source), placed))
         .collect();
-    let least: Vec<Option<f64>> = area
+    let grown: Vec<Option<(f64, f64)>> = area
         .stands
-        .slots()
+        .grown()
         .iter()
-        .map(|stand| {
-            let stand = stand.as_ref()?;
-            thinning.least(
-                f64::from(stand.per_square_meter),
-                &extents_of(&stand.props),
-                stand.scale,
-            )
+        .map(|grown| {
+            let stand = &grown.stand;
+            let kinds: Vec<PropId> = stand.props.iter().map(|kind| kind.prop).collect();
+            let extents = extents_of(&kinds);
+            let least = thinning.least(f64::from(stand.per_square_meter), &extents, stand.scale)?;
+            let largest = extents.iter().copied().fold(0.0, f64::max) * f64::from(stand.scale.max);
+            Some((least, largest))
         })
         .collect();
-    if least.iter().any(Option::is_some) {
+    if grown.iter().any(Option::is_some) {
         let paint = PaintBlock::over(
             laid,
             ground,
@@ -429,10 +434,15 @@ pub fn node_props(
                         &area.scatter_clearing,
                         (ground, chunk),
                         spacing,
-                        |slot, placed| match (least[slot], placed) {
+                        |stand, asked| match (grown[stand], asked) {
                             (None, _) => false,
-                            (Some(_), None) => true,
-                            (Some(least), Some(placed)) => shows_as(placed) >= least,
+                            (Some(_), StandAsked::Stand) => true,
+                            (Some((least, largest)), StandAsked::Site(at)) => {
+                                shown_as_at(at, largest) >= least
+                            }
+                            (Some((least, _)), StandAsked::Prop(placed)) => {
+                                shows_as(placed) >= least
+                            }
                         },
                     )
                     .into_iter()

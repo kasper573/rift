@@ -112,11 +112,12 @@ fn a_wide_node_of_props_costs_the_same_however_large_its_area_and_far_out_the_no
             .prop("pine", json!({ "type": "none" }))
             .area_of_size("forest", size, &Map::open(4, 4), json!([]))
             .edit("terrain", testkit::TURF, |turf| {
-                turf["stand"] = json!({
-                    "props": [path("prop", "pine")],
+                turf["stands"] = json!([{
+                    "props": [{ "prop": path("prop", "pine") }],
                     "per_square_meter": 0.05,
                     "seed": 7,
-                });
+                    "apart": 0.8,
+                }]);
             })
             .hero("forest", 1.0, 1.0)
             .load_to_play();

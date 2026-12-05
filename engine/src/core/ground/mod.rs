@@ -21,6 +21,7 @@ mod blocks;
 mod cache;
 mod fall;
 mod grid;
+mod groves;
 mod laid;
 mod ray;
 mod shore;
@@ -31,6 +32,7 @@ pub use blocks::BLOCKS as GROUND_BLOCKS;
 pub use cache::{DRAWN as GROUND_TILES_DRAWN, SAID as GROUND_TILES};
 pub use fall::{WaterFalls, fall_margin};
 pub use grid::{GroundGrid, GroundHeld, GroundReader, GroundWindow, KeptGround, TileVersion};
+pub use groves::{GroveField, Groves, RankedNoise};
 pub use laid::{Air, LaidGround, MadeTerrainRule, MadeTerrains};
 pub use shore::shore_distances;
 pub use values::{

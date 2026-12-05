@@ -1,9 +1,10 @@
-use engine::core::ground::{GroundSize, PaintMap, SAMPLES_PER_METER};
+use bevy::math::Vec3;
+use engine::core::ground::{GroundSize, GroveField, Groves, PaintMap, SAMPLES_PER_METER};
 use engine::core::math::Pos;
-use engine::core::units::{MeterSize, Meters};
+use engine::core::units::{GROUND_ORIGIN, MeterSize, Meters};
 use engine::systems::area::{self, AreaDef, PropPlacement};
 use serde_json::json;
-use testkit::{Game, Map, path};
+use testkit::{Game, Map, box_glb, path};
 
 /// The ground the wood grows on: two tiles side by side, the western turf and the eastern wood.
 const WIDE: u32 = 512;
@@ -29,7 +30,9 @@ fn a_terrains_stand_grows_its_props_wherever_it_paints_the_ground_as_densely_as_
     let trees = grown(wood);
 
     assert!(
-        trees.iter().all(|tree| tree.at.x >= WOOD_FROM),
+        trees
+            .iter()
+            .all(|tree| tree.at.x >= WOOD_FROM + GROUND_ORIGIN.x),
         "it grows only where its terrain paints the ground"
     );
     let expected = (f64::from(WIDE) - WOOD_FROM) * f64::from(DEEP) * PER_SQUARE_METER;
@@ -65,6 +68,243 @@ fn a_terrains_stand_grows_its_props_wherever_it_paints_the_ground_as_densely_as_
     );
 }
 
+/// A wood sown thicker than its trees have room for grows as a wood does: no two trees closer
+/// than the room the stand keeps between them, yet as close as that lets them; thick in groves
+/// and bare over the glades between, which the bushes that grow in the open fill, none of them
+/// into a tree's trunk; the birches, which keep to the edges, fringing the groves whose hearts
+/// the oaks and pines hold; and oak and pine each keeping to patches of its own, though the two
+/// are as common over the whole wood.
+#[test]
+fn a_wood_sown_thick_grows_spaced_apart_in_groves_with_bushes_in_its_glades_and_its_kinds_in_patches()
+ {
+    let content = copse().load_to_play();
+    let id = content
+        .by_path::<AreaDef>(&path("area", "copse"))
+        .expect("the copse");
+    let copse = area::load(&content, id);
+    let bounds = copse.size.bounds();
+    let grown = copse
+        .stands
+        .props_within(copse.laid(), &copse.scatter_clearing, bounds, bounds);
+    let of = |prop: &str| -> Vec<&PropPlacement> {
+        grown
+            .iter()
+            .filter(|placed| placed.prop.path(&content) == path("prop", prop))
+            .collect()
+    };
+    let (oaks, pines, birches, bushes) = (of("oak"), of("pine"), of("birch"), of("bush"));
+    let trees: Vec<(&PropPlacement, f64)> = oaks
+        .iter()
+        .map(|oak| (*oak, OAK_WIDE))
+        .chain(pines.iter().map(|pine| (*pine, PINE_WIDE)))
+        .chain(birches.iter().map(|birch| (*birch, BIRCH_WIDE)))
+        .collect();
+    let wide = |(tree, width): &(&PropPlacement, f64)| width * f64::from(tree.scale);
+    let nearest = |tree: &(&PropPlacement, f64)| {
+        trees
+            .iter()
+            .filter(|other| other.0.at != tree.0.at)
+            .min_by(|a, b| {
+                a.0.at
+                    .distance_to(tree.0.at)
+                    .total_cmp(&b.0.at.distance_to(tree.0.at))
+            })
+            .expect("another tree")
+    };
+
+    let mut crowded = 0;
+    let mut close = 0;
+    for tree in &trees {
+        let other = nearest(tree);
+        let room = APART * (wide(tree) + wide(other)) / 2.0;
+        let apart = other.0.at.distance_to(tree.0.at);
+        crowded += usize::from(apart < room - 1e-6);
+        close += usize::from(apart < 2.0 * room);
+    }
+    assert_eq!(crowded, 0, "no tree stands in the room of another");
+    assert!(
+        close * 10 > trees.len() * 7,
+        "the wood grows as thick as its room lets it: {close} of {} trees have a neighbour within twice their room",
+        trees.len()
+    );
+
+    let thick = GroveField::thick(GROVES);
+    let glade = |at: Pos<Meters>| thick.at(at) == 0.0;
+    let cells = (GROVE_SIDE / 8) as usize;
+    let open = (0..cells * cells)
+        .filter(|cell| {
+            glade(Pos::new(
+                (cell % cells) as f64 * 8.0 + 4.0,
+                (cell / cells) as f64 * 8.0 + 4.0,
+            ))
+        })
+        .count() as f64
+        / (cells * cells) as f64;
+    assert!(
+        (f64::from(GROVES.open) - 0.1..f64::from(GROVES.open) + 0.1).contains(&open),
+        "the glades take the share of the ground the terrain says: {open}"
+    );
+    assert!(
+        trees.iter().all(|(tree, _)| !glade(tree.at)),
+        "no tree stands in a glade"
+    );
+    let in_glades = bushes.iter().filter(|bush| glade(bush.at)).count();
+    assert!(
+        in_glades * 10 > bushes.len() * 6 && bushes.iter().all(|bush| thick.at(bush.at) < 1.0),
+        "the bushes fill the glades and their rims: {in_glades} of {} in a glade",
+        bushes.len()
+    );
+
+    let in_a_trunk = bushes
+        .iter()
+        .filter(|bush| {
+            trees.iter().any(|(tree, width)| {
+                let trunk = match *width {
+                    OAK_WIDE => OAK_TRUNK,
+                    PINE_WIDE => PINE_TRUNK,
+                    _ => BIRCH_TRUNK,
+                };
+                tree.at.distance_to(bush.at) < trunk * f64::from(tree.scale) + BUSH_WIDE / 2.0
+            })
+        })
+        .count();
+    assert_eq!(in_a_trunk, 0, "no bush grows into the trunk of a tree");
+
+    let birch_share = |heart: bool| {
+        let there = |at: Pos<Meters>| (thick.at(at) >= 1.0) == heart;
+        let birches = birches.iter().filter(|birch| there(birch.at)).count() as f64;
+        birches / trees.iter().filter(|(tree, _)| there(tree.at)).count() as f64
+    };
+    assert!(
+        birch_share(false) > 4.0 * birch_share(true) && birch_share(true) < 0.01,
+        "the birches keep to the edges of the groves: {} of the trees there, {} in their hearts",
+        birch_share(false),
+        birch_share(true)
+    );
+
+    let trees: Vec<(&PropPlacement, f64)> = trees
+        .into_iter()
+        .filter(|(_, width)| *width != BIRCH_WIDE)
+        .collect();
+    let nearest = |tree: &(&PropPlacement, f64)| {
+        trees
+            .iter()
+            .filter(|other| other.0.at != tree.0.at)
+            .min_by(|a, b| {
+                a.0.at
+                    .distance_to(tree.0.at)
+                    .total_cmp(&b.0.at.distance_to(tree.0.at))
+            })
+            .expect("another tree")
+    };
+    let share = oaks.len() as f64 / trees.len() as f64;
+    assert!(
+        (0.3..0.7).contains(&share),
+        "both kinds are common over the whole wood: {share} oaks"
+    );
+    let alike = trees
+        .iter()
+        .filter(|tree| nearest(tree).1 == tree.1)
+        .count() as f64
+        / trees.len() as f64;
+    let by_chance = share * share + (1.0 - share) * (1.0 - share);
+    assert!(
+        alike > by_chance + 0.15,
+        "a tree's nearest neighbour is of its own kind far oftener than chance has it: {alike} to {by_chance}"
+    );
+}
+
+/// A copse all of one terrain, which lies in groves and grows two stands: oaks and pines sown
+/// thick in the groves, each kind in patches of its own, with birches at their edges, and
+/// bushes in the open.
+fn copse() -> Game {
+    let green = [0.2, 0.5, 0.2, 1.0];
+    Game::new()
+        .terrains()
+        .prop_of(
+            "oak",
+            box_glb(
+                Vec3::new(OAK_WIDE as f32, 8.0, OAK_WIDE as f32),
+                "leaves",
+                green,
+            ),
+            json!({ "footprint": { "type": "circle", "radius": OAK_TRUNK } }),
+        )
+        .prop_of(
+            "pine",
+            box_glb(
+                Vec3::new(PINE_WIDE as f32, 10.0, PINE_WIDE as f32),
+                "leaves",
+                green,
+            ),
+            json!({ "footprint": { "type": "circle", "radius": PINE_TRUNK } }),
+        )
+        .prop_of(
+            "birch",
+            box_glb(
+                Vec3::new(BIRCH_WIDE as f32, 9.0, BIRCH_WIDE as f32),
+                "leaves",
+                green,
+            ),
+            json!({ "footprint": { "type": "circle", "radius": BIRCH_TRUNK } }),
+        )
+        .prop_of(
+            "bush",
+            box_glb(
+                Vec3::new(BUSH_WIDE as f32, 1.0, BUSH_WIDE as f32),
+                "leaves",
+                green,
+            ),
+            json!({ "footprint": { "type": "none" } }),
+        )
+        .area(
+            "copse",
+            &Map::open(GROVE_SIDE as usize, GROVE_SIDE as usize),
+            json!([]),
+        )
+        .edit("terrain", testkit::TURF, |turf| {
+            turf["groves"] = json!(GROVES);
+            turf["stands"] = json!([
+                {
+                    "props": [
+                        { "prop": path("prop", "oak"), "keeps_to": "heart" },
+                        { "prop": path("prop", "pine"), "keeps_to": "heart" },
+                        { "prop": path("prop", "birch"), "share": 0.5, "keeps_to": "edge" },
+                    ],
+                    "per_square_meter": 0.1,
+                    "scale": { "min": 0.8, "max": 1.2 },
+                    "seed": 5,
+                    "apart": APART,
+                    "grows": "thick",
+                    "patches": { "across": 96.0, "dominance": 2000.0 },
+                },
+                {
+                    "props": [{ "prop": path("prop", "bush") }],
+                    "per_square_meter": 0.05,
+                    "seed": 9,
+                    "grows": "open",
+                },
+            ]);
+        })
+        .hero("copse", 4.0, 4.0)
+}
+
+const GROVE_SIDE: u32 = 384;
+const OAK_WIDE: f64 = 6.0;
+const PINE_WIDE: f64 = 3.0;
+const BIRCH_WIDE: f64 = 4.0;
+const OAK_TRUNK: f64 = 0.4;
+const PINE_TRUNK: f64 = 0.3;
+const BIRCH_TRUNK: f64 = 0.2;
+const BUSH_WIDE: f64 = 1.5;
+const APART: f64 = 0.8;
+const GROVES: Groves = Groves {
+    across: Meters(64.0),
+    open: 0.3,
+    rim: 0.15,
+    seed: 3,
+};
+
 /// Turf to the west, a wood to the east whose terrain grows a stand of trees, and a rock placed
 /// in the wood.
 fn woodland() -> Game {
@@ -87,11 +327,11 @@ fn woodland() -> Game {
                 "color": [60, 90, 40, 255],
                 "surface": path("surface", testkit::TURF),
                 "walk": "walkable",
-                "stand": {
-                    "props": [path("prop", "tree")],
+                "stands": [{
+                    "props": [{ "prop": path("prop", "tree") }],
                     "per_square_meter": PER_SQUARE_METER,
                     "seed": 7,
-                },
+                }],
             }),
         )
         .area(

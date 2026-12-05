@@ -3,12 +3,13 @@
 //! worked out from the spots of the canopy that reach into the pieces read, so however large the
 //! ground, only the canopy over what the views hold is ever worked out.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use bevy::color::{LinearRgba, Srgba};
 use bevy::math::Vec3;
 use rstar::{AABB, RTree, RTreeObject};
 
+use crate::core::ground::GroveField;
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::units::Meters;
 
@@ -35,20 +36,22 @@ pub struct CanopySpot {
     pub extent: Meters,
 }
 
-/// What the stand of a terrain looks like from above wherever the terrain paints the ground: its
-/// props hide `cover` of it, in `color`, linear, each `extent` wide.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// What a stand of a terrain looks like from above wherever the terrain paints the ground: its
+/// props hide `cover` of it where it grows thickest, in `color`, linear, each `extent` wide, and
+/// as much less of it as `thick` has it grow thinner.
+#[derive(Clone, Debug, PartialEq)]
 pub struct StandLook {
     pub cover: f32,
     pub color: Vec3,
     pub extent: Meters,
+    pub thick: Option<GroveField>,
 }
 
-/// Every spot of the canopy over an area's ground, filed by where it lies, and the look of the
-/// stand each terrain grows, by the terrain's place among those the paint names.
+/// Every spot of the canopy over an area's ground, filed by where it lies, and the looks of the
+/// stands each terrain grows, by the terrain's place among those the paint names.
 pub struct Canopy {
     spots: RTree<Filed>,
-    stands: Vec<Option<StandLook>>,
+    stands: Vec<Vec<StandLook>>,
 }
 
 /// The canopy over a stretch of a level as the GPU takes it, band after band: the colours of
@@ -60,10 +63,7 @@ pub struct CanopyBytes {
 }
 
 impl Canopy {
-    pub fn new(
-        spots: impl IntoIterator<Item = CanopySpot>,
-        stands: Vec<Option<StandLook>>,
-    ) -> Canopy {
+    pub fn new(spots: impl IntoIterator<Item = CanopySpot>, stands: Vec<Vec<StandLook>>) -> Canopy {
         Canopy {
             stands,
             spots: RTree::bulk_load(
@@ -78,7 +78,7 @@ impl Canopy {
 
     /// Whether a terrain grows a stand, so the canopy over a tile follows its paint.
     pub fn grows(&self) -> bool {
-        self.stands.iter().any(Option::is_some)
+        self.stands.iter().any(|stands| !stands.is_empty())
     }
 
     /// The ground where this canopy and `before` differ: the region of every spot one holds that
@@ -163,18 +163,30 @@ impl Canopy {
             let per_texel = CANOPY_TEXEL_SAMPLES as usize;
             let pixels_across = across * per_texel;
             let pixel_share = 1.0 / (per_texel * per_texel) as f32;
+            let mut thick: HashMap<(usize, usize, usize), f32> = HashMap::new();
             for (at, &pixel) in painted.iter().enumerate() {
-                let Some(Some(look)) = self.stands.get(usize::from(pixel)) else {
+                let slot = usize::from(pixel);
+                let Some(looks) = self.stands.get(slot) else {
                     continue;
                 };
                 let (column, row) = (at % pixels_across, at / pixels_across);
-                let texel = band_of(look.extent) * band_texels
-                    + row / per_texel * across
-                    + column / per_texel;
-                let share = look.cover * pixel_share;
-                covers[texel] += share;
-                colors[texel] += look.color * share;
-                extents[texel] += look.extent.0 as f32 * share;
+                let within = row / per_texel * across + column / per_texel;
+                for (index, look) in looks.iter().enumerate() {
+                    let grown = look.thick.as_ref().map_or(1.0, |field| {
+                        *thick.entry((slot, index, within)).or_insert_with(|| {
+                            let middle = Pos::new(
+                                bounds.min_x() + ((within % across) as f64 + 0.5) * texel,
+                                bounds.min_y() + ((within / across) as f64 + 0.5) * texel,
+                            );
+                            field.at(middle) as f32
+                        })
+                    });
+                    let texel = band_of(look.extent) * band_texels + within;
+                    let share = look.cover * grown * pixel_share;
+                    covers[texel] += share;
+                    colors[texel] += look.color * share;
+                    extents[texel] += look.extent.0 as f32 * share;
+                }
             }
         }
         let mut laid = CanopyBytes {
