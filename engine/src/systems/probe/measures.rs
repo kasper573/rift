@@ -1,6 +1,6 @@
 //! What a program measured of itself beside its frames: what it did since it started, what each of
-//! its pools holds, what the GPU holds for it, how long each of its systems ran, and what each of
-//! its views drew.
+//! its pools holds, what the GPU holds for it and which pictures it holds them for, how long each
+//! of its systems ran, and what each of its views drew.
 
 use std::collections::HashMap;
 
@@ -32,6 +32,9 @@ pub struct ProbeMeasures {
     pub gpu: Vec<GpuLabelHeld>,
     /// What the GPU's allocator has set aside for them, what it holds free among it included.
     pub gpu_reserved: Option<Bytes>,
+    /// The pictures the program holds for the GPU to draw from, by where each comes from, the
+    /// most first.
+    pub pictures: Vec<PicturesHeld>,
     /// How many frames the program drew since the measures were last asked for.
     pub frames: u32,
     /// How long and how often each system, and every other span, ran over those frames, the
@@ -45,6 +48,15 @@ pub struct ProbeMeasures {
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
 pub struct GpuLabelHeld {
     pub label: String,
+    pub count: u32,
+    pub bytes: Bytes,
+}
+
+/// The pictures a program holds from one source: the folder their files lie in, or for pictures
+/// the program made itself, their size and format.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+pub struct PicturesHeld {
+    pub from: String,
     pub count: u32,
     pub bytes: Bytes,
 }
@@ -76,6 +88,7 @@ pub fn measures(world: &mut World, systems: bool) -> ProbeMeasures {
         heap: service::allocated_bytes().map(Bytes),
         gpu,
         gpu_reserved,
+        pictures: pictures_held(world),
         frames: frame.wrapping_sub(asked),
         systems: ran,
         drawn: world
@@ -108,4 +121,50 @@ fn gpu_held(world: &World) -> (Vec<GpuLabelHeld>, Option<Bytes>) {
         .collect();
     held.sort_unstable_by(|a, b| b.bytes.0.cmp(&a.bytes.0).then(a.label.cmp(&b.label)));
     (held, Some(Bytes(report.total_reserved_bytes)))
+}
+
+fn pictures_held(world: &World) -> Vec<PicturesHeld> {
+    let (Some(images), Some(server)) = (
+        world.get_resource::<Assets<Image>>(),
+        world.get_resource::<AssetServer>(),
+    ) else {
+        return Vec::new();
+    };
+    let mut by_source: HashMap<String, (u32, u64)> = HashMap::new();
+    for (id, image) in images.iter() {
+        let made = &image.texture_descriptor;
+        let from = match server.get_path(id) {
+            Some(path) => {
+                let file = path.path();
+                file.parent().unwrap_or(file).display().to_string()
+            }
+            None => format!(
+                "made {}x{}x{} {:?}",
+                made.size.width, made.size.height, made.size.depth_or_array_layers, made.format
+            ),
+        };
+        let (across, down) = made.format.block_dimensions();
+        let block = u64::from(made.format.block_copy_size(None).unwrap_or(0));
+        let texels: u64 = (0..made.mip_level_count)
+            .map(|level| {
+                let size = made.size.mip_level_size(level, made.dimension);
+                u64::from(size.width.div_ceil(across))
+                    * u64::from(size.height.div_ceil(down))
+                    * u64::from(size.depth_or_array_layers)
+            })
+            .sum();
+        let (count, bytes) = by_source.entry(from).or_default();
+        *count += 1;
+        *bytes += texels * block;
+    }
+    let mut held: Vec<PicturesHeld> = by_source
+        .into_iter()
+        .map(|(from, (count, bytes))| PicturesHeld {
+            from,
+            count,
+            bytes: Bytes(bytes),
+        })
+        .collect();
+    held.sort_unstable_by(|a, b| b.bytes.0.cmp(&a.bytes.0).then(a.from.cmp(&b.from)));
+    held
 }

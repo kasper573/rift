@@ -341,6 +341,12 @@ impl Window {
                 .filter(in_window)
                 .filter(|timed| slow_numbers.contains(&timed.frame)),
         );
+        let slow_systems = system_summaries(
+            slow_frames
+                .iter()
+                .copied()
+                .filter(|frame| frame.dt_ms.0 > period.0),
+        );
         let trace = self
             .samples
             .iter()
@@ -402,6 +408,7 @@ impl Window {
             stalled_frames: stalled,
             passes,
             slow_passes,
+            slow_systems,
         })
     }
 }
@@ -462,9 +469,22 @@ pub struct FrameStats {
     /// The GPU's passes over the window's frames slower than the floor's period alone, as
     /// `passes` summarises them: set beside `passes`, what makes the slow frames slow.
     pub slow_passes: Vec<PassSummary>,
+    /// The systems the window's slow frames waited on, as far as the probe kept them, those the
+    /// slow frames waited on longest in all first: what makes the slow frames slow on the CPU.
+    pub slow_systems: Vec<SystemSummary>,
     /// Every frame of the window in order, for the course of a scenario's frame times: where its
     /// slow frames fall, and what the main world, the render world and the GPU took on each.
     pub trace: Vec<FrameTrace>,
+}
+
+/// A system over the slow frames of a window: its median and longest time over those that named
+/// it among what they waited on, and how many did.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct SystemSummary {
+    pub name: String,
+    pub median: Millis,
+    pub worst: Millis,
+    pub frames: u32,
 }
 
 /// A pass of the GPU over a window's frames: its median and longest time, and how many of the
@@ -537,6 +557,33 @@ pub struct FrameTrace {
 }
 
 /// Each pass of the GPU over `frames`, the costliest first.
+fn system_summaries<'a>(frames: impl Iterator<Item = &'a ProbeSlowFrame>) -> Vec<SystemSummary> {
+    let mut by_system: BTreeMap<&str, Vec<f32>> = BTreeMap::new();
+    for frame in frames {
+        for system in &frame.systems {
+            by_system
+                .entry(system.name.as_str())
+                .or_default()
+                .push(system.ms.0);
+        }
+    }
+    let mut systems: Vec<(f32, SystemSummary)> = by_system
+        .into_iter()
+        .map(|(name, mut times)| {
+            times.sort_by(f32::total_cmp);
+            let summary = SystemSummary {
+                name: name.to_owned(),
+                median: Millis(times[times.len() / 2]),
+                worst: Millis(times[times.len() - 1]),
+                frames: times.len() as u32,
+            };
+            (times.iter().sum(), summary)
+        })
+        .collect();
+    systems.sort_by(|a, b| b.0.total_cmp(&a.0));
+    systems.into_iter().map(|(_, summary)| summary).collect()
+}
+
 fn pass_summaries<'a>(frames: impl Iterator<Item = &'a ProbeFramePasses>) -> Vec<PassSummary> {
     let mut by_pass: BTreeMap<&str, Vec<f32>> = BTreeMap::new();
     for frame in frames {
