@@ -2,7 +2,7 @@
 //! area's content alone: a worker works any chunk out on its own, and the same seeds place the
 //! same props and copies on every machine, whichever chunks they are worked out by.
 
-use crate::core::ground::{GroveField, LaidGround, SAMPLES_PER_METER};
+use crate::core::ground::{GroveField, Heightfield, LaidGround, SAMPLES_PER_METER};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -402,30 +402,59 @@ pub struct StrewnCover {
     pub seed: u64,
 }
 
-/// Where the piece of `cover` spread by `spread` strews its copies in `chunk` of the ground of
-/// `heights` painted by `paint`, as thickly as `grown` says at each place where the piece keeps
-/// to a field: drawn from the chunk's own seed over the cells of the chunk alone, so a chunk
-/// strews alike whatever lies around it.
+/// The terrains laid over a chunk of the paint, cell by cell: worked out once for every piece
+/// strewn there, since laying a chunk costs far more than strewing a piece over it.
+pub struct LaidChunk<'a> {
+    heights: &'a Heightfield,
+    chunk: PaintChunk,
+    columns: u32,
+    rows: u32,
+    terrains: Vec<u8>,
+}
+
+impl<'a> LaidChunk<'a> {
+    /// `chunk` as `laid` lays it: nothing of a chunk past the ground.
+    pub fn of(laid: LaidGround<'a>, chunk: PaintChunk) -> LaidChunk<'a> {
+        let (across, down) = laid.paint.pixels();
+        let first = chunk.first_cell();
+        let (columns, rows) = (
+            cover::CHUNK_CELLS.min(across.saturating_sub(first.0)),
+            cover::CHUNK_CELLS.min(down.saturating_sub(first.1)),
+        );
+        let terrains = if columns == 0 || rows == 0 {
+            Vec::new()
+        } else {
+            laid.block_at(0, (i64::from(first.0), i64::from(first.1)), columns, rows)
+        };
+        LaidChunk {
+            heights: laid.heights,
+            chunk,
+            columns,
+            rows,
+            terrains,
+        }
+    }
+}
+
+/// Where the piece of `cover` spread by `spread` strews its copies in the chunk `laid` lays, as
+/// thickly as `grown` says at each place where the piece keeps to a field: drawn from the
+/// chunk's own seed over the cells of the chunk alone, so a chunk strews alike whatever lies
+/// around it.
 pub fn strewn_in(
-    laid: LaidGround<'_>,
+    laid: &LaidChunk<'_>,
     cover: StrewnCover,
     spread: &Spread,
     grown: Option<&GroveField>,
-    chunk: PaintChunk,
 ) -> Vec<Place> {
-    let (columns, rows) = laid.paint.pixels();
-    let first = chunk.first_cell();
-    if first.0 >= columns || first.1 >= rows {
+    if laid.terrains.is_empty() {
         return Vec::new();
     }
-    let (columns, rows) = (
-        cover::CHUNK_CELLS.min(columns - first.0),
-        cover::CHUNK_CELLS.min(rows - first.1),
-    );
-    let painted = laid.block_at(0, (i64::from(first.0), i64::from(first.1)), columns, rows);
+    let (chunk, columns, rows) = (laid.chunk, laid.columns, laid.rows);
+    let first = chunk.first_cell();
     let corner = chunk.bounds().origin;
     let cell = 1.0 / f64::from(SAMPLES_PER_METER);
-    let shares: Vec<f32> = painted
+    let shares: Vec<f32> = laid
+        .terrains
         .iter()
         .enumerate()
         .map(|(at, &terrain)| {

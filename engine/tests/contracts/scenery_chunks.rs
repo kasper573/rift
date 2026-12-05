@@ -8,7 +8,7 @@ use engine::core::render::world::cover::{CHUNK_CELLS, Spread};
 use engine::core::units::{GROUND_ORIGIN, MeterSize, Meters};
 use engine::systems::area::prop::{PropDef, ScaleRange, Scatter};
 use engine::systems::area::scenery::expand::{
-    PaintChunk, SceneryChunk, StrewnCover, scattered_in, strewn_in,
+    LaidChunk, PaintChunk, SceneryChunk, StrewnCover, scattered_in, strewn_in,
 };
 use engine::systems::area::{self, AreaDef, AreaModule, PropPlacement};
 use serde_json::json;
@@ -204,11 +204,16 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
         warmth: &warmth,
         made: &made,
     };
-    let strewn = strewn_in(laid(&paint), cover, &spread, None, chunk);
+    let strewn = strewn_in(&LaidChunk::of(laid(&paint), chunk), cover, &spread, None);
     assert!(!strewn.is_empty(), "the chunk's painted cells strew copies");
     assert_eq!(
         strewn,
-        strewn_in(laid(&elsewhere), cover, &spread, None, chunk),
+        strewn_in(
+            &LaidChunk::of(laid(&elsewhere), chunk),
+            cover,
+            &spread,
+            None
+        ),
         "paint outside the chunk changes nothing in it"
     );
     let bounds = chunk.bounds();
@@ -219,11 +224,10 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
     assert_ne!(
         strewn,
         strewn_in(
-            laid(&paint),
+            &LaidChunk::of(laid(&paint), chunk),
             StrewnCover { seed: 10, ..cover },
             &spread,
             None,
-            chunk
         ),
         "another cover seed strews anew"
     );
@@ -233,7 +237,12 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
         rim: 0.0,
         seed: 4,
     });
-    let drifted = strewn_in(laid(&paint), cover, &spread, Some(&drifts), chunk);
+    let drifted = strewn_in(
+        &LaidChunk::of(laid(&paint), chunk),
+        cover,
+        &spread,
+        Some(&drifts),
+    );
     assert!(
         !drifted.is_empty() && drifted.len() * 3 < strewn.len() * 2,
         "a piece lying in drifts strews fewer copies: {} of {}",

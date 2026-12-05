@@ -20,7 +20,7 @@ use bevy::tasks::futures::check_ready;
 use bevy::tasks::{AsyncComputeTaskPool, Task};
 
 use super::covers::CopyPiece;
-use super::expand::{self, PaintChunk, SceneryChunk, SourcesByChunk};
+use super::expand::{self, LaidChunk, PaintChunk, SceneryChunk, SourcesByChunk};
 use super::kinds::{PropKindAsked, PropKinds};
 use super::plan::{Detail, KEEP_SHARE, Plan, Seen, Sight};
 use super::props;
@@ -1476,9 +1476,17 @@ fn copies_expanded(
     let pixels_per_meter = lens.pixels_per_meter(detail.distance());
     let mut records = Vec::new();
     let mut drawn = HashSet::default();
+    let shown = |piece: &CopyPiece| detail.distance().0 <= lens.shown_within(piece.largest()).0;
+    let laid: Vec<LaidChunk> = if copies.iter().any(shown) {
+        paint_chunks(bounds)
+            .map(|paint| LaidChunk::of(ground.laid, paint))
+            .collect()
+    } else {
+        Vec::new()
+    };
     for (index, piece) in copies.iter().enumerate() {
         let extent = piece.extent.0 as f32;
-        if detail.distance().0 > lens.shown_within(piece.largest()).0 {
+        if !shown(piece) {
             continue;
         }
         let told_apart = piece.spread.told_apart(extent, pixels_per_meter);
@@ -1488,14 +1496,8 @@ fn copies_expanded(
             piece.spread.grained(extent, pixels_per_meter)
         };
         let before = records.len();
-        for paint in paint_chunks(bounds) {
-            let places = expand::strewn_in(
-                ground.laid,
-                piece.cover,
-                &spread,
-                piece.grown.as_ref(),
-                paint,
-            );
+        for paint in &laid {
+            let places = expand::strewn_in(paint, piece.cover, &spread, piece.grown.as_ref());
             records.extend(
                 places
                     .iter()

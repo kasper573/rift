@@ -505,6 +505,30 @@ impl<T: Value> GroundGrid<T> {
         }
     }
 
+    /// The values [`GroundGrid::block_at`] reads, through the blocks kept at hand: what one
+    /// reader works out of the ground the next finds there, where `block_at` makes anew, from
+    /// the top level down, whatever no file says.
+    pub fn block_kept(&self, level: u8, first: (i64, i64), columns: u32, rows: u32) -> Vec<T> {
+        let (last_x, last_y) = self.last_at(level);
+        let clamp = |at: i64, last: u32| at.clamp(0, i64::from(last)) as u32;
+        let blocks = self.blocks_at(level);
+        let mut held: Option<(BlockKey, Arc<Block<T>>)> = None;
+        let mut values = Vec::with_capacity(columns as usize * rows as usize);
+        for row in 0..rows {
+            let y = clamp(first.1 + i64::from(row), last_y);
+            for column in 0..columns {
+                let x = clamp(first.0 + i64::from(column), last_x);
+                let (key, local_x, local_y) = BlockKey::holding::<T>(level, (x, y), blocks);
+                if held.as_ref().is_none_or(|(of, _)| *of != key) {
+                    held = Some((key, self.block_of(key)));
+                }
+                let (_, block) = held.as_ref().expect("the block just held");
+                values.push(block.at(local_x, local_y));
+            }
+        }
+        values
+    }
+
     /// The `columns` × `rows` finest values from `first`, row by row, which may begin before the
     /// grid does: each as [`GroundGrid::index`] gives it, the nearest past every edge.
     pub fn block(&self, first: (i64, i64), columns: u32, rows: u32) -> Vec<T> {

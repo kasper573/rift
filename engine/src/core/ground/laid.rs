@@ -166,11 +166,11 @@ impl LaidGround<'_> {
         if !painted.any_made() {
             return painted.values;
         }
-        let corners = self.heights.block_at(level, first, columns + 1, rows + 1);
+        let corners = self.heights.block_kept(level, first, columns + 1, rows + 1);
         let warmth = self
             .made
             .reads_warmth()
-            .then(|| self.warmth.block_at(level, first, columns, rows));
+            .then(|| self.warmth.block_kept(level, first, columns, rows));
         let spacing = 1.0 / f64::from(SAMPLES_PER_METER) * f64::from(1u32 << level.min(31));
         let block_corner = Pos::new(
             GROUND_ORIGIN.x + first.0 as f64 * spacing,
