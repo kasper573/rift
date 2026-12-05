@@ -7,16 +7,18 @@ use rayon::prelude::*;
 
 use super::water::{Waters, Which};
 use super::wonder::Raised;
-use super::{Field, GroundRule, LandDef, Spot, distances_through};
+use super::{Field, GroundRule, Kept, LandDef, Spot, distances_through};
 use crate::core::math::{Rng, Within, smoothstep};
 use crate::core::units::Celsius;
 
 /// What lies on a sample of the land: the terrain of one of the land's rules, by its place among
-/// them, or the ice its frozen water turned to.
+/// them, the ice its frozen water turned to, or a terrain of the area's own that the ground it
+/// keeps is painted with, by its place among the area's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Laid {
     Rule(usize),
     Ice,
+    Kept(u8),
 }
 
 /// What lies on a sample of the land, the share of a downpour that falls on it: as much as the
@@ -29,13 +31,17 @@ pub(super) struct Lying {
     pub warmth: Celsius,
 }
 
-/// What lies on each sample of `heights`, the climates `wonders` carry lying round them.
+/// What lies on each sample of `heights`, the climates `wonders` carry lying round them. Dry land
+/// within the land's blend of the ground `kept` lies under the terrain that ground is painted with
+/// where it ends, less of it the further out, in patches the blend across: painted ground would
+/// else end on the ruled line its tiles end on, wherever the land's own rules lay another terrain.
 pub(super) fn lay(
     heights: &Field,
     waters: &Waters,
     land: &LandDef,
     wonders: &Raised,
     lapse: f64,
+    kept: &Kept,
 ) -> Vec<Lying> {
     let climate = &land.climate;
     let base = land.sea.map_or(0.0, |sea| sea.level.0);
@@ -75,6 +81,12 @@ pub(super) fn lay(
                 .set_frequency(1.0 / swings.across.0)
         };
         (swings, noise(0), noise(1))
+    });
+    let blend = land.blend.0;
+    let patches = (blend > 0.0).then(|| {
+        Fbm::<Perlin>::new(land.seed.wrapping_add(BLEND_SEED))
+            .set_octaves(4)
+            .set_frequency(1.0 / blend)
     });
     let last_row = heights.rows.saturating_sub(1).max(1) as f64;
     let last_column = heights.columns.saturating_sub(1).max(1) as f64;
@@ -135,8 +147,18 @@ pub(super) fn lay(
             let frozen = land.ice.is_some_and(|ice| {
                 waters.at(at).is_some() && measures.warmth < f64::from(ice.below.0)
             });
+            let kept_terrain = kept
+                .terrain(at)
+                .filter(|_| !wet)
+                .and_then(|(away, terrain)| {
+                    let thins = f64::from(smoothstep(0.0, blend as f32, away as f32));
+                    let draw = 0.5 + 0.5 * patches.as_ref()?.get(place);
+                    (draw > thins).then_some(terrain)
+                });
             let laid = if frozen {
                 Laid::Ice
+            } else if let Some(terrain) = kept_terrain {
+                Laid::Kept(terrain)
             } else {
                 Laid::Rule(
                     land.grounds
@@ -246,6 +268,8 @@ fn within<T: Copy>(bounds: Option<Within<T>>, value: f64, of: impl Fn(T) -> f64)
     bounds.is_none_or(|bounds| bounds.holds(value, of))
 }
 
+/// Where the patches the kept ground's terrain thins out in draw their seed from.
+const BLEND_SEED: u32 = 80;
 /// Where the fray's noise draws its seeds from, past the seeds the land's shapes draw.
 const FRAY_SEEDS: u32 = 16;
 /// Where the oddities' draws and noise take their seeds from; how far their outlines wander from

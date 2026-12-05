@@ -3,7 +3,7 @@ use std::sync::Arc;
 use engine::core::content::Content;
 use engine::core::ground::Air;
 use engine::core::ground::{
-    GroundSize, Heightfield, Level, TILE_PIXELS, TileKey, WaterLevel, WaterSurface,
+    GroundSize, Heightfield, Level, PaintMap, TILE_PIXELS, TileKey, WaterLevel, WaterSurface,
 };
 use engine::core::units::{Celsius, Meters};
 use engine::systems::area::{self, Area, AreaDef};
@@ -101,7 +101,8 @@ fn raising_land_lays_its_sea_ranges_and_grounds_as_weather_would_the_same_every_
 /// keeps, since what runs into that water drains there. Only the samples lying on the ground the
 /// area holds are kept, however the level the land is raised at lines up with its tiles; and the
 /// land meets that ground at the height it has where it ends, however little of it the land's
-/// level samples.
+/// level samples, and under the terrain it is painted with there, which the land's own takes over
+/// from within the blend.
 #[test]
 fn raised_land_keeps_the_ground_an_area_holds_finer_and_blends_into_it() {
     let area = kept_isle(KEPT_LEVEL, 1024, 1, KeptTile::Channelled, BLEND);
@@ -191,6 +192,27 @@ fn raised_land_keeps_the_ground_an_area_holds_finer_and_blends_into_it() {
         }
     }
 
+    let turf = |column: u32, row: u32| area.paint.value_at(KEPT_LEVEL, column, row) == TURF;
+    let beside = (raised_first..raised_last)
+        .filter(|&row| turf(raised_first - 1, row))
+        .count();
+    assert!(
+        beside * 10 >= (raised_last - raised_first) as usize * 9,
+        "the land beside the kept ground lies under the terrain that ground is painted with: \
+         {beside} of the {} pixels along its western edge",
+        raised_last - raised_first
+    );
+    let far = raised_first - reach - 1;
+    let past = (raised_first..raised_last)
+        .filter(|&row| turf(far, row))
+        .count();
+    assert_eq!(
+        past,
+        0,
+        "and past the blend under its own: {past} pixels {} m out are painted as the kept ground",
+        f64::from(raised_first - far) * TileKey::spacing(KEPT_LEVEL).0
+    );
+
     let tilted = kept_isle(
         COARSE_LEVEL,
         COARSE_SIDE,
@@ -215,9 +237,9 @@ fn raised_land_keeps_the_ground_an_area_holds_finer_and_blends_into_it() {
     );
 }
 
-/// How the tile an isle keeps lies: level at the kept height; level with a channel of water sunk
-/// under it from its middle out across its western edge; or falling from the kept height along
-/// its eastern edge to [`TILT`] under it along its western.
+/// How the tile an isle keeps lies, painted [`TURF`] all over: level at the kept height; level
+/// with a channel of water sunk under it from its middle out across its western edge; or falling
+/// from the kept height along its eastern edge to [`TILT`] under it along its western.
 #[derive(Clone, Copy, PartialEq)]
 enum KeptTile {
     Level,
@@ -263,6 +285,9 @@ fn kept_isle(level: u8, side: u32, tile: u32, lies: KeptTile, blend: f64) -> Arc
     } else {
         game
     };
+    let mut paint = PaintMap::plain(size);
+    paint.put_block((first, first), TILE_PIXELS, TILE_PIXELS, |_, _| Some(TURF));
+    let game = game.tiles("isle", area::PAINT, &paint);
     let content = game
         .land("isle", design(json!({
             "level": level,
@@ -320,6 +345,8 @@ const COARSE_SIDE: u32 = 262_144;
 const COARSE_TILE: u32 = 3;
 const TILE_SIDE: f64 = 256.0;
 const WIDE_BLEND: f64 = 4096.0;
+/// The place among a declared area's terrains of its turf, which the land lays nowhere.
+const TURF: u8 = 0;
 const TILT: f64 = 8.0;
 
 /// The level of its ground the isle is raised at.

@@ -460,7 +460,7 @@ pub fn raise(land: &LandDef, area: &mut AreaDef) {
     let roughened = f64::from(relief.detail) / 1000.0;
     let waters = water::lay(&mut heights, land, &kept, roughened);
     let lapse = area.climate.air.map_or(0.0, |air| f64::from(air.lapse.0));
-    let grounds = ground::lay(&heights, &waters, land, &wonders, lapse);
+    let grounds = ground::lay(&heights, &waters, land, &wonders, lapse, &kept);
 
     let terrains: Vec<u8> = land
         .grounds
@@ -495,6 +495,11 @@ pub fn raise(land: &LandDef, area: &mut AreaDef) {
             (ground::Laid::Rule(rule), water) => Sample {
                 ground: Meters(heights.values[at]),
                 terrain: Some(terrains[rule]),
+                water,
+            },
+            (ground::Laid::Kept(terrain), water) => Sample {
+                ground: Meters(heights.values[at]),
+                terrain: Some(terrain),
                 water,
             },
         })
@@ -628,14 +633,24 @@ impl Field {
 
 /// The ground of the area that levels finer than the land's say: for the samples of the land's
 /// level lying on it, the height it says there and the surface of the water it keeps over it;
-/// and for the samples the land blends into it over, how far from it each lies and the height it
-/// says at its point nearest them, the surface of its water where water stands there, so the land
-/// holds that water where the kept ground ends. That point is of the kept ground itself, not of
-/// the land's level, which may sample the floor of ground whose edges stand high, or none of it.
+/// and for the samples the land blends into it over, where it ends nearest each. That point is of
+/// the kept ground itself, not of the land's level, which may sample the floor of ground whose
+/// edges stand high, or none of it; and where water stands there the land meets its surface, so
+/// it holds that water where the kept ground ends.
 struct Kept {
     heights: Vec<Option<f64>>,
     water: Vec<Option<f64>>,
-    nearest: Vec<Option<(f64, f64)>>,
+    nearest: Vec<Option<KeptEdge>>,
+}
+
+/// Where the ground an area keeps ends nearest a sample of the land: how far `away`, how high it
+/// `stands` there, its water's surface where water stands on it, and the `terrain` it is painted
+/// with there, where it is painted.
+#[derive(Clone, Copy)]
+struct KeptEdge {
+    away: f64,
+    stands: f64,
+    terrain: Option<u8>,
 }
 
 impl Kept {
@@ -644,7 +659,7 @@ impl Kept {
     fn of(area: &AreaDef, level: u8, columns: usize, rows: usize, reach: f64) -> Kept {
         let mut heights = vec![None; columns * rows];
         let mut water = vec![None; columns * rows];
-        let mut nearest: Vec<Option<(f64, f64)>> = vec![None; columns * rows];
+        let mut nearest: Vec<Option<KeptEdge>> = vec![None; columns * rows];
         for key in area.heights.sources() {
             if key.level >= level {
                 continue;
@@ -683,7 +698,7 @@ impl Kept {
                     let away =
                         f64::from(x.abs_diff(on.0)).hypot(f64::from(y.abs_diff(on.1))) * spacing;
                     let at = row * columns + column;
-                    if away >= reach || nearest[at].is_some_and(|(nearer, _)| nearer <= away) {
+                    if away >= reach || nearest[at].is_some_and(|nearer| nearer.away <= away) {
                         continue;
                     }
                     if let Some(said) = area.heights.said_at(key.level, on.0, on.1) {
@@ -691,7 +706,12 @@ impl Kept {
                         let surface = surface.and_then(WaterLevel::height);
                         let stands = surface
                             .map_or(said.meters().0, |surface| surface.0.max(said.meters().0));
-                        nearest[at] = Some((away, stands));
+                        let pixel = (on.0.min(high.0 - 1), on.1.min(high.1 - 1));
+                        nearest[at] = Some(KeptEdge {
+                            away,
+                            stands,
+                            terrain: area.paint.said_at(key.level, pixel.0, pixel.1),
+                        });
                     }
                 }
             }
@@ -717,6 +737,14 @@ impl Kept {
         self.water[at]
     }
 
+    /// The terrain the kept ground is painted with where it ends nearest the sample, and how far
+    /// away that is; none for a sample that is kept, or lies further than the blend from all
+    /// that is.
+    fn terrain(&self, at: usize) -> Option<(f64, u8)> {
+        let edge = self.nearest[at].filter(|_| !self.holds(at))?;
+        Some((edge.away, edge.terrain?))
+    }
+
     /// Blends `land` into the kept ground over `blend` metres out from it: a kept sample takes
     /// the height it keeps, and the land beside it the height kept where the kept ground ends
     /// nearest it, rising to its own height over the blend. It is the land as weather left it
@@ -725,9 +753,9 @@ impl Kept {
         for (at, value) in land.values.iter_mut().enumerate() {
             if let Some(kept) = self.heights[at] {
                 *value = kept;
-            } else if let Some((away, kept)) = self.nearest[at] {
-                let share = f64::from(smoothstep(0.0, blend as f32, away as f32));
-                *value = kept + (*value - kept) * share;
+            } else if let Some(edge) = self.nearest[at] {
+                let share = f64::from(smoothstep(0.0, blend as f32, edge.away as f32));
+                *value = edge.stands + (*value - edge.stands) * share;
             }
         }
     }
