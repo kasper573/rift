@@ -929,7 +929,7 @@ fn wanted_lots(
     let ahead = 1.0 + AHEAD_SHARE;
     let cut = tree::wanted_nodes(ground, seen, heights, horizon.0, (nodes, ahead));
     let split_over = (cut.split_over / ahead).max(1.0);
-    let mut wanted: Vec<Lot> = cut.nodes.into_iter().map(Lot::Node).collect();
+    let wanted: Vec<Lot> = cut.nodes.into_iter().map(Lot::Node).collect();
     if copies.is_empty() {
         return Picked {
             lots: wanted,
@@ -968,11 +968,37 @@ fn wanted_lots(
         );
         a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
     });
-    wanted.extend(strewn.into_iter().map(|(_, lot)| lot));
     Picked {
-        lots: wanted,
+        lots: nearest_first(
+            wanted,
+            strewn.into_iter().map(|(_, lot)| lot),
+            (seen, ground),
+        ),
         split_over,
     }
+}
+
+/// The lots of `nodes` and `copies`, each nearest first already, as one run nearest first: a
+/// lot of either goes before every lot of the other that lies farther off, so what is strewn
+/// at the eyes' feet never waits for the far field to stand.
+fn nearest_first(
+    nodes: Vec<Lot>,
+    copies: impl Iterator<Item = Lot>,
+    (seen, ground): (&Seen, Rect<Meters>),
+) -> Vec<Lot> {
+    let order = |lot: &Lot| seen.order(lot.bounds(ground).center());
+    let sooner = |a: (bool, f64), b: (bool, f64)| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).is_lt();
+    let (mut nodes, mut copies) = (nodes.into_iter().peekable(), copies.peekable());
+    let mut lots = Vec::with_capacity(nodes.len());
+    while let Some(copy) = copies.peek() {
+        let copy_order = order(copy);
+        while let Some(node) = nodes.next_if(|node| !sooner(copy_order, order(node))) {
+            lots.push(node);
+        }
+        lots.extend(copies.next());
+    }
+    lots.extend(nodes);
+    lots
 }
 
 /// Whether any eye of `seen` stands near enough to `bounds` on `heights` for a prop as large as

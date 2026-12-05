@@ -432,8 +432,15 @@ impl Survey {
                         .iter()
                         .any(|&at| usize::from(at) == stand.slot) =>
                 {
+                    let grows = |at: usize| usize::from(grids.terrains[at]) == stand.slot;
                     (0..GRID * GRID)
-                        .map(|at| field.at(canvas.ground_at(at % GRID, at / GRID)) as f32)
+                        .map(|at| {
+                            if grows(at) {
+                                field.at(canvas.ground_at(at % GRID, at / GRID)) as f32
+                            } else {
+                                0.0
+                            }
+                        })
                         .collect()
                 }
                 _ => Vec::new(),
