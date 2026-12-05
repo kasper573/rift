@@ -700,7 +700,10 @@ pub fn client_app(
                 custom_layer: probe::timing_layer,
                 ..default()
             })
-            .set(ImagePlugin::default_nearest()),
+            .set(ImagePlugin::default_nearest())
+            .set(bevy::app::TaskPoolPlugin {
+                task_pool_options: crate::core::jobs::view_threads(usize::MAX),
+            }),
     );
     // The client shows a world the server plays out in real time, so a frame however long moves it
     // on by all the time the frame took, as the server's world moved on, rather than by the most the

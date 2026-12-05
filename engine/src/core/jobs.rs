@@ -11,9 +11,34 @@
 use std::future::Future;
 use std::sync::OnceLock;
 
+use bevy::app::{TaskPoolOptions, TaskPoolThreadAssignmentPolicy};
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, TaskPool, TaskPoolBuilder, block_on};
 use thread_priority::{ThreadPriority, set_current_thread_priority};
+
+/// How a program that draws a view shares the machine's threads out. What the view waits on
+/// off the frame (the scenery coming into it, the ground under it) is most of what such a
+/// program works at, where bevy by itself keeps it to a quarter of the threads and four at the
+/// most. It gets three in eight of them: with half, every core of a machine whose cores each
+/// run two threads is busy while scenery stands, and the frames beside it run a half longer for
+/// an arrival a tenth shorter. A frame's systems, which fill few, get what is left, no more
+/// than `frame_workers` of them.
+pub fn view_threads(frame_workers: usize) -> TaskPoolOptions {
+    let shares = TaskPoolOptions::default();
+    TaskPoolOptions {
+        async_compute: TaskPoolThreadAssignmentPolicy {
+            min_threads: 2,
+            max_threads: usize::MAX,
+            percent: 0.375,
+            ..shares.async_compute
+        },
+        compute: TaskPoolThreadAssignmentPolicy {
+            max_threads: frame_workers,
+            ..shares.compute
+        },
+        ..shares
+    }
+}
 
 /// Hands `work` to the threads behind the view: as many as [`behind_threads`], at the lowest
 /// priority, so they take only what the frames and the view's own work leave idle.

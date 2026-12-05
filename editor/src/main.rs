@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use bevy::app::{TaskPoolOptions, TaskPoolPlugin, TaskPoolThreadAssignmentPolicy};
+use bevy::app::TaskPoolPlugin;
 use bevy::prelude::*;
 use bevy::window::{PresentMode, WindowResolution};
 use clap::error::ErrorKind;
@@ -11,6 +11,7 @@ use editor::scenes::SceneStep;
 use engine::core::assets::SyncedAssetReader;
 use engine::core::audio::playback::SfxPlugin;
 use engine::core::babble::BabblePlugin;
+use engine::core::jobs;
 use engine::core::math::Rng;
 use engine::core::render::world::WorldScenePlugin;
 use engine::core::stage::StagePlugin;
@@ -94,13 +95,7 @@ fn main() {
             })
             .set(ImagePlugin::default_nearest())
             .set(TaskPoolPlugin {
-                task_pool_options: TaskPoolOptions {
-                    compute: TaskPoolThreadAssignmentPolicy {
-                        max_threads: FRAME_WORKERS,
-                        ..TaskPoolOptions::default().compute
-                    },
-                    ..default()
-                },
+                task_pool_options: jobs::view_threads(FRAME_WORKERS),
             }),
     )
     .add_plugins((SfxPlugin, StyledTextPlugin, BabblePlugin))
