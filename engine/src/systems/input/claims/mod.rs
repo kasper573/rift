@@ -26,10 +26,12 @@ use crate::core::gui::{self, Band};
 use crate::core::math::Pos;
 use crate::core::render::transition::WorldViewSystems;
 use crate::core::render::world::decal::GroundDecal;
-use crate::core::render::{self, Pointed};
+use crate::core::render::{self, Pointed, PointerReach};
 use crate::core::units::Meters;
+use crate::systems::GameSettings;
 use crate::systems::interface::{CursorDef, CursorId, CursorShape};
-use crate::systems::player::session;
+use crate::systems::movement::Position;
+use crate::systems::player::session::{self, MyCharacter};
 use crate::systems::screen::ClientScreen;
 use crate::systems::skill::aim::AimClaimant;
 
@@ -132,6 +134,7 @@ pub fn plugin(app: &mut App) {
         .init_resource::<LockSeen>()
         .init_resource::<ChosenCursor>()
         .init_resource::<ShownCursor>()
+        .add_systems(PreUpdate, reach_pointer.run_if(resource_exists::<Content>))
         .add_systems(
             Update,
             load_cursors.run_if(resource_exists_and_changed::<Content>),
@@ -146,6 +149,31 @@ pub fn plugin(app: &mut App) {
             ),
         )
         .add_systems(EguiPrimaryContextPass, draw_cursor.in_set(Band::Cursor));
+}
+
+/// Tells the pointer how far from the player's character pointing at the ground can do
+/// anything: as far as the character sees, which is all it may aim at or reach for, or as far as
+/// a walk may be headed, the farther of the two. With no character in the world, pointing
+/// reaches no ground.
+pub fn reach_pointer(
+    mut commands: Commands,
+    me: Res<MyCharacter>,
+    standing: Query<&Position>,
+    content: Res<Content>,
+    told: Option<Res<PointerReach>>,
+) {
+    let settings = content.built::<GameSettings>();
+    let reach = (me.0)
+        .and_then(|me| standing.get(me).ok())
+        .map(|at| PointerReach {
+            round: at.pos,
+            reach: Meters(settings.sight.0.max(settings.walk_destination_radius.0)),
+        });
+    match reach {
+        Some(reach) if told.as_deref() != Some(&reach) => commands.insert_resource(reach),
+        None if told.is_some() => commands.remove_resource::<PointerReach>(),
+        _ => {}
+    }
 }
 
 #[derive(Resource, Default)]

@@ -10,9 +10,9 @@ pub mod world;
 
 pub use camera::{
     CameraFocus, CameraFraming, CameraPreferences, CameraRig, CameraRigSystems, GroundHeights,
-    Orbit, PictureGrade, Shot, View, WorldCamera, Zoom, Zooms, cursor_ground, cursor_ray,
-    facing_of, facing_rotation, free_room, ground_height, surface_height, view_of, window_point,
-    window_size,
+    Orbit, PictureGrade, PointerReach, Shot, View, WorldCamera, Zoom, Zooms, cursor_ground,
+    cursor_ray, facing_of, facing_rotation, free_room, ground_height, surface_height, view_of,
+    window_point, window_size,
 };
 pub use origin::{RenderOrigin, WorldPlace, WorldRay};
 pub use pick::{Pointed, capsule_hit, pointed};

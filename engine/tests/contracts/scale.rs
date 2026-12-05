@@ -9,13 +9,18 @@ use engine::core::content::{Content, LoadPurpose, load_again, version};
 use engine::core::ground::{
     GroundHeight, GroundHeld, GroundSize, Heightfield, SAMPLES_PER_METER, TILE_PIXELS,
 };
-use engine::core::math::Pos;
-use engine::core::render::RenderOrigin;
+use engine::core::math::{Pos, Rect, Size};
 use engine::core::render::camera::ground_hit;
-use engine::core::units::Meters;
+use engine::core::render::{GroundHeights, Pointed, RenderOrigin};
+use engine::core::units::{MeterSize, Meters};
 use engine::systems::area;
+use engine::systems::input::claims::{self, ClickClaim};
+use engine::systems::item::plates::PointedItem;
 use engine::systems::movement::Position;
+use engine::systems::player::ClientId;
+use engine::systems::player::session::{MyCharacter, MyClient};
 use engine::systems::region::{self, Region};
+use engine::systems::skill::aim::Aiming;
 use engine::systems::sleep;
 use serde_json::{Value, json};
 use testkit::{Game, HEIGHTS, Map, Sim, path};
@@ -198,6 +203,99 @@ fn a_check_after_an_edit_walks_the_ground_near_the_edit_however_large_its_area()
          of {}",
         small.chunks,
         small_alone.chunks
+    );
+}
+
+/// What pointing asks of the ground follows how far the game lets the player's character act,
+/// never how far the camera sees: where a walk may be headed the pointer finds the ground and
+/// claims the walk, and past it, it points at no ground, claims no walk and leaves the ground it
+/// would have met unread.
+#[test]
+fn pointing_asks_the_ground_only_where_the_character_may_act_however_far_the_camera_sees_and_large_the_area()
+ {
+    let cost = |side: u32, far: u32| {
+        let corner = f64::from(far);
+        let size = GroundSize {
+            width: side,
+            height: side,
+        };
+        let stands: Pos<Meters> = Pos::new(corner + 1000.0, corner + 1000.0);
+        let content = Game::new()
+            .area_of_size("field", size, &Map::open(4, 4), json!([]))
+            .hero("field", stands.x, stands.y)
+            .load_to_play();
+        let mut sim = Sim::new(content);
+        sim.serve("field");
+        let hero = sim.join(1);
+        sim.world.insert_resource(MyClient(Some(ClientId(1))));
+        sim.world.insert_resource(MyCharacter(Some(hero)));
+        sim.world.init_resource::<Aiming>();
+        sim.world.init_resource::<PointedItem>();
+        let origin = RenderOrigin::around(stands);
+        sim.world.insert_resource(origin);
+        let field = area::shared(sim.content(), sim.id::<area::AreaDef>("field")).clone();
+        sim.world.insert_resource(GroundHeights {
+            heights: field.heights.clone(),
+            water: field.water.clone(),
+            bounds: field.size.bounds(),
+        });
+        sim.add(claims::reach_pointer);
+        sim.tick();
+
+        let eye = origin.world_point(stands, Meters(30.0));
+        let mut points = |east: f32, down: f32| {
+            let heading = Dir3::new(Vec3::new(east, -down, 0.0)).expect("a heading");
+            let pointed = Pointed::along(&sim.world, Ray3d::new(eye, heading));
+            (pointed, claims::claim_at(&mut sim.world, Some(&pointed)))
+        };
+        let (near, walk) = points(20.0, 30.0);
+        let asked = field.heights.held().blocks;
+        let (beyond, nothing) = points(1500.0, 30.0);
+        let landing: Pos<Meters> = Pos::new(stands.x + 1500.0, stands.y);
+        let unread = !field.heights.is_warm(Rect::new(
+            Pos::new(landing.x - 16.0, landing.y - 16.0),
+            Size::new(32.0, 32.0),
+        ));
+        let from_scene = |at: Pos<Meters>| {
+            (
+                ((at.x - stands.x) * 100.0).round() as i64,
+                ((at.y - stands.y) * 100.0).round() as i64,
+            )
+        };
+        let walk = match walk {
+            ClickClaim::Walk(spot) => Some(from_scene(spot)),
+            _ => None,
+        };
+        let found = (near.ground.map(from_scene), walk);
+        let past = (
+            beyond.ground,
+            matches!(nothing, ClickClaim::Walk(_)),
+            unread,
+            field.heights.held().blocks - asked,
+        );
+        (found, past, asked, field.heights.top())
+    };
+    let (found, past, small, small_top) = cost(SMALL, 0);
+    assert_eq!(
+        found,
+        (Some((2000, 0)), Some((2000, 0))),
+        "ground a walk may be headed for is found under the pointer and claims the walk"
+    );
+    assert_eq!(
+        past,
+        (None, false, true, 0),
+        "ground farther off than the character may act is pointed at, claimed and read by nobody"
+    );
+    let (found_far_out, past_far_out, large, large_top) = cost(LARGE, FAR);
+    assert_eq!(
+        (found_far_out, past_far_out),
+        (found, past),
+        "the same in an area a million times the size"
+    );
+    assert_eq!(
+        large,
+        small + usize::from(large_top - small_top),
+        "the same blocks of ground worked out, and one more over the scene for each level more"
     );
 }
 

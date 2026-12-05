@@ -14,6 +14,7 @@ use bevy::camera::Hdr;
 use bevy::camera::primitives::{Aabb, Frustum};
 use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::light::{ShadowFilteringMethod, VolumetricFog};
+use bevy::math::DVec2;
 use bevy::pbr::ScreenSpaceAmbientOcclusion;
 use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
@@ -1014,21 +1015,69 @@ impl GroundHeights {
         Meters(self.heights.height_at(at).0.max(self.water.height_at(at).0))
     }
 
-    /// Where the ray, told from `origin`, meets the ground, if it does within the area.
-    pub fn hit(&self, origin: &RenderOrigin, ray: Ray3d) -> Option<Pos<Meters>> {
+    /// Where the ray, told from `origin`, meets the ground within `reach`, if it does there.
+    pub fn hit(
+        &self,
+        origin: &RenderOrigin,
+        ray: Ray3d,
+        reach: PointerReach,
+    ) -> Option<Pos<Meters>> {
         let ray = origin.ray(ray);
-        let along = reach_along(&self.heights, self.bounds, ray)?;
+        let span = reach.along(ray, over(self.bounds, ray));
+        let along = reach_along(&self.heights, ray, span)?;
         Some(ray.landing(along))
     }
 
-    /// Where the ray meets what lies open to the sky, if it does within the area: the water
-    /// where it covers the ground it would have met.
-    pub fn surface_hit(&self, origin: &RenderOrigin, ray: Ray3d) -> Option<Pos<Meters>> {
+    /// Where the ray meets what lies open to the sky within `reach`, if it does there: the
+    /// water where it covers the ground it would have met.
+    pub fn surface_hit(
+        &self,
+        origin: &RenderOrigin,
+        ray: Ray3d,
+        reach: PointerReach,
+    ) -> Option<Pos<Meters>> {
         let ray = origin.ray(ray);
-        let ground = reach_along(&self.heights, self.bounds, ray)?;
-        let along =
-            reach_along(&self.water, self.bounds, ray).map_or(ground, |water| water.min(ground));
+        let span = reach.along(ray, over(self.bounds, ray));
+        let ground = reach_along(&self.heights, ray, span)?;
+        let along = reach_along(&self.water, ray, span).map_or(ground, |water| water.min(ground));
         Some(ray.landing(along))
+    }
+}
+
+/// Where pointing at the ground can do anything: no farther than `reach` across the ground from
+/// `round`. The game says it, from how far its player's character may act; a ray is met with
+/// the ground only there, so what pointing asks of the ground lies near the character, however
+/// far the camera sees.
+#[derive(Resource, Clone, Copy, Debug, PartialEq)]
+pub struct PointerReach {
+    pub round: Pos<Meters>,
+    pub reach: Meters,
+}
+
+impl PointerReach {
+    /// The part of `span` along `ray` in which it runs within the reach. A ray that never does
+    /// ends before it begins.
+    fn along(self, ray: WorldRay, (from, to): (f64, f64)) -> (f64, f64) {
+        let off = DVec2::new(ray.origin.x - self.round.x, ray.origin.z - self.round.y);
+        let heading = DVec2::new(ray.direction.x, ray.direction.z);
+        let (across, toward) = (heading.length_squared(), off.dot(heading));
+        let outside = off.length_squared() - self.reach.0 * self.reach.0;
+        if across == 0.0 {
+            return if outside <= 0.0 {
+                (from, to)
+            } else {
+                (from, f64::NEG_INFINITY)
+            };
+        }
+        let within = toward * toward - across * outside;
+        if within < 0.0 {
+            return (from, f64::NEG_INFINITY);
+        }
+        let half = within.sqrt();
+        (
+            from.max((-toward - half) / across),
+            to.min((-toward + half) / across),
+        )
     }
 }
 
@@ -1039,17 +1088,13 @@ pub fn ground_hit(
     bounds: Rect<Meters>,
     ray: WorldRay,
 ) -> Option<Pos<Meters>> {
-    let along = reach_along(heights, bounds, ray)?;
+    let along = reach_along(heights, ray, over(bounds, ray))?;
     Some(ray.landing(along))
 }
 
-/// How far along a ray it first comes down to `heights` within `bounds`.
-fn reach_along<T: Level>(
-    heights: &GroundGrid<T>,
-    bounds: Rect<Meters>,
-    ray: WorldRay,
-) -> Option<f64> {
-    let (from, to) = among_heights(heights, ray, over(bounds, ray));
+/// How far along a ray it first comes down to `heights` within `span` of it.
+fn reach_along<T: Level>(heights: &GroundGrid<T>, ray: WorldRay, span: (f64, f64)) -> Option<f64> {
+    let (from, to) = among_heights(heights, ray, span);
     heights.first_under(ray.origin, ray.direction, from, to)
 }
 

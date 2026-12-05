@@ -5,11 +5,12 @@ use bevy::diagnostic::FrameCount;
 use bevy::prelude::*;
 
 use super::RenderOrigin;
-use super::camera::{self, GroundHeights};
+use super::camera::{self, GroundHeights, PointerReach};
 use crate::core::math::Pos;
 use crate::core::units::Meters;
 
-/// The pointer as it points into the world: its ray and, where that meets the ground, the point.
+/// The pointer as it points into the world: its ray and, where that meets the ground within the
+/// world's [`PointerReach`], the point.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pointed {
     pub ray: Ray3d,
@@ -20,14 +21,17 @@ pub struct Pointed {
 }
 
 impl Pointed {
-    /// What a pointer whose ray is `ray` points at in the shown area.
+    /// What a pointer whose ray is `ray` points at in the shown area: no ground in a world that
+    /// tells no reach for it.
     pub fn along(world: &World, ray: Ray3d) -> Pointed {
-        let heights = world.get_resource::<GroundHeights>();
         let origin = world.resource::<RenderOrigin>();
+        let ground = world
+            .get_resource::<GroundHeights>()
+            .zip(world.get_resource::<PointerReach>());
         Pointed {
             ray,
-            ground: heights.and_then(|ground| ground.hit(origin, ray)),
-            surface: heights.and_then(|ground| ground.surface_hit(origin, ray)),
+            ground: ground.and_then(|(ground, reach)| ground.hit(origin, ray, *reach)),
+            surface: ground.and_then(|(ground, reach)| ground.surface_hit(origin, ray, *reach)),
         }
     }
 }

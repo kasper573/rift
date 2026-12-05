@@ -231,6 +231,9 @@ fn a_driver_clicks_the_ground_where_the_probe_shows_it_and_finds_what_the_eye_ca
         PrimaryWindow,
     ));
 
+    sim.add(claims::reach_pointer);
+    sim.tick();
+
     let before_the_ridge = Pos::new(9.0, 5.0);
     let spots = [
         before_the_ridge,

@@ -653,9 +653,12 @@ pub fn pointed_spot(world: &World, walker: Entity, pointed: &Pointed) -> Option<
     }
 }
 
-/// Whether `walker` goes to `at` on what they walk.
+/// Whether `walker` goes to `at` on what they walk: nowhere farther off than a walk may be
+/// headed, which no walk sets out for.
 pub fn walks_at(world: &World, walker: Entity, at: Pos<Meters>) -> bool {
-    walk_in(world, walker).is_some_and(|walk| walk.walkable(at))
+    let limits = WalkLimits::of(world.resource::<Content>());
+    position(world, walker).is_some_and(|from| limits.may_head(from, at))
+        && walk_in(world, walker).is_some_and(|walk| walk.walkable(at))
 }
 
 fn walk_in(world: &World, entity: Entity) -> Option<AreaWalk<'_>> {
