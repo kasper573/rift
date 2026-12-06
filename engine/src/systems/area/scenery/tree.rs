@@ -169,11 +169,16 @@ impl SceneryNode {
     }
 }
 
-/// How much nearer than its eyes may come a plan takes them to come to the nodes it splits: the
-/// finer nodes of ground a view moves toward are asked for that far before the sight counts
-/// them missing. As far whatever the node's size, since a wide node takes no longer to stand
-/// than a narrow one.
+/// How much nearer than its eyes may come a plan takes them to come to the nodes it splits, at
+/// the least: the finer nodes of ground a view moves toward are asked for that far before the
+/// sight counts them missing. As far whatever the node's size, since a wide node takes no longer
+/// to stand than a narrow one.
 pub(super) const LEAD: Meters = Meters(4.0 * super::plan::AHEAD);
+
+/// The share of how far off the ground its eyes stand a plan takes them nearer, where that is
+/// more than [`LEAD`]: a view drawn back moves across the ground as much faster as it is
+/// farther off, so it needs as much more lead to stand what it moves toward before it gets there.
+pub(super) const LEAD_SHARE: f64 = 1.0 / 16.0;
 
 /// The nodes a view stands, and how many times wider than a view stands it a node had to be
 /// to be split: 1 where the view's count of nodes held all it asked for, more where it ran out.
@@ -183,18 +188,19 @@ pub(super) struct Cut {
 }
 
 /// Every node a view of `seen` stands over `ground`, nearest first: from the nodes that reach
-/// the `horizon`, a node is split while it lies within the view's reach, where everything
-/// stands, or is wider than [`SPLIT_SHARE`] of how near any eye may come to it, `lead` nearer
-/// than that for a plan made ahead of the sight; the most urgent first, until `most` nodes
-/// stand. Nodes wholly past the horizon stand for nothing.
+/// the `horizon`, a node is split while it lies within what the view stands whole, or is wider
+/// than [`SPLIT_SHARE`] of how near any eye may come to it, the plan's lead nearer than that;
+/// the most urgent first, until `most` nodes stand. Nodes wholly past the horizon stand for
+/// nothing.
 pub(super) fn wanted_nodes(
     ground: Rect<Meters>,
     seen: &Seen,
     heights: &Heightfield,
     horizon: f64,
-    (most, lead): (usize, Meters),
+    most: usize,
 ) -> Cut {
     let at = seen.at();
+    let lead = seen.lead();
     if !horizon.is_finite() || ground.size.width <= 0.0 || ground.size.height <= 0.0 {
         return Cut {
             nodes: Vec::new(),
@@ -670,8 +676,8 @@ impl Ord for Urgent {
 }
 
 /// How many times wider `node` is than a view of `seen` stands it where its eyes come `lead`
-/// nearer than they may, over 1 where it is split: without end within the view's reach, where
-/// everything stands.
+/// nearer than they may, over 1 where it is split: without end within what the view stands
+/// whole.
 fn urgency(
     node: SceneryNode,
     ground: Rect<Meters>,
@@ -680,7 +686,7 @@ fn urgency(
     lead: Meters,
 ) -> f64 {
     let bounds = node.bounds(ground);
-    if distance_to(bounds, seen.at()) < seen.reach.0 {
+    if distance_to(bounds, seen.at()) < seen.whole.0 {
         return f64::INFINITY;
     }
     let (low, high) = super::held_heights(heights, bounds);

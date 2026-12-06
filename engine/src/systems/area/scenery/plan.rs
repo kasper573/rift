@@ -181,6 +181,9 @@ pub(super) struct Seen {
     pub sight: Sight,
     /// How far around the cell's middle the scenery stands, out to the far side of the cell.
     pub reach: Meters,
+    /// How far around the cell's middle everything stands, whatever the eye's distance: out to
+    /// the far side of the cell and a cell ahead, none for a sight that stands nothing whole.
+    pub whole: Meters,
     /// How far off the sight the far field stands, where the sight has a horizon.
     pub horizon: Option<Meters>,
     /// How far an eye may stand along the ground off the ground looked at.
@@ -209,6 +212,11 @@ impl Seen {
         Seen {
             sight,
             reach: Meters(sight.reach.0 + OFF_MIDDLE + AHEAD),
+            whole: if sight.reach.0 > 0.0 {
+                Meters(sight.reach.0 + OFF_MIDDLE + AHEAD)
+            } else {
+                Meters(0.0)
+            },
             horizon: sight.horizon,
             across: (eyes.nearest.0, eyes.farthest.0),
             arc: eyes.bearings.arc(),
@@ -221,6 +229,25 @@ impl Seen {
 
     pub(super) fn at(&self) -> Pos<Meters> {
         self.sight.at
+    }
+
+    /// How much nearer than its eyes may come the plan takes them to come to the nodes it
+    /// splits: [`LEAD`](super::tree::LEAD), or a share of how far off the ground the eyes stand
+    /// where that is more, since a view moves across the ground the faster the farther off it is.
+    pub(super) fn lead(&self) -> Meters {
+        let eyes = self.sight.eyes;
+        let off = eyes.nearest.0.hypot(eyes.lowest.0);
+        Meters(super::tree::LEAD.0.max(off * super::tree::LEAD_SHARE))
+    }
+
+    /// How far the ground looked at may move with this plan still standing all a view there
+    /// asks for: within what it stands whole, or within its lead where it stands nothing whole.
+    pub(super) fn holds_within(&self) -> Meters {
+        if self.whole.0 > 0.0 {
+            self.whole
+        } else {
+            self.lead()
+        }
     }
 
     /// How far around the cell's middle a plan stands what the sight takes in within

@@ -538,14 +538,15 @@ pub(super) fn stand(
     shortfalls
 }
 
-/// Takes the lots picked for `picked_for` once they are, and sets them being picked off the
-/// frame when neither they nor the lots wanted are for it: what has yet to stand while they are
-/// picked, missing where the plan looks at ground the lots wanted don't reach.
+/// Takes the lots picked off the frame once they are, and sets them being picked for
+/// `picked_for` when neither they nor the lots wanted are for it: what has yet to stand while
+/// they are picked, missing where the plan looks at ground the lots wanted don't hold for. Lots
+/// picked for a plan the view has since moved on from are taken all the same: a view moving on
+/// asks for a plan anew every few frames, and one that waited for the lots of the latest plan
+/// alone would take none while it moves.
 fn pick(world: &mut World, streaming: &mut Streaming, picked_for: &PickedFor) -> Shortfalls {
     let instances = &mut streaming.instances;
-    if let Some((for_, task)) = instances.picking.take()
-        && for_.same(picked_for)
-    {
+    if let Some((for_, task)) = instances.picking.take() {
         match Handoff::of(world).take(task) {
             Ok(Picked { lots, split_over }) => {
                 let stood = instances
@@ -571,7 +572,7 @@ fn pick(world: &mut World, streaming: &mut Streaming, picked_for: &PickedFor) ->
     }
     let reached = wanted.is_some_and(|wanted| {
         let (before, now) = (&wanted.picked_for.plan.seen, &picked_for.plan.seen);
-        before.at().distance_to(now.at()) < before.reach.0
+        before.at().distance_to(now.at()) < before.holds_within().0
     });
     if instances.picking.is_none() {
         let ground = streaming.area.size.bounds();
@@ -620,6 +621,7 @@ fn stand_lots(
     let now = streaming.sight.map(|sight| {
         let mut now = Seen::of(sight, &streaming.heights);
         now.reach = sight.reach;
+        now.whole = sight.reach;
         let horizon = tree_reach(sight.horizon, largest, sight.lens).unwrap_or(sight.reach);
         (now, horizon.0)
     });
@@ -1039,7 +1041,7 @@ fn wanted_lots(
     let lens = seen.lens();
     let horizon = tree_reach(seen.horizon, largest, lens)
         .map_or(seen.reach, |horizon| seen.ahead_of(horizon));
-    let cut = tree::wanted_nodes(ground, seen, heights, horizon.0, (nodes, tree::LEAD));
+    let cut = tree::wanted_nodes(ground, seen, heights, horizon.0, nodes);
     let split_over = cut.split_over;
     let wanted: Vec<Lot> = cut.nodes.into_iter().map(Lot::Node).collect();
     if copies.is_empty() {
