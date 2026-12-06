@@ -211,6 +211,8 @@ pub struct MapPictures {
     /// What draws each area's squares, once the plans of the props it shows have come.
     surveys: HashMap<AreaId, AreaSurvey>,
     asked: HashMap<Place, Wanted>,
+    /// What the maps asked for on the last frame that did any work.
+    kept_for: HashMap<Place, Wanted>,
     pictures: HashMap<Place, MapPicture>,
     reading: HashMap<Place, Reading>,
     /// The squares asked for ahead of their showing that the derived store keeps.
@@ -341,6 +343,16 @@ pub(super) fn keep(world: &mut World) {
     let Some(now) = gui::context(world).map(|gui| gui.input(|input| input.time)) else {
         return;
     };
+    {
+        // What was asked for already stands, so a frame that asks for it again has nothing to do.
+        let map = world.resource::<MapPictures>();
+        let settled = map.reading.is_empty()
+            && (map.surveys.values())
+                .all(|survey| survey.planning.is_none() && survey.making.is_none());
+        if settled && asked == map.kept_for {
+            return;
+        }
+    }
     let mut released = Vec::new();
     {
         let mut map = world.resource_mut::<MapPictures>();
@@ -383,6 +395,7 @@ pub(super) fn keep(world: &mut World) {
             .resource_mut::<EguiUserTextures>()
             .remove_image(&image);
     }
+    world.resource_mut::<MapPictures>().kept_for = asked.clone();
     let mut order: Vec<(Place, Wanted)> = asked.into_iter().collect();
     // The floor stands in for every finer square, so it is drawn before any of them.
     order.sort_by_key(|&(place, wanted)| (wanted != Wanted::Floor, wanted, place.1));
