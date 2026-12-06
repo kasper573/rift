@@ -193,7 +193,7 @@ pub(super) fn rest_sky_light(
     mut commands: Commands,
     mut cameras: Query<SkyLit, With<EnvironmentMapLight>>,
     suns: Query<(&DirectionalLight, &GlobalTransform), With<AirLight>>,
-    airs: Query<(Entity, Ref<Atmosphere>, Ref<GlobalTransform>)>,
+    airs: Query<(Entity, Ref<Atmosphere>, &GlobalTransform)>,
     mut media: MessageReader<AssetEvent<ScatteringMedium>>,
     progress: Option<Res<RenderProgress>>,
 ) {
@@ -201,10 +201,9 @@ pub(super) fn rest_sky_light(
         return;
     };
     let drawing = progress.drawn() > 0 && progress.compiling() == 0;
-    let remade = media.read().count() > 0
-        || airs
-            .iter()
-            .any(|(_, air, placed)| air.is_changed() || placed.is_changed());
+    // Where an air stands is in what the sky is seen from, so only what the air is made of
+    // remakes it.
+    let remade = media.read().count() > 0 || airs.iter().any(|(_, air, _)| air.is_changed());
     for (camera, mut light, eye, filtering) in &mut cameras {
         light.warmth = match drawing {
             true => light.warmth.saturating_add(1),
@@ -819,7 +818,7 @@ impl Shedding {
     fn seen_from(
         eye: Vec3,
         suns: &Query<(&DirectionalLight, &GlobalTransform), With<AirLight>>,
-        airs: &Query<(Entity, Ref<Atmosphere>, Ref<GlobalTransform>)>,
+        airs: &Query<(Entity, Ref<Atmosphere>, &GlobalTransform)>,
     ) -> Self {
         Self {
             suns: suns
