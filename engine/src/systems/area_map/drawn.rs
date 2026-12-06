@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Instant;
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -28,6 +29,7 @@ pub struct MapTileKey(pub String);
 /// the key its kind is kept by until it has come, so the maps load no model themselves.
 pub(super) struct Planning {
     wanted: HashMap<PropId, Plan>,
+    pub began: Instant,
 }
 
 /// Where a prop's plan from above is: asked about, come, or never to come, for a prop nothing
@@ -46,6 +48,7 @@ impl Planning {
                 .into_iter()
                 .map(|prop| (prop, Plan::Asked(PropKinds::key(content, prop))))
                 .collect(),
+            began: Instant::now(),
         }
     }
 

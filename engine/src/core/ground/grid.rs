@@ -636,8 +636,18 @@ impl<T: Value> GroundGrid<T> {
         self.value_at(0, column, row)
     }
 
-    /// Reads the top tile into memory whole, for those who draw the ground a tile at a time.
+    /// Reads the top tile into memory whole, for those who draw the ground a tile at a time. What
+    /// the tiles under it say is worked out a level at a time from the finest, a level's tiles
+    /// side by side: the work on one tile stays on its thread, as a turn's must, and finds what
+    /// the level under it says worked out.
     pub fn read_top(&self) -> Result<(), ContentProblem> {
+        for level in 1..self.top() {
+            let over: Vec<TileKey> = (self.over_said.iter().copied())
+                .filter(|key| key.level == level)
+                .collect();
+            over.par_iter()
+                .try_for_each(|&key| self.said_under(key).map(drop))?;
+        }
         self.resolve(self.top_key()).map(drop)
     }
 

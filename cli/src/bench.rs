@@ -259,6 +259,21 @@ fn client(
                 ));
                 driver = Some(started);
             }
+            drop(driver.take());
+            let mut again = start(&profile)?;
+            match again.opened() {
+                Ok((_, opening)) => println!(
+                    "[client-bench] {:<8} {OPENING} again on the same profile in {:.2} s",
+                    video.name(),
+                    opening.0
+                ),
+                Err(failure) => println!(
+                    "[client-bench] {:<8} {OPENING} again on the same profile failed: {}",
+                    video.name(),
+                    failure_text(&failure)
+                ),
+            }
+            driver = Some(again);
         }
         let mut driver = match driver {
             Some(driver) => driver,

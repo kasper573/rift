@@ -25,6 +25,7 @@ use crate::core::content::Content;
 use crate::core::gui;
 use crate::core::jobs;
 use crate::core::math::{Pos, Rect};
+use crate::core::timeline;
 use crate::core::units::{MeterSize, Meters};
 use crate::systems::area::{self, Area, AreaDef, AreaId};
 
@@ -409,11 +410,14 @@ fn survey(world: &mut World, content: &Content, order: &[(Place, Wanted)]) {
         match survey {
             AreaSurvey::Planning(planning) => {
                 if let Some(plans) = planning.advance(world, content) {
+                    timeline::since("map: props planned", planning.began);
                     let content = content.clone();
                     let detail = detail_of(&content, area);
                     *survey = AreaSurvey::Making(AsyncComputeTaskPool::get().spawn(async move {
                         let loaded = area::loaded(&content, area).expect("an area the maps show");
-                        Survey::new(&content, loaded, detail, &plans)
+                        timeline::time("map: survey made", || {
+                            Survey::new(&content, loaded, detail, &plans)
+                        })
                     }));
                 }
             }
