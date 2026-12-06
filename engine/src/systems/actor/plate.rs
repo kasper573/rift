@@ -16,7 +16,7 @@ use crate::core::gui::{self, Band, GuiImage};
 use crate::core::math::Pos;
 use crate::core::render::transition::{ActiveTransition, ScreenTransitionPhase};
 use crate::core::render::world::opacity::Opacity;
-use crate::core::render::{self, window_point};
+use crate::core::render::{self, view_of, window_point, window_point_through};
 use crate::core::units::Meters;
 use crate::systems::GameSettings;
 use crate::systems::actor::{Action, Actor, ActorMessages, Hitbox, Name};
@@ -442,11 +442,13 @@ pub fn draw_plates(world: &mut World) {
         .collect();
     labelled.extend(resource::render::plates(world));
     labelled.extend(area::render::object_plates(world));
+    let view = view_of(world);
+    let window = gui.content_rect();
     let mut plates: Vec<(f32, Plate)> = labelled
         .into_iter()
         .filter_map(|(actor, label, at, hitbox)| {
             let lift = super::lift(world, actor, at);
-            let top = window_point(world, at, lift + hitbox.0.height)?;
+            let top = window_point_through(world, view.as_ref()?, at, lift + hitbox.0.height)?;
             let marks: Vec<Option<GuiImage>> = attention::plate_marks(world, viewer, actor)
                 .into_iter()
                 .take(1 + MOST_PIPS)
@@ -467,6 +469,9 @@ pub fn draw_plates(world: &mut World) {
                     vitals.room(gui.pixels_per_point(), scale)
                 });
             let rect = plate_rect(&gui, egui::pos2(top.x, top.y), size);
+            if !window.intersects(rect) {
+                return None;
+            }
             // Far plates first and the singled out last, the pointed one over the engaged one,
             // so where two meet the one the player looks at is whole.
             let order = if pointed == Some(actor) {

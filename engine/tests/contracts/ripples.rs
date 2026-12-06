@@ -1,7 +1,9 @@
 use bevy::prelude::*;
 use engine::core::units::{Meters, MetersPerSec, Seconds};
 use engine::systems::area::shown_weather::TreadingLimb;
-use engine::systems::water::ripples::{LimbsInWater, RippleField, Ripples};
+use engine::systems::water::ripples::{
+    LimbsInWater, RIPPLE_CELL, RIPPLE_SIDE, RippleField, Ripples,
+};
 
 const RIPPLES: Ripples = Ripples {
     speed: MetersPerSec(Meters(1.0)),
@@ -87,6 +89,50 @@ fn water_broken_at_a_place_sends_a_ring_outward_at_the_ripples_speed_that_fades_
     );
     field.follow(Vec2::new(500.0, 0.0));
     assert_eq!(field.height_at(struck), 0.0);
+}
+
+#[test]
+fn the_picture_is_told_the_rows_of_broken_water_and_their_levelling_once_it_is_spent() {
+    let side = RIPPLE_SIDE;
+    let mut field = RippleField::default();
+    assert!(field.unpublished().is_none(), "still water tells nothing");
+
+    let struck = field.corner() + Vec2::splat(side as f32 * 0.5 * RIPPLE_CELL.0 as f32);
+    field.strike(struck, Meters(0.5), 1.0);
+    pass(&mut field, 0.5, CALM);
+    let highest = field.height_at(struck).abs();
+    let (from, rows, told) = {
+        let told = field.unpublished().expect("the ripples travelled on");
+        let rows = told.heights.len() / side;
+        let highest = told
+            .heights
+            .iter()
+            .fold(0.0_f32, |most, high| most.max(high.abs()));
+        (told.from, rows, highest)
+    };
+    assert!(
+        from < side / 2 && side / 2 < from + rows && rows < side / 4,
+        "the rows round the strike alone: {rows} from {from}"
+    );
+    assert!(told >= highest && highest > 0.0, "holding the water there");
+    assert!(field.unpublished().is_none(), "told once");
+
+    pass(&mut field, 30.0, CALM);
+    let mut levelled = from + rows..from;
+    while let Some(told) = field.unpublished() {
+        assert!(
+            told.heights
+                .iter()
+                .chain(told.froth)
+                .all(|held| *held == 0.0)
+        );
+        levelled =
+            levelled.start.min(told.from)..levelled.end.max(told.from + told.heights.len() / side);
+    }
+    assert!(
+        levelled.start <= from && from + rows <= levelled.end,
+        "every row it was told broken is told level: {levelled:?}"
+    );
 }
 
 #[test]

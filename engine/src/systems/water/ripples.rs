@@ -101,7 +101,20 @@ pub struct RippleField {
     owed: f32,
     /// How long ago the water was last broken, in seconds; none while it lies still.
     quiet: Option<f32>,
+    /// The cells the water is broken in: every cell beyond them lies level, so a step, and what
+    /// is published of it, cost what the broken water covers and not the field.
+    stirred: Option<StirredCells>,
+    /// The rows the picture shows broken water in, as last published.
+    shown: Range<usize>,
     unpublished: bool,
+}
+
+/// The rows of the field that changed since they were last published, from the row `from` on:
+/// the water's rise and fall in them and its froth, row by row.
+pub struct RippleRows<'a> {
+    pub from: usize,
+    pub heights: &'a [f32],
+    pub froth: &'a [f32],
 }
 
 /// The flesh of a body in water: its limbs, and the level of the water they stand or float in.
@@ -179,6 +192,8 @@ impl Default for RippleField {
             froth: vec![0.0; RIPPLE_SIDE * RIPPLE_SIDE],
             owed: 0.0,
             quiet: None,
+            stirred: None,
+            shown: 0..0,
             unpublished: false,
         }
     }
@@ -228,9 +243,15 @@ impl RippleField {
             self.still();
             return;
         }
-        for held in [&mut self.now, &mut self.before, &mut self.froth] {
+        for held in [
+            &mut self.now,
+            &mut self.before,
+            &mut self.next,
+            &mut self.froth,
+        ] {
             carry(held, moved);
         }
+        self.stirred = self.stirred.take().and_then(|cells| cells.carried(moved));
         self.unpublished = true;
     }
 
@@ -318,30 +339,125 @@ impl RippleField {
             / RIPPLE_CELL.0 as f32)
             .powi(2);
         let keeps = (-SPENT_LENGTHS * STEP / lasts).exp();
+        if steps == 0 {
+            return;
+        }
         for _ in 0..steps {
             self.step(spreads, keeps);
         }
         let settles = (-SPENT_LENGTHS * STEP * steps as f32 / ripples.froth.0).exp();
-        for froth in &mut self.froth {
-            *froth *= settles;
+        if let Some(cells) = &self.stirred {
+            for row in cells.rows.clone() {
+                for froth in &mut self.froth[cells.of_row(row)] {
+                    *froth *= settles;
+                }
+            }
         }
-        self.unpublished |= steps > 0;
+        self.let_go_of_faded();
+        self.unpublished = true;
     }
 
-    /// The water's rise and fall and its froth as they stand, if the ripples travelled on or the
-    /// field followed its middle since they were last asked for: water broken since then shows
-    /// once it has travelled a step.
-    pub fn unpublished(&mut self) -> Option<(&[f32], &[f32])> {
-        std::mem::take(&mut self.unpublished).then_some((&self.now, &self.froth))
+    /// The rows whose water changed since they were last asked for, if the ripples travelled on
+    /// or the field followed its middle since: water broken since then shows once it has
+    /// travelled a step.
+    pub fn unpublished(&mut self) -> Option<RippleRows<'_>> {
+        if !std::mem::take(&mut self.unpublished) {
+            return None;
+        }
+        let broken = self
+            .stirred
+            .as_ref()
+            .map_or(0..0, |cells| cells.rows.clone());
+        let shown = std::mem::replace(&mut self.shown, broken.clone());
+        let rows = match (shown.is_empty(), broken.is_empty()) {
+            (true, true) => return None,
+            (true, false) => broken,
+            (false, true) => shown,
+            (false, false) => shown.start.min(broken.start)..shown.end.max(broken.end),
+        };
+        let texels = rows.start * RIPPLE_SIDE..rows.end * RIPPLE_SIDE;
+        Some(RippleRows {
+            from: rows.start,
+            heights: &self.now[texels.clone()],
+            froth: &self.froth[texels],
+        })
     }
 
     fn still(&mut self) {
-        self.now.fill(0.0);
-        self.before.fill(0.0);
-        self.froth.fill(0.0);
+        for held in [
+            &mut self.now,
+            &mut self.before,
+            &mut self.next,
+            &mut self.froth,
+        ] {
+            held.fill(0.0);
+        }
         self.owed = 0.0;
         self.quiet = None;
+        self.stirred = None;
         self.unpublished = true;
+    }
+
+    /// Lets go of the rim of the broken water where it has faded: a row or a column at its edge
+    /// is levelled once it and the [`CALM_RIM`] inside it lie under [`FADED`], and all of it
+    /// once nothing is left.
+    fn let_go_of_faded(&mut self) {
+        let Some(mut cells) = self.stirred.take() else {
+            return;
+        };
+        while !cells.rows.is_empty() && !cells.columns.is_empty() {
+            let (rows, columns) = (cells.rows.clone(), cells.columns.clone());
+            let rim = |edge: Range<usize>| edge.start..(edge.start + CALM_RIM + 1).min(edge.end);
+            let far_rim = |edge: Range<usize>| {
+                edge.end.saturating_sub(CALM_RIM + 1).max(edge.start)..edge.end
+            };
+            if self.faded(rim(rows.clone()), columns.clone()) {
+                self.level(rows.start..rows.start + 1, columns);
+                cells.rows.start += 1;
+            } else if self.faded(far_rim(rows.clone()), columns.clone()) {
+                self.level(rows.end - 1..rows.end, columns);
+                cells.rows.end -= 1;
+            } else if self.faded(rows.clone(), rim(columns.clone())) {
+                self.level(rows, columns.start..columns.start + 1);
+                cells.columns.start += 1;
+            } else if self.faded(rows.clone(), far_rim(columns.clone())) {
+                self.level(rows, columns.end - 1..columns.end);
+                cells.columns.end -= 1;
+            } else {
+                self.stirred = Some(cells);
+                return;
+            }
+        }
+        self.owed = 0.0;
+        self.quiet = None;
+    }
+
+    /// Whether the water has faded in every cell of `rows` and `columns`.
+    fn faded(&self, rows: Range<usize>, columns: Range<usize>) -> bool {
+        rows.flat_map(|row| {
+            columns
+                .clone()
+                .map(move |column| row * RIPPLE_SIDE + column)
+        })
+        .all(|cell| {
+            self.now[cell].abs() < FADED
+                && self.before[cell].abs() < FADED
+                && self.froth[cell] < FADED
+        })
+    }
+
+    fn level(&mut self, rows: Range<usize>, columns: Range<usize>) {
+        for row in rows {
+            let cells = row * RIPPLE_SIDE + columns.start..row * RIPPLE_SIDE + columns.end;
+            for held in [
+                &mut self.now,
+                &mut self.before,
+                &mut self.next,
+                &mut self.froth,
+            ] {
+                held[cells.clone()].fill(0.0);
+            }
+        }
     }
 
     /// Raises the water by what `by` tells at each cell's middle between the ground points
@@ -359,6 +475,10 @@ impl RippleField {
         let last = ((to / cell).floor().as_ivec2() - self.corner)
             .min(IVec2::splat(RIPPLE_SIDE as i32 - 2));
         let mut broken = false;
+        let raised = StirredCells {
+            rows: first.y as usize..(last.y + 1).max(first.y) as usize,
+            columns: first.x as usize..(last.x + 1).max(first.x) as usize,
+        };
         for row in first.y..=last.y {
             for column in first.x..=last.x {
                 let middle = (IVec2::new(column, row) + self.corner).as_vec2() * cell + cell * 0.5;
@@ -375,6 +495,10 @@ impl RippleField {
         }
         if broken {
             self.quiet = Some(0.0);
+            self.stirred = Some(match self.stirred.take() {
+                Some(cells) => cells.with(&raised),
+                None => raised,
+            });
         }
     }
 
@@ -384,20 +508,28 @@ impl RippleField {
     /// The field's rim stays level, so a ripple that reaches it is turned back, long since
     /// faded.
     fn step(&mut self, spreads: f32, keeps: f32) {
-        let side = RIPPLE_SIDE;
-        for row in 1..side - 1 {
-            let [north, here, south] = rows_round(&self.now, row);
-            let [north_before, before, south_before] = rows_round(&self.before, row);
-            let now = north.zip(here).zip(south);
-            let was = north_before.zip(before).zip(south_before);
-            let cells = self.next[row * side + 1..(row + 1) * side - 1].iter_mut();
-            for ((next, ((north, here), south)), ((north_before, before), south_before)) in
-                cells.zip(now).zip(was)
-            {
-                *next = keeps * (2.0 * here[1] + (spreads + EVENS) * around(north, here, south))
+        let Some(cells) = self.stirred.as_mut() else {
+            return;
+        };
+        // A step carries the water one cell on at the most.
+        cells.rows = cells.rows.start.max(2) - 1..(cells.rows.end + 1).min(RIPPLE_SIDE - 1);
+        cells.columns =
+            cells.columns.start.max(2) - 1..(cells.columns.end + 1).min(RIPPLE_SIDE - 1);
+        let draws = spreads + EVENS;
+        let now = self.now.as_chunks::<RIPPLE_SIDE>().0;
+        let was = self.before.as_chunks::<RIPPLE_SIDE>().0;
+        let next = self.next.as_chunks_mut::<RIPPLE_SIDE>().0;
+        for row in cells.rows.clone() {
+            let (north, here, south) = (&now[row - 1], &now[row], &now[row + 1]);
+            let (north_before, before, south_before) = (&was[row - 1], &was[row], &was[row + 1]);
+            let next = &mut next[row];
+            for column in cells.columns.clone() {
+                next[column] = keeps
+                    * (2.0 * here[column] + draws * around(north, here, south, column))
                     - keeps
                         * keeps
-                        * (before[1] + EVENS * around(north_before, before, south_before));
+                        * (before[column]
+                            + EVENS * around(north_before, before, south_before, column));
             }
         }
         std::mem::swap(&mut self.before, &mut self.now);
@@ -529,8 +661,8 @@ pub(crate) fn stir(
         }
     }
     field.pass(Seconds(passed), &ripples, wind);
-    if let Some((heights, froth)) = field.unpublished() {
-        *write = ShaderFieldWrite::holding(heights, froth);
+    if let Some(rows) = field.unpublished() {
+        *write = ShaderFieldWrite::rows(rows.from, rows.heights, rows.froth);
     }
 }
 
@@ -551,18 +683,53 @@ impl Waded {
     }
 }
 
-/// The row `row` of `held` with the rows to its north and south, each as every three cells that
-/// lie side by side in it.
-fn rows_round(held: &[f32], row: usize) -> [std::slice::Windows<'_, f32>; 3] {
-    [row - 1, row, row + 1].map(|row| held[row * RIPPLE_SIDE..(row + 1) * RIPPLE_SIDE].windows(3))
+/// The rows and the columns of the field the water is broken in.
+struct StirredCells {
+    rows: Range<usize>,
+    columns: Range<usize>,
 }
 
-/// How far the mean of the cells round the middle one of `here` stands over it, the rows to its
-/// `north` and `south` given: the cells straight across weigh four times the ones cornerwise,
-/// which spreads a ripple alike every way over the grid.
-fn around(north: &[f32], here: &[f32], south: &[f32]) -> f32 {
-    (4.0 * (here[0] + here[2] + north[1] + south[1]) + north[0] + north[2] + south[0] + south[2]
-        - 20.0 * here[1])
+impl StirredCells {
+    /// The cells of the row `row` among them, as the field holds them.
+    fn of_row(&self, row: usize) -> Range<usize> {
+        row * RIPPLE_SIDE + self.columns.start..row * RIPPLE_SIDE + self.columns.end
+    }
+
+    /// These and `other` together.
+    fn with(&self, other: &StirredCells) -> StirredCells {
+        StirredCells {
+            rows: self.rows.start.min(other.rows.start)..self.rows.end.max(other.rows.end),
+            columns: self.columns.start.min(other.columns.start)
+                ..self.columns.end.max(other.columns.end),
+        }
+    }
+
+    /// Where they lie once the field's corner has `moved` that many cells, none once they all
+    /// lie off it.
+    fn carried(&self, moved: IVec2) -> Option<StirredCells> {
+        let along = |cells: &Range<usize>, moved: i32| {
+            let on = |cell: usize| (cell as i32 - moved).clamp(0, RIPPLE_SIDE as i32) as usize;
+            on(cells.start)..on(cells.end)
+        };
+        let (rows, columns) = (along(&self.rows, moved.y), along(&self.columns, moved.x));
+        (!rows.is_empty() && !columns.is_empty()).then_some(StirredCells { rows, columns })
+    }
+}
+
+/// A row of the field, from its west to its east.
+type RippleRow = [f32; RIPPLE_SIDE];
+
+/// How far the mean of the cells round the one at `column` of the row `here` stands over it, the
+/// rows to its `north` and `south` given: the cells straight across weigh four times the ones
+/// cornerwise, which spreads a ripple alike every way over the grid.
+fn around(north: &RippleRow, here: &RippleRow, south: &RippleRow, column: usize) -> f32 {
+    let (west, east) = (column - 1, column + 1);
+    (4.0 * (here[west] + here[east] + north[column] + south[column])
+        + north[west]
+        + north[east]
+        + south[west]
+        + south[east]
+        - 20.0 * here[column])
         / 6.0
 }
 
@@ -605,6 +772,12 @@ const MOST_STEPS: usize = 4;
 /// as a ripple lasts unbroken water lies still again.
 const SPENT_LENGTHS: f32 = 3.0;
 const SPENT_AFTER: f32 = 2.0;
+
+/// How little of the water a place fully struck raises still tells as a ripple, and how many
+/// cells of water under it stay round the broken water: a ripple's foot rises in them before it
+/// tells, so letting go of the rim never holds a ripple back.
+const FADED: f32 = 0.0001;
+const CALM_RIM: usize = 8;
 
 /// How far from the field's middle, in cells, the camera's subject strays before the field
 /// follows it.

@@ -37,7 +37,7 @@ pub struct ProbeMeasures {
     pub pictures: Vec<PicturesHeld>,
     /// How many frames the program drew since the measures were last asked for.
     pub frames: u32,
-    /// How long and how often each system, and every other span, ran over those frames, the
+    /// How long and how often each system and each schedule ran over those frames, the
     /// longest first: none unless the measures asked for before these asked for systems.
     pub systems: Vec<ProbeSystemRuns>,
     /// What each view drew in each pass of the latest frame the render world counted.

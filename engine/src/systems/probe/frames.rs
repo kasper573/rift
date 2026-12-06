@@ -102,7 +102,7 @@ pub struct ProbeSystem {
     pub ms: Millis,
 }
 
-/// A system, or any other span, and how long and how often it ran in all over the frames it was
+/// A system or a schedule, and how long and how often it ran in all over the frames it was
 /// timed.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 pub struct ProbeSystemRuns {

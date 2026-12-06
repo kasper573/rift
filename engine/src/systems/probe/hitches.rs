@@ -1,6 +1,5 @@
-//! What a slow frame waited on: every system's run timed through the span bevy opens around it,
-//! and every other span the engine and bevy open (a render graph node, the frame's presentation,
-//! a pipeline's compilation), so the probe can name what ran longest before a slow frame.
+//! What a slow frame waited on: every system's and every schedule's run timed through the span
+//! bevy opens around it, so the probe can name what ran longest before a slow frame.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -22,7 +21,10 @@ use crate::core::units::Millis;
 
 /// The layer for [`bevy::log::LogPlugin::custom_layer`] that times every system run into the
 /// app's [`SystemTimes`], where [`time_systems`] asked that of the app, and keeps every span
-/// closed where it didn't: a span opened costs the frame, and nothing else reads them.
+/// closed where it didn't: a span opened costs the frame, and nothing else reads them. Where it
+/// times, only the spans that carry a name are open, a system's and a schedule's: the others
+/// are opened anew by the thousand every frame (a batch of a query, a scope of the renderer),
+/// which took a tenth of the frame's threads to tell what the system they ran in already tells.
 pub fn timing_layer(app: &mut App) -> Option<BoxedLayer> {
     let times = app.world().get_resource::<SystemTimes>().cloned();
     Some(Box::new(SystemTimer { times }))
@@ -35,7 +37,7 @@ pub fn time_systems(app: &mut App) {
     app.init_resource::<SystemTimes>();
 }
 
-/// How long each system and every other span ran since the times were last taken, of its runs of
+/// How long each system and each schedule ran since the times were last taken, of its runs of
 /// [`NOTED`] or longer; and, while every run is timed, how long and how often each ran in all.
 #[derive(Resource, Clone, Default)]
 pub struct SystemTimes {
@@ -43,7 +45,7 @@ pub struct SystemTimes {
     every: Arc<EveryRun>,
 }
 
-/// Every run of every span since they were last taken, while `timed`.
+/// Every run of every system and schedule since they were last taken, while `timed`.
 #[derive(Default)]
 struct EveryRun {
     timed: AtomicBool,
@@ -66,7 +68,7 @@ impl SystemTimes {
             .collect()
     }
 
-    /// Times every run of every span from now on, however short, where `every` asks for it, and
+    /// Times every run of each from now on, however short, where `every` asks for it, and
     /// only the long ones again where it doesn't: timing them all costs every frame it times.
     pub fn time_every_run(&self, every: bool) {
         if self.every.timed.swap(every, Ordering::Relaxed) != every {
@@ -125,7 +127,7 @@ impl SystemTimes {
     }
 }
 
-/// Times spans into `times`, or keeps them all closed when it has none.
+/// Times the spans that carry a name into `times`, or keeps them all closed when it has none.
 struct SystemTimer {
     times: Option<SystemTimes>,
 }
@@ -134,8 +136,7 @@ struct SystemTimer {
 /// them by keeps the timing off the frames it times.
 const NOTED: Duration = Duration::from_micros(250);
 
-/// The name a span carries in its `name` field, as a system's and a schedule's do; any other span
-/// is named by its span.
+/// The name a span carries in its `name` field, as a system's and a schedule's do.
 struct SpanNamed(String);
 
 thread_local! {
@@ -146,7 +147,8 @@ thread_local! {
 
 impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for SystemTimer {
     fn register_callsite(&self, metadata: &'static Metadata<'static>) -> Interest {
-        if metadata.is_span() && self.times.is_none() {
+        let timed = self.times.is_some() && metadata.fields().field("name").is_some();
+        if metadata.is_span() && !timed {
             Interest::never()
         } else {
             Interest::always()
@@ -154,9 +156,6 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for SystemTimer {
     }
 
     fn on_new_span(&self, attributes: &Attributes<'_>, id: &Id, context: Context<'_, S>) {
-        if attributes.metadata().fields().field("name").is_none() {
-            return;
-        }
         let mut name = NameField(None);
         attributes.record(&mut name);
         if let Some(name) = name.0

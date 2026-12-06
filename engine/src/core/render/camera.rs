@@ -1236,11 +1236,23 @@ pub fn cursor_ground(world: &mut World) -> Option<Pos<Meters>> {
 
 /// Where a point `height` above the ground at `at` shows in the window.
 pub fn window_point(world: &mut World, at: Pos<Meters>, height: Meters) -> Option<Vec2> {
+    let view = view_of(world)?;
+    window_point_through(world, &view, at, height)
+}
+
+/// Where a point `height` above the ground at `at` shows in the window `view` looks through:
+/// for the many points of one frame, which share the view.
+pub fn window_point_through(
+    world: &World,
+    view: &View,
+    at: Pos<Meters>,
+    height: Meters,
+) -> Option<Vec2> {
     let ground = ground_height(world, at);
     let point = world
         .resource::<RenderOrigin>()
         .world_point(at, ground + height);
-    view_of(world)?.project(point)
+    view.project(point)
 }
 
 pub(super) fn ease(
