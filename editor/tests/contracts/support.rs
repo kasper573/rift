@@ -11,6 +11,7 @@ use editor::modal::{DeleteDialog, ModalDialog};
 use editor::project::{Project, ProjectFiles};
 use editor::schema::SchemaShapes;
 use editor::user::{EditorSettings, UserFolder};
+use editor::views::area::AreaSnapshot;
 use editor::views::area::nodes::SceneTree;
 use engine::core::content::Content;
 use engine::core::math::Pos;
@@ -109,6 +110,17 @@ pub fn settled(editor: &mut Editor) -> &Project {
         panic!("{report}");
     }
     project
+}
+
+/// The open view of `bundle` as it shows the scene once it has caught up with its files, as the
+/// frames after a change show it.
+pub fn shown(editor: &mut Editor, bundle: &str) -> AreaSnapshot {
+    loop {
+        if let Some(snapshot) = AreaSnapshot::for_bundle(editor, bundle).filter(|s| !s.behind) {
+            return snapshot;
+        }
+        std::thread::yield_now();
+    }
 }
 
 /// An object named `name` at a point of the map.

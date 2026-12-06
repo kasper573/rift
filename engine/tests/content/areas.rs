@@ -593,6 +593,23 @@ fn ground_read_at_hand_works_nothing_out_and_reads_as_ever_once_what_it_missed_i
         Heightfield::from_fn(size, HEIGHTS, raised_by).first_under(above, down, 0.0, 200.0),
         "once what it missed is worked out, the ray meets the ground as it stands"
     );
+
+    // Ground loaded again takes in what the earlier load holds where both read the same, and
+    // reads at hand what the earlier works out while the later loads too, as a view goes on
+    // reading the earlier until the later is shown.
+    let again = Heightfield::from_fn(size, HEIGHTS, rising);
+    let kept = again
+        .kept_from(&ground, |_| true)
+        .expect("the two read alike");
+    again.take_in(&kept);
+    let later = Pos::new(GROUND_ORIGIN.x + 100.3, GROUND_ORIGIN.y + 400.7);
+    ground.warm(Rect::new(later, Size::zero()));
+    let seen = again.at_hand();
+    assert_eq!(seen.height_at(later), exact.height_at(later));
+    assert!(
+        !seen.missed_any(),
+        "the later load misses what the earlier worked out after it began"
+    );
 }
 
 #[test]

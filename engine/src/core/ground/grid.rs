@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 
+use arc_swap::ArcSwapOption;
 use bevy::log::warn;
 use rayon::prelude::*;
 
@@ -59,6 +60,11 @@ pub struct GroundGrid<T: Value> {
     /// with where an edit has let one go since, until it is worked out again beside the read.
     /// Working one out on the spot reads every level under it that an edit says anything of.
     last_top: Arc<Mutex<HashMap<BlockKey, Arc<Block<T>>>>>,
+    /// What the earlier load this ground took in from holds in memory that reads the same here,
+    /// taken in as it is first read: a load takes in what the earlier holds when it begins, and
+    /// what nobody reads ages away under the pool while it loads, where the earlier, read on until
+    /// this one is shown, holds what its readers need by then. Let go once a value changes.
+    earlier: Arc<ArcSwapOption<KeptGround<T>>>,
     /// Whether its reads a point at a time make do with what is in memory
     /// ([`GroundGrid::at_hand`]) rather than work out what isn't.
     at_hand: bool,
@@ -80,6 +86,7 @@ impl<T: Value> Clone for GroundGrid<T> {
             reading: self.reading.clone(),
             missed: self.missed.clone(),
             last_top: self.last_top.clone(),
+            earlier: self.earlier.clone(),
             at_hand: self.at_hand,
         }
     }
@@ -264,6 +271,7 @@ impl<T: Value> GroundGrid<T> {
             reading: Arc::default(),
             missed: Arc::default(),
             last_top: Arc::default(),
+            earlier: Arc::default(),
             at_hand: false,
         }
     }
@@ -329,6 +337,7 @@ impl<T: Value> GroundGrid<T> {
         Arc::make_mut(&mut self.over_said).extend(over([key], top));
         self.forget_over(key);
         self.blocks.clear();
+        self.earlier.store(None);
     }
 
     /// Every tile a file or an edit says anything of, by level, coarsest last.
@@ -384,6 +393,9 @@ impl<T: Value> GroundGrid<T> {
             .take_in(&kept.from.said, |key, _| !kept.tainted.contains(&key));
         self.blocks
             .take_in(&kept.from.blocks, |key| kept.keeps_block(key));
+        let mut earlier = kept.clone();
+        earlier.from.earlier = Arc::default();
+        self.earlier.store(Some(Arc::new(earlier)));
     }
 
     /// Which tiles of `from`, an earlier load of this ground, read the same in this one, given
@@ -731,7 +743,7 @@ impl<T: Value> GroundGrid<T> {
     /// them a point at a time works nothing out.
     pub fn is_warm(&self, rect: Rect<Meters>) -> bool {
         self.blocks_within(rect)
-            .all(|key| self.blocks.contains(key))
+            .all(|key| self.held_block(key).is_some())
     }
 
     /// What the ground keeps in memory now, besides what its edits say.
@@ -892,7 +904,7 @@ impl<T: Value> GroundGrid<T> {
     /// ground read at hand, which notes it as missed instead and has none. The coarsest level is
     /// worked out in either: it is one tile, and what every level under it falls back on.
     fn block_at_hand(&self, key: BlockKey) -> Option<Arc<Block<T>>> {
-        if let Some(block) = self.blocks.get(key) {
+        if let Some(block) = self.held_block(key) {
             return Some(block);
         }
         if key.level >= self.top() {
@@ -919,7 +931,7 @@ impl<T: Value> GroundGrid<T> {
                 column: (key.column >> 1).min(across - 1),
                 row: (key.row >> 1).min(down - 1),
             };
-            if let Some(block) = self.blocks.get(key) {
+            if let Some(block) = self.held_block(key) {
                 return (key, block);
             }
             if key.level >= self.top() {
@@ -946,7 +958,7 @@ impl<T: Value> GroundGrid<T> {
             }
             (level, column, row) = (level + 1, column >> 1, row >> 1);
             let (key, x, y) = BlockKey::holding::<T>(level, (column, row), self.blocks_at(level));
-            if let Some(block) = self.blocks.get(key) {
+            if let Some(block) = self.held_block(key) {
                 return block.at(x, y);
             }
         }
@@ -958,11 +970,24 @@ impl<T: Value> GroundGrid<T> {
         self.block_above(key).1.extremes_around()
     }
 
+    /// The block at `key` in memory: this ground's own, or what the earlier load it took in from
+    /// holds there that reads the same here.
+    fn held_block(&self, key: BlockKey) -> Option<Arc<Block<T>>> {
+        if let Some(block) = self.blocks.get(key) {
+            return Some(block);
+        }
+        let earlier = self.earlier.load();
+        let kept = earlier.as_ref().filter(|kept| kept.keeps_block(key))?;
+        let block = kept.from.blocks.get(key)?;
+        self.blocks.insert(key, block.clone());
+        Some(block)
+    }
+
     /// The block at `key` of the coarsest level, as a read of this ground has it: worked out
     /// where it isn't in memory, but for a read at hand, which makes do with it as it was last in
     /// memory and notes it missed.
     fn top_at_hand(&self, key: BlockKey) -> Arc<Block<T>> {
-        if let Some(block) = self.blocks.get(key) {
+        if let Some(block) = self.held_block(key) {
             let mut last = lock(&self.last_top);
             if last.get(&key).is_none_or(|last| !Arc::ptr_eq(last, &block)) {
                 last.insert(key, block.clone());
@@ -980,7 +1005,7 @@ impl<T: Value> GroundGrid<T> {
 
     /// The block at `key` as its level finally reads there, worked out where it isn't at hand.
     fn block_of(&self, key: BlockKey) -> Arc<Block<T>> {
-        if let Some(block) = self.blocks.get(key) {
+        if let Some(block) = self.held_block(key) {
             return block;
         }
         let side = Block::<T>::SIDE + 2 * BLOCK_MARGIN;
@@ -2104,6 +2129,7 @@ impl<T: Value> GroundGrid<T> {
 
     /// Keeps what this copy reads apart from the copies that share it, before a value changes.
     fn own(&mut self) {
+        self.earlier = Arc::default();
         if Arc::strong_count(&self.cache) > 1 {
             self.cache = self.cache.fork(|_, _| true);
         }
@@ -2254,6 +2280,7 @@ impl<T: Value> WeakGround<T> {
             reading: self.reading.upgrade()?,
             missed: Arc::default(),
             last_top: Arc::default(),
+            earlier: Arc::default(),
             at_hand: false,
         })
     }
@@ -2853,6 +2880,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The tiles of an earlier load of a ground that read the same in a later one: none whose files
 /// changed or that lie over them, nor any made from one of those.
+#[derive(Clone)]
 pub struct KeptGround<T: Value> {
     tainted: HashSet<TileKey>,
     /// The ground under the values that differ between the two, and under what is made of them.

@@ -276,6 +276,9 @@ pub struct AreaViewState {
     outlines: overlays::Outlines,
     walk_outlines: walkable::WalkOutlines,
     cache: Option<SnapshotCache>,
+    /// The document of the view's scene, worked out off the frame for the bundle it is of: a
+    /// big scene's takes several frames' time.
+    doc_making: Option<DocMaking>,
     preview_places: HashMap<String, PreviewPlaces>,
     cast: Option<Cast>,
     /// What the sky decides of the view's cast, kept for the snapshot and the sky it was found
@@ -288,6 +291,12 @@ pub struct AreaViewState {
     fitted: bool,
     /// How the camera looks at the middle once it is fitted, when asked for.
     looks_from: Option<CameraLook>,
+}
+
+/// The document of a scene being worked out off the frame, and the bundle it is of.
+struct DocMaking {
+    bundle: nodes::SceneBundle,
+    task: Task<SceneDoc>,
 }
 
 /// How a camera looks at `at` on what it shows, its middle where none is given: from `distance`
@@ -313,6 +322,22 @@ impl AreaViewState {
             overlays: HashSet::from([AreaOverlay::Modules]),
             ..AreaViewState::default()
         }
+    }
+
+    /// The document of `bundle`'s scene once it is worked out off the frame: none while it is.
+    fn doc_of(&mut self, bundle: nodes::SceneBundle) -> Option<Arc<SceneDoc>> {
+        if self
+            .doc_making
+            .as_ref()
+            .is_none_or(|making| !making.bundle.same(&bundle))
+        {
+            let of = bundle.clone();
+            let task = AsyncComputeTaskPool::get().spawn(async move { SceneDoc::of(of) });
+            self.doc_making = Some(DocMaking { bundle, task });
+        }
+        let doc = check_ready(&mut self.doc_making.as_mut()?.task)?;
+        self.doc_making = None;
+        Some(Arc::new(doc))
     }
 
     /// The weather the view shows `area` under: on its climate page the spell picked there,
@@ -1776,12 +1801,28 @@ impl AreaSnapshot {
                 });
                 let show_only = view.show_only.clone();
                 let path = view.in_place.clone();
+                let def = nodes::bundle_of(editor, &bundle)?;
+                let drawn_doc = drawn.as_ref().map(|drawn| &drawn.parts.doc);
+                let doc = match drawn_doc {
+                    Some(doc) if doc.bundle().same(&def) => doc.clone(),
+                    Some(doc) if doc.bundle().same_scene(&def) => Arc::new(doc.reading(def)),
+                    _ => match editor.views.area.view_mut(view_key).doc_of(def) {
+                        Some(doc) => doc,
+                        // Until the document is worked out, the view goes on showing the scene
+                        // as it was.
+                        None => {
+                            let cache = editor.views.area.view(view_key).cache.as_ref()?;
+                            let parts = cache.snapshot.clone();
+                            return Some(Self::from_parts(content, bundle, parts, true));
+                        }
+                    },
+                };
                 let made = SnapshotParts::read(
                     editor,
                     &content,
                     &bundle,
-                    &path,
-                    show_only.as_deref(),
+                    (&path, show_only.as_deref()),
+                    doc,
                     drawn.as_ref(),
                 );
                 let view = editor.views.area.view_mut(view_key);
@@ -1814,7 +1855,8 @@ impl AreaSnapshot {
             return Self::for_view(editor, &key);
         }
         let content = editor.project.as_ref()?.content.clone()?;
-        let parts = SnapshotParts::read(editor, &content, bundle, &[], None, None)?;
+        let doc = Arc::new(SceneDoc::of(nodes::bundle_of(editor, bundle)?));
+        let parts = SnapshotParts::read(editor, &content, bundle, (&[], None), doc, None)?;
         Some(Self::from_parts(content, bundle.to_owned(), parts, false))
     }
 
@@ -2277,16 +2319,16 @@ fn slab_span(ray: WorldRay, min: DVec3, max: DVec3) -> Option<(f64, f64)> {
 }
 
 impl SnapshotParts {
-    /// The snapshot of `bundle` as its files read now. Of `drawn`, made with the same rows asked
-    /// to show alone, it keeps the scene when its file reads alike and what the scene's rows show,
-    /// and, made from the same content, the picture when the same rows are hidden and what the
-    /// map worked out when it keeps both.
+    /// The snapshot of `bundle` as its files read now, its scene's document `doc`, entered at
+    /// `in_place` and showing `show_only` alone. Of `drawn`, made with the same rows asked to
+    /// show alone, it keeps what the scene's rows show, and, made from the same content, the
+    /// picture when the same rows are hidden and what the map worked out when it keeps both.
     fn read(
         editor: &Editor,
         content: &Content,
         bundle: &str,
-        in_place: &[String],
-        show_only: Option<&str>,
+        (in_place, show_only): (&[String], Option<&str>),
+        doc: Arc<SceneDoc>,
         drawn: Option<&Drawn>,
     ) -> Option<SnapshotParts> {
         let same_content = drawn.is_some_and(|drawn| drawn.same_content);
@@ -2296,13 +2338,7 @@ impl SnapshotParts {
             BlueprintDef::TABLE => Pictured::Blueprint(content.by_path::<BlueprintDef>(bundle)?),
             _ => return None,
         };
-        let def = nodes::bundle_of(editor, bundle)?;
         let reader = editor.reader()?;
-        let doc = match drawn {
-            Some(drawn) if drawn.doc.bundle().same(&def) => drawn.doc.clone(),
-            Some(drawn) if drawn.doc.bundle().same_scene(&def) => Arc::new(drawn.doc.reading(def)),
-            _ => Arc::new(SceneDoc::of(def)),
-        };
         let in_place: Arc<[placement::AreaPlacement]> =
             placement::resolve_in_place(editor, doc.nodes(), in_place)
                 .unwrap_or_default()

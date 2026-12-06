@@ -216,7 +216,7 @@ impl ProjectFiles {
         match self.entries.get(path)? {
             Entry::Edited(edited) => Some(edited.bytes().clone()),
             Entry::Folder => Some(FileBytes::from([])),
-            Entry::OnDisk { stamp, .. } => self.read_disk(path, *stamp),
+            Entry::OnDisk { .. } => self.read_disk(path),
         }
     }
 
@@ -369,11 +369,11 @@ impl ProjectFiles {
                 .get_or_init(|| parse_json(edited.bytes()))
                 .clone(),
             Entry::Folder => None,
-            Entry::OnDisk { stamp, .. } => {
-                let bytes = self.read_disk(path, *stamp)?;
+            Entry::OnDisk { .. } => {
                 self.cache
                     .json
-                    .get_or_insert_with(stamp, || {
+                    .get_or_insert_with(&self.stamp_of(path)?, || {
+                        let bytes = self.read_disk(path).ok_or(())?;
                         Ok::<_, ()>(ParsedJson(bytes.len(), parse_json(&bytes)))
                     })
                     .ok()?
@@ -508,8 +508,8 @@ impl ProjectFiles {
         self.changed.iter()
     }
 
-    /// Takes in that the entry at `path` now stands on disk as `now`, written there by saving: the
-    /// bytes it holds are read from disk again once they are let go of.
+    /// Takes in that the entry at `path` now stands on disk as `now`, written there by saving: its
+    /// bytes are read from disk again, and its JSON is kept as parsed.
     pub(crate) fn saved(&mut self, path: &str, now: Option<OnDisk>) {
         self.disk_revision = next_revision();
         self.changed.remove(path);
@@ -527,9 +527,10 @@ impl ProjectFiles {
             (self.entries.get(path), now)
         {
             let edited = edited.clone();
-            self.cache
-                .bytes
-                .insert(edited.stamp, edited.bytes().clone());
+            if let Some(json) = edited.json.get() {
+                let parsed = ParsedJson(edited.bytes().len(), json.clone());
+                self.cache.json.insert(edited.stamp, parsed);
+            }
             self.cache
                 .hashes
                 .insert((path.to_owned(), file), edited.hash().to_owned());
@@ -562,13 +563,12 @@ impl ProjectFiles {
         };
     }
 
-    fn read_disk(&self, path: &str, stamp: FileStamp) -> Option<FileBytes> {
-        self.cache
-            .bytes
-            .get_or_insert_with(&stamp, || {
-                std::fs::read(self.root.join(path)).map(FileBytes::from)
-            })
+    /// The file at `path` as it stands on disk: read from the system's own cache of files, which
+    /// holds what is read often without the process keeping a copy.
+    fn read_disk(&self, path: &str) -> Option<FileBytes> {
+        std::fs::read(self.root.join(path))
             .ok()
+            .map(FileBytes::from)
     }
 
     fn disk_file_hash(&self, path: &str, file: DiskFile) -> Option<String> {
@@ -653,7 +653,6 @@ impl Entry {
 /// What the files read from disk and work out from it, kept within a budget and shared by every
 /// copy of the files: a stamp names the same bytes in all of them.
 struct DiskCache {
-    bytes: Cache<FileStamp, FileBytes, ByteWeight>,
     json: Cache<FileStamp, ParsedJson, ByteWeight>,
     /// The hash of each file read from disk, by its path and how it stood there.
     hashes: Cache<(String, DiskFile), String>,
@@ -664,12 +663,6 @@ struct DiskCache {
 impl DiskCache {
     fn new() -> DiskCache {
         DiskCache {
-            bytes: Cache::with_options(
-                weighed(),
-                ByteWeight,
-                Default::default(),
-                Default::default(),
-            ),
             json: Cache::with_options(
                 weighed(),
                 ByteWeight,
@@ -682,8 +675,7 @@ impl DiskCache {
     }
 }
 
-/// How many bytes of files read from disk, and of the JSON parsed from them by the size of its
-/// text, the files keep at most.
+/// How much JSON parsed from files read from disk the files keep at most, by the size of its text.
 const BYTES_CACHED: u64 = 512 << 20;
 const ENTRIES_CACHED: usize = 1 << 16;
 
@@ -707,12 +699,6 @@ struct ParsedJson(usize, Option<Arc<serde_json::Value>>);
 
 #[derive(Clone)]
 struct ByteWeight;
-
-impl Weighter<FileStamp, FileBytes> for ByteWeight {
-    fn weight(&self, _: &FileStamp, bytes: &FileBytes) -> u64 {
-        bytes.len() as u64 + 1
-    }
-}
 
 impl Weighter<FileStamp, ParsedJson> for ByteWeight {
     fn weight(&self, _: &FileStamp, parsed: &ParsedJson) -> u64 {
