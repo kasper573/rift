@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-pub use client::ClientRegionPlugin;
+pub use client::{ClientRegionPlugin, held_around_me, hold_ground_around_me};
 
 use bevy_ecs::prelude::*;
 use rayon::prelude::*;

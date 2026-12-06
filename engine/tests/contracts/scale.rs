@@ -324,7 +324,8 @@ fn pointing_asks_the_ground_only_where_the_character_may_act_however_far_the_cam
             water: field.water.clone(),
             bounds: field.size.bounds(),
         });
-        sim.add(claims::reach_pointer);
+        sim.add((region::hold_ground_around_me, claims::reach_pointer));
+        sim.tick();
         sim.tick();
 
         let eye = origin.world_point(stands, Meters(30.0));

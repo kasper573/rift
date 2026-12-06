@@ -82,7 +82,7 @@ pub(super) struct Instances {
     expanding: HashMap<u64, (Lot, Task<Expanded>)>,
     expanded: VecDeque<(u64, Lot, Expanded)>,
     models: HashMap<PropId, Handle<Gltf>>,
-    dressed: HashSet<Drawn>,
+    dressing: Dressing,
     standing: HashMap<u64, Standing>,
     stale: HashSet<u64>,
     /// Counts each time the props standing change.
@@ -160,7 +160,7 @@ impl Instances {
             expanding: HashMap::default(),
             expanded: VecDeque::new(),
             models: HashMap::default(),
-            dressed: HashSet::default(),
+            dressing: Dressing::default(),
             standing: HashMap::default(),
             stale: HashSet::default(),
             props_revision: 0,
@@ -361,6 +361,61 @@ struct Standing {
     /// Whether the arena draws it: a node stands unseen until everything replacing what was
     /// drawn over its ground stands dressed.
     shown: bool,
+}
+
+/// What the lots standing draw, each with how many of them draw it, what of it is dressed in its
+/// materials and what has yet to be: kept as lots come and go, so that no frame goes over every
+/// lot standing to tell.
+#[derive(Default)]
+struct Dressing {
+    lots: HashMap<Drawn, u32>,
+    dressed: HashSet<Drawn>,
+    bare: HashSet<Drawn>,
+}
+
+impl Dressing {
+    /// Whether everything `standing` draws is dressed.
+    fn covers(&self, standing: &Standing) -> bool {
+        self.bare.is_empty() || !standing.drawn.iter().any(|drawn| self.bare.contains(drawn))
+    }
+
+    /// Counts in a lot that stands from now on, by what it draws.
+    fn stands(&mut self, drawn: &HashSet<Drawn>) {
+        for &drawn in drawn {
+            *self.lots.entry(drawn).or_default() += 1;
+            if !self.dressed.contains(&drawn) {
+                self.bare.insert(drawn);
+            }
+        }
+    }
+
+    /// Counts out a lot that stands no longer, by what it drew.
+    fn leaves(&mut self, drawn: &HashSet<Drawn>) {
+        for drawn in drawn {
+            let Some(lots) = self.lots.get_mut(drawn) else {
+                continue;
+            };
+            *lots -= 1;
+            if *lots == 0 {
+                self.lots.remove(drawn);
+                self.bare.remove(drawn);
+            }
+        }
+    }
+
+    fn dress(&mut self, drawn: Drawn) {
+        self.bare.remove(&drawn);
+        self.dressed.insert(drawn);
+    }
+
+    /// Lets go of the dress of everything neither a lot standing nor one of `coming` draws:
+    /// what it let go of.
+    fn shed(&mut self, coming: &HashSet<Drawn>) -> Vec<Drawn> {
+        let lots = &self.lots;
+        self.dressed
+            .extract_if(|dressed| !lots.contains_key(dressed) && !coming.contains(dressed))
+            .collect()
+    }
 }
 
 /// What an instance in the arena is drawn as: a prop, or a copy strewn by a piece of the covers,
@@ -575,6 +630,7 @@ fn stand_lots(
             Lot::Copies(..) => None,
         })
         .collect();
+    let mut over_shown = None;
     let mut shared = None;
     let mut shortfalls = Shortfalls::default();
     for &lot in wanted {
@@ -586,13 +642,7 @@ fn stand_lots(
                 .get(key)
                 .filter(|standing| standing.lot == lot)
         };
-        let dressed = |standing: &Standing| {
-            standing
-                .drawn
-                .iter()
-                .all(|drawn| instances.dressed.contains(drawn))
-        };
-        let drawn = |standing: &Standing| standing.shown && dressed(standing);
+        let drawn = |standing: &Standing| standing.shown && instances.dressing.covers(standing);
         let fresh = keys
             .iter()
             .filter(|key| !instances.stale.contains(*key))
@@ -620,17 +670,17 @@ fn stand_lots(
                 taken_in.is_none_or(|reaches| reaches.copies_over(lot.bounds(ground)))
             }
         };
-        let finer_drawn = match lot {
-            Lot::Node(node) => shown_nodes
-                .iter()
-                .any(|shown| *shown != node && node.holds(*shown)),
+        let mut finer_drawn = || match lot {
+            Lot::Node(node) => over_shown
+                .get_or_insert_with(|| nodes_over(&shown_nodes))
+                .contains(&node),
             Lot::Copies(..) => false,
         };
         let short = if !asked_for {
             &mut shortfall.ahead
         } else if keys.iter().filter_map(standing_as).any(drawn) {
             &mut shortfall.stale
-        } else if finer_drawn || keys.iter().filter_map(standing_there).any(drawn) {
+        } else if finer_drawn() || keys.iter().filter_map(standing_there).any(drawn) {
             &mut shortfall.ahead
         } else {
             &mut shortfall.missing
@@ -717,11 +767,7 @@ fn swap(world: &mut World, streaming: &mut Streaming, root: Entity, wanted: &[Lo
         } else if !wanted.contains(&node) {
             unseen.push(*key);
         }
-        let dressed = standing
-            .drawn
-            .iter()
-            .all(|drawn| instances.dressed.contains(drawn));
-        if dressed {
+        if instances.dressing.covers(standing) {
             ready.insert(node);
         }
     }
@@ -767,12 +813,10 @@ fn swap(world: &mut World, streaming: &mut Streaming, root: Entity, wanted: &[Lo
         }
         let keys = Lot::Node(node).keys();
         let dressed = |key: &u64| {
-            instances.standing.get(key).is_some_and(|standing| {
-                standing
-                    .drawn
-                    .iter()
-                    .all(|drawn| instances.dressed.contains(drawn))
-            })
+            instances
+                .standing
+                .get(key)
+                .is_some_and(|standing| instances.dressing.covers(standing))
         };
         let replaced = |key: &u64| {
             keys.iter().any(|other| {
@@ -816,6 +860,21 @@ fn wanted_over(wanted: &HashSet<SceneryNode>, node: SceneryNode) -> Option<Scene
         }
     }
     None
+}
+
+/// Every node that one of `nodes` stands within, the nodes themselves left out.
+fn nodes_over(nodes: &[SceneryNode]) -> HashSet<SceneryNode> {
+    let mut over = HashSet::new();
+    for &node in nodes {
+        let mut wider = node;
+        while wider.level < SceneryNode::TOP {
+            wider = wider.parent();
+            if !over.insert(wider) {
+                break;
+            }
+        }
+    }
+    over
 }
 
 /// Lets go of every lot of copies standing past what the plan keeps, and of any being worked out
@@ -863,29 +922,23 @@ pub(super) fn clear(world: &mut World, streaming: &mut Streaming, plan: &Plan, r
     for key in gone {
         take_away(world, instances, root, key);
     }
-    let drawn: HashSet<Drawn> = instances
-        .standing
-        .values()
-        .map(|standing| &standing.drawn)
-        .chain(
-            instances
-                .expanded
-                .iter()
-                .map(|(.., expanded)| &expanded.drawn),
-        )
-        .flatten()
+    let coming: HashSet<Drawn> = instances
+        .expanded
+        .iter()
+        .flat_map(|(.., expanded)| &expanded.drawn)
         .copied()
         .collect();
-    let props: HashSet<PropId> = drawn
-        .iter()
+    let props: HashSet<PropId> = instances
+        .dressing
+        .lots
+        .keys()
+        .chain(&coming)
         .map(|drawn| prop_of(&instances.copies, *drawn))
         .collect();
     instances.models.retain(|prop, _| props.contains(prop));
-    let undressed: Vec<Drawn> = instances
-        .dressed
-        .extract_if(|dressed| !drawn.contains(dressed))
-        .collect();
-    let changes: Vec<InstanceChange> = undressed
+    let changes: Vec<InstanceChange> = instances
+        .dressing
+        .shed(&coming)
         .into_iter()
         .map(|drawn| InstanceChange::Undressed {
             prop: drawn.id(instances.props),
@@ -1610,7 +1663,8 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
         }
         let [first, replacing] = sibling_keys(key);
         let replaced = if key == first { replacing } else { first };
-        instances.standing.insert(
+        instances.dressing.stands(&expanded.drawn);
+        let stood = instances.standing.insert(
             key,
             Standing {
                 lot,
@@ -1624,6 +1678,9 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
                 shown,
             },
         );
+        if let Some(stood) = stood {
+            instances.dressing.leaves(&stood.drawn);
+        }
         changed(world, root, placed);
     }
 }
@@ -1635,13 +1692,13 @@ fn retire(world: &mut World, streaming: &mut Streaming, root: Entity) {
     let retired: Vec<(u64, u64)> = instances
         .standing
         .iter()
-        .filter(|(_, standing)| {
-            standing
-                .drawn
-                .iter()
-                .all(|drawn| instances.dressed.contains(drawn))
+        .filter_map(|(key, standing)| {
+            let replaced = standing.replacing?;
+            instances
+                .dressing
+                .covers(standing)
+                .then_some((*key, replaced))
         })
-        .filter_map(|(key, standing)| standing.replacing.map(|replaced| (*key, replaced)))
         .collect();
     let instances = &mut streaming.instances;
     for (key, replaced) in retired {
@@ -1664,6 +1721,7 @@ fn retire(world: &mut World, streaming: &mut Streaming, root: Entity) {
 fn take_away(world: &mut World, instances: &mut Instances, root: Entity, key: u64) {
     instances.stale.remove(&key);
     if let Some(standing) = instances.standing.remove(&key) {
+        instances.dressing.leaves(&standing.drawn);
         if matches!(standing.lot, Lot::Node(_)) {
             instances.props_revision += 1;
         }
@@ -1676,17 +1734,8 @@ fn take_away(world: &mut World, instances: &mut Instances, root: Entity, key: u6
 /// prop's looks give it, once every look's shader is compiled; a cover's copies each part in the
 /// piece's material in the part's texture, once the texture has loaded.
 fn dress(world: &mut World, streaming: &mut Streaming, root: Entity) {
-    let instances = &streaming.instances;
-    let undressed: Vec<Drawn> = instances
-        .standing
-        .values()
-        .flat_map(|standing| &standing.drawn)
-        .filter(|drawn| !instances.dressed.contains(*drawn))
-        .copied()
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-    for drawn in undressed {
+    let bare: Vec<Drawn> = streaming.instances.dressing.bare.iter().copied().collect();
+    for drawn in bare {
         let instances = &streaming.instances;
         let prop = prop_of(&instances.copies, drawn);
         let Some(model) = instances.models.get(&prop).cloned() else {
@@ -1706,7 +1755,7 @@ fn dress(world: &mut World, streaming: &mut Streaming, root: Entity) {
         let Some(dressed) = dressed else {
             continue;
         };
-        streaming.instances.dressed.insert(drawn);
+        streaming.instances.dressing.dress(drawn);
         let prop = drawn.id(streaming.instances.props);
         changed(
             world,

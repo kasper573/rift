@@ -8,6 +8,7 @@ use std::sync::Arc;
 use rayon::prelude::*;
 
 use super::prop::PropPlacement;
+use super::scenery::expand::SceneryChunk;
 use super::terrain::{TerrainId, Walk as TerrainWalk};
 use super::{Area, Obstacle};
 use crate::core::aged::{Aged, AgedHold};
@@ -431,15 +432,18 @@ fn blocking(area: &Area, layer: WalkLayer, at: WalkChunkAt) -> WalkBlocking {
 /// The outlines of the ground the props standing within `reach` take up: those placed and
 /// scattered, and those the terrains' stands grow there.
 fn taken_within(area: &Area, reach: Rect<Meters>) -> Vec<BlockedOutline> {
+    let grown = SceneryChunk::within(area.size.bounds(), reach)
+        .iter()
+        .map(|chunk| area.grown_in(chunk));
     area.footprints_within(reach)
         .into_iter()
         .map(|footprint| footprint.outline)
-        .chain(area.stands.outlines_within(
-            area.laid(),
-            &area.scatter_clearing,
-            area.size.bounds(),
-            reach,
-        ))
+        .chain(grown.flat_map(|grown| {
+            let outlines = grown.iter().map(|grown| &grown.placed);
+            outlines
+                .flat_map(|placed| area.stands.outlines_of(placed))
+                .collect::<Vec<_>>()
+        }))
         .map(BlockedOutline::new)
         .collect()
 }

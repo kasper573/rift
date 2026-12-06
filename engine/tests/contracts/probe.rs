@@ -19,6 +19,7 @@ use engine::systems::probe::{
     ProbeGameQuestion, ProbeStanding, ProbeSystem, ProbeView, ProbeWater, STANDING_ASKED_AT_MOST,
     show,
 };
+use engine::systems::region;
 use engine::systems::skill::aim::Aiming;
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -266,7 +267,8 @@ fn a_driver_clicks_the_ground_where_the_probe_shows_it_and_finds_what_the_eye_ca
         PrimaryWindow,
     ));
 
-    sim.add(claims::reach_pointer);
+    sim.add((region::hold_ground_around_me, claims::reach_pointer));
+    sim.tick();
     sim.tick();
 
     let before_the_ridge = Pos::new(9.0, 5.0);

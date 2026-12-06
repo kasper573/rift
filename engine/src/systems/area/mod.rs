@@ -51,6 +51,7 @@ pub use weather::{
 };
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::convert::Infallible;
 use std::io;
 use std::sync::Arc;
 
@@ -92,9 +93,10 @@ use crate::core::spatial::SpatialIndex;
 use crate::core::units::{Celsius, Degrees, GridDims, MeterSize, Meters, Seconds};
 use crate::systems::GameSettings;
 use crate::systems::actor::Pose;
+use crate::systems::area::scenery::expand::SceneryChunk;
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::sky::SkyTable;
-use crate::systems::area::stand::Stands;
+use crate::systems::area::stand::{GrownProp, Stands};
 use crate::systems::area_instance::AreaInstanceRules;
 use crate::systems::area_map::pictures::MapDetail;
 use crate::systems::habitat::Habitat;
@@ -165,6 +167,10 @@ pub fn same_area(world: &World, a: Entity, b: Entity) -> bool {
     area(a).is_some() && area(a) == area(b)
 }
 
+/// How many chunks an area keeps what its stands grow in, at the most: several times those one
+/// hold of the ground round a body asks about, so that what its walks, its shelter and the
+/// holds beside it share is grown once.
+const GROWN_CHUNKS_KEPT: usize = 512;
 /// How many of a region's widths apart the ground is read at for the climate its weather runs in.
 const REGION_READS: f64 = 4.0;
 /// Ground can lean no further than upright.
@@ -996,6 +1002,10 @@ pub struct Area {
     pub stood: Vec<PropPlacement>,
     /// What its terrains grow wherever they paint the ground, a chunk at a time as it is looked at.
     pub stands: Stands,
+    /// What its stands grow in the chunks asked about lately: whoever asks about a stretch of
+    /// ground (where bodies walk on it, what shelters it) asks about every chunk around it, and
+    /// many ask about the same.
+    grown_lately: quick_cache::sync::Cache<SceneryChunk, Arc<[GrownProp]>>,
     /// The ground the area's scatters strew nothing on, which every expansion of them keeps
     /// clear of.
     pub scatter_clearing: Arc<ScatterClearing>,
@@ -1045,6 +1055,23 @@ impl Area {
     /// Its paint as it lies on its heights under its air: what reads which terrain lies where.
     pub fn laid(&self) -> LaidGround<'_> {
         self.laid_on(&self.heights, &self.paint)
+    }
+
+    /// The props the area's stands grow in `chunk`, each with the share its site draws.
+    pub fn grown_in(&self, chunk: SceneryChunk) -> Arc<[GrownProp]> {
+        if self.stands.is_empty() {
+            return Arc::default();
+        }
+        let Ok(grown) = self.grown_lately.get_or_insert_with(&chunk, || {
+            let grown = self.stands.shared_props_in(
+                self.laid(),
+                &self.scatter_clearing,
+                self.size.bounds(),
+                chunk,
+            );
+            Ok::<_, Infallible>(grown.into())
+        });
+        grown
     }
 
     /// `paint` as it lies on `heights` under the area's air: the area's ground as a stroke being
@@ -2069,6 +2096,7 @@ fn build_area(
         strewn_reach: Meters(strewn_reach),
         stood,
         stands,
+        grown_lately: quick_cache::sync::Cache::new(GROWN_CHUNKS_KEPT),
         scatter_clearing,
         snap_surfaces,
         prop_kinds: prop_kinds.into(),

@@ -16,14 +16,18 @@ use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, TaskPool, TaskPoolBuilder, block_on};
 use thread_priority::{ThreadPriority, set_current_thread_priority};
 
+use crate::core::par;
+
 /// How a program that draws a view shares the machine's threads out. What the view waits on
 /// off the frame (the scenery coming into it, the ground under it) is most of what such a
 /// program works at, where bevy by itself keeps it to a quarter of the threads and four at the
 /// most. It gets three in eight of them: with half, every core of a machine whose cores each
 /// run two threads is busy while scenery stands, and the frames beside it run a half longer for
 /// an arrival a tenth shorter. A frame's systems, which fill few, get what is left, no more
-/// than `frame_workers` of them.
+/// than `frame_workers` of them. The parallel passes of the code such a program shares with
+/// every other run beside both, on a pool started here ([`par::start_beside_view`]).
 pub fn view_threads(frame_workers: usize) -> TaskPoolOptions {
+    par::start_beside_view();
     let shares = TaskPoolOptions::default();
     TaskPoolOptions {
         async_compute: TaskPoolThreadAssignmentPolicy {

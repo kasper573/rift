@@ -9,7 +9,7 @@ use crate::systems::input::map::{self, InputAction};
 use crate::systems::input::marks;
 use crate::systems::interface::CursorShape;
 use crate::systems::player::session;
-use crate::systems::{area, combat, movement, notification};
+use crate::systems::{area, combat, movement, notification, region};
 
 pub struct WalkClaimant;
 
@@ -27,7 +27,7 @@ impl Claimant for WalkClaimant {
         }
         let me = session::me(world)?;
         let point = movement::pointed_spot(world, me, pointed?)?;
-        movement::walks_at(world, me, point).then_some(ClickClaim::Walk(point))
+        walks_at(world, me, point).then_some(ClickClaim::Walk(point))
     }
 
     fn drive(&self, world: &mut World, claim: Option<ClickClaim>, start: bool) {
@@ -84,12 +84,18 @@ fn repeat(world: &mut World) {
     let last = world
         .get_resource::<WalkState>()
         .and_then(|state| state.last);
-    if !movement::walks_at(world, me, point) || last == Some(point) {
+    if !walks_at(world, me, point) || last == Some(point) {
         return;
     }
     if movement::request_walk(world, point).is_ok() {
         stamp(world, point);
     }
+}
+
+/// Whether the player's character `me` goes to `point` on what it walks, as far as the ground
+/// held round it tells: nowhere on ground still being worked out, which a frame can't wait for.
+fn walks_at(world: &World, me: Entity, point: Pos<Meters>) -> bool {
+    region::held_around_me(world, point) && movement::walks_at(world, me, point)
 }
 
 fn stamp(world: &mut World, point: Pos<Meters>) {

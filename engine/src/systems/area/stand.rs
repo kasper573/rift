@@ -231,24 +231,12 @@ impl Stands {
             .collect()
     }
 
-    /// The outlines of the ground the props the stands grow in every chunk of `ground` that
-    /// `rect` reaches into take up.
-    pub fn outlines_within(
-        &self,
-        laid: LaidGround<'_>,
-        clearing: &ScatterClearing,
-        ground: Rect<Meters>,
-        rect: Rect<Meters>,
-    ) -> Vec<Vec<Pos<Meters>>> {
-        self.props_within(laid, clearing, ground, rect)
-            .iter()
-            .flat_map(|placed| {
-                self.footprints
-                    .get(&placed.prop)
-                    .map(|footprint| footprint.outlines(placed.at, placed.yaw, placed.scale))
-                    .unwrap_or_default()
-            })
-            .collect()
+    /// The outlines of the ground `placed`, a prop the stands grow, takes up.
+    pub fn outlines_of(&self, placed: &PropPlacement) -> Vec<Vec<Pos<Meters>>> {
+        self.footprints
+            .get(&placed.prop)
+            .map(|footprint| footprint.outlines(placed.at, placed.yaw, placed.scale))
+            .unwrap_or_default()
     }
 
     /// The props the stands grow `within` a stretch of `ground` that `shown` shows, where

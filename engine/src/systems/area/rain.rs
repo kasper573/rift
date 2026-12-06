@@ -429,8 +429,11 @@ struct FallingRain {
     sheltered_round: Option<Pos<Meters>>,
     /// The area's sheltering props, found off the main thread: an area holds hundreds of
     /// thousands of props, and the rain may not hold a frame up to file them.
-    shelters: Option<Shelters>,
+    shelters: Option<Arc<Shelters>>,
     finding: Option<Task<Shelters>>,
+    /// The shelter being laid off the main thread, by its north-west corner and its cells'
+    /// tops: laying it grows the stands of every chunk of ground it newly covers.
+    sheltering: Option<Task<(Pos<Meters>, Vec<f32>)>>,
     strokes: Vec<Stroke>,
     thunder: Vec<Rolling>,
     rng: Rng,
@@ -636,15 +639,16 @@ impl Shelters {
             return found;
         }
         let area = &self.area;
-        let ground = area.size.bounds();
         let standing = area
             .sources_by_chunk
             .sourced_props_in(chunk)
             .into_iter()
             .map(|(_, placed)| placed)
             .chain(
-                area.stands
-                    .props_in(area.laid(), &area.scatter_clearing, ground, chunk),
+                area.grown_in(chunk)
+                    .iter()
+                    .map(|grown| grown.placed.clone())
+                    .collect::<Vec<_>>(),
             );
         let found: Arc<[Sheltering]> = standing
             .filter_map(|placed| {
@@ -700,6 +704,7 @@ impl FallingRain {
             laying: None,
             sheltered_round: None,
             shelters: None,
+            sheltering: None,
             finding: area.climate.rain.is_some().then(|| {
                 AsyncComputeTaskPool::get_or_init(TaskPool::default)
                     .spawn(async move { Shelters::of(&content, &area) })
@@ -762,22 +767,34 @@ impl FallingRain {
     }
 
     /// Lays the shelter round `subject` anew once it has slipped [`SHELTER_SLIP`] from where it
-    /// was laid round: each cell a sheltering prop stands over topped as high as the prop's top
-    /// stands there. None is laid until the area's sheltering props are found.
+    /// was laid round, off the main thread, and takes in the one laid since: each cell a
+    /// sheltering prop stands over topped as high as the prop's top stands there. None is laid
+    /// until the area's sheltering props are found.
     fn lay_shelter(&mut self, world: &mut World, subject: Pos<Meters>) {
         if let Some(finding) = self.finding.take() {
             match Handoff::of(world).take(finding) {
-                Ok(found) => self.shelters = Some(found),
+                Ok(found) => self.shelters = Some(Arc::new(found)),
                 Err(finding) => self.finding = Some(finding),
+            }
+        }
+        if let Some(sheltering) = self.sheltering.take() {
+            match Handoff::of(world).take(sheltering) {
+                Ok((corner, tops)) => {
+                    let lean = world.resource::<Shelter>().lean;
+                    world
+                        .resource_mut::<Shelter>()
+                        .set_if_neq(Shelter { corner, tops, lean });
+                }
+                Err(sheltering) => self.sheltering = Some(sheltering),
             }
         }
         let Some(shelters) = &self.shelters else {
             return;
         };
-        if self
+        let slipped = self
             .sheltered_round
-            .is_some_and(|round| round.distance_to(subject) < SHELTER_SLIP.0)
-        {
+            .is_none_or(|round| round.distance_to(subject) >= SHELTER_SLIP.0);
+        if self.sheltering.is_some() || !slipped {
             return;
         }
         self.sheltered_round = Some(subject);
@@ -788,16 +805,17 @@ impl FallingRain {
         );
         let span = SHELTER_CELL.0 * SHELTER_SIDE as f64;
         let window = Rect::new(corner, Size::new(span, span));
-        let lean = world.resource::<Shelter>().lean;
-        let mut tops = vec![OPEN_TOP; SHELTER_SIDE * SHELTER_SIDE];
-        for chunk in shelters.reaching(window) {
-            for sheltering in chunk.iter() {
-                sheltering.lay(&mut tops, corner);
+        let shelters = shelters.clone();
+        let laying = AsyncComputeTaskPool::get_or_init(TaskPool::default).spawn(async move {
+            let mut tops = vec![OPEN_TOP; SHELTER_SIDE * SHELTER_SIDE];
+            for chunk in shelters.reaching(window) {
+                for sheltering in chunk.iter() {
+                    sheltering.lay(&mut tops, corner);
+                }
             }
-        }
-        world
-            .resource_mut::<Shelter>()
-            .set_if_neq(Shelter { corner, tops, lean });
+            (corner, tops)
+        });
+        self.sheltering = Some(laying);
     }
 
     /// The most it rains and the most it snows over the cells round `subject`'s.

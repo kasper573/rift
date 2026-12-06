@@ -9,24 +9,45 @@ use std::sync::{LazyLock, Mutex, OnceLock, mpsc};
 /// get more of that done than one. `RAYON_NUM_THREADS` chooses otherwise. A pool started
 /// already stays.
 pub fn start() {
+    start_with(None);
+}
+
+/// Starts the pool every parallel pass runs on in a program that draws a view, with a worker
+/// for every [`THREADS_A_WORKER_BESIDE_VIEW`] hardware threads: a pass there runs beside the
+/// frames and beside the work the view waits on, and a worker for every thread crowds both off
+/// their cores for as long as the pass runs. `RAYON_NUM_THREADS` chooses otherwise. A pool
+/// started already stays.
+pub fn start_beside_view() {
+    let threads = std::thread::available_parallelism().map_or(1, |threads| threads.get());
+    start_with(Some((threads / THREADS_A_WORKER_BESIDE_VIEW).max(1)));
+}
+
+fn start_with(workers: Option<usize>) {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
-        let _ = rayon::ThreadPoolBuilder::new()
-            .thread_name(|index| format!("par-{index}"))
-            .build_global();
+        let pool = rayon::ThreadPoolBuilder::new().thread_name(|index| format!("par-{index}"));
+        let pool = match workers {
+            Some(workers) if std::env::var_os("RAYON_NUM_THREADS").is_none() => {
+                pool.num_threads(workers)
+            }
+            _ => pool,
+        };
+        let _ = pool.build_global();
     });
 }
 
 /// Begins `work`, and every parallel pass within it, on a pool of its own beside the one the
 /// tick runs on, and hands back what it will have done: work as long as a tick or longer, such
 /// as holding ground, so the tick's passes never queue behind its jobs and the tick never waits
-/// for it. That pool has half the workers of the tick's, which leaves a tick two shares in
-/// three of the cores while a job runs beside it.
+/// for it. That pool has a worker for every [`TICK_WORKERS_A_WORKER_BESIDE`] of the tick's: a
+/// job there is long and reads a great deal of ground, and with more workers at it at once,
+/// whatever else the machine runs that can't wait (the frames of a client played on the same
+/// machine) is held up for as long as the job runs.
 pub fn begin_beside<R: Send + 'static>(work: impl FnOnce() -> R + Send + 'static) -> BesideJob<R> {
     static BESIDE: LazyLock<rayon::ThreadPool> = LazyLock::new(|| {
         rayon::ThreadPoolBuilder::new()
             .thread_name(|index| format!("beside-{index}"))
-            .num_threads(rayon::current_num_threads().div_ceil(2))
+            .num_threads(rayon::current_num_threads().div_ceil(TICK_WORKERS_A_WORKER_BESIDE))
             .build()
             .expect("the pool beside the tick")
     });
@@ -73,5 +94,7 @@ pub fn grain(len: usize) -> usize {
     len.div_ceil(jobs).max(1)
 }
 
+const THREADS_A_WORKER_BESIDE_VIEW: usize = 8;
+const TICK_WORKERS_A_WORKER_BESIDE: usize = 8;
 const JOBS_PER_THREAD: usize = 2;
 const FEW: usize = 32;
