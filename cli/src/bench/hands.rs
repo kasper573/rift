@@ -223,7 +223,8 @@ pub fn type_text<D: Driven>(driven: &mut D, text: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Holds `button` with `held` from `from` and moves the pointer to `to` a step at a time.
+/// Holds `button` with `held` from `from` and moves the pointer to `to` a step at a time, over
+/// [`DRAG_TAKES`].
 pub fn drag<D: Driven>(
     driven: &mut D,
     button: Button,
@@ -234,7 +235,10 @@ pub fn drag<D: Driven>(
     move_pointer(driven, from)?;
     hold(driven, held, |driven| {
         button_down(driven, button)?;
+        let began = Instant::now();
         for step in 1..=DRAG_STEPS {
+            let due = DRAG_TAKES * step / DRAG_STEPS;
+            std::thread::sleep(due.saturating_sub(began.elapsed()));
             move_pointer(driven, from.lerp(to, step as f32 / DRAG_STEPS as f32))?;
         }
         button_up(driven, button).map(drop)
@@ -338,7 +342,10 @@ const WHEEL_APART_MS: &str = "10";
 const TYPE_APART_MS: &str = "30";
 /// Frames a turn of the wheel takes to settle.
 const WHEEL_SETTLE: u32 = 2;
-/// Steps of the pointer a drag goes in.
+/// Steps of the pointer a drag goes in, and how long a drag takes, as a hand takes it: what a
+/// drag does, as a brush that works for as long as it is held, is the same however fast the app
+/// tells the driver its input landed.
 const DRAG_STEPS: u32 = 8;
+const DRAG_TAKES: Duration = Duration::from_millis(600);
 /// Seconds between the moves of a sweep: a mouse reports a few hundred times a second.
 const SWEEP_STEP: &str = "0.004";

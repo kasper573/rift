@@ -4,7 +4,6 @@
 use engine::core::jobs::Handoff;
 use engine::core::math::{Offset, Rect};
 use engine::core::units::{MeterSize, Meters};
-use std::time::{Duration, Instant};
 
 use engine::systems::area::TerrainDef;
 use engine::systems::area::{AreaDef, AreaModule, AreaModuleKind};
@@ -16,7 +15,7 @@ use ui::paint;
 use ui::theme;
 use ui::words;
 
-use super::brush::{SculptMode, Stroke, StrokeKind};
+use super::brush::{HeldStroke, SculptMode, StrokeKind};
 use super::camera::{self, OrbitCamera};
 use super::modules::{context_menu_at, open_add_menu, show_add_menu};
 use super::select::{
@@ -25,8 +24,8 @@ use super::select::{
 };
 use super::water::{Flood, FloodRefused, OVER_THE_GROUND, WaterMode};
 use super::{
-    AreaDrag, AreaFrame, AreaTool, Placeable, blueprint, nodes, pins, place, placement, scatter,
-    shapes, stamp,
+    AreaDrag, AreaFrame, AreaTool, AreaViewState, Placeable, blueprint, nodes, pins, place,
+    placement, scatter, shapes, stamp,
 };
 use crate::app::{Editor, PlacePick};
 use crate::clipboard::Clipboard;
@@ -245,8 +244,6 @@ pub(crate) fn navigate(
     )
 }
 
-/// How long a frame lets a flood work the ground for: the rest waits for the frames after.
-const GROUND_WORK_A_FRAME: Duration = Duration::from_millis(3);
 /// How far a notch of the wheel moves a flood's level, and how many points the wheel scrolls a
 /// notch.
 const LEVEL_A_NOTCH: Meters = Meters(0.25);
@@ -330,6 +327,10 @@ fn flood_input(
     area: &AreaDef,
 ) {
     let response = frame.response;
+    let revision = editor
+        .project
+        .as_ref()
+        .map(|project| project.files.revision());
     let view = editor.views.area.view_mut(view_key);
     let picked = view
         .water
@@ -344,9 +345,19 @@ fn flood_input(
         return;
     };
     let tool = &mut view.water;
-    if !tool.laying && !frame.behind {
-        let at = frame
+    if response.clicked() && !tool.laying {
+        tool.asked = frame
             .pointer_ground
+            .or(tool.flood.as_ref().map(|flood| flood.from));
+        tool.refused = None;
+    }
+    if !tool.laying && !frame.behind {
+        if tool.flood_on != revision {
+            tool.flood = None;
+        }
+        let at = tool
+            .asked
+            .or(frame.pointer_ground)
             .or(tool.flood.as_ref().map(|flood| flood.from));
         if let Some(at) = at {
             let shown = tool.flood.as_ref().is_some_and(|flood| {
@@ -361,6 +372,7 @@ fn flood_input(
                 match Flood::begin(area, at, water, tool.level) {
                     Ok(flood) => {
                         tool.flood = Some(flood);
+                        tool.flood_on = revision;
                         tool.refused = None;
                     }
                     Err(refused) => {
@@ -370,16 +382,19 @@ fn flood_input(
                 }
             }
         }
-        if response.clicked() && tool.flood.is_some() {
-            tool.laying = true;
+        if let Some(asked) = tool.asked {
+            if tool.flood.as_ref().is_some_and(|flood| flood.floods(asked)) {
+                tool.laying = true;
+                tool.asked = None;
+            } else if tool.refused.is_some() {
+                tool.asked = None;
+            }
         }
     }
     let Some(flood) = &mut tool.flood else {
         return;
     };
-    if !flood.is_whole() {
-        let until = Instant::now() + GROUND_WORK_A_FRAME;
-        flood.spread(|| Instant::now() < until);
+    if !flood.spread() {
         ui.ctx().request_repaint();
     }
     if tool.laying && flood.is_whole() {
@@ -391,7 +406,9 @@ fn flood_input(
 }
 
 /// A stroke of the brush: begun where the button goes down on the ground, applied every frame
-/// the pointer is dragged, written as one step when it comes up.
+/// the pointer is dragged, written as one step when it comes up. A stroke begun while the bundle
+/// is read again after an edit, or while the stroke before it is laid, is held as the brush goes
+/// and laid on the bundle as it stands once it can be.
 fn brush_input(
     editor: &mut Editor,
     ui: &mut Ui,
@@ -410,63 +427,55 @@ fn brush_input(
     let seconds = ui.input(|i| i.stable_dt).min(0.1);
     let view = editor.views.area.view_mut(view_key);
     if (response.drag_started_by(egui::PointerButton::Primary) || response.clicked())
-        && !frame.behind
         && let Some(ground) = frame.drag_ground()
     {
-        let what = match tool {
-            AreaTool::Paint => {
-                let picked = view
-                    .paint_terrain
-                    .as_deref()
-                    .and_then(|path| frame.reader.id_of::<TerrainDef>(path));
-                let Some(terrain) = picked else {
-                    editor.toast("Pick a terrain to paint with in the inspector");
-                    return;
-                };
-                StrokeKind::Paint {
-                    terrain,
-                    mask: view.paint_mask,
-                }
+        let mut held = HeldStroke::new(sculpt_mode(view.sculpt, modifiers));
+        held.dab(&view.brush, ground, seconds.max(1.0 / 60.0), view.level);
+        view.held_strokes.push_back(held);
+    } else if response.dragged_by(egui::PointerButton::Primary)
+        && let Some(ground) = frame.drag_ground()
+    {
+        match (view.held_strokes.back_mut(), &mut view.stroke) {
+            (Some(held), _) if !held.ended() => held.dab(&view.brush, ground, seconds, view.level),
+            (None, Some(stroke)) if !stroke.ended() => {
+                stroke.dab(&view.brush, ground, seconds, view.level);
             }
-            AreaTool::Water => {
-                let picked = view
-                    .water
-                    .file
-                    .as_deref()
-                    .and_then(|path| frame.reader.id_of::<WaterDef>(path));
-                let Some(water) = picked else {
-                    editor.toast("Pick a water to lay in the inspector, or make a new one there");
-                    return;
-                };
-                StrokeKind::Water {
-                    water,
-                    mode: view.water.mode,
-                }
+            _ => {}
+        }
+    }
+    if response.drag_stopped_by(egui::PointerButton::Primary) || response.clicked() {
+        match (view.held_strokes.back_mut(), &mut view.stroke) {
+            (Some(held), _) => held.end(),
+            (None, Some(stroke)) => stroke.end(),
+            (None, None) => {}
+        }
+    }
+    if view.stroke.is_none()
+        && !frame.behind
+        && let Some(held) = view.held_strokes.pop_front()
+    {
+        let what = match stroke_kind(view, frame, tool, held.sculpt) {
+            Ok(what) => what,
+            Err(refused) => {
+                view.held_strokes.clear();
+                editor.toast(refused);
+                return;
             }
-            _ => StrokeKind::Sculpt(sculpt_mode(view.sculpt, modifiers)),
         };
-        let Some(mut stroke) = Stroke::begin(&area, what) else {
+        let Some(stroke) = held.begin(&area, what) else {
+            view.held_strokes.clear();
             editor.toast(format!(
                 "{} already names every terrain or water it can; pick one it has",
                 frame.bundle
             ));
             return;
         };
-        stroke.dab(&view.brush, ground, seconds.max(1.0 / 60.0), view.level);
         view.stroke = Some(stroke);
-    } else if response.dragged_by(egui::PointerButton::Primary)
-        && let Some(ground) = frame.drag_ground()
-        && let Some(stroke) = &mut view.stroke
-        && !stroke.ended()
-    {
-        stroke.dab(&view.brush, ground, seconds, view.level);
-    }
-    if (response.drag_stopped_by(egui::PointerButton::Primary) || response.clicked())
-        && let Some(stroke) = &mut view.stroke
-    {
-        stroke.end();
     }
     let Some(stroke) = &mut view.stroke else {
+        if !view.held_strokes.is_empty() {
+            ui.ctx().request_repaint();
+        }
         return;
     };
     if !stroke.lay() {
@@ -475,6 +484,38 @@ fn brush_input(
         && let Some(stroke) = view.stroke.take()
     {
         super::brush::commit(editor, &frame.bundle, stroke);
+    }
+}
+
+/// What a stroke of `tool` lays, as the view has it set, a sculpt stroke shaping the ground the
+/// way `sculpt` says: refused, with why, where the view has nothing picked to lay.
+fn stroke_kind(
+    view: &AreaViewState,
+    frame: &AreaFrame,
+    tool: AreaTool,
+    sculpt: SculptMode,
+) -> Result<StrokeKind, &'static str> {
+    match tool {
+        AreaTool::Paint => view
+            .paint_terrain
+            .as_deref()
+            .and_then(|path| frame.reader.id_of::<TerrainDef>(path))
+            .map(|terrain| StrokeKind::Paint {
+                terrain,
+                mask: view.paint_mask,
+            })
+            .ok_or("Pick a terrain to paint with in the inspector"),
+        AreaTool::Water => view
+            .water
+            .file
+            .as_deref()
+            .and_then(|path| frame.reader.id_of::<WaterDef>(path))
+            .map(|water| StrokeKind::Water {
+                water,
+                mode: view.water.mode,
+            })
+            .ok_or("Pick a water to lay in the inspector, or make a new one there"),
+        _ => Ok(StrokeKind::Sculpt(sculpt)),
     }
 }
 

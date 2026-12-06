@@ -1,8 +1,9 @@
 use std::time::{Duration, Instant};
 
+use editor::app::Editor;
 use editor::views::area::brush::{Brush, PaintMask, SculptMode, Stroke, StrokeKind, commit};
 use editor::views::area::water::{Flood, FloodRefused, OpenSides};
-use editor::views::area::{AreaSnapshot, contours, nodes, place, scatter};
+use editor::views::area::{AreaSnapshot, AreaTool, contours, nodes, place, scatter, view_key};
 use engine::core::ground::{GroundSize, TileKey, WaterSurface};
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{Degrees, Meters};
@@ -10,8 +11,9 @@ use engine::systems::area::{AreaDef, AreaModule, TerrainDef};
 use engine::systems::water::WaterDef;
 use serde_json::json;
 use testkit::{Game, HEIGHTS, Map, POND, path};
+use ui::egui;
 
-use crate::support::{self, area};
+use crate::support::{self, Frames, area};
 
 const STONE: &str = "stone";
 
@@ -69,6 +71,43 @@ fn a_sculpt_stroke_lands_in_the_height_map() {
     assert!(
         terrain(&editor).heights.height_at(at) > Meters(0.1),
         "undoing one stroke brings the hill back"
+    );
+}
+
+#[test]
+fn strokes_made_one_right_after_another_each_land_as_a_step() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(support::game(), &scratch);
+    let mut frames = Frames::new(egui::vec2(1600.0, 900.0));
+    let key = view_key(&area());
+    support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+    editor.views.area.view_mut(&key).tool = AreaTool::Sculpt;
+    let steps = |editor: &Editor| {
+        editor
+            .project
+            .as_ref()
+            .expect("a project")
+            .history
+            .applied()
+    };
+    let before = steps(&editor);
+    // Each click comes on the frame after the one before, while the stroke before it is still
+    // being laid and the area read again, as a quick hand makes them.
+    let clicks = [egui::pos2(760.0, 450.0), egui::pos2(840.0, 450.0)];
+    for events in clicks.into_iter().flat_map(support::click) {
+        frames.run(events, |ui| {
+            editor::views::area::show(&mut editor, ui, &area())
+        });
+    }
+    while editor.views.area.view(&key).laying() {
+        std::thread::yield_now();
+        support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+    }
+    support::settled(&mut editor);
+    assert_eq!(
+        steps(&editor),
+        before + 2,
+        "every stroke lands, each a step of its own"
     );
 }
 
@@ -163,7 +202,7 @@ fn a_flood_fills_a_basin_to_its_rim_and_is_undone_as_one_step() {
     );
     let mut flood = Flood::begin(&basin, middle, pond, Some(level)).expect("a basin to flood");
     let began = Instant::now();
-    while !flood.spread(|| true) {
+    while !flood.spread() {
         assert!(
             began.elapsed() < Duration::from_secs(10),
             "a flood left to spread stands whole"

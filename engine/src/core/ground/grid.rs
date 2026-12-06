@@ -1605,13 +1605,7 @@ impl<T: Value> GroundGrid<T> {
                 }
                 return;
             };
-            let mut by_tile: HashMap<TileKey, Vec<(u32, u32, T)>> = HashMap::new();
-            for (column, row, value) in said {
-                for (key, x, y) in self.holders(level, column, row) {
-                    by_tile.entry(key).or_default().push((x, y, value));
-                }
-            }
-            for (key, said) in by_tile {
+            for (key, said) in said {
                 let set = |tile: &mut Tile<T>| tile.set_many(said.iter().copied());
                 self.said.update(key, set);
                 // A tile drawn partly as made from the level above would keep what it made of
@@ -1626,14 +1620,14 @@ impl<T: Value> GroundGrid<T> {
     }
 
     /// What `level` comes to say at each of its values over the values of `from` in `block`, as
-    /// the level under it says them in memory now: none where that level isn't in memory to
-    /// read there, or leaves one of them unsaid.
+    /// the level under it says them in memory now, by the tiles of `level` that hold them: none
+    /// where that level isn't in memory to read there, or leaves one of them unsaid.
     fn said_over_block(
         &self,
         from: u8,
         level: u8,
         (first, last): ((u32, u32), (u32, u32)),
-    ) -> Option<Vec<(u32, u32, T)>> {
+    ) -> Option<Vec<(TileKey, SaidInTile<T>)>> {
         let up = level - from;
         // A sample of a level is the sample of the level under it at its place; any other value
         // is told from the four of the level under it.
@@ -1644,39 +1638,89 @@ impl<T: Value> GroundGrid<T> {
                 at >> up
             }
         };
-        let columns = over(first.0)..=last.0 >> up;
-        (over(first.1)..=last.1 >> up)
-            .flat_map(|row| columns.clone().map(move |column| (column, row)))
-            .map(|(column, row)| {
-                let said = if T::SAMPLED {
-                    self.said_in_memory(from, column << up, row << up)?
+        let columns = (over(first.0), last.0 >> up);
+        let rows = (over(first.1), last.1 >> up);
+        if columns.0 > columns.1 || rows.0 > rows.1 {
+            return Some(Vec::new());
+        }
+        let across = columns.1 - columns.0 + 1;
+        let mut read_from = self.said_reader(from);
+        let mut read_under = self.said_reader(level - 1);
+        let mut said = Vec::with_capacity((across * (rows.1 - rows.0 + 1)) as usize);
+        for row in rows.0..=rows.1 {
+            for column in columns.0..=columns.1 {
+                let value = if T::SAMPLED {
+                    read_from(column << up, row << up)?
                 } else {
                     let under = [(0, 0), (1, 0), (0, 1), (1, 1)];
                     let mut four = [T::UNSAID; 4];
                     for (said, (dx, dy)) in four.iter_mut().zip(under) {
-                        *said = self.said_in_memory(level - 1, column * 2 + dx, row * 2 + dy)?;
+                        *said = read_under(column * 2 + dx, row * 2 + dy)?;
                     }
                     T::over(four)
                 };
-                (said != T::UNSAID).then_some((column, row, said))
-            })
-            .collect()
-    }
-
-    /// What `level` says at its `(column, row)` with the levels under it, read from memory alone:
-    /// unsaid where no file nor edit says anything there, and none where what says it isn't in
-    /// memory.
-    fn said_in_memory(&self, level: u8, column: u32, row: u32) -> Option<T> {
-        let (key, x, y) = self.locate(level, column, row);
-        if !self.over_said.contains(&key) {
-            if let Some(edit) = self.edits.get(&key) {
-                return Some(edit.at(x, y));
-            }
-            if !self.stored.contains_key(&key) {
-                return Some(T::UNSAID);
+                if value == T::UNSAID {
+                    return None;
+                }
+                said.push(value);
             }
         }
-        self.said.with(key, |tile| tile.at(x, y))
+        let (tiles_across, tiles_down) = self.size.tiles_at(level);
+        let mut by_tile = Vec::new();
+        for (tile_row, (top, bottom)) in tile_spans::<T>(rows, tiles_down) {
+            for (tile_column, (left, right)) in tile_spans::<T>(columns, tiles_across) {
+                let values = (top..=bottom)
+                    .flat_map(|row| (left..=right).map(move |column| (column, row)))
+                    .map(|(column, row)| {
+                        let at = ((row - rows.0) * across + column - columns.0) as usize;
+                        (
+                            column - (tile_column << TILE_SHIFT),
+                            row - (tile_row << TILE_SHIFT),
+                            said[at],
+                        )
+                    })
+                    .collect();
+                let key = TileKey {
+                    level,
+                    column: tile_column,
+                    row: tile_row,
+                };
+                by_tile.push((key, values));
+            }
+        }
+        Some(by_tile)
+    }
+
+    /// Reads what `level` says at a `(column, row)` with the levels under it, from memory alone:
+    /// unsaid where no file nor edit says anything there, and none where what says it isn't in
+    /// memory. It keeps hold of the tile it read last, for values that lie in a few tiles each,
+    /// read one after another.
+    fn said_reader(&self, level: u8) -> impl FnMut(u32, u32) -> Option<T> + '_ {
+        let mut last: Option<(TileKey, Option<SaidTile<T>>)> = None;
+        move |column, row| {
+            let (key, x, y) = self.locate(level, column, row);
+            if last.as_ref().is_none_or(|(at, _)| *at != key) {
+                last = Some((key, self.said_tile_in_memory(key)));
+            }
+            match last.as_ref().and_then(|(_, said)| said.as_ref())? {
+                SaidTile::Unsaid => Some(T::UNSAID),
+                SaidTile::Tile(tile) => Some(tile.at(x, y)),
+            }
+        }
+    }
+
+    /// What the tile at `key` says with the levels under it, held in memory: none where what says
+    /// it isn't.
+    fn said_tile_in_memory(&self, key: TileKey) -> Option<SaidTile<T>> {
+        if !self.over_said.contains(&key) {
+            if let Some(edit) = self.edits.get(&key) {
+                return Some(SaidTile::Tile(edit.clone()));
+            }
+            if !self.stored.contains_key(&key) {
+                return Some(SaidTile::Unsaid);
+            }
+        }
+        self.said.get(key).map(SaidTile::Tile)
     }
 
     /// Writes the values `value` gives of the tiles at `keys`, each from what it says now, within
@@ -2233,6 +2277,9 @@ fn decoded<T: Value>(part: &StoredPart) -> Result<Arc<Tile<T>>, ContentProblem> 
 }
 
 type DecodedKey = (TypeId, String, FileVersion);
+
+/// Values a tile comes to say, each at its `(column, row)` within the tile.
+type SaidInTile<T> = Vec<(u32, u32, T)>;
 
 /// The tiles decoded from files, by their type, file and its version, while any ground holds them.
 static DECODED: LazyLock<Mutex<HashMap<DecodedKey, Weak<dyn Any + Send + Sync>>>> =
@@ -2837,6 +2884,29 @@ fn resized<T: Value>(ground: &GroundGrid<T>, size: GroundSize) -> GroundGrid<T> 
     let top = resized.top();
     resized.over_said = Arc::new(over(resized.sources(), top));
     resized
+}
+
+/// What a tile says, as memory holds it.
+enum SaidTile<T: Value> {
+    /// Nothing says anything there.
+    Unsaid,
+    Tile(Arc<Tile<T>>),
+}
+
+/// The tiles of a level `count` tiles along that hold the values `from` to `to` along it, each
+/// with the first and the last of them it holds: a sampled tile holds the first sample of the
+/// tile after it too, where it closes its edge.
+fn tile_spans<T: Value>((from, to): (u32, u32), count: u32) -> Vec<(u32, (u32, u32))> {
+    let closes = T::SAMPLED as u32;
+    let first_tile = (from >> TILE_SHIFT).saturating_sub(closes);
+    let last_tile = (to >> TILE_SHIFT).min(count - 1);
+    (first_tile..=last_tile)
+        .filter_map(|tile| {
+            let first = (tile << TILE_SHIFT).max(from);
+            let last = ((tile << TILE_SHIFT) + TILE_PIXELS - 1 + closes).min(to);
+            (first <= last).then_some((tile, (first, last)))
+        })
+        .collect()
 }
 
 /// Every tile over the tiles at `keys`, up to the level `top`.

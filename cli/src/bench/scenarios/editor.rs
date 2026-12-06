@@ -341,8 +341,8 @@ fn strokes(driver: &mut EditorDriver, reach: f32) -> Result<(), Failure> {
 
 /// Ponds dug on dry land round the stage's middle, as many as [`FLOODS`]: each dug with strokes
 /// of the sculpt brush, Shift lowering it, and flooded with a click of the water tool, which fills
-/// the pit it is clicked in. A pond the game refuses, as where it would drown ground someone must
-/// stand on, is left dry, and the next is dug.
+/// the pit it is clicked in. A pond whose flood spills past its pit, or that the game refuses, as
+/// where it would drown ground someone must stand on, is left dry, and the next is dug.
 fn floods(driver: &mut EditorDriver, land: &DryLand) -> Result<(), Failure> {
     let stage = driver.stage_at_rest()?;
     let mut laid = 0;
@@ -366,7 +366,7 @@ fn floods(driver: &mut EditorDriver, land: &DryLand) -> Result<(), Failure> {
         hands::key(driver, WATER)?;
         let would = hands::wait_for(
             driver,
-            "the water tool to read the ground",
+            "the water tool to show the flood whole",
             BUDGET,
             |snapshot| {
                 let says = |starts: &str| {
@@ -377,7 +377,10 @@ fn floods(driver: &mut EditorDriver, land: &DryLand) -> Result<(), Failure> {
                             .is_some_and(|text| text.starts_with(starts))
                     })
                 };
-                (!says(FLOOD_READING)).then(|| says(FLOOD_WOULD))
+                if FLOOD_SPILLS.iter().any(|spills| says(spills)) {
+                    return Some(false);
+                }
+                (!says(FLOOD_READING) && !says(FLOOD_SPREADING)).then(|| says(FLOOD_WOULD))
             },
         )?;
         if !would {
@@ -870,12 +873,15 @@ const STROKE_ROWS: [f32; 3] = [-80.0, 0.0, 80.0];
 /// How many floods the water scenario lays, of how many spots it tries.
 const FLOODS: u32 = 3;
 const FLOOD_TRIES: u32 = 12;
-/// What the Water tool's inspector says while it reads the ground under the pointer, and once it
-/// shows the flood a click lays there.
+/// What the Water tool's inspector says while it reads the ground under the pointer, while the
+/// flood it shows spreads, and once it shows the flood a click lays there; and what it says of a
+/// flood that spills past the pit it is shown in, which is no pond.
 const FLOOD_READING: &str = "Point at the ground to see what a flood would fill";
+const FLOOD_SPREADING: &str = "Spreading";
 const FLOOD_WOULD: &str = "Would flood";
+const FLOOD_SPILLS: [&str; 2] = ["Runs off the area", "Stops at its reach"];
 /// Strokes of the sculpt brush that dig a pond, each `DIG_REACH` pixels either side of it.
-const DIG_STROKES: u32 = 8;
+const DIG_STROKES: u32 = 14;
 const DIG_REACH: f32 = 12.0;
 /// How far round what the camera looks at ponds are looked for, as a share of how far the camera
 /// stands off it, how many points over that ground are looked at, and how far inside the stage's

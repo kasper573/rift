@@ -37,7 +37,7 @@ pub mod water;
 
 pub use resize::ResizeDialog;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use rayon::prelude::*;
 use std::ops::Deref;
@@ -80,7 +80,7 @@ use strum::{AsRefStr, VariantArray};
 use ui::egui::{Color32, Pos2, Rect as ERect, Sense, Ui, Vec2};
 use ui::glyph::{self, Mark};
 
-use self::brush::{Brush, PaintMask, SculptMode, Stroke};
+use self::brush::{Brush, HeldStroke, PaintMask, SculptMode, Stroke};
 use self::camera::{AreaCanvas, OrbitCamera, StandingBox};
 use self::flags::{SceneFlags, SceneLevel};
 use self::hour::{DayPreview, ShownSky, SkyFollowing};
@@ -244,6 +244,9 @@ pub struct AreaViewState {
     /// Whether the picture leaves the water out, to show the bare bed.
     pub bare_bed: bool,
     pub stroke: Option<Stroke>,
+    /// The strokes the brush has begun that wait to be laid, in order: each on the bundle as it
+    /// stands once it is read again, after the stroke before it.
+    pub held_strokes: VecDeque<HeldStroke>,
     /// A stroke whose files are being written, shown until they are.
     pub committing: Option<Stroke>,
     pub water: water::WaterTool,
@@ -313,7 +316,10 @@ impl AreaViewState {
     /// Whether an edit made here is still on its way into the files: a stroke whose ground is
     /// still being read, or a flood still spreading.
     pub fn laying(&self) -> bool {
-        self.stroke.as_ref().is_some_and(Stroke::ended) || self.water.laying
+        self.stroke.as_ref().is_some_and(Stroke::ended)
+            || self.held_strokes.iter().any(HeldStroke::ended)
+            || self.water.laying
+            || self.water.asked.is_some()
     }
 
     fn new(bundle: &str) -> AreaViewState {
@@ -381,6 +387,7 @@ impl AreaViewState {
         self.drag.take().is_some()
             | self.placing.take().is_some()
             | self.stroke.take().is_some()
+            | !std::mem::take(&mut self.held_strokes).is_empty()
             | self.water.cancel()
     }
 

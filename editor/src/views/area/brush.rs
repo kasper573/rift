@@ -143,6 +143,54 @@ pub struct Stroke {
     ended: bool,
 }
 
+/// A stroke of the brush before it is laid on the ground: the way a sculpt stroke shapes it, as
+/// the keys held when it began turned the brush, its dabs, in the order the brush made them, and
+/// whether it has ended.
+pub struct HeldStroke {
+    pub sculpt: SculptMode,
+    dabs: VecDeque<Dab>,
+    ended: bool,
+}
+
+impl HeldStroke {
+    pub fn new(sculpt: SculptMode) -> HeldStroke {
+        HeldStroke {
+            sculpt,
+            dabs: VecDeque::new(),
+            ended: false,
+        }
+    }
+
+    /// Adds the brush at `at` for `seconds` of stroke.
+    pub fn dab(&mut self, brush: &Brush, at: Pos<Meters>, seconds: f32, level: Meters) {
+        self.dabs.push_back(Dab {
+            brush: *brush,
+            at,
+            seconds,
+            level,
+        });
+    }
+
+    /// Ends the stroke, so no dab comes after those it has.
+    pub fn end(&mut self) {
+        self.ended = true;
+    }
+
+    /// Whether the stroke has ended: no dab comes after those it has.
+    pub fn ended(&self) -> bool {
+        self.ended
+    }
+
+    /// The stroke laying `what` on `area`, its dabs waiting to be laid in order; none when the
+    /// area already names every terrain or water it can and `what` lays yet another.
+    pub fn begin(self, area: &AreaDef, what: StrokeKind) -> Option<Stroke> {
+        let mut stroke = Stroke::begin(area, what)?;
+        stroke.waiting = self.dabs;
+        stroke.ended = self.ended;
+        Some(stroke)
+    }
+}
+
 /// The brush as it stood at a moment of a stroke: where, for how long, and the level a level
 /// stroke pulls toward then.
 #[derive(Clone, Copy)]

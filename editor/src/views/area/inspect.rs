@@ -379,6 +379,12 @@ fn water_card(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super
             }
             (Some(flood), _) => {
                 ui.label(format!("Would flood {}.", flood_said(flood)));
+                if !flood.is_whole() {
+                    let (done, reached) = flood.tiles();
+                    ui.label(
+                        theme::muted(format!("Spreading… {done} of {reached} tiles")).size(12.5),
+                    );
+                }
                 if let Some((last, rest)) = flood.open.names().split_last() {
                     let sides = match rest {
                         [] => (*last).to_owned(),

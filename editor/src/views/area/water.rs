@@ -1,14 +1,17 @@
 //! Laying water over an area's ground. A flood fills the basin under the pointer up to a level,
-//! stopping at its rim the way poured water would, a tile of ground at a time so a wide basin
-//! floods over the frames it takes, and no farther than its reach, so a flood on ground of any
-//! size costs at most the ground within it; the other modes are strokes of the brush over water
-//! that already lies.
+//! stopping at its rim the way poured water would, a tile of ground at a time on the view's task
+//! threads so a wide basin floods over the frames it takes without costing them, and no farther
+//! than its reach, so a flood on ground of any size costs at most the ground within it; the other
+//! modes are strokes of the brush over water that already lies.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+use bevy::tasks::futures::check_ready;
+use bevy::tasks::{AsyncComputeTaskPool, Task};
 use engine::core::ground::{
-    GroundHeight, Heightfield, SAMPLES_PER_METER, TILE_PIXELS, TileAt, WaterSurface,
+    GroundHeight, Heightfield, SAMPLES_PER_METER, TILE_PIXELS, TileAt, WaterMap, WaterSurface,
 };
 use engine::core::math::Pos;
 use engine::core::units::Meters;
@@ -25,8 +28,6 @@ pub const OVER_THE_GROUND: Meters = Meters(1.0);
 pub const FLOOD_REACH_TILES: u32 = 8;
 /// How many samples a flood comes to between asking whether to go on.
 const SAMPLES_BETWEEN_ASKS: u32 = 4096;
-/// How many of the tiles a flood waits to spread to are read ahead of it, off the frame.
-const READ_AHEAD: usize = 8;
 
 /// What the Water tool does where it is used.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, VariantArray, AsRefStr)]
@@ -77,14 +78,21 @@ pub struct WaterTool {
     pub refused: Option<FloodRefused>,
     /// Whether the flood shown is being laid: it lands in the area's files once it stands whole.
     pub laying: bool,
+    /// Where a click asked for a flood to be laid that isn't shown yet: it is laid once it is.
+    pub asked: Option<Pos<Meters>>,
+    /// The revision of the files the flood shown was begun on: one begun on an earlier one is
+    /// begun again, on the ground as it stands now.
+    pub flood_on: Option<u64>,
 }
 
 impl WaterTool {
     /// Lets go of the flood and of a level being picked: whether there was either.
     pub fn cancel(&mut self) -> bool {
         self.refused = None;
+        self.flood_on = None;
         self.flood.take().is_some()
             | std::mem::take(&mut self.laying)
+            | self.asked.take().is_some()
             | std::mem::take(&mut self.picking_level)
     }
 }
@@ -126,7 +134,8 @@ impl OpenSides {
 }
 
 /// A flood spreading from where it began: the ground as it has flooded it so far, what is left
-/// to flood, and how much water it has laid.
+/// to flood, and how much water it has laid. It spreads off the frame on the view's task threads
+/// a run at a time, and shows the ground as the last run left it until the next is done.
 pub struct Flood {
     pub stroke: Stroke,
     pub water: WaterId,
@@ -135,24 +144,22 @@ pub struct Flood {
     pub level: Meters,
     /// The level as the area's files hold it: within its relief, to the millimetre.
     held: Meters,
+    /// The sample it begins on.
+    start: (u32, u32),
+    /// The water as the area held it before the flood.
+    before: Arc<WaterSurface>,
     /// The samples of ground flooded so far.
     flooded: u64,
     pub deepest: Meters,
     pub open: OpenSides,
     /// The sides its reach ends on where its basin has no rim yet.
     pub past_reach: OpenSides,
-    /// The tile it starts on.
-    start: TileAt,
-    /// The water as the area held it before the flood: what the flood writes reaches the samples
-    /// around it through the levels above, which must not read as water already standing.
-    before: Arc<WaterSurface>,
-    index: u8,
-    /// The samples it has come to, a bit each, by the tile of ground whose turn floods them.
-    seen: HashMap<TileAt, Vec<u64>>,
-    seeds: HashMap<TileAt, Vec<(u32, u32)>>,
-    waiting: VecDeque<TileAt>,
-    reached: HashSet<TileAt>,
-    reads: GroundReads,
+    /// The tiles of ground it is done with, of those it has reached.
+    tiles: (usize, usize),
+    whole: bool,
+    /// Where it goes on spreading from, while no run has it.
+    front: Option<Box<Front>>,
+    running: Option<Task<Box<Front>>>,
 }
 
 impl Flood {
@@ -172,7 +179,8 @@ impl Flood {
         let mut stroke = Stroke::begin(area, what).ok_or(FloodRefused::NoRoomForAWater)?;
         let index = water_index(&mut stroke.waters, water).ok_or(FloodRefused::NoRoomForAWater)?;
         let from = stroke.heights.sample_near(at);
-        let start = tile_holding(stroke.heights.size().tiles(), from);
+        let tiles = stroke.heights.size().tiles();
+        let start = tile_holding(tiles, from);
         let before = stroke.water.clone();
         load(&stroke.heights, &before, start);
         let ground = stroke.heights.sample(from.0, from.1);
@@ -185,27 +193,42 @@ impl Flood {
         if surface >= held {
             return Err(FloodRefused::AlreadyUnder { surface });
         }
-        let mut flood = Flood {
+        let mut front = Front {
+            heights: stroke.heights.clone(),
+            water: stroke.water.clone(),
+            water_map: stroke.water_map.clone(),
+            before: before.clone(),
+            held,
+            index,
+            start,
+            tiles,
+            flooded: 0,
+            deepest: Meters(0.0),
+            open: OpenSides::default(),
+            past_reach: OpenSides::default(),
+            seen: HashMap::new(),
+            seeds: HashMap::new(),
+            waiting: VecDeque::new(),
+            reached: HashSet::new(),
+        };
+        front.seed(from);
+        Ok(Flood {
             stroke,
             water,
             from: at,
             level,
             held,
+            start: from,
+            before,
             flooded: 0,
             deepest: Meters(0.0),
             open: OpenSides::default(),
             past_reach: OpenSides::default(),
-            start,
-            before,
-            index,
-            seen: HashMap::new(),
-            seeds: HashMap::new(),
-            waiting: VecDeque::new(),
-            reached: HashSet::new(),
-            reads: GroundReads::default(),
-        };
-        flood.seed(from);
-        Ok(flood)
+            tiles: front.tiles(),
+            whole: false,
+            front: Some(Box::new(front)),
+            running: None,
+        })
     }
 
     /// The ground flooded so far, in square metres.
@@ -213,54 +236,114 @@ impl Flood {
         self.flooded as f64 / f64::from(SAMPLES_PER_METER * SAMPLES_PER_METER)
     }
 
-    /// Whether the flood stands whole, with nothing left to spread to.
+    /// Whether the flood stands whole, with nothing left to flood.
     pub fn is_whole(&self) -> bool {
-        self.waiting.is_empty()
+        self.whole
     }
 
-    /// Whether the flood has laid its water over the ground at `at`: everywhere it came to
-    /// where both the ground and the water that stood before lie under its level.
+    /// Whether the flood has laid its water over the ground at `at`, as far as it has spread: where
+    /// both the ground and the water that stood before lie under its level, and it began there or
+    /// has laid its level over it.
     pub fn floods(&self, at: Pos<Meters>) -> bool {
         let sample = self.stroke.heights.sample_near(at);
-        self.saw(sample)
-            && self.stroke.heights.sample(sample.0, sample.1) < self.held
-            && self.before.sample(sample.0, sample.1) < self.held
+        let (column, row) = sample;
+        self.stroke.heights.sample(column, row) < self.held
+            && self.before.sample(column, row) < self.held
+            && (sample == self.start || self.stroke.water.sample(column, row) == self.held)
     }
 
     /// The tiles of ground the flood is done with, of those it has reached.
     pub fn tiles(&self) -> (usize, usize) {
-        let waiting: HashSet<&TileAt> = self.waiting.iter().collect();
-        (self.reached.len() - waiting.len(), self.reached.len())
+        self.tiles
     }
 
-    /// Spreads on, a tile of ground at a time, for as long as `go_on` says, asked as it goes, and
-    /// as far as the ground it comes to is read, setting what it comes to next reading off the
-    /// frame: whether the flood stands whole, with nothing left to flood.
-    pub fn spread(&mut self, mut go_on: impl FnMut() -> bool) -> bool {
+    /// Spreads on, a run at a time off the frame, taking in each run once it is done: whether the
+    /// flood stands whole, with nothing left to flood.
+    pub fn spread(&mut self) -> bool {
+        if let Some(running) = &mut self.running {
+            let Some(front) = check_ready(running) else {
+                return false;
+            };
+            self.running = None;
+            self.take_in(front);
+        }
+        if self.whole {
+            return true;
+        }
+        let Some(mut front) = self.front.take() else {
+            return false;
+        };
+        self.running = Some(AsyncComputeTaskPool::get().spawn(async move {
+            let until = Instant::now() + A_RUN;
+            front.spread(|| Instant::now() < until);
+            front
+        }));
+        false
+    }
+
+    fn take_in(&mut self, front: Box<Front>) {
+        self.stroke.water = front.water.clone();
+        self.stroke.water_map = front.water_map.clone();
+        self.stroke.revision = next_revision();
+        self.flooded = front.flooded;
+        self.deepest = front.deepest;
+        self.open = front.open;
+        self.past_reach = front.past_reach;
+        self.tiles = front.tiles();
+        self.whole = front.waiting.is_empty();
+        self.front = Some(front);
+    }
+}
+
+/// How long a run of a flood's spreading works before the view shows what it laid.
+const A_RUN: Duration = Duration::from_millis(16);
+
+/// Where a flood goes on spreading from: the ground as it has flooded it so far, the samples it
+/// has come to, a bit each, by the tile of ground whose turn floods them, and the tiles it has
+/// yet to flood.
+struct Front {
+    heights: Arc<Heightfield>,
+    water: Arc<WaterSurface>,
+    water_map: Arc<WaterMap>,
+    /// The water as the area held it before the flood: what the flood writes reaches the samples
+    /// around it through the levels above, which must not read as water already standing.
+    before: Arc<WaterSurface>,
+    held: Meters,
+    index: u8,
+    /// The tile it starts on.
+    start: TileAt,
+    /// How many tiles of ground across and down.
+    tiles: (u32, u32),
+    flooded: u64,
+    deepest: Meters,
+    open: OpenSides,
+    past_reach: OpenSides,
+    seen: HashMap<TileAt, Vec<u64>>,
+    seeds: HashMap<TileAt, Vec<(u32, u32)>>,
+    waiting: VecDeque<TileAt>,
+    reached: HashSet<TileAt>,
+}
+
+impl Front {
+    /// Spreads on, a tile of ground at a time, for as long as `go_on` says, asked as it goes,
+    /// reading each tile of ground as it comes to it.
+    fn spread(&mut self, mut go_on: impl FnMut() -> bool) {
         while let Some(&tile) = self.waiting.front() {
-            let ahead: Vec<TileAt> = self.waiting.iter().take(READ_AHEAD).copied().collect();
-            let mut read = true;
-            for (index, next) in ahead.into_iter().enumerate() {
-                let ready = self.read(next);
-                if index == 0 {
-                    read = ready;
-                }
-            }
-            if !read {
-                break;
-            }
-            let done = self.flood_tile(tile, &mut go_on);
-            self.stroke.revision = next_revision();
-            if done {
+            load(&self.heights, &self.before, tile);
+            if self.flood_tile(tile, &mut go_on) {
                 self.waiting.pop_front();
             }
             if !go_on() {
                 break;
             }
         }
-        self.is_whole()
     }
 
+    /// The tiles of ground the flood is done with, of those it has reached.
+    fn tiles(&self) -> (usize, usize) {
+        let waiting: HashSet<&TileAt> = self.waiting.iter().collect();
+        (self.reached.len() - waiting.len(), self.reached.len())
+    }
     /// Floods what of `tile` the flood has come to, for as long as `go_on` says, and leaves what
     /// it comes to beyond the tile for that ground's turn: what it lays is written to the ground
     /// as it stops. Whether it came to the end of the tile.
@@ -268,15 +351,15 @@ impl Flood {
         let Some(mut reach) = self.seeds.remove(&tile) else {
             return true;
         };
-        let (columns, rows) = self.stroke.heights.samples();
-        let (pixels_across, pixels_down) = self.stroke.water_map.pixels();
-        let tiles = self.stroke.heights.size().tiles();
+        let (columns, rows) = self.heights.samples();
+        let (pixels_across, pixels_down) = self.water_map.pixels();
+        let tiles = self.tiles;
         let level = self.held;
         let first = (tile.column * TILE_PIXELS, tile.row * TILE_PIXELS);
         let pixels_first = (first.0.saturating_sub(1), first.1.saturating_sub(1));
         let mut laid = Block::new(first, TILE_PIXELS);
         let mut named = Block::new(pixels_first, TILE_PIXELS + 1);
-        let heights = self.stroke.heights.clone();
+        let heights = self.heights.clone();
         let mut ground = heights.reader();
         let mut standing = self.before.reader();
         let seen = self.seen.entry(tile).or_insert_with(|| vec![0; SEEN_WORDS]);
@@ -351,50 +434,24 @@ impl Flood {
             self.seeds.insert(tile, reach);
         }
         if let Some((first, columns, rows)) = laid.span() {
-            Arc::make_mut(&mut self.stroke.water).set_samples(
-                first,
-                columns,
-                rows,
-                |column, row| laid.marked(column, row).then_some(level),
-            );
+            Arc::make_mut(&mut self.water).set_samples(first, columns, rows, |column, row| {
+                laid.marked(column, row).then_some(level)
+            });
         }
         if let Some((first, columns, rows)) = named.span() {
             let index = self.index;
-            Arc::make_mut(&mut self.stroke.water_map).put_block(
-                0,
-                first,
-                columns,
-                rows,
-                |column, row| named.marked(column, row).then_some(index),
-            );
+            Arc::make_mut(&mut self.water_map).put_block(0, first, columns, rows, |column, row| {
+                named.marked(column, row).then_some(index)
+            });
         }
         done
     }
 
     fn seed(&mut self, from: (u32, u32)) {
-        let tile = self.tile_of(from);
+        let tile = tile_holding(self.tiles, from);
         self.seeds.entry(tile).or_default().push(from);
         self.waiting.push_back(tile);
         self.reached.insert(tile);
-    }
-
-    fn saw(&self, sample: (u32, u32)) -> bool {
-        let tile = self.tile_of(sample);
-        let bit = seen_bit(tile, sample);
-        self.seen
-            .get(&tile)
-            .is_some_and(|seen| seen[bit / 64] & (1 << (bit % 64)) != 0)
-    }
-
-    fn tile_of(&self, sample: (u32, u32)) -> TileAt {
-        tile_holding(self.stroke.heights.size().tiles(), sample)
-    }
-
-    /// Whether the ground of `tile` and the water standing on it before the flood are read from
-    /// their files, setting them reading off the frame where they aren't: a flood told of ground
-    /// by the levels above would stop at rims that aren't there.
-    fn read(&mut self, tile: TileAt) -> bool {
-        read(&mut self.reads, &self.stroke.heights, &self.before, tile)
     }
 }
 
