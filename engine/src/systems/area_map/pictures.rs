@@ -498,10 +498,10 @@ const FADE_SECS: f64 = 0.25;
 /// survey is made. What a map waits for is the view's own work, drawn on its threads, on no more
 /// than half of them at a time so the ground and the props coming into view never queue after
 /// the maps; a square asked for ahead of its showing is drawn behind the view, as many at a time
-/// as there are threads there, and again among the view's work once a map comes to wait for it.
+/// as work there, and again among the view's work once a map comes to wait for it.
 fn start_reading(world: &mut World, order: &[(Place, Wanted)]) {
     let view = AsyncComputeTaskPool::get();
-    let room = [jobs::behind_threads(), (view.thread_num() / 2).max(1)];
+    let room = [jobs::THREADS_BEHIND, (view.thread_num() / 2).max(1)];
     let mut map = world.resource_mut::<MapPictures>();
     let mut busy = [false, true].map(|awaited| {
         (map.reading.values())

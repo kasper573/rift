@@ -4,7 +4,7 @@
 //!
 //! What the view waits on (the ground it draws, the props coming into it, the square a map on
 //! screen shows) goes to bevy's own threads for such work. What it can do without for now (a
-//! square a map may come to show, a picture drawn to be kept) goes [`behind`] it, to threads of
+//! square a map may come to show, a picture drawn to be kept) goes [`behind`] it, to a thread of
 //! its own, so however long a piece of that takes and however much of it there is, nothing the
 //! view waits on queues after it.
 
@@ -44,13 +44,12 @@ pub fn view_threads(frame_workers: usize) -> TaskPoolOptions {
     }
 }
 
-/// Hands `work` to the threads behind the view: as many as [`behind_threads`], at the lowest
-/// priority, so they take only what the frames and the view's own work leave idle.
+/// Hands `work` to the thread behind the view, which runs at the lowest priority.
 pub fn behind<T: Send + 'static>(work: impl Future<Output = T> + Send + 'static) -> Task<T> {
     BEHIND
         .get_or_init(|| {
             TaskPoolBuilder::new()
-                .num_threads(behind_threads())
+                .num_threads(THREADS_BEHIND)
                 .thread_name("Behind the view".to_owned())
                 .on_thread_spawn(|| {
                     // A thread left at the priority it had still works, only beside the frames.
@@ -61,15 +60,11 @@ pub fn behind<T: Send + 'static>(work: impl Future<Output = T> + Send + 'static)
         .spawn(work)
 }
 
-/// How many threads work behind the view: one for every [`THREADS_A_THREAD_BEHIND`] the machine
-/// has, one at the least and [`MOST_THREADS_BEHIND`] at the most.
-pub fn behind_threads() -> usize {
-    let threads = std::thread::available_parallelism().map_or(1, |threads| threads.get());
-    (threads / THREADS_A_THREAD_BEHIND).clamp(1, MOST_THREADS_BEHIND)
-}
-
-const THREADS_A_THREAD_BEHIND: usize = 8;
-const MOST_THREADS_BEHIND: usize = 4;
+/// How many threads work behind the view. The frames pay for work nobody waits for whatever its
+/// priority: a core kept busy slows the others, and what it allocates and frees stalls them.
+/// Four such threads took a twelfth of a still view's frame rate and made a seventh of its
+/// frames late, where one takes next to nothing.
+pub const THREADS_BEHIND: usize = 1;
 
 static BEHIND: OnceLock<TaskPool> = OnceLock::new();
 

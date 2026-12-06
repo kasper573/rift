@@ -97,7 +97,9 @@ openidconnect = "4"
 
 # Built for iterating: the workspace's own crates at the least optimization that keeps the game
 # within its bench floors, and line tables alone, so a panic still names its line; the
-# dependencies, built once, optimized and with no debug info, which is most of what a link reads.
+# dependencies, built once, optimized and with no debug info, which is most of what a link reads,
+# and without the assertions and overflow checks of their own code, which took a tenth of every
+# frame of the game client.
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"
@@ -111,3 +113,5 @@ codegen-units = 4096
 [profile.dev.package."*"]
 opt-level = 3
 debug = false
+debug-assertions = false
+overflow-checks = false
