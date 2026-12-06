@@ -6,7 +6,7 @@
 //! shape is traced from the ground's grids and drawn with antialiasing at the picture's own scale,
 //! so the pictures of every level are as sharp as their pixels allow.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use bevy::color::{ColorToPacked, LinearRgba, Oklcha, Srgba};
@@ -73,11 +73,20 @@ pub struct Survey {
     prop_reaches: Vec<f32>,
     /// The hash of each file the ground's tiles are read from, by its path.
     ground_files: HashMap<String, blake3::Hash>,
+    /// Whether some kind's plan was still coming, and is drawn by its footprint.
+    provisional: bool,
 }
 
 impl Survey {
-    /// The survey of `area` of `content`, its maps drawn at `detail`, its props from `plans`.
-    pub fn new(content: &Content, area: &Area, detail: MapDetail, plans: &PropPlans) -> Survey {
+    /// The survey of `area` of `content`, its maps drawn at `detail`, its props from `plans`, and
+    /// the kinds whose plans are still `coming` by their footprints.
+    pub fn new(
+        content: &Content,
+        area: &Area,
+        detail: MapDetail,
+        plans: &PropPlans,
+        coming: &HashSet<PropId>,
+    ) -> Survey {
         let placements: Vec<_> = area
             .placed_props()
             .chain(&area.stood)
@@ -114,8 +123,12 @@ impl Survey {
         let mut shapes: Vec<Option<PropShape>> = props
             .iter()
             .map(|prop| {
-                let plan = plans.get(prop)?;
-                PropShape::of(plan, &prop.get(content).footprint)
+                let footprint = &prop.get(content).footprint;
+                match plans.get(prop) {
+                    Some(plan) => PropShape::of(plan, footprint),
+                    None if coming.contains(prop) => PropShape::of_footprint(footprint),
+                    None => None,
+                }
             })
             .collect();
         let group_fills = group(&mut shapes);
@@ -254,7 +267,14 @@ impl Survey {
             index,
             prop_reaches: reaches_of,
             ground_files,
+            provisional: props.iter().any(|prop| coming.contains(prop)),
         }
+    }
+
+    /// Whether some kind it draws is drawn by its footprint while its plan comes: its pictures
+    /// stand in until the whole survey is made, and the derived store keeps none of them.
+    pub fn provisional(&self) -> bool {
+        self.provisional
     }
 
     /// The detail the area's maps are drawn in.
@@ -704,6 +724,57 @@ impl PropShape {
         } else {
             OUTLINE_PIXELS
         }
+    }
+
+    /// The shape of a kind whose plan from above hasn't come: the ground it keeps anyone off.
+    fn of_footprint(footprint: &Footprint) -> Option<PropShape> {
+        let polygons: Vec<Polygon<f64>> = footprint
+            .outlines(Pos::origin(), Default::default(), 1.0)
+            .into_iter()
+            .map(|corners| {
+                Polygon::new(
+                    corners
+                        .iter()
+                        .map(|corner| Coord {
+                            x: corner.x,
+                            y: corner.y,
+                        })
+                        .collect(),
+                    Vec::new(),
+                )
+            })
+            .collect();
+        let area = polygons.iter().map(geo::Area::unsigned_area).sum::<f64>() as f32;
+        if area <= 0.0 {
+            return None;
+        }
+        let mut path = PathBuilder::new();
+        for polygon in &polygons {
+            let mut corners = polygon
+                .exterior()
+                .0
+                .iter()
+                .map(|at| (at.x as f32, at.y as f32));
+            let Some((x, y)) = corners.next() else {
+                continue;
+            };
+            path.move_to(x, y);
+            for (x, y) in corners {
+                path.line_to(x, y);
+            }
+            path.close();
+        }
+        let path = path.finish()?;
+        let middle = MultiPolygon(polygons).centroid()?;
+        Some(PropShape {
+            path,
+            middle: Vec2::new(middle.x() as f32, middle.y() as f32),
+            fill: FOOTPRINT_FILL,
+            area,
+            diameter: 2.0 * (area / std::f32::consts::PI).sqrt(),
+            kept: 1.0,
+            group: 0,
+        })
     }
 
     fn of(plan: &PlanFromAbove, footprint: &Footprint) -> Option<PropShape> {
@@ -1586,6 +1657,9 @@ const PROP_CELL: Meters = Meters(32.0);
 const PAPER: [u8; 3] = [246, 242, 228];
 /// The colour outlines are drawn in.
 const INK: [u8; 3] = [40, 35, 30];
+/// The fill of a kind drawn by its footprint while its plan from above comes: halfway from the
+/// paper to the ink, telling nothing of its colour.
+const FOOTPRINT_FILL: [u8; 3] = [143, 138, 129];
 /// How much of the way toward the paper a terrain's fill is lightened.
 const TERRAIN_PAPER: f32 = 0.3;
 /// How widely a terrain's shape is smoothed, in pixels.

@@ -98,7 +98,9 @@ struct Held {
 /// What a held view waits on before it is uncovered: the cover drawn over it, the area shown,
 /// each part of its scenery standing and drawn (of the far field what the view shows: the rest
 /// of it stands up behind the view), each thing the world draws with made, and the area's map.
-const WAITS: [&str; 17] = [
+/// A kind of prop whose impostor is still baking draws as its model meanwhile, so the bake is
+/// not waited on.
+const WAITS: [&str; 16] = [
     "the cover",
     "the area shown",
     "ground",
@@ -112,7 +114,6 @@ const WAITS: [&str; 17] = [
     "skins",
     "pipelines",
     "a draw left out",
-    "impostors",
     "models",
     "textures",
     "the map",
@@ -272,14 +273,13 @@ fn waits(world: &mut World, area: AreaId) -> [bool; WAITS.len()] {
         short.props.any(),
         short.copies.any(),
         short.far.seen(),
-        short.canopy.any(),
+        short.canopy.seen(),
         short.grass.any(),
         scenery::view_standing(world),
         coming.pictures > 0,
         coming.skins > 0,
         coming.compiling > 0,
         coming.left_out,
-        coming.baking > 0,
         coming.models > 0,
         coming.textures > 0,
         !area_map::ready_for(world, area),

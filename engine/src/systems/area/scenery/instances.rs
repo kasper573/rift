@@ -487,11 +487,12 @@ type CanopyWorked = (Arc<Canopy>, Option<Vec<Rect<Meters>>>);
 
 /// The canopy over the area's ground, as far as it has come: the canopy being worked out for a
 /// revision of the prop sources, with where it differs from the one laid before, and the one
-/// laid last, for the revision it was worked out for.
+/// laid last, for the revision it was worked out for; each with whether every kind's look was
+/// known to it, or it leaves out those still on their way.
 #[derive(Default)]
 struct CanopyLaying {
-    making: Option<(u64, Task<CanopyWorked>)>,
-    laid: Option<(u64, Arc<Canopy>)>,
+    making: Option<(CanopyFor, Task<CanopyWorked>)>,
+    laid: Option<(CanopyFor, Arc<Canopy>)>,
     /// Counts each time the area's prop sources change.
     sources_revision: u64,
 }
@@ -1181,27 +1182,39 @@ pub(super) fn lay_canopy(world: &mut World, streaming: &mut Streaming) -> Shortf
     }
     let known = take_looks(world, streaming);
     let instances = &mut streaming.instances;
-    let wanted = instances.canopy.sources_revision;
+    let wanted = CanopyFor {
+        revision: instances.canopy.sources_revision,
+        whole: known,
+    };
     let finished = match &mut instances.canopy.making {
-        Some((made_for, _)) if *made_for != wanted => Some(None),
-        Some((_, task)) => check_ready(task).map(Some),
+        Some((made_for, _)) if made_for.revision != wanted.revision => Some(None),
+        Some((made_for, task)) => {
+            let made_for = *made_for;
+            check_ready(task).map(|made| Some((made_for, made)))
+        }
         None => None,
     };
     if let Some(made) = finished {
         instances.canopy.making = None;
-        if let Some((canopy, changed)) = made {
+        if let Some((made_for, (canopy, changed))) = made {
             if let Some(mut clipmap) = world.get_mut::<GroundClipmap>(streaming.terrain) {
                 clipmap.cover(canopy.clone(), changed);
             }
-            instances.canopy.laid = Some((wanted, canopy));
+            instances.canopy.laid = Some((made_for, canopy));
         }
     }
     let laid_for = instances
         .canopy
         .laid
         .as_ref()
-        .map(|(revision, _)| *revision);
-    if laid_for != Some(wanted) && instances.canopy.making.is_none() && known {
+        .map(|(laid_for, _)| *laid_for);
+    // A canopy laid while some kind's look comes leaves that kind out, and is laid again once
+    // every look has come.
+    let lays = match laid_for {
+        Some(laid_for) => laid_for != wanted && (known || laid_for.revision != wanted.revision),
+        None => true,
+    };
+    if lays && instances.canopy.making.is_none() {
         let area = streaming.area.clone();
         let sizes = instances.sizes.clone();
         let looks = instances.looks.clone();
@@ -1219,9 +1232,17 @@ pub(super) fn lay_canopy(world: &mut World, streaming: &mut Streaming) -> Shortf
     // What a canopy laid has yet to reach of the ground's levels is the ground's to tell.
     Shortfall {
         missing: u32::from(laid_for.is_none()),
-        stale: u32::from(laid_for.is_some_and(|laid| laid != wanted)),
-        ahead: 0,
+        stale: u32::from(laid_for.is_some_and(|laid| laid.revision != wanted.revision)),
+        ahead: u32::from(laid_for.is_some_and(|laid| !laid.whole)),
     }
+}
+
+/// What a canopy was worked out for: a revision of the prop sources, and whether every kind's
+/// look was known to it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CanopyFor {
+    revision: u64,
+    whole: bool,
 }
 
 /// What the props of `area` look like from above: the ground a placed prop hides is its look's

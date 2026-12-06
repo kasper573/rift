@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use bevy::color::LinearRgba;
@@ -52,6 +53,34 @@ fn a_map_draws_each_terrain_the_water_and_every_prop_from_its_plan_where_they_li
     assert!(
         beside[0] < beside[1] + 30,
         "the rock beside the hut {beside:?} shows no hut"
+    );
+    assert!(!survey.provisional());
+
+    let hut_kind = content.declared::<PropDef>("hut").expect("the hut");
+    let coming = Survey::new(
+        &content,
+        loaded(&content),
+        DETAIL,
+        &PropPlans::new(),
+        &HashSet::from([hut_kind]),
+    );
+    assert!(
+        coming.provisional(),
+        "a survey drawn while a plan comes stands in for the whole one"
+    );
+    let east = coming
+        .draw(MapTile {
+            level: 0,
+            column: 2,
+            row: 0,
+        })
+        .expect("the field's ground reads");
+    let standing_in = pixel(&east, 2, 160.0, 32.0);
+    let beside = pixel(&east, 2, 160.0, 54.0);
+    assert!(
+        standing_in != beside && standing_in[0].abs_diff(standing_in[2]) < 30,
+        "the hut whose plan comes draws by its footprint {standing_in:?}, in no colour of its \
+         own, over the rock {beside:?}"
     );
 }
 
@@ -150,7 +179,7 @@ fn hut_plans(content: &Content) -> PropPlans {
 }
 
 fn survey_of(content: &Content, plans: &PropPlans) -> Survey {
-    Survey::new(content, loaded(content), DETAIL, plans)
+    Survey::new(content, loaded(content), DETAIL, plans, &HashSet::new())
 }
 
 fn loaded(content: &Content) -> &area::Area {

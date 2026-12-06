@@ -872,7 +872,8 @@ pub struct Shortfall {
     pub stale: u32,
     /// Not standing yet, or coarser or older than wanted, beyond what the sights take in: the
     /// plan stands past their edges so that what they move onto stands before they reach it,
-    /// and the far field stands all round a sight for whichever way its view turns.
+    /// and the far field stands all round a sight for whichever way its view turns. Of the
+    /// canopy, the kinds whose looks are on their way, left out of it meanwhile.
     pub ahead: u32,
 }
 

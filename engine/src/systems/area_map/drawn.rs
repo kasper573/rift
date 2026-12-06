@@ -3,7 +3,7 @@
 //! only once what it shows changed. Drawing a square needs the plan from above of every prop it
 //! shows, which the kinds of prop are known by ([`PropKinds`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -52,9 +52,9 @@ impl Planning {
         }
     }
 
-    /// Every prop's plan once each has come or is known never to come; until then each is asked
-    /// about again.
-    pub fn advance(&mut self, world: &mut World, content: &Content) -> Option<PropPlans> {
+    /// Asks again about every plan still coming; whether every one has come or is known never
+    /// to come.
+    pub fn advance(&mut self, world: &mut World, content: &Content) -> bool {
         let mut kinds = world.resource_mut::<PropKinds>();
         for (prop, plan) in self.wanted.iter_mut() {
             if let Plan::Asked(key) = plan {
@@ -68,21 +68,32 @@ impl Planning {
         self.wanted
             .values()
             .all(|plan| matches!(plan, Plan::Come(_) | Plan::Missing))
-            .then(|| {
-                self.wanted
-                    .iter()
-                    .filter_map(|(prop, plan)| match plan {
-                        Plan::Come(plan) => Some((*prop, plan.clone())),
-                        _ => None,
-                    })
-                    .collect()
+    }
+
+    /// The plans come so far, and the props whose plans are still coming.
+    pub fn so_far(&self) -> (PropPlans, HashSet<PropId>) {
+        let plans = self
+            .wanted
+            .iter()
+            .filter_map(|(prop, plan)| match plan {
+                Plan::Come(plan) => Some((*prop, plan.clone())),
+                _ => None,
             })
+            .collect();
+        let coming = self
+            .wanted
+            .iter()
+            .filter(|(_, plan)| matches!(plan, Plan::Asked(_)))
+            .map(|(prop, _)| *prop)
+            .collect();
+        (plans, coming)
     }
 }
 
 /// The picture of `tile` as `survey` draws it: as the derived store keeps it under the square's
-/// key, or drawn and kept there. None where its ground doesn't read.
-pub(super) fn picture(survey: &Survey, tile: super::pictures::MapTile) -> Option<Pixels> {
+/// key, or drawn and kept there unless the survey is provisional; and whether it is the picture
+/// the whole survey draws. None where its ground doesn't read.
+pub(super) fn picture(survey: &Survey, tile: super::pictures::MapTile) -> Option<(Pixels, bool)> {
     let key = survey.key(tile);
     let kept = DerivedKey::of(KIND, [key.0.as_bytes()]);
     let store = derived::store();
@@ -90,16 +101,17 @@ pub(super) fn picture(survey: &Survey, tile: super::pictures::MapTile) -> Option
         .and_then(|store| store.read(&kept))
         .and_then(|bytes| decode(&bytes))
     {
-        return Some(pixels);
+        return Some((pixels, true));
     }
     let pixels = survey
         .draw(tile)
         .inspect_err(|problem| warn!("Couldn't draw the map's square {tile:?}: {problem}"))
         .ok()?;
-    if let Some(store) = store {
+    let whole = !survey.provisional();
+    if whole && let Some(store) = store {
         store.write(&kept, &encode(&pixels));
     }
-    Some(pixels)
+    Some((pixels, whole))
 }
 
 /// Sees that the derived store keeps the picture of `tile` as `survey` draws it, drawing it where

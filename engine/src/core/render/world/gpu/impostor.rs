@@ -589,7 +589,9 @@ fn prepare_impostors(
         );
     }
     orders.crowded = !crowded_out.is_empty() && !grown;
-    if !later.is_empty() || !orders.bakes.is_empty() || grown {
+    // A kind waiting for its bake draws as its model meanwhile, so only an atlas laid out anew
+    // leaves a draw out.
+    if grown {
         progress.left_out();
     }
     later.append(&mut crowded_out);

@@ -184,6 +184,8 @@ pub(super) struct MapPicture {
     pub rect: Rect<Meters>,
     came: f64,
     image: Handle<Image>,
+    /// Whether the whole survey drew it, rather than one standing in while plans come.
+    whole: bool,
 }
 
 impl MapPicture {
@@ -389,12 +391,13 @@ pub(super) fn keep(world: &mut World) {
     finish_reading(world, now);
 }
 
-/// Where what draws an area's squares is: the plans of the props it shows on their way, it being
-/// made of them, or made.
-enum AreaSurvey {
-    Planning(Planning),
-    Making(Task<Survey>),
-    Made(Arc<Survey>),
+/// What draws an area's squares: the plans of the props it shows while they are on their way,
+/// a survey being made, and the survey last made. Until every plan has come, a provisional
+/// survey stands in, drawing the kinds still coming by their footprints.
+struct AreaSurvey {
+    planning: Option<Planning>,
+    making: Option<Task<Survey>>,
+    made: Option<Arc<Survey>>,
 }
 
 /// Moves on the surveys of the areas `order` asks squares of. Each survey is kept until the content
@@ -404,30 +407,42 @@ fn survey(world: &mut World, content: &Content, order: &[(Place, Wanted)]) {
     let areas: HashSet<AreaId> = order.iter().map(|((area, _), _)| *area).collect();
     let mut surveys = std::mem::take(&mut world.resource_mut::<MapPictures>().surveys);
     for area in areas {
-        let survey = surveys
-            .entry(area)
-            .or_insert_with(|| AreaSurvey::Planning(Planning::begin(content, area)));
-        match survey {
-            AreaSurvey::Planning(planning) => {
-                if let Some(plans) = planning.advance(world, content) {
-                    timeline::since("map: props planned", planning.began);
-                    let content = content.clone();
-                    let detail = detail_of(&content, area);
-                    *survey = AreaSurvey::Making(AsyncComputeTaskPool::get().spawn(async move {
-                        let loaded = area::loaded(&content, area).expect("an area the maps show");
-                        timeline::time("map: survey made", || {
-                            Survey::new(&content, loaded, detail, &plans)
-                        })
-                    }));
-                }
-            }
-            AreaSurvey::Making(task) => {
-                if let Some(made) = check_ready(task) {
-                    *survey = AreaSurvey::Made(Arc::new(made));
-                }
-            }
-            AreaSurvey::Made(_) => {}
+        let survey = surveys.entry(area).or_insert_with(|| AreaSurvey {
+            planning: Some(Planning::begin(content, area)),
+            making: None,
+            made: None,
+        });
+        if let Some(task) = &mut survey.making
+            && let Some(made) = check_ready(task)
+        {
+            survey.made = Some(Arc::new(made));
+            survey.making = None;
         }
+        if survey.making.is_some() {
+            continue;
+        }
+        let Some(planning) = &mut survey.planning else {
+            continue;
+        };
+        let planned = planning.advance(world, content);
+        if !planned && survey.made.is_some() {
+            continue;
+        }
+        if planned {
+            timeline::since("map: props planned", planning.began);
+        }
+        let (plans, coming) = planning.so_far();
+        if planned {
+            survey.planning = None;
+        }
+        let content = content.clone();
+        let detail = detail_of(&content, area);
+        survey.making = Some(AsyncComputeTaskPool::get().spawn(async move {
+            let loaded = area::loaded(&content, area).expect("an area the maps show");
+            timeline::time("map: survey made", || {
+                Survey::new(&content, loaded, detail, &plans, &coming)
+            })
+        }));
     }
     world.resource_mut::<MapPictures>().surveys = surveys;
 }
@@ -478,10 +493,10 @@ struct Reading {
     awaited: bool,
 }
 
-/// What came of a square asked for: its picture, or for one asked for ahead of its showing,
-/// that the derived store keeps it.
+/// What came of a square asked for: its picture, and whether the whole survey drew it; or for
+/// one asked for ahead of its showing, that the derived store keeps it.
 enum Drawn {
-    Picture(Mipmapped),
+    Picture(Mipmapped, bool),
     Kept,
 }
 
@@ -514,21 +529,28 @@ fn start_reading(world: &mut World, order: &[(Place, Wanted)]) {
         if busy[among] >= room[among] {
             continue;
         }
+        let Some(survey) = map
+            .surveys
+            .get(&place.0)
+            .and_then(|survey| survey.made.as_ref())
+        else {
+            continue;
+        };
         let moves_up = (map.reading.get(place)).is_some_and(|reading| awaited && !reading.awaited);
-        if map.pictures.contains_key(place)
+        let stands_in = (map.pictures.get(place))
+            .is_some_and(|picture| !picture.whole && !survey.provisional());
+        if (map.pictures.contains_key(place) && !stands_in)
             || (map.reading.contains_key(place) && !moves_up)
             || map.absent.contains(place)
-            || (!wanted.pictured() && map.kept.contains(place))
+            || (!wanted.pictured() && (map.kept.contains(place) || survey.provisional()))
         {
             continue;
         }
-        let Some(AreaSurvey::Made(survey)) = map.surveys.get(&place.0) else {
-            continue;
-        };
         let (survey, tile, pictured) = (survey.clone(), place.1, wanted.pictured());
         let work = async move {
             if pictured {
-                drawn::picture(&survey, tile).map(|pixels| Drawn::Picture(mipmapped(pixels)))
+                drawn::picture(&survey, tile)
+                    .map(|(pixels, whole)| Drawn::Picture(mipmapped(pixels), whole))
             } else {
                 drawn::keep(&survey, tile).then_some(Drawn::Kept)
             }
@@ -558,8 +580,8 @@ fn finish_reading(world: &mut World, now: f64) {
         let (mut kept, mut absent) = (Vec::new(), Vec::new());
         map.reading
             .retain(|place, reading| match check_ready(&mut reading.task) {
-                Some(Some(Drawn::Picture(mipmapped))) => {
-                    made.push((*place, mipmapped));
+                Some(Some(Drawn::Picture(mipmapped, whole))) => {
+                    made.push((*place, mipmapped, whole));
                     false
                 }
                 Some(Some(Drawn::Kept)) => {
@@ -575,9 +597,9 @@ fn finish_reading(world: &mut World, now: f64) {
         map.kept.extend(kept);
         map.absent.extend(absent);
     }
-    for (place, made) in made {
+    for (place, made, whole) in made {
         let detail = detail(world, place.0);
-        let picture = upload(world, made, place.1.rect(detail), now);
+        let picture = upload(world, made, place.1.rect(detail), now, whole);
         let replaced = world
             .resource_mut::<MapPictures>()
             .pictures
@@ -618,7 +640,13 @@ fn mipmapped(mut pixels: Pixels) -> Mipmapped {
     Mipmapped { data, levels }
 }
 
-fn upload(world: &mut World, made: Mipmapped, rect: Rect<Meters>, now: f64) -> MapPicture {
+fn upload(
+    world: &mut World,
+    made: Mipmapped,
+    rect: Rect<Meters>,
+    now: f64,
+    whole: bool,
+) -> MapPicture {
     let mut image = Image::new_uninit(
         Extent3d {
             width: MAP_PICTURE_PIXELS,
@@ -641,6 +669,7 @@ fn upload(world: &mut World, made: Mipmapped, rect: Rect<Meters>, now: f64) -> M
         rect,
         came: now,
         image,
+        whole,
     }
 }
 
