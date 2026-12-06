@@ -165,7 +165,9 @@ pub struct Shelter {
 /// of cloud `sheet` carried `drift` along and the rain carried `lean` sideways for every metre it
 /// falls: as hard as the downpour under the cloud that holds water upwind of it, by as far as the
 /// rain is carried on its way down from the clouds' height to the ground, as the area's rain map
-/// shares it out where it lands.
+/// shares it out where it lands. The ground is read no finer than a cell of the rain's field:
+/// the fall to it only tells which cloud the rain comes from, and a field of cells read at
+/// their finest would make a block of the finest ground for every one of them.
 pub fn rain_at(
     area: &Area,
     weather: &Weather,
@@ -174,7 +176,8 @@ pub fn rain_at(
     lean: Vec2,
     at: Pos<Meters>,
 ) -> f32 {
-    let fallen = (sheet.height().0 - area.heights.height_at(at).0).max(0.0);
+    let ground = area.heights.height_at_spacing(at, RAIN_CELL);
+    let fallen = (sheet.height().0 - ground.0).max(0.0);
     let source = DVec2::new(at.x, at.y) - DVec2::from(lean) * fallen;
     let under = (source - DVec2::from(drift)) / CLOUD_TILE.0;
     weather.rain * sheet.water(under) * area.rain_share(at)

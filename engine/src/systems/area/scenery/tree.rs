@@ -165,11 +165,11 @@ impl SceneryNode {
     }
 }
 
-/// How much sooner than the sight itself asks for them a plan stands the nodes of a split, as a
-/// share of how far off the split lies: the finer nodes of ground a view moves toward stand
-/// before the sight counts them missing, with a lead that grows with the distance as the nodes'
-/// size does.
-pub const AHEAD_SHARE: f64 = 0.25;
+/// How much nearer than its eyes may come a plan takes them to come to the nodes it splits: the
+/// finer nodes of ground a view moves toward are asked for that far before the sight counts
+/// them missing. As far whatever the node's size, since a wide node takes no longer to stand
+/// than a narrow one.
+pub(super) const LEAD: Meters = Meters(4.0 * super::plan::AHEAD);
 
 /// The nodes a view stands, and how many times wider than a view stands it a node had to be
 /// to be split: 1 where the view's count of nodes held all it asked for, more where it ran out.
@@ -180,15 +180,15 @@ pub(super) struct Cut {
 
 /// Every node a view of `seen` stands over `ground`, nearest first: from the nodes that reach
 /// the `horizon`, a node is split while it lies within the view's reach, where everything
-/// stands, or is wider than [`SPLIT_SHARE`] of how near any eye may come to it, `ahead` times as
-/// far off as that for a plan made ahead of the sight; the most urgent first, until `most`
-/// nodes stand. Nodes wholly past the horizon stand for nothing.
+/// stands, or is wider than [`SPLIT_SHARE`] of how near any eye may come to it, `lead` nearer
+/// than that for a plan made ahead of the sight; the most urgent first, until `most` nodes
+/// stand. Nodes wholly past the horizon stand for nothing.
 pub(super) fn wanted_nodes(
     ground: Rect<Meters>,
     seen: &Seen,
     heights: &Heightfield,
     horizon: f64,
-    (most, ahead): (usize, f64),
+    (most, lead): (usize, Meters),
 ) -> Cut {
     let at = seen.at();
     if !horizon.is_finite() || ground.size.width <= 0.0 || ground.size.height <= 0.0 {
@@ -208,7 +208,7 @@ pub(super) fn wanted_nodes(
     let around = Rect::new(at, Size::zero()).inflate(horizon, horizon);
     let mut open: BinaryHeap<Urgent> = SceneryNode::within(ground, top, around)
         .filter(|node| reaches(*node))
-        .map(|node| Urgent::of(node, ground, seen, heights, ahead))
+        .map(|node| Urgent::of(node, ground, seen, heights, lead))
         .collect();
     let mut stood = Vec::new();
     let mut split_over = 1.0;
@@ -238,7 +238,7 @@ pub(super) fn wanted_nodes(
         open.extend(
             children
                 .into_iter()
-                .map(|child| Urgent::of(child, ground, seen, heights, ahead)),
+                .map(|child| Urgent::of(child, ground, seen, heights, lead)),
         );
     }
     stood.sort_by(|a, b| {
@@ -271,7 +271,7 @@ pub(super) fn due(
     let whole = SceneryNode::side(node.level) >= ground.size.width.max(ground.size.height);
     whole
         || node.level >= SceneryNode::TOP
-        || urgency(parent, ground, seen, heights, 1.0) > split_over
+        || urgency(parent, ground, seen, heights, Meters(0.0)) > split_over
 }
 
 /// What a node above the leaves keeps of what stands in it: how large a prop must show to be
@@ -633,11 +633,11 @@ impl Urgent {
         ground: Rect<Meters>,
         seen: &Seen,
         heights: &Heightfield,
-        ahead: f64,
+        lead: Meters,
     ) -> Urgent {
         Urgent {
             node,
-            urgency: urgency(node, ground, seen, heights, ahead),
+            urgency: urgency(node, ground, seen, heights, lead),
         }
     }
 }
@@ -665,22 +665,23 @@ impl Ord for Urgent {
     }
 }
 
-/// How many times wider `node` is than a view of `seen` stands it, over 1 where it is split:
-/// without end within the view's reach, where everything stands.
+/// How many times wider `node` is than a view of `seen` stands it where its eyes come `lead`
+/// nearer than they may, over 1 where it is split: without end within the view's reach, where
+/// everything stands.
 fn urgency(
     node: SceneryNode,
     ground: Rect<Meters>,
     seen: &Seen,
     heights: &Heightfield,
-    ahead: f64,
+    lead: Meters,
 ) -> f64 {
     let bounds = node.bounds(ground);
     if distance_to(bounds, seen.at()) < seen.reach.0 {
         return f64::INFINITY;
     }
     let (low, high) = super::held_heights(heights, bounds);
-    let nearest = seen.over(bounds, low, high).max(f64::EPSILON);
-    SceneryNode::side(node.level) * ahead / (SPLIT_SHARE * nearest)
+    let nearest = (seen.over(bounds, low, high) - lead.0).max(f64::EPSILON);
+    SceneryNode::side(node.level) / (SPLIT_SHARE * nearest)
 }
 
 /// The bits of `bits` folded into half as many, each of the halves mixed into all of them.

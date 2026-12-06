@@ -85,6 +85,15 @@ impl GroveField {
         self.0.iter().map(|layer| layer.at(at)).product()
     }
 
+    /// How much of the growth stands at `at`, where more than `least` of it does: told without
+    /// reading every field where one of them already leaves no more.
+    pub fn above(&self, at: Pos<Meters>, least: f64) -> Option<f64> {
+        self.0.iter().try_fold(1.0, |thick, layer| {
+            let thick = thick * layer.at(at);
+            (thick > least).then_some(thick)
+        })
+    }
+
     /// How much of the growth stands over a stretch of ground `across` wide round `at`: what
     /// stands at `at` for a stretch its shapes are far wider than, and toward what stands over
     /// all the ground as the stretch grows to the shapes' width, past which it holds groves and
@@ -142,7 +151,7 @@ fn noise_of(seed: u32) -> Fbm<Perlin> {
 /// Where `value` of the noise ranks among all it takes, 0 its lowest to 1 its highest: what
 /// turns the noise, which takes its middle values most, into shares of the ground.
 fn rank_of(value: f64) -> f64 {
-    static RANKED: OnceLock<Vec<f64>> = OnceLock::new();
+    static RANKED: OnceLock<RankedValues> = OnceLock::new();
     let ranked = RANKED.get_or_init(|| {
         let noise = noise_of(0);
         let mut values: Vec<f64> = (0..RANKED_SIDE * RANKED_SIDE)
@@ -155,9 +164,29 @@ fn rank_of(value: f64) -> f64 {
             })
             .collect();
         values.sort_by(f64::total_cmp);
-        values
+        let starts = (0..=RANKED_SPANS)
+            .map(|span| values.partition_point(|&value| ranked_span(value) < span))
+            .collect();
+        RankedValues { values, starts }
     });
-    ranked.partition_point(|&below| below < value) as f64 / ranked.len() as f64
+    let span = ranked_span(value);
+    let (from, to) = (ranked.starts[span], ranked.starts[span + 1]);
+    let below = from + ranked.values[from..to].partition_point(|&below| below < value);
+    below as f64 / ranked.values.len() as f64
+}
+
+/// The values the noise takes over a lattice of points, lowest first, and where among them
+/// those of each span of values begin: a value is ranked among those of its own span, every
+/// value of a lower span lying below it.
+struct RankedValues {
+    values: Vec<f64>,
+    starts: Vec<usize>,
+}
+
+/// Which of the [`RANKED_SPANS`] equal spans of the values the noise takes `value` lies in: the
+/// higher the value, never the lower the span.
+fn ranked_span(value: f64) -> usize {
+    ((value + 1.0) / 2.0 * RANKED_SPANS as f64).clamp(0.0, (RANKED_SPANS - 1) as f64) as usize
 }
 
 /// The noise's broad shapes, with half as strong a finer layer twice to break their outlines.
@@ -167,3 +196,6 @@ const PERSISTENCE: f64 = 0.5;
 /// The lattice of points the noise is ranked from.
 const RANKED_SIDE: u32 = 96;
 const RANKED_STEP: f64 = 0.37;
+
+/// How many spans the ranked values are found by: enough that a span holds a handful.
+const RANKED_SPANS: usize = 2048;

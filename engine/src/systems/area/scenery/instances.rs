@@ -24,7 +24,7 @@ use super::expand::{self, LaidChunk, PaintChunk, SceneryChunk, SourcesByChunk};
 use super::kinds::{PropKindAsked, PropKinds};
 use super::plan::{Detail, KEEP_SHARE, Plan, Seen, Sight};
 use super::props;
-use super::tree::{self, AHEAD_SHARE, SceneryNode, ShownProp, Thinning};
+use super::tree::{self, SceneryNode, ShownProp, Thinning};
 use super::{Shortfall, Shortfalls, Streaming, distance_to, ground_loaded};
 use crate::core::assets;
 use crate::core::content::load::FileHashes;
@@ -910,8 +910,8 @@ struct Picked {
 }
 
 /// Every lot a view of `seen` takes in over `ground`, nearest first: the nodes of the tree its
-/// props stand in, `nodes` of them at the most, picked a share of their distance ahead of the
-/// sight, and the copies of every chunk within as far as the view shows any piece's, worked out
+/// props stand in, `nodes` of them at the most, picked a lead ahead of the sight, and the
+/// copies of every chunk within as far as the view shows any piece's, worked out
 /// for the detail the nearest eye shows the chunk at, or the finest that thins nothing nearer
 /// than that. With no horizon set, the tree reaches as far as the lens still draws the largest
 /// prop the area stands, `largest` across.
@@ -926,9 +926,8 @@ fn wanted_lots(
     let lens = seen.lens();
     let horizon = tree_reach(seen.horizon, largest, lens)
         .map_or(seen.reach, |horizon| seen.ahead_of(horizon));
-    let ahead = 1.0 + AHEAD_SHARE;
-    let cut = tree::wanted_nodes(ground, seen, heights, horizon.0, (nodes, ahead));
-    let split_over = (cut.split_over / ahead).max(1.0);
+    let cut = tree::wanted_nodes(ground, seen, heights, horizon.0, (nodes, tree::LEAD));
+    let split_over = cut.split_over;
     let wanted: Vec<Lot> = cut.nodes.into_iter().map(Lot::Node).collect();
     if copies.is_empty() {
         return Picked {

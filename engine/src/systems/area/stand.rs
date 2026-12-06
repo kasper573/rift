@@ -7,9 +7,10 @@
 //! far off, which takes few of them, finds those without going over the rest, and what it
 //! works out follows what it takes rather than the ground it looks over.
 
-use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
+
+use bevy::platform::collections::HashMap;
 
 use crate::core::content::Content;
 use crate::core::content::media::GltfInfos;
@@ -276,7 +277,7 @@ impl Stands {
                 cells(within.min_x(), within.max_x()),
                 cells(within.min_y(), within.max_y()),
             );
-            for cell in grown.ranked(reached, below) {
+            for (cell, early) in grown.ranked(reached, below) {
                 let drawn = grown.drawn(cell);
                 let at = drawn.at;
                 let inside = at.x >= within.min_x()
@@ -286,25 +287,22 @@ impl Stands {
                 if !inside || !ground.contains(at) || paint.at(at) != Some(grown.slot) {
                     continue;
                 }
-                let early = (below < 1.0).then(|| grown.share(cell));
                 if early
                     .is_some_and(|share| !shown.could_show(index, share, grown.scale(share, 1.0)))
                 {
                     continue;
                 }
-                let Some(thick) = grown.rooted(&drawn) else {
-                    sites[index].sown.insert(cell, None);
+                let rooted = *sites[index]
+                    .rooted
+                    .entry(cell)
+                    .or_insert_with(|| grown.takes_root(cell, drawn, early));
+                let Some(rooted) = rooted else {
                     continue;
                 };
-                let share = early.unwrap_or_else(|| grown.share(cell));
-                if !shown.could_show(index, share, grown.scale(share, thick)) {
+                if !shown.could_show(index, rooted.share, rooted.scale) {
                     continue;
                 }
-                let sown = *sites[index]
-                    .sown
-                    .entry(cell)
-                    .or_insert_with(|| Some(grown.grown_at(&drawn, thick, share)));
-                let Some(sown) = sown else {
+                let Some(sown) = sites[index].sown(cell) else {
                     continue;
                 };
                 let prop = GrownProp {
@@ -355,8 +353,8 @@ fn stands(sites: &mut [Sites<'_>], index: usize, cell: (i64, i64)) -> bool {
 /// Whether a prop standing in the stand at `earlier` takes the ground `sown` would stand on.
 fn taken_by(sites: &mut [Sites<'_>], earlier: usize, sown: Sown) -> bool {
     let grown = sites[earlier].grown;
-    let farthest =
-        grown.reaches.iter().copied().fold(0.0, f64::max) * f64::from(grown.stand.scale.max);
+    let reach = grown.reaches.iter().copied().fold(0.0, f64::max);
+    let farthest = reach * f64::from(grown.stand.scale.max);
     if farthest <= 0.0 {
         return false;
     }
@@ -368,6 +366,13 @@ fn taken_by(sites: &mut [Sites<'_>], earlier: usize, sown: Sown) -> bool {
     for row in middle.1 - cells..=middle.1 + cells {
         for column in middle.0 - cells..=middle.0 + cells {
             if grown.site((column, row)).distance_to(sown.at) >= farthest + sown.width / 2.0 {
+                continue;
+            }
+            let Some(rooted) = sites[earlier].rooted((column, row), None) else {
+                continue;
+            };
+            let reached = reach * f64::from(rooted.scale) + sown.width / 2.0;
+            if rooted.at.distance_to(sown.at) >= reached {
                 continue;
             }
             let Some(standing) = sites[earlier].sown((column, row)) else {
@@ -411,12 +416,6 @@ impl GrownStand {
             thick,
             patches,
         }
-    }
-
-    /// How thickly the stand takes root at `at`, 0 none of its sites to 1 all of them: by its
-    /// terrain's groves and its own clumps, and all of them where it follows neither.
-    pub fn thick_at(&self, at: Pos<Meters>) -> f64 {
-        self.groves.as_ref().map_or(1.0, |groves| groves.at(at))
     }
 
     /// The field its sites take root by, if it follows its terrain's groves or clumps of its own.
@@ -467,21 +466,27 @@ impl GrownStand {
             .collect()
     }
 
-    /// How wide the widest prop it grows lies over the ground.
-    fn widest(&self) -> f64 {
-        self.widths.iter().copied().fold(0.0, f64::max) * f64::from(self.stand.scale.max)
-    }
-
     /// Where the site of `cell` lies.
     fn site(&self, cell: (i64, i64)) -> Pos<Meters> {
         self.drawn(cell).at
     }
 
-    /// What the site of `cell` grows, if it takes root: nothing about it depends on who asks.
-    fn sown(&self, cell: (i64, i64)) -> Option<Sown> {
-        let drawn = self.drawn(cell);
-        let thick = self.rooted(&drawn)?;
-        Some(self.grown_at(&drawn, thick, self.share(cell)))
+    /// The site of `cell`, which drew `drawn`, if it takes root, drawing `share` where that is
+    /// known already: nothing about it depends on who asks.
+    fn takes_root(&self, cell: (i64, i64), drawn: SiteDrawn, share: Option<f64>) -> Option<Rooted> {
+        let thick = match &self.groves {
+            Some(groves) => groves.above(drawn.at, f64::from(drawn.root))?,
+            None => 1.0,
+        };
+        let share = share.unwrap_or_else(|| self.share(cell));
+        Some(Rooted {
+            at: drawn.at,
+            picks: drawn.kind,
+            yaw: drawn.yaw,
+            scale: self.scale(share, thick),
+            share,
+            kind: None,
+        })
     }
 
     /// What the site of `cell` draws by itself, before anything is read of the ground it lies
@@ -500,12 +505,6 @@ impl GrownStand {
             kind: rng.rand_float(),
             yaw: Degrees(rng.rand_float() * 360.0),
         }
-    }
-
-    /// How thickly the stand takes root where the site lies, if the site takes root there.
-    fn rooted(&self, drawn: &SiteDrawn) -> Option<f64> {
-        let thick = self.thick_at(drawn.at);
-        (f64::from(drawn.root) < thick).then_some(thick)
     }
 
     /// How large a site drawing `share` grows its prop where the stand takes root at every
@@ -535,29 +534,17 @@ impl GrownStand {
         range.min + ((1.0 - share) * thick) as f32 * (range.max - range.min)
     }
 
-    /// What a site that takes root grows, the stand taking root `thick` there and the site
-    /// drawing `share`.
-    fn grown_at(&self, drawn: &SiteDrawn, thick: f64, share: f64) -> Sown {
-        let kind = self.kind_at(drawn.at, drawn.kind);
-        let scale = self.scale(share, thick);
-        let width = self.widths[kind] * f64::from(scale);
-        Sown {
-            at: drawn.at,
-            kind,
-            scale,
-            yaw: drawn.yaw,
-            width,
-            share,
-        }
-    }
-
     /// The share the site of `cell` draws, between 0 and 1: as low as its rank says, the rank
     /// being how many blocks of cells, each twice as wide as the last, it is the chief of. A
     /// block's chief is the chief of the quarter it names its heir, so a site of rank r draws
     /// between 4^-(r+1) and 4^-r: the shares lie evenly over all the sites, and the sites
     /// drawing under any share are chiefs of the blocks of one rank.
     fn share(&self, cell: (i64, i64)) -> f64 {
-        let mut rank = 0;
+        self.share_of_chief(cell, 0)
+    }
+
+    /// [`GrownStand::share`] of a cell known to be the chief of its block of `rank`.
+    fn share_of_chief(&self, cell: (i64, i64), mut rank: u32) -> f64 {
         while rank < RANKS
             && self.heir(rank + 1, quarter_over(cell, rank + 1)) == quarter_in(cell, rank)
         {
@@ -589,13 +576,14 @@ impl GrownStand {
         })
     }
 
-    /// The cells among `columns` and `rows` whose sites draw a share under `below`, row by row:
-    /// the chiefs of the blocks of the rank that share asks, so no other cell is gone over.
+    /// The cells among `columns` and `rows` whose sites draw a share under `below`, row by row,
+    /// each with its share where `below` leaves any out: the chiefs of the blocks of the rank
+    /// that share asks, so no other cell is gone over.
     fn ranked(
         &self,
         (columns, rows): (RangeInclusive<i64>, RangeInclusive<i64>),
         below: f64,
-    ) -> impl Iterator<Item = (i64, i64)> + '_ {
+    ) -> impl Iterator<Item = ((i64, i64), Option<f64>)> + '_ {
         let mut rank = 0;
         while rank < RANKS && 0.25f64.powi(rank as i32 + 1) >= below {
             rank += 1;
@@ -605,10 +593,13 @@ impl GrownStand {
         blocks(&rows)
             .flat_map(move |row| across.clone().map(move |column| (column, row)))
             .map(move |block| self.chief(rank, block))
-            .filter(move |cell| {
-                columns.contains(&cell.0)
-                    && rows.contains(&cell.1)
-                    && (below >= 1.0 || self.share(*cell) < below)
+            .filter(move |cell| columns.contains(&cell.0) && rows.contains(&cell.1))
+            .filter_map(move |cell| {
+                if below >= 1.0 {
+                    return Some((cell, None));
+                }
+                let share = self.share_of_chief(cell, rank);
+                (share < below).then_some((cell, Some(share)))
             })
     }
 
@@ -666,11 +657,25 @@ impl GrownStand {
 
 /// What a site draws by itself: where it lies, and what settles whether it takes root, which
 /// kind it grows and turned how.
+#[derive(Clone, Copy)]
 struct SiteDrawn {
     at: Pos<Meters>,
     root: f32,
     kind: f32,
     yaw: Degrees,
+}
+
+/// A site that took root: where and how large it grows, and which kind once that is asked,
+/// which is told last since it costs the most to tell, a reading of every kind's patches.
+#[derive(Clone, Copy)]
+struct Rooted {
+    at: Pos<Meters>,
+    /// What the site drew to pick its kind by, between 0 and 1.
+    picks: f32,
+    yaw: Degrees,
+    scale: f32,
+    share: f64,
+    kind: Option<usize>,
 }
 
 /// What a site that took root grows, and how wide it lies over the ground.
@@ -698,28 +703,51 @@ fn quarter_in(cell: (i64, i64), rank: u32) -> (i64, i64) {
 /// The sites of a stand worked out while a chunk is grown, each once.
 struct Sites<'a> {
     grown: &'a GrownStand,
-    sown: HashMap<(i64, i64), Option<Sown>>,
+    rooted: HashMap<(i64, i64), Option<Rooted>>,
     kept: HashMap<((i64, i64), u8), bool>,
     stood: HashMap<(i64, i64), bool>,
-    widest: f64,
+    /// How wide the stand's widest kind lies at its model's size.
+    widest_kind: f64,
 }
 
 impl<'a> Sites<'a> {
     fn of(grown: &'a GrownStand) -> Sites<'a> {
         Sites {
             grown,
-            sown: HashMap::new(),
+            rooted: HashMap::new(),
             kept: HashMap::new(),
             stood: HashMap::new(),
-            widest: grown.widest(),
+            widest_kind: grown.widths.iter().copied().fold(0.0, f64::max),
         }
     }
 
-    fn sown(&mut self, cell: (i64, i64)) -> Option<Sown> {
+    /// The site of `cell` if it takes root, drawing `share` where that is known already.
+    fn rooted(&mut self, cell: (i64, i64), share: Option<f64>) -> Option<Rooted> {
+        let grown = self.grown;
         *self
-            .sown
+            .rooted
             .entry(cell)
-            .or_insert_with(|| self.grown.sown(cell))
+            .or_insert_with(|| grown.takes_root(cell, grown.drawn(cell), share))
+    }
+
+    /// What the site of `cell` grows, if it takes root.
+    fn sown(&mut self, cell: (i64, i64)) -> Option<Sown> {
+        let grown = self.grown;
+        let rooted = self
+            .rooted
+            .entry(cell)
+            .or_insert_with(|| grown.takes_root(cell, grown.drawn(cell), None))
+            .as_mut()?;
+        let (at, picks) = (rooted.at, rooted.picks);
+        let kind = *rooted.kind.get_or_insert_with(|| grown.kind_at(at, picks));
+        Some(Sown {
+            at,
+            kind,
+            scale: rooted.scale,
+            yaw: rooted.yaw,
+            width: grown.widths[kind] * f64::from(rooted.scale),
+            share: rooted.share,
+        })
     }
 
     /// Whether what the site of `cell` grows keeps its place among its neighbours: no wider
@@ -738,7 +766,8 @@ impl<'a> Sites<'a> {
         if let Some(&kept) = self.kept.get(&(cell, asked)) {
             return kept;
         }
-        let reach = (apart * (sown.width + self.widest) / 2.0 / self.grown.cell).ceil() as i64;
+        let widest = self.widest_kind * f64::from(self.grown.stand.scale.max);
+        let reach = (apart * (sown.width + widest) / 2.0 / self.grown.cell).ceil() as i64;
         let beside = (
             cell.0 - reach..=cell.0 + reach,
             cell.1 - reach..=cell.1 + reach,
@@ -746,8 +775,16 @@ impl<'a> Sites<'a> {
         let grown = self.grown;
         let kept = grown
             .ranked(beside, grown.as_wide_under(sown.width))
-            .all(|other| {
-                let Some(crowding) = self.sown(other).filter(|_| other != cell) else {
+            .all(|(other, share)| {
+                let Some(rooted) = self.rooted(other, share).filter(|_| other != cell) else {
+                    return true;
+                };
+                let widest = self.widest_kind * f64::from(rooted.scale);
+                let room = apart * (sown.width + widest) / 2.0;
+                if widest < sown.width || rooted.at.distance_to(sown.at) >= room {
+                    return true;
+                }
+                let Some(crowding) = self.sown(other) else {
                     return true;
                 };
                 let wider = (crowding.width, other) > (sown.width, cell);

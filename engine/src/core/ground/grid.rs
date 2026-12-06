@@ -512,13 +512,22 @@ impl<T: Value> GroundGrid<T> {
         let (last_x, last_y) = self.last_at(level);
         let clamp = |at: i64, last: u32| at.clamp(0, i64::from(last)) as u32;
         let blocks = self.blocks_at(level);
+        // A sample on the seam of two blocks is read from the one the rest of the stretch lies
+        // in, so a stretch that ends on a seam works out no block for that one line.
+        let (from_x, from_y) = (clamp(first.0, last_x), clamp(first.1, last_y));
+        let on_seam =
+            |at: u32, from: u32| u32::from(T::SAMPLED && at > from && at & (BLOCK_PIXELS - 1) == 0);
         let mut held: Option<(BlockKey, Arc<Block<T>>)> = None;
         let mut values = Vec::with_capacity(columns as usize * rows as usize);
         for row in 0..rows {
             let y = clamp(first.1 + i64::from(row), last_y);
+            let seam_y = on_seam(y, from_y);
             for column in 0..columns {
                 let x = clamp(first.0 + i64::from(column), last_x);
-                let (key, local_x, local_y) = BlockKey::holding::<T>(level, (x, y), blocks);
+                let seam_x = on_seam(x, from_x);
+                let (key, local_x, local_y) =
+                    BlockKey::holding::<T>(level, (x - seam_x, y - seam_y), blocks);
+                let (local_x, local_y) = (local_x + seam_x, local_y + seam_y);
                 if held.as_ref().is_none_or(|(of, _)| *of != key) {
                     held = Some((key, self.block_of(key)));
                 }
