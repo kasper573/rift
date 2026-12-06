@@ -16,7 +16,7 @@ use crate::core::content::Content;
 use crate::core::content::media::GltfInfos;
 use crate::core::geometry::Capsule;
 use crate::core::math::Pos;
-use crate::core::render::transition::WorldViewSystems;
+use crate::core::render::transition::WorldPlaceSystems;
 use crate::core::render::video::VideoPreferences;
 use crate::core::render::world::gpu::clearing::Clearing;
 use crate::core::render::world::sky::{Daylight, SkyAir, SkyLights};
@@ -59,7 +59,7 @@ impl Plugin for AreaRenderPlugin {
                     clear_shown_props,
                 )
                     .chain()
-                    .in_set(WorldViewSystems)
+                    .in_set(WorldPlaceSystems)
                     .run_if(screen::shows_scene),
             )
             .add_systems(OnExit(ClientScreen::Area), leave_area)

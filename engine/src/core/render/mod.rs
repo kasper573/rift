@@ -70,7 +70,15 @@ impl Plugin for WorldRenderPlugin {
         )
         .configure_sets(
             Update,
-            CameraRigSystems.before(transition::WorldViewSystems),
+            transition::WorldPlaceSystems
+                .after(RenderValueSystems)
+                .before(transition::WorldViewSystems),
+        )
+        .configure_sets(
+            Update,
+            CameraRigSystems
+                .before(transition::WorldViewSystems)
+                .before(transition::WorldPlaceSystems),
         )
         .init_resource::<camera::CameraShake>()
         .add_systems(Startup, present::setup)
@@ -84,7 +92,7 @@ impl Plugin for WorldRenderPlugin {
                 camera::ease.in_set(CameraRigSystems),
                 camera::stand_over_ground
                     .after(CameraRigSystems)
-                    .before(transition::WorldViewSystems),
+                    .before(transition::WorldPlaceSystems),
             ),
         )
         .add_systems(
