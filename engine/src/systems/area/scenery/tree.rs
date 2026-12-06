@@ -150,11 +150,15 @@ impl SceneryNode {
         }
     }
 
-    /// The level of the ground the node's props stand on and grow by: the coarsest whose
-    /// samples lie no farther apart than a 256th of its side, so a node reads as much ground
-    /// whatever its size, and the finest up to level 2.
+    /// The level of the ground the node's props stand on and grow by: the finest up to level
+    /// 2, and past it the coarsest whose samples lie no farther apart than a 128th of the
+    /// node's side, so a node reads as much ground whatever its size.
     pub fn ground_level(self) -> u8 {
-        self.level.saturating_sub(FINEST_GROUND_UP_TO)
+        if self.level <= FINEST_GROUND_UP_TO {
+            0
+        } else {
+            self.level - 1
+        }
     }
 
     /// How far apart the samples of the ground the node reads lie: none for the finest, which is
