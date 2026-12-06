@@ -461,7 +461,8 @@ impl Sender {
                 let Scratch {
                     sightings,
                     seen,
-                    looks,
+                    waiting,
+                    unheld,
                     known,
                     left,
                     changes,
@@ -470,8 +471,28 @@ impl Sender {
                 sightings.clear();
                 interest.seen_by(world, held.client, sightings);
                 nearest_marked(sightings, bound, seen);
-                looks.clear();
+                // The clients of a crowd see the same entities. Going through them in one order,
+                // each would wait at every entity for whichever client reached it first to work
+                // it out, so each starts at a place of its own.
+                let first = place * seen.len() / client_count;
+                for &(entity, near) in seen[first..].iter().chain(&seen[..first]) {
+                    if near && let Some(subject) = subject(entity) {
+                        for kind in kinds_of(subject.summary.changed) {
+                            subject.serialization(world, protocol, last_sent, kind);
+                        }
+                    }
+                }
+                let telling = Telling {
+                    world,
+                    protocol,
+                    last_sent,
+                };
+                waiting.clear();
+                unheld.clear();
+                known.clear();
                 left.clear();
+                changes.clear();
+                entities.clear();
                 let mut held_before = held.known.iter().peekable();
                 for &(entity, near) in seen.iter() {
                     while let Some(before) = held_before.peek()
@@ -522,62 +543,59 @@ impl Sender {
                             }
                         }
                     };
-                    let tells = told.has_news() && near;
-                    looks.push(Look {
-                        subject,
-                        want,
-                        holds,
-                        told,
-                        tells,
-                    });
-                }
-                left.extend(held_before.map(|before| WireEntity::from(before.entity)));
-                if let Some(bound) = bound {
-                    held.turn = take_turns(looks, held.turn, bound.in_turn).or(held.turn);
-                }
-                // The clients of a crowd see the same entities. Going through them in one order,
-                // each would wait at every entity for whichever client reached it first to work
-                // it out, so each starts at a place of its own.
-                let first = place * looks.len() / client_count;
-                for look in looks[first..].iter().chain(&looks[..first]) {
-                    if look.tells {
-                        for kind in kinds_of(look.told.whole | look.told.updated) {
-                            look.subject.serialization(world, protocol, last_sent, kind);
+                    let now_held = Known {
+                        entity,
+                        kinds: want,
+                        told: this_run,
+                    };
+                    if !told.has_news() {
+                        known.push(now_held);
+                    } else if near {
+                        known.push(now_held);
+                        telling.tell(subject, &told, changes, entities);
+                    } else {
+                        if holds.is_none() {
+                            unheld.push(known.len());
                         }
+                        waiting.push(Waiting {
+                            at: known.len(),
+                            subject,
+                            want,
+                            told,
+                        });
+                        known.push(holds.unwrap_or(now_held));
                     }
                 }
-                known.clear();
-                changes.clear();
-                entities.clear();
-                for look in looks.iter() {
-                    let entity = look.subject.entity;
-                    if look.tells {
-                        known.push(Known {
-                            entity,
-                            kinds: look.want,
+                left.extend(held_before.map(|before| WireEntity::from(before.entity)));
+                if let Some(bound) = bound
+                    && !waiting.is_empty()
+                {
+                    let from = held.turn.map_or(0, |after| {
+                        waiting.partition_point(|waits| waits.subject.entity <= after)
+                    });
+                    let turns = (from..waiting.len()).chain(0..from).take(bound.in_turn);
+                    for at in turns {
+                        let waits = &waiting[at];
+                        known[waits.at] = Known {
+                            entity: waits.subject.entity,
+                            kinds: waits.want,
                             told: this_run,
-                        });
-                        let start = changes.len();
-                        changes
-                            .extend(look.subject.changes(world, protocol, last_sent, &look.told));
-                        changes.extend(
-                            kinds_of(look.told.removed).map(|kind| Change::whole(kind, &[])),
-                        );
-                        if look.told.arrives || changes.len() > start {
-                            entities.push((entity, start..changes.len()));
+                        };
+                        if let Ok(unseen) = unheld.binary_search(&waits.at) {
+                            unheld.remove(unseen);
                         }
-                    } else if !look.told.has_news() {
-                        known.push(Known {
-                            entity,
-                            kinds: look.want,
-                            told: this_run,
-                        });
-                    } else if let Some(holds) = look.holds {
-                        known.push(holds);
+                        telling.tell(waits.subject, &waits.told, changes, entities);
+                        held.turn = Some(waits.subject.entity);
                     }
                 }
                 held.known.clear();
-                held.known.extend_from_slice(known);
+                let mut at = 0;
+                let mut unheld = unheld.iter().peekable();
+                held.known.extend(known.iter().copied().filter(|_| {
+                    let keep = unheld.next_if_eq(&&at).is_none();
+                    at += 1;
+                    keep
+                }));
                 let entities: Vec<EntityChangesOut> = entities
                     .iter()
                     .map(|(entity, range)| EntityChangesOut {
@@ -680,7 +698,11 @@ struct Scratch<'a> {
     sightings: Vec<Sighting>,
     /// What the client sees, in entity order, each with whether it is among the nearest.
     seen: Vec<(Entity, bool)>,
-    looks: Vec<Look<'a>>,
+    /// The entities past the nearest with something to tell, in entity order.
+    waiting: Vec<Waiting<'a>>,
+    /// Where among `known` an entity coming into sight waits, which the client holds only once
+    /// its turn comes.
+    unheld: Vec<usize>,
     known: Vec<Known>,
     left: Vec<WireEntity>,
     changes: Vec<Change<'a>>,
@@ -695,14 +717,38 @@ struct Known {
     told: Tick,
 }
 
-/// An entity a client sees, as this send weighs it: what the client may hold of it, what it
-/// holds, what it has to be told, and whether this send tells it.
-struct Look<'a> {
+/// An entity past the nearest a client sees, with something to tell it, waiting for its turn:
+/// where its entry stands among what the client holds, and what it would be told.
+struct Waiting<'a> {
+    at: usize,
     subject: &'a Subject,
     want: Kinds,
-    holds: Option<Known>,
     told: Told,
-    tells: bool,
+}
+
+/// What a client's frame is told from.
+struct Telling<'a> {
+    world: &'a World,
+    protocol: &'a Protocol,
+    last_sent: &'a [Option<Sent>],
+}
+
+impl<'a> Telling<'a> {
+    /// Adds to a client's frame what `told` says to tell it of `subject`.
+    fn tell(
+        &self,
+        subject: &'a Subject,
+        told: &Told,
+        changes: &mut Vec<Change<'a>>,
+        entities: &mut Vec<(Entity, Range<usize>)>,
+    ) {
+        let start = changes.len();
+        changes.extend(subject.changes(self.world, self.protocol, self.last_sent, told));
+        changes.extend(kinds_of(told.removed).map(|kind| Change::whole(kind, &[])));
+        if told.arrives || changes.len() > start {
+            entities.push((subject.entity, start..changes.len()));
+        }
+    }
 }
 
 /// Lists in `seen` the entities of `sightings` in entity order, each once, marking the `nearest`
@@ -731,29 +777,6 @@ fn nearest_marked(
         }
         same
     });
-}
-
-/// Lets at most `most` of the `looks` with something to tell beyond the nearest tell it, from
-/// the first after the entity `after` on, round to the start; the last one let, if any.
-fn take_turns(looks: &mut [Look], after: Option<Entity>, most: usize) -> Option<Entity> {
-    let start = after.map_or(0, |after| {
-        looks.partition_point(|look| look.subject.entity <= after)
-    });
-    let len = looks.len();
-    let mut last = None;
-    let mut taken = 0;
-    for at in (start..len).chain(0..start) {
-        if taken == most {
-            break;
-        }
-        let look = &mut looks[at];
-        if !look.tells && look.told.has_news() {
-            look.tells = true;
-            taken += 1;
-            last = Some(look.subject.entity);
-        }
-    }
-    last
 }
 
 /// The kinds of `kinds` of `entity` that changed since the send at `since`.
