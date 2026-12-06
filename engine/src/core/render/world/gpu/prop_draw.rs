@@ -11,6 +11,7 @@
 //! id over what the view shows of it, and the whole shape of each instance it outlines.
 
 use std::any::TypeId;
+use std::cmp::Ordering;
 use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
@@ -188,6 +189,23 @@ struct PartDraw {
     material: BindGroup,
     first_command: u32,
     commands: u32,
+}
+
+/// How well a part hides what is drawn after it. A stage that drops pixels of its own is tested
+/// against the depth already laid only block by block before it runs, and nearly every part's
+/// stage does, so the order the parts are drawn in decides how much of what lies hidden is
+/// filled all the same: a view draws its largest props first, the ones that hide the most, and
+/// the cover strewn among them, which fills a pixel many times over, last; of one prop the
+/// solid parts before the cut-out ones.
+struct Occluding {
+    radius: f32,
+    solid: bool,
+}
+
+impl Occluding {
+    fn before(&self, other: &Occluding) -> Ordering {
+        (other.radius.total_cmp(&self.radius)).then(other.solid.cmp(&self.solid))
+    }
 }
 
 /// How the props are drawn: bevy's material pipelines, as a material draws a mesh, with the
@@ -784,7 +802,8 @@ impl PropQueue<'_, '_> {
                 continue;
             };
             let progress = &self.progress;
-            let mut parts: Vec<PartDraw> = table
+            let props = &table.table().props;
+            let mut parts: Vec<(Occluding, PartDraw)> = table
                 .table()
                 .buckets
                 .iter()
@@ -822,14 +841,21 @@ impl PropQueue<'_, '_> {
                         material.type_id(),
                         &prepared.properties,
                     )?;
-                    Some(PartDraw {
+                    let occluding = Occluding {
+                        radius: props[bucket.prop as usize].radius,
+                        solid: prepared.properties.alpha_mode == AlphaMode::Opaque,
+                    };
+                    let part = PartDraw {
                         pipeline: id,
                         material: bound,
                         first_command: bucket.commands.start,
                         commands: bucket.commands.len() as u32,
-                    })
+                    };
+                    Some((occluding, part))
                 })
                 .collect();
+            parts.sort_by(|(one, _), (other, _)| one.before(other));
+            let mut parts: Vec<PartDraw> = parts.into_iter().map(|(_, part)| part).collect();
             if let Some((_, atlas)) = &self.bindings.atlas {
                 let table = table.table();
                 let singled = matches!(pass, PropPass::Ids | PropPass::Marks);
