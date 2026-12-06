@@ -25,7 +25,7 @@ use super::kinds::{PropKindAsked, PropKinds};
 use super::plan::{Detail, KEEP_SHARE, Plan, Seen, Sight};
 use super::props;
 use super::tree::{self, SceneryNode, ShownProp, Thinning};
-use super::{Shortfall, Shortfalls, Streaming, distance_to, ground_loaded};
+use super::{Shortfall, Shortfalls, Streaming, distance_to, ground_loaded, held_heights};
 use crate::core::assets;
 use crate::core::content::load::FileHashes;
 use crate::core::content::media::GltfInfos;
@@ -34,7 +34,6 @@ use crate::core::derived::DerivedKey;
 use crate::core::ground::{Heightfield, LaidGround, PaintMap};
 use crate::core::jobs::Handoff;
 use crate::core::math::{Offset, Pos, Rect, Size};
-use crate::core::render::WorldPlace;
 use crate::core::render::camera::Lens;
 use crate::core::render::video::{VideoPreferences, ViewDistance};
 use crate::core::render::world::cover::{self, Place};
@@ -51,6 +50,7 @@ use crate::core::render::world::gpu::impostor::{
 use crate::core::render::world::gpu::upload;
 use crate::core::render::world::lod::{self, GRAIN_PIXELS};
 use crate::core::render::world::material::{self, MaterialLook, WorldMaterial};
+use crate::core::render::{RenderOrigin, WorldPlace};
 use crate::core::units::{GROUND_ORIGIN, MeterSize, Meters};
 use crate::core::vfx::shader::CompiledVfxShaders;
 use crate::core::vfx::uniform::{ParamsUniform, ShaderValue};
@@ -592,6 +592,9 @@ fn stand_lots(
     let taken_in = streaming
         .sight
         .map(|sight| Reaches::of(&streaming.instances.copies, sight));
+    let view = streaming
+        .view
+        .map(|view| (view, *world.resource::<RenderOrigin>()));
     let instances = &mut streaming.instances;
     instances
         .expanding
@@ -631,8 +634,8 @@ fn stand_lots(
         })
         .collect();
     let mut over_shown = None;
-    let mut shared = None;
     let mut shortfalls = Shortfalls::default();
+    let mut to_work_out = Vec::new();
     for &lot in wanted {
         let keys = lot.keys();
         let instances = &streaming.instances;
@@ -661,15 +664,28 @@ fn stand_lots(
                 .get(key)
                 .filter(|standing| standing.lot.same_place(lot))
         };
-        let asked_for = match lot {
-            Lot::Node(node) => now.as_ref().is_none_or(|(now, horizon)| {
-                let heights = &streaming.heights;
-                tree::due(node, ground, (now, heights), (*horizon, split_over))
-            }),
-            Lot::Copies(..) => {
-                taken_in.is_none_or(|reaches| reaches.copies_over(lot.bounds(ground)))
+        let in_view = match (lot, &view) {
+            (Lot::Node(node), Some((view, origin))) if node.level > 0 => {
+                let bounds = lot.bounds(ground);
+                let (low, high) = held_heights(&streaming.heights, bounds);
+                let spare = bounds.size.width + largest.map_or(0.0, |largest| largest.0);
+                view.may_see(
+                    origin.world_point(bounds.min(), Meters(low.0 - spare)),
+                    origin.world_point(bounds.max(), Meters(high.0 + spare)),
+                )
             }
+            _ => true,
         };
+        let asked_for = in_view
+            && match lot {
+                Lot::Node(node) => now.as_ref().is_none_or(|(now, horizon)| {
+                    let heights = &streaming.heights;
+                    tree::due(node, ground, (now, heights), (*horizon, split_over))
+                }),
+                Lot::Copies(..) => {
+                    taken_in.is_none_or(|reaches| reaches.copies_over(lot.bounds(ground)))
+                }
+            };
         let mut finer_drawn = || match lot {
             Lot::Node(node) => over_shown
                 .get_or_insert_with(|| nodes_over(&shown_nodes))
@@ -692,9 +708,19 @@ fn stand_lots(
         let waiting = keys
             .iter()
             .any(|key| instances.expanding.contains_key(key) || expanded_keys.contains(key));
-        if waiting || instances.expanding.len() >= EXPANDING_AT_ONCE {
-            continue;
+        if !waiting {
+            to_work_out.push((lot, in_view));
         }
+    }
+    // The lots the view may see come first: among them, and among the rest, in the order the
+    // plan picked them.
+    to_work_out.sort_by_key(|(_, in_view)| !in_view);
+    let mut shared = None;
+    for (lot, _) in to_work_out {
+        if streaming.instances.expanding.len() >= EXPANDING_AT_ONCE {
+            break;
+        }
+        let keys = lot.keys();
         let finest = !matches!(lot, Lot::Node(node) if node.ground_spacing().is_some());
         if finest && !ground_loaded(streaming, lot.bounds(ground)) {
             continue;

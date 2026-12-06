@@ -16,7 +16,6 @@ use bevy::world_serialization::WorldSerializationPlugin;
 use engine::core::content::Content;
 use engine::core::ground;
 use engine::core::math::Pos;
-use engine::core::render::RenderOrigin;
 use engine::core::render::camera::{self, Lens};
 use engine::core::render::video::{ShadowQuality, VideoPreferences};
 use engine::core::render::world::cover::CoverMaterial;
@@ -24,6 +23,7 @@ use engine::core::render::world::gpu::clipmap::GroundClipmap;
 use engine::core::render::world::lights::{self, ShadowReach};
 use engine::core::render::world::lod::{self, GRAIN_PIXELS};
 use engine::core::render::world::{self, WorldScenePlugin};
+use engine::core::render::{RenderOrigin, View};
 use engine::core::units::{Degrees, MeterSize, Meters};
 use engine::core::vfx::render::VfxMaterialsPlugin;
 use engine::systems::area::scenery::{Eyes, Sight};
@@ -561,6 +561,70 @@ fn a_wood_far_off_stays_drawn_while_finer_nodes_take_its_ground_over() {
     assert_eq!(
         before, from_afar,
         "back where it began, the view draws of the wood what it drew"
+    );
+}
+
+/// The far field stands all round a sight, whichever way its view turns, but only what the view
+/// it is looked through may see is missing until it stands: the rest stands ahead of the view,
+/// keeping no one who waits for the view, and stands all the same.
+#[test]
+fn the_far_field_out_of_a_view_stands_ahead_of_it() {
+    let folder = tempfile::tempdir().expect("a scratch folder");
+    let game = Game::new()
+        .prop_of(
+            "pine",
+            testkit::box_glb(
+                bevy::math::Vec3::new(2.0, 10.0, 2.0),
+                "leaf",
+                [0.2, 0.6, 0.2, 1.0],
+            ),
+            json!({ "footprint": { "type": "none" } }),
+        )
+        .area(
+            "field",
+            &Map::open(2048, 64),
+            json!([{
+                "type": "scatter",
+                "props": [path("prop", "pine")],
+                "region": { "x": 1200.0, "y": 0.0, "w": 256.0, "h": 63.0 },
+                "per_square_meter": 0.02,
+                "seed": 3,
+            }]),
+        )
+        .hero("field", 1.0, 1.0);
+    let (mut app, area) = client(game, folder.path());
+    let content = app.world().resource::<Content>().clone();
+    let stood = scenery::spawn(app.world_mut(), &content, &area, RenderLayers::default());
+    let at = Pos::new(64.0, 32.0);
+    let sight = Sight {
+        at,
+        reach: Meters(48.0),
+        horizon: None,
+        lens: Lens::new(720.0, Degrees(60.0)),
+        eyes: Eyes::standing(bevy::math::DVec3::new(at.x, 2.0, at.y), at, Meters(0.0)),
+    };
+    let looking = |east: f32| {
+        let eye = Transform::from_xyz(64.0, 2.0, 32.0).looking_to(Vec3::X * east, Vec3::Y);
+        View::new(eye, Vec2::new(1280.0, 720.0), Degrees(60.0))
+    };
+    scenery::view_from(app.world_mut(), stood, sight);
+    scenery::seen_through(app.world_mut(), stood, looking(1.0));
+    testkit::until(&mut app, |app| scenery::shortfalls(app.world()).far.any());
+    let toward = scenery::shortfalls(app.world()).far;
+    scenery::seen_through(app.world_mut(), stood, looking(-1.0));
+    app.update();
+    let away = scenery::shortfalls(app.world()).far;
+    assert!(
+        away.missing < toward.missing && away.ahead > toward.ahead,
+        "looking down the field its far nodes are missing, and looking away from it they stand \
+         ahead of the view: {toward:?} toward, {away:?} away"
+    );
+    settle(&mut app, |app| {
+        !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
+    });
+    assert!(
+        scenery::props_standing_for(app.world(), stood, |origin| origin == "/0") > 0,
+        "the wood behind the view stands all the same"
     );
 }
 

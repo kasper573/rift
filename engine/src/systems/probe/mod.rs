@@ -428,6 +428,11 @@ pub struct ProbeSnapshot {
     /// Whether the scenery has yet to stand all the view takes in: until it has, some of what the
     /// view shows is missing.
     pub scenery_standing: bool,
+    /// The frame in which the view came to show whole the place it was last put down in:
+    /// uncovered, with all it shows standing and nothing it is drawn with on its way. None
+    /// while it has yet to. The far field out of the view stands up behind it, so
+    /// `scenery_standing` may go on after.
+    pub shown_whole: Option<u32>,
     /// How many sceneries have yet to stand what their sight takes in.
     pub sceneries_standing: u32,
     /// What the world draws that is still on its way to standing.
@@ -1295,6 +1300,7 @@ fn snapshot(world: &mut World) -> ProbeSnapshot {
         gpu_memory: gpu_memory(world),
         frame_times: world.resource_mut::<FrameTimes>().0.drain(..).collect(),
         scenery_standing: sceneries_standing > 0 || on_its_way.any(),
+        shown_whole: crate::systems::screen::area::shown_whole(world),
         sceneries_standing,
         on_its_way,
         adapter: world

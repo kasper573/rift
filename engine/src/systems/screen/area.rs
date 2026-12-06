@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 use ui::egui;
 use ui::float;
 
+use bevy::diagnostic::FrameCount;
 use bevy::prelude::*;
 use bevy_egui::EguiPrimaryContextPass;
 use ui::dusk;
@@ -68,6 +69,9 @@ impl Plugin for AreaScreenPlugin {
 struct AreaCrossing {
     last_seen: Option<Pose>,
     held: Option<Held>,
+    /// The frame the view came to show whole the place it was last put down in: uncovered, with
+    /// nothing it waits on left. None from when it is held until then.
+    shown_whole: Option<u32>,
 }
 
 #[derive(Clone, Copy)]
@@ -92,8 +96,8 @@ struct Held {
 }
 
 /// What a held view waits on before it is uncovered: the cover drawn over it, the area shown,
-/// each part of its scenery standing and drawn, each thing the world draws with made, and the
-/// area's map.
+/// each part of its scenery standing and drawn (of the far field what the view shows: the rest
+/// of it stands up behind the view), each thing the world draws with made, and the area's map.
 const WAITS: [&str; 17] = [
     "the cover",
     "the area shown",
@@ -114,6 +118,12 @@ const WAITS: [&str; 17] = [
     "the map",
 ];
 
+/// The frame the view came to show whole the place it was last put down in, uncovered with
+/// nothing it waits on left: none while it has yet to.
+pub fn shown_whole(world: &World) -> Option<u32> {
+    world.get_resource::<AreaCrossing>()?.shown_whole
+}
+
 /// The view is revealed when no crossing is held under the veil and no transition plays over it.
 pub fn settled(world: &World) -> bool {
     world.resource::<AreaCrossing>().held.is_none()
@@ -122,7 +132,12 @@ pub fn settled(world: &World) -> bool {
 
 pub fn carry_view_across(world: &mut World) {
     let now = time::uptime(world);
-    let AreaCrossing { last_seen, held } = *world.resource::<AreaCrossing>();
+    let frame = world.resource::<FrameCount>().0;
+    let AreaCrossing {
+        last_seen,
+        held,
+        mut shown_whole,
+    } = *world.resource::<AreaCrossing>();
     let (last_seen, held) = match session::me(world) {
         Some(character) => match (pose_of(world, character), held, last_seen) {
             (None, _, _) => (last_seen, held),
@@ -131,6 +146,10 @@ pub fn carry_view_across(world: &mut World) {
                 (Some(pose), Some(Held::new(now, seen)))
             }
             (Some(pose), None, Some(seen)) if seen.character == pose.character => {
+                // A view uncovered when its patience ran out shows the place whole later.
+                if shown_whole.is_none() && !waits(world, pose.area).contains(&true) {
+                    shown_whole = Some(frame);
+                }
                 (Some(pose), None)
             }
             (Some(pose), None, seen) => {
@@ -147,6 +166,7 @@ pub fn carry_view_across(world: &mut World) {
                 if now - held.since > ARRIVAL_PATIENCE || (drawable && held.rendered) {
                     held.tell(now);
                     reveal(world, pose);
+                    shown_whole = drawable.then_some(frame);
                     (Some(pose), None)
                 } else {
                     (
@@ -171,7 +191,11 @@ pub fn carry_view_across(world: &mut World) {
             _ => (None, held),
         },
     };
-    *world.resource_mut::<AreaCrossing>() = AreaCrossing { last_seen, held };
+    *world.resource_mut::<AreaCrossing>() = AreaCrossing {
+        last_seen,
+        held,
+        shown_whole: shown_whole.filter(|_| held.is_none()),
+    };
 }
 
 fn reveal(world: &mut World, pose: Pose) {
@@ -247,10 +271,10 @@ fn waits(world: &mut World, area: AreaId) -> [bool; WAITS.len()] {
         short.ground.any(),
         short.props.any(),
         short.copies.any(),
-        short.far.any(),
+        short.far.seen(),
         short.canopy.any(),
         short.grass.any(),
-        scenery::standing(world),
+        scenery::view_standing(world),
         coming.pictures > 0,
         coming.skins > 0,
         coming.compiling > 0,
@@ -278,7 +302,9 @@ fn pose_of(world: &World, character: Entity) -> Option<Pose> {
 /// where the character lands.
 fn leave_area(world: &mut World) {
     let now = time::uptime(world);
-    let AreaCrossing { last_seen, held } = *world.resource::<AreaCrossing>();
+    let AreaCrossing {
+        last_seen, held, ..
+    } = *world.resource::<AreaCrossing>();
     let held = match (last_seen, held) {
         (Some(pose), None) => {
             transition::freeze(world, pose.at, pose.heading);
@@ -293,6 +319,7 @@ fn leave_area(world: &mut World) {
     *world.resource_mut::<AreaCrossing>() = AreaCrossing {
         last_seen: None,
         held,
+        shown_whole: None,
     };
 }
 

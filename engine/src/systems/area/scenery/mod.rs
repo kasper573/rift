@@ -43,7 +43,7 @@ use bevy::light::{FogVolume, SunDisk};
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::tasks::futures::check_ready;
-use bevy::tasks::{AsyncComputeTaskPool, IoTaskPool, Task};
+use bevy::tasks::{AsyncComputeTaskPool, Task};
 
 use super::heavens::{self, Heavens, RainMaterial, SkyMaterial, SkyWeather};
 use super::lighting::DomeLook;
@@ -54,6 +54,7 @@ use super::terrain::PieceShape;
 use super::{
     Area, AreaModule, Climate, LaidFog, Lighting, PointLightDef, Weather, Wind, tile_alike,
 };
+use crate::core::chunk::{Chunk, ChunkSpan};
 use crate::core::content::{Content, ContentFile, FileHash, FileHashes, ImageRef};
 use crate::core::ground::{Heightfield, PaintMap, TileAt, WaterMap, WaterSurface};
 use crate::core::jobs::{self, Handoff};
@@ -80,7 +81,7 @@ use crate::core::render::world::sky_picture::{self, SkyPicture};
 use crate::core::render::world::terrain::{self, GroundLayer};
 use crate::core::render::world::water;
 use crate::core::render::world::{DRAWN_FRAMES_AFTER, frames_drawn, missing_drawn};
-use crate::core::render::{CameraRig, Look, camera};
+use crate::core::render::{CameraRig, Look, View, camera};
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::{Degrees, MeterSize, Meters};
 use crate::core::vfx::board::ShaderBoardImage;
@@ -276,6 +277,9 @@ pub fn spawn(
         plan: None,
         whole: false,
         stood_at: None,
+        shown: false,
+        shown_at: None,
+        view: None,
         stood: Stood::default(),
         shortfalls: Shortfalls::default(),
         loading: HashMap::default(),
@@ -315,10 +319,18 @@ pub fn view_from(world: &mut World, scenery: Scenery, sight: Sight) {
         if let Some(mut clipmap) = world.get_mut::<GroundClipmap>(streaming.terrain) {
             clipmap.follow(sight.at, nearest);
             if ground_shortfall(&clipmap).any() {
-                streaming.whole = false;
+                streaming.unsettle();
             }
         }
     });
+}
+
+/// Tells `scenery` the view its sight is looked through now.
+pub fn seen_through(world: &mut World, scenery: Scenery, view: View) {
+    let mut streams = world.resource_mut::<Streams>();
+    if let Some(streaming) = streams.bypass_change_detection().0.get_mut(&scenery.root) {
+        streaming.view = Some(view);
+    }
 }
 
 /// How near the ground any eye of `sight` may come: as high as they stand over the ground they
@@ -512,7 +524,7 @@ pub fn restand(world: &mut World, scenery: Scenery, content: &Content, area: &Ar
             std::mem::replace(&mut streaming.content, content.clone()),
         );
         jobs::drop_off_thread(replaced);
-        streaming.whole = false;
+        streaming.unsettle();
         true
     })
 }
@@ -653,6 +665,17 @@ pub fn standing(world: &World) -> bool {
     sceneries_standing(world) > 0
 }
 
+/// Whether any scenery an eye looks at has yet to stand what its view shows: all its sight
+/// takes in but the far field out of the view, which stands up behind it.
+pub fn view_standing(world: &World) -> bool {
+    let drawn = frames_drawn(world);
+    world
+        .resource::<Streams>()
+        .0
+        .values()
+        .any(|streaming| streaming.seen && !streaming.shows(drawn))
+}
+
 /// How many sceneries an eye looks at have yet to stand what their sight takes in.
 pub fn sceneries_standing(world: &World) -> u32 {
     let drawn = frames_drawn(world);
@@ -685,18 +708,25 @@ pub fn shortfalls(world: &World) -> Shortfalls {
 /// How much of what a plan takes in has yet to stand as it is now.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Shortfall {
-    /// Not standing at all, or coarser than wanted, where the sights take it in.
+    /// Not standing at all, or coarser than wanted, where the sights take it in, and of the far
+    /// field where the view a sight is looked through may see it.
     pub missing: u32,
     /// Standing as it did before an edit, its new values on their way.
     pub stale: u32,
     /// Not standing yet, or coarser or older than wanted, beyond what the sights take in: the
-    /// plan stands past their edges so that what they move onto stands before they reach it.
+    /// plan stands past their edges so that what they move onto stands before they reach it,
+    /// and the far field stands all round a sight for whichever way its view turns.
     pub ahead: u32,
 }
 
 impl Shortfall {
     pub fn any(self) -> bool {
         self.missing > 0 || self.stale > 0 || self.ahead > 0
+    }
+
+    /// Whether any of it is short where a view shows it.
+    pub fn seen(self) -> bool {
+        self.missing > 0 || self.stale > 0
     }
 }
 
@@ -888,13 +918,20 @@ struct Streaming {
     whole: bool,
     /// How many frames the render world had drawn when it last came to stand whole.
     stood_at: Option<u64>,
+    /// Whether all the sight's view shows stands, and how many frames the render world had
+    /// drawn when it last came to.
+    shown: bool,
+    shown_at: Option<u64>,
+    /// The view the sight is looked through now, where someone told it: the far field stands
+    /// first where the view may see it.
+    view: Option<View>,
     stood: Stood,
     /// How much of each part of what the plan takes in has yet to stand as it is now.
     shortfalls: Shortfalls,
-    /// The tiles of ground being worked out for what stands on them.
-    loading: HashMap<TileAt, Task<()>>,
-    /// The tiles of ground worked out since, the latest of them.
-    worked_out: HashSet<TileAt>,
+    /// The chunks of ground being worked out for what stands on them.
+    loading: HashMap<Chunk, Task<()>>,
+    /// The chunks of ground worked out since, the latest of them.
+    worked_out: HashSet<Chunk>,
 }
 
 impl Streaming {
@@ -909,9 +946,29 @@ impl Streaming {
 
     /// Whether all the latest sight takes in stands.
     fn stood(&self) -> bool {
-        self.whole
-            && self.sight.is_some()
+        self.whole && self.planned()
+    }
+
+    /// Whether all the latest sight's view shows stands, and the render world, `drawn` frames
+    /// in, has drawn it since.
+    fn shows(&self, drawn: Option<u64>) -> bool {
+        self.shown
+            && self.planned()
+            && drawn
+                .zip(self.shown_at)
+                .is_none_or(|(drawn, shown)| drawn >= shown + DRAWN_FRAMES_AFTER)
+    }
+
+    /// Whether the plan is the one for the latest sight.
+    fn planned(&self) -> bool {
+        self.sight.is_some()
             && self.plan.as_ref().map(|plan| plan.seen.sight) == self.sight.map(Sight::widened)
+    }
+
+    /// Has what stands gone over anew, something it stands for having changed.
+    fn unsettle(&mut self) {
+        self.whole = false;
+        self.shown = false;
     }
 
     /// Whether streaming has nothing to do until the sight moves.
@@ -959,7 +1016,7 @@ fn replan(world: &mut World, streaming: &mut Streaming) {
         match Handoff::of(world).take(task) {
             Ok(plan) => {
                 streaming.plan = Some(Arc::new(plan));
-                streaming.whole = false;
+                streaming.unsettle();
             }
             Err(task) => streaming.planning = Some((planned, task)),
         }
@@ -993,10 +1050,10 @@ fn stream_plan(world: &mut World, root: Entity, streaming: &mut Streaming) {
         streaming.worked_out.clear();
     }
     let worked_out = &mut streaming.worked_out;
-    streaming.loading.retain(|tile, task| {
+    streaming.loading.retain(|chunk, task| {
         let done = check_ready(task).is_some();
         if done {
-            worked_out.insert(*tile);
+            worked_out.insert(*chunk);
         }
         !done
     });
@@ -1015,6 +1072,11 @@ fn stream_plan(world: &mut World, root: Entity, streaming: &mut Streaming) {
     if streaming.whole {
         streaming.stood_at = frames_drawn(world);
     }
+    let shown = !shortfalls.total().seen();
+    if shown && !streaming.shown {
+        streaming.shown_at = frames_drawn(world);
+    }
+    streaming.shown = shown;
 }
 
 /// How much of the ground the sight wants has yet to reach the GPU as it is now: a level it
@@ -1029,34 +1091,34 @@ fn ground_shortfall(clipmap: &GroundClipmap) -> Shortfall {
     }
 }
 
-/// How many tiles of ground the scenery remembers having worked out: past it, it forgets them
+/// How many chunks of ground the scenery remembers having worked out: past it, it forgets them
 /// all and works out anew those it still stands things on, which costs little while they are at
 /// hand.
-const WORKED_OUT_KEPT: usize = 1024;
+const WORKED_OUT_KEPT: usize = 4096;
 
-/// Whether every finest tile of ground under `bounds` has been worked out, each not yet being
-/// worked out set to it on a task. What stands on the ground waits for it, so the frame that
-/// stands it reads ground already at hand.
+/// Whether the finest ground under `bounds` has been worked out, each chunk of it not yet being
+/// worked out set to it on a task of its own, so as many are at it at once as the view's threads
+/// allow and none works out ground nothing stands on. What stands on the ground waits for it,
+/// so the frame that stands it reads ground already at hand.
 fn ground_loaded(streaming: &mut Streaming, bounds: Rect<Meters>) -> bool {
     let (heights, paint, water) = (&streaming.heights, &streaming.paint, &streaming.water);
-    let size = heights.size();
     let mut ready = true;
-    for tile in size.tiles_within(bounds) {
-        if streaming.worked_out.contains(&tile) {
+    for chunk in ChunkSpan::holding(bounds).chunks() {
+        if streaming.worked_out.contains(&chunk) {
             continue;
         }
         ready = false;
-        if streaming.loading.contains_key(&tile) {
+        if streaming.loading.contains_key(&chunk) {
             continue;
         }
         let (heights, paint, water) = (heights.clone(), paint.clone(), water.clone());
-        let rect = tile.rect(size);
-        let task = IoTaskPool::get().spawn(async move {
+        let rect = chunk.rect();
+        let task = AsyncComputeTaskPool::get().spawn(async move {
             heights.warm(rect);
             paint.warm(rect);
             water.warm(rect);
         });
-        streaming.loading.insert(tile, task);
+        streaming.loading.insert(chunk, task);
     }
     ready
 }
@@ -1192,7 +1254,7 @@ fn take_away(world: &mut World, entity: Entity) {
 /// Grows every scenery's grass again as the player's settings ask, once they change.
 fn regrow_grass(mut streams: ResMut<Streams>) {
     for streaming in streams.0.values_mut() {
-        streaming.whole = false;
+        streaming.unsettle();
     }
 }
 
@@ -1969,7 +2031,7 @@ fn lay_streamed_ground(world: &mut World, streaming: &mut Streaming, ground: Sha
         .instances
         .ground_changed(streaming.area.size.bounds(), &changed);
     streaming.grass.ground_changed(&changed);
-    streaming.whole = false;
+    streaming.unsettle();
 }
 
 /// How far past a tile of ground what stands on it may read the ground, so a change to the tile

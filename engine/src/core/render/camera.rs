@@ -916,6 +916,14 @@ impl View {
         }
     }
 
+    /// The view opened `by` times as wide and as high round the same line of sight.
+    pub fn opened(mut self, by: f32) -> View {
+        self.clip_from_view.x_axis.x /= by;
+        self.clip_from_view.y_axis.y /= by;
+        self.clip_from_world = self.clip_from_view * self.world_from_view.to_matrix().inverse();
+        self
+    }
+
     /// Whether any of the box of the world from `min` to `max` may show in the view.
     pub fn may_see(&self, min: Vec3, max: Vec3) -> bool {
         Frustum(ViewFrustum::from_clip_from_world(&self.clip_from_world)).intersects_obb(

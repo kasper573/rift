@@ -189,12 +189,11 @@ fn follow_view(world: &mut World) {
             .resource::<MyCharacter>()
             .0
             .is_some_and(|seen| world.get::<RenderPosition>(seen).is_some());
-    let Some(lens) = camera::view_of(world)
-        .filter(|_| followed)
-        .map(|view| view.lens())
-    else {
+    let Some(view) = camera::view_of(world).filter(|_| followed) else {
         return;
     };
+    let lens = view.lens();
+    scenery::seen_through(world, stood, view.opened(VIEW_SPARE));
     let Some(rig) = world.get_resource::<CameraRig>() else {
         return;
     };
@@ -211,6 +210,10 @@ fn follow_view(world: &mut World) {
     };
     scenery::view_from(world, stood, sight);
 }
+
+/// How much wider and higher than the camera's view the scenery takes its view to be: a camera
+/// easing into place, or nudged, shows nothing of the far field its view left out.
+const VIEW_SPARE: f32 = 1.25;
 
 /// How far around the character the covers, props and lights stand: the ground the camera takes
 /// in from its widest, and as far again for what the frame's edge fades, as much of it as the

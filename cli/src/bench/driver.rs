@@ -113,13 +113,13 @@ impl Driver {
         Ok(driver)
     }
 
-    /// The frames from the player's entry into the world until the scenery stands whole where
+    /// The frames from the player's entry into the world until all their view shows stands where
     /// they arrived, and how long the client took from its start until then. The screens before
     /// the entry, signing in and loading the content, frame slowly on purpose, so the frames leave
     /// them out.
     pub fn opened(&mut self) -> Result<(Window, Seconds), Failure> {
-        let outcome = hands::wait_for(self, "the scenery to stand", LONG, |snapshot| {
-            (!snapshot.scenery_standing).then_some(())
+        let outcome = hands::wait_for(self, "the view to stand", LONG, |snapshot| {
+            snapshot.shown_whole.map(|_| ())
         });
         let opening = Seconds(self.play.launched.elapsed().as_secs_f32());
         let measured = self.read_frames(true);
@@ -520,8 +520,8 @@ impl Driver {
                         }
                         ScreenTransitionPhase::In | ScreenTransitionPhase::Idle => covered,
                     };
-                    if here && shown && !snapshot.scenery_standing {
-                        revealed.get_or_insert(snapshot.frame);
+                    if let Some(whole) = snapshot.shown_whole.filter(|_| here && shown) {
+                        revealed.get_or_insert(whole);
                     }
                     (here && snapshot.transition == ScreenTransitionPhase::Idle).then_some(revealed)
                 })?;
@@ -1086,8 +1086,9 @@ struct Measuring {
     since: u32,
     last_read: Instant,
     arrival_since: Option<u32>,
-    /// The first frame of the arrival being timed that showed the view uncovered over the
-    /// standing scenery: the arrival is over then, however long the screen goes on fading in.
+    /// The first frame of the arrival being timed that showed the view uncovered with all it
+    /// shows standing: the arrival is over then, however long the screen goes on fading in and
+    /// the far field out of the view goes on standing up.
     revealed: Option<u32>,
 }
 
