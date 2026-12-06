@@ -14,6 +14,20 @@ impl<T: Level> GroundGrid<T> {
     /// heights, as [`GroundGrid::height_at`] reads them between the samples, from `from` to `to`
     /// along it. Past the grid's edge the heights carry on as they stand at the edge.
     pub fn first_under(&self, origin: DVec3, direction: DVec3, from: f64, to: f64) -> Option<f64> {
+        self.first_under_as_told(origin, direction, (from, to), f64::INFINITY)
+    }
+
+    /// [`GroundGrid::first_under`] against the heights read no finer than a view tells them from
+    /// the ray's origin: so far along the ray that a metre across is `told` wide, the ground is
+    /// met between the samples of the coarsest level that lie no farther apart than a width of
+    /// one. A ray from far off then reads the ground its view draws, and makes none finer.
+    pub fn first_under_as_told(
+        &self,
+        origin: DVec3,
+        direction: DVec3,
+        (from, to): (f64, f64),
+        told: f64,
+    ) -> Option<f64> {
         if from.is_nan() || to.is_nan() || from > to {
             return None;
         }
@@ -32,6 +46,7 @@ impl<T: Level> GroundGrid<T> {
         };
         let finest_tile = TILE_PIXELS.trailing_zeros();
         let top = finest_tile + u32::from(self.top());
+        let across = direction.length() * per_metre / told;
         let mut reader = self.reader();
         let mut level = top;
         let mut t = from;
@@ -39,9 +54,30 @@ impl<T: Level> GroundGrid<T> {
         loop {
             let (exit_x, exit_z) = ray.exits(node, level);
             let exit = exit_x.min(exit_z).min(to).max(t);
-            if level == 0 {
-                if let Some(hit) = cell_hit(&mut reader, self.samples(), &ray, node, t, exit) {
-                    return Some(hit);
+            let met = (t * across)
+                .log2()
+                .floor()
+                .clamp(0.0, f64::from(self.top())) as u32;
+            if level <= met {
+                let hit = if level == 0 {
+                    let (columns, rows) = self.samples();
+                    let last = (columns.saturating_sub(1), rows.saturating_sub(1));
+                    let height = |column, row| reader.sample(column, row).0;
+                    cell_hit(height, (0, last), &ray, node, (t, exit))
+                } else {
+                    let height = |column, row| {
+                        f64::from(self.value_at(level as u8, column, row).millimeters()) / 1000.0
+                    };
+                    cell_hit(
+                        height,
+                        (level, self.last_at(level as u8)),
+                        &ray,
+                        node,
+                        (t, exit),
+                    )
+                };
+                if hit.is_some() {
+                    return hit;
                 }
             } else if ray.lowest(t, exit) <= self.block_highest(&mut reader, node, level) {
                 level -= 1;
@@ -87,26 +123,33 @@ impl<T: Level> GroundGrid<T> {
 }
 
 /// Where along the ray from `from` to `to` it first lies at or under the ground of the cell
-/// `cell`, the heights there lying between its four corners, of a grid `samples` across and down.
-fn cell_hit<T: Level>(
-    reader: &mut GroundReader<'_, T>,
-    (columns, rows): (u32, u32),
+/// `cell` of `level`, the heights there lying between its four corners as `height` reads the
+/// level's values, the last of them at `last` across and down.
+fn cell_hit(
+    mut height: impl FnMut(u32, u32) -> f64,
+    (level, last): (u32, (u32, u32)),
     ray: &SampleRay,
     cell: (i64, i64),
-    from: f64,
-    to: f64,
+    (from, to): (f64, f64),
 ) -> Option<f64> {
-    let sample = |at: i64, count: u32| at.clamp(0, i64::from(count.saturating_sub(1))) as u32;
-    let (left, right) = (sample(cell.0, columns), sample(cell.0 + 1, columns));
-    let (top, bottom) = (sample(cell.1, rows), sample(cell.1 + 1, rows));
-    let mut height = |column: u32, row: u32| reader.sample(column, row).0;
+    let value = |at: i64, last: u32| at.clamp(0, i64::from(last)) as u32;
+    let (left, right) = (value(cell.0, last.0), value(cell.0 + 1, last.0));
+    let (top, bottom) = (value(cell.1, last.1), value(cell.1 + 1, last.1));
     let corner = height(left, top);
     let along_x = height(right, top) - corner;
     let along_z = height(left, bottom) - corner;
     let twist = height(right, bottom) - corner - along_x - along_z;
+    let side = (1u64 << level) as f64;
     let entry = ray.at(from);
-    let (u, v) = (entry.x - cell.0 as f64, entry.z - cell.1 as f64);
-    let (du, dv, dy) = (ray.direction.x, ray.direction.z, ray.direction.y);
+    let (u, v) = (
+        entry.x / side - cell.0 as f64,
+        entry.z / side - cell.1 as f64,
+    );
+    let (du, dv, dy) = (
+        ray.direction.x / side,
+        ray.direction.z / side,
+        ray.direction.y,
+    );
     let above = entry.y - corner - along_x * u - along_z * v - twist * u * v;
     if above <= 0.0 {
         return Some(from);

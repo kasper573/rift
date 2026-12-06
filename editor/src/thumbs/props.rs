@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{ClearColorConfig, RenderTarget};
 use bevy::light::AmbientLight;
@@ -45,6 +46,18 @@ pub struct PropThumbnails {
     ready: HashMap<String, Ready>,
     queue: VecDeque<String>,
     drawing: Option<Drawing>,
+    stage: Option<Stage>,
+}
+
+/// What every thumbnail is drawn on, set up once for the look it lights props in: the sun, the
+/// air and a camera drawing into one picture, the camera at work only while a thumbnail is drawn.
+/// Set up anew for each thumbnail, the renderer made the air and the view over again every time,
+/// a frame's worth of work each.
+struct Stage {
+    look: Look,
+    root: Entity,
+    camera: Entity,
+    target: Handle<Image>,
 }
 
 struct Ready {
@@ -56,9 +69,7 @@ struct Ready {
 struct Drawing {
     prop: String,
     model_hash: String,
-    root: Entity,
-    camera: Entity,
-    target: Handle<Image>,
+    shown: Entity,
     frames: u32,
     readback: Option<Entity>,
 }
@@ -121,15 +132,15 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
             .remove_image(&image);
     }
     let thumbnails = &mut editor.form.prop_thumbnails;
-    if let Some(drawing) = &mut thumbnails.drawing {
+    if let (Some(drawing), Some(stage)) = (&mut thumbnails.drawing, &thumbnails.stage) {
         drawing.frames += 1;
         let loaded = world
-            .get::<Children>(drawing.root)
+            .get::<Children>(drawing.shown)
             .is_some_and(|children| !children.is_empty());
         if loaded && drawing.readback.is_none() && drawing.frames >= SETTLE_FRAMES {
             drawing.readback = Some(
                 world
-                    .spawn(ReadbackOnce::texture(drawing.target.clone()))
+                    .spawn(ReadbackOnce::texture(stage.target.clone()))
                     .id(),
             );
         }
@@ -143,8 +154,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
             drawing.readback = None;
         } else if let Some(pixels) = read {
             let drawing = thumbnails.drawing.take().expect("a thumbnail being drawn");
-            world.despawn(drawing.root);
-            world.despawn(drawing.camera);
+            stage.put_away(world, drawing.shown);
             let mut image = Image::new(
                 bevy::render::render_resource::Extent3d {
                     width: SIZE,
@@ -171,8 +181,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
             );
         } else if drawing.frames > GIVE_UP_FRAMES {
             let drawing = thumbnails.drawing.take().expect("a thumbnail being drawn");
-            world.despawn(drawing.root);
-            world.despawn(drawing.camera);
+            stage.put_away(world, drawing.shown);
         }
         return;
     }
@@ -198,6 +207,43 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
             None => (Vec3::new(0.0, 0.5, 0.0), 1.0),
         };
         let look = *world.resource::<Look>();
+        if thumbnails
+            .stage
+            .as_ref()
+            .is_none_or(|stage| stage.look != look)
+        {
+            if let Some(stage) = thumbnails.stage.take() {
+                world.despawn(stage.root);
+                world.despawn(stage.camera);
+            }
+            thumbnails.stage = Some(Stage::set_up(world, look));
+        }
+        let stage = thumbnails.stage.as_ref().expect("the stage just set up");
+        let shown = world
+            .spawn((
+                ShowsProp(id),
+                Transform::default(),
+                bevy::app::Propagate(RenderLayers::from_layers(&[LAYER])),
+            ))
+            .id();
+        let distance = radius / (LENS.radians().0 / 2.0).sin() * 1.1;
+        let (sin_p, cos_p) = PITCH.radians().0.sin_cos();
+        let back = Vec3::new(0.0, distance * sin_p, distance * cos_p);
+        let eye = center + Quat::from_rotation_y(YAW.radians().0) * back;
+        stage.aim(world, eye, center);
+        thumbnails.drawing = Some(Drawing {
+            prop,
+            model_hash: hash,
+            shown,
+            frames: 0,
+            readback: None,
+        });
+        break;
+    }
+}
+
+impl Stage {
+    fn set_up(world: &mut World, look: Look) -> Stage {
         let target = {
             let mut image =
                 Image::new_target_texture(SIZE, SIZE, TextureFormat::Rgba8UnormSrgb, None);
@@ -206,11 +252,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
         };
         let layers = RenderLayers::from_layers(&[LAYER]);
         let root = world
-            .spawn((
-                ShowsProp(id),
-                Transform::default(),
-                bevy::app::Propagate(layers.clone()),
-            ))
+            .spawn((Transform::default(), bevy::app::Propagate(layers.clone())))
             .id();
         world.spawn((
             lights::sun(Color::WHITE, look.light.sun_lux, SUN_ELEVATION, SUN_AZIMUTH),
@@ -224,40 +266,55 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
             &look.sky,
         );
         world.spawn((atmosphere, layers.clone(), ChildOf(root)));
-        let distance = radius / (LENS.radians().0 / 2.0).sin() * 1.1;
-        let (sin_p, cos_p) = PITCH.radians().0.sin_cos();
-        let back = Vec3::new(0.0, distance * sin_p, distance * cos_p);
-        let eye = center + Quat::from_rotation_y(YAW.radians().0) * back;
         let camera = world
             .spawn((
                 Camera3d::default(),
                 Camera {
                     order: -100,
                     clear_color: ClearColorConfig::Custom(Color::NONE),
+                    is_active: false,
                     ..default()
                 },
                 RenderTarget::Image(target.clone().into()),
                 world_camera::lens(LENS, SIZE, SIZE),
                 world_camera::picture(look.picture),
-                world_camera::CameraFocus(center),
                 AmbientLight {
                     color: Color::WHITE,
                     brightness: look.light.ambient_nits,
                     ..default()
                 },
                 layers,
-                Transform::from_translation(eye).looking_at(center, Vec3::Y),
             ))
             .id();
-        thumbnails.drawing = Some(Drawing {
-            prop,
-            model_hash: hash,
+        Stage {
+            look,
             root,
             camera,
             target,
-            frames: 0,
-            readback: None,
-        });
-        break;
+        }
+    }
+
+    /// Sets the camera to work, looking from `eye` at `center`, with nothing of the thumbnail
+    /// drawn before it in its picture's smoothing.
+    fn aim(&self, world: &mut World, eye: Vec3, center: Vec3) {
+        let mut camera = world.entity_mut(self.camera);
+        camera.insert((
+            Transform::from_translation(eye).looking_at(center, Vec3::Y),
+            world_camera::CameraFocus(center),
+        ));
+        if let Some(mut camera) = camera.get_mut::<Camera>() {
+            camera.is_active = true;
+        }
+        if let Some(mut smoothing) = camera.get_mut::<TemporalAntiAliasing>() {
+            smoothing.reset = true;
+        }
+    }
+
+    /// Takes `shown` off the stage, and the camera off work until the next thumbnail.
+    fn put_away(&self, world: &mut World, shown: Entity) {
+        world.despawn(shown);
+        if let Some(mut camera) = world.get_mut::<Camera>(self.camera) {
+            camera.is_active = false;
+        }
     }
 }

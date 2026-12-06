@@ -11,7 +11,7 @@ use engine::core::content::Content;
 use engine::core::render::RenderOrigin;
 use engine::core::render::world::gpu::pick::{self, Outline, Picking};
 use engine::core::render::world::sky::Daylight;
-use engine::systems::area::scenery::{self, Scenery, ShapedGround, Sight};
+use engine::systems::area::scenery::{self, Restood, Scenery, ShapedGround, Sight};
 use engine::systems::area::{Area, Weather};
 
 use super::overlays::OutlineSet;
@@ -66,7 +66,8 @@ impl StandingScene {
     }
 
     /// Stands `area` as the scene now pictures it, in place of what stood for an earlier picture;
-    /// whether it stands, which waits on its shaders when it stands anew.
+    /// whether it stands, which waits on its shaders when it stands anew, and on what the two
+    /// stand alike being worked out when what stood is kept.
     pub fn stand(&mut self, world: &mut World, area: &Arc<Area>, content: &Content) -> bool {
         if self
             .stood
@@ -75,17 +76,22 @@ impl StandingScene {
         {
             return true;
         }
-        self.outlined = [None, None];
-        if let Some(stood) = self.stood.as_mut()
-            && scenery::restand(world, stood.scenery, content, area)
-        {
-            stood.area = area.clone();
-            stood.lit = None;
-            return true;
+        if let Some(stood) = self.stood.as_mut() {
+            match scenery::restand(world, stood.scenery, content, area) {
+                Restood::Stood => {
+                    stood.area = area.clone();
+                    stood.lit = None;
+                    self.outlined = [None, None];
+                    return true;
+                }
+                Restood::Standing => return false,
+                Restood::Anew => {}
+            }
         }
         if !scenery::shaders_ready(world, content, area) {
             return false;
         }
+        self.outlined = [None, None];
         let scenery = scenery::spawn(
             world,
             content,

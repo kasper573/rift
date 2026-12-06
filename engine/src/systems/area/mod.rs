@@ -50,7 +50,7 @@ pub use weather::{
     TimeOfDayName, Weather, WeatherRegion, Wind,
 };
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::convert::Infallible;
 use std::io;
 use std::sync::Arc;
@@ -82,6 +82,7 @@ use crate::core::content::{
     FileShape, FileWriter, LoadStep, Loading, NamedContent, Nearby, PartSpec, Parts, RowCheck,
     fields_file, serial,
 };
+use crate::core::derived::{self, DerivedKey};
 use crate::core::ground::{
     GroundGrid, GroundSize, GroundValue, Heightfield, KeptGround, LaidGround, MAX_TERRAINS,
     MIN_SIDE, MadeTerrains, PaintMap, RainMap, Relief, SAMPLES_PER_METER, TILE_SIDE, TileAt,
@@ -90,7 +91,7 @@ use crate::core::ground::{
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::script::{Expr, ScriptModule, Scripts};
 use crate::core::spatial::SpatialIndex;
-use crate::core::units::{Celsius, Degrees, GridDims, MeterSize, Meters, Seconds};
+use crate::core::units::{Celsius, Degrees, GROUND_ORIGIN, GridDims, MeterSize, Meters, Seconds};
 use crate::systems::GameSettings;
 use crate::systems::actor::Pose;
 use crate::systems::area::scenery::expand::SceneryChunk;
@@ -524,6 +525,7 @@ fn read_ground<T: GroundValue>(parts: &mut Parts, spec: PartSpec, ground: &mut G
         ground.store(key, parts.stored(file));
         files.insert(key, file);
     }
+    ground.take_in_written();
     if !parts.thorough() {
         return;
     }
@@ -1018,6 +1020,9 @@ pub struct Area {
     pub prop_sources: Arc<[AreaModule]>,
     /// Which of `prop_sources` reach each chunk of the area's ground.
     pub sources_by_chunk: Arc<scenery::expand::SourcesByChunk>,
+    /// How many props and lights each block of its ground holds, once a thorough load counted
+    /// them: what the load after it counts its own from.
+    counted: Option<Arc<BudgetCounts>>,
     /// Where each of `prop_sources` was written: the path of the node in the area's scene that is
     /// the module or brings it.
     pub prop_origins: Vec<String>,
@@ -1789,20 +1794,29 @@ fn build_all(loading: &mut Loading) {
         let mut check = RowCheck::default();
         check_bounds(&content, ground.size, modules, &mut check);
         let mut area = build_area(&content, &ground, bodies, modules, placements(&content, id));
-        if let Some(earlier) = &earlier
-            && let Some(was) = earlier
-                .by_path::<AreaDef>(id.path(&content))
-                .and_then(|was| loaded(earlier, was))
-        {
-            area.take_in(was, (earlier, &content));
+        let before = earlier.as_ref().and_then(|earlier| {
+            let was = earlier.by_path::<AreaDef>(id.path(&content))?;
+            Some(AreaBefore {
+                content: earlier,
+                modules: placed(earlier, was),
+                area: loaded(earlier, was)?,
+            })
+        });
+        if let Some(before) = &before {
+            area.take_in(before.area, (before.content, &content));
         }
         if let Some(scripts) = content.try_built::<Scripts>() {
             area.doorways = warp::doorways(scripts, id, modules);
         }
         check_placed(&content, id, modules, &mut check);
         let again = Rechecked::of(loading, &content, id, def, modules);
+        if !matches!(again, Rechecked::Nothing) {
+            let earlier = (&again, before.as_ref());
+            let counted = check_budgets(&content, (id, &area), modules, earlier, &mut check);
+            counted.keep(&content, id);
+            area.counted = Some(Arc::new(counted));
+        }
         if again.anything() {
-            check_budgets(&area, modules, &again, &mut check);
             check_terrains(&content, id, def, &again, loading);
             check_waters(&content, id, def, &again, loading);
             check_footing(&content, id, &area, modules, &again, &mut check);
@@ -2102,6 +2116,7 @@ fn build_area(
         prop_kinds: prop_kinds.into(),
         prop_sources,
         sources_by_chunk,
+        counted: None,
         prop_origins,
         lights,
         acting,
@@ -2124,10 +2139,44 @@ fn build_area(
 }
 
 /// Whether the props and lights `modules` stand in `area` keep within their budgets, every block
-/// of its ground held to its share: each scatter that strews a block held to the rules `again`
-/// is strewn over all of its ground for it. A block none of them reaches counts fewer than it
-/// holds, and held its share when it was last counted whole.
-fn check_budgets(area: &Area, modules: &[Flattened], again: &Rechecked, check: &mut RowCheck) {
+/// of its ground held to its share, and how many of each every block holds. Where the load
+/// before counted them and held the area to its rules, they are counted from its counts: what
+/// went and what came since taken from and added to them, so a change costs what it changes;
+/// only a block that came to hold more than its share is counted whole, to name what a count of
+/// the whole area names.
+fn check_budgets(
+    content: &Content,
+    (id, area): (AreaId, &Area),
+    modules: &[Flattened],
+    (again, before): (&Rechecked, Option<&AreaBefore>),
+    check: &mut RowCheck,
+) -> BudgetCounts {
+    if let (Rechecked::Near { scene, ground }, Some(before)) = (again, before)
+        && let Some(counted) = before.counted(id.path(content))
+    {
+        let now = (content, area, modules);
+        let (counts, over) = counted.changed_by(now, (scene, ground), before);
+        if !over.is_empty() {
+            let over = Rechecked::Near {
+                scene: over,
+                ground: Vec::new(),
+            };
+            count_budgets(area, modules, &over, check);
+        }
+        return counts;
+    }
+    count_budgets(area, modules, &Rechecked::Whole, check)
+}
+
+/// Counts the props and lights `modules` stand in `area` block by block, each scatter that
+/// strews a block held to the rules `again` strewn over all of its ground for it, and refuses
+/// what brings a block over its share. A block none of them reaches counts fewer than it holds.
+fn count_budgets(
+    area: &Area,
+    modules: &[Flattened],
+    again: &Rechecked,
+    check: &mut RowCheck,
+) -> BudgetCounts {
     let size = area.ground_size();
     let block = Meters(TILE_SIDE.0 * f64::from(BUDGET_BLOCK));
     let mut lit = BlockBudget::new(size, MAX_LIGHTS);
@@ -2169,6 +2218,211 @@ fn check_budgets(area: &Area, modules: &[Flattened], again: &Rechecked, check: &
             );
         }
     }
+    BudgetCounts {
+        props: propped.counts,
+        lights: lit.counts,
+    }
+}
+
+/// An area as the load before made it, with the modules its scene placed then.
+struct AreaBefore<'a> {
+    content: &'a Content,
+    modules: &'a [Flattened],
+    area: &'a Area,
+}
+
+impl AreaBefore<'_> {
+    /// How many props and lights the blocks of the area held as the load before read it: as that
+    /// load counted them, or as the derived store keeps them from a load of the same files, so
+    /// a load that counted nothing (one to play, or of a folder vouched for) is still counted
+    /// from.
+    fn counted(&self, path: &str) -> Option<Arc<BudgetCounts>> {
+        let counted = self.area.counted.clone();
+        counted.or_else(|| BudgetCounts::kept(self.content, path).map(Arc::new))
+    }
+}
+
+/// How many props and lights each block of an area's ground holds, as a thorough load counted
+/// them.
+#[derive(Clone, Debug, Default)]
+pub struct BudgetCounts {
+    props: HashMap<(u32, u32), usize>,
+    lights: HashMap<(u32, u32), usize>,
+}
+
+/// The counts of an area as the derived store keeps them: every block that holds anything.
+#[derive(Serialize, Deserialize)]
+struct KeptBudgetCounts {
+    props: Vec<((u32, u32), usize)>,
+    lights: Vec<((u32, u32), usize)>,
+}
+
+impl BudgetCounts {
+    /// Keeps the counts of the area `id` in the derived store, under what `content`'s files read
+    /// as: whatever load comes after a load of the same files, in this run or a later one,
+    /// counts from them.
+    fn keep(&self, content: &Content, id: AreaId) {
+        let (Some(store), Some(key)) = (derived::store(), counts_key(content, id.path(content)))
+        else {
+            return;
+        };
+        let kept = KeptBudgetCounts {
+            props: self
+                .props
+                .iter()
+                .map(|(&block, &held)| (block, held))
+                .collect(),
+            lights: self
+                .lights
+                .iter()
+                .map(|(&block, &held)| (block, held))
+                .collect(),
+        };
+        if let Ok(bytes) = serde_json::to_vec(&kept) {
+            store.write(&key, &bytes);
+        }
+    }
+
+    /// The counts the derived store keeps of the area at `path` as `content`'s files read.
+    fn kept(content: &Content, path: &str) -> Option<BudgetCounts> {
+        let bytes = derived::store()?.read(&counts_key(content, path)?)?;
+        let kept: KeptBudgetCounts = serde_json::from_slice(&bytes).ok()?;
+        Some(BudgetCounts {
+            props: kept.props.into_iter().collect(),
+            lights: kept.lights.into_iter().collect(),
+        })
+    }
+
+    /// These counts, of the area as it was `before`, as the area and its modules `now` change
+    /// them: by the modules gone and come where its `scene` differs, and by what each scatter
+    /// left as it was strews otherwise where the `ground` differs or the ground its props keep
+    /// clear of does. With them, the blocks that now hold more than their share.
+    fn changed_by(
+        &self,
+        (content, area, modules): (&Content, &Area, &[Flattened]),
+        (scene, ground): (&[Rect<Meters>], &[Rect<Meters>]),
+        before: &AreaBefore,
+    ) -> (BudgetCounts, Vec<Rect<Meters>>) {
+        let size = area.ground_size();
+        let (now, was) = (&area.scatter_clearing, &before.area.scatter_clearing);
+        let (gone, come) = if scene.is_empty() {
+            (Vec::new(), Vec::new())
+        } else {
+            recheck::modules_apart((before.content, before.modules), (content, modules))
+        };
+        let mut shifts: Vec<(Counted, Pos<Meters>, bool)> = Vec::new();
+        let apart = [
+            (&gone, before.modules, was, false),
+            (&come, modules, now, true),
+        ];
+        for (places, modules, clearing, more) in apart {
+            for placed in places.iter().map(|&place| &modules[place]) {
+                match &placed.module {
+                    AreaModule::Prop(prop) => shifts.push((Counted::Prop, prop.at, more)),
+                    AreaModule::Scatter(scatter) => shifts.extend(
+                        scatter
+                            .expand(clearing)
+                            .map(|strewn| (Counted::Prop, strewn.at, more)),
+                    ),
+                    AreaModule::Light(light) => shifts.push((Counted::Light, light.at, more)),
+                    _ => {}
+                }
+            }
+        }
+        let mut stretches = ground.to_vec();
+        if !scene.is_empty() {
+            stretches.extend(now.changes_from(was));
+        }
+        if !stretches.is_empty() {
+            let come: HashSet<usize> = come.into_iter().collect();
+            let strewn_otherwise: Vec<(Pos<Meters>, bool)> = modules
+                .par_iter()
+                .enumerate()
+                .filter(|(place, _)| !come.contains(place))
+                .flat_map_iter(|(_, placed)| {
+                    let AreaModule::Scatter(scatter) = &placed.module else {
+                        return Vec::new();
+                    };
+                    let reach = scatter
+                        .props
+                        .iter()
+                        .filter_map(|&prop| now.strewn_footprint(prop)?.reach())
+                        .map(|reach| reach.0 * f64::from(scatter.scale.max))
+                        .fold(0.0, f64::max);
+                    let near: Vec<Rect<Meters>> = stretches
+                        .iter()
+                        .map(|stretch| stretch.inflate(reach, reach))
+                        .filter(|stretch| stretch.intersects(&scatter.region))
+                        .collect();
+                    if near.is_empty() {
+                        return Vec::new();
+                    }
+                    let within = |at| near.iter().any(|stretch| stretch.contains(at));
+                    scatter.grows_otherwise(within, now, was).collect()
+                })
+                .collect();
+            shifts.extend(
+                strewn_otherwise
+                    .into_iter()
+                    .map(|(at, more)| (Counted::Prop, at, more)),
+            );
+        }
+        let mut counts = self.clone();
+        let mut touched: HashSet<(u32, u32)> = HashSet::new();
+        for (counted, at, more) in shifts {
+            let block = BlockBudget::block_at(size, at);
+            let held = match counted {
+                Counted::Prop => &mut counts.props,
+                Counted::Light => &mut counts.lights,
+            }
+            .entry(block)
+            .or_insert(0);
+            *held = if more {
+                *held + 1
+            } else {
+                held.saturating_sub(1)
+            };
+            touched.insert(block);
+        }
+        let holds = |held: &HashMap<(u32, u32), usize>, block| held.get(block).copied();
+        let over = touched
+            .iter()
+            .filter(|block| {
+                holds(&counts.props, block) > Some(BlockBudget::most(MAX_PROPS))
+                    || holds(&counts.lights, block) > Some(BlockBudget::most(MAX_LIGHTS))
+            })
+            .map(|&block| BlockBudget::ground_of(size, block))
+            .collect();
+        (counts, over)
+    }
+}
+
+/// What the counts of the area at `path` are kept under: every file of `content` they may rest
+/// on as it reads, which is every file but those of other areas. None where the load hashed no
+/// files.
+fn counts_key(content: &Content, path: &str) -> Option<DerivedKey> {
+    let hashes = &content.try_built::<FileHashes>()?.0;
+    let others: Vec<String> = content
+        .ids::<AreaDef>()
+        .map(|area| area.path(content))
+        .filter(|area| *area != path)
+        .map(|area| format!("{area}/"))
+        .collect();
+    let rests_on = hashes
+        .iter()
+        .filter(|(file, _)| !others.iter().any(|other| file.starts_with(other)))
+        .flat_map(|(file, hash)| [file.as_bytes(), hash.hash.as_bytes()]);
+    Some(DerivedKey::of(
+        "area budget counts",
+        [path.as_bytes()].into_iter().chain(rests_on),
+    ))
+}
+
+/// What a block's budgets count.
+#[derive(Clone, Copy)]
+enum Counted {
+    Prop,
+    Light,
 }
 
 /// How many tiles a side the blocks of an area's ground are that its budgets of props and lights
@@ -2201,13 +2455,31 @@ impl BlockBudget {
     /// Counts one more standing at `at`: how many its block holds, where that is first more than
     /// the block may hold.
     fn add(&mut self, at: Pos<Meters>) -> Option<usize> {
-        let tile = self.size.tile_at(at);
         let count = self
             .counts
-            .entry((tile.column / BUDGET_BLOCK, tile.row / BUDGET_BLOCK))
+            .entry(BlockBudget::block_at(self.size, at))
             .or_insert(0);
         *count += 1;
         (*count == BlockBudget::most(self.per_tile) + 1).then_some(*count)
+    }
+
+    /// The block of a ground of `size` that `at` lies on, by its column and row.
+    fn block_at(size: GroundSize, at: Pos<Meters>) -> (u32, u32) {
+        let tile = size.tile_at(at);
+        (tile.column / BUDGET_BLOCK, tile.row / BUDGET_BLOCK)
+    }
+
+    /// The ground a block of a ground of `size` covers.
+    fn ground_of(size: GroundSize, (column, row): (u32, u32)) -> Rect<Meters> {
+        let side = TILE_SIDE.0 * f64::from(BUDGET_BLOCK);
+        let whole = Rect::new(
+            Pos::new(
+                GROUND_ORIGIN.x + f64::from(column) * side,
+                GROUND_ORIGIN.y + f64::from(row) * side,
+            ),
+            Size::new(side, side),
+        );
+        whole.intersection(&size.bounds()).unwrap_or(whole)
     }
 }
 
@@ -2754,8 +3026,8 @@ fn put<Bytes: AsRef<[u8]>>(
 }
 
 /// Whether the tile at `at` holds the same values in `standing` as in `new`: the very same tile,
-/// both blank, or both as read from the same file holding the same, by `hashes`, the files of the
-/// contents each was read from.
+/// both blank, both from the same source, or both as read from the same file holding the same,
+/// by `hashes`, the files of the contents each was read from.
 pub(crate) fn tile_alike<T: GroundValue>(
     standing: &GroundGrid<T>,
     new: &GroundGrid<T>,
@@ -2764,6 +3036,9 @@ pub(crate) fn tile_alike<T: GroundValue>(
 ) -> bool {
     let version = standing.version_of(key);
     if version != TileVersion::default() && version == new.version_of(key) {
+        return true;
+    }
+    if standing.same_source(new, key) {
         return true;
     }
     if !standing.says(key) && !new.says(key) {

@@ -119,7 +119,7 @@ impl FolderReader {
         check_files(
             self.registry,
             self.folder.clone(),
-            self.listed.listing.clone(),
+            (self.listed.listing.clone(), &self.listed.scope),
             &self.listed.errors,
             files,
         )

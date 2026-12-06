@@ -25,6 +25,15 @@ struct Typed {
     read: HashMap<(TypeId, String), Kept>,
     /// Reads under way in the background, each until it is taken in as read.
     reading: HashMap<(TypeId, String), Arc<OnceLock<Read>>>,
+    loaded: Option<LoadedRows>,
+}
+
+/// The content loaded last, and the files it was loaded from: a file asked for whose files
+/// stand as they did then is read from it rather than from the file. Taken whole at a load,
+/// it costs a load nothing however large the game.
+struct LoadedRows {
+    files: ProjectFiles,
+    content: Content,
 }
 
 type Read = Result<Arc<dyn Any + Send + Sync>, Arc<Unreadable>>;
@@ -68,6 +77,11 @@ impl TypedFiles {
             if let Some(kept) = typed.read.get(&key) {
                 return Some(kept.read.clone());
             }
+            if let Some(kept) = typed.read_loaded(files, key.0, path) {
+                let read = kept.read.clone();
+                typed.read.insert(key, kept);
+                return Some(read);
+            }
             let Some(reading) = typed.reading.get(&key) else {
                 let slot = Arc::new(OnceLock::new());
                 let (reader, path, filled) = (typed.reader.clone(), path.to_owned(), slot.clone());
@@ -106,18 +120,32 @@ impl TypedFiles {
     ) -> Result<Arc<T>, Arc<Unreadable>> {
         self.with(files, |typed| {
             let key = (TypeId::of::<T>(), path.to_owned());
-            let reader = typed.reader.clone();
-            typed
-                .read
-                .entry(key)
-                .or_insert_with(|| Kept {
-                    read: { kept_read(read(&reader)) },
-                    from: stamps_of(files, path),
-                })
+            if !typed.read.contains_key(&key) {
+                let kept = typed
+                    .read_loaded(files, key.0, path)
+                    .unwrap_or_else(|| Kept {
+                        read: kept_read(read(&typed.reader)),
+                        from: stamps_of(files, path),
+                    });
+                typed.read.insert(key.clone(), kept);
+            }
+            typed.read[&key]
                 .read
                 .clone()
                 .map(|row| row.downcast::<T>().expect("read as its own type"))
         })
+    }
+
+    /// Takes `content`, loaded whole from `files`, as what the reads of its files are taken
+    /// from while those stand as they did.
+    pub(super) fn loaded(&self, files: &ProjectFiles, content: Content) {
+        let replaced = self.with(files, |typed| {
+            typed.loaded.replace(LoadedRows {
+                files: files.clone(),
+                content,
+            })
+        });
+        super::drop_in_background(replaced);
     }
 
     /// Keeps `rows`, read whole from `files` by a check, as the reads of their files.
@@ -169,16 +197,32 @@ impl TypedFiles {
                     .extract_if(|_, kept| !kept.holds(files))
                     .map(|(_, kept)| kept)
                     .collect();
+                let loaded = last.as_mut().and_then(|last| last.loaded.take());
                 super::drop_in_background((last, stale));
                 at.insert(Typed {
                     files: files.clone(),
                     reader: Arc::new(reader),
                     read,
                     reading: HashMap::new(),
+                    loaded,
                 })
             }
         };
         f(typed)
+    }
+}
+
+impl Typed {
+    /// The read of the file at `path` as `row_type`, taken from the content loaded last where
+    /// it holds one and its files stand as they did then.
+    fn read_loaded(&self, files: &ProjectFiles, row_type: TypeId, path: &str) -> Option<Kept> {
+        let loaded = self.loaded.as_ref()?;
+        let row = loaded.content.read_row(row_type, path)?;
+        let from = stamps_of(files, path);
+        (stamps_of(&loaded.files, path) == from).then_some(Kept {
+            read: Ok(row),
+            from,
+        })
     }
 }
 

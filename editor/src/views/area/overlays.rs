@@ -27,7 +27,7 @@ use ui::egui::{Color32, Pos2, Rect as ERect, Stroke as EStroke, Vec2};
 use super::camera::AreaCanvas;
 use super::{AreaFrame, AreaSnapshot, AreaTool, selected_parts, shapes};
 use crate::app::Editor;
-use crate::doc::DocModule;
+use crate::doc::{DocModule, NodeId};
 use crate::forms;
 
 const LABEL_GAP: f32 = 2.0;
@@ -230,14 +230,12 @@ pub(crate) fn module_color(kind: AreaModuleKind) -> Color32 {
     }
 }
 
-/// Where a module lies on the ground, worked out once for a snapshot so that a frame only projects
-/// it: its rectangle, the rectangle a glance at it measures (a prop's footprint), the middle of
-/// that on the ground and the corners of its rectangle on the ground.
+/// Where a module lies on the ground, worked out once for a snapshot: its rectangle and the
+/// rectangle a glance at it measures (a prop's footprint). How high the ground lies under them a
+/// frame reads off the ground its canvas has at hand.
 pub struct Footing {
     bounds: Rect<Meters>,
     glanced: Rect<Meters>,
-    middle: DVec3,
-    corners: [DVec3; 4],
     /// The way round the rectangle on the ground, bent over the terrain, once it is outlined.
     bent: OnceLock<Arc<[DVec3]>>,
 }
@@ -246,7 +244,6 @@ impl Footing {
     pub(super) fn of(
         content: &Content,
         reader: &FolderReader,
-        area: &Area,
         module: &AreaModule,
         bounds: Rect<Meters>,
     ) -> Footing {
@@ -262,15 +259,24 @@ impl Footing {
                 .unwrap_or(bounds),
             _ => bounds,
         };
-        let mut ground = area.heights.reader();
-        let mut on_ground = |at: Pos<Meters>| DVec3::new(at.x, ground.height_at(at).0, at.y);
         Footing {
             bounds,
             glanced,
-            middle: on_ground(glanced.center()),
-            corners: engine::core::geometry::corners(bounds).map(on_ground),
             bent: OnceLock::new(),
         }
+    }
+
+    /// The middle of what a glance measures, on the ground `canvas` has at hand.
+    fn middle(&self, canvas: &AreaCanvas) -> DVec3 {
+        let at = self.glanced.center();
+        DVec3::new(at.x, canvas.ground().height_at(at).0, at.y)
+    }
+
+    /// The corners of the rectangle, on the ground `canvas` has at hand.
+    fn corners(&self, canvas: &AreaCanvas) -> [DVec3; 4] {
+        let mut ground = canvas.ground().reader();
+        engine::core::geometry::corners(self.bounds)
+            .map(|at| DVec3::new(at.x, ground.height_at(at).0, at.y))
     }
 
     /// The way round the rectangle on the ground, closed back to its start, each side bent over
@@ -298,7 +304,7 @@ impl Footing {
 
     /// The box on the screen around the rectangle.
     fn screen_box(&self, canvas: &AreaCanvas) -> ERect {
-        ERect::from_points(&self.corners.map(|corner| canvas.point_at(corner)))
+        ERect::from_points(&self.corners(canvas).map(|corner| canvas.point_at(corner)))
     }
 }
 
@@ -445,11 +451,14 @@ pub(super) fn overlay_modules(
         };
         ink::wash(color_of(module), alpha)
     };
+    let in_sight = frame.told_in_sight();
+    let seen: HashSet<NodeId> = in_sight.iter().map(|module| module.id).collect();
     let key = |hovered: Option<(&Option<String>, &Option<String>)>| {
         let mut hasher = std::hash::DefaultHasher::new();
         let mut asked: Vec<&String> = selected.iter().chain(&parts).collect();
         asked.sort_unstable();
-        (frame.made, hovered, &editing, asked).hash(&mut hasher);
+        let seen: Vec<NodeId> = in_sight.iter().map(|module| module.id).collect();
+        (frame.made, hovered, &editing, asked, seen).hash(&mut hasher);
         hasher.finish()
     };
     let (scene_key, hovered_key) = (key(None), key(Some((&pointed, &row))));
@@ -460,9 +469,16 @@ pub(super) fn overlay_modules(
         .as_ref()
         .is_none_or(|(kept, _)| *kept != scene_key)
     {
+        let asked = selected
+            .iter()
+            .chain(&parts)
+            .filter_map(|pointer| frame.doc.module_at(pointer));
+        let mut outlined: Vec<DocModule> = in_sight.iter().copied().chain(asked).collect();
+        outlined.sort_by_key(|module| module.id);
+        outlined.dedup_by_key(|module| module.id);
         let set = outline_set(
             frame,
-            frame.doc.modules(),
+            outlined.into_iter(),
             &|pointer| Some(held_still(pointer)),
             &wash,
             module_color(AreaModuleKind::Prop),
@@ -479,7 +495,7 @@ pub(super) fn overlay_modules(
             let held = held(pointer);
             (held.hovered && !held_still(pointer).asked()).then_some(held)
         };
-        let hovered = hovered_modules(frame, pointed.as_deref(), row.as_deref());
+        let hovered = hovered_modules(frame, pointed.as_deref(), row.as_deref(), &seen);
         let set = outline_set(
             frame,
             hovered.into_iter(),
@@ -491,7 +507,7 @@ pub(super) fn overlay_modules(
     }
     let mut dots = shapes::Dots::default();
     let mut footprints: HashMap<PropId, Option<&Footprint>> = HashMap::new();
-    let asked = hovered_modules(frame, pointed.as_deref(), row.as_deref())
+    let asked = hovered_modules(frame, pointed.as_deref(), row.as_deref(), &seen)
         .into_iter()
         .chain(
             selected
@@ -516,7 +532,7 @@ pub(super) fn overlay_modules(
         if !on_ground && !held.asked() && !shown_unasked(module) {
             continue;
         }
-        let Some((at, across)) = canvas.glance_from(footing.middle, footing.glanced) else {
+        let Some((at, across)) = canvas.glance_from(footing.middle(canvas), footing.glanced) else {
             continue;
         };
         if !canvas.shows(at, across) {
@@ -577,7 +593,7 @@ pub(super) fn overlay_modules(
             }
         }
         if held.part && shapes::has_size(module) {
-            for corner in footing.corners {
+            for corner in footing.corners(canvas) {
                 painter.rect_filled(
                     ERect::from_center_size(canvas.point_at(corner), Vec2::splat(6.0)),
                     0.0,
@@ -642,20 +658,26 @@ fn loads(snapshot: &AreaSnapshot, module: &AreaModule) -> bool {
 }
 
 /// The modules hovered on the map, at `pointed`, or under the scene tree's row `row`, "" the
-/// whole scene.
+/// whole scene: of a row's, those `seen`, as the rest show nothing of being hovered.
 fn hovered_modules<'a>(
     frame: &'a AreaFrame,
     pointed: Option<&str>,
     row: Option<&str>,
+    seen: &HashSet<NodeId>,
 ) -> Vec<DocModule<'a>> {
     let doc = &frame.doc;
     let mut hovered: Vec<DocModule> = pointed
         .and_then(|pointer| doc.module_at(pointer))
         .into_iter()
         .collect();
+    let seen = |module: &DocModule| seen.contains(&module.id);
     match row {
-        Some("") => hovered.extend(doc.modules()),
-        Some(row) => hovered.extend(doc.id(row).into_iter().flat_map(|id| doc.modules_under(id))),
+        Some("") => hovered.extend(doc.modules().filter(seen)),
+        Some(row) => hovered.extend(
+            (doc.id(row).into_iter())
+                .flat_map(|id| doc.modules_under(id))
+                .filter(seen),
+        ),
         None => {}
     }
     hovered.sort_by_key(|module| module.id);

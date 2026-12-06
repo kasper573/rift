@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use bevy::math::{DVec2, DVec3};
 use bevy::prelude::{Ray3d, Transform, Vec2, Vec3};
-use engine::core::ground::{GroundHeight, GroundReader, GroundSize, Heightfield, TileKey};
+use engine::core::ground::{GroundSize, Heightfield, TileKey};
 use engine::core::math::{Pos, Rect};
-use engine::core::render::camera::{Orbit, View, ground_hit};
+use engine::core::render::camera::{Orbit, View, ground_hit_through};
 use engine::core::render::{RenderOrigin, WorldRay};
 use engine::core::units::{Degrees, MeterPos, MeterSize, Meters, Radians};
 use engine::systems::area::Area;
@@ -216,11 +216,15 @@ pub struct AreaCanvas {
     transform: Transform,
     view: View,
     area: Arc<Area>,
+    /// The area's heights read at hand: a canvas is asked many times a frame where the ground
+    /// shows, and never holds the frame up to work the ground out.
+    ground: Heightfield,
 }
 
 impl AreaCanvas {
     pub fn new(screen: ERect, camera: OrbitCamera, area: Arc<Area>) -> AreaCanvas {
-        let transform = camera.transform(&area.heights);
+        let ground = area.heights.at_hand();
+        let transform = camera.transform(&ground);
         let view = view_from(transform, Vec2::new(screen.width(), screen.height()));
         AreaCanvas {
             screen,
@@ -228,7 +232,13 @@ impl AreaCanvas {
             transform,
             view,
             area,
+            ground,
         }
+    }
+
+    /// The area's heights read at hand, as the canvas reads them.
+    pub fn ground(&self) -> &Heightfield {
+        &self.ground
     }
 
     /// Where the camera stands, tilted clear of the ground.
@@ -263,7 +273,7 @@ impl AreaCanvas {
     /// Where a point `height` above the ground shows on the screen; a point behind the camera is
     /// put far off it.
     pub fn lifted(&self, at: Pos<Meters>, height: Meters) -> Pos2 {
-        let ground = self.area.heights.height_at(at);
+        let ground = self.ground.height_at(at);
         self.point(self.world_point(at, ground + height))
     }
 
@@ -290,10 +300,11 @@ impl AreaCanvas {
 
     /// The ground under a screen point, when it points at the area.
     pub(crate) fn to_ground(&self, screen: Pos2) -> Option<Pos<Meters>> {
-        ground_hit(
-            &self.area.heights,
+        ground_hit_through(
+            &self.ground,
             self.area.size.bounds().inflate(0.5, 0.5),
             self.origin().ray(self.ray(screen)),
+            self.view.lens(),
         )
     }
 
@@ -307,7 +318,7 @@ impl AreaCanvas {
     pub fn glance(&self, ground: Rect<Meters>) -> Option<(Pos2, f32)> {
         let middle = ground.center();
         self.glance_from(
-            DVec3::new(middle.x, self.area.heights.height_at(middle).0, middle.y),
+            DVec3::new(middle.x, self.ground.height_at(middle).0, middle.y),
             ground,
         )
     }
@@ -455,7 +466,7 @@ impl AreaCanvas {
 
     /// Whether the ground at `at` lies in front of the camera.
     fn in_front(&self, at: Pos<Meters>) -> bool {
-        let ground = self.area.heights.height_at(at);
+        let ground = self.ground.height_at(at);
         self.view.project(self.world_point(at, ground)).is_some()
     }
 
@@ -510,26 +521,20 @@ pub(crate) struct StandingBox {
 }
 
 impl StandingBox {
-    /// The box over `bounds`, from the lowest ground under its corners to `height` over the
-    /// highest.
+    /// The box over `bounds`, from the lowest ground under its corners, as `ground` reads it,
+    /// to `height` over the highest.
     pub fn on(
-        ground: &mut GroundReader<GroundHeight>,
+        mut ground: impl FnMut(Pos<Meters>) -> Meters,
         bounds: Rect<Meters>,
         height: f64,
     ) -> StandingBox {
-        let grounds =
-            engine::core::geometry::corners(bounds).map(|corner| ground.height_at(corner).0);
+        let grounds = engine::core::geometry::corners(bounds).map(|corner| ground(corner).0);
         let floor = grounds.iter().copied().fold(f64::INFINITY, f64::min);
         let ceiling = grounds.iter().copied().fold(f64::NEG_INFINITY, f64::max) + height;
         StandingBox {
             min: DVec3::new(bounds.min_x(), floor, bounds.min_y()),
             max: DVec3::new(bounds.max_x(), ceiling, bounds.max_y()),
         }
-    }
-
-    /// The height its top stands at.
-    pub fn top(&self) -> f64 {
-        self.max.y
     }
 
     /// How far along `ray` it enters the box, if it does.

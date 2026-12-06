@@ -1036,7 +1036,7 @@ impl Content {
 pub(super) fn check_files(
     registry: &ContentRegistry,
     folder: Arc<dyn ContentFolder>,
-    listing: Arc<Listing>,
+    (listing, scope): (Arc<Listing>, &ContentScope),
     listing_errors: &[LoadError],
     files: &[String],
 ) -> CheckedFiles {
@@ -1058,7 +1058,7 @@ pub(super) fn check_files(
         .cloned()
         .collect();
     let mut loading = Loading {
-        unvouched: Unvouched::of(folder.as_ref(), &listing),
+        unvouched: Unvouched::only(files),
         folder,
         listing,
         builder: ContentBuilder::default(),
@@ -1080,7 +1080,7 @@ pub(super) fn check_files(
         purpose: LoadPurpose::Check,
         earlier: None,
     };
-    loading.parse(registry, Some(&contents));
+    loading.parse_in(registry, Some(&contents), scope);
     let misread: HashSet<String> = loading
         .failed
         .iter()
@@ -1367,6 +1367,16 @@ impl Loading {
     /// them.
     fn parse(&mut self, registry: &ContentRegistry, only: Option<&HashSet<String>>) {
         let scope = listing_scope(registry, &self.listing);
+        self.parse_in(registry, only, &scope);
+    }
+
+    /// [`Loading::parse`] in `scope`, the scope the listing gives, worked out already.
+    fn parse_in(
+        &mut self,
+        registry: &ContentRegistry,
+        only: Option<&HashSet<String>>,
+        scope: &ContentScope,
+    ) {
         self.builder.built(self.listing.files());
 
         let jobs: Vec<(usize, String)> = registry
@@ -1393,7 +1403,7 @@ impl Loading {
         let parsed: Vec<(usize, String, ParsedFile)> =
             self.each(jobs, |(index, path, thorough)| {
                 let loader = registry.row_loaders()[index].as_ref();
-                let parsed = parse_file(registry, loader, &root, &listing, &scope, thorough, &path);
+                let parsed = parse_file(registry, loader, &root, &listing, scope, thorough, &path);
                 (index, path, parsed)
             });
 
@@ -1432,7 +1442,7 @@ impl Loading {
             self.media = media.into_iter().collect();
             return;
         }
-        let settings = parse_settings(registry, root.as_ref(), &scope);
+        let settings = parse_settings(registry, root.as_ref(), scope);
         media.extend(settings.media);
         self.media = media.into_iter().collect();
         self.settings_broken = !settings.whole;
@@ -1685,6 +1695,15 @@ impl Unvouched {
                 .into_iter()
                 .filter_map(|(checked, file)| Some((file, checked?)))
                 .collect(),
+        }
+    }
+
+    /// `files` alone, as a check of them holds every one of them to the thorough checks however
+    /// the folder vouches for them, and none of the rest, which it doesn't read.
+    pub(super) fn only(files: &[String]) -> Unvouched {
+        Unvouched {
+            files: files.to_vec(),
+            vouched: HashMap::new(),
         }
     }
 

@@ -8,7 +8,7 @@
 use std::any::{Any, TypeId};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 
 use bevy::log::warn;
 use rayon::prelude::*;
@@ -24,7 +24,7 @@ use super::{
 use crate::core::aged::AgedHold;
 use crate::core::content::{ContentProblem, FileVersion, StoredPart};
 use crate::core::derived::{self, DerivedKey};
-use crate::core::math::{Pos, Rect};
+use crate::core::math::{Pos, Rect, Size};
 use crate::core::units::{
     Bytes, CellPos, Celsius, Degrees, GROUND_ORIGIN, GridDims, GridSize, Meters,
 };
@@ -53,6 +53,15 @@ pub struct GroundGrid<T: Value> {
     working: Arc<Turns>,
     /// The tiles being read from their files or made from the level above.
     reading: Arc<Turns>,
+    /// The blocks that reads at hand of it and of the copies sharing its blocks found missing.
+    missed: Arc<Mutex<HashSet<BlockKey>>>,
+    /// The coarsest level's blocks as they were last in memory: what a read at hand makes do
+    /// with where an edit has let one go since, until it is worked out again beside the read.
+    /// Working one out on the spot reads every level under it that an edit says anything of.
+    last_top: Arc<Mutex<HashMap<BlockKey, Arc<Block<T>>>>>,
+    /// Whether its reads a point at a time make do with what is in memory
+    /// ([`GroundGrid::at_hand`]) rather than work out what isn't.
+    at_hand: bool,
 }
 
 impl<T: Value> Clone for GroundGrid<T> {
@@ -69,6 +78,9 @@ impl<T: Value> Clone for GroundGrid<T> {
             versions: self.versions.clone(),
             working: self.working.clone(),
             reading: self.reading.clone(),
+            missed: self.missed.clone(),
+            last_top: self.last_top.clone(),
+            at_hand: self.at_hand,
         }
     }
 }
@@ -106,14 +118,18 @@ impl<T: Value> GroundReader<'_, T> {
     pub fn index(&mut self, column: u32, row: u32) -> T {
         let (column, row) = self.ground.clamp(column, row);
         let (key, x, y) = BlockKey::holding::<T>(0, (column, row), self.blocks);
-        self.block(key).at(x, y)
+        match self.block(key) {
+            Some(block) => block.at(x, y),
+            None => self.ground.value_above(0, column, row),
+        }
     }
 
-    fn block(&mut self, key: BlockKey) -> &Block<T> {
+    /// The block at `key`: none where a ground read at hand hasn't got it.
+    fn block(&mut self, key: BlockKey) -> Option<&Block<T>> {
         if self.held.as_ref().is_none_or(|(held, _)| *held != key) {
-            self.held = Some((key, self.ground.block_of(key)));
+            self.held = self.ground.block_at_hand(key).map(|block| (key, block));
         }
-        &self.held.as_ref().expect("the block just held").1
+        self.held.as_ref().map(|(_, block)| &**block)
     }
 }
 
@@ -145,7 +161,10 @@ impl<T: Level> GroundReader<'_, T> {
                 };
                 let (left, right) = within(low.0, high.0, from.0);
                 let (upper, lower) = within(low.1, high.1, from.1);
-                let value = self.block(key).highest((left, upper), (right, lower));
+                let value = match self.block(key) {
+                    Some(block) => block.highest((left, upper), (right, lower)),
+                    None => self.ground.bounds_above(key).1,
+                };
                 highest = highest.max(Some(value));
             }
         }
@@ -243,6 +262,9 @@ impl<T: Value> GroundGrid<T> {
             versions: Arc::new(Mutex::new(HashMap::new())),
             working: Arc::default(),
             reading: Arc::default(),
+            missed: Arc::default(),
+            last_top: Arc::default(),
+            at_hand: false,
         }
     }
 
@@ -345,9 +367,9 @@ impl<T: Value> GroundGrid<T> {
         if let Some(kept_from) = self.kept_from(from, alike) {
             kept.cache = from.cache.fork(|key, made| kept_from.keeps_made(key, made));
             kept.said = from.said.fork(|key, _| !kept_from.tainted.contains(&key));
-            if kept_from.tainted.is_empty() {
-                kept.blocks = from.blocks.fork();
-            }
+            kept.blocks = from.blocks.fork(|key| kept_from.keeps_block(key));
+            kept.missed = Arc::default();
+            kept.last_top = Arc::new(Mutex::new(lock(&from.last_top).clone()));
         }
         kept
     }
@@ -360,9 +382,8 @@ impl<T: Value> GroundGrid<T> {
             .take_in(&kept.from.cache, |key, made| kept.keeps_made(key, made));
         self.said
             .take_in(&kept.from.said, |key, _| !kept.tainted.contains(&key));
-        if kept.tainted.is_empty() {
-            self.blocks.take_in(&kept.from.blocks);
-        }
+        self.blocks
+            .take_in(&kept.from.blocks, |key| kept.keeps_block(key));
     }
 
     /// Which tiles of `from`, an earlier load of this ground, read the same in this one, given
@@ -383,10 +404,15 @@ impl<T: Value> GroundGrid<T> {
             .chain(from.sources())
             .filter(|&key| !alike(key))
             .collect();
+        let differing = changed
+            .iter()
+            .filter_map(|&key| self.differs_under(from, key))
+            .collect();
         let mut tainted = over(changed.iter().copied(), top);
         tainted.extend(changed);
         Some(KeptGround {
             tainted,
+            differing,
             top,
             from: from.clone(),
         })
@@ -395,21 +421,122 @@ impl<T: Value> GroundGrid<T> {
     /// The tile at `key` as its PNG, none where no file nor edit says anything of it.
     pub fn encode_tile(&self, key: TileKey) -> Option<Arc<[u8]>> {
         if let Some(tile) = self.edits.get(&key) {
-            return Some(tile.png());
+            let png = tile.png();
+            self.wrote(tile, &png);
+            return Some(png);
         }
         self.stored.get(&key)?.read().ok().map(Arc::from)
+    }
+
+    /// Takes into memory the edits the grounds of the process wrote this one's files from, and
+    /// what those grounds read and worked out wherever both read from the same sources: a ground
+    /// loaded from the files an edit was just written to starts with all the edited ground held
+    /// of it, so nothing of the edit is decoded or worked out a second time.
+    pub fn take_in_written(&self) {
+        let mut writers: Vec<GroundGrid<T>> = Vec::new();
+        let mut tiles: Vec<(TileKey, Arc<Tile<T>>)> = Vec::new();
+        {
+            let written = written();
+            if written.is_empty() {
+                return;
+            }
+            for (&key, part) in self.stored.iter() {
+                let Some(written) = part
+                    .version()
+                    .and_then(|version| written.get(&(TypeId::of::<T>(), version)))
+                else {
+                    continue;
+                };
+                if let Some(tile) = written.tile.upgrade()
+                    && !self.over_said.contains(&key)
+                {
+                    let tile = tile
+                        .downcast::<Tile<T>>()
+                        .expect("an edit written as the type it is filed under");
+                    tiles.push((key, tile));
+                }
+                let writer = written
+                    .by
+                    .downcast_ref::<WeakGround<T>>()
+                    .and_then(WeakGround::upgrade);
+                if let Some(writer) = writer
+                    && !writers
+                        .iter()
+                        .any(|known| Arc::ptr_eq(&known.cache, &writer.cache))
+                {
+                    writers.push(writer);
+                }
+            }
+        }
+        for (key, tile) in tiles {
+            self.said.insert(key, tile);
+        }
+        for writer in writers {
+            if let Some(kept) = self.kept_from(&writer, |key| self.same_source(&writer, key)) {
+                self.take_in(&kept);
+            }
+        }
+    }
+
+    /// Whether `other` reads the very files and edits this ground does, as a copy of it does.
+    pub fn shares_sources(&self, other: &GroundGrid<T>) -> bool {
+        Arc::ptr_eq(&self.stored, &other.stored) && Arc::ptr_eq(&self.edits, &other.edits)
     }
 
     /// Whether the tile at `key` changed from `before`'s: the files of the two differ.
     pub fn changed(&self, before: &GroundGrid<T>, key: TileKey) -> bool {
         match (self.edits.get(&key), before.edits.get(&key)) {
             (Some(now), Some(was)) => !Arc::ptr_eq(now, was) && now.values != was.values,
-            (Some(_), None) | (None, Some(_)) => true,
+            (Some(_), None) | (None, Some(_)) => !self.same_source(before, key),
             (None, None) => {
                 self.stored.get(&key).map(StoredPart::path)
                     != before.stored.get(&key).map(StoredPart::path)
             }
         }
+    }
+
+    /// The ground under the values the tile at `key` says otherwise than it does in `was`, and
+    /// under what is made from them at the levels below: none where both say the same, and all
+    /// the tile's ground where either doesn't read.
+    pub fn differs_under(&self, was: &GroundGrid<T>, key: TileKey) -> Option<Rect<Meters>> {
+        let (Ok(now), Ok(before)) = (self.base(key), was.base(key)) else {
+            return Some(key.rect(self.size));
+        };
+        let unsaid = || Arc::new(Tile::filled(T::UNSAID));
+        let (now, before) = match (now, before) {
+            (None, None) => return None,
+            (now, before) => (now.unwrap_or_else(unsaid), before.unwrap_or_else(unsaid)),
+        };
+        if Arc::ptr_eq(&now.values, &before.values) {
+            return None;
+        }
+        let side = Tile::<T>::SIDE as usize;
+        let mut differing: Option<[usize; 4]> = None;
+        let rows = now.values.chunks_exact(side);
+        for (row, (now, before)) in rows.zip(before.values.chunks_exact(side)).enumerate() {
+            let differs = |(now, before): (&T, &T)| now != before;
+            let Some(first) = now.iter().zip(before).position(differs) else {
+                continue;
+            };
+            let last = now.iter().zip(before).rposition(differs).unwrap_or(first);
+            differing = Some(match differing {
+                None => [first, last, row, row],
+                Some([left, right, top, _]) => [left.min(first), right.max(last), top, row],
+            });
+        }
+        let [left, right, top, bottom] = differing?;
+        let spacing = TileKey::spacing(key.level).0;
+        let origin = key.whole_rect().origin;
+        let along = |from: f64, first: usize, last: usize| {
+            let low = from + (first as f64 - MADE_REACH) * spacing;
+            (
+                low,
+                (last - first + 1) as f64 * spacing + 2.0 * MADE_REACH * spacing,
+            )
+        };
+        let (x, width) = along(origin.x, left, right);
+        let (y, height) = along(origin.y, top, bottom);
+        Rect::new(Pos::new(x, y), Size::new(width, height)).intersection(&self.size.bounds())
     }
 
     /// The finest tiles whose values differ from `before`'s, as their files and edits say.
@@ -641,11 +768,32 @@ impl<T: Value> GroundGrid<T> {
     /// side by side: the work on one tile stays on its thread, as a turn's must, and finds what
     /// the level under it says worked out.
     pub fn read_top(&self) -> Result<(), ContentProblem> {
-        for level in 1..self.top() {
-            let over: Vec<TileKey> = (self.over_said.iter().copied())
-                .filter(|key| key.level == level)
+        if self.top_read() {
+            return Ok(());
+        }
+        // From the top down, what each tile over said tiles says is taken from memory or from
+        // the derived store where either holds it; only under those neither holds is the level
+        // below looked at, so a ground read before costs what changed under its top.
+        let mut unknown: Vec<Vec<TileKey>> = Vec::new();
+        let mut level = vec![self.top_key()];
+        level.retain(|key| self.over_said.contains(key));
+        while !level.is_empty() {
+            let missed: Vec<TileKey> = level
+                .par_iter()
+                .copied()
+                .filter(|&key| !self.said.contains(key) && self.said_kept(key).is_none())
                 .collect();
-            over.par_iter()
+            level = missed
+                .iter()
+                .filter(|key| key.level > 0)
+                .flat_map(|key| key.children())
+                .filter(|child| self.over_said.contains(child))
+                .collect();
+            unknown.push(missed);
+        }
+        for level in unknown.iter().rev() {
+            level
+                .par_iter()
                 .try_for_each(|&key| self.said_under(key).map(drop))?;
         }
         self.resolve(self.top_key()).map(drop)
@@ -667,7 +815,37 @@ impl<T: Value> GroundGrid<T> {
     /// The value of `level` at its `(column, row)`, the nearest within the level.
     pub fn value_at(&self, level: u8, column: u32, row: u32) -> T {
         let (key, x, y) = BlockKey::holding::<T>(level, (column, row), self.blocks_at(level));
-        self.block_of(key).at(x, y)
+        match self.block_at_hand(key) {
+            Some(block) => block.at(x, y),
+            None => self.value_above(level, column, row),
+        }
+    }
+
+    /// This ground read at hand: a read of it a point at a time works nothing out. Where the
+    /// block it reads isn't in memory it reads the nearest level above whose block is, and the
+    /// block is noted for [`GroundGrid::work_out_missed`]. For whoever reads the ground many
+    /// times a second and can't wait (a view picking and drawing over it), and makes do with it
+    /// coarser until someone beside it has worked the rest out. Reads of whole tiles and of
+    /// stretches wait as ever.
+    pub fn at_hand(&self) -> GroundGrid<T> {
+        GroundGrid {
+            at_hand: true,
+            ..self.clone()
+        }
+    }
+
+    /// Whether reads at hand of this ground found blocks missing that nobody has worked out yet.
+    pub fn missed_any(&self) -> bool {
+        !lock(&self.missed).is_empty()
+    }
+
+    /// Works out the blocks reads at hand of this ground found missing, so the reads after find
+    /// them: for a thread beside the one that reads.
+    pub fn work_out_missed(&self) {
+        let missed: Vec<BlockKey> = lock(&self.missed).drain().collect();
+        missed.into_par_iter().for_each(|key| {
+            self.block_of(key);
+        });
     }
 
     /// A reader of values near one another, for many reads at once.
@@ -710,6 +888,96 @@ impl<T: Value> GroundGrid<T> {
         })
     }
 
+    /// The block at `key` where a read has it: worked out where it isn't in memory, but in a
+    /// ground read at hand, which notes it as missed instead and has none. The coarsest level is
+    /// worked out in either: it is one tile, and what every level under it falls back on.
+    fn block_at_hand(&self, key: BlockKey) -> Option<Arc<Block<T>>> {
+        if let Some(block) = self.blocks.get(key) {
+            return Some(block);
+        }
+        if key.level >= self.top() {
+            return Some(self.top_at_hand(key));
+        }
+        if !self.at_hand {
+            return Some(self.block_of(key));
+        }
+        let mut missed = lock(&self.missed);
+        if missed.len() < MOST_MISSED {
+            missed.insert(key);
+        }
+        None
+    }
+
+    /// The nearest block in memory over the block at `key`, level by level, and the coarsest
+    /// level's, worked out, where none is.
+    fn block_above(&self, key: BlockKey) -> (BlockKey, Arc<Block<T>>) {
+        let mut key = key;
+        loop {
+            let (across, down) = self.blocks_at(key.level + 1);
+            key = BlockKey {
+                level: key.level + 1,
+                column: (key.column >> 1).min(across - 1),
+                row: (key.row >> 1).min(down - 1),
+            };
+            if let Some(block) = self.blocks.get(key) {
+                return (key, block);
+            }
+            if key.level >= self.top() {
+                return (key, self.top_at_hand(key));
+            }
+        }
+    }
+
+    /// What a read at hand makes do with for the value `(column, row)` of `level`, whose block
+    /// isn't in memory: the value itself where the tile holding it is in memory as it is drawn,
+    /// or else what the nearest level above has in memory nearest it, as a tile or a block; the
+    /// coarsest level's, worked out, where none has.
+    fn value_above(&self, level: u8, column: u32, row: u32) -> T {
+        let (mut level, mut column, mut row) = (level, column, row);
+        loop {
+            let (tile, x, y) = self.locate(level, column, row);
+            if let Some(value) = self.cache.with(tile, |tile| tile.at(x, y)) {
+                return value;
+            }
+            let blocks = self.blocks_at(level);
+            if level >= self.top() {
+                let (key, x, y) = BlockKey::holding::<T>(level, (column, row), blocks);
+                return self.top_at_hand(key).at(x, y);
+            }
+            (level, column, row) = (level + 1, column >> 1, row >> 1);
+            let (key, x, y) = BlockKey::holding::<T>(level, (column, row), self.blocks_at(level));
+            if let Some(block) = self.blocks.get(key) {
+                return block.at(x, y);
+            }
+        }
+    }
+
+    /// The lowest and the highest the nearest block in memory over the block at `key` holds in
+    /// it and around it.
+    fn bounds_above(&self, key: BlockKey) -> (T, T) {
+        self.block_above(key).1.extremes_around()
+    }
+
+    /// The block at `key` of the coarsest level, as a read of this ground has it: worked out
+    /// where it isn't in memory, but for a read at hand, which makes do with it as it was last in
+    /// memory and notes it missed.
+    fn top_at_hand(&self, key: BlockKey) -> Arc<Block<T>> {
+        if let Some(block) = self.blocks.get(key) {
+            let mut last = lock(&self.last_top);
+            if last.get(&key).is_none_or(|last| !Arc::ptr_eq(last, &block)) {
+                last.insert(key, block.clone());
+            }
+            return block;
+        }
+        if self.at_hand
+            && let Some(last) = lock(&self.last_top).get(&key).cloned()
+        {
+            lock(&self.missed).insert(key);
+            return last;
+        }
+        self.block_of(key)
+    }
+
     /// The block at `key` as its level finally reads there, worked out where it isn't at hand.
     fn block_of(&self, key: BlockKey) -> Arc<Block<T>> {
         if let Some(block) = self.blocks.get(key) {
@@ -730,6 +998,9 @@ impl<T: Value> GroundGrid<T> {
         };
         let block = Arc::new(Block::of(&padded));
         self.blocks.insert(key, block.clone());
+        if key.level >= self.top() {
+            lock(&self.last_top).insert(key, block.clone());
+        }
         block
     }
 
@@ -799,21 +1070,11 @@ impl<T: Value> GroundGrid<T> {
     /// What [`GroundGrid::said_under`] says of the tile at `key`, over said tiles, worked out
     /// anew: from the derived store where it holds it.
     fn work_out_said(&self, key: TileKey) -> Result<Option<Arc<Tile<T>>>, ContentProblem> {
-        let kept = self.versions_under(key).map(|versions| {
-            DerivedKey::of(
-                std::any::type_name::<T>(),
-                [key.name().as_bytes(), versions.as_slice()],
-            )
-        });
-        let store = derived::store();
-        if let (Some(store), Some(kept)) = (store, &kept)
-            && let Some(bytes) = store.read(kept)
-            && let Ok(tile) = Tile::decode(&bytes)
-        {
-            let tile = Arc::new(tile);
-            self.said.insert(key, tile.clone());
+        if let Some(tile) = self.said_kept(key) {
             return Ok(Some(tile));
         }
+        let kept = self.kept_as(key);
+        let store = derived::store();
         let side = Tile::<T>::SIDE;
         let mut values = match self.base(key)? {
             Some(base) => base.values.to_vec(),
@@ -852,6 +1113,25 @@ impl<T: Value> GroundGrid<T> {
         let tile = Arc::new(tile);
         self.said.insert(key, tile.clone());
         Ok(Some(tile))
+    }
+
+    /// What [`GroundGrid::said_under`] says of the tile at `key`, over said tiles, read into
+    /// memory from the derived store where that holds it as its files stand.
+    fn said_kept(&self, key: TileKey) -> Option<Arc<Tile<T>>> {
+        let bytes = derived::store()?.read(&self.kept_as(key)?)?;
+        let tile = Arc::new(Tile::decode(&bytes).ok()?);
+        self.said.insert(key, tile.clone());
+        Some(tile)
+    }
+
+    /// What the derived store keeps what the tile at `key` says over said tiles as, while no
+    /// edit lies under it.
+    fn kept_as(&self, key: TileKey) -> Option<DerivedKey> {
+        let versions = self.versions_under(key)?;
+        Some(DerivedKey::of(
+            std::any::type_name::<T>(),
+            [key.name().as_bytes(), versions.as_slice()],
+        ))
     }
 
     /// The hash of the versions of the files of the tile at `key` and every tile said under it:
@@ -1144,7 +1424,7 @@ impl<T: Value> GroundGrid<T> {
     }
 
     /// The last value of `level` across and down, past the ground to the end of its tiles.
-    fn last_at(&self, level: u8) -> (u32, u32) {
+    pub(super) fn last_at(&self, level: u8) -> (u32, u32) {
         let (across, down) = self.size.tiles_at(level);
         let seam = T::SAMPLED as u32;
         (
@@ -1265,11 +1545,100 @@ impl<T: Value> GroundGrid<T> {
             .collect();
         let last = (first.0 + columns - 1, first.1 + rows - 1);
         let written = self.put_tiles(0, keys, Some((first, last)), value);
+        self.carry_block_up(written, (first, last));
+    }
+
+    /// Keeps the tiles over the finest values from `first` to `last`, just written in the tiles
+    /// `written`, in step with them wherever they are in memory, as they are said and as they are
+    /// drawn: each of their values over the block is set to what the level under it has come to
+    /// say, level by level. So a stroke leaves the levels over it at hand, and whoever reads them
+    /// next reads no file and works nothing out. From the first level that can't be told from
+    /// what is in memory, the tiles over the block are let go, to be worked out when next read.
+    fn carry_block_up(&self, written: Vec<TileKey>, block: ((u32, u32), (u32, u32))) {
         let top = self.top();
-        for key in over(written, top) {
-            self.said.remove_if(key, |_| true);
-            self.cache.remove_if(key, |_| true);
+        let over_block = over(written, top);
+        for level in 1..=top {
+            let Some(said) = self.said_over_block(level, block) else {
+                for key in over_block.iter().filter(|key| key.level >= level) {
+                    self.said.remove_if(*key, |_| true);
+                    self.cache.remove_if(*key, |_| true);
+                }
+                return;
+            };
+            let mut by_tile: HashMap<TileKey, Vec<(u32, u32, T)>> = HashMap::new();
+            for (column, row, value) in said {
+                for (key, x, y) in self.holders(level, column, row) {
+                    by_tile.entry(key).or_default().push((x, y, value));
+                }
+            }
+            for (key, said) in by_tile {
+                let set = |tile: &mut Tile<T>| {
+                    for &(x, y, value) in &said {
+                        tile.set(x, y, value);
+                    }
+                };
+                self.said.update(key, set);
+                // A tile drawn partly as made from the level above would keep what it made of
+                // the values that changed there.
+                if self.cache.made(key) == Some(true) {
+                    self.cache.remove_if(key, |_| true);
+                } else {
+                    self.cache.update(key, set);
+                }
+            }
         }
+    }
+
+    /// What `level` comes to say at each of its values over the finest values of `block`, as the
+    /// level under it says them in memory now: none where that level isn't in memory to read
+    /// there, or leaves one of them unsaid.
+    fn said_over_block(
+        &self,
+        level: u8,
+        (first, last): ((u32, u32), (u32, u32)),
+    ) -> Option<Vec<(u32, u32, T)>> {
+        // A sample of a level is the finest sample at its place; any other value is told from
+        // the four of the level under it.
+        let from = |at: u32| {
+            if T::SAMPLED {
+                at.div_ceil(1 << level)
+            } else {
+                at >> level
+            }
+        };
+        let columns = from(first.0)..=last.0 >> level;
+        (from(first.1)..=last.1 >> level)
+            .flat_map(|row| columns.clone().map(move |column| (column, row)))
+            .map(|(column, row)| {
+                let said = if T::SAMPLED {
+                    self.said_in_memory(0, column << level, row << level)?
+                } else {
+                    let under = [(0, 0), (1, 0), (0, 1), (1, 1)];
+                    let mut four = [T::UNSAID; 4];
+                    for (said, (dx, dy)) in four.iter_mut().zip(under) {
+                        *said = self.said_in_memory(level - 1, column * 2 + dx, row * 2 + dy)?;
+                    }
+                    T::over(four)
+                };
+                (said != T::UNSAID).then_some((column, row, said))
+            })
+            .collect()
+    }
+
+    /// What `level` says at its `(column, row)` with the levels under it, read from memory alone:
+    /// unsaid where no file nor edit says anything there, and none where what says it isn't in
+    /// memory.
+    fn said_in_memory(&self, level: u8, column: u32, row: u32) -> Option<T> {
+        let (key, x, y) = self.locate(level, column, row);
+        if !self.over_said.contains(&key) {
+            if let Some(edit) = self.edits.get(&key) {
+                return Some(edit.at(x, y));
+            }
+            if !self.stored.contains_key(&key) {
+                return Some(T::UNSAID);
+            }
+        }
+        self.said.with(key, |tile| tile.at(x, y))
     }
 
     /// Writes the values `value` gives of the tiles at `keys`, each from what it says now, within
@@ -1684,9 +2053,10 @@ impl<T: Value> GroundGrid<T> {
         }
     }
 
-    /// Whether `other` holds the tile at `key` from the same source: the same edit, or the same
-    /// version of the same file with no edit over it.
-    fn same_source(&self, other: &GroundGrid<T>, key: TileKey) -> bool {
+    /// Whether `other` holds the tile at `key` from the same source: the same edit, the same
+    /// version of the same file with no edit over it, or an edit in one and in the other the file
+    /// it was written to.
+    pub fn same_source(&self, other: &GroundGrid<T>, key: TileKey) -> bool {
         match (self.edits.get(&key), other.edits.get(&key)) {
             (Some(mine), Some(theirs)) => Arc::ptr_eq(mine, theirs),
             (None, None) => match (self.stored.get(&key), other.stored.get(&key)) {
@@ -1698,8 +2068,38 @@ impl<T: Value> GroundGrid<T> {
                 }
                 _ => false,
             },
-            _ => false,
+            (Some(edit), None) => other.stored.get(&key).is_some_and(|part| holds(part, edit)),
+            (None, Some(edit)) => self.stored.get(&key).is_some_and(|part| holds(part, edit)),
         }
+    }
+
+    /// Files `tile`, an edit of this ground, as what a file holding `png` holds.
+    fn wrote(&self, tile: &Arc<Tile<T>>, png: &[u8]) {
+        let mut written = written();
+        if written.len() >= 2 * WRITTEN_SWEPT.load(Ordering::Relaxed).max(1024) {
+            written.retain(|_, written| written.tile.strong_count() > 0);
+            WRITTEN_SWEPT.store(written.len(), Ordering::Relaxed);
+        }
+        let held: Arc<dyn Any + Send + Sync> = tile.clone();
+        written.insert(
+            (TypeId::of::<T>(), FileVersion::of_bytes(png)),
+            Written {
+                tile: Arc::downgrade(&held),
+                by: Box::new(WeakGround {
+                    size: self.size,
+                    relief: self.relief,
+                    stored: Arc::downgrade(&self.stored),
+                    edits: Arc::downgrade(&self.edits),
+                    over_said: Arc::downgrade(&self.over_said),
+                    cache: Arc::downgrade(&self.cache),
+                    said: Arc::downgrade(&self.said),
+                    blocks: Arc::downgrade(&self.blocks),
+                    versions: Arc::downgrade(&self.versions),
+                    working: Arc::downgrade(&self.working),
+                    reading: Arc::downgrade(&self.reading),
+                }),
+            },
+        );
     }
 
     /// Keeps what this copy reads apart from the copies that share it, before a value changes.
@@ -1711,7 +2111,10 @@ impl<T: Value> GroundGrid<T> {
             self.said = self.said.fork(|_, _| true);
         }
         if Arc::strong_count(&self.blocks) > 1 {
-            self.blocks = self.blocks.fork();
+            self.blocks = self.blocks.fork(|_| true);
+            self.missed = Arc::default();
+            let last_top = lock(&self.last_top).clone();
+            self.last_top = Arc::new(Mutex::new(last_top));
         }
         if Arc::strong_count(&self.versions) > 1 {
             let versions = self.versions.lock().expect("the versions lock").clone();
@@ -1759,7 +2162,10 @@ fn decoded<T: Value>(part: &StoredPart) -> Result<Arc<Tile<T>>, ContentProblem> 
             .downcast::<Tile<T>>()
             .expect("a tile decoded as the type it is filed under"));
     }
-    let tile = decode()?;
+    let tile = match written_as::<T>(&key.2) {
+        Some(tile) => tile,
+        None => decode()?,
+    };
     let mut decoded = shared();
     if decoded.len() >= 2 * DECODED_SWEPT.load(Ordering::Relaxed).max(1024) {
         decoded.retain(|_, tile| tile.strong_count() > 0);
@@ -1778,6 +2184,80 @@ static DECODED: LazyLock<Mutex<HashMap<DecodedKey, Weak<dyn Any + Send + Sync>>>
 
 /// How many tiles `DECODED` filed when those no ground held were last swept out of it.
 static DECODED_SWEPT: AtomicUsize = AtomicUsize::new(0);
+
+/// An edit a ground of the process encoded, and that ground as it stood then.
+struct Written {
+    tile: Weak<dyn Any + Send + Sync>,
+    /// The [`WeakGround`] of the tile's type.
+    by: Box<dyn Any + Send + Sync>,
+}
+
+/// The edits the grounds of the process encoded, by their type and the version a folder that
+/// tells versions by the bytes gives the file they were written to, while the ground that wrote
+/// one holds it: whoever reads that file reads what was written rather than decoding it.
+static WRITTEN: LazyLock<Mutex<HashMap<(TypeId, FileVersion), Written>>> =
+    LazyLock::new(Mutex::default);
+
+/// How many edits `WRITTEN` filed when those no ground held were last swept out of it.
+static WRITTEN_SWEPT: AtomicUsize = AtomicUsize::new(0);
+
+fn written() -> MutexGuard<'static, HashMap<(TypeId, FileVersion), Written>> {
+    WRITTEN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The edit a ground of the process wrote as the file of `version`, while that ground holds it.
+fn written_as<T: Value>(version: &FileVersion) -> Option<Arc<Tile<T>>> {
+    let tile = written()
+        .get(&(TypeId::of::<T>(), version.clone()))
+        .and_then(|written| written.tile.upgrade())?;
+    Some(
+        tile.downcast::<Tile<T>>()
+            .expect("an edit written as the type it is filed under"),
+    )
+}
+
+/// Whether `part` is the file `edit` was written to, as it was written.
+fn holds<T: Value>(part: &StoredPart, edit: &Arc<Tile<T>>) -> bool {
+    part.version()
+        .and_then(|version| written_as::<T>(&version))
+        .is_some_and(|written| Arc::ptr_eq(&written, edit))
+}
+
+/// A ground for as long as someone else holds what its copies share.
+struct WeakGround<T: Value> {
+    size: GroundSize,
+    relief: Relief,
+    stored: Weak<BTreeMap<TileKey, StoredPart>>,
+    edits: Weak<BTreeMap<TileKey, Arc<Tile<T>>>>,
+    over_said: Weak<HashSet<TileKey>>,
+    cache: Weak<Cache<T>>,
+    said: Weak<Cache<T>>,
+    blocks: Weak<Blocks<T>>,
+    versions: Weak<Mutex<HashMap<TileKey, Option<[u8; 32]>>>>,
+    working: Weak<Turns>,
+    reading: Weak<Turns>,
+}
+
+impl<T: Value> WeakGround<T> {
+    fn upgrade(&self) -> Option<GroundGrid<T>> {
+        Some(GroundGrid {
+            size: self.size,
+            relief: self.relief,
+            stored: self.stored.upgrade()?,
+            edits: self.edits.upgrade()?,
+            over_said: self.over_said.upgrade()?,
+            cache: self.cache.upgrade()?,
+            said: self.said.upgrade()?,
+            blocks: self.blocks.upgrade()?,
+            versions: self.versions.upgrade()?,
+            working: self.working.upgrade()?,
+            reading: self.reading.upgrade()?,
+            missed: Arc::default(),
+            last_top: Arc::default(),
+            at_hand: false,
+        })
+    }
+}
 
 /// Alike where every tile says the same: tiles held from the same source are alike without
 /// being read, so grids that share most of their tiles are told apart by the rest alone.
@@ -1995,7 +2475,10 @@ impl<T: Level> GroundGrid<T> {
         {
             return f64::INFINITY;
         }
-        let (lowest, highest) = self.block_of(key).extremes_around();
+        let (lowest, highest) = match self.block_at_hand(key) {
+            Some(block) => block.extremes_around(),
+            None => self.bounds_above(key),
+        };
         let (lowest, highest) = (
             f64::from(lowest.millimeters()),
             f64::from(highest.millimeters()),
@@ -2355,10 +2838,25 @@ impl Turns {
 /// overshoots by up to an eighth of it at each level, each level half as much as the one above.
 const MADE_OVERSHOOT: f64 = 0.3;
 
+/// How many of a level's values past one of them the ground made from it lies, every finer level
+/// together: each level reads three of its own values past what it is made from, half as far in
+/// the values of the level above at each level down.
+const MADE_REACH: f64 = 3.0;
+
+/// How many missed blocks a ground read at hand notes at the most: more than a view reads in a
+/// frame, and what it leaves out it notes when it is read again.
+const MOST_MISSED: usize = 4096;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// The tiles of an earlier load of a ground that read the same in a later one: none whose files
 /// changed or that lie over them, nor any made from one of those.
 pub struct KeptGround<T: Value> {
     tainted: HashSet<TileKey>,
+    /// The ground under the values that differ between the two, and under what is made of them.
+    differing: Vec<Rect<Meters>>,
     top: u8,
     from: GroundGrid<T>,
 }
@@ -2368,6 +2866,29 @@ impl<T: Value> KeptGround<T> {
     /// it, as though it was made from the levels above.
     pub fn keeps(&self, key: TileKey) -> bool {
         self.keeps_made(key, self.from.cache.made(key).unwrap_or(true))
+    }
+
+    /// Whether the block at `key` reads the same in both: no ground whose values differ lies
+    /// under it, nor as near it as a block reads around itself.
+    fn keeps_block(&self, key: BlockKey) -> bool {
+        if self.differing.is_empty() {
+            return true;
+        }
+        let spacing = TileKey::spacing(key.level).0;
+        let side = f64::from(BLOCK_PIXELS) * spacing;
+        let around = f64::from(BLOCK_MARGIN + 1) * spacing;
+        let block = Rect::new(
+            Pos::new(
+                GROUND_ORIGIN.x + f64::from(key.column) * side,
+                GROUND_ORIGIN.y + f64::from(key.row) * side,
+            ),
+            Size::new(side, side),
+        )
+        .inflate(around, around);
+        !self
+            .differing
+            .iter()
+            .any(|differing| differing.intersects(&block))
     }
 
     fn keeps_made(&self, key: TileKey, made: bool) -> bool {

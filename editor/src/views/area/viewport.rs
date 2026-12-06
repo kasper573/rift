@@ -415,7 +415,7 @@ impl RenderedView {
             sky::answer(world);
         }
         world.insert_resource(scenery::shown_weather(&area.climate, &request.weather, 0.0));
-        let ground = area.heights.height_at(request.camera.target);
+        let ground = area.heights.at_hand().height_at(request.camera.target);
         {
             let viewport = Vec2::new(request.size[0] as f32, request.size[1] as f32);
             let view = view_from(request.transform, viewport);

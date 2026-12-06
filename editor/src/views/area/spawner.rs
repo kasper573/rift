@@ -358,6 +358,13 @@ fn spawns_card(ui: &mut Ui, cx: &mut FormCx, population: &mut Population, path: 
     changed
 }
 
+/// What a preview of a spawner stands, and where.
+#[derive(Clone, Copy)]
+pub(crate) struct PreviewPlace {
+    pub what: Spawns,
+    pub at: Pos<Meters>,
+}
+
 /// What a preview of `spawner` stands in `area` and where, as its first population takes its
 /// turn: rolled from `seed` among the shares `holds` says the sky has now, each as likely as its
 /// weight.
@@ -366,7 +373,7 @@ pub(crate) fn preview_places(
     spawner: &Spawner,
     seed: u64,
     holds: impl Fn(&SpawnShare) -> bool,
-) -> Vec<(Spawns, Pos<Meters>)> {
+) -> Vec<PreviewPlace> {
     let Some(population) = spawner.populations.first() else {
         return Vec::new();
     };
@@ -389,7 +396,7 @@ pub(crate) fn preview_places(
                 Some(bounds) => ground.random_point_within(&mut rng, bounds, |_| true),
                 None => ground.random_point(&mut rng, |_| true),
             }?;
-            Some((what, at))
+            Some(PreviewPlace { what, at })
         })
         .collect()
 }

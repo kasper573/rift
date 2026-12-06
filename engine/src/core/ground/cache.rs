@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 use super::TileKey;
 use super::tile::Tile;
 use super::values::Value;
-use crate::core::budget::{Held, Pool};
+use crate::core::budget::{Held, Pool, Taken};
 use crate::core::units::Bytes;
 
 /// What the files and edits of every ground of the process say, as the grounds keep it in
@@ -54,6 +54,10 @@ const LET_GO_PER_SHARD: usize = 256;
 struct Resident<T> {
     tile: Arc<Tile<T>>,
     used: AtomicU64,
+    /// The tile's share of the pool, one for every cache that keeps the same tile: copies of a
+    /// ground share the tiles they read, so the pool counts each once and has it back when the
+    /// last of them lets go.
+    held: Arc<Taken>,
 }
 
 #[derive(Clone, Copy)]
@@ -108,13 +112,13 @@ impl<T: Value> Cache<T> {
                         Resident {
                             tile: resident.tile.clone(),
                             used: AtomicU64::new(resident.used.load(Ordering::Relaxed)),
+                            held: resident.held.clone(),
                         },
                     );
                 }
             }
         }
         forked.bytes.store(bytes, Ordering::Relaxed);
-        self.pool.take(bytes);
         forked
     }
 
@@ -145,15 +149,12 @@ impl<T: Value> Cache<T> {
                     Resident {
                         tile: resident.tile.clone(),
                         used: AtomicU64::new(resident.used.load(Ordering::Relaxed)),
+                        held: resident.held.clone(),
                     },
                 );
             }
         }
         self.bytes.fetch_add(bytes, Ordering::Relaxed);
-        self.pool.take(bytes);
-        if self.pool.over() {
-            settle_budget(self.pool);
-        }
     }
 
     /// The tile at `key`, while it is resident.
@@ -221,18 +222,17 @@ impl<T: Value> Cache<T> {
             }
             if let Some(old) = tiles.resident.remove(&key) {
                 self.bytes.fetch_sub(old.tile.bytes(), Ordering::Relaxed);
-                self.pool.free(old.tile.bytes());
             }
             tiles.resident.insert(
                 key,
                 Resident {
                     tile: tile.clone(),
                     used: AtomicU64::new(now()),
+                    held: Arc::new(self.pool.hold(added)),
                 },
             );
         }
         self.bytes.fetch_add(added, Ordering::Relaxed);
-        self.pool.take(added);
         if self.pool.over() {
             settle_budget(self.pool);
         }
@@ -245,6 +245,10 @@ impl<T: Value> Cache<T> {
         let mut tiles = self.write(key);
         tiles.let_go.remove(&key);
         if let Some(resident) = tiles.resident.get_mut(&key) {
+            // Another cache keeping the tile keeps it as it was, and its share with it.
+            if Arc::strong_count(&resident.held) > 1 {
+                resident.held = Arc::new(self.pool.hold(resident.tile.bytes()));
+            }
             change(Arc::make_mut(&mut resident.tile));
         }
     }
@@ -265,7 +269,6 @@ impl<T: Value> Cache<T> {
         if let Some(resident) = tiles.resident.remove(&key) {
             self.bytes
                 .fetch_sub(resident.tile.bytes(), Ordering::Relaxed);
-            self.pool.free(resident.tile.bytes());
         }
     }
 
@@ -280,7 +283,6 @@ impl<T: Value> Cache<T> {
                 if !keep {
                     self.bytes
                         .fetch_sub(resident.tile.bytes(), Ordering::Relaxed);
-                    self.pool.free(resident.tile.bytes());
                 }
                 keep
             });
@@ -352,17 +354,11 @@ impl<T> Resident<T> {
     }
 }
 
-impl<T: Value> Drop for Cache<T> {
-    fn drop(&mut self) {
-        self.pool.free(*self.bytes.get_mut());
-    }
-}
-
 /// What its pool asks of each ground's cache.
 trait Evict: Send + Sync {
     fn pool(&self) -> &'static Pool;
-    /// When each tile was last read, with its key, and how many bytes it holds.
-    fn idle(&self, into: &mut Vec<(u64, TileKey, u64)>);
+    /// When each tile was last read, with its key.
+    fn idle(&self, into: &mut Vec<(u64, TileKey)>);
     fn evict(&self, key: TileKey, before: u64);
 }
 
@@ -371,16 +367,13 @@ impl<T: Value> Evict for Cache<T> {
         self.pool
     }
 
-    fn idle(&self, into: &mut Vec<(u64, TileKey, u64)>) {
+    fn idle(&self, into: &mut Vec<(u64, TileKey)>) {
         for shard in &self.shards {
             let tiles = shard.tiles.read().expect("a ground cache lock");
-            into.extend(tiles.resident.iter().map(|(key, resident)| {
-                (
-                    resident.used.load(Ordering::Relaxed),
-                    *key,
-                    resident.tile.bytes(),
-                )
-            }));
+            into.extend(
+                (tiles.resident.iter())
+                    .map(|(key, resident)| (resident.used.load(Ordering::Relaxed), *key)),
+            );
         }
     }
 
@@ -394,7 +387,6 @@ impl<T: Value> Evict for Cache<T> {
         if idle && let Some(resident) = tiles.resident.remove(&key) {
             self.bytes
                 .fetch_sub(resident.tile.bytes(), Ordering::Relaxed);
-            self.pool.free(resident.tile.bytes());
             tiles.remember(
                 key,
                 LetGo {
@@ -423,7 +415,8 @@ fn tick() {
 }
 
 /// Lets go of the least lately used tiles every ground keeps in `pool`, until it holds a tenth
-/// less than it may, once it holds more.
+/// less than it may, once it holds more. A tile several caches keep is the pool's again only
+/// once each has let go of it, so the pool is asked what it holds after each.
 fn settle_budget(pool: &'static Pool) {
     let Some(most) = pool.most() else {
         return;
@@ -436,29 +429,22 @@ fn settle_budget(pool: &'static Pool) {
         .filter(|cache| std::ptr::eq(cache.pool(), pool))
         .collect();
     drop(registry);
-    let total = pool.held().0;
-    if total <= most.0 {
+    if pool.held() <= most {
         return;
     }
-    let mut idle: Vec<(u64, usize, TileKey, u64)> = Vec::new();
+    let mut idle: Vec<(u64, usize, TileKey)> = Vec::new();
     let mut found = Vec::new();
     for (index, cache) in caches.iter().enumerate() {
         found.clear();
         cache.idle(&mut found);
-        idle.extend(
-            found
-                .iter()
-                .map(|&(used, key, bytes)| (used, index, key, bytes)),
-        );
+        idle.extend(found.iter().map(|&(used, key)| (used, index, key)));
     }
     idle.sort_unstable_by_key(|&(used, ..)| used);
     let target = most.0 - most.0 / 10;
-    let mut left = total;
-    for (used, index, key, bytes) in idle {
-        if left <= target {
+    for (used, index, key) in idle {
+        if pool.held().0 <= target {
             break;
         }
         caches[index].evict(key, used);
-        left = left.saturating_sub(bytes);
     }
 }

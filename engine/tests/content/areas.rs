@@ -2,7 +2,7 @@ use engine::systems::area::stages::{COVER, PROP};
 use std::io;
 use std::sync::Arc;
 
-use bevy::math::{Vec2, Vec3};
+use bevy::math::{DVec3, Vec2, Vec3};
 use engine::core::content::{
     Content, ContentFolder, FileHash, FileVersion, FolderEntry, FolderReader, LoadPurpose,
     LoadReport, LoadWarnings, MemoryFolder, SETTINGS_FILE, load, load_again, version, write,
@@ -536,6 +536,66 @@ fn ground_reads_in_blocks_and_its_coarser_levels_follow_its_edits_each_tile_vers
 }
 
 #[test]
+fn ground_read_at_hand_works_nothing_out_and_reads_as_ever_once_what_it_missed_is_worked_out() {
+    let size = GroundSize {
+        width: 512,
+        height: 512,
+    };
+    let rising = |column: u32, _: u32| Meters(f64::from(column) * 0.01);
+    let exact = Heightfield::from_fn(size, HEIGHTS, rising);
+    let ground = Heightfield::from_fn(size, HEIGHTS, rising);
+    let at = Pos::new(GROUND_ORIGIN.x + 300.3, GROUND_ORIGIN.y + 40.7);
+    let under = Rect::new(at, Size::zero());
+    let seen = ground.at_hand();
+
+    let coarse = seen.height_at(at);
+    assert!(!ground.is_warm(under), "the read worked the ground out");
+    assert!(seen.missed_any(), "the read noted nothing as missed");
+    assert!(
+        (coarse.0 - exact.height_at(at).0).abs() < 0.5,
+        "a coarser level tells about how high the ground lies: {coarse:?}"
+    );
+
+    seen.work_out_missed();
+    assert!(ground.is_warm(under), "what was missed is at hand");
+    assert_eq!(seen.height_at(at), exact.height_at(at));
+    assert!(!seen.missed_any(), "a read that found its ground missed it");
+
+    // Ground that keeps what the ground above held but where an edit raised a corner holds
+    // nothing of the levels over the corner: read at hand, it makes do with the coarsest level
+    // as it last stood, rather than work out every level the edit reaches.
+    let raised_by = |column: u32, row: u32| {
+        let corner = column < 64 && row < 64;
+        Meters(if corner { 4.0 } else { rising(column, row).0 })
+    };
+    let raised = Heightfield::from_fn(size, HEIGHTS, raised_by);
+    let corner = TileKey {
+        level: 0,
+        column: 0,
+        row: 0,
+    };
+    let above = DVec3::new(GROUND_ORIGIN.x + 10.0, 100.0, GROUND_ORIGIN.y + 10.0);
+    let down = DVec3::NEG_Y;
+    ground.at_hand().first_under(above, down, 0.0, 200.0);
+    let kept = raised.keeping(&ground, |key| key != corner);
+    let seen = kept.at_hand();
+    let held = kept.held().tiles;
+    seen.first_under(above, down, 0.0, 200.0);
+    assert_eq!(
+        kept.held().tiles,
+        held,
+        "the ray worked out the levels over the edit"
+    );
+    assert!(seen.missed_any(), "the ray noted nothing as missed");
+    seen.work_out_missed();
+    assert_eq!(
+        seen.first_under(above, down, 0.0, 200.0),
+        Heightfield::from_fn(size, HEIGHTS, raised_by).first_under(above, down, 0.0, 200.0),
+        "once what it missed is worked out, the ray meets the ground as it stands"
+    );
+}
+
+#[test]
 fn ground_set_at_a_coarse_level_makes_the_finer_levels_under_it_but_where_they_say_otherwise() {
     let size = GroundSize {
         width: 8192,
@@ -1029,20 +1089,29 @@ fn an_areas_heights_paint_waters_and_rain_write_back_as_they_were_read() {
         width: 300,
         height: 20,
     };
-    let mut ridge = Heightfield::flat(wide, HEIGHTS);
-    for column in 0..=wide.width * ground::SAMPLES_PER_METER {
-        for row in 0..=wide.height * ground::SAMPLES_PER_METER {
-            ridge.set_sample(column, row, Meters(f64::from(column % 7) * 0.25));
+    let ridge_of = || {
+        let mut ridge = Heightfield::flat(wide, HEIGHTS);
+        for column in 0..=wide.width * ground::SAMPLES_PER_METER {
+            for row in 0..=wide.height * ground::SAMPLES_PER_METER {
+                ridge.set_sample(column, row, Meters(f64::from(column % 7) * 0.25));
+            }
         }
-    }
+        ridge
+    };
+    let ridge = ridge_of();
     let striped = PaintMap::from_fn(wide, |column, _| (column / 100 % 2) as u8);
-    let ridge_game = || {
+    let ridge_game = |ridge: &Heightfield| {
         crate::support::game()
             .area("ridge", &Map::open(300, 20), json!([]))
-            .ground("ridge", &ridge)
+            .ground("ridge", ridge)
             .tiles("ridge", area::PAINT, &striped)
     };
-    let played = ridge_game().load_to_play();
+    // Written from a ground nobody holds any longer, so the load has none of it at hand.
+    let unheld = {
+        let written = ridge_of();
+        ridge_game(&written)
+    };
+    let played = unheld.load_to_play();
     let west = TileAt { column: 0, row: 0 };
     let mut edited = area::load(&played, area_id(&played, "ridge"))
         .heights
@@ -1065,7 +1134,7 @@ fn an_areas_heights_paint_waters_and_rain_write_back_as_they_were_read() {
         !edited.is_read(west.key()),
         "an edit reads nothing of the tiles it leaves as they are"
     );
-    let content = ridge_game().load();
+    let content = ridge_game(&ridge).load();
     let read = area::load(&content, area_id(&content, "ridge"));
     assert_eq!(wide.tiles(), (2, 1));
     assert_eq!(read.heights, ridge);
@@ -1074,7 +1143,7 @@ fn an_areas_heights_paint_waters_and_rain_write_back_as_they_were_read() {
     assert_eq!(read.heights.height_at(seam), ridge.height_at(seam));
 
     // Every height a tile holds lies within the area's relief.
-    let report = ridge_game()
+    let report = ridge_game(&ridge)
         .edit("area", "ridge", |ridge| {
             ridge["relief"] = json!(Relief {
                 lowest: Meters(-1.0),
@@ -1106,7 +1175,7 @@ fn an_area_loaded_again_takes_in_the_ground_the_earlier_load_worked_out_where_it
         row: 0,
     };
     let (west, edited) = (tile(0), tile(1));
-    let heights = |edited_height: f64| {
+    let heights = |edited_height: f64, coarse_height: f64| {
         let mut heights = Heightfield::new(size, HEIGHTS);
         heights.set_samples(
             (0, 0),
@@ -1115,16 +1184,16 @@ fn an_area_loaded_again_takes_in_the_ground_the_earlier_load_worked_out_where_it
             |_, _| Some(Meters(2.0)),
         );
         heights.set_sample(700, 100, Meters(edited_height));
-        heights.put_on(2, 1800, 50, GroundHeight::of(Meters(5.0)));
+        heights.put_on(2, 1800, 50, GroundHeight::of(Meters(coarse_height)));
         heights
     };
-    let field = |edited_height: f64, name: &str| {
+    let field = |edited_height: f64, coarse_height: f64, name: &str| {
         crate::support::game()
             .area_of_size("field", size, &Map::open(4, 4), json!([]))
             .edit("area", "field", |row| row["name"] = json!(name))
-            .ground("field", &heights(edited_height))
+            .ground("field", &heights(edited_height, coarse_height))
     };
-    let earlier_content = field(3.0, "Field").load_to_play();
+    let earlier_content = field(3.0, 5.0, "Field").load_to_play();
     let earlier = area::shared(&earlier_content, area_id(&earlier_content, "field"));
     let read = |area: &area::Area| {
         [(100, 100), (700, 100), (7200, 200)]
@@ -1141,7 +1210,7 @@ fn an_area_loaded_again_takes_in_the_ground_the_earlier_load_worked_out_where_it
     };
     assert_eq!(held(earlier), [true; 3]);
 
-    let renamed_content = field(3.0, "Meadow").load_to_play();
+    let renamed_content = field(3.0, 5.0, "Meadow").load_to_play();
     let renamed = area::shared(&renamed_content, area_id(&renamed_content, "field"));
     renamed.take_in(earlier, (&earlier_content, &renamed_content));
     assert_eq!(
@@ -1151,19 +1220,50 @@ fn an_area_loaded_again_takes_in_the_ground_the_earlier_load_worked_out_where_it
     );
     assert_eq!(read(renamed), was);
 
-    let raised_content = field(9.0, "Field").load_to_play();
+    let raised_content = field(9.0, 5.0, "Field").load_to_play();
     let raised = area::shared(&raised_content, area_id(&raised_content, "field"));
     raised.take_in(earlier, (&earlier_content, &raised_content));
     assert_eq!(
         held(raised),
-        [true, false, false],
-        "a tile whose file changed, and ground made from the levels over it, are read anew"
+        [true, false, true],
+        "a tile whose file changed is read anew, and ground made of levels that read as they \
+         did is kept"
     );
     assert_eq!(
         read(raised),
-        [was[0], heights(9.0).value_at(0, 700, 100), was[2]],
+        [was[0], heights(9.0, 5.0).value_at(0, 700, 100), was[2]],
         "and read as the files now say"
     );
+
+    let coarser_content = field(3.0, 6.0, "Field").load_to_play();
+    let coarser = area::shared(&coarser_content, area_id(&coarser_content, "field"));
+    coarser.take_in(earlier, (&earlier_content, &coarser_content));
+    assert_eq!(
+        held(coarser),
+        [true, true, false],
+        "ground made from a level whose file changed over it is made anew"
+    );
+    assert_eq!(
+        read(coarser),
+        [was[0], was[1], heights(3.0, 6.0).value_at(0, 7200, 200)],
+        "and made as the files now say"
+    );
+
+    let lowered = heights(1.0, 5.0);
+    let lowered_reads =
+        [(100, 100), (700, 100), (7200, 200)].map(|(column, row)| lowered.value_at(0, column, row));
+    let lowered_content = crate::support::game()
+        .area_of_size("field", size, &Map::open(4, 4), json!([]))
+        .ground("field", &lowered)
+        .load_to_play();
+    let written = area::shared(&lowered_content, area_id(&lowered_content, "field"));
+    assert_eq!(
+        held(written),
+        [true; 3],
+        "ground loaded from the files an edited ground was written to, while that ground is \
+         held, starts with what it read and made, the edited tiles among it"
+    );
+    assert_eq!(read(written), lowered_reads);
 }
 
 #[test]
@@ -1569,6 +1669,44 @@ fn a_check_of_a_folder_loaded_again_finds_what_a_check_of_it_alone_finds() {
         assert!(!alone.is_empty(), "{what} is refused");
         assert_eq!(
             check(field(edited.0, edited.1), Some(earlier.clone())),
+            alone,
+            "{what}"
+        );
+    }
+
+    let size = GroundSize {
+        width: 16,
+        height: 16,
+    };
+    let meadow = |depth: f64, thickets: usize| {
+        let water = WaterSurface::from_fn(size, HEIGHTS, |_, _| Meters(depth));
+        let thicket = json!({
+            "type": "scatter",
+            "props": [path("prop", "tuft")],
+            "region": { "x": -0.5, "y": -0.5, "w": 16.0, "h": 16.0 },
+            "per_square_meter": 1.95,
+            "seed": 1,
+        });
+        Game::new()
+            .prop("tuft", json!({ "type": "none" }))
+            .area("meadow", &Map::open(16, 16), json!(vec![thicket; thickets]))
+            .hero("meadow", 2.0, 2.0)
+            .water("meadow", &water)
+    };
+    let alone = check(meadow(-0.5, 257), None);
+    assert!(
+        alone.iter().any(|(_, rule, _)| *rule == "too many props"),
+        "thickets too dense for their ground are refused: {alone:?}"
+    );
+    for (what, earlier) in [
+        (
+            "water drained from over thickets that grow only on dry ground",
+            meadow(0.5, 257),
+        ),
+        ("one thicket too many strewn", meadow(-0.5, 256)),
+    ] {
+        assert_eq!(
+            check(meadow(-0.5, 257), Some(earlier.load())),
             alone,
             "{what}"
         );

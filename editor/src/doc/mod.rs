@@ -35,7 +35,7 @@ struct DocIndex {
     /// Every node, folders before what they hold, so what a folder holds follows it.
     entries: Vec<Entry>,
     top: Vec<NodeId>,
-    by_pointer: HashMap<String, NodeId>,
+    by_pointer: HashMap<Arc<str>, NodeId>,
     modules: Vec<NodeId>,
     kinds: HashMap<AreaModuleKind, Vec<NodeId>>,
 }
@@ -59,7 +59,7 @@ impl SceneDoc {
             modules: Vec::new(),
             kinds: HashMap::new(),
         };
-        index.top = index.ingest(bundle.nodes(), None, "", &[]);
+        index.top = index.ingest(bundle.nodes(), None, "", &mut Vec::new());
         SceneDoc {
             bundle,
             index: Arc::new(index),
@@ -122,7 +122,7 @@ impl SceneDoc {
 
     /// Where the scene file holds `id`.
     pub fn pointer(&self, id: NodeId) -> Option<&str> {
-        self.entry(id).map(|entry| entry.pointer.as_str())
+        self.entry(id).map(|entry| &*entry.pointer)
     }
 
     /// The folder holding `id`, none at the top.
@@ -202,13 +202,15 @@ impl SceneDoc {
 }
 
 impl DocIndex {
-    /// Takes in `nodes`, held by `parent` at `prefix` along `path`; the ids it gave them.
+    /// Takes in `nodes`, held by `parent` at `prefix` along `path`; the ids it gave them. A
+    /// scene of thousands of nodes is taken in at every edit of it, so a node costs its pointer
+    /// and its path, each kept once.
     fn ingest(
         &mut self,
         nodes: &[SceneNode],
         parent: Option<NodeId>,
         prefix: &str,
-        path: &[u32],
+        path: &mut Vec<u32>,
     ) -> Vec<NodeId> {
         let mut ids = Vec::with_capacity(nodes.len());
         for (index, node) in nodes.iter().enumerate() {
@@ -216,12 +218,11 @@ impl DocIndex {
                 index: self.entries.len() as u32,
                 generation: self.generation,
             };
-            let pointer = format!("{prefix}/{index}");
-            let mut at = path.to_vec();
-            at.push(index as u32);
+            let pointer: Arc<str> = format!("{prefix}/{index}").into();
+            path.push(index as u32);
             self.entries.push(Entry {
                 pointer: pointer.clone(),
-                path: at.clone().into(),
+                path: path.as_slice().into(),
                 parent,
                 children: Vec::new(),
                 descendants: 0,
@@ -239,7 +240,7 @@ impl DocIndex {
                         &folder.children,
                         Some(id),
                         &format!("{pointer}/children"),
-                        &at,
+                        path,
                     );
                     let descendants = self.entries.len() as u32 - id.index - 1;
                     let entry = &mut self.entries[id.index as usize];
@@ -248,6 +249,7 @@ impl DocIndex {
                     entry.modules_inside = self.modules.len() - modules_before;
                 }
             }
+            path.pop();
             ids.push(id);
         }
         ids
@@ -255,7 +257,7 @@ impl DocIndex {
 }
 
 struct Entry {
-    pointer: String,
+    pointer: Arc<str>,
     /// Its index among its siblings, and those of each folder above it, from the top.
     path: Box<[u32]>,
     parent: Option<NodeId>,

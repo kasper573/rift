@@ -1,4 +1,11 @@
-use engine::systems::area::{self, Pictured};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use bevy::tasks::AsyncComputeTaskPool;
+use engine::core::content::Content;
+use engine::core::math::Pos;
+use engine::core::units::Meters;
+use engine::systems::area::{self, Area, Pictured};
 use ui::egui;
 use ui::egui::{Rect as ERect, Vec2};
 use ui::theme;
@@ -58,23 +65,10 @@ pub(super) fn status_bar(
             forms::metres(ground.y)
         ));
         if frame.in_map(ground) {
-            let area = frame.area();
-            let mut what = if area.walk().walkable(ground) {
-                "walkable".to_owned()
-            } else {
-                "blocked".to_owned()
-            };
-            let index = usize::from(area.laid().at(ground)).min(area.terrains.len() - 1);
-            let terrain = area.terrains[index].get(&frame.content);
-            what.push_str(&format!(" · {}", terrain.name));
-            let height = area.heights.height_at(ground).0;
-            if height.abs() >= 0.05 {
-                what.push_str(&format!(" · {height:+.1} m"));
-            }
-            if let Some(surface) = area.footstep_at(ground) {
-                what.push_str(&format!(" · {}", file_title(surface.path(&frame.content))));
-            }
-            left.push(what);
+            left.extend(
+                view.ground_told
+                    .of(frame.canvas.area(), &frame.content, ground),
+            );
         }
     }
     let problems = super::problems::in_bundle(editor, &frame.bundle).len();
@@ -107,6 +101,69 @@ pub(super) fn status_bar(
         ui::slip::paint(painter, back);
         painter.galley(at + Vec2::new(6.0, 3.0), galley, theme::TEXT);
     }
+}
+
+/// What the status bar tells of the ground under the pointer, asked beside the frames: the first
+/// ask about a stretch of ground works out where bodies walk on it and reads its ground from the
+/// files, which no frame waits for. The bar tells what was last answered until the next answer
+/// comes.
+#[derive(Default)]
+pub struct GroundTold {
+    answered: Arc<Mutex<Option<(GroundAsked, String)>>>,
+    asking: Arc<AtomicBool>,
+}
+
+/// A point of an area's ground, as one load of the area read it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct GroundAsked {
+    area: usize,
+    at: (u64, u64),
+}
+
+impl GroundTold {
+    fn of(&self, area: &Arc<Area>, content: &Content, ground: Pos<Meters>) -> Option<String> {
+        let asked = GroundAsked {
+            area: Arc::as_ptr(area) as usize,
+            at: (ground.x.to_bits(), ground.y.to_bits()),
+        };
+        let answered = self
+            .answered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let answers = answered.as_ref().is_some_and(|(of, _)| *of == asked);
+        if !answers && !self.asking.swap(true, Ordering::AcqRel) {
+            let (area, content) = (area.clone(), content.clone());
+            let (answer, asking) = (self.answered.clone(), self.asking.clone());
+            AsyncComputeTaskPool::get()
+                .spawn(async move {
+                    let told = told_of(&area, &content, ground);
+                    *answer.lock().unwrap_or_else(PoisonError::into_inner) = Some((asked, told));
+                    asking.store(false, Ordering::Release);
+                })
+                .detach();
+        }
+        answered.map(|(_, told)| told)
+    }
+}
+
+fn told_of(area: &Area, content: &Content, ground: Pos<Meters>) -> String {
+    let mut what = if area.walk().walkable(ground) {
+        "walkable".to_owned()
+    } else {
+        "blocked".to_owned()
+    };
+    let index = usize::from(area.laid().at(ground)).min(area.terrains.len() - 1);
+    let terrain = area.terrains[index].get(content);
+    what.push_str(&format!(" · {}", terrain.name));
+    let height = area.heights.height_at(ground).0;
+    if height.abs() >= 0.05 {
+        what.push_str(&format!(" · {height:+.1} m"));
+    }
+    if let Some(surface) = area.footstep_at(ground) {
+        what.push_str(&format!(" · {}", file_title(surface.path(content))));
+    }
+    what
 }
 
 fn part_count(frame: &AreaFrame, blueprint: &str) -> usize {

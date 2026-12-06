@@ -143,6 +143,9 @@ struct Wanted {
     stood: bool,
     carried: bool,
     cleared: bool,
+    /// Whether the ground or what stands on it changed since the lots were picked: they stand
+    /// on, as the lots of a plan before do, until they are picked anew.
+    outdated: bool,
 }
 
 impl Instances {
@@ -258,8 +261,7 @@ impl Instances {
         }
         self.props_revision += 1;
         self.canopy.sources_revision += 1;
-        self.wanted = None;
-        self.picking = None;
+        self.pick_again();
     }
 
     /// A number that changes each time the props standing in the arena do.
@@ -290,7 +292,15 @@ impl Instances {
                 .filter(|(_, standing)| touched(&standing.lot))
                 .map(|(key, _)| *key),
         );
-        self.wanted = None;
+        self.pick_again();
+    }
+
+    /// Has the lots wanted picked anew, those picked before standing on until they are.
+    fn pick_again(&mut self) {
+        if let Some(wanted) = self.wanted.as_mut() {
+            wanted.outdated = true;
+            wanted.stood = false;
+        }
         self.picking = None;
     }
 }
@@ -526,17 +536,18 @@ fn pick(world: &mut World, streaming: &mut Streaming, picked_for: &PickedFor) ->
                     stood,
                     carried: stood,
                     cleared: false,
+                    outdated: false,
                 });
             }
             Err(task) => instances.picking = Some((for_, task)),
         }
     }
-    let wanted_for = instances.wanted.as_ref().map(|wanted| &wanted.picked_for);
-    if wanted_for.is_some_and(|wanted| wanted.same(picked_for)) {
+    let wanted = instances.wanted.as_ref();
+    if wanted.is_some_and(|wanted| !wanted.outdated && wanted.picked_for.same(picked_for)) {
         return Shortfalls::default();
     }
-    let reached = wanted_for.is_some_and(|wanted| {
-        let (before, now) = (&wanted.plan.seen, &picked_for.plan.seen);
+    let reached = wanted.is_some_and(|wanted| {
+        let (before, now) = (&wanted.picked_for.plan.seen, &picked_for.plan.seen);
         before.at().distance_to(now.at()) < before.reach.0
     });
     if instances.picking.is_none() {

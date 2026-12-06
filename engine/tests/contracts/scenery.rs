@@ -26,7 +26,7 @@ use engine::core::render::world::{self, WorldScenePlugin};
 use engine::core::render::{RenderOrigin, View};
 use engine::core::units::{Degrees, MeterSize, Meters};
 use engine::core::vfx::render::VfxMaterialsPlugin;
-use engine::systems::area::scenery::{Eyes, Sight};
+use engine::systems::area::scenery::{Eyes, Restood, Sight};
 use engine::systems::area::{self, Area, AreaDef, scenery};
 use serde_json::json;
 use testkit::{Game, Map, path};
@@ -150,6 +150,17 @@ fn clear(app: &mut App, stood: scenery::Scenery, to: &Held) {
 }
 
 /// Steps the world until `done`, then a few frames more for what follows from it.
+/// What `stood` comes to when asked to stand `area` of `content` in place of what it stands, once
+/// what both stand alike is worked out.
+fn restand(app: &mut App, stood: scenery::Scenery, content: &Content, area: &Arc<Area>) -> Restood {
+    let mut restood = Restood::Standing;
+    testkit::until(app, |app| {
+        restood = scenery::restand(app.world_mut(), stood, content, area);
+        restood != Restood::Standing
+    });
+    restood
+}
+
 fn settle(app: &mut App, done: impl FnMut(&mut App) -> bool) {
     testkit::until(app, done);
     for _ in 0..4 {
@@ -278,8 +289,9 @@ fn an_areas_scenery_stands_what_the_view_takes_in_and_lets_go_of_what_it_leaves(
 /// A scenery takes in its area as an edit leaves it in place of standing anew: a prop moved
 /// across the field, taken away, or of a kind the area stood none of stands where it now does or
 /// goes, while every other prop and all that grows on the ground keep standing as they stood; a
-/// scatter under an object put down stands without what the object's ground now clears. An area
-/// that differs in what only standing anew takes in, lit otherwise, is refused and changes nothing.
+/// scatter under an object put down stands without what the object's ground now clears. What the
+/// two stand alike is worked out off the frame, what stood standing on until it is. An area that
+/// differs in what only standing anew takes in, lit otherwise, is refused and changes nothing.
 #[test]
 fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed() {
     let tufts = |at: &[f32]| {
@@ -309,7 +321,19 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
         );
     }
     let (content, edited) = picture(field(edited_scene), edited_folder.path());
-    assert!(scenery::restand(app.world_mut(), stood, &content, &edited));
+    assert_eq!(
+        scenery::restand(app.world_mut(), stood, &content, &edited),
+        Restood::Standing,
+        "what the two stand alike is worked out off the frame"
+    );
+    assert_eq!(scenery::arena_props(app.world(), stood), 4);
+    assert_eq!(restand(&mut app, stood, &content, &edited), Restood::Stood);
+    app.update();
+    assert_eq!(
+        scenery::shortfalls(app.world()).props.missing,
+        0,
+        "what stood where the view looks stands on while the edit is taken in"
+    );
     settle(&mut app, |app| {
         !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
     });
@@ -339,8 +363,9 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
         }),
         lit_folder.path(),
     );
-    assert!(
-        !scenery::restand(app.world_mut(), stood, &content, &lit),
+    assert_eq!(
+        restand(&mut app, stood, &content, &lit),
+        Restood::Anew,
         "an area lit otherwise stands only anew"
     );
     assert_eq!(scenery::arena_props(app.world(), stood), 4);
@@ -377,7 +402,7 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
         shed.props_within(shed.size.bounds()).len() < open.props_within(open.size.bounds()).len(),
         "the shed stands where the tufts are strewn"
     );
-    assert!(scenery::restand(app.world_mut(), stood, &content, &shed));
+    assert_eq!(restand(&mut app, stood, &content, &shed), Restood::Stood);
     settle(&mut app, |app| {
         !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
     });

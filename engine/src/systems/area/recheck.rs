@@ -14,7 +14,7 @@ use super::{
 use crate::core::content::{
     Content, ContentFile, ContentScope, FileHash, FileHashes, Loading, PartSpec, with_content,
 };
-use crate::core::ground::{GroundGrid, GroundSize, GroundValue, TileKey};
+use crate::core::ground::{GroundGrid, GroundValue, TileKey};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::units::Meters;
 
@@ -22,8 +22,14 @@ use crate::core::units::Meters;
 #[derive(Clone, Debug)]
 pub enum Rechecked {
     Whole,
-    /// Only what lies near these stretches of ground: none of it, where there are none.
-    Near(Vec<Rect<Meters>>),
+    /// None of it: the load isn't thorough, or the folder vouches for all the area rests on.
+    Nothing,
+    /// Only what lies near these stretches of ground, none of it where there are none: those
+    /// the scene's modules differ on, and those where only the ground does.
+    Near {
+        scene: Vec<Rect<Meters>>,
+        ground: Vec<Rect<Meters>>,
+    },
 }
 
 /// What every area of a load is held to again, by the area's index.
@@ -36,14 +42,11 @@ impl AreasRechecked {
 }
 
 impl Rechecked {
-    pub fn nothing() -> Rechecked {
-        Rechecked::Near(Vec::new())
-    }
-
     pub fn anything(&self) -> bool {
         match self {
             Rechecked::Whole => true,
-            Rechecked::Near(stretches) => !stretches.is_empty(),
+            Rechecked::Nothing => false,
+            Rechecked::Near { scene, ground } => !scene.is_empty() || !ground.is_empty(),
         }
     }
 
@@ -51,8 +54,10 @@ impl Rechecked {
     pub fn reaches(&self, bounds: Rect<Meters>, reach: Meters) -> bool {
         match self {
             Rechecked::Whole => true,
-            Rechecked::Near(stretches) => stretches
+            Rechecked::Nothing => false,
+            Rechecked::Near { scene, ground } => scene
                 .iter()
+                .chain(ground)
                 .any(|stretch| apart(*stretch, bounds) <= reach.0),
         }
     }
@@ -68,7 +73,7 @@ impl Rechecked {
         modules: &[Flattened],
     ) -> Rechecked {
         if !loading.thorough() {
-            return Rechecked::nothing();
+            return Rechecked::Nothing;
         }
         let path = id.path(content);
         let differing = loading.passed_earlier().and_then(|earlier| {
@@ -78,7 +83,7 @@ impl Rechecked {
         match differing {
             Some(differing) => differing,
             None if loading.rechecks(AreaDef::TABLE, path) => Rechecked::Whole,
-            None => Rechecked::nothing(),
+            None => Rechecked::Nothing,
         }
     }
 }
@@ -120,29 +125,21 @@ fn differing(
     if def.size != before.size {
         return None;
     }
-    let size = def.size;
-    let mut stretches = Vec::new();
-    stretches.extend(tiles_differing(&before.heights, &def.heights, hashes, size));
-    stretches.extend(tiles_differing(&before.paint, &def.paint, hashes, size));
-    stretches.extend(tiles_differing(&before.water, &def.water, hashes, size));
-    stretches.extend(tiles_differing(
-        &before.water_map,
-        &def.water_map,
-        hashes,
-        size,
-    ));
+    let mut ground = Vec::new();
+    ground.extend(tiles_differing(&before.heights, &def.heights, hashes));
+    ground.extend(tiles_differing(&before.paint, &def.paint, hashes));
+    ground.extend(tiles_differing(&before.water, &def.water, hashes));
+    ground.extend(tiles_differing(&before.water_map, &def.water_map, hashes));
+    let mut scene = Vec::new();
     if scene_differs {
         if written(earlier, doorway_objects(earlier, was))
             != written(content, doorway_objects(content, id))
         {
             return None;
         }
-        stretches.extend(modules_differing(
-            (earlier, placed(earlier, was)),
-            (content, modules),
-        ));
+        scene = modules_differing((earlier, placed(earlier, was)), (content, modules));
     }
-    Some(Rechecked::Near(stretches))
+    Some(Rechecked::Near { scene, ground })
 }
 
 /// The parts of an area that hold its ground, tile by tile.
@@ -161,19 +158,19 @@ fn differing_files<'a>(
         .chain(was.keys().filter(move |file| !now.contains_key(*file)))
 }
 
-/// The ground under every tile of `now` that reads otherwise than in `was`, or that only one of
-/// them holds.
+/// The ground under what the tiles of `now` say otherwise than those of `was`, or that only one
+/// of them says anything of: within a tile, only under the values that differ, so an edit is
+/// held to the rules as far as it reaches rather than as far as the tiles it lies on do.
 fn tiles_differing<T: GroundValue>(
     was: &GroundGrid<T>,
     now: &GroundGrid<T>,
     hashes: (&BTreeMap<String, FileHash>, &BTreeMap<String, FileHash>),
-    size: GroundSize,
 ) -> Vec<Rect<Meters>> {
     let keys: std::collections::BTreeSet<TileKey> =
         was.sources().into_iter().chain(now.sources()).collect();
     keys.into_iter()
         .filter(|key| !tile_alike(was, now, *key, hashes))
-        .map(|key| key.rect(size))
+        .filter_map(|key| now.differs_under(was, key))
         .collect()
 }
 
@@ -195,6 +192,36 @@ fn modules_differing(
         .filter(|(count, _)| *count != 0)
         .filter_map(|(_, covered)| covered)
         .collect()
+}
+
+/// The modules only one of two flattened scenes holds as it is written, by their places in
+/// each: those of `was` gone or changed, then those of `now` come or changed.
+pub(super) fn modules_apart(
+    (earlier, was): (&Content, &[Flattened]),
+    (content, now): (&Content, &[Flattened]),
+) -> (Vec<usize>, Vec<usize>) {
+    let was = written_modules(earlier, was);
+    let now = written_modules(content, now);
+    let mut more: HashMap<&str, i64> = HashMap::new();
+    for (text, _) in &now {
+        *more.entry(text).or_default() += 1;
+    }
+    for (text, _) in &was {
+        *more.entry(text).or_default() -= 1;
+    }
+    let only_in = |written: &[(String, Option<Rect<Meters>>)], sign: i64| {
+        let mut left = more.clone();
+        let mut only = Vec::new();
+        for (index, (text, _)) in written.iter().enumerate() {
+            let count = left.entry(text.as_str()).or_default();
+            if *count * sign > 0 {
+                *count -= sign;
+                only.push(index);
+            }
+        }
+        only
+    };
+    (only_in(&was, -1), only_in(&now, 1))
 }
 
 /// Each of `modules` as it is written, ids as the paths they name, with the ground the rules

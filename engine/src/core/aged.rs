@@ -175,18 +175,23 @@ where
         cache
     }
 
-    /// A cache of its own keeping what this one keeps.
-    pub fn fork(&self) -> Arc<Aged<K, V>> {
+    /// A cache of its own keeping what this one keeps at the keys `keep` says.
+    pub fn fork(&self, keep: impl Fn(K) -> bool) -> Arc<Aged<K, V>> {
         let forked = Aged::new(self.ages);
         let mut count = 0;
         for (from, to) in self.shards.iter().zip(forked.shards.iter()) {
             let kept = from.kept.read().expect("an aged cache lock");
             let mut into = to.kept.write().expect("an aged cache lock");
-            into.young = kept.young.clone();
-            into.old = kept.old.clone();
+            let kept_of = |aged: &HashMap<K, Arc<V>>| -> HashMap<K, Arc<V>> {
+                let kept = aged.iter().filter(|(key, _)| keep(**key));
+                kept.map(|(key, value)| (*key, value.clone())).collect()
+            };
+            into.young = kept_of(&kept.young);
+            into.old = kept_of(&kept.old);
             let held = kept
                 .held
                 .iter()
+                .filter(|(key, _)| keep(**key))
                 .filter_map(|(key, (_, value))| Some((*key, value.clone()?)));
             into.old.extend(held);
             count += into.young.len() + into.old.len();
@@ -195,8 +200,8 @@ where
         forked
     }
 
-    /// Takes in what `from` keeps that this keeps nothing of.
-    pub fn take_in(&self, from: &Aged<K, V>) {
+    /// Takes in what `from` keeps, at the keys `keep` says, that this keeps nothing of.
+    pub fn take_in(&self, from: &Aged<K, V>, keep: impl Fn(K) -> bool) {
         let mut taken = 0;
         for (from, to) in from.shards.iter().zip(self.shards.iter()) {
             let kept = from.kept.read().expect("an aged cache lock");
@@ -206,7 +211,7 @@ where
                 .iter()
                 .filter_map(|(key, (_, value))| Some((key, value.as_ref()?)));
             for (key, value) in kept.young.iter().chain(kept.old.iter()).chain(held) {
-                if into.young.contains_key(key) || into.old.contains_key(key) {
+                if into.young.contains_key(key) || into.old.contains_key(key) || !keep(*key) {
                     continue;
                 }
                 match into.held.get_mut(key) {

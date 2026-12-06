@@ -157,6 +157,8 @@ pub trait AnyTable: Any + Send + Sync {
     fn as_any(&self) -> &dyn Any;
     /// Every row the table holds, by its path and with its type, shared with the table.
     fn read_rows(&self) -> Vec<ReadRow>;
+    /// The row of the file at `path`, shared with the table: none where the table holds none.
+    fn read_row(&self, path: &str) -> Option<Arc<dyn Any + Send + Sync>>;
     /// The table holding no row at any of `paths`, every path kept so references still resolve.
     fn without(&self, paths: &HashSet<&str>) -> Arc<dyn AnyTable>;
 }
@@ -197,6 +199,11 @@ impl<Row: ContentFile> AnyTable for Table<Row> {
                 })
             })
             .collect()
+    }
+
+    fn read_row(&self, path: &str) -> Option<Arc<dyn Any + Send + Sync>> {
+        let row = self.rows.get(self.id_of(path)?.index())?.clone()?;
+        Some(row)
     }
 
     fn without(&self, paths: &HashSet<&str>) -> Arc<dyn AnyTable> {
@@ -296,13 +303,10 @@ impl Content {
         self.0.built.contains_key(&TypeId::of::<T>())
     }
 
-    /// Every row of every table, by its path and with its type, shared with this content.
-    pub fn read_rows(&self) -> Vec<ReadRow> {
-        self.0
-            .tables
-            .values()
-            .flat_map(|table| table.read_rows())
-            .collect()
+    /// The row of type `row_type` of the file at `path`, shared with this content: none where
+    /// no table of that type holds one.
+    pub fn read_row(&self, row_type: TypeId, path: &str) -> Option<Arc<dyn Any + Send + Sync>> {
+        self.0.tables.get(&row_type)?.read_row(path)
     }
 
     pub fn table_named(&self, name: &str) -> Option<&dyn AnyTable> {

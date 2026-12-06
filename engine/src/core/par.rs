@@ -18,8 +18,14 @@ pub fn start() {
 /// their cores for as long as the pass runs. `RAYON_NUM_THREADS` chooses otherwise. A pool
 /// started already stays.
 pub fn start_beside_view() {
+    start_with(Some(workers_beside_view()));
+}
+
+/// How many workers a pool has in a program that draws a view, as [`start_beside_view`] starts
+/// it: what any pool working beside the frames of such a program keeps to.
+pub fn workers_beside_view() -> usize {
     let threads = std::thread::available_parallelism().map_or(1, |threads| threads.get());
-    start_with(Some((threads / THREADS_A_WORKER_BESIDE_VIEW).max(1)));
+    (threads / THREADS_A_WORKER_BESIDE_VIEW).max(1)
 }
 
 fn start_with(workers: Option<usize>) {

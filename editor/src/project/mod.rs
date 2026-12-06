@@ -1075,18 +1075,20 @@ impl Project {
         self.moved_outside.clear();
         self.last_load = Some(loaded.took);
         self.last_usages = Some(loaded.usages_took);
-        self.usages = Arc::new(loaded.usages);
-        self.unused = loaded.unused;
-        drop_in_background(self.content.replace(loaded.content));
+        let replaced = (
+            std::mem::replace(&mut self.usages, Arc::new(loaded.usages)),
+            std::mem::replace(&mut self.unused, loaded.unused),
+            self.content.replace(loaded.content),
+        );
+        drop_in_background(replaced);
         self.generation += 1;
     }
 
-    /// Keeps the rows `loaded` holds as the reads of their files, when it was loaded from the files
-    /// as they stand, so no view reads again what a load just read.
+    /// Has the reads of the files take their rows from the content `loaded` holds, when it was
+    /// loaded from the files as they stand, so no view reads again what a load just read.
     fn keep_rows(&self, loaded: &Loaded) {
         if loaded.revision == self.files.revision() {
-            let rows = loaded.content.read_rows();
-            self.typed.keep(&self.files, rows);
+            self.typed.loaded(&self.files, loaded.content.clone());
         }
     }
 
@@ -1717,18 +1719,16 @@ fn read_entry(root: &Path, entry: &str) -> Option<FileBytes> {
 }
 
 /// The pool the editor works off the frame with, such as loading the folder, holding an area's
-/// ground or what the editor waits on, and what that work runs in parallel: a thread for every
-/// core at the lowest priority, so the frames always come first and the work takes what cores
-/// they leave.
+/// ground or what the editor waits on, and what that work runs in parallel: at the lowest
+/// priority, and with as few workers as any pool beside a view has. A priority alone doesn't
+/// keep the frames first: a thread at work slows whatever shares its core and its cache,
+/// whatever their priorities, and with one on every core the frame's threads took two to three
+/// times as long while the pool worked.
 pub(crate) fn background() -> &'static rayon::ThreadPool {
     static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
     POOL.get_or_init(|| {
         rayon::ThreadPoolBuilder::new()
-            .num_threads(
-                std::thread::available_parallelism()
-                    .map_or(1, |threads| threads.get() / 2)
-                    .max(1),
-            )
+            .num_threads(engine::core::par::workers_beside_view())
             .thread_name(|index| format!("background-{index}"))
             .start_handler(|_| {
                 // A thread left at the priority it had still works, only competing with frames.

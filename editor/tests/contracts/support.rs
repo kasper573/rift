@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+use bevy::tasks::{AsyncComputeTaskPool, TaskPool};
 use ui::egui;
 
 use editor::app::Editor;
@@ -63,6 +65,8 @@ pub fn open(game: Game, scratch: &tempfile::TempDir) -> Editor {
 
 /// `game` written into `scratch` and open in an editor, however it loads.
 pub fn open_as_is(game: Game, scratch: &tempfile::TempDir) -> Editor {
+    // The editor runs in bevy's app, whose task pools its views work out what they show on.
+    AsyncComputeTaskPool::get_or_init(TaskPool::new);
     let folder = scratch.path().join("game");
     game.write_to(&folder);
     let mut project = open_project(&folder);

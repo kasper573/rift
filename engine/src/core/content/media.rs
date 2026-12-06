@@ -54,8 +54,9 @@ pub fn check_media(loading: &mut Loading) {
             }),
         };
         let check = match hashes.get(&path) {
-            Some(hashed) if !trusted => remembered(&hashed.hash, read),
-            _ => read(),
+            Some(hashed) if trusted => measured(&hashed.hash, read),
+            Some(hashed) => remembered(&hashed.hash, read),
+            None => read(),
         };
         (path, check)
     });
@@ -134,19 +135,28 @@ fn image_problems(
 /// Decoding the same bytes again finds the same, so each is decoded once per process however often
 /// a game is loaded, as the editor does on every edit.
 fn remembered(hash: &str, decode: impl FnOnce() -> MediaCheck) -> MediaCheck {
-    static DECODED: LazyLock<Mutex<HashMap<String, MediaCheck>>> = LazyLock::new(Mutex::default);
-    if let Some(known) = DECODED
-        .lock()
-        .ok()
-        .and_then(|known| known.get(hash).cloned())
-    {
-        return known;
+    static DECODED: Remembered = LazyLock::new(Mutex::default);
+    known_or(&DECODED, hash, decode)
+}
+
+/// Measuring the same bytes again finds the same, so a file a load trusts is read once per
+/// process, by the load that first comes to it, and never again while it holds the same.
+fn measured(hash: &str, measure: impl FnOnce() -> MediaCheck) -> MediaCheck {
+    static MEASURED: Remembered = LazyLock::new(Mutex::default);
+    known_or(&MEASURED, hash, measure)
+}
+
+type Remembered = LazyLock<Mutex<HashMap<String, MediaCheck>>>;
+
+fn known_or(known: &Remembered, hash: &str, find: impl FnOnce() -> MediaCheck) -> MediaCheck {
+    if let Some(found) = known.lock().ok().and_then(|known| known.get(hash).cloned()) {
+        return found;
     }
-    let check = decode();
-    if let Ok(mut known) = DECODED.lock() {
-        known.insert(hash.to_owned(), check.clone());
+    let found = find();
+    if let Ok(mut known) = known.lock() {
+        known.insert(hash.to_owned(), found.clone());
     }
-    check
+    found
 }
 
 /// The size in pixels of the image at `path` of `bytes`, hashed `hash` when known, when it

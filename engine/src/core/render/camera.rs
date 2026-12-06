@@ -1038,7 +1038,7 @@ impl GroundHeights {
     ) -> Option<Pos<Meters>> {
         let ray = origin.ray(ray);
         let span = reach.along(ray, over(self.bounds, ray));
-        let along = reach_along(&self.heights, ray, span)?;
+        let along = reach_along(&self.heights, ray, span, f64::INFINITY)?;
         Some(ray.landing(along))
     }
 
@@ -1052,8 +1052,9 @@ impl GroundHeights {
     ) -> Option<Pos<Meters>> {
         let ray = origin.ray(ray);
         let span = reach.along(ray, over(self.bounds, ray));
-        let ground = reach_along(&self.heights, ray, span)?;
-        let along = reach_along(&self.water, ray, span).map_or(ground, |water| water.min(ground));
+        let ground = reach_along(&self.heights, ray, span, f64::INFINITY)?;
+        let along = reach_along(&self.water, ray, span, f64::INFINITY)
+            .map_or(ground, |water| water.min(ground));
         Some(ray.landing(along))
     }
 }
@@ -1102,14 +1103,34 @@ pub fn ground_hit(
     bounds: Rect<Meters>,
     ray: WorldRay,
 ) -> Option<Pos<Meters>> {
-    let along = reach_along(heights, ray, over(bounds, ray))?;
+    let along = reach_along(heights, ray, over(bounds, ray), f64::INFINITY)?;
     Some(ray.landing(along))
 }
 
-/// How far along a ray it first comes down to `heights` within `span` of it.
-fn reach_along<T: Level>(heights: &GroundGrid<T>, ray: WorldRay, span: (f64, f64)) -> Option<f64> {
-    let (from, to) = among_heights(heights, ray, span);
-    heights.first_under(ray.origin, ray.direction, from, to)
+/// [`ground_hit`] on the ground as `lens` tells it from the ray's origin: read no finer along
+/// the ray than a pixel of the lens takes in there, so a point picked from far off reads the
+/// ground its view draws rather than making the finest ground under it.
+pub fn ground_hit_through(
+    heights: &Heightfield,
+    bounds: Rect<Meters>,
+    ray: WorldRay,
+    lens: Lens,
+) -> Option<Pos<Meters>> {
+    let told = f64::from(lens.pixels_per_meter(Meters(1.0)));
+    let along = reach_along(heights, ray, over(bounds, ray), told)?;
+    Some(ray.landing(along))
+}
+
+/// How far along a ray it first comes down to `heights` within `span` of it, read no finer than
+/// where a metre across is `told` wide.
+fn reach_along<T: Level>(
+    heights: &GroundGrid<T>,
+    ray: WorldRay,
+    span: (f64, f64),
+    told: f64,
+) -> Option<f64> {
+    let span = among_heights(heights, ray, span);
+    heights.first_under_as_told(ray.origin, ray.direction, span, told)
 }
 
 /// From where to where along a ray it runs over `bounds`. A ray that never does ends before it

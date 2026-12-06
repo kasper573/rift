@@ -613,6 +613,23 @@ impl Scatter {
         })
     }
 
+    /// Where the scatter strews otherwise by `now` than by `before`, among the props it draws
+    /// `within`: each that one lets grow and the other doesn't, and whether it grows now.
+    pub fn grows_otherwise<'a>(
+        &'a self,
+        within: impl Fn(Pos<Meters>) -> bool + 'a,
+        now: &'a ScatterClearing,
+        before: &'a ScatterClearing,
+    ) -> impl Iterator<Item = (Pos<Meters>, bool)> + 'a {
+        let wades = Wades::new(self.wading, self.seed);
+        self.drawn()
+            .filter(move |placed| within(placed.at))
+            .filter_map(move |placed| {
+                let grows = now.lets_grow(&placed, &wades);
+                (grows != before.lets_grow(&placed, &wades)).then_some((placed.at, grows))
+            })
+    }
+
     /// Every prop the scatter draws, those the ground kept clear leaves out among them.
     fn drawn(&self) -> impl Iterator<Item = PropPlacement> + '_ {
         let mut rng = Rng::new(self.seed);

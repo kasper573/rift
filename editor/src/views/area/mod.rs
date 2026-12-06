@@ -41,7 +41,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rayon::prelude::*;
 use std::ops::Deref;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 use ui::controls;
@@ -53,6 +53,8 @@ use ui::words;
 
 use bevy::math::{DVec3, Vec3Swizzles};
 use bevy::prelude::UVec2;
+use bevy::tasks::futures::check_ready;
+use bevy::tasks::{AsyncComputeTaskPool, Task};
 use engine::core::content::media::GltfInfos;
 use engine::core::content::{Content, ContentFile, FolderReader, table_of};
 use engine::core::math::{Offset, Pos, Rect, Size};
@@ -72,7 +74,7 @@ use engine::systems::area::{
 };
 use engine::systems::npc::{NpcDef, absence};
 use engine::systems::resource::ResourceDef;
-use engine::systems::spawner::{Population, Spawner, Spawns};
+use engine::systems::spawner::{Population, SpawnShare, Spawner, Spawns};
 use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, VariantArray};
 use ui::egui::{Color32, Pos2, Rect as ERect, Sense, Ui, Vec2};
@@ -87,6 +89,7 @@ use self::overlays::{
     overlay_soundscape_reach, overlay_walk,
 };
 use self::render_sync::StagePick;
+use self::spawner::PreviewPlace;
 use self::status::status_bar;
 use self::viewport::{Ghost, Request, StageClip, StandingActor, StrokeTerrain, Viewports};
 use crate::app::{BottomTab, Editor};
@@ -254,6 +257,9 @@ pub struct AreaViewState {
     pub menu: Option<modules::AreaMenuAnchor>,
     pub spawner_previews: HashMap<String, SpawnerPreview>,
     pub skipped: Option<String>,
+    pub(crate) ground_told: status::GroundTold,
+    /// Whether the ground the canvas found missing is being worked out beside the frames.
+    grounding: Arc<AtomicBool>,
     /// The row shown alone for now, every other row's own flags kept as they are.
     pub show_only: Option<String>,
     /// The kind of module the Module tool places at the next click, into the insertion folder.
@@ -371,15 +377,19 @@ pub struct SpawnerPreview {
 }
 
 /// What a spawner's preview stands and where, kept until the content, the spawner, the
-/// preview's seed or which of its shares hold change: placing them draws from the wild mesh, too
-/// slow to repeat every frame.
+/// preview's seed or which of its shares hold change: placing them draws from the walk field, too
+/// slow for a frame, so they are worked out off it.
 struct PreviewPlaces {
     generation: u64,
     spawner: Spawner,
     seed: u64,
     /// Which of the spawner's shares held under the sky, when it follows the sky.
     holds: Option<Vec<bool>>,
-    places: Vec<(Spawns, Pos<Meters>)>,
+    places: Arc<[PreviewPlace]>,
+    /// Counts each time the places change.
+    revision: u64,
+    /// The places being worked out for what it is kept for now.
+    working: Option<Task<Vec<PreviewPlace>>>,
 }
 
 /// Where a press on the stage was and what it found there. A drag starts only once the pointer has
@@ -824,6 +834,7 @@ fn canvas(
         tools::navigate(editor, ui, view_key, &frame);
         status_bar(editor, &painter, view_key, &frame);
         request_viewport(editor, ui, view_key, &frame, rect);
+        ground_beside(editor, ui, view_key, &frame);
         remember_camera(editor, view_key);
         return;
     }
@@ -877,7 +888,29 @@ fn canvas(
     }
     hear_again(editor, &frame);
     request_viewport(editor, ui, view_key, &frame, rect);
+    ground_beside(editor, ui, view_key, &frame);
     remember_camera(editor, view_key);
+}
+
+/// Has the ground the frame's canvas found missing worked out beside the frames, one batch at a
+/// time, and the view drawn again once it is at hand.
+fn ground_beside(editor: &Editor, ui: &Ui, view_key: &str, frame: &AreaFrame) {
+    let ground = frame.canvas.ground();
+    if !ground.missed_any() {
+        return;
+    }
+    ui.ctx().request_repaint();
+    let grounding = &editor.views.area.view(view_key).grounding;
+    if grounding.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let (ground, grounding) = (ground.clone(), grounding.clone());
+    AsyncComputeTaskPool::get()
+        .spawn(async move {
+            ground.work_out_missed();
+            grounding.store(false, Ordering::Release);
+        })
+        .detach();
 }
 
 /// The stage as `frame` shows it in `rect`, with what it holds nearest the middle where each shows
@@ -900,8 +933,10 @@ fn shown_stage(editor: &Editor, frame: &AreaFrame, rect: ERect) -> shown::ShownS
             .into_iter()
             .flat_map(|placed| placed.grid.within(around))
             .filter(|(_, _, target)| target.selectable && target.shown)
-            .filter_map(|(id, bounds, target)| {
-                let (at, _) = frame.canvas.glance_from(target.middle, *bounds)?;
+            .filter_map(|(id, bounds, _)| {
+                let (at, _) = frame
+                    .canvas
+                    .glance_from(frame.middle_of(*bounds), *bounds)?;
                 let pressable = rect.contains(at) && !pins.iter().any(|(pin, _)| pin.contains(at));
                 pressable.then_some((*id, at))
             })
@@ -969,7 +1004,8 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
                 .iter()
                 .filter_map(|&water| frame.reader.path_of(water).map(str::to_owned))
                 .collect(),
-        });
+        })
+        .or_else(|| frame.edited_terrain());
     let bare_bed = view.bare_bed;
     let camera = view.camera;
     let weather = view.weather(frame.area());
@@ -1076,9 +1112,9 @@ fn ghost_moves(view: &AreaViewState) -> bool {
 }
 
 /// The rigs standing in the view: each resident at its spot in its pose, and the previewed places
-/// of each spawner, every one in its model's idle, those in sight. The rigs are made once for
-/// what the view holds and the content, and the list handed on stays the same while the same rigs
-/// are in sight.
+/// of each spawner, every one in its model's idle, those in sight. A rig is made once the eye
+/// comes near enough for its figure to be told, so the cast costs what the view takes in however
+/// many the area holds, and the list handed on stays the same while the same rigs are in sight.
 fn cast(
     editor: &mut Editor,
     view_key: &str,
@@ -1111,16 +1147,72 @@ fn cast(
         .as_ref()
         .is_none_or(|cast| cast.made_for != made_for)
     {
-        let (everyone, stood) = everyone_standing(view, frame, generation, &sky, &by_sky);
+        let spots = cast_spots(view, frame, &by_sky);
         view.cast = Some(Cast {
             made_for,
-            everyone,
-            stood: stood.into(),
+            spots,
+            near: Vec::new(),
+            made: HashMap::new(),
+            everyone: Vec::new(),
+            stood: Arc::new([]),
             in_sight: Vec::new(),
             shown: Arc::new([]),
         });
     }
+    let eye = frame.canvas.origin().ground_pos(seen.eye());
+    let told_within =
+        |extent: Meters| extent.0 * f64::from(seen.pixels_per_meter(Meters(1.0)) / CAST_PIXELS);
+    let previews = &mut view.preview_places;
     let cast = view.cast.as_mut().expect("the cast was just made");
+    let mut near = Vec::new();
+    for (index, spot) in cast.spots.iter().enumerate() {
+        let reach = told_within(spot.extent);
+        if away(spot.ground, eye) > reach {
+            continue;
+        }
+        let CastWho::Spawner(pointer) = &spot.who else {
+            near.push((index, 0, 0));
+            continue;
+        };
+        let Some(node) = frame.doc.module_at(pointer) else {
+            continue;
+        };
+        let AreaModule::Spawner(spawner) = node.module() else {
+            continue;
+        };
+        let seed = cast
+            .made_for
+            .2
+            .get(pointer)
+            .map_or(0, |preview| preview.seed);
+        let holds = by_sky.spawns.get(pointer);
+        let kept = preview_of(
+            previews, frame, generation, pointer, spawner, seed, holds, &sky,
+        );
+        near.extend(
+            (kept.places.iter().enumerate())
+                .filter(|(_, place)| place.at.distance_to(eye) <= reach)
+                .map(|(place, _)| (index, place, kept.revision)),
+        );
+    }
+    let stood_anew = near != cast.near;
+    if stood_anew {
+        let (mut everyone, mut stood) = (Vec::new(), Vec::new());
+        for &who in &near {
+            let made = cast
+                .made
+                .entry(who)
+                .or_insert_with(|| stand_spot(&cast.spots[who.0], who.1, previews, frame, &by_sky));
+            match made {
+                CastMade::Rig(standing) => everyone.push(standing.clone()),
+                CastMade::Model(ghost) => stood.push(ghost.clone()),
+                CastMade::Nothing => {}
+            }
+        }
+        cast.everyone = everyone;
+        cast.stood = stood.into();
+        cast.near = near;
+    }
     let in_sight: Vec<usize> = cast
         .everyone
         .iter()
@@ -1134,7 +1226,7 @@ fn cast(
         })
         .map(|(index, _)| index)
         .collect();
-    if in_sight != cast.in_sight {
+    if stood_anew || in_sight != cast.in_sight {
         cast.shown = in_sight
             .iter()
             .map(|&index| cast.everyone[index].actor.clone())
@@ -1148,10 +1240,39 @@ fn cast(
 /// those in sight last.
 struct Cast {
     made_for: (u64, u64, HashMap<String, SpawnerPreview>, Arc<BySky>),
+    /// Everyone the scene may stand, wherever in the area.
+    spots: Vec<CastSpot>,
+    /// Who stands near enough the eye to be told: the spot, which of a preview's places, and the
+    /// count of the places' changes it was stood by.
+    near: Vec<(usize, usize, u64)>,
+    /// What each of those stood as, since the cast was made.
+    made: HashMap<(usize, usize, u64), CastMade>,
     everyone: Vec<Standing>,
     stood: Arc<[Ghost]>,
     in_sight: Vec<usize>,
     shown: Arc<[StandingActor]>,
+}
+
+/// One the scene may stand: the ground it may stand on, how far across it is at the most, and
+/// who it is. Told from the scene and the content alone, so listing every one reads no ground.
+struct CastSpot {
+    ground: Rect<Meters>,
+    extent: Meters,
+    who: CastWho,
+}
+
+enum CastWho {
+    /// A resident or an object, by its place among the picture's modules.
+    Placed(usize),
+    /// What a spawner's preview stands, by the spawner's pointer.
+    Spawner(String),
+}
+
+/// What one of the cast stands as: a rig, a model, or nothing where what it names doesn't load.
+enum CastMade {
+    Rig(Standing),
+    Model(Ghost),
+    Nothing,
 }
 
 /// What of a view's cast the sky it is shown under decides: which of the placed modules that
@@ -1198,23 +1319,95 @@ impl BySky {
 }
 
 /// A rig of the cast, with the middle of its body and how far across it is.
+#[derive(Clone)]
 struct Standing {
     actor: StandingActor,
     middle: DVec3,
     extent: Meters,
 }
 
-/// Every rig of the view's cast under the sky it is shown under: each resident that is there at
-/// its spot in its pose, and the previewed places of each spawner; with the models standing
-/// beside them: the resources those previews stand, the sign of each resident that is away, and
-/// each object the sky shows.
-fn everyone_standing(
-    view: &mut AreaViewState,
+/// Everyone the scene may stand under the sky it is shown under: each resident that is there,
+/// the sign of each that is away, each object the sky shows, and each spawner whose preview
+/// shows, over the ground it draws its places from.
+fn cast_spots(view: &AreaViewState, frame: &AreaFrame, by_sky: &BySky) -> Vec<CastSpot> {
+    let content = &frame.content;
+    let figure = |npc: engine::systems::npc::NpcId| {
+        let npc = frame
+            .reader
+            .path_of(npc)
+            .and_then(|npc| content.by_path::<NpcDef>(npc))?;
+        let body = ActorModel::get(content, npc.get(content).look(content).model).hitbox();
+        Some(Meters(body.height.0.max(body.radius.0 * 2.0)))
+    };
+    let model = |prop: PropId| {
+        let models = content.built::<GltfInfos>();
+        let bounds = models.0.get(&prop.get(content).model.path())?.bounds;
+        Some(Meters(f64::from((bounds.max - bounds.min).max_element())))
+    };
+    let mut spots = Vec::new();
+    for (index, placed) in frame.picture.placed.iter().enumerate() {
+        let followed = by_sky.placed.iter().find(|(at, ..)| *at == index);
+        let spot = match (&placed.module, followed) {
+            (AreaModule::Resident(resident), Some((_, true, sign))) => {
+                sign.and_then(model).map(|extent| (resident.at, extent))
+            }
+            (AreaModule::Resident(resident), _) => {
+                figure(resident.npc).map(|extent| (resident.at, extent))
+            }
+            (AreaModule::Object(object), Some((_, false, _))) => object
+                .look
+                .and_then(|look| frame.reader.path_of(look))
+                .and_then(|look| content.by_path::<PropDef>(look))
+                .and_then(model)
+                .map(|extent| (object.shape.center(), extent)),
+            _ => None,
+        };
+        if let Some((at, extent)) = spot {
+            spots.push(CastSpot {
+                ground: Rect::new(at, Size::zero()),
+                extent,
+                who: CastWho::Placed(index),
+            });
+        }
+    }
+    let map = frame.size().bounds();
+    for node in frame.doc.of_kind(AreaModuleKind::Spawner) {
+        let AreaModule::Spawner(spawner) = node.module() else {
+            continue;
+        };
+        let preview = view.spawner_previews.get(node.pointer);
+        if frame.flags.hidden(node.pointer) || preview.is_some_and(|preview| preview.hidden) {
+            continue;
+        }
+        let extent = spawner
+            .shares()
+            .filter_map(|share| match share.what {
+                Spawns::Npc { npc } => figure(npc),
+                Spawns::Resource { resource } => frame
+                    .reader
+                    .path_of(resource)
+                    .and_then(|resource| content.by_path::<ResourceDef>(resource))
+                    .and_then(|resource| model(resource.get(content).look)),
+            })
+            .fold(Meters(0.0), |most, extent| Meters(most.0.max(extent.0)));
+        spots.push(CastSpot {
+            ground: spawner.within.unwrap_or(map),
+            extent,
+            who: CastWho::Spawner(node.pointer.to_owned()),
+        });
+    }
+    spots
+}
+
+/// What `spot` stands: a resident at its spot in its pose or the sign of one that is away, an
+/// object as the prop it looks like, or what a spawner's preview stands on its place `place`.
+fn stand_spot(
+    spot: &CastSpot,
+    place: usize,
+    previews: &HashMap<String, PreviewPlaces>,
     frame: &AreaFrame,
-    generation: u64,
-    sky: &ShownSky,
     by_sky: &BySky,
-) -> (Vec<Standing>, Vec<Ghost>) {
+) -> CastMade {
     let content = &frame.content;
     let area = frame.area();
     let resolve = |npc: engine::systems::npc::NpcId| {
@@ -1251,8 +1444,6 @@ fn everyone_standing(
             },
         }
     };
-    let mut everyone = Vec::new();
-    let mut stood = Vec::new();
     let stand_prop = |prop: PropId, at: Pos<Meters>, yaw: Degrees| Ghost {
         prop,
         place: area.snap_surfaces.stand(
@@ -1266,106 +1457,131 @@ fn everyone_standing(
             },
         ),
     };
-    for (index, placed) in frame.picture.placed.iter().enumerate() {
-        let followed = by_sky.placed.iter().find(|(at, ..)| *at == index);
-        match (&placed.module, followed) {
-            (AreaModule::Resident(resident), Some((_, true, Some(sign)))) => {
-                stood.push(stand_prop(
-                    *sign,
-                    resident.at,
-                    absence::sign_yaw(resident.facing),
-                ));
-            }
-            (AreaModule::Resident(_), Some((_, true, None))) => {}
-            (AreaModule::Resident(resident), _) => {
-                if let Some(npc) = resolve(resident.npc) {
-                    everyone.push(stand(npc, resident.at, resident.facing, resident.pose));
+    let rig = |standing: Option<Standing>| standing.map_or(CastMade::Nothing, CastMade::Rig);
+    let model = |ghost: Option<Ghost>| ghost.map_or(CastMade::Nothing, CastMade::Model);
+    match &spot.who {
+        CastWho::Placed(index) => {
+            let followed = by_sky.placed.iter().find(|(at, ..)| at == index);
+            match (&frame.picture.placed[*index].module, followed) {
+                (AreaModule::Resident(resident), Some((_, true, sign))) => {
+                    model(sign.map(|sign| {
+                        stand_prop(sign, resident.at, absence::sign_yaw(resident.facing))
+                    }))
                 }
+                (AreaModule::Resident(resident), _) => rig(resolve(resident.npc)
+                    .map(|npc| stand(npc, resident.at, resident.facing, resident.pose))),
+                (AreaModule::Object(object), Some((_, false, _))) => model(
+                    object
+                        .look
+                        .and_then(|look| frame.reader.path_of(look))
+                        .and_then(|look| content.by_path::<PropDef>(look))
+                        .map(|look| stand_prop(look, object.shape.center(), object.yaw)),
+                ),
+                _ => CastMade::Nothing,
             }
-            (AreaModule::Object(object), Some((_, false, _))) => {
-                let look = object
-                    .look
-                    .and_then(|look| frame.reader.path_of(look))
-                    .and_then(|look| content.by_path::<PropDef>(look));
-                if let Some(look) = look {
-                    stood.push(stand_prop(look, object.shape.center(), object.yaw));
-                }
-            }
-            _ => {}
         }
-    }
-    for node in frame.doc.of_kind(AreaModuleKind::Spawner) {
-        let AreaModule::Spawner(spawner) = node.module() else {
-            continue;
-        };
-        if frame.flags.hidden(node.pointer) {
-            continue;
-        }
-        let preview = view
-            .spawner_previews
-            .get(node.pointer)
-            .copied()
-            .unwrap_or_default();
-        if preview.hidden {
-            continue;
-        }
-        let holds = by_sky.spawns.get(node.pointer);
-        let kept = view.preview_places.get(node.pointer).filter(|kept| {
-            (
-                kept.generation,
-                &kept.spawner,
-                kept.seed,
-                kept.holds.as_ref(),
-            ) == (generation, spawner, preview.seed, holds)
-        });
-        let places = match kept {
-            Some(kept) => kept.places.clone(),
-            None => {
-                let places = spawner::preview_places(area, spawner, preview.seed, |share| {
-                    sky.spawns(&frame.reader, share)
-                });
-                view.preview_places.insert(
-                    node.pointer.to_owned(),
-                    PreviewPlaces {
-                        generation,
-                        spawner: spawner.clone(),
-                        seed: preview.seed,
-                        holds: holds.cloned(),
-                        places: places.clone(),
-                    },
-                );
-                places
-            }
-        };
-        for (what, at) in places {
-            match what {
-                Spawns::Npc { npc } => {
-                    if let Some(npc) = resolve(npc) {
-                        everyone.push(stand(
-                            npc,
-                            at,
-                            Degrees(((at.x * 37.0 + at.y * 91.0) % 360.0).abs() as f32),
-                            engine::systems::actor::Pose::Idle,
-                        ));
-                    }
-                }
-                Spawns::Resource { resource } => {
-                    let look = frame
+        CastWho::Spawner(pointer) => {
+            let stands = previews
+                .get(pointer)
+                .and_then(|kept| kept.places.get(place));
+            match stands {
+                Some(&PreviewPlace {
+                    what: Spawns::Npc { npc },
+                    at,
+                }) => rig(resolve(npc).map(|npc| {
+                    stand(
+                        npc,
+                        at,
+                        Degrees(((at.x * 37.0 + at.y * 91.0) % 360.0).abs() as f32),
+                        engine::systems::actor::Pose::Idle,
+                    )
+                })),
+                Some(&PreviewPlace {
+                    what: Spawns::Resource { resource },
+                    at,
+                }) => model(
+                    frame
                         .reader
                         .path_of(resource)
                         .and_then(|resource| content.by_path::<ResourceDef>(resource))
-                        .map(|resource| resource.get(content).look);
-                    if let Some(look) = look {
-                        stood.push(Ghost {
-                            prop: look,
+                        .map(|resource| Ghost {
+                            prop: resource.get(content).look,
                             place: WorldPlace::at(at, area.heights.height_at(at)),
-                        });
-                    }
-                }
+                        }),
+                ),
+                None => CastMade::Nothing,
             }
         }
     }
-    (everyone, stood)
+}
+
+/// The places the preview of `spawner` at `pointer` stands on, as last worked out. Where what
+/// they were worked out for changed they are worked out anew off the frame, the last ones
+/// standing until the new ones are in.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "what a preview's places are told by"
+)]
+fn preview_of<'a>(
+    previews: &'a mut HashMap<String, PreviewPlaces>,
+    frame: &AreaFrame,
+    generation: u64,
+    pointer: &str,
+    spawner: &Spawner,
+    seed: u64,
+    holds: Option<&Vec<bool>>,
+    sky: &ShownSky,
+) -> &'a PreviewPlaces {
+    let fresh = previews.get(pointer).is_some_and(|kept| {
+        (
+            kept.generation,
+            &kept.spawner,
+            kept.seed,
+            kept.holds.as_ref(),
+        ) == (generation, spawner, seed, holds)
+    });
+    if !fresh {
+        let (area, drawn) = (frame.picture.area.clone(), spawner.clone());
+        let holding: Vec<SpawnShare> = spawner
+            .shares()
+            .filter(|share| sky.spawns(&frame.reader, share))
+            .cloned()
+            .collect();
+        let working = AsyncComputeTaskPool::get().spawn(async move {
+            spawner::preview_places(&area, &drawn, seed, |share| holding.contains(share))
+        });
+        let stood = previews.remove(pointer);
+        previews.insert(
+            pointer.to_owned(),
+            PreviewPlaces {
+                generation,
+                spawner: spawner.clone(),
+                seed,
+                holds: holds.cloned(),
+                places: stood
+                    .as_ref()
+                    .map_or_else(|| Arc::new([]) as Arc<[_]>, |stood| stood.places.clone()),
+                revision: stood.map_or(0, |stood| stood.revision),
+                working: Some(working),
+            },
+        );
+    }
+    let kept = previews
+        .get_mut(pointer)
+        .expect("the preview was just kept");
+    if let Some(places) = kept.working.as_mut().and_then(check_ready) {
+        kept.places = places.into();
+        kept.revision += 1;
+        kept.working = None;
+    }
+    kept
+}
+
+/// How far `at` lies from `ground`, nothing inside it.
+fn away(ground: Rect<Meters>, at: Pos<Meters>) -> f64 {
+    let (least, most) = (ground.min(), ground.max());
+    let outside = |at: f64, least: f64, most: f64| (least - at).max(at - most).max(0.0);
+    outside(at.x, least.x, most.x).hypot(outside(at.y, least.y, most.y))
 }
 
 /// Whether a body `extent` across with its middle at `middle` shows in `view` tall enough to make
@@ -1447,7 +1663,7 @@ struct SnapshotCache {
 #[derive(Clone)]
 pub struct SnapshotParts {
     /// Made anew only when what the snapshot holds is, so what is found from it may be kept
-    /// until this changes.
+    /// until this changes: a number no other snapshot nor any stroke's revision has.
     pub made: u64,
     pub pictured: Pictured,
     pub picture: Arc<Picture>,
@@ -1487,14 +1703,15 @@ struct Placed {
     ceiling: f64,
 }
 
-/// How the pointer finds a module on the map.
+/// How the pointer finds a module on the map. It holds nothing of the ground the module stands
+/// on: that is read where a pick or the view comes to it, so filing a scene's modules reads no
+/// ground, however much of it they lie on.
 struct MapTarget {
     /// Whether the pointer may pick it at all.
     selectable: bool,
-    /// What it stands over its bounds, for a pick to catch it above the ground.
-    body: Option<StandingBox>,
-    /// The middle of its bounds on the ground, where the map glances at it.
-    middle: DVec3,
+    /// How high it stands over the ground under its bounds, for a pick to catch it above the
+    /// ground: nothing for what lies flat.
+    stands: f64,
     shown: bool,
     locked: bool,
 }
@@ -1614,6 +1831,38 @@ impl AreaSnapshot {
         &self.picture.area
     }
 
+    /// The middle of `bounds` on the ground, where the map glances at what takes them.
+    fn middle_of(&self, bounds: Rect<Meters>) -> DVec3 {
+        let middle = bounds.center();
+        let height = self.picture.area.heights.at_hand().height_at(middle);
+        DVec3::new(middle.x, height.0, middle.y)
+    }
+
+    /// The terrain of the area as the editor holds it, edits not yet loaded among it: what the
+    /// view shows of an area between a stroke and the load that follows it, so the ground never
+    /// falls back to what the last load read. None for a scene that isn't an area, or one whose
+    /// ground is another size than the one loaded.
+    fn edited_terrain(&self) -> Option<StrokeTerrain> {
+        let nodes::SceneBundle::Area(def) = self.doc.bundle() else {
+            return None;
+        };
+        if def.heights.size() != self.picture.area.heights.size() {
+            return None;
+        }
+        Some(StrokeTerrain {
+            revision: self.made,
+            heights: Arc::new(def.heights.clone()),
+            paint: Arc::new(def.paint.clone()),
+            water: Arc::new(def.water.clone()),
+            water_map: Arc::new(def.water_map.clone()),
+            waters: def
+                .waters
+                .iter()
+                .filter_map(|&water| self.reader.path_of(water).map(str::to_owned))
+                .collect(),
+        })
+    }
+
     /// The area this is the view of, when it is one.
     pub fn area_id(&self) -> Option<AreaId> {
         match self.pictured {
@@ -1695,7 +1944,6 @@ impl AreaSnapshot {
                 Some(Footing::of(
                     &mapped.content,
                     &self.reader,
-                    &self.picture.area,
                     module.module(),
                     bounds,
                 ))
@@ -1817,17 +2065,26 @@ impl AreaSnapshot {
             PICK_STEP.0 / along
         };
         let ground_at = |t: f64| ray.landing(t);
+        let heights = self.picture.area.heights.at_hand();
         let mut best: Option<(f64, NodeId)> = None;
         let mut start = from;
         while start <= to {
             let end = (start + step).min(to);
             let (a, b) = (ground_at(start), ground_at(end));
             let reach = Rect::from_points([a, b]);
-            for (id, _, target) in placed.grid.within(reach) {
-                if !target.selectable || !target.shown || target.locked {
+            // A body is told from the ray's start no finer than the ground under it is drawn
+            // from there, so a pick along a far ray makes no ground the view doesn't show.
+            let spacing = Meters(end / PICK_FINENESS);
+            for (id, bounds, target) in placed.grid.within(reach) {
+                if !target.selectable || !target.shown || target.locked || target.stands <= 0.0 {
                     continue;
                 }
-                let Some(entered) = target.body.and_then(|body| body.entered_by(ray)) else {
+                let body = StandingBox::on(
+                    |at| heights.height_at_spacing(at, spacing),
+                    *bounds,
+                    target.stands,
+                );
+                let Some(entered) = body.entered_by(ray) else {
                     continue;
                 };
                 if best.is_none_or(|(nearest, _)| entered < nearest) {
@@ -1953,29 +2210,19 @@ impl AreaSnapshot {
                 .collect();
             let targets: Vec<(NodeId, Rect<Meters>, MapTarget)> = placed
                 .par_iter()
-                .map_init(
-                    || area.heights.reader(),
-                    |ground, &(module, bounds)| {
-                        let height =
-                            standing_height(&self.mapped.content, &self.reader, module.module());
-                        (
-                            module.id,
-                            bounds,
-                            MapTarget {
-                                selectable: is_selectable(module.module()),
-                                body: (height > 0.0)
-                                    .then(|| StandingBox::on(ground, bounds, height)),
-                                middle: DVec3::new(
-                                    bounds.center().x,
-                                    ground.height_at(bounds.center()).0,
-                                    bounds.center().y,
-                                ),
-                                shown: !self.flags.hidden(module.pointer),
-                                locked: self.flags.locked(module.pointer),
-                            },
-                        )
-                    },
-                )
+                .map(|&(module, bounds)| {
+                    let target = MapTarget {
+                        selectable: is_selectable(module.module()),
+                        stands: standing_height(
+                            &self.mapped.content,
+                            &self.reader,
+                            module.module(),
+                        ),
+                        shown: !self.flags.hidden(module.pointer),
+                        locked: self.flags.locked(module.pointer),
+                    };
+                    (module.id, bounds, target)
+                })
                 .collect();
             let grid = NodeGrid::new(targets);
             let drawn_unasked = NodeGrid::new(
@@ -1988,15 +2235,15 @@ impl AreaSnapshot {
                     .map(|&(module, bounds)| (module.id, bounds, ())),
             );
             let range = area.heights.relief();
-            let ceiling = grid
+            let tallest = grid
                 .iter()
-                .filter_map(|(_, _, target)| target.body.map(|body| body.top()))
-                .fold(range.highest.0, f64::max);
+                .map(|(_, _, target)| target.stands)
+                .fold(0.0, f64::max);
             Placed {
                 grid,
                 drawn_unasked,
                 floor: range.lowest.0,
-                ceiling,
+                ceiling: range.highest.0 + tallest,
             }
         })
     }
@@ -2004,6 +2251,10 @@ impl AreaSnapshot {
 
 /// How far along the ground a pick looks at a time.
 const PICK_STEP: Meters = Meters(32.0);
+
+/// How many times farther along its ray than the ground's samples lie apart a pick reads the
+/// ground under a body: about what a pixel takes in from there.
+const PICK_FINENESS: f64 = 512.0;
 
 /// Where along `ray` it is within the box from `min` to `max`: from where it enters, or its start
 /// when it starts inside, to where it leaves.
@@ -2102,9 +2353,8 @@ impl SnapshotParts {
                 prop_counts: OnceLock::new(),
             }),
         };
-        static MADE: AtomicU64 = AtomicU64::new(0);
         Some(SnapshotParts {
-            made: MADE.fetch_add(1, Ordering::Relaxed),
+            made: brush::next_revision(),
             pictured,
             picture,
             doc,
@@ -2202,6 +2452,38 @@ impl AreaFrame<'_> {
         Rect::from_points(seen)
             .intersection(&map)
             .unwrap_or_else(|| Rect::new(map.min(), Size::new(0.0, 0.0)))
+    }
+
+    /// Every module that takes room on the map within the ground the viewport draws, near enough
+    /// the eye for the room it takes to be told, in the order of their ids: none until the map
+    /// has filed them. What the map works out of its modules a frame, it works out of these.
+    pub(crate) fn told_in_sight(&self) -> Vec<DocModule<'_>> {
+        let Some(placed) = self.placed() else {
+            return Vec::new();
+        };
+        let view = self.canvas.view();
+        let (told, lens, eye) = (self.canvas.origin(), view.lens(), view.eye());
+        let mut ground = self.canvas.ground().reader();
+        let mut seen: Vec<DocModule> = placed
+            .grid
+            .within(self.drawn_ground())
+            .filter(|(_, bounds, _)| {
+                let across = Meters(bounds.size.width.max(bounds.size.height));
+                let reach = lens.shown_within(across).0;
+                let middle = bounds.center();
+                // Nothing is nearer the eye than it is along the ground, so the ground is read
+                // only under what is near enough that way: little, and what the view shows.
+                let flat = told.render_point(DVec3::new(middle.x, 0.0, middle.y));
+                if f64::from(flat.xz().distance(eye.xz())) > reach {
+                    return false;
+                }
+                let stands = DVec3::new(middle.x, ground.height_at(middle).0, middle.y);
+                f64::from(told.render_point(stands).distance(eye)) <= reach
+            })
+            .filter_map(|(id, _, _)| self.doc.doc_module(*id))
+            .collect();
+        seen.sort_by_key(|module| module.id);
+        seen
     }
 
     /// The ground the canvas shows things standing on: what it may show, as far as the viewport
