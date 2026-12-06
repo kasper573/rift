@@ -2234,9 +2234,11 @@ impl AreaSnapshot {
         }
         if !self.mapped.placing.swap(true, Ordering::AcqRel) {
             let parts = self.clone();
-            crate::project::background().spawn(move || {
-                parts.placed_now();
-            });
+            AsyncComputeTaskPool::get()
+                .spawn(async move {
+                    parts.placed_now();
+                })
+                .detach();
         }
         None
     }

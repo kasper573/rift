@@ -15,13 +15,14 @@ use ui::ink;
 use ui::theme;
 
 use bevy::math::DVec3;
+use bevy::tasks::futures::check_ready;
+use bevy::tasks::{AsyncComputeTaskPool, Task};
 use engine::core::content::{Content, FolderReader};
 use engine::core::math::{Pos, Rect};
 use engine::core::units::{MeterPos, MeterSize, Meters};
 use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::prop::{Footprint, PropDef, PropId};
 use engine::systems::area::{Area, AreaModule, AreaModuleKind, Pictured, PropPlacement};
-use rayon::prelude::*;
 use ui::egui::{Color32, Pos2, Rect as ERect, Stroke as EStroke, Vec2};
 
 use super::camera::AreaCanvas;
@@ -329,17 +330,80 @@ pub struct OutlineSet {
 /// leave them out, kept apart so hovering lays only its own.
 #[derive(Default)]
 pub struct Outlines {
-    pub scene: Option<(u64, OutlineSet)>,
-    pub hovered: Option<(u64, OutlineSet)>,
+    scene: LaidSet,
+    hovered: LaidSet,
 }
 
 impl Outlines {
     /// Both sets, the scene's first.
     pub fn sets(&self) -> [OutlineSet; 2] {
-        [&self.scene, &self.hovered].map(|kept| {
-            kept.as_ref()
+        [&self.scene, &self.hovered].map(|laid| {
+            laid.shown
+                .as_ref()
                 .map(|(_, lines)| lines.clone())
                 .unwrap_or_default()
+        })
+    }
+}
+
+/// A set of outlines as last laid, for what it was laid for, and the one being laid on the
+/// view's task threads: each line is bent over the ground, which a frame never waits for.
+#[derive(Default)]
+struct LaidSet {
+    shown: Option<(u64, OutlineSet)>,
+    laying: Option<(u64, Task<OutlineSet>)>,
+}
+
+impl LaidSet {
+    /// Takes the set being laid once it is, and lays the set `key` names when it is neither shown
+    /// nor being laid: one laid for an earlier key is shown first, so the outlines keep up with a
+    /// view that changes every frame.
+    fn lay(&mut self, key: u64, picked: impl FnOnce() -> PickedOutlines) {
+        if let Some((laid_for, laying)) = self.laying.as_mut()
+            && let Some(set) = check_ready(laying)
+        {
+            self.shown = Some((*laid_for, set));
+            self.laying = None;
+        }
+        let shown = self.shown.as_ref().is_some_and(|(shown, _)| *shown == key);
+        if !shown && self.laying.is_none() {
+            self.laying = Some((key, picked().lay()));
+        }
+    }
+}
+
+/// The modules a set outlines, picked on the frame from what the view holds of them, to be bent
+/// over the ground beside it.
+struct PickedOutlines {
+    mapped: Arc<super::Mapped>,
+    area: Arc<Area>,
+    standing: HashSet<String>,
+    color: Color32,
+    outlined: Vec<(NodeId, Color32, bool)>,
+}
+
+impl PickedOutlines {
+    fn lay(self) -> Task<OutlineSet> {
+        static REVISION: AtomicU64 = AtomicU64::new(0);
+        AsyncComputeTaskPool::get().spawn(async move {
+            let runs: Vec<GroundLine> = self
+                .outlined
+                .iter()
+                .filter_map(|&(id, color, bold)| {
+                    let footing = self.mapped.footings.get(id, || None)?.as_ref()?;
+                    Some(GroundLine {
+                        points: footing.bent(&self.area),
+                        color,
+                        bold,
+                    })
+                })
+                .collect();
+            OutlineSet {
+                revision: REVISION.fetch_add(1, Ordering::Relaxed),
+                standing: Arc::new(self.standing),
+                color: self.color,
+                runs: runs.into(),
+            }
         })
     }
 }
@@ -463,12 +527,7 @@ pub(super) fn overlay_modules(
     };
     let (scene_key, hovered_key) = (key(None), key(Some((&pointed, &row))));
     let view = editor.views.area.view_mut(view_key);
-    if view
-        .outlines
-        .scene
-        .as_ref()
-        .is_none_or(|(kept, _)| *kept != scene_key)
-    {
+    view.outlines.scene.lay(scene_key, || {
         let asked = selected
             .iter()
             .chain(&parts)
@@ -476,35 +535,28 @@ pub(super) fn overlay_modules(
         let mut outlined: Vec<DocModule> = in_sight.iter().copied().chain(asked).collect();
         outlined.sort_by_key(|module| module.id);
         outlined.dedup_by_key(|module| module.id);
-        let set = outline_set(
+        pick_outlines(
             frame,
             outlined.into_iter(),
             &|pointer| Some(held_still(pointer)),
             &wash,
             module_color(AreaModuleKind::Prop),
-        );
-        view.outlines.scene = Some((scene_key, set));
-    }
-    if view
-        .outlines
-        .hovered
-        .as_ref()
-        .is_none_or(|(kept, _)| *kept != hovered_key)
-    {
+        )
+    });
+    view.outlines.hovered.lay(hovered_key, || {
         let only_hovered = |pointer: &str| {
             let held = held(pointer);
             (held.hovered && !held_still(pointer).asked()).then_some(held)
         };
         let hovered = hovered_modules(frame, pointed.as_deref(), row.as_deref(), &seen);
-        let set = outline_set(
+        pick_outlines(
             frame,
             hovered.into_iter(),
             &only_hovered,
             &wash,
             HOVERED_OUTLINE,
-        );
-        view.outlines.hovered = Some((hovered_key, set));
-    }
+        )
+    });
     let mut dots = shapes::Dots::default();
     let mut footprints: HashMap<PropId, Option<&Footprint>> = HashMap::new();
     let asked = hovered_modules(frame, pointed.as_deref(), row.as_deref(), &seen)
@@ -687,17 +739,15 @@ fn hovered_modules<'a>(
 
 /// The outlines, in `color`, of every module among `modules` that `held` says how the view holds:
 /// what stands of those that stand props, and on the ground those that show as a line there.
-fn outline_set<'a>(
+fn pick_outlines<'a>(
     frame: &'a AreaFrame,
     modules: impl Iterator<Item = DocModule<'a>>,
     held: &dyn Fn(&str) -> Option<Held>,
     wash: &dyn Fn(&AreaModule, &str, bool) -> Color32,
     color: Color32,
-) -> OutlineSet {
-    static REVISION: AtomicU64 = AtomicU64::new(0);
-    let area = frame.area();
+) -> PickedOutlines {
     let mut standing = HashSet::new();
-    let outlined: Vec<(&Footing, Color32, bool)> = modules
+    let outlined: Vec<(NodeId, Color32, bool)> = modules
         .filter_map(|node| {
             if !frame.shown(node) {
                 return None;
@@ -710,26 +760,20 @@ fn outline_set<'a>(
             if !outlined_on_ground(frame, module) || !(held.asked() || shown_unasked(module)) {
                 return None;
             }
+            frame.footing(node)?;
             Some((
-                frame.footing(node)?,
+                node.id,
                 wash(module, node.pointer, held.selected),
                 held.selected,
             ))
         })
         .collect();
-    let runs: Vec<GroundLine> = outlined
-        .into_par_iter()
-        .map(|(footing, color, bold)| GroundLine {
-            points: footing.bent(area),
-            color,
-            bold,
-        })
-        .collect();
-    OutlineSet {
-        revision: REVISION.fetch_add(1, Ordering::Relaxed),
-        standing: Arc::new(standing),
+    PickedOutlines {
+        mapped: frame.mapped.clone(),
+        area: frame.picture.area.clone(),
+        standing,
         color,
-        runs: runs.into(),
+        outlined,
     }
 }
 
