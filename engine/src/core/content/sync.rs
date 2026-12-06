@@ -271,9 +271,7 @@ pub struct SyncedContent {
 #[derive(Clone, Default)]
 pub struct SyncedAssets {
     hashes: Arc<HashMap<String, String>>,
-    /// Each asset whose bytes another asset holds too, and the one of them all that holding them
-    /// is read as.
-    copies: Arc<HashMap<String, String>>,
+    copies: Arc<AssetCopies>,
     held: Arc<HashMap<String, Arc<[u8]>>>,
     reader: Option<ContentStore>,
     source: Option<Arc<dyn ContentSource>>,
@@ -282,9 +280,10 @@ pub struct SyncedAssets {
 
 impl SyncedAssets {
     /// Assets read from `folder` as it stands, each as it is asked for.
-    pub fn read_from(folder: Arc<dyn ContentFolder>) -> SyncedAssets {
+    pub fn read_from(folder: Arc<dyn ContentFolder>, copies: Arc<AssetCopies>) -> SyncedAssets {
         SyncedAssets {
             folder: Some(folder),
+            copies,
             ..SyncedAssets::default()
         }
     }
@@ -300,7 +299,7 @@ impl SyncedAssets {
     /// The asset that holds the same bytes as the one at `path` and that every asset holding them
     /// is read as: the first by path. None where `path` is that one, or no other holds its bytes.
     pub fn copy_of(&self, path: &str) -> Option<&str> {
-        self.copies.get(path).map(String::as_str)
+        self.copies.first_of(path, self.folder.as_deref())
     }
 
     pub fn paths(&self) -> impl Iterator<Item = &str> {
@@ -455,27 +454,81 @@ pub async fn sync(
     }
 }
 
-pub fn well_formed_hash(hash: &str) -> bool {
-    hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+/// Each file whose bytes another holds too, and the first of them by path, which all of them
+/// are read as.
+#[derive(Default)]
+pub struct AssetCopies(HashMap<String, AssetCopy>);
+
+struct AssetCopy {
+    first: String,
+    /// The versions of the copy and of the first when a folder held them alike: it holds them
+    /// alike only while both stay as they were.
+    found: Option<[FileVersion; 2]>,
 }
 
-/// Each of `files` whose bytes another holds too, and the first of them by path, which all of
-/// them are read as.
-fn copies_of(files: &[IndexedFile]) -> HashMap<String, String> {
+impl AssetCopies {
+    /// The copies among synced `files`, by their hashes: what a sync holds never changes.
+    pub fn among<'a>(
+        files: impl IntoIterator<Item = (&'a String, &'a FileHash)> + Clone,
+    ) -> AssetCopies {
+        AssetCopies(
+            copies_by_hash(files)
+                .map(|(copy, first)| {
+                    let first = first.to_owned();
+                    (copy.to_owned(), AssetCopy { first, found: None })
+                })
+                .collect(),
+        )
+    }
+
+    /// The copies among the files of `folder`, by `hashes`, which a load of it found: each is a
+    /// copy while it and its first are the versions they were then.
+    pub fn in_folder(folder: &dyn ContentFolder, hashes: &FileHashes) -> AssetCopies {
+        AssetCopies(
+            copies_by_hash(&hashes.0)
+                .filter_map(|(copy, first)| {
+                    let found = [folder.version(copy)?, folder.version(first)?];
+                    let first = first.to_owned();
+                    let found = Some(found);
+                    Some((copy.to_owned(), AssetCopy { first, found }))
+                })
+                .collect(),
+        )
+    }
+
+    /// The first file holding the bytes `path` holds, as `folder` holds them now where they were
+    /// found in one.
+    fn first_of(&self, path: &str, folder: Option<&dyn ContentFolder>) -> Option<&str> {
+        let copy = self.0.get(path)?;
+        let alike = copy.found.as_ref().is_none_or(|[found, first]| {
+            folder.is_some_and(|folder| {
+                folder.version(path).as_ref() == Some(found)
+                    && folder.version(&copy.first).as_ref() == Some(first)
+            })
+        });
+        alike.then_some(copy.first.as_str())
+    }
+}
+
+/// Each of `files` whose hash another holds too, with the first of them by path.
+fn copies_by_hash<'a>(
+    files: impl IntoIterator<Item = (&'a String, &'a FileHash)> + Clone,
+) -> impl Iterator<Item = (&'a str, &'a str)> {
     let mut first: HashMap<&str, &str> = HashMap::new();
-    for file in files {
-        let held = first.entry(file.held.hash.as_str()).or_insert(&file.path);
-        if file.path.as_str() < *held {
-            *held = &file.path;
+    for (path, held) in files.clone() {
+        let kept = first.entry(held.hash.as_str()).or_insert(path);
+        if path.as_str() < *kept {
+            *kept = path;
         }
     }
-    files
-        .iter()
-        .filter_map(|file| {
-            let first = first[file.held.hash.as_str()];
-            (first != file.path).then(|| (file.path.clone(), first.to_owned()))
-        })
-        .collect()
+    files.into_iter().filter_map(move |(path, held)| {
+        let first = first[held.hash.as_str()];
+        (first != path).then_some((path.as_str(), first))
+    })
+}
+
+pub fn well_formed_hash(hash: &str) -> bool {
+    hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// Every file of `content`, by path, as its index holds it.
@@ -643,7 +696,7 @@ impl Run<'_> {
             .map(|file| (file.path.clone(), file.held.hash.clone()))
             .collect();
         held.retain(|path, _| AssetKind::of(path).is_some());
-        let copies = copies_of(&files);
+        let copies = AssetCopies::among(files.iter().map(|file| (&file.path, &file.held)));
         Ok(SyncedContent {
             manifest,
             files,

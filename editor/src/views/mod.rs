@@ -30,6 +30,8 @@ use ui::theme;
 
 use bevy::prelude::*;
 use bevy::winit::{UpdateMode, WinitSettings};
+use engine::core::assets::{self, SyncedAssetReader};
+use engine::core::content::sync::SyncedAssets;
 use engine::core::content::{Content, ContentFile};
 use engine::core::jobs;
 use engine::core::math::Pos;
@@ -65,6 +67,8 @@ pub(crate) struct EditorCamera;
 pub struct EditorViews {
     pub gltfs: crate::project::GltfCache,
     shared_generation: Option<u64>,
+    /// The files the world reads its assets from, as they stood at the generation beside them.
+    shared_files: Option<(u64, crate::project::ProjectFiles)>,
     pub area: area::AreaViews,
     pub world: world::WorldView,
     pub script: script::ScriptViews,
@@ -120,6 +124,7 @@ pub(crate) fn read_shown<Row: ContentFile>(
 
 pub fn sync(editor: &mut Editor, world: &mut World) {
     share_content(editor, world);
+    share_assets(editor, world);
     take_settings(editor, world);
     sound::sync(editor, world);
     crate::stage::sync(editor);
@@ -164,6 +169,37 @@ fn share_content(editor: &mut Editor, world: &mut World) {
         world.insert_resource(content);
         editor.views.shared_generation = Some(generation);
     }
+}
+
+/// The world reads its assets from the open game's files as they stood at its last load, an
+/// image many files hold alike read once, and reads again what changed since.
+fn share_assets(editor: &mut Editor, world: &mut World) {
+    let Some(project) = editor.project.as_ref() else {
+        return;
+    };
+    let shared = &mut editor.views.shared_files;
+    let files = &project.files;
+    if shared
+        .as_ref()
+        .is_some_and(|(generation, _)| *generation == project.generation)
+    {
+        return;
+    }
+    let renamed = world
+        .resource::<SyncedAssetReader>()
+        .replace(SyncedAssets::read_from(
+            Arc::new(files.clone()),
+            project.asset_copies.clone(),
+        ));
+    let changed = shared
+        .as_ref()
+        .map(|(_, before)| files.changed_since(before))
+        .unwrap_or_default();
+    let server = world.resource::<AssetServer>();
+    for path in changed.iter().chain(&renamed) {
+        assets::reload(server, path);
+    }
+    *shared = Some((project.generation, files.clone()));
 }
 
 /// The world draws, sounds and speaks as the open game does.

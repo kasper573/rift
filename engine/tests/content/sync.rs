@@ -10,14 +10,14 @@ use bevy::tasks::futures_lite::future::block_on;
 use bevy::world_serialization::WorldSerializationPlugin;
 use engine::core::assets::loader::PngLoader;
 use engine::core::assets::{self, SyncedAssetReader};
-use engine::core::content::FileHash;
 use engine::core::content::asset::AssetKind;
 use engine::core::content::store::ContentStore;
 use engine::core::content::sync::{
-    ContentSource, FILES, MANIFEST, ServedContent, SyncError, SyncPolicy, SyncStatus,
-    SyncedContent, is_content_of, sync,
+    AssetCopies, ContentSource, FILES, MANIFEST, ServedContent, SyncError, SyncPolicy, SyncStatus,
+    SyncedAssets, SyncedContent, is_content_of, sync,
 };
 use engine::core::content::version;
+use engine::core::content::{FileHash, FileHashes};
 use engine::core::os::FetchFailure;
 use engine::core::time::Backoff;
 use engine::core::units::Seconds;
@@ -399,8 +399,10 @@ fn whoever_holds_a_game_folder_knows_whether_a_server_runs_that_game() {
 }
 
 /// Every prop bundle keeps its own copy of the images its model names, and models naming copies
-/// of the same bytes draw them from one texture: the copies load once, and an image of other
-/// bytes loads apart.
+/// of the same bytes draw them from one texture, whether the game was synced or is read from a
+/// folder as it was loaded: the copies load once, and an image of other bytes loads
+/// apart. A copy that comes to hold other bytes is drawn apart once the assets are read anew and
+/// the models the reader tells of are read again.
 #[test]
 fn models_naming_copies_of_one_image_draw_it_from_one_texture() {
     let bark = png(4, 4);
@@ -409,15 +411,69 @@ fn models_naming_copies_of_one_image_draw_it_from_one_texture() {
             .part("prop", name, "model.glb", glb_naming_image(image))
             .part("prop", name, image, bytes.to_vec())
     };
-    let game = prop(game(), "oak", "textures/bark.png", &bark);
-    let game = prop(game, "elm", "textures/elm-bark.png", &bark);
-    let game = prop(game, "ash", "textures/bark.png", &png(8, 8));
-    let store = TestStore::default();
-    let synced = run(&FakeServer::new(served(game)), &store).expect("it syncs");
+    let woods = |elm_bark: &[u8]| {
+        let game = prop(game(), "oak", "textures/bark.png", &bark);
+        let game = prop(game, "elm", "textures/elm-bark.png", elm_bark);
+        prop(game, "ash", "textures/bark.png", &png(8, 8))
+    };
+    let synced = |game: Game| {
+        run(&FakeServer::new(served(game)), &TestStore::default())
+            .expect("it syncs")
+            .assets
+    };
+    let read = |game: Game| {
+        let folder = game.folder();
+        let copies = AssetCopies::in_folder(&folder, game.load().built::<FileHashes>());
+        SyncedAssets::read_from(Arc::new(folder), Arc::new(copies))
+    };
+    let readings: [(&str, &dyn Fn(Game) -> SyncedAssets); 2] =
+        [("synced", &synced), ("read from a folder", &read)];
+    for (how, assets_of) in readings {
+        let files = SyncedAssetReader::default();
+        files.replace(assets_of(woods(&bark)));
+        let mut app = drawing_models(&files);
+        let model = |name: &str| format!("{}/model.glb", testkit::path("prop", name));
+        let assets = app.world().resource::<AssetServer>();
+        let models: Vec<Handle<Gltf>> = ["oak", "elm", "ash"]
+            .into_iter()
+            .map(|name| assets::model(assets, model(name)))
+            .collect();
+        testkit::until(&mut app, |app| {
+            let assets = app.world().resource::<AssetServer>();
+            models.iter().all(|model| {
+                let state = assets.recursive_dependency_load_state(model);
+                assert!(
+                    !state.is_failed(),
+                    "{how}: a model fails to load: {state:?}"
+                );
+                state.is_loaded()
+            })
+        });
+        let textures = textures_of(app.world(), &models);
+        assert_eq!(
+            textures[0], textures[1],
+            "{how}: copies of one image are one texture"
+        );
+        assert_ne!(
+            textures[0], textures[2],
+            "{how}: an image of other bytes is a texture of its own"
+        );
 
+        let renamed = files.replace(assets_of(woods(&png(6, 6))));
+        let assets = app.world().resource::<AssetServer>();
+        for model in &renamed {
+            assets::reload(assets, model);
+        }
+        testkit::until(&mut app, |app| {
+            let textures = textures_of(app.world(), &models);
+            textures.len() == models.len() && textures[0] != textures[1]
+        });
+    }
+}
+
+/// An app that loads models through `files` and draws their textures.
+fn drawing_models(files: &SyncedAssetReader) -> App {
     let mut app = App::new();
-    let files = SyncedAssetReader::default();
-    files.replace(synced.assets);
     files.register(&mut app);
     app.add_plugins((
         MinimalPlugins,
@@ -431,47 +487,21 @@ fn models_naming_copies_of_one_image_draw_it_from_one_texture() {
     .register_asset_loader(PngLoader);
     app.finish();
     app.cleanup();
-    let model = |name: &str| format!("{}/model.glb", testkit::path("prop", name));
-    let assets = app.world().resource::<AssetServer>();
-    let models: Vec<Handle<Gltf>> = ["oak", "elm", "ash"]
-        .into_iter()
-        .map(|name| assets::model(assets, model(name)))
-        .collect();
-    testkit::until(&mut app, |app| {
-        let assets = app.world().resource::<AssetServer>();
-        models.iter().all(|model| {
-            let state = assets.recursive_dependency_load_state(model);
-            assert!(!state.is_failed(), "a model fails to load: {state:?}");
-            state.is_loaded()
-        })
-    });
-    let world = app.world();
-    let textures: Vec<AssetId<Image>> = models
+    app
+}
+
+/// The texture each of `models` colours its first material with, of those loaded.
+fn textures_of(world: &World, models: &[Handle<Gltf>]) -> Vec<AssetId<Image>> {
+    models
         .iter()
-        .map(|model| {
-            let model = world
-                .resource::<Assets<Gltf>>()
-                .get(model)
-                .expect("a loaded model");
+        .filter_map(|model| {
+            let model = world.resource::<Assets<Gltf>>().get(model)?;
             let material = world
                 .resource::<Assets<GltfMaterial>>()
-                .get(&model.materials[0])
-                .expect("the model's material");
-            material
-                .base_color_texture
-                .as_ref()
-                .expect("a coloured material")
-                .id()
+                .get(&model.materials[0])?;
+            Some(material.base_color_texture.as_ref()?.id())
         })
-        .collect();
-    assert_eq!(
-        textures[0], textures[1],
-        "copies of one image are one texture"
-    );
-    assert_ne!(
-        textures[0], textures[2],
-        "an image of other bytes is a texture of its own"
-    );
+        .collect()
 }
 
 /// A small game with a sound to fetch.

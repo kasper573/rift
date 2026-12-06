@@ -1,18 +1,14 @@
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::Arc;
 use ui::egui;
 use ui::face;
 use ui::theme;
 
-use bevy::asset::{AssetPath, AssetServer};
 use bevy::prelude::{Entity, World};
-use engine::core::assets::SyncedAssetReader;
 use engine::core::audio::playback::{self, PlaySfx, SfxDef, SfxPlace};
 use engine::core::audio::soundscape::{SoundscapeChannel, SoundscapeLayer, SoundscapeZone};
 use engine::core::babble::{BabbleDef, BabbleRank, Babbling};
 use engine::core::content::Content;
-use engine::core::content::sync::SyncedAssets;
 use engine::core::math::Pos;
 use engine::core::text::{StyledLine, Typewriter};
 use engine::core::units::Meters;
@@ -23,7 +19,6 @@ use ui::egui::Ui;
 
 use crate::app::Editor;
 use crate::keymap::EditorKey;
-use crate::project::ProjectFiles;
 use crate::views::area::hour::ShownSky;
 
 const BABBLE_SAMPLE: &str = "The quick brown fox jumps over the lazy dog";
@@ -100,9 +95,6 @@ pub struct SoundViews {
     pub stop_babble: bool,
     pub babble_text: String,
     babbler: Option<Entity>,
-    /// The content generation the engine's asset files and content were last taken from, with
-    /// the hash of each asset file then.
-    synced: Option<(u64, ProjectFiles)>,
 }
 
 impl SoundViews {
@@ -122,34 +114,17 @@ impl Default for SoundViews {
             stop_babble: false,
             babble_text: BABBLE_SAMPLE.to_owned(),
             babbler: None,
-            synced: None,
         }
     }
 }
 
-/// Hands the project's assets and content to the engine's audio as they change, then plays what
-/// the windows asked for through it: sfx rows as the game plays them, and a babble speaking a
-/// line through the game's own typewriter.
+/// Plays what the windows asked for through the engine's audio: sfx rows as the game plays them,
+/// and a babble speaking a line through the game's own typewriter.
 pub fn sync(editor: &mut Editor, world: &mut World) {
     let Some(project) = editor.project.as_ref() else {
         return;
     };
     let views = &mut editor.views.sound;
-    if views.synced.as_ref().map(|(generation, _)| *generation) != Some(project.generation) {
-        world
-            .resource::<SyncedAssetReader>()
-            .replace(SyncedAssets::read_from(Arc::new(project.files.clone())));
-        if let Some((_, before)) = &views.synced {
-            let server = world.resource::<AssetServer>();
-            for path in project.files.changed_since(before) {
-                let asset = AssetPath::from(path);
-                if server.get_path_id(asset.clone()).is_some() {
-                    server.reload(asset);
-                }
-            }
-        }
-        views.synced = Some((project.generation, project.files.clone()));
-    }
     let Some(content) = &project.content else {
         return;
     };

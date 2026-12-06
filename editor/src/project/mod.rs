@@ -27,6 +27,7 @@ use std::time::{Duration, Instant, SystemTime};
 use engine::core::content::ErrorPlace::WholeFile;
 use engine::core::content::check::RowError;
 use engine::core::content::media;
+use engine::core::content::sync::AssetCopies;
 use engine::core::content::{
     BundlePartLists, CheckedFiles, Content, ContentFile, ContentId, ContentNames, ContentProblem,
     FileHashes, FolderReader, LoadError, LoadPurpose, LoadReport, MISSING_FILE, NamedContent,
@@ -347,6 +348,8 @@ pub struct Project {
     pub last_load: Option<Duration>,
     pub last_usages: Option<Duration>,
     pub generation: u64,
+    /// The files that held the same bytes as another when the content was loaded.
+    pub asset_copies: Arc<AssetCopies>,
     pub outside_rewrote: usize,
     /// The paths references name that were moved away on disk, while the folder doesn't load.
     pub moved_outside: Vec<MovedOutside>,
@@ -402,6 +405,7 @@ struct Loaded {
     usages_took: Duration,
     /// The files it loaded from, when it held them to every rule.
     vouched: Option<Arc<Vouched>>,
+    asset_copies: Arc<AssetCopies>,
 }
 
 /// The problems a load found in one file, by JSON pointer (an empty pointer for the file as a
@@ -450,6 +454,7 @@ impl Project {
             last_load: None,
             last_usages: None,
             generation: 0,
+            asset_copies: Arc::default(),
             outside_rewrote: 0,
             moved_outside: Vec::new(),
             catalogue,
@@ -1081,6 +1086,7 @@ impl Project {
             self.content.replace(loaded.content),
         );
         drop_in_background(replaced);
+        self.asset_copies = loaded.asset_copies;
         self.generation += 1;
     }
 
@@ -1344,8 +1350,12 @@ impl Loaded {
                 ))
             })
         });
+        let asset_copies = timeline::time("editor: copies found", || {
+            Arc::new(AssetCopies::in_folder(files, content.built::<FileHashes>()))
+        });
         Ok(Loaded {
             vouched,
+            asset_copies,
             content,
             revision: files.revision(),
             usages,

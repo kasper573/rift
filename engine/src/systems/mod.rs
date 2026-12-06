@@ -851,15 +851,14 @@ fn load_through(
 pub fn install_content(world: &mut World, synced: SyncedContent, content: Content) {
     let changed = world
         .get_resource::<SyncedContent>()
-        .map(|before| synced.changed_assets(before));
-    world
+        .map(|before| synced.changed_assets(before))
+        .unwrap_or_default();
+    let renamed = world
         .resource::<SyncedAssetReader>()
         .replace(synced.assets.clone());
-    if let Some(changed) = changed {
-        let assets = world.resource::<bevy::asset::AssetServer>();
-        for path in changed {
-            crate::core::assets::reload(assets, &path);
-        }
+    let assets = world.resource::<bevy::asset::AssetServer>();
+    for path in changed.iter().chain(&renamed) {
+        crate::core::assets::reload(assets, path);
     }
     insert_content(world, &content);
     world.insert_resource(input::map::InputMap::new(&content));
