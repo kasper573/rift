@@ -1282,15 +1282,13 @@ fn ground_loaded(streaming: &mut Streaming, bounds: Rect<Meters>) -> bool {
     ready
 }
 
-/// How high the ground of `heights` lies in the middle of `bounds`, read at hand no finer than
-/// `bounds` are wide: planning what stands runs on the frame every time the view moves, and makes
-/// do with a level above where the one asked for isn't in memory, never waiting on ground being
-/// worked out beside it.
+/// How high the ground of `heights` lies in the middle of `bounds`, read no finer than `bounds`
+/// are wide, as `heights` reads: at hand on the frame, which makes do with a level above where
+/// the one asked for isn't in memory, and in full off it, so that what is worked out there from
+/// the ground holds once the ground is read in.
 pub(super) fn held_heights(heights: &Heightfield, bounds: Rect<Meters>) -> (Meters, Meters) {
     let spacing = Meters(bounds.size.width.max(bounds.size.height).max(1.0));
-    let height = heights
-        .at_hand()
-        .height_at_spacing(bounds.center(), spacing);
+    let height = heights.height_at_spacing(bounds.center(), spacing);
     (height, height)
 }
 
@@ -1492,7 +1490,7 @@ pub fn light(
     }
     let ground = eye.map_or(Meters(0.0), |eye| {
         let under = origin.ground_pos(eye);
-        held_heights(&area.heights, Rect::new(under, Size::zero())).0
+        held_heights(&area.heights.at_hand(), Rect::new(under, Size::zero())).0
     });
     let shone = lights_at(area, weather, daylight, look);
     let landed = shone.map(|lights| lights.landed(&air, ground, &look.sky));

@@ -668,6 +668,7 @@ fn stand_lots(
         })
         .collect();
     let mut over_shown = None;
+    let at_hand = streaming.heights.at_hand();
     let mut shortfalls = Shortfalls::default();
     let mut to_work_out = Vec::new();
     for &lot in wanted {
@@ -701,7 +702,7 @@ fn stand_lots(
         let in_view = match (lot, &view) {
             (Lot::Node(node), Some((view, origin))) if node.level > 0 => {
                 let bounds = lot.bounds(ground);
-                let (low, high) = held_heights(&streaming.heights, bounds);
+                let (low, high) = held_heights(&at_hand, bounds);
                 let spare = bounds.size.width + largest.map_or(0.0, |largest| largest.0);
                 view.may_see(
                     origin.world_point(bounds.min(), Meters(low.0 - spare)),
@@ -713,8 +714,7 @@ fn stand_lots(
         let asked_for = in_view
             && match lot {
                 Lot::Node(node) => now.as_ref().is_none_or(|(now, horizon)| {
-                    let heights = &streaming.heights;
-                    tree::due(node, ground, (now, heights), (*horizon, split_over))
+                    tree::due(node, ground, (now, &at_hand), (*horizon, split_over))
                 }),
                 Lot::Copies(..) => {
                     taken_in.is_none_or(|reaches| reaches.copies_over(lot.bounds(ground)))
@@ -956,7 +956,7 @@ pub(super) fn clear(world: &mut World, streaming: &mut Streaming, plan: &Plan, r
     let ground = streaming.area.size.bounds();
     let keep = plan.seen.reach.0 * KEEP_SHARE;
     let largest = largest_extent(&streaming.instances);
-    let heights = &streaming.heights;
+    let heights = &streaming.heights.at_hand();
     let kept = |lot: Lot| match lot {
         Lot::Node(_) => true,
         Lot::Copies(..) => {

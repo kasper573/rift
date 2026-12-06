@@ -153,12 +153,13 @@ fn wanted_cells(streaming: &Streaming, seen: &Seen, quality: GrassQuality) -> Wa
     let around = Rect::new(at, Size::zero()).inflate(reach, reach);
     let mut wanted = Vec::new();
     let mut kept = HashSet::default();
+    let at_hand = streaming.heights.at_hand();
     for cell in GrassCell::within(around, (cells_across, cells_down)) {
         let bounds = cell.bounds();
         if distance_to(bounds, at) > reach {
             continue;
         }
-        let (low, high) = super::held_heights(&streaming.heights, bounds);
+        let (low, high) = super::held_heights(&at_hand, bounds);
         let from_eye = seen.over(bounds, low, high);
         for (piece, range) in ranges.iter().enumerate() {
             let piece = piece as u32;

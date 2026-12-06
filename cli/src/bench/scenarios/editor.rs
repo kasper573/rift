@@ -7,9 +7,10 @@
 //! from the game (a prop, a terrain, a water, another area) from the game's own content, so a
 //! scenario names nothing of any game.
 
+use editor::views::area::camera::LENS;
 use engine::core::content::{Content, ContentScope, with_content};
 use engine::core::math::{Offset, Pos};
-use engine::core::units::WindowPx;
+use engine::core::units::{Meters, WindowPx};
 use engine::systems::GameSettings;
 use engine::systems::area::prop::{Footprint, PropDef};
 use engine::systems::area::{AreaDef, AreaId};
@@ -122,7 +123,8 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
             setup: Box::new(move |driver| {
                 take_tool(driver, SCATTER)?;
                 pick_palette_prop(driver, &prop)?;
-                close_in(driver).map(drop)
+                close_in(driver)?;
+                back_to_patches(driver)
             }),
             ..scenario("editor-scatter", Class::Busy, scatter_regions)
         });
@@ -467,6 +469,32 @@ fn scatter_regions(driver: &mut EditorDriver) -> Result<(), Failure> {
         }
     }
     Ok(())
+}
+
+/// The stage drawn back from close in until a drag of the scatter tool strews a patch of
+/// ground a designer would, whatever the area's ground looks like up close.
+fn back_to_patches(driver: &mut EditorDriver) -> Result<(), Failure> {
+    loop {
+        let stage = driver.stage_at_rest()?;
+        let across = Meters(f64::from(SCATTER_SPAN.y) * metres_per_pixel(&stage));
+        if across.0 >= SCATTER_PATCH.0 {
+            return Ok(());
+        }
+        if stage.distance.0 >= stage.farthest.0 {
+            return Err(harness(&format!(
+                "a scatter drag strews only {:.2} m drawn back as far as the camera goes",
+                across.0
+            )));
+        }
+        draw_back_by(driver, 1)?;
+    }
+}
+
+/// How much ground a pixel of the stage's middle spans, at the least: as a view straight down,
+/// which a tilted view only stretches.
+fn metres_per_pixel(stage: &EditorStage) -> f64 {
+    let lens = f64::from(LENS.radians().0);
+    2.0 * stage.distance.0 * (lens / 2.0).tan() / f64::from(stage.viewport.height().max(1.0))
 }
 
 /// What the stage holds nearest its middle dragged a little way about and back, one after
@@ -910,6 +938,8 @@ const PLACE_RING: f32 = 140.0;
 const SCATTERS: u32 = 4;
 const SCATTER_RING: f32 = 120.0;
 const SCATTER_SPAN: Offset<WindowPx> = Offset::new(90.0, 60.0);
+/// The least ground a drag of the scatter tool strews across, well past the least the tool takes.
+const SCATTER_PATCH: Meters = Meters(2.0);
 const MOVES: usize = 4;
 /// The least height of a card the palette shows a prop by.
 const PALETTE_CARD: f32 = 64.0;

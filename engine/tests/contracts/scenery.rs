@@ -330,7 +330,7 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
     assert_eq!(restand(&mut app, stood, &content, &edited), Restood::Stood);
     app.update();
     assert_eq!(
-        scenery::shortfalls(app.world()).props.missing,
+        scenery::shortfalls(app.world()).total().missing,
         0,
         "what stood where the view looks stands on while the edit is taken in"
     );

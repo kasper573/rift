@@ -423,7 +423,7 @@ impl EditorDriver {
             },
         );
         self.note(&format!("=== {}: {stands}", scenario.name));
-        (scenario.setup)(self).and_then(|()| {
+        let played = (scenario.setup)(self).and_then(|()| {
             let noted = self.measures(self.systems)?.timeline.stretches.len();
             let start = self.snapshot()?.frame;
             self.measuring = Some(Measuring::since(start));
@@ -445,7 +445,19 @@ impl EditorDriver {
             let mut window = measuring.window.after_warm_up(Scenario::WARM_UP);
             window.note_measures(self.measures(false)?, noted);
             Ok(window)
-        })
+        });
+        played.map_err(|failure| self.told(failure))
+    }
+
+    /// `failure` with what the editor last said, when the scenario found the editor not doing
+    /// what it asked: the editor says why it refuses an edit.
+    fn told(&self, failure: Failure) -> Failure {
+        match failure {
+            Failure::Harness(said) => {
+                Failure::Harness(format!("{said}; its log ends:\n{}", self.log_tail()))
+            }
+            crashed => crashed,
+        }
     }
 
     /// What the editor drew over each frame it has logged so far.
