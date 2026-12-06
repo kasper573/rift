@@ -249,8 +249,17 @@ impl Frames {
         }
     }
 
-    /// Draws a frame of `events` with `show`, giving the texts it drew.
-    pub fn run(&mut self, events: Vec<egui::Event>, show: impl FnMut(&mut egui::Ui)) -> Drawn {
+    /// Draws a frame of `events` with `show`, giving the texts it drew: while the forms it shows
+    /// have their schemas made beside the frames, the frames after, until the editor shows them.
+    pub fn run(&mut self, events: Vec<egui::Event>, mut show: impl FnMut(&mut egui::Ui)) -> Drawn {
+        let mut drawn = self.once(events, &mut show);
+        while editor::schema::wait_for_missed() {
+            drawn = self.once(Vec::new(), &mut show);
+        }
+        drawn
+    }
+
+    fn once(&mut self, events: Vec<egui::Event>, show: &mut impl FnMut(&mut egui::Ui)) -> Drawn {
         self.time += 0.05;
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.screen)),

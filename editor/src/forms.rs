@@ -319,7 +319,10 @@ pub(crate) fn of_type_without<T: JsonSchema + Serialize + DeserializeOwned + 'st
         form::hint(ui, "does not write as the game reads it");
         return FormChange::default();
     };
-    let shape = schema::of_type::<T>();
+    let Some(shape) = schema::at_hand::<T>() else {
+        ui.ctx().request_repaint();
+        return FormChange::default();
+    };
     let root = std::mem::replace(&mut cx.root, shape);
     let hidden: Vec<&str> = hidden
         .iter()

@@ -1282,12 +1282,15 @@ fn ground_loaded(streaming: &mut Streaming, bounds: Rect<Meters>) -> bool {
     ready
 }
 
-/// How high the ground of `heights` lies in the middle of `bounds`, read no finer than `bounds`
-/// are wide: planning what stands runs every time the view moves, and reads what a few coarse
-/// blocks hold.
+/// How high the ground of `heights` lies in the middle of `bounds`, read at hand no finer than
+/// `bounds` are wide: planning what stands runs on the frame every time the view moves, and makes
+/// do with a level above where the one asked for isn't in memory, never waiting on ground being
+/// worked out beside it.
 pub(super) fn held_heights(heights: &Heightfield, bounds: Rect<Meters>) -> (Meters, Meters) {
     let spacing = Meters(bounds.size.width.max(bounds.size.height).max(1.0));
-    let height = heights.height_at_spacing(bounds.center(), spacing);
+    let height = heights
+        .at_hand()
+        .height_at_spacing(bounds.center(), spacing);
     (height, height)
 }
 
