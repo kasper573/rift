@@ -3,6 +3,7 @@
 
 use bevy_app::{App, Plugin, Update};
 use bevy_ecs::prelude::*;
+use bevy_replication::SendBound;
 
 use crate::core::audio::playback::SOUND_CLIPS;
 use crate::core::budget::Budget;
@@ -22,6 +23,14 @@ pub static SERVER: Budget = Budget(&[
     (&GROUND_BLOCKS, Bytes::mebibytes(48)),
     (&WALK_FIELDS, Bytes::mebibytes(96)),
 ]);
+
+/// How much a game server tells each client a send, however many things it sees: every change
+/// of the nearest, and of the rest those whose turn it is, so a crowd of thousands in one place
+/// costs each of its clients a fixed amount.
+pub const SERVER_SEND: SendBound = SendBound {
+    nearest: 64,
+    in_turn: 64,
+};
 
 /// What a game client may hold while its video settings see as far as `view`.
 pub fn client(view: ViewDistance) -> &'static Budget {

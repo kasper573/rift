@@ -20,6 +20,20 @@ use crate::wire::{
 pub struct ServerReplicationPlugin {
     /// Who runs the sends.
     pub sending: Sending,
+    /// How much a send tells each client, or everything it sees when none.
+    pub bound: Option<SendBound>,
+}
+
+/// How much one send tells a client, however many entities it sees: every change of the
+/// `nearest` of them, and of the rest at most `in_turn` that have something to tell, each send
+/// going on from where the last left off, so every entity is told in its turn and a crowd costs
+/// each client a fixed amount.
+#[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SendBound {
+    /// How many of the nearest entities a client sees are told every change, every send.
+    pub nearest: usize,
+    /// How many of the rest are told what they have to tell, each send.
+    pub in_turn: usize,
 }
 
 /// Who runs the sends.
@@ -41,6 +55,9 @@ impl Plugin for ServerReplicationPlugin {
             .init_resource::<LastSent>()
             .add_systems(PreUpdate, receive.in_set(ServerSystems::Receive))
             .add_systems(PostUpdate, queue_messages);
+        if let Some(bound) = self.bound {
+            app.insert_resource(bound);
+        }
         if self.sending == Sending::EveryUpdate {
             app.add_systems(
                 PostUpdate,
@@ -85,8 +102,10 @@ pub struct ClientLink {
     started: bool,
     received: Vec<Vec<u8>>,
     outgoing: Vec<Vec<u8>>,
-    /// Every entity the client holds, in entity order, with the component kinds it holds of each.
-    known: Vec<(Entity, Kinds)>,
+    /// Every entity the client holds, in entity order.
+    known: Vec<Known>,
+    /// The last entity a bounded send told the client of in its turn.
+    turn: Option<Entity>,
     messages: Vec<(u16, Vec<u8>)>,
     misbehaved: bool,
     inflow: Inflow,
@@ -168,10 +187,28 @@ pub trait Interest: Send + Sync + 'static {
     }
 
     /// Adds every replicated entity `client` sees to `seen`, in any order.
-    fn seen_by(&self, world: &World, client: Entity, seen: &mut Vec<Entity>);
+    fn seen_by(&self, world: &World, client: Entity, seen: &mut Vec<Sighting>);
 
     /// Whether `client` is told the private components of `entity`, which it sees.
     fn owns(&self, world: &World, client: Entity, entity: Entity) -> bool;
+}
+
+/// A replicated entity a client sees, and how far from the client it stands, by whatever measure
+/// the interest keeps to for everything that client sees: a bounded send tells the nearest every
+/// change.
+#[derive(Clone, Copy, Debug)]
+pub struct Sighting {
+    /// The entity seen.
+    pub entity: Entity,
+    /// How far from the client it stands.
+    pub far: f32,
+}
+
+impl Sighting {
+    /// An entity seen as near as anything can be, told every change.
+    pub fn near(entity: Entity) -> Sighting {
+        Sighting { entity, far: 0.0 }
+    }
 }
 
 /// The interest the server replicates by.
@@ -198,8 +235,8 @@ impl Interest for InterestInAll {
             .collect();
     }
 
-    fn seen_by(&self, _: &World, _: Entity, seen: &mut Vec<Entity>) {
-        seen.extend(&self.replicated);
+    fn seen_by(&self, _: &World, _: Entity, seen: &mut Vec<Sighting>) {
+        seen.extend(self.replicated.iter().copied().map(Sighting::near));
     }
 
     fn owns(&self, _: &World, _: Entity, _: Entity) -> bool {
@@ -352,6 +389,7 @@ impl Sender {
                 client,
                 fresh: (!std::mem::replace(&mut link.started, true)).then_some(link.epoch),
                 known: std::mem::take(&mut link.known),
+                turn: link.turn,
                 messages: std::mem::take(&mut link.messages),
             })
             .collect();
@@ -365,6 +403,7 @@ impl Sender {
         };
         let protocol = world.resource::<Protocol>();
         let interest = &*world.resource::<ReplicationInterest>().0;
+        let bound = world.get_resource::<SendBound>().copied();
         let replicated = world
             .component_id::<Replicated>()
             .expect("the plugin registers Replicated");
@@ -418,44 +457,32 @@ impl Sender {
             .par_iter_mut()
             .enumerate()
             .with_min_len(client_grain)
-            .map_init(Scratch::default, |scratch, (turn, held)| {
+            .map_init(Scratch::default, |scratch, (place, held)| {
                 let Scratch {
+                    sightings,
                     seen,
+                    looks,
                     known,
                     left,
                     changes,
                     entities,
                 } = scratch;
-                seen.clear();
-                interest.seen_by(world, held.client, seen);
-                seen.sort_unstable();
-                seen.dedup();
-                // The clients of a crowd see the same entities. Going through them in one order,
-                // each would wait at every entity for whichever client reached it first to work
-                // it out, so each starts at a place of its own.
-                let first = turn * seen.len() / client_count;
-                for &entity in seen[first..].iter().chain(&seen[..first]) {
-                    if let Some(subject) = subject(entity) {
-                        for kind in kinds_of(subject.summary.changed) {
-                            subject.serialization(world, protocol, last_sent, kind);
-                        }
-                    }
-                }
-                known.clear();
+                sightings.clear();
+                interest.seen_by(world, held.client, sightings);
+                nearest_marked(sightings, bound, seen);
+                looks.clear();
                 left.clear();
-                changes.clear();
-                entities.clear();
                 let mut held_before = held.known.iter().peekable();
-                for &entity in seen.iter() {
-                    while let Some(&&(before, _)) = held_before.peek()
-                        && before < entity
+                for &(entity, near) in seen.iter() {
+                    while let Some(before) = held_before.peek()
+                        && before.entity < entity
                     {
-                        left.push(WireEntity::from(before));
+                        left.push(WireEntity::from(before.entity));
                         held_before.next();
                     }
                     let holds = held_before
-                        .next_if(|&&(before, _)| before == entity)
-                        .map(|&(_, holds)| holds);
+                        .next_if(|before| before.entity == entity)
+                        .copied();
                     let Some(subject) = subject(entity) else {
                         left.extend(holds.map(|_| WireEntity::from(entity)));
                         continue;
@@ -464,7 +491,6 @@ impl Sender {
                     if want & private != 0 && !interest.owns(world, held.client, entity) {
                         want &= !private;
                     }
-                    known.push((entity, want));
                     let told = match holds {
                         None => Told {
                             arrives: true,
@@ -472,24 +498,84 @@ impl Sender {
                             updated: 0,
                             removed: 0,
                         },
-                        Some(holds) => Told {
+                        // Told at the last send, it holds what that send's patches go over.
+                        Some(holds) if holds.told == last_run => Told {
                             arrives: false,
-                            whole: want & !holds,
-                            updated: want & holds & subject.summary.changed,
-                            removed: holds & !want,
+                            whole: want & !holds.kinds,
+                            updated: want & holds.kinds & subject.summary.changed,
+                            removed: holds.kinds & !want,
                         },
+                        Some(holds) => {
+                            let late = changed_since(
+                                world,
+                                protocol,
+                                entity,
+                                want & holds.kinds,
+                                holds.told,
+                                this_run,
+                            );
+                            Told {
+                                arrives: false,
+                                whole: want & (!holds.kinds | late),
+                                updated: 0,
+                                removed: holds.kinds & !want,
+                            }
+                        }
                     };
-                    if !told.arrives && told.whole | told.updated | told.removed == 0 {
-                        continue;
-                    }
-                    let start = changes.len();
-                    changes.extend(subject.changes(world, protocol, last_sent, &told));
-                    changes.extend(kinds_of(told.removed).map(|kind| Change::whole(kind, &[])));
-                    if told.arrives || changes.len() > start {
-                        entities.push((entity, start..changes.len()));
+                    let tells = told.has_news() && near;
+                    looks.push(Look {
+                        subject,
+                        want,
+                        holds,
+                        told,
+                        tells,
+                    });
+                }
+                left.extend(held_before.map(|before| WireEntity::from(before.entity)));
+                if let Some(bound) = bound {
+                    held.turn = take_turns(looks, held.turn, bound.in_turn).or(held.turn);
+                }
+                // The clients of a crowd see the same entities. Going through them in one order,
+                // each would wait at every entity for whichever client reached it first to work
+                // it out, so each starts at a place of its own.
+                let first = place * looks.len() / client_count;
+                for look in looks[first..].iter().chain(&looks[..first]) {
+                    if look.tells {
+                        for kind in kinds_of(look.told.whole | look.told.updated) {
+                            look.subject.serialization(world, protocol, last_sent, kind);
+                        }
                     }
                 }
-                left.extend(held_before.map(|&(before, _)| WireEntity::from(before)));
+                known.clear();
+                changes.clear();
+                entities.clear();
+                for look in looks.iter() {
+                    let entity = look.subject.entity;
+                    if look.tells {
+                        known.push(Known {
+                            entity,
+                            kinds: look.want,
+                            told: this_run,
+                        });
+                        let start = changes.len();
+                        changes
+                            .extend(look.subject.changes(world, protocol, last_sent, &look.told));
+                        changes.extend(
+                            kinds_of(look.told.removed).map(|kind| Change::whole(kind, &[])),
+                        );
+                        if look.told.arrives || changes.len() > start {
+                            entities.push((entity, start..changes.len()));
+                        }
+                    } else if !look.told.has_news() {
+                        known.push(Known {
+                            entity,
+                            kinds: look.want,
+                            told: this_run,
+                        });
+                    } else if let Some(holds) = look.holds {
+                        known.push(holds);
+                    }
+                }
                 held.known.clear();
                 held.known.extend_from_slice(known);
                 let entities: Vec<EntityChangesOut> = entities
@@ -581,6 +667,7 @@ impl Sender {
                 continue;
             };
             link.known = held.known;
+            link.turn = held.turn;
             link.outgoing.extend(frame);
         }
     }
@@ -590,18 +677,114 @@ impl Sender {
 /// nothing but its bytes.
 #[derive(Default)]
 struct Scratch<'a> {
-    seen: Vec<Entity>,
-    known: Vec<(Entity, Kinds)>,
+    sightings: Vec<Sighting>,
+    /// What the client sees, in entity order, each with whether it is among the nearest.
+    seen: Vec<(Entity, bool)>,
+    looks: Vec<Look<'a>>,
+    known: Vec<Known>,
     left: Vec<WireEntity>,
     changes: Vec<Change<'a>>,
     entities: Vec<(Entity, Range<usize>)>,
+}
+
+/// An entity a client holds: the kinds it holds of it, and the send it was last told of it at.
+#[derive(Clone, Copy)]
+struct Known {
+    entity: Entity,
+    kinds: Kinds,
+    told: Tick,
+}
+
+/// An entity a client sees, as this send weighs it: what the client may hold of it, what it
+/// holds, what it has to be told, and whether this send tells it.
+struct Look<'a> {
+    subject: &'a Subject,
+    want: Kinds,
+    holds: Option<Known>,
+    told: Told,
+    tells: bool,
+}
+
+/// Lists in `seen` the entities of `sightings` in entity order, each once, marking the `nearest`
+/// of the bound, or every one when there is none.
+fn nearest_marked(
+    sightings: &mut [Sighting],
+    bound: Option<SendBound>,
+    seen: &mut Vec<(Entity, bool)>,
+) {
+    let nearest = bound.map_or(sightings.len(), |bound| bound.nearest.min(sightings.len()));
+    if nearest < sightings.len() {
+        sightings.select_nth_unstable_by(nearest, |a, b| a.far.total_cmp(&b.far));
+    }
+    seen.clear();
+    seen.extend(
+        sightings
+            .iter()
+            .enumerate()
+            .map(|(rank, sighting)| (sighting.entity, rank < nearest)),
+    );
+    seen.sort_unstable();
+    seen.dedup_by(|later, earlier| {
+        let same = later.0 == earlier.0;
+        if same {
+            earlier.1 |= later.1;
+        }
+        same
+    });
+}
+
+/// Lets at most `most` of the `looks` with something to tell beyond the nearest tell it, from
+/// the first after the entity `after` on, round to the start; the last one let, if any.
+fn take_turns(looks: &mut [Look], after: Option<Entity>, most: usize) -> Option<Entity> {
+    let start = after.map_or(0, |after| {
+        looks.partition_point(|look| look.subject.entity <= after)
+    });
+    let len = looks.len();
+    let mut last = None;
+    let mut taken = 0;
+    for at in (start..len).chain(0..start) {
+        if taken == most {
+            break;
+        }
+        let look = &mut looks[at];
+        if !look.tells && look.told.has_news() {
+            look.tells = true;
+            taken += 1;
+            last = Some(look.subject.entity);
+        }
+    }
+    last
+}
+
+/// The kinds of `kinds` of `entity` that changed since the send at `since`.
+fn changed_since(
+    world: &World,
+    protocol: &Protocol,
+    entity: Entity,
+    kinds: Kinds,
+    since: Tick,
+    this_run: Tick,
+) -> Kinds {
+    let Ok(entity) = world.get_entity(entity) else {
+        return 0;
+    };
+    kinds_of(kinds)
+        .filter(|&kind| {
+            let rule = &protocol.components[kind as usize];
+            !rule.once
+                && entity
+                    .get_change_ticks_by_id(rule.id)
+                    .is_some_and(|ticks| ticks.is_changed(since, this_run))
+        })
+        .fold(0, |changed, kind| changed | bit(kind as usize))
 }
 
 /// What a send holds of a client while it works out what to tell it.
 struct Held {
     client: Entity,
     fresh: Option<u32>,
-    known: Vec<(Entity, Kinds)>,
+    known: Vec<Known>,
+    turn: Option<Entity>,
     messages: Vec<(u16, Vec<u8>)>,
 }
 
@@ -673,6 +856,12 @@ struct Told {
     whole: Kinds,
     updated: Kinds,
     removed: Kinds,
+}
+
+impl Told {
+    fn has_news(&self) -> bool {
+        self.arrives || self.whole | self.updated | self.removed != 0
+    }
 }
 
 /// One component of an entity as it goes out this send: whole, and as an update for the clients

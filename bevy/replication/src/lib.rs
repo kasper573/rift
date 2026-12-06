@@ -16,5 +16,6 @@ pub use protocol::{
 };
 pub use server::{
     ClientAllowance, ClientDecodeScope, ClientLink, Interest, InterestInAll, Replicated,
-    ReplicationInterest, Sender, Sending, ServerReplicationPlugin, ServerSystems,
+    ReplicationInterest, SendBound, Sender, Sending, ServerReplicationPlugin, ServerSystems,
+    Sighting,
 };

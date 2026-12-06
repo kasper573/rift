@@ -231,8 +231,9 @@ fn shown_to(sim: &mut Sim, client: u32) -> (Vec<Entity>, Vec<Entity>) {
     let conn = sim.conn(client);
     let mut sight = ClientSight::default();
     sight.prepare(&mut sim.world);
-    let mut shown = Vec::new();
-    sight.seen_by(&sim.world, conn, &mut shown);
+    let mut sightings = Vec::new();
+    sight.seen_by(&sim.world, conn, &mut sightings);
+    let shown: Vec<Entity> = sightings.iter().map(|seen| seen.entity).collect();
     let owned = shown
         .iter()
         .copied()

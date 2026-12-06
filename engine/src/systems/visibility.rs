@@ -5,7 +5,7 @@ use bevy_ecs::message::Message;
 use bevy_ecs::prelude::*;
 use bevy_ecs::query::Has;
 use bevy_replication::{
-    AppReplicationExt, Interest, Remote, Replicated, ReplicationInterest, ToClient,
+    AppReplicationExt, Interest, Remote, Replicated, ReplicationInterest, Sighting, ToClient,
 };
 use serde::{Deserialize, Serialize};
 
@@ -479,7 +479,7 @@ impl Interest for ClientSight {
     }
 
     /// What stands in the chunks around the character, as the chunks are filed this tick.
-    fn seen_by(&self, world: &World, client: Entity, seen: &mut Vec<Entity>) {
+    fn seen_by(&self, world: &World, client: Entity, seen: &mut Vec<Sighting>) {
         let Some(view) = world
             .get::<ClientId>(client)
             .and_then(|&id| view(world, id))
@@ -491,7 +491,8 @@ impl Interest for ClientSight {
                 .iter()
                 .copied()
                 .chain(std::iter::once(view.focus))
-                .filter(|&subject| view.sees(world, subject)),
+                .filter(|&subject| view.sees(world, subject))
+                .map(Sighting::near),
         );
         let (Some(pos), Some(area)) = (view.pos, view.area) else {
             return;
@@ -505,20 +506,29 @@ impl Interest for ClientSight {
                     .iter()
                     .copied()
                     .filter(|&subject| subject != view.focus)
-                    .filter(
-                        |&subject| match self.standing.get(subject.index_u32() as usize) {
+                    .filter_map(
+                        |subject| match self.standing.get(subject.index_u32() as usize) {
                             Some(Some(standing)) if standing.entity == subject => {
-                                standing.area == Some(area)
-                                    && (pos - standing.at).square_length() <= reach
+                                let far = (pos - standing.at).square_length();
+                                let shown = standing.area == Some(area)
+                                    && far <= reach
                                     && match standing.shown {
                                         Shown::ToAll => true,
                                         Shown::To(client) => view.client == client,
                                         Shown::ToNone => false,
                                         Shown::When => sees(world, view.focus, subject),
                                         Shown::With(on) => sees(world, view.focus, on),
-                                    }
+                                    };
+                                shown.then_some(Sighting {
+                                    entity: subject,
+                                    far: far as f32,
+                                })
                             }
-                            _ => view.sees(world, subject),
+                            // Filed in the chunk but placed nowhere now: told in its turn.
+                            _ => view.sees(world, subject).then_some(Sighting {
+                                entity: subject,
+                                far: f32::INFINITY,
+                            }),
                         },
                     ),
             );

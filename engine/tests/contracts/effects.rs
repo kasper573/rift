@@ -473,7 +473,7 @@ fn a_monsters_kind_is_told_to_nobody() {
     let mut shown = Vec::new();
     sight.seen_by(&sim.world, conn, &mut shown);
     assert!(
-        shown.contains(&golem) && !sight.owns(&sim.world, conn, golem),
+        shown.iter().any(|seen| seen.entity == golem) && !sight.owns(&sim.world, conn, golem),
         "a client is shown the monster and none of what only its own client is told: the skills \
          it knows and what they hold on it"
     );

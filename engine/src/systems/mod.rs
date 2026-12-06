@@ -477,6 +477,7 @@ pub fn server_app(
     app.insert_resource(identity::Names::for_world(ordinal));
     app.add_plugins(ServerReplicationPlugin {
         sending: Sending::ByHost,
+        bound: Some(budgets::SERVER_SEND),
     });
     app.insert_resource(client_decode_scope(content));
     app.insert_resource(CLIENT_ALLOWANCE);
