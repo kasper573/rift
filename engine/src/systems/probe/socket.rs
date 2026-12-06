@@ -32,6 +32,11 @@ impl<Q: DeserializeOwned + Send + 'static> ProbeSocket<Q> {
     ) -> ProbeSocket<Q> {
         let stream = TcpStream::connect(driver)
             .unwrap_or_else(|error| panic!("the probe's driver at {driver}: {error}"));
+        // A line goes out in pieces, and the probe asks and answers one at a time: held back for
+        // the peer's delayed acknowledgement, each piece after the first would cost tens of ms.
+        stream
+            .set_nodelay(true)
+            .expect("the probe's socket sends at once");
         let questions = stream
             .try_clone()
             .expect("a second handle on the probe socket");

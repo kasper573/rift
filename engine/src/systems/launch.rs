@@ -415,6 +415,8 @@ impl ProbeDriver {
         };
         let answer = |error: std::io::Error| format!("the probe's connection fails: {error}");
         stream.set_nonblocking(false).map_err(answer)?;
+        // As the probe's end does: a question sent in pieces must not wait on acknowledgements.
+        stream.set_nodelay(true).map_err(answer)?;
         stream
             .set_read_timeout(Some(ANSWER_WITHIN))
             .map_err(answer)?;
