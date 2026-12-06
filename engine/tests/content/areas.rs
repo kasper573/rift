@@ -610,6 +610,30 @@ fn ground_read_at_hand_works_nothing_out_and_reads_as_ever_once_what_it_missed_i
         !seen.missed_any(),
         "the later load misses what the earlier worked out after it began"
     );
+
+    // Ground loaded again after an edit raised a corner, as an undo or a stroke's load is: read
+    // at hand over the corner, it makes do with the coarsest level as the earlier load last held
+    // it, rather than work out every level the edit reaches.
+    let raised_again = Heightfield::from_fn(size, HEIGHTS, raised_by);
+    let kept = raised_again
+        .kept_from(&ground, |key| key != corner)
+        .expect("the two differ in a tile alone");
+    raised_again.take_in(&kept);
+    let seen = raised_again.at_hand();
+    let held = raised_again.held().tiles;
+    seen.first_under(above, down, 0.0, 200.0);
+    assert_eq!(
+        raised_again.held().tiles,
+        held,
+        "the ray worked out the levels over the edit of a ground loaded again"
+    );
+    assert!(seen.missed_any(), "the ray noted nothing as missed");
+    seen.work_out_missed();
+    assert_eq!(
+        seen.first_under(above, down, 0.0, 200.0),
+        Heightfield::from_fn(size, HEIGHTS, raised_by).first_under(above, down, 0.0, 200.0),
+        "once what it missed is worked out, the ray meets the ground loaded again"
+    );
 }
 
 #[test]
@@ -644,6 +668,50 @@ fn ground_set_at_a_coarse_level_makes_the_finer_levels_under_it_but_where_they_s
         [height(10.0); 2],
         "what a finer level said before stands, on every level"
     );
+
+    // A block set at a coarse level at once, as a wide brush sets one, reads as the same values
+    // set one by one, on every level: across a tile's seam, where reads had already made the
+    // levels over and under it, and where a finer sample said otherwise before.
+    let (first, side) = ((240u32, 236u32), 24u32);
+    let block = |column: u32, row: u32| Some(height(f64::from(column + row) * 0.05 - 20.0));
+    let begun = || {
+        let mut ground = Heightfield::new(size, relief);
+        ground.set_sample((first.0 << 4) + 37, (first.1 << 4) + 51, Meters(-7.0));
+        for level in 0..=8 {
+            ground.block_at(
+                level,
+                (
+                    i64::from(first.0 << 4 >> level),
+                    i64::from(first.1 << 4 >> level),
+                ),
+                (side << 4 >> level).max(2),
+                (side << 4 >> level).max(2),
+            );
+        }
+        ground
+    };
+    let mut one_by_one = begun();
+    for row in first.1..first.1 + side {
+        for column in first.0..first.0 + side {
+            if let Some(value) = block(column, row) {
+                one_by_one.put_on(4, column, row, value);
+            }
+        }
+    }
+    let mut at_once = begun();
+    at_once.put_block(4, first, side, side, block);
+    for level in 0..=8 {
+        let read = |ground: &Heightfield| {
+            let from = |at: u32| i64::from(at << 4 >> level) - 2;
+            let wide = (side << 4 >> level) + 4;
+            ground.block_at(level, (from(first.0), from(first.1)), wide, wide)
+        };
+        assert_eq!(
+            read(&at_once),
+            read(&one_by_one),
+            "level {level} reads otherwise for a block set at once"
+        );
+    }
 }
 
 #[test]
@@ -826,6 +894,7 @@ fn water_said_at_a_fine_level_stands_only_where_it_is_said() {
     let (middle, reach) = (4096u32, 40u32);
     let mut water = WaterSurface::dry(size, relief);
     water.put_block(
+        0,
         (middle - reach, middle - reach),
         2 * reach + 1,
         2 * reach + 1,

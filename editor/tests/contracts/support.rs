@@ -112,6 +112,26 @@ pub fn settled(editor: &mut Editor) -> &Project {
     project
 }
 
+/// Draws a frame of the area view of `bundle` with `events`, then the frames after it while the
+/// view works out its scene's document beside them, as the editor's frames go on: what the last
+/// of them drew.
+pub fn area_frames(
+    frames: &mut Frames,
+    editor: &mut Editor,
+    bundle: &str,
+    events: Vec<egui::Event>,
+) -> Drawn {
+    let mut drawn = frames.run(events, |ui| editor::views::area::show(editor, ui, bundle));
+    let key = editor::views::area::view_key(bundle);
+    while editor.views.area.view(&key).making_doc() {
+        std::thread::yield_now();
+        drawn = frames.run(Vec::new(), |ui| {
+            editor::views::area::show(editor, ui, bundle)
+        });
+    }
+    drawn
+}
+
 /// The open view of `bundle` as it shows the scene once it has caught up with its files, as the
 /// frames after a change show it.
 pub fn shown(editor: &mut Editor, bundle: &str) -> AreaSnapshot {

@@ -245,8 +245,7 @@ pub(crate) fn navigate(
     )
 }
 
-/// How long a frame lets a brush or a flood work the ground for: the rest waits for the frames
-/// after.
+/// How long a frame lets a flood work the ground for: the rest waits for the frames after.
 const GROUND_WORK_A_FRAME: Duration = Duration::from_millis(3);
 /// How far a notch of the wheel moves a flood's level, and how many points the wheel scrolls a
 /// notch.
@@ -470,7 +469,7 @@ fn brush_input(
     let Some(stroke) = &mut view.stroke else {
         return;
     };
-    if !stroke.lay(Instant::now() + GROUND_WORK_A_FRAME) {
+    if !stroke.lay() {
         ui.ctx().request_repaint();
     } else if stroke.is_whole()
         && let Some(stroke) = view.stroke.take()

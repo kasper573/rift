@@ -35,7 +35,7 @@ use crate::core::ground::{Heightfield, LaidGround, PaintMap};
 use crate::core::jobs::Handoff;
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::render::camera::Lens;
-use crate::core::render::video::{VideoPreferences, ViewDistance};
+use crate::core::render::video::{PropDetail, VideoPreferences, ViewDistance};
 use crate::core::render::world::cover::{self, Place};
 use crate::core::render::world::gpu::arena::{
     DressedProp, InstanceArena, InstanceChange, InstanceChanges, InstanceRecord, ModelSize,
@@ -83,6 +83,8 @@ pub(super) struct Instances {
     expanded: VecDeque<(u64, Lot, Expanded)>,
     models: HashMap<PropId, Handle<Gltf>>,
     dressing: Dressing,
+    /// The detail what is dressed was dressed for: a change of it dresses everything again.
+    dressed_for: Option<PropDetail>,
     standing: HashMap<u64, Standing>,
     stale: HashSet<u64>,
     /// Counts each time the props standing change.
@@ -164,6 +166,7 @@ impl Instances {
             expanded: VecDeque::new(),
             models: HashMap::default(),
             dressing: Dressing::default(),
+            dressed_for: None,
             standing: HashMap::default(),
             stale: HashSet::default(),
             props_revision: 0,
@@ -381,6 +384,9 @@ struct Dressing {
     lots: HashMap<Drawn, u32>,
     dressed: HashSet<Drawn>,
     bare: HashSet<Drawn>,
+    /// What is dressed for a setting that changed since, drawn in that dress until it is dressed
+    /// again.
+    to_redress: HashSet<Drawn>,
 }
 
 impl Dressing {
@@ -409,22 +415,39 @@ impl Dressing {
             if *lots == 0 {
                 self.lots.remove(drawn);
                 self.bare.remove(drawn);
+                self.to_redress.remove(drawn);
             }
         }
     }
 
     fn dress(&mut self, drawn: Drawn) {
         self.bare.remove(&drawn);
+        self.to_redress.remove(&drawn);
         self.dressed.insert(drawn);
+    }
+
+    /// Has everything dressed dressed again, for a setting that changed.
+    fn redress(&mut self) {
+        self.to_redress = self.dressed.clone();
+    }
+
+    /// What has yet to be dressed: the bare first, as they show nothing until they are.
+    fn undressed(&self) -> Vec<Drawn> {
+        self.bare.iter().chain(&self.to_redress).copied().collect()
     }
 
     /// Lets go of the dress of everything neither a lot standing nor one of `coming` draws:
     /// what it let go of.
     fn shed(&mut self, coming: &HashSet<Drawn>) -> Vec<Drawn> {
         let lots = &self.lots;
-        self.dressed
+        let shed: Vec<Drawn> = self
+            .dressed
             .extract_if(|dressed| !lots.contains_key(dressed) && !coming.contains(dressed))
-            .collect()
+            .collect();
+        for drawn in &shed {
+            self.to_redress.remove(drawn);
+        }
+        shed
     }
 }
 
@@ -1771,8 +1794,17 @@ fn take_away(world: &mut World, instances: &mut Instances, root: Entity, key: u6
 /// prop's looks give it, once every look's shader is compiled; a cover's copies each part in the
 /// piece's material in the part's texture, once the texture has loaded.
 fn dress(world: &mut World, streaming: &mut Streaming, root: Entity) {
-    let bare: Vec<Drawn> = streaming.instances.dressing.bare.iter().copied().collect();
-    for drawn in bare {
+    let detail = world
+        .get_resource::<VideoPreferences>()
+        .map_or_else(PropDetail::default, |video| video.detail);
+    let instances = &mut streaming.instances;
+    if instances.dressed_for != Some(detail) {
+        if instances.dressed_for.is_some() {
+            instances.dressing.redress();
+        }
+        instances.dressed_for = Some(detail);
+    }
+    for drawn in streaming.instances.dressing.undressed() {
         let instances = &streaming.instances;
         let prop = prop_of(&instances.copies, drawn);
         let Some(model) = instances.models.get(&prop).cloned() else {

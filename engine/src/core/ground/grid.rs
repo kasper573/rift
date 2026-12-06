@@ -263,8 +263,8 @@ impl<T: Value> GroundGrid<T> {
             stored: Arc::new(BTreeMap::new()),
             edits: Arc::new(BTreeMap::new()),
             over_said: Arc::new(HashSet::new()),
-            cache: Cache::new(&DRAWN),
-            said: Cache::new(&SAID),
+            cache: Cache::new(&DRAWN, size.top()),
+            said: Cache::new(&SAID, size.top()),
             blocks: Blocks::new(&BLOCK_AGES),
             versions: Arc::new(Mutex::new(HashMap::new())),
             working: Arc::default(),
@@ -385,7 +385,8 @@ impl<T: Value> GroundGrid<T> {
 
     /// Takes into memory what the earlier load of this ground `kept` is of holds of it and this
     /// ground holds nothing of yet, as [`GroundGrid::keeping`] keeps it: so a ground loaded again
-    /// starts with what an earlier load of it worked out, where that still reads the same.
+    /// starts with what an earlier load of it worked out, where that still reads the same, and
+    /// a read at hand makes do with the coarsest level as the earlier last held it.
     pub fn take_in(&self, kept: &KeptGround<T>) {
         self.cache
             .take_in(&kept.from.cache, |key, made| kept.keeps_made(key, made));
@@ -393,6 +394,12 @@ impl<T: Value> GroundGrid<T> {
             .take_in(&kept.from.said, |key, _| !kept.tainted.contains(&key));
         self.blocks
             .take_in(&kept.from.blocks, |key| kept.keeps_block(key));
+        let earlier_tops = lock(&kept.from.last_top).clone();
+        let mut last_top = lock(&self.last_top);
+        for (key, block) in earlier_tops {
+            last_top.entry(key).or_insert(block);
+        }
+        drop(last_top);
         let mut earlier = kept.clone();
         earlier.from.earlier = Arc::default();
         self.earlier.store(Some(Arc::new(earlier)));
@@ -1515,7 +1522,8 @@ impl<T: Value> GroundGrid<T> {
         let highest = self.carry_up(level, column, row, was, value);
         if highest > 0 {
             let shift = highest - level;
-            self.forget_made_below(highest, column >> shift, row >> shift);
+            let at = (column >> shift, row >> shift);
+            self.forget_made_below(highest, at, at);
         }
         self.forget_blocks(level, (column, row), (column, row), highest);
     }
@@ -1536,21 +1544,22 @@ impl<T: Value> GroundGrid<T> {
         self.forget_from(level + 1);
     }
 
-    /// Sets the finest values of the `columns` × `rows` block from `first` that `value` gives one
+    /// Sets the values of `level`'s `columns` × `rows` block from `first` that `value` gives one
     /// for at their `(column, row)`, as [`GroundGrid::put_on`] sets each, but tile by tile at
-    /// once: only the tiles the block reaches are written, and only the levels over them worked
-    /// out again, so a block costs what it covers however wide the ground.
+    /// once: only the tiles the block reaches are written, and only the levels over and under
+    /// them worked out again, so a block costs what it covers however wide the ground.
     pub fn put_block(
         &mut self,
+        level: u8,
         first: (u32, u32),
         columns: u32,
         rows: u32,
         value: impl Fn(u32, u32) -> Option<T> + Sync,
     ) {
-        if columns == 0 || rows == 0 {
+        if columns == 0 || rows == 0 || level > self.top() {
             return;
         }
-        let (across, down) = self.size.tiles_at(0);
+        let (across, down) = self.size.tiles_at(level);
         let seam = T::SAMPLED as u32;
         let tiles = |first: u32, count: u32, tiles: u32| {
             let last = first + count - 1;
@@ -1561,29 +1570,35 @@ impl<T: Value> GroundGrid<T> {
         let rows_of = tiles(first.1, rows, down);
         let keys = tiles(first.0, columns, across)
             .flat_map(|column| {
-                rows_of.clone().map(move |row| TileKey {
-                    level: 0,
-                    column,
-                    row,
-                })
+                rows_of
+                    .clone()
+                    .map(move |row| TileKey { level, column, row })
             })
             .collect();
         let last = (first.0 + columns - 1, first.1 + rows - 1);
-        let written = self.put_tiles(0, keys, Some((first, last)), value);
-        self.carry_block_up(written, (first, last));
+        let written = self.put_tiles(level, keys, Some((first, last)), value);
+        self.carry_block_up(level, written, (first, last));
+        let carried = self.carried(level, first, last);
+        let up = carried - level;
+        self.forget_made_below(
+            carried,
+            (first.0 >> up, first.1 >> up),
+            (last.0 >> up, last.1 >> up),
+        );
     }
 
-    /// Keeps the tiles over the finest values from `first` to `last`, just written in the tiles
-    /// `written`, in step with them wherever they are in memory, as they are said and as they are
-    /// drawn: each of their values over the block is set to what the level under it has come to
-    /// say, level by level. So a stroke leaves the levels over it at hand, and whoever reads them
-    /// next reads no file and works nothing out. From the first level that can't be told from
-    /// what is in memory, the tiles over the block are let go, to be worked out when next read.
-    fn carry_block_up(&self, written: Vec<TileKey>, block: ((u32, u32), (u32, u32))) {
+    /// Keeps the tiles over the values of `from` from `first` to `last`, just written in the
+    /// tiles `written`, in step with them wherever they are in memory, as they are said and as
+    /// they are drawn: each of their values over the block is set to what the level under it has
+    /// come to say, level by level. So a stroke leaves the levels over it at hand, and whoever
+    /// reads them next reads no file and works nothing out. From the first level that can't be
+    /// told from what is in memory, the tiles over the block are let go, to be worked out when
+    /// next read.
+    fn carry_block_up(&self, from: u8, written: Vec<TileKey>, block: ((u32, u32), (u32, u32))) {
         let top = self.top();
         let over_block = over(written, top);
-        for level in 1..=top {
-            let Some(said) = self.said_over_block(level, block) else {
+        for level in from + 1..=top {
+            let Some(said) = self.said_over_block(from, level, block) else {
                 for key in over_block.iter().filter(|key| key.level >= level) {
                     self.said.remove_if(*key, |_| true);
                     self.cache.remove_if(*key, |_| true);
@@ -1597,11 +1612,7 @@ impl<T: Value> GroundGrid<T> {
                 }
             }
             for (key, said) in by_tile {
-                let set = |tile: &mut Tile<T>| {
-                    for &(x, y, value) in &said {
-                        tile.set(x, y, value);
-                    }
-                };
+                let set = |tile: &mut Tile<T>| tile.set_many(said.iter().copied());
                 self.said.update(key, set);
                 // A tile drawn partly as made from the level above would keep what it made of
                 // the values that changed there.
@@ -1614,29 +1625,31 @@ impl<T: Value> GroundGrid<T> {
         }
     }
 
-    /// What `level` comes to say at each of its values over the finest values of `block`, as the
-    /// level under it says them in memory now: none where that level isn't in memory to read
-    /// there, or leaves one of them unsaid.
+    /// What `level` comes to say at each of its values over the values of `from` in `block`, as
+    /// the level under it says them in memory now: none where that level isn't in memory to
+    /// read there, or leaves one of them unsaid.
     fn said_over_block(
         &self,
+        from: u8,
         level: u8,
         (first, last): ((u32, u32), (u32, u32)),
     ) -> Option<Vec<(u32, u32, T)>> {
-        // A sample of a level is the finest sample at its place; any other value is told from
-        // the four of the level under it.
-        let from = |at: u32| {
+        let up = level - from;
+        // A sample of a level is the sample of the level under it at its place; any other value
+        // is told from the four of the level under it.
+        let over = |at: u32| {
             if T::SAMPLED {
-                at.div_ceil(1 << level)
+                at.div_ceil(1 << up)
             } else {
-                at >> level
+                at >> up
             }
         };
-        let columns = from(first.0)..=last.0 >> level;
-        (from(first.1)..=last.1 >> level)
+        let columns = over(first.0)..=last.0 >> up;
+        (over(first.1)..=last.1 >> up)
             .flat_map(|row| columns.clone().map(move |column| (column, row)))
             .map(|(column, row)| {
                 let said = if T::SAMPLED {
-                    self.said_in_memory(0, column << level, row << level)?
+                    self.said_in_memory(from, column << up, row << up)?
                 } else {
                     let under = [(0, 0), (1, 0), (0, 1), (1, 1)];
                     let mut four = [T::UNSAID; 4];
@@ -1684,18 +1697,16 @@ impl<T: Value> GroundGrid<T> {
             .into_par_iter()
             .map(|key| {
                 let begun = match self.base(key) {
-                    Ok(Some(tile)) => tile.values.to_vec(),
-                    Ok(None) => vec![T::UNSAID; (Tile::<T>::SIDE * Tile::<T>::SIDE) as usize],
+                    Ok(begun) => begun,
                     Err(problem) => {
                         warn!(
                             "ground tile {} doesn't load, and is set anew: {problem}",
                             key.name()
                         );
-                        vec![T::UNSAID; (Tile::<T>::SIDE * Tile::<T>::SIDE) as usize]
+                        None
                     }
                 };
                 let finer = level > 0 && self.says_under(key);
-                let mut values = begun;
                 let origin = (key.column << TILE_SHIFT, key.row << TILE_SHIFT);
                 let span = |origin: u32, first: u32, last: u32| {
                     first.saturating_sub(origin)
@@ -1708,22 +1719,37 @@ impl<T: Value> GroundGrid<T> {
                     ),
                     None => (0..=Tile::<T>::SIDE - 1, 0..=Tile::<T>::SIDE - 1),
                 };
-                for y in ys {
-                    let row = origin.1 + y;
-                    for x in xs.clone() {
-                        let column = origin.0 + x;
-                        if column > reach_column
+                let set = ys
+                    .flat_map(|y| xs.clone().map(move |x| (x, y)))
+                    .filter_map(|(x, y)| {
+                        let (column, row) = (origin.0 + x, origin.1 + y);
+                        let out = column > reach_column
                             || row > reach_row
-                            || (finer && self.said_below(level, column, row))
-                        {
-                            continue;
+                            || (finer && self.said_below(level, column, row));
+                        if out {
+                            return None;
                         }
-                        if let Some(value) = value(column, row) {
+                        value(column, row).map(|value| (x, y, value))
+                    });
+                let unsaid = || vec![T::UNSAID; (Tile::<T>::SIDE * Tile::<T>::SIDE) as usize];
+                // A tile written whole is made from its values, so one that comes out all
+                // alike shares them; one written in part has those values set in it.
+                let tile = match (within, begun) {
+                    (None, begun) => {
+                        let mut values = begun.map_or_else(unsaid, |tile| tile.values.to_vec());
+                        for (x, y, value) in set {
                             values[(y * Tile::<T>::SIDE + x) as usize] = value;
                         }
+                        Tile::of(values)
                     }
-                }
-                (key, Tile::of(values))
+                    (Some(_), begun) => {
+                        let mut tile =
+                            begun.map_or_else(|| Tile::of(unsaid()), |tile| (*tile).clone());
+                        tile.set_many(set);
+                        tile
+                    }
+                };
+                (key, tile)
             })
             .collect();
         let top = self.top();
@@ -1746,13 +1772,15 @@ impl<T: Value> GroundGrid<T> {
                 self.cache.insert(*key, edit.clone());
             }
         }
-        self.cache
-            .remove_where(|key, made| made && key.level < level);
         match within {
             Some((first, last)) => {
                 self.forget_blocks(level, first, last, self.carried(level, first, last));
             }
-            None => self.blocks.clear(),
+            None => {
+                self.cache
+                    .remove_where(|key, made| made && key.level < level);
+                self.blocks.clear();
+            }
         }
         written_keys
     }
@@ -1949,14 +1977,14 @@ impl<T: Value> GroundGrid<T> {
         }
     }
 
-    /// Lets go of every tile in memory below `level` with values made from its value at
-    /// `(column, row)`, however many levels down: looking each up, or going through every tile
-    /// in memory where that is fewer.
-    fn forget_made_below(&self, level: u8, column: u32, row: u32) {
+    /// Lets go of every tile in memory below `level` with values made from its values from `low`
+    /// to `high`, however many levels down: looking each up, or going through every tile in
+    /// memory where that is fewer.
+    fn forget_made_below(&self, level: u8, low: (u32, u32), high: (u32, u32)) {
         let mut reaches = Vec::with_capacity(level as usize);
         let (mut low, mut high) = (
-            (i64::from(column), i64::from(row)),
-            (i64::from(column), i64::from(row)),
+            (i64::from(low.0), i64::from(low.1)),
+            (i64::from(high.0), i64::from(high.1)),
         );
         let mut count = 0u64;
         for below in (0..level).rev() {
@@ -2129,7 +2157,9 @@ impl<T: Value> GroundGrid<T> {
 
     /// Keeps what this copy reads apart from the copies that share it, before a value changes.
     fn own(&mut self) {
-        self.earlier = Arc::default();
+        if self.earlier.load().is_some() {
+            self.earlier = Arc::default();
+        }
         if Arc::strong_count(&self.cache) > 1 {
             self.cache = self.cache.fork(|_, _| true);
         }
@@ -2341,7 +2371,7 @@ impl<T: Level> GroundGrid<T> {
         height: impl Fn(u32, u32) -> Option<Meters> + Sync,
     ) {
         let relief = self.relief;
-        self.put_block(first, columns, rows, |column, row| {
+        self.put_block(0, first, columns, rows, |column, row| {
             let height = relief.clamp(height(column, row)?);
             Some(T::from_millimeters(super::GroundHeight::of(height).0))
         });

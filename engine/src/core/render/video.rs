@@ -40,7 +40,8 @@ pub struct VideoPreferences {
     pub view_distance: ViewDistance,
     /// How thickly the blades the ground's covers grow stand, and how far off.
     pub grass: GrassQuality,
-    /// How close a prop still draws its model rather than its picture.
+    /// How finely props are drawn: how close a prop still draws its model rather than its
+    /// picture, and how sharp its materials' pictures are.
     pub detail: PropDetail,
     /// The stars flicker, each at its own pace; off, each holds its mean brightness.
     pub twinkling: bool,
@@ -402,9 +403,10 @@ impl GrassQuality {
     }
 }
 
-/// How close a prop still draws its model rather than its picture: the width on screen below
-/// which its impostor stands in for it, as a multiple of the picture's own width, past which the
-/// picture is drawn larger than it was baked.
+/// How finely props are drawn: how close a prop still draws its model rather than its picture
+/// (the width on screen below which its impostor stands in for it, as a multiple of the
+/// picture's own width, past which the picture is drawn larger than it was baked), and how sharp
+/// the pictures its materials are drawn in are kept.
 #[derive(
     Serialize, Deserialize, VariantArray, AsRefStr, Clone, Copy, Debug, Default, PartialEq, Eq,
 )]
@@ -421,6 +423,16 @@ impl PropDetail {
             PropDetail::Low => 4.0,
             PropDetail::Medium => 2.0,
             PropDetail::High => 1.0,
+        }
+    }
+
+    /// The most pixels across a picture a prop's material is drawn in is kept at: none for as
+    /// sharp as its file holds it.
+    pub fn largest_picture(self) -> Option<u32> {
+        match self {
+            PropDetail::Low => Some(512),
+            PropDetail::Medium => Some(1024),
+            PropDetail::High => None,
         }
     }
 }

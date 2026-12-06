@@ -72,7 +72,11 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
         act(editor, view_key, &snapshot, action);
     }
     let Some(snapshot) = AreaSnapshot::for_view(editor, view_key) else {
-        ui.label(theme::muted("This bundle doesn't load; Output says why.").size(12.5));
+        if editor.views.area.view(view_key).making_doc() {
+            ui.spinner();
+        } else {
+            ui.label(theme::muted("This bundle doesn't load; Output says why.").size(12.5));
+        }
         return;
     };
     boxes(editor, ui, &snapshot);

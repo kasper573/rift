@@ -7,10 +7,12 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
 
+use bevy::tasks::futures::check_ready;
+use bevy::tasks::{AsyncComputeTaskPool, Task};
 use engine::core::ground::{
-    GroundHeight, Heightfield, Level, PaintMap, TileKey, WaterLevel, WaterMap, WaterSurface,
+    GroundGrid, GroundHeight, GroundValue, Heightfield, Level, PaintMap, TileKey, WaterLevel,
+    WaterMap, WaterSurface,
 };
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{MeterPos, Meters};
@@ -134,6 +136,8 @@ pub struct Stroke {
     pub what: StrokeKind,
     /// The dabs not yet laid, in the order the brush made them.
     waiting: VecDeque<Dab>,
+    /// The run of dabs being laid on the view's task threads, over the ground as it stood.
+    laying: Option<Task<Laid>>,
     /// The tiles of ground read off the frame for the dabs.
     reads: GroundReads,
     ended: bool,
@@ -141,6 +145,7 @@ pub struct Stroke {
 
 /// The brush as it stood at a moment of a stroke: where, for how long, and the level a level
 /// stroke pulls toward then.
+#[derive(Clone, Copy)]
 struct Dab {
     brush: Brush,
     at: Pos<Meters>,
@@ -181,6 +186,7 @@ impl Stroke {
             revision: next_revision(),
             what,
             waiting: VecDeque::new(),
+            laying: None,
             reads: GroundReads::default(),
             ended: false,
         })
@@ -197,25 +203,52 @@ impl Stroke {
         });
     }
 
-    /// Lays the dabs waiting, in order, as far as the ground under them is read and until `until`
-    /// passes, setting the rest of what the next one needs reading off the frame: a stroke
-    /// dragged faster than its dabs lay catches up over the frames after, never in one. Whether
-    /// none is left waiting.
-    pub fn lay(&mut self, until: Instant) -> bool {
-        let mut laid = false;
-        while let Some(dab) = self.waiting.front() {
-            if laid && Instant::now() >= until {
+    /// Lays the dabs waiting, in order, as far as the ground under them is read, on the view's
+    /// task threads: the stroke shows the ground as the last run laid it until the next is laid,
+    /// so a dab never costs a frame however wide it is. Whether none is left waiting or being
+    /// laid.
+    pub fn lay(&mut self) -> bool {
+        if let Some(laying) = &mut self.laying {
+            let Some(laid) = check_ready(laying) else {
                 return false;
-            }
-            let (brush, at, seconds, level) = (dab.brush, dab.at, dab.seconds, dab.level);
-            if !self.read_under(&brush, at) {
-                return false;
-            }
-            self.waiting.pop_front();
-            self.apply(&brush, at, seconds, level);
-            laid = true;
+            };
+            self.laying = None;
+            self.heights = laid.heights;
+            self.paint = laid.paint;
+            self.water = laid.water;
+            self.water_map = laid.water_map;
+            self.terrains = laid.terrains;
+            self.waters = laid.waters;
+            self.anchor = laid.anchor;
+            self.revision = next_revision();
         }
-        true
+        let mut ready = Vec::new();
+        while let Some(&Dab { brush, at, .. }) = self.waiting.front() {
+            if !self.read_under(&brush, at) {
+                break;
+            }
+            ready.extend(self.waiting.pop_front());
+        }
+        if ready.is_empty() {
+            return self.waiting.is_empty();
+        }
+        let mut laid = Laid {
+            heights: self.heights.clone(),
+            paint: self.paint.clone(),
+            water: self.water.clone(),
+            water_map: self.water_map.clone(),
+            terrains: self.terrains.clone(),
+            waters: self.waters.clone(),
+            anchor: self.anchor,
+        };
+        let what = self.what;
+        self.laying = Some(AsyncComputeTaskPool::get().spawn(async move {
+            for dab in ready {
+                laid.apply(what, &dab);
+            }
+            laid
+        }));
+        false
     }
 
     /// Ends the stroke, so no dab comes after those it has.
@@ -230,15 +263,75 @@ impl Stroke {
 
     /// Whether the stroke has ended and every dab of it is laid, so it is whole.
     pub fn is_whole(&self) -> bool {
-        self.ended && self.waiting.is_empty()
+        self.ended && self.waiting.is_empty() && self.laying.is_none()
     }
 
-    /// Applies the brush at `at` for `seconds` of stroke, over ground read already.
-    fn apply(&mut self, brush: &Brush, at: Pos<Meters>, seconds: f32, level: Meters) {
+    /// Whether the ground under the brush at `at` is read from its files, at the level the brush
+    /// works on, each tile not yet read set reading off the frame: until then a tile is known by
+    /// the levels above it alone, and a stroke would shape what isn't there.
+    fn read_under(&mut self, brush: &Brush, at: Pos<Meters>) -> bool {
+        let level = brush.level();
+        let reach = brush.radius.0 + TileKey::spacing(level).0;
+        let under = Rect::new(
+            Pos::new(at.x - reach, at.y - reach),
+            Size::new(reach * 2.0, reach * 2.0),
+        );
+        let mut read = true;
+        for tile in self.heights.size().keys_within(level, under) {
+            let loaded = self.heights.is_read(tile)
+                && self.paint.is_read(tile)
+                && self.water.is_read(tile)
+                && self.water_map.is_read(tile);
+            let (heights, paint, water, water_map) = (
+                (*self.heights).clone(),
+                (*self.paint).clone(),
+                (*self.water).clone(),
+                (*self.water_map).clone(),
+            );
+            read &= self.reads.ready(tile, loaded, move || {
+                let read = [
+                    heights.read(tile),
+                    paint.read(tile),
+                    water.read(tile),
+                    water_map.read(tile),
+                ];
+                let mut whole = true;
+                for problem in read.into_iter().filter_map(Result::err) {
+                    bevy::log::warn!("ground tile {} doesn't load: {problem}", tile.name());
+                    whole = false;
+                }
+                whole
+            });
+        }
+        read
+    }
+}
+
+/// A stroke's ground as a run of its dabs lays it, off the frame.
+struct Laid {
+    heights: Arc<Heightfield>,
+    paint: Arc<PaintMap>,
+    water: Arc<WaterSurface>,
+    water_map: Arc<WaterMap>,
+    terrains: Vec<TerrainId>,
+    waters: Vec<WaterId>,
+    anchor: Option<Meters>,
+}
+
+impl Laid {
+    /// Applies `dab` of a stroke laying `what`, over ground read already.
+    fn apply(&mut self, what: StrokeKind, dab: &Dab) {
+        let Dab {
+            brush,
+            at,
+            seconds,
+            level,
+        } = *dab;
+        let brush = &brush;
         let anchor = *self
             .anchor
             .get_or_insert_with(|| self.heights.height_at(at));
-        match self.what {
+        match what {
             StrokeKind::Sculpt(mode) => {
                 let anchor = match mode {
                     SculptMode::Level => level,
@@ -289,47 +382,6 @@ impl Stroke {
                 }
             }
         }
-        self.revision = next_revision();
-    }
-
-    /// Whether the ground under the brush at `at` is read from its files, at the level the brush
-    /// works on, each tile not yet read set reading off the frame: until then a tile is known by
-    /// the levels above it alone, and a stroke would shape what isn't there.
-    fn read_under(&mut self, brush: &Brush, at: Pos<Meters>) -> bool {
-        let level = brush.level();
-        let reach = brush.radius.0 + TileKey::spacing(level).0;
-        let under = Rect::new(
-            Pos::new(at.x - reach, at.y - reach),
-            Size::new(reach * 2.0, reach * 2.0),
-        );
-        let mut read = true;
-        for tile in self.heights.size().keys_within(level, under) {
-            let loaded = self.heights.is_read(tile)
-                && self.paint.is_read(tile)
-                && self.water.is_read(tile)
-                && self.water_map.is_read(tile);
-            let (heights, paint, water, water_map) = (
-                (*self.heights).clone(),
-                (*self.paint).clone(),
-                (*self.water).clone(),
-                (*self.water_map).clone(),
-            );
-            read &= self.reads.ready(tile, loaded, move || {
-                let read = [
-                    heights.read(tile),
-                    paint.read(tile),
-                    water.read(tile),
-                    water_map.read(tile),
-                ];
-                let mut whole = true;
-                for problem in read.into_iter().filter_map(Result::err) {
-                    bevy::log::warn!("ground tile {} doesn't load: {problem}", tile.name());
-                    whole = false;
-                }
-                whole
-            });
-        }
-        read
     }
 }
 
@@ -384,39 +436,48 @@ pub fn sculpt(
     seconds: f32,
     anchor: Meters,
 ) {
-    let before = heights.clone();
     let level = brush.level();
+    let Some(reach) = Reach::of(level, true, brush, at) else {
+        return;
+    };
     let pace = f64::from(1u32 << level);
     let relief = heights.relief();
-    let height = |column: u32, row: u32| meters(before.value_at(level, column, row));
-    for (column, row, distance) in under(level, true, brush, at) {
-        let weight = brush.weight(distance) * brush.strength;
-        if weight <= 0.0 {
-            continue;
-        }
-        let here = height(column, row);
-        let moved = match mode {
-            SculptMode::Raise => here + f64::from(SCULPT_RATE * weight * seconds) * pace,
-            SculptMode::Lower => here - f64::from(SCULPT_RATE * weight * seconds) * pace,
-            SculptMode::Smooth => {
-                let mean = [
-                    height(column.saturating_sub(1), row),
-                    height(column + 1, row),
-                    height(column, row.saturating_sub(1)),
-                    height(column, row + 1),
-                ]
-                .iter()
-                .sum::<f64>()
-                    / 4.0;
-                here + (mean - here) * f64::from((SMOOTH_RATE * weight * seconds).min(1.0))
+    // Smoothing reads a value beyond each side of the brush.
+    let before = Around::read(heights, level, &reach, 1);
+    let height = |column: u32, row: u32| meters(before.at(column, row));
+    heights.put_block(
+        level,
+        reach.first,
+        reach.columns,
+        reach.rows,
+        |column, row| {
+            let weight = brush.weight(reach.distance(column, row)?) * brush.strength;
+            if weight <= 0.0 {
+                return None;
             }
-            SculptMode::Flatten | SculptMode::Level => {
-                here + (anchor.0 - here) * f64::from((FLATTEN_RATE * weight * seconds).min(1.0))
-            }
-        };
-        let moved = relief.clamp(Meters(moved));
-        heights.put_on(level, column, row, GroundHeight::of(moved));
-    }
+            let here = height(column, row);
+            let moved = match mode {
+                SculptMode::Raise => here + f64::from(SCULPT_RATE * weight * seconds) * pace,
+                SculptMode::Lower => here - f64::from(SCULPT_RATE * weight * seconds) * pace,
+                SculptMode::Smooth => {
+                    let mean = [
+                        height(column.saturating_sub(1), row),
+                        height(column + 1, row),
+                        height(column, row.saturating_sub(1)),
+                        height(column, row + 1),
+                    ]
+                    .iter()
+                    .sum::<f64>()
+                        / 4.0;
+                    here + (mean - here) * f64::from((SMOOTH_RATE * weight * seconds).min(1.0))
+                }
+                SculptMode::Flatten | SculptMode::Level => {
+                    here + (anchor.0 - here) * f64::from((FLATTEN_RATE * weight * seconds).min(1.0))
+                }
+            };
+            Some(GroundHeight::of(relief.clamp(Meters(moved))))
+        },
+    );
 }
 
 /// Lays the terrain `index` under the brush at `at`, on the pixels `takes` says take it: wholly
@@ -427,52 +488,82 @@ pub fn paint(
     brush: &Brush,
     index: u8,
     at: Pos<Meters>,
-    takes: impl Fn(u32, u32) -> bool,
+    takes: impl Fn(u32, u32) -> bool + Sync,
 ) {
     let level = brush.level();
-    for (column, row, distance) in under(level, false, brush, at) {
-        let weight = brush.weight(distance);
-        let finest = (column << level, row << level);
-        if weight > 0.0 && weight >= dither(column, row) && takes(finest.0, finest.1) {
-            paint.put_on(level, column, row, index);
-        }
-    }
+    let Some(reach) = Reach::of(level, false, brush, at) else {
+        return;
+    };
+    paint.put_block(
+        level,
+        reach.first,
+        reach.columns,
+        reach.rows,
+        |column, row| {
+            let weight = brush.weight(reach.distance(column, row)?);
+            let finest = (column << level, row << level);
+            (weight > 0.0 && weight >= dither(column, row) && takes(finest.0, finest.1))
+                .then_some(index)
+        },
+    );
 }
 
 /// Moves the level of the water under the brush at `at` by up to `rise` metres, wherever the
 /// surface holds a level at all: the dry ground round a water holds the water's level too, so a
 /// rising water climbs its shore.
 pub fn lift(water: &mut WaterSurface, brush: &Brush, at: Pos<Meters>, rise: f32) {
-    let before = water.clone();
     let level = brush.level();
+    let Some(reach) = Reach::of(level, true, brush, at) else {
+        return;
+    };
     let pace = f64::from(1u32 << level);
     let relief = water.relief();
-    for (column, row, distance) in under(level, true, brush, at) {
-        let weight = brush.weight(distance) * brush.strength;
-        if weight <= 0.0 {
-            continue;
-        }
-        if let Some(here) = before.value_at(level, column, row).height() {
+    let before = Around::read(water, level, &reach, 0);
+    water.put_block(
+        level,
+        reach.first,
+        reach.columns,
+        reach.rows,
+        |column, row| {
+            let weight = brush.weight(reach.distance(column, row)?) * brush.strength;
+            if weight <= 0.0 {
+                return None;
+            }
+            let here = before.at(column, row).height()?;
             let moved = relief.clamp(Meters(here.0 + f64::from(rise * weight) * pace));
-            water.put_on(level, column, row, WaterLevel::of(moved));
-        }
-    }
+            Some(WaterLevel::of(moved))
+        },
+    );
 }
 
 /// Leaves the ground under the brush at `at` dry.
 pub fn drain(water: &mut WaterSurface, brush: &Brush, at: Pos<Meters>) {
     let level = brush.level();
-    for (column, row, _) in under(level, true, brush, at) {
-        water.put_on(level, column, row, WaterLevel::DRY);
-    }
+    let Some(reach) = Reach::of(level, true, brush, at) else {
+        return;
+    };
+    water.put_block(
+        level,
+        reach.first,
+        reach.columns,
+        reach.rows,
+        |column, row| reach.distance(column, row).map(|_| WaterLevel::DRY),
+    );
 }
 
 /// Names the water `index` as the one lying under the brush at `at`, whatever its level.
 pub fn name_water(waters: &mut WaterMap, brush: &Brush, index: u8, at: Pos<Meters>) {
     let level = brush.level();
-    for (column, row, _) in under(level, false, brush, at) {
-        waters.put_on(level, column, row, index);
-    }
+    let Some(reach) = Reach::of(level, false, brush, at) else {
+        return;
+    };
+    waters.put_block(
+        level,
+        reach.first,
+        reach.columns,
+        reach.rows,
+        |column, row| reach.distance(column, row).map(|_| index),
+    );
 }
 
 /// The index the paint names `terrain` by in `terrains`, listing it when it is new; none when the
@@ -540,6 +631,80 @@ fn under(
             (distance <= reach).then_some((column, row, distance))
         })
     })
+}
+
+/// The values of a level within a brush, as [`under`] gives them, over the block that bounds
+/// them: what a dab sets at once.
+struct Reach {
+    first: (u32, u32),
+    columns: u32,
+    rows: u32,
+    distances: Vec<Option<f64>>,
+}
+
+impl Reach {
+    /// The values of `level` within the brush at `at`; none when it reaches none.
+    fn of(level: u8, sampled: bool, brush: &Brush, at: Pos<Meters>) -> Option<Reach> {
+        let within: Vec<(u32, u32, f64)> = under(level, sampled, brush, at).collect();
+        let first = (
+            within.iter().map(|&(column, ..)| column).min()?,
+            within.iter().map(|&(_, row, _)| row).min()?,
+        );
+        let last = (
+            within.iter().map(|&(column, ..)| column).max()?,
+            within.iter().map(|&(_, row, _)| row).max()?,
+        );
+        let (columns, rows) = (last.0 - first.0 + 1, last.1 - first.1 + 1);
+        let mut distances = vec![None; (columns * rows) as usize];
+        for (column, row, distance) in within {
+            distances[((row - first.1) * columns + column - first.0) as usize] = Some(distance);
+        }
+        Some(Reach {
+            first,
+            columns,
+            rows,
+            distances,
+        })
+    }
+
+    /// How far the value at `(column, row)` lies from the brush's centre; none outside it.
+    fn distance(&self, column: u32, row: u32) -> Option<f64> {
+        let x = column
+            .checked_sub(self.first.0)
+            .filter(|x| *x < self.columns)?;
+        let y = row.checked_sub(self.first.1).filter(|y| *y < self.rows)?;
+        self.distances[(y * self.columns + x) as usize]
+    }
+}
+
+/// The values of a level over a brush's reach and `margin` beyond each side of it, read at once
+/// before a dab changes them.
+struct Around<T> {
+    first: (i64, i64),
+    columns: u32,
+    values: Vec<T>,
+}
+
+impl<T: GroundValue> Around<T> {
+    fn read(ground: &GroundGrid<T>, level: u8, reach: &Reach, margin: u32) -> Around<T> {
+        let first = (
+            i64::from(reach.first.0) - i64::from(margin),
+            i64::from(reach.first.1) - i64::from(margin),
+        );
+        let (columns, rows) = (reach.columns + 2 * margin, reach.rows + 2 * margin);
+        Around {
+            first,
+            columns,
+            values: ground.block_at(level, first, columns, rows),
+        }
+    }
+
+    /// The value at `(column, row)`, which lies within what was read.
+    fn at(&self, column: u32, row: u32) -> T {
+        let x = (i64::from(column) - self.first.0) as usize;
+        let y = (i64::from(row) - self.first.1) as usize;
+        self.values[y * self.columns as usize + x]
+    }
 }
 
 fn meters(value: GroundHeight) -> f64 {

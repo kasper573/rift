@@ -324,6 +324,12 @@ impl AreaViewState {
         }
     }
 
+    /// Whether the document of its scene is being worked out off the frame, so there is nothing
+    /// to show of it yet.
+    pub fn making_doc(&self) -> bool {
+        self.doc_making.is_some()
+    }
+
     /// The document of `bundle`'s scene once it is worked out off the frame: none while it is.
     fn doc_of(&mut self, bundle: nodes::SceneBundle) -> Option<Arc<SceneDoc>> {
         if self
@@ -614,11 +620,11 @@ fn show_canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, page: AreaPage)
     }
     let Some(snapshot) = AreaSnapshot::for_view(editor, view_key) else {
         let bundle = editor.views.area.view(view_key).bundle.clone();
-        if editor
+        let reading = editor
             .project
             .as_ref()
-            .is_some_and(|project| !nodes::read_yet(project, &bundle))
-        {
+            .is_some_and(|project| !nodes::read_yet(project, &bundle));
+        if reading || editor.views.area.view(view_key).making_doc() {
             ui.centered_and_justified(|ui| ui.spinner());
             return;
         }

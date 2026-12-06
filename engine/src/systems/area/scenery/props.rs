@@ -10,6 +10,7 @@ use crate::core::content::media::GltfInfos;
 use crate::core::content::{Content, FileHashes, ImageRef};
 use crate::core::ground::Heightfield;
 use crate::core::render::RenderOrigin;
+use crate::core::render::video::{PropDetail, VideoPreferences};
 use crate::core::render::world::material::{
     LookWear, MaterialLook, PictureKind, PictureRead, SceneLooks, material_picture,
 };
@@ -169,6 +170,10 @@ pub fn compiled_looks(
     def: &PropDef,
 ) -> Option<Vec<MaterialLook>> {
     let hashes = content.built::<FileHashes>();
+    let largest = world
+        .get_resource::<VideoPreferences>()
+        .map_or_else(PropDetail::default, |video| video.detail)
+        .largest_picture();
     let looks: Vec<Option<MaterialLook>> = def
         .materials
         .iter()
@@ -179,7 +184,13 @@ pub fn compiled_looks(
                     return Some(None);
                 };
                 let held = hashes.0.get(image.as_str()).map(|hash| hash.hash.as_str());
-                match material_picture(world, image.as_str(), held.unwrap_or_default(), kind) {
+                match material_picture(
+                    world,
+                    image.as_str(),
+                    held.unwrap_or_default(),
+                    kind,
+                    largest,
+                ) {
                     PictureRead::Waiting => None,
                     PictureRead::Ready(picture) => Some(Some(picture)),
                     PictureRead::Unreadable => Some(None),

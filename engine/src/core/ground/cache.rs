@@ -30,6 +30,9 @@ pub(super) struct Cache<T: Value> {
     shards: Box<[Shard<T>]>,
     bytes: AtomicU64,
     pool: &'static Pool,
+    /// The ground's coarsest level, whose one tile every read of the ground may come to: it is
+    /// never let go of, so no reader waits on it being worked out again.
+    top: u8,
 }
 
 /// One shard of a cache's tiles, alone on its cache lines so locking it disturbs no other.
@@ -68,8 +71,8 @@ struct LetGo {
 }
 
 impl<T: Value> Cache<T> {
-    /// A cache of tiles counted in `pool`.
-    pub(super) fn new(pool: &'static Pool) -> Arc<Cache<T>> {
+    /// A cache of tiles counted in `pool`, of a ground whose coarsest level is `top`.
+    pub(super) fn new(pool: &'static Pool, top: u8) -> Arc<Cache<T>> {
         let cache = Arc::new(Cache {
             shards: (0..SHARDS)
                 .map(|_| Shard {
@@ -81,6 +84,7 @@ impl<T: Value> Cache<T> {
                 .collect(),
             bytes: AtomicU64::new(0),
             pool,
+            top,
         });
         let weak: Weak<dyn Evict> = Arc::downgrade(&cache) as Weak<dyn Evict>;
         let mut registry = registry().lock().expect("the ground registry");
@@ -93,7 +97,7 @@ impl<T: Value> Cache<T> {
     /// A cache of its own holding what this one holds, but for the tiles `keep` refuses, given
     /// each tile's key and whether it was made from the level above.
     pub(super) fn fork(&self, keep: impl Fn(TileKey, bool) -> bool) -> Arc<Cache<T>> {
-        let forked = Cache::new(self.pool);
+        let forked = Cache::new(self.pool, self.top);
         let mut bytes = 0;
         for (from, to) in self.shards.iter().zip(forked.shards.iter()) {
             let tiles = from.tiles.read().expect("a ground cache lock");
@@ -357,7 +361,7 @@ impl<T> Resident<T> {
 /// What its pool asks of each ground's cache.
 trait Evict: Send + Sync {
     fn pool(&self) -> &'static Pool;
-    /// When each tile was last read, with its key.
+    /// When each tile it may let go of was last read, with its key.
     fn idle(&self, into: &mut Vec<(u64, TileKey)>);
     fn evict(&self, key: TileKey, before: u64);
 }
@@ -372,6 +376,7 @@ impl<T: Value> Evict for Cache<T> {
             let tiles = shard.tiles.read().expect("a ground cache lock");
             into.extend(
                 (tiles.resident.iter())
+                    .filter(|(key, _)| key.level < self.top)
                     .map(|(key, resident)| (resident.used.load(Ordering::Relaxed), *key)),
             );
         }

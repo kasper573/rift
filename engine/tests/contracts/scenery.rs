@@ -17,7 +17,7 @@ use engine::core::content::Content;
 use engine::core::ground;
 use engine::core::math::Pos;
 use engine::core::render::camera::{self, Lens};
-use engine::core::render::video::{ShadowQuality, VideoPreferences};
+use engine::core::render::video::{PropDetail, ShadowQuality, VideoPreferences};
 use engine::core::render::world::cover::CoverMaterial;
 use engine::core::render::world::gpu::clipmap::GroundClipmap;
 use engine::core::render::world::lights::{self, ShadowReach};
@@ -27,9 +27,9 @@ use engine::core::render::{RenderOrigin, View};
 use engine::core::units::{Degrees, MeterSize, Meters};
 use engine::core::vfx::render::VfxMaterialsPlugin;
 use engine::systems::area::scenery::{Eyes, Restood, Sight};
-use engine::systems::area::{self, Area, AreaDef, scenery};
+use engine::systems::area::{self, Area, AreaDef, PropDef, scenery};
 use serde_json::json;
-use testkit::{Game, Map, path};
+use testkit::{Game, Map, box_glb, path, plain_png};
 
 /// A game whose field is `map` with `scene` on it, its turf strewn with pebbles at `ratio`.
 fn strewn_field(ratio: f32, map: &Map, scene: serde_json::Value) -> Game {
@@ -867,6 +867,59 @@ fn farthest_ground(lens: Mat4, eye: &GlobalTransform) -> f32 {
 }
 
 /// The field of `game` written to `folder`, as its content pictures it.
+/// A prop's own materials are drawn in pictures kept no sharper than the player's prop detail
+/// asks, and read again at that size the moment the detail is picked anew.
+#[test]
+fn a_props_materials_are_drawn_in_pictures_as_sharp_as_the_prop_detail_picked() {
+    let folder = tempfile::tempdir().expect("a folder for the game");
+    let game = strewn_field(0.0, &Map::of(&["....", "....", "....", "...."]), json!([]))
+        .asset(
+            "pictures/bark.png",
+            plain_png(1024, 1024, [90, 60, 30, 255]),
+        )
+        .row(
+            "prop_material",
+            "bark",
+            json!({ "color": "pictures/bark.png" }),
+        )
+        .prop_of(
+            "trunk",
+            box_glb(Vec3::ONE, "bark", [1.0; 4]),
+            json!({
+                "footprint": { "type": "none" },
+                "materials": { "bark": path("prop_material", "bark") },
+            }),
+        );
+    let (mut app, _) = client(game, folder.path());
+    let content = app.world().resource::<Content>().clone();
+    let trunk = content
+        .by_path::<PropDef>(&path("prop", "trunk"))
+        .expect("the trunk loads");
+    let mut drawn_at = |detail| {
+        app.world_mut().resource_mut::<VideoPreferences>().detail = detail;
+        let mut width = None;
+        testkit::until(&mut app, |app| {
+            let world = app.world_mut();
+            let picture = scenery::compiled_looks(world, &content, trunk.get(&content))
+                .and_then(|looks| looks.into_iter().find_map(|look| look.color));
+            width = picture.and_then(|picture| {
+                let pictures = world.resource::<Assets<Image>>();
+                pictures.get(&picture).map(Image::width)
+            });
+            width.is_some()
+        });
+        width
+    };
+    for (detail, width) in [
+        (PropDetail::High, 1024),
+        (PropDetail::Low, 512),
+        (PropDetail::Medium, 1024),
+        (PropDetail::Low, 512),
+    ] {
+        assert_eq!(drawn_at(detail), Some(width), "at {detail:?} detail");
+    }
+}
+
 fn picture(game: Game, folder: &Path) -> (Content, Arc<Area>) {
     game.write_to(folder);
     let content = game.load();

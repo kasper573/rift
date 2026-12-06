@@ -361,6 +361,7 @@ impl Flood {
         if let Some((first, columns, rows)) = named.span() {
             let index = self.index;
             Arc::make_mut(&mut self.stroke.water_map).put_block(
+                0,
                 first,
                 columns,
                 rows,

@@ -60,24 +60,36 @@ impl<T: Value> Tile<T> {
 
     /// Sets the value at `(column, row)`, as a value of its own.
     pub(super) fn set(&mut self, column: u32, row: u32, value: T) {
-        let at = (row * Self::SIDE + column) as usize;
-        let was = self.values[at];
-        if was == value {
-            return;
+        self.set_many([(column, row, value)]);
+    }
+
+    /// Sets each value at its `(column, row)`, as values of its own: the values copied once, for
+    /// however many are set.
+    pub(super) fn set_many(&mut self, values: impl IntoIterator<Item = (u32, u32, T)>) {
+        let mut changed = false;
+        for (column, row, value) in values {
+            let at = (row * Self::SIDE + column) as usize;
+            let was = self.values[at];
+            if was == value {
+                continue;
+            }
+            if was == T::UNSAID {
+                self.unsaid -= 1;
+            } else if value == T::UNSAID {
+                self.unsaid += 1;
+            }
+            if !changed && (self.uniform || Arc::get_mut(&mut self.values).is_none()) {
+                self.values = Arc::from(&self.values[..]);
+                self.uniform = false;
+            }
+            changed = true;
+            Arc::get_mut(&mut self.values).expect("values of the tile's own")[at] = value;
         }
-        if was == T::UNSAID {
-            self.unsaid -= 1;
-        } else if value == T::UNSAID {
-            self.unsaid += 1;
+        if changed {
+            self.encoded = None;
+            self.revision = next_revision();
+            self.names = OnceLock::new();
         }
-        if self.uniform || Arc::get_mut(&mut self.values).is_none() {
-            self.values = Arc::from(&self.values[..]);
-            self.uniform = false;
-        }
-        Arc::get_mut(&mut self.values).expect("values of the tile's own")[at] = value;
-        self.encoded = None;
-        self.revision = next_revision();
-        self.names = OnceLock::new();
     }
 
     /// Whether every value says what lies there, none left for the level above to make.

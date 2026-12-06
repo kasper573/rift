@@ -268,7 +268,7 @@ fn contours_follow_the_whole_metres_of_a_hill() {
 /// and the dab laid.
 fn laid(stroke: &mut Stroke, brush: &Brush, at: Pos<Meters>, seconds: f32, level: Meters) {
     stroke.dab(brush, at, seconds, level);
-    while !stroke.lay(Instant::now() + Duration::from_secs(60)) {
+    while !stroke.lay() {
         std::thread::yield_now();
     }
 }

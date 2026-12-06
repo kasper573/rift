@@ -286,7 +286,9 @@ fn kept_isle(level: u8, side: u32, tile: u32, lies: KeptTile, blend: f64) -> Arc
         game
     };
     let mut paint = PaintMap::plain(size);
-    paint.put_block((first, first), TILE_PIXELS, TILE_PIXELS, |_, _| Some(TURF));
+    paint.put_block(0, (first, first), TILE_PIXELS, TILE_PIXELS, |_, _| {
+        Some(TURF)
+    });
     let game = game.tiles("isle", area::PAINT, &paint);
     let content = game
         .land("isle", design(json!({

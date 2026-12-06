@@ -13,6 +13,7 @@ use bevy::image::ImageSampler;
 use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
+use bevy::tasks::{AsyncComputeTaskPool, Task};
 use bevy_egui::{EguiTextureHandle, EguiUserTextures};
 use engine::core::audio::playback::{self, PlaySfx, SfxPlace};
 use engine::core::content::Content;
@@ -224,6 +225,8 @@ struct RenderedView {
     scene: StandingScene,
     /// The stroke whose terrain is laid, and whether it is laid bare of water.
     shaped: (Option<u64>, bool),
+    /// The stroke whose terrain's top tiles are being read before it is laid.
+    reading_tops: Option<(u64, Task<()>)>,
     ghost: Option<(PropId, Entity)>,
     stood: Option<(Arc<[Ghost]>, Vec<Entity>)>,
     cast: Option<(Arc<[StandingActor]>, Vec<Entity>)>,
@@ -359,6 +362,7 @@ impl RenderedView {
             rendered: OrbitCamera::default(),
             scene: StandingScene::new(root, layer, camera),
             shaped: (None, false),
+            reading_tops: None,
             ghost: None,
             stood: None,
             cast: None,
@@ -485,6 +489,7 @@ impl RenderedView {
             return;
         }
         let stroked = match &request.stroke {
+            Some(stroke) if !self.tops_read(stroke) => return,
             Some(stroke) => {
                 let listed: Option<Vec<WaterId>> = stroke
                     .waters
@@ -522,6 +527,41 @@ impl RenderedView {
                 ground
             },
         );
+    }
+
+    /// Whether the top tiles of `stroke`'s grounds are in memory, so a read of them on a frame
+    /// works nothing out: set reading on the view's task threads where they aren't, the terrain
+    /// laid before standing until they are, as the game reads an area's before it shows it.
+    fn tops_read(&mut self, stroke: &StrokeTerrain) -> bool {
+        let read = stroke.heights.top_read()
+            && stroke.paint.top_read()
+            && stroke.water.top_read()
+            && stroke.water_map.top_read();
+        if read {
+            self.reading_tops = None;
+            return true;
+        }
+        if let Some((revision, reading)) = &self.reading_tops
+            && *revision == stroke.revision
+        {
+            // A read that ended without them, as one of a file that doesn't load, lets the
+            // terrain be laid all the same.
+            return reading.is_finished();
+        }
+        let grounds = stroke.clone();
+        let reading = AsyncComputeTaskPool::get().spawn(async move {
+            let read = [
+                grounds.heights.read_top(),
+                grounds.paint.read_top(),
+                grounds.water.read_top(),
+                grounds.water_map.read_top(),
+            ];
+            for problem in read.into_iter().filter_map(Result::err) {
+                warn!("the ground being edited doesn't load: {problem}");
+            }
+        });
+        self.reading_tops = Some((stroke.revision, reading));
+        false
     }
 
     /// Keeps the ghost of what is being placed under the pointer.

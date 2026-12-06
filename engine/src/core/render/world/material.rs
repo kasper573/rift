@@ -319,12 +319,28 @@ pub(super) struct MaterialCache(
     HashMap<(AssetId<StandardMaterial>, Option<LookKey>, Glass), Handle<WorldMaterial>>,
 );
 
-/// Forgets the world materials made for standard materials that are gone, so the pictures they
-/// draw with go with them rather than piling up each time an area's scenes load anew.
+/// Forgets the world materials made for standard materials that are gone, or drawn in pictures
+/// read again since, so the pictures they draw with go with them rather than piling up each time
+/// an area's scenes load anew or a picture is read at another size.
 pub(super) fn forget_dropped(
     mut events: MessageReader<AssetEvent<StandardMaterial>>,
     mut cache: ResMut<MaterialCache>,
+    mut pictures: ResMut<MaterialPictures>,
 ) {
+    if !pictures.replaced.is_empty() {
+        let replaced = std::mem::take(&mut pictures.replaced);
+        cache.0.retain(|(_, look, _), _| {
+            look.is_none_or(|look| {
+                let drawn_in = [look.color, look.normal]
+                    .into_iter()
+                    .flatten()
+                    .chain(look.wear.iter().flat_map(|wear| [wear.mask, wear.mottle]));
+                !drawn_in
+                    .into_iter()
+                    .any(|picture| replaced.contains(&picture))
+            })
+        });
+    }
     let gone = super::dropped(&mut events);
     if !gone.is_empty() {
         cache.0.retain(|(standard, ..), _| !gone.contains(standard));
@@ -400,11 +416,18 @@ pub enum PictureKind {
 /// models draw in it, and kept with its smaller copies down to a pixel: a picture repeats across
 /// a wall or a roof, and without them it glitters wherever it is seen from far off.
 #[derive(Resource, Default)]
-pub struct MaterialPictures(HashMap<(String, PictureKind), Pictured>);
+pub struct MaterialPictures {
+    pictures: HashMap<(String, PictureKind), Pictured>,
+    /// The pictures read again since the materials drawn in them were made.
+    replaced: Vec<AssetId<Image>>,
+}
 
 struct Pictured {
     /// What the file held when it was read, so a picture changed since is read again.
     held: String,
+    /// The most pixels across it is kept at, so a picture asked for at another size is read
+    /// again.
+    largest: Option<u32>,
     state: PictureState,
 }
 
@@ -425,17 +448,28 @@ pub enum PictureRead {
     Unreadable,
 }
 
-/// The picture at `path` of the game folder, holding `held`, as materials draw in it: ready once
-/// it is read and scaled, which takes a few frames from the first time it is asked for.
+/// The picture at `path` of the game folder, holding `held`, as materials draw in it at no more
+/// than `largest` pixels across, where that is given: ready once it is read and scaled, which
+/// takes a few frames from the first time it is asked for.
 pub fn material_picture(
     world: &mut World,
     path: &str,
     held: &str,
     kind: PictureKind,
+    largest: Option<u32>,
 ) -> PictureRead {
     world.resource_scope(|world, mut pictures: Mut<MaterialPictures>| {
         let key = (path.to_owned(), kind);
-        if pictures.0.get(&key).is_none_or(|known| known.held != held) {
+        let known = pictures.pictures.get(&key);
+        if known.is_none_or(|known| known.held != held || known.largest != largest) {
+            if let Some(Pictured {
+                state: PictureState::Ready(picture),
+                ..
+            }) = known
+            {
+                let picture = picture.id();
+                pictures.replaced.push(picture);
+            }
             let reading = world
                 .resource::<AssetServer>()
                 .load_builder()
@@ -443,15 +477,16 @@ pub fn material_picture(
                     settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
                 })
                 .load(path.to_owned());
-            pictures.0.insert(
+            pictures.pictures.insert(
                 key.clone(),
                 Pictured {
                     held: held.to_owned(),
+                    largest,
                     state: PictureState::Reading(reading),
                 },
             );
         }
-        let Some(known) = pictures.0.get_mut(&key) else {
+        let Some(known) = pictures.pictures.get_mut(&key) else {
             return PictureRead::Waiting;
         };
         let state = &mut known.state;
@@ -459,8 +494,8 @@ pub fn material_picture(
             PictureState::Reading(reading) => {
                 let read = world.resource::<Assets<Image>>().get(&*reading).cloned();
                 if let Some(read) = read {
-                    let scaling =
-                        AsyncComputeTaskPool::get().spawn(async move { scaled(read, kind) });
+                    let scaling = AsyncComputeTaskPool::get()
+                        .spawn(async move { scaled(read, kind, largest) });
                     *state = PictureState::Scaling(scaling);
                 } else if world
                     .resource::<AssetServer>()
@@ -492,9 +527,18 @@ pub fn material_picture(
     })
 }
 
-/// `read` with every smaller copy of itself down to a pixel, repeating every way.
-fn scaled(read: Image, kind: PictureKind) -> Option<Image> {
-    let full = read.try_into_dynamic().ok()?.to_rgba8();
+/// `read`, halved until it is no more than `largest` pixels across where that is given, with
+/// every smaller copy of itself down to a pixel, repeating every way.
+fn scaled(read: Image, kind: PictureKind, largest: Option<u32>) -> Option<Image> {
+    let mut full = read.try_into_dynamic().ok()?.to_rgba8();
+    while largest.is_some_and(|largest| full.width().max(full.height()) > largest.max(1)) {
+        full = imageops::resize(
+            &full,
+            (full.width() / 2).max(1),
+            (full.height() / 2).max(1),
+            FilterType::Triangle,
+        );
+    }
     let (width, height) = full.dimensions();
     let levels = width.max(height).max(1).ilog2() + 1;
     let data = (0..levels)
