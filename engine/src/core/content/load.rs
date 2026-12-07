@@ -116,6 +116,8 @@ pub struct TableShape {
     /// The parts a bundle keeps beside its config, each as its name in the bundle.
     pub parts: Vec<String>,
     pub shape: serde_json::Value,
+    /// The shape of each part a bundle holds as JSON, by its name in the bundle.
+    pub part_shapes: BTreeMap<String, serde_json::Value>,
     /// The path of every fixture of the type.
     pub fixtures: Vec<String>,
     /// What each fixture's file keeps as the engine reads it, by path.
@@ -223,6 +225,7 @@ impl ContentRegistry {
                 streamed: Row::STREAMED,
                 read: Row::read_parts,
                 write: Row::write_parts,
+                shapes: Row::part_shapes,
             }),
             marker: PhantomData,
         }));
@@ -525,6 +528,7 @@ impl ContentRegistry {
                     bundle: row.shape() == FileShape::Bundle,
                     parts: row.parts().iter().map(PartSpec::describe).collect(),
                     shape: row.schema(settings),
+                    part_shapes: row.part_shapes(settings),
                     fixtures: fixtures().map(|(path, _)| path.clone()).collect(),
                     locks: fixtures()
                         .filter(|(_, locks)| !locks.is_empty())
@@ -2270,6 +2274,7 @@ pub(super) trait TableLoader: Send + Sync {
     fn parts(&self) -> &'static [PartSpec];
     fn written_parts(&self) -> &'static [PartSpec];
     fn streamed_parts(&self) -> &'static [PartSpec];
+    fn part_shapes(&self, settings: &SchemaSettings) -> BTreeMap<String, serde_json::Value>;
     fn schema(&self, settings: &SchemaSettings) -> serde_json::Value;
     fn picked_from_table(&self) -> bool;
     fn parse_value(&self, value: &serde_json::Value) -> ParseResult;
@@ -2320,6 +2325,7 @@ struct BundleParts<Row> {
     streamed: &'static [PartSpec],
     read: fn(&mut Row, &mut Parts),
     write: fn(&Row, &str, &mut FileWriter) -> io::Result<()>,
+    shapes: fn(&SchemaSettings) -> BTreeMap<&'static str, serde_json::Value>,
 }
 
 impl<Row: ContentFile> TableLoader for RowLoader<Row> {
@@ -2345,6 +2351,15 @@ impl<Row: ContentFile> TableLoader for RowLoader<Row> {
 
     fn streamed_parts(&self) -> &'static [PartSpec] {
         self.parts.as_ref().map_or(&[], |parts| parts.streamed)
+    }
+
+    fn part_shapes(&self, settings: &SchemaSettings) -> BTreeMap<String, serde_json::Value> {
+        self.parts.as_ref().map_or_else(BTreeMap::new, |parts| {
+            (parts.shapes)(settings)
+                .into_iter()
+                .map(|(name, shape)| (name.to_owned(), shape))
+                .collect()
+        })
     }
 
     fn schema(&self, settings: &SchemaSettings) -> serde_json::Value {

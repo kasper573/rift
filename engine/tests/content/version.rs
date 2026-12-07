@@ -1,7 +1,12 @@
-use engine::core::content::{ContentFile, ContentRegistry, Nearby};
+use std::collections::BTreeMap;
+
+use engine::core::content::{
+    Bundle, ContentFile, ContentRegistry, FileShape, FileWriter, Nearby, PartSpec, Parts,
+};
 use schemars::JsonSchema;
+use schemars::generate::SchemaSettings;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::support::game;
 
@@ -34,6 +39,11 @@ fn only_a_changed_shape_moves_the_version() {
     assert_ne!(version_of::<Narrow>(), version_of::<Retyped>());
     assert_eq!(version_of::<Holding>(), version_of::<HoldingRenamed>());
     assert_ne!(version_of::<Holding>(), version_of::<HoldingWide>());
+    assert_ne!(
+        bundle_version_of::<KeepsNarrow>(),
+        bundle_version_of::<KeepsWide>(),
+        "a part held as JSON moves the version as its shape changes"
+    );
     assert_eq!(version_of::<Narrow>().len(), 8);
 }
 
@@ -134,6 +144,57 @@ impl ContentFile for HoldingWide {
     fn fresh(_: &Nearby) -> Result<HoldingWide, String> {
         Ok(HoldingWide { held: Vec::new() })
     }
+}
+
+/// A bundle keeping a part as JSON, the one of the narrow shape and the other of the wide.
+#[derive(Serialize, Deserialize, JsonSchema)]
+struct KeepsNarrow {}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+struct KeepsWide {}
+
+const HELD: PartSpec = PartSpec::File {
+    name: "held",
+    exts: &["json"],
+};
+
+macro_rules! keeps {
+    ($row:ident, $held:ty) => {
+        impl ContentFile for $row {
+            const TABLE: &'static str = "keeps";
+            const SHAPE: FileShape = FileShape::Bundle;
+
+            fn fresh(_: &Nearby) -> Result<$row, String> {
+                Ok($row {})
+            }
+        }
+        impl Bundle for $row {
+            const PARTS: &'static [PartSpec] = &[HELD];
+
+            fn part_shapes(settings: &SchemaSettings) -> BTreeMap<&'static str, Value> {
+                let held = settings
+                    .clone()
+                    .into_generator()
+                    .into_root_schema_for::<$held>()
+                    .to_value();
+                BTreeMap::from([("held.json", held)])
+            }
+
+            fn read_parts(&mut self, _: &mut Parts) {}
+
+            fn write_parts(&self, _: &str, _: &mut FileWriter) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+    };
+}
+keeps!(KeepsNarrow, Narrow);
+keeps!(KeepsWide, Wide);
+
+fn bundle_version_of<Row: Bundle>() -> String {
+    let mut registry = ContentRegistry::default();
+    registry.bundle::<Row>();
+    registry.version().0
 }
 
 fn version_of<Row: ContentFile>() -> String {

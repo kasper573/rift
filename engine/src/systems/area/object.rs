@@ -76,7 +76,7 @@ impl ObjectDef {
             at: self.shape.center(),
             yaw: self.yaw,
             scale: 1.0,
-            sunk: Meters(0.0),
+            rise: Meters(0.0),
         })
     }
 

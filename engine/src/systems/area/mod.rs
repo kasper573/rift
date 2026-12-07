@@ -64,6 +64,7 @@ use bevy_ecs::entity::Entity;
 use bevy_ecs::world::World;
 use bevy_math::{Vec3, Vec3Swizzles};
 use schemars::JsonSchema;
+use schemars::generate::SchemaSettings;
 use serde::{Deserialize, Serialize};
 use strum::{EnumString, IntoStaticStr, VariantArray};
 
@@ -110,7 +111,7 @@ use crate::systems::water::{MAX_WATERS, WaterDef, WaterId};
 use blueprint::{FlattenAt, FlattenError};
 use lighting::MAX_LIGHTS;
 use prop::MAX_PROPS;
-use scene::{SCENE, scene_file};
+use scene::{SCENE, SCENE_FILE, scene_file};
 
 pub type AreaId = ContentId<AreaDef>;
 
@@ -347,6 +348,15 @@ impl Bundle for AreaDef {
     const PARTS: &'static [PartSpec] = &[SCENE, HEIGHT, PAINT, WATER, WATER_MAP, RAIN, WARMTH];
     const WRITTEN: &'static [PartSpec] = Self::PARTS;
     const STREAMED: &'static [PartSpec] = &[HEIGHT, PAINT, WATER, WATER_MAP, RAIN, WARMTH];
+
+    fn part_shapes(settings: &SchemaSettings) -> BTreeMap<&'static str, serde_json::Value> {
+        let modules = settings
+            .clone()
+            .into_generator()
+            .into_root_schema_for::<AreaModule>()
+            .to_value();
+        BTreeMap::from([(SCENE_FILE, modules)])
+    }
 
     fn read_parts(&mut self, parts: &mut Parts) {
         scene::read(Arc::make_mut(&mut self.scene), &BTreeMap::new(), parts);
@@ -1688,7 +1698,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                         at: PROP_STAGE.bounds().center(),
                         yaw: Degrees(0.0),
                         scale: 1.0,
-                        sunk: Meters::default(),
+                        rise: Meters::default(),
                     }),
                 ))],
                 _ => Vec::new(),

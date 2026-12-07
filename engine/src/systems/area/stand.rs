@@ -299,7 +299,7 @@ impl Stands {
                         at: sown.at,
                         yaw: sown.yaw,
                         scale: sown.scale,
-                        sunk: Meters::default(),
+                        rise: Meters::default(),
                     },
                     share: sown.share,
                 };

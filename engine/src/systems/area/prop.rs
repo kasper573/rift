@@ -42,8 +42,8 @@ pub const FOOTPRINT_CELL: Meters = Meters(8.0);
 pub const MAX_DENSITY: f32 = 2.0;
 pub const MIN_SCALE: f32 = 0.25;
 pub const MAX_SCALE: f32 = 8.0;
-/// How deep a prop may be sunk into the ground.
-pub const MAX_SUNK: Meters = Meters(8.0);
+/// How far a prop's foot may stand from the ground under it, below it or above.
+pub const MAX_RISE: Meters = Meters(8.0);
 
 pub const PROP_GLB: PartSpec = PartSpec::File {
     name: "model",
@@ -362,8 +362,10 @@ impl Footprint {
     }
 }
 
-/// A prop standing in an area, `sunk` that far into the ground under it, as a boulder bedded in
-/// a hillside is.
+/// A prop standing in an area, its foot `rise` above the ground under its middle: below it where
+/// that is less than nothing, as a boulder bedded in a hillside is, or a wall built level along a
+/// rising slope; above it, as the coping of a retaining wall stands level with the terrace it
+/// holds.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PropPlacement {
@@ -380,7 +382,7 @@ pub struct PropPlacement {
     )]
     pub scale: f32,
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
-    pub sunk: Meters,
+    pub rise: Meters,
 }
 
 impl PropPlacement {
@@ -393,11 +395,11 @@ impl PropPlacement {
             "times the model's size,",
         );
         cx.range(
-            format!("{pointer}/sunk"),
-            self.sunk.0,
-            0.0,
-            MAX_SUNK.0,
-            "m into the ground",
+            format!("{pointer}/rise"),
+            self.rise.0,
+            -MAX_RISE.0,
+            MAX_RISE.0,
+            "m from the ground",
         );
     }
 }
@@ -647,7 +649,7 @@ impl Scatter {
                 at,
                 yaw,
                 scale,
-                sunk: Meters::default(),
+                rise: Meters::default(),
             })
         })
     }

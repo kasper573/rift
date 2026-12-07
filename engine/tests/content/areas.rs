@@ -185,7 +185,7 @@ fn a_props_footprint_blocks_the_ground_under_it_and_a_scatter_strews_the_same_pr
 /// it is placed inside onto the floor's top, on bare ground where nothing else lies, and along a
 /// slope, lifted until no part of it sinks in.
 #[test]
-fn a_prop_stands_on_the_ground_under_it_sunk_as_placed_or_snapped_along_its_slope() {
+fn a_prop_stands_on_the_ground_under_it_sunk_or_raised_as_placed_or_snapped_along_its_slope() {
     let floor = box_glb(Vec3::new(3.0, 0.3, 3.0), "stone", [1.0; 4]);
     let shine = box_glb(Vec3::new(1.0, 0.05, 1.0), "light", [1.0; 4]);
     let eave = roof_glb(Vec2::new(1.6, 1.6), 2.5, "tiles", [1.0; 4]);
@@ -258,7 +258,8 @@ fn a_prop_stands_on_the_ground_under_it_sunk_as_placed_or_snapped_along_its_slop
                 &Map::open(8, 8),
                 json!([
                     { "type": "prop", "prop": path("prop", "boulder"), "at": { "x": 2.0, "y": 3.0 } },
-                    { "type": "prop", "prop": path("prop", "boulder"), "at": { "x": 7.0, "y": 3.0 }, "sunk": 1.5 },
+                    { "type": "prop", "prop": path("prop", "boulder"), "at": { "x": 7.0, "y": 3.0 }, "rise": -1.5 },
+                    { "type": "prop", "prop": path("prop", "boulder"), "at": { "x": 7.0, "y": 3.0 }, "rise": 0.5 },
                 ]),
             )
             .ground("hill", &hill())
@@ -275,13 +276,13 @@ fn a_prop_stands_on_the_ground_under_it_sunk_as_placed_or_snapped_along_its_slop
                     .0 as f32
             })
             .collect();
-        let expected = [0.0, 3.0 - 1.5];
+        let expected = [0.0, 3.0 - 1.5, 3.0 + 0.5];
         assert!(
             standing
                 .iter()
                 .zip(expected)
                 .all(|(stands, ground)| (stands - ground).abs() < 0.01),
-            "a prop stands on the ground, a sunk one that far under it: {standing:?}"
+            "a prop stands on the ground, a sunk or raised one that far under or over it: {standing:?}"
         );
     }
 }

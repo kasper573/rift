@@ -1491,7 +1491,7 @@ fn stand_spot(
                 at,
                 yaw,
                 scale: 1.0,
-                sunk: Meters::default(),
+                rise: Meters::default(),
             },
         ),
     };

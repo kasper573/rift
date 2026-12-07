@@ -67,10 +67,10 @@ impl SnapSurfaces {
         }
     }
 
-    /// How `placed` stands on the ground of `heights`: its foot under its middle, `sunk` into it,
+    /// How `placed` stands on the ground of `heights`: its foot `rise` above the ground under its middle,
     /// for a prop that doesn't snap; one that does rests on what lies under its model.
     pub fn stand(&self, heights: &Heightfield, placed: &PropPlacement) -> WorldPlace {
-        let laid = heights.height_at(placed.at) - placed.sunk;
+        let laid = heights.height_at(placed.at) + placed.rise;
         let flat = stood(placed, laid);
         let Some(top) = self.snapping.get(&placed.prop) else {
             return flat;
@@ -134,7 +134,7 @@ impl SnapSurfaces {
 }
 
 /// How `placed` stands on the ground of `heights` read no finer than `spacing`, as a view from far
-/// off shows it: its foot under its middle, `sunk` into it, whether it snaps or not, so standing
+/// off shows it: its foot `rise` above the ground under its middle, whether it snaps or not, so standing
 /// it there makes no finer tile of the ground.
 pub fn stand_from_afar(
     heights: &Heightfield,
@@ -143,7 +143,7 @@ pub fn stand_from_afar(
 ) -> WorldPlace {
     stood(
         placed,
-        heights.height_at_spacing(placed.at, spacing) - placed.sunk,
+        heights.height_at_spacing(placed.at, spacing) + placed.rise,
     )
 }
 
@@ -248,7 +248,7 @@ impl Floor {
     }
 
     fn foot(&self, heights: &Heightfield) -> Meters {
-        heights.height_at(self.placed.at) - self.placed.sunk
+        heights.height_at(self.placed.at) + self.placed.rise
     }
 }
 

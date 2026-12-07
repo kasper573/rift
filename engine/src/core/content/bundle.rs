@@ -1,4 +1,7 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
+
+use schemars::generate::SchemaSettings;
 
 use serde::de::DeserializeOwned;
 
@@ -26,6 +29,12 @@ pub trait Bundle: ContentFile {
     /// The parts play reads only as it comes to them: a client fetches one from the server when it
     /// is first read rather than with the rest of the content.
     const STREAMED: &'static [PartSpec] = &[];
+
+    /// The shape of each part it holds as JSON, by its name in the bundle, which the content
+    /// version covers as it covers the config's.
+    fn part_shapes(_settings: &SchemaSettings) -> BTreeMap<&'static str, serde_json::Value> {
+        BTreeMap::new()
+    }
 
     fn read_parts(&mut self, parts: &mut Parts);
 

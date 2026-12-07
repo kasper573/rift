@@ -186,7 +186,7 @@ pub struct ProbeStanding {
     pub scale: f32,
     /// How wide it lies over the ground along its wider side, at its scale.
     pub across: Meters,
-    /// How tall it stands over the ground, at its scale and as far as it is sunk.
+    /// How tall it stands over the ground, at its scale and with its foot's rise.
     pub tall: Meters,
 }
 
@@ -680,7 +680,7 @@ fn area_of(content: &Content, id: AreaId) -> ProbeArea {
                 prop: placement.prop,
                 at: placement.at,
                 tall: Meters(
-                    (f64::from(top) * f64::from(placement.scale) - placement.sunk.0).max(0.0),
+                    (f64::from(top) * f64::from(placement.scale) + placement.rise.0).max(0.0),
                 ),
                 fades: prop.fade,
                 translucent: prop
@@ -787,7 +787,7 @@ fn standing(content: &Content, id: AreaId, within: Rect<Meters>) -> Option<Vec<P
                 yaw: placed.yaw,
                 scale: placed.scale,
                 across: Meters(f64::from(across) * scale),
-                tall: Meters((f64::from(top) * scale - placed.sunk.0).max(0.0)),
+                tall: Meters((f64::from(top) * scale + placed.rise.0).max(0.0)),
             }
         })
         .collect();
