@@ -19,7 +19,7 @@ use crate::core::par::{self, BesideJob};
 use crate::core::units::Meters;
 use crate::systems::area::spawnable::SpawnedObject;
 use crate::systems::area::{Area, AreaModule};
-use crate::systems::habitat::Inhabits;
+use crate::systems::habitat::{HabitatGround, Inhabits};
 use crate::systems::movement::WalkLimits;
 use crate::systems::npc::{self, Npc};
 use crate::systems::sleep::Sleep;
@@ -47,11 +47,13 @@ pub struct HeldGround {
     fresh: VecDeque<Chunk>,
     queued: HashSet<Chunk>,
     /// The hold under way, which ends with its chunks, nearest a character first.
-    holding: Option<BesideJob<Vec<(Chunk, AgedHold)>>>,
+    holding: Option<BesideJob<Vec<Hold>>>,
     taken: HashSet<Chunk>,
     /// The chunks held, each with its ground: where bodies walk on it and how it lies stay at
     /// hand for as long as the chunk is held, however long nobody asks.
     held: HashMap<Chunk, AgedHold>,
+    /// What the ground of each chunk held offers the habitats, until they come to live on it.
+    offered: HashMap<Chunk, HabitatGround>,
     /// How many of the things each chunk brings to life have come to life.
     alive: HashMap<Chunk, u32>,
     /// The chunks held that not all of their things have come to life on.
@@ -74,6 +76,7 @@ impl HeldGround {
             holding: None,
             taken: HashSet::new(),
             held: HashMap::new(),
+            offered: HashMap::new(),
             alive: HashMap::new(),
             unwoken: HashSet::new(),
             waking: VecDeque::new(),
@@ -237,6 +240,7 @@ impl HeldGround {
             return;
         }
         self.kept.remove(&chunk);
+        self.offered.remove(&chunk);
         if self.held.remove(&chunk).is_some() {
             self.unwoken.remove(&chunk);
             self.leaving.push_back(chunk);
@@ -292,11 +296,17 @@ fn take_up(world: &mut World, waiting: bool) {
         let content = world.resource::<Content>().clone();
         let area = area::load(&content, world.resource::<WorldArea>().0);
         let mut held_ground = world.resource_mut::<HeldGround>();
-        for (chunk, ground) in chunks {
+        for Hold {
+            chunk,
+            ground,
+            offered,
+        } in chunks
+        {
             if !held_ground.kept.contains_key(&chunk) {
                 continue;
             }
             held_ground.held.insert(chunk, ground);
+            held_ground.offered.insert(chunk, offered);
             let woken = held_ground.alive.get(&chunk).copied().unwrap_or(0) as usize;
             if woken < things(area, chunk).len() {
                 held_ground.unwoken.insert(chunk);
@@ -324,17 +334,27 @@ fn take_up(world: &mut World, waiting: bool) {
     held_ground.taken = chunks.iter().copied().collect();
     let anchors = held_ground.anchors.clone();
     let content = world.resource::<Content>().clone();
-    let area = area::loaded(&content, world.resource::<WorldArea>().0)
-        .expect("the area loaded")
-        .clone();
+    let area_id = world.resource::<WorldArea>().0;
     world.resource_mut::<HeldGround>().holding = Some(par::begin_beside(move || {
-        let mut held: Vec<(Chunk, AgedHold)> = chunks
+        let area = area::load(&content, area_id);
+        let mut held: Vec<Hold> = chunks
             .par_iter()
-            .map(|chunk| (*chunk, area.hold_ground(chunk.rect())))
+            .map(|&chunk| Hold {
+                chunk,
+                ground: area.hold_ground(chunk.rect()),
+                offered: habitat::ground_of(&content, area_id, chunk),
+            })
             .collect();
-        held.sort_by_key(|(chunk, _)| anchors.iter().map(|anchor| anchor.apart(*chunk)).min());
+        held.sort_by_key(|hold| anchors.iter().map(|anchor| anchor.apart(hold.chunk)).min());
         held
     }));
+}
+
+/// A chunk a hold worked out: its ground held at hand, and what that ground offers the habitats.
+struct Hold {
+    chunk: Chunk,
+    ground: AgedHold,
+    offered: HabitatGround,
 }
 
 /// Brings to life what stands on the chunks held, nearest a character first, and then takes
@@ -455,7 +475,14 @@ fn wake(world: &mut World, content: &Content, chunk: Chunk, thing: Thing) {
             _ => area::object::spawn_placed(world, index),
         },
         Thing::Spawner(at) => spawner::hold(world, at, chunk),
-        Thing::Wildlife => habitat::hold(world, chunk),
+        Thing::Wildlife => {
+            let offered = world
+                .resource_mut::<HeldGround>()
+                .offered
+                .remove(&chunk)
+                .expect("a chunk held keeps what it offers the habitats until they live on it");
+            habitat::hold(world, chunk, offered);
+        }
     }
 }
 

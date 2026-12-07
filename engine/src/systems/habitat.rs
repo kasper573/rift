@@ -17,7 +17,7 @@ use crate::core::content::{Content, RowCheck, SchemaMark, serial};
 use crate::core::math::{Pos, Rect, Rng, Size};
 use crate::core::time;
 use crate::core::units::{Meters, PerSquareKm, Seconds};
-use crate::systems::area::{self, Area, AreaModule, TerrainId, Wild};
+use crate::systems::area::{self, Area, AreaId, AreaModule, TerrainId, Wild};
 use crate::systems::npc::{self, Npc, Roams};
 use crate::systems::resource;
 use crate::systems::spawner::{self, Spawns, Watching};
@@ -184,14 +184,58 @@ pub struct Inhabits {
     pub place: u32,
 }
 
+/// What a chunk's ground offers the area's habitats as the world comes to hold it: each habitat
+/// with ground there, that ground, and the share of it the habitat's terrains cover. Reading
+/// the paint for it is work that never waits on a tick, so it is done beside one, as the
+/// chunk's ground is held.
+pub struct HabitatGround(Vec<Offered>);
+
+struct Offered {
+    habitat: u32,
+    ground: Rect<Meters>,
+    painted: f32,
+}
+
+/// What `chunk`'s ground offers the habitats of the area `area_id`, read of its laid paint: each
+/// point it is looked at read once, however many habitats look there.
+pub fn ground_of(content: &Content, area_id: AreaId, chunk: Chunk) -> HabitatGround {
+    let area = area::load(content, area_id);
+    let placed = area::placed(content, area_id);
+    let Some(chunk_ground) = chunk.rect().intersection(&area.ground_size().bounds()) else {
+        return HabitatGround(Vec::new());
+    };
+    let mut looked: Vec<(Rect<Meters>, Vec<u8>)> = Vec::new();
+    let offered = area
+        .habitats()
+        .filter_map(|index| {
+            let AreaModule::Habitat(habitat) = &placed[index as usize].module else {
+                return None;
+            };
+            let ground = habitat.within.map_or(Some(chunk_ground), |within| {
+                within.intersection(&chunk_ground)
+            })?;
+            let terrains = match looked.iter().find(|(at, _)| *at == ground) {
+                Some((_, terrains)) => terrains,
+                None => {
+                    looked.push((ground, looks(area, ground)));
+                    &looked[looked.len() - 1].1
+                }
+            };
+            let painted = painted_share(area, habitat, terrains);
+            (painted > 0.0).then_some(Offered {
+                habitat: index,
+                ground,
+                painted,
+            })
+        })
+        .collect();
+    HabitatGround(offered)
+}
+
 /// Has the habitats of the world's area live on `chunk`, which the world has come to hold: as
-/// many of each as its density draws for the ground of the chunk its terrains cover, or, where
-/// some who strayed from it live on, in every place left empty.
-pub fn hold(world: &mut World, chunk: Chunk) {
-    let content = world.resource::<Content>().clone();
-    let area_id = world.resource::<WorldArea>().0;
-    let area = area::load(&content, area_id);
-    let placed = area::placed(&content, area_id);
+/// many of each as its density draws for what the chunk's `ground` offers it, or, where some who
+/// strayed from it live on, in every place left empty.
+pub fn hold(world: &mut World, chunk: Chunk, ground: HabitatGround) {
     let mut inhabitants = world.resource_mut::<Inhabitants>();
     if inhabitants.leaving.remove(&chunk) {
         let empty: Vec<u32> = inhabitants.chunks[&chunk]
@@ -209,28 +253,19 @@ pub fn hold(world: &mut World, chunk: Chunk) {
     if inhabitants.chunks.contains_key(&chunk) {
         return;
     }
-    let Some(chunk_ground) = chunk.rect().intersection(&area.ground_size().bounds()) else {
-        return;
-    };
+    let content = world.resource::<Content>().clone();
+    let placed = area::placed(&content, world.resource::<WorldArea>().0);
     let mut places = Vec::new();
-    for index in area.habitats() {
-        let AreaModule::Habitat(habitat) = &placed[index as usize].module else {
+    for offered in ground.0 {
+        let AreaModule::Habitat(habitat) = &placed[offered.habitat as usize].module else {
             continue;
         };
-        let Some(ground) = habitat.within.map_or(Some(chunk_ground), |within| {
-            within.intersection(&chunk_ground)
-        }) else {
-            continue;
-        };
-        let painted = painted_share(area, habitat, ground);
-        if painted <= 0.0 {
-            continue;
-        }
-        let count = world
-            .resource_scope(|_, mut rng: Mut<Rng>| habitat.count_on(ground, painted, &mut rng));
+        let count = world.resource_scope(|_, mut rng: Mut<Rng>| {
+            habitat.count_on(offered.ground, offered.painted, &mut rng)
+        });
         places.extend((0..count).map(|_| Place {
-            habitat: index,
-            ground,
+            habitat: offered.habitat,
+            ground: offered.ground,
             state: Dwelling::Vacant,
         }));
     }
@@ -485,29 +520,41 @@ fn live(
     }
 }
 
-/// How much of `ground` is painted with the habitat's terrains, 0 to 1.
-fn painted_share(area: &Area, habitat: &Habitat, ground: Rect<Meters>) -> f32 {
+/// The terrains `ground` is looked at for a habitat's share of it: [`PAINT_LOOKS`] across and
+/// down, each at the middle of its part.
+fn looks(area: &Area, ground: Rect<Meters>) -> Vec<u8> {
     let step: Size<Meters> = Size::new(
         ground.width() / f64::from(PAINT_LOOKS),
         ground.height() / f64::from(PAINT_LOOKS),
     );
-    let mut painted = 0;
-    for row in 0..PAINT_LOOKS {
-        for column in 0..PAINT_LOOKS {
-            let at = Pos::new(
+    (0..PAINT_LOOKS)
+        .flat_map(|row| (0..PAINT_LOOKS).map(move |column| (column, row)))
+        .map(|(column, row)| {
+            area.laid().at(Pos::new(
                 ground.origin.x + (f64::from(column) + 0.5) * step.width,
                 ground.origin.y + (f64::from(row) + 0.5) * step.height,
-            );
-            painted += u32::from(lives_on(area, habitat, at));
-        }
-    }
-    painted as f32 / (PAINT_LOOKS * PAINT_LOOKS) as f32
+            ))
+        })
+        .collect()
+}
+
+/// How much of the ground looked at as `looks` is painted with the habitat's terrains, 0 to 1.
+fn painted_share(area: &Area, habitat: &Habitat, looks: &[u8]) -> f32 {
+    let painted = looks
+        .iter()
+        .filter(|&&terrain| is_lived_on(area, habitat, terrain))
+        .count();
+    painted as f32 / looks.len() as f32
+}
+
+fn is_lived_on(area: &Area, habitat: &Habitat, terrain: u8) -> bool {
+    area.terrains
+        .get(usize::from(terrain))
+        .is_some_and(|terrain| habitat.terrains.contains(terrain))
 }
 
 fn lives_on(area: &Area, habitat: &Habitat, at: Pos<Meters>) -> bool {
-    area.terrains
-        .get(usize::from(area.laid().at(at)))
-        .is_some_and(|terrain| habitat.terrains.contains(terrain))
+    is_lived_on(area, habitat, area.laid().at(at))
 }
 
 fn vacate(mut world: DeferredWorld, context: HookContext) {
