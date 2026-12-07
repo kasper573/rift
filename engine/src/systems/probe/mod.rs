@@ -383,6 +383,8 @@ pub struct ProbeSnapshot {
     pub map_rings: Vec<ProbeMapRing>,
     /// How many of the squares of ground the maps show have their picture yet.
     pub map_tiles: ProbeMapTiles,
+    /// The ground the Map tab shows, while it shows.
+    pub map_view: Option<ProbeMapView>,
     /// The bag as each window that shows it shows it.
     pub bag_views: Vec<ProbeBagView>,
     /// What is carried over a bag, while something is.
@@ -733,6 +735,16 @@ pub struct ProbeMapTiles {
     pub wanted: u32,
     pub shown: u32,
     pub ahead: u32,
+}
+
+/// The ground the Map tab shows: its area, the spot at the middle of its sheet, and how many of
+/// the interface's points a metre spans on it, the measure the interface's rects are given in.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug)]
+pub struct ProbeMapView {
+    pub area: AreaId,
+    #[schemars(with = "PosSchema")]
+    pub middle: Pos<Meters>,
+    pub points_per_meter: f64,
 }
 
 /// One window's bag: the words and the type of item it is narrowed to, and the slots it shows,
@@ -1198,6 +1210,11 @@ fn snapshot(world: &mut World) -> ProbeSnapshot {
         map_marks: map_marks(world),
         map_rings: map_rings(world),
         map_tiles: map_tiles(world),
+        map_view: area_map::tab::shown(world).map(|shown| ProbeMapView {
+            area: shown.area,
+            middle: shown.middle,
+            points_per_meter: shown.points_per_meter,
+        }),
         bag_views: bag_views(world),
         bag_carried: bag_carried(world),
         entrance_panel: area_instance::entrance::shown_panel(world),

@@ -1,5 +1,5 @@
 use engine::core::content::{Content, LoadReport};
-use engine::core::math::Pos;
+use engine::core::math::{Pos, Rect, Size};
 use engine::systems::area::{self, AreaDef};
 use engine::systems::region::Whereabouts;
 use serde_json::{Value, json};
@@ -187,6 +187,80 @@ fn a_long_name_is_set_in_the_middle_of_its_region_where_it_fits_largest() {
         lettering.height.0 > 10.0,
         "the name fills the arm's height: {:?}",
         lettering.height
+    );
+}
+
+#[test]
+fn a_border_neighbours_share_is_one_stretch_parting_both() {
+    let content = Game::new()
+        .area(
+            "land",
+            &Map::open(20, 10),
+            json!([
+                region(
+                    "west",
+                    None,
+                    vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]
+                ),
+                region(
+                    "east",
+                    None,
+                    vec![[10.0, 0.0], [20.0, 0.0], [20.0, 10.0], [10.0, 10.0]]
+                ),
+            ]),
+        )
+        .hero("land", 2.0, 2.0)
+        .load();
+    let regions = &area::loaded(&content, area(&content, "land"))
+        .expect("the land loaded")
+        .regions;
+    let stretches = regions.stretches(0);
+    let segments: usize = stretches
+        .iter()
+        .map(|stretch| stretch.points.len() - 1)
+        .sum();
+
+    assert_eq!(
+        segments, 7,
+        "every segment of the two borders is in one stretch, the shared one once"
+    );
+    let shared: Vec<_> = stretches
+        .iter()
+        .filter(|stretch| stretch.sides.len() == 2)
+        .collect();
+    assert_eq!(shared.len(), 1, "the border between them is one stretch");
+    let mut ends: Vec<(f64, f64)> = shared[0].points.iter().map(|at| (at.x, at.y)).collect();
+    ends.sort_by(|a, b| a.partial_cmp(b).expect("no NaN"));
+    assert_eq!(
+        ends,
+        vec![(10.0, 0.0), (10.0, 10.0)],
+        "it runs from where the borders part to where they part again"
+    );
+}
+
+#[test]
+fn a_stretch_of_ground_is_named_by_the_smallest_place_holding_all_of_it() {
+    let content = Game::load(nested());
+    let land = area(&content, "land");
+    let over = |from: f64, to: f64| {
+        let rect = Rect::new(Pos::new(from, from), Size::new(to - from, to - from));
+        Whereabouts::over(&content, land, rect).label(&content)
+    };
+
+    assert_eq!(
+        over(12.0, 18.0),
+        "Mill",
+        "a stretch within one region names it"
+    );
+    assert_eq!(
+        over(8.0, 18.0),
+        "Hamlet",
+        "a stretch reaching past a region names the one holding both"
+    );
+    assert_eq!(
+        over(0.0, 40.0),
+        "Land",
+        "a stretch no region holds names the area"
     );
 }
 

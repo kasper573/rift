@@ -28,6 +28,7 @@ use crate::systems::mount::{self, MountDef, MountId, MountKind};
 use crate::systems::movement::{Bodies, WalkLimits};
 use crate::systems::npc::{NpcDef, NpcId};
 use crate::systems::player::snapshot::CharacterSnapshot;
+use crate::systems::region::RegionId;
 use crate::systems::skill::{SkillDef, SkillId, Targeting};
 use crate::systems::spawner::{SpawnSurface, Spawns};
 use crate::systems::water::WaterId;
@@ -293,6 +294,21 @@ pub struct ProbeArea {
     pub lights: Vec<Pos<Meters>>,
     /// What the area asks of those inside, where it is only ever entered as an instance.
     pub instance: Option<AreaInstanceRules>,
+    /// The parts its makers named, outermost first.
+    pub regions: Vec<ProbeRegion>,
+}
+
+/// A part of an area its makers named: by its key and its name, the key of the region it lies
+/// in, a spot well inside it, and the box its border lies in.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct ProbeRegion {
+    pub key: String,
+    pub name: String,
+    pub within: Option<String>,
+    #[schemars(with = "PosSchema")]
+    pub inside: Pos<Meters>,
+    #[schemars(with = "RectSchema")]
+    pub bounds: Rect<Meters>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
@@ -690,6 +706,21 @@ fn area_of(content: &Content, id: AreaId) -> ProbeArea {
             }
         })
         .collect();
+    let shaped = &area.regions;
+    let mut ids: Vec<RegionId> = shaped.ids().collect();
+    ids.sort_by_key(|&region| shaped.depth(region));
+    let regions = ids
+        .into_iter()
+        .map(|region| ProbeRegion {
+            key: shaped.key(region).0.clone(),
+            name: shaped.name(region).to_owned(),
+            within: shaped
+                .within(region)
+                .map(|within| shaped.key(within).0.clone()),
+            inside: shaped.inside(region),
+            bounds: shaped.bounds(region),
+        })
+        .collect();
     ProbeArea {
         area: id,
         name: id.get(content).name.to_string(),
@@ -700,6 +731,7 @@ fn area_of(content: &Content, id: AreaId) -> ProbeArea {
         props,
         lights: area.lights.iter().map(|light| light.at).collect(),
         instance: id.get(content).instance.clone(),
+        regions,
     }
 }
 

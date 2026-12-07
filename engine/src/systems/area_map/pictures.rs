@@ -144,11 +144,12 @@ impl MapTile {
 /// Which map wants a square, most pressing first: what the minimap shows, then what the Map tab
 /// shows, then the squares of the highest level over the whole area, which show wherever a finer
 /// square is still on its way and so are drawn before any, then the ring just past each map,
-/// which a walk or a drag shows
-/// next, then what the Map tab shows at each of its zoom steps when it opens: those are drawn
-/// ahead and kept in the derived store, to be read when the tab shows them, and held by no
-/// picture until then. Last come the pictures of another level kept under squares whose own
-/// picture hasn't faded in yet, so a change of zoom never shows the bare ground through.
+/// which a walk or a drag shows next, then what the Map tab would show a zoom step either way,
+/// held as pictures so a step shows sharp at once, then what the Map tab shows at each of its
+/// zoom steps when it opens: those are drawn ahead and kept in the derived store, to be read
+/// when the tab shows them, and held by no picture until then. Last come the pictures of another
+/// level kept under squares whose own picture hasn't faded in yet, so a change of zoom never
+/// shows the bare ground through.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Wanted {
     Minimap,
@@ -156,6 +157,7 @@ pub(super) enum Wanted {
     Floor,
     NextToMinimap,
     NextToMap,
+    Ahead,
     Preload,
     Underneath,
 }
@@ -170,6 +172,17 @@ impl Wanted {
     /// while the map is already seen.
     fn awaited(self) -> bool {
         matches!(self, Wanted::Minimap | Wanted::Map | Wanted::Floor)
+    }
+
+    /// The lane of work the square is drawn in: what a map shows and waits for, and what the full
+    /// map shows next, among the view's work; the rest behind the view.
+    fn lane(self) -> Lane {
+        match self {
+            Wanted::Map => Lane::Opened,
+            Wanted::Minimap | Wanted::Floor => Lane::Awaited,
+            Wanted::NextToMap | Wanted::Ahead | Wanted::Underneath => Lane::Beside,
+            Wanted::NextToMinimap | Wanted::Preload => Lane::Behind,
+        }
     }
 
     /// Whether the square is held as a picture: one drawn only to be kept for later holds none.
@@ -195,8 +208,8 @@ impl MapPicture {
     }
 }
 
-/// How many of the squares the maps show have their picture, and how many squares asked for
-/// ahead of being shown are still on their way, for a driver of the client.
+/// How many of the squares the maps show that draw have their picture, and how many squares asked
+/// for ahead of being shown are still on their way, for a driver of the client.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MapTileCounts {
     pub wanted: u32,
@@ -328,7 +341,7 @@ pub(super) fn want(
 
 /// Keeps what the maps asked for this frame: draws it, or reads it where it was drawn before,
 /// off the frame, and lets go of what no map shows any more.
-pub(super) fn keep(world: &mut World) {
+pub fn keep(world: &mut World) {
     let content = world.resource::<Content>().clone();
     if world
         .resource::<MapPictures>()
@@ -345,10 +358,14 @@ pub(super) fn keep(world: &mut World) {
     };
     {
         // What was asked for already stands, so a frame that asks for it again has nothing to do.
+        // Only so many squares are started at a time, so it stands only once every one has come.
         let map = world.resource::<MapPictures>();
         let settled = map.reading.is_empty()
             && (map.surveys.values())
-                .all(|survey| survey.planning.is_none() && survey.making.is_none());
+                .all(|survey| survey.planning.is_none() && survey.making.is_none())
+            && asked
+                .iter()
+                .all(|(place, &wanted)| come(map, place, wanted));
         if settled && asked == map.kept_for {
             return;
         }
@@ -356,30 +373,6 @@ pub(super) fn keep(world: &mut World) {
     let mut released = Vec::new();
     {
         let mut map = world.resource_mut::<MapPictures>();
-        let come = |map: &MapPictures, place: &Place, wanted: Wanted| {
-            map.pictures.contains_key(place)
-                || map.absent.contains(place)
-                || (!wanted.pictured() && map.kept.contains(place))
-        };
-        map.told = MapTileCounts {
-            wanted: asked.values().filter(|wanted| wanted.shown()).count() as u32,
-            shown: asked
-                .iter()
-                .filter(|(place, wanted)| wanted.shown() && map.pictures.contains_key(place))
-                .count() as u32,
-            ahead: asked
-                .iter()
-                .filter(|&(place, &wanted)| {
-                    matches!(wanted, Wanted::Floor | Wanted::Preload) && !come(&map, place, wanted)
-                })
-                .count() as u32,
-        };
-        let mut ready = HashMap::new();
-        for (place, &wanted) in &asked {
-            let held = !wanted.awaited() || come(&map, place, wanted);
-            *ready.entry(place.0).or_insert(true) &= held;
-        }
-        map.ready = ready;
         map.pictures.retain(|place, picture| {
             let kept = asked.get(place).is_some_and(|wanted| wanted.pictured());
             if !kept {
@@ -402,6 +395,44 @@ pub(super) fn keep(world: &mut World) {
     survey(world, &content, &order);
     start_reading(world, &order);
     finish_reading(world, now);
+    tell(&mut world.resource_mut::<MapPictures>());
+}
+
+/// Counts what the maps asked for that has come, once this frame's pictures are taken in: a frame
+/// that has nothing to do leaves the counts as they are, so they must hold what came last.
+fn tell(map: &mut MapPictures) {
+    let asked = &map.kept_for;
+    let told = MapTileCounts {
+        wanted: asked
+            .iter()
+            .filter(|(place, wanted)| wanted.shown() && !map.absent.contains(place))
+            .count() as u32,
+        shown: asked
+            .iter()
+            .filter(|(place, wanted)| wanted.shown() && map.pictures.contains_key(place))
+            .count() as u32,
+        ahead: asked
+            .iter()
+            .filter(|&(place, &wanted)| {
+                matches!(wanted, Wanted::Floor | Wanted::Preload) && !come(map, place, wanted)
+            })
+            .count() as u32,
+    };
+    let mut ready = HashMap::new();
+    for (place, &wanted) in asked {
+        let held = !wanted.awaited() || come(map, place, wanted);
+        *ready.entry(place.0).or_insert(true) &= held;
+    }
+    map.told = told;
+    map.ready = ready;
+}
+
+/// Whether what was asked of `place` has come: its picture, or that it doesn't draw, or for a
+/// square asked for only to be kept, that the derived store keeps it.
+fn come(map: &MapPictures, place: &Place, wanted: Wanted) -> bool {
+    map.pictures.contains_key(place)
+        || map.absent.contains(place)
+        || (!wanted.pictured() && map.kept.contains(place))
 }
 
 /// What draws an area's squares: the plans of the props it shows while they are on their way,
@@ -499,11 +530,20 @@ pub type Pixels = Vec<u8>;
 
 type Place = (AreaId, MapTile);
 
-/// A square on its way, and whether it is drawn among the view's own work, as what a map waits
-/// for is, or behind the view.
+/// A square on its way, and the lane of work it is drawn in.
 struct Reading {
     task: Task<Option<Drawn>>,
-    awaited: bool,
+    lane: Lane,
+}
+
+/// Where a square is drawn: among the view's work, as what the Map tab or another map waits for or
+/// beside that, as what it shows next; or behind the view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lane {
+    Opened,
+    Awaited,
+    Beside,
+    Behind,
 }
 
 /// What came of a square asked for: its picture, and whether the whole survey drew it; or for
@@ -523,23 +563,40 @@ struct Mipmapped {
 const FADE_SECS: f64 = 0.25;
 
 /// Draws the squares asked for, or reads them where they were drawn before, each once its area's
-/// survey is made. What a map waits for is the view's own work, drawn on its threads, on no more
-/// than half of them at a time so the ground and the props coming into view never queue after
-/// the maps; a square asked for ahead of its showing is drawn behind the view, as many at a time
-/// as work there, and again among the view's work once a map comes to wait for it.
+/// survey is made. What a map waits for, and what the full map shows next as it is dragged or
+/// zoomed, is the view's own work, drawn on its threads, on no more than half of them at a time
+/// so the ground and the props coming into view never queue after the maps, and what it shows
+/// next on no more than half of those, so it never holds up what a map waits for. Only what the
+/// Map tab waits for may take every thread: the player has stopped to look at it, so the view
+/// around it stands still, and a zoom shows sharp as soon as the threads can draw it. A square asked
+/// for ahead of any map's showing is drawn behind the view, as many at a time as work there, and
+/// again among the view's work once a map comes to want it.
 fn start_reading(world: &mut World, order: &[(Place, Wanted)]) {
     let view = AsyncComputeTaskPool::get();
-    let room = [jobs::THREADS_BEHIND, (view.thread_num() / 2).max(1)];
+    let opened_room = view.thread_num().max(1);
+    let room = (opened_room / 2).max(1);
+    let beside_room = (room / 2).max(1);
     let mut map = world.resource_mut::<MapPictures>();
-    let mut busy = [false, true].map(|awaited| {
+    let busy = |map: &MapPictures, lane: Lane| {
         (map.reading.values())
-            .filter(|reading| reading.awaited == awaited)
+            .filter(|reading| reading.lane == lane)
             .count()
-    });
+    };
+    let (mut opened, mut awaited, mut beside, mut behind) = (
+        busy(&map, Lane::Opened),
+        busy(&map, Lane::Awaited),
+        busy(&map, Lane::Beside),
+        busy(&map, Lane::Behind),
+    );
     for (place, wanted) in order {
-        let awaited = wanted.awaited();
-        let among = usize::from(awaited);
-        if busy[among] >= room[among] {
+        let lane = wanted.lane();
+        let full = match lane {
+            Lane::Opened => opened + awaited + beside >= opened_room,
+            Lane::Awaited => opened + awaited + beside >= room,
+            Lane::Beside => opened + awaited + beside >= room || beside >= beside_room,
+            Lane::Behind => behind >= jobs::THREADS_BEHIND,
+        };
+        if full {
             continue;
         }
         let Some(survey) = map
@@ -549,7 +606,8 @@ fn start_reading(world: &mut World, order: &[(Place, Wanted)]) {
         else {
             continue;
         };
-        let moves_up = (map.reading.get(place)).is_some_and(|reading| awaited && !reading.awaited);
+        let moves_up = (map.reading.get(place))
+            .is_some_and(|reading| reading.lane == Lane::Behind && lane != Lane::Behind);
         let stands_in = (map.pictures.get(place))
             .is_some_and(|picture| !picture.whole && !survey.provisional());
         if (map.pictures.contains_key(place) && !stands_in)
@@ -568,19 +626,19 @@ fn start_reading(world: &mut World, order: &[(Place, Wanted)]) {
                 drawn::keep(&survey, tile).then_some(Drawn::Kept)
             }
         };
-        let task = if awaited {
-            view.spawn(work)
-        } else {
-            jobs::behind(work)
+        let task = match lane {
+            Lane::Behind => jobs::behind(work),
+            Lane::Opened | Lane::Awaited | Lane::Beside => view.spawn(work),
         };
-        if map
-            .reading
-            .insert(*place, Reading { task, awaited })
-            .is_some()
-        {
-            busy[0] -= 1;
+        if map.reading.insert(*place, Reading { task, lane }).is_some() {
+            behind -= 1;
         }
-        busy[among] += 1;
+        match lane {
+            Lane::Opened => opened += 1,
+            Lane::Awaited => awaited += 1,
+            Lane::Beside => beside += 1,
+            Lane::Behind => behind += 1,
+        }
     }
 }
 

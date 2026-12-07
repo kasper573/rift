@@ -20,6 +20,7 @@ use crate::core::units::{Degrees, Meters};
 use crate::systems::area::PropPlacement;
 use crate::systems::area::prop::{Footprint, PropId, ScatterClearing, Wades};
 use crate::systems::area::scenery::expand::{SceneryChunk, mixed_seed};
+use crate::systems::area::scenery::tree::SceneryNode;
 use crate::systems::area::terrain::{Stand, StandKeepsTo, TerrainId};
 
 /// The stands of an area's terrains, every terrain's one after another in the order the area
@@ -228,6 +229,39 @@ impl Stands {
         SceneryChunk::within(ground, rect)
             .iter()
             .flat_map(|chunk| self.props_in(laid, clearing, ground, chunk))
+            .collect()
+    }
+
+    /// The props the stands grow within `rect` of `ground` that `shown` shows, by the ground read
+    /// no finer than its `level` needs: only the sites whose props could show are worked out,
+    /// however much ground `rect` covers.
+    pub fn props_shown_within(
+        &self,
+        laid: LaidGround<'_>,
+        clearing: &ScatterClearing,
+        (ground, rect): (Rect<Meters>, Rect<Meters>),
+        level: u8,
+        shown: &impl StandsShown,
+    ) -> Vec<GrownProp> {
+        if self.is_empty() {
+            return Vec::new();
+        }
+        SceneryNode::within(ground, SceneryNode::reading(level), rect)
+            .flat_map(|node| {
+                let paint = PaintBlock::over(
+                    laid,
+                    ground,
+                    (node.first_chunk(), node.chunks_across()),
+                    node.ground_level(),
+                );
+                self.props_shown_in(
+                    &paint,
+                    clearing,
+                    (ground, node.bounds(ground)),
+                    node.ground_spacing(),
+                    shown,
+                )
+            })
             .collect()
     }
 

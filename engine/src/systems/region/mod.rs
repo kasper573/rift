@@ -3,7 +3,7 @@
 //! area may say which area (and which part of it) it lies in, so any spot reads as one name with
 //! the trail of names that leads to it.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use bevy_ecs::prelude::*;
 use geo::{
@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::content::{Content, ContentProblem, serial};
 use crate::core::math::{Offset, Pos, Rect, Size};
-use crate::core::units::Meters;
+use crate::core::units::{MeterSize, Meters};
 use crate::systems::area::{self, AreaDef, AreaId, AreaModule, AreaTag};
 use crate::systems::movement::Position;
 use crate::systems::player::PlayedBy;
@@ -78,6 +78,16 @@ pub struct Whereabouts {
 impl Whereabouts {
     pub fn at(content: &Content, area: AreaId, at: Pos<Meters>) -> Whereabouts {
         let region = area::loaded(content, area).and_then(|loaded| loaded.regions.deepest(at));
+        Whereabouts { area, region }
+    }
+
+    /// The smallest place of `area` holding the whole of its ground within `rect`: the deepest
+    /// region whose border holds all of it, else the area.
+    pub fn over(content: &Content, area: AreaId, rect: Rect<Meters>) -> Whereabouts {
+        let region = area::loaded(content, area).and_then(|loaded| {
+            let ground = rect.intersection(&loaded.size.bounds())?;
+            loaded.regions.holding(ground)
+        });
         Whereabouts { area, region }
     }
 
@@ -193,6 +203,12 @@ pub struct PlacesNamed(Vec<(AreaId, Pos<Meters>, ShownPlace)>);
 /// How many places a client keeps named at once: one for each caption that names where it looks.
 const PLACES_KEPT: usize = 4;
 
+/// The smallest place of `area` holding all of its ground within `rect`, as a caption shows it.
+pub fn place_over(world: &World, area: AreaId, rect: Rect<Meters>) -> ShownPlace {
+    let content = world.resource::<Content>();
+    Whereabouts::over(content, area, rect).shown(content)
+}
+
 /// The place at `at` in `area`, as a caption shows it.
 pub fn place_at(world: &mut World, area: AreaId, at: Pos<Meters>) -> ShownPlace {
     let near = |(named, spot, _): &(AreaId, Pos<Meters>, ShownPlace)| {
@@ -253,6 +269,19 @@ enum Step<'a> {
 pub struct Regions {
     regions: Vec<Shaped>,
     roots: Vec<RegionId>,
+    /// The borders of each depth, every stretch once.
+    stretches: Vec<Vec<BorderStretch>>,
+}
+
+/// A stretch of the borders of one depth of regions, between the points where three or more
+/// borders meet or where the regions it parts change: drawn once, however many regions it bounds.
+#[derive(Clone, Debug)]
+pub struct BorderStretch {
+    pub points: Vec<Pos<Meters>>,
+    /// The regions of its depth it bounds: one along the edge of their parent or the area, two
+    /// between neighbours.
+    pub sides: Vec<RegionId>,
+    pub bounds: Rect<Meters>,
 }
 
 #[derive(Clone, Debug)]
@@ -442,7 +471,55 @@ impl Regions {
                 None => regions.roots.push(id),
             }
         }
+        regions.stretches = stretches(&regions);
         (regions, faults)
+    }
+
+    /// The borders of the regions `depth` deep, each stretch of them once.
+    pub fn stretches(&self, depth: usize) -> &[BorderStretch] {
+        self.stretches.get(depth).map_or(&[], Vec::as_slice)
+    }
+
+    /// The deepest region holding the whole of `rect`, walking down from the outermost through
+    /// the one child that holds it at each depth.
+    pub fn holding(&self, rect: Rect<Meters>) -> Option<RegionId> {
+        // A stretch running along a border, as the whole of an area does along the borders cut to
+        // its edge, lies within it.
+        let slack = BORDER_SLACK
+            .0
+            .min(rect.width() / 4.0)
+            .min(rect.height() / 4.0);
+        let rect = rect.inflate(-slack, -slack);
+        let corners = [
+            rect.min(),
+            Pos::new(rect.max_x(), rect.min_y()),
+            rect.max(),
+            Pos::new(rect.min_x(), rect.max_y()),
+        ];
+        let outline = LineString::new(
+            corners
+                .iter()
+                .chain(&corners[..1])
+                .map(|at| Coord { x: at.x, y: at.y })
+                .collect(),
+        );
+        let holds = |id: &RegionId| {
+            let shaped = &self.regions[id.0 as usize];
+            shaped.bounds.contains_rect(&rect)
+                && corners
+                    .iter()
+                    .all(|at| shaped.polygon.contains(&Coord { x: at.x, y: at.y }))
+                && !shaped.polygon.exterior().intersects(&outline)
+        };
+        let mut held = self.roots.iter().find(|id| holds(id)).copied()?;
+        while let Some(&child) = self.regions[held.0 as usize]
+            .children
+            .iter()
+            .find(|id| holds(id))
+        {
+            held = child;
+        }
+        Some(held)
     }
 
     /// The deepest region holding `at`, walking down from the outermost through the one child
@@ -505,6 +582,11 @@ impl Regions {
 
     pub fn children(&self, region: RegionId) -> &[RegionId] {
         &self.regions[region.0 as usize].children
+    }
+
+    /// A spot well inside `region`: the one farthest from its border.
+    pub fn inside(&self, region: RegionId) -> Pos<Meters> {
+        self.regions[region.0 as usize].pole
     }
 
     pub fn hidden_border(&self, region: RegionId) -> bool {
@@ -655,6 +737,87 @@ fn pole(polygon: &Polygon<f64>) -> Pos<Meters> {
         .ok()
         .or_else(|| polygon.interior_point())
         .map_or(Pos::new(0.0, 0.0), |point| Pos::new(point.x(), point.y()))
+}
+
+/// The borders of each depth of `regions`, split into stretches each drawn once: neighbours share
+/// the points of the border between them, so a segment two rings run along is one segment.
+fn stretches(regions: &Regions) -> Vec<Vec<BorderStretch>> {
+    type Point = (u64, u64);
+    let point = |coord: Coord<f64>| (coord.x.to_bits(), coord.y.to_bits());
+    let deepest = regions.ids().map(|id| regions.depth(id)).max();
+    (0..deepest.map_or(0, |deepest| deepest + 1))
+        .map(|depth| {
+            let mut sides: HashMap<(Point, Point), Vec<RegionId>> = HashMap::new();
+            let mut at: HashMap<Point, Coord<f64>> = HashMap::new();
+            for id in regions.ids().filter(|&id| regions.depth(id) == depth) {
+                for line in regions.border(id).exterior().lines() {
+                    let (start, end) = (point(line.start), point(line.end));
+                    if start == end {
+                        continue;
+                    }
+                    at.insert(start, line.start);
+                    at.insert(end, line.end);
+                    let regions = sides.entry((start.min(end), start.max(end))).or_default();
+                    if !regions.contains(&id) {
+                        regions.push(id);
+                    }
+                }
+            }
+            let mut meeting: HashMap<Point, Vec<(Point, Point)>> = HashMap::new();
+            for &segment in sides.keys() {
+                meeting.entry(segment.0).or_default().push(segment);
+                meeting.entry(segment.1).or_default().push(segment);
+            }
+            let mut walked: HashSet<(Point, Point)> = HashSet::new();
+            let mut stretches = Vec::new();
+            let mut segments: Vec<(Point, Point)> = sides.keys().copied().collect();
+            segments.sort_unstable();
+            for first in segments {
+                if !walked.insert(first) {
+                    continue;
+                }
+                let owners = &sides[&first];
+                // Walks on from `from` past every point only two segments of the same regions meet.
+                let walk = |from: Point, through: (Point, Point), walked: &mut HashSet<_>| {
+                    let mut points = Vec::new();
+                    let (mut from, mut through) = (from, through);
+                    loop {
+                        let next = if through.0 == from {
+                            through.1
+                        } else {
+                            through.0
+                        };
+                        points.push(next);
+                        let onward = meeting[&next]
+                            .iter()
+                            .copied()
+                            .filter(|&segment| segment != through)
+                            .collect::<Vec<_>>();
+                        match onward.as_slice() {
+                            [only] if &sides[only] == owners && walked.insert(*only) => {
+                                (from, through) = (next, *only);
+                            }
+                            _ => return points,
+                        }
+                    }
+                };
+                let ahead = walk(first.0, first, &mut walked);
+                let behind = walk(first.1, first, &mut walked);
+                let points: Vec<Pos<Meters>> = behind
+                    .iter()
+                    .rev()
+                    .chain(&ahead)
+                    .map(|key| Pos::new(at[key].x, at[key].y))
+                    .collect();
+                stretches.push(BorderStretch {
+                    bounds: bounds(&points),
+                    points,
+                    sides: owners.clone(),
+                });
+            }
+            stretches
+        })
+        .collect()
 }
 
 /// The spot `polygon` holds a name running `angle` from the x axis most evenly round: from

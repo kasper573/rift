@@ -65,8 +65,24 @@ pub struct MapTabLook {
     /// The sheet the map was drawn on last, which its zoom steps are preloaded for.
     sheet: Option<egui::Rect>,
     pub(super) sight: Option<MapSight>,
-    /// The place at the middle of the sheet as it was drawn last.
+    /// The smallest place holding all the sheet showed as it was drawn last.
     place: Option<ShownPlace>,
+    /// The ground the sheet showed as it was drawn last.
+    shown: Option<MapShown>,
+}
+
+/// The ground the Map tab shows: its area, the spot at the middle of its sheet, and how many of
+/// the interface's points a metre spans on it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MapShown {
+    pub area: AreaId,
+    pub middle: Pos<Meters>,
+    pub points_per_meter: f64,
+}
+
+/// The ground the Map tab shows, while it shows.
+pub fn shown(world: &World) -> Option<MapShown> {
+    world.get_resource::<MapTabLook>()?.shown
 }
 
 /// Asks for what the map shows at its widest zoom steps when it opens on the player at `at` in
@@ -107,6 +123,7 @@ pub(super) fn rest(world: &mut World) {
         look.drawn = None;
         look.sight = None;
         look.place = None;
+        look.shown = None;
     }
 }
 
@@ -115,7 +132,7 @@ const PRELOADED_STEPS: usize = 3;
 const INSET: f32 = 18.0;
 const BUTTON_GAP: f32 = 6.0;
 
-/// Draws the map on `sheet`, and gives the place at its middle.
+/// Draws the map on `sheet`, and gives the smallest place holding all it shows.
 fn map(ui: &mut Ui, world: &mut World, sheet: egui::Rect) -> Option<ShownPlace> {
     let (step, held, sight, drawn) = {
         let look = world.resource::<MapTabLook>();
@@ -179,7 +196,10 @@ fn map(ui: &mut Ui, world: &mut World, sheet: egui::Rect) -> Option<ShownPlace> 
         };
     }
     let reach = view.reach.0;
-    let place = region::place_at(world, view.area, view.ground(sheet.center()));
+    let seen = Rect::from_points(
+        [sheet.left_top(), sheet.right_bottom()].map(|corner| view.ground(corner)),
+    );
+    let place = region::place_over(world, view.area, seen);
     whole.widget_info(|| {
         let said = view.messages().map_of(&place.label, reach);
         egui::WidgetInfo::labeled(egui::WidgetType::Label, true, said)
@@ -218,7 +238,21 @@ fn map(ui: &mut Ui, world: &mut World, sheet: egui::Rect) -> Option<ShownPlace> 
     {
         middle = spot.map(|_| view.at);
     }
+    let aimed = stepped.unwrap_or(step);
+    let around = Around {
+        area: view.area,
+        sheet,
+        bounds,
+        middle: middle.unwrap_or(rests_on),
+        pixels_per_point: ui.ctx().pixels_per_point(),
+    };
+    around.ask(world, &reaches, aimed, drawn);
     let mut look = world.resource_mut::<MapTabLook>();
+    look.shown = Some(MapShown {
+        area: view.area,
+        middle: view.middle(),
+        points_per_meter: view.per_meter(),
+    });
     look.area = Some(view.area);
     look.middle = middle;
     look.drawn = Some(drawn);
@@ -227,8 +261,8 @@ fn map(ui: &mut Ui, world: &mut World, sheet: egui::Rect) -> Option<ShownPlace> 
     Some(place)
 }
 
-/// The place at the map's middle, named in the middle of `room`, the menu's foot: off the sheet,
-/// so it never covers the names lettered on the ground.
+/// The smallest place holding all the map shows, named in the middle of `room`, the menu's foot:
+/// off the sheet, so it never covers the names lettered on the ground.
 fn titled(ui: &mut Ui, room: egui::Rect, place: &ShownPlace) {
     let galley =
         ui.painter()
@@ -275,6 +309,51 @@ fn covering(
         along(at.x, bounds.min_x(), bounds.max_x(), sheet.width()),
         along(at.y, bounds.min_y(), bounds.max_y(), sheet.height()),
     )
+}
+
+/// Where the map looks, for asking the squares of its zoom steps.
+struct Around {
+    area: AreaId,
+    sheet: egui::Rect,
+    bounds: Option<Rect<Meters>>,
+    middle: Pos<Meters>,
+    pixels_per_point: f32,
+}
+
+impl Around {
+    /// Asks for the squares of the step the zoom eases to while it eases, so they are drawn by the
+    /// time it rests; and once it rests on `step`, for those of the steps either side, so a step
+    /// either way shows sharp at once.
+    fn ask(&self, world: &mut World, reaches: &[Meters], step: MapReachStep, drawn: Meters) {
+        let aimed = reaches[step.0 as usize];
+        if drawn != aimed {
+            self.ask_at(world, aimed, pictures::Wanted::Map);
+            return;
+        }
+        let either_side = [step.0.checked_sub(1), Some(step.0 + 1)];
+        for reach in either_side
+            .into_iter()
+            .flatten()
+            .filter_map(|step| reaches.get(step as usize))
+        {
+            self.ask_at(world, *reach, pictures::Wanted::Ahead);
+        }
+    }
+
+    fn ask_at(&self, world: &mut World, reach: Meters, wanted: pictures::Wanted) {
+        let per_meter = f64::from(minimap::GROUND) / reach.0;
+        let middle = self.bounds.map_or(self.middle, |bounds| {
+            covering(self.middle, bounds, self.sheet, per_meter)
+        });
+        let span = super::sheet_span(reach, self.sheet.size());
+        let (across, down) = (span.width / 2.0, span.height / 2.0);
+        let shown = Rect::from_points([
+            Pos::new(middle.x - across, middle.y - down),
+            Pos::new(middle.x + across, middle.y + down),
+        ]);
+        let pixels = (per_meter * f64::from(self.pixels_per_point)) as f32;
+        pictures::want(world, self.area, shown, pixels, wanted);
+    }
 }
 
 /// Moves the drawn reach toward `wanted`, the way the camera's zoom eases.

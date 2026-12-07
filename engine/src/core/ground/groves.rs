@@ -103,6 +103,9 @@ impl GroveField {
             .iter()
             .map(|layer| {
                 let spans = (across.0 / layer.groves.across.0).clamp(0.0, 1.0);
+                if spans >= 1.0 {
+                    return layer.mean();
+                }
                 layer.at(at) * (1.0 - spans) + layer.mean() * spans
             })
             .product()

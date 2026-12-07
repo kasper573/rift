@@ -31,7 +31,7 @@ use crate::core::spatial::SpatialIndex;
 use crate::core::units::GROUND_ORIGIN;
 use crate::core::units::{Degrees, Meters};
 use crate::systems::area::prop::{Footprint, PropDef, Scatter, ScatterClearing};
-use crate::systems::area::stand::Stands;
+use crate::systems::area::stand::{GrownProp, Stands, StandsShown};
 use crate::systems::area::terrain::TerrainDef;
 use crate::systems::area::{Area, AreaModule, PropId};
 use crate::systems::water::WaterDef;
@@ -445,39 +445,36 @@ impl Survey {
         let mut stands: Vec<Option<Vec<f32>>> = vec![None; self.group_fills.len()];
         let mut grown_outlined = false;
         for stand in &self.stands {
-            let thick: Vec<f32> = match &stand.thick {
-                Some(field)
-                    if grids
-                        .terrains
-                        .iter()
-                        .any(|&at| usize::from(at) == stand.slot) =>
-                {
-                    let grows = |at: usize| usize::from(grids.terrains[at]) == stand.slot;
-                    (0..GRID * GRID)
-                        .map(|at| {
-                            if grows(at) {
-                                field.at(canvas.ground_at(at % GRID, at / GRID)) as f32
-                            } else {
-                                0.0
-                            }
-                        })
-                        .collect()
-                }
-                _ => Vec::new(),
-            };
+            let grows = |at: usize| usize::from(grids.terrains[at]) == stand.slot;
+            if !(0..GRID * GRID).any(grows) {
+                continue;
+            }
+            let mut shares: Vec<(usize, f32)> = Vec::new();
             for &(prop, per_prop) in &stand.props {
                 let Some(shape) = &self.shapes[prop as usize] else {
                     continue;
                 };
-                if shape.diameter * stand.largest / canvas.pixel >= shape.outlined_from() {
-                    grown_outlined = true;
-                    continue;
-                }
+                // Of a kind whose largest are outlined, the rest still make up the stand: they
+                // are gathered as a share of it like any kind, under the outlines drawn over it.
+                grown_outlined |=
+                    shape.diameter * stand.largest / canvas.pixel >= shape.outlined_from();
                 let share = per_prop * shape.area * stand.mean_square;
-                let cover = stands[shape.group].get_or_insert_with(|| vec![0.0; GRID * GRID]);
-                for (at, &terrain) in grids.terrains.iter().enumerate() {
-                    if usize::from(terrain) == stand.slot {
-                        cover[at] += share * thick.get(at).copied().unwrap_or(1.0);
+                match shares.iter_mut().find(|(group, _)| *group == shape.group) {
+                    Some((_, gathered)) => *gathered += share,
+                    None => shares.push((shape.group, share)),
+                }
+            }
+            let thick = stand.thick.as_ref().map(|field| {
+                let pixel = Meters(f64::from(canvas.pixel));
+                on_lattice(grows, |column, row| {
+                    field.over(canvas.ground_at(column, row), pixel) as f32
+                })
+            });
+            for (group, share) in shares {
+                let cover = stands[group].get_or_insert_with(|| vec![0.0; GRID * GRID]);
+                for (at, cover) in cover.iter_mut().enumerate() {
+                    if grows(at) {
+                        *cover += share * thick.as_ref().map_or(1.0, |thick| thick[at]);
                     }
                 }
             }
@@ -520,30 +517,25 @@ impl Survey {
             }
         }
         let grown: Vec<Placed> = if grown_outlined {
+            let outlined = Outlined::of(self, canvas.pixel);
             self.grown
-                .props_within(
+                .props_shown_within(
                     self.ground.laid(),
                     &self.clearing,
-                    self.size.bounds(),
-                    reached(rect),
+                    (self.size.bounds(), reached(rect)),
+                    level_drawn(self.size, rect),
+                    &outlined,
                 )
                 .into_iter()
-                .filter_map(|placed| {
+                .filter_map(|grown| {
+                    let placed = grown.placed;
                     let prop = *self.index.get(&placed.prop)?;
-                    let shape = self.shapes[prop as usize].as_ref()?;
-                    let largest = self
-                        .stands
-                        .iter()
-                        .find(|stand| stand.props.iter().any(|(kind, _)| *kind == prop))?
-                        .largest;
-                    (shape.diameter * largest / canvas.pixel >= shape.outlined_from()).then(|| {
-                        Placed {
-                            at: placed.at,
-                            yaw: placed.yaw,
-                            scale: placed.scale,
-                            prop,
-                            reach: self.prop_reaches[prop as usize] * placed.scale,
-                        }
+                    Some(Placed {
+                        at: placed.at,
+                        yaw: placed.yaw,
+                        scale: placed.scale,
+                        prop,
+                        reach: self.prop_reaches[prop as usize] * placed.scale,
                     })
                 })
                 .collect()
@@ -616,19 +608,6 @@ impl Survey {
         if stands.iter().all(Option::is_none) {
             return;
         }
-        let mut total = Field::whole(|at| stands.iter().flatten().map(|cover| cover[at]).sum());
-        total.blur(STAND_GATHERING);
-        let mut stood = Field::whole(|at| f32::from(u8::from(total.values[at] > STAND_COVER)));
-        let closing = (STAND_CLOSING.0 as f32 / canvas.pixel).min(STAND_CLOSING_PIXELS);
-        if closing >= 1.0 {
-            for threshold in [CLOSING_EDGE, 1.0 - CLOSING_EDGE] {
-                stood.blur(closing / CLOSING_SIGMAS);
-                for stood in &mut stood.values {
-                    *stood = f32::from(u8::from(*stood > threshold));
-                }
-            }
-        }
-        stood.blur(STAND_SMOOTHING);
         let shares: Vec<Option<Field>> = stands
             .iter()
             .map(|cover| {
@@ -639,6 +618,19 @@ impl Survey {
                 })
             })
             .collect();
+        let total =
+            |at: usize| -> f32 { shares.iter().flatten().map(|share| share.values[at]).sum() };
+        let mut stood = Field::whole(|at| f32::from(u8::from(total(at) > STAND_COVER)));
+        let closing = (STAND_CLOSING.0 as f32 / canvas.pixel).min(STAND_CLOSING_PIXELS);
+        if closing >= 1.0 {
+            for threshold in [CLOSING_EDGE, 1.0 - CLOSING_EDGE] {
+                stood.blur(closing / CLOSING_SIGMAS);
+                for stood in &mut stood.values {
+                    *stood = f32::from(u8::from(*stood > threshold));
+                }
+            }
+        }
+        stood.blur(STAND_SMOOTHING);
         let most: Vec<usize> = (0..GRID * GRID)
             .map(|at| {
                 shares
@@ -712,6 +704,128 @@ struct PropShape {
     kept: f32,
     /// The stand it gathers into.
     group: usize,
+}
+
+/// The values of a field smooth at the scale of [`THICK_LATTICE`] pixels at every cell of a
+/// picture's grids where `wanted`, read at the lattice's points around them and blended between,
+/// nothing elsewhere: the stands blur what they gather from it by more than the lattice drops.
+fn on_lattice(wanted: impl Fn(usize) -> bool, value: impl Fn(usize, usize) -> f32) -> Vec<f32> {
+    let points = (GRID - 1).div_ceil(THICK_LATTICE) + 1;
+    let point_at = |index: usize| (index * THICK_LATTICE).min(GRID - 1);
+    let mut read: Vec<Option<f32>> = vec![None; points * points];
+    let mut at_point = |column: usize, row: usize| {
+        *read[row * points + column].get_or_insert_with(|| value(point_at(column), point_at(row)))
+    };
+    let mut values = vec![0.0; GRID * GRID];
+    for (at, cell) in values.iter_mut().enumerate() {
+        if !wanted(at) {
+            continue;
+        }
+        let (column, row) = (at % GRID, at / GRID);
+        let (left, top) = (
+            (column / THICK_LATTICE).min(points - 2),
+            (row / THICK_LATTICE).min(points - 2),
+        );
+        let share = |cell: usize, first: usize| {
+            let (from, to) = (point_at(first), point_at(first + 1));
+            (cell - from) as f32 / (to - from) as f32
+        };
+        let (across, down) = (share(column, left), share(row, top));
+        let upper = at_point(left, top) * (1.0 - across) + at_point(left + 1, top) * across;
+        let lower = at_point(left, top + 1) * (1.0 - across) + at_point(left + 1, top + 1) * across;
+        *cell = upper * (1.0 - down) + lower * down;
+    }
+    values
+}
+
+/// Which grown props a picture whose pixels span `pixel` metres outlines: those large enough to
+/// tell apart, so only the sites that could grow one are worked out.
+struct Outlined {
+    pixel: f32,
+    /// Of each stand the area grows, the shape of the prop it outlines first, from the largest
+    /// it grows: its width and the width it outlines from.
+    largest: Vec<Option<(f32, f32)>>,
+    /// Of each stand, the share a site must draw under to grow its largest kind large enough to
+    /// outline: none where no site does.
+    below: Vec<Option<f64>>,
+    /// Of each prop the survey knows, the width it outlines from and its own.
+    shapes: HashMap<PropId, (f32, f32)>,
+}
+
+impl Outlined {
+    fn of(survey: &Survey, pixel: f32) -> Outlined {
+        let shapes: HashMap<PropId, (f32, f32)> = survey
+            .index
+            .iter()
+            .filter_map(|(&prop, &index)| {
+                let shape = survey.shapes[index as usize].as_ref()?;
+                Some((prop, (shape.diameter, shape.outlined_from())))
+            })
+            .collect();
+        let grown = survey.grown.grown();
+        let largest: Vec<Option<(f32, f32)>> = grown
+            .iter()
+            .map(|stand| {
+                (stand.stand.props.iter())
+                    .filter_map(|kind| shapes.get(&kind.prop).copied())
+                    .min_by(|(wide, from), (other, other_from)| {
+                        (from / wide).total_cmp(&(other_from / other))
+                    })
+            })
+            .collect();
+        let below = grown
+            .iter()
+            .zip(&largest)
+            .map(|(stand, largest)| {
+                let largest = (*largest)?;
+                let outlines = |share: f64| outlines(pixel, largest, stand.grows_to(share));
+                if !outlines(0.0) {
+                    return None;
+                }
+                let (mut low, mut high) = (0.0, 1.0);
+                if outlines(high) {
+                    return Some(high);
+                }
+                for _ in 0..OUTLINED_SHARE_STEPS {
+                    let share = (low + high) / 2.0;
+                    if outlines(share) {
+                        low = share;
+                    } else {
+                        high = share;
+                    }
+                }
+                Some(high)
+            })
+            .collect();
+        Outlined {
+            pixel,
+            largest,
+            below,
+            shapes,
+        }
+    }
+}
+
+/// Whether a prop `wide` across that outlines once it shows `from` pixels wide does, grown to
+/// `scale` in a picture whose pixels span `pixel` metres.
+fn outlines(pixel: f32, (wide, from): (f32, f32), scale: f32) -> bool {
+    wide * scale / pixel >= from
+}
+
+impl StandsShown for Outlined {
+    fn below(&self, stand: usize) -> Option<f64> {
+        self.below[stand]
+    }
+
+    fn could_show(&self, stand: usize, _: f64, scale: f32) -> bool {
+        self.largest[stand].is_some_and(|largest| outlines(self.pixel, largest, scale))
+    }
+
+    fn shows(&self, _: usize, prop: &GrownProp) -> bool {
+        self.shapes
+            .get(&prop.placed.prop)
+            .is_some_and(|&shape| outlines(self.pixel, shape, prop.placed.scale))
+    }
 }
 
 impl PropShape {
@@ -1512,30 +1626,36 @@ fn blur_grid(values: &mut [f32], columns: usize, rows: usize, sigma: f32) {
     let total: f32 = weights.iter().sum();
     let weights: Vec<f32> = weights.iter().map(|weight| weight / total).collect();
     let mut passed = vec![0.0; values.len()];
-    let (last_column, last_row) = (columns as isize - 1, rows as isize - 1);
-    for row in 0..rows {
-        for column in 0..columns {
-            passed[row * columns + column] = weights
-                .iter()
-                .enumerate()
-                .map(|(index, weight)| {
-                    let along =
-                        (column as isize + index as isize - reach).clamp(0, last_column) as usize;
-                    values[row * columns + along] * weight
-                })
-                .sum();
+    for (line, blurred) in values
+        .chunks_exact(columns)
+        .zip(passed.chunks_exact_mut(columns))
+    {
+        for (index, &weight) in weights.iter().enumerate() {
+            let shift = index as isize - reach;
+            let length = columns as isize;
+            let first = (-shift).clamp(0, length) as usize;
+            let past = (length - shift).clamp(0, length) as usize;
+            let (before, rest) = blurred.split_at_mut(first);
+            let (within, after) = rest.split_at_mut(past - first);
+            before.iter_mut().for_each(|cell| *cell += weight * line[0]);
+            let from = (first as isize + shift) as usize;
+            for (cell, value) in within.iter_mut().zip(&line[from..]) {
+                *cell += weight * value;
+            }
+            after
+                .iter_mut()
+                .for_each(|cell| *cell += weight * line[columns - 1]);
         }
     }
-    for row in 0..rows {
-        for column in 0..columns {
-            values[row * columns + column] = weights
-                .iter()
-                .enumerate()
-                .map(|(index, weight)| {
-                    let along = (row as isize + index as isize - reach).clamp(0, last_row) as usize;
-                    passed[along * columns + column] * weight
-                })
-                .sum();
+    values.fill(0.0);
+    for (row, blurred) in values.chunks_exact_mut(columns).enumerate() {
+        for (index, &weight) in weights.iter().enumerate() {
+            let along =
+                (row as isize + index as isize - reach).clamp(0, rows as isize - 1) as usize;
+            let line = &passed[along * columns..(along + 1) * columns];
+            for (cell, value) in blurred.iter_mut().zip(line) {
+                *cell += weight * value;
+            }
         }
     }
 }
@@ -1735,6 +1855,12 @@ const LEAST_PLAN_PART: f64 = 0.002;
 /// How many kinds of stand there are at the most, and how many rounds sort the props into them.
 const STAND_GROUPS: usize = 5;
 const GROUPING_ROUNDS: usize = 8;
+/// How many times the share under which a stand's sites grow props large enough to outline is
+/// halved in on.
+const OUTLINED_SHARE_STEPS: usize = 24;
+/// How many pixels apart a stand's thickness is read, blended between: well under the width its
+/// cover is gathered over, so the stands drawn are the same.
+const THICK_LATTICE: usize = 3;
 /// How widely the ground props too small to outline cover is gathered, in pixels, how much of
 /// it they must cover there to make a stand, and how widely a stand's edge is smoothed.
 const STAND_GATHERING: f32 = 2.5;

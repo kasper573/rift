@@ -536,18 +536,18 @@ fn regions(ui: &mut Ui, view: &MapView) -> Vec<RegionName> {
         let bounds = regions.bounds(id);
         (bounds.size.width.max(bounds.size.height) * per_meter) as f32
     };
-    let sizes: HashMap<RegionId, (Lettering, f32)> = regions
+    let sizes: HashMap<RegionId, (Lettering, f32, Vec2)> = regions
         .ids()
         .filter_map(|id| {
-            let (lettering, tall_per_size) = lettering_of(ui, view, regions, id)?;
-            let size = (lettering.height.0 * per_meter) as f32 / (NAME_FILL * tall_per_size);
-            Some((id, (lettering, size)))
+            let (lettering, per_size) = lettering_of(ui, view, regions, id)?;
+            let size = (lettering.height.0 * per_meter) as f32 / (NAME_FILL * per_size.y);
+            Some((id, (lettering, size, per_size)))
         })
         .collect();
     let fits = |id: RegionId| {
         sizes
             .get(&id)
-            .is_some_and(|&(_, size)| size >= NAME_SMALLEST)
+            .is_some_and(|&(_, size, _)| size >= NAME_SMALLEST)
     };
     let spans_sheet = |id| across(id) >= rect.width().min(rect.height());
     let named = |id| {
@@ -558,31 +558,38 @@ fn regions(ui: &mut Ui, view: &MapView) -> Vec<RegionName> {
     let names: Vec<RegionName> = regions
         .ids()
         .filter_map(|id| {
-            let Some(&(lettering, size)) =
-                sizes.get(&id).filter(|(_, size)| *size >= NAME_FAINTEST)
+            let Some(&(lettering, size, per_size)) =
+                sizes.get(&id).filter(|(_, size, _)| *size >= NAME_FAINTEST)
             else {
                 fade(id, "name", false);
                 return None;
             };
-            let size = size.min(NAME_LARGEST);
+            let size = stepped(size.min(NAME_LARGEST));
             let centre = view.point(lettering.at);
-            let galley = painter.layout_job(name_job(regions.name(id), size));
             let angle = on_sheet(view, lettering.at, lettering.angle);
-            let half = galley.size() / 2.0;
             let rot = egui::emath::Rot2::from_angle(angle);
-            let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
-                .map(|(x, y)| centre + rot * Vec2::new(x * half.x, y * half.y));
-            let set = named(id) && corners.iter().all(|&corner| rect.contains(corner));
+            let corners = |half: Vec2| {
+                [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+                    .map(|(x, y)| centre + rot * Vec2::new(x * half.x, y * half.y))
+            };
+            let set = named(id)
+                && corners(per_size * size / 2.0)
+                    .iter()
+                    .all(|&corner| rect.contains(corner));
             let shown = fade(id, "name", set);
-            (shown > 0.0).then(|| RegionName {
-                region: id,
-                set,
-                shown,
-                galley,
-                corner: centre - rot * half,
-                covers: egui::Rect::from_points(&corners),
-                angle,
-                size,
+            (shown > 0.0).then(|| {
+                let galley = painter.layout_job(name_job(regions.name(id), size));
+                let half = galley.size() / 2.0;
+                RegionName {
+                    region: id,
+                    set,
+                    shown,
+                    galley,
+                    corner: centre - rot * half,
+                    covers: egui::Rect::from_points(&corners(half)),
+                    angle,
+                    size,
+                }
             })
         })
         .collect();
@@ -597,41 +604,74 @@ fn regions(ui: &mut Ui, view: &MapView) -> Vec<RegionName> {
         });
     let corners = [rect.left_top(), rect.right_bottom()].map(|corner| view.ground(corner));
     let seen = Rect::from_points(corners);
-    for id in regions.ids() {
-        let depth = regions.depth(id);
-        let drawn = !regions.hidden_border(id) && across(id) >= REGION_SEEN_FROM;
-        let as_major = fade(id, "major", drawn && major == Some(depth));
-        let as_minor = fade(
-            id,
-            "minor",
-            drawn && major.map(|major| major + 1) == Some(depth),
-        );
-        if (as_major <= 0.0 && as_minor <= 0.0) || !regions.bounds(id).intersects(&seen) {
-            continue;
-        }
-        let mut line: Vec<Pos2> = Vec::new();
-        for point in regions.border(id).exterior().points() {
-            let at = view.point(Pos::new(point.x(), point.y()));
-            if line.last().is_none_or(|last| last.distance(at) >= 1.0) {
-                line.push(at);
-            }
-        }
-        if as_minor > 0.0 {
-            painter.add(Shape::closed_line(
-                line.clone(),
-                Stroke::new(MINOR_LINE, MINOR_INK.gamma_multiply(as_minor)),
-            ));
-        }
-        if as_major > 0.0 {
-            painter.add(Shape::closed_line(
-                line.clone(),
-                Stroke::new(MAJOR_LINE + 2.0 * HALO_WIDTH, HALO.gamma_multiply(as_major)),
-            ));
-            painter.add(Shape::closed_line(
-                line,
-                Stroke::new(MAJOR_LINE, REGION_INK.gamma_multiply(as_major)),
-            ));
-        }
+    let shown: Vec<(f32, f32)> = regions
+        .ids()
+        .map(|id| {
+            let depth = regions.depth(id);
+            let drawn = !regions.hidden_border(id) && across(id) >= REGION_SEEN_FROM;
+            (
+                fade(id, "major", drawn && major == Some(depth)),
+                fade(
+                    id,
+                    "minor",
+                    drawn && major.map(|major| major + 1) == Some(depth),
+                ),
+            )
+        })
+        .collect();
+    let lines = |depth: usize, of: fn(&(f32, f32)) -> f32| -> Vec<(Vec<Pos2>, f32)> {
+        regions
+            .stretches(depth)
+            .iter()
+            .filter(|stretch| stretch.bounds.intersects(&seen))
+            .filter_map(|stretch| {
+                let alpha = (stretch.sides.iter())
+                    .map(|side| of(&shown[side.0 as usize]))
+                    .fold(0.0, f32::max);
+                (alpha > 0.0).then(|| {
+                    let mut line: Vec<Pos2> = Vec::new();
+                    for &at in &stretch.points {
+                        let at = view.point(at);
+                        if line.last().is_none_or(|last| last.distance(at) >= 1.0) {
+                            line.push(at);
+                        }
+                    }
+                    (line, alpha)
+                })
+            })
+            .collect()
+    };
+    // Every depth, as a tier handing its borders down still fades out after it stops leading.
+    let depths = (0..).take_while(|&depth| !regions.stretches(depth).is_empty());
+    let minors: Vec<(Vec<Pos2>, f32)> = depths
+        .clone()
+        .flat_map(|depth| lines(depth, |shown| shown.1))
+        .collect();
+    let majors: Vec<(Vec<Pos2>, f32)> = depths
+        .flat_map(|depth| lines(depth, |shown| shown.0))
+        .collect();
+    for (line, shown) in minors {
+        painter.add(Shape::line(
+            line,
+            Stroke::new(MINOR_LINE, MINOR_INK.gamma_multiply(shown)),
+        ));
+    }
+    // Every major border's dark edge goes down before any one's ink, so where borders meet their
+    // inks join into one line over one edge.
+    for (line, shown) in &majors {
+        painter.add(Shape::line(
+            line.clone(),
+            Stroke::new(
+                MAJOR_LINE + 2.0 * HALO_WIDTH,
+                BORDER_EDGE.gamma_multiply(*shown),
+            ),
+        ));
+    }
+    for (line, shown) in majors {
+        painter.add(Shape::line(
+            line,
+            Stroke::new(MAJOR_LINE, REGION_INK.gamma_multiply(shown)),
+        ));
     }
     names
 }
@@ -689,18 +729,18 @@ fn letter_names(ui: &mut Ui, view: &MapView, names: Vec<RegionName>) {
 }
 
 /// Where and how large `region`'s name is set, worked out once for the area and kept, with how
-/// tall a line of it stands for each point of its size: tilted along the region's longest run as
-/// far as it still reads level enough, or level where that gives it more room.
+/// wide and tall a line of it stands for each point of its size: level, or leaning along the
+/// region's longest run, as far as it still reads, where that fits it [`LEANING_GAIN`] times as large.
 fn lettering_of(
     ui: &Ui,
     view: &MapView,
     regions: &Regions,
     region: RegionId,
-) -> Option<(Lettering, f32)> {
+) -> Option<(Lettering, Vec2)> {
     let key = egui::Id::new(("region lettering", view.area, region.0));
     if let Some(kept) = ui
         .ctx()
-        .data(|data| data.get_temp::<Option<(Lettering, f32)>>(key))
+        .data(|data| data.get_temp::<Option<(Lettering, Vec2)>>(key))
     {
         return kept;
     }
@@ -708,12 +748,10 @@ fn lettering_of(
         .painter()
         .layout_job(name_job(regions.name(region), NAME_MEASURED));
     let aspect = f64::from(galley.size().x / galley.size().y);
-    let tall_per_size = galley.size().y / NAME_MEASURED;
-    let pole = regions
-        .lettering(region, aspect, &[0.0])
-        .map(|level| level.at);
-    let tilted = pole.map(|at| {
-        let leaning = on_sheet(view, at, regions.axis(region));
+    let per_size = galley.size() / NAME_MEASURED;
+    let level = regions.lettering(region, aspect, &[0.0]);
+    let leaning = level.and_then(|level| {
+        let leaning = on_sheet(view, level.at, regions.axis(region));
         let upright = if leaning > TAU / 4.0 {
             leaning - TAU / 2.0
         } else if leaning <= -TAU / 4.0 {
@@ -721,17 +759,27 @@ fn lettering_of(
         } else {
             leaning
         };
-        from_sheet(view, at, upright.clamp(-NAME_TILT, NAME_TILT))
+        let angle = from_sheet(view, level.at, upright.clamp(-NAME_TILT, NAME_TILT));
+        regions.lettering(region, aspect, &[angle])
     });
-    let angles: Vec<f64> = [Some(0.0), tilted].into_iter().flatten().collect();
-    let lettering = regions
-        .lettering(region, aspect, &angles)
-        .map(|lettering| (lettering, tall_per_size));
+    let lettering = match (level, leaning) {
+        (Some(level), Some(leaning)) if leaning.height.0 < level.height.0 * LEANING_GAIN => {
+            Some(level)
+        }
+        (level, leaning) => leaning.or(level),
+    }
+    .map(|lettering| (lettering, per_size));
     ui.ctx().data_mut(|data| data.insert_temp(key, lettering));
     lettering
 }
 
 /// A region's name as the map letters it, at `size`.
+/// `size` on a scale of [`NAME_STEPS`] sizes to each doubling: a zoom lays a name out afresh only
+/// every few frames, rather than at a size of its own on every one.
+fn stepped(size: f32) -> f32 {
+    ((size.log2() * NAME_STEPS).round() / NAME_STEPS).exp2()
+}
+
 fn name_job(name: &str, size: f32) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     job.append(
@@ -772,7 +820,9 @@ const MAJOR_LINE: f32 = 2.4;
 /// How wide a minor border is drawn: one faint line, no edge.
 const MINOR_LINE: f32 = 1.0;
 const MINOR_INK: Color32 = Color32::from_rgba_premultiplied(150, 144, 124, 150);
-const REGION_INK: Color32 = Color32::from_rgba_premultiplied(236, 224, 192, 220);
+// Opaque, so a border's line and edge look alike wherever borders meet and their ends overlap.
+const REGION_INK: Color32 = Color32::from_rgb(236, 224, 192);
+const BORDER_EDGE: Color32 = Color32::from_rgb(52, 46, 38);
 const REGION_NAME: Color32 = Color32::from_rgb(246, 236, 210);
 /// The size a name is measured at to know its shape; it is drawn at whatever size fits.
 const NAME_MEASURED: f32 = 32.0;
@@ -782,12 +832,17 @@ const NAME_FILL: f32 = 1.35;
 const NAME_SMALLEST: f32 = 12.0;
 /// The smallest a name is still drawn at while it fades out, below which it can't be seen.
 const NAME_FAINTEST: f32 = 4.0;
+/// How many sizes a name takes to each doubling of its size.
+const NAME_STEPS: f32 = 16.0;
 /// How long a region's name or border takes to fade in or out.
 const REGION_FADE_SECS: f32 = 0.4;
 /// The largest a name is lettered at, however much room its region has.
 const NAME_LARGEST: f32 = 44.0;
 /// How far a name's letters stand apart, as a share of its size.
 const NAME_SPREAD: f32 = 0.16;
+/// How much larger leaning along its region must let a name be lettered than level for it to
+/// lean: a name reads best level, and leans only where that wins it real room.
+const LEANING_GAIN: f64 = 1.25;
 /// How far a name leans at most from level, so that it reads without turning one's head.
 const NAME_TILT: f32 = TAU / 8.0;
 /// How wide the dark edge round a name's letters is, as a share of its size.
