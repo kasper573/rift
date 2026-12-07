@@ -41,10 +41,27 @@ pub struct RegionDef {
         deserialize_with = "serial::points_from"
     )]
     pub border: Vec<Pos<Meters>>,
-    /// Whether the map leaves its border out and names it only: for a place whose own ground
-    /// shows where it ends, as a walled town's walls do.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub hidden_border: bool,
+    /// How the map shows it.
+    #[serde(default, skip_serializing_if = "MapIndicator::is_border")]
+    pub map_indicator: MapIndicator,
+}
+
+/// How the map shows a region.
+#[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MapIndicator {
+    /// Its border, and its name inside it once the name fits there.
+    #[default]
+    Border,
+    /// A dot at its centre and its name beside it, however small it is on the map: for a place
+    /// whose own ground shows where it ends, as a town's streets and walls do.
+    Dot,
+}
+
+impl MapIndicator {
+    fn is_border(&self) -> bool {
+        *self == MapIndicator::Border
+    }
 }
 
 #[derive(
@@ -292,9 +309,10 @@ struct Shaped {
     children: Vec<RegionId>,
     polygon: Polygon<f64>,
     bounds: Rect<Meters>,
-    hidden_border: bool,
+    map_indicator: MapIndicator,
     /// The spot inside it farthest from its border, where its name is centred.
     pole: Pos<Meters>,
+    centre: Pos<Meters>,
     /// The way it runs longest, as an angle from the x axis.
     axis: f64,
 }
@@ -454,8 +472,9 @@ impl Regions {
                 children: Vec::new(),
                 polygon: polygons[index].clone(),
                 bounds: bounds(&def.border),
-                hidden_border: def.hidden_border,
+                map_indicator: def.map_indicator,
                 pole: pole(&polygons[index]),
+                centre: centre(&polygons[index]),
                 axis: axis(&polygons[index]),
             });
         }
@@ -589,8 +608,13 @@ impl Regions {
         self.regions[region.0 as usize].pole
     }
 
-    pub fn hidden_border(&self, region: RegionId) -> bool {
-        self.regions[region.0 as usize].hidden_border
+    pub fn map_indicator(&self, region: RegionId) -> MapIndicator {
+        self.regions[region.0 as usize].map_indicator
+    }
+
+    /// The centre of `region`'s ground: where the map sets its dot.
+    pub fn centre(&self, region: RegionId) -> Pos<Meters> {
+        self.regions[region.0 as usize].centre
     }
 
     /// The way `region` runs longest, as an angle from the x axis.
@@ -737,6 +761,13 @@ fn pole(polygon: &Polygon<f64>) -> Pos<Meters> {
         .ok()
         .or_else(|| polygon.interior_point())
         .map_or(Pos::new(0.0, 0.0), |point| Pos::new(point.x(), point.y()))
+}
+
+fn centre(polygon: &Polygon<f64>) -> Pos<Meters> {
+    use geo::Centroid;
+    polygon
+        .centroid()
+        .map_or_else(|| pole(polygon), |point| Pos::new(point.x(), point.y()))
 }
 
 /// The borders of each depth of `regions`, split into stretches each drawn once: neighbours share

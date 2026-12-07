@@ -22,7 +22,7 @@ use engine::systems::area::{
 };
 use engine::systems::area::{CharacterPlace, Overlook, Place};
 use engine::systems::habitat::{Habitat, HabitatShare};
-use engine::systems::region::{RegionDef, RegionKey};
+use engine::systems::region::{MapIndicator, RegionDef, RegionKey};
 use engine::systems::spawner::Spawner;
 use ui::egui::{Pos2, RichText, Ui, Vec2};
 use ui::menu;
@@ -525,7 +525,7 @@ pub fn module_template(
                     Pos::new(rect.max_x(), rect.max_y()),
                     Pos::new(rect.min_x(), rect.max_y()),
                 ],
-                hidden_border: false,
+                map_indicator: MapIndicator::Border,
             })
         }
     })

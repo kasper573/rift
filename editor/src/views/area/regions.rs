@@ -6,7 +6,7 @@ use engine::core::math::Pos;
 use engine::core::units::Meters;
 use engine::systems::area::scene::{ModuleNode, SceneNode};
 use engine::systems::area::{self, AreaDef, AreaModule, AreaModuleKind};
-use engine::systems::region::{RegionDef, RegionKey};
+use engine::systems::region::{MapIndicator, RegionDef, RegionKey};
 use ui::egui::{self, Pos2, Stroke, Ui};
 
 use super::AreaFrame;
@@ -228,7 +228,7 @@ fn close(editor: &mut Editor, frame: &AreaFrame, points: Vec<Pos<Meters>>) {
         name: format!("Region {number}"),
         within,
         border: points,
-        hidden_border: false,
+        map_indicator: MapIndicator::Border,
     };
     nodes::add(
         editor,

@@ -18,7 +18,7 @@ use engine::core::math::{Pos, Rect};
 use engine::core::units::Meters;
 use engine::systems::area::scene::{Holes, ModuleNode, SceneFolder, SceneNode};
 use engine::systems::area::{AreaDef, AreaModule};
-use engine::systems::region::{RegionDef, RegionKey};
+use engine::systems::region::{MapIndicator, RegionDef, RegionKey};
 use engine::systems::registry;
 use serde::Deserialize;
 
@@ -48,9 +48,9 @@ pub struct RegionSpec {
     pub at: Option<Spot>,
     #[serde(default)]
     pub reach: Option<f64>,
-    /// Whether the map leaves its border out, for a place whose ground shows where it ends.
+    /// How the map shows it.
     #[serde(default)]
-    pub hidden_border: bool,
+    pub map_indicator: MapIndicator,
     /// How the regions within it share it.
     #[serde(default)]
     pub balance: Balance,
@@ -179,7 +179,7 @@ fn divide(
                 name: part.name.clone(),
                 within: parent.cloned(),
                 border: border.clone(),
-                hidden_border: part.hidden_border,
+                map_indicator: part.map_indicator,
             },
         ));
         divide(

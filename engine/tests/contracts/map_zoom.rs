@@ -136,6 +136,75 @@ fn the_map_names_the_smallest_place_holding_all_it_shows() {
     );
 }
 
+/// A region the map marks with a dot is named beside its dot as soon as the region it lies in
+/// spans the map, however small it is; one of the same size marked by its border is named only
+/// once its name fits inside it.
+#[test]
+fn a_region_marked_with_a_dot_is_named_beside_it_however_small() {
+    let speck = |key: &str, x: f64, indicator: &str| {
+        json!({
+            "type": "region",
+            "key": key,
+            "name": format!("{}{}", key[..1].to_uppercase(), &key[1..]),
+            "within": "vale",
+            "map_indicator": indicator,
+            "border": [
+                { "x": x, "y": 300.0 },
+                { "x": x + 0.5, "y": 300.0 },
+                { "x": x + 0.5, "y": 300.5 },
+                { "x": x, "y": 300.5 },
+            ],
+        })
+    };
+    let content = Game::new()
+        .bound(&[])
+        .area(
+            "land",
+            &Map::open(2000, 2000),
+            json!([
+                {
+                    "type": "region",
+                    "key": "vale",
+                    "name": "Vale",
+                    "border": [
+                        { "x": -0.5, "y": -0.5 },
+                        { "x": 1999.5, "y": -0.5 },
+                        { "x": 1999.5, "y": 1999.5 },
+                        { "x": -0.5, "y": 1999.5 },
+                    ],
+                },
+                speck("hut", 296.0, "dot"),
+                speck("barn", 304.0, "border"),
+            ]),
+        )
+        .hero("land", 300.0, 296.0)
+        .load();
+    let (mut world, gui, _profile) = map_world(&content, Pos::new(300.0, 296.0));
+
+    let mut labels = Vec::new();
+    for _ in 0..2 {
+        labels = drawn(&gui, &mut world, Vec2::new(900.0, 450.0))
+            .platform_output
+            .accesskit_update
+            .map(|tree| {
+                tree.nodes
+                    .iter()
+                    .filter_map(|(_, node)| node.label().or(node.value()).map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+    }
+
+    assert!(
+        labels.iter().any(|label| label == "Hut"),
+        "the hut, marked with a dot, is named beside it: {labels:?}"
+    );
+    assert!(
+        !labels.iter().any(|label| label == "Barn"),
+        "the barn, marked by its border, is too small to hold its name: {labels:?}"
+    );
+}
+
 /// Every square of ground the map shows comes, however many it asks for at once: it starts only
 /// so many at a time, and the rest as those come.
 #[test]

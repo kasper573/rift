@@ -39,7 +39,7 @@ use crate::systems::movement::{Position, RenderPosition};
 use crate::systems::npc::Npc;
 use crate::systems::party;
 use crate::systems::player::{PlayedBy, session};
-use crate::systems::region::{Lettering, RegionId, Regions, ShownPlace, Whereabouts};
+use crate::systems::region::{Lettering, MapIndicator, RegionId, Regions, ShownPlace, Whereabouts};
 use crate::systems::screen::ClientScreen;
 use crate::systems::{GameSettings, visibility};
 
@@ -544,19 +544,23 @@ fn regions(ui: &mut Ui, view: &MapView) -> Vec<RegionName> {
             Some((id, (lettering, size, per_size)))
         })
         .collect();
+    let dotted = |id| regions.map_indicator(id) == MapIndicator::Dot;
     let fits = |id: RegionId| {
-        sizes
-            .get(&id)
-            .is_some_and(|&(_, size, _)| size >= NAME_SMALLEST)
+        !dotted(id)
+            && sizes
+                .get(&id)
+                .is_some_and(|&(_, size, _)| size >= NAME_SMALLEST)
     };
     let spans_sheet = |id| across(id) >= rect.width().min(rect.height());
+    let in_tier = |id| regions.within(id).is_none_or(spans_sheet);
     let named = |id| {
         fits(id)
-            && regions.within(id).is_none_or(spans_sheet)
+            && in_tier(id)
             && !(spans_sheet(id) && regions.children(id).iter().any(|&child| fits(child)))
     };
-    let names: Vec<RegionName> = regions
+    let mut names: Vec<RegionName> = regions
         .ids()
+        .filter(|&id| !dotted(id))
         .filter_map(|id| {
             let Some(&(lettering, size, per_size)) =
                 sizes.get(&id).filter(|(_, size, _)| *size >= NAME_FAINTEST)
@@ -589,13 +593,55 @@ fn regions(ui: &mut Ui, view: &MapView) -> Vec<RegionName> {
                     covers: egui::Rect::from_points(&corners(half)),
                     angle,
                     size,
+                    dot: None,
                 }
             })
         })
         .collect();
+    let mut taken: Vec<egui::Rect> = (names.iter())
+        .filter(|name| name.set)
+        .map(|name| name.covers)
+        .collect();
+    let mut dots: Vec<RegionId> = regions.ids().filter(|&id| dotted(id)).collect();
+    let ground = |id| regions.bounds(id).size.width * regions.bounds(id).size.height;
+    dots.sort_by(|&a, &b| ground(b).total_cmp(&ground(a)));
+    for id in dots {
+        let centre = view.point(regions.centre(id));
+        if !rect.contains(centre) {
+            fade(id, "dot", false);
+            continue;
+        }
+        let galley = painter.layout_job(name_job(regions.name(id), DOT_NAME));
+        let corner = centre + Vec2::new(DOT_RADIUS + DOT_GAP, -galley.size().y / 2.0);
+        let covers = egui::Rect::from_min_size(corner, galley.size());
+        let room = covers.union(egui::Rect::from_center_size(
+            centre,
+            Vec2::splat(2.0 * DOT_RADIUS),
+        ));
+        let set = in_tier(id)
+            && rect.contains_rect(room)
+            && !taken.iter().any(|other| other.intersects(room));
+        if set {
+            taken.push(room);
+        }
+        let shown = fade(id, "dot", set);
+        if shown > 0.0 {
+            names.push(RegionName {
+                region: id,
+                set,
+                shown,
+                galley,
+                corner,
+                covers,
+                angle: 0.0,
+                size: DOT_NAME,
+                dot: Some(centre),
+            });
+        }
+    }
     let major = names
         .iter()
-        .filter(|name| name.set)
+        .filter(|name| name.set && name.dot.is_none())
         .map(|name| regions.depth(name.region))
         .min()
         .or_else(|| {
@@ -608,7 +654,7 @@ fn regions(ui: &mut Ui, view: &MapView) -> Vec<RegionName> {
         .ids()
         .map(|id| {
             let depth = regions.depth(id);
-            let drawn = !regions.hidden_border(id) && across(id) >= REGION_SEEN_FROM;
+            let drawn = !dotted(id) && across(id) >= REGION_SEEN_FROM;
             (
                 fade(id, "major", drawn && major == Some(depth)),
                 fade(
@@ -690,6 +736,8 @@ struct RegionName {
     covers: egui::Rect,
     angle: f32,
     size: f32,
+    /// The dot it is named beside, for a region the map marks with one.
+    dot: Option<Pos2>,
 }
 
 /// Letters `names` over everything else on the sheet, each a label in the interface that a
@@ -700,6 +748,14 @@ fn letter_names(ui: &mut Ui, view: &MapView, names: Vec<RegionName>) {
     };
     let painter = ui.painter().with_clip_rect(rect);
     for name in names {
+        if let Some(dot) = name.dot {
+            painter.circle(
+                dot,
+                DOT_RADIUS,
+                REGION_INK.gamma_multiply(name.shown),
+                Stroke::new(DOT_EDGE, BORDER_EDGE.gamma_multiply(name.shown)),
+            );
+        }
         let halo = (name.size * NAME_HALO).max(1.0);
         let halo_ink = NAME_HALO_INK.gamma_multiply(name.shown);
         for step in 0..8 {
@@ -817,6 +873,13 @@ fn from_sheet(view: &MapView, at: Pos<Meters>, angle: f32) -> f64 {
 const REGION_SEEN_FROM: f32 = 24.0;
 /// How wide a major border is drawn, inside its dark edge.
 const MAJOR_LINE: f32 = 2.4;
+/// How large a name set beside its region's dot is.
+const DOT_NAME: f32 = 14.0;
+/// How far a region's dot reaches from its centre, inside its dark edge.
+const DOT_RADIUS: f32 = 3.5;
+const DOT_EDGE: f32 = 1.5;
+/// How far from its dot a name is set.
+const DOT_GAP: f32 = 3.0;
 /// How wide a minor border is drawn: one dark line, no edge.
 const MINOR_LINE: f32 = 1.6;
 /// The major border's edge, three quarters opaque: dark enough to read on any ground.
