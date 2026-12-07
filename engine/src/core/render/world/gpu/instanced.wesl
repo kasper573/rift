@@ -19,7 +19,9 @@ import bevy_pbr::render::pbr_prepass_functions;
 @if(PREPASS_PIPELINE && PREPASS_FRAGMENT)
 import engine::core::render::world::prepass_write::prepass_output;
 @if(!PREPASS_PIPELINE && !IMPOSTOR_BAKE)
-import engine::core::render::world::shade::lit_color;
+import engine::core::render::world::shade::varied_lit_color;
+@if(!PREPASS_PIPELINE && !IMPOSTOR_BAKE)
+import engine::core::render::world::gpu::instance::variety_of;
 @if(IMPOSTOR_BAKE)
 import bevy_pbr::render::{pbr_fragment::pbr_input_from_standard_material, pbr_functions::alpha_discard};
 @if(IMPOSTOR_BAKE)
@@ -49,6 +51,8 @@ struct InstancedOutput {
     @if(VERTEX_OUTPUT_INSTANCE_INDEX)
     @location(6) @interpolate(flat) instance_index: u32,
     @location(10) @interpolate(flat) shown: vec2<f32>,
+    @if(!IMPOSTOR_BAKE)
+    @location(13) @interpolate(flat) variety: vec2<f32>,
 }
 
 @if(PREPASS_PIPELINE)
@@ -113,6 +117,9 @@ fn vertex(in: Vertex) -> InstancedOutput {
         out.previous_world_position = out.world_position;
     }
     out.shown = shown_of(in.instance_index);
+    @if(!PREPASS_PIPELINE && !IMPOSTOR_BAKE) {
+        out.variety = variety_of(in.instance_index);
+    }
     @if(PICK) {
         out.id = id_of(in.instance_index);
     }
@@ -128,7 +135,7 @@ fn vertex(in: Vertex) -> InstancedOutput {
 fn fragment(in: InstancedOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     clear_instance(in.position.xy, in.shown);
     var out: FragmentOutput;
-    out.color = lit_color(bevy_output(in), is_front);
+    out.color = varied_lit_color(bevy_output(in), is_front, in.variety);
     return out;
 }
 

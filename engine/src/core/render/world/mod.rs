@@ -73,6 +73,7 @@ impl Plugin for WorldScenePlugin {
         app.init_resource::<crate::core::render::RenderOrigin>();
         bevy::shader::load_shader_library!(app, "shade.wesl");
         bevy::shader::load_shader_library!(app, "wear.wesl");
+        bevy::shader::load_shader_library!(app, "variety.wesl");
         bevy::shader::load_shader_library!(app, "prepass_write.wesl");
         bevy::shader::load_shader_library!(app, "clearing.wesl");
         bevy::shader::load_shader_library!(app, "opacity.wesl");

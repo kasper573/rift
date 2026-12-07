@@ -10,8 +10,8 @@ use bevy::render::render_resource::{
 use bevy::shape::{HalfSpace, ViewFrustum};
 use engine::core::math::{Pos, Rng};
 use engine::core::render::world::gpu::arena::{
-    GpuChunk, InstanceArena, InstanceChange, InstanceRecord, LevelRange, ModelKey, PartRanges,
-    PlacedModel,
+    ColorVariety, GpuChunk, InstanceArena, InstanceChange, InstanceRecord, LevelRange, ModelKey,
+    PartRanges, PlacedModel,
 };
 use engine::core::render::world::gpu::cull::{
     BAND_PIXELS, CullKernel, CullReadback, CullView, DrawTable, DrawnProp, GpuDrawTable,
@@ -108,6 +108,7 @@ fn the_gpu_draws_each_prop_the_view_sees_at_the_level_its_size_asks_for() {
                         overhang: 0.0,
                         translucency: 0.0,
                         impostor: None,
+                        variety: ColorVariety::default(),
                     },
                 )
             })
@@ -701,6 +702,7 @@ fn the_gpu_hands_a_prop_from_its_model_to_its_impostor_across_the_band() {
                     overhang: 0.0,
                     translucency: 0.0,
                     impostor: Some(atlas_of(prop)),
+                    variety: ColorVariety::default(),
                 },
             )
         })
@@ -944,6 +946,7 @@ fn a_lights_view_leaves_out_the_casters_whose_shadows_fall_short_of_it() {
                     overhang: 0.0,
                     translucency: 0.0,
                     impostor: None,
+                    variety: ColorVariety::default(),
                 },
             )
         })
@@ -1092,6 +1095,7 @@ fn the_lit_passes_leave_out_what_the_prepass_depth_hides() {
                     overhang: 0.0,
                     translucency: 0.0,
                     impostor: None,
+                    variety: ColorVariety::default(),
                 },
             )
         }))

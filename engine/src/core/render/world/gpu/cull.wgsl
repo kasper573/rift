@@ -100,6 +100,9 @@ struct Prop {
     impostor_command: u32,
     proxy_command: u32,
     translucency: f32,
+    // How far its instances vary in brightness, as a share of its own, and in hue, in radians.
+    brightness: f32,
+    hue: f32,
 }
 
 // A part's levels among `levels`, finest first.

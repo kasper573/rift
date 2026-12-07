@@ -26,6 +26,8 @@ use bevy::render::sync_component::SyncComponent;
 use bevy::render::{Extract, ExtractSchedule, MainWorld, Render, RenderApp, RenderSystems};
 use bevy::tasks::futures::check_ready;
 use bevy::tasks::{AsyncComputeTaskPool, Task};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 use super::impostor::AtlasKey;
 use super::slab::{Slab, SlabBlock, SlabSpace};
@@ -34,7 +36,7 @@ use crate::core::carve::{self, Opening};
 use crate::core::math::Pos;
 use crate::core::render::world::lod::{self, Surface};
 use crate::core::render::world::model::{self, Piece};
-use crate::core::units::Meters;
+use crate::core::units::{Degrees, Meters};
 
 pub struct ModelArenaPlugin;
 
@@ -514,6 +516,20 @@ pub struct DressedProp {
     pub translucency: f32,
     /// The atlas it is drawn from afar as a picture of, none for a cover's copy.
     pub impostor: Option<AtlasKey>,
+    /// How far its instances vary in colour from one to the next.
+    pub variety: ColorVariety,
+}
+
+/// How far the instances of a prop vary in colour from its own, each by a draw of its own seed
+/// either way: its brightness by up to `brightness` of itself, its hue by up to `hue` round the
+/// colour wheel.
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ColorVariety {
+    #[serde(default)]
+    pub brightness: f32,
+    #[serde(default)]
+    pub hue: Degrees,
 }
 
 /// What a chunk's instances are, as culling reads them: the box their places fill from its

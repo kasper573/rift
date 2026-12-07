@@ -35,7 +35,10 @@ import bevy_pbr::render::pbr_types::PbrInput;
 @if(IMPOSTOR_BAKE)
 import engine::core::render::world::gpu::impostor_bake::{BakeOutput, bake_clip, bake_right, bake_seen, bake_up, baked};
 
-import engine::core::render::world::gpu::instance::{clear_instance, placement, shown_of, turned, world_of};
+import engine::core::render::world::variety::varied;
+import engine::core::render::world::gpu::instance::{
+    clear_instance, placement, shown_of, turned, variety_of, world_of,
+};
 @if(!PREPASS_PIPELINE)
 import engine::core::render::world::wear::worn;
 @if(PICK)
@@ -66,6 +69,8 @@ var<private> own: vec4<f32>;
 var<private> facing: vec3<f32>;
 var<private> eye_way: vec3<f32>;
 var<private> spot: vec3<f32>;
+// How far the pixel's instance strays from its prop's colour; none where it isn't drawn lit.
+var<private> variety: vec2<f32>;
 // The cell of the atlas the vertex is baked into, when the shader bakes an impostor instead of
 // drawing a frame.
 @if(IMPOSTOR_BAKE)
@@ -168,6 +173,8 @@ struct PropOutput {
     @location(10) @interpolate(flat) id: u32,
     @if(MARK)
     @location(11) @interpolate(flat) marks: u32,
+    @if(!PREPASS_PIPELINE && !IMPOSTOR_BAKE)
+    @location(12) @interpolate(flat) variety: vec2<f32>,
 }
 
 // The vertex of the instance the command draws as its `instance_index`th, its normal and tangent
@@ -201,6 +208,9 @@ fn vertex(vertex_in: Vertex) -> PropOutput {
     let place = vec4<f32>(placed.at, placed.scale);
     stand(place, placed.turn, world);
     var out = prop_output(vertex_output(vertex, world), place, placed.turn, shown_of(vertex_in.instance_index));
+    @if(!PREPASS_PIPELINE && !IMPOSTOR_BAKE) {
+        out.variety = variety_of(vertex_in.instance_index);
+    }
     @if(PICK) {
         out.id = id_of(vertex_in.instance_index);
     }
@@ -361,6 +371,7 @@ fn fragment(prop: PropOutput, @builtin(front_facing) is_front: bool) -> BakeOutp
 @fragment
 fn fragment(prop: PropOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
     clear_instance(prop.position.xy, prop.shown);
+    variety = prop.variety;
     return shade(unpacked(prop), is_front);
 }
 
@@ -385,11 +396,12 @@ fn prepare(in: VertexOutput, is_front: bool) -> PbrInput {
         tinted = in.color;
     }
     var pbr_input = pbr_input_from_standard_material(in, is_front);
-    let base = worn(alpha_discard(
+    let worn_base = worn(alpha_discard(
         pbr_input.material.flags,
         pbr_input.material.alpha_cutoff,
         pbr_input.material.base_color
     ), in);
+    let base = vec4<f32>(varied(worn_base.rgb, variety), worn_base.a);
     own = vec4<f32>(base.rgb / max(tinted.rgb, vec3<f32>(0.001)), base.a);
     facing = pbr_input.N;
     eye_way = pbr_input.V;

@@ -17,6 +17,7 @@ use crate::core::content::{
 use crate::core::geometry::Capsule;
 use crate::core::ground::{Heightfield, WaterSurface};
 use crate::core::math::{Offset, Pos, Rect, Rng, smoothstep};
+use crate::core::render::world::gpu::arena::ColorVariety;
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::{Degrees, Meters};
 use crate::core::vfx::VfxPlay;
@@ -31,6 +32,9 @@ pub const MAX_PROP_TRIANGLES: usize = 96_000;
 pub const MAX_PROP_MATERIALS: usize = 8;
 /// How many vfx a prop or a body plays of its own accord at most.
 pub const MAX_EFFECTS: usize = 4;
+/// The most a prop's instances may vary in brightness, as a share of its own either way: past it
+/// the darkest would be black.
+pub const MAX_BRIGHTNESS_VARIETY: f32 = 0.9;
 pub const MIN_POLYGON_POINTS: usize = 3;
 pub const MAX_POLYGON_POINTS: usize = 64;
 pub const MAX_POLYGON_PARTS: usize = 32;
@@ -100,6 +104,9 @@ pub struct PropDef {
     /// Whether a prop that carves may be set into it, as into a wall.
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub carvable: bool,
+    /// How far its instances vary in colour from one to the next, so no two stand alike.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub varies: Option<ColorVariety>,
 }
 
 /// How a prop is set into a wall: the axis of its model one passes along to go through it.
@@ -253,6 +260,7 @@ impl ContentFile for PropDef {
             ripples: None,
             carves: None,
             carvable: false,
+            varies: None,
         })
     }
 
@@ -260,6 +268,16 @@ impl ContentFile for PropDef {
         cx.count("/effects", self.effects.len(), 0, MAX_EFFECTS, "vfx");
         if let Some(ripples) = &self.ripples {
             ripples.check("/ripples", cx);
+        }
+        if let Some(varies) = &self.varies {
+            cx.range(
+                "/varies/brightness",
+                varies.brightness,
+                0.0,
+                MAX_BRIGHTNESS_VARIETY,
+                "of its own brightness",
+            );
+            cx.range("/varies/hue", varies.hue.0, 0.0, 180.0, "°");
         }
         match &self.footprint {
             Footprint::None => {}

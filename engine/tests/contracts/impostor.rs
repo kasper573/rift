@@ -102,6 +102,12 @@ fn a_prop_models_impostor_is_baked_once_and_read_from_the_profile_after() {
     Profile(profile.path().to_path_buf()).install_derived(LOCAL_DERIVED_MOST);
 
     let (mut baked, image) = stand(gpu, field(), folder.path(), profile.path(), FAR);
+    assert!(
+        settle(&mut baked, Duration::from_secs(60), |_| {
+            kept_atlases(profile.path()).len() >= MODELS
+        }),
+        "an atlas kept under the profile for each of the game's models"
+    );
     let atlases = kept_atlases(profile.path());
     let written: Vec<(std::path::PathBuf, Vec<u8>)> = atlases
         .iter()
@@ -273,9 +279,102 @@ impl Drop for PoolBound {
     }
 }
 
-/// A field with the two blocks on it, standing before a camera `eye` off the field's middle
-/// through the whole render app on `profile` until nothing is readying: the app, kept so what it
-/// holds can be asked, and the camera's picture.
+/// A prop that varies shows each of its instances in a colour of its own, alike near and far: a
+/// field of green blocks whose hue may stray as far as a cyan or a yellow shows its blocks in
+/// hues spread far wider than a field of the same blocks that doesn't vary, whether the camera
+/// stands near enough to see their meshes or far enough off to see their impostors.
+#[test]
+fn a_prop_that_varies_shows_each_instance_in_a_colour_of_its_own_alike_near_and_far() {
+    let alone = crate::gpu::alone();
+    let gpu = &alone.gpu;
+    let profile = tempfile::tempdir().expect("a scratch profile");
+    let spread = |varies: bool, eye: Vec3, window: u32| {
+        let folder = tempfile::tempdir().expect("a scratch folder");
+        grove(varies).write_to(folder.path());
+        let (mut app, image) = stand(gpu, grove(varies), folder.path(), profile.path(), eye);
+        let seen = picture(&mut app, &image);
+        let hues: Vec<f32> = pixels_of(&seen, window, is_vivid)
+            .into_iter()
+            .map(|(_, color)| hue(color))
+            .collect();
+        assert!(hues.len() > 20, "the blocks show from {eye}");
+        let mean = hues.iter().sum::<f32>() / hues.len() as f32;
+        (hues.iter().map(|hue| (hue - mean).powi(2)).sum::<f32>() / hues.len() as f32).sqrt()
+    };
+    for (what, eye, window) in [("near", NEAR, NEAR_WINDOW), ("far", FAR, FAR_WINDOW)] {
+        let plain = spread(false, eye, window);
+        let varied = spread(true, eye, window);
+        assert!(
+            varied > plain + STRAYS_AT_LEAST,
+            "seen {what}, the varied blocks' hues spread wider than the plain ones': \
+             {varied}° against {plain}°"
+        );
+    }
+}
+
+/// How far the hues of a field of blocks that vary by `GROVE_HUE` either way spread at least
+/// past those of a field that doesn't, in degrees.
+const STRAYS_AT_LEAST: f32 = 15.0;
+/// How far the grove's blocks may turn their hue either way.
+const GROVE_HUE: f32 = 60.0;
+
+/// A field of small green blocks in rows round its middle, their hue varying by `GROVE_HUE`
+/// either way if it `varies`.
+fn grove(varies: bool) -> Game {
+    let rows: Vec<String> = (0..32).map(|_| ".".repeat(32)).collect();
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    let mut fields = json!({ "footprint": { "type": "none" } });
+    if varies {
+        fields["varies"] = json!({ "hue": GROVE_HUE });
+    }
+    let blocks: Vec<serde_json::Value> = (0..5)
+        .flat_map(|row| (0..5).map(move |column| (row, column)))
+        .map(|(row, column)| {
+            json!({
+                "type": "prop",
+                "prop": path("prop", "block"),
+                "at": {
+                    "x": BLOCK.x + 2.5 * (f64::from(column) - 2.0),
+                    "y": BLOCK.y + 2.5 * (f64::from(row) - 2.0),
+                },
+            })
+        })
+        .collect();
+    Game::new()
+        .prop_of(
+            "block",
+            box_glb(Vec3::new(1.0, 1.5, 1.0), "paint", [0.1, 0.8, 0.1, 1.0]),
+            fields,
+        )
+        .area("field", &Map::of(&rows), serde_json::Value::Array(blocks))
+        .hero("field", 2.0, 2.0)
+}
+
+/// Whether `color` is coloured enough for its hue to tell: its channels far apart for how
+/// bright it is.
+fn is_vivid([r, g, b]: [u8; 3]) -> bool {
+    let (high, low) = (r.max(g).max(b), r.min(g).min(b));
+    high > 40 && f32::from(high - low) > 0.5 * f32::from(high)
+}
+
+/// The hue of `color` round the colour wheel, in degrees.
+fn hue([r, g, b]: [u8; 3]) -> f32 {
+    let [r, g, b] = [r, g, b].map(f32::from);
+    let (high, low) = (r.max(g).max(b), r.min(g).min(b));
+    let span = high - low;
+    let sixth = if high == r {
+        ((g - b) / span).rem_euclid(6.0)
+    } else if high == g {
+        (b - r) / span + 2.0
+    } else {
+        (r - g) / span + 4.0
+    };
+    sixth * 60.0
+}
+
+/// `game`'s field, standing before a camera `eye` off the field's middle through the whole render
+/// app on `profile` until nothing is readying: the app, kept so what it holds can be asked, and
+/// the camera's picture.
 fn stand(gpu: &Gpu, game: Game, folder: &Path, profile: &Path, eye: Vec3) -> (App, Handle<Image>) {
     let content = game.load();
     let id = content
@@ -360,12 +459,6 @@ fn stand(gpu: &Gpu, game: Game, folder: &Path, profile: &Path, eye: Vec3) -> (Ap
             !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
         }),
         "the scenery stands whole, its impostors with it"
-    );
-    assert!(
-        settle(&mut app, Duration::from_secs(60), |app| {
-            kept_atlases(app.world().resource::<Profile>().0.as_path()).len() >= MODELS
-        }),
-        "an atlas kept under the profile for each of the field's models"
     );
     (app, image)
 }

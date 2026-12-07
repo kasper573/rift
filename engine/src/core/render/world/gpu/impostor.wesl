@@ -26,35 +26,16 @@ import bevy_pbr::render::mesh_view_bindings::lights;
 import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 import engine::core::render::world::clearing::dither;
+import engine::core::render::world::variety::varied;
 import engine::core::render::world::gpu::instance::{
-    Placement, clear_impostor, placement, prop_of, seed_of, shown_of, turned, world_of,
+    Placement, clear_impostor, placement, prop_of, props, seed_of, shown_of, turned, variety_of,
+    world_of,
 };
 @if(PICK)
 import engine::core::render::world::gpu::instance::id_of;
 @if(MARK)
 import engine::core::render::world::gpu::instance::{mark_clip, marked, marks_of};
 
-// A prop as the kernel reads it, for the sphere round its model and the box within it.
-struct Prop {
-    x: f32,
-    y: f32,
-    z: f32,
-    radius: f32,
-    extent: f32,
-    first_part: u32,
-    parts: u32,
-    fades: u32,
-    half_x: f32,
-    half_y: f32,
-    half_z: f32,
-    impostor_command: u32,
-    proxy_command: u32,
-    // How translucent its materials are at most, which lights its leaves from behind as the
-    // model's are lit.
-    translucency: f32,
-}
-
-@group(2) @binding(103) var<storage, read> props: array<Prop>;
 // Each prop's layer of the atlas, one more than it is: 0 for a prop the atlas holds no picture of.
 @group(2) @binding(104) var<storage, read> layers: array<u32>;
 
@@ -98,6 +79,7 @@ struct ImpostorOutput {
     @if(PREPASS_PIPELINE && UNCLIPPED_DEPTH_ORTHO_EMULATION)
     @location(9) unclipped_depth: f32,
     @location(10) @interpolate(flat) translucency: f32,
+    @location(13) @interpolate(flat) variety: vec2<f32>,
     @if(PICK)
     @location(11) @interpolate(flat) id: u32,
     @if(MARK)
@@ -112,6 +94,7 @@ fn vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance:
     out.turn = placed.turn;
     out.shown = shown_of(instance);
     out.translucency = prop.translucency;
+    out.variety = variety_of(instance);
     out.middle = world_of(placed, vec3<f32>(prop.x, prop.y, prop.z));
     @if(PROXY) {
         let face = vertex / 4u;
@@ -265,7 +248,7 @@ fn fragment(in: ImpostorOutput) -> LitOutput {
     let clip = position_world_to_clip(found.world);
     var input = pbr_input_new();
     input.material.flags |= STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT;
-    input.material.base_color = vec4<f32>(found.color.rgb, 1.0);
+    input.material.base_color = vec4<f32>(varied(found.color.rgb, in.variety), 1.0);
     input.material.metallic = 0.0;
     input.material.perceptual_roughness = 0.9;
     input.material.diffuse_transmission = in.translucency;

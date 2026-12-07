@@ -48,8 +48,8 @@ use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shape::HalfSpace;
 
 use super::arena::{
-    self, BOX_INDICES, ExtractedPropArena, GpuChunk, GpuInstances, InstanceArenas, InstanceRecord,
-    ModelArena, ModelKey, PlacedModel, QUAD_INDICES,
+    self, BOX_INDICES, ColorVariety, ExtractedPropArena, GpuChunk, GpuInstances, InstanceArenas,
+    InstanceRecord, ModelArena, ModelKey, PlacedModel, QUAD_INDICES,
 };
 use super::clearing::{self, Clearing};
 use super::impostor::{self, AtlasKey, ImpostorAtlas};
@@ -450,6 +450,10 @@ pub struct PropDraw {
     pub proxy_command: u32,
     /// How translucent its materials are at most, which its impostor is lit by.
     pub translucency: f32,
+    /// How far its instances vary in brightness, as a share of its own, and in hue, in radians,
+    /// either way.
+    pub brightness: f32,
+    pub hue: f32,
 }
 
 #[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
@@ -514,6 +518,8 @@ pub struct DrawnProp<'a> {
     pub translucency: f32,
     /// The atlas it is drawn from afar by, if it has one.
     pub impostor: Option<AtlasKey>,
+    /// How far its instances vary in colour.
+    pub variety: ColorVariety,
 }
 
 impl DrawTable {
@@ -565,6 +571,8 @@ impl DrawTable {
                 impostor_command: 0,
                 proxy_command: 0,
                 translucency: drawn.translucency,
+                brightness: drawn.variety.brightness,
+                hue: drawn.variety.hue.0.to_radians(),
             };
             if !drawn.dressed {
                 continue;
@@ -1705,6 +1713,8 @@ fn draw_table(arena: &GpuInstances, models: &ModelArena) -> DrawTable {
                         overhang: dressed.map_or(0.0, |dressed| dressed.overhang.0 as f32),
                         translucency: dressed.map_or(0.0, |dressed| dressed.translucency),
                         impostor: dressed.and_then(|dressed| dressed.impostor),
+                        variety: dressed
+                            .map_or_else(ColorVariety::default, |dressed| dressed.variety),
                     },
                 ))
             })

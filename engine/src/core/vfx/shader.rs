@@ -702,13 +702,19 @@ fn chain(error: &dyn std::error::Error) -> String {
     message
 }
 
-/// A header's import lines, each with the `@if`/`@elif`/`@else` line that guards it, apart from
-/// its declarations, so the imports can lead the composed shader.
+/// A header's imports, each with the `@if`/`@elif`/`@else` line that guards it and every line it
+/// runs on to its `;`, apart from its declarations, so the imports can lead the composed shader.
 fn split_imports(header: &str) -> (Vec<&str>, Vec<&str>) {
     let mut imports = Vec::new();
     let mut declarations = Vec::new();
     let mut guard: Option<&str> = None;
+    let mut importing = false;
     for line in header.lines() {
+        if importing {
+            imports.push(line);
+            importing = !line.contains(';');
+            continue;
+        }
         if line.starts_with("@if(") || line.starts_with("@elif(") || line == "@else" {
             if let Some(earlier) = guard.replace(line) {
                 declarations.push(earlier);
@@ -716,6 +722,7 @@ fn split_imports(header: &str) -> (Vec<&str>, Vec<&str>) {
             continue;
         }
         let into = if line.starts_with("import ") {
+            importing = !line.contains(';');
             &mut imports
         } else {
             &mut declarations

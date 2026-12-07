@@ -38,8 +38,8 @@ use crate::core::render::camera::Lens;
 use crate::core::render::video::{PropDetail, VideoPreferences, ViewDistance};
 use crate::core::render::world::cover::{self, Place};
 use crate::core::render::world::gpu::arena::{
-    DressedProp, InstanceArena, InstanceChange, InstanceChanges, InstanceRecord, ModelKey,
-    ModelSize, PropModels,
+    ColorVariety, DressedProp, InstanceArena, InstanceChange, InstanceChanges, InstanceRecord,
+    ModelKey, ModelSize, PropModels,
 };
 use crate::core::render::world::gpu::canopy::{Canopy, CanopySpot, StandLook};
 use crate::core::render::world::gpu::clipmap::GroundClipmap;
@@ -1998,6 +1998,7 @@ fn prop_dress(
         overhang,
         translucency,
         impostor,
+        variety: def.varies.unwrap_or_default(),
     })
 }
 
@@ -2161,6 +2162,7 @@ fn copy_dress(
         overhang: Meters(0.0),
         translucency: 0.0,
         impostor: None,
+        variety: ColorVariety::default(),
     })
 }
 

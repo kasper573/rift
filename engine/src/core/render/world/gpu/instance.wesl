@@ -4,6 +4,7 @@
 // the kernel says where its model and its impostor give way to each other. The model's vertices
 // are the slab's, in the model's own metres.
 
+import engine::core::render::world::variety::draws;
 import engine::core::render::world::clearing::{clear_at, dither};
 @if(MARK)
 import bevy_pbr::render::mesh_view_bindings::view;
@@ -28,6 +29,33 @@ struct Instance {
 // Each instance the commands draw, by its place among `instances`, its scale, how far it shows,
 // and how far it fades in.
 @group(2) @binding(101) var<storage, read> drawn: array<vec4<u32>>;
+
+// A prop as the kernel reads it, for the sphere round its model and the box within it, and as
+// the passes drawing its instances read it.
+struct Prop {
+    x: f32,
+    y: f32,
+    z: f32,
+    radius: f32,
+    extent: f32,
+    first_part: u32,
+    parts: u32,
+    fades: u32,
+    half_x: f32,
+    half_y: f32,
+    half_z: f32,
+    impostor_command: u32,
+    proxy_command: u32,
+    // How translucent its materials are at most, which lights its leaves from behind as the
+    // model's are lit.
+    translucency: f32,
+    // How far its instances vary in brightness, as a share of its own, and in hue, in radians,
+    // either way.
+    brightness: f32,
+    hue: f32,
+}
+
+@group(2) @binding(103) var<storage, read> props: array<Prop>;
 
 // Where the camera's subject shows on the picture, and how many pixels round it a prop in the way
 // clears.
@@ -111,6 +139,14 @@ fn seed_of(index: u32) -> u32 {
 // The prop of the instance a command draws as its `index`th, by its place among the table's.
 fn prop_of(index: u32) -> u32 {
     return instances[drawn[index].x].prop;
+}
+
+// How far the instance a command draws as its `index`th strays from its prop's colour: the
+// share its brightness is scaled by and the angle its hue is turned by, two draws of its seed
+// each within what its prop allows either way.
+fn variety_of(index: u32) -> vec2<f32> {
+    let prop = props[prop_of(index)];
+    return draws(seed_of(index)) * vec2<f32>(prop.brightness, prop.hue);
 }
 
 // How far the instance a command draws as its `index`th shows, and how far it fades in.
