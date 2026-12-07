@@ -817,9 +817,10 @@ fn from_sheet(view: &MapView, at: Pos<Meters>, angle: f32) -> f64 {
 const REGION_SEEN_FROM: f32 = 24.0;
 /// How wide a major border is drawn, inside its dark edge.
 const MAJOR_LINE: f32 = 2.4;
-/// How wide a minor border is drawn: one faint line, no edge.
-const MINOR_LINE: f32 = 1.0;
-const MINOR_INK: Color32 = Color32::from_rgba_premultiplied(150, 144, 124, 150);
+/// How wide a minor border is drawn: one dark line, no edge.
+const MINOR_LINE: f32 = 1.6;
+/// The major border's edge, three quarters opaque: dark enough to read on any ground.
+const MINOR_INK: Color32 = Color32::from_rgba_premultiplied(39, 35, 29, 191);
 // Opaque, so a border's line and edge look alike wherever borders meet and their ends overlap.
 const REGION_INK: Color32 = Color32::from_rgb(236, 224, 192);
 const BORDER_EDGE: Color32 = Color32::from_rgb(52, 46, 38);
