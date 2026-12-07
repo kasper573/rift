@@ -4,6 +4,7 @@ pub mod audio;
 pub mod babble;
 pub mod budget;
 pub mod card;
+pub mod carve;
 pub mod chunk;
 pub mod content;
 pub mod derived;

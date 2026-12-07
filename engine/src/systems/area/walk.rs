@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use rayon::prelude::*;
 
+use super::carve::Carvings;
 use super::prop::PropPlacement;
 use super::scenery::expand::SceneryChunk;
 use super::terrain::{TerrainId, Walk as TerrainWalk};
@@ -372,21 +373,26 @@ pub(super) fn underfoot(content: &Content, terrains: &[TerrainId]) -> Vec<Underf
         .collect()
 }
 
-/// Every part of every prop's footprint, where one blocks the ground.
+/// Every part of every prop's footprint, where one blocks the ground, less what the gates set into
+/// a wall open through it; each prop with its place among the area's prop sources, if it has one.
 pub(super) fn footprints<'a>(
     content: &Content,
-    props: impl Iterator<Item = &'a PropPlacement>,
+    props: impl Iterator<Item = (Option<u32>, &'a PropPlacement)>,
+    carvings: &Carvings,
 ) -> Vec<Obstacle> {
     props
-        .flat_map(|placed| {
+        .flat_map(|(source, placed)| {
             let def = placed.prop.get(content);
-            def.footprint
-                .outlines(placed.at, placed.yaw, placed.scale)
-                .into_iter()
-                .map(|outline| Obstacle {
-                    outline,
-                    placed: placed.clone(),
-                })
+            let outlines = def.footprint.outlines(placed.at, placed.yaw, placed.scale);
+            match source {
+                Some(source) => carvings.opened(source, outlines),
+                None => outlines,
+            }
+            .into_iter()
+            .map(|outline| Obstacle {
+                outline,
+                placed: placed.clone(),
+            })
         })
         .collect()
 }

@@ -1,4 +1,5 @@
 pub mod blueprint;
+pub mod carve;
 pub mod character_select;
 pub mod fog;
 pub mod ground_sound;
@@ -43,6 +44,8 @@ pub use script::{
     AREA_RUNNER, BLUEPRINT_RUNNER, OBJECT_RUNNER, PLACED_RUNNERS, Place, Started, Warps,
 };
 pub use snap::SnapSurfaces;
+
+use self::carve::Carvings;
 pub use terrain::{SurfaceDef, SurfaceId, TerrainDef, TerrainId, Walk};
 pub use walk::{AreaWalk, WalkLayer, WalkQuestion, WalkReach, WalksHeld};
 pub use weather::{
@@ -1044,6 +1047,8 @@ pub struct Area {
     underfoot: Vec<walk::Underfoot>,
     /// What a step in each of `waters` sounds like.
     wading: Vec<SfxId>,
+    /// The walls the gates set into them cut, in their models and on the ground.
+    pub carvings: Arc<Carvings>,
     /// The footprints of the props placed one by one and of those its objects stand as.
     footprints: Vec<Obstacle>,
     /// The footprints by the ground they cover, so a tile's mesh takes in only those reaching it.
@@ -2055,15 +2060,32 @@ fn build_area(
             _ => {}
         }
     }
-    let placed_props: Vec<&PropPlacement> = prop_sources
+    let sourced_props: Vec<(u32, &PropPlacement)> = prop_sources
         .iter()
-        .filter_map(|module| match module {
-            AreaModule::Prop(prop) => Some(prop),
+        .enumerate()
+        .filter_map(|(source, module)| match module {
+            AreaModule::Prop(prop) => Some((source as u32, prop)),
             _ => None,
         })
         .collect();
-    let snap_surfaces = SnapSurfaces::of(content, placed_props.iter().copied().chain(&stood));
-    let footprints = walk::footprints(content, placed_props.iter().copied().chain(&stood));
+    let snap_surfaces = SnapSurfaces::of(
+        content,
+        sourced_props
+            .iter()
+            .map(|(_, placed)| *placed)
+            .chain(&stood),
+    );
+    let carvings = Carvings::of(content, sourced_props.iter().copied(), |placed| {
+        snap_surfaces.stand(&ground.heights, placed).foot
+    });
+    let footprints = walk::footprints(
+        content,
+        sourced_props
+            .iter()
+            .map(|(source, placed)| (Some(*source), *placed))
+            .chain(stood.iter().map(|placed| (None, placed))),
+        &carvings,
+    );
     let mut footprint_index = SpatialIndex::new(prop::FOOTPRINT_CELL);
     footprint_index.refile(
         footprints
@@ -2155,6 +2177,7 @@ fn build_area(
             .iter()
             .map(|water| water.get(content).surface.get(content).footstep)
             .collect(),
+        carvings: Arc::new(carvings),
         footprints,
         footprint_index,
         strewn_reach: Meters(strewn_reach),

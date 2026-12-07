@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use bevy::asset::{AssetId, UntypedHandle};
+use bevy::asset::UntypedHandle;
 use bevy::camera::primitives::Aabb;
 use bevy::gltf::Gltf;
 use bevy::math::{Mat4, UVec2, Vec2, Vec3, Vec4, proj};
@@ -29,7 +29,9 @@ use bevy::tasks::futures::check_ready;
 use bevy::tasks::{AsyncComputeTaskPool, IoTaskPool, Task};
 use serde::{Deserialize, Serialize};
 
-use super::arena::{self, InstanceArenas, LevelRange, ModelArena, PartRanges, PlacedModel};
+use super::arena::{
+    self, InstanceArenas, LevelRange, ModelArena, ModelKey, PartRanges, PlacedModel,
+};
 use super::residency::Residency;
 use super::upload::UploadBudget;
 use crate::core::budget::{Held, Pool, Taken};
@@ -178,7 +180,7 @@ pub enum ImpostorOrder {
     },
     Bake {
         key: AtlasKey,
-        model: AssetId<Gltf>,
+        model: ModelKey,
         materials: Arc<[UntypedHandle]>,
         overhang: Meters,
     },
@@ -191,7 +193,7 @@ pub enum ImpostorOrder {
 /// framed how, kept for as long as the model's asset so it can be sent again, and how far it
 /// has come.
 struct WantedAtlas {
-    model: AssetId<Gltf>,
+    model: ModelKey,
     materials: Arc<[UntypedHandle]>,
     frame: ImpostorFrame,
     stage: AtlasStage,
@@ -272,7 +274,7 @@ impl ImpostorStore {
     /// dressed apart each have their own.
     pub fn want(
         &mut self,
-        model: AssetId<Gltf>,
+        model: ModelKey,
         key: AtlasKey,
         materials: Arc<[UntypedHandle]>,
         frame: ImpostorFrame,
@@ -311,7 +313,7 @@ fn keep_impostors(
             let gone: Vec<AtlasKey> = store
                 .atlases
                 .iter()
-                .filter(|(_, wanted)| wanted.model == id)
+                .filter(|(_, wanted)| wanted.model.base() == id)
                 .map(|(key, _)| *key)
                 .collect();
             for key in gone {
@@ -556,7 +558,7 @@ fn prepare_impostors(
                 overhang,
             } => match models.slabs.get(&model) {
                 Some(placed) if started < BAKES_PER_FRAME => {
-                    debug!("atlas {key} baked from {model}");
+                    debug!("atlas {key} baked from {model:?}");
                     started += 1;
                     orders.bakes.push(BakeJob {
                         key,

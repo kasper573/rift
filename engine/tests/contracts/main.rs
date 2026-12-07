@@ -4,6 +4,7 @@ mod backoff;
 mod bans;
 mod bindings;
 mod blows;
+mod carve;
 mod chains;
 mod characters;
 mod client_update;

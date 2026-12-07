@@ -9,14 +9,15 @@
 //! instances keep their precision however far out on the ground they stand, and the origin moves
 //! without a single instance being written again.
 
-use std::collections::HashMap;
-use std::hash::Hash;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::RenderLayers;
 use bevy::ecs::query::QueryItem;
 use bevy::gltf::{Gltf, GltfMaterial, GltfMesh, GltfNode};
+use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::BufferUsages;
@@ -29,6 +30,7 @@ use bevy::tasks::{AsyncComputeTaskPool, Task};
 use super::impostor::AtlasKey;
 use super::slab::{Slab, SlabBlock, SlabSpace};
 use super::upload::UploadBudget;
+use crate::core::carve::{self, Opening};
 use crate::core::math::Pos;
 use crate::core::render::world::lod::{self, Surface};
 use crate::core::render::world::model::{self, Piece};
@@ -91,6 +93,23 @@ impl ExtractComponent<RenderApp> for PropArena {
     }
 }
 
+/// A model the arena holds: the one a glTF file holds, or one cut from it by openings, told apart
+/// by the openings' hash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ModelKey {
+    Whole(AssetId<Gltf>),
+    Cut(AssetId<Gltf>, u64),
+}
+
+impl ModelKey {
+    /// The glTF the model is, or is cut from.
+    pub fn base(self) -> AssetId<Gltf> {
+        match self {
+            ModelKey::Whole(gltf) | ModelKey::Cut(gltf, _) => gltf,
+        }
+    }
+}
+
 /// A vertex of a model as the slab holds it: where it stands in the model, the way it faces, its
 /// two sets of texture coordinates, the second naught where the model gives none, and its colour,
 /// white where the model gives none.
@@ -120,12 +139,47 @@ pub struct PreparedModel {
 /// The pieces of a model drawn in one material, as one mesh, with its levels: the full mesh first,
 /// then coarser and coarser over the same vertices, each with how far its shape strays from the
 /// full one, in the model's own units.
+#[derive(Clone)]
 pub struct PreparedPart {
     pub material: Option<Handle<GltfMaterial>>,
     pub vertices: Vec<ModelVertex>,
     pub levels: Vec<PreparedLevel>,
 }
 
+impl PreparedPart {
+    /// The part of `vertices` and `indices` drawn in `material`, with its coarser levels.
+    fn of(
+        material: Option<Handle<GltfMaterial>>,
+        vertices: Vec<ModelVertex>,
+        indices: Vec<u32>,
+    ) -> PreparedPart {
+        let positions: Vec<[f32; 3]> = vertices.iter().map(|vertex| vertex.position).collect();
+        let normals: Vec<[f32; 3]> = vertices.iter().map(|vertex| vertex.normal).collect();
+        let uvs: Vec<[f32; 2]> = vertices.iter().map(|vertex| vertex.uv).collect();
+        let surface = Surface {
+            uvs: Some(&uvs),
+            normals: Some(&normals),
+        };
+        let coarser = lod::simplify(&indices, &positions, surface);
+        let levels = std::iter::once(PreparedLevel {
+            indices,
+            strays: 0.0,
+        })
+        .chain(
+            coarser
+                .into_iter()
+                .map(|(indices, strays)| PreparedLevel { indices, strays }),
+        )
+        .collect();
+        PreparedPart {
+            material,
+            vertices,
+            levels,
+        }
+    }
+}
+
+#[derive(Clone)]
 pub struct PreparedLevel {
     pub indices: Vec<u32>,
     pub strays: f32,
@@ -144,44 +198,47 @@ impl PreparedModel {
         let parts = drawn
             .into_iter()
             .map(|model::DrawnIn { material, vertices }| {
-                let positions: Vec<[f32; 3]> =
-                    vertices.positions.iter().map(|at| at.to_array()).collect();
-                let normals: Vec<[f32; 3]> =
-                    vertices.normals.iter().map(|way| way.to_array()).collect();
-                let surface = Surface {
-                    uvs: Some(&vertices.uvs),
-                    normals: Some(&normals),
-                };
-                let coarser = lod::simplify(&vertices.indices, &positions, surface);
-                let levels = std::iter::once(PreparedLevel {
-                    indices: vertices.indices.clone(),
-                    strays: 0.0,
-                })
-                .chain(
-                    coarser
-                        .into_iter()
-                        .map(|(indices, strays)| PreparedLevel { indices, strays }),
-                )
-                .collect();
-                PreparedPart {
-                    material,
-                    vertices: (0..positions.len())
-                        .map(|vertex| ModelVertex {
-                            position: positions[vertex],
-                            normal: normals[vertex],
-                            uv: vertices.uvs[vertex],
-                            uv_b: vertices.uvs_b.as_ref().map_or([0.0; 2], |uvs| uvs[vertex]),
-                            color: vertices
-                                .colors
-                                .as_ref()
-                                .map_or([1.0; 4], |colors| colors[vertex]),
-                        })
-                        .collect(),
-                    levels,
-                }
+                let model_vertices = (0..vertices.positions.len())
+                    .map(|vertex| ModelVertex {
+                        position: vertices.positions[vertex].to_array(),
+                        normal: vertices.normals[vertex].to_array(),
+                        uv: vertices.uvs[vertex],
+                        uv_b: vertices.uvs_b.as_ref().map_or([0.0; 2], |uvs| uvs[vertex]),
+                        color: vertices
+                            .colors
+                            .as_ref()
+                            .map_or([1.0; 4], |colors| colors[vertex]),
+                    })
+                    .collect();
+                PreparedPart::of(material, model_vertices, vertices.indices)
             })
             .collect();
         Some(PreparedModel { parts, bounds })
+    }
+
+    /// The model less `openings`, part by part, each simplified level by level again. A part
+    /// that isn't a closed surface the cut can be made in stays whole.
+    pub fn cut(&self, openings: &[Opening]) -> PreparedModel {
+        let parts = self
+            .parts
+            .iter()
+            .map(|part| {
+                let full = &part.levels[0].indices;
+                match carve::carve(&part.vertices, full, openings) {
+                    Some((vertices, indices)) => {
+                        PreparedPart::of(part.material.clone(), vertices, indices)
+                    }
+                    None => {
+                        warn!("an opening a gate cuts in a model doesn't go round a plane");
+                        part.clone()
+                    }
+                }
+            })
+            .collect();
+        PreparedModel {
+            parts,
+            bounds: self.bounds,
+        }
     }
 
     /// The bytes the model takes on the GPU.
@@ -467,7 +524,7 @@ pub struct ChunkContents {
     pub low: Vec3,
     pub high: Vec3,
     pub largest_scale: f32,
-    pub props: Vec<(u32, AssetId<Gltf>, u32)>,
+    pub props: Vec<(u32, ModelKey, u32)>,
     /// The corner of the ground the chunk's instances are told from.
     pub anchor: Pos<Meters>,
 }
@@ -476,10 +533,10 @@ impl ChunkContents {
     /// What `records`, told from `anchor`, are, each prop's model by `model_of`.
     pub fn of(
         records: &[InstanceRecord],
-        model_of: impl Fn(u32) -> AssetId<Gltf>,
+        model_of: impl Fn(u32) -> ModelKey,
         anchor: Pos<Meters>,
     ) -> ChunkContents {
-        let mut props: Vec<(u32, AssetId<Gltf>, u32)> = Vec::new();
+        let mut props: Vec<(u32, ModelKey, u32)> = Vec::new();
         let mut place_of: HashMap<u32, usize> = HashMap::new();
         let mut low = Vec3::INFINITY;
         let mut high = Vec3::NEG_INFINITY;
@@ -526,7 +583,7 @@ impl InstanceArena {
         &mut self,
         chunk: u64,
         records: &[InstanceRecord],
-        model_of: impl Fn(u32) -> AssetId<Gltf>,
+        model_of: impl Fn(u32) -> ModelKey,
         (anchor, shown): (Pos<Meters>, bool),
     ) -> Option<InstanceChange> {
         let removed = self.remove(chunk);
@@ -637,41 +694,76 @@ impl Default for GpuInstances {
     }
 }
 
-/// The prop models the world wants on the GPU, each by its asset, as far as each has come: waiting
-/// for its asset to load, being prepared, waiting for room in a frame's upload budget, or sent.
+/// The prop models the world wants on the GPU, each by its asset or as cut from one, as far as
+/// each has come: waiting for its asset to load or the model it is cut from to be prepared, being
+/// prepared, waiting for room in a frame's upload budget, or sent. A model cut from is kept
+/// prepared for the cuts wanted later.
 #[derive(Resource, Default)]
 pub struct PropModels {
-    models: HashMap<AssetId<Gltf>, ModelState>,
+    models: HashMap<ModelKey, ModelState>,
+    kept: HashMap<AssetId<Gltf>, Arc<PreparedModel>>,
     /// What the render world takes in this frame: models sent, and models let go.
-    outgoing: Vec<(AssetId<Gltf>, Option<Arc<PreparedModel>>)>,
+    outgoing: Vec<(ModelKey, Option<Arc<PreparedModel>>)>,
 }
 
 impl PropModels {
     /// Wants `gltf`'s model on the GPU, from when it has loaded for as long as a handle to it is
     /// held.
-    pub fn want(&mut self, gltf: &Handle<Gltf>) {
+    pub fn want(&mut self, gltf: &Handle<Gltf>) -> ModelKey {
+        let key = ModelKey::Whole(gltf.id());
         self.models
-            .entry(gltf.id())
+            .entry(key)
             .or_insert_with(|| ModelState::Loading(gltf.clone()));
+        key
     }
 
-    /// The box `gltf`'s model fills, once it is prepared.
-    pub fn bounds(&self, gltf: AssetId<Gltf>) -> Option<Aabb> {
-        match self.models.get(&gltf)? {
+    /// Wants `gltf`'s model cut by `openings` on the GPU, for as long as a handle to `gltf` is
+    /// held.
+    pub fn want_cut(&mut self, gltf: &Handle<Gltf>, openings: Arc<[Opening]>) -> ModelKey {
+        self.want(gltf);
+        let key = ModelKey::Cut(gltf.id(), openings_hash(&openings));
+        self.models
+            .entry(key)
+            .or_insert_with(|| ModelState::Cutting(gltf.clone(), openings));
+        key
+    }
+
+    /// The box `model` fills, once it is prepared.
+    pub fn bounds(&self, model: ModelKey) -> Option<Aabb> {
+        match self.models.get(&model)? {
             ModelState::Prepared { model, .. } => Some(model.bounds),
             ModelState::Sent(_, bounds) => Some(*bounds),
             _ => None,
         }
     }
 
-    /// The material of each part of `gltf`'s model, once the model is on the GPU or on its way
-    /// there this frame.
-    pub fn parts(&self, gltf: AssetId<Gltf>) -> Option<&[Option<Handle<GltfMaterial>>]> {
-        match self.models.get(&gltf)? {
+    /// The material of each part of `model`, once the model is on the GPU or on its way there
+    /// this frame.
+    pub fn parts(&self, model: ModelKey) -> Option<&[Option<Handle<GltfMaterial>>]> {
+        match self.models.get(&model)? {
             ModelState::Sent(parts, _) => Some(parts),
             _ => None,
         }
     }
+}
+
+/// A hash telling sets of openings apart, each corner to a tenth of a millimetre.
+fn openings_hash(openings: &[Opening]) -> u64 {
+    let mut hasher = std::hash::DefaultHasher::new();
+    for opening in openings {
+        for at in opening
+            .corners
+            .iter()
+            .chain([&opening.through, &DVec3::splat(opening.deep)])
+        {
+            (*at * 10_000.0)
+                .round()
+                .as_i64vec3()
+                .to_array()
+                .hash(&mut hasher);
+        }
+    }
+    hasher.finish()
 }
 
 /// How big a prop model is: how wide across its widest side, how tall it stands, and the radius
@@ -708,11 +800,11 @@ impl ModelSize {
 /// times the models held have changed.
 #[derive(Resource)]
 pub struct ModelArena {
-    pub slabs: ModelSlabs<AssetId<Gltf>>,
+    pub slabs: ModelSlabs<ModelKey>,
     pub vertices: Slab,
     pub indices: Slab,
     pub changes: u64,
-    incoming: Vec<(AssetId<Gltf>, Option<Arc<PreparedModel>>)>,
+    incoming: Vec<(ModelKey, Option<Arc<PreparedModel>>)>,
 }
 
 impl Default for ModelArena {
@@ -734,6 +826,8 @@ impl Default for ModelArena {
 // sent.
 enum ModelState {
     Loading(Handle<Gltf>),
+    /// Cut from the model of the asset by the openings once that is prepared.
+    Cutting(Handle<Gltf>, Arc<[Opening]>),
     Preparing(Handle<Gltf>, Task<Option<PreparedModel>>),
     Prepared {
         model: Arc<PreparedModel>,
@@ -743,20 +837,32 @@ enum ModelState {
     Sent(Arc<[Option<Handle<GltfMaterial>>]>, Aabb),
 }
 
-/// Lets go of the models whose asset is gone, on the GPU as well.
+/// Lets go of the models whose asset is gone, and those cut from them, on the GPU as well.
 fn forget_models(mut events: MessageReader<AssetEvent<Gltf>>, mut models: ResMut<PropModels>) {
-    models.outgoing.clear();
+    let PropModels {
+        models,
+        kept,
+        outgoing,
+    } = &mut *models;
+    outgoing.clear();
     for event in events.read() {
-        if let AssetEvent::Removed { id } | AssetEvent::Unused { id } = *event
-            && let Some(state) = models.models.remove(&id)
-            && matches!(state, ModelState::Sent(..))
-        {
-            models.outgoing.push((id, None));
+        if let AssetEvent::Removed { id } | AssetEvent::Unused { id } = *event {
+            kept.remove(&id);
+            models.retain(|key, state| {
+                if key.base() != id {
+                    return true;
+                }
+                if matches!(state, ModelState::Sent(..)) {
+                    outgoing.push((*key, None));
+                }
+                false
+            });
         }
     }
 }
 
-/// Starts preparing every wanted model whose asset has loaded, and takes in those prepared.
+/// Starts preparing every wanted model whose asset has loaded, or whose model it is cut from is
+/// prepared, and takes in those prepared.
 fn prepare_models(
     mut models: ResMut<PropModels>,
     assets: Res<AssetServer>,
@@ -765,7 +871,36 @@ fn prepare_models(
     gltf_meshes: Res<Assets<GltfMesh>>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
-    for state in models.models.values_mut() {
+    let PropModels { models, kept, .. } = &mut *models;
+    let cuttable: Vec<(ModelKey, Arc<PreparedModel>)> = models
+        .iter()
+        .filter_map(|(key, state)| {
+            let ModelState::Cutting(gltf, _) = state else {
+                return None;
+            };
+            let base = kept.get(&gltf.id()).cloned().or_else(|| {
+                match models.get(&ModelKey::Whole(gltf.id())) {
+                    Some(ModelState::Prepared { model, .. }) => Some(model.clone()),
+                    _ => None,
+                }
+            })?;
+            Some((*key, base))
+        })
+        .collect();
+    for (key, base) in cuttable {
+        if let Some(ModelState::Cutting(gltf, openings)) = models.get(&key) {
+            let (gltf, openings) = (gltf.clone(), openings.clone());
+            kept.insert(gltf.id(), base.clone());
+            let task = AsyncComputeTaskPool::get().spawn(async move { Some(base.cut(&openings)) });
+            models.insert(key, ModelState::Preparing(gltf, task));
+        }
+    }
+    let cut_from: HashSet<AssetId<Gltf>> = models
+        .iter()
+        .filter(|(key, _)| matches!(key, ModelKey::Cut(..)))
+        .map(|(key, _)| key.base())
+        .collect();
+    for (key, state) in models.iter_mut() {
         match state {
             ModelState::Loading(gltf) if assets.is_loaded_with_dependencies(gltf.id()) => {
                 let Some(pieces) = gltfs
@@ -781,10 +916,16 @@ fn prepare_models(
             ModelState::Preparing(gltf, task) => {
                 if let Some(prepared) = check_ready(task) {
                     *state = match prepared {
-                        Some(prepared) => ModelState::Prepared {
-                            model: Arc::new(prepared),
-                            _asset: gltf.clone(),
-                        },
+                        Some(prepared) => {
+                            let prepared = Arc::new(prepared);
+                            if *key == ModelKey::Whole(gltf.id()) && cut_from.contains(&gltf.id()) {
+                                kept.insert(gltf.id(), prepared.clone());
+                            }
+                            ModelState::Prepared {
+                                model: prepared,
+                                _asset: gltf.clone(),
+                            }
+                        }
                         None => ModelState::Sent(Arc::new([]), Aabb::default()),
                     };
                 }
@@ -796,7 +937,9 @@ fn prepare_models(
 
 /// Sends the prepared models to the GPU, as many as what is left of the frame's budget holds.
 pub(super) fn send_models(mut models: ResMut<PropModels>, mut budget: UploadBudget) {
-    let PropModels { models, outgoing } = &mut *models;
+    let PropModels {
+        models, outgoing, ..
+    } = &mut *models;
     for (&id, state) in models.iter_mut() {
         let ModelState::Prepared {
             model: prepared, ..

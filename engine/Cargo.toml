@@ -115,7 +115,8 @@ minisign-verify.workspace = true
 self-replace.workspace = true
 postcard.workspace = true
 gltf = { version = "1.4", default-features = false, features = ["names", "utils"] }
-geo = { version = "0.33", default-features = false }
+geo = { version = "0.33", default-features = false, features = ["earcut"] }
+boolmesh = "0.2"
 meshopt = "0.7"
 glam = "0.32"
 half = "2"

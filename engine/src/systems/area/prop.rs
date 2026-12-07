@@ -4,6 +4,9 @@ use noise::{Fbm, MultiFractal, NoiseFn, Perlin};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use bevy::math::DVec2;
+
+use crate::core::carve::{self, CarveAxis};
 use crate::core::content::gltf::{self, GltfInfo, Triangle};
 use crate::core::content::media::GltfInfos;
 use crate::core::content::{AssetKind, FileSize, ModelRef};
@@ -89,6 +92,27 @@ pub struct PropDef {
     /// it leaves the water as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ripples: Option<RippleSource>,
+    /// Whether it is set into the walls it stands in, as a mason sets a gate: each wall that
+    /// takes it is cut to its outline round it, seen along the axis one passes through it by, and
+    /// open where its outline is, so it stands in the wall with nothing open round it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carves: Option<Carving>,
+    /// Whether a prop that carves may be set into it, as into a wall.
+    #[serde(default, skip_serializing_if = "serial::is_false")]
+    pub carvable: bool,
+}
+
+/// How a prop is set into a wall: the axis of its model one passes along to go through it.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Carving {
+    pub through: CarveAxis,
+    /// Its model's outline seen along `through`, across and up the model, and how far its model
+    /// runs along `through` either way, read from the model as the prop loads.
+    #[serde(skip)]
+    pub outline: Vec<DVec2>,
+    #[serde(skip)]
+    pub deep: f64,
 }
 
 /// A vfx a prop plays over and over, under the sky its condition holds in or always: a fire's
@@ -175,6 +199,20 @@ impl Bundle for PropDef {
     fn read_parts(&mut self, parts: &mut Parts) {
         if let Some(glb) = parts.required(PROP_GLB) {
             self.model = ModelRef::new(parts.path(glb));
+            if let Some(carving) = &mut self.carves
+                && let Some(triangles) = parts
+                    .bytes(glb)
+                    .and_then(|bytes| gltf::triangles(&bytes).ok())
+            {
+                carving.outline =
+                    carve::outline_of(&triangles, carving.through).unwrap_or_default();
+                let through = carving.through.way();
+                carving.deep = triangles
+                    .iter()
+                    .flat_map(|triangle| triangle.corners)
+                    .map(|corner| corner.as_dvec3().dot(through).abs())
+                    .fold(0.0, f64::max);
+            }
             if let Some(info) = parts.gltf_info(glb) {
                 let mut cx = RowCheck::default();
                 check_mesh(&info, parts.weight(glb), &mut cx);
@@ -213,6 +251,8 @@ impl ContentFile for PropDef {
             materials: BTreeMap::new(),
             effects: Vec::new(),
             ripples: None,
+            carves: None,
+            carvable: false,
         })
     }
 

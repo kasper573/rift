@@ -1,0 +1,286 @@
+//! Where the props that carve stand in the walls that take them: each wall a gate stands in is cut
+//! to the gate's outline round it, in its model and on the ground one walks over.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use bevy::math::{DVec2, DVec3};
+use geo::{BooleanOps, Coord, LineString, MultiPolygon, Polygon};
+
+use crate::core::carve::Opening;
+use crate::core::content::Content;
+use crate::core::content::gltf::MeshBounds;
+use crate::core::content::media::GltfInfos;
+use crate::core::math::{Offset, Pos};
+use crate::core::units::{Degrees, Meters};
+use crate::systems::area::prop::{PropId, PropPlacement};
+
+/// The walls of an area cut by the gates set into them: each placed wall a gate stands in, by its
+/// place among the area's prop sources, and the cuts, one for each set of openings a wall's
+/// model is cut by, which walls cut alike share.
+#[derive(Clone, Debug, Default)]
+pub struct Carvings {
+    by_source: HashMap<u32, Carved>,
+    pub cuts: Vec<CutModel>,
+}
+
+/// A placed wall cut by the gates standing in it: which of the area's cuts its model is drawn
+/// as, and the ground each gate opens through it, as placed.
+#[derive(Clone, Debug)]
+struct Carved {
+    cut: usize,
+    traces: Vec<Vec<Pos<Meters>>>,
+}
+
+/// A wall's model cut by openings, in the model's own space.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CutModel {
+    pub prop: PropId,
+    pub openings: Arc<[Opening]>,
+}
+
+impl Carvings {
+    /// Where the props of `placed` that carve stand in those that are carvable, each placed prop
+    /// with its place among the area's prop sources, standing with its foot at `foot`.
+    pub fn of<'a>(
+        content: &Content,
+        placed: impl Iterator<Item = (u32, &'a PropPlacement)>,
+        foot: impl Fn(&PropPlacement) -> Meters,
+    ) -> Carvings {
+        let placed: Vec<(u32, &PropPlacement)> = placed.collect();
+        let mut outlines: HashMap<PropId, Option<Arc<Gate>>> = HashMap::new();
+        let gates: Vec<(&PropPlacement, Arc<Gate>)> = placed
+            .iter()
+            .filter_map(|(_, gate)| {
+                let outline = outlines
+                    .entry(gate.prop)
+                    .or_insert_with(|| Gate::of(content, gate.prop).map(Arc::new));
+                Some((*gate, outline.clone()?))
+            })
+            .collect();
+        let mut carvings = Carvings::default();
+        if gates.is_empty() {
+            return carvings;
+        }
+        let infos = content.built::<GltfInfos>();
+        for (source, wall) in &placed {
+            let def = wall.prop.get(content);
+            if !def.carvable {
+                continue;
+            }
+            let Some(bounds) = infos.0.get(&def.model.path()).map(|info| info.bounds) else {
+                continue;
+            };
+            let frame = Frame::of(wall, foot(wall));
+            let standing: Vec<(Opening, Vec<Pos<Meters>>)> = gates
+                .iter()
+                .filter_map(|(placed, gate)| {
+                    let at = Frame::of(placed, foot(placed));
+                    gate.within(&at, &frame, &bounds)
+                })
+                .collect();
+            if standing.is_empty() {
+                continue;
+            }
+            let (openings, traces): (Vec<Opening>, Vec<Vec<Pos<Meters>>>) =
+                standing.into_iter().unzip();
+            let model = CutModel {
+                prop: wall.prop,
+                openings: openings.into(),
+            };
+            let cut = match carvings.cuts.iter().position(|cut| *cut == model) {
+                Some(cut) => cut,
+                None => {
+                    carvings.cuts.push(model);
+                    carvings.cuts.len() - 1
+                }
+            };
+            carvings.by_source.insert(*source, Carved { cut, traces });
+        }
+        carvings
+    }
+
+    /// Which of the cuts the prop source `source` is drawn as, when a gate stands in it.
+    pub fn cut_of(&self, source: u32) -> Option<usize> {
+        self.by_source.get(&source).map(|carved| carved.cut)
+    }
+
+    /// The `outlines` of the ground the prop source `source` takes, less the ground the gates
+    /// standing in it open through it.
+    pub fn opened(&self, source: u32, outlines: Vec<Vec<Pos<Meters>>>) -> Vec<Vec<Pos<Meters>>> {
+        let Some(carved) = self.by_source.get(&source) else {
+            return outlines;
+        };
+        let taken = MultiPolygon::new(outlines.iter().map(|outline| polygon(outline)).collect());
+        let opened = MultiPolygon::new(carved.traces.iter().map(|trace| polygon(trace)).collect());
+        taken
+            .difference(&opened)
+            .into_iter()
+            .map(|left| {
+                let mut corners: Vec<Pos<Meters>> = left
+                    .exterior()
+                    .coords()
+                    .map(|corner| Pos::new(corner.x, corner.y))
+                    .collect();
+                corners.pop();
+                corners
+            })
+            .filter(|corners| corners.len() >= 3)
+            .collect()
+    }
+}
+
+/// A gate's outline seen along the way one passes through it, across and up its model, and how
+/// deep and wide its model runs.
+#[derive(Debug)]
+struct Gate {
+    outline: Vec<DVec2>,
+    through: DVec3,
+    across: DVec3,
+    deep: f64,
+}
+
+impl Gate {
+    fn of(content: &Content, prop: PropId) -> Option<Gate> {
+        let carving = prop.get(content).carves.as_ref()?;
+        (carving.outline.len() >= 3).then(|| Gate {
+            outline: carving.outline.clone(),
+            through: carving.through.way(),
+            across: carving.through.across(),
+            deep: carving.deep,
+        })
+    }
+
+    /// The opening the gate standing at `gate` cuts in the wall standing at `wall`, whose model
+    /// fills `bounds`, in the wall's own space, and the ground it opens, as placed: none when the
+    /// gate doesn't stand in the wall.
+    fn within(
+        &self,
+        gate: &Frame,
+        wall: &Frame,
+        bounds: &MeshBounds,
+    ) -> Option<(Opening, Vec<Pos<Meters>>)> {
+        let corner = |at: DVec2, along: f64| {
+            wall.local(gate.world(self.across * at.x + DVec3::Y * at.y + self.through * along))
+        };
+        let (min, max) = (bounds.min.as_dvec3(), bounds.max.as_dvec3());
+        let floor = self.outline.iter().map(|at| at.y).fold(f64::MAX, f64::min);
+        let sink = (max - min).length() * wall.scale / gate.scale;
+        let sunk = |at: DVec2| {
+            if at.y <= floor + SILL {
+                DVec2::new(at.x, at.y - sink)
+            } else {
+                at
+            }
+        };
+        let reach: Vec<DVec3> = self
+            .outline
+            .iter()
+            .flat_map(|at| [corner(*at, -self.deep), corner(*at, self.deep)])
+            .collect();
+        let (low, high) = reach.iter().fold(
+            (DVec3::splat(f64::MAX), DVec3::splat(f64::MIN)),
+            |(low, high), at| (low.min(*at), high.max(*at)),
+        );
+        if low.cmpgt(max).any() || high.cmplt(min).any() {
+            return None;
+        }
+        let through = wall.local_way(gate.world_way(self.through));
+        let deep = (max - min).length() + self.deep;
+        let opening = Opening {
+            corners: self
+                .outline
+                .iter()
+                .map(|at| corner(sunk(*at), 0.0))
+                .collect(),
+            through,
+            deep,
+        };
+        let (left, right) = self
+            .outline
+            .iter()
+            .fold((f64::MAX, f64::MIN), |(left, right), at| {
+                (left.min(at.x), right.max(at.x))
+            });
+        let ground = |across: f64, along: f64| {
+            let at = gate.world(self.across * across + self.through * along);
+            Pos::new(at.x, at.z)
+        };
+        let trace = vec![
+            ground(left, -deep),
+            ground(right, -deep),
+            ground(right, deep),
+            ground(left, deep),
+        ];
+        Some((opening, trace))
+    }
+}
+
+/// How near a gate's foot a corner of its outline counts as on its sill: the opening is cut on
+/// down from there through all the wall below, so no wall is left across the way where the
+/// ground falls away from the gate's foot.
+const SILL: f64 = 0.02;
+
+/// Where a placed prop stands: its model's own space carried to the world's, the world's x and z
+/// being the ground's east and south and its y the height.
+struct Frame {
+    at: Pos<Meters>,
+    yaw: Degrees,
+    scale: f64,
+    foot: f64,
+}
+
+impl Frame {
+    fn of(placed: &PropPlacement, foot: Meters) -> Frame {
+        Frame {
+            at: placed.at,
+            yaw: placed.yaw,
+            scale: f64::from(placed.scale).max(f64::EPSILON),
+            foot: foot.0,
+        }
+    }
+
+    fn world(&self, local: DVec3) -> DVec3 {
+        let ground = self.at + self.world_way_flat(local);
+        DVec3::new(ground.x, self.foot + local.y * self.scale, ground.y)
+    }
+
+    fn world_way(&self, local: DVec3) -> DVec3 {
+        let flat = self.yaw.rotate(Offset::new(local.x, local.z));
+        DVec3::new(flat.x, local.y, flat.y)
+    }
+
+    fn world_way_flat(&self, local: DVec3) -> Offset<Meters> {
+        self.yaw
+            .rotate(Offset::new(local.x * self.scale, local.z * self.scale))
+    }
+
+    fn local(&self, world: DVec3) -> DVec3 {
+        let flat = Degrees(-self.yaw.0).rotate(Pos::new(world.x, world.z) - self.at);
+        DVec3::new(
+            flat.x / self.scale,
+            (world.y - self.foot) / self.scale,
+            flat.y / self.scale,
+        )
+    }
+
+    fn local_way(&self, world: DVec3) -> DVec3 {
+        let flat = Degrees(-self.yaw.0).rotate(Offset::new(world.x, world.z));
+        DVec3::new(flat.x, world.y, flat.y).normalize()
+    }
+}
+
+fn polygon(corners: &[Pos<Meters>]) -> Polygon<f64> {
+    Polygon::new(
+        LineString::from(
+            corners
+                .iter()
+                .map(|corner| Coord {
+                    x: corner.x,
+                    y: corner.y,
+                })
+                .collect::<Vec<_>>(),
+        ),
+        Vec::new(),
+    )
+}

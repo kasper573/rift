@@ -38,8 +38,8 @@ use crate::core::render::camera::Lens;
 use crate::core::render::video::{PropDetail, VideoPreferences, ViewDistance};
 use crate::core::render::world::cover::{self, Place};
 use crate::core::render::world::gpu::arena::{
-    DressedProp, InstanceArena, InstanceChange, InstanceChanges, InstanceRecord, ModelSize,
-    PropModels,
+    DressedProp, InstanceArena, InstanceChange, InstanceChanges, InstanceRecord, ModelKey,
+    ModelSize, PropModels,
 };
 use crate::core::render::world::gpu::canopy::{Canopy, CanopySpot, StandLook};
 use crate::core::render::world::gpu::clipmap::GroundClipmap;
@@ -76,9 +76,10 @@ pub(super) struct Instances {
     looks: HashMap<PropId, LookFromAbove>,
     looks_asked: Vec<(PropId, DerivedKey)>,
     canopy: CanopyLaying,
-    /// How many props the content holds: the arena draws the copies of a cover's pieces after
-    /// them.
-    props: u32,
+    /// Where the copies of a cover's pieces and the area's cut walls are drawn among the props.
+    rows: Rows,
+    /// The models of the area's cut walls wanted, by their cut among the area's.
+    cut_models: HashMap<usize, ModelKey>,
     expanding: HashMap<u64, (Lot, Task<Expanded>)>,
     expanded: VecDeque<(u64, Lot, Expanded)>,
     models: HashMap<PropId, Handle<Gltf>>,
@@ -153,6 +154,11 @@ struct Wanted {
 impl Instances {
     /// What the arena of an area holding the content's props and strewing `copies` holds.
     pub(super) fn new(content: &Content, area: &Area, copies: Arc<[CopyPiece]>) -> Instances {
+        let props = content.table::<PropDef>().len() as u32;
+        let rows = Rows {
+            props,
+            cuts: props + copies.len() as u32,
+        };
         Instances {
             arena: InstanceArena::default(),
             copies,
@@ -161,7 +167,8 @@ impl Instances {
             looks: HashMap::default(),
             looks_asked: looks_to_ask(content, &area.prop_kinds),
             canopy: CanopyLaying::default(),
-            props: content.table::<PropDef>().len() as u32,
+            rows,
+            cut_models: HashMap::default(),
             expanding: HashMap::default(),
             expanded: VecDeque::new(),
             models: HashMap::default(),
@@ -457,17 +464,36 @@ impl Dressing {
 enum Drawn {
     Prop(PropId),
     Copy(usize),
+    /// A wall the gates standing in it cut, by its cut among the area's.
+    Cut(usize),
 }
 
 impl Drawn {
     /// The prop the arena draws it as: a prop by its place among the content's, a piece's copies
-    /// after all of them.
-    fn id(self, props: u32) -> u32 {
+    /// after all of them, and the area's cut walls after those.
+    fn id(self, rows: Rows) -> u32 {
         match self {
             Drawn::Prop(prop) => prop.index() as u32,
-            Drawn::Copy(piece) => props + piece as u32,
+            Drawn::Copy(piece) => rows.props + piece as u32,
+            Drawn::Cut(cut) => rows.cuts + cut as u32,
         }
     }
+
+    /// How `shown` is drawn in `area`: as the cut of it the gates standing in it make, if any do.
+    fn of(area: &Area, shown: &ShownProp) -> Drawn {
+        match shown.source.and_then(|source| area.carvings.cut_of(source)) {
+            Some(cut) => Drawn::Cut(cut),
+            None => Drawn::Prop(shown.placed.prop),
+        }
+    }
+}
+
+/// Where the arena's rows begin past the content's props: the copies of a cover's pieces, and
+/// after them the area's cut walls.
+#[derive(Clone, Copy)]
+struct Rows {
+    props: u32,
+    cuts: u32,
 }
 
 /// A lot worked out: its instances, what they are drawn as, and for a lot of props the place
@@ -996,15 +1022,19 @@ pub(super) fn clear(world: &mut World, streaming: &mut Streaming, plan: &Plan, r
         .lots
         .keys()
         .chain(&coming)
-        .map(|drawn| prop_of(&instances.copies, *drawn))
+        .map(|drawn| prop_of(&streaming.area, &instances.copies, *drawn))
         .collect();
     instances.models.retain(|prop, _| props.contains(prop));
+    let models = &instances.models;
+    instances
+        .cut_models
+        .retain(|_, cut| models.values().any(|model| model.id() == cut.base()));
     let changes: Vec<InstanceChange> = instances
         .dressing
         .shed(&coming)
         .into_iter()
         .map(|drawn| InstanceChange::Undressed {
-            prop: drawn.id(instances.props),
+            prop: drawn.id(instances.rows),
         })
         .collect();
     changed(world, root, changes);
@@ -1499,12 +1529,14 @@ fn expansion(
     let filed = streaming.instances.filed.clone();
     let (heights, paint) = (shared.heights.clone(), shared.paint.clone());
     let copies = streaming.instances.copies.clone();
-    let props = streaming.instances.props;
+    let rows = streaming.instances.rows;
     let lens = seen.lens();
     async move {
         match lot {
             Lot::Node(node) => match node.chunk() {
-                Some(chunk) => props_expanded(&area, &filed, (&heights, &paint), ground, chunk),
+                Some(chunk) => {
+                    props_expanded(&area, &filed, (&heights, &paint), ground, chunk, rows)
+                }
                 None => node_expanded(
                     &area,
                     &filed,
@@ -1512,6 +1544,7 @@ fn expansion(
                     (ground, node),
                     &extents,
                     Thinning::of(node.level, lens, budget.props),
+                    rows,
                 ),
             },
             Lot::Copies(chunk, detail) => {
@@ -1519,7 +1552,7 @@ fn expansion(
                     laid: area.laid_on(&heights, &paint),
                     bounds: ground,
                 };
-                copies_expanded(&ground, &copies, props, chunk, (lens, detail), anchor)
+                copies_expanded(&ground, &copies, rows, chunk, (lens, detail), anchor)
             }
         }
     }
@@ -1540,6 +1573,7 @@ fn props_expanded(
     (heights, paint): (&Heightfield, &PaintMap),
     ground: Rect<Meters>,
     chunk: SceneryChunk,
+    rows: Rows,
 ) -> Expanded {
     let anchor = chunk.bounds(ground).origin;
     let shown: Vec<ShownProp> = filed
@@ -1558,21 +1592,20 @@ fn props_expanded(
                 .map(ShownProp::grown),
         )
         .collect();
+    let drawn: Vec<Drawn> = shown.iter().map(|shown| Drawn::of(area, shown)).collect();
     Expanded {
-        drawn: shown
-            .iter()
-            .map(|shown| Drawn::Prop(shown.placed.prop))
-            .collect(),
         records: shown
             .iter()
-            .map(|shown| {
+            .zip(&drawn)
+            .map(|(shown, drawn)| {
                 prop_record(
                     area.snap_surfaces.stand(heights, &shown.placed),
-                    shown,
+                    (shown, drawn.id(rows)),
                     anchor,
                 )
             })
             .collect(),
+        drawn: drawn.into_iter().collect(),
         sources: shown.iter().map(|shown| shown.source).collect(),
     }
 }
@@ -1587,6 +1620,7 @@ fn node_expanded(
     (ground, node): (Rect<Meters>, SceneryNode),
     extents: &HashMap<PropId, ModelSize>,
     thinning: Thinning,
+    rows: Rows,
 ) -> Expanded {
     let anchor = node.bounds(ground).origin;
     let shown = tree::node_props(
@@ -1601,15 +1635,16 @@ fn node_expanded(
         Some(spacing) => snap::stand_from_afar(heights, placed, spacing),
         None => area.snap_surfaces.stand(heights, placed),
     };
+    let drawn: Vec<Drawn> = shown.iter().map(|shown| Drawn::of(area, shown)).collect();
     Expanded {
-        drawn: shown
-            .iter()
-            .map(|shown| Drawn::Prop(shown.placed.prop))
-            .collect(),
         records: shown
             .iter()
-            .map(|shown| prop_record(stands(&shown.placed), shown, anchor))
+            .zip(&drawn)
+            .map(|(shown, drawn)| {
+                prop_record(stands(&shown.placed), (shown, drawn.id(rows)), anchor)
+            })
             .collect(),
+        drawn: drawn.into_iter().collect(),
         sources: shown.iter().map(|shown| shown.source).collect(),
     }
 }
@@ -1621,14 +1656,14 @@ struct Ground<'a> {
 }
 
 /// The copies the pieces of `copies` strew in `chunk` of `ground` as a view through `lens` shows
-/// them at `detail`, as the arena holds them after the content's `props`: of a piece the view
+/// them at `detail`, as the arena holds them where its `rows` place them: of a piece the view
 /// tells apart, every copy it strews short of those the GPU thins away there; of one it doesn't,
 /// as few as the grain leaves, each grown to cover as much; and nothing of a piece too small to
 /// show.
 fn copies_expanded(
     ground: &Ground,
     copies: &[CopyPiece],
-    props: u32,
+    rows: Rows,
     chunk: SceneryChunk,
     (lens, detail): (Lens, Detail),
     anchor: Pos<Meters>,
@@ -1663,7 +1698,7 @@ fn copies_expanded(
                 places
                     .iter()
                     .filter(|place| !told_apart || kept(place, extent, pixels_per_meter))
-                    .map(|place| copy_record(place, Drawn::Copy(index).id(props), anchor)),
+                    .map(|place| copy_record(place, Drawn::Copy(index).id(rows), anchor)),
             );
         }
         if records.len() > before {
@@ -1715,7 +1750,7 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
         };
         let mut models_of = HashMap::new();
         for &drawn in &expanded.drawn {
-            let prop = prop_of(&streaming.instances.copies, drawn);
+            let prop = prop_of(&streaming.area, &streaming.instances.copies, drawn);
             let model = streaming
                 .instances
                 .models
@@ -1728,8 +1763,25 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
                     }
                     model
                 })
-                .id();
-            models_of.insert(drawn.id(streaming.instances.props), model);
+                .clone();
+            let key = match drawn {
+                Drawn::Cut(cut) => {
+                    *streaming
+                        .instances
+                        .cut_models
+                        .entry(cut)
+                        .or_insert_with(|| {
+                            let openings = streaming.area.carvings.cuts[cut].openings.clone();
+                            world
+                                .get_resource_mut::<PropModels>()
+                                .map_or(ModelKey::Whole(model.id()), |mut models| {
+                                    models.want_cut(&model, openings)
+                                })
+                        })
+                }
+                Drawn::Prop(_) | Drawn::Copy(_) => ModelKey::Whole(model.id()),
+            };
+            models_of.insert(drawn.id(streaming.instances.rows), key);
         }
         let instances = &mut streaming.instances;
         let anchor = lot.bounds(streaming.area.size.bounds()).origin;
@@ -1829,26 +1881,35 @@ fn dress(world: &mut World, streaming: &mut Streaming, root: Entity) {
     }
     for drawn in streaming.instances.dressing.undressed() {
         let instances = &streaming.instances;
-        let prop = prop_of(&instances.copies, drawn);
+        let prop = prop_of(&streaming.area, &instances.copies, drawn);
         let Some(model) = instances.models.get(&prop).cloned() else {
             continue;
         };
+        let key = match drawn {
+            Drawn::Cut(cut) => match instances.cut_models.get(&cut) {
+                Some(key) => *key,
+                None => continue,
+            },
+            Drawn::Prop(_) | Drawn::Copy(_) => ModelKey::Whole(model.id()),
+        };
         let Some(parts) = world
             .get_resource::<PropModels>()
-            .and_then(|models| models.parts(model.id()))
+            .and_then(|models| models.parts(key))
             .map(<[_]>::to_vec)
         else {
             continue;
         };
         let dressed = match drawn {
-            Drawn::Prop(prop) => prop_dress(world, &streaming.content, prop, &model, &parts),
             Drawn::Copy(piece) => copy_dress(world, &instances.copies[piece], &parts),
+            Drawn::Prop(_) | Drawn::Cut(_) => {
+                prop_dress(world, &streaming.content, prop, (&model, key), &parts)
+            }
         };
         let Some(dressed) = dressed else {
             continue;
         };
         streaming.instances.dressing.dress(drawn);
-        let prop = drawn.id(streaming.instances.props);
+        let prop = drawn.id(streaming.instances.rows);
         changed(
             world,
             root,
@@ -1868,19 +1929,18 @@ pub(super) fn impostor_of(
     prop: PropId,
     model: &Handle<Gltf>,
 ) -> Option<AtlasKey> {
-    let parts = world
-        .get_resource::<PropModels>()?
-        .parts(model.id())?
-        .to_vec();
-    prop_dress(world, content, prop, model, &parts)?.impostor
+    let key = ModelKey::Whole(model.id());
+    let parts = world.get_resource::<PropModels>()?.parts(key)?.to_vec();
+    prop_dress(world, content, prop, (model, key), &parts)?.impostor
 }
 
-/// How the arena draws `prop` of `content`, its `model` drawn in `parts`.
+/// How the arena draws `prop` of `content`, as the model `key` the arena holds of its glTF
+/// `model`, drawn in `parts`.
 fn prop_dress(
     world: &mut World,
     content: &Content,
     prop: PropId,
-    model: &Handle<Gltf>,
+    (model, key): (&Handle<Gltf>, ModelKey),
     parts: &[Option<Handle<GltfMaterial>>],
 ) -> Option<DressedProp> {
     let def = prop.get(content);
@@ -1913,7 +1973,14 @@ fn prop_dress(
     let materials = materials?;
     let overhang = props::overhang(content, def);
     let impostor = want_impostor(
-        world, content, def, model, parts, &looks, &materials, overhang,
+        world,
+        content,
+        def,
+        (model, key),
+        parts,
+        &looks,
+        &materials,
+        overhang,
     );
     let translucency = looks
         .iter()
@@ -1934,15 +2001,16 @@ fn prop_dress(
     })
 }
 
-/// Wants the atlas of `model` dressed by `materials`, the world materials its parts are drawn in
-/// under `looks`, framed `overhang` past the model: read from the file kept for a model made of
-/// the same and dressed alike, else baked. The atlas's key.
+/// Wants the atlas of the model `key` the arena holds of the glTF `model`, dressed by
+/// `materials`, the world materials its parts are drawn in under `looks`, framed `overhang` past
+/// the model: read from the file kept for a model made of the same and dressed alike, else
+/// baked. The atlas's key.
 #[allow(clippy::too_many_arguments)]
 fn want_impostor(
     world: &mut World,
     content: &Content,
     def: &PropDef,
-    model: &Handle<Gltf>,
+    (model, model_key): (&Handle<Gltf>, ModelKey),
     parts: &[Option<Handle<GltfMaterial>>],
     looks: &[Option<&MaterialLook>],
     materials: &[Handle<WorldMaterial>],
@@ -1994,16 +2062,20 @@ fn want_impostor(
             }
         })
         .collect();
-    let model_hash = content
+    let file_hash = content
         .built::<FileHashes>()
         .0
         .get(def.model.as_str())
-        .map(|hash| hash.hash.as_str())
+        .map(|hash| hash.hash.clone())
         .unwrap_or_default();
-    let key = impostor::atlas_key(model_hash, overhang, &keys);
+    let model_hash = match model_key {
+        ModelKey::Whole(_) => file_hash,
+        ModelKey::Cut(_, openings) => format!("{file_hash}/cut/{openings:016x}"),
+    };
+    let key = impostor::atlas_key(&model_hash, overhang, &keys);
     let bounds = world
         .get_resource::<PropModels>()
-        .and_then(|models| models.bounds(model.id()));
+        .and_then(|models| models.bounds(model_key));
     if let Some(bounds) = bounds
         && world.contains_resource::<ImpostorStore>()
     {
@@ -2012,7 +2084,7 @@ fn want_impostor(
         let frame = ImpostorFrame { bounds, overhang };
         world
             .resource_mut::<ImpostorStore>()
-            .want(model.id(), key, materials, frame);
+            .want(model_key, key, materials, frame);
     }
     Some(key)
 }
@@ -2093,10 +2165,11 @@ fn copy_dress(
 }
 
 /// The prop `drawn` is a model of.
-fn prop_of(copies: &[CopyPiece], drawn: Drawn) -> PropId {
+fn prop_of(area: &Area, copies: &[CopyPiece], drawn: Drawn) -> PropId {
     match drawn {
         Drawn::Prop(prop) => prop,
         Drawn::Copy(piece) => copies[piece].prop,
+        Drawn::Cut(cut) => area.carvings.cuts[cut].prop,
     }
 }
 
@@ -2108,9 +2181,13 @@ fn changed(world: &mut World, root: Entity, changes: impl IntoIterator<Item = In
     }
 }
 
-/// The instance of `placed`, told from `anchor`, standing as `stands` has it, with a seed drawn
-/// from where it stands.
-fn prop_record(stands: WorldPlace, shown: &ShownProp, anchor: Pos<Meters>) -> InstanceRecord {
+/// The instance of `shown`, drawn as the arena's prop `prop`, told from `anchor`, standing as
+/// `stands` has it, with a seed drawn from where it stands.
+fn prop_record(
+    stands: WorldPlace,
+    (shown, prop): (&ShownProp, u32),
+    anchor: Pos<Meters>,
+) -> InstanceRecord {
     let placed = &shown.placed;
     InstanceRecord {
         position: [
@@ -2120,7 +2197,7 @@ fn prop_record(stands: WorldPlace, shown: &ShownProp, anchor: Pos<Meters>) -> In
         ],
         yaw: -placed.yaw.radians().0,
         scale: placed.scale,
-        prop: placed.prop.index() as u32,
+        prop,
         seed: shown.seed(),
         lean: (stands.rotation * Vec3::Y).xz().to_array(),
     }

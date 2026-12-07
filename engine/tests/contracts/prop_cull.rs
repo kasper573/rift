@@ -2,7 +2,6 @@ use std::collections::HashMap;
 
 use bevy::camera::primitives::{Aabb, Frustum, Sphere};
 use bevy::camera::{CameraProjection, OrthographicProjection, PerspectiveProjection};
-use bevy::gltf::Gltf;
 use bevy::prelude::*;
 use bevy::render::render_resource::{
     BufferUsages, Extent3d, TexelCopyBufferLayout, TextureDescriptor, TextureDimension,
@@ -11,7 +10,8 @@ use bevy::render::render_resource::{
 use bevy::shape::{HalfSpace, ViewFrustum};
 use engine::core::math::{Pos, Rng};
 use engine::core::render::world::gpu::arena::{
-    GpuChunk, InstanceArena, InstanceChange, InstanceRecord, LevelRange, PartRanges, PlacedModel,
+    GpuChunk, InstanceArena, InstanceChange, InstanceRecord, LevelRange, ModelKey, PartRanges,
+    PlacedModel,
 };
 use engine::core::render::world::gpu::cull::{
     BAND_PIXELS, CullKernel, CullReadback, CullView, DrawTable, DrawnProp, GpuDrawTable,
@@ -578,10 +578,10 @@ fn atlas_of(prop: u32) -> AtlasKey {
     atlas_key(&prop.to_string(), Meters(0.0), &[])
 }
 
-fn model_id(prop: u32) -> AssetId<Gltf> {
-    AssetId::Uuid {
+fn model_id(prop: u32) -> ModelKey {
+    ModelKey::Whole(AssetId::Uuid {
         uuid: bevy::asset::uuid::Uuid::from_u128(u128::from(prop) + 1),
-    }
+    })
 }
 
 /// The buffer telling the kernel which near chunks of the ground stand: none, for a scene with no

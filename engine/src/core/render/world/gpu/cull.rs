@@ -49,7 +49,7 @@ use bevy::shape::HalfSpace;
 
 use super::arena::{
     self, BOX_INDICES, ExtractedPropArena, GpuChunk, GpuInstances, InstanceArenas, InstanceRecord,
-    ModelArena, PlacedModel, QUAD_INDICES,
+    ModelArena, ModelKey, PlacedModel, QUAD_INDICES,
 };
 use super::clearing::{self, Clearing};
 use super::impostor::{self, AtlasKey, ImpostorAtlas};
@@ -502,7 +502,7 @@ pub struct DrawBucket {
 /// where it hides the camera's subject.
 #[derive(Clone, Copy)]
 pub struct DrawnProp<'a> {
-    pub model: AssetId<Gltf>,
+    pub model: ModelKey,
     pub placed: &'a PlacedModel,
     pub instances: u32,
     pub dressed: bool,
