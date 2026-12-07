@@ -488,7 +488,7 @@ impl MapView {
 
 fn chart(ui: &mut Ui, world: &mut World, view: &MapView, pin: Option<&MapPin>) {
     ground_under(ui, world, view);
-    regions(ui, view);
+    let names = regions(ui, view);
     if !view.away {
         if !view.turns() {
             wedge(ui, view);
@@ -501,112 +501,190 @@ fn chart(ui: &mut Ui, world: &mut World, view: &MapView, pin: Option<&MapPin>) {
     if let Some(pin) = pin {
         pinned(ui, view, pin);
     }
+    letter_names(ui, view, names);
 }
 
 /// The regions of the area on the sheet: each one's name where it fits, until the region spans
 /// the sheet and the regions in it have room for theirs, so zooming in hands the names over from
 /// the outer regions to the inner, one tier at a time; and the borders of two tiers only, the
 /// outermost tier named as major borders and the tier within it as minor ones, so a border's
-/// line always says which kind of region it parts.
-fn regions(ui: &mut Ui, view: &MapView) {
+/// line always says which kind of region it parts. Each name and each border's stroke fades in
+/// and out as it starts and stops being drawn, so a zoom or a drag hands them over without a pop.
+/// Gives the names, which are lettered over everything else on the sheet.
+fn regions(ui: &mut Ui, view: &MapView) -> Vec<RegionName> {
     let MapWindow::Sheet { rect, .. } = view.window else {
-        return;
+        return Vec::new();
     };
     let Some(area) = area::loaded(&view.content, view.area) else {
-        return;
+        return Vec::new();
     };
     let regions = &area.regions;
     if regions.is_empty() {
-        return;
+        return Vec::new();
     }
+    let gui = ui.ctx().clone();
+    let fade = |id: RegionId, what: &str, on: bool| {
+        gui.animate_bool_with_time(
+            egui::Id::new(("region fade", view.area, id.0, what)),
+            on,
+            REGION_FADE_SECS,
+        )
+    };
     let painter = ui.painter().with_clip_rect(rect);
     let per_meter = view.per_meter();
     let across = |id| {
         let bounds = regions.bounds(id);
         (bounds.size.width.max(bounds.size.height) * per_meter) as f32
     };
-    let set: HashMap<RegionId, (Lettering, f32)> = regions
+    let sizes: HashMap<RegionId, (Lettering, f32)> = regions
         .ids()
         .filter_map(|id| {
             let (lettering, tall_per_size) = lettering_of(ui, view, regions, id)?;
             let size = (lettering.height.0 * per_meter) as f32 / (NAME_FILL * tall_per_size);
-            (size >= NAME_SMALLEST).then_some((id, (lettering, size.min(NAME_LARGEST))))
+            Some((id, (lettering, size)))
         })
         .collect();
-    let fits = |id: RegionId| set.contains_key(&id);
+    let fits = |id: RegionId| {
+        sizes
+            .get(&id)
+            .is_some_and(|&(_, size)| size >= NAME_SMALLEST)
+    };
     let spans_sheet = |id| across(id) >= rect.width().min(rect.height());
     let named = |id| {
         fits(id)
             && regions.within(id).is_none_or(spans_sheet)
             && !(spans_sheet(id) && regions.children(id).iter().any(|&child| fits(child)))
     };
-    let names: Vec<(RegionId, Arc<egui::Galley>, Pos2, f32, f32)> = regions
+    let names: Vec<RegionName> = regions
         .ids()
         .filter_map(|id| {
-            let &(lettering, size) = set.get(&id).filter(|_| named(id))?;
+            let Some(&(lettering, size)) =
+                sizes.get(&id).filter(|(_, size)| *size >= NAME_FAINTEST)
+            else {
+                fade(id, "name", false);
+                return None;
+            };
+            let size = size.min(NAME_LARGEST);
             let centre = view.point(lettering.at);
             let galley = painter.layout_job(name_job(regions.name(id), size));
             let angle = on_sheet(view, lettering.at, lettering.angle);
             let half = galley.size() / 2.0;
             let rot = egui::emath::Rot2::from_angle(angle);
-            let whole_on_sheet = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
-                .iter()
-                .all(|(x, y)| rect.contains(centre + rot * Vec2::new(x * half.x, y * half.y)));
-            whole_on_sheet.then(|| (id, galley, centre - rot * half, angle, size))
+            let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+                .map(|(x, y)| centre + rot * Vec2::new(x * half.x, y * half.y));
+            let set = named(id) && corners.iter().all(|&corner| rect.contains(corner));
+            let shown = fade(id, "name", set);
+            (shown > 0.0).then(|| RegionName {
+                region: id,
+                set,
+                shown,
+                galley,
+                corner: centre - rot * half,
+                covers: egui::Rect::from_points(&corners),
+                angle,
+                size,
+            })
         })
         .collect();
     let major = names
         .iter()
-        .map(|(id, ..)| regions.depth(*id))
+        .filter(|name| name.set)
+        .map(|name| regions.depth(name.region))
         .min()
         .or_else(|| {
             let middle = regions.deepest(view.ground(rect.center()))?;
             Some(regions.depth(middle))
         });
-    if let Some(major) = major {
-        let corners = [rect.left_top(), rect.right_bottom()].map(|corner| view.ground(corner));
-        let seen = Rect::from_points(corners);
-        for id in regions.ids() {
-            let depth = regions.depth(id);
-            if (depth != major && depth != major + 1)
-                || regions.hidden_border(id)
-                || across(id) < REGION_SEEN_FROM
-                || !regions.bounds(id).intersects(&seen)
-            {
-                continue;
-            }
-            let mut line: Vec<Pos2> = Vec::new();
-            for point in regions.border(id).exterior().points() {
-                let at = view.point(Pos::new(point.x(), point.y()));
-                if line.last().is_none_or(|last| last.distance(at) >= 1.0) {
-                    line.push(at);
-                }
-            }
-            if depth == major {
-                painter.add(Shape::closed_line(
-                    line.clone(),
-                    Stroke::new(MAJOR_LINE + 2.0 * HALO_WIDTH, HALO),
-                ));
-                painter.add(Shape::closed_line(
-                    line,
-                    Stroke::new(MAJOR_LINE, REGION_INK),
-                ));
-            } else {
-                painter.add(Shape::closed_line(line, Stroke::new(MINOR_LINE, MINOR_INK)));
+    let corners = [rect.left_top(), rect.right_bottom()].map(|corner| view.ground(corner));
+    let seen = Rect::from_points(corners);
+    for id in regions.ids() {
+        let depth = regions.depth(id);
+        let drawn = !regions.hidden_border(id) && across(id) >= REGION_SEEN_FROM;
+        let as_major = fade(id, "major", drawn && major == Some(depth));
+        let as_minor = fade(
+            id,
+            "minor",
+            drawn && major.map(|major| major + 1) == Some(depth),
+        );
+        if (as_major <= 0.0 && as_minor <= 0.0) || !regions.bounds(id).intersects(&seen) {
+            continue;
+        }
+        let mut line: Vec<Pos2> = Vec::new();
+        for point in regions.border(id).exterior().points() {
+            let at = view.point(Pos::new(point.x(), point.y()));
+            if line.last().is_none_or(|last| last.distance(at) >= 1.0) {
+                line.push(at);
             }
         }
+        if as_minor > 0.0 {
+            painter.add(Shape::closed_line(
+                line.clone(),
+                Stroke::new(MINOR_LINE, MINOR_INK.gamma_multiply(as_minor)),
+            ));
+        }
+        if as_major > 0.0 {
+            painter.add(Shape::closed_line(
+                line.clone(),
+                Stroke::new(MAJOR_LINE + 2.0 * HALO_WIDTH, HALO.gamma_multiply(as_major)),
+            ));
+            painter.add(Shape::closed_line(
+                line,
+                Stroke::new(MAJOR_LINE, REGION_INK.gamma_multiply(as_major)),
+            ));
+        }
     }
-    for (_, galley, corner, angle, size) in names {
-        let halo = (size * NAME_HALO).max(1.0);
+    names
+}
+
+/// A region's name as the sheet letters it this frame.
+struct RegionName {
+    region: RegionId,
+    /// Whether the name is lettered, rather than fading out.
+    set: bool,
+    /// How far faded in it is, from 0 to 1.
+    shown: f32,
+    galley: Arc<egui::Galley>,
+    /// The top left of its letters before they are turned by `angle`.
+    corner: Pos2,
+    /// The box its turned letters lie in.
+    covers: egui::Rect,
+    angle: f32,
+    size: f32,
+}
+
+/// Letters `names` over everything else on the sheet, each a label in the interface that a
+/// screen reader names, which leaves the sheet beneath its hover and its drags.
+fn letter_names(ui: &mut Ui, view: &MapView, names: Vec<RegionName>) {
+    let MapWindow::Sheet { rect, .. } = view.window else {
+        return;
+    };
+    let painter = ui.painter().with_clip_rect(rect);
+    for name in names {
+        let halo = (name.size * NAME_HALO).max(1.0);
+        let halo_ink = NAME_HALO_INK.gamma_multiply(name.shown);
         for step in 0..8 {
             let around = Vec2::angled(step as f32 * TAU / 8.0) * halo;
             painter.add(
-                egui::epaint::TextShape::new(corner + around, galley.clone(), NAME_HALO_INK)
-                    .with_override_text_color(NAME_HALO_INK)
-                    .with_angle(angle),
+                egui::epaint::TextShape::new(name.corner + around, name.galley.clone(), halo_ink)
+                    .with_override_text_color(halo_ink)
+                    .with_angle(name.angle),
             );
         }
-        painter.add(egui::epaint::TextShape::new(corner, galley, REGION_NAME).with_angle(angle));
+        let ink = REGION_NAME.gamma_multiply(name.shown);
+        if name.set {
+            let said = name.galley.text().to_owned();
+            ui.interact(
+                name.covers,
+                egui::Id::new(("region name", view.area, name.region.0)),
+                Sense::hover(),
+            )
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &said));
+        }
+        painter.add(
+            egui::epaint::TextShape::new(name.corner, name.galley, ink)
+                .with_override_text_color(ink)
+                .with_angle(name.angle),
+        );
     }
 }
 
@@ -702,6 +780,10 @@ const NAME_MEASURED: f32 = 32.0;
 const NAME_FILL: f32 = 1.35;
 /// The smallest a name is lettered at: below it, the region is too small on the sheet to name.
 const NAME_SMALLEST: f32 = 12.0;
+/// The smallest a name is still drawn at while it fades out, below which it can't be seen.
+const NAME_FAINTEST: f32 = 4.0;
+/// How long a region's name or border takes to fade in or out.
+const REGION_FADE_SECS: f32 = 0.4;
 /// The largest a name is lettered at, however much room its region has.
 const NAME_LARGEST: f32 = 44.0;
 /// How far a name's letters stand apart, as a share of its size.

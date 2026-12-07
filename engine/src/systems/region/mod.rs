@@ -6,7 +6,10 @@
 use std::collections::{BTreeMap, HashSet};
 
 use bevy_ecs::prelude::*;
-use geo::{Area as _, BooleanOps, Coord, Intersects, LineString, Polygon, Validation};
+use geo::{
+    Area as _, BooleanOps, Contains, Coord, Intersects, LineString, MultiLineString, Polygon,
+    Validation,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -513,12 +516,13 @@ impl Regions {
         self.regions[region.0 as usize].axis
     }
 
-    /// The largest a name `aspect` times as wide as it is tall is set within `region`, centred on
-    /// the spot farthest from its border, along whichever of `angles` gives it most room.
+    /// The largest a name `aspect` times as wide as it is tall is set within `region`, along
+    /// whichever of `angles` gives it most room, centred on whichever spot holds it larger: the
+    /// spot farthest from the border, or the middle of the region along and across the name.
     pub fn lettering(&self, region: RegionId, aspect: f64, angles: &[f64]) -> Option<Lettering> {
         let shaped = &self.regions[region.0 as usize];
-        let pole = shaped.pole;
-        let fits = |angle: f64, height: f64| {
+        let tallest = shaped.bounds.size.width.max(shaped.bounds.size.height);
+        let fits = |at: Pos<Meters>, angle: f64, height: f64| {
             let (along, across) = (
                 Offset::new(angle.cos(), angle.sin()),
                 Offset::new(-angle.sin(), angle.cos()),
@@ -527,31 +531,40 @@ impl Regions {
             let corners: Vec<Coord<f64>> = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
                 .iter()
                 .map(|(x, y)| {
-                    let at = pole + along * (x * half_wide) + across * (y * half_tall);
-                    Coord { x: at.x, y: at.y }
+                    let corner = at + along * (x * half_wide) + across * (y * half_tall);
+                    Coord {
+                        x: corner.x,
+                        y: corner.y,
+                    }
                 })
                 .collect();
             let outline = LineString::new(corners);
+            // A box whose edges miss the border lies either within it or round all of it.
             !shaped.polygon.exterior().intersects(&outline)
+                && shaped.polygon.contains(&outline.0[0])
         };
-        let tallest = shaped.bounds.size.width.max(shaped.bounds.size.height);
+        let largest = |at: Pos<Meters>, angle: f64| {
+            let (mut short, mut long) = (0.0, tallest);
+            for _ in 0..LETTERING_STEPS {
+                let height = (short + long) / 2.0;
+                if fits(at, angle, height) {
+                    short = height;
+                } else {
+                    long = height;
+                }
+            }
+            Lettering {
+                at,
+                angle,
+                height: Meters(short),
+            }
+        };
+        // `max_by` keeps the last of equals, so the centred spot wins a tie with the pole.
         angles
             .iter()
-            .map(|&angle| {
-                let (mut short, mut long) = (0.0, tallest);
-                for _ in 0..LETTERING_STEPS {
-                    let height = (short + long) / 2.0;
-                    if fits(angle, height) {
-                        short = height;
-                    } else {
-                        long = height;
-                    }
-                }
-                Lettering {
-                    at: pole,
-                    angle,
-                    height: Meters(short),
-                }
+            .flat_map(|&angle| {
+                let centred = centred(&shaped.polygon, shaped.pole, angle, tallest);
+                [largest(shaped.pole, angle), largest(centred, angle)]
             })
             .filter(|lettering| lettering.height.0 > 0.0)
             .max_by(|a, b| a.height.0.total_cmp(&b.height.0))
@@ -643,6 +656,51 @@ fn pole(polygon: &Polygon<f64>) -> Pos<Meters> {
         .or_else(|| polygon.interior_point())
         .map_or(Pos::new(0.0, 0.0), |point| Pos::new(point.x(), point.y()))
 }
+
+/// The spot `polygon` holds a name running `angle` from the x axis most evenly round: from
+/// `from`, the middle of the polygon's chord through it along the name, then across it, over
+/// again until it settles. A ring wider than `span` nowhere needs no longer a line to cross it.
+fn centred(polygon: &Polygon<f64>, from: Pos<Meters>, angle: f64, span: f64) -> Pos<Meters> {
+    let along = Offset::new(angle.cos(), angle.sin());
+    let across = Offset::new(-angle.sin(), angle.cos());
+    let mut at = from;
+    for _ in 0..CENTRING_PASSES {
+        for way in [along, across] {
+            if let Some(middle) = chord_middle(polygon, at, way, span) {
+                at = middle;
+            }
+        }
+    }
+    at
+}
+
+/// The middle of the stretch of the line through `at` running `way` that lies inside `polygon`
+/// and holds `at`.
+fn chord_middle(
+    polygon: &Polygon<f64>,
+    at: Pos<Meters>,
+    way: Offset<Meters>,
+    span: f64,
+) -> Option<Pos<Meters>> {
+    let ends = [at - way * span, at + way * span].map(|end| Coord { x: end.x, y: end.y });
+    let inside = polygon.clip(
+        &MultiLineString::new(vec![LineString::new(ends.to_vec())]),
+        false,
+    );
+    inside.0.iter().find_map(|stretch| {
+        let along: Vec<f64> = stretch
+            .points()
+            .map(|point| (Pos::new(point.x(), point.y()) - at).dot(way))
+            .collect();
+        let (near, far) = along.iter().fold((f64::MAX, f64::MIN), |(near, far), &t| {
+            (near.min(t), far.max(t))
+        });
+        (near <= 0.0 && far >= 0.0).then(|| at + way * ((near + far) / 2.0))
+    })
+}
+
+/// How many times a name's spot is moved to the middle of its chords: it settles in a few.
+const CENTRING_PASSES: usize = 4;
 
 /// The angle from the x axis of the line `polygon`'s ground spreads farthest along: the major
 /// axis of its second moments of area.

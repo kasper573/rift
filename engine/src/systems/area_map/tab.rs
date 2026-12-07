@@ -56,7 +56,7 @@ impl MenuTab for MapMenuTab {
 }
 
 #[derive(Resource, Default)]
-pub(super) struct MapTabLook {
+pub struct MapTabLook {
     area: Option<AreaId>,
     step: Option<MapReachStep>,
     /// The reach drawn, which eases toward the reach the step asks for.
@@ -165,12 +165,6 @@ fn map(ui: &mut Ui, world: &mut World, sheet: egui::Rect) -> Option<ShownPlace> 
     let covered =
         |at: Pos<Meters>| bounds.map_or(at, |bounds| covering(at, bounds, sheet, per_meter));
     let whole = ui.interact(sheet, ui.id().with("sheet"), Sense::click_and_drag());
-    let reach = view.reach.0;
-    let place = region::place_at(world, view.area, view.ground(sheet.center()));
-    whole.widget_info(|| {
-        let said = view.messages().map_of(&place.label, reach);
-        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, said)
-    });
     let mut middle = held.filter(|_| world.resource::<MapTabLook>().area == Some(view.area));
     view.window = MapWindow::Sheet {
         rect: sheet,
@@ -184,6 +178,12 @@ fn map(ui: &mut Ui, world: &mut World, sheet: egui::Rect) -> Option<ShownPlace> 
             middle: covered(middle.unwrap_or(rests_on)),
         };
     }
+    let reach = view.reach.0;
+    let place = region::place_at(world, view.area, view.ground(sheet.center()));
+    whole.widget_info(|| {
+        let said = view.messages().map_of(&place.label, reach);
+        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, said)
+    });
     let whole = whole.on_hover_cursor(if dragged == Vec2::ZERO {
         CursorIcon::Grab
     } else {

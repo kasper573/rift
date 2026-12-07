@@ -1,6 +1,6 @@
 use engine::core::content::{Content, LoadReport};
 use engine::core::math::Pos;
-use engine::systems::area::AreaDef;
+use engine::systems::area::{self, AreaDef};
 use engine::systems::region::Whereabouts;
 use serde_json::{Value, json};
 use testkit::{Game, Map, path};
@@ -152,6 +152,44 @@ fn the_loader_refuses_regions_that_do_not_make_a_tree_of_borders() {
 }
 
 /// Land with the Vale, the Hamlet in it and the Mill in that, and a House in the Mill.
+#[test]
+fn a_long_name_is_set_in_the_middle_of_its_region_where_it_fits_largest() {
+    let arm_and_tower = vec![
+        [0.0, 0.0],
+        [100.0, 0.0],
+        [100.0, 20.0],
+        [30.0, 20.0],
+        [30.0, 40.0],
+        [0.0, 40.0],
+    ];
+    let content = Game::new()
+        .area(
+            "land",
+            &Map::open(100, 40),
+            json!([region("reach", None, arm_and_tower)]),
+        )
+        .hero("land", 2.0, 2.0)
+        .load();
+    let regions = &area::loaded(&content, area(&content, "land"))
+        .expect("the land loaded")
+        .regions;
+    let reach = regions.ids().next().expect("the region");
+    let lettering = regions
+        .lettering(reach, 8.0, &[0.0])
+        .expect("the name lettered");
+
+    assert!(
+        (40.0..60.0).contains(&lettering.at.x) && (5.0..15.0).contains(&lettering.at.y),
+        "the name lies along the middle of the long arm, not in the tower's roomy corner: {:?}",
+        lettering.at
+    );
+    assert!(
+        lettering.height.0 > 10.0,
+        "the name fills the arm's height: {:?}",
+        lettering.height
+    );
+}
+
 fn nested() -> Game {
     Game::new()
         .area(

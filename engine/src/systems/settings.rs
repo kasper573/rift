@@ -50,9 +50,14 @@ const COLUMN: f32 =
 
 pub(crate) fn plugin(app: &mut App) {
     let strict = app.world().resource::<StartParams>().strict_settings;
-    let settings = UserSettings::load(app.world().resource::<Profile>(), strict);
-    app.insert_resource(settings)
-        .add_systems(Update, (persist, apply, apply_video, pace_typing));
+    let profile = app.world().resource::<Profile>().clone();
+    load(app.world_mut(), &profile, strict);
+    app.add_systems(Update, (persist, apply, apply_video, pace_typing));
+}
+
+/// Puts the player's settings as saved in `profile` into `world`, as a client starts with them.
+pub fn load(world: &mut World, profile: &Profile, strict: bool) {
+    world.insert_resource(UserSettings::load(profile, strict));
 }
 
 /// The video preferences a client starts with on `profile`: as the player's settings there hold
