@@ -1,16 +1,27 @@
 use std::time::Duration;
 
+use bevy::animation::AnimationPlugin;
+use bevy::asset::AssetPlugin;
+use bevy::camera::visibility::VisibilityPlugin;
+use bevy::gltf::GltfPlugin;
+use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats};
+use bevy::light::atmosphere::ScatteringMedium;
 use bevy::prelude::*;
+use bevy::shader::{Shader, ShaderLoader};
 use bevy::tasks::{AsyncComputeTaskPool, TaskPoolBuilder};
+use bevy::world_serialization::WorldSerializationPlugin;
 use bevy_egui::EguiUserTextures;
 use engine::core::content::Content;
 use engine::core::gui::GuiContext;
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::os::Profile;
 use engine::core::render::CameraRig;
+use engine::core::render::world::WorldScenePlugin;
+use engine::core::render::world::gpu::impostor::ImpostorStore;
 use engine::core::text::KeyNames;
 use engine::core::units::Meters;
-use engine::systems::area::scenery::PropKinds;
+use engine::core::vfx::render::VfxMaterialsPlugin;
+use engine::systems::area::scenery::{PropKinds, SceneryPlugin};
 use engine::systems::area::{AreaDef, AreaTag};
 use engine::systems::area_map::pictures::{self, MapPictures, MapTileCounts};
 use engine::systems::area_map::tab::{MapMenuTab, MapTabLook};
@@ -162,6 +173,111 @@ fn every_square_the_map_shows_comes_however_many_it_asks_for() {
     assert_eq!(tiles.shown, tiles.wanted, "every square comes: {tiles:?}");
 }
 
+/// A square drawn while the plans of the props it shows are still coming stands in until they
+/// come, then is drawn again; the new picture fades in over the old one, so the map never shows
+/// the bare ground where it already showed the square.
+#[test]
+fn a_square_drawn_again_fades_in_over_its_old_picture() {
+    let folder = tempfile::tempdir().expect("a scratch folder");
+    let game = Game::new()
+        .bound(&[])
+        .prop_of(
+            "hut",
+            testkit::box_glb(bevy::math::Vec3::new(4.0, 3.0, 4.0), "roof", [0.7, 0.2, 0.1, 1.0]),
+            json!({ "footprint": { "type": "box", "width": 4.0, "depth": 4.0 } }),
+        )
+        .area(
+            "land",
+            &Map::open(100, 100),
+            json!([{ "type": "prop", "prop": path("prop", "hut"), "at": { "x": 50.0, "y": 50.0 } }]),
+        )
+        .hero("land", 40.0, 40.0);
+    game.write_to(folder.path());
+    let content = game.load();
+    let mut app = App::new();
+    engine::core::assets::serve_folder(&mut app, folder.path());
+    app.add_plugins((
+        MinimalPlugins,
+        AssetPlugin::default(),
+        WorldSerializationPlugin,
+        AnimationPlugin,
+        GltfPlugin::default(),
+        bevy::mesh::MeshPlugin,
+        TransformPlugin,
+        VisibilityPlugin,
+    ))
+    .insert_resource(CompressedImageFormatSupport(CompressedImageFormats::NONE))
+    .init_asset::<Shader>()
+    .init_asset_loader::<ShaderLoader>()
+    .init_asset::<Image>()
+    .init_asset::<StandardMaterial>()
+    .init_asset::<ScatteringMedium>()
+    .add_plugins((
+        bevy::pbr::PbrPlugin::default(),
+        VfxMaterialsPlugin,
+        WorldScenePlugin,
+        SceneryPlugin,
+    ))
+    .insert_resource(testkit::look());
+    app.finish();
+    app.cleanup();
+    // With no renderer to bake impostors, a prop's plan from above is known never to come, as
+    // soon as it is asked for.
+    app.world_mut().remove_resource::<ImpostorStore>();
+    let (gui, _profile) = map_reads(app.world_mut(), &content, Pos::new(40.0, 40.0));
+    app.world_mut().insert_resource(GuiContext(gui.clone()));
+    app.world_mut().init_resource::<EguiUserTextures>();
+
+    let (mut before, mut drawn_again): (Vec<egui::Mesh>, usize) = (Vec::new(), 0);
+    for frame in 0..FRAMES * 10 {
+        app.update();
+        let output = drawn_after(&gui, app.world_mut(), Vec2::new(900.0, 450.0), 1.0 / 60.0);
+        pictures::keep(app.world_mut());
+        let laid = ground_pictures(&output);
+        for spot in laid.iter().map(middle) {
+            let (was, is) = (shown_at(&before, spot), shown_at(&laid, spot));
+            assert!(
+                is >= was - 0.01,
+                "frame {frame}: the square at {spot:?} shows less of its picture than a frame \
+                 before ({is} against {was}), as if over bare ground"
+            );
+            let new = laid.iter().any(|picture| {
+                covers(picture, spot)
+                    && !before
+                        .iter()
+                        .any(|old| old.texture_id == picture.texture_id)
+            });
+            if new && was > 0.0 {
+                drawn_again += 1;
+            }
+        }
+        let still = laid.iter().all(opaque);
+        before = laid;
+        if drawn_again > 0 && still && !before.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    assert!(
+        drawn_again > 0,
+        "the square is drawn again once the hut's plans come, over its picture"
+    );
+}
+
+/// How much of a picture shows at `spot` of the `laid` pictures, from 0 for the bare ground to 1.
+fn shown_at(laid: &[egui::Mesh], spot: egui::Pos2) -> f32 {
+    let through: f32 = laid
+        .iter()
+        .filter(|picture| covers(picture, spot))
+        .map(|picture| {
+            let alpha = picture.vertices.iter().map(|vertex| vertex.color.a()).min();
+            1.0 - f32::from(alpha.unwrap_or(0)) / 255.0
+        })
+        .product();
+    1.0 - through
+}
+
 /// How many frames a map is given for its squares to come.
 const FRAMES: usize = 400;
 
@@ -169,7 +285,18 @@ const FRAMES: usize = 400;
 /// the folder its settings are kept in.
 fn map_world(content: &Content, at: Pos<Meters>) -> (World, egui::Context, tempfile::TempDir) {
     let mut world = World::new();
-    engine::systems::insert_content(&mut world, content);
+    let (gui, profile) = map_reads(&mut world, content, at);
+    (world, gui, profile)
+}
+
+/// Readies `world` to show `content`'s map, its player standing at `at`: what its map reads, and
+/// the folder its settings are kept in.
+fn map_reads(
+    world: &mut World,
+    content: &Content,
+    at: Pos<Meters>,
+) -> (egui::Context, tempfile::TempDir) {
+    engine::systems::insert_content(world, content);
     let area = content
         .by_path::<AreaDef>(&path("area", "land"))
         .expect("the land");
@@ -185,22 +312,68 @@ fn map_world(content: &Content, at: Pos<Meters>) -> (World, egui::Context, tempf
     world.init_resource::<ButtonInput<KeyCode>>();
     world.init_resource::<ButtonInput<MouseButton>>();
     let profile = tempfile::tempdir().expect("a profile folder");
-    settings::load(&mut world, &Profile(profile.path().to_owned()), false);
+    settings::load(world, &Profile(profile.path().to_owned()), false);
     let gui = egui::Context::default();
     ui::apply(&gui);
     gui.enable_accesskit();
-    (world, gui, profile)
+    (gui, profile)
 }
 
 /// One frame of the Map tab drawn on a screen `size` large, a second after the last: whatever
 /// eases has come to rest.
 fn drawn(gui: &egui::Context, world: &mut World, size: Vec2) -> egui::FullOutput {
+    drawn_after(gui, world, size, 1.0)
+}
+
+/// One frame of the Map tab drawn on a screen `size` large, `later` seconds after the last.
+fn drawn_after(gui: &egui::Context, world: &mut World, size: Vec2, later: f64) -> egui::FullOutput {
     let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
-        time: Some(gui.input(|input| input.time) + 1.0),
+        time: Some(gui.input(|input| input.time) + later),
         ..egui::RawInput::default()
     };
     let mut output = gui.run_ui(input, |ui| MapMenuTab.show(ui, world));
     output.textures_delta.clear();
     output
+}
+
+/// The pictures of the ground a frame lays down, in the order it lays them.
+fn ground_pictures(output: &egui::FullOutput) -> Vec<egui::Mesh> {
+    fn gather(shape: &egui::Shape, into: &mut Vec<egui::Mesh>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| gather(shape, into)),
+            egui::Shape::Mesh(mesh) if matches!(mesh.texture_id, egui::TextureId::User(_)) => {
+                into.push((**mesh).clone());
+            }
+            _ => {}
+        }
+    }
+    let mut meshes = Vec::new();
+    for clipped in &output.shapes {
+        gather(&clipped.shape, &mut meshes);
+    }
+    meshes
+}
+
+fn opaque(mesh: &egui::Mesh) -> bool {
+    mesh.vertices.iter().all(|vertex| vertex.color.a() == 255)
+}
+
+fn covers(mesh: &egui::Mesh, point: egui::Pos2) -> bool {
+    mesh.indices.as_chunks::<3>().0.iter().any(|triangle| {
+        let [a, b, c] = triangle.map(|at| mesh.vertices[at as usize].pos);
+        let side = |from: egui::Pos2, to: egui::Pos2| {
+            (to - from).x * (point - from).y - (to - from).y * (point - from).x
+        };
+        let sides = [side(a, b), side(b, c), side(c, a)];
+        sides.iter().all(|side| *side >= -0.01) || sides.iter().all(|side| *side <= 0.01)
+    })
+}
+
+fn middle(mesh: &egui::Mesh) -> egui::Pos2 {
+    let sum = mesh
+        .vertices
+        .iter()
+        .fold(Vec2::ZERO, |sum, vertex| sum + vertex.pos.to_vec2());
+    (sum / mesh.vertices.len() as f32).to_pos2()
 }

@@ -2,7 +2,8 @@
 //! (see [`super::drawn`]), and kept to read again. The squares come in levels as a slippy map's
 //! do: each level up covers twice as far each way in the same pixels. Until a square's picture is
 //! there, the map shows what it holds of another level, or else the bare ground's colour, and the
-//! square's picture fades in over it once it is.
+//! square's picture fades in over it once it is. A square drawn again fades in over its picture
+//! before.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -199,12 +200,32 @@ pub(super) struct MapPicture {
     image: Handle<Image>,
     /// Whether the whole survey drew it, rather than one standing in while plans come.
     whole: bool,
+    /// The square's picture before this one, shown under it until this one has faded in.
+    before: Option<Box<MapPicture>>,
 }
 
 impl MapPicture {
     /// How far the picture has faded in over what was there before by `now`, 0 to 1.
     pub fn shown(&self, now: f64) -> f32 {
         ((now - self.came) / FADE_SECS).clamp(0.0, 1.0) as f32
+    }
+
+    /// The square's pictures to draw, the oldest first: this one over those it is still fading
+    /// in over.
+    pub fn layers(&self) -> Vec<&MapPicture> {
+        let mut layers = self
+            .before
+            .as_deref()
+            .map_or_else(Vec::new, MapPicture::layers);
+        layers.push(self);
+        layers
+    }
+
+    /// The images of this picture and of every one under it.
+    fn images(self) -> Vec<Handle<Image>> {
+        let mut images = self.before.map_or_else(Vec::new, |before| before.images());
+        images.push(self.image);
+        images
     }
 }
 
@@ -356,13 +377,16 @@ pub fn keep(world: &mut World) {
     let Some(now) = gui::context(world).map(|gui| gui.input(|input| input.time)) else {
         return;
     };
+    let_go_of_faded(world, now);
     {
         // What was asked for already stands, so a frame that asks for it again has nothing to do.
-        // Only so many squares are started at a time, so it stands only once every one has come.
+        // Only so many squares are started at a time, so it stands only once every one has come,
+        // and every picture drawn while plans were coming has been drawn again with them.
         let map = world.resource::<MapPictures>();
         let settled = map.reading.is_empty()
             && (map.surveys.values())
                 .all(|survey| survey.planning.is_none() && survey.making.is_none())
+            && map.pictures.values().all(|picture| picture.whole)
             && asked
                 .iter()
                 .all(|(place, &wanted)| come(map, place, wanted));
@@ -373,21 +397,18 @@ pub fn keep(world: &mut World) {
     let mut released = Vec::new();
     {
         let mut map = world.resource_mut::<MapPictures>();
-        map.pictures.retain(|place, picture| {
-            let kept = asked.get(place).is_some_and(|wanted| wanted.pictured());
-            if !kept {
-                released.push(picture.image.clone());
+        let pictures = std::mem::take(&mut map.pictures);
+        for (place, picture) in pictures {
+            if asked.get(&place).is_some_and(|wanted| wanted.pictured()) {
+                map.pictures.insert(place, picture);
+            } else {
+                released.extend(picture.images());
             }
-            kept
-        });
+        }
         map.reading.retain(|place, _| asked.contains_key(place));
         map.kept.retain(|place| asked.contains_key(place));
     }
-    for image in released {
-        world
-            .resource_mut::<EguiUserTextures>()
-            .remove_image(&image);
-    }
+    release(world, released);
     world.resource_mut::<MapPictures>().kept_for = asked.clone();
     let mut order: Vec<(Place, Wanted)> = asked.into_iter().collect();
     // The floor stands in for every finer square, so it is drawn before any of them.
@@ -494,10 +515,28 @@ fn survey(world: &mut World, content: &Content, order: &[(Place, Wanted)]) {
 /// Lets go of every picture and what is on its way.
 pub(super) fn forget(world: &mut World) {
     let mut map = std::mem::take(&mut *world.resource_mut::<MapPictures>());
-    for (_, picture) in map.pictures.drain() {
-        world
-            .resource_mut::<EguiUserTextures>()
-            .remove_image(&picture.image);
+    let images = map
+        .pictures
+        .drain()
+        .flat_map(|(_, picture)| picture.images());
+    release(world, images.collect());
+}
+
+/// Lets go of the pictures that those drawn again over them have faded in over.
+fn let_go_of_faded(world: &mut World, now: f64) {
+    let mut map = world.resource_mut::<MapPictures>();
+    let faded: Vec<Handle<Image>> = (map.pictures.values_mut())
+        .filter(|picture| picture.shown(now) >= 1.0)
+        .filter_map(|picture| picture.before.take())
+        .flat_map(|before| before.images())
+        .collect();
+    release(world, faded);
+}
+
+fn release(world: &mut World, images: Vec<Handle<Image>>) {
+    let mut textures = world.resource_mut::<EguiUserTextures>();
+    for image in images {
+        textures.remove_image(&image);
     }
 }
 
@@ -670,16 +709,10 @@ fn finish_reading(world: &mut World, now: f64) {
     }
     for (place, made, whole) in made {
         let detail = detail(world, place.0);
-        let picture = upload(world, made, place.1.rect(detail), now, whole);
-        let replaced = world
-            .resource_mut::<MapPictures>()
-            .pictures
-            .insert(place, picture);
-        if let Some(old) = replaced {
-            world
-                .resource_mut::<EguiUserTextures>()
-                .remove_image(&old.image);
-        }
+        let mut picture = upload(world, made, place.1.rect(detail), now, whole);
+        let mut map = world.resource_mut::<MapPictures>();
+        picture.before = map.pictures.remove(&place).map(Box::new);
+        map.pictures.insert(place, picture);
     }
 }
 
@@ -741,6 +774,7 @@ fn upload(
         came: now,
         image,
         whole,
+        before: None,
     }
 }
 

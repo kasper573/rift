@@ -1020,9 +1020,11 @@ fn ground_under(ui: &Ui, world: &mut World, view: &MapView) {
     }
     let now = ui.input(|input| input.time);
     let mut fading = false;
-    for picture in world
-        .resource::<pictures::MapPictures>()
+    let map = world.resource::<pictures::MapPictures>();
+    for picture in map
         .pictures(view.area)
+        .into_iter()
+        .flat_map(|square| square.layers())
     {
         let shown = picture.shown(now);
         fading |= shown < 1.0;
