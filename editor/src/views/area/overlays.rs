@@ -228,6 +228,7 @@ pub(crate) fn module_color(kind: AreaModuleKind) -> Color32 {
         AreaModuleKind::Script => Color32::from_gray(200),
         AreaModuleKind::CharacterPlace => Color32::from_rgb(255, 220, 150),
         AreaModuleKind::Overlook => Color32::from_rgb(200, 180, 255),
+        AreaModuleKind::Region => Color32::from_rgb(0, 220, 240),
     }
 }
 
@@ -693,7 +694,8 @@ fn outlined_on_ground(snapshot: &AreaSnapshot, module: &AreaModule) -> bool {
         | AreaModule::Resident(_)
         | AreaModule::Script(_)
         | AreaModule::CharacterPlace(_)
-        | AreaModule::Overlook(_) => false,
+        | AreaModule::Overlook(_)
+        | AreaModule::Region(_) => false,
     }
 }
 
@@ -824,6 +826,12 @@ fn draw_shape(
                 6.0,
                 6.0,
             );
+        }
+        AreaModule::Region(region) => {
+            painter.add(egui::Shape::closed_line(
+                canvas.polyline(&region.border),
+                stroke,
+            ));
         }
         AreaModule::Resident(resident) => {
             painter.add(egui::Shape::closed_line(

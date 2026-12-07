@@ -196,6 +196,7 @@ pub(super) fn write_module(
         AreaModule::Script(fields) => serde_json::to_string(fields),
         AreaModule::CharacterPlace(fields) => serde_json::to_string(fields),
         AreaModule::Overlook(fields) => serde_json::to_string(fields),
+        AreaModule::Region(fields) => serde_json::to_string(fields),
     }?;
     let mut json: Value = serde_json::from_str(&text)?;
     for (pointer, name) in &holes.0 {
@@ -932,6 +933,11 @@ pub fn place(module: &mut AreaModule, at: Pos<Meters>, yaw: Degrees) {
         AreaModule::Overlook(overlook) => {
             overlook.eye = point(overlook.eye);
             overlook.target = point(overlook.target);
+        }
+        AreaModule::Region(region) => {
+            for at in &mut region.border {
+                *at = point(*at);
+            }
         }
         AreaModule::Blueprint(_) | AreaModule::Script(_) => {}
     }

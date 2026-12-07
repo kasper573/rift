@@ -3,10 +3,10 @@ use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::Meters;
 use engine::systems::area::warp::warp;
 use engine::systems::area::{self, AreaDef, AreaObject, Place};
+use engine::systems::held_ground::{self, HeldGround};
 use engine::systems::movement::{Position, position};
 use engine::systems::npc::Npc;
 use engine::systems::player::{self, AreaDrawn, commands_locked};
-use engine::systems::region::{self, Region};
 use engine::systems::{sleep, spawner};
 use serde_json::json;
 use testkit::{Game, Map, Sim, path};
@@ -29,7 +29,7 @@ fn an_areas_ground_and_what_stands_on_it_come_to_life_as_a_player_comes_near_and
         .load_to_play();
     let mut sim = Sim::new(content.clone());
     sim.serve("field")
-        .add((sleep::settle, region::settle, spawner::tend).chain());
+        .add((sleep::settle, held_ground::settle, spawner::tend).chain());
     let crows = |world: &mut World| -> Vec<f64> {
         let mut crows: Vec<f64> = world
             .query_filtered::<&Position, With<Npc>>()
@@ -55,7 +55,7 @@ fn an_areas_ground_and_what_stands_on_it_come_to_life_as_a_player_comes_near_and
     let walks_held = || area::load(&content, field).walks_held().held;
     let (entities, ground, walks) = (
         sim.world.entities().len(),
-        sim.world.resource::<Region>().held(),
+        sim.world.resource::<HeldGround>().held(),
         walks_held(),
     );
     assert!(walks > 0, "where bodies walk on the ground held is held");
@@ -90,7 +90,7 @@ fn an_areas_ground_and_what_stands_on_it_come_to_life_as_a_player_comes_near_and
     assert_eq!(
         (
             sim.world.entities().len(),
-            sim.world.resource::<Region>().held(),
+            sim.world.resource::<HeldGround>().held(),
             walks_held(),
         ),
         (entities, ground, walks),
@@ -121,7 +121,7 @@ fn ground_that_comes_to_be_held_comes_to_life_a_little_each_tick_and_an_arrival_
     let mut sim = Sim::new(content.clone());
     sim.serve("field").accept::<AreaDrawn>().add((
         sleep::settle,
-        region::settle,
+        held_ground::settle,
         area::warp::landings,
         player::arrival_holds,
     ));
@@ -205,7 +205,7 @@ fn a_warp_to_ground_not_held_yet_puts_the_player_down_once_the_region_holds_it_t
     let mut sim = Sim::new(content.clone());
     sim.serve("field").accept::<AreaDrawn>().add((
         sleep::settle,
-        region::settle,
+        held_ground::settle,
         area::warp::landings,
         player::arrival_holds,
     ));
@@ -255,5 +255,5 @@ fn a_warp_to_ground_not_held_yet_puts_the_player_down_once_the_region_holds_it_t
 
 /// Whether `world` holds the ground at `at`.
 fn held(world: &World, at: Pos<Meters>) -> bool {
-    region::holds(world, Rect::new(at, Size::zero()))
+    held_ground::holds(world, Rect::new(at, Size::zero()))
 }

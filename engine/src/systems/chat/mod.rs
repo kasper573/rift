@@ -72,8 +72,8 @@ messages! {
         player_number(number: Number),
         /// The name a line is said under by a speaker who has none.
         player,
-        /// What a location set in a chat line is called: the area `{area}` it is in and where, `{x}` and `{y}`.
-        location_spot(area: Text, x: Number, y: Number),
+        /// What a location set in a chat line is called: the place `{place}` it is in, by its location label, and where, `{x}` and `{y}`.
+        location_spot(place: Text, x: Number, y: Number),
     }
 }
 

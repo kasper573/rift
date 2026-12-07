@@ -17,6 +17,7 @@ use crate::systems::mention::{Mention, ShownMention};
 use crate::systems::messages;
 use crate::systems::movement::position;
 use crate::systems::quest::{QuestDef, QuestId};
+use crate::systems::region::Whereabouts;
 use crate::systems::skill::{SkillDef, SkillId};
 
 /// What a player types before a kind's name to ask for a thing of it.
@@ -195,9 +196,8 @@ impl ChatEmbed {
         }
     }
 
-    /// How it shows in a line: a thing as the interface mentions it anywhere, and a location
-    /// as its area is mentioned, with the spot after the area's name.
-    /// The thing as a line names it: an item as its inline item does.
+    /// How it shows in a line: a thing as the interface mentions it anywhere, and a location as
+    /// its place is mentioned, with the spot after the place's name.
     pub fn line(self, content: &Content) -> LineText {
         match self {
             ChatEmbed::Item(item) => Mention::Item(item).line(content),
@@ -213,12 +213,15 @@ impl ChatEmbed {
             ChatEmbed::Quest(quest) => Mention::Quest(quest).shown(content),
             ChatEmbed::Skill(skill) => Mention::Skill(skill).shown(content),
             ChatEmbed::Location(location) => {
-                let area = Mention::Area(location.area).shown(content);
+                let whereabouts = Whereabouts::at(content, location.area, location.at());
+                let place = Mention::Place(whereabouts).shown(content);
                 ShownMention {
-                    name: messages::of(content)
-                        .chat
-                        .location_spot(&area.name, location.x, location.y),
-                    ..area
+                    name: messages::of(content).chat.location_spot(
+                        &place.name,
+                        location.x,
+                        location.y,
+                    ),
+                    ..place
                 }
             }
         }

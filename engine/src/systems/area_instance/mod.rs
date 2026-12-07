@@ -44,6 +44,7 @@ use crate::systems::party::CharacterParties;
 use crate::systems::player::session;
 use crate::systems::player::snapshot::{self, CharacterSnapshot};
 use crate::systems::player::{self, RequestNeeds};
+use crate::systems::region::Whereabouts;
 use crate::systems::reward::{self, Reward, Rolled};
 use crate::systems::society::SocietyView;
 use crate::systems::society::{Settling, Society, SocietyMember};
@@ -847,7 +848,7 @@ pub(crate) fn look(settling: &mut Settling, content: &Content) {
     }
     let messages = &messages::of(content).instance;
     for (account, area, others) in left {
-        let said = messages.member_left(Mention::Area(area).span(content), settling.name(&account));
+        let said = messages.member_left(Mention::area(area).span(content), settling.name(&account));
         for other in others {
             settling.tell(
                 &other,
@@ -868,9 +869,9 @@ pub(crate) fn look(settling: &mut Settling, content: &Content) {
         let place = settling
             .reach(&account)
             .and_then(|(world, _)| world.get_resource::<crate::systems::WorldArea>().copied())
-            .map(|here| Mention::Area(here.0).span(content));
+            .map(|here| Mention::area(here.0).span(content));
         let said = messages.ended_away(
-            Mention::Area(area).span(content),
+            Mention::area(area).span(content),
             place.map(LineText::from).unwrap_or_default(),
         );
         settling.tell(
@@ -969,7 +970,7 @@ fn alone(content: &Content, entry: &AreaInstanceEntry) -> Result<(), LineText> {
     if least <= 1 {
         return Ok(());
     }
-    Err(messages.needs_players(Mention::Area(area).span(content), least))
+    Err(messages.needs_players(Mention::area(area).span(content), least))
 }
 
 /// What every instance comes to as the worlds confer: its goals counted, its rewards handed out
@@ -1132,7 +1133,7 @@ fn start(
     if !taken {
         return Err(messages
             .instance
-            .items_gone(Mention::Area(area).span(content)));
+            .items_gone(Mention::area(area).span(content)));
     }
     let mut cooldowns = world
         .get::<InstanceCooldowns>(starter)
@@ -1283,7 +1284,7 @@ fn time(settling: &mut Settling, content: &Content, id: AreaInstanceId) {
     if !ran_out {
         return;
     }
-    let said = messages.timed_out(Mention::Area(instance.area).span(content));
+    let said = messages.timed_out(Mention::area(instance.area).span(content));
     let inside: Vec<AccountId> = instance
         .roster()
         .filter(|member| member.place == RosterPlace::Inside)
@@ -1351,7 +1352,7 @@ pub fn shown(world: &World) -> Option<ShownAreaInstance> {
     let now = time::server_now(world)?;
     let closes = instance.cleared.as_ref().map(|cleared| cleared.closes);
     Some(ShownAreaInstance {
-        area: instance.area.get(world.resource::<Content>()).name.clone(),
+        area: Whereabouts::anywhere_in(instance.area).label(world.resource::<Content>()),
         goals: instance.goals.clone(),
         roster: instance
             .roster
@@ -1408,7 +1409,7 @@ pub fn shown_call(world: &World) -> Option<ShownInstanceCall> {
     let now = time::server_now(world)?;
     let content = world.resource::<Content>();
     Some(ShownInstanceCall {
-        area: call.area.get(content).name.clone(),
+        area: Whereabouts::anywhere_in(call.area).label(content),
         leader: call.leader.name.clone(),
         leads: call.leads,
         left: call.ends.since(now),

@@ -6,6 +6,7 @@ pub mod tab;
 
 use std::collections::HashMap;
 use std::f32::consts::TAU;
+use std::sync::Arc;
 
 use bevy::prelude::*;
 use schemars::JsonSchema;
@@ -38,6 +39,7 @@ use crate::systems::movement::{Position, RenderPosition};
 use crate::systems::npc::Npc;
 use crate::systems::party;
 use crate::systems::player::{PlayedBy, session};
+use crate::systems::region::{Lettering, RegionId, Regions, ShownPlace, Whereabouts};
 use crate::systems::screen::ClientScreen;
 use crate::systems::{GameSettings, visibility};
 
@@ -279,11 +281,15 @@ pub fn marks(world: &mut World, viewer: Entity) -> Vec<MapMark> {
     let ways: Vec<MapMark> = area::warp::warp_objects(&content, area)
         .iter()
         .filter(|object| object.to.area != area)
-        .map(|object| MapMark {
+        .map(|object| {
+            let to = Whereabouts::at(&content, object.to.area, object.to.at);
+            (object, to)
+        })
+        .map(|(object, to)| MapMark {
             kind: MapMarkKind::WayOut,
             who: None,
-            name: object.to.area.get(&content).name.clone(),
-            mention: Some(Mention::Area(object.to.area)),
+            name: to.label(&content),
+            mention: Some(Mention::Place(to)),
             at: object.shape.center(),
             attention: Vec::new(),
             opacity: 1.0,
@@ -482,6 +488,7 @@ impl MapView {
 
 fn chart(ui: &mut Ui, world: &mut World, view: &MapView, pin: Option<&MapPin>) {
     ground_under(ui, world, view);
+    regions(ui, view);
     if !view.away {
         if !view.turns() {
             wedge(ui, view);
@@ -495,6 +502,215 @@ fn chart(ui: &mut Ui, world: &mut World, view: &MapView, pin: Option<&MapPin>) {
         pinned(ui, view, pin);
     }
 }
+
+/// The regions of the area on the sheet: each one's name where it fits, until the region spans
+/// the sheet and the regions in it have room for theirs, so zooming in hands the names over from
+/// the outer regions to the inner, one tier at a time; and the borders of two tiers only, the
+/// outermost tier named as major borders and the tier within it as minor ones, so a border's
+/// line always says which kind of region it parts.
+fn regions(ui: &mut Ui, view: &MapView) {
+    let MapWindow::Sheet { rect, .. } = view.window else {
+        return;
+    };
+    let Some(area) = area::loaded(&view.content, view.area) else {
+        return;
+    };
+    let regions = &area.regions;
+    if regions.is_empty() {
+        return;
+    }
+    let painter = ui.painter().with_clip_rect(rect);
+    let per_meter = view.per_meter();
+    let across = |id| {
+        let bounds = regions.bounds(id);
+        (bounds.size.width.max(bounds.size.height) * per_meter) as f32
+    };
+    let set: HashMap<RegionId, (Lettering, f32)> = regions
+        .ids()
+        .filter_map(|id| {
+            let (lettering, tall_per_size) = lettering_of(ui, view, regions, id)?;
+            let size = (lettering.height.0 * per_meter) as f32 / (NAME_FILL * tall_per_size);
+            (size >= NAME_SMALLEST).then_some((id, (lettering, size.min(NAME_LARGEST))))
+        })
+        .collect();
+    let fits = |id: RegionId| set.contains_key(&id);
+    let spans_sheet = |id| across(id) >= rect.width().min(rect.height());
+    let named = |id| {
+        fits(id)
+            && regions.within(id).is_none_or(spans_sheet)
+            && !(spans_sheet(id) && regions.children(id).iter().any(|&child| fits(child)))
+    };
+    let names: Vec<(RegionId, Arc<egui::Galley>, Pos2, f32, f32)> = regions
+        .ids()
+        .filter_map(|id| {
+            let &(lettering, size) = set.get(&id).filter(|_| named(id))?;
+            let centre = view.point(lettering.at);
+            let galley = painter.layout_job(name_job(regions.name(id), size));
+            let angle = on_sheet(view, lettering.at, lettering.angle);
+            let half = galley.size() / 2.0;
+            let rot = egui::emath::Rot2::from_angle(angle);
+            let whole_on_sheet = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+                .iter()
+                .all(|(x, y)| rect.contains(centre + rot * Vec2::new(x * half.x, y * half.y)));
+            whole_on_sheet.then(|| (id, galley, centre - rot * half, angle, size))
+        })
+        .collect();
+    let major = names
+        .iter()
+        .map(|(id, ..)| regions.depth(*id))
+        .min()
+        .or_else(|| {
+            let middle = regions.deepest(view.ground(rect.center()))?;
+            Some(regions.depth(middle))
+        });
+    if let Some(major) = major {
+        let corners = [rect.left_top(), rect.right_bottom()].map(|corner| view.ground(corner));
+        let seen = Rect::from_points(corners);
+        for id in regions.ids() {
+            let depth = regions.depth(id);
+            if (depth != major && depth != major + 1)
+                || regions.hidden_border(id)
+                || across(id) < REGION_SEEN_FROM
+                || !regions.bounds(id).intersects(&seen)
+            {
+                continue;
+            }
+            let mut line: Vec<Pos2> = Vec::new();
+            for point in regions.border(id).exterior().points() {
+                let at = view.point(Pos::new(point.x(), point.y()));
+                if line.last().is_none_or(|last| last.distance(at) >= 1.0) {
+                    line.push(at);
+                }
+            }
+            if depth == major {
+                painter.add(Shape::closed_line(
+                    line.clone(),
+                    Stroke::new(MAJOR_LINE + 2.0 * HALO_WIDTH, HALO),
+                ));
+                painter.add(Shape::closed_line(
+                    line,
+                    Stroke::new(MAJOR_LINE, REGION_INK),
+                ));
+            } else {
+                painter.add(Shape::closed_line(line, Stroke::new(MINOR_LINE, MINOR_INK)));
+            }
+        }
+    }
+    for (_, galley, corner, angle, size) in names {
+        let halo = (size * NAME_HALO).max(1.0);
+        for step in 0..8 {
+            let around = Vec2::angled(step as f32 * TAU / 8.0) * halo;
+            painter.add(
+                egui::epaint::TextShape::new(corner + around, galley.clone(), NAME_HALO_INK)
+                    .with_override_text_color(NAME_HALO_INK)
+                    .with_angle(angle),
+            );
+        }
+        painter.add(egui::epaint::TextShape::new(corner, galley, REGION_NAME).with_angle(angle));
+    }
+}
+
+/// Where and how large `region`'s name is set, worked out once for the area and kept, with how
+/// tall a line of it stands for each point of its size: tilted along the region's longest run as
+/// far as it still reads level enough, or level where that gives it more room.
+fn lettering_of(
+    ui: &Ui,
+    view: &MapView,
+    regions: &Regions,
+    region: RegionId,
+) -> Option<(Lettering, f32)> {
+    let key = egui::Id::new(("region lettering", view.area, region.0));
+    if let Some(kept) = ui
+        .ctx()
+        .data(|data| data.get_temp::<Option<(Lettering, f32)>>(key))
+    {
+        return kept;
+    }
+    let galley = ui
+        .painter()
+        .layout_job(name_job(regions.name(region), NAME_MEASURED));
+    let aspect = f64::from(galley.size().x / galley.size().y);
+    let tall_per_size = galley.size().y / NAME_MEASURED;
+    let pole = regions
+        .lettering(region, aspect, &[0.0])
+        .map(|level| level.at);
+    let tilted = pole.map(|at| {
+        let leaning = on_sheet(view, at, regions.axis(region));
+        let upright = if leaning > TAU / 4.0 {
+            leaning - TAU / 2.0
+        } else if leaning <= -TAU / 4.0 {
+            leaning + TAU / 2.0
+        } else {
+            leaning
+        };
+        from_sheet(view, at, upright.clamp(-NAME_TILT, NAME_TILT))
+    });
+    let angles: Vec<f64> = [Some(0.0), tilted].into_iter().flatten().collect();
+    let lettering = regions
+        .lettering(region, aspect, &angles)
+        .map(|lettering| (lettering, tall_per_size));
+    ui.ctx().data_mut(|data| data.insert_temp(key, lettering));
+    lettering
+}
+
+/// A region's name as the map letters it, at `size`.
+fn name_job(name: &str, size: f32) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        name,
+        0.0,
+        egui::TextFormat {
+            font_id: Face::SmallCaps.id(size),
+            extra_letter_spacing: size * NAME_SPREAD,
+            color: REGION_NAME,
+            ..Default::default()
+        },
+    );
+    job
+}
+
+/// The angle on the sheet of a line through `at` running `angle` from the ground's x axis,
+/// measured over a stretch the sheet draws a good way long, which the sheet's own precision
+/// can't round away.
+fn on_sheet(view: &MapView, at: Pos<Meters>, angle: f64) -> f32 {
+    let stretch = 100.0 / view.per_meter();
+    let toward = view
+        .point(at + crate::core::math::Offset::new(angle.cos() * stretch, angle.sin() * stretch));
+    let way = toward - view.point(at);
+    way.y.atan2(way.x)
+}
+
+/// The angle on the ground of a line through `at` drawn `angle` from the sheet's x axis.
+fn from_sheet(view: &MapView, at: Pos<Meters>, angle: f32) -> f64 {
+    let from = view.point(at);
+    let way = view.ground(from + Vec2::angled(angle)) - at;
+    way.y.atan2(way.x)
+}
+
+/// How wide across on the sheet a region must be before its border is drawn.
+const REGION_SEEN_FROM: f32 = 24.0;
+/// How wide a major border is drawn, inside its dark edge.
+const MAJOR_LINE: f32 = 2.4;
+/// How wide a minor border is drawn: one faint line, no edge.
+const MINOR_LINE: f32 = 1.0;
+const MINOR_INK: Color32 = Color32::from_rgba_premultiplied(150, 144, 124, 150);
+const REGION_INK: Color32 = Color32::from_rgba_premultiplied(236, 224, 192, 220);
+const REGION_NAME: Color32 = Color32::from_rgb(246, 236, 210);
+/// The size a name is measured at to know its shape; it is drawn at whatever size fits.
+const NAME_MEASURED: f32 = 32.0;
+/// How much of the room a name fits in it fills, leaving the rest as a margin to its border.
+const NAME_FILL: f32 = 1.35;
+/// The smallest a name is lettered at: below it, the region is too small on the sheet to name.
+const NAME_SMALLEST: f32 = 12.0;
+/// The largest a name is lettered at, however much room its region has.
+const NAME_LARGEST: f32 = 44.0;
+/// How far a name's letters stand apart, as a share of its size.
+const NAME_SPREAD: f32 = 0.16;
+/// How far a name leans at most from level, so that it reads without turning one's head.
+const NAME_TILT: f32 = TAU / 8.0;
+/// How wide the dark edge round a name's letters is, as a share of its size.
+const NAME_HALO: f32 = 0.06;
+const NAME_HALO_INK: Color32 = Color32::from_black_alpha(150);
 
 fn pinned(ui: &mut Ui, view: &MapView, pin: &MapPin) {
     let tip = view.point(pin.at);
@@ -1191,13 +1407,18 @@ fn marker(ui: &Ui, spot: egui::Rect, id: egui::Id) -> egui::Response {
     ui.interact(spot, id, Sense::click_and_drag())
 }
 
-fn lettered(ui: &mut Ui, name: &str, top: Pos2) -> egui::Rect {
+/// The label of `place` centred under `top`, its trail told when pointed at.
+fn lettered(ui: &mut Ui, place: &ShownPlace, top: Pos2) -> egui::Rect {
+    let name = &place.label;
     let galley =
         ui.painter()
             .layout_no_wrap(name.to_owned(), TextRole::Name.font_id(), Color32::WHITE);
     let rect = Align2::CENTER_TOP.anchor_size(top + Vec2::new(0.0, 3.0), galley.size());
-    ui.interact(rect, ui.id().with("area"), Sense::hover())
-        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, name));
+    let caption = ui
+        .interact(rect, ui.id().with("area"), Sense::hover())
+        .on_hover_cursor(egui::CursorIcon::Default);
+    caption.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, name));
+    place.trail_on(caption);
     dusk::lettering(
         ui.painter(),
         rect.min,
@@ -1240,10 +1461,10 @@ messages! {
         closer(view: Text),
         /// What the button that widens the map is announced as, `{view}` being `minimap` or `map`.
         wider(view: Text),
-        /// What the screen reader reads of the minimap, `{area}` being the area and `{reach}` how many meters it reaches.
-        minimap_of(area: Text, reach: Number),
-        /// What the screen reader reads of the map, `{area}` being the area and `{reach}` how many meters it reaches.
-        map_of(area: Text, reach: Number),
+        /// What the screen reader reads of the minimap, `{place}` being the place it shows, by its location label, and `{reach}` how many meters it reaches.
+        minimap_of(place: Text, reach: Number),
+        /// What the screen reader reads of the map, `{place}` being the place it shows, by its location label, and `{reach}` how many meters it reaches.
+        map_of(place: Text, reach: Number),
         /// The button and tooltip that bring the map back to where the player stands.
         centre_on_you,
         /// What a warp says when it finds nobody to move.

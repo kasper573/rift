@@ -14,6 +14,7 @@ use engine::systems::actor::{self, Action, Actor};
 use engine::systems::attention::{self, Attention, AttentionId, AttentionMark};
 use engine::systems::combat::Blow;
 use engine::systems::dialogue::{self, Conversation, ConversationRequest};
+use engine::systems::held_ground;
 use engine::systems::identity::Names;
 use engine::systems::interact::Interacted;
 use engine::systems::interact::{self, InteractRequest};
@@ -23,7 +24,6 @@ use engine::systems::player::commands_locked;
 use engine::systems::player::session::{ClientSessionPlugin, MyCharacter, MyClient};
 use engine::systems::player::{ClientId, PlayedBy};
 use engine::systems::probe;
-use engine::systems::region;
 use engine::systems::stat::{self, Immortal, StatKind};
 use engine::systems::{combat, npc};
 use serde_json::{Value, json};
@@ -203,6 +203,23 @@ fn talking_walks_into_reach_opens_the_greeting_and_locks_commands() {
     assert!(!commands_locked(&sim.world, player));
     assert_eq!(action(&sim.world, player), Action::Idle);
     assert_eq!(action(&sim.world, keeper), Action::Idle);
+}
+
+#[test]
+fn a_player_whose_connection_drops_mid_conversation_talks_again_once_back() {
+    let mut sim =
+        inn_where(|game| game.edit_settings(|settings| settings["lingers_for"] = json!(30.0)));
+    sim.join(1);
+    sim.talk(1, "keeper");
+
+    sim.disconnect(1);
+    sim.tick();
+    sim.join(1);
+    assert_eq!(
+        sim.talk(1, "keeper").with,
+        Some(sim.npc("keeper")),
+        "a player whose connection dropped mid-conversation talks again once back"
+    );
 }
 
 fn action(world: &World, actor: Entity) -> Action {
@@ -416,7 +433,12 @@ fn an_npc_shows_news_only_to_those_who_have_not_heard_him_out() {
 }
 
 fn inn() -> Sim {
-    let content = Game::new()
+    inn_where(|game| game)
+}
+
+/// The inn, its game changed by `change` first.
+fn inn_where(change: impl FnOnce(Game) -> Game) -> Sim {
+    let game = Game::new()
         .area(
             "inn",
             &Map::open(15, 15),
@@ -488,12 +510,12 @@ fn inn() -> Sim {
         .memory("news_today", "daily")
         .mark("news")
         .mark("talking")
+        .interface_icon("map")
         .sfx("ui_refuse")
         .sfx("ui_close")
         .shader("damage_pop")
-        .vfx("defeated")
-        .load();
-    let mut sim = Sim::new(content);
+        .vfx("defeated");
+    let mut sim = Sim::new(change(game).load());
     sim.serve("inn")
         .accept::<MoveRequest>()
         .accept::<InteractRequest>()
@@ -519,7 +541,7 @@ fn inn() -> Sim {
             attention::MarkAttention::default(),
         ));
     engine::systems::spawn_scripts(&mut sim.world);
-    region::hold_whole(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
     sim
 }
 
@@ -541,6 +563,11 @@ fn keeping() -> Value {
                 }],
                 "choices": [
                     { "label": ["Buy a round for the room."], "reveal": ["costs"], "to": "pay_round" },
+                    {
+                        "label": ["Show me the cellar."],
+                        "requires": { "type": "in_area", "area": testkit::path("area", "inn") },
+                        "reveal": ["needs"],
+                    },
                     { "label": ["Goodbye."] },
                 ],
             },

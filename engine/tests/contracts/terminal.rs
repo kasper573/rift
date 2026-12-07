@@ -15,7 +15,7 @@ use engine::systems::player::{self, AreaDrawn};
 use engine::systems::terminal::draft::ChatDraft;
 use engine::systems::terminal::history::{InField, SentLines};
 use engine::systems::visibility::Concealed;
-use engine::systems::{chat, command, movement, region};
+use engine::systems::{chat, command, held_ground, movement};
 use serde_json::{Value, json};
 use testkit::{Game, Map, Sim, path};
 
@@ -212,7 +212,7 @@ fn what_is_said_aloud_reaches_a_terminal_with_who_said_it_and_a_scripts_words_on
     let inputs = InputMap::new(&content);
     let mut sim = serving(content, "camp");
     sim.world.insert_resource(inputs);
-    region::hold_whole(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
     sim.join(1);
     sim.join(2);
     let away = sim.join(3);

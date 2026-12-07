@@ -23,9 +23,9 @@ use crate::systems::player::session::my_character;
 
 /// A hold reads ground and works out where bodies walk on it, so it runs on a task of its own,
 /// one at a time, and the frames go on meanwhile.
-pub struct ClientRegionPlugin;
+pub struct ClientHeldGroundPlugin;
 
-impl Plugin for ClientRegionPlugin {
+impl Plugin for ClientHeldGroundPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(PreUpdate, hold_ground_around_me);
     }

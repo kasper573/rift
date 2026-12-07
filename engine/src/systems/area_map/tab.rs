@@ -15,6 +15,7 @@ use crate::systems::hud::menu::{self, MenuTab, MenuTabName};
 use crate::systems::input::map::InputAction;
 use crate::systems::interface::InterfaceIcon;
 use crate::systems::messages;
+use crate::systems::region::{self, ShownPlace};
 use crate::systems::terminal::chat;
 
 pub struct MapMenuTab;
@@ -39,10 +40,18 @@ impl MenuTab for MapMenuTab {
     fn show(&self, ui: &mut Ui, world: &mut World) {
         let room = ui.available_rect_before_wrap();
         let sheet = ui.allocate_rect(room, Sense::hover()).rect;
-        ui.scope_builder(UiBuilder::new().max_rect(sheet), |ui| {
-            ui.shrink_clip_rect(sheet);
-            map(ui, world, sheet);
-        });
+        let place = ui
+            .scope_builder(UiBuilder::new().max_rect(sheet), |ui| {
+                ui.shrink_clip_rect(sheet);
+                map(ui, world, sheet)
+            })
+            .inner;
+        world.resource_mut::<MapTabLook>().place = place;
+    }
+    fn foot(&self, ui: &mut Ui, world: &World) {
+        if let Some(place) = &world.resource::<MapTabLook>().place {
+            titled(ui, ui.max_rect(), place);
+        }
     }
 }
 
@@ -56,6 +65,8 @@ pub(super) struct MapTabLook {
     /// The sheet the map was drawn on last, which its zoom steps are preloaded for.
     sheet: Option<egui::Rect>,
     pub(super) sight: Option<MapSight>,
+    /// The place at the middle of the sheet as it was drawn last.
+    place: Option<ShownPlace>,
 }
 
 /// Asks for what the map shows at its widest zoom steps when it opens on the player at `at` in
@@ -95,6 +106,7 @@ pub(super) fn rest(world: &mut World) {
         look.middle = None;
         look.drawn = None;
         look.sight = None;
+        look.place = None;
     }
 }
 
@@ -102,9 +114,9 @@ pub(super) fn rest(world: &mut World) {
 const PRELOADED_STEPS: usize = 3;
 const INSET: f32 = 18.0;
 const BUTTON_GAP: f32 = 6.0;
-const NAME_ROOM: f32 = 30.0;
 
-fn map(ui: &mut Ui, world: &mut World, sheet: egui::Rect) {
+/// Draws the map on `sheet`, and gives the place at its middle.
+fn map(ui: &mut Ui, world: &mut World, sheet: egui::Rect) -> Option<ShownPlace> {
     let (step, held, sight, drawn) = {
         let look = world.resource::<MapTabLook>();
         (look.step, look.middle, look.sight.clone(), look.drawn)
@@ -119,7 +131,7 @@ fn map(ui: &mut Ui, world: &mut World, sheet: egui::Rect) {
     );
     let Some(mut view) = view else {
         ui.painter().rect_filled(sheet, 0.0, super::BLANK);
-        return;
+        return None;
     };
     let content = world.resource::<Content>().clone();
     let spot = sight.as_ref().and_then(|sight| sight.spot(&content));
@@ -128,7 +140,6 @@ fn map(ui: &mut Ui, world: &mut World, sheet: egui::Rect) {
         view.area = area;
     }
     let rests_on = spot.map_or(view.at, |(_, at)| at);
-    let area_name = view.area.get(&content).name.clone();
     let bounds = area::loaded(&content, view.area).map(|area| area.size.bounds());
     let reaches = reaches_of(world.resource::<GameSettings>(), bounds, sheet);
     let step = step
@@ -155,8 +166,9 @@ fn map(ui: &mut Ui, world: &mut World, sheet: egui::Rect) {
         |at: Pos<Meters>| bounds.map_or(at, |bounds| covering(at, bounds, sheet, per_meter));
     let whole = ui.interact(sheet, ui.id().with("sheet"), Sense::click_and_drag());
     let reach = view.reach.0;
+    let place = region::place_at(world, view.area, view.ground(sheet.center()));
     whole.widget_info(|| {
-        let said = view.messages().map_of(&area_name, reach);
+        let said = view.messages().map_of(&place.label, reach);
         egui::WidgetInfo::labeled(egui::WidgetType::Label, true, said)
     });
     let mut middle = held.filter(|_| world.resource::<MapTabLook>().area == Some(view.area));
@@ -206,17 +218,28 @@ fn map(ui: &mut Ui, world: &mut World, sheet: egui::Rect) {
     {
         middle = spot.map(|_| view.at);
     }
-    super::lettered(
-        ui,
-        &area_name,
-        sheet.center_bottom() - Vec2::new(0.0, NAME_ROOM),
-    );
     let mut look = world.resource_mut::<MapTabLook>();
     look.area = Some(view.area);
     look.middle = middle;
     look.drawn = Some(drawn);
     look.sheet = Some(sheet);
     look.step = stepped.or(Some(step));
+    Some(place)
+}
+
+/// The place at the map's middle, named in the middle of `room`, the menu's foot: off the sheet,
+/// so it never covers the names lettered on the ground.
+fn titled(ui: &mut Ui, room: egui::Rect, place: &ShownPlace) {
+    let galley =
+        ui.painter()
+            .layout_no_wrap(place.label.clone(), TextRole::Name.font_id(), ui::ink::INK);
+    let spot = egui::Align2::CENTER_CENTER.anchor_size(room.center(), galley.size());
+    let title = ui
+        .interact(spot, ui.id().with("map title"), Sense::hover())
+        .on_hover_cursor(CursorIcon::Default);
+    title.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &place.label));
+    place.trail_on(title);
+    ui.painter().galley(spot.min, galley, ui::ink::INK);
 }
 
 /// The reaches the map can be drawn at: the game's own, or over an area within `bounds` the steps

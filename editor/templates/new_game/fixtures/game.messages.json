@@ -506,7 +506,7 @@
     "location_hint": "where you stand",
     "player_number": "player {number, number}",
     "player": "player",
-    "location_spot": "{area} ({x, number, ::group-off},{y, number, ::group-off})"
+    "location_spot": "{place} ({x, number, ::group-off},{y, number, ::group-off})"
   },
   "mount": {
     "barred_here": "This area does not allow mounts",
@@ -1251,8 +1251,8 @@
     "north_tip": "North · click to face it",
     "closer": "{view, select, minimap {Minimap closer} other {Map closer}}",
     "wider": "{view, select, minimap {Minimap wider} other {Map wider}}",
-    "minimap_of": "Minimap of {area}, reaching {reach, number} m",
-    "map_of": "Map of {area}, reaching {reach, number} m",
+    "minimap_of": "Minimap of {place}, reaching {reach, number} m",
+    "map_of": "Map of {place}, reaching {reach, number} m",
     "centre_on_you": "Centre the map on you",
     "nobody_to_warp": "Nobody to warp",
     "no_spawn_point": "Has no spawn point",
@@ -1403,7 +1403,7 @@
     "count": "{used, number} of {places, number}",
     "new_character": "New character",
     "level": "Level {level, number}",
-    "summary": "Level {level, number} {class} · {area}",
+    "summary": "Level {level, number} {class} · {place}",
     "played": "Played {when}",
     "unreadable": "Unreadable",
     "unreadable_why": "This version of the game can't read this character. You can delete it, but not play it.",

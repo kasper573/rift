@@ -19,6 +19,7 @@ pub mod equipment;
 pub mod frame_rate;
 pub mod friend;
 pub mod habitat;
+pub mod held_ground;
 pub mod history;
 pub mod hud;
 pub mod identity;
@@ -216,7 +217,7 @@ pub fn area_state(world: &mut World, content: &Content) {
     world.init_resource::<area::sky::DayWatch>();
     world.init_resource::<area::rain::ServerShelters>();
     world.insert_resource(sleep::Sleep::of(content));
-    world.insert_resource(region::Region::of(content));
+    world.insert_resource(held_ground::HeldGround::of(content));
     MessageRegistry::register_message::<combat::Died>(world);
     MessageRegistry::register_message::<combat::credit::KillCredited>(world);
     world.add_observer(player::greet);
@@ -493,10 +494,13 @@ pub fn server_app(
             (
                 (area::weather::turn_sky, player::welcome).chain(),
                 advance_replication_clock,
-                (sleep::settle, region::settle, area::warp::landings).chain(),
+                (sleep::settle, held_ground::settle, area::warp::landings).chain(),
             ),
         )
-        .add_systems(PostUpdate, movement::file_by_chunk)
+        .add_systems(
+            PostUpdate,
+            (movement::file_by_chunk, region::locate_players),
+        )
         .add_systems(
             Update,
             (
@@ -749,7 +753,7 @@ pub fn client_app(
             dialogue::camera::DialogueCameraPlugin,
             player::session::ClientSessionPlugin,
             input::PlayerInputPlugin,
-            region::ClientRegionPlugin,
+            held_ground::ClientHeldGroundPlugin,
             emote::wheel::EmoteWheelPlugin,
         ))
         .add_plugins(budgets::VideoBudgetPlugin(budgets::client))

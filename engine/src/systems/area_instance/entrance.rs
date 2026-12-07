@@ -35,6 +35,7 @@ use crate::systems::messages::{self, Line, Messages, Rich};
 use crate::systems::player::{self, CharacterAccount, PlayedBy, RequestNeeds, session};
 use crate::systems::prompt::{self, Asked, PromptKind, tray};
 use crate::systems::reach::{self, Tether};
+use crate::systems::region::Whereabouts;
 use crate::systems::screen::ClientScreen;
 use crate::systems::settings::Placed;
 use crate::systems::society::{self, ServerSociety, SocietyAsk};
@@ -284,7 +285,7 @@ pub fn shown(world: &World) -> Option<ShownInstanceEntrance> {
     let view = session::my_character(world)?.get::<EntranceView>()?;
     let content = world.resource::<Content>();
     Some(ShownInstanceEntrance {
-        area: view.area.get(content).name.clone(),
+        area: Whereabouts::anywhere_in(view.area).label(content),
         least: view.players.least,
         most: view.players.most,
         waits: waits(world, view),
@@ -358,7 +359,7 @@ fn admits(
     if reach::lapse(world, player, session.tether.as_ref()).is_some() {
         return Err(messages.busy().into());
     }
-    let named = Mention::Area(area).span(content);
+    let named = Mention::area(area).span(content);
     if !rules.entry.takes(offer) {
         return Err(messages.wrong_items(named));
     }
@@ -492,7 +493,7 @@ fn draw(world: &mut World) {
         at: None,
     };
     let open = view(world);
-    let title = |shown: &EntranceView| shown.area.get(&content).name.clone();
+    let title = |shown: &EntranceView| Whereabouts::anywhere_in(shown.area).label(&content);
     windows::window(world, &gui, opens, open, title, |ui, world, _| {
         show(ui, world)
     });
@@ -579,7 +580,7 @@ fn chips(ui: &mut Ui, messages: &Messages, view: &EntranceView) {
 /// a member's party, or that another member is inside an instance already.
 fn party_lines(ui: &mut Ui, world: &World, messages: &Messages, view: &EntranceView) {
     let content = world.resource::<Content>();
-    let area = Mention::Area(view.area).span(content);
+    let area = Mention::area(view.area).span(content);
     let instance = &messages.instance;
     let lines: Vec<LineText> = match &view.party {
         EntranceParty::Alone => (!view.alone_opens())
@@ -656,7 +657,7 @@ fn foot(
                 LineText::plain(instance.gather_note()),
             ],
             _ if !view.alone_opens() => vec![
-                instance.needs_players(Mention::Area(view.area).span(&content), view.players.least),
+                instance.needs_players(Mention::area(view.area).span(&content), view.players.least),
             ],
             _ => Vec::new(),
         };

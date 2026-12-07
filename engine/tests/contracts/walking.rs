@@ -6,9 +6,9 @@ use engine::core::math::{Offset, Pos};
 use engine::core::units::{Degrees, MeterPos, Meters};
 use engine::systems::actor::{Action, Actor};
 use engine::systems::area::prop::{Footprint, ModelHash};
+use engine::systems::held_ground;
 use engine::systems::movement::{self, Bodies, HeardMove, MoveRequest, MoveSeq, position};
 use engine::systems::player::CommandLock;
-use engine::systems::region;
 use serde_json::{Value, json};
 use testkit::{BODY, Game, HEIGHTS, Map, RUN_PACE, Sim, WALK_PACE, path, rig_clips};
 
@@ -651,7 +651,7 @@ impl Walk {
         sim.serve("field")
             .add(movement::move_request)
             .plan(movement::AdvanceWalks::default());
-        region::hold_whole(&mut sim.world);
+        held_ground::hold_whole(&mut sim.world);
         let player = sim.join(1);
         let conn = sim.conn(1);
         let start = position(&sim.world, player).expect("the player");

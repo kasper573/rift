@@ -436,6 +436,8 @@ fn spoken(text: &StyledLine) -> Vec<Spoken> {
             TextPiece::Pause(_)
             | TextPiece::LinkStart { .. }
             | TextPiece::LinkEnd
+            | TextPiece::HintStart(_)
+            | TextPiece::HintEnd
             | TextPiece::TypingStart
             | TextPiece::TypingEnd
             | TextPiece::Room(_) => Vec::new(),

@@ -7,7 +7,7 @@ use engine::systems::actor::{Appearance, Hitbox, ModelDef, ModelPartDef, held::H
 use engine::systems::dialogue::{self, ConversationRequest};
 use engine::systems::interact::{self, InteractRequest};
 use engine::systems::item::ItemDef;
-use engine::systems::{movement, region, window};
+use engine::systems::{held_ground, movement, window};
 use serde_json::{Value, json};
 use testkit::{Game, Map, Sim, path, rig, rig_clips, skin_glb};
 
@@ -49,7 +49,7 @@ fn an_npcs_script_dresses_it_anew_and_fills_its_hands() {
         sim.serve("room")
             .plan(engine::core::script::run::FlowRunner::default());
         engine::systems::spawn_scripts(&mut sim.world);
-        region::hold_whole(&mut sim.world);
+        held_ground::hold_whole(&mut sim.world);
         let guard = sim.npc("guard");
         sim.tick();
 
@@ -265,7 +265,7 @@ fn changing_room() -> Sim {
             window::hold::<LookChangeSession>,
         ));
     engine::systems::spawn_scripts(&mut sim.world);
-    region::hold_whole(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
     sim
 }
 

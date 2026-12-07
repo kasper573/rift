@@ -394,7 +394,7 @@ fn gather(
     };
     let sent = messages::of(content)
         .instance
-        .call_sent(Mention::Area(call.entry.to.area).span(content));
+        .call_sent(Mention::area(call.entry.to.area).span(content));
     settling.society.instances.calls.0.insert(by.clone(), call);
     settling.society.changed(by);
     settling.tell(by, Notification::feed(HistoryTopic::Notification, sent));
@@ -473,7 +473,7 @@ fn enter(settling: &mut Settling, content: &Content, leader: &AccountId) {
         return;
     };
     let players = call.players(content);
-    let area = Mention::Area(call.entry.to.area).span(content);
+    let area = Mention::area(call.entry.to.area).span(content);
     let going: Vec<AccountId> = std::iter::once(leader.clone()).chain(going).collect();
     if (going.len() as u32) < players.least {
         let why = messages.needs_players(area, players.least);
@@ -520,7 +520,7 @@ fn end(settling: &mut Settling, content: &Content, leader: &AccountId, why: Call
         return;
     };
     let messages = &messages::of(content).instance;
-    let area = Mention::Area(call.entry.to.area).span(content);
+    let area = Mention::area(call.entry.to.area).span(content);
     let leader_name = settling.name(leader);
     let said = match why {
         CallEnd::CalledOff => messages.called_off(area, leader_name),

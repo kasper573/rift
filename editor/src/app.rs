@@ -29,6 +29,7 @@ use engine::systems::frame_rate::{self, FrameCountPlugin, FrameRates};
 use engine::systems::probe::{
     self, EditorScenery, FRAMES_KEPT, FrameSample, FrameSamples, ProbeFramesPlugin,
 };
+use engine::systems::region::ShownPlace;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use strum::IntoStaticStr;
@@ -400,6 +401,8 @@ impl BottomTab {
 #[derive(Default)]
 pub struct StatusBar {
     pub left: Vec<String>,
+    /// The place under the pointer, after the rest of the left side.
+    pub place: Option<ShownPlace>,
     pub right: Vec<String>,
 }
 

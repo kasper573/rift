@@ -11,10 +11,10 @@ use engine::systems::actor::{self, Actor};
 use engine::systems::area::{self, AreaDef, PropDef};
 use engine::systems::class::NodeKey;
 use engine::systems::combat::Attitude;
+use engine::systems::held_ground;
 use engine::systems::movement::displace::{self, Displacement};
 use engine::systems::movement::{self, position};
 use engine::systems::npc::{self, NpcDef};
-use engine::systems::region;
 use engine::systems::skill::{self, CastAim, Rank, SkillDef, UseSkillRequest};
 use engine::systems::stat;
 use engine::systems::status::{self, StatusEffectDef};
@@ -591,7 +591,7 @@ fn course() -> (Sim, Entity, Entity) {
         .plan(stat::SettleVitals::default())
         .plan(actor::SettleActions::default());
     engine::systems::spawn_scripts(&mut sim.world);
-    region::hold_whole(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
     let player = sim.join(1);
     let learned = [
         "blink", "teleport", "dash", "crawl", "leap", "pull", "strike",

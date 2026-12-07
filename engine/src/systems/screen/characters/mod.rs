@@ -808,8 +808,8 @@ messages! {
         new_character,
         /// The level `{level}` under a character's name over its head.
         level(level: Number),
-        /// What a character is: its level `{level}`, its class `{class}` and the area `{area}` it is in.
-        summary(level: Number, class: Text, area: Text),
+        /// What a character is: its level `{level}`, its class `{class}` and the place `{place}` it is in, by its location label.
+        summary(level: Number, class: Text, place: Text),
         /// When the character was last played, `{when}`.
         played(when: Text),
         /// A character this version of the game can't read, which can be deleted but not played.

@@ -658,6 +658,8 @@ pub fn interrupt(world: &mut World, player: Entity, reason: &str) {
     tell_ended(world, player, reason);
 }
 
+/// Closes `player`'s conversation without telling its flow: for the flow's own steps, which go on
+/// from it themselves. Anything else that takes a player out of a conversation [`leave`]s it.
 pub fn close_for(world: &mut World, player: Entity) {
     if let Some(session) = world.entity_mut(player).take::<ConversationSession>() {
         world.resource_mut::<Instances>().box_closed(session.flow);
@@ -667,7 +669,9 @@ pub fn close_for(world: &mut World, player: Entity) {
         .remove::<(Conversation, CommandLock)>();
 }
 
-fn leave(world: &mut World, player: Entity) {
+/// Takes `player` out of their conversation as leaving it does, telling its flow they left, so
+/// the one they talked to is free to talk with them again.
+pub fn leave(world: &mut World, player: Entity) {
     let Some(session) = world.get::<ConversationSession>(player) else {
         return;
     };

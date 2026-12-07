@@ -8,6 +8,7 @@ use engine::systems::area_map::{self, MapMarkKind};
 use engine::systems::chat::{ChatChannel, ChatChannels, ChatSpeaker};
 use engine::systems::combat::Blow;
 use engine::systems::combat::credit::KillCredited;
+use engine::systems::held_ground;
 use engine::systems::interact::{self, InteractRequest};
 use engine::systems::item::{self, DropTaker, Reservation};
 use engine::systems::movement::position;
@@ -16,7 +17,6 @@ use engine::systems::party::share::shares;
 use engine::systems::party::{ExperienceSplit, PartyRequest, SharedExperience};
 use engine::systems::player::{ClientId, Xp};
 use engine::systems::quest::{self, QuestDef, QuestLog};
-use engine::systems::region;
 use engine::systems::reward;
 use engine::systems::social_request::RequestAnswer;
 use engine::systems::{GameSettings, combat, request_sources, stat};
@@ -355,7 +355,7 @@ fn a_task_a_member_does_is_done_for_the_party_members_who_share_a_kill() {
         .add((combat::defeats, npc::defeated).chain())
         .plan(FlowRunner::default());
     engine::systems::spawn_scripts(&mut server.village.world);
-    region::hold_whole(&mut server.village.world);
+    held_ground::hold_whole(&mut server.village.world);
     let wren = server.sign_in(1, "Wren", "village");
     let hale = server.sign_in(2, "Hale", "village");
     let marrow = server.sign_in(3, "Marrow", "forest");
@@ -585,7 +585,7 @@ fn party(server: &mut Server, client: u32) -> Vec<String> {
             } else {
                 ""
             };
-            let place = match member.area {
+            let place = match member.whereabouts.map(|whereabouts| whereabouts.area) {
                 Some(area) if area == forest => "forest",
                 Some(_) => "village",
                 None => "away",

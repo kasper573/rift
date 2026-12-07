@@ -18,6 +18,7 @@ pub mod pins;
 pub mod place;
 pub mod placement;
 pub mod problems;
+mod regions;
 pub mod render_sync;
 pub mod resize;
 pub mod scatter;
@@ -162,6 +163,7 @@ pub enum AreaTool {
     Place,
     Scatter,
     Module,
+    Region,
 }
 
 /// The pages of an area's view, one for each part of the area it sets: its scene, the ground its
@@ -200,6 +202,7 @@ impl AreaTool {
             AreaTool::Place => EditorKey::PlaceTool,
             AreaTool::Scatter => EditorKey::ScatterTool,
             AreaTool::Module => EditorKey::ModuleTool,
+            AreaTool::Region => EditorKey::RegionTool,
         }
     }
 
@@ -267,6 +270,7 @@ pub struct AreaViewState {
     pub show_only: Option<String>,
     /// The kind of module the Module tool places at the next click, into the insertion folder.
     pub placing: Option<AreaModuleKind>,
+    pub region: regions::RegionDrawing,
     pub scene: panel::ScenePanel,
     pub contours: contours::ContourCache,
     /// The row of the scene tree the pointer is over.
@@ -2616,8 +2620,11 @@ impl AreaFrame<'_> {
     }
 }
 
+/// Whether a click on the map picks the module: never a spawner bound to no stretch of ground,
+/// nor a region, which covers ground every other module stands on and is drawn by its own tool.
 fn is_selectable(module: &AreaModule) -> bool {
     !matches!(module, AreaModule::Spawner(spawner) if spawner.within.is_none())
+        && !matches!(module, AreaModule::Region(_))
 }
 
 pub(crate) fn selected_parts(editor: &Editor, bundle: &str) -> HashSet<String> {

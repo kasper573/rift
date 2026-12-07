@@ -23,6 +23,7 @@ use crate::systems::input::scope;
 use crate::systems::item::inline;
 use crate::systems::mention::Mention;
 use crate::systems::messages;
+use crate::systems::region::Whereabouts;
 use crate::systems::screen::ClientScreen;
 use crate::systems::settings::Placed;
 use crate::systems::social_request::card::time_left;
@@ -49,7 +50,7 @@ pub(crate) fn draw(world: &mut World, gui: &egui::Context) {
     let title = |leading: &InstanceCallShown| {
         messages::of(&content)
             .instance
-            .roster_title(&leading.area.get(&content).name)
+            .roster_title(Whereabouts::anywhere_in(leading.area).label(&content))
     };
     let drawn = hud::centred(
         world,
@@ -157,7 +158,7 @@ impl HudWidget for CallCardWidget {
             cap(InputAction::DenyRequest),
         );
         let leader = call.leader.name.clone();
-        let area = Mention::Area(call.area).span(&content);
+        let area = Mention::area(call.area).span(&content);
         let mut replied = None;
         dialog::note(ui, WIDTH, |ui| {
             ui.horizontal(|ui| {

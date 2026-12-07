@@ -16,7 +16,7 @@ use engine::systems::player::snapshot::{CharacterSnapshot, JoinAs, JoinOrigin};
 use engine::systems::shield::{self, Shielded};
 use engine::systems::stat::{self, StatKind, Vital};
 use engine::systems::status::{self, StatusEffectDef};
-use engine::systems::{actor, region};
+use engine::systems::{actor, held_ground};
 use serde_json::{Value, json};
 use testkit::{Game, Map, Sim, path};
 
@@ -461,7 +461,7 @@ fn served(content: &Content, key: &str) -> Sim {
         .add(combat::defeats)
         .plan(actor::SettleActions::default());
     engine::systems::spawn_scripts(&mut sim.world);
-    region::hold_whole(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
     sim
 }
 

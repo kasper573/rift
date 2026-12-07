@@ -11,7 +11,7 @@ use engine::systems::npc::{self, NpcDef};
 use engine::systems::stat::{self, StatKind};
 use engine::systems::status::traits::Traits;
 use engine::systems::status::{self, StatusEffectDef, StatusEffectId};
-use engine::systems::{actor, region};
+use engine::systems::{actor, held_ground};
 use serde_json::{Value, json};
 use testkit::{Game, Map, Sim, path, sent};
 
@@ -752,7 +752,7 @@ fn yard() -> (Sim, Entity, Entity) {
         .add(combat::defeats)
         .plan(actor::SettleActions::default());
     engine::systems::spawn_scripts(&mut sim.world);
-    region::hold_whole(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
     let player = sim.join(1);
     let at = position(&sim.world, player).expect("position") + Offset::new(3.0, 0.0);
     let (area, def) = (sim.id::<AreaDef>("yard"), sim.id::<NpcDef>("dummy"));

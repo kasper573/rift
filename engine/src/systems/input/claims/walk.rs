@@ -9,7 +9,7 @@ use crate::systems::input::map::{self, InputAction};
 use crate::systems::input::marks;
 use crate::systems::interface::CursorShape;
 use crate::systems::player::session;
-use crate::systems::{area, combat, movement, notification, region};
+use crate::systems::{area, combat, held_ground, movement, notification};
 
 pub struct WalkClaimant;
 
@@ -95,7 +95,7 @@ fn repeat(world: &mut World) {
 /// Whether the player's character `me` goes to `point` on what it walks, as far as the ground
 /// held round it tells: nowhere on ground still being worked out, which a frame can't wait for.
 fn walks_at(world: &World, me: Entity, point: Pos<Meters>) -> bool {
-    region::held_around_me(world, point) && movement::walks_at(world, me, point)
+    held_ground::held_around_me(world, point) && movement::walks_at(world, me, point)
 }
 
 fn stamp(world: &mut World, point: Pos<Meters>) {

@@ -23,6 +23,7 @@ use crate::systems::account::AccountId;
 use crate::systems::messages::{self, messages};
 use crate::systems::player::RequestNeeds;
 use crate::systems::player::{self, PlayedBy, session};
+use crate::systems::region::ShownPlace;
 use crate::systems::social_request::{
     RequestUnaccepted, RequestUnsent, SocialRequest, SocialRequestAsk, SocialRequestId,
     SocialRequestKind, SocialRequestSource, SocialRequestWords,
@@ -424,8 +425,8 @@ pub struct ShownSearch {
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 pub struct ShownFriend {
     pub name: String,
-    /// The area they play in, while they do.
-    pub online_in: Option<String>,
+    /// Where they play, while they do.
+    pub online_in: Option<ShownPlace>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
@@ -461,7 +462,9 @@ pub fn shown(world: &World) -> ShownFriends {
             .iter()
             .map(|friend| ShownFriend {
                 name: friend.character.name.clone(),
-                online_in: friend.online_in.map(|area| area.get(content).name.clone()),
+                online_in: friend
+                    .online_in
+                    .map(|whereabouts| whereabouts.shown(content)),
             })
             .collect(),
         asking: names(asked_of_me(&view).collect()),

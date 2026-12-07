@@ -10,7 +10,7 @@ use engine::systems::combat;
 use engine::systems::habitat::{self, Inhabits};
 use engine::systems::movement::Position;
 use engine::systems::npc::{self, Npc};
-use engine::systems::{GameSettings, region, sleep, stat};
+use engine::systems::{GameSettings, held_ground, sleep, stat};
 use serde_json::{Value, json};
 use testkit::{Game, Map, Sim, path};
 
@@ -51,7 +51,7 @@ fn wildlife_lives_on_its_terrains_as_densely_as_its_habitat_says_on_the_ground_a
     );
     assert!(
         first.iter().all(
-            |(_, at)| region::holds(&sim.world, Rect::new(*at, Size::zero()))
+            |(_, at)| held_ground::holds(&sim.world, Rect::new(*at, Size::zero()))
                 && at.x >= MOSS_FROM + GROUND_ORIGIN.x
         ),
         "they live on the ground the player is near, on moss: {first:?}"
@@ -143,7 +143,7 @@ fn wilds(habitat: Value) -> Sim {
     let mut sim = Sim::new(game.load_to_play());
     sim.serve("wilds").add((
         sleep::settle,
-        region::settle,
+        held_ground::settle,
         combat::defeats,
         (npc::clear_fallen, habitat::tend).chain(),
     ));
@@ -186,7 +186,7 @@ fn walk(sim: &mut Sim, hero: Entity, to: Pos<Meters>) {
 fn held_moss(world: &World) -> usize {
     ChunkSpan::holding(HOME)
         .chunks()
-        .filter(|chunk| region::holds(world, chunk.rect()))
+        .filter(|chunk| held_ground::holds(world, chunk.rect()))
         .count()
 }
 
@@ -195,7 +195,7 @@ fn held_moss(world: &World) -> usize {
 fn settle(sim: &mut Sim, mut done: impl FnMut(&[(Entity, Pos<Meters>)]) -> bool) {
     let settled = sim.run_until(5.0, |world| {
         std::thread::sleep(std::time::Duration::from_millis(5));
-        region::settled(world) && done(&wolves(world))
+        held_ground::settled(world) && done(&wolves(world))
     });
     assert!(settled, "the wolves: {:?}", wolves(&mut sim.world));
 }

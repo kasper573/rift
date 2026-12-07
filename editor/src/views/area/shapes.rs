@@ -39,6 +39,13 @@ pub fn bounds(module: &AreaModule, placement_bounds: Option<Rect<Meters>>) -> Op
         AreaModule::Script(_) => None,
         AreaModule::CharacterPlace(place) => Some(cell_rect(place.at)),
         AreaModule::Overlook(overlook) => Some(cell_rect(overlook.eye)),
+        AreaModule::Region(region) => {
+            let mut points = region.border.iter().copied();
+            let first = points.next()?;
+            Some(points.fold(Rect::new(first, Size::zero()), |rect, at| {
+                rect.union(&Rect::new(at, Size::zero()))
+            }))
+        }
     }
 }
 
@@ -128,6 +135,7 @@ pub fn label(module: &AreaModule, paths: &impl IdPaths) -> String {
         AreaModule::Prop(prop) => format!("prop {}", named(paths.path_of(prop.prop))),
         AreaModule::Scatter(scatter) => format!("scatter of {}", scatter_names(scatter, paths)),
         AreaModule::Script(script) => format!("script {}", named(paths.path_of(script.script))),
+        AreaModule::Region(region) => format!("region {}", region.name),
         other => other.kind().tag().replace('_', " "),
     }
 }

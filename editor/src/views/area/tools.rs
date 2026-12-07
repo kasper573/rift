@@ -164,6 +164,18 @@ fn tool_icon(painter: &egui::Painter, tool: AreaTool, c: Pos2, ink: Color32) {
             painter.line_segment([p(-6.0, 0.0), p(6.0, 0.0)], EStroke::new(2.2, ink));
             painter.line_segment([p(0.0, -6.0), p(0.0, 6.0)], EStroke::new(2.2, ink));
         }
+        AreaTool::Region => {
+            painter.add(egui::Shape::closed_line(
+                vec![
+                    p(-7.0, -2.0),
+                    p(-1.0, -7.0),
+                    p(7.0, -4.0),
+                    p(5.0, 6.0),
+                    p(-5.0, 6.0),
+                ],
+                stroke,
+            ));
+        }
     }
 }
 
@@ -223,6 +235,7 @@ pub fn input(
                 }
             }
         }
+        AreaTool::Region => super::regions::input(editor, ui, view_key, frame),
     }
     show_add_menu(ui, editor, view_key, frame);
 }
@@ -713,6 +726,7 @@ pub fn overlay(editor: &mut Editor, painter: &egui::Painter, view_key: &str, fra
                 ));
             }
         }
+        AreaTool::Region => super::regions::draw(editor, painter, view_key, frame),
         AreaTool::Place => place::overlay(editor, painter, view_key, frame),
         AreaTool::Scatter => scatter::overlay(editor, painter, view_key, frame),
         AreaTool::Sculpt | AreaTool::Paint => brush_overlay(editor, painter, view_key, frame),

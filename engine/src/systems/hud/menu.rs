@@ -46,6 +46,9 @@ pub trait MenuTab: Send + Sync {
         Vec::new()
     }
     fn show(&self, ui: &mut Ui, world: &mut World);
+    /// Draws what the tab tells in the middle of the menu's foot, between its hints: room the
+    /// menu has anyway, so telling it there takes none from what the tab shows.
+    fn foot(&self, _ui: &mut Ui, _world: &World) {}
 }
 
 pub struct SubTabs {
@@ -298,6 +301,9 @@ fn page(ui: &mut Ui, world: &mut World, frame: WindowFrame, shown: MenuTabName) 
     let hint_room = Rect::from_min_max(foot_room.min, Pos2::new(quit_room.min.x, foot_room.max.y));
     ui.scope_builder(UiBuilder::new().max_rect(hint_room), |ui| {
         hints(ui, world, tab);
+    });
+    ui.scope_builder(UiBuilder::new().max_rect(hint_room), |ui| {
+        tab.foot(ui, world);
     });
     ui.scope_builder(UiBuilder::new().max_rect(quit_room), |ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

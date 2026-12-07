@@ -1259,7 +1259,7 @@ impl ConditionNames for Project {
             Mention::Item(item) => self.name_of(item),
             Mention::Quest(quest) => self.name_of(quest),
             Mention::Skill(skill) => self.name_of(skill),
-            Mention::Area(area) => self.name_of(area),
+            Mention::Place(place) => self.name_of(place.area),
         })
     }
 

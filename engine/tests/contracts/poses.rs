@@ -6,8 +6,8 @@ use engine::systems::actor::playing::Playing;
 use engine::systems::actor::skeleton::GestureName;
 use engine::systems::actor::{self, Actor, Motion, Pose};
 use engine::systems::emote::{self, EmoteDef, EmoteRequest};
+use engine::systems::held_ground;
 use engine::systems::movement::{self, MoveRequest, MoveSeq, position};
-use engine::systems::region;
 use serde_json::{Value, json};
 use strum::VariantArray;
 use testkit::{BODY, Game, Map, Sim, clip, path, rig_clips};
@@ -50,7 +50,7 @@ fn a_script_sits_a_body_down_and_stands_it_up_through_the_clips_its_skeleton_nam
             .add(actor::playing::progress)
             .plan(engine::core::script::run::FlowRunner::default());
         engine::systems::spawn_scripts(&mut sim.world);
-        region::hold_whole(&mut sim.world);
+        held_ground::hold_whole(&mut sim.world);
         let guard = sim.npc("guard");
         sim.tick();
 
@@ -108,7 +108,7 @@ fn a_player_picks_an_emote_and_their_character_makes_the_gesture_or_holds_the_po
             actor::playing::progress,
         ))
         .plan(movement::AdvanceWalks::default());
-    region::hold_whole(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
     let player = sim.join(1);
     let conn = sim.conn(1);
     let ask = |sim: &mut Sim, emote: &str| {

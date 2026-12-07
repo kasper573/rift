@@ -21,7 +21,7 @@ use engine::systems::resource::{
 };
 use engine::systems::spawner::Spawned;
 use engine::systems::stat::{self, StatKind, Stats};
-use engine::systems::{actor, region};
+use engine::systems::{actor, held_ground};
 use serde_json::{Value, json};
 use testkit::{APEX, BODY, GEAR, Game, HEIGHTS, Map, Sim, path, rig_clips};
 
@@ -335,7 +335,7 @@ fn a_spawner_on_water_keeps_its_resources_afloat_where_water_stands() {
     };
     let far = json!({ "reach": 8.0, "max_occupants": 8 });
     let (mut sim, on_land) = quarry(far.clone(), |game| lake(game, shoals(json!({}))));
-    region::hold_whole(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
     let mut spawned = sim
         .world
         .query_filtered::<(Entity, &Position, Has<ResourceAfloat>), With<Spawned>>();

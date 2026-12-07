@@ -21,7 +21,7 @@ use engine::systems::player::{
 };
 use engine::systems::worlds::{self, AboveWorlds};
 use engine::systems::{GameSettings, WorldArea, from_client};
-use engine::systems::{identity, region};
+use engine::systems::{held_ground, identity};
 
 use crate::Sim;
 
@@ -56,7 +56,7 @@ impl Sim {
             .built::<GameSettings>()
             .clone();
         let world = &mut self.world;
-        world.insert_resource(region::Region::of(world.resource::<Content>()));
+        world.insert_resource(held_ground::HeldGround::of(world.resource::<Content>()));
         world.insert_resource(settings);
         world.insert_resource(WorldArea(area));
         world.insert_resource(identity::Names::for_world(0));
@@ -172,7 +172,7 @@ impl Sim {
     /// same step: the character they arrive as.
     pub fn arrive(&mut self, traveler: Traveler) -> Entity {
         let arrived = transition::arrive(&mut self.world, traveler);
-        region::hold_asked_at_once(&mut self.world);
+        held_ground::hold_asked_at_once(&mut self.world);
         area::warp::landings(&mut self.world);
         arrived
     }
@@ -223,7 +223,7 @@ impl Sim {
     fn enter(&mut self, client: u32, conn: Entity) -> Entity {
         self.send(conn, JoinRequest);
         player::join(&mut self.world);
-        region::hold_asked_at_once(&mut self.world);
+        held_ground::hold_asked_at_once(&mut self.world);
         area::warp::landings(&mut self.world);
         self.send(conn, AreaDrawn);
         player::arrival_holds(&mut self.world);

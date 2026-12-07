@@ -5,7 +5,9 @@ use bevy::tasks::AsyncComputeTaskPool;
 use engine::core::content::Content;
 use engine::core::math::Pos;
 use engine::core::units::Meters;
+use engine::systems::area::AreaDef;
 use engine::systems::area::{self, Area, Pictured};
+use engine::systems::region::Whereabouts;
 use ui::egui;
 use ui::egui::{Rect as ERect, Vec2};
 use ui::theme;
@@ -69,6 +71,10 @@ pub(super) fn status_bar(
                 view.ground_told
                     .of(frame.canvas.area(), &frame.content, ground),
             );
+            editor.status.place = frame
+                .content
+                .by_path::<AreaDef>(&frame.bundle)
+                .map(|area| Whereabouts::at(&frame.content, area, ground).shown(&frame.content));
         }
     }
     let problems = super::problems::in_bundle(editor, &frame.bundle).len();

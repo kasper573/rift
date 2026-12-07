@@ -52,6 +52,7 @@ impl ConditionNames for Content {
                             icon: Some(known.icon.clone()),
                             color: known.color,
                         },
+                        hint: None,
                     })
                     .into()
                 },

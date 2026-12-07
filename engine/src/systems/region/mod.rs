@@ -1,515 +1,698 @@
-//! The ground near characters is all a world holds of its area, chunk by chunk: where bodies walk
-//! on a chunk is worked out as a character comes within reach of it, what the area's scene places
-//! on it comes to life then, and all of that goes again once every character has left. A land
-//! costs only what its characters are near, however much of it there is and however far they
-//! have roamed.
+//! The parts an area's makers name in it, nested as they like: a world's continents, a country's
+//! provinces, a city's districts. The engine knows them only as a tree of named borders, and an
+//! area may say which area (and which part of it) it lies in, so any spot reads as one name with
+//! the trail of names that leads to it.
 
-use std::collections::{HashMap, HashSet, VecDeque};
-
-pub use client::{ClientRegionPlugin, held_around_me, hold_ground_around_me};
+use std::collections::{BTreeMap, HashSet};
 
 use bevy_ecs::prelude::*;
-use rayon::prelude::*;
+use geo::{Area as _, BooleanOps, Coord, Intersects, LineString, Polygon, Validation};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
-use crate::core::aged::AgedHold;
-use crate::core::chunk::{CHUNK_SIDE, Chunk, ChunkIndex, ChunkSpan};
-use crate::core::content::Content;
-use crate::core::math::{Pos, Rect, Size};
-use crate::core::par::{self, BesideJob};
+use crate::core::content::{Content, ContentProblem, serial};
+use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::units::Meters;
-use crate::systems::area::spawnable::SpawnedObject;
-use crate::systems::area::{Area, AreaModule};
-use crate::systems::habitat::Inhabits;
-use crate::systems::movement::WalkLimits;
-use crate::systems::npc::{self, Npc};
-use crate::systems::sleep::Sleep;
-use crate::systems::spawner::{Spawned, SpawnerAt};
-use crate::systems::{WorldArea, area, habitat, sleep, spawner, visibility};
+use crate::systems::area::{self, AreaDef, AreaId, AreaModule, AreaTag};
+use crate::systems::movement::Position;
+use crate::systems::player::PlayedBy;
 
-mod client;
+/// How far a region's border may stray past its parent's, or into a sibling's, and still be
+/// taken as sharing the line between them.
+pub const BORDER_SLACK: Meters = Meters(0.01);
 
-/// The chunks a world holds of its area, and what of them is alive.
-#[derive(Resource)]
-pub struct Region {
-    reach: Meters,
-    /// The chunks characters stand in and something waits to arrive at, as of the last time the
-    /// ground was asked for, sorted, each once.
-    anchors: Vec<Chunk>,
-    /// Where something waits to arrive since then.
-    asked: Vec<Pos<Meters>>,
-    /// Whether all of the area is held, whoever stands where.
-    whole: bool,
-    /// How many of those each chunk is kept for: the chunks within reach of one, and a chunk
-    /// farther, so a character pacing over the edge of a chunk lets nothing go.
-    kept: HashMap<Chunk, u32>,
-    /// The chunks to hold that no hold has taken up yet, in the order they were asked for, some
-    /// of them maybe let go since.
-    fresh: VecDeque<Chunk>,
-    queued: HashSet<Chunk>,
-    /// The hold under way, which ends with its chunks, nearest a character first.
-    holding: Option<BesideJob<Vec<(Chunk, AgedHold)>>>,
-    taken: HashSet<Chunk>,
-    /// The chunks held, each with its ground: where bodies walk on it and how it lies stay at
-    /// hand for as long as the chunk is held, however long nobody asks.
-    held: HashMap<Chunk, AgedHold>,
-    /// How many of the things each chunk brings to life have come to life.
-    alive: HashMap<Chunk, u32>,
-    /// The chunks held that not all of their things have come to life on.
-    unwoken: HashSet<Chunk>,
-    waking: VecDeque<Chunk>,
-    /// The chunks let go that what stands on them is still to be taken from.
-    leaving: VecDeque<Chunk>,
+/// A named part of an area, drawn as a closed ring of points.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegionDef {
+    /// What other regions and areas name it by, unique in its area.
+    pub key: RegionKey,
+    /// What players read.
+    pub name: String,
+    /// The region it lies in; without one it lies in the area itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub within: Option<RegionKey>,
+    #[schemars(with = "Vec<serial::PosRow>")]
+    #[serde(
+        serialize_with = "serial::points",
+        deserialize_with = "serial::points_from"
+    )]
+    pub border: Vec<Pos<Meters>>,
+    /// Whether the map leaves its border out and names it only: for a place whose own ground
+    /// shows where it ends, as a walled town's walls do.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden_border: bool,
 }
 
-impl Region {
-    pub fn of(content: &Content) -> Region {
-        Region {
-            reach: held_reach(content),
-            anchors: Vec::new(),
-            asked: Vec::new(),
-            whole: false,
-            kept: HashMap::new(),
-            fresh: VecDeque::new(),
-            queued: HashSet::new(),
-            holding: None,
-            taken: HashSet::new(),
-            held: HashMap::new(),
-            alive: HashMap::new(),
-            unwoken: HashSet::new(),
-            waking: VecDeque::new(),
-            leaving: VecDeque::new(),
-        }
-    }
+#[derive(
+    JsonSchema, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(transparent)]
+pub struct RegionKey(pub String);
 
-    /// How many chunks the world holds.
-    pub fn held(&self) -> usize {
-        self.held.len()
-    }
-
-    fn alive_at(&self, chunk: Chunk) -> bool {
-        self.held.contains_key(&chunk) && !self.unwoken.contains(&chunk)
-    }
+/// The area, and the region of it, an area lies in: what its places' trails of names go
+/// through. Only names follow it; it takes nobody anywhere.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AreaParent {
+    pub area: AreaId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<RegionKey>,
 }
 
-/// Holds the chunks within reach of every character and of every place something waits to arrive
-/// at, and lets go of the rest. Where bodies walk on the chunks to hold is worked out beside the
-/// tick, which goes on meanwhile; what stands on them then comes to life, and what stands on
-/// those let go is taken away, a fixed amount of work a tick, so ground coming and going never
-/// makes a tick long. Players walk far slower than ground is held, and it is held as far past
-/// them as anything awake stands and a walk is headed, so they never reach its edge, and nothing
-/// awake stands on ground let go. Runs after the sleep settles.
-pub fn settle(world: &mut World) {
-    let stood = world.resource::<Sleep>().stood().to_vec();
-    follow(world, stood);
-    take_up(world, false);
-    let most = work_a_tick(world, WORK_A_TICK);
-    work(world, most as u32);
+/// A region of an area by its place among the area's regions: valid only within the `Content`
+/// its area was loaded in.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RegionId(pub u32);
+
+/// Where someone is, as text names it: their area, and the deepest region of it they stand in.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Whereabouts {
+    pub area: AreaId,
+    pub region: Option<RegionId>,
 }
 
-/// Whether the ground within reach of the world's characters, and of every place something waits
-/// to arrive at, is held and alive.
-pub fn settled(world: &World) -> bool {
-    let region = world.resource::<Region>();
-    region.holding.is_none()
-        && region.fresh.is_empty()
-        && region.unwoken.is_empty()
-        && !spawner::owes(world)
-        && !habitat::owes(world)
-}
-
-/// Whether the ground within reach of `at` is held and alive, for something to arrive there.
-/// Asking keeps it held until the next tick, and holds it where it isn't: the arrival asks again
-/// each tick until it is, and from then on stands there.
-pub fn ground_held(world: &mut World, at: Pos<Meters>) -> bool {
-    let bounds = ground(world);
-    let mut region = world.resource_mut::<Region>();
-    let reach = region.reach;
-    let alive = within(bounds, Chunk::at(at), reach).all(|chunk| region.alive_at(chunk));
-    if !region.asked.contains(&at) {
-        region.asked.push(at);
-    }
-    // What is due in the arrival's sight stands before it does, so nothing comes to be before
-    // its eyes.
-    let sight = visibility::sight(world);
-    alive
-        && !Chunk::around(at, sight)
-            .any(|chunk| spawner::owes_on(world, chunk) || habitat::owes_on(world, chunk))
-}
-
-/// Whether the world holds all the ground of `bounds`, alive.
-pub fn holds(world: &World, bounds: Rect<Meters>) -> bool {
-    let region = world.resource::<Region>();
-    ChunkSpan::holding(bounds)
-        .chunks()
-        .all(|chunk| region.alive_at(chunk))
-}
-
-/// Holds at once, besides what is held, the ground around every place something waits to arrive
-/// at: what a world stepped by hand, as a test's is, asks for to put an arrival down in the step
-/// it arrives in.
-pub fn hold_asked_at_once(world: &mut World) {
-    if world.resource::<Region>().asked.is_empty() {
-        return;
-    }
-    let standing = world.resource::<Region>().anchors.clone();
-    follow(world, standing);
-    hold_at_once(world);
-}
-
-/// Holds every chunk of the area and brings all of it to life: what a world small enough to hold
-/// whole asks for, as a test's does.
-pub fn hold_whole(world: &mut World) {
-    let bounds = ground(world);
-    let mut region = world.resource_mut::<Region>();
-    if !region.whole {
-        region.whole = true;
-        for chunk in ChunkSpan::holding(bounds).chunks() {
-            region.keep(chunk);
-            region.ask(chunk);
-        }
-    }
-    hold_at_once(world);
-}
-
-/// How much of what ground coming and going asks for a tick does, at the `least`: as much
-/// again for every [`STOOD_A_SHARE`] chunks characters stand in, as that much more ground comes
-/// and goes in a world they stand all over. The work is bounded each tick, so ground coming
-/// and going never makes a tick long, and keeps up however many they are.
-pub fn work_a_tick(world: &World, least: usize) -> usize {
-    least * (1 + world.resource::<Region>().anchors.len() / STOOD_A_SHARE)
-}
-
-const STOOD_A_SHARE: usize = 32;
-
-/// How much is brought to life or taken away in a tick: a thing that stands in the world counts
-/// [`STANDING`], and anything less (a chunk gone over, a spawner told of its ground) one.
-const WORK_A_TICK: usize = 512;
-const STANDING: u32 = 32;
-
-/// The most chunks one hold works out, so one asked for late never waits behind a hold of
-/// everything asked for before it.
-const HELD_A_HOLD: usize = 256;
-
-/// What a chunk brings to life as it comes to be held.
-#[derive(Clone, Copy)]
-enum Thing {
-    /// The scripts of a blueprint placed on it, by the placement's place among the area's.
-    Scripts(u32),
-    /// An object standing on it, by its place among the area's modules.
-    Object(u32),
-    /// A spawner whose ground it holds some of, or a resident whose home it holds.
-    Spawner(SpawnerAt),
-    /// What the area's habitats have live on it.
-    Wildlife,
-}
-
-impl Thing {
-    fn work(self) -> u32 {
-        match self {
-            Thing::Scripts(_) | Thing::Object(_) => STANDING,
-            Thing::Spawner(_) | Thing::Wildlife => 1,
-        }
-    }
-}
-
-impl Region {
-    fn keep(&mut self, chunk: Chunk) {
-        *self.kept.entry(chunk).or_default() += 1;
+impl Whereabouts {
+    pub fn at(content: &Content, area: AreaId, at: Pos<Meters>) -> Whereabouts {
+        let region = area::loaded(content, area).and_then(|loaded| loaded.regions.deepest(at));
+        Whereabouts { area, region }
     }
 
-    /// Asks for `chunk` to be held, where it isn't and no hold has taken it up.
-    fn ask(&mut self, chunk: Chunk) {
-        if !self.held.contains_key(&chunk)
-            && !self.taken.contains(&chunk)
-            && self.queued.insert(chunk)
-        {
-            self.fresh.push_back(chunk);
-        }
+    /// Somewhere in `area`, at no spot in particular: named by the area alone.
+    pub fn anywhere_in(area: AreaId) -> Whereabouts {
+        Whereabouts { area, region: None }
     }
 
-    /// Keeps `chunk` for one fewer, and lets it go once it is kept for none.
-    fn release(&mut self, chunk: Chunk) {
-        let Some(kept) = self.kept.get_mut(&chunk) else {
-            return;
-        };
-        *kept -= 1;
-        if *kept > 0 {
-            return;
-        }
-        self.kept.remove(&chunk);
-        if self.held.remove(&chunk).is_some() {
-            self.unwoken.remove(&chunk);
-            self.leaving.push_back(chunk);
-        }
+    /// The name that says where this is: the deepest region's, else the area's.
+    pub fn label(self, content: &Content) -> String {
+        self.trail(content).pop().unwrap_or_default()
     }
-}
 
-/// Keeps the chunks around where characters stand now, `stood`, and around every place asked
-/// for since the last time, and no longer those around where nobody stands or waits any more:
-/// only the chunks around what came or went are gone over.
-fn follow(world: &mut World, stood: Vec<Chunk>) {
-    let bounds = ground(world);
-    let mut region = world.resource_mut::<Region>();
-    let mut anchors = stood;
-    anchors.extend(region.asked.drain(..).map(Chunk::at));
-    anchors.sort_unstable();
-    anchors.dedup();
-    if anchors == region.anchors {
-        return;
-    }
-    let reach = region.reach;
-    let farther = Meters(reach.0 + CHUNK_SIDE.0);
-    let came = only_in(&anchors, &region.anchors);
-    let went = only_in(&region.anchors, &anchors);
-    for anchor in came {
-        for chunk in within(bounds, anchor, farther) {
-            region.keep(chunk);
-        }
-        for chunk in within(bounds, anchor, reach) {
-            region.ask(chunk);
-        }
-    }
-    for anchor in went {
-        for chunk in within(bounds, anchor, farther) {
-            region.release(chunk);
-        }
-    }
-    region.anchors = anchors;
-}
-
-/// Takes the hold under way once it is done, `waiting` for it or not, and has its chunks come
-/// to life; then begins the next, of the chunks asked for since.
-fn take_up(world: &mut World, waiting: bool) {
-    let mut region = world.resource_mut::<Region>();
-    let done = if waiting {
-        region.holding.take().map(BesideJob::wait)
-    } else {
-        region.holding.as_ref().and_then(BesideJob::done)
-    };
-    if let Some(chunks) = done {
-        region.holding = None;
-        region.taken.clear();
-        let content = world.resource::<Content>().clone();
-        let area = area::load(&content, world.resource::<WorldArea>().0);
-        let mut region = world.resource_mut::<Region>();
-        for (chunk, ground) in chunks {
-            if !region.kept.contains_key(&chunk) {
-                continue;
-            }
-            region.held.insert(chunk, ground);
-            let woken = region.alive.get(&chunk).copied().unwrap_or(0) as usize;
-            if woken < things(area, chunk).len() {
-                region.unwoken.insert(chunk);
-                region.waking.push_back(chunk);
-            }
-        }
-    }
-    let mut region = world.resource_mut::<Region>();
-    if region.holding.is_some() {
-        return;
-    }
-    let mut chunks = Vec::new();
-    while chunks.len() < HELD_A_HOLD {
-        let Some(chunk) = region.fresh.pop_front() else {
-            break;
-        };
-        region.queued.remove(&chunk);
-        if region.kept.contains_key(&chunk) && !region.held.contains_key(&chunk) {
-            chunks.push(chunk);
-        }
-    }
-    if chunks.is_empty() {
-        return;
-    }
-    region.taken = chunks.iter().copied().collect();
-    let anchors = region.anchors.clone();
-    let content = world.resource::<Content>().clone();
-    let area = area::loaded(&content, world.resource::<WorldArea>().0)
-        .expect("the area loaded")
-        .clone();
-    world.resource_mut::<Region>().holding = Some(par::begin_beside(move || {
-        let mut held: Vec<(Chunk, AgedHold)> = chunks
-            .par_iter()
-            .map(|chunk| (*chunk, area.hold_ground(chunk.rect())))
-            .collect();
-        held.sort_by_key(|(chunk, _)| anchors.iter().map(|anchor| anchor.apart(*chunk)).min());
-        held
-    }));
-}
-
-/// Brings to life what stands on the chunks held, nearest a character first, and then takes
-/// away what stands on those let go, until as much work as `left` is done: what the chunk
-/// brought to life, and every npc and every object a script stood that stands there now, as
-/// nobody is near to see or meet it.
-fn work(world: &mut World, mut left: u32) {
-    let content = world.resource::<Content>().clone();
-    let area_id = world.resource::<WorldArea>().0;
-    let area = area::load(&content, area_id);
-    while left > 0 {
-        let mut region = world.resource_mut::<Region>();
-        let Some(&chunk) = region.waking.front() else {
-            break;
-        };
-        if !region.unwoken.contains(&chunk) {
-            region.waking.pop_front();
-            continue;
-        }
-        let things = things(area, chunk);
-        let mut woken = region.alive.get(&chunk).copied().unwrap_or(0) as usize;
-        while woken < things.len() && left > 0 {
-            wake(world, &content, chunk, things[woken]);
-            left = left.saturating_sub(things[woken].work());
-            woken += 1;
-        }
-        let mut region = world.resource_mut::<Region>();
-        region.alive.insert(chunk, woken as u32);
-        if woken == things.len() {
-            region.unwoken.remove(&chunk);
-            region.waking.pop_front();
-        }
-    }
-    while left > 0 {
-        let mut region = world.resource_mut::<Region>();
-        let Some(&chunk) = region.leaving.front() else {
-            break;
-        };
-        // Held again since: it comes to life on from where its leaving got to.
-        if region.held.contains_key(&chunk) {
-            region.leaving.pop_front();
-            continue;
-        }
-        left = left.saturating_sub(1);
-        let mut woken = region.alive.get(&chunk).copied().unwrap_or(0) as usize;
-        if woken > 0 {
-            let things = things(area, chunk);
-            while woken > 0 && left > 0 {
-                woken -= 1;
-                take_away(world, chunk, things[woken]);
-                left = left.saturating_sub(things[woken].work());
-            }
-            world
-                .resource_mut::<Region>()
-                .alive
-                .insert(chunk, woken as u32);
-            if woken > 0 {
+    /// Every name from the outermost place down to this one: the areas it lies in, each through
+    /// the regions of it the next lies in, then its own area and regions.
+    pub fn trail(self, content: &Content) -> Vec<String> {
+        let mut trail = Vec::new();
+        let mut seen = HashSet::new();
+        let mut next = Some((self.area, Step::Region(self.region)));
+        while let Some((area, step)) = next.take() {
+            if !seen.insert(area) {
                 break;
             }
+            let def = area.get(content);
+            let regions = area::loaded(content, area).map(|loaded| &loaded.regions);
+            let region = match step {
+                Step::Region(region) => region,
+                Step::Key(key) => regions.and_then(|regions| regions.by_key(key)),
+            };
+            let mut names: Vec<String> = match (regions, region) {
+                (Some(regions), Some(region)) => regions
+                    .chain(region)
+                    .into_iter()
+                    .map(|id| regions.name(id).to_owned())
+                    .collect(),
+                _ => Vec::new(),
+            };
+            names.push(def.name.clone());
+            trail.extend(names);
+            next = def.parent.as_ref().map(|parent| {
+                let step = match &parent.region {
+                    Some(key) => Step::Key(key),
+                    None => Step::Region(None),
+                };
+                (parent.area, step)
+            });
         }
-        let standing = world.resource::<ChunkIndex>().in_chunk(chunk).to_vec();
-        for body in standing {
-            if world.get::<Spawned>(body).is_some() {
-                spawner::release(world, body);
-            } else if world.get::<Inhabits>(body).is_some() {
-                habitat::release(world, body);
-            } else if world.get::<Npc>(body).is_some() {
-                npc::despawn(world, body);
-            } else if world.get::<SpawnedObject>(body).is_some() {
-                area::object::remove(world, body);
-            } else {
+        trail.reverse();
+        trail
+    }
+}
+
+/// How far a player walks before where they are is worked out again: a border is told no finer.
+pub const LOCATED_WITHIN: Meters = Meters(1.0);
+
+/// Where a player is, as those who may know it are told, and the spot it was worked out at.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub struct Located {
+    pub whereabouts: Whereabouts,
+    at: Pos<Meters>,
+}
+
+/// Works out again where every player is who changed area or walked `LOCATED_WITHIN` since.
+pub fn locate_players(
+    mut commands: Commands,
+    content: Res<Content>,
+    mut players: Query<(Entity, &AreaTag, &Position, Option<&mut Located>), With<PlayedBy>>,
+) {
+    for (character, tag, position, located) in &mut players {
+        let at = position.pos;
+        let stale = located.as_ref().is_none_or(|located| {
+            located.whereabouts.area != tag.area || (located.at - at).length() >= LOCATED_WITHIN.0
+        });
+        if !stale {
+            continue;
+        }
+        let fresh = Located {
+            whereabouts: Whereabouts::at(&content, tag.area, at),
+            at,
+        };
+        match located {
+            Some(mut located) => *located = fresh,
+            None => {
+                commands.entity(character).insert(fresh);
+            }
+        }
+    }
+}
+
+/// A place as the probe reports it: the label it is named by and the trail that leads to it,
+/// outermost first, ending with the label.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct ShownPlace {
+    pub label: String,
+    pub trail: Vec<String>,
+}
+
+impl Whereabouts {
+    pub fn shown(self, content: &Content) -> ShownPlace {
+        let trail = self.trail(content);
+        ShownPlace {
+            label: trail.last().cloned().unwrap_or_default(),
+            trail,
+        }
+    }
+}
+
+/// The places a client named lately, each with the spot it was worked out at, so a caption
+/// drawn every frame works out where it is only as its spot moves.
+#[derive(Resource, Default)]
+pub struct PlacesNamed(Vec<(AreaId, Pos<Meters>, ShownPlace)>);
+
+/// How many places a client keeps named at once: one for each caption that names where it looks.
+const PLACES_KEPT: usize = 4;
+
+/// The place at `at` in `area`, as a caption shows it.
+pub fn place_at(world: &mut World, area: AreaId, at: Pos<Meters>) -> ShownPlace {
+    let near = |(named, spot, _): &(AreaId, Pos<Meters>, ShownPlace)| {
+        *named == area && (*spot - at).length() < LOCATED_WITHIN.0
+    };
+    {
+        let mut named = world.get_resource_or_init::<PlacesNamed>();
+        if let Some(index) = named.0.iter().position(near) {
+            let kept = named.0.remove(index);
+            let place = kept.2.clone();
+            named.0.push(kept);
+            return place;
+        }
+    }
+    let place =
+        Whereabouts::at(world.resource::<Content>(), area, at).shown(world.resource::<Content>());
+    let mut named = world.resource_mut::<PlacesNamed>();
+    if named.0.len() == PLACES_KEPT {
+        named.0.remove(0);
+    }
+    named.0.push((area, at, place.clone()));
+    place
+}
+
+/// What stands between the places of a trail where it is told.
+pub const TRAIL_SEPARATOR: &str = " · ";
+
+impl ShownPlace {
+    /// The places the label lies in, in one line from the nearest out, when it lies in any: the
+    /// label itself is shown already wherever this is told.
+    pub fn told(&self) -> Option<String> {
+        let (_, around) = self.trail.split_last()?;
+        (!around.is_empty()).then(|| {
+            let outward: Vec<&str> = around.iter().rev().map(String::as_str).collect();
+            outward.join(TRAIL_SEPARATOR)
+        })
+    }
+
+    /// `label`, the label drawn in whatever text its caller chose, telling the places it lies in
+    /// while pointed at.
+    pub fn trail_on(&self, label: ui::egui::Response) -> ui::egui::Response {
+        match self.told() {
+            Some(told) => label.on_hover_ui(|ui| {
+                ui.add(ui::egui::Label::new(told).extend());
+            }),
+            None => label,
+        }
+    }
+}
+
+enum Step<'a> {
+    Region(Option<RegionId>),
+    Key(&'a RegionKey),
+}
+
+/// An area's regions as a tree, each with its border ready to ask what lies in it.
+#[derive(Clone, Debug, Default)]
+pub struct Regions {
+    regions: Vec<Shaped>,
+    roots: Vec<RegionId>,
+}
+
+#[derive(Clone, Debug)]
+struct Shaped {
+    key: RegionKey,
+    name: String,
+    within: Option<RegionId>,
+    children: Vec<RegionId>,
+    polygon: Polygon<f64>,
+    bounds: Rect<Meters>,
+    hidden_border: bool,
+    /// The spot inside it farthest from its border, where its name is centred.
+    pole: Pos<Meters>,
+    /// The way it runs longest, as an angle from the x axis.
+    axis: f64,
+}
+
+/// Where and how large a region's name is set inside its border, in the ground's own measure.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lettering {
+    pub at: Pos<Meters>,
+    /// The angle of the line the name is set along, from the x axis.
+    pub angle: f64,
+    /// How tall a line of the name stands.
+    pub height: Meters,
+}
+
+/// What is wrong with one region: the module it was written in, by its place among the regions
+/// given, the field and the problem.
+pub struct RegionFault {
+    pub region: usize,
+    pub field: &'static str,
+    pub problem: ContentProblem,
+}
+
+impl Regions {
+    /// The tree of `defs`, and whatever about them breaks its rules. A region that breaks one is
+    /// left out, and so are the regions within it.
+    pub fn of(defs: &[&RegionDef]) -> (Regions, Vec<RegionFault>) {
+        let mut faults = Vec::new();
+        let mut fault = |region: usize, field, problem| {
+            faults.push(RegionFault {
+                region,
+                field,
+                problem,
+            })
+        };
+        let mut by_key: BTreeMap<&RegionKey, usize> = BTreeMap::new();
+        let mut sound = vec![true; defs.len()];
+        for (index, def) in defs.iter().enumerate() {
+            if by_key.insert(&def.key, index).is_some() {
+                fault(
+                    index,
+                    "/key",
+                    ContentProblem::new("duplicate name", &def.key.0, "a key no other region has"),
+                );
+                sound[index] = false;
+            }
+            if let Err(problem) = ring_problem(&def.border) {
+                fault(index, "/border", problem);
+                sound[index] = false;
+            }
+        }
+        let parent_of = |index: usize| -> Result<Option<usize>, ContentProblem> {
+            let Some(within) = &defs[index].within else {
+                return Ok(None);
+            };
+            let parent = by_key.get(within).copied().ok_or_else(|| {
+                ContentProblem::new(
+                    "unknown region",
+                    &within.0,
+                    "the key of a region of this area",
+                )
+            })?;
+            let mut at = parent;
+            for _ in 0..defs.len() {
+                if at == index {
+                    return Err(ContentProblem::new(
+                        "regions within each other",
+                        &within.0,
+                        "a region that doesn't lie within this one",
+                    ));
+                }
+                match defs[at].within.as_ref().and_then(|key| by_key.get(key)) {
+                    Some(&up) => at = up,
+                    None => return Ok(Some(parent)),
+                }
+            }
+            Ok(Some(parent))
+        };
+        let mut parents: Vec<Option<usize>> = vec![None; defs.len()];
+        for index in 0..defs.len() {
+            match parent_of(index) {
+                Ok(parent) => parents[index] = parent,
+                Err(problem) => {
+                    fault(index, "/within", problem);
+                    sound[index] = false;
+                }
+            }
+        }
+        let polygons: Vec<Polygon<f64>> = defs.iter().map(|def| polygon(&def.border)).collect();
+        for index in 0..defs.len() {
+            let Some(parent) = parents[index] else {
+                continue;
+            };
+            if !sound[index] || !sound[parent] {
                 continue;
             }
-            left = left.saturating_sub(STANDING);
+            let outside = polygons[index]
+                .difference(&polygons[parent])
+                .unsigned_area();
+            if outside > slack_area(&polygons[index]) {
+                fault(
+                    index,
+                    "/border",
+                    ContentProblem::new(
+                        "region outside its parent",
+                        format!("{outside:.1} m² past the border of {}", defs[parent].key.0),
+                        "a border within its parent's",
+                    ),
+                );
+                sound[index] = false;
+            }
         }
-        let mut region = world.resource_mut::<Region>();
-        region.alive.remove(&chunk);
-        region.leaving.pop_front();
+        for a in 0..defs.len() {
+            for b in a + 1..defs.len() {
+                if parents[a] != parents[b] || !sound[a] || !sound[b] {
+                    continue;
+                }
+                let (pa, pb) = (&polygons[a], &polygons[b]);
+                if !bounds(&defs[a].border).intersects(&bounds(&defs[b].border)) {
+                    continue;
+                }
+                let shared = pa.intersection(pb).unsigned_area();
+                if shared > slack_area(pa).min(slack_area(pb)) {
+                    fault(
+                        b,
+                        "/border",
+                        ContentProblem::new(
+                            "regions overlap",
+                            format!("{shared:.1} m² shared with {}", defs[a].key.0),
+                            "siblings that only share their borders",
+                        ),
+                    );
+                    sound[b] = false;
+                }
+            }
+        }
+        let kept = |index: usize| {
+            let mut at = Some(index);
+            while let Some(here) = at {
+                if !sound[here] {
+                    return false;
+                }
+                at = parents[here];
+            }
+            true
+        };
+        let mut ids: Vec<Option<RegionId>> = vec![None; defs.len()];
+        let mut regions = Regions::default();
+        for (index, def) in defs.iter().enumerate() {
+            if !kept(index) {
+                continue;
+            }
+            ids[index] = Some(RegionId(regions.regions.len() as u32));
+            regions.regions.push(Shaped {
+                key: def.key.clone(),
+                name: def.name.clone(),
+                within: None,
+                children: Vec::new(),
+                polygon: polygons[index].clone(),
+                bounds: bounds(&def.border),
+                hidden_border: def.hidden_border,
+                pole: pole(&polygons[index]),
+                axis: axis(&polygons[index]),
+            });
+        }
+        for index in 0..defs.len() {
+            let Some(id) = ids[index] else {
+                continue;
+            };
+            match parents[index].and_then(|parent| ids[parent]) {
+                Some(parent) => {
+                    regions.regions[id.0 as usize].within = Some(parent);
+                    regions.regions[parent.0 as usize].children.push(id);
+                }
+                None => regions.roots.push(id),
+            }
+        }
+        (regions, faults)
+    }
+
+    /// The deepest region holding `at`, walking down from the outermost through the one child
+    /// that holds it at each depth.
+    pub fn deepest(&self, at: Pos<Meters>) -> Option<RegionId> {
+        let point = Coord { x: at.x, y: at.y };
+        let holding = |ids: &[RegionId]| {
+            ids.iter().copied().find(|id| {
+                let shaped = &self.regions[id.0 as usize];
+                shaped.bounds.contains(at) && shaped.polygon.intersects(&point)
+            })
+        };
+        let mut found = holding(&self.roots)?;
+        while let Some(deeper) = holding(&self.regions[found.0 as usize].children) {
+            found = deeper;
+        }
+        Some(found)
+    }
+
+    /// `region` and every region it lies in, innermost first.
+    pub fn chain(&self, region: RegionId) -> Vec<RegionId> {
+        let mut chain = vec![region];
+        while let Some(up) = self.regions[chain[chain.len() - 1].0 as usize].within {
+            chain.push(up);
+        }
+        chain
+    }
+
+    pub fn by_key(&self, key: &RegionKey) -> Option<RegionId> {
+        self.regions
+            .iter()
+            .position(|shaped| &shaped.key == key)
+            .map(|index| RegionId(index as u32))
+    }
+
+    pub fn name(&self, region: RegionId) -> &str {
+        &self.regions[region.0 as usize].name
+    }
+
+    pub fn key(&self, region: RegionId) -> &RegionKey {
+        &self.regions[region.0 as usize].key
+    }
+
+    /// How many regions `region` lies within.
+    pub fn depth(&self, region: RegionId) -> usize {
+        self.chain(region).len() - 1
+    }
+
+    pub fn border(&self, region: RegionId) -> &Polygon<f64> {
+        &self.regions[region.0 as usize].polygon
+    }
+
+    pub fn bounds(&self, region: RegionId) -> Rect<Meters> {
+        self.regions[region.0 as usize].bounds
+    }
+
+    pub fn within(&self, region: RegionId) -> Option<RegionId> {
+        self.regions[region.0 as usize].within
+    }
+
+    pub fn children(&self, region: RegionId) -> &[RegionId] {
+        &self.regions[region.0 as usize].children
+    }
+
+    pub fn hidden_border(&self, region: RegionId) -> bool {
+        self.regions[region.0 as usize].hidden_border
+    }
+
+    /// The way `region` runs longest, as an angle from the x axis.
+    pub fn axis(&self, region: RegionId) -> f64 {
+        self.regions[region.0 as usize].axis
+    }
+
+    /// The largest a name `aspect` times as wide as it is tall is set within `region`, centred on
+    /// the spot farthest from its border, along whichever of `angles` gives it most room.
+    pub fn lettering(&self, region: RegionId, aspect: f64, angles: &[f64]) -> Option<Lettering> {
+        let shaped = &self.regions[region.0 as usize];
+        let pole = shaped.pole;
+        let fits = |angle: f64, height: f64| {
+            let (along, across) = (
+                Offset::new(angle.cos(), angle.sin()),
+                Offset::new(-angle.sin(), angle.cos()),
+            );
+            let (half_wide, half_tall) = (aspect * height / 2.0, height / 2.0);
+            let corners: Vec<Coord<f64>> = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+                .iter()
+                .map(|(x, y)| {
+                    let at = pole + along * (x * half_wide) + across * (y * half_tall);
+                    Coord { x: at.x, y: at.y }
+                })
+                .collect();
+            let outline = LineString::new(corners);
+            !shaped.polygon.exterior().intersects(&outline)
+        };
+        let tallest = shaped.bounds.size.width.max(shaped.bounds.size.height);
+        angles
+            .iter()
+            .map(|&angle| {
+                let (mut short, mut long) = (0.0, tallest);
+                for _ in 0..LETTERING_STEPS {
+                    let height = (short + long) / 2.0;
+                    if fits(angle, height) {
+                        short = height;
+                    } else {
+                        long = height;
+                    }
+                }
+                Lettering {
+                    at: pole,
+                    angle,
+                    height: Meters(short),
+                }
+            })
+            .filter(|lettering| lettering.height.0 > 0.0)
+            .max_by(|a, b| a.height.0.total_cmp(&b.height.0))
+    }
+
+    pub fn ids(&self) -> impl Iterator<Item = RegionId> + '_ {
+        (0..self.regions.len() as u32).map(RegionId)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.regions.is_empty()
     }
 }
 
-/// Holds at once everything asked for, and brings all of it to life.
-fn hold_at_once(world: &mut World) {
-    loop {
-        take_up(world, true);
-        let region = world.resource::<Region>();
-        if region.holding.is_none() && region.fresh.is_empty() {
-            break;
+/// Every area's parent must be an area that isn't, through its own parents, the area itself, and
+/// name a region that area has.
+pub fn check_parents(content: &Content) -> Vec<(AreaId, ContentProblem)> {
+    let mut faults = Vec::new();
+    let areas = content.table::<AreaDef>();
+    for (area, def) in areas.iter() {
+        let Some(parent) = &def.parent else {
+            continue;
+        };
+        let mut seen = HashSet::from([area]);
+        let mut up = Some(parent.area);
+        while let Some(at) = up {
+            if !seen.insert(at) {
+                faults.push((
+                    area,
+                    ContentProblem::new(
+                        "areas within each other",
+                        at.path(content),
+                        "a parent that doesn't lie, through its parents, within this area",
+                    ),
+                ));
+                break;
+            }
+            up = areas
+                .get(at)
+                .and_then(|def| def.parent.as_ref())
+                .map(|parent| parent.area);
+        }
+        if let Some(key) = &parent.region {
+            let has = area::placed(content, parent.area).iter().any(
+                |placed| matches!(&placed.module, AreaModule::Region(region) if &region.key == key),
+            );
+            if !has {
+                faults.push((
+                    area,
+                    ContentProblem::new(
+                        "unknown region",
+                        &key.0,
+                        format!("a region of {}", parent.area.path(content)),
+                    ),
+                ));
+            }
         }
     }
-    work(world, u32::MAX);
-    spawner::fill_owed(world);
-    habitat::fill_owed(world);
+    faults
 }
 
-/// What `chunk` brings to life, in the order it comes to life in: its placements' scripts, its
-/// objects and residents, the spawners that reach it and its wildlife.
-fn things(area: &Area, chunk: Chunk) -> Vec<Thing> {
-    let scripts = area
-        .placements_in(chunk)
-        .iter()
-        .copied()
-        .map(Thing::Scripts);
-    let modules = area.modules_in(chunk).iter().copied();
-    let spawners = area.spawners_reaching(chunk).into_iter();
-    scripts
-        .chain(modules.map(Thing::Object))
-        .chain(spawners.map(|spawner| Thing::Spawner(SpawnerAt(spawner))))
-        .chain(area.habitats().next().map(|_| Thing::Wildlife))
-        .collect()
-}
-
-fn wake(world: &mut World, content: &Content, chunk: Chunk, thing: Thing) {
-    match thing {
-        Thing::Scripts(placement) => area::script::spawn_placed(world, placement),
-        Thing::Object(index) => match module(world, content, index) {
-            AreaModule::Resident(_) => spawner::hold(world, SpawnerAt(index), chunk),
-            _ => area::object::spawn_placed(world, index),
-        },
-        Thing::Spawner(at) => spawner::hold(world, at, chunk),
-        Thing::Wildlife => habitat::hold(world, chunk),
+fn ring_problem(border: &[Pos<Meters>]) -> Result<(), ContentProblem> {
+    if border.len() < 3 {
+        return Err(ContentProblem::new(
+            "too few points",
+            format!("{} points", border.len()),
+            "a ring of at least 3 points",
+        ));
     }
-}
-
-fn take_away(world: &mut World, chunk: Chunk, thing: Thing) {
-    let content = world.resource::<Content>().clone();
-    match thing {
-        Thing::Scripts(placement) => area::script::remove_placed(world, placement),
-        Thing::Object(index) => match module(world, &content, index) {
-            AreaModule::Resident(_) => spawner::let_go(world, SpawnerAt(index), chunk),
-            _ => area::object::remove_placed(world, index),
-        },
-        Thing::Spawner(at) => spawner::let_go(world, at, chunk),
-        Thing::Wildlife => habitat::let_go(world, chunk),
+    let polygon = polygon(border);
+    if !polygon.is_valid() || polygon.unsigned_area() <= 0.0 {
+        return Err(ContentProblem::new(
+            "border crosses itself",
+            format!("a ring of {} points", border.len()),
+            "a ring that encloses ground and never crosses itself",
+        ));
     }
+    Ok(())
 }
 
-fn module<'c>(world: &World, content: &'c Content, index: u32) -> &'c AreaModule {
-    &area::placed(content, world.resource::<WorldArea>().0)[index as usize].module
+/// The spot inside `polygon` farthest from its border, found to a thousandth of its span.
+fn pole(polygon: &Polygon<f64>) -> Pos<Meters> {
+    use geo::{BoundingRect, InteriorPoint};
+    let span = polygon
+        .bounding_rect()
+        .map_or(1.0, |rect| rect.width().max(rect.height()));
+    polylabel::polylabel(polygon, &(span / 1000.0))
+        .ok()
+        .or_else(|| polygon.interior_point())
+        .map_or(Pos::new(0.0, 0.0), |point| Pos::new(point.x(), point.y()))
 }
 
-/// The chunks of `bounds` holding any ground within `reach` of the middle of `anchor`.
-fn within(
-    bounds: Rect<Meters>,
-    anchor: Chunk,
-    reach: Meters,
-) -> impl Iterator<Item = Chunk> + use<> {
-    let around = Rect::new(anchor.rect().center(), Size::zero()).inflate(reach.0, reach.0);
-    around
-        .intersection(&bounds)
-        .into_iter()
-        .flat_map(|ground| ChunkSpan::holding(ground).chunks())
+/// The angle from the x axis of the line `polygon`'s ground spreads farthest along: the major
+/// axis of its second moments of area.
+fn axis(polygon: &Polygon<f64>) -> f64 {
+    let points = &polygon.exterior().0;
+    let Some(origin) = points.first().copied() else {
+        return 0.0;
+    };
+    let (mut area, mut x, mut y, mut xx, mut yy, mut xy) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    for pair in points.windows(2) {
+        let (a, b) = (pair[0] - origin, pair[1] - origin);
+        let cross = a.x * b.y - b.x * a.y;
+        area += cross / 2.0;
+        x += (a.x + b.x) * cross / 6.0;
+        y += (a.y + b.y) * cross / 6.0;
+        xx += (a.x * a.x + a.x * b.x + b.x * b.x) * cross / 12.0;
+        yy += (a.y * a.y + a.y * b.y + b.y * b.y) * cross / 12.0;
+        xy += (a.x * b.y + 2.0 * a.x * a.y + 2.0 * b.x * b.y + b.x * a.y) * cross / 24.0;
+    }
+    if area == 0.0 {
+        return 0.0;
+    }
+    let (cx, cy) = (x / area, y / area);
+    let spread_x = xx / area - cx * cx;
+    let spread_y = yy / area - cy * cy;
+    let spread_xy = xy / area - cx * cy;
+    0.5 * (2.0 * spread_xy).atan2(spread_x - spread_y)
 }
 
-/// Those of `chunks` that are not among `others`, both sorted.
-fn only_in(chunks: &[Chunk], others: &[Chunk]) -> Vec<Chunk> {
-    chunks
-        .iter()
-        .filter(|chunk| others.binary_search(chunk).is_err())
-        .copied()
-        .collect()
+/// How many halvings find how large a name fits: enough for a hair's width on any sheet.
+const LETTERING_STEPS: usize = 24;
+
+fn polygon(border: &[Pos<Meters>]) -> Polygon<f64> {
+    let ring: Vec<Coord<f64>> = border.iter().map(|at| Coord { x: at.x, y: at.y }).collect();
+    Polygon::new(LineString::new(ring), Vec::new())
 }
 
-/// All the ground of the area the world serves.
-fn ground(world: &World) -> Rect<Meters> {
-    let content = world.resource::<Content>();
-    area::load(content, world.resource::<WorldArea>().0)
-        .ground_size()
-        .bounds()
+/// The area a ring may lose to its neighbours along a border of its length.
+fn slack_area(polygon: &Polygon<f64>) -> f64 {
+    use geo::{Euclidean, Length};
+    Euclidean.length(polygon.exterior()) * BORDER_SLACK.0
 }
 
-/// How far around a character ground is held: as far as anything awake stands, and as far again
-/// as a walk asked for there is headed or, where that is less, two chunks, so what a tick asks
-/// of the ground is worked out before it asks.
-fn held_reach(content: &Content) -> Meters {
-    let headed = WalkLimits::of(content).destination_radius;
-    Meters(sleep::awake_reach(content).0 + headed.0.max(CHUNK_SIDE.0 * 2.0))
+fn bounds(border: &[Pos<Meters>]) -> Rect<Meters> {
+    let mut low = border[0];
+    let mut high = border[0];
+    for at in border {
+        low = Pos::new(low.x.min(at.x), low.y.min(at.y));
+        high = Pos::new(high.x.max(at.x), high.y.max(at.y));
+    }
+    Rect::new(low, Size::new(high.x - low.x, high.y - low.y))
+        .inflate(BORDER_SLACK.0, BORDER_SLACK.0)
 }

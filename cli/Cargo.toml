@@ -33,6 +33,7 @@ ureq = { workspace = true, features = ["rustls", "platform-verifier"] }
 sysinfo.workspace = true
 walkdir.workspace = true
 image.workspace = true
+geo = { version = "0.33", default-features = false }
 schemars = "1"
 
 [lints]

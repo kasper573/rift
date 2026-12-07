@@ -7,6 +7,7 @@ use crate::core::content::Content;
 use crate::core::units::Radians;
 use crate::systems::hud::menu::{self, MenuTabName};
 use crate::systems::hud::{self, HudWidget, day_clock};
+use crate::systems::region;
 use crate::systems::settings::UserSettings;
 use crate::systems::{area_instance, messages};
 
@@ -55,7 +56,8 @@ impl HudWidget for MinimapWidget {
             return None;
         };
         let content = world.resource::<Content>().clone();
-        let area_name = view.area.get(&content).name.clone();
+        let place = region::place_at(world, view.area, view.at);
+        let area_name = place.label.clone();
         let disc = ui
             .interact(whole, ui.id().with("disc"), Sense::click_and_drag())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -75,11 +77,7 @@ impl HudWidget for MinimapWidget {
         if let Some(step) = stepped {
             world.resource_mut::<UserSettings>().set_minimap_reach(step);
         }
-        let title = super::lettered(
-            ui,
-            &area_name,
-            center + Vec2::new(0.0, DISC / 2.0 + overhang),
-        );
+        let title = super::lettered(ui, &place, center + Vec2::new(0.0, DISC / 2.0 + overhang));
         area_instance::plate::under_title(
             ui,
             world,

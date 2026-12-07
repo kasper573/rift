@@ -13,6 +13,7 @@ use crate::systems::actor::plate::PlateVitals;
 use crate::systems::hud::{self, HudWidget};
 use crate::systems::messages::{self, Messages};
 use crate::systems::player::{ClientId, PlayedBy, session};
+use crate::systems::region::ShownPlace;
 use crate::systems::settings::UserSettings;
 use crate::systems::social_request::card::time_left;
 use crate::systems::society::SocietyView;
@@ -96,14 +97,14 @@ struct Folded(bool);
 pub(super) enum Standing {
     /// In sight: how much of their health they hold, and the shield they hold over it.
     Seen { health: Held },
-    /// Playing out of sight, in the area called this.
-    Elsewhere(String),
+    /// Playing out of sight, there.
+    Elsewhere(ShownPlace),
     /// Their player is gone, and they leave the party then unless they are back.
     Away(Option<UnixMillis>),
 }
 
 pub(super) fn standing(world: &mut World, member: &PartyMemberRow) -> Standing {
-    let Some(area) = member.area else {
+    let Some(whereabouts) = member.whereabouts else {
         return Standing::Away(member.leaves_at);
     };
     let seen = member.client.and_then(|client| character_of(world, client));
@@ -111,7 +112,7 @@ pub(super) fn standing(world: &mut World, member: &PartyMemberRow) -> Standing {
         Some(character) => Standing::Seen {
             health: bars::held(world, character, Vital::Health),
         },
-        None => Standing::Elsewhere(area.get(world.resource::<Content>()).name.clone()),
+        None => Standing::Elsewhere(whereabouts.shown(world.resource::<Content>())),
     }
 }
 
@@ -141,7 +142,7 @@ pub(super) fn said(messages: &Messages, standing: &Standing, now: Option<UnixMil
                 said
             }
         }
-        Standing::Elsewhere(area) => area.clone(),
+        Standing::Elsewhere(place) => place.label.clone(),
         Standing::Away(leaves_at) => match leaves_at.zip(now) {
             Some((leaves_at, now)) => words.away_leaves(time_left(&messages.time, leaves_at, now)),
             None => words.away_stays().to_owned(),
@@ -218,13 +219,19 @@ fn frame(
                 None => foot,
             }
         }
-        Standing::Elsewhere(_) => row(
-            ui,
-            foot,
-            &said(messages, &standing, now),
-            TrackerTone::Plain,
-            "at",
-        ),
+        Standing::Elsewhere(place) => {
+            let line = TrackerLine {
+                at: Pos2::new(rows.x, foot + ROW_GAP),
+                width: WIDTH - INDENT,
+                mark: None,
+                text: &place.label,
+                font: TextRole::Small.font_id(),
+                color: TrackerTone::Plain.color(),
+            }
+            .letter(ui, id.with("at"));
+            place.trail_on(ui.interact(line, id.with("at trail"), Sense::hover()));
+            line.bottom()
+        }
         Standing::Away(_) => row(
             ui,
             foot,

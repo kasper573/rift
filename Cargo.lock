@@ -2658,6 +2658,7 @@ dependencies = [
  "editor",
  "engine",
  "futures-util",
+ "geo",
  "image",
  "rayon",
  "schemars 1.2.3",
@@ -3792,6 +3793,7 @@ dependencies = [
  "oorandom",
  "opener 0.9.0",
  "png",
+ "polylabel",
  "postcard",
  "quick_cache",
  "rayon",
@@ -4446,6 +4448,7 @@ dependencies = [
  "robust",
  "rstar 0.12.2",
  "sif-itree",
+ "spade",
 ]
 
 [[package]]
@@ -4456,8 +4459,10 @@ checksum = "777d18aa0f12f8b285331cd867133ee14422b3f023f6d388034c47d43e28786a"
 dependencies = [
  "approx",
  "num-traits",
+ "rayon",
  "rstar 0.12.2",
  "serde",
+ "spade",
  "thiserror 2.0.21",
 ]
 
@@ -5029,6 +5034,9 @@ name = "i_key_sort"
 version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d73d122b937fca067feb0ad74f62388920272b27c356d4df2d0cfdd59e044cf0"
+dependencies = [
+ "rayon",
+]
 
 [[package]]
 name = "i_overlay"
@@ -5040,6 +5048,7 @@ dependencies = [
  "i_key_sort",
  "i_shape",
  "i_tree",
+ "rayon",
 ]
 
 [[package]]
@@ -7744,6 +7753,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "polylabel"
+version = "3.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ce60bfca24093ef376932767a10e40de8244336cbb9b78b4b866981c775afc1"
+dependencies = [
+ "geo",
+ "num-traits",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "portable-atomic"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9431,6 +9451,18 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "spade"
+version = "2.15.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9699399fd9349b00b184f5635b074f9ec93afffef30c853f8c875b32c0f8c7fa"
+dependencies = [
+ "hashbrown 0.16.1",
+ "num-traits",
+ "robust",
+ "smallvec",
 ]
 
 [[package]]

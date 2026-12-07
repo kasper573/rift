@@ -29,7 +29,7 @@ use crate::systems::npc::{self, AbsenceSpanAt, Npc, NpcId, Pack, Roams, absence}
 use crate::systems::player::{ArrivalHold, PlayedBy};
 use crate::systems::resource::{self, ResourceAfloat, ResourceId};
 use crate::systems::visibility::Viewers;
-use crate::systems::{WorldArea, combat, dialogue, region, stat, visibility};
+use crate::systems::{WorldArea, combat, dialogue, held_ground, stat, visibility};
 
 /// Keeps what it spawns standing within a rect of the area, from one of its populations at a
 /// time: an endless one for as long as it is there, a finite one until all it spawned has fallen.
@@ -952,7 +952,7 @@ pub fn tend(world: &mut World, characters: &mut Watching, sessions: &mut dialogu
         }
         tended.unsettled = !settled;
     }
-    let most = region::work_a_tick(world, FILLED_A_TICK);
+    let most = held_ground::work_a_tick(world, FILLED_A_TICK);
     refill(world, characters, turned, most);
     advance(world);
 }

@@ -109,7 +109,7 @@ fn tool(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super::Area
             _ => stamp_card(editor, ui, view_key, &content),
         },
         AreaTool::Scatter => scatter_card(editor, ui, view_key),
-        AreaTool::Select | AreaTool::Module => form::nothing_selected(
+        AreaTool::Select | AreaTool::Module | AreaTool::Region => form::nothing_selected(
             ui,
             "Select nodes in the scene or on the map, or take a tool with settings, to inspect them here.",
         ),
@@ -1145,6 +1145,7 @@ fn module_fields(
         AreaModule::Script(script) => forms::of_type(ui, cx, script, path),
         AreaModule::CharacterPlace(place) => forms::of_type(ui, cx, place, path),
         AreaModule::Overlook(overlook) => forms::of_type(ui, cx, overlook, path),
+        AreaModule::Region(region) => forms::of_type(ui, cx, region, path),
     }
     .is_some()
 }

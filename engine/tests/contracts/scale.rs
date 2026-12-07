@@ -17,12 +17,12 @@ use engine::core::units::{Degrees, MeterSize, Meters};
 use engine::systems::area;
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::scenery::tree::{self, SceneryNode, Thinning};
+use engine::systems::held_ground::{self, HeldGround};
 use engine::systems::input::claims::{self, ClickClaim};
 use engine::systems::item::plates::PointedItem;
 use engine::systems::movement::Position;
 use engine::systems::player::ClientId;
 use engine::systems::player::session::{MyCharacter, MyClient};
-use engine::systems::region::{self, Region};
 use engine::systems::skill::aim::Aiming;
 use engine::systems::sleep;
 use serde_json::{Value, json};
@@ -324,7 +324,7 @@ fn pointing_asks_the_ground_only_where_the_character_may_act_however_far_the_cam
             water: field.water.clone(),
             bounds: field.size.bounds(),
         });
-        sim.add((region::hold_ground_around_me, claims::reach_pointer));
+        sim.add((held_ground::hold_ground_around_me, claims::reach_pointer));
         sim.tick();
         sim.tick();
 
@@ -403,7 +403,7 @@ fn players_each_alone_hold_their_number_of_shares_of_ground_however_large_the_ar
             .hero("field", corner + 1000.0, corner + 1000.0)
             .load_to_play();
         let mut sim = Sim::new(content.clone());
-        sim.serve("field").add((sleep::settle, region::settle));
+        sim.serve("field").add((sleep::settle, held_ground::settle));
         for player in 0..players {
             let hero = sim.join(player + 1);
             let apart = 1000.0 * f64::from(player);
@@ -417,7 +417,7 @@ fn players_each_alone_hold_their_number_of_shares_of_ground_however_large_the_ar
         assert!(
             sim.run_until(30.0, |world| {
                 std::thread::sleep(std::time::Duration::from_millis(2));
-                region::settled(world)
+                held_ground::settled(world)
             }),
             "the ground around {players} players is held"
         );
@@ -426,7 +426,7 @@ fn players_each_alone_hold_their_number_of_shares_of_ground_however_large_the_ar
             .expect("the area loads");
         let walks = area::load(&content, field).walks_held();
         (
-            sim.world.resource::<Region>().held(),
+            sim.world.resource::<HeldGround>().held(),
             walks.chunks,
             walks.held,
         )

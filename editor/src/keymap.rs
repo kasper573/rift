@@ -50,6 +50,7 @@ pub enum EditorKey {
     PlaceTool,
     ScatterTool,
     ModuleTool,
+    RegionTool,
     TurnClockwise,
     TurnCounter,
     WalkOverlay,
@@ -246,10 +247,10 @@ impl EditorKey {
             | ExtendSelection | FineStep | Unsnapped | Pan | Zoom | ContextMenu | FirstLine
             | LastLine => KeyScope::Everywhere,
             SelectTool | SculptTool | PaintTool | WaterTool | PlaceTool | ScatterTool
-            | ModuleTool | TurnClockwise | TurnCounter | WalkOverlay | ContoursOverlay
-            | FootprintsOverlay | BrushSmaller | BrushLarger | FrameSelection | TopDown
-            | SelectAtCursor | PasteInPlace | MakeBlueprint | Listen | HourEarlier | HourLater
-            | TurnEarlier | TurnLater | AsAuthored | PlayDay => KeyScope::Area,
+            | ModuleTool | RegionTool | TurnClockwise | TurnCounter | WalkOverlay
+            | ContoursOverlay | FootprintsOverlay | BrushSmaller | BrushLarger | FrameSelection
+            | TopDown | SelectAtCursor | PasteInPlace | MakeBlueprint | Listen | HourEarlier
+            | HourLater | TurnEarlier | TurnLater | AsAuthored | PlayDay => KeyScope::Area,
             FilterScene | OpenBlueprint | Group | Ungroup | NewFolder | Reorder | Cut | Hide
             | Lock | ShowOnly | ShowEverything | UnlockEverything => KeyScope::SceneGraph,
             Shrink | Grow | Pin | Route => KeyScope::WorldMap,
@@ -306,6 +307,7 @@ impl EditorKey {
             PlaceTool => "place a prop or blueprint",
             ScatterTool => "scatter props",
             ModuleTool => "module",
+            RegionTool => "draw region borders",
             TurnClockwise => "turn 15° clockwise",
             TurnCounter => "turn 15° counterclockwise",
             WalkOverlay => "walk overlay",
@@ -413,6 +415,7 @@ impl EditorKey {
             PlaceTool => press(plain, Key::P),
             ScatterTool => press(plain, Key::G),
             ModuleTool => press(plain, Key::M),
+            RegionTool => press(plain, Key::E),
             TurnClockwise => press(plain, Key::R),
             TurnCounter => press(Modifiers::SHIFT, Key::R),
             WalkOverlay => press(plain, Key::N),

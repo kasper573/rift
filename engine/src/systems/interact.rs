@@ -147,7 +147,7 @@ fn respond(world: &mut World, player: Entity, target: Entity) {
         return;
     };
     if dialogue::counterpart_of(world, player).is_some_and(|with| with != target) {
-        dialogue::close_for(world, player);
+        dialogue::leave(world, player);
     }
     world.resource_mut::<Instances>().raise(
         owner,

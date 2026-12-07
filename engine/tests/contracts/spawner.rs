@@ -8,7 +8,7 @@ use engine::systems::combat::Blow;
 use engine::systems::movement::{self, position};
 use engine::systems::npc::{self, Npc, NpcDef};
 use engine::systems::spawner::{self, Spawned};
-use engine::systems::{GameSettings, actor, area, combat, region, sleep, stat};
+use engine::systems::{GameSettings, actor, area, combat, held_ground, sleep, stat};
 use serde_json::{Value, json};
 use testkit::{Game, Map, Sim, path};
 
@@ -236,7 +236,7 @@ fn served(game: Game, area: &str, hour: f32) -> Sim {
         ));
     hold(&mut sim, hour);
     area::weather::turn_sky(&mut sim.world);
-    region::hold_whole(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
     engine::systems::spawn_scripts(&mut sim.world);
     sim
 }
@@ -306,7 +306,7 @@ fn what_a_spawner_and_a_home_stand_goes_with_their_ground_and_is_back_when_a_pla
         (
             area::weather::turn_sky,
             sleep::settle,
-            region::settle,
+            held_ground::settle,
             spawner::tend,
         )
             .chain(),
@@ -333,7 +333,7 @@ fn what_a_spawner_and_a_home_stand_goes_with_their_ground_and_is_back_when_a_pla
     let hawk = sim.npc("hawk");
     sim.world.despawn(hawk);
     go_to(&mut sim, 4.0, &|sim| {
-        !region::holds(&sim.world, Rect::new(HOME, Size::zero()))
+        !held_ground::holds(&sim.world, Rect::new(HOME, Size::zero()))
     });
     assert!(
         standing(&mut sim).is_empty(),

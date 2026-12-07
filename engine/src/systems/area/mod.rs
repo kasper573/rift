@@ -49,7 +49,7 @@ use self::carve::Carvings;
 pub use terrain::{SurfaceDef, SurfaceId, TerrainDef, TerrainId, Walk};
 pub use walk::{AreaWalk, WalkLayer, WalkQuestion, WalkReach, WalksHeld};
 pub use weather::{
-    Climate, DayCycle, FallSound, Lightning, MAX_RAIN_SHELLS, NextSpell, Rainfall, Region,
+    Climate, ClimateRegion, DayCycle, FallSound, Lightning, MAX_RAIN_SHELLS, NextSpell, Rainfall,
     RegionClimate, Snowfall, Spell, SpellBounds, SpellCourse, SpellLength, TimeOfDay,
     TimeOfDayName, Weather, WeatherRegion, Wind,
 };
@@ -109,6 +109,7 @@ use crate::systems::habitat::Habitat;
 use crate::systems::mount::MountKind;
 use crate::systems::movement::{Bodies, WalkLimits};
 use crate::systems::npc::NpcId;
+use crate::systems::region::{self, AreaParent, RegionDef, RegionFault, Regions};
 use crate::systems::spawner::{SpawnSurface, Spawner};
 use crate::systems::water::{MAX_WATERS, WaterDef, WaterId};
 use blueprint::{FlattenAt, FlattenError};
@@ -153,6 +154,7 @@ pub fn content(registry: &mut ContentRegistry) {
         .hook(LoadStep::Expand, flatten_all)
         .hook(LoadStep::Assemble, build_all)
         .hook(LoadStep::Across, world_map::check_all)
+        .hook(LoadStep::Across, check_parents)
         .hook(LoadStep::Settings, fog::check_all);
 }
 
@@ -255,6 +257,10 @@ pub struct AreaDef {
     /// one too long to draw and too much room to keep.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub map_detail: Option<MapDetail>,
+    /// The area it lies in, for the trail of names its places are read by: in another area's
+    /// region, or in no other area at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<AreaParent>,
     #[serde(skip)]
     pub scene: Arc<Vec<SceneNode>>,
     #[serde(skip)]
@@ -298,6 +304,7 @@ impl ContentFile for AreaDef {
             bars_mounts: Vec::new(),
             instance: None,
             map_detail: None,
+            parent: None,
             scene: Arc::new(vec![SceneNode::Module(scene::ModuleNode::new(
                 AreaModule::Fog(FogBank::light_over(size.bounds())),
             ))]),
@@ -575,6 +582,7 @@ pub enum AreaModule {
     Script(ScriptModule),
     CharacterPlace(CharacterPlace),
     Overlook(Overlook),
+    Region(RegionDef),
 }
 
 #[derive(
@@ -608,6 +616,7 @@ pub enum AreaModuleKind {
     Script,
     CharacterPlace,
     Overlook,
+    Region,
 }
 
 impl AreaModuleKind {
@@ -633,6 +642,7 @@ impl AreaModule {
             AreaModule::Script(_) => AreaModuleKind::Script,
             AreaModule::CharacterPlace(_) => AreaModuleKind::CharacterPlace,
             AreaModule::Overlook(_) => AreaModuleKind::Overlook,
+            AreaModule::Region(_) => AreaModuleKind::Region,
         }
     }
 
@@ -668,6 +678,11 @@ impl AreaModule {
                 overlook.eye = moved(overlook.eye);
                 overlook.target = moved(overlook.target);
             }
+            AreaModule::Region(region) => {
+                for point in &mut region.border {
+                    *point = moved(*point);
+                }
+            }
         }
     }
 
@@ -691,6 +706,7 @@ impl AreaModule {
             AreaModule::Script(_) => None,
             AreaModule::CharacterPlace(place) => Some(place.at),
             AreaModule::Overlook(overlook) => Some(overlook.eye),
+            AreaModule::Region(_) => None,
         }
     }
 
@@ -1011,6 +1027,8 @@ pub struct Area {
     pub lighting: Lighting,
     pub climate: Climate,
     pub safe_zones: Vec<Rect<Meters>>,
+    /// The parts of it its makers named, as a tree.
+    pub regions: Regions,
     pub fogs: Vec<LaidFog>,
     pub soundscapes: Vec<SoundscapeDef>,
     /// The props the area's objects stand as: each one's look where it stands, keeping the ground
@@ -1128,7 +1146,7 @@ impl Area {
     /// The weather region `at` of the area's climate, and the climate its course runs in: the
     /// air's warmth over its ground and its share of the downpour, as its middle has them over a
     /// stretch as wide as a few of the region's own.
-    pub fn weather_region(&self, at: WeatherRegion) -> Region {
+    pub fn weather_region(&self, at: WeatherRegion) -> ClimateRegion {
         let bounds = self.size.bounds();
         let middle = self.climate.region_middle(at, bounds);
         let wide = self
@@ -1136,7 +1154,7 @@ impl Area {
             .regions
             .map_or(bounds.width().max(bounds.height()), |wide| wide.0);
         let spacing = Meters(wide / REGION_READS);
-        Region {
+        ClimateRegion {
             at,
             climate: RegionClimate {
                 warmth: self.warmth_at(middle, spacing),
@@ -1714,12 +1732,14 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
             )
         }
     };
+    let (regions, _) = Regions::of(&region_defs(&flattening.modules));
     let area = build_area(
         content,
         &ground,
         Bodies::of(content)?,
         &flattening.modules,
         &flattening.placements,
+        regions,
     );
     Some(Picture {
         area: Arc::new(area),
@@ -1842,13 +1862,22 @@ fn build_all(loading: &mut Loading) {
                 }
             }
         }
+        let (regions, faults) = Regions::of(&region_defs(modules));
+        report_region_faults(&content, id, modules, faults, loading);
         let Some(bodies) = bodies else {
             continue;
         };
         let ground = def.ground();
         let mut check = RowCheck::default();
         check_bounds(&content, ground.size, modules, &mut check);
-        let mut area = build_area(&content, &ground, bodies, modules, placements(&content, id));
+        let mut area = build_area(
+            &content,
+            &ground,
+            bodies,
+            modules,
+            placements(&content, id),
+            regions,
+        );
         let before = earlier.as_ref().and_then(|earlier| {
             let was = earlier.by_path::<AreaDef>(id.path(&content))?;
             Some(AreaBefore {
@@ -1977,12 +2006,47 @@ pub(super) struct Ground {
 
 /// The area a ground and its flattened modules make: where it walks, flies, is safe and sounds,
 /// what stands and shines on it. With it, the problems of too much standing or shining there.
+fn region_defs(modules: &[Flattened]) -> Vec<&RegionDef> {
+    modules
+        .iter()
+        .filter_map(|placed| match &placed.module {
+            AreaModule::Region(region) => Some(region),
+            _ => None,
+        })
+        .collect()
+}
+
+fn report_region_faults(
+    content: &Content,
+    id: AreaId,
+    modules: &[Flattened],
+    faults: Vec<RegionFault>,
+    loading: &mut Loading,
+) {
+    let sites: Vec<&Flattened> = modules
+        .iter()
+        .filter(|placed| matches!(placed.module, AreaModule::Region(_)))
+        .collect();
+    for fault in faults {
+        let (file, pointer) = sites[fault.region].site(content, id);
+        loading.json_error(&file, &format!("{pointer}{}", fault.field), fault.problem);
+    }
+}
+
+fn check_parents(loading: &mut Loading) {
+    let content = loading.content();
+    for (area, problem) in region::check_parents(&content) {
+        loading.json_error(fields_file(area.path(&content)), "/parent", problem);
+    }
+}
+
 fn build_area(
     content: &Content,
     ground: &Ground,
     bodies: Bodies,
     modules: &[Flattened],
     placements: &[PlacedBlueprint],
+    regions: Regions,
 ) -> Area {
     let mut modules_by_chunk: HashMap<Chunk, Vec<u32>> = HashMap::new();
     let mut spawners: Vec<(u32, Rect<Meters>)> = Vec::new();
@@ -2163,6 +2227,7 @@ fn build_area(
         lighting: ground.lighting.clone(),
         climate: ground.climate.clone(),
         safe_zones,
+        regions,
         fogs,
         soundscapes: modules
             .iter()

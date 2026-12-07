@@ -43,6 +43,10 @@ pub enum TextPiece {
         name: String,
     },
     LinkEnd,
+    /// Opens a run of the line that tells more when pointed at, up to the next `HintEnd`: `text`
+    /// shows by the pointer, on one line, while it rests on the run.
+    HintStart(String),
+    HintEnd,
     /// Room this many points wide before the next letter, which whoever draws the line paints
     /// into.
     Room(f32),
@@ -305,6 +309,8 @@ impl StyledLine {
                 }
                 TextPiece::Pause(_)
                 | TextPiece::Image(_)
+                | TextPiece::HintStart(_)
+                | TextPiece::HintEnd
                 | TextPiece::TypingStart
                 | TextPiece::TypingEnd
                 | TextPiece::Room(_) => {}
@@ -393,6 +399,8 @@ pub fn reveal_times(pieces: &[TextPiece], pace: TypingPace) -> Vec<Duration> {
             TextPiece::Pause(pause) => clock += *pause,
             TextPiece::LinkStart { .. }
             | TextPiece::LinkEnd
+            | TextPiece::HintStart(_)
+            | TextPiece::HintEnd
             | TextPiece::TypingStart
             | TextPiece::TypingEnd
             | TextPiece::Room(_) => {}

@@ -11,6 +11,7 @@ mod play;
 mod profile;
 mod raise;
 mod records;
+mod regions;
 mod render;
 mod search;
 mod server;
@@ -68,6 +69,15 @@ enum Command {
         game: PathBuf,
         #[arg(required = true)]
         lands: Vec<String>,
+    },
+    /// Draws the regions of an area of GAME from its land, as SPEC lays them out, into the area's
+    /// scene, replacing the regions drawn before.
+    Regions {
+        game: PathBuf,
+        spec: PathBuf,
+        /// Writes pictures of the regions drawn into this folder, to judge them by.
+        #[arg(long)]
+        stills: Option<PathBuf>,
     },
     /// Answers the probe's questions about GAME itself, one JSON line each from stdin to stdout, as
     /// a game client playing it would; a snapshot only a client answers.
@@ -227,6 +237,7 @@ fn main() {
         Command::Format { game } => check::format(&game),
         Command::Fit { game, props, tall } => fit::run(&game, tall.map(Meters), &props),
         Command::Raise { game, lands } => raise::run(&game, &lands),
+        Command::Regions { game, spec, stills } => regions::run(&game, &spec, stills.as_deref()),
         Command::Ask { game } => ask::run(&game),
         Command::Render(Render::Area {
             game,

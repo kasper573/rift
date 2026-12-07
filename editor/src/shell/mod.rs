@@ -480,6 +480,7 @@ fn status_bar(editor: &mut Editor, root: &mut egui::Ui) {
             left.push(crate::tabs::shown_path(&selection.keys[0]).to_owned());
         }
     }
+    let place = editor.status.place.take();
     let right = mem::take(&mut editor.status.right);
     let status = egui::Panel::bottom("status")
         .exact_size(STATUS_HEIGHT)
@@ -490,6 +491,9 @@ fn status_bar(editor: &mut Editor, root: &mut egui::Ui) {
                 ui.spacing_mut().item_spacing.x = 14.0;
                 for segment in &left {
                     ui.label(face::small_faint(segment));
+                }
+                if let Some(place) = &place {
+                    place.trail_on(ui.label(face::small_faint(&place.label)));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 14.0;

@@ -21,7 +21,7 @@ use crate::systems::area::{self, Area, AreaModule, TerrainId, Wild};
 use crate::systems::npc::{self, Npc, Roams};
 use crate::systems::resource;
 use crate::systems::spawner::{self, Spawns, Watching};
-use crate::systems::{WorldArea, region, stat};
+use crate::systems::{WorldArea, held_ground, stat};
 
 /// Wildlife that lives on its terrains within its bounds, or the whole area without them: on a
 /// square kilometre painted wholly with them live `per_square_km` of it, each drawn from its
@@ -317,7 +317,7 @@ pub fn fill_owed(world: &mut World) {
 /// tick's share of that work allows: at once on ground the world came to hold, after the
 /// habitat's respawn where one fell.
 pub fn tend(world: &mut World, characters: &mut Watching) {
-    let most = region::work_a_tick(world, SETTLED_A_TICK);
+    let most = held_ground::work_a_tick(world, SETTLED_A_TICK);
     settle_in(world, characters, most);
 }
 

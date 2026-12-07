@@ -401,7 +401,9 @@ fn friend_row(
 ) -> bool {
     let online = friend.online_in;
     let state = match (online, now) {
-        (Some(area), _) => words.friends.online_in(Mention::Area(area).span(content)),
+        (Some(whereabouts), _) => words
+            .friends
+            .online_in(Mention::Place(whereabouts).span(content)),
         (None, Some(now)) => {
             let seen = words.time.since(now.since(friend.last_seen));
             LineText::plain(words.friends.offline_seen(seen))

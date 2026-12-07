@@ -574,7 +574,7 @@ fn leave_behind(world: &mut World, character: Entity) {
         return;
     }
     movement::halt(world, character);
-    dialogue::close_for(world, character);
+    dialogue::leave(world, character);
     area_instance::entrance::close(world, character);
     reach::forget(world, character);
     resource::stop(world, character);

@@ -11,7 +11,7 @@ use engine::systems::area::rain::{rain_at, snow_share};
 use engine::systems::area::stages;
 use engine::systems::area::weather::Thunder;
 use engine::systems::area::{
-    self, AreaDef, Climate, RAIN, Region, RegionClimate, WARMTH, Weather, WeatherRegion,
+    self, AreaDef, Climate, ClimateRegion, RAIN, RegionClimate, WARMTH, Weather, WeatherRegion,
 };
 use serde_json::json;
 use testkit::{Declared, Game, Map, path};
@@ -54,8 +54,8 @@ fn a_climate_turns_through_its_spells_alike_for_everyone_and_only_as_each_may_fo
     let mut last_clouds = None;
     for step in 0..10_800 {
         let now = origin.after(Seconds(step as f32 * 2.0));
-        walked = climate.course_at(course, now, walked, &Region::whole());
-        let joined = climate.course_at(course, now, None, &Region::whole());
+        walked = climate.course_at(course, now, walked, &ClimateRegion::whole());
+        let joined = climate.course_at(course, now, None, &ClimateRegion::whole());
         assert_eq!(
             walked, joined,
             "a client that just joined stands where one that watched all along does"
@@ -101,7 +101,7 @@ fn a_climate_turns_through_its_spells_alike_for_everyone_and_only_as_each_may_fo
     }
 
     let later = origin.after(Seconds(5_000.0));
-    let held = climate.course_at(TimeCourse::Held(0), later, None, &Region::whole());
+    let held = climate.course_at(TimeCourse::Held(0), later, None, &ClimateRegion::whole());
     assert_eq!(
         climate.weather_at(held, later),
         climate.spells[0].weather,
@@ -148,7 +148,7 @@ fn each_region_turns_a_course_of_its_own_and_a_spell_comes_only_where_its_bounds
         ],
     }))
     .expect("a climate");
-    let region = |column: i64, warmth: Option<f32>, wetness: Option<f32>| Region {
+    let region = |column: i64, warmth: Option<f32>, wetness: Option<f32>| ClimateRegion {
         at: WeatherRegion { column, row: 0 },
         climate: RegionClimate {
             warmth: warmth.map(Celsius),
@@ -157,7 +157,7 @@ fn each_region_turns_a_course_of_its_own_and_a_spell_comes_only_where_its_bounds
     };
     let origin = UnixMillis(1_800_000_000_000);
     let course = TimeCourse::Since(origin);
-    let spells_over = |region: &Region| -> Vec<String> {
+    let spells_over = |region: &ClimateRegion| -> Vec<String> {
         (0..1_440)
             .map(|step| {
                 let now = origin.after(Seconds(step as f32 * 30.0));

@@ -3,9 +3,9 @@ use engine::core::math::Pos;
 use engine::core::units::{MeterPos, Meters};
 use engine::systems::area::{self, AreaDef, Wild};
 use engine::systems::combat::{self, AttackRequest};
+use engine::systems::held_ground;
 use engine::systems::movement::{self, MoveRequest, MoveSeq, position};
 use engine::systems::npc::{self, NpcDef};
-use engine::systems::region;
 use engine::systems::{actor, reach, skill, stat};
 use serde_json::{Value, json};
 use testkit::{Game, Map, Sim, hunting, path};
@@ -180,7 +180,7 @@ fn border(modules: Value) -> Sim {
         .plan(stat::SettleVitals::default())
         .add(combat::defeats)
         .plan(actor::SettleActions::default());
-    region::hold_whole(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
     engine::systems::spawn_scripts(&mut sim.world);
     sim
 }

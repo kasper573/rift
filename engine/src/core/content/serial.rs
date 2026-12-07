@@ -88,6 +88,24 @@ pub fn pos_from<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Pos<Meters
     Ok(Pos::new(x, y))
 }
 
+pub fn points<S: Serializer>(points: &[Pos<Meters>], serializer: S) -> Result<S::Ok, S::Error> {
+    let rows: Vec<PosRow> = points
+        .iter()
+        .map(|point| PosRow {
+            x: point.x,
+            y: point.y,
+        })
+        .collect();
+    rows.serialize(serializer)
+}
+
+pub fn points_from<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<Pos<Meters>>, D::Error> {
+    let rows = Vec::<PosRow>::deserialize(deserializer)?;
+    Ok(rows.into_iter().map(|row| Pos::new(row.x, row.y)).collect())
+}
+
 pub fn parts<S: Serializer>(parts: &[Vec<Pos<Meters>>], serializer: S) -> Result<S::Ok, S::Error> {
     let rows: Vec<Vec<PosRow>> = parts
         .iter()

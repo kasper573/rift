@@ -14,7 +14,7 @@ use engine::systems::item::{self, UseItemRequest};
 use engine::systems::movement::{self, position};
 use engine::systems::skill::{self, CastAim, SkillDef, UseSkillRequest};
 use engine::systems::status::{self, StatusEffectDef};
-use engine::systems::{actor, region};
+use engine::systems::{actor, held_ground};
 use serde_json::json;
 use testkit::{Game, Map, Sim, box_glb, dialogue, path};
 
@@ -350,6 +350,6 @@ fn moor() -> Sim {
         ))
         .plan(actor::SettleActions::default());
     engine::systems::spawn_scripts(&mut sim.world);
-    region::hold_whole(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
     sim
 }

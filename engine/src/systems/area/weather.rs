@@ -258,15 +258,15 @@ pub struct RegionClimate {
 
 /// A region, and the climate its course runs in.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Region {
+pub struct ClimateRegion {
     pub at: WeatherRegion,
     pub climate: RegionClimate,
 }
 
-impl Region {
+impl ClimateRegion {
     /// The only region of a climate that lays out none, where every spell may come.
-    pub fn whole() -> Region {
-        Region {
+    pub fn whole() -> ClimateRegion {
+        ClimateRegion {
             at: WeatherRegion { column: 0, row: 0 },
             climate: RegionClimate::default(),
         }
@@ -982,7 +982,7 @@ impl Climate {
         course: TimeCourse<usize>,
         now: UnixMillis,
         from: Option<SpellCourse>,
-        region: &Region,
+        region: &ClimateRegion,
     ) -> Option<SpellCourse> {
         let TimeCourse::Since(origin) = course else {
             return None;
@@ -1042,7 +1042,7 @@ impl Climate {
     }
 
     /// Whether the spell at `spell` may come over `region`.
-    fn comes_over(&self, spell: usize, region: &Region) -> bool {
+    fn comes_over(&self, spell: usize, region: &ClimateRegion) -> bool {
         self.spells[spell]
             .within
             .is_none_or(|bounds| bounds.hold(&region.climate))
@@ -1193,7 +1193,13 @@ impl Climate {
     /// and which of the spells that may come over the region follows it, drawn from the course's
     /// seed, the region and the step alone. Where none of those that may follow it may come over
     /// the region, it holds on.
-    fn step(&self, step: u64, spell: usize, began: UnixMillis, region: &Region) -> SpellCourse {
+    fn step(
+        &self,
+        step: u64,
+        spell: usize,
+        began: UnixMillis,
+        region: &ClimateRegion,
+    ) -> SpellCourse {
         let mut rng =
             Rng::new(self.region_seed(region.at) ^ step.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let of = &self.spells[spell.min(self.spells.len() - 1)];

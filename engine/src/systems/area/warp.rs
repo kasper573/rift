@@ -19,7 +19,7 @@ use crate::systems::mount::CrossingRide;
 use crate::systems::npc::Npc;
 use crate::systems::player::roster::ServerRoster;
 use crate::systems::player::{self, SpawnPoint};
-use crate::systems::{WorldArea, area_instance, dialogue, mount, movement, reach, region};
+use crate::systems::{WorldArea, area_instance, dialogue, held_ground, mount, movement, reach};
 
 /// An object that surely takes whoever steps onto it to `to`.
 #[derive(Clone, Debug)]
@@ -339,7 +339,7 @@ pub fn landings(world: &mut World) {
 /// Puts `actor` down as `landing` says where the ground is held: the landing still waited on
 /// where it isn't.
 fn put_down(world: &mut World, actor: Entity, landing: Landing) -> Option<Landing> {
-    if !region::ground_held(world, landing.at) {
+    if !held_ground::ground_held(world, landing.at) {
         return Some(landing);
     }
     if let Some(instead) = landing.instead {

@@ -252,7 +252,7 @@ fn centred(ui: &mut Ui, text: &str, top: Pos2) -> f32 {
 fn confirm_leave(world: &mut World, instance: &AreaInstanceShown) {
     let content = world.resource::<Content>().clone();
     let says = &messages::of(&content).instance;
-    let area = |area| Mention::Area(area).span(&content);
+    let area = |area| Mention::area(area).span(&content);
     hud::confirm(
         world,
         Confirm {
@@ -295,11 +295,11 @@ fn announce(world: &mut World, mut told: Local<Option<UnixMillis>>) {
     if !given.sent.is_empty() {
         body.push(deliver::overflow_line(&content, &given.sent));
     }
-    body.push(says.return_when(Mention::Area(instance.returns_to).span(&content)));
+    body.push(says.return_when(Mention::area(instance.returns_to).span(&content)));
     hud::confirm(
         world,
         Confirm {
-            title: says.cleared_title(Mention::Area(instance.area).span(&content)),
+            title: says.cleared_title(Mention::area(instance.area).span(&content)),
             body,
             confirm: says.leave_now().to_owned(),
             cancel: says.stay_till().to_owned(),

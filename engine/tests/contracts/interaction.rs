@@ -2,10 +2,10 @@ use engine::core::content::Content;
 use engine::core::time::{UnixMillis, UtcHour, WallClock};
 use engine::systems::actor::plate;
 use engine::systems::dialogue::{self, Conversation, ConversationRequest};
+use engine::systems::held_ground;
 use engine::systems::interact::{self, InteractRequest};
 use engine::systems::movement;
 use engine::systems::player::commands_locked;
-use engine::systems::region;
 use serde_json::{Value, json};
 use testkit::{Game, Map, Sim, dialogue, path};
 
@@ -152,7 +152,7 @@ fn beach() -> Sim {
         ))
         .add((interact::interactions, dialogue::hold, dialogue::refresh));
     engine::systems::spawn_scripts(&mut sim.world);
-    region::hold_whole(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
     sim
 }
 

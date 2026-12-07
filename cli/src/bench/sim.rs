@@ -12,12 +12,12 @@ use engine::systems::account::{AccountId, AccountIdentity};
 use engine::systems::area;
 use engine::systems::area::Place;
 use engine::systems::dialogue::Conversation;
+use engine::systems::held_ground;
 use engine::systems::launch::{ServerDay, ServerWeather};
 use engine::systems::movement::MoveTarget;
 use engine::systems::npc::Npc;
 use engine::systems::player::snapshot::CharacterSnapshot;
 use engine::systems::player::{ClientId, JoinRequest, SpawnPolicy, SpawnRules};
-use engine::systems::region;
 use engine::systems::save::Checkpoints;
 use engine::systems::society::ServerSociety;
 use engine::systems::worlds::{self, AboveWorlds};
@@ -221,7 +221,9 @@ impl Bench {
 
     /// Whether every world holds the ground within reach of its players, with no hold under way.
     pub fn settled(&self) -> bool {
-        self.worlds.iter().all(|app| region::settled(app.world()))
+        self.worlds
+            .iter()
+            .all(|app| held_ground::settled(app.world()))
     }
 
     /// One tick of every world, as the server steps them: on `pool`'s threads alone, or on those

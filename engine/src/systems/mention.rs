@@ -26,6 +26,7 @@ use crate::systems::item::inline::InlineItem;
 use crate::systems::item::{self, ItemId};
 use crate::systems::messages;
 use crate::systems::quest::{self, QuestId};
+use crate::systems::region::Whereabouts;
 use crate::systems::skill::{self, SkillId};
 
 /// Registers the kinds of span this system draws.
@@ -38,6 +39,8 @@ pub fn spans(kinds: &mut SpanKinds) {
 pub struct NamedSpan {
     pub name: String,
     pub mark: NameMark,
+    /// What the name tells when pointed at.
+    pub hint: Option<String>,
 }
 
 /// What marks a name as one of a kind: the kind's icon before it, and the kind's colour where
@@ -57,7 +60,15 @@ impl SpanDef for NamedSpan {
             .as_ref()
             .map(|icon| TextPiece::Image(icon.path().into()));
         let name = StyledSpan::plain(self.name.clone()).lit(self.mark.color.into());
-        icon.into_iter().chain([name.into()]).collect()
+        let named = icon.into_iter().chain([name.into()]);
+        match &self.hint {
+            Some(hint) => [TextPiece::HintStart(hint.clone())]
+                .into_iter()
+                .chain(named)
+                .chain([TextPiece::HintEnd])
+                .collect(),
+            None => named.collect(),
+        }
     }
 
     fn words(&self, _: &Content, _: Option<&KeyNames>) -> String {
@@ -77,7 +88,9 @@ pub enum Mention {
     Item(ItemId),
     Quest(QuestId),
     Skill(SkillId),
-    Area(AreaId),
+    /// Where someone or something is: named by its location label, the trail of places that
+    /// leads to it told when pointed at.
+    Place(Whereabouts),
 }
 
 /// A thing as it shows where it is named.
@@ -86,6 +99,7 @@ pub struct ShownMention {
     pub name: String,
     pub icon: ImageRef,
     pub color: Rgb,
+    pub hint: Option<String>,
 }
 
 impl ShownMention {
@@ -97,14 +111,20 @@ impl ShownMention {
                 icon: Some(self.icon),
                 color: self.color,
             },
+            hint: self.hint,
         }
         .into()
     }
 }
 
 impl Mention {
+    /// Somewhere in `area`, at no spot in particular.
+    pub fn area(area: AreaId) -> Mention {
+        Mention::Place(Whereabouts::anywhere_in(area))
+    }
+
     /// An item's colour is its rarity's, a quest's or a skill's that of the card it is shown on,
-    /// and an area's the one prose names places in.
+    /// and a place's the one prose names places in.
     pub fn shown(self, content: &Content) -> ShownMention {
         match self {
             Mention::Item(item) => {
@@ -113,6 +133,7 @@ impl Mention {
                     name: def.name.clone(),
                     icon: def.icon.clone(),
                     color: def.rarity.get(content).gradient.from,
+                    hint: None,
                 }
             }
             Mention::Quest(quest) => {
@@ -121,6 +142,7 @@ impl Mention {
                     name: def.title.clone(),
                     icon: def.icon(content).clone(),
                     color: CardStyleDef::of(content, def.card_style).ground.from,
+                    hint: None,
                 }
             }
             Mention::Skill(skill) => {
@@ -129,14 +151,18 @@ impl Mention {
                     name: def.name.clone(),
                     icon: def.icon.clone(),
                     color: CardStyleDef::of(content, def.card_style).ground.from,
+                    hint: None,
                 }
             }
-            Mention::Area(area) => {
+            Mention::Place(whereabouts) => {
                 let place = Prose::Place.on(Ground::Dusk);
+                let shown = whereabouts.shown(content);
+                let hint = shown.told();
                 ShownMention {
-                    name: area.get(content).name.clone(),
+                    name: shown.label,
                     icon: InterfaceIcon::Map.get(content).image.clone(),
                     color: Rgb([place.r(), place.g(), place.b()]),
+                    hint,
                 }
             }
         }
@@ -163,6 +189,7 @@ impl Mention {
                 icon: None,
                 color: shown.color,
             },
+            hint: shown.hint,
         }
         .into()
     }
@@ -179,7 +206,9 @@ impl Mention {
             Mention::Item(item) => item::card::open(world, item, from),
             Mention::Quest(quest) => quest::card::open(world, quest, from),
             Mention::Skill(skill) => skill::card::open(world, skill, from),
-            Mention::Area(area) => area_map::open_on(world, MapSight::Area(area)),
+            Mention::Place(whereabouts) => {
+                area_map::open_on(world, MapSight::Area(whereabouts.area))
+            }
         }
     }
 }
@@ -204,7 +233,7 @@ impl From<SkillId> for Mention {
 
 impl From<AreaId> for Mention {
     fn from(area: AreaId) -> Mention {
-        Mention::Area(area)
+        Mention::area(area)
     }
 }
 

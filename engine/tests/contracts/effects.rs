@@ -15,12 +15,12 @@ use engine::systems::class::NodeKey;
 use engine::systems::combat::effects::dealt_lines;
 use engine::systems::combat::{self, Attitude};
 use engine::systems::equipment::{self, EquipmentPlace, UnequipRequest};
+use engine::systems::held_ground;
 use engine::systems::item::{self, Inventory, ItemDef, ItemStack, UseItemRequest};
 use engine::systems::movement::{self, position};
 use engine::systems::notification::NotificationKind;
 use engine::systems::notification::pop::PopSubject;
 use engine::systems::npc::{self, NpcDef};
-use engine::systems::region;
 use engine::systems::skill::{
     self, AssignBasicAttackRequest, AssignHotbarRequest, CastAim, Hotbar, HotbarEntry, HotbarSlot,
     Rank, SkillDef, UseSkillRequest,
@@ -1114,7 +1114,7 @@ fn clinic() -> (Sim, Entity) {
         .add(combat::defeats)
         .plan(actor::SettleActions::default());
     engine::systems::spawn_scripts(&mut sim.world);
-    region::hold_whole(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
     let player = sim.join(1);
     sim.run(0.5);
     (sim, player)

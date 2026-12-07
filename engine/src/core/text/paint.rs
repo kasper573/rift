@@ -197,6 +197,18 @@ pub fn show_linked(
                 })
         })
         .collect();
+    let pointed = response.hover_pos().and_then(|pointer| {
+        plan.hints.iter().find(|hint| {
+            link_rows(&plan, &placed, hint.letters.clone(), shown)
+                .iter()
+                .any(|row| row.contains(pointer))
+        })
+    });
+    if let Some(hint) = pointed {
+        response.clone().on_hover_ui_at_pointer(|ui| {
+            ui.add(egui::Label::new(hint.text.as_str()).extend());
+        });
+    }
     ShownLine {
         response,
         links,
@@ -252,6 +264,7 @@ struct Plan {
     caps: Vec<Cap>,
     images: Vec<SetImage>,
     links: Vec<Link>,
+    hints: Vec<Hint>,
     units: usize,
     pad: f32,
     halo: Option<Color32>,
@@ -292,6 +305,12 @@ struct Link {
     letters: Range<usize>,
 }
 
+/// A run of the line's letters that shows `text` when pointed at.
+struct Hint {
+    text: String,
+    letters: Range<usize>,
+}
+
 /// A picture in the room left before the space at `at`.
 struct SetImage {
     at: usize,
@@ -317,6 +336,7 @@ impl Plan {
             caps: Vec::new(),
             images: Vec::new(),
             links: Vec::new(),
+            hints: Vec::new(),
             units: 0,
             pad,
             halo: look.halo,
@@ -351,6 +371,19 @@ impl Plan {
                     let end = plan.letters.len();
                     if let Some(link) = plan.links.last_mut() {
                         link.letters.end = end;
+                    }
+                }
+                TextPiece::HintStart(text) => {
+                    let at = plan.letters.len();
+                    plan.hints.push(Hint {
+                        text: text.clone(),
+                        letters: at..at,
+                    });
+                }
+                TextPiece::HintEnd => {
+                    let end = plan.letters.len();
+                    if let Some(hint) = plan.hints.last_mut() {
+                        hint.letters.end = end;
                     }
                 }
                 TextPiece::Image(file) => {

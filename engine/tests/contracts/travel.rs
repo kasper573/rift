@@ -10,13 +10,13 @@ use engine::systems::area::transition::Crossing;
 use engine::systems::area::warp::warp;
 use engine::systems::area::{self, AreaDef};
 use engine::systems::dialogue::{self, Conversation, ConversationRequest};
+use engine::systems::held_ground;
 use engine::systems::interact::{self, InteractRequest};
 use engine::systems::memory::{self, MemoryDef};
 use engine::systems::movement::{self, MoveRequest, MoveSeq, Position, moving, position};
 use engine::systems::player::{
     self, ARRIVAL_PATIENCE, AreaDrawn, JoinRequest, Welcome, Xp, commands_locked,
 };
-use engine::systems::region;
 use engine::systems::{notification, npc, stat};
 use serde_json::{Value, json};
 use testkit::{Game, Map, Sim, dialogue};
@@ -343,7 +343,7 @@ fn harbour() -> Sim {
         .add((interact::interactions, dialogue::hold, dialogue::refresh))
         .plan(stat::SettleVitals::default());
     engine::systems::spawn_scripts(&mut sim.world);
-    region::hold_whole(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
     sim
 }
 

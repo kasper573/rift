@@ -10,6 +10,7 @@ use engine::core::render::{CameraPreferences, CameraRig, GroundHeights, RenderOr
 use engine::core::units::{Bytes, MeterSize, Meters, Millis, Radians, Seconds};
 use engine::systems::area::terrain::TerrainId;
 use engine::systems::area::{self, AreaDef};
+use engine::systems::held_ground;
 use engine::systems::input::claims::{self, ClickClaim};
 use engine::systems::item::plates::PointedItem;
 use engine::systems::player::ClientId;
@@ -19,7 +20,6 @@ use engine::systems::probe::{
     ProbeGameQuestion, ProbeStanding, ProbeSystem, ProbeView, ProbeWater, STANDING_ASKED_AT_MOST,
     show,
 };
-use engine::systems::region;
 use engine::systems::skill::aim::Aiming;
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -267,7 +267,7 @@ fn a_driver_clicks_the_ground_where_the_probe_shows_it_and_finds_what_the_eye_ca
         PrimaryWindow,
     ));
 
-    sim.add((region::hold_ground_around_me, claims::reach_pointer));
+    sim.add((held_ground::hold_ground_around_me, claims::reach_pointer));
     sim.tick();
     sim.tick();
 
