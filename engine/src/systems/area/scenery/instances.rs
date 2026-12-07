@@ -1756,10 +1756,10 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
                 .models
                 .entry(prop)
                 .or_insert_with(|| {
-                    let path = prop.get(&streaming.content).model.path();
-                    let model = assets::model(world.resource::<AssetServer>(), path);
+                    let def = prop.get(&streaming.content);
+                    let model = assets::model(world.resource::<AssetServer>(), def.model.path());
                     if let Some(mut models) = world.get_resource_mut::<PropModels>() {
-                        models.want(&model);
+                        models.want(&model, def.carvable);
                     }
                     model
                 })

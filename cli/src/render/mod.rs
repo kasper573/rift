@@ -405,7 +405,11 @@ struct Stood {
 
 enum Stage {
     Empty,
-    Standing(Vec<Body>),
+    /// The shot's bodies hung and the area being laid, and how many frames that has taken.
+    Standing {
+        bodies: Vec<Body>,
+        frames: u32,
+    },
     Settling(u32),
     Reading(Entity),
     /// Every frame since the jump taken, each read back once drawn, and after how many the area
@@ -421,6 +425,9 @@ enum Stage {
         stood_after: Option<u32>,
     },
 }
+
+/// How many frames of waiting for the area to stand pass between telling what it waits on.
+const TOLD_EVERY: u32 = 600;
 
 /// Frames a picture settles for once the hour turns, for the light to reach every pass.
 const TURNING: u32 = 2;
@@ -623,19 +630,28 @@ fn step(world: &mut World) {
             Stage::Empty => {
                 if let Some((bodies, stood)) = set_up(world, &content, &taking.shot, &taking.image)
                 {
-                    taking.stage = Stage::Standing(bodies);
+                    taking.stage = Stage::Standing { bodies, frames: 0 };
                     taking.stood = Some(stood);
                 }
             }
-            Stage::Standing(bodies) => {
+            Stage::Standing { bodies, frames } => {
                 let mut all = true;
                 for standing in bodies.iter_mut() {
                     all &= standing.hang(world, &content);
                 }
                 body::drive(world, bodies.iter());
                 shine(world, taking.stood.as_ref().expect("the area stood"), false);
-                if all && !scenery::standing(world) && !engine::core::render::world::readying(world)
-                {
+                *frames += 1;
+                let laying = scenery::standing(world);
+                let coming = engine::core::render::world::on_its_way(world);
+                if frames.is_multiple_of(TOLD_EVERY) {
+                    warn!(
+                        "the area hasn't stood after {frames} frames: bodies hung {all}, \
+                         scenery laying {laying} ({:?}), on its way {coming}",
+                        scenery::shortfalls(world)
+                    );
+                }
+                if all && !laying && !coming.any() {
                     world.remove_resource::<Unwatched>();
                     world.resource_mut::<Time<Virtual>>().unpause();
                     world.resource_mut::<FrameCount>().0 = 0;

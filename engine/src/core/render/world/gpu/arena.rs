@@ -696,11 +696,14 @@ impl Default for GpuInstances {
 
 /// The prop models the world wants on the GPU, each by its asset or as cut from one, as far as
 /// each has come: waiting for its asset to load or the model it is cut from to be prepared, being
-/// prepared, waiting for room in a frame's upload budget, or sent. A model cut from is kept
-/// prepared for the cuts wanted later.
+/// prepared, waiting for room in a frame's upload budget, or sent. A model that may be cut is
+/// kept prepared for the cuts wanted later.
 #[derive(Resource, Default)]
 pub struct PropModels {
     models: HashMap<ModelKey, ModelState>,
+    /// The models a cut may be made from, and of those prepared, the prepared model: a model
+    /// once sent is gone from memory, and a cut is made from it whenever a gate comes to stand.
+    carvable: HashSet<AssetId<Gltf>>,
     kept: HashMap<AssetId<Gltf>, Arc<PreparedModel>>,
     /// What the render world takes in this frame: models sent, and models let go.
     outgoing: Vec<(ModelKey, Option<Arc<PreparedModel>>)>,
@@ -708,8 +711,11 @@ pub struct PropModels {
 
 impl PropModels {
     /// Wants `gltf`'s model on the GPU, from when it has loaded for as long as a handle to it is
-    /// held.
-    pub fn want(&mut self, gltf: &Handle<Gltf>) -> ModelKey {
+    /// held, and kept in memory too if it is `carvable`, for the cuts gates make in it.
+    pub fn want(&mut self, gltf: &Handle<Gltf>, carvable: bool) -> ModelKey {
+        if carvable {
+            self.carvable.insert(gltf.id());
+        }
         let key = ModelKey::Whole(gltf.id());
         self.models
             .entry(key)
@@ -720,7 +726,7 @@ impl PropModels {
     /// Wants `gltf`'s model cut by `openings` on the GPU, for as long as a handle to `gltf` is
     /// held.
     pub fn want_cut(&mut self, gltf: &Handle<Gltf>, openings: Arc<[Opening]>) -> ModelKey {
-        self.want(gltf);
+        self.want(gltf, true);
         let key = ModelKey::Cut(gltf.id(), openings_hash(&openings));
         self.models
             .entry(key)
@@ -841,12 +847,14 @@ enum ModelState {
 fn forget_models(mut events: MessageReader<AssetEvent<Gltf>>, mut models: ResMut<PropModels>) {
     let PropModels {
         models,
+        carvable,
         kept,
         outgoing,
     } = &mut *models;
     outgoing.clear();
     for event in events.read() {
         if let AssetEvent::Removed { id } | AssetEvent::Unused { id } = *event {
+            carvable.remove(&id);
             kept.remove(&id);
             models.retain(|key, state| {
                 if key.base() != id {
@@ -871,7 +879,12 @@ fn prepare_models(
     gltf_meshes: Res<Assets<GltfMesh>>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
-    let PropModels { models, kept, .. } = &mut *models;
+    let PropModels {
+        models,
+        carvable,
+        kept,
+        ..
+    } = &mut *models;
     let cuttable: Vec<(ModelKey, Arc<PreparedModel>)> = models
         .iter()
         .filter_map(|(key, state)| {
@@ -895,11 +908,6 @@ fn prepare_models(
             models.insert(key, ModelState::Preparing(gltf, task));
         }
     }
-    let cut_from: HashSet<AssetId<Gltf>> = models
-        .iter()
-        .filter(|(key, _)| matches!(key, ModelKey::Cut(..)))
-        .map(|(key, _)| key.base())
-        .collect();
     for (key, state) in models.iter_mut() {
         match state {
             ModelState::Loading(gltf) if assets.is_loaded_with_dependencies(gltf.id()) => {
@@ -918,7 +926,7 @@ fn prepare_models(
                     *state = match prepared {
                         Some(prepared) => {
                             let prepared = Arc::new(prepared);
-                            if *key == ModelKey::Whole(gltf.id()) && cut_from.contains(&gltf.id()) {
+                            if *key == ModelKey::Whole(gltf.id()) && carvable.contains(&gltf.id()) {
                                 kept.insert(gltf.id(), prepared.clone());
                             }
                             ModelState::Prepared {

@@ -127,10 +127,10 @@ impl PropKinds {
         while self.working.len() < WORKED_AT_ONCE
             && let Some(asked) = self.waiting.pop_front()
         {
-            let path = asked.prop.get(&asked.content).model.path();
-            let model = assets::model(world.resource::<AssetServer>(), path);
+            let def = asked.prop.get(&asked.content);
+            let model = assets::model(world.resource::<AssetServer>(), def.model.path());
             if let Some(mut models) = world.get_resource_mut::<PropModels>() {
-                models.want(&model);
+                models.want(&model, def.carvable);
             }
             self.working.push((asked, model));
         }
