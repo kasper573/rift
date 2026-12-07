@@ -31,7 +31,7 @@ use crate::core::content::load::FileHashes;
 use crate::core::content::media::GltfInfos;
 use crate::core::content::{Content, ImageRef};
 use crate::core::derived::DerivedKey;
-use crate::core::ground::{Heightfield, LaidGround, PaintMap};
+use crate::core::ground::{Heightfield, LaidGround, PaintMap, WaterSurface};
 use crate::core::jobs::Handoff;
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::render::camera::Lens;
@@ -56,7 +56,6 @@ use crate::core::vfx::shader::CompiledVfxShaders;
 use crate::core::vfx::uniform::{ParamsUniform, ShaderValue};
 use crate::systems::area::prop::{PropDef, PropId, Scatter};
 use crate::systems::area::prop_material::PropMaterialDef;
-use crate::systems::area::snap;
 use crate::systems::area::{Area, AreaModule, PropPlacement};
 
 /// What a scenery holds in its arena: the lots standing there, by their keys, those being worked
@@ -814,6 +813,7 @@ fn stand_lots(
         let shared = shared.get_or_insert_with(|| SharedGround {
             heights: Arc::new(streaming.heights.clone()),
             paint: Arc::new(streaming.paint.clone()),
+            water: Arc::new(streaming.water.clone()),
         });
         let task = expansion(
             streaming,
@@ -1527,20 +1527,29 @@ fn expansion(
     let anchor = lot.bounds(ground).origin;
     let area = streaming.area.clone();
     let filed = streaming.instances.filed.clone();
-    let (heights, paint) = (shared.heights.clone(), shared.paint.clone());
+    let (heights, paint, water) = (
+        shared.heights.clone(),
+        shared.paint.clone(),
+        shared.water.clone(),
+    );
     let copies = streaming.instances.copies.clone();
     let rows = streaming.instances.rows;
     let lens = seen.lens();
     async move {
         match lot {
             Lot::Node(node) => match node.chunk() {
-                Some(chunk) => {
-                    props_expanded(&area, &filed, (&heights, &paint), ground, chunk, rows)
-                }
+                Some(chunk) => props_expanded(
+                    &area,
+                    &filed,
+                    (&heights, &paint, &water),
+                    ground,
+                    chunk,
+                    rows,
+                ),
                 None => node_expanded(
                     &area,
                     &filed,
-                    (&heights, &paint),
+                    (&heights, &paint, &water),
                     (ground, node),
                     &extents,
                     Thinning::of(node.level, lens, budget.props),
@@ -1563,6 +1572,7 @@ fn expansion(
 struct SharedGround {
     heights: Arc<Heightfield>,
     paint: Arc<PaintMap>,
+    water: Arc<WaterSurface>,
 }
 
 /// The props standing in `chunk` of `area`'s `ground` as the arena holds them, placed, scattered
@@ -1570,7 +1580,7 @@ struct SharedGround {
 fn props_expanded(
     area: &Area,
     filed: &SourcesByChunk,
-    (heights, paint): (&Heightfield, &PaintMap),
+    (heights, paint, water): (&Heightfield, &PaintMap, &WaterSurface),
     ground: Rect<Meters>,
     chunk: SceneryChunk,
     rows: Rows,
@@ -1599,7 +1609,7 @@ fn props_expanded(
             .zip(&drawn)
             .map(|(shown, drawn)| {
                 prop_record(
-                    area.snap_surfaces.stand(heights, &shown.placed),
+                    area.snap_surfaces.stand((heights, water), &shown.placed),
                     (shown, drawn.id(rows)),
                     anchor,
                 )
@@ -1616,7 +1626,7 @@ fn props_expanded(
 fn node_expanded(
     area: &Area,
     filed: &SourcesByChunk,
-    (heights, paint): (&Heightfield, &PaintMap),
+    (heights, paint, water): (&Heightfield, &PaintMap, &WaterSurface),
     (ground, node): (Rect<Meters>, SceneryNode),
     extents: &HashMap<PropId, ModelSize>,
     thinning: Thinning,
@@ -1632,8 +1642,10 @@ fn node_expanded(
         thinning,
     );
     let stands = |placed: &PropPlacement| match node.ground_spacing() {
-        Some(spacing) => snap::stand_from_afar(heights, placed, spacing),
-        None => area.snap_surfaces.stand(heights, placed),
+        Some(spacing) => area
+            .snap_surfaces
+            .stand_from_afar((heights, water), placed, spacing),
+        None => area.snap_surfaces.stand((heights, water), placed),
     };
     let drawn: Vec<Drawn> = shown.iter().map(|shown| Drawn::of(area, shown)).collect();
     Expanded {

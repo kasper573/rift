@@ -19,7 +19,7 @@ use crate::systems::actor::skeleton::BuildName;
 use crate::systems::actor::stance::{self, StanceId};
 use crate::systems::area::Place;
 use crate::systems::area::terrain::TerrainId;
-use crate::systems::area::{self, AreaDef, AreaId, AreaModule, PropId};
+use crate::systems::area::{self, AreaDef, AreaId, AreaModule, PropId, PropPlacement};
 use crate::systems::area_instance::AreaInstanceRules;
 use crate::systems::input::map::{InputAction, InputBinding, InputMap, KeyModifiers, WheelTurn};
 use crate::systems::interface::InterfaceIcon;
@@ -696,7 +696,8 @@ fn area_of(content: &Content, id: AreaId) -> ProbeArea {
                 prop: placement.prop,
                 at: placement.at,
                 tall: Meters(
-                    (f64::from(top) * f64::from(placement.scale) + placement.rise.0).max(0.0),
+                    (f64::from(top) * f64::from(placement.scale) + over_ground(area, placement).0)
+                        .max(0.0),
                 ),
                 fades: prop.fade,
                 translucent: prop
@@ -819,7 +820,7 @@ fn standing(content: &Content, id: AreaId, within: Rect<Meters>) -> Option<Vec<P
                 yaw: placed.yaw,
                 scale: placed.scale,
                 across: Meters(f64::from(across) * scale),
-                tall: Meters((f64::from(top) * scale + placed.rise.0).max(0.0)),
+                tall: Meters((f64::from(top) * scale + over_ground(area, &placed).0).max(0.0)),
             }
         })
         .collect();
@@ -831,4 +832,13 @@ fn pictured(content: &Content, id: AreaId, at: Pos<Meters>) -> bool {
     area.terrains
         .get(usize::from(area.laid().at(at)))
         .is_some_and(|terrain| terrain.get(content).picture.is_some())
+}
+
+/// How far over the ground under its middle `placed`'s foot stands in `area`.
+fn over_ground(area: &area::Area, placed: &PropPlacement) -> Meters {
+    let foot = area
+        .snap_surfaces
+        .stand((&area.heights, &area.water), placed)
+        .foot;
+    Meters(foot.0 - area.heights.height_at(placed.at).0)
 }

@@ -38,7 +38,7 @@ pub use fog::{FogBank, FogShafts, LaidFog};
 pub use lighting::{Lighting, PointLightDef};
 pub use made_terrain::MadeTerrain;
 pub use object::{AreaObject, ObjectDef, ObjectShape};
-pub use prop::{Footprint, PropDef, PropId, PropPlacement, Scatter, ScatterClearing};
+pub use prop::{Footprint, PropDef, PropId, PropPlacement, PropStance, Scatter, ScatterClearing};
 pub use scene::SceneNode;
 pub use script::{
     AREA_RUNNER, BLUEPRINT_RUNNER, OBJECT_RUNNER, PLACED_RUNNERS, Place, Started, Warps,
@@ -1274,7 +1274,9 @@ impl Area {
                 let model = models
                     .0
                     .get(&obstacle.placed.prop.get(content).model.path())?;
-                let stands = self.snap_surfaces.stand(&self.heights, &obstacle.placed);
+                let stands = self
+                    .snap_surfaces
+                    .stand((&self.heights, &self.water), &obstacle.placed);
                 let local = stands.into_model(at, stands.foot).xz();
                 let height = model.top.over(local)?;
                 Some(Meters(
@@ -2140,7 +2142,9 @@ fn build_area(
             .chain(&stood),
     );
     let carvings = Carvings::of(content, sourced_props.iter().copied(), |placed| {
-        snap_surfaces.stand(&ground.heights, placed).foot
+        snap_surfaces
+            .stand((&ground.heights, &ground.water), placed)
+            .foot
     });
     let footprints = walk::footprints(
         content,

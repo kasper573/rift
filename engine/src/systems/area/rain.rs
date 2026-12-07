@@ -654,7 +654,9 @@ impl Shelters {
             .filter_map(|placed| {
                 let model = self.kinds.get(&placed.prop)?;
                 Some(Sheltering {
-                    stance: area.snap_surfaces.stand(&area.heights, &placed),
+                    stance: area
+                        .snap_surfaces
+                        .stand((&area.heights, &area.water), &placed),
                     low: model.low,
                     high: model.high,
                     top: model.top.clone(),

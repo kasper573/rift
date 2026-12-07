@@ -1,11 +1,12 @@
-//! Where a prop that snaps to the ground stands: on the ground under it or on a prop placed there,
+//! Where a prop stands: its foot on the ground under its middle, on the water's surface over it
+//! for a prop afloat, or, for one that snaps to the ground, on the ground under it or on a prop placed there,
 //! as a warp's shine lies on a floor laid over the ground, and along it where it slopes. Under each
 //! point of its model, a foot inside another model rises out onto the face it leaves it through,
 //! and a foot inside nothing is let down onto the highest face looking up under it, never under the
 //! ground. The prop then lies along the plane closest to where its points rest, lifted until none
 //! of them rests over it, its shape as it is.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use bevy::math::{DAffine3, DMat2, DQuat, DVec2, DVec3};
@@ -14,17 +15,19 @@ use bevy::prelude::*;
 use crate::core::content::Content;
 use crate::core::content::gltf::ModelTop;
 use crate::core::content::media::GltfInfos;
-use crate::core::ground::Heightfield;
+use crate::core::ground::{Heightfield, WaterSurface};
 use crate::core::math::{Pos, Rect};
 use crate::core::render::WorldPlace;
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::Meters;
-use crate::systems::area::prop::{PropDef, PropId, PropPlacement};
+use crate::systems::area::prop::{PropDef, PropId, PropPlacement, PropStance};
 
 /// What the props of an area that snap to the ground rest on besides the ground: the props placed
-/// there that don't snap, filed by the ground each covers, and the model of every prop that snaps.
+/// there that don't snap, filed by the ground each covers, and the model of every prop that snaps;
+/// and which props stand afloat.
 pub struct SnapSurfaces {
     snapping: HashMap<PropId, Arc<ModelTop>>,
+    afloat: HashSet<PropId>,
     floors: Vec<Floor>,
     index: SpatialIndex,
 }
@@ -36,10 +39,16 @@ impl SnapSurfaces {
         placed: impl IntoIterator<Item = &'a PropPlacement>,
     ) -> SnapSurfaces {
         let models = content.built::<GltfInfos>();
+        let afloat = content
+            .table::<PropDef>()
+            .iter()
+            .filter(|(_, def)| def.stands == PropStance::Afloat)
+            .map(|(id, _)| id)
+            .collect();
         let snapping = content
             .table::<PropDef>()
             .iter()
-            .filter(|(_, def)| def.snap_to_ground)
+            .filter(|(_, def)| def.stands == PropStance::Snap)
             .filter_map(|(id, def)| {
                 let model = models.0.get(def.model.as_str())?;
                 Some((id, model.top.clone()))
@@ -62,15 +71,21 @@ impl SnapSurfaces {
         index.refile(floors.iter().map(Floor::ground));
         SnapSurfaces {
             snapping,
+            afloat,
             floors,
             index,
         }
     }
 
-    /// How `placed` stands on the ground of `heights`: its foot `rise` above the ground under its middle,
-    /// for a prop that doesn't snap; one that does rests on what lies under its model.
-    pub fn stand(&self, heights: &Heightfield, placed: &PropPlacement) -> WorldPlace {
-        let laid = heights.height_at(placed.at) + placed.rise;
+    /// How `placed` stands on the ground of `heights` under the water of `water`: its foot `rise`
+    /// above the ground under its middle, or above the water's surface there for a prop afloat;
+    /// one that snaps rests on what lies under its model.
+    pub fn stand(
+        &self,
+        (heights, water): (&Heightfield, &WaterSurface),
+        placed: &PropPlacement,
+    ) -> WorldPlace {
+        let laid = self.laid((heights, water), placed);
         let flat = stood(placed, laid);
         let Some(top) = self.snapping.get(&placed.prop) else {
             return flat;
@@ -82,7 +97,7 @@ impl SnapSurfaces {
                 let ground = standing
                     .transform_point3(DVec3::new(f64::from(local.x), 0.0, f64::from(local.y)))
                     .xz();
-                let rest = self.rest_at(heights, ground, laid.0);
+                let rest = self.rest_at((heights, water), ground, laid.0);
                 DVec3::new(ground.x - placed.at.x, rest, ground.y - placed.at.y)
             })
             .collect();
@@ -101,15 +116,42 @@ impl SnapSurfaces {
         }
     }
 
+    /// How `placed` stands on the ground of `heights` under the water of `water`, both read no
+    /// finer than `spacing`, as a view from far off shows it: its foot `rise` above the ground
+    /// under its middle, or above the water's surface there for a prop afloat, whether it snaps
+    /// or not, so standing it there makes no finer tile of either.
+    pub fn stand_from_afar(
+        &self,
+        (heights, water): (&Heightfield, &WaterSurface),
+        placed: &PropPlacement,
+        spacing: Meters,
+    ) -> WorldPlace {
+        let under = heights.height_at_spacing(placed.at, spacing);
+        let base = if self.afloat.contains(&placed.prop) {
+            water
+                .surface_over_spacing(heights, placed.at, spacing)
+                .unwrap_or(under)
+        } else {
+            under
+        };
+        stood(placed, base + placed.rise)
+    }
+
     /// Where a foot standing at `foot` over the ground point `ground` rests: out of every model it
     /// lies inside, one after another, as out of a floor laid on another; else on the highest face
     /// looking up under it; and never under the ground.
-    fn rest_at(&self, heights: &Heightfield, ground: DVec2, foot: f64) -> f64 {
+    fn rest_at(
+        &self,
+        (heights, water): (&Heightfield, &WaterSurface),
+        ground: DVec2,
+        foot: f64,
+    ) -> f64 {
         let under = heights.height_at(Pos::new(ground.x, ground.y)).0;
         let models: Vec<Vec<StoodFace>> = self
             .index
             .within(Rect::new(Pos::new(ground.x, ground.y), Default::default()))
-            .map(|index| self.floors[index].faces_over(heights, ground))
+            .map(|index| &self.floors[index])
+            .map(|floor| floor.faces_over(self.laid((heights, water), &floor.placed), ground))
             .collect();
         let mut rest = foot.max(under);
         let mut risen = foot < under;
@@ -131,20 +173,22 @@ impl SnapSurfaces {
             .map(|face| face.height)
             .fold(under, f64::max)
     }
-}
 
-/// How `placed` stands on the ground of `heights` read no finer than `spacing`, as a view from far
-/// off shows it: its foot `rise` above the ground under its middle, whether it snaps or not, so standing
-/// it there makes no finer tile of the ground.
-pub fn stand_from_afar(
-    heights: &Heightfield,
-    placed: &PropPlacement,
-    spacing: Meters,
-) -> WorldPlace {
-    stood(
-        placed,
-        heights.height_at_spacing(placed.at, spacing) + placed.rise,
-    )
+    /// Where `placed`'s foot stands before it snaps: `rise` above the ground under its middle, or
+    /// above the water's surface there for a prop afloat.
+    fn laid(
+        &self,
+        (heights, water): (&Heightfield, &WaterSurface),
+        placed: &PropPlacement,
+    ) -> Meters {
+        let under = heights.height_at(placed.at);
+        let base = if self.afloat.contains(&placed.prop) {
+            water.surface_over(heights, placed.at).unwrap_or(under)
+        } else {
+            under
+        };
+        base + placed.rise
+    }
 }
 
 /// Where a face of a prop's model crosses a line straight up through the prop as it stands in
@@ -228,9 +272,9 @@ impl Floor {
     }
 
     /// Where the model's faces cross the line straight up through the ground point `ground`,
-    /// lowest first, as the prop stands on `heights`.
-    fn faces_over(&self, heights: &Heightfield, ground: DVec2) -> Vec<StoodFace> {
-        let standing = standing(&self.placed, self.foot(heights));
+    /// lowest first, as the prop stands with its foot at `foot`.
+    fn faces_over(&self, foot: Meters, ground: DVec2) -> Vec<StoodFace> {
+        let standing = standing(&self.placed, foot);
         let local = standing
             .inverse()
             .transform_point3(DVec3::new(ground.x, 0.0, ground.y))
@@ -245,10 +289,6 @@ impl Floor {
                 looks_up: face.looks_up,
             })
             .collect()
-    }
-
-    fn foot(&self, heights: &Heightfield) -> Meters {
-        heights.height_at(self.placed.at) + self.placed.rise
     }
 }
 

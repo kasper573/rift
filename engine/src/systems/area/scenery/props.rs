@@ -8,7 +8,7 @@ use crate::core::assets;
 use crate::core::content::gltf::GltfInfo;
 use crate::core::content::media::GltfInfos;
 use crate::core::content::{Content, FileHashes, ImageRef};
-use crate::core::ground::Heightfield;
+use crate::core::ground::{Heightfield, WaterSurface};
 use crate::core::render::RenderOrigin;
 use crate::core::render::video::{PropDetail, VideoPreferences};
 use crate::core::render::world::material::{
@@ -79,7 +79,7 @@ pub(super) fn show_props(world: &mut World) {
 pub(super) fn stand_acting(
     world: &mut World,
     content: &Content,
-    heights: &Heightfield,
+    ground: (&Heightfield, &WaterSurface),
     surfaces: &SnapSurfaces,
     placed: &PropPlacement,
     root: Entity,
@@ -87,7 +87,7 @@ pub(super) fn stand_acting(
     let def = placed.prop.get(content);
     let info = content.built::<GltfInfos>().0.get(def.model.as_str());
     let stands = surfaces
-        .stand(heights, placed)
+        .stand(ground, placed)
         .transform(world.resource::<RenderOrigin>());
     let extent = info.map_or(
         SiteExtent {

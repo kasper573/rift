@@ -79,12 +79,9 @@ pub struct PropDef {
     /// Whether it keeps the rain off the ground under it, as a roof or a dense canopy does.
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub shelter: bool,
-    /// Whether it rests on what lies under it, as a rug, a doormat or the shine marking a warp
-    /// does: lifted out of a floor placed where it stands onto the floor's top, let down onto the
-    /// floor or ground under it, and tilted along a slope, its shape as it is. Without it, its foot
-    /// stands at the height of the ground under its middle.
-    #[serde(default, skip_serializing_if = "serial::is_false")]
-    pub snap_to_ground: bool,
+    /// What its foot stands on, a placement's `rise` from there.
+    #[serde(default, skip_serializing_if = "PropStance::is_ground")]
+    pub stands: PropStance,
     /// Keyed by the name of a material of the model.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub materials: BTreeMap<String, PropMaterialId>,
@@ -107,6 +104,28 @@ pub struct PropDef {
     /// How far its instances vary in colour from one to the next, so no two stand alike.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub varies: Option<ColorVariety>,
+}
+
+/// What a prop's foot stands on.
+#[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PropStance {
+    /// The ground under its middle.
+    #[default]
+    Ground,
+    /// What lies under it, as a rug, a doormat or the shine marking a warp does: lifted out of a
+    /// floor placed where it stands onto the floor's top, let down onto the floor or ground under
+    /// it, and tilted along a slope, its shape as it is.
+    Snap,
+    /// The water's surface where water lies over the ground under its middle, as ice, a buoy or
+    /// a raft does; the ground where it is dry.
+    Afloat,
+}
+
+impl PropStance {
+    pub fn is_ground(&self) -> bool {
+        *self == PropStance::Ground
+    }
 }
 
 /// How a prop is set into a wall: the axis of its model one passes along to go through it.
@@ -254,7 +273,7 @@ impl ContentFile for PropDef {
             fade: false,
             shadow: true,
             shelter: false,
-            snap_to_ground: false,
+            stands: PropStance::Ground,
             materials: BTreeMap::new(),
             effects: Vec::new(),
             ripples: None,

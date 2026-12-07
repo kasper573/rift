@@ -183,9 +183,11 @@ fn a_props_footprint_blocks_the_ground_under_it_and_a_scatter_strews_the_same_pr
 
 /// A prop snapping to the ground rests on what lies under it, its shape as it is: out of a floor
 /// it is placed inside onto the floor's top, on bare ground where nothing else lies, and along a
-/// slope, lifted until no part of it sinks in.
+/// slope, lifted until no part of it sinks in. A prop afloat stands on the water's surface where
+/// water lies, and on the ground where it is dry.
 #[test]
-fn a_prop_stands_on_the_ground_under_it_sunk_or_raised_as_placed_or_snapped_along_its_slope() {
+fn a_prop_stands_on_the_ground_under_it_sunk_or_raised_as_placed_snapped_along_its_slope_or_afloat()
+{
     let floor = box_glb(Vec3::new(3.0, 0.3, 3.0), "stone", [1.0; 4]);
     let shine = box_glb(Vec3::new(1.0, 0.05, 1.0), "light", [1.0; 4]);
     let eave = roof_glb(Vec2::new(1.6, 1.6), 2.5, "tiles", [1.0; 4]);
@@ -195,7 +197,7 @@ fn a_prop_stands_on_the_ground_under_it_sunk_or_raised_as_placed_or_snapped_alon
         .prop_of(
             "shine",
             shine,
-            json!({ "footprint": { "type": "none" }, "snap_to_ground": true }),
+            json!({ "footprint": { "type": "none" }, "stands": "snap" }),
         )
         .area(
             "hill",
@@ -214,7 +216,9 @@ fn a_prop_stands_on_the_ground_under_it_sunk_or_raised_as_placed_or_snapped_alon
     let hill_area = area::load(&content, area_id(&content, "hill"));
     let stands = |index: usize| {
         let placed = hill_area.placed_props().nth(index).expect("a placed prop");
-        hill_area.snap_surfaces.stand(&hill_area.heights, placed)
+        hill_area
+            .snap_surfaces
+            .stand((&hill_area.heights, &hill_area.water), placed)
     };
     let slope = Vec3::new(-0.5, 1.0, 0.0).normalize();
     for (index, foot, up, case) in [
@@ -251,8 +255,14 @@ fn a_prop_stands_on_the_ground_under_it_sunk_or_raised_as_placed_or_snapped_alon
         );
     }
     {
+        let floe = box_glb(Vec3::new(2.0, 0.4, 2.0), "ice", [1.0; 4]);
         let content = game()
             .prop("boulder", json!({ "type": "none" }))
+            .prop_of(
+                "floe",
+                floe,
+                json!({ "footprint": { "type": "none" }, "stands": "afloat" }),
+            )
             .area(
                 "hill",
                 &Map::open(8, 8),
@@ -260,9 +270,16 @@ fn a_prop_stands_on_the_ground_under_it_sunk_or_raised_as_placed_or_snapped_alon
                     { "type": "prop", "prop": path("prop", "boulder"), "at": { "x": 2.0, "y": 3.0 } },
                     { "type": "prop", "prop": path("prop", "boulder"), "at": { "x": 7.0, "y": 3.0 }, "rise": -1.5 },
                     { "type": "prop", "prop": path("prop", "boulder"), "at": { "x": 7.0, "y": 3.0 }, "rise": 0.5 },
+                    { "type": "prop", "prop": path("prop", "floe"), "at": { "x": 2.0, "y": 3.0 } },
+                    { "type": "prop", "prop": path("prop", "floe"), "at": { "x": 2.0, "y": 5.0 }, "rise": -0.3 },
+                    { "type": "prop", "prop": path("prop", "floe"), "at": { "x": 7.0, "y": 3.0 } },
                 ]),
             )
             .ground("hill", &hill())
+            .water(
+                "hill",
+                &WaterSurface::from_fn(hill().size(), HEIGHTS, |_, _| Meters(POND_SURFACE)),
+            )
             .load();
         let hill_area = area::load(&content, area_id(&content, "hill"));
 
@@ -271,21 +288,33 @@ fn a_prop_stands_on_the_ground_under_it_sunk_or_raised_as_placed_or_snapped_alon
             .map(|placed| {
                 hill_area
                     .snap_surfaces
-                    .stand(&hill_area.heights, placed)
+                    .stand((&hill_area.heights, &hill_area.water), placed)
                     .foot
                     .0 as f32
             })
             .collect();
-        let expected = [0.0, 3.0 - 1.5, 3.0 + 0.5];
+        let expected = [
+            0.0,
+            3.0 - 1.5,
+            3.0 + 0.5,
+            POND_SURFACE as f32,
+            POND_SURFACE as f32 - 0.3,
+            3.0,
+        ];
         assert!(
             standing
                 .iter()
                 .zip(expected)
                 .all(|(stands, ground)| (stands - ground).abs() < 0.01),
-            "a prop stands on the ground, a sunk or raised one that far under or over it: {standing:?}"
+            "a prop stands on the ground, a sunk or raised one that far under or over it, and one \
+             afloat on the water's surface where water lies, on the ground where it is dry: \
+             {standing:?}, not {expected:?}"
         );
     }
 }
+
+/// How high the pond's surface stands over the hill: over its foot, under its top.
+const POND_SURFACE: f64 = 2.0;
 
 #[test]
 fn a_walk_leads_to_every_point_the_ground_holds() {

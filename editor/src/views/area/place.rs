@@ -134,7 +134,7 @@ pub fn ghost(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<Ghost
         place: frame
             .area()
             .snap_surfaces
-            .stand(&frame.area().heights, &placed),
+            .stand((&frame.area().heights, &frame.area().water), &placed),
     })
 }
 

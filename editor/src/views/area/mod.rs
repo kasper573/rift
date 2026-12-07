@@ -1489,7 +1489,7 @@ fn stand_spot(
     let stand_prop = |prop: PropId, at: Pos<Meters>, yaw: Degrees| Ghost {
         prop,
         place: area.snap_surfaces.stand(
-            &area.heights,
+            (&area.heights, &area.water),
             &PropPlacement {
                 prop,
                 at,

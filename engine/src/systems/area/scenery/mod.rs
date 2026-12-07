@@ -1381,7 +1381,7 @@ fn stream_acting(world: &mut World, streaming: &mut Streaming, plan: &Plan, root
         let entity = props::stand_acting(
             world,
             &streaming.content,
-            &streaming.heights,
+            (&streaming.heights, &streaming.water),
             &streaming.area.snap_surfaces,
             placed,
             root,
