@@ -6,8 +6,8 @@ use crate::core::audio::playback::SfxId;
 use crate::core::content::SchemaMark;
 use std::collections::BTreeMap;
 
-use crate::core::content::ImageRef;
 use crate::core::content::media::{GltfInfos, ImageSizes};
+use crate::core::content::{AudioRef, ImageRef};
 use crate::core::content::{
     ContentFile, ContentId, Loading, NamedContent, Nearby, RowCheck, serial,
 };
@@ -22,7 +22,7 @@ pub type TerrainId = ContentId<TerrainDef>;
 pub type SurfaceId = ContentId<SurfaceDef>;
 
 /// A terrain the ground is painted with: its colour, under a picture if it has one, the surface
-/// it sounds like underfoot, and whether anyone walks on it.
+/// it sounds like underfoot, what is heard where it lies, and whether anyone walks on it.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TerrainDef {
@@ -31,6 +31,8 @@ pub struct TerrainDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<GroundPicture>,
     pub surface: SurfaceId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sounds: Option<GroundSounds>,
     pub walk: Walk,
     /// How much of itself the terrain gives the water over it, 0 clean sand or rock to 1 a mud
     /// that clouds shallow water in its own colour.
@@ -50,6 +52,30 @@ pub struct TerrainDef {
     /// it is without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wet: Option<WetLook>,
+}
+
+/// What is heard where a terrain lies, the wind over a snowfield or a desert's: each sound on its
+/// soundscape channel, as loud as the share of the ground within `reach` of the listener the
+/// terrain covers, so the sounds of one terrain give way to the next's over the ground between.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroundSounds {
+    pub reach: Meters,
+    pub channels: Vec<GroundSound>,
+}
+
+/// A loop played on soundscape `channel` where its terrain lies, at `volume`.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroundSound {
+    pub channel: u32,
+    pub file: AudioRef,
+    #[schemars(extend("default" = serial::one_f32()))]
+    #[serde(
+        default = "serial::one_f32",
+        skip_serializing_if = "serial::is_one_f32"
+    )]
+    pub volume: f32,
 }
 
 /// A picture laid over a terrain's ground, repeating every `tile` metres, its shades multiplied
@@ -323,6 +349,7 @@ impl ContentFile for TerrainDef {
             color: Rgba::from([106, 143, 59, 255]),
             picture: None,
             surface: near.file()?,
+            sounds: None,
             walk: Walk::Walkable,
             silt: 0.0,
             cover: None,
@@ -335,6 +362,9 @@ impl ContentFile for TerrainDef {
     fn check(&self, cx: &mut RowCheck) {
         cx.text("/name", &self.name, 1, 60);
         cx.range("/silt", self.silt, 0.0, 1.0, "of itself given to the water");
+        if let Some(sounds) = &self.sounds {
+            sounds.check(cx);
+        }
         if let Some(wet) = &self.wet {
             cx.range(
                 "/wet/darkening",
@@ -568,6 +598,24 @@ pub fn check_all(loading: &mut Loading) {
 pub enum Walk {
     Walkable,
     Blocks,
+}
+
+impl GroundSounds {
+    fn check(&self, cx: &mut RowCheck) {
+        cx.range("/sounds/reach", self.reach.0, 1.0, 1000.0, "m");
+        cx.count("/sounds/channels", self.channels.len(), 1, 16, "channels");
+        for (index, sound) in self.channels.iter().enumerate() {
+            let at = format!("/sounds/channels/{index}");
+            cx.range(
+                format!("{at}/channel"),
+                sound.channel,
+                1,
+                64,
+                "a channel number",
+            );
+            cx.range(format!("{at}/volume"), sound.volume, 0.0, 4.0, "volume");
+        }
+    }
 }
 
 /// What ground sounds like underfoot.

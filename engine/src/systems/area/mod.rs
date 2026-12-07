@@ -1,6 +1,7 @@
 pub mod blueprint;
 pub mod character_select;
 pub mod fog;
+pub mod ground_sound;
 pub mod heavens;
 pub mod landform;
 pub mod lighting;
@@ -1363,6 +1364,41 @@ impl Area {
         Some(wading.unwrap_or_else(|| &self.underfoot_of(self.laid().dominant(cell)).footstep))
     }
 
+    /// How much of the ground within `reach` of `at` each of the area's terrains covers, 0 none
+    /// to 1 all of it, by its index among them.
+    pub fn ground_shares(&self, at: Pos<Meters>, reach: Meters) -> Vec<f32> {
+        let mut shares = vec![0.0; self.terrains.len()];
+        if shares.is_empty() || reach.0 <= 0.0 {
+            return shares;
+        }
+        let finest = reach.0 * f64::from(SAMPLES_PER_METER) / f64::from(GROUND_SHARE_GRAIN);
+        let level = finest.max(1.0).log2().floor() as u8;
+        let spacing = f64::from(1u32 << level) / f64::from(SAMPLES_PER_METER);
+        let (column, row) = self.paint.pixel_at(at - Offset::splat(reach.0));
+        let first = (i64::from(column >> level), i64::from(row >> level));
+        let across = (2.0 * reach.0 / spacing).ceil() as u32 + 1;
+        let laid = self.laid().block_at(level, first, across, across);
+        let mut counted = 0u32;
+        for (at_index, terrain) in laid.into_iter().enumerate() {
+            let (x, y) = (at_index as u32 % across, at_index as u32 / across);
+            let middle = Pos::new(
+                GROUND_ORIGIN.x + (first.0 as f64 + f64::from(x) + 0.5) * spacing,
+                GROUND_ORIGIN.y + (first.1 as f64 + f64::from(y) + 0.5) * spacing,
+            );
+            if middle.distance_to(at) > reach.0 {
+                continue;
+            }
+            counted += 1;
+            if let Some(share) = shares.get_mut(usize::from(terrain)) {
+                *share += 1.0;
+            }
+        }
+        for share in &mut shares {
+            *share /= counted.max(1) as f32;
+        }
+        shares
+    }
+
     /// Where a character lands in the area with nowhere else to go: the walkable ground nearest its
     /// middle, within a tile of it.
     pub fn fallback_spawn(&self) -> Pos<Meters> {
@@ -1382,6 +1418,10 @@ impl Area {
         &self.underfoot[usize::from(index).min(self.underfoot.len() - 1)]
     }
 }
+
+/// How many readings of the ground a reach holds at the least, so a terrain's share of the ground
+/// near a place moves by a step too small to hear as the place moves.
+const GROUND_SHARE_GRAIN: u32 = 16;
 
 pub struct Areas(Vec<Option<Arc<Area>>>);
 
