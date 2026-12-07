@@ -7,6 +7,8 @@
 //! from the game (a prop, a terrain, a water, another area) from the game's own content, so a
 //! scenario names nothing of any game.
 
+use std::cell::Cell;
+
 use editor::views::area::camera::LENS;
 use engine::core::content::{Content, ContentScope, with_content};
 use engine::core::math::{Offset, Pos};
@@ -115,7 +117,10 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
         });
     }
     scenarios.push(EditorScenario {
-        setup: tool(SELECT),
+        setup: Box::new(|driver| {
+            take_tool(driver, SELECT)?;
+            draw_in_to_marks(driver)
+        }),
         ..scenario("editor-move", Class::Busy, move_marks)
     });
     if let Some(prop) = picks.prop {
@@ -141,13 +146,15 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
         scenario("editor-scene", Class::Typical, browse_scene),
     ]);
     if let Some(terrain) = picks.terrain {
+        let pass = Cell::new(0);
         scenarios.push(EditorScenario {
             setup: Box::new(move |driver| {
                 take_tool(driver, PAINT)?;
                 pick_in_inspector(driver, "terrain", &terrain)
             }),
-            ..scenario("editor-paint", Class::Busy, |driver| {
-                strokes(driver, STROKE)
+            ..scenario("editor-paint", Class::Busy, move |driver| {
+                pass.set(pass.get() + 1);
+                fresh_strokes(driver, pass.get())
             })
         });
     }
@@ -325,6 +332,10 @@ fn overview_camera(driver: &mut EditorDriver) -> Result<(), Failure> {
 /// which must edit the area.
 fn strokes(driver: &mut EditorDriver, reach: f32) -> Result<(), Failure> {
     let middle = driver.stage()?.viewport.center();
+    strokes_at(driver, middle, reach)
+}
+
+fn strokes_at(driver: &mut EditorDriver, middle: Pos<WindowPx>, reach: f32) -> Result<(), Failure> {
     for dy in STROKE_ROWS {
         let before = driver.snapshot()?.undoable;
         hands::drag(
@@ -339,6 +350,15 @@ fn strokes(driver: &mut EditorDriver, reach: f32) -> Result<(), Failure> {
         }
     }
     Ok(())
+}
+
+/// Strokes of the brush in hand across the stage's middle as [`strokes`] lays them, each `pass`
+/// [`PASS_SHIFT`] lower than the last, wrapping round: painting a terrain again where the last pass
+/// painted it lays nothing new.
+fn fresh_strokes(driver: &mut EditorDriver, pass: u32) -> Result<(), Failure> {
+    let shift = (pass as f32 * PASS_SHIFT) % PASS_SHIFTS_WITHIN;
+    let middle = driver.stage()?.viewport.center() + Offset::new(0.0, shift);
+    strokes_at(driver, middle, STROKE)
 }
 
 /// Ponds dug on dry land round the stage's middle, as many as [`FLOODS`]: each dug with strokes
@@ -497,23 +517,57 @@ fn metres_per_pixel(stage: &EditorStage) -> f64 {
     2.0 * stage.distance.0 * (lens / 2.0).tan() / f64::from(stage.viewport.height().max(1.0))
 }
 
-/// What the stage holds nearest its middle dragged a little way about and back, one after
-/// another, each drag an edit.
-fn move_marks(driver: &mut EditorDriver) -> Result<(), Failure> {
-    let stage = driver.stage_at_rest()?;
-    let middle = stage.viewport.center();
-    let marks: Vec<Pos<WindowPx>> = stage
-        .marks
+/// The stage wheeled in a line at a time until it shows [`MOVES`] things to move clear of the
+/// pins, as a designer draws in to what they move: drawn back over a neighbourhood, a town's
+/// things stand under the pins of the places in it.
+fn draw_in_to_marks(driver: &mut EditorDriver) -> Result<(), Failure> {
+    let middle = driver.stage_at_rest()?.viewport.center();
+    hands::move_pointer(driver, middle)?;
+    loop {
+        let stage = driver.stage_at_rest()?;
+        if movable(&stage).len() >= MOVES {
+            return Ok(());
+        }
+        if driver.leap(-1)?.distance == stage.distance {
+            return Err(harness(&format!(
+                "the stage shows fewer than {MOVES} things to move however near it draws"
+            )));
+        }
+    }
+}
+
+/// What the stage holds nearest its middle, as many as [`MOVES`], each far enough inside the
+/// stage to be dragged [`MOVE`] and stay on it, and [`APART`] from every other mark: where two
+/// show as one, a press picks only one of them.
+fn movable(stage: &EditorStage) -> Vec<Pos<WindowPx>> {
+    let marks: Vec<Pos<WindowPx>> = stage.marks.iter().map(|mark| mark.at).collect();
+    let alone = |at: Pos<WindowPx>| {
+        marks
+            .iter()
+            .filter(|&&other| (other - at).length() < APART)
+            .count()
+            == 1
+    };
+    marks
         .iter()
-        .map(|mark| mark.at)
+        .copied()
         .filter(|&at| {
             stage
                 .viewport
                 .inflate(-MOVE.x.abs(), -MOVE.y.abs())
                 .contains(at)
+                && alone(at)
         })
         .take(MOVES)
-        .collect();
+        .collect()
+}
+
+/// What the stage holds nearest its middle dragged a little way, one after another, each drag
+/// an edit.
+fn move_marks(driver: &mut EditorDriver) -> Result<(), Failure> {
+    let stage = driver.stage_at_rest()?;
+    let middle = stage.viewport.center();
+    let marks = movable(&stage);
     if marks.is_empty() {
         return Err(harness("the stage shows nothing to move near its middle"));
     }
@@ -898,6 +952,10 @@ const QUICK_STEPS: u32 = 16;
 const STROKE: f32 = 160.0;
 const WIDE_STROKE: f32 = 320.0;
 const STROKE_ROWS: [f32; 3] = [-80.0, 0.0, 80.0];
+/// Pixels each pass of the paint scenario strokes lower than the last, within a band of
+/// [`PASS_SHIFTS_WITHIN`]: no multiple of it comes back to a row of [`STROKE_ROWS`] in a band.
+const PASS_SHIFT: f32 = 23.0;
+const PASS_SHIFTS_WITHIN: f32 = 240.0;
 /// How many floods the water scenario lays, of how many spots it tries.
 const FLOODS: u32 = 3;
 const FLOOD_TRIES: u32 = 12;
@@ -944,6 +1002,8 @@ const MOVES: usize = 4;
 /// The least height of a card the palette shows a prop by.
 const PALETTE_CARD: f32 = 64.0;
 const MOVE: Offset<WindowPx> = Offset::new(60.0, 40.0);
+/// Pixels apart two marks must show for a press to tell them apart.
+const APART: f32 = 12.0;
 const COPIES: usize = 3;
 const PASTE_OFFSET: Offset<WindowPx> = Offset::new(120.0, 80.0);
 const TREE_SCROLL: i32 = 10;
