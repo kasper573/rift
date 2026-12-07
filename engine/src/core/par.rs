@@ -2,6 +2,7 @@
 //! jobs leave cores idle behind the one slow item (a route to plan, a crowd to scan); too many cost
 //! more to hand out than to run. A few jobs per core balances the two.
 
+use std::collections::VecDeque;
 use std::sync::{LazyLock, Mutex, OnceLock, mpsc};
 
 /// Starts the pool every parallel pass runs on, with a worker for every hardware thread the
@@ -50,18 +51,11 @@ fn start_with(workers: Option<usize>) {
 /// whatever else the machine runs that can't wait (the frames of a client played on the same
 /// machine) is held up for as long as the job runs.
 pub fn begin_beside<R: Send + 'static>(work: impl FnOnce() -> R + Send + 'static) -> BesideJob<R> {
-    static BESIDE: LazyLock<rayon::ThreadPool> = LazyLock::new(|| {
-        rayon::ThreadPoolBuilder::new()
-            .thread_name(|index| format!("beside-{index}"))
-            .num_threads(rayon::current_num_threads().div_ceil(TICK_WORKERS_A_WORKER_BESIDE))
-            .build()
-            .expect("the pool beside the tick")
-    });
     let (done, taken) = mpsc::sync_channel(1);
-    BESIDE.spawn(move || {
+    Beside::get().begin(Box::new(move || {
         // Whoever began the job may be gone by the time it is done, its world with it.
         let _ = done.send(work());
-    });
+    }));
     BesideJob(Mutex::new(taken))
 }
 
@@ -104,3 +98,60 @@ const THREADS_A_WORKER_BESIDE_VIEW: usize = 8;
 const TICK_WORKERS_A_WORKER_BESIDE: usize = 8;
 const JOBS_PER_THREAD: usize = 2;
 const FEW: usize = 32;
+
+/// The pool beside the tick, and the jobs begun on it waiting their turn. They wait in a queue
+/// of their own rather than in the pool's: a worker waiting on a parallel pass takes whatever
+/// the pool has queued onto its own stack, and a whole job taken so runs on top of the one it
+/// interrupted, which with many begun at once piles them as deep as there are jobs. Here a
+/// worker can only take a pass's pieces, or one of the few runners, each working the queue
+/// through until it is empty.
+struct Beside {
+    pool: rayon::ThreadPool,
+    queued: Mutex<Queued>,
+}
+
+#[derive(Default)]
+struct Queued {
+    jobs: VecDeque<Box<dyn FnOnce() + Send>>,
+    runners: usize,
+}
+
+impl Beside {
+    fn get() -> &'static Beside {
+        static BESIDE: LazyLock<Beside> = LazyLock::new(|| Beside {
+            pool: rayon::ThreadPoolBuilder::new()
+                .thread_name(|index| format!("beside-{index}"))
+                .num_threads(rayon::current_num_threads().div_ceil(TICK_WORKERS_A_WORKER_BESIDE))
+                .build()
+                .expect("the pool beside the tick"),
+            queued: Mutex::new(Queued::default()),
+        });
+        &BESIDE
+    }
+
+    fn begin(&'static self, job: Box<dyn FnOnce() + Send>) {
+        let mut queued = self.queued.lock().expect("the queue beside the tick");
+        queued.jobs.push_back(job);
+        if queued.runners < self.pool.current_num_threads() {
+            queued.runners += 1;
+            self.pool.spawn(move || self.run());
+        }
+    }
+
+    /// Works the queue through until it is empty.
+    fn run(&self) {
+        loop {
+            let job = {
+                let mut queued = self.queued.lock().expect("the queue beside the tick");
+                match queued.jobs.pop_front() {
+                    Some(job) => job,
+                    None => {
+                        queued.runners -= 1;
+                        return;
+                    }
+                }
+            };
+            job();
+        }
+    }
+}

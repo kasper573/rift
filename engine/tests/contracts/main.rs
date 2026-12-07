@@ -2,6 +2,7 @@ mod aged;
 mod babble;
 mod backoff;
 mod bans;
+mod beside;
 mod bindings;
 mod blows;
 mod carve;
