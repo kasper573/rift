@@ -237,35 +237,54 @@ fn raised_land_keeps_the_ground_an_area_holds_finer_and_blends_into_it() {
     );
 }
 
-/// Raising land lays no sea over dry ground an area keeps under the sea's level away from the
-/// sea: the sea floods only what it reaches, and ground kept dry, however deep a pit is dug in
-/// it, is no way out to the sea for the land's water.
+/// Raising land floods ground an area keeps under the sea's level only where the sea reaches
+/// it: a pit dug in the kept ground inland holds no sea and is no way out to the sea for the
+/// land's water, whether the land laid nothing over it before or a lake, as raising it again
+/// finds it; one dug on the coast the sea floods.
 #[test]
-fn raised_land_lays_no_sea_over_ground_kept_dry_under_its_level() {
-    let area = kept_isle(KEPT_LEVEL, SUNK_SIDE, SUNK_TILE, KeptTile::Sunk, BLEND);
-    let middle = (SUNK_TILE * TILE_PIXELS + TILE_PIXELS / 2) >> KEPT_LEVEL;
-    let surface = area
-        .water
-        .value_at(KEPT_LEVEL, middle, middle)
-        .height()
-        .map(|surface| surface.0);
-    assert!(
-        surface.is_none_or(|surface| surface > SEA_LEVEL + HELD_WITHIN),
-        "the pit the isle keeps dry under the sea's level, away from the sea, holds the sea at \
-         {surface:?}"
-    );
+fn raised_land_floods_ground_kept_under_the_seas_level_only_where_the_sea_reaches() {
+    for (tile, lies, kept, reached) in [
+        (
+            SUNK_TILE,
+            KeptTile::Sunk,
+            "inland with nothing laid over it",
+            false,
+        ),
+        (
+            SUNK_TILE,
+            KeptTile::SunkUnderLake,
+            "inland under a lake laid before",
+            false,
+        ),
+        (0, KeptTile::Sunk, "on the coast", true),
+    ] {
+        let area = kept_isle(KEPT_LEVEL, SUNK_SIDE, tile, lies, BLEND);
+        let middle = (tile * TILE_PIXELS + TILE_PIXELS / 2) >> KEPT_LEVEL;
+        let surface = area
+            .water
+            .value_at(KEPT_LEVEL, middle, middle)
+            .height()
+            .map(|surface| surface.0);
+        let sea = surface.is_some_and(|surface| (surface - SEA_LEVEL).abs() <= HELD_WITHIN);
+        assert_eq!(
+            sea, reached,
+            "the pit the isle keeps {kept} under the sea's level holds water at {surface:?}"
+        );
+    }
 }
 
 /// How the tile an isle keeps lies, painted [`TURF`] all over: level at the kept height; level
 /// with a channel of water sunk under it from its middle out across its western edge; falling
 /// from the kept height along its eastern edge to [`TILT`] under it along its western; or sunk
-/// dry to [`SUNK_HEIGHT`], under the sea's level, on an isle whose sea lies round its edges.
+/// to [`SUNK_HEIGHT`], under the sea's level, on an isle whose sea lies round its edges, the
+/// land's level holding nothing over it yet or a lake [`FLOODED_OVER`] the sea's level.
 #[derive(Clone, Copy, PartialEq)]
 enum KeptTile {
     Level,
     Channelled,
     Tilted,
     Sunk,
+    SunkUnderLake,
 }
 
 /// An isle `side` metres wide, raised at `level` round the one finest tile it holds, the
@@ -290,7 +309,7 @@ fn kept_isle(level: u8, side: u32, tile: u32, lies: KeptTile, blend: f64) -> Arc
                     row,
                     WaterLevel::of(Meters(KEPT_HEIGHT - CHANNEL_DEPTH)),
                 );
-            } else if lies == KeptTile::Sunk {
+            } else if matches!(lies, KeptTile::Sunk | KeptTile::SunkUnderLake) {
                 kept.set_sample(column, row, Meters(SUNK_HEIGHT));
             } else if lies == KeptTile::Tilted {
                 let west = f64::from(last - column) / f64::from(last - first);
@@ -303,7 +322,15 @@ fn kept_isle(level: u8, side: u32, tile: u32, lies: KeptTile, blend: f64) -> Arc
     let game = Game::new()
         .area_of_size("isle", size, &Map::open(32, 32), json!([]))
         .ground("isle", &kept);
-    let game = if channel {
+    if lies == KeptTile::SunkUnderLake {
+        let lake = WaterLevel::of(Meters(SEA_LEVEL + FLOODED_OVER));
+        for row in first >> level..=last >> level {
+            for column in first >> level..=last >> level {
+                water.put_on(level, column, row, lake);
+            }
+        }
+    }
+    let game = if channel || lies == KeptTile::SunkUnderLake {
         game.water("isle", &water)
     } else {
         game
@@ -313,7 +340,7 @@ fn kept_isle(level: u8, side: u32, tile: u32, lies: KeptTile, blend: f64) -> Arc
         Some(TURF)
     });
     let game = game.tiles("isle", area::PAINT, &paint);
-    let sea = (lies == KeptTile::Sunk).then(|| {
+    let sea = matches!(lies, KeptTile::Sunk | KeptTile::SunkUnderLake).then(|| {
         json!({
             "water": path("water", POND), "share": SUNK_SEA_SHARE, "level": SEA_LEVEL,
             "depth": 20.0, "lands": 2000.0, "edges": SUNK_SEA_EDGES,
@@ -387,6 +414,7 @@ const SUNK_TILE: u32 = 3;
 const SUNK_SEA_EDGES: f64 = 150.0;
 const SUNK_SEA_SHARE: f64 = 0.15;
 const SUNK_HEIGHT: f64 = SEA_LEVEL - 5.0;
+const FLOODED_OVER: f64 = 3.0;
 
 /// The level of its ground the isle is raised at.
 const LEVEL: u8 = 7;

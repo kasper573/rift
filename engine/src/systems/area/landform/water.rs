@@ -56,8 +56,9 @@ impl Waters {
 /// A river runs over the still water it stands higher than, a lake it is about to enter or the
 /// sea over a bed cut under its level; lower than that, it has run into it.
 pub(super) fn lay(heights: &mut Field, land: &LandDef, kept: &Kept, roughened: f64) -> Waters {
-    let sea = land.sea.map(|sea| sea.level.0);
-    let in_sea = |heights: &Field, at: usize| in_sea(heights, kept, sea, at);
+    let sea = land.sea.map(|sea| Sea::of(heights, kept, sea.level.0));
+    let sea = sea.as_ref();
+    let in_sea = |heights: &Field, at: usize| sea.is_some_and(|sea| sea.over(heights, kept, at));
     let into_sea = |heights: &Field, at: usize| in_sea(heights, at).then_some(heights.values[at]);
     let drained =
         |heights: &Field| Drained::of(heights, |at| kept.water(at).or(into_sea(heights, at)));
@@ -100,8 +101,8 @@ pub(super) fn lay(heights: &mut Field, land: &LandDef, kept: &Kept, roughened: f
         .into_par_iter()
         .map(|at| {
             let over = |still: f64| river(at).is_none_or(|river| river <= still);
-            if let Some(sea) = sea.filter(|sea| in_sea(heights, at) && over(*sea)) {
-                return Some((sea, Which::Sea));
+            if let Some(sea) = sea.filter(|sea| in_sea(heights, at) && over(sea.level)) {
+                return Some((sea.level, Which::Sea));
             }
             let lake = lakes.as_ref().and_then(|lakes| lakes[at]);
             lake.filter(|lake| over(*lake))
@@ -188,7 +189,7 @@ fn banked(
 /// What `kept` keeps is never cut, and drains nothing through the land: the land is `drained` to
 /// the sea by itself here, and only what still runs to kept water once it is ends there, where
 /// a land that takes kept water for its way out sends whole rivers to it.
-fn breach(heights: &mut Field, drained: &Drained, sea: Option<f64>, most: f64, kept: &Kept) {
+fn breach(heights: &mut Field, drained: &Drained, sea: Option<&Sea>, most: f64, kept: &Kept) {
     let deepest = hollow_depths(heights, &drained.level);
     let down_to = drained.down_to(|at| {
         let lake = (deepest[at] > most).then_some(drained.level[at]);
@@ -252,16 +253,49 @@ fn open_corner(
 
 /// The level of the water standing over a sample whatever the land round it does: water `kept`
 /// there, or the `sea` over ground under its level.
-fn standing(heights: &Field, kept: &Kept, sea: Option<f64>, at: usize) -> Option<f64> {
-    kept.water(at)
-        .or(sea.filter(|_| in_sea(heights, kept, sea, at)))
+fn standing(heights: &Field, kept: &Kept, sea: Option<&Sea>, at: usize) -> Option<f64> {
+    kept.water(at).or(sea
+        .filter(|sea| sea.over(heights, kept, at))
+        .map(|sea| sea.level))
 }
 
-/// Whether the `sea` lies over a sample: over ground under its level, but never over ground
-/// `kept` dry, however low: the area says no water stands there, so it is no way out to the sea
-/// either.
-fn in_sea(heights: &Field, kept: &Kept, sea: Option<f64>, at: usize) -> bool {
-    sea.is_some_and(|sea| heights.values[at] < sea) && !kept.dry(at)
+/// The land's sea: its `level`, and which of the samples the kept ground shapes it reaches.
+struct Sea {
+    level: f64,
+    reaches: Vec<bool>,
+}
+
+impl Sea {
+    /// The sea at `level` over `heights`: it lies over the land's own ground under its level,
+    /// and from there over the ground under it that it reaches where the `kept` ground shapes
+    /// the land, the ground kept and the land blended into it. A pit the area digs under the
+    /// sea's level inland lies apart from it, as the bed of whatever water the land lays round
+    /// it.
+    fn of(heights: &Field, kept: &Kept, level: f64) -> Sea {
+        let under = |at: usize| heights.values[at] < level;
+        let mut reaches = vec![false; heights.len()];
+        let mut frontier: Vec<usize> = (0..heights.len())
+            .filter(|&at| under(at) && !kept.shapes(at))
+            .collect();
+        for &at in &frontier {
+            reaches[at] = true;
+        }
+        while let Some(at) = frontier.pop() {
+            for beside in heights.neighbours(at) {
+                if !reaches[beside] && under(beside) {
+                    reaches[beside] = true;
+                    frontier.push(beside);
+                }
+            }
+        }
+        Sea { level, reaches }
+    }
+
+    /// Whether the sea lies over a sample: the land's own ground under its level, as low as it
+    /// lies now, or ground the kept ground shapes under it that the sea reaches.
+    fn over(&self, heights: &Field, kept: &Kept, at: usize) -> bool {
+        heights.values[at] < self.level && (!kept.shapes(at) || self.reaches[at])
+    }
 }
 
 /// Cuts the rivers into `heights` wherever the land a sample drains passes what a river gathers,
@@ -285,7 +319,7 @@ fn cut_rivers(
     heights: &mut Field,
     runoff: &Runoff,
     rivers: super::Rivers,
-    sea: Option<f64>,
+    sea: Option<&Sea>,
     kept: &Kept,
     roughened: f64,
 ) -> Vec<Option<f64>> {
@@ -296,7 +330,7 @@ fn cut_rivers(
     } = *runoff;
     let (columns, rows, spacing) = (heights.columns as i64, heights.rows as i64, heights.spacing);
     let gathers = f64::from(rivers.gathers.0);
-    let in_sea = |at: usize| in_sea(heights, kept, sea, at);
+    let in_sea = |at: usize| sea.is_some_and(|sea| sea.over(heights, kept, at));
     let strength = |at: usize| (f64::from(drains[at]) / gathers).ln() + 1.0;
     let depth = |at: usize| rivers.depth.0 * strength(at);
     let runs: Vec<bool> = (0..heights.len())
@@ -397,7 +431,7 @@ fn cut_rivers(
         if let Some(bed) = bed(heights, at) {
             heights.values[at] = bed;
         } else if !kept.holds(at) {
-            let floor = sea.map_or(f64::MIN, |sea| sea.min(heights.values[at]));
+            let floor = sea.map_or(f64::MIN, |sea| sea.level.min(heights.values[at]));
             heights.values[at] = (heights.values[at] - cut).max(floor);
         }
     }

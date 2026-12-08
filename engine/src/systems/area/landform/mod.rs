@@ -673,8 +673,8 @@ impl Kept {
                     heights[row * columns + column] = Some(said);
                     water[row * columns + column] = area
                         .water
-                        .value_at(level, x, y)
-                        .height()
+                        .said_finer(level, x, y)
+                        .and_then(WaterLevel::height)
                         .map(|surface| surface.0)
                         .filter(|surface| *surface > said);
                 }
@@ -723,9 +723,10 @@ impl Kept {
         self.heights[at].is_some()
     }
 
-    /// Whether the area keeps the sample's ground with no water over it.
-    fn dry(&self, at: usize) -> bool {
-        self.holds(at) && !self.wet(at)
+    /// Whether the area's kept ground shapes the sample: it keeps it, or the land blends into
+    /// it there.
+    fn shapes(&self, at: usize) -> bool {
+        self.holds(at) || self.nearest[at].is_some()
     }
 
     /// Whether the area keeps water over the sample, which takes in whatever runs into it.
