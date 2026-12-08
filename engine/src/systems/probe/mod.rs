@@ -46,7 +46,7 @@ use bevy::render::renderer::{RenderAdapterInfo, RenderDevice};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::tasks::AsyncComputeTaskPool;
 use bevy::window::{CursorOptions, PrimaryWindow};
-use bevy_egui::{EguiOutput, EguiPostUpdateSet, PrimaryEguiContext};
+use bevy_egui::{EguiContext, EguiOutput, EguiPostUpdateSet, EguiPreUpdateSet, PrimaryEguiContext};
 use bevy_replication::ServerEntities;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -189,17 +189,21 @@ pub fn install(app: &mut App, driver: std::net::SocketAddr) {
             }
         }
     });
-    app.insert_non_send(Probe { socket, game })
-        .add_plugins((ProbeFramesPlugin, ProbeInterfacePlugin))
-        .init_resource::<VfxSeen>()
-        .init_resource::<FrameTimes>()
-        .add_observer(remember_vfx)
-        .add_systems(PreUpdate, read_accessibly)
-        .add_systems(
-            PostUpdate,
-            count_clicks.after(EguiPostUpdateSet::ProcessOutput),
-        )
-        .add_systems(Last, (time_frame, publish).chain().after(sample_frame));
+    app.insert_non_send(Probe {
+        socket,
+        asked: Vec::new(),
+        game,
+    })
+    .add_plugins((ProbeFramesPlugin, ProbeInterfacePlugin))
+    .init_resource::<VfxSeen>()
+    .init_resource::<FrameTimes>()
+    .add_observer(remember_vfx)
+    .add_systems(First, take_questions)
+    .add_systems(
+        PostUpdate,
+        count_clicks.after(EguiPostUpdateSet::ProcessOutput),
+    )
+    .add_systems(Last, (time_frame, publish).chain().after(sample_frame));
 }
 
 /// Samples every frame into [`FrameSamples`]: how long the main world, the render world and the
@@ -221,7 +225,8 @@ impl Plugin for ProbeFramesPlugin {
 }
 
 /// Counts the input the app received into [`ProbeInputSeen`], and keeps the accessibility tree
-/// the primary interface last drew in [`DrawnUi`]; the app turns the tree on.
+/// the primary interface last drew in [`DrawnUi`], which it draws only on a frame the app marks
+/// in [`ReadsUi`].
 pub struct ProbeInterfacePlugin;
 
 impl Plugin for ProbeInterfacePlugin {
@@ -229,7 +234,14 @@ impl Plugin for ProbeInterfacePlugin {
         app.init_resource::<crate::core::render::RenderOrigin>();
         app.init_resource::<ProbeInputSeen>()
             .init_resource::<DrawnUi>()
-            .add_systems(PreUpdate, count_input)
+            .init_resource::<ReadsUi>()
+            .add_systems(
+                PreUpdate,
+                (
+                    count_input,
+                    draw_accessibly.before(EguiPreUpdateSet::BeginPass),
+                ),
+            )
             .add_systems(
                 PostUpdate,
                 copy_drawn_ui.after(EguiPostUpdateSet::ProcessOutput),
@@ -933,6 +945,8 @@ pub struct ProbeVoice {
 /// once loaded.
 struct Probe {
     socket: socket::ProbeSocket<ProbeFrameQuestion>,
+    /// The questions asked before the frame began, answered at its end.
+    asked: Vec<ProbeFrameQuestion>,
     game: Arc<(Mutex<Option<Content>>, Condvar)>,
 }
 
@@ -954,9 +968,15 @@ fn loaded(game: &(Mutex<Option<Content>>, Condvar)) -> Content {
     content.clone().expect("a loaded game")
 }
 
-/// The accessibility tree the primary interface last drew, once it is turned on.
+/// The accessibility tree the primary interface last drew, on the last frame the driver read it.
 #[derive(Resource, Default)]
 pub struct DrawnUi(Option<accesskit::TreeUpdate>);
+
+/// Whether the driver reads the interface this frame. Players never pay for the accessibility
+/// tree, and a watched app pays for it only on the frames its driver reads: every widget of a
+/// frame that draws it adds its node and words its label.
+#[derive(Resource, Default)]
+pub struct ReadsUi(pub bool);
 
 impl DrawnUi {
     pub fn tree(&self) -> Option<&accesskit::TreeUpdate> {
@@ -984,13 +1004,29 @@ fn count_input(
     }
 }
 
-// Players never pay for the accessibility tree; only a client the driver watches turns it on.
-fn read_accessibly(gui: Option<Res<GuiContext>>) {
-    if let Some(gui) = gui
-        && gui.is_added()
-    {
-        gui.0.enable_accesskit();
+fn draw_accessibly(
+    reads: Res<ReadsUi>,
+    mut contexts: Query<&mut EguiContext, With<PrimaryEguiContext>>,
+) {
+    for mut context in &mut contexts {
+        let ctx = context.get_mut();
+        if reads.0 {
+            ctx.enable_accesskit();
+        } else {
+            ctx.disable_accesskit();
+        }
     }
+}
+
+/// Takes the questions asked since the last frame, before the frame begins, so a frame asked
+/// for a snapshot draws what the snapshot reads of the interface.
+fn take_questions(mut probe: NonSendMut<Probe>, mut reads: ResMut<ReadsUi>) {
+    let asked = probe.socket.asked();
+    probe.asked.extend(asked);
+    reads.0 = probe
+        .asked
+        .iter()
+        .any(|question| matches!(question, ProbeFrameQuestion::Snapshot));
 }
 
 fn copy_drawn_ui(
@@ -1062,7 +1098,7 @@ fn publish(world: &mut World) {
         let content = world.resource::<Content>().clone();
         world.non_send::<Probe>().know(&content);
     }
-    let asked = world.non_send::<Probe>().socket.asked();
+    let asked = std::mem::take(&mut world.non_send_mut::<Probe>().asked);
     let answers = world.non_send::<Probe>().socket.answers();
     let mut snapshots = 0;
     for question in asked {

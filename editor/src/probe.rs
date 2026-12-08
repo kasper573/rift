@@ -14,7 +14,7 @@ use engine::systems::probe::socket::ProbeSocket;
 use engine::systems::probe::{
     self, DrawnUi, EditorFrameQuestion, EditorPanel, EditorScenery, EditorSnapshot, EditorStage,
     EditorStageMark, EditorTree, EditorTreeRow, EditorTrees, FrameSamples, ProbeGlance, ProbeInput,
-    ProbeInputSeen, ProbeInterfacePlugin,
+    ProbeInputSeen, ProbeInterfacePlugin, ReadsUi,
 };
 
 use crate::app::{DrawnPasses, Editor, keep_pass, primary_context};
@@ -40,7 +40,6 @@ pub fn install(app: &mut App, driver: SocketAddr) {
     .init_resource::<Probed>()
     .add_plugins(ProbeInterfacePlugin)
     .add_systems(First, take_questions)
-    .add_systems(PreUpdate, read_accessibly)
     .add_systems(
         PostUpdate,
         count_clicks.after(EguiPostUpdateSet::ProcessOutput),
@@ -54,20 +53,18 @@ struct EditorProbe {
     asked: Vec<EditorFrameQuestion>,
 }
 
-fn take_questions(mut probe: NonSendMut<EditorProbe>, mut probed: ResMut<Probed>) {
+fn take_questions(
+    mut probe: NonSendMut<EditorProbe>,
+    mut probed: ResMut<Probed>,
+    mut reads: ResMut<ReadsUi>,
+) {
     let asked = probe.socket.asked();
     probe.asked.extend(asked);
     probed.snapshot_asked = probe
         .asked
         .iter()
         .any(|question| matches!(question, EditorFrameQuestion::Snapshot));
-}
-
-// Editors never pay for the accessibility tree; only one the driver watches turns it on.
-fn read_accessibly(mut contexts: Query<&mut EguiContext, Added<PrimaryEguiContext>>) {
-    for mut context in &mut contexts {
-        context.get_mut().enable_accesskit();
-    }
+    reads.0 = probed.snapshot_asked;
 }
 
 fn count_clicks(
