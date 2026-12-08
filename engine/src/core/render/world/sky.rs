@@ -478,24 +478,6 @@ pub fn stepped_humidity(humidity: f32) -> f32 {
     (humidity.clamp(0.0, 1.0) * MOISTURE_STEPS).round() / MOISTURE_STEPS
 }
 
-/// How far the eye moves along the ground before the air is stood under it again: the sky
-/// over a flat world is alike everywhere, and the air, a world of its own round, is kept
-/// centred under the eye to within this, so the way up the air tells never leans from the
-/// world's by more than this of its round, a stretch too small to see.
-const AIR_STEP: f32 = 256.0;
-
-/// Stands the air of `atmosphere` centred under `eye`, to the nearest [`AIR_STEP`] along the
-/// ground: the world is flat, and its sky alike over every place of it.
-pub fn centre_air(world: &mut World, atmosphere: Entity, eye: Vec3) {
-    let under = (eye.xz() / AIR_STEP).round() * AIR_STEP;
-    if let Some(mut placed) = world.get_mut::<Transform>(atmosphere) {
-        let centred = placed.translation.with_x(under.x).with_z(under.y);
-        if placed.translation != centred {
-            placed.translation = centred;
-        }
-    }
-}
-
 /// Has the air of `atmosphere` scatter the light `scattering` times as much as dry air's dust,
 /// when it doesn't already.
 pub fn moisten(world: &mut World, atmosphere: Entity, sky: Sky, scattering: f32, look: &SkyLook) {

@@ -1486,9 +1486,6 @@ pub fn light(
     let eye = world
         .get::<GlobalTransform>(camera)
         .map(GlobalTransform::translation);
-    if let Some(eye) = eye {
-        sky::centre_air(world, scenery.atmosphere, eye);
-    }
     let ground = eye.map_or(Meters(0.0), |eye| {
         let under = origin.ground_pos(eye);
         held_heights(&area.heights.at_hand(), Rect::new(under, Size::zero())).0
@@ -1704,6 +1701,7 @@ pub fn light(
                 camera,
                 FlatAir {
                     from: sky_camera.camera,
+                    air: scenery.atmosphere,
                 },
             );
         }

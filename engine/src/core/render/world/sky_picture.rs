@@ -134,23 +134,14 @@ pub fn face(meshes: &mut Assets<Mesh>, layers: RenderLayers) -> impl Bundle + us
     )
 }
 
-/// Has `picture` draw the sky as `eye` sees it: from where it stands, under the light it is lit
-/// by.
+/// Has `picture` draw the sky as `eye` sees it, under the light it is lit by; it stands where
+/// the eye stands as the air worked out round it does ([`FlatAir`](super::air::FlatAir)).
 pub fn follow(world: &mut World, picture: Entity, eye: Entity) {
-    let Some(stands) = world
-        .get::<GlobalTransform>(eye)
-        .map(GlobalTransform::translation)
-    else {
-        return;
-    };
     let sky_light = world.get::<EnvironmentMapLight>(eye).cloned();
     let ambient = world.get::<AmbientLight>(eye).cloned();
     let Ok(mut picture) = world.get_entity_mut(picture) else {
         return;
     };
-    if let Some(mut placed) = picture.get_mut::<Transform>() {
-        placed.set_if_neq(Transform::from_translation(stands));
-    }
     let lit = picture.get::<EnvironmentMapLight>();
     let same_light = match (lit, &sky_light) {
         (Some(lit), Some(light)) => {

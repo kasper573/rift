@@ -9,6 +9,7 @@
 //! eye and the world itself, along a straight way through air that lies level everywhere and
 //! thins upward, so the sun stands as high over every place however far the ground runs.
 
+use bevy::camera::visibility::VisibilitySystems;
 use bevy::core_pipeline::core_3d::main_transparent_pass_3d;
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
 use bevy::pbr::resources::{
@@ -42,19 +43,34 @@ use bevy::render::view::{
     ViewUniforms,
 };
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::transform::TransformSystems;
 
 /// A camera that sees the world through the air the renderer's atmosphere works out round the eye
-/// of the camera `from`, which stands where it stands.
+/// of the camera `from`, which stands where it stands, over `air`, the round air it works it out
+/// over, which stands centred under it.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FlatAir {
     pub from: Entity,
+    pub air: Entity,
 }
+
+/// How far the eye moves along the ground before the air is stood under it again: the sky
+/// over a flat world is alike everywhere, and the air, a world of its own round, is kept
+/// centred under the eye to within this, so the way up the air tells never leans from the
+/// world's by more than this of its round, a stretch too small to see.
+const AIR_STEP: f32 = 256.0;
 
 pub struct FlatAirPlugin;
 
 impl Plugin for FlatAirPlugin {
     fn build(&self, app: &mut App) {
         bevy::asset::embedded_asset!(app, "air.wesl");
+        app.add_systems(
+            PostUpdate,
+            stand_air_cameras
+                .after(TransformSystems::Propagate)
+                .before(VisibilitySystems::UpdateFrusta),
+        );
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -72,6 +88,62 @@ impl Plugin for FlatAirPlugin {
                     .in_set(Core3dSystems::MainPass),
             );
     }
+}
+
+/// Stands every camera the air is worked out round where the eye it works it out for stands, and
+/// the round air it works it out over centred under the eye, in the frame the eye is drawn: once
+/// every transform is propagated, so however late in the frame the eye is placed, its air is
+/// never worked out where it stood a frame before, nor seen from the side of a round air still
+/// standing under where it stood.
+fn stand_air_cameras(
+    hung: Query<&ChildOf>,
+    mut placed: ParamSet<(
+        Query<(&FlatAir, &GlobalTransform)>,
+        Query<&GlobalTransform>,
+        Query<(&mut Transform, &mut GlobalTransform)>,
+    )>,
+) {
+    let eyes: Vec<(FlatAir, Vec3)> = (placed.p0().iter())
+        .map(|(air, eye)| (*air, eye.translation()))
+        .collect();
+    for (air, eye) in eyes {
+        stand(&hung, &mut placed, air.from, |_| eye);
+        let under = (eye.xz() / AIR_STEP).round() * AIR_STEP;
+        stand(&hung, &mut placed, air.air, |stood| {
+            Vec3::new(under.x, stood.y, under.y)
+        });
+    }
+}
+
+/// Stands `entity` where `at` puts it in the world, given where it stands now, whatever it hangs
+/// from: its own place and its place in the world alike, for this very frame.
+fn stand(
+    hung: &Query<&ChildOf>,
+    placed: &mut ParamSet<(
+        Query<(&FlatAir, &GlobalTransform)>,
+        Query<&GlobalTransform>,
+        Query<(&mut Transform, &mut GlobalTransform)>,
+    )>,
+    entity: Entity,
+    at: impl FnOnce(Vec3) -> Vec3,
+) {
+    let from = hung
+        .get(entity)
+        .ok()
+        .and_then(|hung| placed.p1().get(hung.parent()).ok().copied())
+        .unwrap_or_default();
+    let mut stood = placed.p2();
+    let Ok((mut transform, mut global)) = stood.get_mut(entity) else {
+        return;
+    };
+    let within = from
+        .affine()
+        .inverse()
+        .transform_point3(at(global.translation()));
+    if transform.translation != within {
+        transform.translation = within;
+    }
+    global.set_if_neq(from.mul_transform(*transform));
 }
 
 /// The render world's camera whose air a view sees through.

@@ -1,5 +1,8 @@
+use bevy::asset::AssetPlugin;
 use bevy::prelude::*;
+use bevy::transform::{TransformPlugin, TransformSystems};
 use engine::core::render::world::SIGHT_LENGTHS;
+use engine::core::render::world::air::{FlatAir, FlatAirPlugin};
 use engine::core::render::world::haze::{HazeBox, HazeSight};
 
 const FOV: f32 = std::f32::consts::FRAC_PI_3;
@@ -119,4 +122,77 @@ fn a_camera_looks_through_the_haze_its_rays_cross_and_no_other() {
         soft.crossed(beside, Vec3::X * 90.0) < bank.crossed(beside, Vec3::X * 90.0) / 5.0,
         "a bank thins out toward its sides"
     );
+}
+
+/// The air an eye sees through is worked out round where it stands in the frame it is drawn, not
+/// where it stood a frame before: the camera working it out stands with the eye, and the round
+/// air it is worked out over stands centred under the eye, in every frame the eye moves, however
+/// late in the frame the eye is placed and whatever they hang from. A step behind, a far eye
+/// tilting over the world sees it through the air of another place, from the air's side: hazed
+/// white, or with its waters mirroring a dark sky.
+#[test]
+fn the_air_is_worked_out_where_the_eye_stands_in_every_frame_it_moves() {
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        AssetPlugin::default(),
+        TransformPlugin,
+        FlatAirPlugin,
+    ))
+    .init_resource::<EyePlaced>()
+    .add_systems(PostUpdate, place_eye.before(TransformSystems::Propagate));
+    let world = app.world_mut();
+    let root = world.spawn(Transform::from_xyz(-4.0e6, 0.0, -4.0e6)).id();
+    let deep = Vec3::new(0.0, -6.4e5, 0.0);
+    let worker = world.spawn((Transform::default(), ChildOf(root))).id();
+    let round = world
+        .spawn((Transform::from_translation(deep), ChildOf(root)))
+        .id();
+    world.spawn((
+        Transform::default(),
+        FlatAir {
+            from: worker,
+            air: round,
+        },
+        Eye,
+    ));
+    for stands in [
+        Vec3::new(2880.0, 1.6e7, 1.1e7),
+        Vec3::new(-3.3e5, 1.6e7, 1.2e7),
+        Vec3::new(-6.8e5, 1.59e7, 1.21e7),
+        Vec3::new(-6.8e5, 40.0, 1.21e7),
+    ] {
+        app.world_mut().resource_mut::<EyePlaced>().0 = stands;
+        app.update();
+        let at = |entity: Entity| {
+            app.world()
+                .get::<GlobalTransform>(entity)
+                .expect("placed")
+                .translation()
+        };
+        let (worked_at, centred) = (at(worker), at(round));
+        assert!(
+            worked_at.distance(stands) < 1.0,
+            "the eye stands at {stands} and its air is worked out at {worked_at}"
+        );
+        assert!(
+            centred.xz().distance(stands.xz()) <= AIR_CENTRED && centred.y == deep.y,
+            "the eye stands at {stands} and the air it is worked out over is centred at {centred}"
+        );
+    }
+}
+
+/// How far along the ground from under the eye the air may stand centred.
+const AIR_CENTRED: f32 = 256.0;
+
+#[derive(Component)]
+struct Eye;
+
+#[derive(Resource, Default)]
+struct EyePlaced(Vec3);
+
+fn place_eye(placed: Res<EyePlaced>, mut eyes: Query<&mut Transform, With<Eye>>) {
+    for mut eye in &mut eyes {
+        eye.translation = placed.0;
+    }
 }
