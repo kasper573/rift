@@ -16,7 +16,8 @@ use bevy::animation::animation_curves::{
 use bevy::animation::gltf_curves::SteppedKeyframeCurve;
 use bevy::prelude::*;
 use bevy::reflect::{FromReflect, GetTypeRegistration, Typed};
-use rayon::prelude::*;
+use bevy::tasks::futures::check_ready;
+use bevy::tasks::{AsyncComputeTaskPool, Task};
 
 use crate::core::content::gltf::{self, ClipKeys, Keys, NodeTree};
 use crate::core::content::retarget;
@@ -24,8 +25,8 @@ use crate::core::content::retarget;
 /// A glTF file's tree of nodes and every clip it holds, read whole.
 #[derive(Asset, TypePath)]
 pub struct GltfClips {
-    pub tree: NodeTree,
-    pub clips: Vec<ClipKeys>,
+    pub tree: Arc<NodeTree>,
+    pub clips: Vec<Arc<ClipKeys>>,
 }
 
 /// Reads a glTF binary's clips whole when they are asked for as such: it claims no extension, so a
@@ -50,11 +51,11 @@ impl AssetLoader for GltfClipsLoader {
             |error: String| std::io::Error::new(std::io::ErrorKind::InvalidData, error);
         let library = gltf::ClipLibrary::read(&bytes).map_err(unreadable)?;
         let clips = (0..library.clips())
-            .map(|index| library.keys(index))
+            .map(|index| library.keys(index).map(Arc::new))
             .collect::<Result<_, _>>()
             .map_err(unreadable)?;
         Ok(GltfClips {
-            tree: library.tree(),
+            tree: Arc::new(library.tree()),
             clips,
         })
     }
@@ -83,9 +84,12 @@ pub fn maker(rig: Arc<NodeTree>, pairs: Option<Vec<(String, String)>>) -> ClipMa
     })
 }
 
-/// Clips asked for and not yet made: each made once its file is read.
+/// Clips asked for and not yet made: each made off the frame once its file is read.
 #[derive(Resource, Default)]
-pub struct PendingClips(Vec<Pending>);
+pub struct PendingClips {
+    waiting: Vec<Pending>,
+    making: Vec<Task<(Handle<AnimationClip>, AnimationClip)>>,
+}
 
 struct Pending {
     clip: Handle<AnimationClip>,
@@ -112,7 +116,7 @@ pub fn rig_clip(
         .load::<GltfClips>(file.to_owned());
     world
         .get_resource_or_init::<PendingClips>()
-        .0
+        .waiting
         .push(Pending {
             clip: clip.clone(),
             file,
@@ -123,15 +127,16 @@ pub fn rig_clip(
     clip
 }
 
-/// Makes the pending clips whose files have been read, across the threads, and gives up on one
-/// whose file can't be.
+/// Sets the pending clips whose files have been read to be made off the frame, puts those made in
+/// their place, and gives up on one whose file can't be read.
 pub fn make_pending(
     mut pending: ResMut<PendingClips>,
     files: Res<Assets<GltfClips>>,
     assets: Res<AssetServer>,
     mut clips: ResMut<Assets<AnimationClip>>,
 ) {
-    let (read, waiting): (Vec<Pending>, Vec<Pending>) = std::mem::take(&mut pending.0)
+    let pending = &mut *pending;
+    let (read, waiting): (Vec<Pending>, Vec<Pending>) = std::mem::take(&mut pending.waiting)
         .into_iter()
         .filter(|waiting| {
             let failed = assets.load_state(&waiting.file).is_failed();
@@ -141,21 +146,28 @@ pub fn make_pending(
             !failed
         })
         .partition(|waiting| files.contains(&waiting.file));
-    pending.0 = waiting;
-    let made: Vec<(Handle<AnimationClip>, AnimationClip)> = read
-        .into_par_iter()
-        .filter_map(|read| {
-            let file = files.get(&read.file)?;
-            let keys = file.clips.get(read.animation)?;
-            Some((
-                read.clip,
-                animation_clip(&read.rig, &(read.make)(&file.tree, keys)),
-            ))
-        })
-        .collect();
-    for (clip, made) in made {
-        let _ = clips.insert(clip.id(), made);
+    pending.waiting = waiting;
+    let pool = AsyncComputeTaskPool::get();
+    for read in read {
+        let Some(file) = files.get(&read.file) else {
+            continue;
+        };
+        let Some(keys) = file.clips.get(read.animation).cloned() else {
+            continue;
+        };
+        let tree = file.tree.clone();
+        pending.making.push(pool.spawn(async move {
+            let made = animation_clip(&read.rig, &(read.make)(&tree, &keys));
+            (read.clip, made)
+        }));
     }
+    pending.making.retain_mut(|task| {
+        let Some((clip, made)) = check_ready(task) else {
+            return true;
+        };
+        let _ = clips.insert(clip.id(), made);
+        false
+    });
 }
 
 /// `keys`, keyframes for the joints of `rig` by index, as a clip moving those joints of a body
