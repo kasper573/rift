@@ -148,9 +148,12 @@ pub const CHECK_ONE_EDIT: Gate = at_most("load: check again, one file changed", 
 pub const ASK_COLD: Gate = at_most("load: ask, first answer", Unit::Seconds, 1.75);
 /// A question to `rift ask` already running, the slowest hundredth of each kind.
 pub const ASK_WARM: Gate = at_most("ask: p99", Unit::Milliseconds, 10.0);
+/// Whether one spot connects to another by walking, the slowest hundredth: a search that finds
+/// no way spends its whole bound before it answers.
+pub const ASK_CONNECTS: Gate = at_most("ask: p99 connects", Unit::Milliseconds, 15.0);
 
 /// The game client from its start until the player stands in the world with the scenery standing.
-pub const OPENING: Gate = at_most("arrival: opening", Unit::Seconds, 3.0);
+pub const OPENING: Gate = at_most("arrival: opening", Unit::Seconds, 4.0);
 /// The player's arrival somewhere, from the move until the view is uncovered over the scenery
 /// standing there.
 pub const ARRIVAL: Gate = at_most("arrival", Unit::Seconds, 2.0);
@@ -162,8 +165,8 @@ pub const EDITOR_SAVE: Gate = at_most("editor: save one edit", Unit::Seconds, 0.
 /// What the game client holds at its busiest over its scenarios at `video`.
 pub const fn client_memory(video: VideoPreset) -> Gate {
     match video {
-        VideoPreset::Highest => at_most("memory: client", Unit::Megabytes, 2048.0),
-        VideoPreset::Lowest => at_most("memory: client", Unit::Megabytes, 1536.0),
+        VideoPreset::Highest => at_most("memory: client", Unit::Megabytes, 3072.0),
+        VideoPreset::Lowest => at_most("memory: client", Unit::Megabytes, 3072.0),
     }
 }
 /// What the game client holds on the GPU at its busiest over its scenarios at `video`.

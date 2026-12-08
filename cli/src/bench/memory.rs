@@ -42,12 +42,16 @@ const PROCESS_SLACK: Slack = Slack {
     share: 0.05,
     least: Bytes(64 * 1024 * 1024),
 };
-// What the GPU's buffers and textures may differ by from visit to visit: a frame's draws differ,
-// and the meshes stand in slabs that grow by half when what a visit stands outgrows one, which
-// differs with where the view is from, so a visit may hold a slab's growth more than another.
+// What the GPU's buffers and textures may differ by from visit to visit: a frame's draws differ.
 const GPU_SLACK: Slack = Slack {
     share: 0.02,
     least: Bytes(256 * 1024),
+};
+// What the GPU may hold more of at one place of a journey than at another: a place's kinds bring
+// their models' own pictures, which differ from place to place.
+const JOURNEY_GPU_SLACK: Slack = Slack {
+    share: 0.0,
+    least: Bytes(40 * 1024 * 1024),
 };
 
 /// What the processes held at their busiest and how much each grew, against their gates; an
@@ -225,7 +229,7 @@ fn journeyed(me: &mut Playtest, journey: &[Place], held: &mut Vec<Reading>) -> V
             "journey's second half: gpu",
             halfway.gpu,
             peak(|reading| reading.gpu),
-            GPU_SLACK,
+            JOURNEY_GPU_SLACK,
         ));
     }
     grew

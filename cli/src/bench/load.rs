@@ -25,7 +25,7 @@ use engine::core::units::Meters;
 use engine::systems::GameSettings;
 use engine::systems::probe::ProbeGameQuestion;
 
-use super::gates::{self, GateResult};
+use super::gates::{self, Gate, GateResult};
 use super::report::LoadTiming;
 use crate::binaries::{self, GAME_SERVER};
 use crate::server::{Freeing, GameServer, bench_config};
@@ -82,14 +82,19 @@ pub fn run(
     let first = ask.began.elapsed().as_secs_f64();
     timings.push(timing("ask", first));
     gated.push(gates::ASK_COLD.judge(first));
-    for (kind, questions) in warm_questions(content)? {
+    for WarmQuestions {
+        kind,
+        gate,
+        questions,
+    } in warm_questions(content)?
+    {
         let mut times = Vec::with_capacity(questions.len());
         for asked in &questions {
             times.push(ask.time(asked)? * 1000.0);
         }
         times.sort_by(f64::total_cmp);
         let p99 = super::nearest_rank(&times, 0.99);
-        gated.push(gates::ASK_WARM.judge_named(format!("ask: p99 {kind}"), p99));
+        gated.push(gate.judge_named(format!("ask: p99 {kind}"), p99));
     }
     ask.end();
 
@@ -268,7 +273,15 @@ impl Ask {
 const ASKED: usize = 100;
 /// Questions of each kind `rift ask` answers about the ground around the game's initial spawn, as
 /// far from it as a walk may be headed, each kind by its name.
-fn warm_questions(content: &Content) -> Result<Vec<(&'static str, Vec<String>)>, String> {
+/// The questions of one kind a warm `rift ask` is timed on, and the gate their slowest
+/// hundredth is held to.
+struct WarmQuestions {
+    kind: &'static str,
+    gate: Gate,
+    questions: Vec<String>,
+}
+
+fn warm_questions(content: &Content) -> Result<Vec<WarmQuestions>, String> {
     let settings = content.built::<GameSettings>();
     let (area, from) = (settings.initial_spawn.area, settings.initial_spawn.at);
     let within = settings.walk_destination_radius.0;
@@ -280,49 +293,73 @@ fn warm_questions(content: &Content) -> Result<Vec<(&'static str, Vec<String>)>,
         })
         .collect();
     let kinds: [AskedKind; 8] = [
-        ("walkable", &|at| ProbeGameQuestion::Walkable {
-            area,
-            riding: None,
-            at,
+        ("walkable", gates::ASK_WARM, &|at| {
+            ProbeGameQuestion::Walkable {
+                area,
+                riding: None,
+                at,
+            }
         }),
-        ("nearest", &|at| ProbeGameQuestion::Nearest {
-            area,
-            riding: None,
-            at,
+        ("nearest", gates::ASK_WARM, &|at| {
+            ProbeGameQuestion::Nearest {
+                area,
+                riding: None,
+                at,
+            }
         }),
-        ("connects", &|to| ProbeGameQuestion::Connects {
+        ("connects", gates::ASK_CONNECTS, &|to| {
+            ProbeGameQuestion::Connects {
+                area,
+                riding: None,
+                from,
+                to,
+            }
+        }),
+        ("route", gates::ASK_WARM, &|to| ProbeGameQuestion::Route {
             area,
             riding: None,
             from,
             to,
         }),
-        ("route", &|to| ProbeGameQuestion::Route {
-            area,
-            riding: None,
-            from,
-            to,
+        ("reachable near", gates::ASK_WARM, &|goal| {
+            ProbeGameQuestion::ReachableNear {
+                area,
+                riding: None,
+                from,
+                goal,
+                spacing: Meters(1.0),
+            }
         }),
-        ("reachable near", &|goal| ProbeGameQuestion::ReachableNear {
+        ("safe", gates::ASK_WARM, &|at| ProbeGameQuestion::Safe {
             area,
-            riding: None,
-            from,
-            goal,
-            spacing: Meters(1.0),
+            at,
         }),
-        ("safe", &|at| ProbeGameQuestion::Safe { area, at }),
-        ("pictured", &|at| ProbeGameQuestion::Pictured { area, at }),
-        ("water", &|at| ProbeGameQuestion::Water { area, at }),
+        ("pictured", gates::ASK_WARM, &|at| {
+            ProbeGameQuestion::Pictured { area, at }
+        }),
+        ("water", gates::ASK_WARM, &|at| ProbeGameQuestion::Water {
+            area,
+            at,
+        }),
     ];
     let mut asked = Vec::new();
-    for (kind, of) in kinds {
+    for (kind, gate, of) in kinds {
         let questions = points
             .iter()
             .map(|&at| question(content, &of(at)))
             .collect::<Result<Vec<String>, String>>()?;
-        asked.push((kind, questions));
+        asked.push(WarmQuestions {
+            kind,
+            gate,
+            questions,
+        });
     }
     let game = question(content, &ProbeGameQuestion::Game)?;
-    asked.push(("game", vec![game; ASKED / 10]));
+    asked.push(WarmQuestions {
+        kind: "game",
+        gate: gates::ASK_WARM,
+        questions: vec![game; ASKED / 10],
+    });
     Ok(asked)
 }
 
@@ -387,4 +424,8 @@ fn rift() -> std::path::PathBuf {
 }
 
 /// A kind of question `rift ask` answers, by its name, and the question it asks at a point.
-type AskedKind<'a> = (&'static str, &'a dyn Fn(Pos<Meters>) -> ProbeGameQuestion);
+type AskedKind<'a> = (
+    &'static str,
+    Gate,
+    &'a dyn Fn(Pos<Meters>) -> ProbeGameQuestion,
+);
