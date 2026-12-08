@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use engine::core::math::Pos;
 use engine::core::units::WindowPx;
 use engine::systems::input::map::KeyModifiers;
-use engine::systems::probe::{ProbeInput, ProbeInputSeen};
+use engine::systems::probe::{ProbeGlance, ProbeInputSeen};
 
 use super::scenario::Button;
 
@@ -28,8 +28,8 @@ pub trait Driven {
 
     /// What the app shows in a frame after asking; keeps the input, pointer and frame it tells.
     fn snapshot(&mut self) -> Result<Self::Snapshot, Failure>;
-    fn input(snapshot: &Self::Snapshot) -> &ProbeInput;
-    fn frame_of(snapshot: &Self::Snapshot) -> u32;
+    /// A glance at a frame after asking; keeps the input, pointer and frame it tells.
+    fn glance(&mut self) -> Result<ProbeGlance, Failure>;
     /// The input the latest snapshot counted.
     fn seen(&self) -> ProbeInputSeen;
     /// Where the latest snapshot had the pointer.
@@ -63,30 +63,51 @@ pub fn wait_for<D: Driven, T>(
     }
 }
 
+/// Glances at the app until a glance is `found`, giving up once `budget` has passed and the app
+/// has drawn as many frames as a fast machine would have in it.
+pub fn glance_for<D: Driven, T>(
+    driven: &mut D,
+    what: &str,
+    budget: Duration,
+    mut found: impl FnMut(&ProbeGlance) -> Option<T>,
+) -> Result<T, Failure> {
+    let since = Instant::now();
+    let first = driven.frame();
+    loop {
+        let glance = driven.glance()?;
+        if let Some(done) = found(&glance) {
+            return Ok(done);
+        }
+        if since.elapsed() >= budget && driven.frame().saturating_sub(first) >= FAST_FRAMES {
+            return Err(Failure::Harness(format!("gave up waiting for {what}")));
+        }
+    }
+}
+
 /// Waits for the app to draw `frames` more frames: what it shows once it has.
-pub fn frames<D: Driven>(driven: &mut D, frames: u32) -> Result<D::Snapshot, Failure> {
+pub fn frames<D: Driven>(driven: &mut D, frames: u32) -> Result<ProbeGlance, Failure> {
     let until = driven.frame() + frames;
-    wait_for(driven, "the frames to draw", BUDGET, move |snapshot| {
-        (D::frame_of(snapshot) >= until).then(|| snapshot.clone())
+    glance_for(driven, "the frames to draw", BUDGET, move |glance| {
+        (glance.frame >= until).then(|| glance.clone())
     })
 }
 
-pub fn move_pointer<D: Driven>(driven: &mut D, to: Pos<WindowPx>) -> Result<D::Snapshot, Failure> {
+pub fn move_pointer<D: Driven>(driven: &mut D, to: Pos<WindowPx>) -> Result<ProbeGlance, Failure> {
     let to = Pos::new(to.x.round(), to.y.round());
     let moves = mouse_moves(driven.cursor(), &[to], None);
     xdotool(driven, &moves)?;
-    let seen = wait_for(driven, "the pointer to arrive", BUDGET, move |snapshot| {
-        let cursor = D::input(snapshot).cursor?;
-        (cursor.distance_to(to) <= 1.0).then(|| snapshot.clone())
+    let seen = glance_for(driven, "the pointer to arrive", BUDGET, move |glance| {
+        let cursor = glance.input.cursor?;
+        (cursor.distance_to(to) <= 1.0).then(|| glance.clone())
     })?;
     driven.note(&format!("pointer at {:?}", (to.x, to.y)));
     Ok(seen)
 }
 
 /// Through every point as fast as a flick of the hand, coming to rest on the last.
-pub fn sweep<D: Driven>(driven: &mut D, through: &[Pos<WindowPx>]) -> Result<D::Snapshot, Failure> {
+pub fn sweep<D: Driven>(driven: &mut D, through: &[Pos<WindowPx>]) -> Result<ProbeGlance, Failure> {
     let Some(last) = through.last() else {
-        return driven.snapshot();
+        return driven.glance();
     };
     let to = Pos::new(last.x.round(), last.y.round());
     let through: Vec<Pos<WindowPx>> = through
@@ -95,20 +116,20 @@ pub fn sweep<D: Driven>(driven: &mut D, through: &[Pos<WindowPx>]) -> Result<D::
         .collect();
     let moves = mouse_moves(driven.cursor(), &through, Some(SWEEP_STEP));
     xdotool(driven, &moves)?;
-    let seen = wait_for(
+    let seen = glance_for(
         driven,
         "the pointer to come to rest",
         BUDGET,
-        move |snapshot| {
-            let cursor = D::input(snapshot).cursor?;
-            (cursor.distance_to(to) <= 1.0).then(|| snapshot.clone())
+        move |glance| {
+            let cursor = glance.input.cursor?;
+            (cursor.distance_to(to) <= 1.0).then(|| glance.clone())
         },
     )?;
     driven.note(&format!("pointer swept to {:?}", (to.x, to.y)));
     Ok(seen)
 }
 
-pub fn click<D: Driven>(driven: &mut D, button: Button, times: u8) -> Result<D::Snapshot, Failure> {
+pub fn click<D: Driven>(driven: &mut D, button: Button, times: u8) -> Result<ProbeGlance, Failure> {
     let before = driven.seen();
     xdotool(
         driven,
@@ -121,40 +142,40 @@ pub fn click<D: Driven>(driven: &mut D, button: Button, times: u8) -> Result<D::
             button.x_number().to_string(),
         ],
     )?;
-    let landed = wait_for(driven, "the click to land", BUDGET, move |snapshot| {
-        let seen = &D::input(snapshot).seen;
+    let landed = glance_for(driven, "the click to land", BUDGET, move |glance| {
+        let seen = &glance.input.seen;
         (seen.mouse_presses >= before.mouse_presses + u32::from(times)
             && seen.mouse_releases >= before.mouse_releases + u32::from(times))
-        .then(|| snapshot.clone())
+        .then(|| glance.clone())
     })?;
     driven.note(&format!("click {times}× button {}", button.x_number()));
     Ok(landed)
 }
 
-pub fn button_down<D: Driven>(driven: &mut D, button: Button) -> Result<D::Snapshot, Failure> {
+pub fn button_down<D: Driven>(driven: &mut D, button: Button) -> Result<ProbeGlance, Failure> {
     let before = driven.seen();
     xdotool(
         driven,
         &["mousedown".to_owned(), button.x_number().to_string()],
     )?;
-    wait_for(driven, "the button to go down", BUDGET, move |snapshot| {
-        (D::input(snapshot).seen.mouse_presses > before.mouse_presses).then(|| snapshot.clone())
+    glance_for(driven, "the button to go down", BUDGET, move |glance| {
+        (glance.input.seen.mouse_presses > before.mouse_presses).then(|| glance.clone())
     })
 }
 
-pub fn button_up<D: Driven>(driven: &mut D, button: Button) -> Result<D::Snapshot, Failure> {
+pub fn button_up<D: Driven>(driven: &mut D, button: Button) -> Result<ProbeGlance, Failure> {
     let before = driven.seen();
     xdotool(
         driven,
         &["mouseup".to_owned(), button.x_number().to_string()],
     )?;
-    wait_for(driven, "the button to come up", BUDGET, move |snapshot| {
-        (D::input(snapshot).seen.mouse_releases > before.mouse_releases).then(|| snapshot.clone())
+    glance_for(driven, "the button to come up", BUDGET, move |glance| {
+        (glance.input.seen.mouse_releases > before.mouse_releases).then(|| glance.clone())
     })
 }
 
 /// X turns the wheel by clicking buttons 4 (up) and 5 (down), a line per click.
-pub fn wheel<D: Driven>(driven: &mut D, lines: i32) -> Result<D::Snapshot, Failure> {
+pub fn wheel<D: Driven>(driven: &mut D, lines: i32) -> Result<ProbeGlance, Failure> {
     let before = driven.seen();
     let button = if lines < 0 { "4" } else { "5" };
     let turns = lines.unsigned_abs();
@@ -169,8 +190,8 @@ pub fn wheel<D: Driven>(driven: &mut D, lines: i32) -> Result<D::Snapshot, Failu
             button.to_owned(),
         ],
     )?;
-    wait_for(driven, "the wheel to turn", BUDGET, move |snapshot| {
-        (D::input(snapshot).seen.wheel_turns >= before.wheel_turns + turns).then_some(())
+    glance_for(driven, "the wheel to turn", BUDGET, move |glance| {
+        (glance.input.seen.wheel_turns >= before.wheel_turns + turns).then_some(())
     })?;
     // winit reports a synthetic wheel button's release as a line as it does its press, so a
     // click scrolls twice, the second time a frame or two after the first is seen.
@@ -179,21 +200,21 @@ pub fn wheel<D: Driven>(driven: &mut D, lines: i32) -> Result<D::Snapshot, Failu
     Ok(settled)
 }
 
-pub fn key<D: Driven>(driven: &mut D, keysym: &str) -> Result<D::Snapshot, Failure> {
+pub fn key<D: Driven>(driven: &mut D, keysym: &str) -> Result<ProbeGlance, Failure> {
     let before = driven.seen();
     xdotool(driven, &["key".to_owned(), keysym.to_owned()])?;
-    let landed = wait_for(driven, "the key press to land", BUDGET, move |snapshot| {
-        (D::input(snapshot).seen.key_presses > before.key_presses).then(|| snapshot.clone())
+    let landed = glance_for(driven, "the key press to land", BUDGET, move |glance| {
+        (glance.input.seen.key_presses > before.key_presses).then(|| glance.clone())
     })?;
     driven.note(&format!("key {keysym}"));
     Ok(landed)
 }
 
-pub fn key_down<D: Driven>(driven: &mut D, keysym: &str) -> Result<D::Snapshot, Failure> {
+pub fn key_down<D: Driven>(driven: &mut D, keysym: &str) -> Result<ProbeGlance, Failure> {
     let before = driven.seen();
     xdotool(driven, &["keydown".to_owned(), keysym.to_owned()])?;
-    wait_for(driven, "the key to go down", BUDGET, move |snapshot| {
-        (D::input(snapshot).seen.key_presses > before.key_presses).then(|| snapshot.clone())
+    glance_for(driven, "the key to go down", BUDGET, move |glance| {
+        (glance.input.seen.key_presses > before.key_presses).then(|| glance.clone())
     })
 }
 
@@ -216,8 +237,8 @@ pub fn type_text<D: Driven>(driven: &mut D, text: &str) -> Result<(), Failure> {
             text.to_owned(),
         ],
     )?;
-    wait_for(driven, "the typing to land", BUDGET, move |snapshot| {
-        (D::input(snapshot).seen.key_presses >= before.key_presses + typed).then_some(())
+    glance_for(driven, "the typing to land", BUDGET, move |glance| {
+        (glance.input.seen.key_presses >= before.key_presses + typed).then_some(())
     })?;
     driven.note(&format!("typed {text:?}"));
     Ok(())

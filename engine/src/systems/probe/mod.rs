@@ -443,6 +443,15 @@ pub struct ProbeSnapshot {
     pub adapter: Option<String>,
 }
 
+/// A glance at a frame: its number, the input it read and, in a game client, its view. What a
+/// driver waiting on input or the camera reads, for less work in the frame than a snapshot.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct ProbeGlance {
+    pub frame: u32,
+    pub input: ProbeInput,
+    pub view: Option<ProbeView>,
+}
+
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug)]
 pub struct ProbeInput {
     #[schemars(with = "Option<PosSchema>")]
@@ -1059,6 +1068,18 @@ fn publish(world: &mut World) {
     for question in asked {
         match question {
             ProbeFrameQuestion::Snapshot => snapshots += 1,
+            ProbeFrameQuestion::Glance => {
+                let glance = ProbeGlance {
+                    frame: world.resource::<FrameCount>().0,
+                    input: input(world),
+                    view: view(world),
+                };
+                let scope = ContentScope::of(world.resource::<Content>());
+                let (json, _) = with_content(scope, || {
+                    serde_json::to_string(&glance).expect("a serializable glance")
+                });
+                answers.give(&json);
+            }
             ProbeFrameQuestion::Frames { since } => {
                 let frames = world.resource::<FrameSamples>().since(since);
                 let answers = answers.clone();
@@ -1153,24 +1174,11 @@ fn snapshot(world: &mut World) -> ProbeSnapshot {
         .single(world)
         .ok()
         .cloned();
-    let system_cursor = world
-        .query_filtered::<&CursorOptions, With<PrimaryWindow>>()
-        .single(world)
-        .is_ok_and(|options| options.visible);
     let sceneries_standing = area::scenery::sceneries_standing(world);
     let on_its_way = render::world::on_its_way(world);
     ProbeSnapshot {
         frame: world.resource::<FrameCount>().0,
-        input: ProbeInput {
-            cursor: window
-                .as_ref()
-                .and_then(Window::cursor_position)
-                .map(|at| Pos::new(at.x, at.y)),
-            system_cursor,
-            game_cursor: claims::game_cursor(world),
-            click_run_open: click_run_open(world),
-            seen: *world.resource::<ProbeInputSeen>(),
-        },
+        input: input(world),
         scope: *world.resource::<InputScope>(),
         screen: window
             .as_ref()
@@ -1443,6 +1451,27 @@ fn tree_view(world: &World) -> Option<ProbeTreeView> {
         canvas: Size::new(view.content.x, view.content.y),
         panned: Offset::new(view.offset.x, view.offset.y),
     })
+}
+
+/// The input the client read this frame.
+fn input(world: &mut World) -> ProbeInput {
+    let cursor = world
+        .query_filtered::<&Window, With<PrimaryWindow>>()
+        .single(world)
+        .ok()
+        .and_then(Window::cursor_position)
+        .map(|at| Pos::new(at.x, at.y));
+    let system_cursor = world
+        .query_filtered::<&CursorOptions, With<PrimaryWindow>>()
+        .single(world)
+        .is_ok_and(|options| options.visible);
+    ProbeInput {
+        cursor,
+        system_cursor,
+        game_cursor: claims::game_cursor(world),
+        click_run_open: click_run_open(world),
+        seen: *world.resource::<ProbeInputSeen>(),
+    }
 }
 
 fn view(world: &mut World) -> Option<ProbeView> {

@@ -23,7 +23,7 @@ use engine::systems::input::map::KeyModifiers;
 use engine::systems::launch::ProbeDriver;
 use engine::systems::probe::{
     EditorFrameQuestion, EditorScenery, EditorSnapshot, EditorStage, EditorTrees, ProbeFrames,
-    ProbeInput, ProbeInputSeen, ProbeMeasures, ProbeUiElement,
+    ProbeGlance, ProbeInputSeen, ProbeMeasures, ProbeUiElement,
 };
 use serde::de::DeserializeOwned;
 use tempfile::TempDir;
@@ -497,6 +497,16 @@ impl EditorDriver {
         Ok(snapshot)
     }
 
+    /// A glance at the editor a frame after asking, with the frames read when they are due.
+    pub fn glance(&mut self) -> Result<ProbeGlance, Failure> {
+        self.read_frames(false)?;
+        let glance: ProbeGlance = self.ask(&EditorFrameQuestion::Glance)?;
+        self.seen = glance.input.seen;
+        self.cursor = glance.input.cursor;
+        self.frame = glance.frame;
+        Ok(glance)
+    }
+
     /// The trees the editor draws, with the rows each shows.
     pub fn trees(&mut self) -> Result<EditorTrees, Failure> {
         self.read_frames(false)?;
@@ -579,7 +589,7 @@ impl EditorDriver {
     }
 
     /// Presses `key` with `held` down, as a shortcut is pressed.
-    pub fn shortcut(&mut self, held: KeyModifiers, key: &str) -> Result<EditorSnapshot, Failure> {
+    pub fn shortcut(&mut self, held: KeyModifiers, key: &str) -> Result<ProbeGlance, Failure> {
         let mut landed = None;
         hands::hold(self, &held, |driver| {
             landed = Some(hands::key(driver, key)?);
@@ -709,12 +719,8 @@ impl Driven for EditorDriver {
         EditorDriver::snapshot(self)
     }
 
-    fn input(snapshot: &EditorSnapshot) -> &ProbeInput {
-        &snapshot.input
-    }
-
-    fn frame_of(snapshot: &EditorSnapshot) -> u32 {
-        snapshot.frame
+    fn glance(&mut self) -> Result<ProbeGlance, Failure> {
+        EditorDriver::glance(self)
     }
 
     fn seen(&self) -> ProbeInputSeen {

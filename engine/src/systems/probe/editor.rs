@@ -16,6 +16,8 @@ use crate::core::units::{Bytes, Meters, Radians, WindowPx};
 pub enum EditorFrameQuestion {
     /// Answered with an [`EditorSnapshot`] of a frame after the question.
     Snapshot,
+    /// Answered with a [`super::ProbeGlance`] at a frame after the question, which tells no view.
+    Glance,
     /// The frames drawn after frame `since`, as far as they have settled. Answered with
     /// [`super::ProbeFrames`].
     Frames { since: u32 },

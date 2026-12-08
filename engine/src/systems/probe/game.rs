@@ -40,6 +40,8 @@ use crate::systems::water::WaterId;
 pub enum ProbeFrameQuestion {
     /// Answered with a [`super::ProbeSnapshot`] of a frame after the question.
     Snapshot,
+    /// Answered with a [`super::ProbeGlance`] at a frame after the question.
+    Glance,
     /// The window as drawn a frame after the question, written as a PNG at `path`. Answered with
     /// a boolean: whether it was written.
     Picture { path: std::path::PathBuf },

@@ -13,7 +13,7 @@ use engine::core::math::{Pos, Size};
 use engine::systems::probe::socket::ProbeSocket;
 use engine::systems::probe::{
     self, DrawnUi, EditorFrameQuestion, EditorPanel, EditorScenery, EditorSnapshot, EditorStage,
-    EditorStageMark, EditorTree, EditorTreeRow, EditorTrees, FrameSamples, ProbeInput,
+    EditorStageMark, EditorTree, EditorTreeRow, EditorTrees, FrameSamples, ProbeGlance, ProbeInput,
     ProbeInputSeen, ProbeInterfacePlugin,
 };
 
@@ -91,6 +91,11 @@ fn answer(world: &mut World) {
     for question in asked {
         let answer = match question {
             EditorFrameQuestion::Snapshot => to_json(&snapshot(world, &ctx)),
+            EditorFrameQuestion::Glance => to_json(&ProbeGlance {
+                frame: world.resource::<FrameCount>().0,
+                input: input(world, &ctx),
+                view: None,
+            }),
             EditorFrameQuestion::Frames { since } => {
                 to_json(&world.resource::<FrameSamples>().since(since))
             }
@@ -101,16 +106,34 @@ fn answer(world: &mut World) {
     }
 }
 
+/// The input the editor read this frame.
+fn input(world: &mut World, ctx: &ui::egui::Context) -> ProbeInput {
+    let cursor = world
+        .query_filtered::<&Window, With<PrimaryWindow>>()
+        .single(world)
+        .ok()
+        .and_then(Window::cursor_position)
+        .map(|at| Pos::new(at.x, at.y));
+    let system_cursor = world
+        .query_filtered::<&CursorOptions, With<PrimaryWindow>>()
+        .single(world)
+        .is_ok_and(|options| options.visible);
+    ProbeInput {
+        cursor,
+        system_cursor,
+        game_cursor: None,
+        click_run_open: probe::click_run_still_open(ctx),
+        seen: *world.resource::<ProbeInputSeen>(),
+    }
+}
+
 fn snapshot(world: &mut World, ctx: &ui::egui::Context) -> EditorSnapshot {
+    let input = input(world, ctx);
     let window = world
         .query_filtered::<&Window, With<PrimaryWindow>>()
         .single(world)
         .ok()
         .cloned();
-    let system_cursor = world
-        .query_filtered::<&CursorOptions, With<PrimaryWindow>>()
-        .single(world)
-        .is_ok_and(|options| options.visible);
     let latest = world.resource::<DrawnPasses>().latest().cloned();
     let editor = world.resource::<Editor>();
     let unsaved = editor
@@ -139,16 +162,7 @@ fn snapshot(world: &mut World, ctx: &ui::egui::Context) -> EditorSnapshot {
         .unwrap_or_default();
     EditorSnapshot {
         frame: world.resource::<FrameCount>().0,
-        input: ProbeInput {
-            cursor: window
-                .as_ref()
-                .and_then(Window::cursor_position)
-                .map(|at| Pos::new(at.x, at.y)),
-            system_cursor,
-            game_cursor: None,
-            click_run_open: probe::click_run_still_open(ctx),
-            seen: *world.resource::<ProbeInputSeen>(),
-        },
+        input,
         screen: window
             .as_ref()
             .map(|window| Size::new(window.width(), window.height())),

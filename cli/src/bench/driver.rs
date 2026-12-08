@@ -20,7 +20,7 @@ use engine::systems::input::map::{InputAction, InputBinding, InputMap, KeyModifi
 use engine::systems::input::scope::InputScope;
 use engine::systems::player::snapshot::CharacterSnapshot;
 use engine::systems::probe::{
-    ProbeFrameQuestion, ProbeFrames, ProbeInput, ProbeInputSeen, ProbeMeasures, ProbeShown,
+    ProbeFrameQuestion, ProbeFrames, ProbeGlance, ProbeInputSeen, ProbeMeasures, ProbeShown,
     ProbeSnapshot, ProbeUiElement, ProbeView,
 };
 use engine::systems::staging::Staging;
@@ -632,6 +632,19 @@ impl Driver {
         Ok(snapshot)
     }
 
+    /// A glance at the client a frame after asking, with the frames read when they are due.
+    pub fn glance(&mut self) -> Result<ProbeGlance, Failure> {
+        self.read_frames(false)?;
+        let glance: ProbeGlance = match self.play.ask(&ProbeFrameQuestion::Glance) {
+            Ok(glance) => glance,
+            Err(problem) => return Err(self.died_or(problem)),
+        };
+        self.seen = glance.input.seen;
+        self.cursor = glance.input.cursor;
+        self.frame = glance.frame;
+        Ok(glance)
+    }
+
     /// Reads the frames drawn since the last read into the measured window, when one is open and
     /// a read is due, or `now`.
     fn read_frames(&mut self, now: bool) -> Result<(), Failure> {
@@ -791,16 +804,16 @@ impl Driver {
             .ok_or_else(|| Failure::Harness("no view to steer".to_owned()))?;
         let pixels = by.0.abs() / DRAG_TURN.0;
         let nudge = if by.0 >= 0.0 { nudge } else { nudge.back() };
-        let (pressed, moved) = self.drag_by(button, held, here, pixels, nudge, |view| {
+        let moved = self.drag_by(button, held, here, pixels, nudge, |view| {
             read(view) != before
         })?;
         let after = self.camera_settled()?;
         if moved || read(&after) != before {
             return Ok(());
         }
-        let under = under_point(&pressed, here);
+        let under = under_point(&self.snapshot()?, here);
         hands::move_pointer(self, here)?;
-        let (_, moved) = self.drag_by(button, held, here, pixels, nudge, |view| {
+        let moved = self.drag_by(button, held, here, pixels, nudge, |view| {
             read(view) != before
         })?;
         let again = self.camera_settled()?;
@@ -818,8 +831,7 @@ impl Driver {
 
     /// Holds `button` with `held` on the pointer, which stands at `here`, and moves it `pixels`
     /// along `nudge`, starting over from `here` where the window's edge stops it, then lets go:
-    /// what the client showed as the button went down, and whether the view `moved` at any
-    /// nudge.
+    /// whether the view `moved` at any nudge.
     fn drag_by(
         &mut self,
         button: Button,
@@ -828,12 +840,12 @@ impl Driver {
         pixels: f32,
         nudge: Nudge,
         moved: impl Fn(&ProbeView) -> bool,
-    ) -> Result<(ProbeSnapshot, bool), Failure> {
+    ) -> Result<bool, Failure> {
         let modifiers = hands::modifier_keys(held);
         for key in &modifiers {
             hands::key_down(self, key)?;
         }
-        let pressed = hands::button_down(self, button)?;
+        hands::button_down(self, button)?;
         let mut at = here;
         let mut dragged = 0.0;
         let mut view_moved = false;
@@ -863,14 +875,14 @@ impl Driver {
         for key in modifiers.iter().rev() {
             hands::key_up(self, key)?;
         }
-        outcome.map(|()| (pressed, view_moved))
+        outcome.map(|()| view_moved)
     }
 
     /// The view once the camera has come to rest: unchanged over a couple of frames.
     fn camera_settled(&mut self) -> Result<ProbeView, Failure> {
         let mut last: Option<(Radians, Radians)> = None;
-        hands::wait_for(self, "the camera to settle", BUDGET, move |snapshot| {
-            let view = snapshot.view.as_ref()?;
+        hands::glance_for(self, "the camera to settle", BUDGET, move |glance| {
+            let view = glance.view.as_ref()?;
             let now = (view.yaw, view.pitch);
             let settled = last == Some(now);
             last = Some(now);
@@ -882,8 +894,8 @@ impl Driver {
     fn zoom_settled(&mut self) -> Result<u8, Failure> {
         let mut last: Option<u8> = None;
         let mut still = 0;
-        hands::wait_for(self, "the zoom to settle", BUDGET, move |snapshot| {
-            let zoom = snapshot.view.as_ref()?.zoom;
+        hands::glance_for(self, "the zoom to settle", BUDGET, move |glance| {
+            let zoom = glance.view.as_ref()?.zoom;
             still = if last == Some(zoom) { still + 1 } else { 0 };
             last = Some(zoom);
             (still >= ZOOM_STILL).then_some(zoom)
@@ -1013,7 +1025,7 @@ impl Driver {
     }
 
     /// Presses the key the action is bound to, with its modifiers held.
-    fn act(&mut self, action: InputAction) -> Result<ProbeSnapshot, Failure> {
+    fn act(&mut self, action: InputAction) -> Result<ProbeGlance, Failure> {
         let gesture = self
             .inputs
             .bindings(action)
@@ -1042,12 +1054,8 @@ impl Driven for Driver {
         Driver::snapshot(self)
     }
 
-    fn input(snapshot: &ProbeSnapshot) -> &ProbeInput {
-        &snapshot.input
-    }
-
-    fn frame_of(snapshot: &ProbeSnapshot) -> u32 {
-        snapshot.frame
+    fn glance(&mut self) -> Result<ProbeGlance, Failure> {
+        Driver::glance(self)
     }
 
     fn seen(&self) -> ProbeInputSeen {
