@@ -7,8 +7,11 @@
 //! which whoever paints the sky gives a material that draws the sky spread over the picture
 //! (`sky_way` in `sky_picture.wesl`). The camera stands where the eye it draws for stands and is
 //! lit as that eye is, so what is painted reads the same light there as on the screen. Standing
-//! there, it is also the camera the air's own light is worked out round for that eye, which the
-//! eye reads every frame ([`FlatAir`](super::air::FlatAir)), so it draws every frame.
+//! there, it is also the camera the air's own light is worked out round for that eye
+//! ([`FlatAir`](super::air::FlatAir)). It draws only on a frame when what it shows has changed by
+//! as much as it shows, and what it drew stands meanwhile: whoever paints the sky counts here when
+//! what it paints has moved on by as much as a pixel of the picture ([`Repainted`]), so a painting
+//! that moves only with the clock shows in the picture only as often as the sky is drawn anew.
 //!
 //! The picture is kept at every coarser size too, each made from the one finer as soon as the
 //! camera has drawn, so a reader takes the sky as widely round a way as it likes in one read:
@@ -35,6 +38,9 @@ use bevy::render::render_resource::{
 use bevy::render::renderer::{RenderContext, ViewQuery};
 use bevy::render::texture::GpuImage;
 use bevy::render::{Extract, ExtractSchedule, RenderApp};
+
+use super::sky::SkyCameraRest;
+use crate::core::units::Radians;
 
 pub struct SkyPicturePlugin;
 
@@ -69,6 +75,15 @@ const ORDER: isize = -64;
 pub struct SkyPicture {
     pub image: Handle<Image>,
 }
+
+/// How many times whoever paints a sky's picture has painted it anew, on the picture's camera:
+/// counted when what is painted has moved on by as much as [`PIXEL`] from what was painted last.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Repainted(pub u32);
+
+/// How far apart two ways are where they lie furthest apart in the picture for how far they
+/// lean: straight up, where a pixel spans the angle a quarter turn's radius of pixels does.
+pub const PIXEL: Radians = Radians(std::f32::consts::PI / SIDE as f32);
 
 /// The whole of a sky's picture as a reader binds it, every size of it: the image's own view is
 /// the finest alone, which is all its camera may draw into.
@@ -117,6 +132,8 @@ pub fn camera(images: &mut Assets<Image>, layers: RenderLayers) -> impl Bundle +
         layers,
         PropagateOver::<RenderLayers>::default(),
         SkyPicture { image },
+        SkyCameraRest::default(),
+        Repainted::default(),
     )
 }
 

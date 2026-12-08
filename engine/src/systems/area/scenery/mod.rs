@@ -66,6 +66,7 @@ use crate::core::render::origin::{OriginFrame, OriginMoved, RenderOrigin};
 use crate::core::render::present::AreaGrade;
 use crate::core::render::sample::FrameWork;
 use crate::core::render::video::VideoPreferences;
+use crate::core::render::world::RenderProgress;
 use crate::core::render::world::SIGHT_LENGTHS;
 use crate::core::render::world::air::FlatAir;
 use crate::core::render::world::backdrop::{BackdropMaterial, backdrop};
@@ -80,8 +81,9 @@ use crate::core::render::world::haze::{
 use crate::core::render::world::lights::{self, Lamp};
 use crate::core::render::world::opacity::Opacity;
 use crate::core::render::world::shine::MeshesTagged;
+use crate::core::render::world::sky::SkyRest;
 use crate::core::render::world::sky::{self, AirLight, Daylight, SkyAir, SkyLights, SunLight};
-use crate::core::render::world::sky_picture::{self, SkyPicture};
+use crate::core::render::world::sky_picture::{self, Repainted, SkyPicture};
 use crate::core::render::world::terrain::{self, GroundLayer};
 use crate::core::render::world::water;
 use crate::core::render::world::{DRAWN_FRAMES_AFTER, frames_drawn, missing_drawn};
@@ -1622,7 +1624,7 @@ pub fn light(
                 (drifted, in_field),
                 &look.clouds,
             );
-            lay_heavens(world, scenery.root, &heavens);
+            lay_heavens(world, &scenery, &heavens);
         }
     }
     let mut tone = area.lighting.grade.tone();
@@ -1996,8 +1998,8 @@ fn spawn_fall(
 }
 
 /// Lays `heavens` in the buffer the sky and the rain of the scenery standing under `root` read.
-fn lay_heavens(world: &mut World, root: Entity, heavens: &Heavens) {
-    let Some(HeavensBuffer(buffer)) = world.get::<HeavensBuffer>(root).cloned() else {
+fn lay_heavens(world: &mut World, scenery: &Scenery, heavens: &Heavens) {
+    let Some(HeavensBuffer(buffer)) = world.get::<HeavensBuffer>(scenery.root).cloned() else {
         return;
     };
     if let Some(mut laid) = world
@@ -2005,6 +2007,36 @@ fn lay_heavens(world: &mut World, root: Entity, heavens: &Heavens) {
         .get_mut(&buffer)
     {
         *laid = HeavensBuffer::holding(heavens);
+    }
+    if let Some(sky_camera) = scenery.sky_camera {
+        repaint(world, scenery.root, sky_camera.camera, heavens);
+    }
+}
+
+/// The heavens a scenery's sky's picture was last painted from, and what it has seen since.
+#[derive(Component, Default)]
+struct PaintedHeavens(SkyRest<Heavens>);
+
+/// Has the sky's picture `camera` draws be painted anew when `heavens`, which it is painted
+/// from, have moved on by as much as a pixel of it shows.
+fn repaint(world: &mut World, root: Entity, camera: Entity, heavens: &Heavens) {
+    let settled = world
+        .get_resource::<RenderProgress>()
+        .is_some_and(|progress| progress.settled());
+    let Ok(mut held) = world.get_entity_mut(root) else {
+        return;
+    };
+    if !held.contains::<PaintedHeavens>() {
+        held.insert(PaintedHeavens::default());
+    }
+    let Some(mut painted) = held.get_mut::<PaintedHeavens>() else {
+        return;
+    };
+    let due = painted
+        .0
+        .due(*heavens, settled, |a, b| a.far_from(b, sky_picture::PIXEL));
+    if due && let Some(mut repainted) = world.get_mut::<Repainted>(camera) {
+        repainted.0 = repainted.0.wrapping_add(1);
     }
 }
 

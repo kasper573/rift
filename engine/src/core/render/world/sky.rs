@@ -20,6 +20,7 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::sky_picture::{Repainted, SkyPicture};
 use super::{DRAWN_FRAMES_AFTER, RenderProgress, SIGHT_LENGTHS, clouds, lights};
 use crate::core::math::{Rect, Rgb, smoothstep};
 use crate::core::render::Look;
@@ -72,12 +73,12 @@ const SKY_MAP: u32 = 32;
 const SUN_TURNED: Degrees = Degrees(0.1);
 const SUN_BRIGHTENED: f32 = 0.005;
 const AIR_CLIMBED: f32 = 6.0;
-/// How many frames a camera's sky light is worked out for before it may rest: the frames its
+/// How many frames work that follows the sky is done for before it may rest: the frames its
 /// pictures take to reach the GPU and be drawn into, once nothing is compiling.
-const SKY_LIGHT_WARMED: u8 = DRAWN_FRAMES_AFTER as u8 + 2;
-/// How many frames what sheds the sky's light must have held still before a light off by little
-/// is worked out again: an eye on the move climbs in the small steps its height is told in, and
-/// holds each for a few frames without having come to rest.
+const SKY_WARMED: u8 = DRAWN_FRAMES_AFTER as u8 + 2;
+/// How many frames a sky must have held still before work off by little is done again: an eye on
+/// the move climbs in the small steps its height is told in, and holds each for a few frames
+/// without having come to rest.
 const SKY_RESTED: u8 = 30;
 
 /// How the air over the world looks, and how it and the sun light it through the day.
@@ -183,53 +184,28 @@ pub fn round_air() -> AtmosphereSettings {
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub struct AirLight;
 
-/// Works the sky's light on each camera out anew only when what sheds it has changed. The light
-/// is the sky's picture filtered, the same work every frame for the same light while the suns
-/// and the airs stay as they are, and the filter reads the picture the frame before drew: so a
-/// frame filters when the sky it would read differs from the one last filtered, at once when it
-/// differs by much, and once it has come to rest when by little, so a sky at rest sheds exactly
-/// its own light.
+/// Works the sky's light on each camera out anew only when the sky it is filtered from has been
+/// drawn anew: the light is the picture of the air a sky's camera draws, filtered, and the filter
+/// reads the picture the frame before drew, so a camera's light is filtered the frame after a
+/// sky's camera drew, and while the world is still being drawn whole.
 pub(super) fn rest_sky_light(
     mut commands: Commands,
     mut cameras: Query<SkyLit, With<EnvironmentMapLight>>,
-    suns: Query<(&DirectionalLight, &GlobalTransform), With<AirLight>>,
-    airs: Query<(Entity, Ref<Atmosphere>, &GlobalTransform)>,
-    mut media: MessageReader<AssetEvent<ScatteringMedium>>,
+    skies: Query<&Camera, With<AtmosphereSettings>>,
+    mut drawn_before: Local<bool>,
     progress: Option<Res<RenderProgress>>,
 ) {
     let Some(progress) = progress else {
         return;
     };
-    let drawing = progress.drawn() > 0 && progress.compiling() == 0;
-    // Where an air stands is in what the sky is seen from, so only what the air is made of
-    // remakes it.
-    let remade = media.read().count() > 0 || airs.iter().any(|(_, air, _)| air.is_changed());
-    for (camera, mut light, eye, filtering) in &mut cameras {
-        light.warmth = match drawing {
-            true => light.warmth.saturating_add(1),
-            false if light.warmth < SKY_LIGHT_WARMED => 0,
-            false => light.warmth,
-        };
-        let now = Shedding::seen_from(eye.translation(), &suns, &airs);
-        light.rested = if light.seen.as_ref() == Some(&now) {
-            light.rested.saturating_add(1)
-        } else {
-            0
-        };
-        let stale = light.warmth < SKY_LIGHT_WARMED
-            || match (&light.seen, &light.filtered) {
-                (Some(seen), Some(filtered)) => {
-                    seen.far_from(filtered) || (seen != filtered && light.rested >= SKY_RESTED)
-                }
-                (seen, _) => seen.is_some(),
-            };
-        let seen = light.seen.replace(now);
-        if stale {
-            light.filtered = seen;
-        }
-        if remade {
-            light.filtered = None;
-        }
+    let drawing = progress.settled();
+    let sky_drawn = std::mem::replace(
+        &mut *drawn_before,
+        skies.iter().any(|camera| camera.is_active),
+    );
+    for (camera, mut light, filtering) in &mut cameras {
+        light.warmth = warmed(light.warmth, drawing);
+        let stale = light.warmth < SKY_WARMED || sky_drawn;
         match (stale, filtering) {
             (true, None) => {
                 if let Some(source) = light.source.clone() {
@@ -244,6 +220,114 @@ pub(super) fn rest_sky_light(
             }
             _ => {}
         }
+    }
+}
+
+/// Has each sky's camera draw only on a frame when what it shows has changed by as much as it
+/// shows: the air it works out round the eye, under its suns, and whatever is painted over it.
+/// What it last drew stands meanwhile, for the eyes that see through its air
+/// ([`FlatAir`](super::air::FlatAir)) and the waters and fogs that read its picture.
+pub(super) fn rest_sky_cameras(
+    mut cameras: Query<SkyCameraSeen, With<SkyPicture>>,
+    suns: Query<(&DirectionalLight, &GlobalTransform), With<AirLight>>,
+    airs: Query<(Entity, Ref<Atmosphere>, &GlobalTransform)>,
+    mut media: MessageReader<AssetEvent<ScatteringMedium>>,
+    progress: Option<Res<RenderProgress>>,
+) {
+    let Some(progress) = progress else {
+        return;
+    };
+    let drawing = progress.settled();
+    let remade = media.read().count() > 0 || airs.iter().any(|(_, air, _)| air.is_changed());
+    for (mut camera, eye, mut rest, repainted) in &mut cameras {
+        let now = SkySeen {
+            shed: Shedding::seen_from(eye.translation(), &suns, &airs),
+            airs: airs
+                .iter()
+                .map(|(_, _, placed)| placed.translation())
+                .collect(),
+            repainted: repainted.copied().unwrap_or_default(),
+        };
+        if remade {
+            rest.0.forget();
+        }
+        let due = rest.0.due(now, drawing, SkySeen::far_from);
+        if camera.is_active != due {
+            camera.is_active = due;
+        }
+    }
+}
+
+/// Work that follows a sky which is always moving a little, done again only when the sky has
+/// changed by as much as the work shows: at once when it is far from the sky the work last
+/// followed, and when it is off by little once it has held still for `SKY_RESTED` frames, so work
+/// on a sky at rest follows exactly that sky. While the world is still being drawn whole, and for
+/// `SKY_WARMED` frames after, it is done every frame, as what it reads may not have reached the
+/// GPU yet.
+pub(crate) struct SkyRest<T> {
+    warmth: u8,
+    seen: Option<T>,
+    rested: u8,
+    followed: Option<T>,
+}
+
+impl<T> Default for SkyRest<T> {
+    fn default() -> Self {
+        Self {
+            warmth: 0,
+            seen: None,
+            rested: 0,
+            followed: None,
+        }
+    }
+}
+
+impl<T: Clone + PartialEq> SkyRest<T> {
+    /// Notes the sky as it stands this frame, `drawing` whether the world is drawn whole with
+    /// nothing compiling, and tells whether the work is due, `far` telling whether two skies are
+    /// far apart.
+    pub(crate) fn due(&mut self, now: T, drawing: bool, far: impl Fn(&T, &T) -> bool) -> bool {
+        self.warmth = warmed(self.warmth, drawing);
+        self.rested = if self.seen.as_ref() == Some(&now) {
+            self.rested.saturating_add(1)
+        } else {
+            0
+        };
+        let due = self.warmth < SKY_WARMED
+            || self.followed.as_ref().is_none_or(|followed| {
+                far(&now, followed) || (now != *followed && self.rested >= SKY_RESTED)
+            });
+        if due {
+            self.followed = Some(now.clone());
+        }
+        self.seen = Some(now);
+        due
+    }
+
+    /// Forgets the sky the work last followed, so it is done again.
+    pub(crate) fn forget(&mut self) {
+        self.followed = None;
+    }
+}
+
+/// Whether two ways a light shines from lie apart by as much as the sky's light takes for a
+/// change.
+pub(crate) fn turned_apart(a: Vec3, b: Vec3) -> bool {
+    a.dot(b) < SUN_TURNED.radians().0.cos()
+}
+
+/// Whether two lights' strengths differ by as much as the sky's light takes for a change.
+pub(crate) fn brightened_apart(a: Vec3, b: Vec3) -> bool {
+    (a - b).abs().max_element() > SUN_BRIGHTENED * a.max(b).max_element()
+}
+
+/// How many frames running the world has been drawn whole with nothing compiling, `was` before
+/// this one, up to `SKY_WARMED`: once warmed, a frame that compiles leaves it warmed.
+fn warmed(was: u8, drawing: bool) -> u8 {
+    match drawing {
+        true => was.saturating_add(1),
+        false if was < SKY_WARMED => 0,
+        false => was,
     }
 }
 
@@ -767,25 +851,49 @@ fn medium(sky: Sky, scattering: f32, look: &SkyLook) -> ScatteringMedium {
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 struct Moistened(f32);
 
-/// A camera the sky lights: where its eye stands, and whether its light is being filtered.
+/// A camera the sky lights, and whether its light is being filtered.
 type SkyLit = (
     Entity,
     &'static mut SkyLight,
-    &'static GlobalTransform,
     Option<&'static GeneratedEnvironmentMapLight>,
 );
 
 /// A camera's sky light as it is kept: how many frames it has been worked out for with nothing
-/// compiling, what shed the sky the frame before and for how many frames it has, what shed the
-/// one last filtered, none while that is not known to be whole, and the filter's source for the
-/// frames it rests.
+/// compiling, and the filter's source for the frames it rests.
 #[derive(Component, Default)]
 pub(super) struct SkyLight {
     warmth: u8,
-    seen: Option<Shedding>,
-    rested: u8,
-    filtered: Option<Shedding>,
     source: Option<GeneratedEnvironmentMapLight>,
+}
+
+/// A sky's camera, where it stands, what it last drew and how many times what is painted over
+/// its sky has been painted anew.
+type SkyCameraSeen = (
+    &'static mut Camera,
+    &'static GlobalTransform,
+    &'static mut SkyCameraRest,
+    Option<&'static Repainted>,
+);
+
+/// What a sky's camera drew last and what it has seen since.
+#[derive(Component, Default)]
+pub struct SkyCameraRest(SkyRest<SkySeen>);
+
+/// What a sky's camera shows: the air's light where it stands, where each air stands, which its
+/// air's ways are worked out from, and how many times its sky has been painted anew.
+#[derive(Clone, PartialEq)]
+struct SkySeen {
+    shed: Shedding,
+    airs: Vec<Vec3>,
+    repainted: Repainted,
+}
+
+impl SkySeen {
+    fn far_from(&self, other: &Self) -> bool {
+        self.shed.far_from(&other.shed)
+            || self.airs != other.airs
+            || self.repainted != other.repainted
+    }
 }
 
 /// What sheds a sky's light on an eye: every sun's way and radiance, and every air with how far
@@ -843,6 +951,5 @@ impl Shedding {
 /// Whether two lights, each the way it lies and its radiance, differ by as much as the sky's
 /// light takes for a change.
 fn shed_apart(a: (Vec3, Vec3), b: (Vec3, Vec3)) -> bool {
-    a.0.dot(b.0) < SUN_TURNED.radians().0.cos()
-        || (a.1 - b.1).abs().max_element() > SUN_BRIGHTENED * a.1.max(b.1).max_element()
+    turned_apart(a.0, b.0) || brightened_apart(a.1, b.1)
 }

@@ -1264,9 +1264,13 @@ pub struct SceneryCull {
     pub views: HashMap<RetainedViewEntity, ViewCull>,
 }
 
-/// The missing counts of the camera views on their way back from the GPU.
+/// The missing counts of the camera views on their way back from the GPU, and the buffers that
+/// brought earlier ones back, read and free to bring the next.
 #[derive(Resource, Default)]
-struct MissingReadbacks(Vec<MissingReadback>);
+struct MissingReadbacks {
+    waiting: Vec<MissingReadback>,
+    free: Vec<Buffer>,
+}
 
 struct MissingReadback {
     view: RetainedViewEntity,
@@ -1596,13 +1600,22 @@ fn cull_props(
         return;
     };
     let (seen, view_lights) = view.into_inner();
-    let device = ctx.render_device().clone();
     let shadows: Vec<RetainedViewEntity> = view_lights
         .into_iter()
         .flat_map(|view_lights| view_lights.lights.iter())
         .filter_map(|&light| lights.get(light).ok())
         .map(|light| light.retained_view_entity)
         .collect();
+    let culled_here = |cull: &&SceneryCull| {
+        cull.table.is_some()
+            && std::iter::once(&seen.retained_view_entity)
+                .chain(&shadows)
+                .any(|view| cull.views.contains_key(view))
+    };
+    if !culls.0.values().any(|cull| culled_here(&cull)) {
+        return;
+    }
+    let device = ctx.render_device().clone();
     let recorder = ctx.diagnostic_recorder();
     let recorder = recorder.as_deref();
     let encoder = ctx.command_encoder();
@@ -1616,14 +1629,16 @@ fn cull_props(
             if let Some(recorder) = recorder {
                 recorder.record_u32(encoder, &culled.commands.slice(0..4), PROPS_DRAWN);
             }
-            let buffer = device.create_buffer(&BufferDescriptor {
-                label: Some("props missing"),
-                size: 4,
-                usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
+            let buffer = readbacks.free.pop().unwrap_or_else(|| {
+                device.create_buffer(&BufferDescriptor {
+                    label: Some("props missing"),
+                    size: 4,
+                    usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
             });
             encoder.copy_buffer_to_buffer(&culled.commands, 4, &buffer, 0, 4);
-            readbacks.0.push(MissingReadback {
+            readbacks.waiting.push(MissingReadback {
                 view: seen.retained_view_entity,
                 buffer,
                 mapped: None,
@@ -1647,7 +1662,8 @@ fn cull_props(
 /// notes the latest counts, summed over the views, in the render progress once they come back.
 fn read_missing(mut readbacks: ResMut<MissingReadbacks>, progress: Res<RenderProgress>) {
     let mut latest: HashMap<RetainedViewEntity, u32> = HashMap::new();
-    readbacks.0.retain_mut(|readback| {
+    let mut read = Vec::new();
+    readbacks.waiting.retain_mut(|readback| {
         let Some(mapped) = &readback.mapped else {
             let mapped = Arc::new(Mutex::new(None));
             let answer = mapped.clone();
@@ -1671,8 +1687,13 @@ fn read_missing(mut readbacks: ResMut<MissingReadbacks>, progress: Res<RenderPro
             .flatten()
             .unwrap_or(0);
         latest.insert(readback.view, count);
+        if ok {
+            readback.buffer.unmap();
+            read.push(readback.buffer.clone());
+        }
         false
     });
+    readbacks.free.extend(read);
     if !latest.is_empty() {
         progress.missing_drawn(latest.into_values().sum());
     }

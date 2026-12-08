@@ -2,15 +2,15 @@
 // where nothing stands, and the air between the eye and whatever does, which hazes it and lights
 // it with what the sun scatters on the way, as the air of a world whose ground lies level however
 // far it runs. The air's own light is worked out round the eye by another camera, standing where
-// the eye stands, over a round world (`group(0)`, the bindings of that camera's air): the sky as
-// it shows from there holds for a flat world too, but a way through the air far along the ground
-// would bend round that world and leave the sun under its horizon, so the air between the eye and
-// the world is gathered here, along a straight way through air that thins only upward.
+// the eye stands, over a round world (`group(0)`, the bindings of that camera's air as it last
+// worked it out, with the eye's own view in place of that camera's): the sky as it shows from
+// there holds for a flat world too, but a way through the air far along the ground would bend
+// round that world and leave the sun under its horizon, so the air between the eye and the world
+// is gathered here, along a straight way through air that thins only upward.
 
-import bevy_render::view::View;
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import bevy_pbr::atmosphere::{
-    bindings::atmosphere,
+    bindings::{atmosphere, view},
     functions::{
         sample_transmittance_lut, sample_sky_view_lut, sample_sun_radiance, sample_density_lut,
         sample_local_inscattering, direction_world_to_atmosphere, get_view_position, uv_to_ndc,
@@ -21,8 +21,7 @@ import bevy_pbr::atmosphere::{
 @if(DUAL_SOURCE_BLENDING)
 enable dual_source_blending;
 
-@group(1) @binding(0) var<uniform> eye: View;
-@group(1) @binding(1) var depth: texture_depth_2d;
+@group(1) @binding(0) var depth: texture_depth_2d;
 
 // How many stretches the air between the eye and what it sees is gathered over at most, and how
 // far into the air a way runs before it takes all of them: a nearer one takes its share of them,
@@ -64,10 +63,10 @@ fn main(in: FullscreenVertexOutput) -> AirOutput {
     if seen == 0.0 {
         crossed = sky_from(r, normalize(stands), way);
     } else {
-        let at = eye.view_from_clip * vec4(uv_to_ndc(in.uv), seen, 1.0);
+        let at = view.view_from_clip * vec4(uv_to_ndc(in.uv), seen, 1.0);
         crossed = level_air(r, way, length(at.xyz / at.w) * air_per_metre());
     }
-    let light = crossed.light * eye.exposure;
+    let light = crossed.light * view.exposure;
     @if(DUAL_SOURCE_BLENDING)
     return AirOutput(vec4(light, 0.0), vec4(crossed.through, 1.0));
     @if(!DUAL_SOURCE_BLENDING)
@@ -149,8 +148,8 @@ fn level_air(r: f32, way: vec3<f32>, reach: f32) -> Crossed {
 
 // The way into the world a place on the eye's view looks, a unit vector.
 fn way_of(uv: vec2<f32>) -> vec3<f32> {
-    let near = eye.view_from_clip * vec4(uv_to_ndc(uv), 1.0, 1.0);
-    return normalize((eye.world_from_view * vec4(near.xyz / near.w, 0.0)).xyz);
+    let near = view.view_from_clip * vec4(uv_to_ndc(uv), 1.0, 1.0);
+    return normalize((view.world_from_view * vec4(near.xyz / near.w, 0.0)).xyz);
 }
 
 // How many of the air's metres a metre of the world stands for.

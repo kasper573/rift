@@ -21,10 +21,10 @@ use bevy::shader::Shader;
 
 use crate::core::render::Look;
 use crate::core::render::world::clouds::{self, CLOUD_TILE, CloudLook};
-use crate::core::render::world::sky::AIR_WAYS;
+use crate::core::render::world::sky::{AIR_WAYS, brightened_apart, turned_apart};
 
 use crate::core::render::camera::NEAR_PLANE;
-use crate::core::units::Meters;
+use crate::core::units::{Meters, Radians};
 use crate::core::vfx::uniform::{ParamsUniform, SiteUniform, VfxShaderKey};
 
 /// The def a sky's shader is compiled under to be drawn into the sky's picture.
@@ -162,6 +162,76 @@ impl Heavens {
             rain_lean: weather.rain_lean,
             ..self
         }
+    }
+
+    /// Whether these heavens differ from `other` by as much as a picture of them shows whose
+    /// pixels lie `pixel` apart at the most: the clouds carried as far as a pixel spans at their
+    /// height, the lights turned or their strengths changed by as much as the sky's light takes
+    /// for a change, and anything else changed at all.
+    pub fn far_from(&self, other: &Heavens, pixel: Radians) -> bool {
+        let Heavens {
+            toward,
+            shining,
+            color,
+            moon,
+            night,
+            sun,
+            sun_color,
+            turned,
+            twinkling,
+            moon_size,
+            air,
+            cloud_base,
+            cloud_tile,
+            drift,
+            cloud_edge,
+            cloud_softness,
+            cloud_reads,
+            cloud_swing,
+            water_edge,
+            rain_lean,
+        } = *self;
+        let share_apart = |a: f32, b: f32| brightened_apart(Vec3::splat(a), Vec3::splat(b));
+        let spanned = pixel.0 * cloud_base;
+        let carried = |a: Vec2, b: Vec2| a.distance(b) > spanned;
+        let reads_carried = cloud_reads
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(other.cloud_reads.as_chunks::<2>().0)
+            .any(|([turn, shift], [was_turned, was_shifted])| {
+                turn != was_turned
+                    || carried(shift.xy() * cloud_tile, was_shifted.xy() * cloud_tile)
+            });
+        turned_apart(toward, other.toward)
+            || turned_apart(moon, other.moon)
+            || turned_apart(sun, other.sun)
+            || (0..3).any(|column| turned_apart(turned.col(column), other.turned.col(column)))
+            || share_apart(shining, other.shining)
+            || share_apart(night, other.night)
+            || brightened_apart(color.xyz(), other.color.xyz())
+            || brightened_apart(sun_color.xyz(), other.sun_color.xyz())
+            || air
+                .iter()
+                .zip(&other.air)
+                .any(|(a, b)| brightened_apart(a.xyz(), b.xyz()))
+            || carried(drift, other.drift)
+            || reads_carried
+            || (twinkling, moon_size, cloud_base, cloud_tile)
+                != (
+                    other.twinkling,
+                    other.moon_size,
+                    other.cloud_base,
+                    other.cloud_tile,
+                )
+            || (cloud_edge, cloud_softness, cloud_swing, water_edge)
+                != (
+                    other.cloud_edge,
+                    other.cloud_softness,
+                    other.cloud_swing,
+                    other.water_edge,
+                )
+            || rain_lean != other.rain_lean
     }
 
     /// A sky of no light under clouds that look as `look` says, covering none of it.

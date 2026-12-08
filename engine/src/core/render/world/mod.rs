@@ -201,9 +201,11 @@ impl Plugin for WorldScenePlugin {
                     .after(BodiesOnJoints)
                     .in_set(BodiesPosed)
                     .before(bevy::transform::TransformSystems::Propagate),
-                sky::rest_sky_light
-                    .after(bevy::transform::TransformSystems::Propagate)
-                    .after(bevy::asset::AssetEventSystems),
+                sky::rest_sky_cameras
+                    .after(air::stand_air_cameras)
+                    .after(bevy::asset::AssetEventSystems)
+                    .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+                sky::rest_sky_light.after(sky::rest_sky_cameras),
             ),
         );
     }
@@ -287,6 +289,12 @@ impl RenderProgress {
     /// How many pipelines the GPU was still compiling at the end of the last frame drawn.
     pub(crate) fn compiling(&self) -> usize {
         self.0.compiling.load(Ordering::Relaxed)
+    }
+
+    /// Whether the render world has drawn a frame and was compiling nothing at the end of the
+    /// last.
+    pub(crate) fn settled(&self) -> bool {
+        self.drawn() > 0 && self.compiling() == 0
     }
 
     /// Notes that a draw of this frame was left out for want of something still on its way.
