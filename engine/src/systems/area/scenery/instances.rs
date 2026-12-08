@@ -159,7 +159,7 @@ impl Instances {
             cuts: props + copies.len() as u32,
         };
         Instances {
-            arena: InstanceArena::default(),
+            arena: InstanceArena::new(InstanceArena::pooled_room()),
             copies,
             filed: area.sources_by_chunk.clone(),
             sizes: sizes_of(content, &area.prop_kinds),
@@ -531,6 +531,10 @@ pub(super) fn stand(
     plan: &Arc<Plan>,
     root: Entity,
 ) -> Shortfalls {
+    let room = InstanceArena::pooled_room();
+    if streaming.instances.arena.room() != room {
+        refit(world, &mut streaming.instances, root, room);
+    }
     let extents = streaming.instances.sizes.clone();
     let picked_for = PickedFor {
         plan: plan.clone(),
@@ -562,6 +566,22 @@ pub(super) fn stand(
     }
     shortfalls += picking;
     shortfalls
+}
+
+/// Lets go of everything the arena holds and makes it anew with `room` records, for the lots
+/// wanted to stand in it anew.
+fn refit(world: &mut World, instances: &mut Instances, root: Entity, room: u32) {
+    instances.arena = InstanceArena::new(room);
+    instances.standing.clear();
+    instances.stale.clear();
+    instances.dressing = Dressing::default();
+    instances.dressed_for = None;
+    instances.props_revision += 1;
+    if let Some(wanted) = instances.wanted.as_mut() {
+        wanted.stood = false;
+        wanted.carried = false;
+    }
+    changed(world, root, [InstanceChange::Dropped]);
 }
 
 /// Takes the lots picked off the frame once they are, and sets them being picked for
@@ -1748,13 +1768,17 @@ fn paint_chunks(bounds: Rect<Meters>) -> impl Iterator<Item = PaintChunk> {
 }
 
 /// Sends the lots worked out to the arena, nearest first as they were asked for, as many as the
-/// frame's budget holds, wanting the models of what they draw, each to take the place of what
-/// stands at its pair's other key once it is dressed. A node is sent unseen, to be shown once
-/// it may take the ground over.
+/// frame's budget and the arena's room hold, wanting the models of what they draw, each to take
+/// the place of what stands at its pair's other key once it is dressed. A lot the arena has no
+/// room for waits, and what stands at its place shows meanwhile. A node is sent unseen, to be
+/// shown once it may take the ground over.
 fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
     while let Some((_, _, expanded)) = streaming.instances.expanded.front() {
-        let bytes = expanded.records.len() * InstanceRecord::BYTES as usize;
-        if !upload::spend(world, bytes) {
+        let records = expanded.records.len();
+        if !streaming.instances.arena.has_room_for(records) {
+            return;
+        }
+        if !upload::spend(world, records * InstanceRecord::BYTES as usize) {
             return;
         }
         let Some((key, lot, expanded)) = streaming.instances.expanded.pop_front() else {
@@ -1798,12 +1822,15 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
         let instances = &mut streaming.instances;
         let anchor = lot.bounds(streaming.area.size.bounds()).origin;
         let shown = matches!(lot, Lot::Copies(..));
-        let placed = instances.arena.insert(
-            key,
-            &expanded.records,
-            |prop| models_of[&prop],
-            (anchor, shown),
-        );
+        let placed = instances
+            .arena
+            .insert(
+                key,
+                &expanded.records,
+                |prop| models_of[&prop],
+                (anchor, shown),
+            )
+            .expect("the arena had room for the lot before anything else changed in it");
         instances.stale.remove(&key);
         if matches!(lot, Lot::Node(_)) {
             instances.props_revision += 1;

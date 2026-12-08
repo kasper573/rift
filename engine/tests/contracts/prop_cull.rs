@@ -18,13 +18,15 @@ use engine::core::render::world::gpu::cull::{
     IMPOSTOR_PIXELS, ListedInstance, ViewCull, anchors_buffer, lit_frustum, seen_chunks,
 };
 use engine::core::render::world::gpu::impostor::{AtlasKey, atlas_key};
-use engine::core::render::world::gpu::slab::Slab;
+use engine::core::render::world::gpu::slab::{SLABS, Slab};
 use engine::core::units::Meters;
 
 const PROPS: u32 = 8;
 /// The props past the last with a model, whose instances the arena holds but nothing draws.
 const MODELLED: u32 = 6;
 const CHUNKS: u32 = 48;
+/// Room for every chunk's instances, at the most 300 each.
+const ROOM: u32 = 16 * 1024;
 const FIELD: f32 = 1600.0;
 const PIXELS_AT_A_METER: f32 = 935.0;
 const GRAIN_PIXELS: f32 = 2.0;
@@ -49,8 +51,8 @@ fn the_gpu_draws_each_prop_the_view_sees_at_the_level_its_size_asks_for() {
     let gpu = crate::gpu::exclusive();
     let (device, queue) = gpu.device();
     let models: Vec<PlacedModel> = (0..MODELLED).map(|_| model(&mut rng)).collect();
-    let mut arena = InstanceArena::default();
-    let mut slab = Slab::new("instances", BufferUsages::STORAGE);
+    let mut arena = InstanceArena::new(ROOM);
+    let mut slab = Slab::new("instances", BufferUsages::STORAGE, &SLABS);
     let mut chunks = HashMap::new();
     let mut records = Vec::new();
     for chunk in 0..CHUNKS {
@@ -60,7 +62,9 @@ fn the_gpu_draws_each_prop_the_view_sees_at_the_level_its_size_asks_for() {
         if chunk == 0 {
             placed.push(around_the_eye(&models));
         }
-        let change = arena.insert(u64::from(chunk), &placed, model_id, (ORIGIN, true));
+        let change = arena
+            .insert(u64::from(chunk), &placed, model_id, (ORIGIN, true))
+            .expect("room for the chunk");
         if let Some(InstanceChange::Placed {
             anchor,
             offset,
@@ -146,7 +150,7 @@ fn the_gpu_draws_each_prop_the_view_sees_at_the_level_its_size_asks_for() {
     let mut culled = ViewCull::new(&device, &gpu_table);
     let instances = slab.buffer().expect("the instances written");
     let anchors = anchors_buffer(&device, &chunks, ORIGIN);
-    let mut shown = Slab::new("instances shown", BufferUsages::STORAGE);
+    let mut shown = Slab::new("instances shown", BufferUsages::STORAGE, &SLABS);
     shown.fit(&device, &queue, records.len() as u64 * 4);
     shown.write(&queue, 0, &1.0f32.to_le_bytes().repeat(records.len()));
     let everywhere = Frustum(ViewFrustum {
@@ -658,8 +662,8 @@ fn the_gpu_hands_a_prop_from_its_model_to_its_impostor_across_the_band() {
         ),
     ];
     let unseen = standing_at(DRESSED_WITH_IMPOSTOR, across(IMPOSTOR_PIXELS + BAND_PIXELS));
-    let mut arena = InstanceArena::default();
-    let mut slab = Slab::new("instances", BufferUsages::STORAGE);
+    let mut arena = InstanceArena::new(ROOM);
+    let mut slab = Slab::new("instances", BufferUsages::STORAGE, &SLABS);
     let mut chunks = HashMap::new();
     let mut firsts = HashMap::new();
     for (chunk, records, shown) in [(0, &near[..], true), (1, &[unseen][..], false)] {
@@ -671,7 +675,9 @@ fn the_gpu_hands_a_prop_from_its_model_to_its_impostor_across_the_band() {
             capacity,
             contents,
             ..
-        }) = arena.insert(chunk, records, model_id, (cornered(), shown))
+        }) = arena
+            .insert(chunk, records, model_id, (cornered(), shown))
+            .expect("room for the chunk")
         else {
             panic!("the chunk {chunk} placed");
         };
@@ -717,7 +723,7 @@ fn the_gpu_hands_a_prop_from_its_model_to_its_impostor_across_the_band() {
     });
     let seen = seen_chunks(&chunks, &table, &frustum, &view, ORIGIN);
     let mut culled = ViewCull::new(&device, &gpu_table);
-    let mut shown = Slab::new("instances shown", BufferUsages::STORAGE);
+    let mut shown = Slab::new("instances shown", BufferUsages::STORAGE, &SLABS);
     let records = near.len() + 1;
     shown.fit(&device, &queue, records as u64 * 4);
     shown.write(&queue, 0, &1.0f32.to_le_bytes().repeat(records));
@@ -906,8 +912,8 @@ fn a_lights_view_leaves_out_the_casters_whose_shadows_fall_short_of_it() {
         caster_at(reach * 3.0, 0.0),
         caster_at(reach * 3.0, hill),
     ];
-    let mut arena = InstanceArena::default();
-    let mut slab = Slab::new("instances", BufferUsages::STORAGE);
+    let mut arena = InstanceArena::new(ROOM);
+    let mut slab = Slab::new("instances", BufferUsages::STORAGE, &SLABS);
     let Some(InstanceChange::Placed {
         anchor,
         offset,
@@ -916,7 +922,9 @@ fn a_lights_view_leaves_out_the_casters_whose_shadows_fall_short_of_it() {
         capacity,
         contents,
         ..
-    }) = arena.insert(0, &casters, model_id, (ORIGIN, true))
+    }) = arena
+        .insert(0, &casters, model_id, (ORIGIN, true))
+        .expect("room for the casters")
     else {
         panic!("the casters placed");
     };
@@ -953,7 +961,7 @@ fn a_lights_view_leaves_out_the_casters_whose_shadows_fall_short_of_it() {
     }));
     let kernel = CullKernel::new(&device);
     let gpu_table = GpuDrawTable::new(&device, &queue, table.clone()).expect("a table to draw");
-    let mut shown = Slab::new("instances shown", BufferUsages::STORAGE);
+    let mut shown = Slab::new("instances shown", BufferUsages::STORAGE, &SLABS);
     shown.fit(&device, &queue, casters.len() as u64 * 4);
     shown.write(&queue, 0, &1.0f32.to_le_bytes().repeat(casters.len()));
     let anchors = anchors_buffer(&device, &chunks, ORIGIN);
@@ -1072,8 +1080,8 @@ fn the_lit_passes_leave_out_what_the_prepass_depth_hides() {
     let (frustum, view) = camera(Vec3::ZERO);
     let eye = frustum_eye();
     let way = (Vec3::ZERO - eye).normalize();
-    let mut arena = InstanceArena::default();
-    let mut slab = Slab::new("instances", BufferUsages::STORAGE);
+    let mut arena = InstanceArena::new(ROOM);
+    let mut slab = Slab::new("instances", BufferUsages::STORAGE, &SLABS);
     let standing_at = |distance: f32| InstanceRecord {
         position: (eye + way * distance - Vec3::Y).to_array(),
         yaw: 0.0,
@@ -1114,7 +1122,9 @@ fn the_lit_passes_leave_out_what_the_prepass_depth_hides() {
         capacity,
         contents,
         ..
-    }) = arena.insert(0, &records, model_id, (ORIGIN, true))
+    }) = arena
+        .insert(0, &records, model_id, (ORIGIN, true))
+        .expect("room for the chunk")
     else {
         panic!("the chunk placed");
     };
@@ -1136,7 +1146,7 @@ fn the_lit_passes_leave_out_what_the_prepass_depth_hides() {
     let gpu_table = GpuDrawTable::new(&device, &queue, table.clone()).expect("a table to draw");
     let seen = seen_chunks(&chunks, &table, &frustum, &view, ORIGIN);
     let mut culled = ViewCull::new(&device, &gpu_table);
-    let mut shown = Slab::new("instances shown", BufferUsages::STORAGE);
+    let mut shown = Slab::new("instances shown", BufferUsages::STORAGE, &SLABS);
     shown.fit(&device, &queue, records.len() as u64 * 4);
     shown.write(&queue, 0, &1.0f32.to_le_bytes().repeat(records.len()));
     let anchors = anchors_buffer(&device, &chunks, ORIGIN);

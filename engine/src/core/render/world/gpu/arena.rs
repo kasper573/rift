@@ -4,7 +4,7 @@
 //! it is wanted and loaded, sent to the GPU within the frame's upload budget, and let go when its
 //! asset goes. Each scenery's prop instances lie in an arena of its own, chunk by chunk, each
 //! chunk's in a block of the arena's slab that it keeps while it stands, sent within the same
-//! budget. A chunk's instances are told from an anchor of their own, a corner of the ground near
+//! budget, in room the prop instances' pool fixes. A chunk's instances are told from an anchor of their own, a corner of the ground near
 //! them, and the GPU is told each frame where every anchor lies from the views' origin, so the
 //! instances keep their precision however far out on the ground they stand, and the origin moves
 //! without a single instance being written again.
@@ -22,16 +22,19 @@ use bevy::prelude::*;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::BufferUsages;
 use bevy::render::renderer::{RenderDevice, RenderQueue};
+use bevy::render::settings::WgpuLimits;
 use bevy::render::sync_component::SyncComponent;
 use bevy::render::{Extract, ExtractSchedule, MainWorld, Render, RenderApp, RenderSystems};
 use bevy::tasks::futures::check_ready;
 use bevy::tasks::{AsyncComputeTaskPool, Task};
+use offset_allocator::{Allocation, Allocator};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::impostor::AtlasKey;
-use super::slab::{Slab, SlabBlock, SlabSpace};
+use super::slab::{SLABS, Slab, SlabBlock, SlabSpace};
 use super::upload::UploadBudget;
+use crate::core::budget::{self, Pool};
 use crate::core::carve::{self, Opening};
 use crate::core::math::Pos;
 use crate::core::render::world::lod::{self, Surface};
@@ -456,10 +459,13 @@ pub struct SlabRecord {
 /// Where one scenery's prop instances lie in its arena's slab, chunk by chunk, each chunk by a key
 /// of the scenery's own: a chunk's instances in a block of their own, kept where it is for as long
 /// as the chunk stands, with how many there are and the place of its anchor among the arena's,
-/// and none for a chunk standing with no props.
+/// and none for a chunk standing with no props. The slab's room is fixed when the arena is made,
+/// and the blocks are fitted close to their records' size, so the GPU holds the same however much
+/// stands.
 pub struct InstanceArena {
-    space: SlabSpace,
-    chunks: HashMap<u64, Option<(SlabBlock, u32, u32)>>,
+    space: Allocator,
+    room: u32,
+    chunks: HashMap<u64, Option<(Allocation, u32, u32)>>,
     /// The places among the anchors no chunk holds, and how many places there are.
     free_anchors: Vec<u32>,
     anchors: u32,
@@ -580,57 +586,83 @@ impl ChunkContents {
     }
 }
 
-impl Default for InstanceArena {
-    fn default() -> InstanceArena {
+impl InstanceArena {
+    /// An empty arena with room for `room` records, on the GPU from its first lot.
+    pub fn new(room: u32) -> InstanceArena {
         InstanceArena {
-            space: SlabSpace::new(InstanceRecord::BYTES),
+            space: Allocator::with_max_allocs(room, MOST_BLOCKS),
+            room,
             chunks: HashMap::new(),
             free_anchors: Vec::new(),
             anchors: 0,
         }
     }
-}
 
-impl InstanceArena {
+    /// The room the prop instances' pool gives an arena: as many records, with the share shown
+    /// of each, as the pool may hold, or as one buffer binds on every device while nothing bounds
+    /// the pool.
+    pub fn pooled_room() -> u32 {
+        let most = PROP_INSTANCES.most().map_or(
+            WgpuLimits::default().max_storage_buffer_binding_size,
+            |most| most.0,
+        );
+        (most / (InstanceRecord::BYTES + SHOWN_BYTES)).min(u64::from(u32::MAX)) as u32
+    }
+
+    /// The records it has room for.
+    pub fn room(&self) -> u32 {
+        self.room
+    }
+
     /// Places `records`, told from `anchor`, as `chunk`'s instances, drawn from now on if `shown`
     /// and held unseen otherwise, in place of those it held, each prop's model by `model_of`:
-    /// the change that writes them, none when there are none to write.
+    /// the change that writes them, none when there are none to write. Where the arena has no
+    /// room for them beside what else it holds, nothing changes.
     pub fn insert(
         &mut self,
         chunk: u64,
         records: &[InstanceRecord],
         model_of: impl Fn(u32) -> ModelKey,
         (anchor, shown): (Pos<Meters>, bool),
-    ) -> Option<InstanceChange> {
-        let removed = self.remove(chunk);
+    ) -> Result<Option<InstanceChange>, NoRoom> {
         if records.is_empty() {
+            let removed = self.remove(chunk);
             self.chunks.insert(chunk, None);
-            return removed;
+            return Ok(removed);
         }
+        let block = self.space.allocate(records.len() as u32).ok_or(NoRoom)?;
+        self.remove(chunk);
         let slot = self.free_anchors.pop().unwrap_or_else(|| {
             self.anchors += 1;
             self.anchors - 1
         });
         let laid: Vec<SlabRecord> = records.iter().map(|record| record.in_slab(slot)).collect();
-        let bytes: &[u8] = bytemuck::cast_slice(&laid);
-        let block = self.space.alloc(bytes.len() as u64);
-        let offset = self
-            .space
-            .range(block)
-            .expect("a block just given out has its range")
-            .start;
         self.chunks
             .insert(chunk, Some((block, records.len() as u32, slot)));
-        Some(InstanceChange::Placed {
+        Ok(Some(InstanceChange::Placed {
             chunk,
             anchor: slot,
-            offset,
-            bytes: bytes.into(),
+            offset: u64::from(block.offset) * InstanceRecord::BYTES,
+            bytes: bytemuck::cast_slice(&laid).into(),
             instances: records.len() as u32,
-            capacity: self.space.capacity(),
+            capacity: u64::from(self.room) * InstanceRecord::BYTES,
             contents: Arc::new(ChunkContents::of(records, model_of, anchor)),
             shown,
-        })
+        }))
+    }
+
+    /// Whether it has room for `records` more beside what it holds.
+    pub fn has_room_for(&mut self, records: usize) -> bool {
+        let Ok(records) = u32::try_from(records) else {
+            return false;
+        };
+        if records == 0 {
+            return true;
+        }
+        self.space
+            .allocate(records)
+            .map(|block| self.space.free(block))
+            .is_some()
     }
 
     /// Lets go of `chunk`'s instances: the change that lets them go, none when it held none.
@@ -644,8 +676,7 @@ impl InstanceArena {
     /// Where `chunk`'s first instance lies among the arena's, if it holds any.
     pub fn first_of(&self, chunk: u64) -> Option<u32> {
         let (block, ..) = self.chunks.get(&chunk)?.as_ref()?;
-        let range = self.space.range(*block)?;
-        Some((range.start / InstanceRecord::BYTES) as u32)
+        Some(block.offset)
     }
 
     /// The chunk the instance at `instance` among the arena's belongs to, and its place among the
@@ -653,13 +684,26 @@ impl InstanceArena {
     pub fn chunk_of(&self, instance: u32) -> Option<(u64, u32)> {
         self.chunks.iter().find_map(|(&chunk, held)| {
             let (block, count, _) = held.as_ref()?;
-            let first = (self.space.range(*block)?.start / InstanceRecord::BYTES) as u32;
-            (first..first + count)
+            (block.offset..block.offset + count)
                 .contains(&instance)
-                .then(|| (chunk, instance - first))
+                .then(|| (chunk, instance - block.offset))
         })
     }
 }
+
+/// An arena has no room for a lot beside what it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoRoom;
+
+/// What the GPU holds of the sceneries' prop instances: their records and the share shown of each.
+pub static PROP_INSTANCES: Pool = Pool::new("prop instances", budget::Held::Gpu);
+
+/// The most chunks an arena holds at once, with the free room between them: far more than the
+/// most nodes a view stands, so an arena runs out of room long before it runs out of blocks.
+const MOST_BLOCKS: u32 = 16 * 1024;
+
+/// The bytes of the share shown of one instance.
+const SHOWN_BYTES: u64 = 4;
 
 /// The changes the sceneries made to their arenas since the render world last took them, each by
 /// the scenery it belongs to, in order. Held only where a render world takes them.
@@ -699,8 +743,13 @@ impl Default for GpuInstances {
             slab: Slab::new(
                 "prop instances",
                 BufferUsages::STORAGE | BufferUsages::VERTEX,
+                &PROP_INSTANCES,
             ),
-            shown: Slab::new("prop instances shown", BufferUsages::STORAGE),
+            shown: Slab::new(
+                "prop instances shown",
+                BufferUsages::STORAGE,
+                &PROP_INSTANCES,
+            ),
             chunks: HashMap::new(),
             dressed: HashMap::new(),
             changes: 0,
@@ -836,8 +885,13 @@ impl Default for ModelArena {
             vertices: Slab::new(
                 "model vertices",
                 BufferUsages::VERTEX | BufferUsages::STORAGE,
+                &SLABS,
             ),
-            indices: Slab::new("model indices", BufferUsages::INDEX | BufferUsages::STORAGE),
+            indices: Slab::new(
+                "model indices",
+                BufferUsages::INDEX | BufferUsages::STORAGE,
+                &SLABS,
+            ),
             changes: 0,
             incoming: Vec::new(),
         }
@@ -1134,5 +1188,5 @@ pub(super) fn write_instances(
 
 /// Where the share shown of the instance `bytes` into the slab lies among the shares.
 fn shown_bytes(bytes: u64) -> u64 {
-    bytes / InstanceRecord::BYTES * 4
+    bytes / InstanceRecord::BYTES * SHOWN_BYTES
 }

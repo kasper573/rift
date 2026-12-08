@@ -55,7 +55,7 @@ use bevy::shader::ShaderDefVal;
 
 use super::cull::read_buffer;
 use super::draw::ExtractedGround;
-use super::slab::{Slab, SlabBlock, SlabSpace};
+use super::slab::{SLABS, Slab, SlabBlock, SlabSpace};
 use crate::core::ground::{LaidGround, SAMPLES_PER_METER};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::render::origin::{OriginPlugin, RenderOrigin};
@@ -558,7 +558,7 @@ fn extract_grass(mut main: ResMut<MainWorld>, mut arenas: ResMut<GrassArenas>) {
         match change {
             GrassChange::Pieces(pieces) => {
                 grass.slabs = (0..pieces.len())
-                    .map(|_| Slab::new("grass blades", BufferUsages::STORAGE))
+                    .map(|_| Slab::new("grass blades", BufferUsages::STORAGE, &SLABS))
                     .collect();
                 grass.pieces = pieces;
                 grass.cells.clear();

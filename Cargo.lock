@@ -3789,6 +3789,7 @@ dependencies = [
  "minisign-verify",
  "naga",
  "noise",
+ "offset-allocator",
  "oidc",
  "oorandom",
  "opener 0.9.0",

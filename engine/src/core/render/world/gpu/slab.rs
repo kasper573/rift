@@ -148,11 +148,12 @@ impl SlabSpace {
     }
 }
 
-/// A GPU buffer holding blocks of bytes where a [`SlabSpace`] places them, grown by copying into
-/// a larger one, so every block stays at its offset.
+/// A GPU buffer holding blocks of bytes where a space places them, grown by copying into a larger
+/// one, so every block stays at its offset, its bytes counted in a pool.
 pub struct Slab {
     label: &'static str,
     usage: BufferUsages,
+    pool: &'static Pool,
     buffer: Option<Buffer>,
     _held: Option<Taken>,
 }
@@ -161,9 +162,10 @@ pub struct Slab {
 pub static SLABS: Pool = Pool::new("gpu slabs", Held::Gpu);
 
 impl Slab {
-    pub fn new(label: &'static str, usage: BufferUsages) -> Slab {
+    pub fn new(label: &'static str, usage: BufferUsages, pool: &'static Pool) -> Slab {
         Slab {
             label,
+            pool,
             usage: usage | BufferUsages::COPY_DST | BufferUsages::COPY_SRC,
             buffer: None,
             _held: None,
@@ -192,7 +194,7 @@ impl Slab {
             queue.submit([encoder.finish()]);
         }
         self.buffer = Some(grown);
-        self._held = Some(SLABS.hold(capacity));
+        self._held = Some(self.pool.hold(capacity));
     }
 
     /// Writes `bytes` at `offset`, in the block its space gave out there.

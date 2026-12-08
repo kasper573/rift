@@ -119,6 +119,7 @@ geo = { version = "0.33", default-features = false, features = ["earcut"] }
 polylabel = "3.3"
 boolmesh = "0.2"
 meshopt = "0.7"
+offset-allocator = "0.2"
 glam = "0.32"
 half = "2"
 bytemuck = { version = "1", features = ["derive"] }
