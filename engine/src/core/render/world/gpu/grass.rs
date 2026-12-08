@@ -54,7 +54,7 @@ use bevy::shader::ShaderDefVal;
 
 use super::cull::read_buffer;
 use super::draw::ExtractedGround;
-use super::kept::{self, KeptBindGroup};
+use super::kept::{self, KeptBindGroup, KeptBuffer};
 use super::slab::{SLABS, Slab, SlabBlock, SlabSpace};
 use crate::core::ground::{LaidGround, SAMPLES_PER_METER};
 use crate::core::math::{Pos, Rect, Size};
@@ -906,7 +906,7 @@ fn grow_grass(
 }
 
 /// How a piece's blades look and thin, as their shader reads it.
-#[derive(ShaderType, Clone, Copy, Debug, Default)]
+#[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
 struct BladeLook {
     color_from: Vec4,
     color_to: Vec4,
@@ -923,7 +923,7 @@ struct BladeLook {
 #[derive(Component, Default)]
 struct GrassBindings {
     /// Where each cell's anchor lies from the views' origin.
-    anchors: Option<Buffer>,
+    anchors: Option<KeptBuffer>,
     pieces: Vec<PieceBinding>,
 }
 
@@ -977,7 +977,7 @@ fn bind_grass(
             Some(kept) => kept.into_inner(),
             None => made.insert(GrassBindings::default()),
         };
-        let anchors = kept::written_in_place(
+        let anchors = KeptBuffer::holding(
             bindings.anchors.take(),
             &device,
             &queue,
@@ -985,7 +985,7 @@ fn bind_grass(
             BufferUsages::STORAGE,
             &grass.anchor_bytes(origin.at()),
         );
-        let anchors = bindings.anchors.insert(anchors);
+        let anchors = bindings.anchors.insert(anchors).buffer();
         bindings
             .pieces
             .resize_with(grass.pieces.len(), PieceBinding::default);
@@ -995,7 +995,7 @@ fn bind_grass(
             .zip(&grass.slabs)
             .zip(&mut bindings.pieces)
         {
-            binding.look.set(BladeLook {
+            let look = BladeLook {
                 color_from: piece.color.0.to_vec4(),
                 color_to: piece.color.1.to_vec4(),
                 width: piece.shape.width,
@@ -1004,8 +1004,8 @@ fn bind_grass(
                 density: grass.density,
                 grain_pixels: GRAIN_PIXELS,
                 grain_growth: GRAIN_GROWTH,
-            });
-            binding.look.write_buffer(&device, &queue);
+            };
+            kept::hold_uniform(&mut binding.look, look, &device, &queue);
             binding.bound = None;
             let (Some(slab), Some(look)) = (slab.buffer(), binding.look.binding()) else {
                 continue;

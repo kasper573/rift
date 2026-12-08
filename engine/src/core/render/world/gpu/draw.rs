@@ -77,7 +77,7 @@ use super::clipmap::{
     ClipmapLayout, ClipmapShown, ClipmapTexture, GpuClipmap, GroundClipmap, SampleRect,
 };
 use super::cull;
-use super::kept::KeptBindGroup;
+use super::kept::{self, KeptBindGroup};
 use super::surface::SURFACE_FALL_MOST;
 use crate::core::ground::{PaintNames, SAMPLES_PER_METER, TILE_PIXELS};
 use crate::core::math::Pos;
@@ -371,6 +371,9 @@ struct GroundBuffers {
     lowest: f32,
     levels: StorageBuffer<Vec<GroundLevel>>,
     pieces: RawBufferVec<GroundPiece>,
+    /// What `pieces` held when it was last written: a frame laying the same pieces again
+    /// writes nothing.
+    pieces_written: Vec<GroundPiece>,
     ground: UniformBuffer<TerrainGround>,
     /// The instances each view draws, among `pieces`: of the ground, and of each sheet.
     views: HashMap<RetainedViewEntity, Range<u32>>,
@@ -379,7 +382,7 @@ struct GroundBuffers {
 
 /// What a sheet tells its shader of itself: its colour, which of the area's terrains it lies
 /// over, or which of its waters when it lies on water, and how the surface's texels are read.
-#[derive(ShaderType, Clone, Copy, Debug, Default)]
+#[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
 struct SheetUniform {
     color: Vec4,
     index: u32,
@@ -954,7 +957,10 @@ fn prepare_grounds(
         if buffers.pieces.is_empty() {
             buffers.pieces.push(GroundPiece::default());
         }
-        buffers.pieces.write_buffer(&device, &queue);
+        if buffers.pieces.buffer().is_none() || *buffers.pieces.values() != buffers.pieces_written {
+            buffers.pieces.write_buffer(&device, &queue);
+            buffers.pieces_written.clone_from(buffers.pieces.values());
+        }
     }
 }
 
@@ -1010,6 +1016,7 @@ impl GroundBuffers {
             lowest: 0.0,
             levels: StorageBuffer::default(),
             pieces: RawBufferVec::new(BufferUsages::STORAGE),
+            pieces_written: Vec::new(),
             ground: UniformBuffer::default(),
             views: HashMap::default(),
             sheet_views: HashMap::default(),
@@ -1132,27 +1139,30 @@ impl GroundBuffers {
         self.lowest = (self.laid.iter())
             .map(|piece| piece.bounds.min().y)
             .fold(f32::MAX, f32::min);
-        self.levels.set(levels);
-        self.levels.write_buffer(device, queue);
+        kept::hold_storage(&mut self.levels, levels, device, queue);
         let (horizon_start, horizon) = horizon_band(distance.horizon());
-        self.ground.set(TerrainGround {
-            anchor: Vec2::new(
-                (GROUND_ORIGIN.x + anchor.0 as f64 / per_metre - origin.x) as f32,
-                (GROUND_ORIGIN.y + anchor.1 as f64 / per_metre - origin.y) as f32,
-            ),
-            grid_cells: layout.piece(),
-            side: layout.side,
-            canopy_extent_max: CANOPY_EXTENT_MAX.0 as f32,
-            canopy_side_max: CANOPY_SIDE_MAX,
-            grain_pixels: GRAIN_PIXELS,
-            node_props: distance.most_props_a_node() as f32,
-            node_share: node_share(),
-            horizon_start,
-            horizon,
-            shore_reach: SHORE_REACH.0 as f32,
-            shore_back: SHORE_BACK.0 as f32,
-        });
-        self.ground.write_buffer(device, queue);
+        kept::hold_uniform(
+            &mut self.ground,
+            TerrainGround {
+                anchor: Vec2::new(
+                    (GROUND_ORIGIN.x + anchor.0 as f64 / per_metre - origin.x) as f32,
+                    (GROUND_ORIGIN.y + anchor.1 as f64 / per_metre - origin.y) as f32,
+                ),
+                grid_cells: layout.piece(),
+                side: layout.side,
+                canopy_extent_max: CANOPY_EXTENT_MAX.0 as f32,
+                canopy_side_max: CANOPY_SIDE_MAX,
+                grain_pixels: GRAIN_PIXELS,
+                node_props: distance.most_props_a_node() as f32,
+                node_share: node_share(),
+                horizon_start,
+                horizon,
+                shore_reach: SHORE_REACH.0 as f32,
+                shore_back: SHORE_BACK.0 as f32,
+            },
+            device,
+            queue,
+        );
     }
 }
 
@@ -1203,10 +1213,12 @@ fn bind_grounds(
             )),
         ));
         let paint = &ground.paint;
-        bindings
-            .finish
-            .set(Vec2::new(paint.roughness, paint.reflectance));
-        bindings.finish.write_buffer(&device, &queue);
+        kept::hold_uniform(
+            &mut bindings.finish,
+            Vec2::new(paint.roughness, paint.reflectance),
+            &device,
+            &queue,
+        );
         bindings.paint = match (
             images.get(&paint.pictures),
             images.get(&paint.board),
@@ -1483,7 +1495,7 @@ fn bind_sheets(
             .0
             .resize_with(ground.sheets.len(), SheetBinding::default);
         for (sheet, binding) in ground.sheets.iter().zip(&mut bindings.0) {
-            binding.uniform.set(SheetUniform {
+            let uniform = SheetUniform {
                 color: sheet.color.to_vec4(),
                 index: u32::from(sheet.over.index()),
                 on_water: u32::from(sheet.over.is_water()),
@@ -1492,8 +1504,8 @@ fn bind_sheets(
                 under_sky: u32::from(matches!(sheet.over, SheetOver::Water { sky: Some(_), .. })),
                 mirrors_land: u32::from(video.water_mirrors == WaterMirrors::LandAndSky),
                 bends: f32::from(u8::from(video.water_bends)),
-            });
-            binding.uniform.write_buffer(&device, &queue);
+            };
+            kept::hold_uniform(&mut binding.uniform, uniform, &device, &queue);
             binding.bound = None;
             let (Some(layers), Some(waters), Some(uniform)) =
                 (looks.0, looks.1, binding.uniform.binding())

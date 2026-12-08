@@ -73,7 +73,7 @@ use super::impostor::{
     self, ALBEDO_FORMAT, BAKE_DEPTH, BakeJob, CELLS, DEPTH_FORMAT, ImpostorAtlas, ImpostorOrders,
     NORMAL_FORMAT, Readback,
 };
-use super::kept::{self, KeptBindGroup};
+use super::kept::{self, KeptBindGroup, KeptBuffer};
 use crate::core::render::world::RenderProgress;
 
 pub struct PropDrawPlugin;
@@ -139,7 +139,7 @@ type DrawPropDepth = (
 
 /// Where the props clear round the camera's subject on the picture, as the instanced stages read
 /// it.
-#[derive(ShaderType, Clone, Copy, Debug, Default)]
+#[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
 struct ClearingUniform {
     focus: Vec2,
     focus_radius: f32,
@@ -745,8 +745,7 @@ fn write_clearing(
             focus: aim.focus,
             focus_radius: aim.focus_radius,
         });
-    pipeline.clearing.set(aimed);
-    pipeline.clearing.write_buffer(&device, &queue);
+    kept::hold_uniform(&mut pipeline.clearing, aimed, &device, &queue);
 }
 
 /// What the props draw with that the queues read.
@@ -1625,8 +1624,8 @@ struct SingledBindings(HashMap<(Entity, RetainedViewEntity, PropPass), SingledBi
 
 #[derive(Default)]
 struct SingledBinding {
-    slot: Option<Buffer>,
-    marks: Option<Buffer>,
+    slot: Option<KeptBuffer>,
+    marks: Option<KeptBuffer>,
     instances: Option<KeptBindGroup>,
 }
 
@@ -1727,7 +1726,7 @@ impl SingledProps<'_> {
             (culled.drawn(), culled.commands())
         };
         let binding = self.singled.0.entry((scenery, view, singling)).or_default();
-        let slot = kept::written_in_place(
+        let slot = KeptBuffer::holding(
             binding.slot.take(),
             device,
             &self.queue,
@@ -1735,7 +1734,7 @@ impl SingledProps<'_> {
             BufferUsages::UNIFORM,
             &slot.to_le_bytes(),
         );
-        let marks = kept::written_in_place(
+        let marks = KeptBuffer::holding(
             binding.marks.take(),
             device,
             &self.queue,
@@ -1758,8 +1757,8 @@ impl SingledProps<'_> {
                 (102, clearing),
                 (103, props),
                 (104, layers),
-                (106, slot.as_entire_binding()),
-                (107, marks.as_entire_binding()),
+                (106, slot.buffer().as_entire_binding()),
+                (107, marks.buffer().as_entire_binding()),
                 (108, anchors.as_entire_binding()),
             )),
         );

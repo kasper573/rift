@@ -37,7 +37,7 @@ use bevy::render::view::{
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 
 use super::cull::PropCulls;
-use super::kept::KeptBindGroup;
+use super::kept::{self, KeptBindGroup};
 use super::prop_draw::{
     IDS_FORMAT, MARK_SAMPLES, MARKS_FORMAT, PropQueue, QueueProps, SingledProps,
 };
@@ -142,7 +142,7 @@ const OUTLINE_PIXELS: f32 = 2.0;
 /// The bytes a readback of one id takes, as a copy of a texture's row must.
 const READBACK_BYTES: u64 = 256;
 
-#[derive(ShaderType, Clone, Copy, Default)]
+#[derive(ShaderType, Clone, Copy, Default, PartialEq)]
 struct OutlineUniform {
     colors: [Vec4; 2],
     width: f32,
@@ -343,14 +343,18 @@ fn bind_outlines(
             continue;
         }
         let outline = outlines.0.entry(entity).or_default();
-        outline.uniform.set(OutlineUniform {
-            colors: picking
-                .outlines
-                .clone()
-                .map(|outline| outline.color.to_vec4()),
-            width: OUTLINE_PIXELS,
-        });
-        outline.uniform.write_buffer(&device, &queue);
+        kept::hold_uniform(
+            &mut outline.uniform,
+            OutlineUniform {
+                colors: picking
+                    .outlines
+                    .clone()
+                    .map(|outline| outline.color.to_vec4()),
+                width: OUTLINE_PIXELS,
+            },
+            &device,
+            &queue,
+        );
         let Some(uniform) = outline.uniform.binding() else {
             continue;
         };

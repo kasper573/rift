@@ -1,11 +1,13 @@
 //! Bind groups kept while what they bind stands, and buffers written in place while their size
-//! does. Making either every frame costs the frame the making and the GPU's driver the letting go
-//! of the one before; a buffer written in place keeps its bind groups, and only one made anew, as
-//! a buffer that grows is, takes new ones.
+//! does, and only when what they hold changes. Making either every frame costs the frame the
+//! making and the GPU's driver the letting go of the one before; a buffer written in place keeps
+//! its bind groups, and only one made anew, as a buffer that grows is, takes new ones. And each
+//! write costs a staging buffer of its own, made and let go.
 
+use bevy::render::render_resource::encase::internal::WriteInto;
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntry, BindGroupLayout, BindingResource, Buffer, BufferInitDescriptor,
-    BufferSize, BufferUsages,
+    BufferSize, BufferUsages, ShaderType, StorageBuffer, UniformBuffer,
 };
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 
@@ -41,26 +43,69 @@ impl KeptBindGroup {
     }
 }
 
-/// `kept` with `contents` written over it if it is their size, else a buffer made of them, as
-/// `label` and `usage` say.
-pub fn written_in_place(
-    kept: Option<Buffer>,
+/// A buffer and the bytes last written to it.
+pub struct KeptBuffer {
+    buffer: Buffer,
+    contents: Vec<u8>,
+}
+
+impl KeptBuffer {
+    /// `kept` holding `contents`: written over with them if it is their size and held others,
+    /// else a buffer made of them, as `label` and `usage` say.
+    pub fn holding(
+        kept: Option<KeptBuffer>,
+        device: &RenderDevice,
+        queue: &RenderQueue,
+        label: &'static str,
+        usage: BufferUsages,
+        contents: &[u8],
+    ) -> KeptBuffer {
+        match kept {
+            Some(kept) if kept.contents == contents => kept,
+            Some(mut kept) if kept.contents.len() == contents.len() => {
+                queue.write_buffer(&kept.buffer, 0, contents);
+                kept.contents.copy_from_slice(contents);
+                kept
+            }
+            _ => KeptBuffer {
+                buffer: device.create_buffer_with_data(&BufferInitDescriptor {
+                    label: Some(label),
+                    contents,
+                    usage: usage | BufferUsages::COPY_DST,
+                }),
+                contents: contents.to_vec(),
+            },
+        }
+    }
+
+    pub fn buffer(&self) -> &Buffer {
+        &self.buffer
+    }
+}
+
+/// Has `buffer` hold `value`, written only when it held another or nothing yet.
+pub fn hold_uniform<T: ShaderType + WriteInto + PartialEq>(
+    buffer: &mut UniformBuffer<T>,
+    value: T,
     device: &RenderDevice,
     queue: &RenderQueue,
-    label: &'static str,
-    usage: BufferUsages,
-    contents: &[u8],
-) -> Buffer {
-    match kept {
-        Some(kept) if kept.size() == contents.len() as u64 => {
-            queue.write_buffer(&kept, 0, contents);
-            kept
-        }
-        _ => device.create_buffer_with_data(&BufferInitDescriptor {
-            label: Some(label),
-            contents,
-            usage: usage | BufferUsages::COPY_DST,
-        }),
+) {
+    if buffer.buffer().is_none() || *buffer.get() != value {
+        buffer.set(value);
+        buffer.write_buffer(device, queue);
+    }
+}
+
+/// Has `buffer` hold `value`, written only when it held another or nothing yet.
+pub fn hold_storage<T: ShaderType + WriteInto + PartialEq>(
+    buffer: &mut StorageBuffer<T>,
+    value: T,
+    device: &RenderDevice,
+    queue: &RenderQueue,
+) {
+    if buffer.buffer().is_none() || *buffer.get() != value {
+        buffer.set(value);
+        buffer.write_buffer(device, queue);
     }
 }
 

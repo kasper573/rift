@@ -53,7 +53,7 @@ use super::arena::{
 };
 use super::clearing::{self, Clearing, FramedWhole};
 use super::impostor::{self, AtlasKey, ImpostorAtlas};
-use super::kept::KeptBindGroup;
+use super::kept::{self, KeptBindGroup};
 use crate::core::math::Pos;
 use crate::core::render::camera::{CameraFocus, FEWEST_PIXELS, NEAR_PLANE};
 use crate::core::render::origin::{OriginPlugin, RenderOrigin};
@@ -897,8 +897,7 @@ impl ViewCull {
         let uniform = self
             .occlusion
             .get_or_insert_with(|| UniformBuffer::from(occlusion));
-        uniform.set(occlusion);
-        uniform.write_buffer(device, queue);
+        kept::hold_uniform(uniform, occlusion, device, queue);
         self.occluding = Some(KeptBindGroup::kept_or_made(
             self.occluding.take(),
             device,
@@ -1014,15 +1013,14 @@ impl ViewCull {
             chunks_seen: seen.spans.len() as u32,
             ..view
         };
-        self.chunks.set(if seen.spans.is_empty() {
+        let chunks = if seen.spans.is_empty() {
             vec![UVec4::ZERO]
         } else {
             seen.spans
-        });
-        self.chunks.write_buffer(device, queue);
+        };
+        kept::hold_storage(&mut self.chunks, chunks, device, queue);
         let uniform = self.view.get_or_insert_with(|| UniformBuffer::from(view));
-        uniform.set(view);
-        uniform.write_buffer(device, queue);
+        kept::hold_uniform(uniform, view, device, queue);
         self.bind_group = Some(KeptBindGroup::kept_or_made(
             self.bind_group.take(),
             device,
