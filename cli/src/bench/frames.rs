@@ -301,7 +301,7 @@ impl Window {
         times.sort_by(f32::total_cmp);
         let count = times.len();
         let lasted: f32 = times.iter().sum();
-        let at = |share: f64| times[((count as f64 * share) as usize).min(count - 1)];
+        let at = |share: f64| super::nearest_rank(&times, share);
         let low_count = (count / 100).max(1);
         let low_mean = times[count - low_count..].iter().sum::<f32>() / low_count as f32;
         let period = criteria.floor.period();

@@ -88,7 +88,7 @@ pub fn run(
             times.push(ask.time(asked)? * 1000.0);
         }
         times.sort_by(f64::total_cmp);
-        let p99 = times[((times.len() as f64 * 0.99) as usize).min(times.len() - 1)];
+        let p99 = super::nearest_rank(&times, 0.99);
         gated.push(gates::ASK_WARM.judge_named(format!("ask: p99 {kind}"), p99));
     }
     ask.end();

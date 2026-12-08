@@ -1025,7 +1025,7 @@ fn measure_ticks(bench: &mut Bench) -> Timings {
     Timings {
         mean: samples.iter().sum::<f64>() / n as f64,
         p50: samples[n / 2],
-        p99: samples[(n as f64 * 0.99) as usize],
+        p99: nearest_rank(&samples, 0.99),
         max: samples[n - 1],
         sent,
     }
@@ -1071,4 +1071,12 @@ fn named_by(pattern: &str, name: &str) -> bool {
         }
     }
     go(pattern.as_bytes(), name.as_bytes())
+}
+
+/// The share `share` of the measurements `sorted`, sorted from the least, by the nearest rank: the
+/// least that at least that share lie at or under, so the 99th hundredth of a hundred is the second
+/// slowest, not the slowest alone.
+fn nearest_rank<T: Copy>(sorted: &[T], share: f64) -> T {
+    let rank = (sorted.len() as f64 * share).ceil() as usize;
+    sorted[rank.clamp(1, sorted.len()) - 1]
 }
