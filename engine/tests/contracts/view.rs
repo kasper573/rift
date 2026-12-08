@@ -19,7 +19,7 @@ use engine::core::math::{Pos, Rect};
 use engine::core::render::camera::{WorldCamera, ground_hit};
 use engine::core::render::transition::WorldViewSystems;
 use engine::core::render::world::body::{Body, BodyPlugin};
-use engine::core::render::world::gpu::clearing::Clearing;
+use engine::core::render::world::gpu::clearing::{BodySpan, Clearing, FramedWhole};
 use engine::core::render::world::gpu::cull::PropCullPlugin;
 use engine::core::render::world::layers::JointLayersPlugin;
 use engine::core::render::world::material::WorldMaterial;
@@ -317,7 +317,9 @@ fn glides_onto_a_shot_and_back(at: Pos<Meters>) {
 
 /// What stands between the camera and the one it follows clears away round them, whether the
 /// player keeps the camera or it is staged on a shot that frames them off its middle, such as one
-/// that shows them beside someone they talk to.
+/// that shows them beside someone they talk to. A body the camera frames whole, as while its look
+/// is chosen, is cleared all of it, foot to top, of everything in its way, round all it shows of
+/// it on the picture.
 #[test]
 fn the_view_clears_round_the_one_the_camera_follows_on_a_shot_as_in_play() {
     let at = Pos::new(20.0, 30.0);
@@ -330,14 +332,11 @@ fn the_view_clears_round_the_one_the_camera_follows_on_a_shot_as_in_play() {
         .insert_resource(rig);
     app.world_mut().spawn((Window::default(), PrimaryWindow));
     app.world_mut().spawn(WorldCamera);
-    let cleared = |app: &mut App| {
+    let aimed = |app: &mut App| {
         app.update();
-        app.world()
-            .resource::<Clearing>()
-            .0
-            .expect("a clearing")
-            .target
+        app.world().resource::<Clearing>().0.expect("a clearing")
     };
+    let cleared = |app: &mut App| aimed(app).target;
 
     assert_eq!(cleared(&mut app), followed, "in play");
     app.world_mut().resource_mut::<CameraRig>().cut_to(Shot {
@@ -348,6 +347,35 @@ fn the_view_clears_round_the_one_the_camera_follows_on_a_shot_as_in_play() {
         cleared(&mut app),
         followed,
         "on a shot that frames them off its middle"
+    );
+
+    let foot = followed - Vec3::Y;
+    let top = foot + Vec3::Y * 1.8;
+    app.world_mut().resource_mut::<CameraRig>().cut_to(Shot {
+        eye: followed + Vec3::new(2.0, 0.5, 2.0),
+        target: followed,
+    });
+    let in_play = aimed(&mut app);
+    app.world_mut()
+        .insert_resource(FramedWhole(Some(BodySpan { foot, top })));
+    let framed = aimed(&mut app);
+    assert!(
+        framed.everything && !in_play.everything,
+        "everything in the way clears only while a body is framed whole"
+    );
+    assert_eq!(
+        (framed.target - framed.span, framed.target + framed.span),
+        (foot, top),
+        "the body framed whole is cleared foot to top"
+    );
+    let rig = *app.world().resource::<CameraRig>();
+    let view = rig.view(Vec2::new(1280.0, 720.0));
+    let shows = |at: Vec3| view.project(at).expect("the body on the picture");
+    assert!(
+        [foot, top]
+            .into_iter()
+            .all(|end| shows(end).distance(framed.focus) < framed.focus_radius),
+        "the circle the props clear in holds all of the body on the picture: {framed:?}"
     );
 }
 

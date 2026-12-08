@@ -400,7 +400,8 @@ fn place_objects(world: &mut World) {
 
 /// Moves every model shown alone whose prop fades a step toward cleared while it stands in the
 /// way of the camera's view of whom it follows, and back toward whole once it doesn't, as the
-/// props the area stands do.
+/// props the area stands do; while the camera frames a body whole, every model in the way of any
+/// of it, unless it holds the eye or the body.
 fn clear_shown_props(world: &mut World) {
     let (Some(Clearing(Some(aim))), Some(rig), Some(content)) = (
         world.get_resource::<Clearing>().copied(),
@@ -418,7 +419,7 @@ fn clear_shown_props(world: &mut World) {
         .collect();
     for (entity, prop, at, cleared) in shown {
         let def = prop.get(&content);
-        if !def.fade {
+        if !def.fade && !aim.everything {
             continue;
         }
         let Some(info) = infos.0.get(def.model.as_str()) else {
@@ -429,11 +430,17 @@ fn clear_shown_props(world: &mut World) {
             (info.bounds.max - info.bounds.min) / 2.0,
         );
         let local = at.affine().inverse();
-        let wanted = if hides(
-            bounds,
-            local.transform_point3(eye),
-            local.transform_point3(aim.target),
-        ) {
+        let eye = local.transform_point3(eye);
+        let subject = [aim.target - aim.span, aim.target, aim.target + aim.span]
+            .map(|point| local.transform_point3(point));
+        let in_the_way = subject.iter().any(|&to| hides(bounds, eye, to));
+        let holds = || {
+            [eye]
+                .iter()
+                .chain(&subject)
+                .any(|&point| Vec3::from(bounds.closest_point(point)) == point)
+        };
+        let wanted = if in_the_way && (def.fade || !holds()) {
             0.0
         } else {
             1.0

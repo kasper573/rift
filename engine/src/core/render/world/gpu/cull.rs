@@ -51,7 +51,7 @@ use super::arena::{
     self, BOX_INDICES, ColorVariety, ExtractedPropArena, GpuChunk, GpuInstances, InstanceArenas,
     InstanceRecord, ModelArena, ModelKey, PlacedModel, QUAD_INDICES,
 };
-use super::clearing::{self, Clearing};
+use super::clearing::{self, Clearing, FramedWhole};
 use super::impostor::{self, AtlasKey, ImpostorAtlas};
 use crate::core::math::Pos;
 use crate::core::render::camera::{CameraFocus, FEWEST_PIXELS, NEAR_PLANE};
@@ -70,6 +70,7 @@ impl Plugin for PropCullPlugin {
             app.add_plugins(OriginPlugin);
         }
         app.init_resource::<Clearing>()
+            .init_resource::<FramedWhole>()
             .add_plugins((
                 ExtractResourcePlugin::<Clearing>::default(),
                 ExtractResourcePlugin::<VideoPreferences>::default(),
@@ -129,7 +130,8 @@ pub const PROP_OCCLUDE: &str = "prop_occlude";
 /// metre spans as many however far it lies, whether what lies behind the near half-space is left
 /// out, the sizes on screen the kernel judges by and how far off the eye its focus lies, how far off the eye props still stand (none
 /// for as far as they go), for the view that clears what hides the camera's subject, whom it
-/// follows and how far a fade moves this frame, and how many chunks it sees this frame.
+/// follows, how far it reaches up and down, how far a fade moves this frame and whether everything
+/// in its way clears, and how many chunks it sees this frame.
 #[derive(ShaderType, Clone, Copy, Debug, PartialEq)]
 pub struct CullView {
     planes: [Vec4; 6],
@@ -155,6 +157,8 @@ pub struct CullView {
     horizon: f32,
     subject: Vec3,
     fade_step: f32,
+    subject_span: Vec3,
+    clears_all: u32,
     chunks_seen: u32,
 }
 
@@ -193,6 +197,8 @@ impl CullView {
             horizon: 0.0,
             subject: Vec3::ZERO,
             fade_step: 0.0,
+            subject_span: Vec3::ZERO,
+            clears_all: 0,
             chunks_seen: 0,
         }
     }
@@ -226,6 +232,20 @@ impl CullView {
         CullView {
             subject,
             fade_step: step,
+            ..self
+        }
+    }
+
+    /// The view clearing everything that comes between its eye and a subject framed whole,
+    /// `subject` its middle and `span` how far it reaches up and down from there, whether its
+    /// prop fades or not, but what holds the eye or the subject: each fade moving `step` of the
+    /// way this frame.
+    pub fn clearing_everything(self, subject: Vec3, span: Vec3, step: f32) -> CullView {
+        CullView {
+            subject,
+            fade_step: step,
+            subject_span: span,
+            clears_all: 1,
             ..self
         }
     }
@@ -1391,7 +1411,11 @@ pub(super) fn prepare_culls(
                 && !light
                 && view.retained_view_entity.main_entity.id() == clearing.camera
             {
-                culled = culled.clearing(clearing.target, clearing.step);
+                culled = if clearing.everything {
+                    culled.clearing_everything(clearing.target, clearing.span, clearing.step)
+                } else {
+                    culled.clearing(clearing.target, clearing.step)
+                };
             }
             let seen = seen_chunks(&arena.chunks, &table.table, frustum, &culled, origin);
             if let Some(counts) = &counts {

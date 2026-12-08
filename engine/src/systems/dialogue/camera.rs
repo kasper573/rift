@@ -6,6 +6,7 @@ use super::stage;
 use crate::core::content::RowCheck;
 use crate::core::geometry::Capsule;
 use crate::core::render::world::body::Body as DrawnBody;
+use crate::core::render::world::gpu::clearing::{BodySpan, FramedWhole};
 use crate::core::render::{
     CameraRig, CameraRigSystems, GroundHeights, RenderOrigin, Shot, View, free_room, ground_height,
     window_size,
@@ -109,7 +110,8 @@ pub struct DialogueCameraPlugin;
 
 impl Plugin for DialogueCameraPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<crate::core::render::RenderOrigin>();
+        app.init_resource::<crate::core::render::RenderOrigin>()
+            .init_resource::<FramedWhole>();
         app.add_systems(OnExit(ClientScreen::Area), leave_shot)
             .add_systems(
                 Update,
@@ -152,13 +154,16 @@ pub(crate) fn bodies_at_rest(world: &mut World) -> Vec<Vec<Vec<ui::egui::Pos2>>>
         .collect()
 }
 
-fn leave_shot(rig: Option<ResMut<CameraRig>>) {
+fn leave_shot(rig: Option<ResMut<CameraRig>>, mut framed: ResMut<FramedWhole>) {
     if let Some(mut rig) = rig {
         rig.unstage();
     }
+    framed.set_if_neq(FramedWhole(None));
 }
 
 fn frame_conversation(world: &mut World) {
+    let framed = FramedWhole(trying_on(world));
+    world.resource_mut::<FramedWhole>().set_if_neq(framed);
     let shot = shot(world);
     let mut staged = *world.resource::<CameraRig>();
     staged.stage(shot);
@@ -241,6 +246,19 @@ fn over_ground(world: &World, shot: Shot) -> Shot {
         Some(ground) => shot.over(&ground.heights, world.resource::<RenderOrigin>()),
         None => shot,
     }
+}
+
+/// The player's body, foot to top, while they try a look on: the camera frames it whole, and
+/// nothing may hide it.
+fn trying_on(world: &World) -> Option<BodySpan> {
+    let me = session::me(world)?;
+    world.get::<LookTrial>(me)?;
+    let body = Body::of(world, me)?;
+    let tall = body.capsule?.height;
+    Some(BodySpan {
+        foot: body.foot,
+        top: body.foot + Vec3::Y * tall.0 as f32,
+    })
 }
 
 #[derive(Clone, Copy)]

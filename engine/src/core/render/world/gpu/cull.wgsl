@@ -60,6 +60,10 @@ struct CullView {
     // draws every prop whole.
     subject: vec3<f32>,
     fade_step: f32,
+    // How far the subject reaches up and down from where it is followed, and whether everything
+    // in the way of it clears, whether it fades or not, as for a subject framed whole.
+    subject_span: vec3<f32>,
+    clears_all: u32,
     // How many of `chunks` the view sees this frame: the buffer keeps the larger size it was
     // written at for a frame that saw more, so its length doesn't tell.
     chunks_seen: u32,
@@ -517,21 +521,36 @@ const EASED_PAST: f32 = 2.0;
 
 // How far the instance at `index` shows this frame, moved a step toward cleared while the way
 // from the eye to the subject passes through its box, and toward whole once it doesn't: whole for
-// a view that clears nothing.
+// a view that clears nothing. A view that clears everything tests the way to the subject's foot,
+// middle and top, and clears a prop that doesn't fade too, unless its box holds the eye or the
+// subject, as a room's or the floor's does.
 fn faded(index: u32, instance: Instance, prop: Prop, turn: vec4<f32>) -> f32 {
-    if view.fade_step <= 0.0 || prop.fades == 0u {
+    let everything = view.clears_all != 0u;
+    if view.fade_step <= 0.0 || (prop.fades == 0u && !everything) {
         return 1.0;
     }
     let low = vec3<f32>(prop.x - prop.half_x, prop.y - prop.half_y, prop.z - prop.half_z);
     let high = vec3<f32>(prop.x + prop.half_x, prop.y + prop.half_y, prop.z + prop.half_z);
     let at = vec3<f32>(instance.x, instance.y, instance.z);
     let eye = local_of(view.eye, at, turn, instance.scale);
-    let subject = local_of(view.subject, at, turn, instance.scale);
-    let wanted = select(1.0, 0.0, crosses(eye, subject, low, high));
+    let foot = local_of(view.subject - view.subject_span, at, turn, instance.scale);
+    let middle = local_of(view.subject, at, turn, instance.scale);
+    let top = local_of(view.subject + view.subject_span, at, turn, instance.scale);
+    let in_the_way = crosses(eye, foot, low, high) || crosses(eye, middle, low, high)
+        || crosses(eye, top, low, high);
+    let holds = within(eye, low, high) || within(foot, low, high) || within(middle, low, high)
+        || within(top, low, high);
+    let clears = in_the_way && (prop.fades != 0u || !holds);
+    let wanted = select(1.0, 0.0, clears);
     let was = shown[index];
     let now = was + clamp(wanted - was, -view.fade_step, view.fade_step);
     shown[index] = now;
     return now;
+}
+
+// Whether `point` lies in the box from `low` to `high`.
+fn within(point: vec3<f32>, low: vec3<f32>, high: vec3<f32>) -> bool {
+    return all(point >= low) && all(point <= high);
 }
 
 // Whether the instance is one that clears in a view that clears, and the eye stands inside its
@@ -544,7 +563,7 @@ fn holds_the_eye(instance: Instance, prop: Prop, turn: vec4<f32>) -> bool {
     let high = vec3<f32>(prop.x + prop.half_x, prop.y + prop.half_y, prop.z + prop.half_z);
     let at = vec3<f32>(instance.x, instance.y, instance.z);
     let eye = local_of(view.eye, at, turn, instance.scale);
-    return all(eye >= low) && all(eye <= high);
+    return within(eye, low, high);
 }
 
 // Where `world` lies in the model's own metres, for an instance standing at `at`, turned by

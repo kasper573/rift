@@ -7,6 +7,7 @@ use bevy::render::render_resource::{
     BufferUsages, Extent3d, TexelCopyBufferLayout, TextureDescriptor, TextureDimension,
     TextureFormat, TextureUsages,
 };
+use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::shape::{HalfSpace, ViewFrustum};
 use engine::core::math::{Pos, Rng};
 use engine::core::render::world::gpu::arena::{
@@ -43,7 +44,9 @@ const STEP: f32 = 0.25;
 /// each part, and nothing of a prop whose model isn't on the GPU. An instance of a prop that
 /// fades, whose box the way from the eye to the camera's subject passes through, is drawn a step
 /// cleared; one whose box the eye stands in, which hides the whole picture, isn't drawn at all;
-/// every other one whole. All of it holds the frame after the same view took in the whole field.
+/// every other one whole. A view framing its subject whole clears everything in the way from its
+/// eye to the subject's foot, middle or top, whether its prop fades or not, but what holds the
+/// eye or the subject. All of it holds the frame after the same view took in the whole field.
 #[test]
 fn the_gpu_draws_each_prop_the_view_sees_at_the_level_its_size_asks_for() {
     let seed = testkit::drawn_seed();
@@ -119,10 +122,75 @@ fn the_gpu_draws_each_prop_the_view_sees_at_the_level_its_size_asks_for() {
     }));
     let kernel = CullKernel::new(&device);
     let gpu_table = GpuDrawTable::new(&device, &queue, table.clone()).expect("a table to draw");
+    let field = Field {
+        device: &device,
+        queue: &queue,
+        kernel: &kernel,
+        gpu_table: &gpu_table,
+        table: &table,
+        models: &models,
+        records: &records,
+        chunks: &chunks,
+        slab: &slab,
+    };
+    for clears in [Clears::Fading, Clears::Everything] {
+        culls_as_the_reference(seed, clears, &field);
+    }
+}
+
+/// The field of props the kernel culls, on the GPU and as the reference reads it.
+struct Field<'a> {
+    device: &'a RenderDevice,
+    queue: &'a RenderQueue,
+    kernel: &'a CullKernel,
+    gpu_table: &'a GpuDrawTable,
+    table: &'a DrawTable,
+    models: &'a [PlacedModel],
+    records: &'a [Option<InstanceRecord>],
+    chunks: &'a HashMap<u64, GpuChunk>,
+    slab: &'a Slab,
+}
+
+/// What a view that clears clears: the props that fade where the way from its eye to the
+/// camera's subject passes through their boxes; or everything in the way from its eye to the
+/// subject's foot, middle or top, but what holds the eye or the subject, for a subject framed
+/// whole.
+#[derive(Clone, Copy, Debug)]
+enum Clears {
+    Fading,
+    Everything,
+}
+
+impl Clears {
+    /// How far the subject reaches up and down from its middle.
+    fn span(self) -> Vec3 {
+        match self {
+            Clears::Fading => Vec3::ZERO,
+            Clears::Everything => Vec3::Y,
+        }
+    }
+}
+
+/// The kernel's frame in a view that `clears`, after a frame over the whole field, against the
+/// reference's.
+fn culls_as_the_reference(seed: u64, clears: Clears, field: &Field) {
+    let Field {
+        device,
+        queue,
+        kernel,
+        gpu_table,
+        table,
+        models,
+        records,
+        chunks,
+        slab,
+    } = *field;
     let mut hiders: Vec<(&InstanceRecord, Vec3)> = records
         .iter()
         .flatten()
-        .filter(|record| record.prop < MODELLED && fades(record.prop))
+        .filter(|record| {
+            record.prop < MODELLED && fades(record.prop) == matches!(clears, Clears::Fading)
+        })
         .map(|record| (record, &models[record.prop as usize]))
         .filter(|&(record, model)| hides_level_across_the_field(record, model))
         .map(|(record, model)| (record, middle_of(record, model)))
@@ -136,23 +204,28 @@ fn the_gpu_draws_each_prop_the_view_sees_at_the_level_its_size_asks_for() {
         .find_map(|(record, middle)| {
             let subject = frustum_eye() + (middle - frustum_eye()) * 2.0;
             let (frustum, _) = camera(subject);
-            let drawn = reference(record, &models, &table, &frustum)
+            let drawn = reference(record, models, table, &frustum)
                 .is_some_and(|commands| !commands.is_empty());
             let cleared = matches!(
-                faded(record, &models, frustum_eye(), subject),
+                faded(record, models, frustum_eye(), subject, clears),
                 Some(Shown::At(shown)) if shown < 1.0
             );
             (drawn && cleared).then_some(subject)
         })
-        .expect("an instance the reference draws and clears, to hide the camera's subject");
+        .unwrap_or_else(|| {
+            panic!(
+                "an instance the reference draws and clears, to hide the camera's subject \
+                 ({clears:?}, test seed {seed})"
+            )
+        });
     let (frustum, view) = camera(subject);
-    let seen = seen_chunks(&chunks, &table, &frustum, &view, ORIGIN);
-    let mut culled = ViewCull::new(&device, &gpu_table);
+    let seen = seen_chunks(chunks, table, &frustum, &view, ORIGIN);
+    let mut culled = ViewCull::new(device, gpu_table);
     let instances = slab.buffer().expect("the instances written");
-    let anchors = anchors_buffer(&device, &chunks, ORIGIN);
+    let anchors = anchors_buffer(device, chunks, ORIGIN);
     let mut shown = Slab::new("instances shown", BufferUsages::STORAGE, &SLABS);
-    shown.fit(&device, &queue, records.len() as u64 * 4);
-    shown.write(&queue, 0, &1.0f32.to_le_bytes().repeat(records.len()));
+    shown.fit(device, queue, records.len() as u64 * 4);
+    shown.write(queue, 0, &1.0f32.to_le_bytes().repeat(records.len()));
     let everywhere = Frustum(ViewFrustum {
         half_spaces: [
             Vec3::X,
@@ -166,34 +239,37 @@ fn the_gpu_draws_each_prop_the_view_sees_at_the_level_its_size_asks_for() {
     });
     let overview = CullView::new(&everywhere, frustum_eye(), PIXELS_AT_A_METER, false, false);
     culled.update(
-        &device,
-        &queue,
-        &kernel,
-        &gpu_table,
+        device,
+        queue,
+        kernel,
+        gpu_table,
         instances,
         shown.buffer().expect("the shares shown written"),
         &anchors,
-        seen_chunks(&chunks, &table, &everywhere, &overview, ORIGIN),
+        seen_chunks(chunks, table, &everywhere, &overview, ORIGIN),
         overview,
     );
     let mut encoder = device.create_command_encoder(&default());
-    culled.encode(&kernel, &gpu_table, &mut encoder);
+    culled.encode(kernel, gpu_table, &mut encoder);
     queue.submit([encoder.finish()]);
     culled.update(
-        &device,
-        &queue,
-        &kernel,
-        &gpu_table,
+        device,
+        queue,
+        kernel,
+        gpu_table,
         instances,
         shown.buffer().expect("the shares shown written"),
         &anchors,
         seen,
-        view.clearing(subject, STEP),
+        match clears {
+            Clears::Fading => view.clearing(subject, STEP),
+            Clears::Everything => view.clearing_everything(subject, clears.span(), STEP),
+        },
     );
     let mut encoder = device.create_command_encoder(&default());
-    culled.encode(&kernel, &gpu_table, &mut encoder);
+    culled.encode(kernel, gpu_table, &mut encoder);
     queue.submit([encoder.finish()]);
-    let read = culled.read(&device, &queue);
+    let read = culled.read(device, queue);
 
     let mut drawn: HashMap<u32, Vec<(u32, ListedInstance)>> = HashMap::new();
     for (command, region) in read.commands.iter().enumerate() {
@@ -215,10 +291,11 @@ fn the_gpu_draws_each_prop_the_view_sees_at_the_level_its_size_asks_for() {
         let index = index as u32;
         let mut got = drawn.remove(&index).unwrap_or_default();
         got.sort_by_key(|(command, _)| *command);
-        let Some(expected) = reference(record, &models, &table, &frustum) else {
+        let Some(expected) = reference(record, models, table, &frustum) else {
             continue;
         };
-        let (expected, expected_shown) = match faded(record, &models, frustum_eye(), subject) {
+        let (expected, expected_shown) = match faded(record, models, frustum_eye(), subject, clears)
+        {
             None => continue,
             Some(Shown::Hidden) => {
                 hidden += u32::from(!expected.is_empty());
@@ -238,40 +315,40 @@ fn the_gpu_draws_each_prop_the_view_sees_at_the_level_its_size_asks_for() {
             commands(&got),
             commands_expected(&expected),
             "instance {index} ({record:?}) is drawn by the commands the reference draws it by \
-             (test seed {seed})"
+             ({clears:?}, test seed {seed})"
         );
         for ((_, got), (_, expected)) in got.iter().zip(&expected) {
             assert!(
                 (got.scale - expected).abs() <= expected * 1e-4,
-                "instance {index} is drawn at scale {expected}, not {} (test seed {seed})",
+                "instance {index} is drawn at scale {expected}, not {} ({clears:?}, test seed {seed})",
                 got.scale
             );
             assert_eq!(
                 (got.shown, got.faded_in),
                 (expected_shown, 1.0),
                 "instance {index} ({record:?}) shows as far as the reference says, by its model \
-                 whole without an impostor (test seed {seed})"
+                 whole without an impostor ({clears:?}, test seed {seed})"
             );
         }
         cleared += u32::from(!expected.is_empty() && expected_shown < 1.0);
     }
     assert!(
         drawn.is_empty(),
-        "nothing but the arena's instances is drawn (test seed {seed})"
+        "nothing but the arena's instances is drawn ({clears:?}, test seed {seed})"
     );
     // A random instance may hold the eye as well as the one placed round it.
     assert!(
         hidden >= 1,
-        "the instance the eye stands in is left out of the picture (test seed {seed})"
+        "the instance the eye stands in is left out of the picture ({clears:?}, test seed {seed})"
     );
     assert_eq!(
         read.missing, 0,
-        "every instance is drawn as its size asks, by its model (test seed {seed})"
+        "every instance is drawn as its size asks, by its model ({clears:?}, test seed {seed})"
     );
     let ambiguous = records.iter().flatten().count() as u32 - judged;
     assert!(
         read.drawn.abs_diff(expected_drawn) <= ambiguous,
-        "the kernel counts the {expected_drawn} instances it draws, not {} (test seed {seed})",
+        "the kernel counts the {expected_drawn} instances it draws, not {} ({clears:?}, test seed {seed})",
         read.drawn
     );
     assert!(
@@ -279,7 +356,7 @@ fn the_gpu_draws_each_prop_the_view_sees_at_the_level_its_size_asks_for() {
             && cleared > 0
             && judged as usize > records.iter().flatten().count() * 99 / 100,
         "the scene puts the kernel to the test: {expected_drawn} drawn, {cleared} cleared, \
-         {judged} judged (test seed {seed})"
+         {judged} judged ({clears:?}, test seed {seed})"
     );
 }
 
@@ -377,18 +454,20 @@ enum Shown {
     At(f32),
 }
 
-/// How the reference shows `record` after one frame of clearing from all of it shown: none where
-/// the eye or the way from it to `subject` lies too near the edge of its box for the GPU's
-/// rounding to be sure to judge it alike.
+/// How the reference shows `record` after one frame of a view that `clears` from all of it shown:
+/// none where the eye, the subject or the way from one to the other lies too near the edge of its
+/// box for the GPU's rounding to be sure to judge it alike.
 fn faded(
     record: &InstanceRecord,
     models: &[PlacedModel],
     eye: Vec3,
     subject: Vec3,
+    clears: Clears,
 ) -> Option<Shown> {
+    let fading = fades(record.prop);
     let Some(model) = models
         .get(record.prop as usize)
-        .filter(|_| fades(record.prop))
+        .filter(|_| fading || matches!(clears, Clears::Everything))
     else {
         return Some(Shown::At(1.0));
     };
@@ -397,25 +476,32 @@ fn faded(
         .with_scale(Vec3::splat(record.scale))
         .to_matrix()
         .inverse();
-    let (from, to) = (
-        local_from_world.transform_point3(eye),
-        local_from_world.transform_point3(subject),
-    );
+    let from = local_from_world.transform_point3(eye);
+    let span = clears.span();
+    let to = [subject - span, subject, subject + span]
+        .map(|point| local_from_world.transform_point3(point));
     let middle = Vec3::from(model.bounds.center);
     let half = Vec3::from(model.bounds.half_extents);
-    let inside = |grown: f32| {
-        let (low, high) = (middle - half - grown, middle + half + grown);
-        from.cmpge(low).all() && from.cmple(high).all()
+    let boxed = |grown: f32| (middle - half - grown, middle + half + grown);
+    let inside = |point: Vec3, grown: f32| {
+        let (low, high) = boxed(grown);
+        point.cmpge(low).all() && point.cmple(high).all()
     };
-    let crossed =
-        |grown: f32| segment_crosses(from, to, middle - half - grown, middle + half + grown);
+    let holds_the_eye = |grown: f32| inside(from, grown);
+    let holds_the_subject = |grown: f32| to.iter().any(|&point| inside(point, grown));
+    let crossed = |grown: f32| {
+        let (low, high) = boxed(grown);
+        to.iter()
+            .any(|&point| segment_crosses(from, point, low, high))
+    };
     let margin = 1e-3 * (1.0 + half.max_element());
-    if inside(margin) != inside(-margin) || crossed(margin) != crossed(-margin) {
+    let sure = |judged: &dyn Fn(f32) -> bool| judged(margin) == judged(-margin);
+    if !sure(&holds_the_eye) || !sure(&crossed) || (!fading && !sure(&holds_the_subject)) {
         return None;
     }
-    Some(if inside(0.0) {
+    Some(if fading && holds_the_eye(0.0) {
         Shown::Hidden
-    } else if crossed(0.0) {
+    } else if crossed(0.0) && (fading || !(holds_the_eye(0.0) || holds_the_subject(0.0))) {
         Shown::At(1.0 - STEP)
     } else {
         Shown::At(1.0)
