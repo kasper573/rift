@@ -105,7 +105,8 @@ impl Criteria {
     /// Everything `stats` fall short of, each said in a line.
     pub fn failures(&self, stats: &FrameStats) -> Vec<String> {
         let mut broken = Vec::new();
-        if stats.mean.0 < self.floor.0 {
+        let framed = stats.frames > 0;
+        if framed && stats.mean.0 < self.floor.0 {
             broken.push(format!(
                 "mean {:.0} fps under the floor of {:.0}",
                 stats.mean.0, self.floor.0
@@ -294,10 +295,11 @@ impl Window {
     /// The window's frames measured against `criteria`, with `opening`, where the window is an
     /// opening, how long the program took from its start until the area stood.
     pub fn stats(&self, criteria: &Criteria, opening: Option<Seconds>) -> Option<FrameStats> {
-        if self.samples.is_empty() {
-            return None;
-        }
         let arrivals: Vec<Seconds> = opening.into_iter().chain(self.arrival_times()).collect();
+        if self.samples.is_empty() {
+            // An opening whose every frame passed under the veil is judged by its time alone.
+            return opening.map(|_| FrameStats::arrived(arrivals));
+        }
         let mut times: Vec<f32> = self.samples.iter().map(|sample| sample.dt_ms.0).collect();
         times.sort_by(f32::total_cmp);
         let count = times.len();
@@ -476,6 +478,47 @@ pub struct FrameStats {
     /// Every frame of the window in order, for the course of a scenario's frame times: where its
     /// slow frames fall, and what the main world, the render world and the GPU took on each.
     pub trace: Vec<FrameTrace>,
+}
+
+impl FrameStats {
+    /// A window with no frames, of the view's arrivals alone.
+    fn arrived(arrivals: Vec<Seconds>) -> FrameStats {
+        FrameStats {
+            frames: 0,
+            seconds: 0.0,
+            mean: Fps(0.0),
+            p50: Millis(0.0),
+            p95: Millis(0.0),
+            p99: Millis(0.0),
+            p999: Millis(0.0),
+            low: Fps(0.0),
+            worst: Millis(0.0),
+            slow_share: 0.0,
+            stalls: 0,
+            slowest_arrival: arrivals.iter().copied().max_by(|a, b| a.0.total_cmp(&b.0)),
+            arrivals,
+            missing_frames: 0,
+            stale_frames: 0,
+            cpu_main: None,
+            cpu_render: None,
+            gpu: None,
+            draws: None,
+            instances: None,
+            props_drawn: None,
+            props_cast: None,
+            upload_bytes: None,
+            vfx_writes: None,
+            posed: None,
+            plans: None,
+            interface: None,
+            worst_frame: None,
+            stalled_frames: Vec::new(),
+            passes: Vec::new(),
+            slow_passes: Vec::new(),
+            slow_systems: Vec::new(),
+            trace: Vec::new(),
+        }
+    }
 }
 
 /// A system over the slow frames of a window: its median and longest time over those that named
