@@ -723,6 +723,11 @@ impl Kept {
         self.heights[at].is_some()
     }
 
+    /// Whether the area keeps the sample's ground with no water over it.
+    fn dry(&self, at: usize) -> bool {
+        self.holds(at) && !self.wet(at)
+    }
+
     /// Whether the area keeps water over the sample, which takes in whatever runs into it.
     fn wet(&self, at: usize) -> bool {
         self.water[at].is_some()

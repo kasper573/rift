@@ -237,14 +237,35 @@ fn raised_land_keeps_the_ground_an_area_holds_finer_and_blends_into_it() {
     );
 }
 
+/// Raising land lays no sea over dry ground an area keeps under the sea's level away from the
+/// sea: the sea floods only what it reaches, and ground kept dry, however deep a pit is dug in
+/// it, is no way out to the sea for the land's water.
+#[test]
+fn raised_land_lays_no_sea_over_ground_kept_dry_under_its_level() {
+    let area = kept_isle(KEPT_LEVEL, SUNK_SIDE, SUNK_TILE, KeptTile::Sunk, BLEND);
+    let middle = (SUNK_TILE * TILE_PIXELS + TILE_PIXELS / 2) >> KEPT_LEVEL;
+    let surface = area
+        .water
+        .value_at(KEPT_LEVEL, middle, middle)
+        .height()
+        .map(|surface| surface.0);
+    assert!(
+        surface.is_none_or(|surface| surface > SEA_LEVEL + HELD_WITHIN),
+        "the pit the isle keeps dry under the sea's level, away from the sea, holds the sea at \
+         {surface:?}"
+    );
+}
+
 /// How the tile an isle keeps lies, painted [`TURF`] all over: level at the kept height; level
-/// with a channel of water sunk under it from its middle out across its western edge; or falling
-/// from the kept height along its eastern edge to [`TILT`] under it along its western.
+/// with a channel of water sunk under it from its middle out across its western edge; falling
+/// from the kept height along its eastern edge to [`TILT`] under it along its western; or sunk
+/// dry to [`SUNK_HEIGHT`], under the sea's level, on an isle whose sea lies round its edges.
 #[derive(Clone, Copy, PartialEq)]
 enum KeptTile {
     Level,
     Channelled,
     Tilted,
+    Sunk,
 }
 
 /// An isle `side` metres wide, raised at `level` round the one finest tile it holds, the
@@ -269,6 +290,8 @@ fn kept_isle(level: u8, side: u32, tile: u32, lies: KeptTile, blend: f64) -> Arc
                     row,
                     WaterLevel::of(Meters(KEPT_HEIGHT - CHANNEL_DEPTH)),
                 );
+            } else if lies == KeptTile::Sunk {
+                kept.set_sample(column, row, Meters(SUNK_HEIGHT));
             } else if lies == KeptTile::Tilted {
                 let west = f64::from(last - column) / f64::from(last - first);
                 kept.set_sample(column, row, Meters(KEPT_HEIGHT - TILT * west));
@@ -290,11 +313,18 @@ fn kept_isle(level: u8, side: u32, tile: u32, lies: KeptTile, blend: f64) -> Arc
         Some(TURF)
     });
     let game = game.tiles("isle", area::PAINT, &paint);
+    let sea = (lies == KeptTile::Sunk).then(|| {
+        json!({
+            "water": path("water", POND), "share": SUNK_SEA_SHARE, "level": SEA_LEVEL,
+            "depth": 20.0, "lands": 2000.0, "edges": SUNK_SEA_EDGES,
+        })
+    });
     let content = game
         .land("isle", design(json!({
             "level": level,
             "relief": { "lowlands": LAND_HEIGHT, "rolling": 0.0, "swells": 220.0, "ranges": 0.0, "apart": 640.0, "peaks": 0.0, "ridges": 200.0, "warp": 0.0 },
             "lakes": { "water": path("water", POND), "deeper_than": 0.5 },
+            "sea": sea,
             "wear": { "rain": 0.0, "rest": 38.0 },
             "blend": blend,
         })))
@@ -350,6 +380,13 @@ const WIDE_BLEND: f64 = 4096.0;
 /// The place among a declared area's terrains of its turf, which the land lays nowhere.
 const TURF: u8 = 0;
 const TILT: f64 = 8.0;
+/// An isle wide enough that a tile in its middle lies well inland of a sea held round its edges
+/// so far in, covering so much of it, and how far under the sea's level the tile is dug there.
+const SUNK_SIDE: u32 = 4096;
+const SUNK_TILE: u32 = 3;
+const SUNK_SEA_EDGES: f64 = 150.0;
+const SUNK_SEA_SHARE: f64 = 0.15;
+const SUNK_HEIGHT: f64 = SEA_LEVEL - 5.0;
 
 /// The level of its ground the isle is raised at.
 const LEVEL: u8 = 7;

@@ -57,11 +57,8 @@ impl Waters {
 /// sea over a bed cut under its level; lower than that, it has run into it.
 pub(super) fn lay(heights: &mut Field, land: &LandDef, kept: &Kept, roughened: f64) -> Waters {
     let sea = land.sea.map(|sea| sea.level.0);
-    let in_sea = |height: f64| sea.is_some_and(|sea| height < sea);
-    let into_sea = |heights: &Field, at: usize| {
-        let ground = heights.values[at];
-        in_sea(ground).then_some(ground)
-    };
+    let in_sea = |heights: &Field, at: usize| in_sea(heights, kept, sea, at);
+    let into_sea = |heights: &Field, at: usize| in_sea(heights, at).then_some(heights.values[at]);
     let drained =
         |heights: &Field| Drained::of(heights, |at| kept.water(at).or(into_sea(heights, at)));
     if let Some(rivers) = land.rivers {
@@ -103,7 +100,7 @@ pub(super) fn lay(heights: &mut Field, land: &LandDef, kept: &Kept, roughened: f
         .into_par_iter()
         .map(|at| {
             let over = |still: f64| river(at).is_none_or(|river| river <= still);
-            if let Some(sea) = sea.filter(|sea| in_sea(heights.values[at]) && over(*sea)) {
+            if let Some(sea) = sea.filter(|sea| in_sea(heights, at) && over(*sea)) {
                 return Some((sea, Which::Sea));
             }
             let lake = lakes.as_ref().and_then(|lakes| lakes[at]);
@@ -257,7 +254,14 @@ fn open_corner(
 /// there, or the `sea` over ground under its level.
 fn standing(heights: &Field, kept: &Kept, sea: Option<f64>, at: usize) -> Option<f64> {
     kept.water(at)
-        .or(sea.filter(|sea| heights.values[at] < *sea))
+        .or(sea.filter(|_| in_sea(heights, kept, sea, at)))
+}
+
+/// Whether the `sea` lies over a sample: over ground under its level, but never over ground
+/// `kept` dry, however low: the area says no water stands there, so it is no way out to the sea
+/// either.
+fn in_sea(heights: &Field, kept: &Kept, sea: Option<f64>, at: usize) -> bool {
+    sea.is_some_and(|sea| heights.values[at] < sea) && !kept.dry(at)
 }
 
 /// Cuts the rivers into `heights` wherever the land a sample drains passes what a river gathers,
@@ -292,14 +296,12 @@ fn cut_rivers(
     } = *runoff;
     let (columns, rows, spacing) = (heights.columns as i64, heights.rows as i64, heights.spacing);
     let gathers = f64::from(rivers.gathers.0);
-    let in_sea = |height: f64| sea.is_some_and(|sea| height < sea);
+    let in_sea = |at: usize| in_sea(heights, kept, sea, at);
     let strength = |at: usize| (f64::from(drains[at]) / gathers).ln() + 1.0;
     let depth = |at: usize| rivers.depth.0 * strength(at);
     let runs: Vec<bool> = (0..heights.len())
         .into_par_iter()
-        .map(|at| {
-            f64::from(drains[at]) >= gathers && !in_sea(heights.values[at]) && !kept.holds(at)
-        })
+        .map(|at| f64::from(drains[at]) >= gathers && !in_sea(at) && !kept.holds(at))
         .collect();
     let downstream_first: Vec<usize> = drained.downstream_first().filter(|&at| runs[at]).collect();
 
@@ -318,7 +320,7 @@ fn cut_rivers(
             .filter(|&beside| {
                 let ground = heights.values[beside];
                 !runs[beside]
-                    && !in_sea(ground)
+                    && !in_sea(beside)
                     && !kept.wet(beside)
                     && drained.level[beside] <= ground
             })
@@ -335,7 +337,7 @@ fn cut_rivers(
         let holds_water = |corner: usize| {
             let ground = heights.values[corner];
             surfaces[corner].is_some()
-                || in_sea(ground)
+                || in_sea(corner)
                 || kept.wet(corner)
                 || drained.level[corner] > ground
         };
