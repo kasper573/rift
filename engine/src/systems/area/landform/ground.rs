@@ -142,7 +142,6 @@ pub(super) fn lay(
                 height: height + moved(2, fray.height.0),
                 slope: heights.slope(at) + moved(3, f64::from(fray.slope.0)),
                 under_water: wet,
-                shore: !wet && heights.neighbours(at).any(under_water),
             };
             let frozen = land.ice.is_some_and(|ice| {
                 waters.at(at).is_some() && measures.warmth < f64::from(ice.below.0)
@@ -246,7 +245,6 @@ struct Measures {
     height: f64,
     slope: f64,
     under_water: bool,
-    shore: bool,
 }
 
 impl Measures {
@@ -258,7 +256,6 @@ impl Measures {
             && rule
                 .under_water
                 .is_none_or(|under| under == self.under_water)
-            && rule.shore.is_none_or(|shore| shore == self.shore)
     }
 }
 

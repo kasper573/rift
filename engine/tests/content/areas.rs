@@ -985,6 +985,8 @@ fn made_ground_takes_the_terrain_its_slope_and_air_lay_on_every_level_and_painte
                 }),
                 warmth: None,
                 way: None,
+                shore: None,
+                under_water: None,
             },
             MadeTerrainRule {
                 terrain: 2,
@@ -995,6 +997,8 @@ fn made_ground_takes_the_terrain_its_slope_and_air_lay_on_every_level_and_painte
                     to: Some(Celsius(0.0)),
                 }),
                 way: None,
+                shore: None,
+                under_water: None,
             },
         ],
         Some(Air {
@@ -1006,6 +1010,7 @@ fn made_ground_takes_the_terrain_its_slope_and_air_lay_on_every_level_and_painte
         paint: &paint,
         heights: &heights,
         warmth: &warmth,
+        water: &WaterSurface::new(size, relief),
         made: &made,
     };
     let at = |x: f64, y: f64| laid.at(Pos::new(GROUND_ORIGIN.x + x, GROUND_ORIGIN.y + y));
@@ -1023,6 +1028,108 @@ fn made_ground_takes_the_terrain_its_slope_and_air_lay_on_every_level_and_painte
         laid.block_at(coarse, (pixel(1500.0), pixel(2000.0)), 1, 1),
         [1],
         "a coarser level lays the slope alike"
+    );
+}
+
+/// Made ground lays its bed under the water and a strand along the water's edge at their own
+/// scale, however coarse the paint they are made from: the bed where the water stands, and on
+/// dry ground made from a coarse bed the terrain a rule gives it; the strand as far from the
+/// water as the rule says and no farther, on dry ground only, and on no level whose pixels lie
+/// further apart than the strand is wide; alike in a small area and one a million times larger.
+/// What the coarse level itself says stands.
+#[test]
+fn made_ground_lays_its_bed_under_the_water_and_a_strand_along_its_edge() {
+    let relief = Relief {
+        lowest: Meters(-100.0),
+        highest: Meters(2000.0),
+        detail: 0,
+    };
+    let rule = |terrain: u8| MadeTerrainRule {
+        terrain,
+        over: PaintNames::default(),
+        slope: None,
+        warmth: None,
+        way: None,
+        shore: None,
+        under_water: None,
+    };
+    let made = MadeTerrains::new(
+        vec![
+            MadeTerrainRule {
+                under_water: Some(true),
+                ..rule(2)
+            },
+            MadeTerrainRule {
+                shore: Some(Meters(16.0)),
+                ..rule(1)
+            },
+            MadeTerrainRule {
+                over: PaintNames::of(&[2]),
+                under_water: Some(false),
+                ..rule(3)
+            },
+        ],
+        None,
+    );
+    let (lake, side) = (2000u32, 128u32);
+    let edge = f64::from(lake + side - 1) / 2.0;
+    let middle = f64::from(lake) / 2.0 + 32.0;
+    let laid_in = |width: u32| {
+        let size = GroundSize {
+            width,
+            height: width,
+        };
+        let heights = Heightfield::new(size, relief);
+        let mut water = WaterSurface::new(size, relief);
+        water.put_block(0, (lake, lake), side, side, |_, _| {
+            Some(WaterLevel::of(Meters(0.5)))
+        });
+        let mut paint = PaintMap::plain(size);
+        let coarse = |at: f64| (at / TileKey::spacing(6).0) as u32;
+        let (bed_from, bed_to) = (coarse(960.0), coarse(1152.0));
+        paint.put_block(
+            6,
+            (bed_from, bed_from),
+            bed_to - bed_from,
+            bed_to - bed_from,
+            |_, _| Some(2),
+        );
+        let warmth = WarmthMap::climates(size);
+        let read = |level: u8, x: f64| {
+            let laid = LaidGround {
+                paint: &paint,
+                heights: &heights,
+                warmth: &warmth,
+                water: &water,
+                made: &made,
+            };
+            let pixel = |at: f64| (at / TileKey::spacing(level).0) as i64;
+            laid.block_at(level, (pixel(x), pixel(middle)), 1, 1)[0]
+        };
+        [
+            read(0, middle),
+            read(0, edge - 4.0),
+            read(0, edge + 4.0),
+            read(0, edge + 12.0),
+            read(0, edge + 30.0),
+            read(0, edge + 150.0),
+            read(2, edge - 6.0),
+            read(2, edge + 6.0),
+            read(2, edge + 30.0),
+            read(6, edge + 8.0),
+        ]
+    };
+    let small = laid_in(32_768);
+    assert_eq!(
+        small,
+        [2, 2, 1, 1, 3, 0, 2, 1, 3, 2],
+        "under the water the bed, beside it a strand to 16 m, past it the dry ground's own over the \
+         coarse bed and the plain ground past that, and on a level of 32 m pixels the bed it says"
+    );
+    assert_eq!(
+        laid_in(32_768 * 1024),
+        small,
+        "the bed and the strand lie alike in an area a million times larger"
     );
 }
 
@@ -1056,6 +1163,8 @@ fn made_ground_lays_a_way_along_its_network_alike_whoever_asks() {
             slope: None,
             warmth: None,
             way: Some(way),
+            shore: None,
+            under_water: None,
         }],
         None,
     );
@@ -1063,6 +1172,7 @@ fn made_ground_lays_a_way_along_its_network_alike_whoever_asks() {
         paint: &paint,
         heights: &heights,
         warmth: &warmth,
+        water: &WaterSurface::new(size, relief),
         made: &made,
     };
     let side = 1024usize;

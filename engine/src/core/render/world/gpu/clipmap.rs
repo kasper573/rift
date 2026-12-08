@@ -740,6 +740,7 @@ impl ClipGround {
             paint: &self.paint,
             heights: &self.heights,
             warmth: &self.warmth,
+            water: &self.water,
             made: &self.made,
         }
     }

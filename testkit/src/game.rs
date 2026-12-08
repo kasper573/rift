@@ -940,6 +940,13 @@ impl Game {
             .edit("area", name, |row| {
                 row["relief"] = json!(relief);
                 row["climate"] = json!(climate);
+                let listed = row["terrains"]
+                    .as_array_mut()
+                    .expect("an area lists its terrains");
+                for material in [Material::Gravel, Material::Sand] {
+                    listed.push(json!(path("terrain", &landscape_terrain(material))));
+                }
+                row["made_terrains"] = landscape_beds();
             })
             .land(name, design)
             .raised(name)
@@ -1365,7 +1372,7 @@ fn landscape_terrain(material: Material) -> String {
 }
 
 /// Where each ground of a landscape lies, as land shaped by weather lays it: sand and gravel
-/// under its waters and sand along them, bare rock on cliffs, glacier ice where it lies coldest and
+/// under its waters, bare rock on cliffs, glacier ice where it lies coldest and
 /// gentle enough to hold it, snow where it lies cold and gentle enough, scree under the cliffs and
 /// where it lies too cold for anything to grow, dirt where it lies dry or barely warm enough, and
 /// grass everywhere else.
@@ -1374,7 +1381,6 @@ fn landscape_grounds() -> Value {
     json!([
         { "terrain": terrain(Material::Gravel), "under_water": true, "slope": { "from": 6.0 } },
         { "terrain": terrain(Material::Sand), "under_water": true },
-        { "terrain": terrain(Material::Sand), "shore": true, "slope": { "to": 14.0 } },
         { "terrain": terrain(Material::Rock), "slope": { "from": 40.0 } },
         { "terrain": terrain(Material::Ice), "warmth": { "to": -10.0 }, "slope": { "to": 30.0 } },
         { "terrain": terrain(Material::Snow), "warmth": { "to": -2.0 }, "slope": { "to": 36.0 } },
@@ -1383,6 +1389,17 @@ fn landscape_grounds() -> Value {
         { "terrain": terrain(Material::Dirt), "warmth": { "to": 3.0 } },
         { "terrain": terrain(Material::Dirt), "wetness": { "to": 0.12 } },
         { "terrain": terrain(Material::Grass) },
+    ])
+}
+
+/// What a landscape's ground lies under at its waters, at the ground's own scale finer than its
+/// land's samples: gravel and sand under the water, and sand along it.
+fn landscape_beds() -> Value {
+    let terrain = |material: Material| path("terrain", &landscape_terrain(material));
+    json!([
+        { "terrain": terrain(Material::Gravel), "under_water": true, "slope": { "from": 6.0 } },
+        { "terrain": terrain(Material::Sand), "under_water": true },
+        { "terrain": terrain(Material::Sand), "shore": 20.0, "slope": { "to": 14.0 } },
     ])
 }
 

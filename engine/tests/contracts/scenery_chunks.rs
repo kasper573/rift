@@ -1,7 +1,7 @@
 use bevy::color::LinearRgba;
 use engine::core::ground::{
     GroundSize, GroveField, Groves, Heightfield, LaidGround, MadeTerrains, PaintMap,
-    SAMPLES_PER_METER, WarmthMap,
+    SAMPLES_PER_METER, WarmthMap, WaterSurface,
 };
 use engine::core::math::{Pos, Rect, Rng, Size};
 use engine::core::render::world::cover::{CHUNK_CELLS, Spread};
@@ -198,10 +198,12 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
     };
     let cover = StrewnCover { slot: 1, seed: 9 };
     let (warmth, made) = (WarmthMap::climates(GROUND), MadeTerrains::default());
+    let water = WaterSurface::new(GROUND, HEIGHTS);
     let laid = |paint| LaidGround {
         paint,
         heights: &heights,
         warmth: &warmth,
+        water: &water,
         made: &made,
     };
     let strewn = strewn_in(&LaidChunk::of(laid(&paint), chunk), cover, &spread, None);

@@ -258,9 +258,6 @@ pub struct GroundRule {
     /// Whether it lies only under water, or only out of it; anywhere without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub under_water: Option<bool>,
-    /// Whether it lies only on dry land beside a water, or only away from one; anywhere without.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shore: Option<bool>,
 }
 
 /// How far the borders between terrains wander from where the rules draw them, as weather and soil
@@ -324,7 +321,6 @@ impl ContentFile for LandDef {
                 height: None,
                 slope: None,
                 under_water: None,
-                shore: None,
             }],
             fray: Fray::default(),
             wonders: Vec::new(),

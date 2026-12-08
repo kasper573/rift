@@ -463,9 +463,11 @@ impl<'a> Raised<'a> {
         (0..=at_level(rows)).flat_map(move |row| {
             (0..=at_level(columns)).map(move |column| {
                 let level = self.level;
-                let terrain = self.area.terrains
-                    [usize::from(self.area.paint.value_at(level, column, row))]
-                .path(self.content);
+                let laid =
+                    self.area
+                        .laid()
+                        .block_at(level, (i64::from(column), i64::from(row)), 1, 1)[0];
+                let terrain = self.area.terrains[usize::from(laid)].path(self.content);
                 let ground = self.area.heights.value_at(level, column, row).meters().0;
                 let water = self
                     .area

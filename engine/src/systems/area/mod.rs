@@ -1120,6 +1120,7 @@ impl Area {
             paint,
             heights,
             warmth: &self.warmth,
+            water: &self.water,
             made: &self.made_terrains,
         }
     }
