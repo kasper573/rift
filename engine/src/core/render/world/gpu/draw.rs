@@ -77,6 +77,7 @@ use super::clipmap::{
     ClipmapLayout, ClipmapShown, ClipmapTexture, GpuClipmap, GroundClipmap, SampleRect,
 };
 use super::cull;
+use super::kept::KeptBindGroup;
 use super::surface::SURFACE_FALL_MOST;
 use crate::core::ground::{PaintNames, SAMPLES_PER_METER, TILE_PIXELS};
 use crate::core::math::Pos;
@@ -392,12 +393,28 @@ struct SheetUniform {
 
 /// A terrain's sheets as they are bound to draw, each once its material is on the GPU.
 #[derive(Component)]
-struct SheetBindings(Vec<Option<BoundSheet>>);
+struct SheetBindings(Vec<SheetBinding>);
 
-/// A sheet's bind group, its material's, how its material is drawn, and whether it is drawn
-/// solid over the picture behind it rather than blended.
+/// What a sheet tells its shader of itself, the sky's picture it mirrors, its bind group, and
+/// once its looks and its material are on the GPU, how it is drawn.
+#[derive(Default)]
+struct SheetBinding {
+    uniform: UniformBuffer<SheetUniform>,
+    sky: sky_picture::EverySize,
+    sheet: Option<KeptBindGroup>,
+    bound: Option<BoundSheet>,
+}
+
+impl SheetBinding {
+    /// The sheet's bind group and how it is drawn, once it can be.
+    fn drawn(&self) -> Option<(&BindGroup, &BoundSheet)> {
+        Some((self.sheet.as_ref()?.group(), self.bound.as_ref()?))
+    }
+}
+
+/// A sheet's material's bind group, how its material is drawn, and whether it is drawn solid
+/// over the picture behind it rather than blended.
 struct BoundSheet {
-    sheet: BindGroup,
     material: BindGroup,
     properties: Arc<MaterialProperties>,
     kind: TypeId,
@@ -418,11 +435,12 @@ struct SheetPipeline {
 }
 
 /// A terrain's bind groups: its pieces and clipmap, and its paint once its pictures are on the
-/// GPU.
-#[derive(Component)]
+/// GPU, with the finish the paint binds.
+#[derive(Component, Default)]
 struct GroundBindings {
-    ground: BindGroup,
-    paint: Option<BindGroup>,
+    ground: Option<KeptBindGroup>,
+    paint: Option<KeptBindGroup>,
+    finish: UniformBuffer<Vec2>,
 }
 
 #[derive(Resource)]
@@ -581,12 +599,15 @@ impl<P: PhaseItem, const LIT: bool> RenderCommand<P> for DrawGround<LIT> {
         let Some(shown) = buffers.views.get(&view.retained_view_entity) else {
             return RenderCommandResult::Skip;
         };
-        pass.set_bind_group(GROUND_GROUP, &bindings.ground, &[]);
+        let Some(ground) = &bindings.ground else {
+            return RenderCommandResult::Skip;
+        };
+        pass.set_bind_group(GROUND_GROUP, ground.group(), &[]);
         if LIT {
             let Some(paint) = &bindings.paint else {
                 return RenderCommandResult::Skip;
             };
-            pass.set_bind_group(PAINT_GROUP, paint, &[]);
+            pass.set_bind_group(PAINT_GROUP, paint.group(), &[]);
         }
         pass.set_vertex_buffer(0, vertices.slice(..));
         pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
@@ -1140,18 +1161,22 @@ impl GroundBuffers {
 fn bind_grounds(
     mut commands: Commands,
     device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
     cache: Res<PipelineCache>,
     pipeline: Option<Res<GroundPipeline>>,
     images: Res<RenderAssets<GpuImage>>,
-    grounds: Query<(Entity, &ExtractedGround, &GpuClipmap, &GroundBuffers)>,
-    mut paints: Local<HashMap<Entity, UniformBuffer<Vec2>>>,
-    queue: Res<RenderQueue>,
+    mut grounds: Query<(
+        Entity,
+        &ExtractedGround,
+        &GpuClipmap,
+        &GroundBuffers,
+        Option<&mut GroundBindings>,
+    )>,
 ) {
     let Some(pipeline) = pipeline else {
         return;
     };
-    paints.retain(|entity, _| grounds.contains(*entity));
-    for (entity, ground, clipmap, buffers) in &grounds {
+    for (entity, ground, clipmap, buffers, kept) in &mut grounds {
         let (Some(uniform), Some(pieces), Some(levels)) = (
             buffers.ground.binding(),
             buffers.pieces.buffer(),
@@ -1159,7 +1184,14 @@ fn bind_grounds(
         ) else {
             continue;
         };
-        let bound = device.create_bind_group(
+        let mut made = None;
+        let bindings = match kept {
+            Some(kept) => kept.into_inner(),
+            None => made.insert(GroundBindings::default()),
+        };
+        bindings.ground = Some(KeptBindGroup::kept_or_made(
+            bindings.ground.take(),
+            &device,
             "ground_pieces",
             &cache.get_bind_group_layout(&pipeline.ground),
             &BindGroupEntries::with_indices((
@@ -1169,20 +1201,23 @@ fn bind_grounds(
                 (103, clipmap.view(ClipmapTexture::Heights)),
                 (108, clipmap.view(ClipmapTexture::Surface)),
             )),
-        );
+        ));
         let paint = &ground.paint;
-        let finish = paints.entry(entity).or_default();
-        finish.set(Vec2::new(paint.roughness, paint.reflectance));
-        finish.write_buffer(&device, &queue);
-        let painted = match (
+        bindings
+            .finish
+            .set(Vec2::new(paint.roughness, paint.reflectance));
+        bindings.finish.write_buffer(&device, &queue);
+        bindings.paint = match (
             images.get(&paint.pictures),
             images.get(&paint.board),
             images.get(&paint.layers),
             images.get(&paint.waters),
-            finish.binding(),
+            bindings.finish.binding(),
         ) {
             (Some(pictures), Some(board), Some(layers), Some(waters), Some(finish)) => {
-                Some(device.create_bind_group(
+                Some(KeptBindGroup::kept_or_made(
+                    bindings.paint.take(),
+                    &device,
                     "ground_paint",
                     &cache.get_bind_group_layout(&pipeline.paint),
                     &BindGroupEntries::with_indices((
@@ -1200,10 +1235,9 @@ fn bind_grounds(
             }
             _ => None,
         };
-        commands.entity(entity).insert(GroundBindings {
-            ground: bound,
-            paint: painted,
-        });
+        if let Some(made) = made {
+            commands.entity(entity).insert(made);
+        }
     }
 }
 
@@ -1416,15 +1450,19 @@ fn bind_sheets(
     images: Res<RenderAssets<GpuImage>>,
     fallback: Res<FallbackImage>,
     video: Res<VideoPreferences>,
-    grounds: Query<(Entity, &ExtractedGround, &GpuClipmap, &GroundBuffers)>,
-    mut uniforms: Local<HashMap<Entity, Vec<UniformBuffer<SheetUniform>>>>,
+    mut grounds: Query<(
+        Entity,
+        &ExtractedGround,
+        &GpuClipmap,
+        &GroundBuffers,
+        Option<&mut SheetBindings>,
+    )>,
 ) {
     let Some(pipeline) = pipeline else {
         return;
     };
-    uniforms.retain(|entity, _| grounds.contains(*entity));
     let layout = cache.get_bind_group_layout(&pipeline.sheets);
-    for (entity, ground, clipmap, buffers) in &grounds {
+    for (entity, ground, clipmap, buffers, kept) in &mut grounds {
         let (Some(terrain), Some(pieces), Some(levels)) = (
             buffers.ground.binding(),
             buffers.pieces.buffer(),
@@ -1436,71 +1474,75 @@ fn bind_sheets(
             images.get(&ground.paint.layers),
             images.get(&ground.paint.waters),
         );
-        let held = uniforms.entry(entity).or_default();
-        held.resize_with(ground.sheets.len(), UniformBuffer::default);
-        let bound = ground
-            .sheets
-            .iter()
-            .zip(held.iter_mut())
-            .map(|(sheet, uniform)| {
-                uniform.set(SheetUniform {
-                    color: sheet.color.to_vec4(),
-                    index: u32::from(sheet.over.index()),
-                    on_water: u32::from(sheet.over.is_water()),
-                    open_samples: (OPEN_REACH.0 * f64::from(SAMPLES_PER_METER)) as u32,
-                    fall_most: SURFACE_FALL_MOST,
-                    under_sky: u32::from(matches!(
-                        sheet.over,
-                        SheetOver::Water { sky: Some(_), .. }
-                    )),
-                    mirrors_land: u32::from(video.water_mirrors == WaterMirrors::LandAndSky),
-                    bends: f32::from(u8::from(video.water_bends)),
-                });
-                uniform.write_buffer(&device, &queue);
-                let (Some(layers), Some(waters)) = looks else {
-                    return None;
-                };
-                let kind = sheet.material.type_id();
-                let prepared = materials.get(sheet.material.id())?;
-                let material = allocators
-                    .get(&kind)?
-                    .get(prepared.binding.group)?
-                    .bind_group()?
-                    .clone();
-                let sky = match &sheet.over {
-                    SheetOver::Water { sky: Some(sky), .. } => images.get(sky),
-                    _ => None,
-                };
-                let (sky_view, sky_sampler) = match sky {
-                    Some(picture) => (sky_picture::every_size(picture), &picture.sampler),
-                    None => (fallback.d2.texture_view.clone(), &fallback.d2.sampler),
-                };
-                let bound = device.create_bind_group(
-                    "ground_sheet",
-                    &layout,
-                    &BindGroupEntries::with_indices((
-                        (100, terrain.clone()),
-                        (101, pieces.as_entire_binding()),
-                        (102, levels.clone()),
-                        (103, clipmap.view(ClipmapTexture::Heights)),
-                        (108, clipmap.view(ClipmapTexture::Surface)),
-                        (110, uniform.binding()?),
-                        (111, &layers.texture_view),
-                        (112, &waters.texture_view),
-                        (113, &sky_view),
-                        (114, sky_sampler),
-                    )),
-                );
+        let mut made = None;
+        let bindings = match kept {
+            Some(kept) => kept.into_inner(),
+            None => made.insert(SheetBindings(Vec::new())),
+        };
+        bindings
+            .0
+            .resize_with(ground.sheets.len(), SheetBinding::default);
+        for (sheet, binding) in ground.sheets.iter().zip(&mut bindings.0) {
+            binding.uniform.set(SheetUniform {
+                color: sheet.color.to_vec4(),
+                index: u32::from(sheet.over.index()),
+                on_water: u32::from(sheet.over.is_water()),
+                open_samples: (OPEN_REACH.0 * f64::from(SAMPLES_PER_METER)) as u32,
+                fall_most: SURFACE_FALL_MOST,
+                under_sky: u32::from(matches!(sheet.over, SheetOver::Water { sky: Some(_), .. })),
+                mirrors_land: u32::from(video.water_mirrors == WaterMirrors::LandAndSky),
+                bends: f32::from(u8::from(video.water_bends)),
+            });
+            binding.uniform.write_buffer(&device, &queue);
+            binding.bound = None;
+            let (Some(layers), Some(waters), Some(uniform)) =
+                (looks.0, looks.1, binding.uniform.binding())
+            else {
+                continue;
+            };
+            let sky = match &sheet.over {
+                SheetOver::Water { sky: Some(sky), .. } => images.get(sky),
+                _ => None,
+            };
+            let (sky_view, sky_sampler) = match sky {
+                Some(picture) => (binding.sky.of(picture), &picture.sampler),
+                None => (&fallback.d2.texture_view, &fallback.d2.sampler),
+            };
+            binding.sheet = Some(KeptBindGroup::kept_or_made(
+                binding.sheet.take(),
+                &device,
+                "ground_sheet",
+                &layout,
+                &BindGroupEntries::with_indices((
+                    (100, terrain.clone()),
+                    (101, pieces.as_entire_binding()),
+                    (102, levels.clone()),
+                    (103, clipmap.view(ClipmapTexture::Heights)),
+                    (108, clipmap.view(ClipmapTexture::Surface)),
+                    (110, uniform),
+                    (111, &layers.texture_view),
+                    (112, &waters.texture_view),
+                    (113, sky_view),
+                    (114, sky_sampler),
+                )),
+            ));
+            let kind = sheet.material.type_id();
+            binding.bound = materials.get(sheet.material.id()).and_then(|prepared| {
                 Some(BoundSheet {
-                    sheet: bound,
-                    material,
+                    material: allocators
+                        .get(&kind)?
+                        .get(prepared.binding.group)?
+                        .bind_group()?
+                        .clone(),
                     properties: prepared.properties.clone(),
                     kind,
                     through: sheet.over.is_water(),
                 })
-            })
-            .collect();
-        commands.entity(entity).insert(SheetBindings(bound));
+            });
+        }
+        if let Some(made) = made {
+            commands.entity(entity).insert(made);
+        }
     }
 }
 
@@ -1545,14 +1587,18 @@ fn queue_sheets(
                 .0
                 .iter()
                 .zip(ranges)
-                .map(|(bound, range)| {
-                    let bound = bound.as_ref().filter(|_| !range.is_empty())?;
+                .map(|(binding, range)| {
+                    let (_, bound) = binding.drawn().filter(|_| !range.is_empty())?;
                     pipeline.specialize(&cache, key, bound)
                 })
                 .collect();
             let first = |through: bool| {
-                bindings.0.iter().zip(&ids).find_map(|(bound, id)| {
-                    id.filter(|_| bound.as_ref().is_some_and(|sheet| sheet.through == through))
+                bindings.0.iter().zip(&ids).find_map(|(binding, id)| {
+                    id.filter(|_| {
+                        binding
+                            .drawn()
+                            .is_some_and(|(_, sheet)| sheet.through == through)
+                    })
                 })
             };
             if let (Some(id), Some(phase)) =
@@ -1712,8 +1758,8 @@ impl<P: PhaseItem, const THROUGH: bool> RenderCommand<P> for DrawSheets<THROUGH>
         };
         pass.set_vertex_buffer(0, vertices.slice(..));
         pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
-        for ((bound, range), id) in bindings.0.iter().zip(ranges).zip(ids) {
-            let (Some(bound), Some(id)) = (bound, id) else {
+        for ((binding, range), id) in bindings.0.iter().zip(ranges).zip(ids) {
+            let (Some((sheet, bound)), Some(id)) = (binding.drawn(), id) else {
                 continue;
             };
             if bound.through != THROUGH {
@@ -1724,7 +1770,7 @@ impl<P: PhaseItem, const THROUGH: bool> RenderCommand<P> for DrawSheets<THROUGH>
                 continue;
             };
             pass.set_render_pipeline(drawn);
-            pass.set_bind_group(GROUND_GROUP, &bound.sheet, &[]);
+            pass.set_bind_group(GROUND_GROUP, sheet, &[]);
             pass.set_bind_group(PAINT_GROUP, &bound.material, &[]);
             pass.draw_indexed(0..count, 0, range.clone());
         }

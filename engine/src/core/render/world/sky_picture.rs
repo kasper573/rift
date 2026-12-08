@@ -33,7 +33,7 @@ use bevy::prelude::*;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::{
-    PipelineCache, TextureFormat, TextureUsages, TextureView, TextureViewDescriptor,
+    PipelineCache, TextureFormat, TextureId, TextureUsages, TextureView, TextureViewDescriptor,
 };
 use bevy::render::renderer::{RenderContext, ViewQuery};
 use bevy::render::texture::GpuImage;
@@ -85,12 +85,30 @@ pub struct Repainted(pub u32);
 /// lean: straight up, where a pixel spans the angle a quarter turn's radius of pixels does.
 pub const PIXEL: Radians = Radians(std::f32::consts::PI / SIDE as f32);
 
-/// The whole of a sky's picture as a reader binds it, every size of it: the image's own view is
-/// the finest alone, which is all its camera may draw into.
-pub fn every_size(picture: &GpuImage) -> TextureView {
-    picture
-        .texture
-        .create_view(&TextureViewDescriptor::default())
+/// The whole of a sky's picture as a reader binds it, every size of it, kept while the picture's
+/// texture stands: the image's own view is the finest alone, which is all its camera may draw
+/// into.
+#[derive(Default)]
+pub struct EverySize(Option<(TextureId, TextureView)>);
+
+impl EverySize {
+    pub fn of(&mut self, picture: &GpuImage) -> &TextureView {
+        let texture = picture.texture.id();
+        if self.0.as_ref().is_some_and(|(of, _)| *of != texture) {
+            self.0 = None;
+        }
+        &self
+            .0
+            .get_or_insert_with(|| {
+                (
+                    texture,
+                    picture
+                        .texture
+                        .create_view(&TextureViewDescriptor::default()),
+                )
+            })
+            .1
+    }
 }
 
 /// The layers a picture of the sky seen on `seen_on` is drawn on: the camera's, and its face's.

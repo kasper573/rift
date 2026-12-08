@@ -73,6 +73,7 @@ use super::impostor::{
     self, ALBEDO_FORMAT, BAKE_DEPTH, BakeJob, CELLS, DEPTH_FORMAT, ImpostorAtlas, ImpostorOrders,
     NORMAL_FORMAT, Readback,
 };
+use super::kept::{self, KeptBindGroup};
 use crate::core::render::world::RenderProgress;
 
 pub struct PropDrawPlugin;
@@ -88,6 +89,7 @@ impl Plugin for PropDrawPlugin {
         };
         render_app
             .init_resource::<PropBindings>()
+            .init_resource::<SingledBindings>()
             .add_render_command::<AlphaMask3d, DrawLitProps>()
             .add_render_command::<AlphaMask3dPrepass, DrawPropDepth>()
             .add_render_command::<Shadow, DrawPropDepth>()
@@ -176,7 +178,7 @@ enum PropPass {
 #[derive(Resource, Default)]
 struct PropBindings {
     /// Each view's instances of each scenery: for the depth passes, and for the lit ones.
-    instances: HashMap<(Entity, RetainedViewEntity, bool), BindGroup>,
+    instances: HashMap<(Entity, RetainedViewEntity, bool), KeptBindGroup>,
     drawn: HashMap<(Entity, RetainedViewEntity, PropPass), Vec<PartDraw>>,
     /// The impostor atlas, bound where a part's material would be, and how often it had grown
     /// when it was bound.
@@ -423,12 +425,18 @@ fn bind_props(
     atlas: Option<Res<ImpostorAtlas>>,
     culls: Res<PropCulls>,
     arenas: Res<InstanceArenas>,
-    mut bindings: ResMut<PropBindings>,
+    (mut bindings, mut singled): (ResMut<PropBindings>, ResMut<SingledBindings>),
 ) {
+    singled.0.retain(|(scenery, view, _), _| {
+        culls
+            .0
+            .get(scenery)
+            .is_some_and(|cull| cull.views.contains_key(view))
+    });
     let Some(pipeline) = pipeline else {
         return;
     };
-    bindings.instances.clear();
+    let mut kept = std::mem::take(&mut bindings.instances);
     let (Some(mesh), Some(clearing), layout) = (
         pipeline.mesh.binding(),
         pipeline.clearing.binding(),
@@ -463,22 +471,23 @@ fn bind_props(
         };
         for (view, culled) in &cull.views {
             for (lit, drawn) in [(false, culled.drawn()), (true, culled.lit_drawn())] {
-                bindings.instances.insert(
-                    (*scenery, *view, lit),
-                    device.create_bind_group(
-                        "prop_instances",
-                        &layout,
-                        &BindGroupEntries::with_indices((
-                            (0, mesh.clone()),
-                            (100, records.as_entire_binding()),
-                            (101, drawn.as_entire_binding()),
-                            (102, clearing.clone()),
-                            (103, props.clone()),
-                            (104, layers.clone()),
-                            (108, anchors.as_entire_binding()),
-                        )),
-                    ),
+                let key = (*scenery, *view, lit);
+                let group = KeptBindGroup::kept_or_made(
+                    kept.remove(&key),
+                    &device,
+                    "prop_instances",
+                    &layout,
+                    &BindGroupEntries::with_indices((
+                        (0, mesh.clone()),
+                        (100, records.as_entire_binding()),
+                        (101, drawn.as_entire_binding()),
+                        (102, clearing.clone()),
+                        (103, props.clone()),
+                        (104, layers.clone()),
+                        (108, anchors.as_entire_binding()),
+                    )),
                 );
+                bindings.instances.insert(key, group);
             }
         }
     }
@@ -1571,7 +1580,7 @@ impl<P: PhaseItem, const LIT: bool> RenderCommand<P> for DrawProps<LIT> {
         };
         pass.set_vertex_buffer(0, vertices.slice(..));
         pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
-        pass.set_bind_group(INSTANCE_GROUP, instances, &[]);
+        pass.set_bind_group(INSTANCE_GROUP, instances.group(), &[]);
         for part in parts {
             let Some(drawn) = cache.get_render_pipeline(part.pipeline) else {
                 progress.awaiting(cache.get_render_pipeline_state(part.pipeline));
@@ -1605,6 +1614,20 @@ pub(super) struct SingledProps<'w> {
     cache: Res<'w, PipelineCache>,
     view: Res<'w, PrepassViewBindGroup>,
     progress: Res<'w, RenderProgress>,
+    queue: Res<'w, RenderQueue>,
+    singled: ResMut<'w, SingledBindings>,
+}
+
+/// What each view singles out of each scenery in each pass is drawn with: its slot and its
+/// instances' marks, and the instances bound with them.
+#[derive(Resource, Default)]
+struct SingledBindings(HashMap<(Entity, RetainedViewEntity, PropPass), SingledBinding>);
+
+#[derive(Default)]
+struct SingledBinding {
+    slot: Option<Buffer>,
+    marks: Option<Buffer>,
+    instances: Option<KeptBindGroup>,
 }
 
 impl SingledProps<'_> {
@@ -1612,7 +1635,7 @@ impl SingledProps<'_> {
     /// under its place among them as its slot: the parts [`PropQueue::ids`] readied, over the
     /// depth the view was drawn with, its uniforms at `offset`.
     pub(super) fn draw_ids(
-        &self,
+        &mut self,
         device: &RenderDevice,
         pass: &mut wgpu::RenderPass,
         view: RetainedViewEntity,
@@ -1636,7 +1659,7 @@ impl SingledProps<'_> {
     /// scenery: the parts [`PropQueue::marks`] readied, of the instances `marked` holds in a set,
     /// two bits an instance, the first set's lower.
     pub(super) fn draw_marks(
-        &self,
+        &mut self,
         device: &RenderDevice,
         pass: &mut wgpu::RenderPass,
         view: RetainedViewEntity,
@@ -1659,7 +1682,7 @@ impl SingledProps<'_> {
     /// view's listings the prepass's depth leaves for the ids, which only what shows writes, and
     /// all of them for the marks, which what is hidden writes too.
     fn draw(
-        &self,
+        &mut self,
         device: &RenderDevice,
         pass: &mut wgpu::RenderPass,
         singling: PropPass,
@@ -1703,20 +1726,29 @@ impl SingledProps<'_> {
         } else {
             (culled.drawn(), culled.commands())
         };
-        let slot = device.create_buffer_with_data(&BufferInitDescriptor {
-            label: Some("prop_singled_slot"),
-            contents: &slot.to_le_bytes(),
-            usage: BufferUsages::UNIFORM,
-        });
-        let marks = device.create_buffer_with_data(&BufferInitDescriptor {
-            label: Some("prop_singled_marks"),
-            contents: &marks
+        let binding = self.singled.0.entry((scenery, view, singling)).or_default();
+        let slot = kept::written_in_place(
+            binding.slot.take(),
+            device,
+            &self.queue,
+            "prop_singled_slot",
+            BufferUsages::UNIFORM,
+            &slot.to_le_bytes(),
+        );
+        let marks = kept::written_in_place(
+            binding.marks.take(),
+            device,
+            &self.queue,
+            "prop_singled_marks",
+            BufferUsages::STORAGE,
+            &marks
                 .iter()
                 .flat_map(|word| word.to_le_bytes())
                 .collect::<Vec<u8>>(),
-            usage: BufferUsages::STORAGE,
-        });
-        let instances = device.create_bind_group(
+        );
+        let instances = KeptBindGroup::kept_or_made(
+            binding.instances.take(),
+            device,
             "prop_singled_instances",
             &self.cache.get_bind_group_layout(&pipeline.singled),
             &BindGroupEntries::with_indices((
@@ -1735,7 +1767,7 @@ impl SingledProps<'_> {
         pass.set_index_buffer(*indices.slice(..), IndexFormat::Uint32);
         pass.set_bind_group(0, Some(&**seen), &[offset.offset]);
         pass.set_bind_group(1, Some(&*self.view.empty_bind_group), &[]);
-        pass.set_bind_group(INSTANCE_GROUP as u32, Some(&*instances), &[]);
+        pass.set_bind_group(INSTANCE_GROUP as u32, Some(&**instances.group()), &[]);
         for part in parts {
             let Some(pipeline) = self.cache.get_render_pipeline(part.pipeline) else {
                 self.progress
@@ -1750,6 +1782,11 @@ impl SingledProps<'_> {
                 part.commands,
             );
         }
+        *binding = SingledBinding {
+            slot: Some(slot),
+            marks: Some(marks),
+            instances: Some(instances),
+        };
     }
 }
 

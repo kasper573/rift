@@ -41,11 +41,10 @@ use bevy::render::render_resource::binding_types::{
 };
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayout, BindGroupLayoutDescriptor,
-    BindGroupLayoutEntries, Buffer, BufferInitDescriptor, BufferUsages, CachedRenderPipelineId,
-    ComputePassDescriptor, ComputePipeline, PipelineCache, PipelineCompilationOptions,
-    PipelineLayoutDescriptor, RawComputePipelineDescriptor, RenderPipelineDescriptor,
-    ShaderModuleDescriptor, ShaderSource, ShaderStages, ShaderType, SpecializedMeshPipeline,
-    StorageBuffer, UniformBuffer,
+    BindGroupLayoutEntries, Buffer, BufferUsages, CachedRenderPipelineId, ComputePassDescriptor,
+    ComputePipeline, PipelineCache, PipelineCompilationOptions, PipelineLayoutDescriptor,
+    RawComputePipelineDescriptor, RenderPipelineDescriptor, ShaderModuleDescriptor, ShaderSource,
+    ShaderStages, ShaderType, SpecializedMeshPipeline, StorageBuffer, UniformBuffer,
 };
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::sync_world::MainEntity;
@@ -55,6 +54,7 @@ use bevy::shader::ShaderDefVal;
 
 use super::cull::read_buffer;
 use super::draw::ExtractedGround;
+use super::kept::{self, KeptBindGroup};
 use super::slab::{SLABS, Slab, SlabBlock, SlabSpace};
 use crate::core::ground::{LaidGround, SAMPLES_PER_METER};
 use crate::core::math::{Pos, Rect, Size};
@@ -920,12 +920,32 @@ struct BladeLook {
 
 /// A terrain's pieces as they are bound to draw, each once its slab and its cover's material are
 /// on the GPU.
-#[derive(Component)]
-struct GrassBindings(Vec<Option<BoundBlades>>);
+#[derive(Component, Default)]
+struct GrassBindings {
+    /// Where each cell's anchor lies from the views' origin.
+    anchors: Option<Buffer>,
+    pieces: Vec<PieceBinding>,
+}
 
-/// A piece's bind group, its cover's material's, and how its material is drawn.
+impl GrassBindings {
+    /// The bind group of the piece at `piece` and how it is drawn, once it can be.
+    fn drawn(&self, piece: u32) -> Option<(&BindGroup, &BoundBlades)> {
+        let binding = self.pieces.get(piece as usize)?;
+        Some((binding.blades.as_ref()?.group(), binding.bound.as_ref()?))
+    }
+}
+
+/// How a piece's blades look, their bind group, and once its slab and its cover's material are
+/// on the GPU, how they are drawn.
+#[derive(Default)]
+struct PieceBinding {
+    look: UniformBuffer<BladeLook>,
+    blades: Option<KeptBindGroup>,
+    bound: Option<BoundBlades>,
+}
+
+/// A piece's cover's material's bind group, and how its material is drawn.
 struct BoundBlades {
-    blades: BindGroup,
     material: BindGroup,
     properties: Arc<MaterialProperties>,
 }
@@ -940,66 +960,80 @@ fn bind_grass(
     materials: Res<ErasedRenderAssets<PreparedMaterial>>,
     allocators: Res<MaterialBindGroupAllocators>,
     arenas: Res<GrassArenas>,
-    grounds: Query<(Entity, &MainEntity), With<ExtractedGround>>,
-    mut looks: Local<HashMap<Entity, Vec<UniformBuffer<BladeLook>>>>,
+    mut grounds: Query<(Entity, &MainEntity, Option<&mut GrassBindings>), With<ExtractedGround>>,
     origin: Res<RenderOrigin>,
 ) {
     let Some(pipeline) = pipeline else {
         return;
     };
-    looks.retain(|entity, _| grounds.contains(*entity));
     let layout = cache.get_bind_group_layout(&pipeline.blades);
     let allocator = allocators.get(&TypeId::of::<CoverMaterial>());
-    for (entity, main) in &grounds {
+    for (entity, main, kept) in &mut grounds {
         let Some(grass) = arenas.0.get(&main.id()) else {
             continue;
         };
-        let held = looks.entry(entity).or_default();
-        held.resize_with(grass.pieces.len(), UniformBuffer::default);
-        let anchors = device.create_buffer_with_data(&BufferInitDescriptor {
-            label: Some("grass anchors"),
-            contents: &grass.anchor_bytes(origin.at()),
-            usage: BufferUsages::STORAGE,
-        });
-        let bound = grass
+        let mut made = None;
+        let bindings = match kept {
+            Some(kept) => kept.into_inner(),
+            None => made.insert(GrassBindings::default()),
+        };
+        let anchors = kept::written_in_place(
+            bindings.anchors.take(),
+            &device,
+            &queue,
+            "grass anchors",
+            BufferUsages::STORAGE,
+            &grass.anchor_bytes(origin.at()),
+        );
+        let anchors = bindings.anchors.insert(anchors);
+        bindings
+            .pieces
+            .resize_with(grass.pieces.len(), PieceBinding::default);
+        for ((piece, slab), binding) in grass
             .pieces
             .iter()
             .zip(&grass.slabs)
-            .zip(held.iter_mut())
-            .map(|((piece, slab), look)| {
-                look.set(BladeLook {
-                    color_from: piece.color.0.to_vec4(),
-                    color_to: piece.color.1.to_vec4(),
-                    width: piece.shape.width,
-                    height: piece.shape.height,
-                    piece: piece.piece,
-                    density: grass.density,
-                    grain_pixels: GRAIN_PIXELS,
-                    grain_growth: GRAIN_GROWTH,
-                });
-                look.write_buffer(&device, &queue);
-                let prepared = materials.get(piece.material.id())?;
-                let material = allocator?
-                    .get(prepared.binding.group)?
-                    .bind_group()?
-                    .clone();
-                let blades = device.create_bind_group(
-                    "grass_blades",
-                    &layout,
-                    &BindGroupEntries::with_indices((
-                        (100, slab.buffer()?.as_entire_binding()),
-                        (101, look.binding()?),
-                        (102, anchors.as_entire_binding()),
-                    )),
-                );
+            .zip(&mut bindings.pieces)
+        {
+            binding.look.set(BladeLook {
+                color_from: piece.color.0.to_vec4(),
+                color_to: piece.color.1.to_vec4(),
+                width: piece.shape.width,
+                height: piece.shape.height,
+                piece: piece.piece,
+                density: grass.density,
+                grain_pixels: GRAIN_PIXELS,
+                grain_growth: GRAIN_GROWTH,
+            });
+            binding.look.write_buffer(&device, &queue);
+            binding.bound = None;
+            let (Some(slab), Some(look)) = (slab.buffer(), binding.look.binding()) else {
+                continue;
+            };
+            binding.blades = Some(KeptBindGroup::kept_or_made(
+                binding.blades.take(),
+                &device,
+                "grass_blades",
+                &layout,
+                &BindGroupEntries::with_indices((
+                    (100, slab.as_entire_binding()),
+                    (101, look),
+                    (102, anchors.as_entire_binding()),
+                )),
+            ));
+            binding.bound = materials.get(piece.material.id()).and_then(|prepared| {
                 Some(BoundBlades {
-                    blades,
-                    material,
+                    material: allocator?
+                        .get(prepared.binding.group)?
+                        .bind_group()?
+                        .clone(),
                     properties: prepared.properties.clone(),
                 })
-            })
-            .collect();
-        commands.entity(entity).insert(GrassBindings(bound));
+            });
+        }
+        if let Some(made) = made {
+            commands.entity(entity).insert(made);
+        }
     }
 }
 
@@ -1072,8 +1106,7 @@ fn queue_grass(
                         )
                 })
                 .filter_map(|(&(piece, at), cell)| {
-                    let Some(bound) = bindings.0.get(piece as usize).and_then(Option::as_ref)
-                    else {
+                    let Some((_, bound)) = bindings.drawn(piece) else {
                         progress.left_out();
                         return None;
                     };
@@ -1256,7 +1289,7 @@ impl<P: PhaseItem> RenderCommand<P> for DrawBlades {
             .into_iter()
             .flatten()
         {
-            let Some(bound) = bindings.0.get(draw.piece as usize).and_then(Option::as_ref) else {
+            let Some((blades, bound)) = bindings.drawn(draw.piece) else {
                 progress.left_out();
                 continue;
             };
@@ -1265,7 +1298,7 @@ impl<P: PhaseItem> RenderCommand<P> for DrawBlades {
                 continue;
             };
             pass.set_render_pipeline(drawing);
-            pass.set_bind_group(BLADES_GROUP, &bound.blades, &[]);
+            pass.set_bind_group(BLADES_GROUP, blades, &[]);
             pass.set_bind_group(MATERIAL_BIND_GROUP_INDEX, &bound.material, &[]);
             pass.draw(draw.blades.start * 3..draw.blades.end * 3, 0..1);
         }

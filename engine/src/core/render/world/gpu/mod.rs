@@ -10,6 +10,7 @@ pub mod cull;
 pub mod draw;
 pub mod grass;
 pub mod impostor;
+pub mod kept;
 pub mod kind;
 pub mod pick;
 pub mod prop_draw;

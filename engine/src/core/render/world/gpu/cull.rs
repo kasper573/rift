@@ -34,7 +34,7 @@ use bevy::render::render_resource::binding_types::{
     storage_buffer_read_only_sized, storage_buffer_sized, texture_2d, uniform_buffer,
 };
 use bevy::render::render_resource::{
-    BindGroup, BindGroupEntries, BindGroupLayout, BindGroupLayoutEntries, BindingResource, Buffer,
+    BindGroupEntries, BindGroupLayout, BindGroupLayoutEntries, BindingResource, Buffer,
     BufferDescriptor, BufferInitDescriptor, BufferUsages, CommandEncoder, ComputePassDescriptor,
     ComputePipeline, DrawIndexedIndirectArgs, MapMode, PipelineCache, PipelineCompilationOptions,
     PipelineLayoutDescriptor, RawComputePipelineDescriptor, ShaderModuleDescriptor, ShaderSource,
@@ -53,6 +53,7 @@ use super::arena::{
 };
 use super::clearing::{self, Clearing, FramedWhole};
 use super::impostor::{self, AtlasKey, ImpostorAtlas};
+use super::kept::KeptBindGroup;
 use crate::core::math::Pos;
 use crate::core::render::camera::{CameraFocus, FEWEST_PIXELS, NEAR_PLANE};
 use crate::core::render::origin::{OriginPlugin, RenderOrigin};
@@ -841,11 +842,13 @@ pub struct ViewCull {
     groups: u32,
     commands: Buffer,
     drawn: Buffer,
-    bind_group: Option<BindGroup>,
+    bind_group: Option<KeptBindGroup>,
     kept_commands: Buffer,
     kept: Buffer,
     occlusion: Option<UniformBuffer<Occlusion>>,
-    occluding: Option<BindGroup>,
+    occluding: Option<KeptBindGroup>,
+    /// Whether the lit passes draw what the prepass's depth leaves of the listings this frame.
+    occludes: bool,
     /// The props standing in the chunks the view sees, by their place in the table: no other's
     /// listings draw anything in it.
     props_seen: HashSet<u32>,
@@ -865,6 +868,7 @@ impl ViewCull {
             kept: drawn_buffer(device, 1),
             occlusion: None,
             occluding: None,
+            occludes: false,
             props_seen: HashSet::new(),
         }
     }
@@ -895,7 +899,9 @@ impl ViewCull {
             .get_or_insert_with(|| UniformBuffer::from(occlusion));
         uniform.set(occlusion);
         uniform.write_buffer(device, queue);
-        self.occluding = Some(device.create_bind_group(
+        self.occluding = Some(KeptBindGroup::kept_or_made(
+            self.occluding.take(),
+            device,
             "prop occlusion",
             &kernel.occlusion_layout,
             &BindGroupEntries::sequential((
@@ -905,11 +911,12 @@ impl ViewCull {
                 self.kept.as_entire_binding(),
             )),
         ));
+        self.occludes = true;
     }
 
     /// Whether the lit passes draw what the prepass's depth leaves of the listings.
     pub fn occludes(&self) -> bool {
-        self.occluding.is_some()
+        self.occludes
     }
 
     /// The commands the lit passes draw with: [`Self::commands`] but for what the prepass's
@@ -939,7 +946,13 @@ impl ViewCull {
         table: &GpuDrawTable,
         encoder: &mut CommandEncoder,
     ) {
-        let (Some(bind_group), Some(occluding)) = (&self.bind_group, &self.occluding) else {
+        let (Some(bind_group), Some(occluding)) = (
+            self.bind_group.as_ref().map(KeptBindGroup::group),
+            self.occluding
+                .as_ref()
+                .filter(|_| self.occludes)
+                .map(KeptBindGroup::group),
+        ) else {
             return;
         };
         encoder.copy_buffer_to_buffer(
@@ -994,7 +1007,7 @@ impl ViewCull {
             self.drawn = drawn_buffer(device, seen.listed);
             self.kept = drawn_buffer(device, seen.listed);
         }
-        self.occluding = None;
+        self.occludes = false;
         self.groups = seen.instances.div_ceil(THREADS);
         self.props_seen = seen.props;
         let view = CullView {
@@ -1010,35 +1023,40 @@ impl ViewCull {
         let uniform = self.view.get_or_insert_with(|| UniformBuffer::from(view));
         uniform.set(view);
         uniform.write_buffer(device, queue);
-        self.bind_group = Some(
-            device.create_bind_group(
-                "prop cull",
-                &kernel.layout,
-                &BindGroupEntries::sequential((
-                    uniform.binding().expect("a view just written"),
-                    records.as_entire_binding(),
-                    self.chunks.binding().expect("chunks just written"),
-                    table.props.binding().expect("a table written when made"),
-                    table.parts.binding().expect("a table written when made"),
-                    table.levels.binding().expect("a table written when made"),
-                    self.commands.as_entire_binding(),
-                    self.drawn.as_entire_binding(),
-                    shown.as_entire_binding(),
-                    table
-                        .impostors
-                        .binding()
-                        .expect("a table written when made"),
-                    anchors.as_entire_binding(),
-                )),
-            ),
-        );
+        self.bind_group = Some(KeptBindGroup::kept_or_made(
+            self.bind_group.take(),
+            device,
+            "prop cull",
+            &kernel.layout,
+            &BindGroupEntries::sequential((
+                uniform.binding().expect("a view just written"),
+                records.as_entire_binding(),
+                self.chunks.binding().expect("chunks just written"),
+                table.props.binding().expect("a table written when made"),
+                table.parts.binding().expect("a table written when made"),
+                table.levels.binding().expect("a table written when made"),
+                self.commands.as_entire_binding(),
+                self.drawn.as_entire_binding(),
+                shown.as_entire_binding(),
+                table
+                    .impostors
+                    .binding()
+                    .expect("a table written when made"),
+                anchors.as_entire_binding(),
+            )),
+        ));
     }
 
     /// Starts every command anew and culls the chunks seen into them: counted, placed and listed,
     /// each pass over once the one before is through.
     pub fn encode(&self, kernel: &CullKernel, table: &GpuDrawTable, encoder: &mut CommandEncoder) {
         encoder.copy_buffer_to_buffer(&table.starts, 0, &self.commands, 0, self.commands.size());
-        let Some(bind_group) = self.bind_group.as_ref().filter(|_| self.groups > 0) else {
+        let Some(bind_group) = self
+            .bind_group
+            .as_ref()
+            .map(KeptBindGroup::group)
+            .filter(|_| self.groups > 0)
+        else {
             return;
         };
         for (label, pipeline, groups) in [
@@ -1453,11 +1471,13 @@ pub(super) fn prepare_culls(
     }
 }
 
-/// The pyramid of a view's prepass depth, and the bind group that builds it from the depth.
+/// The pyramid of a view's prepass depth, for a view of its size, and the bind group that builds
+/// it from the depth.
 #[derive(Component)]
-struct PropPyramid {
+pub(super) struct PropPyramid {
     pyramid: ViewDepthPyramid,
-    downsample: BindGroup,
+    size: UVec2,
+    downsample: Option<KeptBindGroup>,
 }
 
 /// Gives every camera view that culls props a pyramid of its prepass depth, and sets each of its
@@ -1467,13 +1487,20 @@ pub(super) fn prepare_occlusion(
     mut commands: Commands,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
-    mut textures: ResMut<TextureCache>,
     dummy: Option<Res<DepthPyramidDummyTexture>>,
     pipelines: Option<Res<DownsampleDepthPipelines>>,
     cache: Res<PipelineCache>,
     kernel: Option<Res<CullKernel>>,
     mut culls: ResMut<PropCulls>,
-    views: Query<(Entity, &ExtractedView, &ViewDepthStencilTexture), Without<LightEntity>>,
+    mut views: Query<
+        (
+            Entity,
+            &ExtractedView,
+            &ViewDepthStencilTexture,
+            Option<&mut PropPyramid>,
+        ),
+        Without<LightEntity>,
+    >,
 ) {
     let (Some(dummy), Some(pipelines), Some(kernel)) = (dummy, pipelines, kernel) else {
         return;
@@ -1485,7 +1512,7 @@ pub(super) fn prepare_occlusion(
                 .pipeline_id
                 .is_some_and(|id| cache.get_compute_pipeline(id).is_some())
         });
-    for (entity, view, depth) in &views {
+    for (entity, view, depth, kept) in &mut views {
         let culled = ready
             && culls
                 .0
@@ -1500,14 +1527,26 @@ pub(super) fn prepare_occlusion(
             commands.entity(entity).remove::<PropPyramid>();
             continue;
         };
-        let pyramid = ViewDepthPyramid::new(
-            &device,
-            &mut textures,
-            &dummy,
-            view.viewport.zw(),
-            "prop depth pyramid",
-            "prop depth pyramid level",
-        );
+        let size = view.viewport.zw();
+        let mut made = None;
+        let prop_pyramid = match kept {
+            Some(kept) if kept.size == size => kept.into_inner(),
+            _ => made.insert(PropPyramid {
+                // A cache of the pyramid's own, as the one the views share hands each texture
+                // it holds to another view once a frame has gone without its asking for it.
+                pyramid: ViewDepthPyramid::new(
+                    &device,
+                    &mut TextureCache::default(),
+                    &dummy,
+                    size,
+                    "prop depth pyramid",
+                    "prop depth pyramid level",
+                ),
+                size,
+                downsample: None,
+            }),
+        };
+        let pyramid = &prop_pyramid.pyramid;
         for cull in culls.0.values_mut() {
             if let Some(culled) = cull.views.get_mut(&view.retained_view_entity) {
                 culled.occlude_with(
@@ -1520,17 +1559,34 @@ pub(super) fn prepare_occlusion(
                 );
             }
         }
-        let downsample = pyramid.create_bind_group(
+        let mips = &pyramid.mips;
+        prop_pyramid.downsample = Some(KeptBindGroup::kept_or_made(
+            prop_pyramid.downsample.take(),
             &device,
             "prop depth pyramid",
             &cache.get_bind_group_layout(&pipelines.first.bind_group_layout),
-            depth_view,
-            &pipelines.sampler,
-        );
-        commands.entity(entity).insert(PropPyramid {
-            pyramid,
-            downsample,
-        });
+            // The bindings `ViewDepthPyramid::create_bind_group` makes, which the downsampling
+            // shader reads.
+            &BindGroupEntries::sequential((
+                depth_view,
+                &mips[0],
+                &mips[1],
+                &mips[2],
+                &mips[3],
+                &mips[4],
+                &mips[5],
+                &mips[6],
+                &mips[7],
+                &mips[8],
+                &mips[9],
+                &mips[10],
+                &mips[11],
+                &pipelines.sampler,
+            )),
+        ));
+        if let Some(made) = made {
+            commands.entity(entity).insert(made);
+        }
     }
 }
 
@@ -1548,7 +1604,7 @@ fn occlude_props(
     let (Some(pipelines), Some(kernel)) = (pipelines, kernel) else {
         return;
     };
-    let (Some(first), Some(second)) = (
+    let (Some(first), Some(second), Some(downsample)) = (
         pipelines
             .first
             .pipeline_id
@@ -1557,6 +1613,7 @@ fn occlude_props(
             .second
             .pipeline_id
             .and_then(|id| cache.get_compute_pipeline(id)),
+        prop_pyramid.downsample.as_ref(),
     ) else {
         return;
     };
@@ -1567,7 +1624,7 @@ fn occlude_props(
         "prop depth pyramid",
         &mut ctx,
         seen.viewport.zw(),
-        &prop_pyramid.downsample,
+        downsample.group(),
         first,
         second,
     );
