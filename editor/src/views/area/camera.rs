@@ -8,7 +8,7 @@ use bevy::math::{DVec2, DVec3};
 use bevy::prelude::{Ray3d, Transform, Vec2, Vec3};
 use engine::core::ground::{GroundSize, Heightfield, TileKey};
 use engine::core::math::{Pos, Rect};
-use engine::core::render::camera::{Orbit, View, ground_hit_through};
+use engine::core::render::camera::{Orbit, Shot, View, ground_hit_through};
 use engine::core::render::{RenderOrigin, WorldRay};
 use engine::core::units::{Degrees, MeterPos, MeterSize, Meters, Radians};
 use engine::systems::area::Area;
@@ -147,15 +147,20 @@ impl OrbitCamera {
     }
 
     /// Where the camera stands and looks over the ground of `heights`, at its target on it, told
-    /// from its [`OrbitCamera::origin`]: tilted further down than asked where the ground would
-    /// stand in its line of sight.
+    /// from its [`OrbitCamera::origin`]: turned and tilted as asked, whatever ground lies between
+    /// it and what it looks at, and lifted over the ground at its own spot where it would stand
+    /// under it.
     pub fn transform(&self, heights: &Heightfield) -> Transform {
         let origin = self.origin();
-        Orbit {
+        let orbit = Orbit {
             target: origin.world_point(self.target, heights.height_at(self.target)),
             yaw: self.yaw,
             pitch: self.pitch,
             distance: self.distance,
+        };
+        Shot {
+            eye: orbit.eye(),
+            target: orbit.target,
         }
         .over(heights, &origin)
         .transform()

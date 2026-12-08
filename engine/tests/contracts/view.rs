@@ -451,7 +451,8 @@ fn the_camera_tilts_over_ground_that_would_stand_in_its_sight() {
             pitch: framing.lowest_pitch.radians(),
             distance: framing.zooms.middle,
         };
-        followed.push(following.over(&rough, &ORIGIN).pitch.0);
+        let held = following.least_pitch_over(&rough, &ORIGIN, Meters(1.0));
+        followed.push(following.pitch.0.max(held.0));
     }
     let roughest = |pitches: &[f32]| {
         pitches[60..]

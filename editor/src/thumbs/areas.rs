@@ -208,9 +208,11 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
                     drawing.frames = 0;
                 }
             }
-            (Some(stood), Some(area)) if !drawing.lit => {
+            (Some(stood), Some(area)) => {
                 drawing.lit = light(world, &area, *stood, drawing.camera);
-                drawing.frames = 0;
+                if !drawing.lit {
+                    drawing.frames = 0;
+                }
             }
             (None, None) => {
                 let drawing = thumbnails.drawing.take().expect("an area being drawn");

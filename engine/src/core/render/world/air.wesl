@@ -62,7 +62,7 @@ fn main(in: FullscreenVertexOutput) -> AirOutput {
     let r = length(stands);
     var crossed: Crossed;
     if seen == 0.0 {
-        crossed = sky(r, normalize(stands), way);
+        crossed = sky_from(r, normalize(stands), way);
     } else {
         let at = eye.view_from_clip * vec4(uv_to_ndc(in.uv), seen, 1.0);
         crossed = level_air(r, way, length(at.xyz / at.w) * air_per_metre());
@@ -72,6 +72,22 @@ fn main(in: FullscreenVertexOutput) -> AirOutput {
     return AirOutput(vec4(light, 0.0), vec4(crossed.through, 1.0));
     @if(!DUAL_SOURCE_BLENDING)
     return AirOutput(vec4(light, dot(crossed.through, vec3(1.0 / 3.0))));
+}
+
+// The sky the way `way` shows from `r` from the middle of the round world the air is worked out
+// over, `up` there. From within the air, as its other camera worked it out. Over the air's top,
+// where an eye drawn far back over the world stands and that camera's tables tell nothing, the
+// sun alone where the way climbs into empty space, and where it runs down, the air it crosses
+// down to the floor, past which no world lies.
+fn sky_from(r: f32, up: vec3<f32>, way: vec3<f32>) -> Crossed {
+    let high = r - atmosphere.inner_radius;
+    if high <= atmosphere.outer_radius - atmosphere.inner_radius {
+        return sky(r, up, way);
+    }
+    if way.y >= 0.0 {
+        return Crossed(sample_sun_radiance(way), vec3(1.0));
+    }
+    return level_air(r, way, high / -way.y);
 }
 
 // The sky the way `way` from `r` from the middle of the round world the air is worked out over,

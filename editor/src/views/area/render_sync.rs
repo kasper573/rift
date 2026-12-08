@@ -43,8 +43,6 @@ pub struct StandingScene {
 struct Stood {
     scenery: Scenery,
     area: Arc<Area>,
-    /// The weather and the daylight the scenery was last lit under.
-    lit: Option<(Weather, Daylight)>,
 }
 
 impl StandingScene {
@@ -80,7 +78,6 @@ impl StandingScene {
             match scenery::restand(world, stood.scenery, content, area) {
                 Restood::Stood => {
                     stood.area = area.clone();
-                    stood.lit = None;
                     self.outlined = [None, None];
                     return true;
                 }
@@ -105,26 +102,18 @@ impl StandingScene {
         self.stood = Some(Stood {
             scenery,
             area: area.clone(),
-            lit: None,
         });
         true
     }
 
-    /// Lights what stands under `weather` in `daylight`, as seen by `camera`.
-    pub fn light(
-        &mut self,
-        world: &mut World,
-        weather: &Weather,
-        daylight: Daylight,
-        camera: Entity,
-    ) {
-        let Some(stood) = self.stood.as_mut() else {
+    /// Lights what stands under `weather` in `daylight`, as seen by `camera` where it stands
+    /// this frame, as the game lights what its camera sees every frame: the air, the fog and the
+    /// light round the eye follow the eye wherever the camera goes.
+    pub fn light(&self, world: &mut World, weather: &Weather, daylight: Daylight, camera: Entity) {
+        let Some(stood) = self.stood.as_ref() else {
             return;
         };
-        if stood.lit == Some((*weather, daylight)) {
-            return;
-        }
-        let settled = scenery::light(
+        scenery::light(
             world,
             &stood.area,
             weather,
@@ -133,9 +122,6 @@ impl StandingScene {
             stood.scenery,
             camera,
         );
-        if settled {
-            stood.lit = Some((*weather, daylight));
-        }
     }
 
     /// Reaches the sun's shadows as far as `camera` sees the ground.
