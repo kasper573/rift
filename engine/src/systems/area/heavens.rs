@@ -14,8 +14,9 @@ use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
 use bevy::pbr::{Material, MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
-    AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError,
+    AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, encase,
 };
+use bevy::render::storage::ShaderBuffer;
 use bevy::shader::Shader;
 
 use crate::core::render::Look;
@@ -44,8 +45,8 @@ pub struct SkyMaterial {
     pub params: ParamsUniform,
     #[texture(102, sample_type = "float", filterable = false)]
     pub weather: Handle<Image>,
-    #[uniform(103)]
-    pub heavens: Heavens,
+    #[storage(103, read_only)]
+    pub heavens: Handle<ShaderBuffer>,
     #[texture(104)]
     #[sampler(105)]
     pub clouds: Handle<Image>,
@@ -200,6 +201,22 @@ pub struct SkyWeather {
     pub rain_lean: Vec2,
 }
 
+/// The heavens a scenery's sky and rain read, laid in a shader buffer of the scenery's own: laid
+/// anew as they move, in place, so the materials that read them are never written after they are
+/// made.
+#[derive(Component, Clone, Debug)]
+pub struct HeavensBuffer(pub Handle<ShaderBuffer>);
+
+impl HeavensBuffer {
+    /// A buffer holding `heavens`, to lay in the shader buffers.
+    pub fn holding(heavens: &Heavens) -> ShaderBuffer {
+        let mut laid = encase::StorageBuffer::new(Vec::<u8>::new());
+        laid.write(heavens)
+            .expect("the heavens fit the buffer they size");
+        ShaderBuffer::new(laid.into_inner(), RenderAssetUsages::default())
+    }
+}
+
 impl From<&SkyMaterial> for SkyShaderKey {
     fn from(sky: &SkyMaterial) -> SkyShaderKey {
         SkyShaderKey {
@@ -282,8 +299,8 @@ pub struct RainMaterial {
     pub params: ParamsUniform,
     #[texture(102, sample_type = "float", filterable = false)]
     pub weather: Handle<Image>,
-    #[uniform(103)]
-    pub heavens: Heavens,
+    #[storage(103, read_only)]
+    pub heavens: Handle<ShaderBuffer>,
     #[texture(104)]
     #[sampler(105)]
     pub clouds: Handle<Image>,

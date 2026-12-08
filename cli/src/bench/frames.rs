@@ -171,8 +171,9 @@ pub struct Window {
     measures: Option<ProbeMeasures>,
 }
 
-/// How many of a window's systems the report keeps, the longest first.
-const SYSTEMS_KEPT: usize = 120;
+/// How many of a window's systems the report keeps, the longest first: enough for all of them,
+/// so what a frame spends on its many small systems is told whole.
+const SYSTEMS_KEPT: usize = 2000;
 /// How many of the labels the GPU holds anything under the report keeps, the largest first.
 const GPU_LABELS_KEPT: usize = 60;
 

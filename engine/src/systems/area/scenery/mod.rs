@@ -42,11 +42,12 @@ use bevy::light::atmosphere::ScatteringMedium;
 use bevy::light::{FogVolume, SunDisk};
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
+use bevy::render::storage::ShaderBuffer;
 use bevy::tasks::futures::check_ready;
 use bevy::tasks::{AsyncComputeTaskPool, Task};
 use bevy::transform::TransformSystems;
 
-use super::heavens::{self, Heavens, RainMaterial, SkyMaterial, SkyWeather};
+use super::heavens::{self, Heavens, HeavensBuffer, RainMaterial, SkyMaterial, SkyWeather};
 use super::lighting::DomeLook;
 use super::prop::PropDef;
 use super::rain::RainField;
@@ -171,12 +172,15 @@ pub fn spawn(
     area: &Arc<Area>,
     layers: RenderLayers,
 ) -> Scenery {
+    let heavens = HeavensBuffer::holding(&Heavens::clear(world.resource::<Look>()));
+    let heavens = world.resource_mut::<Assets<ShaderBuffer>>().add(heavens);
     let root = world
         .spawn((
             OriginFrame,
             Transform::default(),
             Visibility::default(),
             Propagate(layers.clone()),
+            HeavensBuffer(heavens),
         ))
         .id();
     let sun = area.lighting.sun.map(|sun| {
@@ -1618,15 +1622,7 @@ pub fn light(
                 (drifted, in_field),
                 &look.clouds,
             );
-            if let Some(dome) = scenery.sky {
-                light_dome(world, dome, heavens);
-            }
-            if let Some(face) = scenery.sky_camera.and_then(|sky_camera| sky_camera.face) {
-                light_dome(world, face, heavens);
-            }
-            for shells in scenery.rain.into_iter().chain(scenery.snow) {
-                light_rain(world, shells, heavens);
-            }
+            lay_heavens(world, scenery.root, &heavens);
         }
     }
     let mut tone = area.lighting.grade.tone();
@@ -1889,7 +1885,7 @@ fn spawn_dome(
         site: SiteUniform::default(),
         params,
         weather: world.resource::<ShaderBoardImage>().image.clone(),
-        heavens: Heavens::clear(world.resource::<Look>()),
+        heavens: world.get::<HeavensBuffer>(root)?.0.clone(),
         clouds: world.resource::<CloudSheet>().field(),
         shader,
         picture: false,
@@ -1969,25 +1965,6 @@ fn picture_of(world: &World, sky_camera: SkyCamera) -> Option<Handle<Image>> {
         .map(|picture| picture.image.clone())
 }
 
-/// Tells the sky on `dome` where its lights stand, how deep the night is and how the field of cloud
-/// lies.
-fn light_dome(world: &mut World, dome: Entity, heavens: Heavens) {
-    let Some(handle) = world
-        .get::<MeshMaterial3d<SkyMaterial>>(dome)
-        .map(|material| material.0.clone())
-    else {
-        return;
-    };
-    let mut materials = world.resource_mut::<Assets<SkyMaterial>>();
-    if materials
-        .get(&handle)
-        .is_some_and(|sky| sky.heavens != heavens)
-        && let Some(mut sky) = materials.get_mut(&handle)
-    {
-        sky.heavens = heavens;
-    }
-}
-
 /// The shells what falls is drawn on round the eye, a sphere at each of `shells`, by `shader`
 /// filled with `params`, hidden until it falls near; none until the shader is compiled.
 fn spawn_fall(
@@ -2005,7 +1982,7 @@ fn spawn_fall(
         site: SiteUniform::default(),
         params,
         weather: world.resource::<ShaderBoardImage>().image.clone(),
-        heavens: Heavens::clear(world.resource::<Look>()),
+        heavens: world.get::<HeavensBuffer>(root)?.0.clone(),
         clouds: world.resource::<CloudSheet>().field(),
         shader: compiled,
     };
@@ -2018,22 +1995,16 @@ fn spawn_fall(
     )
 }
 
-/// Tells the rain on `shells` where the lights stand and how the field of cloud lies, as the sky
-/// is told.
-fn light_rain(world: &mut World, shells: Entity, heavens: Heavens) {
-    let Some(handle) = world
-        .get::<MeshMaterial3d<RainMaterial>>(shells)
-        .map(|material| material.0.clone())
-    else {
+/// Lays `heavens` in the buffer the sky and the rain of the scenery standing under `root` read.
+fn lay_heavens(world: &mut World, root: Entity, heavens: &Heavens) {
+    let Some(HeavensBuffer(buffer)) = world.get::<HeavensBuffer>(root).cloned() else {
         return;
     };
-    let mut materials = world.resource_mut::<Assets<RainMaterial>>();
-    if materials
-        .get(&handle)
-        .is_some_and(|rain| rain.heavens != heavens)
-        && let Some(mut rain) = materials.get_mut(&handle)
+    if let Some(mut laid) = world
+        .resource_mut::<Assets<ShaderBuffer>>()
+        .get_mut(&buffer)
     {
-        rain.heavens = heavens;
+        *laid = HeavensBuffer::holding(heavens);
     }
 }
 

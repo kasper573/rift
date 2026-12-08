@@ -1,7 +1,7 @@
 // The heavens as a shader under the open sky reads them: the light the world is lit by, the moon
 // and the night, and the field of cloud drifting over the area, which holds water and rains.
 
-@group(3) @binding(103) var<uniform> heavens: Heavens;
+@group(3) @binding(103) var<storage, read> heavens: Heavens;
 @group(3) @binding(104) var cloud_picture: texture_2d<f32>;
 @group(3) @binding(105) var cloud_sampler: sampler;
 
