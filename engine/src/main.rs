@@ -1,3 +1,4 @@
+use bevy::app::AppExit;
 use std::sync::Arc;
 
 use engine::core::os::{Http, Profile, SignIn, StartParams, exit_when_stdin_closes};
@@ -10,11 +11,11 @@ use engine::systems::launch::{
 
 service::windowed_allocator!();
 
-fn main() {
+fn main() -> AppExit {
     timeline::start();
     if std::env::args().any(|arg| arg == BUILD_INFO_FLAG) {
         println!("{}", build_info_line());
-        return;
+        return AppExit::Success;
     }
     let settings = LaunchSettings::of_this_binary();
     let config: ClientConfig = settings.get(CLIENT_ENV_PREFIX);
@@ -43,5 +44,5 @@ fn main() {
     if config.exit_on_stdin_eof {
         exit_when_stdin_closes(&mut app);
     }
-    app.run();
+    app.run()
 }

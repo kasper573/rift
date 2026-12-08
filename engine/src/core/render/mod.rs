@@ -1,3 +1,4 @@
+mod adapter;
 pub mod camera;
 mod icons;
 pub mod origin;
@@ -8,6 +9,7 @@ pub mod transition;
 pub mod video;
 pub mod world;
 
+pub use adapter::HardwareAdapterPlugin;
 pub use camera::{
     CameraFocus, CameraFraming, CameraPreferences, CameraRig, CameraRigSystems, GroundHeights,
     Orbit, PictureGrade, PointerReach, Shot, View, WorldCamera, Zoom, Zooms, cursor_ground,

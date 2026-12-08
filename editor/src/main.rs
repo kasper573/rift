@@ -48,12 +48,12 @@ struct Options {
 
 service::windowed_allocator!();
 
-fn main() {
+fn main() -> AppExit {
     timeline::start();
     let options = Options::parse();
     if options.build_info {
         println!("{}", launch::build_info_line());
-        return;
+        return AppExit::Success;
     }
     let scene = options.scene.map(|json| {
         serde_json::from_str(&json).unwrap_or_else(|error| {
@@ -98,12 +98,13 @@ fn main() {
                 task_pool_options: jobs::view_threads(FRAME_WORKERS),
             }),
     )
+    .add_plugins(engine::core::render::HardwareAdapterPlugin)
     .add_plugins((SfxPlugin, StyledTextPlugin, BabblePlugin))
     .add_plugins((WorldScenePlugin, VfxMaterialsPlugin, SceneryPlugin))
     .add_plugins((StagePlugin, PortraitPlugin))
     .add_plugins(VideoBudgetPlugin(editor::budget::editor))
     .add_plugins(EditorPlugin { launch })
-    .run();
+    .run()
 }
 
 /// How many workers at most run a frame's systems side by side. The editor's frame is its

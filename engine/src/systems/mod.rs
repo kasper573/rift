@@ -93,7 +93,7 @@ use crate::core::net::auth::Credentials;
 use crate::core::net::transport::ClientTransportPlugin;
 use crate::core::os::{Http, Profile, SignIn, StartParams};
 use crate::core::render::Look;
-use crate::core::render::WorldRenderPlugin;
+use crate::core::render::{HardwareAdapterPlugin, WorldRenderPlugin};
 use crate::core::script::{Instances, Scripts, Vocabulary};
 use crate::core::stage::StagePlugin;
 use crate::core::text::{Lettering, SpanKinds, StyledTextPlugin, Typing};
@@ -728,6 +728,7 @@ pub fn client_app(
                 period: REPLICATION_PERIOD,
             },
             WorldRenderPlugin,
+            HardwareAdapterPlugin,
             VfxRenderPlugin,
             SfxPlugin,
             SoundscapePlugin,
