@@ -90,19 +90,20 @@ impl Plugin for FlatAirPlugin {
     }
 }
 
+/// The eyes that see through the air, where everything stands, and the places of what stands
+/// with them.
+type AirPlaces = (
+    Query<'static, 'static, (&'static FlatAir, &'static GlobalTransform)>,
+    Query<'static, 'static, &'static GlobalTransform>,
+    Query<'static, 'static, (&'static mut Transform, &'static mut GlobalTransform)>,
+);
+
 /// Stands every camera the air is worked out round where the eye it works it out for stands, and
 /// the round air it works it out over centred under the eye, in the frame the eye is drawn: once
 /// every transform is propagated, so however late in the frame the eye is placed, its air is
 /// never worked out where it stood a frame before, nor seen from the side of a round air still
 /// standing under where it stood.
-fn stand_air_cameras(
-    hung: Query<&ChildOf>,
-    mut placed: ParamSet<(
-        Query<(&FlatAir, &GlobalTransform)>,
-        Query<&GlobalTransform>,
-        Query<(&mut Transform, &mut GlobalTransform)>,
-    )>,
-) {
+fn stand_air_cameras(hung: Query<&ChildOf>, mut placed: ParamSet<AirPlaces>) {
     let eyes: Vec<(FlatAir, Vec3)> = (placed.p0().iter())
         .map(|(air, eye)| (*air, eye.translation()))
         .collect();
@@ -119,11 +120,7 @@ fn stand_air_cameras(
 /// from: its own place and its place in the world alike, for this very frame.
 fn stand(
     hung: &Query<&ChildOf>,
-    placed: &mut ParamSet<(
-        Query<(&FlatAir, &GlobalTransform)>,
-        Query<&GlobalTransform>,
-        Query<(&mut Transform, &mut GlobalTransform)>,
-    )>,
+    placed: &mut ParamSet<AirPlaces>,
     entity: Entity,
     at: impl FnOnce(Vec3) -> Vec3,
 ) {
