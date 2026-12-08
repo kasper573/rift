@@ -33,14 +33,27 @@ pub const GROUND_PICTURE: u32 = 512;
 const SHARPNESS: u16 = 16;
 
 /// How one terrain paints the ground: its colour, the picture laid over it, if any, repeating
-/// every `tile` metres, its shades multiplied into the colour, how it looks soaked, if rain or a
-/// waterline wets it, and how much of itself it gives the water over it.
+/// every `tile` metres, its shades multiplied into the colour, how its colour strays in broad
+/// patches, how it looks soaked, if rain or a waterline wets it, and how much of itself it gives
+/// the water over it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GroundLayer {
     pub color: LinearRgba,
     pub picture: Option<(String, Meters)>,
+    pub mottle: Option<Mottle>,
     pub wet: Option<WetLook>,
     pub silt: f32,
+}
+
+/// How a terrain's colour strays over the ground in broad patches about `across` wide, brighter
+/// and darker by up to `strength` of itself, and again in finer patches down to an eighth as wide,
+/// each finer one fainter: so a wide stretch of one terrain doesn't lie at one tone under its
+/// picture's every repeat, whether it is seen from a stride off or across a valley.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mottle {
+    pub across: Meters,
+    pub strength: f32,
 }
 
 /// How a surface looks soaked through: `darkening` of its colour left, 0 to 1, as wet earth
@@ -160,8 +173,6 @@ fn stacked(layers: &[GroundLayer], loaded: Vec<Option<Image>>) -> (Image, Image)
     )
 }
 
-/// Each layer's colour and tile in the first row, the place of its picture in the stack and its
-/// silt in the second, and how it looks soaked in the third.
 /// Keeps where each terrain's picture repeats from as the origin moves, so the ground's pictures
 /// stay where they lie on the ground.
 pub(super) fn phase_pictures(
@@ -179,10 +190,12 @@ pub(super) fn phase_pictures(
     }
 }
 
-/// `layers`, as [`layers_image`] lays them, with each terrain's picture laid from where the
-/// ground's corner puts it, told from `origin`: in the fourth row, how far into a stretch of
-/// [`PICTURE_STRETCH`] tiles of it the origin lies, east and south, in tiles, and the stretch's
-/// span. Worked out in the world's own metres, so it holds however far out the origin is.
+/// `layers`, as [`layers_image`] lays them, with each terrain's picture and mottle laid from where
+/// the ground's corner puts them, told from `origin`: in the fourth row, how far into a stretch of
+/// [`PICTURE_STRETCH`] tiles of its picture the origin lies, east and south, in tiles, and the
+/// stretch's span; in the fifth, how far into [`MOTTLE_PERIOD`] of its mottle's patches the
+/// origin lies, east and south, in patches, and that period. Worked out in the world's own
+/// metres, so it holds however far out the origin is.
 fn phased(mut layers: Image, origin: &RenderOrigin) -> Image {
     let width = layers.width() as usize;
     let Some(data) = layers.data.as_mut() else {
@@ -208,10 +221,31 @@ fn phased(mut layers: Image, origin: &RenderOrigin) -> Image {
         for (index, value) in phase.into_iter().enumerate() {
             data[at + index * 4..at + index * 4 + 4].copy_from_slice(&value.to_le_bytes());
         }
+        let at = texel(1, column) + 8;
+        let across = f64::from(f32::from_le_bytes([
+            data[at],
+            data[at + 1],
+            data[at + 2],
+            data[at + 3],
+        ]));
+        let into = |along: f64| ((along / across).rem_euclid(MOTTLE_PERIOD)) as f32;
+        let phase = [
+            into(origin.at().x),
+            into(origin.at().y),
+            MOTTLE_PERIOD as f32,
+            0.0,
+        ];
+        let at = texel(4, column);
+        for (index, value) in phase.into_iter().enumerate() {
+            data[at + index * 4..at + index * 4 + 4].copy_from_slice(&value.to_le_bytes());
+        }
     }
     layers
 }
 
+/// Each layer's colour and tile in the first row; the place of its picture in the stack, its silt
+/// and its mottle's width and strength in the second; how it looks soaked in the third; and the
+/// fourth and fifth rows for [`phased`] to fill.
 fn layers_image(layers: &[GroundLayer], places: &[u32]) -> Image {
     let looks = layers.iter().map(|layer| {
         let tile = layer
@@ -220,26 +254,30 @@ fn layers_image(layers: &[GroundLayer], places: &[u32]) -> Image {
             .map_or(1.0, |(_, tile)| tile.0 as f32);
         [layer.color.red, layer.color.green, layer.color.blue, tile]
     });
-    let places = places
-        .iter()
-        .zip(layers)
-        .map(|(&place, layer)| [place as f32, layer.silt, 0.0, 0.0]);
+    let places = places.iter().zip(layers).map(|(&place, layer)| {
+        let (across, strength) = layer.mottle.map_or((1.0, 0.0), |mottle| {
+            (mottle.across.0 as f32, mottle.strength)
+        });
+        [place as f32, layer.silt, across, strength]
+    });
     let soaked = layers.iter().map(|layer| match layer.wet {
         Some(wet) => [wet.darkening, wet.roughness, 1.0, 0.0],
         None => [1.0, 1.0, 0.0, 0.0],
     });
     let phases = layers.iter().map(|_| [0.0; 4]);
+    let mottles = layers.iter().map(|_| [0.0; 4]);
     let data = looks
         .chain(places)
         .chain(soaked)
         .chain(phases)
+        .chain(mottles)
         .flatten()
         .flat_map(f32::to_le_bytes)
         .collect();
     Image::new(
         Extent3d {
             width: layers.len().max(1) as u32,
-            height: 4,
+            height: 5,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
@@ -353,3 +391,7 @@ pub(super) fn grid_indices(across: u32, down: u32) -> impl Iterator<Item = u32> 
 /// shows shifted in cells across the ground so its own repeat shows nowhere, and the cells' shifts
 /// repeat only this far apart, farther than a repeat can be made out.
 pub const PICTURE_STRETCH: f64 = 112.0;
+
+/// How many of a terrain's mottle patches the ground lays before its mottle repeats: farther
+/// than the eye can tell one patch from another.
+pub const MOTTLE_PERIOD: f64 = 4096.0;

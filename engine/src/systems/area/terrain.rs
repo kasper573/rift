@@ -13,7 +13,7 @@ use crate::core::content::{
 };
 use crate::core::ground::{GroveField, Groves};
 use crate::core::math::Rgba;
-use crate::core::render::world::terrain::{GROUND_PICTURE, WetLook};
+use crate::core::render::world::terrain::{GROUND_PICTURE, Mottle, WetLook};
 use crate::core::units::Meters;
 use crate::core::vfx::{ParamValue, VfxShaderId};
 use crate::systems::area::prop::{MAX_SCALE, MIN_SCALE, PropId, ScaleRange, Wading};
@@ -30,6 +30,9 @@ pub struct TerrainDef {
     pub color: Rgba,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<GroundPicture>,
+    /// How its colour strays over the ground in broad patches; one tone everywhere without.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mottle: Option<Mottle>,
     pub surface: SurfaceId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sounds: Option<GroundSounds>,
@@ -90,6 +93,9 @@ pub struct GroundPicture {
 /// How far a ground's picture may stretch before it repeats.
 pub const SMALLEST_TILE: Meters = Meters(0.5);
 pub const LARGEST_TILE: Meters = Meters(64.0);
+/// How wide a terrain's mottle patches may lie.
+const NARROWEST_MOTTLE: Meters = Meters(1.0);
+const WIDEST_MOTTLE: Meters = Meters(5000.0);
 
 /// Props that stand wherever the terrain is painted, as a wood's trees or a scree's boulders do.
 /// It sows `per_square_meter` sites, one to each cell of a lattice of its own, and on each that
@@ -348,6 +354,7 @@ impl ContentFile for TerrainDef {
             name: near.name(),
             color: Rgba::from([106, 143, 59, 255]),
             picture: None,
+            mottle: None,
             surface: near.file()?,
             sounds: None,
             walk: Walk::Walkable,
@@ -374,6 +381,22 @@ impl ContentFile for TerrainDef {
                 "of its colour left soaked",
             );
             cx.range("/wet/roughness", wet.roughness, 0.0, 1.0, "rough");
+        }
+        if let Some(mottle) = &self.mottle {
+            cx.range(
+                "/mottle/across",
+                mottle.across.0,
+                NARROWEST_MOTTLE.0,
+                WIDEST_MOTTLE.0,
+                "m",
+            );
+            cx.range(
+                "/mottle/strength",
+                mottle.strength,
+                0.0,
+                1.0,
+                "of its colour",
+            );
         }
         if let Some(picture) = &self.picture {
             cx.range(

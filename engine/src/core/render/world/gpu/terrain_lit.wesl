@@ -17,9 +17,11 @@ import engine::core::render::world::gpu::terrain::{
 import engine::core::render::world::shade::{caster_way, lighting};
 
 // The terrains' pictures as one stack; for each terrain its colour and tile in the first row of
-// `layers`, its picture's place in the stack in the second, how it looks soaked in the third and,
-// in the fourth, how far into a stretch of its pictures' cells the view's origin lies, in tiles,
-// and how many tiles the stretch spans;
+// `layers`, its picture's place in the stack in the second, with how wide its mottle's patches lie,
+// in metres, and how strong, how it looks soaked in the third, in the fourth how far into a
+// stretch of its pictures' cells the view's origin lies, in tiles, and how many tiles the stretch
+// spans, and in the fifth how far into its mottle lattice's repeat the origin lies, in patches,
+// and how many patches the repeat spans;
 // and how rough and how reflective the ground is dry.
 @group(3) @binding(100) var pictures: texture_2d_array<f32>;
 @group(3) @binding(101) var pictures_sampler: sampler;
@@ -77,6 +79,14 @@ const CELL_EDGE_SHARPNESS: f32 = 6.0;
 // steepens: higher keeps the blend to the slopes near the middle, round 45°. Under the least
 // share, the side is left out, so gentle ground reads one picture alone.
 const FACES_SHARPNESS: f32 = 6.0;
+// How many octaves a mottle strays by, each as strong as the last by the persistence, and where
+// each octave's lattice lies against the last's, so their points don't fall together.
+const MOTTLE_OCTAVES: u32 = 4u;
+const MOTTLE_PERSISTENCE: f32 = 0.6;
+const MOTTLE_OCTAVE_OFFSET: vec2<f32> = vec2<f32>(0.37, 0.61);
+// As a pixel spans this share of a patch and on, an octave of the mottle fades, gone by the last.
+const MOTTLE_CALM_FROM: f32 = 0.15;
+const MOTTLE_CALM: f32 = 0.5;
 const SIDE_LEAST: f32 = 0.02;
 
 struct Vertex {
@@ -156,9 +166,11 @@ fn fragment(in: Placed) -> @location(0) vec4<f32> {
     }
     let soaked = max(wetness(in.world_position.xyz), lapped) * laid.wet.z;
     let over = canopied(level, in.world_position.xyz, dot(input.world_normal, input.V));
-    // The canopy is lit as its props are: a normal as short as their own face away from the
-    // way up takes as much of the sun's light as they do, and all of the sky's.
-    input.N = mix(input.world_normal, vec3<f32>(0.0, max(over.lit, LEAST_LIT), 0.0), over.cover);
+    // The canopy is lit as its props are, its top following the ground it stands on as a wood's
+    // crowns follow a hillside, so a hill under its trees keeps its lit and shaded sides: a
+    // normal the ground's way, as short as their own faces turn from it, takes as much of the
+    // sun's light as they do, and all of the sky's.
+    input.N = mix(input.world_normal, input.world_normal * max(over.lit, LEAST_LIT), over.cover);
     let color = mix(laid.color, over.color, over.cover) * (1.0 + dancing(level, in.world_position.xyz, sunk, caster));
     let snowed = snowed(in.world_position.xyz, input.world_normal.y, under);
     input.material.base_color = vec4<f32>(mix(color * mix(1.0, laid.wet.x, soaked), snow_color, snowed), 1.0);
@@ -293,9 +305,11 @@ fn faces_of(point: vec3<f32>, normal: vec3<f32>) -> Faces {
 // looks soaked.
 fn terrain_look(terrain: i32, faces: Faces) -> Laid {
     let look = textureLoad(layers, vec2<i32>(terrain, 0), 0);
-    let picture = i32(textureLoad(layers, vec2<i32>(terrain, 1), 0).r);
+    let placed = textureLoad(layers, vec2<i32>(terrain, 1), 0);
+    let picture = i32(placed.r);
     let wet = textureLoad(layers, vec2<i32>(terrain, 2), 0).xyz;
     let stretch = textureLoad(layers, vec2<i32>(terrain, 3), 0);
+    let mottle = textureLoad(layers, vec2<i32>(terrain, 4), 0);
     let cell = stretch.z / STRETCH_CELLS;
     let top_tiles = faces.top_at / look.w + stretch.xy;
     var shown = vec3<f32>(0.0);
@@ -308,7 +322,54 @@ fn terrain_look(terrain: i32, faces: Faces) -> Laid {
         shown += faces.side_share
             * unrepeated(picture, side_tiles, cell, faces.side_across / look.w, faces.side_down / look.w);
     }
-    return Laid(look.rgb * shown, wet);
+    var color = look.rgb * shown;
+    if placed.w > 0.0 {
+        let footprint = max(length(faces.top_across), length(faces.top_down)) / placed.z;
+        let period = u32(mottle.z);
+        color *= 1.0 + placed.w * mottled(faces.top_at / placed.z + mottle.xy, period, footprint);
+    }
+    return Laid(color, wet);
+}
+
+// How a mottle strays at `at`, in its patches, between -1 and 1: octaves of smooth value noise
+// over a lattice repeating every `period` patches, each in patches half as wide as the last and
+// `MOTTLE_PERSISTENCE` as strong, so the ground strays from the width of a field down to a few
+// strides; each octave fades out as a pixel spans `footprint` of its patches, before they shrink
+// to a shimmer.
+fn mottled(at: vec2<f32>, period: u32, footprint: f32) -> f32 {
+    var total = 0.0;
+    var weight = 1.0;
+    var weights = 0.0;
+    var scale = 1.0;
+    var offset = vec2<f32>(0.0);
+    for (var octave = 0u; octave < MOTTLE_OCTAVES; octave++) {
+        let calm = 1.0 - smoothstep(MOTTLE_CALM_FROM, MOTTLE_CALM, footprint * scale);
+        total += value_noise(at * scale + offset, period * u32(scale)) * weight * calm;
+        weights += weight;
+        weight *= MOTTLE_PERSISTENCE;
+        scale *= 2.0;
+        offset += MOTTLE_OCTAVE_OFFSET;
+    }
+    return total / weights;
+}
+
+// Smooth noise between -1 and 1 over a lattice of whole points `at` lies among, repeating every
+// `period` of them, so the patches lie alike however the origin's place in the repeat is told.
+fn value_noise(at: vec2<f32>, period: u32) -> f32 {
+    let base = floor(at);
+    let into = at - base;
+    let eased = into * into * (3.0 - 2.0 * into);
+    let wrap = i32(period);
+    let corner = vec2<u32>(((vec2<i32>(base) % wrap) + wrap) % wrap);
+    let next = (corner + vec2<u32>(1u)) % vec2<u32>(period);
+    let top = mix(lattice_draw(corner.x, corner.y), lattice_draw(next.x, corner.y), eased.x);
+    let bottom = mix(lattice_draw(corner.x, next.y), lattice_draw(next.x, next.y), eased.x);
+    return mix(top, bottom, eased.y);
+}
+
+// A draw between -1 and 1 for the lattice point `(x, y)`.
+fn lattice_draw(x: u32, y: u32) -> f32 {
+    return f32(hash((x * 73856093u) ^ hash(y * 19349663u + 7u)) >> 8u) / 8388607.5 - 1.0;
 }
 
 // A picture laid over the ground so its repeat shows nowhere, at `tiles`, in tiles of it, whose

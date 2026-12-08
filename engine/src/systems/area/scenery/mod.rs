@@ -2281,6 +2281,7 @@ fn ground_layers(content: &Content, area: &Area) -> Vec<GroundLayer> {
                     .picture
                     .as_ref()
                     .map(|picture| (picture.image.path(), picture.tile)),
+                mottle: def.mottle,
                 wet: def.wet,
                 silt: def.silt,
             }
