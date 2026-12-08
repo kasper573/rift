@@ -26,7 +26,7 @@ static NEAR: Budget = Budget(&[
     (&WALK_FIELDS, Bytes::mebibytes(128)),
     (&SOUND_CLIPS, Bytes::mebibytes(24)),
     (&IMPOSTORS, Bytes::mebibytes(256)),
-    (&PROP_INSTANCES, Bytes::mebibytes(160)),
+    (&PROP_INSTANCES, Bytes::mebibytes(48)),
 ]);
 
 static MIDDLE: Budget = Budget(&[
@@ -36,7 +36,7 @@ static MIDDLE: Budget = Budget(&[
     (&WALK_FIELDS, Bytes::mebibytes(128)),
     (&SOUND_CLIPS, Bytes::mebibytes(24)),
     (&IMPOSTORS, Bytes::mebibytes(256)),
-    (&PROP_INSTANCES, Bytes::mebibytes(160)),
+    (&PROP_INSTANCES, Bytes::mebibytes(96)),
 ]);
 
 static FAR: Budget = Budget(&[
