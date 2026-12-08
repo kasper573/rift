@@ -5,12 +5,13 @@
 
 use bevy::asset::RenderAssetUsages;
 use bevy::mesh::MeshTag;
-use bevy::platform::collections::HashMap;
+use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::render::render_resource::ShaderType;
 use bevy::render::storage::ShaderBuffer;
 
 use super::afloat::WaterLid;
+use super::gpu::clearing::ClearedAway;
 use super::opacity::Opacity;
 
 /// What a vfx lays over a thing this frame: over its body, and over what it holds.
@@ -102,12 +103,14 @@ pub const SHINE_BUFFER: Handle<ShaderBuffer> = Handle::Uuid(
     std::marker::PhantomData,
 );
 
-/// How many of a tag's low bits tell how much of a mesh has faded; the bits over them name its
-/// look's slot.
-const FADE_BITS: u32 = 8;
+/// How a mesh's tag is laid out: its low bits how many of 255 pixels it drops for fading, the bits
+/// over them how many it drops round the camera's subject for clearing out of its way, a bit
+/// for being left out of the camera's picture whole, and the bits over all those its look's slot.
+const CLEARED_SHIFT: u32 = 8;
+const LEFT_OUT: u32 = 1 << 16;
+const LOOK_SHIFT: u32 = 17;
 
 pub(super) fn install(app: &mut App) {
-    app.init_asset::<ShaderBuffer>();
     let mut buffers = app.world_mut().resource_mut::<Assets<ShaderBuffer>>();
     let none = ShaderBuffer::new(looks_words(&[]), RenderAssetUsages::default());
     buffers
@@ -115,16 +118,19 @@ pub(super) fn install(app: &mut App) {
         .expect("a uuid asset id never goes stale");
 }
 
-/// Tags every mesh under a fading or shining thing with how much of it to drop and the slot of the
-/// look it wears, those its scene spawns among them meanwhile, and lays the looks in the buffer.
-/// A mesh under a thing that stopped shining loses its look. A lid over the water keeps its tag
-/// for the water's level.
+/// Tags every mesh under a fading, clearing or shining thing with how much of it to drop, how
+/// much to drop round the camera's subject, whether it is left out of the camera's picture and the
+/// slot of the look it wears, those its scene spawns among them meanwhile, and lays the looks in
+/// the buffer. A mesh takes each from the nearest thing it is drawn with that says it: its own
+/// tree's, or for a piece another thing holds, its holder's. A mesh under a thing that stopped
+/// shining loses its look. A lid over the water keeps its tag for the water's level.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn tag(
     fading: Query<(Entity, Ref<Opacity>)>,
+    clearing: Query<(Entity, Ref<ClearedAway>)>,
     shining: Query<(Entity, &SurfaceShine)>,
     mut stopped: RemovedComponents<SurfaceShine>,
-    opacities: Query<&Opacity>,
+    said: Query<(Option<&Opacity>, Option<&ClearedAway>)>,
     holders: Query<&ChildOf>,
     children: Query<&Children>,
     meshes: Query<Option<&MeshTag>, (With<Mesh3d>, Without<WaterLid>)>,
@@ -134,22 +140,24 @@ pub(super) fn tag(
     mut laid: Local<Vec<SurfaceLook>>,
     mut commands: Commands,
 ) {
-    let mut roots: HashMap<Entity, (u32, Option<(u32, u32)>)> = HashMap::default();
-    for (entity, opacity) in &fading {
-        if opacity.is_changed() || opacity.0 < 1.0 {
-            roots.insert(entity, (dropped(opacity.0), None));
-        }
-    }
-    for entity in stopped.read() {
-        let shown = Opacity::inherited(entity, &opacities, &holders);
-        roots.entry(entity).or_insert((dropped(shown), None));
-    }
+    let mut roots: Vec<Entity> = fading
+        .iter()
+        .filter(|(_, opacity)| opacity.is_changed() || opacity.0 < 1.0)
+        .map(|(entity, _)| entity)
+        .chain(
+            clearing
+                .iter()
+                .filter(|(_, away)| away.is_changed() || **away != ClearedAway::default())
+                .map(|(entity, _)| entity),
+        )
+        .chain(stopped.read())
+        .collect();
     let mut looks = Vec::new();
+    let mut slots: HashMap<Entity, u32> = HashMap::default();
     for (entity, shine) in &shining {
-        let slot = looks.len() as u32 + 1;
+        slots.insert(entity, looks.len() as u32 + 1);
         looks.extend([shine.body, shine.held]);
-        let shown = Opacity::inherited(entity, &opacities, &holders);
-        roots.entry(entity).or_insert((dropped(shown), None)).1 = Some((slot, slot + 1));
+        roots.push(entity);
     }
     if *laid != looks {
         if let Some(mut buffer) = buffers.get_mut(&SHINE_BUFFER) {
@@ -157,7 +165,14 @@ pub(super) fn tag(
         }
         *laid = looks;
     }
-    for (root, (dropped, slots)) in roots {
+    let drawn_under = |part: Entity| {
+        std::iter::successors(Some((part, false)), |&(at, held)| match pieces.get(at) {
+            Ok(piece) => Some((piece.0, true)),
+            Err(_) => holders.get(at).ok().map(|parent| (parent.parent(), held)),
+        })
+    };
+    let mut tagged_now = HashSet::new();
+    for root in roots {
         let parts = drawn_with(
             root,
             |at| {
@@ -174,13 +189,28 @@ pub(super) fn tag(
                     .unwrap_or_default()
             },
         );
-        for (part, in_held) in parts {
-            if let Ok(tagged) = meshes.get(part) {
-                let slot = slots.map_or(0, |(body, held)| if in_held { held } else { body });
-                let wanted = dropped | slot << FADE_BITS;
-                if tagged.map_or(0, |tag| tag.value) != wanted {
-                    commands.entity(part).try_insert(MeshTag::new(wanted));
-                }
+        for (part, _) in parts {
+            let Ok(tagged) = meshes.get(part) else {
+                continue;
+            };
+            if !tagged_now.insert(part) {
+                continue;
+            }
+            let shown = drawn_under(part)
+                .find_map(|(at, _)| said.get(at).ok().and_then(|(opacity, _)| opacity.copied()))
+                .map_or(1.0, |opacity| opacity.0);
+            let cleared = drawn_under(part)
+                .find_map(|(at, _)| said.get(at).ok().and_then(|(_, away)| away.copied()))
+                .unwrap_or_default();
+            let slot = drawn_under(part)
+                .find_map(|(at, held)| slots.get(&at).map(|&slot| slot + u32::from(held)))
+                .unwrap_or(0);
+            let wanted = dropped(shown)
+                | dropped(cleared.shown) << CLEARED_SHIFT
+                | if cleared.holds_the_eye { LEFT_OUT } else { 0 }
+                | slot << LOOK_SHIFT;
+            if tagged.map_or(0, |tag| tag.value) != wanted {
+                commands.entity(part).try_insert(MeshTag::new(wanted));
             }
         }
     }

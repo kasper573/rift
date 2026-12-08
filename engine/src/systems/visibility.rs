@@ -99,11 +99,6 @@ impl PresenceFade {
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct Faint(pub f32);
 
-/// How much of a thing that clears out of the camera's way still shows, from 1 whole to 0
-/// cleared, whatever else thins it.
-#[derive(Component, Clone, Copy, Debug, PartialEq)]
-pub struct Cleared(pub f32);
-
 /// What the server has just begun to show a client.
 type Arrived = (Added<Position>, With<Remote>, Without<PresenceFade>);
 
@@ -115,7 +110,6 @@ type Placed = (
     Option<&'static Opacity>,
     Option<&'static PresenceFade>,
     Option<&'static Faint>,
-    Option<&'static Cleared>,
 );
 
 /// Starts fading in whatever the server begins to show a client whose character already stands
@@ -159,7 +153,7 @@ fn fade_at_the_edge(
         return;
     };
     let now = Seconds(time.elapsed_secs());
-    for (entity, at, shown, opacity, fade, faint, cleared) in &placed {
+    for (entity, at, shown, opacity, fade, faint) in &placed {
         let present = fade.map_or(1.0, |fade| fade.shown(now, look.presence_fades));
         if matches!(fade, Some(PresenceFade::In(_))) && present >= 1.0 {
             commands.entity(entity).try_remove::<PresenceFade>();
@@ -170,7 +164,6 @@ fn fade_at_the_edge(
             shown_at(eye.distance(stands(at, shown)), settings.sight)
                 * present
                 * faint.map_or(1.0, |faint| faint.0)
-                * cleared.map_or(1.0, |cleared| cleared.0)
         };
         if opacity.map_or(1.0, |opacity| opacity.0) != wanted {
             commands.entity(entity).try_insert(Opacity(wanted));

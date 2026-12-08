@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
-use bevy::shape::{Aabb3d, RayCast3d};
 use bevy::tasks::futures::check_ready;
 use bevy::tasks::{AsyncComputeTaskPool, Task};
 
@@ -18,7 +17,6 @@ use crate::core::geometry::Capsule;
 use crate::core::math::Pos;
 use crate::core::render::transition::WorldPlaceSystems;
 use crate::core::render::video::VideoPreferences;
-use crate::core::render::world::gpu::clearing::Clearing;
 use crate::core::render::world::sky::{Daylight, SkyAir, SkyLights};
 use crate::core::render::{CameraFraming, CameraRig, Look, camera};
 use crate::core::render::{GroundHeights, RenderOrigin, WorldCamera, ground_height};
@@ -34,7 +32,6 @@ use crate::systems::area::sky::{self, Sky};
 use crate::systems::movement::{Position, RenderPosition};
 use crate::systems::player::session::MyCharacter;
 use crate::systems::screen::{self, ClientScreen};
-use crate::systems::visibility::Cleared;
 use crate::systems::water::ripples::RippleSpot;
 
 pub struct AreaRenderPlugin;
@@ -56,7 +53,6 @@ impl Plugin for AreaRenderPlugin {
                     follow_daylight,
                     place_objects,
                     play_prop_effects,
-                    clear_shown_props,
                 )
                     .chain()
                     .in_set(WorldPlaceSystems)
@@ -396,73 +392,6 @@ fn place_objects(world: &mut World) {
             placed.insert(ShowsProp(look));
         }
     }
-}
-
-/// Moves every model shown alone whose prop fades a step toward cleared while it stands in the
-/// way of the camera's view of whom it follows, and back toward whole once it doesn't, as the
-/// props the area stands do; while the camera frames a body whole, every model in the way of any
-/// of it, unless it holds the eye or the body.
-fn clear_shown_props(world: &mut World) {
-    let (Some(Clearing(Some(aim))), Some(rig), Some(content)) = (
-        world.get_resource::<Clearing>().copied(),
-        world.get_resource::<CameraRig>(),
-        world.get_resource::<Content>().cloned(),
-    ) else {
-        return;
-    };
-    let eye = rig.eye();
-    let infos = content.built::<GltfInfos>();
-    let shown: Vec<(Entity, PropId, GlobalTransform, Option<Cleared>)> = world
-        .query::<(Entity, &ShowsProp, &GlobalTransform, Option<&Cleared>)>()
-        .iter(world)
-        .map(|(entity, shown, at, cleared)| (entity, shown.0, *at, cleared.copied()))
-        .collect();
-    for (entity, prop, at, cleared) in shown {
-        let def = prop.get(&content);
-        if !def.fade && !aim.everything {
-            continue;
-        }
-        let Some(info) = infos.0.get(def.model.as_str()) else {
-            continue;
-        };
-        let bounds = Aabb3d::new(
-            (info.bounds.min + info.bounds.max) / 2.0,
-            (info.bounds.max - info.bounds.min) / 2.0,
-        );
-        let local = at.affine().inverse();
-        let eye = local.transform_point3(eye);
-        let subject = [aim.target - aim.span, aim.target, aim.target + aim.span]
-            .map(|point| local.transform_point3(point));
-        let in_the_way = subject.iter().any(|&to| hides(bounds, eye, to));
-        let holds = || {
-            [eye]
-                .iter()
-                .chain(&subject)
-                .any(|&point| Vec3::from(bounds.closest_point(point)) == point)
-        };
-        let wanted = if in_the_way && (def.fade || !holds()) {
-            0.0
-        } else {
-            1.0
-        };
-        let was = cleared.map_or(1.0, |cleared| cleared.0);
-        let now = was + (wanted - was).clamp(-aim.step, aim.step);
-        if now != was {
-            world.entity_mut(entity).insert(Cleared(now));
-        }
-    }
-}
-
-/// Whether `bounds` holds `eye` or stands in the way from it to `subject`.
-fn hides(bounds: Aabb3d, eye: Vec3, subject: Vec3) -> bool {
-    let inside = Vec3::from(bounds.closest_point(eye)) == eye;
-    let way = subject - eye;
-    inside
-        || Dir3::new(way).is_ok_and(|toward| {
-            RayCast3d::new(eye, toward, way.length())
-                .aabb_intersection_at(&bounds)
-                .is_some()
-        })
 }
 
 /// A model whose prop's own vfx have been looked for.

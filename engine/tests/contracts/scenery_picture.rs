@@ -11,7 +11,7 @@ use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::render::gpu_readback::{Readback, ReadbackComplete};
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
-use bevy::window::ExitCondition;
+use bevy::window::{ExitCondition, PrimaryWindow, WindowResolution};
 use engine::core::audio::playback::Listener;
 use engine::core::content::Content;
 use engine::core::ground::Air;
@@ -26,15 +26,17 @@ use engine::core::render::video::{
     GrassQuality, PropDetail, Quality, ShadowQuality, VideoPreferences,
 };
 use engine::core::render::world::clouds::CloudDrift;
+use engine::core::render::world::gpu::clearing::Clearing;
 use engine::core::render::world::gpu::pick::{self, Outline, Picking};
 use engine::core::render::world::sky::Daylight;
 use engine::core::render::world::terrain::PICTURE_STRETCH;
 use engine::core::render::world::{self, WorldScenePlugin};
+use engine::core::render::{CameraRig, Shot, WorldCamera};
 use engine::core::units::{Celsius, Degrees, Meters};
 use engine::core::vfx::render::VfxMaterialsPlugin;
 use engine::systems::area::rain::{RainField, Shelter};
-use engine::systems::area::scenery::{self, Eyes, SceneryPlugin, Sight};
-use engine::systems::area::{self, Area, AreaDef};
+use engine::systems::area::scenery::{self, Eyes, SceneryPlugin, ShowsProp, Sight};
+use engine::systems::area::{self, Area, AreaDef, PropDef};
 use serde_json::json;
 use tempfile::TempDir;
 use testkit::{Game, Map, box_glb, path, pixels_png, plain_png};
@@ -70,6 +72,12 @@ const PROP_HEIGHT: f64 = 2.0;
 /// and how wide each is.
 const SPECKS: (Pos<Meters>, Pos<Meters>) = (Pos::new(17.0, 1.0), Pos::new(31.0, 7.0));
 const SPECK: f32 = 0.35;
+/// Where a wall that fades stands, the area's and one shown alone, how far either reaches east
+/// and west of its middle, and how far north of it the one the camera follows stands, hidden.
+const WALL: Pos<Meters> = Pos::new(10.0, 20.0);
+const SHOWN_WALL: Pos<Meters> = Pos::new(24.0, 20.0);
+const WALL_HALF: f64 = 5.0;
+const BEHIND: f64 = 4.0;
 /// How tall the props stand: enough to span more than the impostor band on the picture, so each
 /// is drawn by its model in its material rather than by its impostor.
 const PROP_TALL: f32 = 12.0;
@@ -229,6 +237,98 @@ fn a_picture_of_a_scenery_shows_its_props_names_the_one_pointed_at_and_edges_the
         moved > 20 && left == 0,
         "the vane is edged where it shows: {moved} cyan pixels about it, {left} about its model"
     );
+}
+
+/// A prop that fades clears out of the camera's way round the one it follows, as a tree the
+/// player walks behind does, alike whether the area stands it or it is shown alone, as a resource
+/// is: it drops its pixels in the clearing's circle round them on the picture, and everywhere
+/// else it shows whole.
+#[test]
+fn a_prop_in_the_cameras_way_clears_round_the_one_it_follows_and_shows_whole_elsewhere() {
+    let gpu = crate::gpu::exclusive();
+    let stood = Pos::new(WALL.x, WALL.y + 1.0);
+    let eye = ORIGIN.world_point(stood, Meters(0.0)) + Vec3::new(0.0, 20.0, 16.0);
+    let mut staged = stage(
+        &gpu,
+        walls(),
+        eye,
+        ORIGIN.world_point(stood, Meters(0.0)),
+        plain_video(),
+    );
+    let world = staged.app.world_mut();
+    let wall = world
+        .resource::<Content>()
+        .by_path::<PropDef>(&path("prop", "wall"))
+        .expect("the wall loads");
+    world.spawn((
+        ShowsProp(wall),
+        Transform::from_translation(ORIGIN.world_point(SHOWN_WALL, Meters(0.0))),
+    ));
+    world.spawn((
+        Window {
+            resolution: WindowResolution::new(SIDE, SIDE),
+            ..default()
+        },
+        PrimaryWindow,
+    ));
+    world.entity_mut(staged.camera).insert(WorldCamera);
+
+    for (what, wall) in [
+        ("the area's wall", WALL),
+        ("the wall shown alone", SHOWN_WALL),
+    ] {
+        let followed = Pos::new(wall.x, wall.y - BEHIND);
+        let mut rig = CameraRig::new(testkit::look().camera);
+        rig.look_at(&ORIGIN, followed, Meters(1.0));
+        let target = rig.followed();
+        rig.cut_to(Shot {
+            eye: target + Vec3::new(0.0, 6.0, 20.0),
+            target,
+        });
+        let world = staged.app.world_mut();
+        world
+            .entity_mut(staged.camera)
+            .insert((rig.transform(), camera::lens(rig.framing().fov, SIDE, SIDE)));
+        world.insert_resource(rig);
+        let begun = Instant::now();
+        assert!(
+            settle(&mut staged.app, Duration::from_secs(120), |app| {
+                !world::readying(app.world_mut()) && begun.elapsed() > Duration::from_secs(1)
+            }),
+            "{what} has had time to clear"
+        );
+        let aim = staged
+            .app
+            .world()
+            .resource::<Clearing>()
+            .0
+            .expect("a clearing round the one the camera follows");
+        let picture = staged.shoot();
+        assert!(
+            picture.pixel(target).distance(aim.focus) < 1.0,
+            "the clearing's circle stands on {what}'s far side, round the one followed: {aim:?}"
+        );
+        let red = |[r, g, b]: [f32; 3]| r > 2.0 * g && r > 2.0 * b && r > 60.0;
+        let shown = |at: Vec2| {
+            let (x, y) = (at.x as u32, at.y as u32);
+            picture.at(x, y)
+        };
+        assert!(
+            !red(shown(aim.focus)),
+            "in the circle, {what} drops its pixels: {:?}",
+            shown(aim.focus)
+        );
+        let aside = ORIGIN.world_point(Pos::new(wall.x - WALL_HALF + 1.0, wall.y), Meters(4.0));
+        assert!(
+            picture.pixel(aside).distance(aim.focus) > aim.focus_radius,
+            "the wall's far end stands out of the circle"
+        );
+        assert!(
+            red(picture.around(aside, 1)),
+            "out of the circle, {what} shows whole: {:?}",
+            picture.around(aside, 1)
+        );
+    }
 }
 
 /// The field standing whole before a camera whose picture is read back: the app, kept so what
@@ -1020,6 +1120,31 @@ fn field() -> Game {
                 }],
             })
         })
+}
+
+/// Open turf where a red wall that fades stands, tall and wide enough to hide what stands behind
+/// it from a camera looking down over it.
+fn walls() -> Game {
+    let row = ".".repeat(32);
+    let rows: Vec<&str> = (0..32).map(|_| row.as_str()).collect();
+    Game::new()
+        .prop_of(
+            "wall",
+            box_glb(
+                Vec3::new(2.0 * WALL_HALF as f32, 10.0, 0.5),
+                "paint",
+                [1.0, 0.0, 0.0, 1.0],
+            ),
+            json!({ "footprint": { "type": "none" }, "fade": true }),
+        )
+        .area(
+            "field",
+            &Map::of(&rows),
+            json!([
+                { "type": "prop", "prop": path("prop", "wall"), "at": { "x": WALL.x, "y": WALL.y } },
+            ]),
+        )
+        .hero("field", 2.0, 2.0)
 }
 
 /// What the camera read back, by the readback that asked for it.

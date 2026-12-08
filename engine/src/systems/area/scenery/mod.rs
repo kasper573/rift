@@ -44,6 +44,7 @@ use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::tasks::futures::check_ready;
 use bevy::tasks::{AsyncComputeTaskPool, Task};
+use bevy::transform::TransformSystems;
 
 use super::heavens::{self, Heavens, RainMaterial, SkyMaterial, SkyWeather};
 use super::lighting::DomeLook;
@@ -69,6 +70,7 @@ use crate::core::render::world::air::FlatAir;
 use crate::core::render::world::backdrop::{BackdropMaterial, backdrop};
 use crate::core::render::world::clouds::{self, CLOUD_TILE, CloudDrift, CloudSheet};
 use crate::core::render::world::gpu::arena::PropArena;
+use crate::core::render::world::gpu::clearing::{self, Clearing};
 use crate::core::render::world::gpu::clipmap::{ClipmapLayout, GroundClipmap, WINDOW_SAMPLES};
 use crate::core::render::world::gpu::draw::{GroundDraw, SheetOver};
 use crate::core::render::world::haze::{
@@ -76,6 +78,7 @@ use crate::core::render::world::haze::{
 };
 use crate::core::render::world::lights::{self, Lamp};
 use crate::core::render::world::opacity::Opacity;
+use crate::core::render::world::shine::MeshesTagged;
 use crate::core::render::world::sky::{self, AirLight, Daylight, SkyAir, SkyLights, SunLight};
 use crate::core::render::world::sky_picture::{self, SkyPicture};
 use crate::core::render::world::terrain::{self, GroundLayer};
@@ -148,7 +151,15 @@ impl Plugin for SceneryPlugin {
                 )
                     .chain(),
             )
-            .add_systems(Update, props::show_props.run_if(resource_exists::<Content>));
+            .add_systems(Update, props::show_props.run_if(resource_exists::<Content>))
+            .add_systems(
+                PostUpdate,
+                props::clear_in_the_way
+                    .after(clearing::aim_clearing)
+                    .after(TransformSystems::Propagate)
+                    .before(MeshesTagged)
+                    .run_if(resource_exists::<Clearing>),
+            );
     }
 }
 

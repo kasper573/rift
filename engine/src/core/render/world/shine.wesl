@@ -2,7 +2,7 @@ import bevy_pbr::render::forward_io::VertexOutput;
 import bevy_pbr::render::mesh_bindings::mesh;
 import bevy_pbr::render::mesh_view_bindings::view;
 
-import engine::core::render::world::opacity::FADE_BITS;
+import engine::core::render::world::opacity::LOOK_SHIFT;
 import engine::core::render::world::shade::{finished, lit};
 
 // What a vfx lays over a thing's lit surface, as the engine lays it in the buffer.
@@ -20,7 +20,7 @@ struct SurfaceLook {
 // and finished. Slot 0 is a look of nothing, so every pixel reads its look alike.
 fn shone_color(in: VertexOutput, is_front: bool) -> vec4<f32> {
     var pixel = lit(in, is_front);
-    let look = looks[mesh[in.instance_index].tag >> FADE_BITS];
+    let look = looks[mesh[in.instance_index].tag >> LOOK_SHIFT];
     var seen = 1.0;
     if look.mask.w > 0.0 {
         seen = smoothstep(look.mask.w, look.mask.w * 0.45, distance(in.world_position.xyz, look.mask.xyz));

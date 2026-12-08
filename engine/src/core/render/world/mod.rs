@@ -84,7 +84,16 @@ impl Plugin for WorldScenePlugin {
         bevy::asset::embedded_asset!(app, "backdrop.wesl");
         bevy::asset::embedded_asset!(app, "afloat.wesl");
         app.register_asset_loader(crate::core::assets::loader::PngLoader);
+        // A renderer registers the shader buffers itself, and registering them again would empty
+        // the store of what was laid in it; a world shown without one registers them here.
+        if !app
+            .world()
+            .contains_resource::<Assets<bevy::render::storage::ShaderBuffer>>()
+        {
+            app.init_asset::<bevy::render::storage::ShaderBuffer>();
+        }
         shine::install(app);
+        gpu::clearing::install_circle(app);
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             let progress = RenderProgress::default();
             render_app
@@ -184,6 +193,9 @@ impl Plugin for WorldScenePlugin {
             (
                 let_depth_be_read,
                 shine::tag.in_set(shine::MeshesTagged),
+                gpu::clearing::lay_circle
+                    .after(gpu::clearing::aim_clearing)
+                    .run_if(resource_exists::<gpu::clearing::Clearing>),
                 afloat::lid_the_floating,
                 plumb::hang
                     .after(BodiesOnJoints)

@@ -30,6 +30,7 @@ use image::imageops::{self, FilterType};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::gpu::clearing::CLEARING_CIRCLE;
 use super::shine::SHINE_BUFFER;
 use crate::core::render::Look;
 use crate::core::vfx::board::ShaderBoardImage;
@@ -73,6 +74,8 @@ pub struct WorldLook {
     pub wear: WearUniform,
     #[storage(109, read_only)]
     pub shine: Handle<ShaderBuffer>,
+    #[storage(110, read_only)]
+    pub circle: Handle<ShaderBuffer>,
     pub shader: Option<Handle<Shader>>,
 }
 
@@ -242,6 +245,7 @@ pub fn world_material(
             wear_mottle: None,
             wear: WearUniform::default(),
             shine: SHINE_BUFFER,
+            circle: CLEARING_CIRCLE,
             shader: None,
         },
     }
