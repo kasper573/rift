@@ -842,7 +842,8 @@ pub fn take_out(insert: On<Insert<Working>>, world: &World, mut commands: Comman
     equipment::show(world, insert.entity, true, &mut commands);
 }
 
-/// Puts a worker's tool away as its work ends.
+/// Puts a worker's tool away as its work ends, which a worker leaving the world ends too, with no
+/// one left to show it.
 pub fn put_away(remove: On<Remove<Working>>, world: &World, mut commands: Commands) {
     equipment::show(world, remove.entity, false, &mut commands);
 }

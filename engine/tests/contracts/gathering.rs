@@ -21,7 +21,7 @@ use engine::systems::resource::{
 };
 use engine::systems::spawner::Spawned;
 use engine::systems::stat::{self, StatKind, Stats};
-use engine::systems::{actor, held_ground};
+use engine::systems::{actor, held_ground, player};
 use serde_json::{Value, json};
 use testkit::{APEX, BODY, GEAR, Game, HEIGHTS, Map, Sim, path, rig_clips};
 
@@ -226,6 +226,34 @@ fn two_workers_never_both_get_the_last_one() {
     for miner in miners {
         assert!(sim.world.get::<Working>(miner).is_none());
     }
+}
+
+/// A worker who leaves the world mid-work, whichever way their player went, leaves the world
+/// going on without them, and the resource to whoever comes next.
+#[test]
+fn a_worker_who_leaves_the_world_mid_work_leaves_the_resource_to_the_next() {
+    let (mut sim, vein) = quarry(json!({ "quantity": 2, "max_occupants": 1 }), |game| game);
+    let first = sim.join(1);
+    sim.equip(first, "pickaxe");
+    ask(&mut sim, 1, vein);
+    sim.run(WALK + SWING);
+    assert!(
+        sim.world.get::<Working>(first).is_some(),
+        "the first worker is at work"
+    );
+
+    player::depart(&mut sim.world, first);
+    sim.tick();
+    let next = sim.join(2);
+    sim.equip(next, "pickaxe");
+    ask(&mut sim, 2, vein);
+    sim.run(WALK + TAKES + 1.0);
+
+    assert_eq!(
+        sim.count(next, "ore"),
+        2,
+        "the next worker works the resource the first left"
+    );
 }
 
 #[test]
