@@ -754,7 +754,7 @@ fn pick_palette_prop(driver: &mut EditorDriver, name: &str) -> Result<(), Failur
         .find(|element| element.editable && in_panel(&snapshot, element, "bottom"))
         .ok_or_else(|| harness("the palette shows no search"))?;
     take_keyboard(driver, search.rect.center())?;
-    hands::key(driver, "ctrl+a")?;
+    driver.shortcut(CTRL, "a")?;
     hands::type_text(driver, name)?;
     let snapshot = driver.settled()?;
     let card = snapshot
@@ -773,7 +773,22 @@ fn pick_palette_prop(driver: &mut EditorDriver, name: &str) -> Result<(), Failur
                 == Some(name)
         })
         .cloned()
-        .ok_or_else(|| harness(&format!("the palette shows no card of {name}")))?;
+        .ok_or_else(|| {
+            let searched = snapshot
+                .ui
+                .iter()
+                .find(|element| element.editable && in_panel(&snapshot, element, "bottom"))
+                .and_then(|search| search.text.clone());
+            let shown: Vec<&str> = snapshot
+                .ui
+                .iter()
+                .filter(|element| element.button && in_panel(&snapshot, element, "bottom"))
+                .filter_map(|element| element.text.as_deref())
+                .collect();
+            harness(&format!(
+                "the palette shows no card of {name}, searched for {searched:?}: {shown:?}"
+            ))
+        })?;
     hands::move_pointer(driver, card.rect.center())?;
     hands::click(driver, Button::Left, 1)?;
     driver.settled()?;
