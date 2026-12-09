@@ -9,6 +9,7 @@
 //! eye and the world itself, along a straight way through air that lies level everywhere and
 //! thins upward, so the sun stands as high over every place however far the ground runs.
 
+use crate::core::work::Work;
 use std::num::NonZeroU64;
 
 use bevy::camera::visibility::VisibilitySystems;
@@ -380,6 +381,7 @@ fn extract_flat_air(
 fn start_pipeline(
     mut commands: Commands,
     assets: Res<AssetServer>,
+    work: Res<Work>,
     device: Res<RenderDevice>,
     cache: Res<PipelineCache>,
 ) {
@@ -412,7 +414,7 @@ fn start_pipeline(
     let keeping = cache.queue_compute_pipeline(ComputePipelineDescriptor {
         label: Some(KEEP_AIR.into()),
         layout: vec![keep.clone()],
-        shader: crate::embedded_asset_handle!(assets.as_ref(), "keep_air.wesl"),
+        shader: crate::embedded_asset_handle!(work, assets.as_ref(), "keep_air.wesl"),
         ..default()
     });
     commands.insert_resource(AirPipeline {
@@ -442,7 +444,7 @@ fn start_pipeline(
             "flat_air_depth_bind_group_layout",
             &BindGroupLayoutEntries::single(ShaderStages::FRAGMENT, texture_depth_2d()),
         ),
-        shader: crate::embedded_asset_handle!(assets.as_ref(), "air.wesl"),
+        shader: crate::embedded_asset_handle!(work, assets.as_ref(), "air.wesl"),
         both_ways: device
             .features()
             .contains(WgpuFeatures::DUAL_SOURCE_BLENDING),

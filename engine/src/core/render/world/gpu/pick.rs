@@ -5,6 +5,7 @@
 //! instances of each outlined set are outlined in the set's colour: a line round the whole shape
 //! of them, as their shaders stand it, laid over the finished picture whatever stands before them.
 
+use crate::core::work::Work;
 use std::sync::{Arc, Mutex};
 
 use bevy::anti_alias::smaa::smaa;
@@ -237,7 +238,12 @@ struct PendingPick {
 /// The most ids on their way back at once: past them, the oldest are let go.
 const MOST_PENDING: usize = 8;
 
-fn start(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetServer>) {
+fn start(
+    mut commands: Commands,
+    device: Res<RenderDevice>,
+    assets: Res<AssetServer>,
+    work: Res<Work>,
+) {
     commands.insert_resource(PickPipelines {
         outline_layout: BindGroupLayoutDescriptor::new(
             "outline",
@@ -250,7 +256,7 @@ fn start(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetSer
                 ),
             ),
         ),
-        outline_shader: crate::embedded_asset_handle!(assets.as_ref(), "outline.wesl"),
+        outline_shader: crate::embedded_asset_handle!(work, assets.as_ref(), "outline.wesl"),
         between: device.create_sampler(&SamplerDescriptor {
             label: Some("outline marks"),
             mag_filter: FilterMode::Linear,

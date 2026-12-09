@@ -4,13 +4,16 @@
 //! file alone can't show shows here: a header importing what no library holds, or a pass whose
 //! defs leave the shader reading what isn't there.
 
-use std::time::{Duration, Instant};
+use std::path::PathBuf;
 
 use bevy::app::PluginsState;
+use bevy::asset::AssetPath;
 use bevy::prelude::*;
 use bevy::render::RenderPlugin;
 use bevy::render::settings::{RenderCreation, WgpuSettings};
 use bevy::shader::{ShaderCache, ShaderCacheError, ShaderCacheSource};
+use bevy::tasks::block_on;
+use bevy::tasks::futures_lite::StreamExt;
 use bevy::window::ExitCondition;
 use rayon::prelude::*;
 
@@ -96,25 +99,49 @@ pub fn uncompiled(content: &Content, look: Look) -> Vec<UncompiledShader> {
 /// Updates `app` until its shaders have loaded: the content's composed, and every library's,
 /// which load as assets of their own a few frames on.
 fn settle(app: &mut App) {
-    let began = Instant::now();
-    while app.plugins_state() == PluginsState::Adding && began.elapsed() < LOADING_AT_MOST {
+    while app.plugins_state() == PluginsState::Adding {
         bevy::tasks::tick_global_task_pools_on_main_thread();
     }
     app.finish();
     app.cleanup();
-    let mut steady = 0;
-    let mut known = 0;
-    while steady < STEADY_FRAMES && began.elapsed() < LOADING_AT_MOST {
+    let embedded = embedded_files(app.world().resource::<AssetServer>());
+    loop {
         app.update();
-        let count = app.world().resource::<Assets<Shader>>().len();
-        steady = if count == known { steady + 1 } else { 0 };
-        known = count;
-        std::thread::sleep(Duration::from_millis(5));
+        let assets = app.world().resource::<AssetServer>();
+        let loading = embedded
+            .iter()
+            .flat_map(|path| assets.get_path_ids(path))
+            .any(|id| assets.load_state(id).is_loading());
+        if !loading {
+            return;
+        }
     }
 }
 
-const STEADY_FRAMES: u32 = 30;
-const LOADING_AT_MOST: Duration = Duration::from_secs(30);
+/// Every file embedded in the binary: the shader libraries among them, bevy's and the engine's,
+/// load from there.
+fn embedded_files(assets: &AssetServer) -> Vec<AssetPath<'static>> {
+    let reader = assets
+        .get_source("embedded")
+        .expect("bevy's asset plugin registers the embedded source")
+        .reader();
+    let mut files = Vec::new();
+    let mut folders = vec![PathBuf::new()];
+    while let Some(folder) = folders.pop() {
+        let mut entries = block_on(reader.read_directory(&folder))
+            .expect("a folder of the embedded source reads, being in memory");
+        while let Some(entry) = block_on(entries.next()) {
+            let folder = block_on(reader.is_directory(&entry))
+                .expect("the embedded source tells a folder, being in memory");
+            if folder {
+                folders.push(entry);
+            } else {
+                files.push(AssetPath::from_path_buf(entry).with_source("embedded"));
+            }
+        }
+    }
+    files
+}
 
 /// Parses and validates a composed module as the GPU driver would.
 fn validate(

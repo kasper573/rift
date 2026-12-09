@@ -75,6 +75,7 @@ use super::impostor::{
 };
 use super::kept::{self, KeptBindGroup, KeptBuffer};
 use crate::core::render::world::RenderProgress;
+use crate::core::work::Work;
 
 pub struct PropDrawPlugin;
 
@@ -266,7 +267,7 @@ fn start(
     mesh: Res<MeshPipeline>,
     prepass: Res<PrepassPipeline>,
     mut layouts: ResMut<MeshVertexBufferLayouts>,
-    assets: Res<AssetServer>,
+    (assets, work): (Res<AssetServer>, Res<Work>),
 ) {
     let model = Mesh::new(
         PrimitiveTopology::TriangleList,
@@ -399,13 +400,13 @@ fn start(
         instances,
         singled,
         layout: model.get_mesh_vertex_buffer_layout(&mut layouts),
-        shader: crate::embedded_asset_handle!(assets.as_ref(), "instanced.wesl"),
+        shader: crate::embedded_asset_handle!(work, assets.as_ref(), "instanced.wesl"),
         clearing: UniformBuffer::default(),
         mesh: every,
         built: HashMap::default(),
         bake,
         impostors: ImpostorPipeline {
-            shader: crate::embedded_asset_handle!(assets.as_ref(), "impostor.wesl"),
+            shader: crate::embedded_asset_handle!(work, assets.as_ref(), "impostor.wesl"),
             atlas,
             prepass_moving: prepass.view_layout_motion_vectors.clone(),
             prepass_still: prepass.view_layout_no_motion_vectors.clone(),

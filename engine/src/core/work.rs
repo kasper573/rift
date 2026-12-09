@@ -12,6 +12,7 @@
 //! on. Each app counts its own, so apps side by side in one process, as tests are, keep apart.
 
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -220,6 +221,12 @@ impl Work {
         self.loads(assets, kind).load(path)
     }
 
+    /// The asset embedded in the binary at `path`, its load counted until it has loaded or failed.
+    pub fn load_embedded<A: Asset>(&self, assets: &AssetServer, path: PathBuf) -> Handle<A> {
+        let path = AssetPath::from_path_buf(path).with_source("embedded");
+        self.load(assets, &LOADING_BUILT_IN, path)
+    }
+
     /// The asset server's loads, each of them counted under `kind` until it has loaded or failed.
     #[allow(clippy::disallowed_methods)]
     pub fn loads<'a>(&self, assets: &'a AssetServer, kind: &'static WorkKind) -> LoadBuilder<'a> {
@@ -353,25 +360,31 @@ fn take_work_under_way(work: Res<Work>, mut under_way: ResMut<WorkUnderWay>) {
 
 static BEHIND: OnceLock<TaskPool> = OnceLock::new();
 
-/// Registers a shader library embedded in the binary, as bevy's `load_shader_library!` does. It
-/// is in memory from the start, so there is nothing to wait on and nothing to count.
+static LOADING_BUILT_IN: WorkKind = WorkKind::new("Loading built-in assets", WorkStep::Loading);
+
+/// Registers a shader library embedded in the binary and loads it, as bevy's
+/// `load_shader_library!` does, its load counted as work under way.
 #[macro_export]
 macro_rules! shader_library {
-    ($app:expr, $path:literal) => {
-        #[allow(clippy::disallowed_methods)]
-        let () = {
-            bevy::shader::load_shader_library!($app, $path);
-        };
-    };
+    ($app:expr, $path:literal) => {{
+        bevy::asset::embedded_asset!($app, $path);
+        $crate::core::work::WorkPlugin::ensure($app);
+        let world = $app.world();
+        let handle: bevy::prelude::Handle<bevy::shader::Shader> =
+            world.resource::<$crate::core::work::Work>().load_embedded(
+                world.resource::<bevy::asset::AssetServer>(),
+                bevy::asset::embedded_path!($path),
+            );
+        // A library is never let go of: shaders import it by name as long as the app runs.
+        ::core::mem::forget(handle);
+    }};
 }
 
-/// The handle of an asset embedded in the binary, as bevy's `load_embedded_asset!` gives it. It
-/// is in memory from the start, so there is nothing to wait on and nothing to count.
+/// Loads an asset embedded in the binary, as bevy's `load_embedded_asset!` does, its load counted
+/// in `work`.
 #[macro_export]
 macro_rules! embedded_asset_handle {
-    ($provider:expr, $path:literal) => {{
-        #[allow(clippy::disallowed_methods)]
-        let handle = bevy::asset::load_embedded_asset!($provider, $path);
-        handle
-    }};
+    ($work:expr, $assets:expr, $path:literal) => {
+        $work.load_embedded($assets, bevy::asset::embedded_path!($path))
+    };
 }

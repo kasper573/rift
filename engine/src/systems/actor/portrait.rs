@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use bevy::asset::{LoadState, RecursiveDependencyLoadState};
 use bevy::prelude::*;
 use ui::egui;
 
@@ -119,7 +120,6 @@ struct PortraitSitting {
     of: Sitter,
     still: Entity,
     head: Entity,
-    frames: u32,
 }
 
 /// Takes each portrait being sat for once its head stands whole, and sits every one asked for.
@@ -131,14 +131,15 @@ fn sit(world: &mut World) {
         return;
     }
     world.resource_scope(|world, mut portraits: Mut<ActorPortraits>| {
-        for mut sitting in std::mem::take(&mut portraits.sitting) {
-            sitting.frames += 1;
-            let whole = stands_whole(world, sitting.head);
-            if let Some(picture) = still::take(world, sitting.still, whole) {
-                portraits.taken.push((sitting.of, Some(picture)));
-            } else if sitting.frames > GIVE_UP_FRAMES {
+        for sitting in std::mem::take(&mut portraits.sitting) {
+            let standing = head_standing(world, sitting.head);
+            if standing == HeadStanding::Failed {
                 still::strike(world, sitting.still);
                 portraits.taken.push((sitting.of, None));
+            } else if let Some(picture) =
+                still::take(world, sitting.still, standing == HeadStanding::Whole)
+            {
+                portraits.taken.push((sitting.of, Some(picture)));
             } else {
                 portraits.sitting.push(sitting);
             }
@@ -153,12 +154,7 @@ fn sit(world: &mut World) {
                 .spawn((Transform::default(), Visibility::default(), ChildOf(still)))
                 .id();
             body::dress(world, head, &figure);
-            portraits.sitting.push(PortraitSitting {
-                of,
-                still,
-                head,
-                frames: 0,
-            });
+            portraits.sitting.push(PortraitSitting { of, still, head });
         }
     });
 }
@@ -225,20 +221,42 @@ fn framed(content: &Content, of: &Sitter) -> Option<(Figure, StillFrame)> {
     Some((figure, frame))
 }
 
-/// Whether every skin of the body standing under `head` is bound to its rig and shown.
-fn stands_whole(world: &World, head: Entity) -> bool {
+#[derive(PartialEq)]
+enum HeadStanding {
+    Rising,
+    Whole,
+    /// A skin's model or something it is made of failed to load, so it never shows.
+    Failed,
+}
+
+/// How far the body standing under `head` is: whole once every skin of it is bound to its rig and
+/// shown.
+fn head_standing(world: &World, head: Entity) -> HeadStanding {
     let Some(children) = world.get::<Children>(head) else {
-        return false;
+        return HeadStanding::Rising;
     };
-    let mut skins = children
+    let assets = world.resource::<AssetServer>();
+    let skins: Vec<(Entity, &WorldAssetRoot)> = children
         .iter()
-        .filter(|child| world.get::<WorldAssetRoot>(*child).is_some())
-        .peekable();
-    skins.peek().is_some()
-        && skins.all(|skin| world.get::<Visibility>(skin) != Some(&Visibility::Hidden))
+        .filter_map(|child| Some((child, world.get::<WorldAssetRoot>(child)?)))
+        .collect();
+    let failed = skins.iter().any(|(_, file)| {
+        matches!(
+            assets.get_load_states(&file.0),
+            Some((LoadState::Failed(_), _, _) | (_, _, RecursiveDependencyLoadState::Failed(_)))
+        )
+    });
+    let shown = |(skin, _): &(Entity, &WorldAssetRoot)| {
+        world.get::<Visibility>(*skin) != Some(&Visibility::Hidden)
+    };
+    if failed {
+        HeadStanding::Failed
+    } else if !skins.is_empty() && skins.iter().all(shown) {
+        HeadStanding::Whole
+    } else {
+        HeadStanding::Rising
+    }
 }
 
 /// How much wider than the head its portrait is, so that no part of it touches the edge.
 const ROOM: f32 = 1.1;
-/// How many frames a head whose skins never load is waited on.
-const GIVE_UP_FRAMES: u32 = 600;

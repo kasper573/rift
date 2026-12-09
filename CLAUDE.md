@@ -6,9 +6,8 @@
 - Correctness & clarity comes before performance.
 - Tests assert on contracts, never implementation details.
 - No mitigation fixes or hacks. Refactoring is encouraged: Don't hunt symptoms, fix root causes.
-- Performance targets are met only by making the engine fast. The engine never holds a timing chosen with a target or a gate in mind, and nothing in it is shaped to look done sooner than it is: no timeout, patience or deadline that ends a wait early (lifting a cover, revealing a view, calling a load finished) before the thing waited on is truly done, no cap that stops work so a measure comes out under its gate, no path a benchmark takes that a player doesn't. A wait ends when what it waits on is done, and work that never ends is a bug to find and fix, never a reason to give up on it. When a target is missed, the engine is optimised or redesigned until it is met.
-- If after thorough experimentation and research you can prove that a performance target is fundamentally impossible to meet, you may leave it as best you can make it, write down the failure and proof in a separate notes document, and report it back to the user at the end of your task.
 - No paintjobs. Think longterm when adding features. Again, refactoring is encouraged: Don't just layer code on top of code without thinking about the longterm design. Entropy is the enemy.
+- Performance targets are met only by making the engine fast: The engine never holds a timing chosen with a target or a gate in mind, and nothing in it is shaped to look done sooner than it is: no timeout, patience or deadline that ends a wait early (lifting a cover, revealing a view, calling a load finished) before the thing waited on is truly done, no cap that stops work so a measure comes out under its gate, no path a benchmark takes that a player doesn't. A wait ends when what it waits on is done, and work that never ends is a bug to find and fix, never a reason to give up on it. When a target is missed, the engine is optimised or redesigned until it is met. If after thorough experimentation and research you can prove that a performance target is fundamentally impossible to meet, you may leave it as best you can make it, write down the failure and proof in a separate notes document, and report it back to the user at the end of your task.
 - Build once, run everywhere. The same binary (applies to all binaries in the repo) should be able to run in any environment. If assets or environment variables are changed the runtime should work anyway. (Note that runtimes may still panic or have degraded behavior if essential assets are missing)
 - No hardcoded environment defaults: Panic if an env var is missing or invalid. Makes mistakes loud and obvious and forces environments to be well and explicitly configured. Also aids with the "build once, run everywhere" principle.
 - The only constants embedded in the engine are truly generic ones. A constant that could ever conflict with a game designer's vision (how far an npc wanders, how long a fight lasts, how much something costs) is not an engine constant: it is game content, a field of a content type or a game setting, and the engine reads it from there. When a value can be derived from content, derive it rather than invent it.
@@ -46,8 +45,8 @@ Every security concern, whether raised or discovered, is tested: a test that tri
 - `serde_json::Value` is for data whose shape is genuinely unknown at compile time: the schema-driven forms, whose keys come from the JSON Schema they walk, and raw-JSON fallbacks. Needing a field by name there means the code needs the type instead.
 - When a type can't hold what a tool needs (a blueprint's unfilled holes, a draft mid-edit), extend the engine type to hold it (as `Fill<T>` does) rather than dropping to `Value`. `just lint` refuses literal-key JSON access outside the schema-driven forms.
 - Aim for single source of truth (however do not conflate this with DRY. Code duplication is allowed and is not the same thing as SSoT).
-- Any and all public type names must be intuitive and not ambigious if listed alongside other public types. Do not rely on crate namespacing to disambiguate. 
-- A folder may never contain only one file, with the exception of common crate root folders like `src`, `static`, `assets`, `templates`, etc. 
+- Any and all public type names must be intuitive and not ambigious if listed alongside other public types. Do not rely on crate namespacing to disambiguate.
+- A folder may never contain only one file, with the exception of common crate root folders like `src`, `static`, `assets`, `templates`, etc.
 - Avoid the use of #[cfg]. Only reach for it when it's absolutely necessary, and keep the usage count as low as possible.
 
 ## Architecture
@@ -55,25 +54,28 @@ Every security concern, whether raised or discovered, is tested: a test that tri
 1. The engine crate's `src/` is organized into `core/` and `systems/`; its content is not code, but a game folder read at runtime:
 
 `core/`:
+
 - code that may be reused by all systems
 - typically low level systems and primitives
 - may not depend on high level systems
 - must be abstract and pluggable: systems integrate with core, core never reaches into a system. Never create a `systems::x` that mirrors a `core::x`. If core code seems to need a system, that's a sign core isn't abstract enough — make it extensible (traits, messages, registries, callbacks) and put the game-specific glue in the relevant feature.
 
 `systems/`:
+
 - high level systems and compositions of core primitives
 - the majority of our game mechanics goes here
 - may depend on other high level systems
 
-The content layer is a game folder: folders arranged however the game likes, in which every file says what it is by its name, `<name>.<type>.json`, or a bundle folder `<name>.<type>/` holding its parts (an area's scene with its height and paint maps, a prop's or a model's glTF, a shader's source). The game's settings are `fixtures/game.config.json`, the engine's own content lives at fixed paths under `fixtures/`, and media and notes sit anywhere. A content type implements `ContentFile` (its `TABLE`, and `check` for the rules a schema can't state), a type with parts also `Bundle`, and is registered in `systems::registry()`. A reference names a file by its path in the game folder; loading resolves every path to a `ContentId`, newtyped per type (`ItemId`, `NpcId`, …) and valid only within the `Content` it was resolved against. Content files stay separate and reference each other only loosely by path, never by embedding another file's content (a file may still nest its own data). Content types live in core/* or systems/*.
+The content layer is a game folder: folders arranged however the game likes, in which every file says what it is by its name, `<name>.<type>.json`, or a bundle folder `<name>.<type>/` holding its parts (an area's scene with its height and paint maps, a prop's or a model's glTF, a shader's source). The game's settings are `fixtures/game.config.json`, the engine's own content lives at fixed paths under `fixtures/`, and media and notes sit anywhere. A content type implements `ContentFile` (its `TABLE`, and `check` for the rules a schema can't state), a type with parts also `Bundle`, and is registered in `systems::registry()`. A reference names a file by its path in the game folder; loading resolves every path to a `ContentId`, newtyped per type (`ItemId`, `NpcId`, …) and valid only within the `Content` it was resolved against. Content files stay separate and reference each other only loosely by path, never by embedding another file's content (a file may still nest its own data). Content types live in core/_ or systems/_.
 
 Code must not depend on arbitrary game content, so the same server and client can run any game's data:
+
 - Code never names a content file. A file that stands for a generic system or mechanic (an input action, an interface sound, a quest marker) is a `Fixture`: an enum whose variants are files every game must provide at their place under `fixtures/`, checked at load. Never make a piece of content (a character, an item, a quest) a fixture.
 - When code needs content for a role, the content says which file plays it: the game's settings (`GameSettings::initial_spawn`), or the file the role belongs to (a surface's `footstep`).
 - Only content files name media; another game reskins with its own files.
 - Integration tests name content by its path.
 
-2. The ui and bevy/* crates may not depend on other crates in this repo. They may depend on third party crates.
+2. The ui and bevy/\* crates may not depend on other crates in this repo. They may depend on third party crates.
 
 3. The ui crate is the interface the editor and the game share: its look and every general-purpose egui component (fields, chips, cards, panels, menus, dialogs, floating labels, painted patterns, wording helpers). A component that isn't about one mechanic or one editor view lives there, so the game and the editor never draw the same thing two ways; a crate's own UI code keeps only what is about its domain. The editor and the engine reach egui and its extension crates only through ui's re-exports (`ui::egui`, `ui::egui_dock`, …), so they always build against the versions ui is built on; bevy_egui stays their own dependency, as the host that runs egui inside bevy.
 

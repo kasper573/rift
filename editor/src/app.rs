@@ -19,7 +19,7 @@ use bevy_egui::{
 use engine::core::content::{Content, ContentFile, FolderReader, Unreadable, fields_file, version};
 use engine::core::render::camera;
 use engine::core::render::video::VideoPreferences;
-use engine::core::render::world::OnItsWay;
+use engine::core::render::world::{DRAWN_FRAMES_AFTER, OnItsWay, frames_drawn};
 use engine::core::stage::card as card_stage;
 use engine::core::timeline;
 use engine::core::units::{Meters, Millis};
@@ -199,15 +199,15 @@ struct PassTimes {
 }
 
 /// Takes the picture the scene waits on once the editor is idle, with no edit still being applied,
-/// and every view's scenery has stood for a few frames, then goes on with the scene.
-fn take_shot(world: &mut World, mut stood: Local<u32>) {
+/// and every view's scenery stands and has been drawn as it stands, then goes on with the scene.
+fn take_shot(world: &mut World, mut stood_at: Local<Option<u64>>) {
     let editor = world.resource::<Editor>();
     let applying = editor
         .project
         .as_ref()
         .is_some_and(|project| project.loading());
     if editor.shot.is_none() || editor.busy.is_busy() || applying {
-        *stood = 0;
+        *stood_at = None;
         return;
     }
     // A picture kept of the scene shows it at its best, so it waits on the impostors baking and
@@ -215,17 +215,19 @@ fn take_shot(world: &mut World, mut stood: Local<u32>) {
     let settling = scenery::sceneries(world) > 0
         && (scenery::standing(world) || engine::core::render::world::readying(world));
     if settling {
-        *stood = 0;
+        *stood_at = None;
         return;
     }
-    *stood += 1;
-    if *stood == 1 {
+    let drawn = frames_drawn(world);
+    let Some(stood) = *stood_at else {
         camera::forget_history(world);
-    }
-    if *stood < SHOT_SETTLE {
+        *stood_at = Some(drawn.unwrap_or_default());
+        return;
+    };
+    if drawn.is_some_and(|drawn| drawn < stood + DRAWN_FRAMES_AFTER) {
         return;
     }
-    *stood = 0;
+    *stood_at = None;
     let Some(shot) = world.resource_mut::<Editor>().shot.take() else {
         return;
     };
@@ -257,9 +259,6 @@ fn take_shot(world: &mut World, mut stood: Local<u32>) {
     );
 }
 
-/// How many frames the scenery stands before the scene's picture is taken, so what it waits on
-/// to draw has drawn.
-const SHOT_SETTLE: u32 = 30;
 /// The extension a scene's picture is written under before it is moved into place.
 const WRITING: &str = "writing";
 

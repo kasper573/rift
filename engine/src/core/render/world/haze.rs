@@ -6,6 +6,7 @@
 use super::gpu::kept::KeptBindGroup;
 use super::{SIGHT_LENGTHS, sky_picture};
 use crate::core::units::Meters;
+use crate::core::work::Work;
 use bevy::core_pipeline::core_3d::main_transparent_pass_3d;
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
 use bevy::platform::collections::HashMap;
@@ -325,7 +326,7 @@ struct HazeBinding {
     group: Option<KeptBindGroup>,
 }
 
-fn start_pipeline(mut commands: Commands, assets: Res<AssetServer>) {
+fn start_pipeline(mut commands: Commands, assets: Res<AssetServer>, work: Res<Work>) {
     commands.insert_resource(HazePipeline {
         layout: BindGroupLayoutDescriptor::new(
             "haze_bind_group_layout",
@@ -340,7 +341,7 @@ fn start_pipeline(mut commands: Commands, assets: Res<AssetServer>) {
                 ),
             ),
         ),
-        shader: crate::embedded_asset_handle!(assets.as_ref(), "haze.wesl"),
+        shader: crate::embedded_asset_handle!(work, assets.as_ref(), "haze.wesl"),
     });
 }
 

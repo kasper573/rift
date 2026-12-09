@@ -90,6 +90,7 @@ use crate::core::render::world::sky_picture;
 use crate::core::render::world::water::{OPEN_REACH, SHORE_BACK, SHORE_REACH};
 use crate::core::units::{GROUND_ORIGIN, Meters};
 use crate::core::vfx::shader::hash_helpers;
+use crate::core::work::Work;
 
 /// The ground a terrain draws: what its clipmap holds of it, what it is painted with, and the
 /// sheets laid over it.
@@ -665,6 +666,7 @@ fn start(
     prepass: Res<PrepassPipeline>,
     mut layouts: ResMut<MeshVertexBufferLayouts>,
     assets: Res<AssetServer>,
+    work: Res<Work>,
 ) {
     let grid = Mesh::new(
         PrimitiveTopology::TriangleList,
@@ -788,7 +790,7 @@ fn start(
             ..default()
         }),
         grid: grid.get_mesh_vertex_buffer_layout(&mut layouts),
-        depth: crate::embedded_asset_handle!(assets.as_ref(), "terrain_depth.wesl"),
+        depth: crate::embedded_asset_handle!(work, assets.as_ref(), "terrain_depth.wesl"),
         depth_clip_control: prepass.depth_clip_control_supported,
     });
     commands.init_resource::<GroundGrid>();

@@ -27,6 +27,7 @@ use engine::systems::movement::Position;
 use engine::systems::npc::{self, NpcDef};
 use engine::systems::player::snapshot::{CharacterSnapshot, JoinAs, JoinOrigin, SnapshotSkill};
 use engine::systems::player::{ClientId, JoinRequest, Players, SpawnPolicy, SpawnRules};
+use engine::systems::reach;
 use engine::systems::skill::casting::{self, CastAim};
 use engine::systems::skill::{self, Affects, Rank, SkillDef, SkillId, Targeting};
 use engine::systems::stat::{self, StatKind, Stats};
@@ -38,7 +39,6 @@ use super::{PosedActor, Scenario};
 const SEED: u64 = 0x57a6e;
 const TICKS_PER_FRAME_AT_MOST: u32 = 6;
 const REST_BETWEEN_CASTS: Seconds = Seconds(1.0);
-const WAIT_FOR_A_VFX: Seconds = Seconds(3.0);
 const TARGET_REACH: f64 = 2.0;
 const AREA_REACH: f64 = 3.0;
 const CROWD: u32 = 3;
@@ -75,7 +75,7 @@ enum Setup {
 
 enum Phase {
     Resting { until: UnixMillis },
-    Playing { since: UnixMillis, seen: bool },
+    Playing { since: UnixMillis },
 }
 
 impl LiveWorld {
@@ -217,32 +217,31 @@ impl LiveWorld {
                 ) {
                     Ok(()) => {
                         *casts += 1;
-                        *phase = Phase::Playing {
-                            since: now,
-                            seen: false,
-                        };
+                        *phase = Phase::Playing { since: now };
                         self.report = format!("{} · cast {casts}", def.name);
                     }
                     Err(reason) => self.report = reason.plain_words(&content),
                 }
             }
             Phase::Resting { .. } => {}
-            Phase::Playing { since, seen } => {
+            Phase::Playing { since } => {
                 let since = *since;
-                let mut playing = false;
-                let mut query = self.world.query::<&VfxInstance>();
-                for instance in query.iter(&self.world) {
-                    if instance.started >= since {
-                        *seen = true;
-                        playing |= instance.until.is_none_or(|until| until > now);
-                    }
-                }
-                let busy = self
+                let playing =
+                    self.world
+                        .query::<&VfxInstance>()
+                        .iter(&self.world)
+                        .any(|instance| {
+                            instance.started >= since
+                                && instance.until.is_none_or(|until| until > now)
+                        });
+                let acting = self
                     .world
                     .get::<Actor>(*caster)
                     .is_some_and(|actor| actor.action != Action::Idle);
-                let waited_enough = *seen || now.since(since) > WAIT_FOR_A_VFX;
-                if !playing && !busy && waited_enough {
+                let going = acting
+                    || reach::current(&self.world, *caster).is_some()
+                    || casting::in_use(&self.world, *caster);
+                if !playing && !going {
                     *phase = Phase::Resting {
                         until: now.after(REST_BETWEEN_CASTS),
                     };
