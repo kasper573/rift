@@ -6,11 +6,13 @@ use ui::float;
 use bevy::diagnostic::FrameCount;
 use bevy::prelude::*;
 use bevy_egui::EguiPrimaryContextPass;
+use strum::VariantArray;
 use ui::dusk;
 use ui::face::TextRole;
 use ui::ink::Ground;
 
 use super::ClientScreen;
+use super::cover::{self, PendingWait, ViewWait};
 use crate::core::audio::playback::Listener;
 use crate::core::audio::soundscape::{Soundscape, SoundscapeZone};
 use crate::core::content::Content;
@@ -21,7 +23,6 @@ use crate::core::render::camera::CameraRigSystems;
 use crate::core::render::transition::{
     self, ActiveTransition, ScreenTransitionPhase, WorldViewSystems,
 };
-use crate::core::render::world::on_its_way;
 use crate::core::text::{self, LineText, TextLook};
 use crate::core::time;
 use crate::core::timeline;
@@ -31,8 +32,7 @@ use crate::systems::area::ground_sound::{self, GroundHeard};
 use crate::systems::area::rain::{self, FallHeard};
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::sky::SkyNow;
-use crate::systems::area::{self, AreaId, AreaTag, scenery};
-use crate::systems::area_map;
+use crate::systems::area::{self, AreaId, AreaTag};
 use crate::systems::identity::GlobalId;
 use crate::systems::input::map::InputAction;
 use crate::systems::input::scope;
@@ -92,34 +92,10 @@ struct Held {
     /// The first frame that draws a newly shown area is a long one. The view is revealed only
     /// after it, so that frame passes under the full cover.
     rendered: bool,
-    /// How long each of [`WAITS`] has kept the view covered, as of `waited_until`.
-    waited: [Seconds; WAITS.len()],
+    /// How long each [`ViewWait`] has kept the view covered, as of `waited_until`.
+    waited: [Seconds; ViewWait::VARIANTS.len()],
     waited_until: Seconds,
 }
-
-/// What a held view waits on before it is uncovered: the cover drawn over it, the area shown,
-/// each part of its scenery standing and drawn (of the far field what the view shows: the rest
-/// of it stands up behind the view), each thing the world draws with made, and the area's map.
-/// A kind of prop whose impostor is still baking draws as its model meanwhile, so the bake is
-/// not waited on.
-const WAITS: [&str; 16] = [
-    "the cover",
-    "the area shown",
-    "ground",
-    "props",
-    "copies",
-    "the far field",
-    "canopy",
-    "grass",
-    "the scenery drawn",
-    "ground pictures",
-    "skins",
-    "pipelines",
-    "a draw left out",
-    "models",
-    "textures",
-    "the map",
-];
 
 /// The frame the view came to show whole the place it was last put down in, uncovered with
 /// nothing it waits on left: none while it has yet to.
@@ -150,7 +126,7 @@ pub fn carry_view_across(world: &mut World) {
             }
             (Some(pose), None, Some(seen)) if seen.character == pose.character => {
                 // A view uncovered when its patience ran out shows the place whole later.
-                if shown_whole.is_none() && !waits(world, pose.area).contains(&true) {
+                if shown_whole.is_none() && cover::view_waits(world, pose.area).is_empty() {
                     shown_whole = Some(frame);
                 }
                 (Some(pose), None)
@@ -163,9 +139,10 @@ pub fn carry_view_across(world: &mut World) {
                 (Some(pose), Some(Held::new(now, pose)))
             }
             (Some(pose), Some(held), _) => {
-                let waits = waits(world, pose.area);
-                let held = held.waited(waits, now);
-                let drawable = !waits.contains(&true);
+                let waits = cover::view_waits(world, pose.area);
+                cover::await_view(world, pose.area, &waits);
+                let held = held.waited(&waits, now);
+                let drawable = waits.is_empty();
                 if now - held.since > ARRIVAL_PATIENCE || (drawable && held.rendered) {
                     held.tell(now);
                     reveal(world, pose);
@@ -228,21 +205,16 @@ impl Held {
             since,
             pose,
             rendered: false,
-            waited: [Seconds(0.0); WAITS.len()],
+            waited: [Seconds(0.0); ViewWait::VARIANTS.len()],
             waited_until: since,
         }
     }
 
     /// Counts the time since it was last told against each of `waits` the view still waits on.
-    fn waited(mut self, waits: [bool; WAITS.len()], now: Seconds) -> Held {
+    fn waited(mut self, waits: &[PendingWait], now: Seconds) -> Held {
         let passed = now - self.waited_until;
-        for (waited, _) in self
-            .waited
-            .iter_mut()
-            .zip(waits)
-            .filter(|(_, waits)| *waits)
-        {
-            *waited += passed;
+        for pending in waits {
+            self.waited[pending.wait as usize] += passed;
         }
         self.waited_until = now;
         self
@@ -255,37 +227,14 @@ impl Held {
             return;
         };
         timeline::note("arrival: view held".to_owned(), began, held);
-        for (name, waited) in WAITS.iter().zip(self.waited) {
+        for (wait, waited) in ViewWait::VARIANTS.iter().zip(self.waited) {
+            let name = wait.name();
             if waited.0 > 0.0 {
                 let waited = Duration::from_secs_f64(f64::from(waited.0));
                 timeline::note(format!("arrival: waited on {name}"), began, waited);
             }
         }
     }
-}
-
-/// Which of [`WAITS`] the view of `area` still waits on.
-fn waits(world: &mut World, area: AreaId) -> [bool; WAITS.len()] {
-    let coming = on_its_way(world);
-    let short = scenery::shortfalls(world);
-    [
-        world.resource::<ActiveTransition>().phase() == ScreenTransitionPhase::Out,
-        area::render::shown(world) != Some(area),
-        short.ground.any(),
-        short.props.any(),
-        short.copies.any(),
-        short.far.seen(),
-        short.canopy.seen(),
-        short.grass.any(),
-        scenery::view_standing(world),
-        coming.pictures > 0,
-        coming.skins > 0,
-        coming.compiling > 0,
-        coming.left_out,
-        coming.models > 0,
-        coming.textures > 0,
-        !area_map::ready_for(world, area),
-    ]
 }
 
 fn pose_of(world: &World, character: Entity) -> Option<Pose> {

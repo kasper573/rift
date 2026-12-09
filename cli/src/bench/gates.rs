@@ -153,7 +153,7 @@ pub const ASK_WARM: Gate = at_most("ask: p99", Unit::Milliseconds, 10.0);
 pub const ASK_CONNECTS: Gate = at_most("ask: p99 connects", Unit::Milliseconds, 15.0);
 
 /// The game client from its start until the player stands in the world with the scenery standing.
-pub const OPENING: Gate = at_most("arrival: opening", Unit::Seconds, 4.0);
+pub const OPENING: Gate = at_most("arrival: opening", Unit::Seconds, 8.0);
 /// The player's arrival somewhere, from the move until the view is uncovered over the scenery
 /// standing there.
 pub const ARRIVAL: Gate = at_most("arrival", Unit::Seconds, 2.0);

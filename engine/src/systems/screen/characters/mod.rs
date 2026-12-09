@@ -21,7 +21,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::sign_in::SignInFailure;
-use super::{ClientScreen, Retry};
+use super::{ClientScreen, Retry, cover};
 use crate::core::content::id::Leaf;
 use crate::core::content::{Content, ContentScope, with_content};
 use crate::core::gui::Band;
@@ -775,7 +775,17 @@ fn reveal(world: &mut World) {
     };
     let answered = !matches!(choosing.roster, Roster::Asking);
     let waited = uptime - choosing.opened > ANSWER_PATIENCE;
-    if choosing.revealed || !(answered || waited) || !lineup::ready(world) {
+    if choosing.revealed {
+        return;
+    }
+    if let Some(select) = character_select::area(world.resource::<Content>()) {
+        let waits = cover::view_waits(world, select);
+        if waits.is_empty() && !answered {
+            cover::await_answer(world);
+        }
+        cover::await_view(world, select, &waits);
+    }
+    if !(answered || waited) || !lineup::ready(world) {
         return;
     }
     let at = lineup::camera_target(world);

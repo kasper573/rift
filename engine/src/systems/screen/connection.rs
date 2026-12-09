@@ -190,8 +190,12 @@ fn veil(transition: Res<ActiveTransition>, mut backdrop: ResMut<Backdrop>) {
     backdrop.0 = overlay(transition.phase());
 }
 
+/// Says it connects in a notice, unless a cover stands over the screen, whose corner says it.
 fn connecting(world: &mut World) {
     let Some(gui) = gui::context(world) else {
+        return;
+    };
+    let Some(backdrop) = world.resource::<Backdrop>().0 else {
         return;
     };
     let content = world.resource::<Content>().clone();
@@ -203,7 +207,7 @@ fn connecting(world: &mut World) {
         progress: None,
         actions: &[],
     };
-    notice_screen(&gui, "connecting", world.resource::<Backdrop>().0, notice);
+    notice_screen(&gui, "connecting", Some(backdrop), notice);
 }
 
 fn lost(world: &mut World) {
