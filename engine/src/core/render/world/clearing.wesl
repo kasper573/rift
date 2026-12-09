@@ -3,23 +3,54 @@ import bevy_pbr::render::mesh_view_bindings::view;
 // Where the clearing starts to soften, as a share of its radius.
 const RIM: f32 = 0.55;
 
-// Drops the pixel when the clearing takes it: a thing standing in front of the camera's subject
-// is cleared in a circle of `focus_radius` around `focus`, where the subject shows, softening out
-// to its rim, `shown` being how far that clearing has come (1 untouched, 0 the whole circle). The
+// The camera's subject, from its `foot` to its `top`, and how far round it a thing in its way
+// clears: no clearing has a radius of 0.
+struct Clearing {
+    foot: vec3<f32>,
+    radius: f32,
+    top: vec3<f32>,
+}
+
+// Drops the pixel `pixel` of the surface at `world` when the clearing takes it: where the eye's
+// sight goes on past the surface to within the clearing's radius of the subject, softening out to
+// its rim, `shown` being how far that clearing has come (1 untouched, 0 all of it). A surface the
+// subject stands in front of is never in its way, however near it shows on the picture. The
 // cleared share of a pixel is dropped by a dither that shifts every frame where the picture
 // settles, which the temporal anti-aliasing turns into a plain translucency, so the thing keeps
 // its depth and its lighting and never shows its inside. Every pass of the frame drops the same
 // pixels of the camera's picture; a light's shadow map keeps every one.
-fn clear_at(pixel: vec2<f32>, shown: f32, focus: vec2<f32>, focus_radius: f32) {
-    if !PICTURE {
+fn clear_at(pixel: vec2<f32>, world: vec3<f32>, shown: f32, clearing: Clearing) {
+    if !PICTURE || shown >= 1.0 || clearing.radius <= 0.0 {
         return;
     }
-    let spread = distance(pixel, focus) / max(focus_radius, 1.0);
+    let way = sight_through(world);
+    let span = clearing.top - clearing.foot;
+    let off = world - clearing.foot;
+    let along = dot(way, span);
+    let askew = dot(span, span) - along * along;
+    var share = 0.0;
+    if askew > 1e-6 {
+        share = clamp((dot(span, off) - along * dot(way, off)) / askew, 0.0, 1.0);
+    }
+    let nearest = clearing.foot + span * share;
+    let past = dot(way, nearest - world);
+    if past <= 0.0 {
+        return;
+    }
+    let spread = distance(world + way * past, nearest) / clearing.radius;
     let rim = smoothstep(RIM, 1.0, spread);
     let visibility = mix(rim, 1.0, shown);
     if dither(pixel) >= visibility {
         discard;
     }
+}
+
+// The way the eye looks through `world`: straight on through the view where it is orthographic.
+fn sight_through(world: vec3<f32>) -> vec3<f32> {
+    if view.clip_from_view[3][3] == 1.0 {
+        return -normalize(view.world_from_view[2].xyz);
+    }
+    return normalize(world - view.world_position);
 }
 
 // Interleaved gradient noise, stepped on by the golden ratio each frame, which the picture's

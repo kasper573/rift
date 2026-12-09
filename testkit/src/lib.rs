@@ -18,8 +18,8 @@ mod talk;
 mod wait;
 
 pub use art::{
-    box_glb, glb, glb_naming_image, glb_of, glb_with_image_inside, library_glb, pixels_png,
-    plain_png, png, pose_glb, rig, rig_glb, roof_glb, skin_glb, skin_glb_at, wav,
+    box_glb, boxes_glb, glb, glb_naming_image, glb_of, glb_with_image_inside, library_glb,
+    pixels_png, plain_png, png, pose_glb, rig, rig_glb, roof_glb, skin_glb, skin_glb_at, wav,
 };
 pub use bag::saved_bag;
 pub use crowd::{crowd, wide_crowd};

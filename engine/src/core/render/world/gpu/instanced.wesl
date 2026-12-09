@@ -133,7 +133,7 @@ fn vertex(in: Vertex) -> InstancedOutput {
 @if(!PREPASS_PIPELINE && !IMPOSTOR_BAKE)
 @fragment
 fn fragment(in: InstancedOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
-    clear_instance(in.position.xy, in.shown);
+    clear_instance(in.position.xy, in.world_position.xyz, in.shown);
     var out: FragmentOutput;
     out.color = varied_lit_color(bevy_output(in), is_front, in.variety);
     return out;
@@ -154,7 +154,7 @@ fn fragment(in: InstancedOutput, @builtin(front_facing) is_front: bool) -> BakeO
 @if(PREPASS_PIPELINE && PREPASS_FRAGMENT)
 @fragment
 fn fragment(in: InstancedOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
-    clear_instance(in.position.xy, in.shown);
+    clear_instance(in.position.xy, in.world_position.xyz, in.shown);
     return prepass_output(bevy_output(in), is_front);
 }
 

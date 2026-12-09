@@ -348,7 +348,7 @@ fn fragment(prop: PropOutput) -> @location(0) vec4<f32> {
 @elif(PREPASS_PIPELINE && PREPASS_FRAGMENT)
 @fragment
 fn fragment(prop: PropOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
-    clear_instance(prop.position.xy, prop.shown);
+    clear_instance(prop.position.xy, prop.world_position.xyz, prop.shown);
     return prepass_output(unpacked(prop), is_front);
 }
 @elif(PREPASS_PIPELINE)
@@ -370,7 +370,7 @@ fn fragment(prop: PropOutput, @builtin(front_facing) is_front: bool) -> BakeOutp
 @else
 @fragment
 fn fragment(prop: PropOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
-    clear_instance(prop.position.xy, prop.shown);
+    clear_instance(prop.position.xy, prop.world_position.xyz, prop.shown);
     variety = prop.variety;
     return shade(unpacked(prop), is_front);
 }

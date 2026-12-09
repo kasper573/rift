@@ -1,12 +1,13 @@
 //! Where this frame's props clear away for hiding the camera's subject, as the culling kernel and
-//! the props' pixels read it: whom the camera follows, how far a fade moves this frame, and the
-//! circle round the subject on the picture that a prop in the way clears. A model shown alone
-//! clears by the same rule, as far as its [`ClearedAway`] says, in the same circle.
+//! the props' pixels read it: whom the camera follows, how far a fade moves this frame, and how far
+//! round the subject a prop's surface in the way of it clears. A model shown alone clears by the
+//! same rule, as far as its [`ClearedAway`] says.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
 use bevy::render::RenderApp;
 use bevy::render::extract_resource::ExtractResource;
+use bevy::render::render_resource::{ShaderType, encase};
 use bevy::render::storage::ShaderBuffer;
 use bevy::window::PrimaryWindow;
 use schemars::JsonSchema;
@@ -38,7 +39,8 @@ pub struct BodySpan {
 pub struct ClearingLook {
     /// How long a fade takes, out or back.
     pub fades: Seconds,
-    /// How far round the subject a fading thing is cleared, on the ground it stands on.
+    /// How far round the subject a fading thing in the way of it is cleared: wherever the eye's
+    /// sight past it comes this near the subject.
     pub radius: Meters,
 }
 
@@ -53,14 +55,12 @@ pub struct ClearingAim {
     pub everything: bool,
     /// How far a fade moves this frame, as a share of the way from whole to cleared.
     pub step: f32,
-    /// Where the subject shows on the picture, and how many pixels round it a prop in the way
-    /// clears.
-    pub focus: Vec2,
-    pub focus_radius: f32,
+    /// How far round the subject a surface in the way of it clears.
+    pub radius: Meters,
 }
 
 /// Aims the frame's clearing from the camera's rig, at the body it frames whole where there is
-/// one, its circle round all of it.
+/// one, while the subject shows on the picture.
 pub(crate) fn aim_clearing(
     mut clearing: ResMut<Clearing>,
     time: Res<Time>,
@@ -83,28 +83,21 @@ pub(crate) fn aim_clearing(
             window.resolution.width(),
             window.resolution.height(),
         ));
-        let focus = view.project(target)?;
-        let rim = rig.transform().right() * look.clearing.radius.0 as f32;
-        let focus_radius = [target + span + rim, target - span + rim]
-            .into_iter()
-            .filter_map(|edge| view.project(edge))
-            .map(|edge| focus.distance(edge))
-            .fold(focus.distance(view.project(target + rim)?), f32::max);
+        view.project(target)?;
         Some(ClearingAim {
             camera,
             target,
             span,
             everything: body.is_some(),
             step: time.delta_secs() / look.clearing.fades.0.max(f32::EPSILON),
-            focus,
-            focus_radius,
+            radius: look.clearing.radius,
         })
     })();
     clearing.set_if_neq(Clearing(aimed));
 }
 
 /// How far a model shown alone in the camera's way has cleared, as the kernel clears the props an
-/// area stands: how much of it shows in the circle round the subject, from 1 whole to 0 cleared,
+/// area stands: how much shows of what of it is in the subject's way, from 1 whole to 0 cleared,
 /// and whether its box holds the eye, which leaves it out of the picture whole.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct ClearedAway {
@@ -121,34 +114,54 @@ impl Default for ClearedAway {
     }
 }
 
-/// The frame's circle as the world's materials read it: where the camera's subject shows on the
-/// picture and how many pixels round it a thing in the way clears, none without a clearing.
-pub const CLEARING_CIRCLE: Handle<ShaderBuffer> = Handle::Uuid(
+/// The frame's clearing as the world's materials read it: the camera's subject from its foot to its
+/// top, and how far round it a thing in the way of it clears, no way at all without a clearing.
+pub const CLEARING_BUFFER: Handle<ShaderBuffer> = Handle::Uuid(
     bevy::asset::uuid::Uuid::from_u128(0x5e1f_ace0_0000_4000_8000_0000_0000_010a),
     std::marker::PhantomData,
 );
 
-pub(crate) fn install_circle(app: &mut App) {
+pub(crate) fn install_buffer(app: &mut App) {
     app.world_mut()
         .resource_mut::<Assets<ShaderBuffer>>()
-        .insert(CLEARING_CIRCLE.id(), circle(&Clearing::default()))
+        .insert(CLEARING_BUFFER.id(), buffer(&Clearing::default()))
         .expect("a uuid asset id never goes stale");
 }
 
-/// Lays the frame's circle in the buffer the materials read: written over in place, as it keeps
+/// Lays the frame's clearing in the buffer the materials read: written over in place, as it keeps
 /// its size, so no material is bound anew.
-pub(crate) fn lay_circle(clearing: Res<Clearing>, mut buffers: ResMut<Assets<ShaderBuffer>>) {
+pub(crate) fn lay_clearing(clearing: Res<Clearing>, mut buffers: ResMut<Assets<ShaderBuffer>>) {
     if clearing.is_changed()
-        && let Some(mut buffer) = buffers.get_mut(&CLEARING_CIRCLE)
+        && let Some(mut laid) = buffers.get_mut(&CLEARING_BUFFER)
     {
-        *buffer = circle(&clearing);
+        *laid = buffer(&clearing);
     }
 }
 
-fn circle(clearing: &Clearing) -> ShaderBuffer {
-    let words = match clearing.0 {
-        Some(aim) => [aim.focus.x, aim.focus.y, aim.focus_radius, 0.0],
-        None => [0.0; 4],
-    };
-    ShaderBuffer::new(words.to_vec(), RenderAssetUsages::default())
+/// The clearing as the shaders read it, a `Clearing` of `clearing.wesl`: the subject's foot and
+/// how far round it clears, then its top.
+#[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct ClearingUniform {
+    foot: Vec3,
+    radius: f32,
+    top: Vec3,
+}
+
+impl ClearingUniform {
+    pub(crate) fn of(clearing: &Clearing) -> ClearingUniform {
+        clearing
+            .0
+            .map_or(ClearingUniform::default(), |aim| ClearingUniform {
+                foot: aim.target - aim.span,
+                radius: aim.radius.0 as f32,
+                top: aim.target + aim.span,
+            })
+    }
+}
+
+fn buffer(clearing: &Clearing) -> ShaderBuffer {
+    let mut laid = encase::StorageBuffer::new(Vec::<u8>::new());
+    laid.write(&ClearingUniform::of(clearing))
+        .expect("a clearing always fits a buffer of its own");
+    ShaderBuffer::new(laid.into_inner(), RenderAssetUsages::default())
 }

@@ -39,7 +39,7 @@ use engine::systems::area::scenery::{self, Eyes, SceneryPlugin, ShowsProp, Sight
 use engine::systems::area::{self, Area, AreaDef, PropDef};
 use serde_json::json;
 use tempfile::TempDir;
-use testkit::{Game, Map, box_glb, path, pixels_png, plain_png};
+use testkit::{Game, Map, box_glb, boxes_glb, path, pixels_png, plain_png};
 
 use crate::gpu::Gpu;
 
@@ -78,6 +78,15 @@ const WALL: Pos<Meters> = Pos::new(10.0, 20.0);
 const SHOWN_WALL: Pos<Meters> = Pos::new(24.0, 20.0);
 const WALL_HALF: f64 = 5.0;
 const BEHIND: f64 = 4.0;
+/// Where a ledge that fades stands, the area's and one shown alone, with the one the camera
+/// follows on its middle: a wall `LEDGE_BACK` metres behind them, away from the eye, and a sill on
+/// the ground `LEDGE_SILL` metres before them, `LEDGE_WIDE` across. Its box holds the one followed,
+/// though nothing of it stands between them and the eye.
+const LEDGE: Pos<Meters> = Pos::new(17.0, 10.0);
+const SHOWN_LEDGE: Pos<Meters> = Pos::new(30.5, 10.0);
+const LEDGE_BACK: f32 = 2.0;
+const LEDGE_SILL: f32 = 3.0;
+const LEDGE_WIDE: f32 = 2.0;
 /// How tall the props stand: enough to span more than the impostor band on the picture, so each
 /// is drawn by its model in its material rather than by its impostor.
 const PROP_TALL: f32 = 12.0;
@@ -241,8 +250,9 @@ fn a_picture_of_a_scenery_shows_its_props_names_the_one_pointed_at_and_edges_the
 
 /// A prop that fades clears out of the camera's way round the one it follows, as a tree the
 /// player walks behind does, alike whether the area stands it or it is shown alone, as a resource
-/// is: it drops its pixels in the clearing's circle round them on the picture, and everywhere
-/// else it shows whole.
+/// is: it drops its pixels where it stands between the eye and them, and everywhere else it shows
+/// whole. What stands behind the one followed never clears, however near them it shows on the
+/// picture, as the trunk of a tree the player stands before under its crown.
 #[test]
 fn a_prop_in_the_cameras_way_clears_round_the_one_it_follows_and_shows_whole_elsewhere() {
     let gpu = crate::gpu::exclusive();
@@ -260,9 +270,17 @@ fn a_prop_in_the_cameras_way_clears_round_the_one_it_follows_and_shows_whole_els
         .resource::<Content>()
         .by_path::<PropDef>(&path("prop", "wall"))
         .expect("the wall loads");
+    let ledge = world
+        .resource::<Content>()
+        .by_path::<PropDef>(&path("prop", "ledge"))
+        .expect("the ledge loads");
     world.spawn((
         ShowsProp(wall),
         Transform::from_translation(ORIGIN.world_point(SHOWN_WALL, Meters(0.0))),
+    ));
+    world.spawn((
+        ShowsProp(ledge),
+        Transform::from_translation(ORIGIN.world_point(SHOWN_LEDGE, Meters(0.0))),
     ));
     world.spawn((
         Window {
@@ -273,11 +291,21 @@ fn a_prop_in_the_cameras_way_clears_round_the_one_it_follows_and_shows_whole_els
     ));
     world.entity_mut(staged.camera).insert(WorldCamera);
 
-    for (what, wall) in [
-        ("the area's wall", WALL),
-        ("the wall shown alone", SHOWN_WALL),
+    let red = |[r, g, b]: [f32; 3]| r > 2.0 * g && r > 2.0 * b && r > 60.0;
+    for (what, followed, in_the_way) in [
+        (
+            "the area's wall",
+            Pos::new(WALL.x, WALL.y - BEHIND),
+            Some(WALL),
+        ),
+        (
+            "the wall shown alone",
+            Pos::new(SHOWN_WALL.x, SHOWN_WALL.y - BEHIND),
+            Some(SHOWN_WALL),
+        ),
+        ("the area's ledge", LEDGE, None),
+        ("the ledge shown alone", SHOWN_LEDGE, None),
     ] {
-        let followed = Pos::new(wall.x, wall.y - BEHIND);
         let mut rig = CameraRig::new(testkit::look().camera);
         rig.look_at(&ORIGIN, followed, Meters(1.0));
         let target = rig.followed();
@@ -303,29 +331,34 @@ fn a_prop_in_the_cameras_way_clears_round_the_one_it_follows_and_shows_whole_els
             .resource::<Clearing>()
             .0
             .expect("a clearing round the one the camera follows");
+        assert_eq!(aim.target, target, "the clearing is round the one followed");
         let picture = staged.shoot();
-        assert!(
-            picture.pixel(target).distance(aim.focus) < 1.0,
-            "the clearing's circle stands on {what}'s far side, round the one followed: {aim:?}"
-        );
-        let red = |[r, g, b]: [f32; 3]| r > 2.0 * g && r > 2.0 * b && r > 60.0;
         let shown = |at: Vec2| {
             let (x, y) = (at.x as u32, at.y as u32);
             picture.at(x, y)
         };
+        let focus = picture.pixel(target);
+        let Some(wall) = in_the_way else {
+            assert!(
+                red(shown(focus)),
+                "{what}, behind the one followed, shows whole round them: {:?}",
+                shown(focus)
+            );
+            continue;
+        };
         assert!(
-            !red(shown(aim.focus)),
-            "in the circle, {what} drops its pixels: {:?}",
-            shown(aim.focus)
+            !red(shown(focus)),
+            "before the one followed, {what} drops its pixels: {:?}",
+            shown(focus)
         );
         let aside = ORIGIN.world_point(Pos::new(wall.x - WALL_HALF + 1.0, wall.y), Meters(4.0));
         assert!(
-            picture.pixel(aside).distance(aim.focus) > aim.focus_radius,
-            "the wall's far end stands out of the circle"
+            (aside - target).x.abs() > testkit::look().clearing.radius.0 as f32,
+            "the wall's far end stands off the way to the one followed"
         );
         assert!(
             red(picture.around(aside, 1)),
-            "out of the circle, {what} shows whole: {:?}",
+            "off the way to the one followed, {what} shows whole: {:?}",
             picture.around(aside, 1)
         );
     }
@@ -1137,11 +1170,24 @@ fn walls() -> Game {
             ),
             json!({ "footprint": { "type": "none" }, "fade": true }),
         )
+        .prop_of(
+            "ledge",
+            boxes_glb(
+                &[
+                    (Vec3::Z * -LEDGE_BACK, Vec3::new(LEDGE_WIDE, 10.0, 0.5)),
+                    (Vec3::Z * LEDGE_SILL, Vec3::new(LEDGE_WIDE, 0.1, 0.5)),
+                ],
+                "paint",
+                [1.0, 0.0, 0.0, 1.0],
+            ),
+            json!({ "footprint": { "type": "none" }, "fade": true }),
+        )
         .area(
             "field",
             &Map::of(&rows),
             json!([
                 { "type": "prop", "prop": path("prop", "wall"), "at": { "x": WALL.x, "y": WALL.y } },
+                { "type": "prop", "prop": path("prop", "ledge"), "at": { "x": LEDGE.x, "y": LEDGE.y } },
             ]),
         )
         .hero("field", 2.0, 2.0)

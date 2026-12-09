@@ -57,7 +57,7 @@ use bevy::render::render_resource::{
     CachedRenderPipelineId, ColorTargetState, ColorWrites, CompareFunction, DepthBiasState,
     DepthStencilState, FragmentState, IndexFormat, MultisampleState, PipelineCache, PrimitiveState,
     PrimitiveTopology as RawTopology, RenderPipeline, RenderPipelineDescriptor, SamplerBindingType,
-    ShaderStages, ShaderType, SpecializedMeshPipeline, StencilState, StorageBuffer, TextureFormat,
+    ShaderStages, SpecializedMeshPipeline, StencilState, StorageBuffer, TextureFormat,
     TextureSampleType, UniformBuffer, VertexState, encase,
 };
 use bevy::render::renderer::{RenderDevice, RenderQueue};
@@ -67,7 +67,7 @@ use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::{Shader, ShaderDefVal};
 
 use super::arena::{ExtractedPropArena, InstanceArenas, InstanceRecord, LevelRange, ModelArena};
-use super::clearing::Clearing;
+use super::clearing::{Clearing, ClearingUniform};
 use super::cull::{self, PropCulls, ViewCull};
 use super::impostor::{
     self, ALBEDO_FORMAT, BAKE_DEPTH, BakeJob, CELLS, DEPTH_FORMAT, ImpostorAtlas, ImpostorOrders,
@@ -138,14 +138,6 @@ type DrawPropDepth = (
     SetPrepassViewEmptyBindGroup<1>,
     DrawProps<false>,
 );
-
-/// Where the props clear round the camera's subject on the picture, as the instanced stages read
-/// it.
-#[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
-struct ClearingUniform {
-    focus: Vec2,
-    focus_radius: f32,
-}
 
 /// The bind group of a scenery's instances and the instances a view draws of it, where a mesh's
 /// would be, and of a part's material after it.
@@ -765,13 +757,12 @@ fn write_clearing(
     let Some(mut pipeline) = pipeline else {
         return;
     };
-    let aimed = clearing
-        .0
-        .map_or(ClearingUniform::default(), |aim| ClearingUniform {
-            focus: aim.focus,
-            focus_radius: aim.focus_radius,
-        });
-    kept::hold_uniform(&mut pipeline.clearing, aimed, &device, &queue);
+    kept::hold_uniform(
+        &mut pipeline.clearing,
+        ClearingUniform::of(&clearing),
+        &device,
+        &queue,
+    );
 }
 
 /// What the props draw with that the queues read.

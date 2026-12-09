@@ -150,7 +150,6 @@ struct Surface {
 // keeps the share of pixels the coverage says, so a model of thin parts shows as much of itself
 // from afar as its mesh does from near, where a cut at half would keep only its densest middle.
 fn surface(in: ImpostorOutput) -> Surface {
-    clear_impostor(in.position.xy, in.shown);
     var out: Surface;
     @if(PROXY) {
         out.color = vec4<f32>(in.color, 1.0);
@@ -160,6 +159,7 @@ fn surface(in: ImpostorOutput) -> Surface {
     @if(!PROXY) {
         out = read_atlas(in, dither(in.position.xy + COVER_OFFSET));
     }
+    clear_impostor(in.position.xy, out.world, in.shown);
     return out;
 }
 

@@ -95,7 +95,7 @@ impl Plugin for WorldScenePlugin {
             app.init_asset::<bevy::render::storage::ShaderBuffer>();
         }
         shine::install(app);
-        gpu::clearing::install_circle(app);
+        gpu::clearing::install_buffer(app);
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             let progress = RenderProgress::default();
             render_app
@@ -196,7 +196,7 @@ impl Plugin for WorldScenePlugin {
             (
                 let_depth_be_read,
                 shine::tag.in_set(shine::MeshesTagged),
-                gpu::clearing::lay_circle
+                gpu::clearing::lay_clearing
                     .after(gpu::clearing::aim_clearing)
                     .run_if(resource_exists::<gpu::clearing::Clearing>),
                 afloat::lid_the_floating,

@@ -318,8 +318,7 @@ fn glides_onto_a_shot_and_back(at: Pos<Meters>) {
 /// What stands between the camera and the one it follows clears away round them, whether the
 /// player keeps the camera or it is staged on a shot that frames them off its middle, such as one
 /// that shows them beside someone they talk to. A body the camera frames whole, as while its look
-/// is chosen, is cleared all of it, foot to top, of everything in its way, round all it shows of
-/// it on the picture.
+/// is chosen, is cleared all of it, foot to top, of everything in its way.
 #[test]
 fn the_view_clears_round_the_one_the_camera_follows_on_a_shot_as_in_play() {
     let at = Pos::new(20.0, 30.0);
@@ -367,15 +366,6 @@ fn the_view_clears_round_the_one_the_camera_follows_on_a_shot_as_in_play() {
         (framed.target - framed.span, framed.target + framed.span),
         (foot, top),
         "the body framed whole is cleared foot to top"
-    );
-    let rig = *app.world().resource::<CameraRig>();
-    let view = rig.view(Vec2::new(1280.0, 720.0));
-    let shows = |at: Vec3| view.project(at).expect("the body on the picture");
-    assert!(
-        [foot, top]
-            .into_iter()
-            .all(|end| shows(end).distance(framed.focus) < framed.focus_radius),
-        "the circle the props clear in holds all of the body on the picture: {framed:?}"
     );
 }
 

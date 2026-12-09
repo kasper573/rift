@@ -5,7 +5,7 @@
 // are the slab's, in the model's own metres.
 
 import engine::core::render::world::variety::draws;
-import engine::core::render::world::clearing::{clear_at, dither};
+import engine::core::render::world::clearing::{Clearing, clear_at, dither};
 @if(MARK)
 import bevy_pbr::render::mesh_view_bindings::view;
 
@@ -56,13 +56,6 @@ struct Prop {
 }
 
 @group(2) @binding(103) var<storage, read> props: array<Prop>;
-
-// Where the camera's subject shows on the picture, and how many pixels round it a prop in the way
-// clears.
-struct Clearing {
-    focus: vec2<f32>,
-    focus_radius: f32,
-}
 
 @group(2) @binding(102) var<uniform> clearing: Clearing;
 
@@ -155,23 +148,24 @@ fn shown_of(index: u32) -> vec2<f32> {
     return vec2<f32>(bitcast<f32>(listed.z), f32(listed.w) / 65535.0);
 }
 
-// Drops the pixel at `pixel` of an instance's model `shown` far, as `shown_of` says: a circle
-// round the subject cleared, and the share of it not yet faded in.
-fn clear_instance(pixel: vec2<f32>, shown: vec2<f32>) {
+// Drops the pixel at `pixel` of an instance's model, its surface at `world`, `shown` far, as
+// `shown_of` says: what of it is in the subject's way cleared, and the share of it not yet faded
+// in.
+fn clear_instance(pixel: vec2<f32>, world: vec3<f32>, shown: vec2<f32>) {
     if dither(pixel + FADE_OFFSET) >= shown.y {
         discard;
     }
-    clear_at(pixel, shown.x, clearing.focus, clearing.focus_radius);
+    clear_at(pixel, world, shown.x, clearing);
 }
 
-// Drops the pixel at `pixel` of an instance's impostor `shown` far, as `clear_instance` drops its
-// model's: the pixels the model keeps while the two fade into each other are the ones the
-// impostor drops, so no pixel of the band shows both or neither.
-fn clear_impostor(pixel: vec2<f32>, shown: vec2<f32>) {
+// Drops the pixel at `pixel` of an instance's impostor, its surface at `world`, `shown` far, as
+// `clear_instance` drops its model's: the pixels the model keeps while the two fade into each
+// other are the ones the impostor drops, so no pixel of the band shows both or neither.
+fn clear_impostor(pixel: vec2<f32>, world: vec3<f32>, shown: vec2<f32>) {
     if 1.0 - dither(pixel + FADE_OFFSET) > shown.y {
         discard;
     }
-    clear_at(pixel, shown.x, clearing.focus, clearing.focus_radius);
+    clear_at(pixel, world, shown.x, clearing);
 }
 
 // The fade's dither is stepped off the clearing's, so the two never drop the same pixels.
