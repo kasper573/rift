@@ -22,8 +22,9 @@ use super::pictures::{MAP_PICTURE_PIXELS, MapDetail, MapTile, Pixels};
 use crate::core::content::media::GltfInfos;
 use crate::core::content::{Content, ContentProblem, FileHashes};
 use crate::core::ground::{
-    GroundGrid, GroundSize, GroundValue as Value, GroveField, Heightfield, LaidGround, Level,
-    MadeTerrains, PaintMap, SAMPLES_PER_METER, TileKey, WarmthMap, WaterMap, WaterSurface,
+    GROUND_BLOCK_AGES, GroundGrid, GroundSize, GroundValue as Value, GroveField, Heightfield,
+    LaidGround, Level, MadeTerrains, PaintMap, SAMPLES_PER_METER, TileKey, WarmthMap, WaterMap,
+    WaterSurface,
 };
 use crate::core::math::{Pos, Rect};
 use crate::core::render::world::gpu::impostor::{PLAN_PIXELS, PlanFromAbove};
@@ -31,7 +32,7 @@ use crate::core::spatial::SpatialIndex;
 use crate::core::units::GROUND_ORIGIN;
 use crate::core::units::{Degrees, Meters};
 use crate::systems::area::prop::{Footprint, PropDef, Scatter, ScatterClearing};
-use crate::systems::area::stand::{GrownProp, Stands, StandsShown};
+use crate::systems::area::stand::{GrownProp, NodePaints, Stands, StandsShown};
 use crate::systems::area::terrain::TerrainDef;
 use crate::systems::area::{Area, AreaModule, PropId};
 use crate::systems::water::WaterDef;
@@ -56,6 +57,8 @@ pub struct Survey {
     stands: Vec<SurveyStand>,
     /// The stands themselves, for the props they grow where the pictures outline them.
     grown: Stands,
+    /// The paint the stands grow by, node by node, as one picture lays it for the next.
+    paints: Arc<NodePaints>,
     /// What each scatter strews, as the maps draw it, and the scatters filed by their regions.
     scatters: Vec<SurveyScatter>,
     scatter_regions: SpatialIndex,
@@ -258,6 +261,7 @@ impl Survey {
             placed,
             stands,
             grown: area.stands.clone(),
+            paints: NodePaints::new(&GROUND_BLOCK_AGES),
             scatters,
             scatter_regions,
             clearing: area.scatter_clearing.clone(),
@@ -444,9 +448,10 @@ impl Survey {
         let mut outlined: Vec<(&Placed, &PropShape)> = Vec::new();
         let mut stands: Vec<Option<Vec<f32>>> = vec![None; self.group_fills.len()];
         let mut grown_outlined = false;
+        let cells_of = grids.cells_of_terrains();
         for stand in &self.stands {
-            let grows = |at: usize| usize::from(grids.terrains[at]) == stand.slot;
-            if !(0..GRID * GRID).any(grows) {
+            let cells = cells_of.get(stand.slot).map_or(&[][..], Vec::as_slice);
+            if cells.is_empty() {
                 continue;
             }
             let mut shares: Vec<(usize, f32)> = Vec::new();
@@ -466,16 +471,14 @@ impl Survey {
             }
             let thick = stand.thick.as_ref().map(|field| {
                 let pixel = Meters(f64::from(canvas.pixel));
-                on_lattice(grows, |column, row| {
+                on_lattice(cells, |column, row| {
                     field.over(canvas.ground_at(column, row), pixel) as f32
                 })
             });
             for (group, share) in shares {
                 let cover = stands[group].get_or_insert_with(|| vec![0.0; GRID * GRID]);
-                for (at, cover) in cover.iter_mut().enumerate() {
-                    if grows(at) {
-                        *cover += share * thick.as_ref().map_or(1.0, |thick| thick[at]);
-                    }
+                for &at in cells {
+                    cover[at] += share * thick.as_ref().map_or(1.0, |thick| thick[at]);
                 }
             }
         }
@@ -520,7 +523,7 @@ impl Survey {
             let outlined = Outlined::of(self, canvas.pixel);
             self.grown
                 .props_shown_within(
-                    self.ground.laid(),
+                    (self.ground.laid(), &self.paints),
                     &self.clearing,
                     (self.size.bounds(), reached(rect)),
                     level_drawn(self.size, rect),
@@ -706,10 +709,10 @@ struct PropShape {
     group: usize,
 }
 
-/// The values of a field smooth at the scale of [`THICK_LATTICE`] pixels at every cell of a
-/// picture's grids where `wanted`, read at the lattice's points around them and blended between,
-/// nothing elsewhere: the stands blur what they gather from it by more than the lattice drops.
-fn on_lattice(wanted: impl Fn(usize) -> bool, value: impl Fn(usize, usize) -> f32) -> Vec<f32> {
+/// The values of a field smooth at the scale of [`THICK_LATTICE`] pixels at `cells` of a
+/// picture's grids, read at the lattice's points around them and blended between, nothing
+/// elsewhere: the stands blur what they gather from it by more than the lattice drops.
+fn on_lattice(cells: &[usize], value: impl Fn(usize, usize) -> f32) -> Vec<f32> {
     let points = (GRID - 1).div_ceil(THICK_LATTICE) + 1;
     let point_at = |index: usize| (index * THICK_LATTICE).min(GRID - 1);
     let mut read: Vec<Option<f32>> = vec![None; points * points];
@@ -717,10 +720,7 @@ fn on_lattice(wanted: impl Fn(usize) -> bool, value: impl Fn(usize, usize) -> f3
         *read[row * points + column].get_or_insert_with(|| value(point_at(column), point_at(row)))
     };
     let mut values = vec![0.0; GRID * GRID];
-    for (at, cell) in values.iter_mut().enumerate() {
-        if !wanted(at) {
-            continue;
-        }
+    for &at in cells {
         let (column, row) = (at % GRID, at / GRID);
         let (left, top) = (
             (column / THICK_LATTICE).min(points - 2),
@@ -733,7 +733,7 @@ fn on_lattice(wanted: impl Fn(usize) -> bool, value: impl Fn(usize, usize) -> f3
         let (across, down) = (share(column, left), share(row, top));
         let upper = at_point(left, top) * (1.0 - across) + at_point(left + 1, top) * across;
         let lower = at_point(left, top + 1) * (1.0 - across) + at_point(left + 1, top + 1) * across;
-        *cell = upper * (1.0 - down) + lower * down;
+        values[at] = upper * (1.0 - down) + lower * down;
     }
     values
 }
@@ -1201,6 +1201,19 @@ struct Grids {
 }
 
 impl Grids {
+    /// The cells of each terrain, by its slot, in order.
+    fn cells_of_terrains(&self) -> Vec<Vec<usize>> {
+        let mut cells: Vec<Vec<usize>> = Vec::new();
+        for (at, &slot) in self.terrains.iter().enumerate() {
+            let slot = usize::from(slot);
+            if cells.len() <= slot {
+                cells.resize_with(slot + 1, Vec::new);
+            }
+            cells[slot].push(at);
+        }
+        cells
+    }
+
     /// The grids of `canvas`, read from the values of `level` of `ground`.
     fn sample(canvas: &Canvas, ground: &SurveyGround, level: u8) -> Result<Grids, ContentProblem> {
         let first = canvas.ground_at(0, 0);

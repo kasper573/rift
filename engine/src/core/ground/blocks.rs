@@ -10,7 +10,7 @@ use crate::core::units::Bytes;
 /// The blocks every ground of the process keeps between them.
 pub static BLOCKS: Pool = Pool::new("ground blocks", Held::Memory);
 
-pub(super) static BLOCK_AGES: Ages = Ages::new(&BLOCKS);
+pub static BLOCK_AGES: Ages = Ages::new(&BLOCKS);
 
 /// The blocks of one ground at hand, shared by the copies of the ground that say the same.
 pub(super) type Blocks<T> = Aged<BlockKey, Block<T>>;

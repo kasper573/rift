@@ -12,11 +12,12 @@ use std::sync::Arc;
 
 use bevy::platform::collections::HashMap;
 
+use crate::core::aged::{Aged, Kept};
 use crate::core::content::Content;
 use crate::core::content::media::GltfInfos;
 use crate::core::ground::{GroveField, Groves, LaidGround, RankedNoise, SAMPLES_PER_METER};
 use crate::core::math::{Pos, Rect, Rng};
-use crate::core::units::{Degrees, Meters};
+use crate::core::units::{Bytes, Degrees, Meters};
 use crate::systems::area::PropPlacement;
 use crate::systems::area::prop::{Footprint, PropId, ScatterClearing, Wades};
 use crate::systems::area::scenery::expand::{SceneryChunk, mixed_seed};
@@ -234,10 +235,11 @@ impl Stands {
 
     /// The props the stands grow within `rect` of `ground` that `shown` shows, by the ground read
     /// no finer than its `level` needs: only the sites whose props could show are worked out,
-    /// however much ground `rect` covers.
+    /// however much ground `rect` covers. Each node's paint is read through `paints`, which
+    /// keeps what one read lays for the next.
     pub fn props_shown_within(
         &self,
-        laid: LaidGround<'_>,
+        (laid, paints): (LaidGround<'_>, &NodePaints),
         clearing: &ScatterClearing,
         (ground, rect): (Rect<Meters>, Rect<Meters>),
         level: u8,
@@ -248,12 +250,16 @@ impl Stands {
         }
         SceneryNode::within(ground, SceneryNode::reading(level), rect)
             .flat_map(|node| {
-                let paint = PaintBlock::over(
-                    laid,
-                    ground,
-                    (node.first_chunk(), node.chunks_across()),
-                    node.ground_level(),
-                );
+                let paint = paints.get(node).unwrap_or_else(|| {
+                    let paint = Arc::new(PaintBlock::over(
+                        laid,
+                        ground,
+                        (node.first_chunk(), node.chunks_across()),
+                        node.ground_level(),
+                    ));
+                    paints.insert(node, paint.clone());
+                    paint
+                });
                 self.props_shown_in(
                     &paint,
                     clearing,
@@ -820,6 +826,10 @@ impl<'a> Sites<'a> {
     }
 }
 
+/// The paint of the nodes of one ground, as its readers lay it, kept at hand with the ground's
+/// blocks: what the same ground lays alike for every reader of it.
+pub type NodePaints = Aged<SceneryNode, PaintBlock>;
+
 /// The paint under a stretch of the ground at one of its levels, as the stands read which
 /// terrain lies where: a chunk's own at the finest, or a wider stretch's at a coarser level, so
 /// what stands far off reads no fine ground.
@@ -830,6 +840,12 @@ pub struct PaintBlock {
     per_meter: f64,
     columns: u32,
     rows: u32,
+}
+
+impl Kept for PaintBlock {
+    fn bytes(&self) -> Bytes {
+        Bytes(self.pixels.len() as u64 + size_of::<PaintBlock>() as u64)
+    }
 }
 
 impl PaintBlock {

@@ -29,7 +29,7 @@ mod tile;
 mod values;
 mod ways;
 
-pub use blocks::BLOCKS as GROUND_BLOCKS;
+pub use blocks::{BLOCK_AGES as GROUND_BLOCK_AGES, BLOCKS as GROUND_BLOCKS};
 pub use cache::{DRAWN as GROUND_TILES_DRAWN, SAID as GROUND_TILES};
 pub use fall::{WaterFalls, fall_margin};
 pub use grid::{GroundGrid, GroundHeld, GroundReader, GroundWindow, KeptGround, TileVersion};
