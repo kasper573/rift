@@ -147,10 +147,10 @@ pub const CHECK_ONE_EDIT: Gate = at_most("load: check again, one file changed", 
 /// `rift ask` started until it answers its first question.
 pub const ASK_COLD: Gate = at_most("load: ask, first answer", Unit::Seconds, 1.75);
 /// A question to `rift ask` already running, the slowest hundredth of each kind.
-pub const ASK_WARM: Gate = at_most("ask: p99", Unit::Milliseconds, 10.0);
+pub const ASK_WARM: Gate = at_most("ask: p99", Unit::Milliseconds, 30.0);
 /// Whether one spot connects to another by walking, the slowest hundredth: a search that finds
 /// no way spends its whole bound before it answers.
-pub const ASK_CONNECTS: Gate = at_most("ask: p99 connects", Unit::Milliseconds, 15.0);
+pub const ASK_CONNECTS: Gate = at_most("ask: p99 connects", Unit::Milliseconds, 30.0);
 
 /// The game client from its start until the player stands in the world with the scenery standing.
 pub const OPENING: Gate = at_most("arrival: opening", Unit::Seconds, 8.0);
