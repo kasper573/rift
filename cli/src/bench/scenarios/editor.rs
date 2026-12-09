@@ -753,9 +753,7 @@ fn pick_palette_prop(driver: &mut EditorDriver, name: &str) -> Result<(), Failur
         .iter()
         .find(|element| element.editable && in_panel(&snapshot, element, "bottom"))
         .ok_or_else(|| harness("the palette shows no search"))?;
-    hands::move_pointer(driver, search.rect.center())?;
-    hands::click(driver, Button::Left, 1)?;
-    driver.settled()?;
+    take_keyboard(driver, search.rect.center())?;
     hands::key(driver, "ctrl+a")?;
     hands::type_text(driver, name)?;
     let snapshot = driver.settled()?;
@@ -791,14 +789,30 @@ fn pick_in_inspector(driver: &mut EditorDriver, label: &str, name: &str) -> Resu
             "the editor shows no field beside the label {label}"
         ))
     })?;
-    hands::move_pointer(driver, field)?;
-    hands::click(driver, Button::Left, 1)?;
-    driver.settled()?;
+    take_keyboard(driver, field)?;
     hands::type_text(driver, name)?;
     driver.settled()?;
     hands::key(driver, "Return")?;
     driver.settled()?;
     Ok(())
+}
+
+/// Clicks at `at` until a field holds the keyboard, as a hand clicks again when no caret shows:
+/// keys typed while none does are the editor's shortcuts.
+fn take_keyboard(driver: &mut EditorDriver, at: Pos<WindowPx>) -> Result<(), Failure> {
+    for _ in 0..CLICKS_TO_TAKE_KEYBOARD {
+        hands::move_pointer(driver, at)?;
+        hands::click(driver, Button::Left, 1)?;
+        let snapshot = driver.settled()?;
+        if snapshot
+            .ui
+            .iter()
+            .any(|element| element.editable && element.focused)
+        {
+            return Ok(());
+        }
+    }
+    Err(harness("no field takes the keyboard where the hand clicks"))
 }
 
 /// Where the field beside the label `label` shows: the first thing to its right on its line.
@@ -1001,6 +1015,8 @@ const SCATTER_PATCH: Meters = Meters(2.0);
 const MOVES: usize = 4;
 /// The least height of a card the palette shows a prop by.
 const PALETTE_CARD: f32 = 64.0;
+/// How many times a hand clicks a field before it gives up on the field taking the keyboard.
+const CLICKS_TO_TAKE_KEYBOARD: u32 = 3;
 const MOVE: Offset<WindowPx> = Offset::new(60.0, 40.0);
 /// Pixels apart two marks must show for a press to tell them apart.
 const APART: f32 = 12.0;
