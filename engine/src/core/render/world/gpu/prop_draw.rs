@@ -199,16 +199,22 @@ struct PartDraw {
 /// against the depth already laid only block by block before it runs, and nearly every part's
 /// stage does, so the order the parts are drawn in decides how much of what lies hidden is
 /// filled all the same: a view draws its largest props first, the ones that hide the most, and
-/// the cover strewn among them, which fills a pixel many times over, last; of one prop the
-/// solid parts before the cut-out ones.
+/// the cover strewn among them, which fills a pixel many times over, last; of one size the
+/// solid parts before the cut-out ones. Sizes go by the doubling, and within one the parts
+/// drawn alike follow one another, so a pass binds each material once where props share it:
+/// each binding a pass makes is tracked and checked when the pass is recorded.
 struct Occluding {
     radius: f32,
     solid: bool,
 }
 
 impl Occluding {
-    fn before(&self, other: &Occluding) -> Ordering {
-        (other.radius.total_cmp(&self.radius)).then(other.solid.cmp(&self.solid))
+    fn before(&self, part: &PartDraw, other: &Occluding, other_part: &PartDraw) -> Ordering {
+        let size = |radius: f32| radius.max(f32::MIN_POSITIVE).log2().floor() as i32;
+        (size(other.radius).cmp(&size(self.radius)))
+            .then(other.solid.cmp(&self.solid))
+            .then(part.pipeline.cmp(&other_part.pipeline))
+            .then(part.material.id().cmp(&other_part.material.id()))
     }
 }
 
@@ -882,7 +888,7 @@ impl PropQueue<'_, '_> {
                     Some((occluding, part))
                 })
                 .collect();
-            parts.sort_by(|(one, _), (other, _)| one.before(other));
+            parts.sort_by(|(one, part), (other, other_part)| one.before(part, other, other_part));
             let mut parts: Vec<PartDraw> = parts.into_iter().map(|(_, part)| part).collect();
             if let Some((_, atlas)) = &self.bindings.atlas {
                 let table = table.table();

@@ -322,11 +322,67 @@ struct WearKey {
 }
 
 /// The world materials standing in for each standard material under each look, its glass drawn
-/// one way or the other, shared by every mesh loaded with it and dressed alike.
+/// one way or the other, shared by every mesh loaded with it and dressed alike, and by every mesh
+/// whose material comes out holding the same values: models are made apart and repeat one
+/// another's materials, and each material a frame draws costs it a binding of its own.
 #[derive(Resource, Default)]
-pub(super) struct MaterialCache(
-    HashMap<(AssetId<StandardMaterial>, Option<LookKey>, Glass), Handle<WorldMaterial>>,
-);
+pub(super) struct MaterialCache {
+    made: HashMap<MadeFor, MaterialValues>,
+    /// Each world material made, with how many entries of `made` it stands for.
+    alike: HashMap<MaterialValues, (Handle<WorldMaterial>, usize)>,
+}
+
+type MadeFor = (AssetId<StandardMaterial>, Option<LookKey>, Glass);
+
+/// Every value a world material holds, its pictures and buffers by the handles it holds them by,
+/// as its `Debug` text tells them: a standard material holds some sixty, and a key naming each
+/// would merge two materials apart in one that bevy adds.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct MaterialValues(String);
+
+impl MaterialValues {
+    fn of(material: &WorldMaterial) -> MaterialValues {
+        MaterialValues(format!("{material:?}"))
+    }
+}
+
+impl MaterialCache {
+    fn material(
+        &mut self,
+        made_for: MadeFor,
+        make: impl FnOnce() -> WorldMaterial,
+        materials: &mut Assets<WorldMaterial>,
+    ) -> Handle<WorldMaterial> {
+        if let Some(values) = self.made.get(&made_for) {
+            return self.alike[values].0.clone();
+        }
+        let material = make();
+        let values = MaterialValues::of(&material);
+        let (handle, standing_for) = self
+            .alike
+            .entry(values.clone())
+            .or_insert_with(|| (materials.add(material), 0));
+        *standing_for += 1;
+        let handle = handle.clone();
+        self.made.insert(made_for, values);
+        handle
+    }
+
+    /// Forgets the materials made for what `keep` turns down, and those no longer made for anything.
+    fn forget(&mut self, mut keep: impl FnMut(&MadeFor) -> bool) {
+        let alike = &mut self.alike;
+        self.made.retain(|made_for, values| {
+            let kept = keep(made_for);
+            if !kept && let Some((_, standing_for)) = alike.get_mut(values) {
+                *standing_for -= 1;
+                if *standing_for == 0 {
+                    alike.remove(values);
+                }
+            }
+            kept
+        });
+    }
+}
 
 /// Forgets the world materials made for standard materials that are gone, or drawn in pictures
 /// read again since, so the pictures they draw with go with them rather than piling up each time
@@ -338,7 +394,7 @@ pub(super) fn forget_dropped(
 ) {
     if !pictures.replaced.is_empty() {
         let replaced = std::mem::take(&mut pictures.replaced);
-        cache.0.retain(|(_, look, _), _| {
+        cache.forget(|(_, look, _)| {
             look.is_none_or(|look| {
                 let drawn_in = [look.color, look.normal]
                     .into_iter()
@@ -352,7 +408,7 @@ pub(super) fn forget_dropped(
     }
     let gone = super::dropped(&mut events);
     if !gone.is_empty() {
-        cache.0.retain(|(standard, ..), _| !gone.contains(standard));
+        cache.forget(|(standard, ..)| !gone.contains(standard));
     }
 }
 
@@ -401,13 +457,10 @@ impl Wardrobe<'_> {
             translucency: look.translucency.to_bits(),
         });
         let glass = look.map_or(glass, |_| Glass::Solid);
-        let key = (standard.id(), looked, glass);
+        let made_for = (standard.id(), looked, glass);
         Some(
             self.cache
-                .0
-                .entry(key)
-                .or_insert_with(|| self.materials.add(make(base)))
-                .clone(),
+                .material(made_for, || make(base), &mut self.materials),
         )
     }
 }
