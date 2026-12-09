@@ -352,12 +352,7 @@ pub fn drop_off_thread<T: Send + 'static>(value: T) {
 /// already. A program that doesn't start them has a quarter of the hardware threads, between one
 /// and four, as bevy gives its own pool for such work.
 pub fn start_threads(threads: usize) {
-    WAITED_ON.get_or_init(|| {
-        TaskPoolBuilder::new()
-            .num_threads(threads.max(1))
-            .thread_name("Work".to_owned())
-            .build()
-    });
+    WAITED_ON.get_or_init(|| work_pool(threads));
 }
 
 /// How many threads [`Work::spawn`] hands work to.
@@ -366,9 +361,19 @@ pub fn threads() -> usize {
 }
 
 fn waited_on() -> &'static TaskPool {
-    let threads = std::thread::available_parallelism().map_or(1, |threads| threads.get());
-    start_threads((threads / 4).clamp(1, 4));
-    WAITED_ON.get().expect("started just now")
+    // Asking the system how many threads it has reads files, which costs a frame dearly when
+    // asked on every task handed out.
+    WAITED_ON.get_or_init(|| {
+        let threads = std::thread::available_parallelism().map_or(1, |threads| threads.get());
+        work_pool((threads / 4).clamp(1, 4))
+    })
+}
+
+fn work_pool(threads: usize) -> TaskPool {
+    TaskPoolBuilder::new()
+        .num_threads(threads.max(1))
+        .thread_name("Work".to_owned())
+        .build()
 }
 
 fn take_work_under_way(work: Res<Work>, mut under_way: ResMut<WorkUnderWay>) {
