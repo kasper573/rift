@@ -13,7 +13,7 @@ use bevy::image::ImageSampler;
 use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
-use bevy::tasks::{AsyncComputeTaskPool, Task};
+use bevy::tasks::Task;
 use bevy_egui::{EguiTextureHandle, EguiUserTextures};
 use engine::core::audio::playback::{self, PlaySfx, SfxPlace};
 use engine::core::content::Content;
@@ -31,6 +31,7 @@ use engine::core::render::world::rig_clip;
 use engine::core::render::world::sky::Daylight;
 use engine::core::render::{CameraFocus, Look, RenderOrigin, WorldPlace, camera};
 use engine::core::units::{HourOfDay, Meters, Seconds};
+use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::actor::layering::{self, HandHold, Layering};
 use engine::systems::actor::model::{ActorModel, ModelId};
 use engine::systems::actor::render;
@@ -57,6 +58,8 @@ use crate::tabs::EditorTab;
 use crate::views::area::camera::LENS;
 
 const FIRST_LAYER: usize = 400;
+
+static READING_TOPS: WorkKind = WorkKind::new("Reading the stroked ground", WorkStep::Loading);
 
 /// What a view asks its viewport to show this frame.
 pub struct Request {
@@ -489,7 +492,7 @@ impl RenderedView {
             return;
         }
         let stroked = match &request.stroke {
-            Some(stroke) if !self.tops_read(stroke) => return,
+            Some(stroke) if !self.tops_read(world.resource::<Work>(), stroke) => return,
             Some(stroke) => {
                 let listed: Option<Vec<WaterId>> = stroke
                     .waters
@@ -532,7 +535,7 @@ impl RenderedView {
     /// Whether the top tiles of `stroke`'s grounds are in memory, so a read of them on a frame
     /// works nothing out: set reading on the view's task threads where they aren't, the terrain
     /// laid before standing until they are, as the game reads an area's before it shows it.
-    fn tops_read(&mut self, stroke: &StrokeTerrain) -> bool {
+    fn tops_read(&mut self, work: &Work, stroke: &StrokeTerrain) -> bool {
         let read = stroke.heights.top_read()
             && stroke.paint.top_read()
             && stroke.water.top_read()
@@ -549,7 +552,7 @@ impl RenderedView {
             return reading.is_finished();
         }
         let grounds = stroke.clone();
-        let reading = AsyncComputeTaskPool::get().spawn(async move {
+        let reading = work.spawn(&READING_TOPS, async move {
             let read = [
                 grounds.heights.read_top(),
                 grounds.paint.read_top(),

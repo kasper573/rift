@@ -15,11 +15,12 @@ use ui::ink;
 use ui::theme;
 
 use bevy::math::DVec3;
+use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
-use bevy::tasks::{AsyncComputeTaskPool, Task};
 use engine::core::content::{Content, FolderReader};
 use engine::core::math::{Pos, Rect};
 use engine::core::units::{MeterPos, MeterSize, Meters};
+use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::prop::{Footprint, PropDef, PropId};
 use engine::systems::area::{Area, AreaModule, AreaModuleKind, Pictured, PropPlacement};
@@ -359,7 +360,7 @@ impl LaidSet {
     /// Takes the set being laid once it is, and lays the set `key` names when it is neither shown
     /// nor being laid: one laid for an earlier key is shown first, so the outlines keep up with a
     /// view that changes every frame.
-    fn lay(&mut self, key: u64, picked: impl FnOnce() -> PickedOutlines) {
+    fn lay(&mut self, work: &Work, key: u64, picked: impl FnOnce() -> PickedOutlines) {
         if let Some((laid_for, laying)) = self.laying.as_mut()
             && let Some(set) = check_ready(laying)
         {
@@ -368,7 +369,7 @@ impl LaidSet {
         }
         let shown = self.shown.as_ref().is_some_and(|(shown, _)| *shown == key);
         if !shown && self.laying.is_none() {
-            self.laying = Some((key, picked().lay()));
+            self.laying = Some((key, picked().lay(work)));
         }
     }
 }
@@ -384,9 +385,9 @@ struct PickedOutlines {
 }
 
 impl PickedOutlines {
-    fn lay(self) -> Task<OutlineSet> {
+    fn lay(self, work: &Work) -> Task<OutlineSet> {
         static REVISION: AtomicU64 = AtomicU64::new(0);
-        AsyncComputeTaskPool::get().spawn(async move {
+        work.spawn(&OUTLINING, async move {
             let runs: Vec<GroundLine> = self
                 .outlined
                 .iter()
@@ -432,6 +433,8 @@ impl Held {
 
 /// Outlines each module that is away under the sky the view is shown under where it will be,
 /// so it can still be found, picked and moved.
+static OUTLINING: WorkKind = WorkKind::new("Outlining modules", WorkStep::Drawing);
+
 pub(super) fn overlay_away(painter: &egui::Painter, frame: &AreaFrame, marks: &super::SkyMarks) {
     for (pointer, following) in marks {
         if !following.away {
@@ -527,8 +530,9 @@ pub(super) fn overlay_modules(
         hasher.finish()
     };
     let (scene_key, hovered_key) = (key(None), key(Some((&pointed, &row))));
+    let work = editor.work.clone();
     let view = editor.views.area.view_mut(view_key);
-    view.outlines.scene.lay(scene_key, || {
+    view.outlines.scene.lay(&work, scene_key, || {
         let asked = selected
             .iter()
             .chain(&parts)
@@ -544,7 +548,7 @@ pub(super) fn overlay_modules(
             module_color(AreaModuleKind::Prop),
         )
     });
-    view.outlines.hovered.lay(hovered_key, || {
+    view.outlines.hovered.lay(&work, hovered_key, || {
         let only_hovered = |pointer: &str| {
             let held = held(pointer);
             (held.hovered && !held_still(pointer).asked()).then_some(held)

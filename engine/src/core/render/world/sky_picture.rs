@@ -46,7 +46,7 @@ pub struct SkyPicturePlugin;
 
 impl Plugin for SkyPicturePlugin {
     fn build(&self, app: &mut App) {
-        bevy::shader::load_shader_library!(app, "sky_picture.wesl");
+        crate::shader_library!(app, "sky_picture.wesl");
         app.add_plugins(ExtractComponentPlugin::<SkyPicture>::default());
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;

@@ -8,13 +8,14 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
-use bevy::tasks::{AsyncComputeTaskPool, Task};
 use engine::core::ground::{
     GroundHeight, Heightfield, SAMPLES_PER_METER, TILE_PIXELS, TileAt, WaterMap, WaterSurface,
 };
 use engine::core::math::Pos;
 use engine::core::units::Meters;
+use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::area::AreaDef;
 use engine::systems::water::WaterId;
 use strum::{AsRefStr, VariantArray};
@@ -167,6 +168,7 @@ impl Flood {
     /// until then [`OVER_THE_GROUND`] over what stands there, as its files say: the levels above
     /// tell the ground only roughly.
     pub fn begin(
+        work: &Work,
         area: &AreaDef,
         at: Pos<Meters>,
         water: WaterId,
@@ -176,7 +178,7 @@ impl Flood {
             water,
             mode: WaterMode::Flood,
         };
-        let mut stroke = Stroke::begin(area, what).ok_or(FloodRefused::NoRoomForAWater)?;
+        let mut stroke = Stroke::begin(work, area, what).ok_or(FloodRefused::NoRoomForAWater)?;
         let index = water_index(&mut stroke.waters, water).ok_or(FloodRefused::NoRoomForAWater)?;
         let from = stroke.heights.sample_near(at);
         let tiles = stroke.heights.size().tiles();
@@ -273,7 +275,7 @@ impl Flood {
         let Some(mut front) = self.front.take() else {
             return false;
         };
-        self.running = Some(AsyncComputeTaskPool::get().spawn(async move {
+        self.running = Some(self.stroke.work.spawn(&FLOODING, async move {
             let until = Instant::now() + A_RUN;
             front.spread(|| Instant::now() < until);
             front
@@ -463,6 +465,7 @@ pub fn start_tile(area: &AreaDef, at: Pos<Meters>) -> TileAt {
 /// Whether the ground of `tile` and the water standing on it are read from their files, setting
 /// them reading off the frame with `reads` where they aren't.
 pub fn read(
+    work: &Work,
     reads: &mut GroundReads,
     heights: &Heightfield,
     water: &WaterSurface,
@@ -471,8 +474,10 @@ pub fn read(
     let key = tile.key();
     let loaded = heights.is_read(key) && water.is_read(key);
     let (heights, water) = (heights.clone(), water.clone());
-    reads.ready(key, loaded, move || load(&heights, &water, tile))
+    reads.ready(work, key, loaded, move || load(&heights, &water, tile))
 }
+
+static FLOODING: WorkKind = WorkKind::new("Spreading a flood", WorkStep::Preparing);
 
 /// Reads the ground of `tile` and the water standing on it from their files, where they haven't
 /// been.

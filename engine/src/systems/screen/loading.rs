@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use bevy::prelude::*;
-use bevy::tasks::{AsyncComputeTaskPool, Task};
+use bevy::tasks::Task;
 use bevy_egui::EguiPrimaryContextPass;
 use ui::egui::RichText;
 use ui::glyph::{Icon, phosphor};
@@ -25,11 +25,17 @@ use crate::core::time;
 use crate::core::timeline;
 use crate::core::units::Seconds;
 use crate::core::update::{self, OtherBuildAnswer, ReleaseSource, UpdateFailure, UpdateStep};
+use crate::core::work::{Work, WorkKind, WorkStep};
 use crate::systems::launch::ClientConfig;
 use crate::systems::messages::{self, Messages};
 use crate::systems::player::characters::ChosenCharacter;
 use crate::systems::{install_content, load_content};
 use futures_util::future::BoxFuture;
+
+/// The game's content read from the device or downloaded from the server.
+pub static SYNCING: WorkKind = WorkKind::new("Syncing the game's content", WorkStep::Loading);
+/// The game client downloading and installing the build the server runs.
+pub static UPDATING: WorkKind = WorkKind::new("Updating the game", WorkStep::Loading);
 
 pub struct LoadingPlugin;
 
@@ -200,7 +206,7 @@ fn start(world: &mut World, retry: Retry) {
         .get_resource::<SyncedContent>()
         .map(|synced| synced.manifest.clone());
     let status = SyncStatus::default();
-    let task = AsyncComputeTaskPool::get().spawn({
+    let task = world.resource::<Work>().spawn(&SYNCING, {
         let status = status.clone();
         async move {
             let source = Arc::new(ServerContent { http, base });
@@ -315,7 +321,7 @@ fn stop(world: &mut World, cause: Cause) {
 fn begin_update(world: &mut World, source: ReleaseSource, to: String, retry: Retry) {
     let http = world.resource::<Http>().clone();
     let step = Arc::new(Mutex::new(UpdateStep::Downloading { got: 0, of: None }));
-    let task = AsyncComputeTaskPool::get().spawn({
+    let task = world.resource::<Work>().spawn(&UPDATING, {
         let step = step.clone();
         let to = to.clone();
         blocking::unblock(move || {

@@ -339,6 +339,7 @@ fn flood_input(
     frame: &AreaFrame,
     area: &AreaDef,
 ) {
+    let work = editor.work.clone();
     let response = frame.response;
     let revision = editor
         .project
@@ -379,10 +380,12 @@ fn flood_input(
                     && (frame.pointer_ground.is_none() || flood.floods(at))
             });
             let start = super::water::start_tile(area, at);
-            if !shown && !super::water::read(&mut tool.reads, &area.heights, &area.water, start) {
+            if !shown
+                && !super::water::read(&work, &mut tool.reads, &area.heights, &area.water, start)
+            {
                 ui.ctx().request_repaint();
             } else if !shown {
-                match Flood::begin(area, at, water, tool.level) {
+                match Flood::begin(&work, area, at, water, tool.level) {
                     Ok(flood) => {
                         tool.flood = Some(flood);
                         tool.flood_on = revision;
@@ -429,6 +432,7 @@ fn brush_input(
     frame: &AreaFrame,
     tool: AreaTool,
 ) {
+    let work = editor.work.clone();
     let response = frame.response;
     let nodes::SceneBundle::Area(area) = frame.doc.bundle().clone() else {
         if response.clicked() || response.drag_started() {
@@ -475,7 +479,7 @@ fn brush_input(
                 return;
             }
         };
-        let Some(stroke) = held.begin(&area, what) else {
+        let Some(stroke) = held.begin(&work, &area, what) else {
             view.held_strokes.clear();
             editor.toast(format!(
                 "{} already names every terrain or water it can; pick one it has",
@@ -755,7 +759,7 @@ fn fog_overlay(editor: &Editor, painter: &egui::Painter, frame: &AreaFrame) {
         .fogs
         .iter()
         .find(|laid| laid.bank == *bank)
-        .and_then(|laid| laid.floor(&area.heights, &area.water, Handoff::AsDone));
+        .and_then(|laid| laid.floor(&area.heights, &area.water, (&editor.work, Handoff::AsDone)));
     match floor {
         Some(floor) => {
             let top = floor + bank.depth;

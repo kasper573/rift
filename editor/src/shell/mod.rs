@@ -69,7 +69,7 @@ pub fn show(editor: &mut Editor, ctx: &Context) {
         if !editor.busy.is_busy() {
             dropped_files(editor, ctx);
         }
-    } else {
+    } else if editor.start.opening.is_none() {
         start::show(editor, &mut root);
     }
     dialogs::show(editor, ctx);
@@ -482,6 +482,10 @@ fn status_bar(editor: &mut Editor, root: &mut egui::Ui) {
     }
     let place = editor.status.place.take();
     let right = mem::take(&mut editor.status.right);
+    let working = working_on(editor);
+    if working.is_some() {
+        root.ctx().request_repaint_after(WORK_RETOLD);
+    }
     let status = egui::Panel::bottom("status")
         .exact_size(STATUS_HEIGHT)
         .show_separator_line(false)
@@ -497,6 +501,7 @@ fn status_bar(editor: &mut Editor, root: &mut egui::Ui) {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 14.0;
+                    ui.label(face::small_faint(working.as_deref().unwrap_or("Idle")));
                     for segment in right.iter().rev() {
                         ui.label(face::small_faint(segment));
                     }
@@ -505,6 +510,24 @@ fn status_bar(editor: &mut Editor, root: &mut egui::Ui) {
         });
     panel::divide(root, status.response.rect, panel::Edge::Top);
 }
+
+/// What the editor works on: the foremost work under way. A step the editor takes no input
+/// during says itself over the interface once it lasts.
+fn working_on(editor: &Editor) -> Option<String> {
+    let working = editor.under_way.foremost()?;
+    Some(match working.count {
+        1 => working.kind.name.to_owned(),
+        count => format!(
+            "{} · {}",
+            working.kind.name,
+            ui::words::thousands(count as usize)
+        ),
+    })
+}
+
+/// How soon the status bar tells again what the editor works on, while it works: work under way
+/// asks for no frames of its own.
+const WORK_RETOLD: Duration = Duration::from_millis(100);
 
 struct Viewer<'a> {
     editor: &'a mut Editor,

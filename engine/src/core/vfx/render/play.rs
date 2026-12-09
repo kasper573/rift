@@ -492,9 +492,11 @@ fn draw_model(world: &mut World, cx: &Cx, model: &ModelLayer, local: Seconds, li
         .with_rotation(placed.1)
         .with_scale(scale);
     if shown(world, cx).is_empty() {
-        let scene = world
-            .resource::<AssetServer>()
-            .load(GltfAssetLabel::Scene(0).from_asset(model.model.path()));
+        let scene = world.resource::<crate::core::work::Work>().load(
+            world.resource::<AssetServer>(),
+            &crate::core::assets::MODELS,
+            GltfAssetLabel::Scene(0).from_asset(model.model.path()),
+        );
         let piece = world
             .spawn((
                 WorldAssetRoot(scene),
@@ -1064,7 +1066,9 @@ fn compiled_effect(
             .sources
             .contains_key(&path)
         {
-            let source = world.resource::<AssetServer>().load(
+            let source = world.resource::<crate::core::work::Work>().load(
+                world.resource::<AssetServer>(),
+                &crate::core::assets::MODELS,
                 GltfAssetLabel::Primitive {
                     mesh: 0,
                     primitive: 0,

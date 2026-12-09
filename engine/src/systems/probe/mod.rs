@@ -44,7 +44,6 @@ use bevy::input::mouse::{MouseButtonInput, MouseWheel};
 use bevy::prelude::*;
 use bevy::render::renderer::{RenderAdapterInfo, RenderDevice};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
-use bevy::tasks::AsyncComputeTaskPool;
 use bevy::window::{CursorOptions, PrimaryWindow};
 use bevy_egui::{EguiContext, EguiOutput, EguiPostUpdateSet, EguiPreUpdateSet, PrimaryEguiContext};
 use bevy_replication::ServerEntities;
@@ -83,6 +82,7 @@ use crate::core::units::{
 };
 use crate::core::vfx::standing::StandingVfx;
 use crate::core::vfx::{VfxId, VfxInstance, VfxSite};
+use crate::core::work::{ProbeWork, Work, WorkKind, WorkStep, WorkUnderWay};
 use crate::systems::actor::held::{self};
 use crate::systems::actor::render::{Hung, Puppet, RenderActor};
 use crate::systems::actor::skeleton::{Clip, Naming};
@@ -120,6 +120,9 @@ use crate::systems::shop::{self};
 use crate::systems::skill::{self, SkillId, aim::SpotAim, bar::SlotReport};
 use crate::systems::social_request::{self, card::ShownRequestCard};
 use crate::systems::terminal::{self, chat::ShownChat};
+
+/// A probe's question answered off the frame.
+pub static ANSWERING: WorkKind = WorkKind::new("Answering the probe", WorkStep::Refining);
 
 /// The probe's question about the game `line`, read against the game it names places of.
 pub fn read_question(content: &Content, line: &str) -> Result<ProbeGameQuestion, String> {
@@ -212,6 +215,7 @@ pub struct ProbeFramesPlugin;
 
 impl Plugin for ProbeFramesPlugin {
     fn build(&self, app: &mut App) {
+        crate::core::work::WorkPlugin::ensure(app);
         app.init_resource::<crate::core::render::RenderOrigin>();
         app.add_plugins(FrameSamplingPlugin)
             .init_resource::<FrameSamples>()
@@ -231,6 +235,7 @@ pub struct ProbeInterfacePlugin;
 
 impl Plugin for ProbeInterfacePlugin {
     fn build(&self, app: &mut App) {
+        crate::core::work::WorkPlugin::ensure(app);
         app.init_resource::<crate::core::render::RenderOrigin>();
         app.init_resource::<ProbeInputSeen>()
             .init_resource::<DrawnUi>()
@@ -451,6 +456,8 @@ pub struct ProbeSnapshot {
     pub sceneries_standing: u32,
     /// What the world draws that is still on its way to standing.
     pub on_its_way: OnItsWay,
+    /// The work under way as the last frame ended, the earliest step first.
+    pub work: Vec<ProbeWork>,
     /// The graphics adapter the client draws with, by the name its driver gives it.
     pub adapter: Option<String>,
 }
@@ -1119,8 +1126,8 @@ fn publish(world: &mut World) {
             ProbeFrameQuestion::Frames { since } => {
                 let frames = world.resource::<FrameSamples>().since(since);
                 let answers = answers.clone();
-                AsyncComputeTaskPool::get()
-                    .spawn(async move {
+                (world.resource::<Work>())
+                    .spawn(&ANSWERING, async move {
                         answers.give(&serde_json::to_string(&frames).expect("serializable frames"));
                     })
                     .detach();
@@ -1158,8 +1165,8 @@ fn publish(world: &mut World) {
         snapshot.map_entities(&mut ServerNames(world.resource::<ServerEntities>()));
         let scope = ContentScope::of(world.resource::<Content>());
         // Writing a snapshot out is long work for a frame, and needs nothing more of it.
-        AsyncComputeTaskPool::get()
-            .spawn(async move {
+        (world.resource::<Work>())
+            .spawn(&ANSWERING, async move {
                 let (json, _) = with_content(scope, || {
                     serde_json::to_string(&snapshot).expect("a serializable snapshot")
                 });
@@ -1364,6 +1371,7 @@ fn snapshot(world: &mut World) -> ProbeSnapshot {
         shown_whole: crate::systems::screen::area::shown_whole(world),
         sceneries_standing,
         on_its_way,
+        work: world.resource::<WorkUnderWay>().told(),
         adapter: world
             .get_resource::<RenderAdapterInfo>()
             .map(|adapter| adapter.name.clone()),

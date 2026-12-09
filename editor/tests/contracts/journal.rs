@@ -8,6 +8,7 @@ use editor::project::journal::{
 };
 use editor::user::{EditorSettings, UserFolder};
 use engine::core::content::fields_file;
+use engine::core::work::Work;
 use serde_json::json;
 use testkit::path;
 
@@ -52,6 +53,7 @@ fn a_journal_the_folder_refuses_is_kept_aside_and_said_where() {
         let mut editor = Editor::new(
             UserFolder::at(scratch.path().join("user")),
             EditorSettings::default(),
+            Work::default(),
         );
         write_journal(&editor, &folder, vec![journal(&folder)]);
 
@@ -108,6 +110,7 @@ fn editor_on_camp(scratch: &tempfile::TempDir) -> (Editor, std::path::PathBuf) {
     let editor = Editor::new(
         UserFolder::at(scratch.path().join("user")),
         EditorSettings::default(),
+        Work::default(),
     );
     (editor, folder)
 }

@@ -25,8 +25,8 @@ use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::settings::WgpuLimits;
 use bevy::render::sync_component::SyncComponent;
 use bevy::render::{Extract, ExtractSchedule, MainWorld, Render, RenderApp, RenderSystems};
+use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
-use bevy::tasks::{AsyncComputeTaskPool, Task};
 use offset_allocator::{Allocation, Allocator};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,10 @@ use crate::core::math::Pos;
 use crate::core::render::world::lod::{self, Surface};
 use crate::core::render::world::model::{self, Piece};
 use crate::core::units::{Degrees, Meters};
+use crate::core::work::{Work, WorkKind, WorkStep};
+
+/// Models read into the arenas' buffers, whole or cut.
+pub static PREPARING: WorkKind = WorkKind::new("Preparing models", WorkStep::Preparing);
 
 pub struct ModelArenaPlugin;
 
@@ -942,6 +946,7 @@ fn forget_models(mut events: MessageReader<AssetEvent<Gltf>>, mut models: ResMut
 /// Starts preparing every wanted model whose asset has loaded, or whose model it is cut from is
 /// prepared, and takes in those prepared.
 fn prepare_models(
+    work: Res<Work>,
     mut models: ResMut<PropModels>,
     assets: Res<AssetServer>,
     gltfs: Res<Assets<Gltf>>,
@@ -974,7 +979,7 @@ fn prepare_models(
         if let Some(ModelState::Cutting(gltf, openings)) = models.get(&key) {
             let (gltf, openings) = (gltf.clone(), openings.clone());
             kept.insert(gltf.id(), base.clone());
-            let task = AsyncComputeTaskPool::get().spawn(async move { Some(base.cut(&openings)) });
+            let task = work.spawn(&PREPARING, async move { Some(base.cut(&openings)) });
             models.insert(key, ModelState::Preparing(gltf, task));
         }
     }
@@ -987,8 +992,7 @@ fn prepare_models(
                 else {
                     continue;
                 };
-                let task =
-                    AsyncComputeTaskPool::get().spawn(async move { PreparedModel::of(&pieces) });
+                let task = work.spawn(&PREPARING, async move { PreparedModel::of(&pieces) });
                 *state = ModelState::Preparing(gltf.clone(), task);
             }
             ModelState::Preparing(gltf, task) => {

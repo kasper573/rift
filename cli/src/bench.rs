@@ -477,7 +477,7 @@ impl Crowd {
     fn join(http_url: String, count: u32, around: Pos<Meters>) -> Result<Crowd, Failure> {
         let stop = Arc::new(AtomicBool::new(false));
         let (joined, report) = mpsc::channel();
-        let thread = std::thread::spawn({
+        let thread = engine::core::work::service({
             let stop = Arc::clone(&stop);
             move || {
                 let mut pool = Pool::open(&http_url, count as usize);

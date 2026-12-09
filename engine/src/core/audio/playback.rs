@@ -11,6 +11,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::Hearing;
+use crate::core::assets::SOUNDS;
 use crate::core::audio::decibels;
 use crate::core::audio::loader::{ClipLoader, SoundClip, SoundTrack, TrackLoader};
 use crate::core::audio::mix::{AudioCategory, AudioMix};
@@ -22,11 +23,13 @@ use crate::core::content::{
 };
 use crate::core::math::{Pos, Rng, Size};
 use crate::core::units::{Meters, PlaybackRate, Seconds};
+use crate::core::work::Work;
 
 pub struct SfxPlugin;
 
 impl Plugin for SfxPlugin {
     fn build(&self, app: &mut App) {
+        crate::core::work::WorkPlugin::ensure(app);
         AudioOutput::plugin(app);
         app.init_asset::<SoundClip>()
             .init_asset::<SoundTrack>()
@@ -318,11 +321,11 @@ struct HeldClip {
 
 impl SoundClips {
     /// The clip of `file`, on its way from now if it wasn't held.
-    pub fn ask(&mut self, assets: &AssetServer, file: &AudioRef) -> Handle<SoundClip> {
+    pub fn ask(&mut self, work: &Work, assets: &AssetServer, file: &AudioRef) -> Handle<SoundClip> {
         self.asks += 1;
         let asked = self.asks;
         let held = self.held.entry(file.clone()).or_insert_with(|| HeldClip {
-            handle: assets.load(file.path()),
+            handle: work.load(assets, &SOUNDS, file.path()),
             asked,
         });
         held.asked = asked;
@@ -461,7 +464,9 @@ fn mix(
             pitch: PlaybackRate(cue.pitch.resolve(&mut rng)),
             volume: cue.volume.resolve(&mut rng) * cue.proximity,
         };
-        let clip = speakers.held.ask(&speakers.assets, &cue.file);
+        let clip = speakers
+            .held
+            .ask(&speakers.work, &speakers.assets, &cue.file);
         let due = speakers.time.elapsed();
         speakers.start(DueClip {
             sfx: Some(id),
@@ -502,7 +507,9 @@ fn play_clips(
             volume: clip.tune.volume * proximity,
             ..clip.tune
         };
-        let held = speakers.held.ask(&speakers.assets, &clip.clip);
+        let held = speakers
+            .held
+            .ask(&speakers.work, &speakers.assets, &clip.clip);
         speakers.start(DueClip {
             sfx: None,
             clip: held,
@@ -535,6 +542,7 @@ struct Speakers<'w> {
     clips: Res<'w, Assets<SoundClip>>,
     held: ResMut<'w, SoundClips>,
     waiting: ResMut<'w, Waiting>,
+    work: Res<'w, Work>,
     assets: Res<'w, AssetServer>,
 }
 

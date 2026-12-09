@@ -16,6 +16,7 @@ pub struct PlayerInputPlugin;
 
 impl Plugin for PlayerInputPlugin {
     fn build(&self, app: &mut App) {
+        crate::core::work::WorkPlugin::ensure(app);
         map::plugin(app);
         scope::plugin(app);
         claims::plugin(app);

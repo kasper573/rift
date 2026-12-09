@@ -34,4 +34,3 @@ mod terrain_tools;
 mod thumbnails;
 mod unused;
 mod watch;
-mod waveforms;

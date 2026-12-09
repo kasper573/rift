@@ -132,7 +132,7 @@ impl Cast<'_> {
 
 fn stdin_lines() -> Receiver<String> {
     let (lines, taken) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
+    engine::core::work::service(move || {
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { return };
             if !line.trim().is_empty() && lines.send(line).is_err() {

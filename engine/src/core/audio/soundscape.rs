@@ -8,6 +8,7 @@ use kira::{Easing, Panning, StartTime, Tween};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::core::assets::SOUNDS;
 use crate::core::audio::loader::SoundTrack;
 use crate::core::audio::mix::AudioCategory;
 use crate::core::audio::output::AudioOutput;
@@ -17,11 +18,13 @@ use crate::core::content::AudioRef;
 use crate::core::content::serial;
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::units::{Meters, Seconds};
+use crate::core::work::Work;
 
 pub struct SoundscapePlugin;
 
 impl Plugin for SoundscapePlugin {
     fn build(&self, app: &mut App) {
+        crate::core::work::WorkPlugin::ensure(app);
         app.init_resource::<Soundscape>()
             .init_resource::<SoundscapeMixer>()
             .add_systems(
@@ -225,7 +228,7 @@ fn mix(
     listener: Res<Listener>,
     hearing: Res<Hearing>,
     time: Res<Time<Real>>,
-    (assets, tracks): (Res<AssetServer>, Res<Assets<SoundTrack>>),
+    (work, assets, tracks): (Res<Work>, Res<AssetServer>, Res<Assets<SoundTrack>>),
     output: Option<NonSendMut<AudioOutput>>,
     mut mixer: ResMut<SoundscapeMixer>,
 ) {
@@ -241,9 +244,10 @@ fn mix(
         .retain(|src, _| wanted.iter().any(|layer| layer.src == *src));
     for layer in &wanted {
         if !mixer.sources.contains_key(&layer.src) {
-            mixer
-                .sources
-                .insert(layer.src.clone(), assets.load(layer.src.path()));
+            mixer.sources.insert(
+                layer.src.clone(),
+                work.load(&assets, &SOUNDS, layer.src.path()),
+            );
         }
     }
     let clock = time.elapsed().saturating_sub(mixer.clock_start);

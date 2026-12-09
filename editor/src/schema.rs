@@ -16,6 +16,7 @@ use engine::core::script::ScriptDef;
 use engine::core::script::ScriptQuery;
 use engine::core::script::VariableType;
 use engine::core::script::{Assignment, Target, ValueType};
+use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::actor::query::Subject;
 use engine::systems::area::{self, AreaDef, AreaModule};
 use engine::systems::area::{AreaFixture, Place};
@@ -1072,22 +1073,23 @@ pub fn of_type<T: schemars::JsonSchema + 'static>() -> &'static Value {
 
 /// The schema of `T` as [`of_type`] makes it, once it is made: the first ask sets it making on
 /// the view's task threads, as a big type's takes several frames' time, and finds none.
-pub fn at_hand<T: schemars::JsonSchema + 'static>() -> Option<&'static Value> {
+pub fn at_hand<T: schemars::JsonSchema + 'static>(work: &Work) -> Option<&'static Value> {
     if let Some(&made) = made_schemas().get(&TypeId::of::<T>()) {
         return Some(made);
     }
     MISSED.with_borrow_mut(|missed| missed.push(TypeId::of::<T>()));
     let first = making().insert(TypeId::of::<T>());
     if first {
-        bevy::tasks::AsyncComputeTaskPool::get()
-            .spawn(async {
-                of_type::<T>();
-                making().remove(&TypeId::of::<T>());
-            })
-            .detach();
+        work.spawn(&MAKING_SCHEMAS, async {
+            of_type::<T>();
+            making().remove(&TypeId::of::<T>());
+        })
+        .detach();
     }
     None
 }
+
+static MAKING_SCHEMAS: WorkKind = WorkKind::new("Making forms", WorkStep::Preparing);
 
 /// Waits until every schema [`at_hand`] found missing on this thread, since the last wait, is
 /// made, telling whether there was any: a frame that showed a form without its schema is

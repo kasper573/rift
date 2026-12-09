@@ -55,10 +55,11 @@ impl Planning {
     /// Asks again about every plan still coming; whether every one has come or is known never
     /// to come.
     pub fn advance(&mut self, world: &mut World, content: &Content) -> bool {
+        let work = world.resource::<crate::core::work::Work>().clone();
         let mut kinds = world.resource_mut::<PropKinds>();
         for (prop, plan) in self.wanted.iter_mut() {
             if let Plan::Asked(key) = plan {
-                match kinds.ask(key, content, *prop) {
+                match kinds.ask(&work, (key, content, *prop)) {
                     PropKindAsked::Coming => {}
                     PropKindAsked::Seen(seen) => *plan = Plan::Come(seen.plan.clone()),
                     PropKindAsked::Unseen => *plan = Plan::Missing,

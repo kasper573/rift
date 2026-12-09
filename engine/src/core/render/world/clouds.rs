@@ -13,7 +13,7 @@ use bevy::light::DirectionalLightTexture;
 use bevy::math::DVec2;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use bevy::tasks::{AsyncComputeTaskPool, Task, TaskPool};
+use bevy::tasks::Task;
 use rayon::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -21,6 +21,10 @@ use serde::{Deserialize, Serialize};
 use crate::core::jobs::Handoff;
 use crate::core::math::{Pos, smoothstep};
 use crate::core::units::{Meters, MetersPerSec};
+use crate::core::work::{Work, WorkKind, WorkStep};
+
+/// The shadows the clouds cast worked out for where they stand.
+pub static SHADOWING: WorkKind = WorkKind::new("Casting cloud shadows", WorkStep::Refining);
 
 /// How much ground one tile of the field covers, the field repeating past it.
 pub const CLOUD_TILE: Meters = Meters(640.0);
@@ -211,7 +215,7 @@ impl CloudSheet {
         light: Transform,
         origin: DVec2,
         images: &mut Assets<Image>,
-        handoff: Handoff,
+        (work, handoff): (&Work, Handoff),
     ) -> Transform {
         if let Some((painting, laid)) = self.painting.take() {
             match handoff.take(painting) {
@@ -233,8 +237,7 @@ impl CloudSheet {
         {
             self.stale = false;
             let reading = self.reading.clone();
-            let painting = AsyncComputeTaskPool::get_or_init(TaskPool::default)
-                .spawn(async move { reading.shadows(light, origin) });
+            let painting = work.spawn(&SHADOWING, async move { reading.shadows(light, origin) });
             self.painting = Some((painting, Laid { light, origin }));
         }
         let Some(laid) = self.laid else {

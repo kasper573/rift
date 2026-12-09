@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Weak};
 
-use bevy::tasks::{IoTaskPool, Task, TaskPool};
+use bevy::tasks::Task;
 use bevy_app::{App, Plugin, PreUpdate};
 use bevy_ecs::prelude::*;
 
@@ -16,10 +16,14 @@ use crate::core::content::Content;
 use crate::core::jobs::Handoff;
 use crate::core::math::Pos;
 use crate::core::units::Meters;
+use crate::core::work::{Work, WorkKind, WorkStep};
 use crate::systems::area;
 use crate::systems::area::Area;
 use crate::systems::movement::Position;
 use crate::systems::player::session::my_character;
+
+/// The ground round the player's character held, for its moves to be foreseen on.
+pub static HOLDING: WorkKind = WorkKind::new("Holding the ground nearby", WorkStep::Standing);
 
 /// A hold reads ground and works out where bodies walk on it, so it runs on a task of its own,
 /// one at a time, and the frames go on meanwhile.
@@ -27,6 +31,7 @@ pub struct ClientHeldGroundPlugin;
 
 impl Plugin for ClientHeldGroundPlugin {
     fn build(&self, app: &mut App) {
+        crate::core::work::WorkPlugin::ensure(app);
         app.add_systems(PreUpdate, hold_ground_around_me);
     }
 }
@@ -62,6 +67,7 @@ type CarriedOver = (Weak<Area>, Vec<Chunk>);
 /// Holds the ground around the player's own character, anew whenever it comes to stand on
 /// another chunk or in another area.
 pub fn hold_ground_around_me(world: &mut World) {
+    let work = world.resource::<Work>().clone();
     let Some((area, at)) = my_ground(world) else {
         return;
     };
@@ -102,7 +108,7 @@ pub fn hold_ground_around_me(world: &mut World) {
         .filter(|chunk| held.contains_key(chunk))
         .collect();
     let of = Arc::downgrade(&area);
-    let making = IoTaskPool::get_or_init(TaskPool::default).spawn(async move {
+    let making = work.spawn_io(&HOLDING, async move {
         let around = wanted
             .into_iter()
             .map(|chunk| {

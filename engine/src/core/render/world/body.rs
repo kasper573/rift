@@ -264,9 +264,11 @@ pub fn reskin(world: &mut World, entity: Entity, skins: &[Skin]) {
 }
 
 fn spawn_skin(world: &mut World, body: Entity, skin: &Skin) -> Entity {
-    let scene = world
-        .resource::<AssetServer>()
-        .load(GltfAssetLabel::Scene(0).from_asset(skin.mesh.clone()));
+    let scene = world.resource::<crate::core::work::Work>().load(
+        world.resource::<AssetServer>(),
+        &crate::core::assets::MODELS,
+        GltfAssetLabel::Scene(0).from_asset(skin.mesh.clone()),
+    );
     world
         .spawn((
             WorldAssetRoot(scene.clone()),
@@ -287,6 +289,7 @@ pub struct BodyPlugin;
 
 impl Plugin for BodyPlugin {
     fn build(&self, app: &mut App) {
+        crate::core::work::WorkPlugin::ensure(app);
         app.init_resource::<Paints>()
             .init_resource::<PendingClips>()
             .init_asset::<GltfClips>()

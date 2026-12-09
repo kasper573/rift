@@ -10,8 +10,8 @@ use std::sync::Arc;
 use bevy::gltf::Gltf;
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
+use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
-use bevy::tasks::{IoTaskPool, Task};
 
 use super::{instances, props};
 use crate::core::assets;
@@ -21,7 +21,13 @@ use crate::core::derived::DerivedKey;
 use crate::core::render::world::gpu::arena::PropModels;
 use crate::core::render::world::gpu::impostor::{ImpostorStore, PlanAsked};
 use crate::core::render::world::gpu::kind::KindSeenFromAbove;
+use crate::core::work::{Work, WorkKind, WorkStep};
 use crate::systems::area::prop::PropId;
+
+/// What props look like from above, read back from an earlier run.
+pub static READING: WorkKind = WorkKind::new("Reading prop kinds", WorkStep::Loading);
+/// What props look like from above, kept for the next run.
+pub static KEEPING: WorkKind = WorkKind::new("Keeping prop kinds", WorkStep::Refining);
 
 /// The kinds of prop asked about: those known, the most recently asked about of them kept, and
 /// those on their way, read from the derived store or worked out from their models.
@@ -92,7 +98,11 @@ impl PropKinds {
     /// How the kind kept under `key`, `prop` of `content`, is seen from above. Asking about a
     /// kind not known sets it on its way: read from the derived store off the frame, or worked
     /// out from its model in its turn.
-    pub fn ask(&mut self, key: &DerivedKey, content: &Content, prop: PropId) -> PropKindAsked {
+    pub fn ask(
+        &mut self,
+        work: &Work,
+        (key, content, prop): (&DerivedKey, &Content, PropId),
+    ) -> PropKindAsked {
         self.asks += 1;
         if let Some(known) = self.known.get_mut(key) {
             known.asked = self.asks;
@@ -103,7 +113,7 @@ impl PropKinds {
         }
         if self.coming.insert(key.clone()) {
             let read = key.clone();
-            let task = IoTaskPool::get().spawn(async move { KindSeenFromAbove::kept(&read) });
+            let task = work.spawn_io(&READING, async move { KindSeenFromAbove::kept(&read) });
             let asked = Asked {
                 key: key.clone(),
                 content: content.clone(),
@@ -128,7 +138,11 @@ impl PropKinds {
             && let Some(asked) = self.waiting.pop_front()
         {
             let def = asked.prop.get(&asked.content);
-            let model = assets::model(world.resource::<AssetServer>(), def.model.path());
+            let model = assets::model(
+                world.resource::<crate::core::work::Work>(),
+                world.resource::<AssetServer>(),
+                def.model.path(),
+            );
             if let Some(mut models) = world.get_resource_mut::<PropModels>() {
                 models.want(&model, def.carvable);
             }
@@ -140,8 +154,8 @@ impl PropKinds {
                 Some(seen) => {
                     if let Some(seen) = seen.clone() {
                         let key = asked.key.clone();
-                        IoTaskPool::get()
-                            .spawn(async move { seen.keep(&key) })
+                        (world.resource::<Work>())
+                            .spawn_io(&KEEPING, async move { seen.keep(&key) })
                             .detach();
                     }
                     self.learn(asked.key, seen);

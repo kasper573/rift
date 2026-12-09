@@ -69,7 +69,7 @@ pub struct GrassPlugin;
 
 impl Plugin for GrassPlugin {
     fn build(&self, app: &mut App) {
-        bevy::shader::load_shader_library!(app, "grass.wesl");
+        crate::shader_library!(app, "grass.wesl");
         if !app.is_plugin_added::<OriginPlugin>() {
             app.add_plugins(OriginPlugin);
         }

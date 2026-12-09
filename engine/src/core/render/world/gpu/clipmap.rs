@@ -24,7 +24,7 @@ use bevy::render::render_resource::{
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::sync_world::{RenderEntity, SyncToRenderWorld};
 use bevy::render::{ExtractSchedule, MainWorld, Render, RenderApp, RenderSystems};
-use bevy::tasks::{AsyncComputeTaskPool, Task};
+use bevy::tasks::Task;
 
 use super::canopy::{CANOPY_BANDS, CANOPY_TEXEL_SAMPLES, Canopy};
 use super::surface::{self, standing, surface_levels, surface_shapes, wet};
@@ -39,6 +39,10 @@ use crate::core::jobs::Handoff;
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::render::sample::UploadedBytes;
 use crate::core::units::{GROUND_ORIGIN, Meters};
+use crate::core::work::{Work, WorkKind, WorkStep};
+
+/// The ground's heights and paint read into the layers its draw reads.
+pub static READING_GROUND: WorkKind = WorkKind::new("Reading the ground", WorkStep::Standing);
 
 /// The samples along the side of a level's window: the ground is drawn about as finely as a
 /// view this many pixels across can show it.
@@ -1146,9 +1150,9 @@ enum Job<T> {
 }
 
 impl<T: Send + 'static> Job<T> {
-    fn spawn(work: impl FnOnce() -> T + Send + 'static, now: FrameCount) -> Job<T> {
+    fn spawn(jobs: &Work, work: impl FnOnce() -> T + Send + 'static, now: FrameCount) -> Job<T> {
         Job::Working {
-            task: AsyncComputeTaskPool::get().spawn(async move { work() }),
+            task: jobs.spawn(&READING_GROUND, async move { work() }),
             handed: now,
         }
     }
@@ -1178,6 +1182,7 @@ impl<T: Send + 'static> Job<T> {
 /// each level's window is to take in, the coarsest level first, and writes what was read
 /// within the frame's budget of uploads.
 fn keep_clipmaps(
+    work: Res<Work>,
     mut clipmaps: Query<&mut GroundClipmap>,
     mut budget: UploadBudget,
     handoff: Option<Res<Handoff>>,
@@ -1189,7 +1194,7 @@ fn keep_clipmaps(
         let Some(laid) = &mut clipmap.laid else {
             continue;
         };
-        laid.begin_fills(clipmap.canopy.as_ref(), *frame);
+        laid.begin_fills(&work, clipmap.canopy.as_ref(), *frame);
         let read = laid.write_fills(&mut clipmap.writes, &mut budget, handoff, *frame);
         if let Some(samples) = read {
             clipmap.read += samples;
@@ -1206,7 +1211,7 @@ impl Laid {
     /// Sets a worker to read what each level's window is yet to take in, a level whose layer
     /// is being filled once that is done: the samples of the window the sight wants that the
     /// layer doesn't hold, then those whose ground has changed.
-    fn begin_fills(&mut self, canopy: Option<&Arc<Canopy>>, now: FrameCount) {
+    fn begin_fills(&mut self, work: &Work, canopy: Option<&Arc<Canopy>>, now: FrameCount) {
         let layout = self.layout;
         for (level, state) in (0..).zip(&mut self.levels) {
             let Some(wanted) = state.wanted else {
@@ -1245,6 +1250,7 @@ impl Laid {
             state.filling = Some(Fill {
                 to: window,
                 job: Job::spawn(
+                    work,
                     move || {
                         regions
                             .iter()

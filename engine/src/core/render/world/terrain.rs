@@ -10,8 +10,8 @@ use bevy::render::render_resource::{
     Extent3d, TextureDataOrder, TextureDimension, TextureFormat, TextureViewDescriptor,
     TextureViewDimension,
 };
+use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
-use bevy::tasks::{AsyncComputeTaskPool, Task};
 use image::RgbaImage;
 use image::imageops::{self, FilterType};
 use schemars::JsonSchema;
@@ -24,6 +24,10 @@ use crate::core::ground::SAMPLES_PER_METER;
 use crate::core::math::Pos;
 use crate::core::render::RenderOrigin;
 use crate::core::units::Meters;
+use crate::core::work::{Work, WorkKind, WorkStep};
+
+/// The ground's pictures stacked into the one its draw reads.
+pub static STACKING: WorkKind = WorkKind::new("Stacking ground pictures", WorkStep::Preparing);
 
 /// The side of every picture laid over the ground, in pixels: all one size, so the ground draws
 /// them from one stack.
@@ -83,12 +87,15 @@ pub fn ground_paint(
     finish: &SurfaceFinish,
     board: Handle<Image>,
     origin: &RenderOrigin,
-    assets: &AssetServer,
+    (work, assets): (&Work, &AssetServer),
     images: &mut Assets<Image>,
 ) -> (GroundPaint, GroundPictures) {
     let loading = layers
         .iter()
-        .filter_map(|layer| Some(assets.load(layer.picture.as_ref()?.0.clone())))
+        .filter_map(|layer| {
+            let picture = layer.picture.as_ref()?.0.clone();
+            Some(work.load(assets, &crate::core::assets::TEXTURES, picture))
+        })
         .collect();
     let paint = GroundPaint {
         pictures: images.add(stack(1, &[])),
@@ -112,7 +119,7 @@ pub fn ground_paint(
 pub(super) fn stack_pictures(
     mut waiting: Query<(Entity, &mut GroundPictures, &mut GroundDraw)>,
     origin: Res<RenderOrigin>,
-    assets: Res<AssetServer>,
+    (work, assets): (Res<Work>, Res<AssetServer>),
     mut images: ResMut<Assets<Image>>,
     mut commands: Commands,
 ) {
@@ -139,8 +146,7 @@ pub(super) fn stack_pictures(
             .map(|picture| images.get(picture).cloned())
             .collect();
         let layers = ground.layers.clone();
-        ground.stacking =
-            Some(AsyncComputeTaskPool::get().spawn(async move { stacked(&layers, loaded) }));
+        ground.stacking = Some(work.spawn(&STACKING, async move { stacked(&layers, loaded) }));
     }
 }
 

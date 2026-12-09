@@ -17,6 +17,7 @@ use engine::core::ground::GroundSize;
 use engine::core::math::{Pos, Rng};
 use engine::core::script::VariableType;
 use engine::core::units::{Degrees, MeterSize, Meters};
+use engine::core::work::Work;
 use engine::systems::area::AreaModuleKind;
 use engine::systems::area::TerrainDef;
 use engine::systems::area::prop::PropDef;
@@ -959,7 +960,13 @@ fn module_inspector(
                     .by_path::<AreaDef>(bundle)
                     .and_then(|id| engine::systems::area::loaded(content, id))
             });
-            fog_extras(ui, area, built.map(|built| &**built), bank);
+            fog_extras(
+                ui,
+                &cx.project.work,
+                area,
+                built.map(|built| &**built),
+                bank,
+            );
         }
         if let AreaModule::Spawner(spawner) = &mut module.module
             && !bounded
@@ -1047,7 +1054,7 @@ fn module_inspector(
 /// What a fog bank's fields leave unsaid: how high its top stands over the ground it lies on in
 /// the area as `built`, what lights it, and how many banks the picture draws of those the area
 /// lays.
-fn fog_extras(ui: &mut Ui, area: &AreaDef, built: Option<&Area>, bank: &FogBank) {
+fn fog_extras(ui: &mut Ui, work: &Work, area: &AreaDef, built: Option<&Area>, bank: &FogBank) {
     let laid = built.and_then(|built| {
         built
             .fogs
@@ -1055,7 +1062,8 @@ fn fog_extras(ui: &mut Ui, area: &AreaDef, built: Option<&Area>, bank: &FogBank)
             .find(|laid| laid.bank == *bank)
             .map(|laid| (laid, built))
     });
-    let floor = laid.map(|(laid, built)| laid.floor(&built.heights, &built.water, Handoff::AsDone));
+    let floor =
+        laid.map(|(laid, built)| laid.floor(&built.heights, &built.water, (work, Handoff::AsDone)));
     match floor.flatten() {
         Some(floor) => form::hint(
             ui,

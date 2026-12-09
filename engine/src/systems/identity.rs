@@ -16,11 +16,10 @@ use serde::{Deserialize, Serialize};
 use crate::core::render::Look;
 use crate::core::render::transition::WorldViewSystems;
 use crate::core::time;
-use crate::core::units::Seconds;
 use crate::core::vfx::VfxInstance;
 use crate::systems::movement::Position;
+use crate::systems::player::PlayedBy;
 use crate::systems::player::session;
-use crate::systems::player::{ARRIVAL_PATIENCE, PlayedBy};
 use crate::systems::visibility::PresenceFade;
 
 #[derive(
@@ -130,8 +129,7 @@ pub fn vanish(mut entity: EntityWorldMut) {
             world.entity_mut(child).insert(ChildOf(stand_in));
         }
         if mine {
-            let now = time::uptime(world);
-            world.resource_mut::<Switching>().0.get_or_insert(now);
+            world.resource_mut::<Switching>().0 = true;
         }
     });
     entity.despawn();
@@ -142,9 +140,9 @@ pub fn vanish(mut entity: EntityWorldMut) {
 #[derive(Component)]
 pub struct Lingering;
 
-/// Since when the client's own character has been gone, while the next world's hasn't come.
+/// Whether the client's own character is gone, while the next world's hasn't come.
 #[derive(Resource, Default)]
-struct Switching(Option<Seconds>);
+struct Switching(bool);
 
 /// The named entities a world has just replicated, which may take over a stand-in's depiction.
 type Arrived = QueryState<(Entity, &'static GlobalId), (Added<GlobalId>, Without<Lingering>)>;
@@ -172,15 +170,11 @@ fn settle(
     for (stand_in, entity) in adoptions {
         adopt(world, stand_in, entity);
     }
-    let now = time::uptime(world);
     let me = session::my_id(world);
     let back = played.iter(world).any(|played| Some(played.client) == me);
-    let over = match world.resource::<Switching>().0 {
-        Some(since) => back || now - since > ARRIVAL_PATIENCE,
-        None => true,
-    };
+    let over = !world.resource::<Switching>().0 || back;
     if over {
-        world.resource_mut::<Switching>().0 = None;
+        world.resource_mut::<Switching>().0 = false;
         let_go(world);
     }
 }

@@ -21,6 +21,7 @@ use engine::core::render::world::gpu::impostor::ImpostorStore;
 use engine::core::text::KeyNames;
 use engine::core::units::Meters;
 use engine::core::vfx::render::VfxMaterialsPlugin;
+use engine::core::work::Work;
 use engine::systems::area::scenery::{PropKinds, SceneryPlugin};
 use engine::systems::area::{AreaDef, AreaTag};
 use engine::systems::area_map::pictures::{self, MapPictures, MapTileCounts};
@@ -354,6 +355,7 @@ const FRAMES: usize = 400;
 /// the folder its settings are kept in.
 fn map_world(content: &Content, at: Pos<Meters>) -> (World, egui::Context, tempfile::TempDir) {
     let mut world = World::new();
+    world.init_resource::<Work>();
     let (gui, profile) = map_reads(&mut world, content, at);
     (world, gui, profile)
 }

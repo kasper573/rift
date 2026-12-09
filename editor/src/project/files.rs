@@ -12,6 +12,7 @@ use engine::core::content::{
     BundlePartLists, ContentFolder, FileHash, FileHashes, FileVersion, FolderEntry, SETTINGS_FILE,
     entries_in, table_of,
 };
+use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::registry;
 use imbl::ordmap::DiffItem;
 use imbl::{OrdMap, OrdSet};
@@ -385,7 +386,7 @@ impl ProjectFiles {
     /// Whether the JSON of the file at `path` is at hand, so asking for it parses nothing: the
     /// first ask for a file not yet parsed parses it in the background, so a large file never
     /// holds up a frame.
-    pub fn json_at_hand(&self, path: &str) -> bool {
+    pub fn json_at_hand(&self, work: &Work, path: &str) -> bool {
         let stamp = match self.entries.get(path) {
             Some(Entry::Edited(edited)) if edited.json.get().is_none() => edited.stamp,
             Some(Entry::OnDisk { stamp, .. }) if !self.cache.json.contains_key(stamp) => *stamp,
@@ -398,7 +399,7 @@ impl ProjectFiles {
             .insert(stamp)
         {
             let (files, path) = (self.clone(), path.to_owned());
-            super::background().spawn(move || {
+            work.spawn_on(super::background(), &PARSING, move || {
                 files.json(&path);
                 files
                     .cache
@@ -677,6 +678,7 @@ impl DiskCache {
 
 /// How much JSON parsed from files read from disk the files keep at most, by the size of its text.
 const BYTES_CACHED: u64 = 512 << 20;
+static PARSING: WorkKind = WorkKind::new("Parsing files", WorkStep::Loading);
 const ENTRIES_CACHED: usize = 1 << 16;
 
 /// How a cache weighed by bytes holds up to [`BYTES_CACHED`] of them. A cache admits nothing

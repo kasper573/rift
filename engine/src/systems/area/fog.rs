@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bevy::prelude::*;
-use bevy::tasks::{AsyncComputeTaskPool, Task};
+use bevy::tasks::Task;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -16,9 +16,13 @@ use crate::core::render::RenderOrigin;
 use crate::core::render::world::SIGHT_LENGTHS;
 use crate::core::render::world::haze::HazeBox;
 use crate::core::units::Meters;
+use crate::core::work::{Work, WorkKind, WorkStep};
 use crate::systems::GameSettings;
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::{AreaDef, AreaModule, placed};
+
+/// The floors of fog banks worked out over the ground and water under them.
+pub static LAYING: WorkKind = WorkKind::new("Laying fog banks", WorkStep::Standing);
 
 /// A bank of fog lying over the ground within `rect`: thickest at the lowest ground it lies
 /// over, thinning upward until `depth` over that ground little of it is left, and thinning out
@@ -200,7 +204,7 @@ impl LaidFog {
         &self,
         ground: &Heightfield,
         water: &WaterSurface,
-        handoff: Handoff,
+        (work, handoff): (&Work, Handoff),
     ) -> Option<Meters> {
         let mut floor = self.floor.lock().unwrap_or_else(PoisonError::into_inner);
         match std::mem::take(&mut *floor) {
@@ -220,9 +224,8 @@ impl LaidFog {
             },
             Floor::Unasked => {
                 let (bank, ground, water) = (self.bank.clone(), ground.clone(), water.clone());
-                *floor = Floor::Working(
-                    AsyncComputeTaskPool::get().spawn(async move { bank.floor(&ground, &water) }),
-                );
+                *floor =
+                    Floor::Working(work.spawn(&LAYING, async move { bank.floor(&ground, &water) }));
                 None
             }
         }

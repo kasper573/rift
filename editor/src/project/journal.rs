@@ -56,7 +56,7 @@ impl RecoveryJournal {
         let _ = std::fs::create_dir_all(user.journal_dir());
         let (sender, work) = mpsc::channel();
         let written = file_for(user, folder);
-        let writer = std::thread::spawn(move || {
+        let writer = engine::core::work::service(move || {
             for work in work {
                 match work {
                     JournalWork::Write(data) => write_journal(&written, &data()),

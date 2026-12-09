@@ -10,6 +10,7 @@ use bevy::window::{CursorOptions, PrimaryWindow};
 use bevy_egui::{EguiContext, EguiPostUpdateSet, PrimaryEguiContext};
 use engine::core::gui;
 use engine::core::math::{Pos, Size};
+use engine::core::work::WorkUnderWay;
 use engine::systems::probe::socket::ProbeSocket;
 use engine::systems::probe::{
     self, DrawnUi, EditorFrameQuestion, EditorPanel, EditorScenery, EditorSnapshot, EditorStage,
@@ -202,6 +203,7 @@ fn snapshot(world: &mut World, ctx: &ui::egui::Context) -> EditorSnapshot {
             .map_or(EditorScenery::None, |pass| pass.scenery),
         sceneries_standing: latest.as_ref().map_or(0, |pass| pass.sceneries_standing),
         on_its_way: latest.as_ref().map_or_default(|pass| pass.on_its_way),
+        work: world.resource::<WorkUnderWay>().told(),
         busy,
         checking,
         laying: editor.views.area.views.values().any(|view| view.laying()),

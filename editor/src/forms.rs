@@ -37,7 +37,7 @@ use crate::tabs::{file_title, shown_path};
 use crate::usages::ContentUsages;
 use crate::views::script::nodes::NodeCatalogue;
 use crate::views::vfx;
-use crate::{audio, condition, day, picker, spans, thumbs};
+use crate::{condition, day, picker, spans, thumbs};
 use ui::draft::{self, Typed, drafted, typed};
 use ui::input::{self, InputField};
 
@@ -212,7 +212,6 @@ pub struct FormState {
     /// to be drawn.
     pub staged: Vec<(StagedCard, LayerId)>,
     pub prop_thumbnails: thumbs::props::PropThumbnails,
-    pub audio: audio::WaveformCache,
 }
 
 pub enum FormAction {
@@ -319,7 +318,7 @@ pub(crate) fn of_type_without<T: JsonSchema + Serialize + DeserializeOwned + 'st
         form::hint(ui, "does not write as the game reads it");
         return FormChange::default();
     };
-    let Some(shape) = schema::at_hand::<T>() else {
+    let Some(shape) = schema::at_hand::<T>(&cx.project.work) else {
         ui.ctx().request_repaint();
         return FormChange::default();
     };

@@ -53,6 +53,7 @@ use super::Look;
 use super::camera::{self, CameraRig};
 use super::transition::WorldViewSystems;
 use super::video::VideoPreferences;
+use crate::core::work::{Work, WorkKind, WorkStep};
 
 /// The width of each cascade of the sun's shadow map in texels.
 pub(super) const SHADOW_MAP: usize = 2048;
@@ -70,14 +71,15 @@ impl Plugin for WorldScenePlugin {
     }
 
     fn build(&self, app: &mut App) {
+        crate::core::work::WorkPlugin::ensure(app);
         app.init_resource::<crate::core::render::RenderOrigin>();
-        bevy::shader::load_shader_library!(app, "shade.wesl");
-        bevy::shader::load_shader_library!(app, "wear.wesl");
-        bevy::shader::load_shader_library!(app, "variety.wesl");
-        bevy::shader::load_shader_library!(app, "prepass_write.wesl");
-        bevy::shader::load_shader_library!(app, "clearing.wesl");
-        bevy::shader::load_shader_library!(app, "opacity.wesl");
-        bevy::shader::load_shader_library!(app, "shine.wesl");
+        crate::shader_library!(app, "shade.wesl");
+        crate::shader_library!(app, "wear.wesl");
+        crate::shader_library!(app, "variety.wesl");
+        crate::shader_library!(app, "prepass_write.wesl");
+        crate::shader_library!(app, "clearing.wesl");
+        crate::shader_library!(app, "opacity.wesl");
+        crate::shader_library!(app, "shine.wesl");
         bevy::asset::embedded_asset!(app, "material.wesl");
         bevy::asset::embedded_asset!(app, "material_prepass.wesl");
         bevy::asset::embedded_asset!(app, "decal.wesl");
@@ -171,6 +173,7 @@ impl Plugin for WorldScenePlugin {
                 cover::forget_dropped,
             ),
         )
+        .add_systems(Update, report_on_its_way)
         // A lamp is lit, placed and faded with what carries it, a vfx or a held light, as the world
         // is viewed; dimmed before that, a lamp new this frame would shine its brightest once.
         .add_systems(PostUpdate, lights::shine.after(WorldViewSystems))
@@ -459,6 +462,29 @@ pub fn on_its_way(world: &mut World) -> OnItsWay {
             .filter(|texture| assets.load_state(*texture).is_loading())
             .count() as u32,
     }
+}
+
+pub static COMPILING: WorkKind = WorkKind::new("Compiling shaders", WorkStep::Preparing);
+pub static PAINTING: WorkKind = WorkKind::new("Painting the ground", WorkStep::Preparing);
+pub static DRESSING: WorkKind = WorkKind::new("Dressing characters", WorkStep::Preparing);
+pub static PLACING_MODELS: WorkKind = WorkKind::new("Placing models", WorkStep::Preparing);
+pub static MODEL_TEXTURES: WorkKind = WorkKind::new("Loading model textures", WorkStep::Loading);
+pub static LEFT_OUT: WorkKind = WorkKind::new("Preparing materials", WorkStep::Drawing);
+pub static BAKING: WorkKind = WorkKind::new("Baking impostors", WorkStep::Refining);
+
+/// Tells what the world draws that is still on its way as work under way. A view waits on what
+/// it draws: not on pipelines merely compiling, which a draw waiting on leaves out, nor on the
+/// impostors, whose props draw as their models meanwhile.
+fn report_on_its_way(world: &mut World) {
+    let coming = on_its_way(world);
+    let work = world.resource::<Work>();
+    work.report(&COMPILING, coming.compiling);
+    work.report_awaited(&PAINTING, coming.pictures);
+    work.report_awaited(&DRESSING, coming.skins);
+    work.report_awaited(&PLACING_MODELS, coming.models);
+    work.report_awaited(&MODEL_TEXTURES, coming.textures);
+    work.report_awaited(&LEFT_OUT, u32::from(coming.left_out));
+    work.report(&BAKING, coming.baking);
 }
 
 /// The textures of the standard part of every material of kind `E` a mesh draws with.

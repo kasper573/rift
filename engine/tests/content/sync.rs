@@ -21,6 +21,7 @@ use engine::core::content::{FileHash, FileHashes};
 use engine::core::os::FetchFailure;
 use engine::core::time::Backoff;
 use engine::core::units::Seconds;
+use engine::core::work::{Work, WorkPlugin};
 use engine::systems::messages::{self, Messages};
 use futures_util::future::BoxFuture;
 use serde_json::json;
@@ -433,10 +434,13 @@ fn models_naming_copies_of_one_image_draw_it_from_one_texture() {
         files.replace(assets_of(woods(&bark)));
         let mut app = drawing_models(&files);
         let model = |name: &str| format!("{}/model.glb", testkit::path("prop", name));
-        let assets = app.world().resource::<AssetServer>();
+        let (work, assets) = (
+            app.world().resource::<Work>(),
+            app.world().resource::<AssetServer>(),
+        );
         let models: Vec<Handle<Gltf>> = ["oak", "elm", "ash"]
             .into_iter()
-            .map(|name| assets::model(assets, model(name)))
+            .map(|name| assets::model(work, assets, model(name)))
             .collect();
         testkit::until(&mut app, |app| {
             let assets = app.world().resource::<AssetServer>();
@@ -475,6 +479,7 @@ fn models_naming_copies_of_one_image_draw_it_from_one_texture() {
 fn drawing_models(files: &SyncedAssetReader) -> App {
     let mut app = App::new();
     files.register(&mut app);
+    app.add_plugins(WorkPlugin);
     app.add_plugins((
         MinimalPlugins,
         AssetPlugin::default(),

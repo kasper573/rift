@@ -16,6 +16,7 @@ use ui::words;
 use engine::core::content::{
     Content, ContentFile, ContentScope, LoadReport, version, with_content,
 };
+use engine::core::work::{self, WorkKind, WorkStep};
 use engine::systems::GameSettings;
 use engine::systems::area::Place;
 use engine::systems::class::ClassDef;
@@ -748,7 +749,7 @@ pub(crate) fn check_binaries(editor: &mut Editor) -> Option<GameBinaries> {
         }
     }
     let (sender, receiver) = channel();
-    std::thread::spawn(move || {
+    editor.work.thread(&CHECKING_BINARIES, move || {
         let _ = sender.send(GameBinaries {
             server: build_info(&folder.join(SERVER)),
             client: build_info(&folder.join(CLIENT)),
@@ -758,6 +759,9 @@ pub(crate) fn check_binaries(editor: &mut Editor) -> Option<GameBinaries> {
     editor.play.checking = Some(ChannelInbox::new(receiver));
     None
 }
+
+static CHECKING_BINARIES: WorkKind =
+    WorkKind::new("Checking the game's binaries", WorkStep::Loading);
 
 fn build_info(binary: &Path) -> Result<BuildInfo, String> {
     if !binary.exists() {
@@ -995,7 +999,7 @@ fn spawn(
 }
 
 fn forward(output: impl Read + Send + 'static, tag: &'static str, sender: Sender<OutputLine>) {
-    std::thread::spawn(move || {
+    work::service(move || {
         for line in BufReader::new(output).lines().map_while(Result::ok) {
             let _ = sender.send(OutputLine {
                 tag,

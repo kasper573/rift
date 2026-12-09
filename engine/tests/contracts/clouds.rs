@@ -5,6 +5,7 @@ use engine::core::math::Pos;
 use engine::core::render::world::clouds::{self, CLOUD_TILE, CloudDrift, CloudSheet, SHADOW_SPAN};
 use engine::core::render::world::lights::sun_transform;
 use engine::core::units::Degrees;
+use engine::core::work::Work;
 
 const CLOUDS: f32 = 0.5;
 const WATER: f32 = 0.0;
@@ -16,6 +17,7 @@ fn the_ground_lies_in_the_shadow_of_the_cloud_up_the_suns_rays_as_the_clouds_dri
     let mut world = World::new();
     world.init_resource::<Assets<Image>>();
     let mut sheet = CloudSheet::new(&mut world, testkit::look().clouds);
+    let work = Work::default();
     let mut images = world.resource_mut::<Assets<Image>>();
     sheet.cover(CLOUDS, WATER);
     let near = Vec2::new(64.0, 64.0);
@@ -40,9 +42,9 @@ fn the_ground_lies_in_the_shadow_of_the_cloud_up_the_suns_rays_as_the_clouds_dri
         let light = sun_transform(Degrees(elevation), Degrees(azimuth), over);
         let drift = drifting.blown(WIND, seconds, sheet.look());
         let origin = clouds::in_field(Pos::new(0.0, 0.0), drift.as_dvec2(), Vec2::ZERO);
-        sheet.lay(light, origin, &mut images, Handoff::NextFrame);
+        sheet.lay(light, origin, &mut images, (&work, Handoff::NextFrame));
         // The shadows are painted off the main thread and shown from the next frame's lay on.
-        let cast = sheet.lay(light, origin, &mut images, Handoff::NextFrame);
+        let cast = sheet.lay(light, origin, &mut images, (&work, Handoff::NextFrame));
         let shadows = images.get(&sheet.over_sun().image).expect("the shadows");
         let toward = cast.back().as_vec3();
         let from_light = cast.compute_affine().inverse();
@@ -99,8 +101,8 @@ fn the_ground_lies_in_the_shadow_of_the_cloud_up_the_suns_rays_as_the_clouds_dri
     }
     let level = sun_transform(Degrees(0.0), Degrees(290.0), near);
     let origin = clouds::in_field(Pos::new(0.0, 0.0), drifting.drift().as_dvec2(), Vec2::ZERO);
-    sheet.lay(level, origin, &mut images, Handoff::NextFrame);
-    sheet.lay(level, origin, &mut images, Handoff::NextFrame);
+    sheet.lay(level, origin, &mut images, (&work, Handoff::NextFrame));
+    sheet.lay(level, origin, &mut images, (&work, Handoff::NextFrame));
     let shade = sheet.shade_over(Vec3::new(near.x, 0.0, near.y), origin);
     assert!(
         (0.0..=1.0).contains(&shade),

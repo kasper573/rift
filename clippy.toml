@@ -1,0 +1,16 @@
+# Off-frame work and asset loads go through `engine::core::work`, which counts them as work under
+# way for whatever shows progress: nothing loads unseen.
+disallowed-methods = [
+    { path = "bevy_tasks::TaskPool::spawn", reason = "hand work off the frame through engine::core::work::Work" },
+    { path = "bevy_tasks::TaskPool::spawn_local", reason = "hand work off the frame through engine::core::work::Work" },
+    { path = "rayon_core::spawn", reason = "hand work to a pool through engine::core::work::Work::spawn_on" },
+    { path = "rayon_core::spawn_fifo", reason = "hand work to a pool through engine::core::work::Work::spawn_on" },
+    { path = "rayon_core::ThreadPool::spawn", reason = "hand work to a pool through engine::core::work::Work::spawn_on" },
+    { path = "rayon_core::ThreadPool::spawn_fifo", reason = "hand work to a pool through engine::core::work::Work::spawn_on" },
+    { path = "std::thread::spawn", reason = "start threads through engine::core::work::Work::thread or work::service" },
+    { path = "std::thread::Builder::spawn", reason = "start threads through engine::core::work::Work::thread or work::service" },
+    { path = "bevy_asset::AssetServer::load", reason = "load assets through engine::core::work::Work::loads" },
+    { path = "bevy_asset::AssetServer::load_builder", reason = "load assets through engine::core::work::Work::loads" },
+    { path = "bevy_asset::AssetServer::load_folder", reason = "load assets through engine::core::work::Work::loads" },
+    { path = "bevy_asset::AssetServer::add_async", reason = "load assets through engine::core::work::Work::loads" },
+]

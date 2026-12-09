@@ -16,11 +16,15 @@ use bevy::animation::animation_curves::{
 use bevy::animation::gltf_curves::SteppedKeyframeCurve;
 use bevy::prelude::*;
 use bevy::reflect::{FromReflect, GetTypeRegistration, Typed};
+use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
-use bevy::tasks::{AsyncComputeTaskPool, Task};
 
 use crate::core::content::gltf::{self, ClipKeys, Keys, NodeTree};
 use crate::core::content::retarget;
+use crate::core::work::{Work, WorkKind, WorkStep};
+
+/// Animation clips made for a rig from the keys a file holds.
+pub static PREPARING_CLIPS: WorkKind = WorkKind::new("Preparing animations", WorkStep::Preparing);
 
 /// A glTF file's tree of nodes and every clip it holds, read whole.
 #[derive(Asset, TypePath)]
@@ -112,8 +116,12 @@ pub fn rig_clip(
         .resource_mut::<Assets<AnimationClip>>()
         .add(AnimationClip::default());
     let file = world
-        .resource::<AssetServer>()
-        .load::<GltfClips>(file.to_owned());
+        .resource::<crate::core::work::Work>()
+        .load::<GltfClips>(
+            world.resource::<AssetServer>(),
+            &crate::core::assets::ANIMATIONS,
+            file.to_owned(),
+        );
     world
         .get_resource_or_init::<PendingClips>()
         .waiting
@@ -130,6 +138,7 @@ pub fn rig_clip(
 /// Sets the pending clips whose files have been read to be made off the frame, puts those made in
 /// their place, and gives up on one whose file can't be read.
 pub fn make_pending(
+    work: Res<Work>,
     mut pending: ResMut<PendingClips>,
     files: Res<Assets<GltfClips>>,
     assets: Res<AssetServer>,
@@ -147,7 +156,6 @@ pub fn make_pending(
         })
         .partition(|waiting| files.contains(&waiting.file));
     pending.waiting = waiting;
-    let pool = AsyncComputeTaskPool::get();
     for read in read {
         let Some(file) = files.get(&read.file) else {
             continue;
@@ -156,10 +164,12 @@ pub fn make_pending(
             continue;
         };
         let tree = file.tree.clone();
-        pending.making.push(pool.spawn(async move {
-            let made = animation_clip(&read.rig, &(read.make)(&tree, &keys));
-            (read.clip, made)
-        }));
+        pending
+            .making
+            .push(work.spawn(&PREPARING_CLIPS, async move {
+                let made = animation_clip(&read.rig, &(read.make)(&tree, &keys));
+                (read.clip, made)
+            }));
     }
     pending.making.retain_mut(|task| {
         let Some((clip, made)) = check_ready(task) else {

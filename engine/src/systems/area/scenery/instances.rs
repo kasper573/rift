@@ -16,8 +16,8 @@ use std::sync::Arc;
 use bevy::gltf::{Gltf, GltfMaterial};
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
+use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
-use bevy::tasks::{AsyncComputeTaskPool, Task};
 
 use super::covers::CopyPiece;
 use super::expand::{self, LaidChunk, PaintChunk, SceneryChunk, SourcesByChunk};
@@ -54,9 +54,17 @@ use crate::core::render::{RenderOrigin, WorldPlace};
 use crate::core::units::{GROUND_ORIGIN, MeterSize, Meters};
 use crate::core::vfx::shader::CompiledVfxShaders;
 use crate::core::vfx::uniform::{ParamsUniform, ShaderValue};
+use crate::core::work::{WorkKind, WorkStep};
 use crate::systems::area::prop::{PropDef, PropId, Scatter};
 use crate::systems::area::prop_material::PropMaterialDef;
 use crate::systems::area::{Area, AreaModule, PropPlacement};
+
+/// The lots of props and copies a sight takes in picked.
+pub static PICKING: WorkKind = WorkKind::new("Picking props", WorkStep::Standing);
+/// A lot's props and copies stood.
+pub static STANDING_LOTS: WorkKind = WorkKind::new("Standing props", WorkStep::Standing);
+/// The canopy of the trees that stand laid.
+pub static CANOPY: WorkKind = WorkKind::new("Laying the canopy", WorkStep::Standing);
 
 /// What a scenery holds in its arena: the lots standing there, by their keys, those being worked
 /// out and those worked out waiting for room in a frame's budget, the models of every prop they
@@ -627,8 +635,9 @@ fn pick(world: &mut World, streaming: &mut Streaming, picked_for: &PickedFor) ->
         let copies = instances.copies.clone();
         let largest = largest_extent(instances);
         let nodes = picked_for.budget.nodes;
-        let task = AsyncComputeTaskPool::get()
-            .spawn(async move { wanted_lots(&heights, &copies, largest, (&seen, ground), nodes) });
+        let task = streaming.work.spawn(&PICKING, async move {
+            wanted_lots(&heights, &copies, largest, (&seen, ground), nodes)
+        });
         instances.picking = Some((picked_for.clone(), task));
     }
     let waiting = Shortfall {
@@ -845,7 +854,7 @@ fn stand_lots(
         streaming
             .instances
             .expanding
-            .insert(key, (lot, AsyncComputeTaskPool::get().spawn(task)));
+            .insert(key, (lot, streaming.work.spawn(&STANDING_LOTS, task)));
     }
     shortfalls
 }
@@ -1269,7 +1278,7 @@ pub(super) fn lay_canopy(world: &mut World, streaming: &mut Streaming) -> Shortf
         let sizes = instances.sizes.clone();
         let looks = instances.looks.clone();
         let before = instances.canopy.laid.as_ref().map(|(_, laid)| laid.clone());
-        let task = AsyncComputeTaskPool::get().spawn(async move {
+        let task = streaming.work.spawn(&CANOPY, async move {
             let canopy = Canopy::new(
                 canopy_spots(&area, &sizes, &looks),
                 stand_looks(&area, &sizes, &looks),
@@ -1501,16 +1510,16 @@ fn take_looks(world: &mut World, streaming: &mut Streaming) -> bool {
     let mut kinds = world.resource_mut::<PropKinds>();
     let content = &streaming.content;
     let looks = &mut instances.looks;
-    instances
-        .looks_asked
-        .retain(|(prop, key)| match kinds.ask(key, content, *prop) {
+    instances.looks_asked.retain(|(prop, key)| {
+        match kinds.ask(&streaming.work, (key, content, *prop)) {
             PropKindAsked::Coming => true,
             PropKindAsked::Seen(seen) => {
                 looks.insert(*prop, seen.look);
                 false
             }
             PropKindAsked::Unseen => false,
-        });
+        }
+    });
     instances.looks_asked.is_empty()
 }
 
@@ -1793,7 +1802,11 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
                 .entry(prop)
                 .or_insert_with(|| {
                     let def = prop.get(&streaming.content);
-                    let model = assets::model(world.resource::<AssetServer>(), def.model.path());
+                    let model = assets::model(
+                        world.resource::<crate::core::work::Work>(),
+                        world.resource::<AssetServer>(),
+                        def.model.path(),
+                    );
                     if let Some(mut models) = world.get_resource_mut::<PropModels>() {
                         models.want(&model, def.carvable);
                     }

@@ -20,6 +20,7 @@ pub mod tree;
 pub use props::SkyEffects;
 mod waters;
 
+pub use instances::{CANOPY, PICKING, STANDING_LOTS};
 pub use kinds::{PropKindAsked, PropKinds};
 pub use plan::{Eyes, Sight};
 pub use props::{ShowsProp, compiled_looks, extent_of};
@@ -43,8 +44,8 @@ use bevy::light::{FogVolume, SunDisk};
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
+use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
-use bevy::tasks::{AsyncComputeTaskPool, Task};
 use bevy::transform::TransformSystems;
 
 use super::heavens::{self, Heavens, HeavensBuffer, RainMaterial, SkyMaterial, SkyWeather};
@@ -59,7 +60,7 @@ use super::{
 use crate::core::chunk::{Chunk, ChunkSpan};
 use crate::core::content::{Content, ContentFile, FileHash, FileHashes, ImageRef};
 use crate::core::ground::{Heightfield, PaintMap, TileAt, WaterMap, WaterSurface};
-use crate::core::jobs::{self, Handoff};
+use crate::core::jobs::Handoff;
 use crate::core::math::{Pos, Rect, Rng, Size};
 use crate::core::render::camera::WorldPicture;
 use crate::core::render::origin::{OriginFrame, OriginMoved, RenderOrigin};
@@ -94,9 +95,17 @@ use crate::core::vfx::board::ShaderBoardImage;
 use crate::core::vfx::render as vfx_render;
 use crate::core::vfx::uniform::{ParamsUniform, ShaderValue, SiteUniform};
 use crate::core::vfx::{ParamValue, VfxShaderId};
+use crate::core::work::{self, Work, WorkKind, WorkStep};
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::sky::SkyNow;
 use crate::systems::water::WaterId;
+
+/// What a scenery stands for a sight planned.
+pub static PLANNING: WorkKind = WorkKind::new("Planning scenery", WorkStep::Standing);
+/// A scenery worked out anew after its area changed, keeping what it can of what stands.
+pub static RESTANDING: WorkKind = WorkKind::new("Restanding scenery", WorkStep::Standing);
+/// The ground's tiles a sight takes in read before its scenery stands on them.
+pub static READING_TILES: WorkKind = WorkKind::new("Reading ground tiles", WorkStep::Loading);
 
 /// An area's scenery as it stands in a world: everything hangs under `root`, the terrain mesh is
 /// `terrain`, `sun` is the light that casts its shadows when the area has a sun, the sun by day
@@ -136,6 +145,7 @@ pub struct SceneryPlugin;
 
 impl Plugin for SceneryPlugin {
     fn build(&self, app: &mut App) {
+        crate::core::work::WorkPlugin::ensure(app);
         app.init_resource::<crate::core::render::RenderOrigin>();
         app.add_plugins(ShownWeatherPlugin)
             .init_resource::<TakenDown>()
@@ -154,6 +164,7 @@ impl Plugin for SceneryPlugin {
                 )
                     .chain(),
             )
+            .add_systems(Update, report_standing.after(stream))
             .add_systems(Update, props::show_props.run_if(resource_exists::<Content>))
             .add_systems(
                 PostUpdate,
@@ -271,11 +282,13 @@ pub fn spawn(
         draw.sheets = sheets.into();
     }
     let grass = Grass::new(world, terrain, covers.grass());
-    let planner = planner_of(area);
+    let work = world.resource::<Work>().clone();
+    let planner = planner_of(&work, area);
     world.entity_mut(root).insert(PropArena {
         floor: area.heights.relief().lowest,
     });
     let streaming = Streaming {
+        work,
         content: content.clone(),
         area: area.clone(),
         heights: area.heights.clone(),
@@ -493,8 +506,9 @@ impl Restanding {
         let (content, area_now) = (content.clone(), area.clone());
         Restanding {
             area: area.clone(),
-            task: AsyncComputeTaskPool::get()
-                .spawn(async move { Restand::of(earlier, &content, &area_now) }),
+            task: (streaming.work).spawn(&RESTANDING, async move {
+                Restand::of(earlier, &content, &area_now)
+            }),
         }
     }
 }
@@ -689,7 +703,7 @@ impl Restand {
             {
                 world.despawn(stood);
             }
-            streaming.planner = planner_of(area);
+            streaming.planner = planner_of(&streaming.work, area);
             streaming.planning = None;
             streaming.plan = None;
         }
@@ -698,7 +712,7 @@ impl Restand {
             std::mem::replace(&mut streaming.content, content.clone()),
             self.earlier,
         );
-        jobs::drop_off_thread(replaced);
+        work::drop_off_thread(replaced);
         streaming.unsettle();
     }
 }
@@ -848,6 +862,39 @@ pub fn view_standing(world: &World) -> bool {
         .0
         .values()
         .any(|streaming| streaming.seen && !streaming.shows(drawn))
+}
+
+pub static RAISING_GROUND: WorkKind = WorkKind::new("Raising the ground", WorkStep::Standing);
+pub static PLACING_PROPS: WorkKind = WorkKind::new("Placing props", WorkStep::Standing);
+pub static SCATTERING: WorkKind = WorkKind::new("Scattering details", WorkStep::Standing);
+pub static FAR_FIELD: WorkKind = WorkKind::new("Standing the distance", WorkStep::Standing);
+pub static GROWING_CANOPY: WorkKind = WorkKind::new("Growing the canopy", WorkStep::Standing);
+pub static GROWING_GRASS: WorkKind = WorkKind::new("Growing grass", WorkStep::Standing);
+pub static DRAWING_SCENERY: WorkKind = WorkKind::new("Drawing the scenery", WorkStep::Drawing);
+pub static SURROUNDINGS: WorkKind = WorkKind::new("Standing the surroundings", WorkStep::Refining);
+
+/// Tells what the sights take in that has yet to stand as work under way. A view waits on all of
+/// it but the far field and the canopy beyond what it shows, which stand all round a sight for
+/// whichever way its view turns.
+fn report_standing(world: &mut World) {
+    let short = shortfalls(world);
+    let drawn = frames_drawn(world);
+    let drawing = world
+        .resource::<Streams>()
+        .0
+        .values()
+        .filter(|streaming| streaming.seen && !streaming.shows(drawn))
+        .count() as u32;
+    let shown = |part: Shortfall| part.missing + part.stale;
+    let work = world.resource::<Work>();
+    work.report_awaited(&RAISING_GROUND, shown(short.ground) + short.ground.ahead);
+    work.report_awaited(&PLACING_PROPS, shown(short.props) + short.props.ahead);
+    work.report_awaited(&SCATTERING, shown(short.copies) + short.copies.ahead);
+    work.report_awaited(&GROWING_GRASS, shown(short.grass) + short.grass.ahead);
+    work.report_awaited(&FAR_FIELD, shown(short.far));
+    work.report_awaited(&GROWING_CANOPY, shown(short.canopy));
+    work.report(&SURROUNDINGS, short.far.ahead + short.canopy.ahead);
+    work.report_awaited(&DRAWING_SCENERY, drawing);
 }
 
 /// How many sceneries an eye looks at have yet to stand what their sight takes in.
@@ -1066,6 +1113,8 @@ struct Streams(HashMap<Entity, Streaming>);
 /// What an area's scenery stands as its sight moves: the area and what it's drawn from, the
 /// sight, the plan for it, and what stands now.
 struct Streaming {
+    /// Where the work standing the scenery is counted.
+    work: Work,
     content: Content,
     area: Arc<Area>,
     heights: Heightfield,
@@ -1207,7 +1256,7 @@ fn replan(world: &mut World, streaming: &mut Streaming) {
         return;
     }
     let heights = streaming.heights.clone();
-    let task = AsyncComputeTaskPool::get().spawn(async move { planner.plan(sight, &heights) });
+    let task = (streaming.work).spawn(&PLANNING, async move { planner.plan(sight, &heights) });
     streaming.planning = Some((sight, task));
     if let Some(mut work) = world.get_resource_mut::<FrameWork>() {
         work.plans += 1;
@@ -1290,7 +1339,7 @@ fn ground_loaded(streaming: &mut Streaming, bounds: Rect<Meters>) -> bool {
         }
         let (heights, paint, water) = (heights.clone(), paint.clone(), water.clone());
         let rect = chunk.rect();
-        let task = AsyncComputeTaskPool::get().spawn(async move {
+        let task = streaming.work.spawn(&READING_TILES, async move {
             heights.warm(rect);
             paint.warm(rect);
             water.warm(rect);
@@ -1414,7 +1463,7 @@ pub fn despawn(world: &mut World, scenery: Scenery) {
     if let Some(streaming) = world.resource_mut::<Streams>().0.remove(&scenery.root) {
         instances::drop_arena(world, scenery.root);
         grass::drop_grass(world, streaming.terrain);
-        jobs::drop_off_thread(streaming);
+        work::drop_off_thread(streaming);
     }
     take_away(world, scenery.root);
 }
@@ -1574,12 +1623,13 @@ pub fn light(
         let over = eye.map_or(middle.xz(), |eye| eye.xz());
         let placed = lights::sun_transform(shining.elevation, shining.azimuth, over);
         let handoff = Handoff::of(world);
+        let work = world.resource::<Work>().clone();
         let cast = world.resource_scope(|world, mut sheet: Mut<CloudSheet>| {
             sheet.lay(
                 placed,
                 in_field,
                 &mut world.resource_mut::<Assets<Image>>(),
-                handoff,
+                (&work, handoff),
             )
         });
         if let Some(mut transform) = world.get_mut::<Transform>(entity) {
@@ -1668,13 +1718,14 @@ pub fn light(
         // A white face square to the full sun shines at this, which a colour of 1 stands for.
         let white = look.light.sun_lux / PI;
         let handoff = Handoff::of(world);
+        let work = world.resource::<Work>().clone();
         // Every bank is asked for its floor before any is found missing, so all of them are
         // worked out at once.
         let seen: Vec<Option<HazeBox>> = banks
             .into_iter()
             .take(MAX_HAZE_BOXES)
             .map(|(laid, share)| {
-                let floor = laid.floor(&area.heights, &area.water, handoff);
+                let floor = laid.floor(&area.heights, &area.water, (&work, handoff));
                 floor.map(|floor| laid.seen(floor, moist, rains, share, white, &origin))
             })
             .collect();
@@ -1832,7 +1883,8 @@ fn air_round(
     let Some(within) = bank.rect.intersection(&round) else {
         return Some(clear());
     };
-    let floor = laid.floor(&area.heights, &area.water, Handoff::of(world))?;
+    let work = world.resource::<Work>().clone();
+    let floor = laid.floor(&area.heights, &area.water, (&work, Handoff::of(world)))?;
     Some(sky::air(
         within,
         floor,
@@ -2247,14 +2299,14 @@ fn spawn_terrain(
     let weather = world.resource::<ShaderBoardImage>().image.clone();
     let origin = *world.resource::<RenderOrigin>();
     let (paint, pictures) = world.resource_scope(|world, mut images: Mut<Assets<Image>>| {
-        let assets = world.resource::<AssetServer>();
+        let loading = (world.resource::<Work>(), world.resource::<AssetServer>());
         terrain::ground_paint(
             &layers,
             &waters,
             &look.materials,
             weather,
             &origin,
-            assets,
+            loading,
             &mut images,
         )
     });
@@ -2351,9 +2403,9 @@ fn light_by_sky(now: Res<SkyNow>, mut lights: Query<(&SkyLit, &mut Opacity, &mut
 }
 
 /// Plans what an area's scenery stands for each sight, its lights filed off the frame.
-fn planner_of(area: &Arc<Area>) -> Making<Arc<Planner>> {
+fn planner_of(work: &Work, area: &Arc<Area>) -> Making<Arc<Planner>> {
     let area = area.clone();
-    Making::Task(AsyncComputeTaskPool::get().spawn(async move {
+    Making::Task(work.spawn(&PLANNING, async move {
         let mut lights = SpatialIndex::new(PLACEMENT_CELL);
         lights.refile_spots(area.lights.iter().map(|light| light.at));
         let mut acting = SpatialIndex::new(PLACEMENT_CELL);

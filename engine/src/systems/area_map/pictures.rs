@@ -24,11 +24,18 @@ use super::drawn::{self, Planning};
 use super::survey::Survey;
 use crate::core::content::Content;
 use crate::core::gui;
-use crate::core::jobs;
 use crate::core::math::{Pos, Rect};
 use crate::core::timeline;
 use crate::core::units::{MeterSize, Meters};
+use crate::core::work::{THREADS_BEHIND, Work, WorkKind, WorkStep};
 use crate::systems::area::{self, Area, AreaDef, AreaId};
+
+/// The surveys the maps of an area are drawn from made.
+pub static SURVEYING: WorkKind = WorkKind::new("Surveying the map", WorkStep::Drawing);
+/// The squares a map shows drawn.
+pub static DRAWING: WorkKind = WorkKind::new("Drawing map squares", WorkStep::Drawing);
+/// The squares a map may come to show drawn behind the view.
+pub static DRAWING_AHEAD: WorkKind = WorkKind::new("Drawing map squares ahead", WorkStep::Refining);
 
 /// How many pixels a picture of a square is across, and down.
 pub const MAP_PICTURE_PIXELS: u32 = 512;
@@ -470,6 +477,7 @@ struct AreaSurvey {
 /// already costs.
 fn survey(world: &mut World, content: &Content, order: &[(Place, Wanted)]) {
     let areas: HashSet<AreaId> = order.iter().map(|((area, _), _)| *area).collect();
+    let work = world.resource::<Work>().clone();
     let mut surveys = std::mem::take(&mut world.resource_mut::<MapPictures>().surveys);
     for area in areas {
         let survey = surveys.entry(area).or_insert_with(|| AreaSurvey {
@@ -502,7 +510,7 @@ fn survey(world: &mut World, content: &Content, order: &[(Place, Wanted)]) {
         }
         let content = content.clone();
         let detail = detail_of(&content, area);
-        survey.making = Some(AsyncComputeTaskPool::get().spawn(async move {
+        survey.making = Some(work.spawn(&SURVEYING, async move {
             let loaded = area::loaded(&content, area).expect("an area the maps show");
             timeline::time("map: survey made", || {
                 Survey::new(&content, loaded, detail, &plans, &coming)
@@ -611,8 +619,8 @@ const FADE_SECS: f64 = 0.25;
 /// for ahead of any map's showing is drawn behind the view, as many at a time as work there, and
 /// again among the view's work once a map comes to want it.
 fn start_reading(world: &mut World, order: &[(Place, Wanted)]) {
-    let view = AsyncComputeTaskPool::get();
-    let opened_room = view.thread_num().max(1);
+    let jobs = world.resource::<Work>().clone();
+    let opened_room = AsyncComputeTaskPool::get().thread_num().max(1);
     let room = (opened_room / 2).max(1);
     let beside_room = (room / 2).max(1);
     let mut map = world.resource_mut::<MapPictures>();
@@ -633,7 +641,7 @@ fn start_reading(world: &mut World, order: &[(Place, Wanted)]) {
             Lane::Opened => opened + awaited + beside >= opened_room,
             Lane::Awaited => opened + awaited + beside >= room,
             Lane::Beside => opened + awaited + beside >= room || beside >= beside_room,
-            Lane::Behind => behind >= jobs::THREADS_BEHIND,
+            Lane::Behind => behind >= THREADS_BEHIND,
         };
         if full {
             continue;
@@ -657,7 +665,7 @@ fn start_reading(world: &mut World, order: &[(Place, Wanted)]) {
             continue;
         }
         let (survey, tile, pictured) = (survey.clone(), place.1, wanted.pictured());
-        let work = async move {
+        let drawing = async move {
             if pictured {
                 drawn::picture(&survey, tile)
                     .map(|(pixels, whole)| Drawn::Picture(mipmapped(pixels), whole))
@@ -666,8 +674,8 @@ fn start_reading(world: &mut World, order: &[(Place, Wanted)]) {
             }
         };
         let task = match lane {
-            Lane::Behind => jobs::behind(work),
-            Lane::Opened | Lane::Awaited | Lane::Beside => view.spawn(work),
+            Lane::Behind => jobs.behind(&DRAWING_AHEAD, drawing),
+            Lane::Opened | Lane::Awaited | Lane::Beside => jobs.spawn(&DRAWING, drawing),
         };
         if map.reading.insert(*place, Reading { task, lane }).is_some() {
             behind -= 1;

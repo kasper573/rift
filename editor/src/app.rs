@@ -23,6 +23,7 @@ use engine::core::render::world::OnItsWay;
 use engine::core::stage::card as card_stage;
 use engine::core::timeline;
 use engine::core::units::{Meters, Millis};
+use engine::core::work::{Work, WorkPlugin, WorkUnderWay};
 use engine::systems;
 use engine::systems::area::scenery;
 use engine::systems::frame_rate::{self, FrameCountPlugin, FrameRates};
@@ -75,6 +76,7 @@ pub struct EditorPlugin {
 
 impl Plugin for EditorPlugin {
     fn build(&self, app: &mut App) {
+        WorkPlugin::ensure(app);
         let user = match &self.launch.user {
             Some(root) => UserFolder::at(root.clone()),
             None => UserFolder::locate(),
@@ -83,7 +85,8 @@ impl Plugin for EditorPlugin {
         user.profile()
             .install_derived(engine::systems::launch::LOCAL_DERIVED_MOST);
         app.insert_resource(user.profile());
-        let mut editor = Editor::new(user, settings);
+        let work = app.world().resource::<Work>().clone();
+        let mut editor = Editor::new(user, settings, work);
         editor.scene = self.launch.scene.clone();
         if let Some(folder) = &self.launch.folder {
             editor.open_folder(folder);
@@ -207,7 +210,11 @@ fn take_shot(world: &mut World, mut stood: Local<u32>) {
         *stood = 0;
         return;
     }
-    if scenery_of(world) == EditorScenery::Standing {
+    // A picture kept of the scene shows it at its best, so it waits on the impostors baking and
+    // on all that stands round the views too.
+    let settling = scenery::sceneries(world) > 0
+        && (scenery::standing(world) || engine::core::render::world::readying(world));
+    if settling {
         *stood = 0;
         return;
     }
@@ -256,11 +263,11 @@ const SHOT_SETTLE: u32 = 30;
 /// The extension a scene's picture is written under before it is moved into place.
 const WRITING: &str = "writing";
 
-/// How the scenery of the views stands.
-pub fn scenery_of(world: &mut World) -> EditorScenery {
+/// How the scenery of the views stands: stood once no work a view waits on is under way.
+pub fn scenery_of(world: &World) -> EditorScenery {
     if scenery::sceneries(world) == 0 {
         EditorScenery::None
-    } else if scenery::standing(world) || engine::core::render::world::readying(world) {
+    } else if world.resource::<WorkUnderWay>().awaited() {
         EditorScenery::Standing
     } else {
         EditorScenery::Stood
@@ -367,6 +374,10 @@ pub struct Editor {
     pub shot: Option<scenes::PendingShot>,
     pub clipboard: Option<Clipboard>,
     pub views: EditorViews,
+    /// Where the editor's work off the frame is counted.
+    pub work: Work,
+    /// The work under way as the last frame ended.
+    pub under_way: WorkUnderWay,
     pub play: play::PlayTest,
     pub pick: Option<PlacePick>,
     pub busy: crate::busy::Busy,
@@ -408,6 +419,8 @@ pub struct StatusBar {
 
 #[derive(Default)]
 pub struct StartScreen {
+    /// The game folder being opened, the start page standing aside for it meanwhile.
+    pub opening: Option<PathBuf>,
     pub failed: Option<(PathBuf, String)>,
     pub report: Option<(PathBuf, String)>,
     pub watch: Option<FolderWatcher>,
@@ -423,8 +436,10 @@ pub struct PlacePick {
 }
 
 impl Editor {
-    pub fn new(user: UserFolder, settings: EditorSettings) -> Editor {
+    pub fn new(user: UserFolder, settings: EditorSettings, work: Work) -> Editor {
         Editor {
+            work,
+            under_way: WorkUnderWay::default(),
             user,
             settings,
             shapes: SchemaShapes::load(),
@@ -505,13 +520,14 @@ impl Editor {
     /// journal, the editor waiting for it.
     pub fn open_now(&mut self, folder: &Path, recovered: Vec<RecoveryJournalFile>) {
         self.close_project();
-        let (root, shapes) = (folder.to_path_buf(), self.shapes.clone());
+        let (root, shapes, work) = (folder.to_path_buf(), self.shapes.clone(), self.work.clone());
         let folder = folder.to_path_buf();
+        self.start.opening = Some(folder.clone());
         self.run_busy(
             format!("Opening {}", shell::start::game_name(&folder)),
             move |progress| {
                 let watcher = FolderWatcher::on(&root, FOLDER_QUIET);
-                (Project::open(&root, shapes, progress), watcher)
+                (Project::open(&root, (shapes, work), progress), watcher)
             },
             move |editor, (opened, watcher)| editor.opened(&folder, opened, watcher, recovered),
         );
@@ -524,6 +540,7 @@ impl Editor {
         watcher: FolderWatcher,
         recovered: Vec<RecoveryJournalFile>,
     ) {
+        self.start.opening = None;
         match opened {
             Ok(project) if project.report.is_some() && recovered.is_empty() => {
                 self.say_opened(folder, &project);
@@ -1229,6 +1246,7 @@ fn editor_ui(world: &mut World) {
     shown::begin(&ctx, snapshot_asked);
     let (ui_ms, tab, camera) = world.resource_scope(|world, mut editor: Mut<Editor>| {
         let started = Instant::now();
+        editor.under_way = world.resource::<WorkUnderWay>().clone();
         shell::show(&mut editor, &ctx);
         stage_cards(world, &mut editor, &ctx);
         if editor.settings.frame_rate {

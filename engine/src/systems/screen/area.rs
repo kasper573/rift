@@ -6,13 +6,12 @@ use ui::float;
 use bevy::diagnostic::FrameCount;
 use bevy::prelude::*;
 use bevy_egui::EguiPrimaryContextPass;
-use strum::VariantArray;
 use ui::dusk;
 use ui::face::TextRole;
 use ui::ink::Ground;
 
 use super::ClientScreen;
-use super::cover::{self, PendingWait, ViewWait};
+use super::cover::{self, ViewWait};
 use crate::core::audio::playback::Listener;
 use crate::core::audio::soundscape::{Soundscape, SoundscapeZone};
 use crate::core::content::Content;
@@ -38,8 +37,8 @@ use crate::systems::input::map::InputAction;
 use crate::systems::input::scope;
 use crate::systems::messages;
 use crate::systems::movement::{Position, RenderPosition};
+use crate::systems::player::AreaDrawn;
 use crate::systems::player::session::{self, MyCharacter};
-use crate::systems::player::{ARRIVAL_PATIENCE, AreaDrawn};
 
 pub struct AreaScreenPlugin;
 
@@ -62,12 +61,11 @@ impl Plugin for AreaScreenPlugin {
                     .in_set(Band::Notices)
                     .run_if(in_state(ClientScreen::Area)),
             )
-            .add_systems(OnEnter(ClientScreen::Area), restart_patience)
             .add_systems(OnExit(ClientScreen::Area), (silence_soundscape, leave_area));
     }
 }
 
-#[derive(Resource, Default, Clone, Copy)]
+#[derive(Resource, Default, Clone)]
 struct AreaCrossing {
     last_seen: Option<Pose>,
     held: Option<Held>,
@@ -85,15 +83,15 @@ struct Pose {
     jumps: Jumps,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Held {
     since: Seconds,
-    pose: Pose,
     /// The first frame that draws a newly shown area is a long one. The view is revealed only
     /// after it, so that frame passes under the full cover.
     rendered: bool,
-    /// How long each [`ViewWait`] has kept the view covered, as of `waited_until`.
-    waited: [Seconds; ViewWait::VARIANTS.len()],
+    /// How long each thing it waited on, by its name, has kept the view covered, as of
+    /// `waited_until`, the first waited on first.
+    waited: Vec<(&'static str, Seconds)>,
     waited_until: Seconds,
 }
 
@@ -116,19 +114,15 @@ pub fn carry_view_across(world: &mut World) {
         last_seen,
         held,
         mut shown_whole,
-    } = *world.resource::<AreaCrossing>();
+    } = world.resource::<AreaCrossing>().clone();
     let (last_seen, held) = match session::me(world) {
         Some(character) => match (pose_of(world, character), held, last_seen) {
-            (None, _, _) => (last_seen, held),
+            (None, held, _) => (last_seen, held),
             (Some(pose), None, Some(seen)) if seen.left_for(&pose) => {
                 transition::freeze(world, seen.at, seen.heading);
-                (Some(pose), Some(Held::new(now, seen)))
+                (Some(pose), Some(Held::new(now)))
             }
             (Some(pose), None, Some(seen)) if seen.character == pose.character => {
-                // A view uncovered when its patience ran out shows the place whole later.
-                if shown_whole.is_none() && cover::view_waits(world, pose.area).is_empty() {
-                    shown_whole = Some(frame);
-                }
                 (Some(pose), None)
             }
             (Some(pose), None, seen) => {
@@ -136,17 +130,17 @@ pub fn carry_view_across(world: &mut World) {
                     Some(seen) => transition::freeze(world, seen.at, seen.heading),
                     None => transition::cover_unseen(world, pose.at),
                 }
-                (Some(pose), Some(Held::new(now, pose)))
+                (Some(pose), Some(Held::new(now)))
             }
             (Some(pose), Some(held), _) => {
                 let waits = cover::view_waits(world, pose.area);
                 cover::await_view(world, pose.area, &waits);
                 let held = held.waited(&waits, now);
                 let drawable = waits.is_empty();
-                if now - held.since > ARRIVAL_PATIENCE || (drawable && held.rendered) {
+                if drawable && held.rendered {
                     held.tell(now);
                     reveal(world, pose);
-                    shown_whole = drawable.then_some(frame);
+                    shown_whole = Some(frame);
                     (Some(pose), None)
                 } else {
                     (
@@ -160,34 +154,24 @@ pub fn carry_view_across(world: &mut World) {
             }
         },
         None => match (held, last_seen) {
-            (Some(held), _) if now - held.since > ARRIVAL_PATIENCE => {
-                transition::reveal(world, held.pose.at);
-                (None, None)
-            }
             (None, Some(pose)) if session::my_id(world).is_some() => {
                 transition::freeze(world, pose.at, pose.heading);
-                (None, Some(Held::new(now, pose)))
+                (None, Some(Held::new(now)))
             }
-            _ => (None, held),
+            (held, _) => (None, held),
         },
     };
+    let settled = held.is_none();
     *world.resource_mut::<AreaCrossing>() = AreaCrossing {
         last_seen,
         held,
-        shown_whole: shown_whole.filter(|_| held.is_none()),
+        shown_whole: shown_whole.filter(|_| settled),
     };
 }
 
 fn reveal(world: &mut World, pose: Pose) {
     transition::reveal(world, pose.at);
     world.write_message(AreaDrawn);
-}
-
-fn restart_patience(world: &mut World) {
-    let now = time::uptime(world);
-    if let Some(held) = world.resource_mut::<AreaCrossing>().held.as_mut() {
-        held.since = now;
-    }
 }
 
 impl Pose {
@@ -200,21 +184,24 @@ impl Pose {
 }
 
 impl Held {
-    fn new(since: Seconds, pose: Pose) -> Held {
+    fn new(since: Seconds) -> Held {
         Held {
             since,
-            pose,
             rendered: false,
-            waited: [Seconds(0.0); ViewWait::VARIANTS.len()],
+            waited: Vec::new(),
             waited_until: since,
         }
     }
 
     /// Counts the time since it was last told against each of `waits` the view still waits on.
-    fn waited(mut self, waits: &[PendingWait], now: Seconds) -> Held {
+    fn waited(mut self, waits: &[ViewWait], now: Seconds) -> Held {
         let passed = now - self.waited_until;
-        for pending in waits {
-            self.waited[pending.wait as usize] += passed;
+        for wait in waits {
+            let name = wait.name();
+            match self.waited.iter_mut().find(|(waited, _)| *waited == name) {
+                Some((_, waited)) => *waited += passed,
+                None => self.waited.push((name, passed)),
+            }
         }
         self.waited_until = now;
         self
@@ -227,8 +214,7 @@ impl Held {
             return;
         };
         timeline::note("arrival: view held".to_owned(), began, held);
-        for (wait, waited) in ViewWait::VARIANTS.iter().zip(self.waited) {
-            let name = wait.name();
+        for &(name, waited) in &self.waited {
             if waited.0 > 0.0 {
                 let waited = Duration::from_secs_f64(f64::from(waited.0));
                 timeline::note(format!("arrival: waited on {name}"), began, waited);
@@ -255,11 +241,11 @@ fn leave_area(world: &mut World) {
     let now = time::uptime(world);
     let AreaCrossing {
         last_seen, held, ..
-    } = *world.resource::<AreaCrossing>();
+    } = world.resource::<AreaCrossing>().clone();
     let held = match (last_seen, held) {
         (Some(pose), None) => {
             transition::freeze(world, pose.at, pose.heading);
-            Some(Held::new(now, pose))
+            Some(Held::new(now))
         }
         (Some(_), Some(held)) => Some(held),
         (None, _) => {

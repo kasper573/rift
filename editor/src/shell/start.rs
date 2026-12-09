@@ -293,7 +293,7 @@ fn new_game_dialog(editor: &mut Editor, copy: Option<PathBuf>) {
     let (source, name) = match copy {
         Some(folder) => {
             let name = format!("{} copy", game_name(&folder));
-            (NewGameSource::copy(folder), name)
+            (NewGameSource::copy(&editor.work, folder), name)
         }
         None => {
             let key = templates::list()

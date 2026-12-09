@@ -2,6 +2,7 @@ use editor::app::Editor;
 use editor::tabs::{DockRequest, EditorTab};
 use editor::user::{EditorSettings, UserFolder};
 use engine::core::content::ContentFile;
+use engine::core::work::Work;
 use engine::systems::area::AreaDef;
 use ui::egui_dock::NodeIndex;
 
@@ -106,6 +107,7 @@ fn editor(scratch: &tempfile::TempDir) -> Editor {
     Editor::new(
         UserFolder::at(scratch.path().join("user")),
         EditorSettings::default(),
+        Work::default(),
     )
 }
 

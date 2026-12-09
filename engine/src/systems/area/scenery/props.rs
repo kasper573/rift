@@ -68,7 +68,11 @@ pub(super) fn show_props(world: &mut World) {
                 ..look
             })
             .collect();
-        let model = assets::model_scene(world.resource::<AssetServer>(), def.model.path());
+        let model = assets::model_scene(
+            world.resource::<crate::core::work::Work>(),
+            world.resource::<AssetServer>(),
+            def.model.path(),
+        );
         if let Ok(mut shown) = world.get_entity_mut(entity) {
             shown.insert((WorldAssetRoot(model), SceneLooks(looks)));
         }

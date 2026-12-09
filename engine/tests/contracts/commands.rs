@@ -1,5 +1,4 @@
 use bevy_ecs::prelude::*;
-use engine::core::units::Seconds;
 use engine::systems::actor::skeleton::EquipmentSlot;
 use engine::systems::equipment::{self, Equipment, EquipmentPlace, UnequipRequest};
 use engine::systems::item::{self, DropItemRequest, ItemDef, UseItemRequest};
@@ -11,10 +10,7 @@ use testkit::{BODY, GEAR, Game, Map, Sim, path};
 #[test]
 fn a_command_lock_or_an_arrival_hold_refuses_use_drop_and_unequip_until_it_lifts() {
     refused_while_held_and_done_once_lifted(CommandLock);
-    refused_while_held_and_done_once_lifted(ArrivalHold {
-        until: Seconds(1000.0),
-        drawn: false,
-    });
+    refused_while_held_and_done_once_lifted(ArrivalHold { drawn: false });
 }
 
 fn camp() -> (Sim, Entity) {

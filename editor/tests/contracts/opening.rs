@@ -2,6 +2,7 @@ use std::path::{Component, Path, PathBuf};
 
 use editor::app::Editor;
 use editor::user::{EditorSettings, UserFolder};
+use engine::core::work::Work;
 
 use crate::support::game_folder;
 
@@ -16,6 +17,7 @@ fn a_game_opens_by_any_path_to_its_folder_whatever_the_folder_is_called() {
         let mut editor = Editor::new(
             UserFolder::at(scratch.path().join("user")),
             EditorSettings::default(),
+            Work::default(),
         );
 
         editor.open_folder(&relative_from_here(&folder));

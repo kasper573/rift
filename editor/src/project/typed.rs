@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use engine::core::content::{
     Content, ContentFile, ContentId, FolderReader, ReadRow, SETTINGS_FILE, Unreadable,
 };
+use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::{self, GameSettings};
 
 use super::files::{FileStamp, ProjectFiles};
@@ -35,6 +36,8 @@ struct LoadedRows {
     files: ProjectFiles,
     content: Content,
 }
+
+static READING: WorkKind = WorkKind::new("Reading files", WorkStep::Loading);
 
 type Read = Result<Arc<dyn Any + Send + Sync>, Arc<Unreadable>>;
 
@@ -69,6 +72,7 @@ impl TypedFiles {
     /// the background, so a large file never holds up a frame, and the asks after it find it read.
     pub(super) fn read_soon<Row: ContentFile>(
         &self,
+        work: &Work,
         files: &ProjectFiles,
         path: &str,
     ) -> Option<Result<Arc<Row>, Arc<Unreadable>>> {
@@ -85,7 +89,7 @@ impl TypedFiles {
             let Some(reading) = typed.reading.get(&key) else {
                 let slot = Arc::new(OnceLock::new());
                 let (reader, path, filled) = (typed.reader.clone(), path.to_owned(), slot.clone());
-                super::background().spawn(move || {
+                work.spawn_on(super::background(), &READING, move || {
                     let _ = filled.set(kept_read(reader.read::<Row>(&path)));
                 });
                 typed.reading.insert(key, slot);

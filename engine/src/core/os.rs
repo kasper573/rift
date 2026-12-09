@@ -245,7 +245,7 @@ impl StdinClosed {
     pub fn watch() -> StdinClosed {
         let closed = StdinClosed::default();
         let raise = closed.clone();
-        std::thread::spawn(move || {
+        crate::core::work::service(move || {
             let mut sink = Vec::new();
             let _ = std::io::Read::read_to_end(&mut std::io::stdin().lock(), &mut sink);
             raise.0.store(true, Ordering::Relaxed);

@@ -104,6 +104,7 @@ pub(super) struct CardStagePlugin;
 
 impl Plugin for CardStagePlugin {
     fn build(&self, app: &mut App) {
+        crate::core::work::WorkPlugin::ensure(app);
         bevy::asset::embedded_asset!(app, "print.wesl");
         app.add_plugins(MaterialPlugin::<CardSurface>::default())
             .init_resource::<CardStage>()
@@ -466,8 +467,11 @@ fn measure(world: &mut World, image: &ImageRef) -> Handle<Image> {
         return kept.clone();
     }
     let read = world
-        .resource::<AssetServer>()
-        .load_builder()
+        .resource::<crate::core::work::Work>()
+        .loads(
+            world.resource::<AssetServer>(),
+            &crate::core::assets::INTERFACE_PICTURES,
+        )
         .with_settings(|settings: &mut ImageLoaderSettings| {
             settings.is_srgb = false;
             settings.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {

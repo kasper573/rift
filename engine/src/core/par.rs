@@ -129,6 +129,9 @@ impl Beside {
         &BESIDE
     }
 
+    // A runner is no work of its own: it runs the jobs others begin, beside a server's tick,
+    // which no view waits on.
+    #[allow(clippy::disallowed_methods)]
     fn begin(&'static self, job: Box<dyn FnOnce() + Send>) {
         let mut queued = self.queued.lock().expect("the queue beside the tick");
         queued.jobs.push_back(job);

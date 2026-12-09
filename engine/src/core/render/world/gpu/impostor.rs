@@ -25,8 +25,8 @@ use bevy::render::render_resource::{
 };
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
-use bevy::tasks::{AsyncComputeTaskPool, IoTaskPool, Task};
 use serde::{Deserialize, Serialize};
 
 use super::arena::{
@@ -41,6 +41,12 @@ use crate::core::render::world::RenderProgress;
 use crate::core::render::world::lod::STRAY_PIXELS;
 use crate::core::units::Meters;
 use crate::core::vfx::shader::PARAMS_BYTES;
+use crate::core::work::{Work, WorkKind, WorkStep};
+
+/// Impostors kept from an earlier run read back: props draw as their models meanwhile.
+pub static READING: WorkKind = WorkKind::new("Reading impostors", WorkStep::Refining);
+/// Impostors baked, spread and kept for the next run.
+pub static KEEPING: WorkKind = WorkKind::new("Keeping impostors", WorkStep::Refining);
 
 pub struct ImpostorPlugin;
 
@@ -301,6 +307,7 @@ impl ImpostorStore {
 /// written to their files, atlases the GPU let go of and draws again started over, and models
 /// whose asset went let go.
 fn keep_impostors(
+    work: Res<Work>,
     mut store: ResMut<ImpostorStore>,
     mut events: MessageReader<AssetEvent<Gltf>>,
     mut budget: UploadBudget,
@@ -348,7 +355,7 @@ fn keep_impostors(
                 if ahead < READS_AHEAD {
                     ahead += 1;
                     wanted.stage = AtlasStage::Reading(
-                        IoTaskPool::get().spawn(async move { KeptAtlas::read(&kept(key)?) }),
+                        work.spawn_io(&READING, async move { KeptAtlas::read(&kept(key)?) }),
                     );
                 }
             }
@@ -391,7 +398,7 @@ fn keep_impostors(
             Some(mut texels) => {
                 spreading.push((
                     key,
-                    AsyncComputeTaskPool::get().spawn(async move {
+                    work.spawn(&KEEPING, async move {
                         texels.spread();
                         let seen = SeenFromAbove::of(&texels, frame);
                         let blocks = ImpostorBlocks::of(&texels);

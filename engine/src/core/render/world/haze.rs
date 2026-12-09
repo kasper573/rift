@@ -340,7 +340,7 @@ fn start_pipeline(mut commands: Commands, assets: Res<AssetServer>) {
                 ),
             ),
         ),
-        shader: bevy::asset::load_embedded_asset!(assets.as_ref(), "haze.wesl"),
+        shader: crate::embedded_asset_handle!(assets.as_ref(), "haze.wesl"),
     });
 }
 

@@ -1,0 +1,377 @@
+//! Work under way: everything an app loads, readies or works out besides its frames, as whoever
+//! does it tells its [`Work`]. Nothing loads unseen: off-frame work is handed to a pool only
+//! through [`Work::spawn`], [`Work::spawn_io`], [`Work::behind`], [`Work::spawn_on`] or
+//! [`Work::thread`], and an asset is loaded only through [`Work::loads`], each under a
+//! [`WorkKind`] counted while it lasts (clippy refuses the pools' own spawns and the asset
+//! server's loads anywhere else). Work that is a state rather than a task, as what a view has yet
+//! to draw, its owner reports each frame ([`Work::report`]), and only such a state says a view
+//! waits on it ([`Work::report_awaited`]): a task is the same whoever it is for, a model loaded
+//! for a view, for an impostor's bake or for what may come into sight, so only the view itself
+//! knows what it still lacks. Whatever shows progress (a covered screen's corner, the editor's footer, a
+//! probe) reads [`WorkUnderWay`] and knows no kind of work: a kind first used is listed from then
+//! on. Each app counts its own, so apps side by side in one process, as tests are, keep apart.
+
+use std::future::Future;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+use bevy::asset::{AssetPath, AssetServer, LoadBuilder};
+use bevy::prelude::*;
+use bevy::tasks::{AsyncComputeTaskPool, IoTaskPool, Task, TaskPool, TaskPoolBuilder};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use thread_priority::{ThreadPriority, set_current_thread_priority};
+
+/// Takes what work is under way at the end of every frame, into [`WorkUnderWay`].
+pub struct WorkPlugin;
+
+impl WorkPlugin {
+    /// Adds the plugin to `app` unless it is there already. Every plugin whose systems count work
+    /// calls it as it builds, so no app runs work it doesn't count.
+    pub fn ensure(app: &mut App) {
+        if !app.is_plugin_added::<WorkPlugin>() {
+            app.add_plugins(WorkPlugin);
+        }
+    }
+}
+
+impl Plugin for WorkPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<Work>()
+            .init_resource::<WorkUnderWay>()
+            .add_systems(Last, take_work_under_way);
+    }
+
+    /// The render world counts its work into the main world's tallies.
+    fn finish(&self, app: &mut App) {
+        let work = app.world().resource::<Work>().clone();
+        if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
+            render.insert_resource(work);
+        }
+    }
+}
+
+/// A kind of work: what it is called, and when it comes among the others. Declared once as a
+/// `static` by the code that does it.
+pub struct WorkKind {
+    /// What it is called, in English, as a log, the timeline, a probe and the editor say it: a
+    /// few words such as "Compiling shaders".
+    pub name: &'static str,
+    pub step: WorkStep,
+}
+
+/// When a kind of work comes among the others: the order the indicators read them in, the
+/// earliest under way first.
+#[derive(
+    Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkStep {
+    /// Reaching a server and hearing back.
+    Connecting,
+    /// Reading files and assets.
+    Loading,
+    /// Making what is read ready to draw or use: shaders, models, pictures.
+    Preparing,
+    /// Standing what a view takes in.
+    Standing,
+    /// Drawing what stands for the first time.
+    Drawing,
+    /// Bettering what a view shows already, or standing what it may show next.
+    Refining,
+}
+
+impl WorkKind {
+    pub const fn new(name: &'static str, step: WorkStep) -> WorkKind {
+        WorkKind { name, step }
+    }
+}
+
+/// An app's work under way, counted by kind. Cloned, it counts into the same tallies, so work
+/// handed on keeps counting where it began.
+#[derive(Resource, Clone, Default)]
+pub struct Work(Arc<Mutex<Vec<Tally>>>);
+
+struct Tally {
+    kind: &'static WorkKind,
+    running: Arc<AtomicU32>,
+    reported: u32,
+    awaited: bool,
+}
+
+impl Work {
+    /// Tells that `count` things of `kind` are under way this frame, as a state its owner sees
+    /// rather than a task it handed out.
+    pub fn report(&self, kind: &'static WorkKind, count: u32) {
+        self.tallies(kind, |tally| tally.reported = count);
+    }
+
+    /// Tells that `count` things of `kind` a view waits on before it is shown are under way this
+    /// frame: what the view itself still lacks.
+    pub fn report_awaited(&self, kind: &'static WorkKind, count: u32) {
+        self.tallies(kind, |tally| {
+            tally.reported = count;
+            tally.awaited = count > 0;
+        });
+    }
+
+    fn under_way(&self) -> WorkUnderWay {
+        let tallies = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut working: Vec<Working> = tallies
+            .iter()
+            .filter_map(|tally| {
+                let count = tally.running.load(Ordering::Relaxed) + tally.reported;
+                (count > 0).then_some(Working {
+                    kind: tally.kind,
+                    count,
+                    awaited: tally.awaited,
+                })
+            })
+            .collect();
+        working.sort_by_key(|working| (working.kind.step, working.kind.name));
+        WorkUnderWay(working)
+    }
+
+    /// Counts one more thing of `kind` under way for as long as the guard lives.
+    pub fn begin(&self, kind: &'static WorkKind) -> WorkGuard {
+        let running = self.tallies(kind, |tally| Arc::clone(&tally.running));
+        running.fetch_add(1, Ordering::Relaxed);
+        WorkGuard(running)
+    }
+
+    /// Hands `work` of `kind` to the threads for work the frames wait on, which a view's scenery
+    /// and ground go to.
+    pub fn spawn<T: Send + 'static>(
+        &self,
+        kind: &'static WorkKind,
+        work: impl Future<Output = T> + Send + 'static,
+    ) -> Task<T> {
+        self.counted(AsyncComputeTaskPool::get(), kind, work)
+    }
+
+    /// Hands `work` of `kind`, which waits mostly on files or the network, to the threads for
+    /// such work.
+    pub fn spawn_io<T: Send + 'static>(
+        &self,
+        kind: &'static WorkKind,
+        work: impl Future<Output = T> + Send + 'static,
+    ) -> Task<T> {
+        self.counted(IoTaskPool::get(), kind, work)
+    }
+
+    /// Hands `work` of `kind` to the thread behind the view, which runs at the lowest priority:
+    /// work the view can do without for now (a square a map may come to show, a picture drawn to
+    /// be kept), so however long a piece of it takes and however much of it there is, nothing the
+    /// view waits on queues after it.
+    pub fn behind<T: Send + 'static>(
+        &self,
+        kind: &'static WorkKind,
+        work: impl Future<Output = T> + Send + 'static,
+    ) -> Task<T> {
+        let pool = BEHIND.get_or_init(|| {
+            TaskPoolBuilder::new()
+                .num_threads(THREADS_BEHIND)
+                .thread_name("Behind the view".to_owned())
+                .on_thread_spawn(|| {
+                    // A thread left at the priority it had still works, only beside the frames.
+                    let _ = set_current_thread_priority(ThreadPriority::Min);
+                })
+                .build()
+        });
+        self.counted(pool, kind, work)
+    }
+
+    /// Runs `work` of `kind` on a thread of its own, for work that blocks as a pool's must not.
+    #[allow(clippy::disallowed_methods)]
+    pub fn thread<T: Send + 'static>(
+        &self,
+        kind: &'static WorkKind,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> std::thread::JoinHandle<T> {
+        let guard = self.begin(kind);
+        std::thread::spawn(move || {
+            let _guard = guard;
+            work()
+        })
+    }
+
+    /// Hands `work` of `kind` to `pool`, a pool of rayon's an app keeps for work of its own.
+    #[allow(clippy::disallowed_methods)]
+    pub fn spawn_on(
+        &self,
+        pool: &rayon::ThreadPool,
+        kind: &'static WorkKind,
+        work: impl FnOnce() + Send + 'static,
+    ) {
+        let guard = self.begin(kind);
+        pool.spawn(move || {
+            let _guard = guard;
+            work();
+        });
+    }
+
+    /// The asset at `path`, its load counted under `kind` until it has loaded or failed.
+    pub fn load<'a, A: Asset>(
+        &self,
+        assets: &AssetServer,
+        kind: &'static WorkKind,
+        path: impl Into<AssetPath<'a>>,
+    ) -> Handle<A> {
+        self.loads(assets, kind).load(path)
+    }
+
+    /// The asset server's loads, each of them counted under `kind` until it has loaded or failed.
+    #[allow(clippy::disallowed_methods)]
+    pub fn loads<'a>(&self, assets: &'a AssetServer, kind: &'static WorkKind) -> LoadBuilder<'a> {
+        assets.load_builder().with_guard(self.begin(kind))
+    }
+
+    #[allow(clippy::disallowed_methods)]
+    fn counted<T: Send + 'static>(
+        &self,
+        pool: &TaskPool,
+        kind: &'static WorkKind,
+        work: impl Future<Output = T> + Send + 'static,
+    ) -> Task<T> {
+        let guard = self.begin(kind);
+        pool.spawn(async move {
+            let _guard = guard;
+            work.await
+        })
+    }
+
+    fn tallies<R>(&self, kind: &'static WorkKind, on: impl FnOnce(&mut Tally) -> R) -> R {
+        let mut tallies = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let at = match tallies
+            .iter()
+            .position(|tally| std::ptr::eq(tally.kind, kind))
+        {
+            Some(at) => at,
+            None => {
+                tallies.push(Tally {
+                    kind,
+                    running: Arc::default(),
+                    reported: 0,
+                    awaited: false,
+                });
+                tallies.len() - 1
+            }
+        };
+        on(&mut tallies[at])
+    }
+}
+
+/// One thing under way, counted against its kind until it is dropped.
+pub struct WorkGuard(Arc<AtomicU32>);
+
+impl Drop for WorkGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+/// Every kind with work under way as the last frame ended, the earliest step first.
+#[derive(Resource, Default, Clone)]
+pub struct WorkUnderWay(pub Vec<Working>);
+
+/// A kind of work under way, how much of it, and whether a view waits on it.
+#[derive(Clone, Copy)]
+pub struct Working {
+    pub kind: &'static WorkKind,
+    pub count: u32,
+    pub awaited: bool,
+}
+
+impl WorkUnderWay {
+    /// Whether a view waits on any of the work under way.
+    pub fn awaited(&self) -> bool {
+        self.0.iter().any(|working| working.awaited)
+    }
+
+    /// What most wants saying of the work under way: the first a view waits on, else the first.
+    pub fn foremost(&self) -> Option<Working> {
+        let holding = self.0.iter().find(|working| working.awaited);
+        holding.or(self.0.first()).copied()
+    }
+
+    /// The work under way as a probe tells it.
+    pub fn told(&self) -> Vec<ProbeWork> {
+        self.0
+            .iter()
+            .map(|working| ProbeWork {
+                name: working.kind.name.to_owned(),
+                step: working.kind.step,
+                awaited: working.awaited,
+                count: working.count,
+            })
+            .collect()
+    }
+}
+
+/// A kind of work under way as a probe tells it.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+pub struct ProbeWork {
+    pub name: String,
+    pub step: WorkStep,
+    /// Whether a view waits on it before it is shown.
+    pub awaited: bool,
+    pub count: u32,
+}
+
+/// How many threads work behind the view. The frames pay for work nobody waits for whatever its
+/// priority: a core kept busy slows the others, and what it allocates and frees stalls them.
+/// Four such threads took a twelfth of a still view's frame rate and made a seventh of its
+/// frames late, where one takes next to nothing.
+pub const THREADS_BEHIND: usize = 1;
+
+/// Runs `serve` on a thread of its own for as long as it serves (a socket listened on, a log
+/// written as it comes): no work under way, which would never end.
+#[allow(clippy::disallowed_methods)]
+pub fn service<T: Send + 'static>(
+    serve: impl FnOnce() -> T + Send + 'static,
+) -> std::thread::JoinHandle<T> {
+    std::thread::spawn(serve)
+}
+
+/// Lets go of `value` off the main thread, so freeing what a whole game or area is made of never
+/// holds up a frame: no work anything waits on.
+#[allow(clippy::disallowed_methods)]
+pub fn drop_off_thread<T: Send + 'static>(value: T) {
+    AsyncComputeTaskPool::get()
+        .spawn(async move { drop(value) })
+        .detach();
+}
+
+fn take_work_under_way(work: Res<Work>, mut under_way: ResMut<WorkUnderWay>) {
+    *under_way = work.under_way();
+    let mut tallies = work.0.lock().unwrap_or_else(PoisonError::into_inner);
+    for tally in tallies.iter_mut() {
+        tally.reported = 0;
+        tally.awaited = false;
+    }
+}
+
+static BEHIND: OnceLock<TaskPool> = OnceLock::new();
+
+/// Registers a shader library embedded in the binary, as bevy's `load_shader_library!` does. It
+/// is in memory from the start, so there is nothing to wait on and nothing to count.
+#[macro_export]
+macro_rules! shader_library {
+    ($app:expr, $path:literal) => {
+        #[allow(clippy::disallowed_methods)]
+        let () = {
+            bevy::shader::load_shader_library!($app, $path);
+        };
+    };
+}
+
+/// The handle of an asset embedded in the binary, as bevy's `load_embedded_asset!` gives it. It
+/// is in memory from the start, so there is nothing to wait on and nothing to count.
+#[macro_export]
+macro_rules! embedded_asset_handle {
+    ($provider:expr, $path:literal) => {{
+        #[allow(clippy::disallowed_methods)]
+        let handle = bevy::asset::load_embedded_asset!($provider, $path);
+        handle
+    }};
+}

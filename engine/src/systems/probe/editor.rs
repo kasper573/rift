@@ -10,6 +10,7 @@ use super::{ProbeInput, ProbeUiElement};
 use crate::core::math::{MatrixSchema, Offset, Pos, PosSchema, Rect, RectSchema, Size, SizeSchema};
 use crate::core::render::world::OnItsWay;
 use crate::core::units::{Bytes, Meters, Radians, WindowPx};
+use crate::core::work::ProbeWork;
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(tag = "ask", rename_all = "snake_case")]
@@ -59,6 +60,8 @@ pub struct EditorSnapshot {
     pub sceneries_standing: u32,
     /// What the views draw that is still on its way to standing.
     pub on_its_way: OnItsWay,
+    /// The work under way as the last frame ended, the earliest step first.
+    pub work: Vec<ProbeWork>,
     /// Whether the editor is busy with work the interface waits on, such as opening a folder.
     pub busy: bool,
     /// Whether the editor is still loading the folder to check the edits made since it last loaded:

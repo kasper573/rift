@@ -36,6 +36,7 @@ use engine::core::content::{
 use engine::core::script::Expr;
 use engine::core::text::LineText;
 use engine::core::timeline;
+use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::area::{self, AreaDef, AreaId, TimeOfDayName};
 use engine::systems::class::ClassId;
 use engine::systems::memory::MemoryId;
@@ -336,6 +337,8 @@ impl AppliedStep {
 
 pub struct Project {
     pub root: PathBuf,
+    /// Where the work on the game off the frame is counted.
+    pub work: Work,
     pub files: ProjectFiles,
     unsaved: Mutex<Option<UnsavedFiles>>,
     pub content: Option<Content>,
@@ -424,7 +427,7 @@ impl Project {
     /// `progress`.
     pub fn open(
         root: &Path,
-        shapes: Arc<SchemaShapes>,
+        (shapes, work): (Arc<SchemaShapes>, Work),
         progress: &Progress,
     ) -> Result<Project, String> {
         if !root.join(SETTINGS_FILE).is_file() {
@@ -439,6 +442,7 @@ impl Project {
         progress.doing("Loading the game", None);
         let catalogue = NodeCatalogue::build();
         let mut project = Project {
+            work,
             root: root.to_path_buf(),
             loading: None,
             stale: false,
@@ -480,7 +484,7 @@ impl Project {
         &self,
         path: &str,
     ) -> Option<Result<Arc<Row>, Arc<Unreadable>>> {
-        self.typed.read_soon(&self.files, path)
+        self.typed.read_soon(&self.work, &self.files, path)
     }
 
     /// The content file `id` names among the files as they stand now, when it reads.
@@ -1068,7 +1072,7 @@ impl Project {
         );
         let (sender, receiver) = mpsc::channel();
         self.loading = Some(ChannelInbox::new(receiver));
-        std::thread::spawn(move || {
+        self.work.thread(&CHECKING, move || {
             let outcome = background()
                 .install(|| Loaded::of(&files, LoadPurpose::Check, Some(&last), earlier.as_ref()));
             let _ = sender.send(outcome);
@@ -1728,6 +1732,8 @@ fn read_entry(root: &Path, entry: &str) -> Option<FileBytes> {
     std::fs::read(root.join(entry)).ok().map(FileBytes::from)
 }
 
+static CHECKING: WorkKind = WorkKind::new("Checking the game", WorkStep::Loading);
+
 /// The pool the editor works off the frame with, such as loading the folder, holding an area's
 /// ground or what the editor waits on, and what that work runs in parallel: at the lowest
 /// priority, and with as few workers as any pool beside a view has. A priority alone doesn't
@@ -1753,6 +1759,7 @@ pub(crate) fn background() -> &'static rayon::ThreadPool {
 
 /// Lets go of `value` on the background pool: content let go of holds so much that freeing it
 /// would hold up a frame.
+#[allow(clippy::disallowed_methods)]
 pub(crate) fn drop_in_background<T: Send + 'static>(value: T) {
     background().spawn(move || drop(value));
 }

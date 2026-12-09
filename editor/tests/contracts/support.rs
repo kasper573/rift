@@ -16,6 +16,7 @@ use editor::views::area::nodes::SceneTree;
 use engine::core::content::Content;
 use engine::core::math::Pos;
 use engine::core::units::{Degrees, Meters};
+use engine::core::work::Work;
 use engine::systems::GameSettings;
 use engine::systems::area::AreaModule;
 use engine::systems::area::object::{ObjectDef, ObjectShape};
@@ -75,6 +76,7 @@ pub fn open_as_is(game: Game, scratch: &tempfile::TempDir) -> Editor {
     let mut editor = Editor::new(
         UserFolder::at(scratch.path().join("user")),
         EditorSettings::default(),
+        Work::default(),
     );
     editor.project = Some(project);
     editor
@@ -82,7 +84,12 @@ pub fn open_as_is(game: Game, scratch: &tempfile::TempDir) -> Editor {
 
 /// The project in `folder`, opened without settling.
 pub fn open_project(folder: &Path) -> Project {
-    Project::open(folder, SchemaShapes::load(), &Progress::default()).expect("opens")
+    Project::open(
+        folder,
+        (SchemaShapes::load(), Work::default()),
+        &Progress::default(),
+    )
+    .expect("opens")
 }
 
 /// Deletes what `dialog` picked as it decided, waiting for the editor; the reason the dialog came

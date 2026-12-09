@@ -54,14 +54,15 @@ use ui::words;
 
 use bevy::math::{DVec3, Vec3Swizzles};
 use bevy::prelude::UVec2;
+use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
-use bevy::tasks::{AsyncComputeTaskPool, Task};
 use engine::core::content::media::GltfInfos;
 use engine::core::content::{Content, ContentFile, FolderReader, table_of};
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::render::camera::View;
 use engine::core::render::{WorldPlace, WorldRay, facing_rotation};
 use engine::core::units::{Degrees, MeterSize, Meters};
+use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::actor::appearance::look;
 use engine::systems::actor::held;
 use engine::systems::actor::stance;
@@ -341,14 +342,14 @@ impl AreaViewState {
     }
 
     /// The document of `bundle`'s scene once it is worked out off the frame: none while it is.
-    fn doc_of(&mut self, bundle: nodes::SceneBundle) -> Option<Arc<SceneDoc>> {
+    fn doc_of(&mut self, work: &Work, bundle: nodes::SceneBundle) -> Option<Arc<SceneDoc>> {
         if self
             .doc_making
             .as_ref()
             .is_none_or(|making| !making.bundle.same(&bundle))
         {
             let of = bundle.clone();
-            let task = AsyncComputeTaskPool::get().spawn(async move { SceneDoc::of(of) });
+            let task = work.spawn(&READING_SCENE, async move { SceneDoc::of(of) });
             self.doc_making = Some(DocMaking { bundle, task });
         }
         let doc = check_ready(&mut self.doc_making.as_mut()?.task)?;
@@ -947,8 +948,9 @@ fn ground_beside(editor: &Editor, ui: &Ui, view_key: &str, frame: &AreaFrame) {
         return;
     }
     let (ground, grounding) = (ground.clone(), grounding.clone());
-    AsyncComputeTaskPool::get()
-        .spawn(async move {
+    editor
+        .work
+        .spawn(&GROUNDING, async move {
             ground.work_out_missed();
             grounding.store(false, Ordering::Release);
         })
@@ -1168,6 +1170,7 @@ fn cast(
         .map_or(0, |project| project.generation);
     let seen = *frame.canvas.view();
     let sky = shown_sky(editor, frame);
+    let work = editor.work.clone();
     let view = editor.views.area.view_mut(view_key);
     let found_for = (frame.made, sky.sky());
     let by_sky = match &view.cast_by_sky {
@@ -1229,7 +1232,7 @@ fn cast(
             .map_or(0, |preview| preview.seed);
         let holds = by_sky.spawns.get(pointer);
         let kept = preview_of(
-            previews, frame, generation, pointer, spawner, seed, holds, &sky,
+            &work, previews, frame, generation, pointer, spawner, seed, holds, &sky,
         );
         near.extend(
             (kept.places.iter().enumerate())
@@ -1565,6 +1568,7 @@ fn stand_spot(
     reason = "what a preview's places are told by"
 )]
 fn preview_of<'a>(
+    work: &Work,
     previews: &'a mut HashMap<String, PreviewPlaces>,
     frame: &AreaFrame,
     generation: u64,
@@ -1589,7 +1593,7 @@ fn preview_of<'a>(
             .filter(|share| sky.spawns(&frame.reader, share))
             .cloned()
             .collect();
-        let working = AsyncComputeTaskPool::get().spawn(async move {
+        let working = work.spawn(&PREVIEWING, async move {
             spawner::preview_places(&area, &drawn, seed, |share| holding.contains(share))
         });
         let stood = previews.remove(pointer);
@@ -1723,6 +1727,7 @@ pub struct SnapshotParts {
 /// What the map works out of the bundle's modules as it first asks: where each lies on the
 /// ground, and every module that takes room filed by where it does, with how the pointer finds it.
 struct Mapped {
+    work: Work,
     content: Content,
     footings: Derived<Option<Footing>>,
     placed: OnceLock<Placed>,
@@ -1823,7 +1828,12 @@ impl AreaSnapshot {
                 let doc = match drawn_doc {
                     Some(doc) if doc.bundle().same(&def) => doc.clone(),
                     Some(doc) if doc.bundle().same_scene(&def) => Arc::new(doc.reading(def)),
-                    _ => match editor.views.area.view_mut(view_key).doc_of(def) {
+                    _ => match editor
+                        .views
+                        .area
+                        .view_mut(view_key)
+                        .doc_of(&editor.work, def)
+                    {
                         Some(doc) => doc,
                         // Until the document is worked out, the view goes on showing the scene
                         // as it was.
@@ -2251,8 +2261,9 @@ impl AreaSnapshot {
         }
         if !self.mapped.placing.swap(true, Ordering::AcqRel) {
             let parts = self.clone();
-            AsyncComputeTaskPool::get()
-                .spawn(async move {
+            self.mapped
+                .work
+                .spawn(&MAPPING, async move {
                     parts.placed_now();
                 })
                 .detach();
@@ -2400,6 +2411,7 @@ impl SnapshotParts {
         {
             Some(drawn) => drawn.mapped.clone(),
             None => Arc::new(Mapped {
+                work: editor.work.clone(),
                 content: content.clone(),
                 footings: Derived::of(&doc),
                 placed: OnceLock::new(),
@@ -2722,3 +2734,8 @@ pub fn run_action(editor: &mut Editor, frame: &AreaSnapshot, action: AreaAction)
 /// How many pixels off the pointer what the world found in the picture may lie and still be taken
 /// as what the pointer is over, while the pointer moves faster than the world looks.
 const STAGE_SLACK: i32 = 4;
+
+static READING_SCENE: WorkKind = WorkKind::new("Reading the scene", WorkStep::Loading);
+static GROUNDING: WorkKind = WorkKind::new("Working out the ground", WorkStep::Standing);
+static PREVIEWING: WorkKind = WorkKind::new("Placing spawns", WorkStep::Refining);
+static MAPPING: WorkKind = WorkKind::new("Mapping the scene", WorkStep::Refining);

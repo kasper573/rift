@@ -203,10 +203,19 @@ struct ShownCursor {
 #[derive(Resource)]
 struct CursorImages(Vec<(CursorId, Handle<Image>)>);
 
-fn load_cursors(content: Res<Content>, assets: Res<AssetServer>, mut commands: Commands) {
+fn load_cursors(
+    content: Res<Content>,
+    work: Res<crate::core::work::Work>,
+    assets: Res<AssetServer>,
+    mut commands: Commands,
+) {
+    let picture = &crate::core::assets::INTERFACE_PICTURES;
     let images = content
         .ids::<CursorDef>()
-        .map(|cursor| (cursor, assets.load(cursor.get(&content).image.path())))
+        .map(|cursor| {
+            let path = cursor.get(&content).image.path();
+            (cursor, work.load(&assets, picture, path))
+        })
         .collect();
     commands.insert_resource(CursorImages(images));
 }

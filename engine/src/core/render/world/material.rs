@@ -22,8 +22,8 @@ use bevy::render::render_resource::{
 };
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::{Shader, ShaderRef};
+use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
-use bevy::tasks::{AsyncComputeTaskPool, Task};
 use bevy::world_serialization::WorldInstanceReady;
 
 use image::imageops::{self, FilterType};
@@ -32,10 +32,15 @@ use serde::{Deserialize, Serialize};
 
 use super::gpu::clearing::CLEARING_CIRCLE;
 use super::shine::SHINE_BUFFER;
+use crate::core::assets;
 use crate::core::render::Look;
 use crate::core::vfx::board::ShaderBoardImage;
 use crate::core::vfx::shader::PARAMS_BYTES;
 use crate::core::vfx::uniform::{ParamsUniform, SiteUniform, VfxShaderKey};
+use crate::core::work::{Work, WorkKind, WorkStep};
+
+/// A material's pictures scaled to the size they are drawn at.
+pub static SCALING: WorkKind = WorkKind::new("Scaling textures", WorkStep::Preparing);
 
 pub type WorldMaterial = ExtendedMaterial<StandardMaterial, WorldLook>;
 
@@ -475,8 +480,8 @@ pub fn material_picture(
                 pictures.replaced.push(picture);
             }
             let reading = world
-                .resource::<AssetServer>()
-                .load_builder()
+                .resource::<Work>()
+                .loads(world.resource::<AssetServer>(), &assets::TEXTURES)
                 .with_settings(|settings: &mut ImageLoaderSettings| {
                     settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
                 })
@@ -498,8 +503,9 @@ pub fn material_picture(
             PictureState::Reading(reading) => {
                 let read = world.resource::<Assets<Image>>().get(&*reading).cloned();
                 if let Some(read) = read {
-                    let scaling = AsyncComputeTaskPool::get()
-                        .spawn(async move { scaled(read, kind, largest) });
+                    let scaling = world
+                        .resource::<Work>()
+                        .spawn(&SCALING, async move { scaled(read, kind, largest) });
                     *state = PictureState::Scaling(scaling);
                 } else if world
                     .resource::<AssetServer>()

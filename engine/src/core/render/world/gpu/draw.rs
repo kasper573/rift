@@ -174,8 +174,8 @@ pub struct GroundDrawPlugin;
 
 impl Plugin for GroundDrawPlugin {
     fn build(&self, app: &mut App) {
-        bevy::shader::load_shader_library!(app, "terrain.wesl");
-        bevy::shader::load_shader_library!(app, "sheet.wesl");
+        crate::shader_library!(app, "terrain.wesl");
+        crate::shader_library!(app, "sheet.wesl");
         bevy::asset::embedded_asset!(app, "terrain_depth.wesl");
         app.add_plugins(ExtractComponentPlugin::<GroundDraw>::default());
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
@@ -788,7 +788,7 @@ fn start(
             ..default()
         }),
         grid: grid.get_mesh_vertex_buffer_layout(&mut layouts),
-        depth: bevy::asset::load_embedded_asset!(assets.as_ref(), "terrain_depth.wesl"),
+        depth: crate::embedded_asset_handle!(assets.as_ref(), "terrain_depth.wesl"),
         depth_clip_control: prepass.depth_clip_control_supported,
     });
     commands.init_resource::<GroundGrid>();

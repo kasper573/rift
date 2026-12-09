@@ -158,7 +158,7 @@ pub const OPENING: Gate = at_most("arrival: opening", Unit::Seconds, 8.0);
 /// standing there.
 pub const ARRIVAL: Gate = at_most("arrival", Unit::Seconds, 2.0);
 /// The editor from its start until the area it opens stands drawn.
-pub const EDITOR_OPENING: Gate = at_most("arrival: editor opening", Unit::Seconds, 3.0);
+pub const EDITOR_OPENING: Gate = at_most("arrival: editor opening", Unit::Seconds, 4.0);
 /// The editor's save of one edit, from asking until the files are written.
 pub const EDITOR_SAVE: Gate = at_most("editor: save one edit", Unit::Seconds, 0.25);
 

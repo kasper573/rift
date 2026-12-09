@@ -43,7 +43,7 @@ impl<Q: DeserializeOwned + Send + 'static> ProbeSocket<Q> {
         let answers = Answers(Arc::new(Mutex::new(stream)));
         let (ask, asked) = channel();
         let thread_answers = answers.clone();
-        std::thread::spawn(move || {
+        crate::core::work::service(move || {
             for line in BufReader::new(questions).lines().map_while(Result::ok) {
                 if let Ok(question) = serde_json::from_str::<Q>(&line) {
                     if ask.send(question).is_err() {

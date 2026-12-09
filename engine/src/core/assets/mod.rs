@@ -16,15 +16,26 @@ use bevy::world_serialization::WorldAsset;
 
 use crate::core::content::gltf;
 use crate::core::content::sync::SyncedAssets;
+use crate::core::work::{Work, WorkKind, WorkStep};
+
+/// Models loading: what a view shows is drawn from them, so it waits on them.
+pub static MODELS: WorkKind = WorkKind::new("Loading models", WorkStep::Loading);
+/// Pictures the world is drawn with loading: the ground's and the materials'.
+pub static TEXTURES: WorkKind = WorkKind::new("Loading textures", WorkStep::Loading);
+/// Pictures the interface shows loading: icons, cursors, the reliefs of cards.
+pub static INTERFACE_PICTURES: WorkKind =
+    WorkKind::new("Loading interface pictures", WorkStep::Loading);
+pub static SOUNDS: WorkKind = WorkKind::new("Loading sounds", WorkStep::Loading);
+pub static ANIMATIONS: WorkKind = WorkKind::new("Loading animations", WorkStep::Loading);
 
 /// A model's scene as a prop, an item or what a figure holds is drawn: its textures stand on the
 /// GPU alone, as nothing reads them back, where a skin's are read for its paint.
 pub fn model_scene(
+    work: &Work,
     assets: &AssetServer,
     model: impl Into<AssetPath<'static>>,
 ) -> Handle<WorldAsset> {
-    assets
-        .load_builder()
+    work.loads(assets, &MODELS)
         .with_settings(drawn_only)
         .load(GltfAssetLabel::Scene(0).from_asset(model))
 }
@@ -33,9 +44,12 @@ pub fn model_scene(
 /// buffers, so its meshes stay off the GPU, and its textures stand there alone as
 /// [`model_scene`]'s do. It loads through a source of its own, so a scene of the same model, which
 /// bevy draws from those meshes, loads apart from it.
-pub fn model(assets: &AssetServer, model: impl Into<AssetPath<'static>>) -> Handle<Gltf> {
-    assets
-        .load_builder()
+pub fn model(
+    work: &Work,
+    assets: &AssetServer,
+    model: impl Into<AssetPath<'static>>,
+) -> Handle<Gltf> {
+    work.loads(assets, &MODELS)
         .with_settings(read_into_arenas)
         .load(model.into().with_source(ARENA_SOURCE))
 }

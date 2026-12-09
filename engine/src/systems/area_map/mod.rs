@@ -26,6 +26,7 @@ use crate::core::render::world::opacity::Opacity;
 use crate::core::text::LineText;
 use crate::core::text::{self, TextLook};
 use crate::core::units::{MeterSize, Meters, Radians};
+use crate::core::work::{Work, WorkKind, WorkStep};
 use crate::systems::actor::{Action, Actor, Name};
 use crate::systems::area::{self, AreaId, AreaTag};
 use crate::systems::attention::{self, AttentionId};
@@ -47,6 +48,7 @@ pub struct AreaMapPlugin;
 
 impl Plugin for AreaMapPlugin {
     fn build(&self, app: &mut App) {
+        crate::core::work::WorkPlugin::ensure(app);
         pictures::init(app);
         app.init_resource::<tab::MapTabLook>()
             .init_resource::<MarksShown>()
@@ -54,6 +56,12 @@ impl Plugin for AreaMapPlugin {
                 Update,
                 (tab::rest, preload, pictures::keep)
                     .chain()
+                    .run_if(in_state(ClientScreen::Area)),
+            )
+            .add_systems(
+                Update,
+                report_map
+                    .after(pictures::keep)
                     .run_if(in_state(ClientScreen::Area)),
             )
             .add_systems(OnExit(ClientScreen::Area), pictures::forget);
@@ -98,6 +106,23 @@ pub fn ready_for(world: &World, area: AreaId) -> bool {
     world
         .get_resource::<pictures::MapPictures>()
         .is_none_or(|map| map.ready_for(area))
+}
+
+pub static DRAWING_MAP: WorkKind = WorkKind::new("Drawing the map", WorkStep::Drawing);
+
+/// Tells a map of the area the player stands in that is still filling in as work under way, so a
+/// view isn't shown before the map that goes with it.
+fn report_map(world: &mut World) {
+    let Some(area) = crate::systems::player::session::me(world)
+        .and_then(|me| world.get::<AreaTag>(me))
+        .map(|tag| tag.area)
+    else {
+        return;
+    };
+    let filling = !ready_for(world, area);
+    world
+        .resource::<Work>()
+        .report_awaited(&DRAWING_MAP, u32::from(filling));
 }
 
 /// Opens the map on `sight`, which it shows for as long as it stays open: closing the map or

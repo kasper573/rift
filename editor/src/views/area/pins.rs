@@ -48,7 +48,7 @@ pub fn arrivals(editor: &Editor, area_key: &str) -> Vec<ArrivalPin> {
 /// one in a file not yet parsed shows once the background has parsed it.
 fn arrivals_at_hand(editor: &Editor, area_key: &str) -> Vec<ArrivalPin> {
     arrivals_where(editor, area_key, |project, file| {
-        project.files.json_at_hand(file)
+        project.files.json_at_hand(&project.work, file)
     })
 }
 

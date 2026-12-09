@@ -1,10 +1,10 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use bevy::tasks::AsyncComputeTaskPool;
 use engine::core::content::Content;
 use engine::core::math::Pos;
 use engine::core::units::Meters;
+use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::area::AreaDef;
 use engine::systems::area::{self, Area, Pictured};
 use engine::systems::region::Whereabouts;
@@ -67,10 +67,12 @@ pub(super) fn status_bar(
             forms::metres(ground.y)
         ));
         if frame.in_map(ground) {
-            left.extend(
-                view.ground_told
-                    .of(frame.canvas.area(), &frame.content, ground),
-            );
+            left.extend(view.ground_told.of(
+                &editor.work,
+                frame.canvas.area(),
+                &frame.content,
+                ground,
+            ));
             editor.status.place = frame
                 .content
                 .by_path::<AreaDef>(&frame.bundle)
@@ -127,7 +129,13 @@ struct GroundAsked {
 }
 
 impl GroundTold {
-    fn of(&self, area: &Arc<Area>, content: &Content, ground: Pos<Meters>) -> Option<String> {
+    fn of(
+        &self,
+        work: &Work,
+        area: &Arc<Area>,
+        content: &Content,
+        ground: Pos<Meters>,
+    ) -> Option<String> {
         let asked = GroundAsked {
             area: Arc::as_ptr(area) as usize,
             at: (ground.x.to_bits(), ground.y.to_bits()),
@@ -141,17 +149,19 @@ impl GroundTold {
         if !answers && !self.asking.swap(true, Ordering::AcqRel) {
             let (area, content) = (area.clone(), content.clone());
             let (answer, asking) = (self.answered.clone(), self.asking.clone());
-            AsyncComputeTaskPool::get()
-                .spawn(async move {
-                    let told = told_of(&area, &content, ground);
-                    *answer.lock().unwrap_or_else(PoisonError::into_inner) = Some((asked, told));
-                    asking.store(false, Ordering::Release);
-                })
-                .detach();
+            work.spawn(&TELLING, async move {
+                let told = told_of(&area, &content, ground);
+                *answer.lock().unwrap_or_else(PoisonError::into_inner) = Some((asked, told));
+                asking.store(false, Ordering::Release);
+            })
+            .detach();
         }
         answered.map(|(_, told)| told)
     }
 }
+
+static TELLING: WorkKind =
+    WorkKind::new("Telling the ground under the pointer", WorkStep::Refining);
 
 fn told_of(area: &Area, content: &Content, ground: Pos<Meters>) -> String {
     let mut what = if area.walk().walkable(ground) {

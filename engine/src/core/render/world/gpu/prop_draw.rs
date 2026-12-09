@@ -80,8 +80,8 @@ pub struct PropDrawPlugin;
 
 impl Plugin for PropDrawPlugin {
     fn build(&self, app: &mut App) {
-        bevy::shader::load_shader_library!(app, "instance.wesl");
-        bevy::shader::load_shader_library!(app, "impostor_bake.wesl");
+        crate::shader_library!(app, "instance.wesl");
+        crate::shader_library!(app, "impostor_bake.wesl");
         bevy::asset::embedded_asset!(app, "instanced.wesl");
         bevy::asset::embedded_asset!(app, "impostor.wesl");
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
@@ -399,13 +399,13 @@ fn start(
         instances,
         singled,
         layout: model.get_mesh_vertex_buffer_layout(&mut layouts),
-        shader: bevy::asset::load_embedded_asset!(assets.as_ref(), "instanced.wesl"),
+        shader: crate::embedded_asset_handle!(assets.as_ref(), "instanced.wesl"),
         clearing: UniformBuffer::default(),
         mesh: every,
         built: HashMap::default(),
         bake,
         impostors: ImpostorPipeline {
-            shader: bevy::asset::load_embedded_asset!(assets.as_ref(), "impostor.wesl"),
+            shader: crate::embedded_asset_handle!(assets.as_ref(), "impostor.wesl"),
             atlas,
             prepass_moving: prepass.view_layout_motion_vectors.clone(),
             prepass_still: prepass.view_layout_no_motion_vectors.clone(),
@@ -511,13 +511,11 @@ fn draw_bakes(bakes: BakeQueue) {
         light_keys,
         views,
         mut orders,
-        progress,
     } = bakes;
     if orders.bakes.is_empty() {
         return;
     }
     let (Some(mut pipeline), Some(atlas)) = (pipeline, atlas) else {
-        progress.left_out();
         return;
     };
     let (Some(vertices), Some(indices), Some(mesh), Some(clearing)) = (
@@ -526,14 +524,12 @@ fn draw_bakes(bakes: BakeQueue) {
         pipeline.mesh.buffer().cloned(),
         pipeline.clearing.buffer().cloned(),
     ) else {
-        progress.left_out();
         return;
     };
     let Some((view_key, view_group)) = views
         .iter()
         .find_map(|(view, group)| Some((*keys.get(&view.retained_view_entity)?, group)))
     else {
-        progress.left_out();
         return;
     };
     let warmth = Warmth {
@@ -612,9 +608,6 @@ fn draw_bakes(bakes: BakeQueue) {
     if baked {
         queue.submit([encoder.finish()]);
     }
-    if !orders.bakes.is_empty() {
-        progress.left_out();
-    }
 }
 
 /// What the bakes draw with.
@@ -634,7 +627,6 @@ struct BakeQueue<'w, 's> {
     views:
         Query<'w, 's, (&'static ExtractedView, &'static MeshViewBindGroup), Without<LightEntity>>,
     orders: ResMut<'w, ImpostorOrders>,
-    progress: Res<'w, RenderProgress>,
 }
 
 /// The keys of every view there is, lit, and of every depth view, the cameras' prepasses and the

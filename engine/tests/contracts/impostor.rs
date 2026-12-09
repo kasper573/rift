@@ -28,6 +28,7 @@ use engine::core::render::world::sky::Daylight;
 use engine::core::render::world::{self, WorldScenePlugin};
 use engine::core::units::{Bytes, Degrees, Meters};
 use engine::core::vfx::render::VfxMaterialsPlugin;
+use engine::core::work::Work;
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::rain::{RainField, Shelter};
 use engine::systems::area::scenery::{self, Eyes, PropKindAsked, PropKinds, SceneryPlugin, Sight};
@@ -248,10 +249,11 @@ fn a_prop_models_impostor_is_baked_once_and_read_from_the_profile_after() {
             .expect("the prop loads");
         let key = PropKinds::key(&content, prop);
         let kept = KindSeenFromAbove::kept(&key);
+        let work = again.world().resource::<Work>().clone();
         let asked = again
             .world_mut()
             .resource_mut::<PropKinds>()
-            .ask(&key, &content, prop);
+            .ask(&work, (&key, &content, prop));
         assert!(
             matches!((&kept, &asked), (Some(kept), PropKindAsked::Seen(seen)) if **seen == *kept),
             "how the {name} is seen from above is kept under the profile, and the next start \

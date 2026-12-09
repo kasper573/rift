@@ -1036,7 +1036,12 @@
     "awaiting_grass": "Growing grass",
     "awaiting_scenery": "Drawing the scenery",
     "awaiting_map": "Drawing the map",
-    "awaiting_materials": "Preparing materials"
+    "awaiting_materials": "Preparing materials",
+    "awaiting_loading": "Loading",
+    "awaiting_preparing": "Preparing the world",
+    "awaiting_standing": "Raising the world",
+    "awaiting_drawing": "Drawing the world",
+    "awaiting_refining": "Refining the view"
   },
   "settings": {
     "section_interface": "Interface",

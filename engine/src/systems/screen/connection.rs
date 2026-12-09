@@ -1,6 +1,6 @@
 use bevy::app::AppExit;
 use bevy::prelude::*;
-use bevy::tasks::{IoTaskPool, Task};
+use bevy::tasks::Task;
 use bevy_egui::EguiPrimaryContextPass;
 use bevy_replication::ServerLink;
 use ui::egui;
@@ -20,9 +20,13 @@ use crate::core::render::transition::{ActiveTransition, ScreenTransitionPhase};
 use crate::core::time;
 use crate::core::timeline;
 use crate::core::units::Seconds;
+use crate::core::work::{Work, WorkKind, WorkStep};
 use crate::systems::messages;
 use crate::systems::player::characters::{ChosenCharacter, SessionRefusal, SessionRequest};
 use crate::systems::player::{JoinRequest, session};
+
+/// A session asked of the server, to connect to the world it hands out.
+pub static CONNECTING: WorkKind = WorkKind::new("Connecting to the server", WorkStep::Connecting);
 
 pub struct ConnectionPlugin;
 
@@ -123,7 +127,7 @@ fn begin_session(world: &mut World) {
         credentials.authorization,
         body,
     );
-    let task = IoTaskPool::get().spawn(fetch);
+    let task = world.resource::<Work>().spawn_io(&CONNECTING, fetch);
     timeline::mark("session asked");
     world.insert_resource(PendingSession { task });
 }

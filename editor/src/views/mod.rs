@@ -33,9 +33,9 @@ use bevy::winit::{UpdateMode, WinitSettings};
 use engine::core::assets::{self, SyncedAssetReader};
 use engine::core::content::sync::SyncedAssets;
 use engine::core::content::{Content, ContentFile};
-use engine::core::jobs;
 use engine::core::math::Pos;
 use engine::core::units::Meters;
+use engine::core::work;
 use engine::systems::GameSettings;
 use engine::systems::area::Place;
 use engine::systems::area::{AreaDef, sixteenth};
@@ -164,7 +164,7 @@ fn share_content(editor: &mut Editor, world: &mut World) {
     };
     if editor.views.shared_generation != Some(generation) {
         if let Some(replaced) = world.remove_resource::<Content>() {
-            jobs::drop_off_thread(replaced);
+            work::drop_off_thread(replaced);
         }
         world.insert_resource(content);
         editor.views.shared_generation = Some(generation);

@@ -8,14 +8,15 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
-use bevy::tasks::{AsyncComputeTaskPool, Task};
 use engine::core::ground::{
     GroundGrid, GroundHeight, GroundValue, Heightfield, Level, PaintMap, TileKey, WaterLevel,
     WaterMap, WaterSurface,
 };
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{MeterPos, Meters};
+use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::area::AreaDef;
 use engine::systems::area::TerrainId;
 use engine::systems::water::{MAX_WATERS, WaterId};
@@ -141,6 +142,7 @@ pub struct Stroke {
     /// The tiles of ground read off the frame for the dabs.
     reads: GroundReads,
     ended: bool,
+    pub(super) work: Work,
 }
 
 /// A stroke of the brush before it is laid on the ground: the way a sculpt stroke shapes it, as
@@ -183,8 +185,8 @@ impl HeldStroke {
 
     /// The stroke laying `what` on `area`, its dabs waiting to be laid in order; none when the
     /// area already names every terrain or water it can and `what` lays yet another.
-    pub fn begin(self, area: &AreaDef, what: StrokeKind) -> Option<Stroke> {
-        let mut stroke = Stroke::begin(area, what)?;
+    pub fn begin(self, work: &Work, area: &AreaDef, what: StrokeKind) -> Option<Stroke> {
+        let mut stroke = Stroke::begin(work, area, what)?;
         stroke.waiting = self.dabs;
         stroke.ended = self.ended;
         Some(stroke)
@@ -211,7 +213,7 @@ pub enum StrokeKind {
 impl Stroke {
     /// A stroke starting on `area`'s ground; none when the area already names every terrain or
     /// water it can and `what` lays yet another.
-    pub fn begin(area: &AreaDef, what: StrokeKind) -> Option<Stroke> {
+    pub fn begin(work: &Work, area: &AreaDef, what: StrokeKind) -> Option<Stroke> {
         let mut terrains = area.terrains.clone();
         let mut waters = area.waters.clone();
         match what {
@@ -237,6 +239,7 @@ impl Stroke {
             laying: None,
             reads: GroundReads::default(),
             ended: false,
+            work: work.clone(),
         })
     }
 
@@ -290,7 +293,7 @@ impl Stroke {
             anchor: self.anchor,
         };
         let what = self.what;
-        self.laying = Some(AsyncComputeTaskPool::get().spawn(async move {
+        self.laying = Some(self.work.spawn(&LAYING, async move {
             for dab in ready {
                 laid.apply(what, &dab);
             }
@@ -336,7 +339,7 @@ impl Stroke {
                 (*self.water).clone(),
                 (*self.water_map).clone(),
             );
-            read &= self.reads.ready(tile, loaded, move || {
+            read &= self.reads.ready(&self.work, tile, loaded, move || {
                 let read = [
                     heights.read(tile),
                     paint.read(tile),
@@ -445,6 +448,7 @@ impl GroundReads {
     /// that is no longer `loaded` was let go of since, and is read again.
     pub fn ready(
         &mut self,
+        work: &Work,
         tile: TileKey,
         loaded: bool,
         read: impl FnOnce() -> bool + Send + 'static,
@@ -458,7 +462,7 @@ impl GroundReads {
             Some(Some(true)) | None => {
                 let done = Arc::new(OnceLock::new());
                 let finished = done.clone();
-                crate::project::background().spawn(move || {
+                work.spawn_on(crate::project::background(), &READING_GROUND, move || {
                     let _ = finished.set(read());
                 });
                 self.0.insert(tile, done);
@@ -467,6 +471,10 @@ impl GroundReads {
         }
     }
 }
+
+static LAYING: WorkKind = WorkKind::new("Laying a stroke", WorkStep::Preparing);
+static READING_GROUND: WorkKind =
+    WorkKind::new("Reading the ground under a brush", WorkStep::Loading);
 
 /// A number no stroke has had yet, so a viewport that drew one stroke's terrain never takes
 /// another's for it.

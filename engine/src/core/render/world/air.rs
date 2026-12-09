@@ -412,7 +412,7 @@ fn start_pipeline(
     let keeping = cache.queue_compute_pipeline(ComputePipelineDescriptor {
         label: Some(KEEP_AIR.into()),
         layout: vec![keep.clone()],
-        shader: bevy::asset::load_embedded_asset!(assets.as_ref(), "keep_air.wesl"),
+        shader: crate::embedded_asset_handle!(assets.as_ref(), "keep_air.wesl"),
         ..default()
     });
     commands.insert_resource(AirPipeline {
@@ -442,7 +442,7 @@ fn start_pipeline(
             "flat_air_depth_bind_group_layout",
             &BindGroupLayoutEntries::single(ShaderStages::FRAGMENT, texture_depth_2d()),
         ),
-        shader: bevy::asset::load_embedded_asset!(assets.as_ref(), "air.wesl"),
+        shader: crate::embedded_asset_handle!(assets.as_ref(), "air.wesl"),
         both_ways: device
             .features()
             .contains(WgpuFeatures::DUAL_SOURCE_BLENDING),

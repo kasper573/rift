@@ -12,7 +12,7 @@ use std::sync::{Arc, OnceLock};
 use bevy::math::{DVec2, DVec3};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
-use bevy::tasks::{AsyncComputeTaskPool, Task, TaskPool};
+use bevy::tasks::Task;
 
 use super::prop::PropId;
 use super::scenery::expand::SceneryChunk;
@@ -33,7 +33,14 @@ use crate::core::render::world::clouds::{CLOUD_TILE, CloudDrift, CloudReading, C
 use crate::core::render::{CameraRig, Look, RenderOrigin};
 use crate::core::time::{TimeCourse, UnixMillis, WallClock, WeatherClock};
 use crate::core::units::{MeterSize, Meters};
+use crate::core::work::{Work, WorkKind, WorkStep};
 use crate::systems::{GameSettings, WorldArea};
+
+/// What shelters the ground from the rain worked out, and laid round where it falls.
+pub static SHELTERING: WorkKind =
+    WorkKind::new("Finding shelter from the rain", WorkStep::Refining);
+/// The rain laid over the field it falls in.
+pub static RAINING: WorkKind = WorkKind::new("Laying the rain", WorkStep::Refining);
 
 /// How many cells of the rain field lie each way round the camera's subject, and how wide each
 /// is: far enough for the rain seen on the horizon to fall where the field says.
@@ -695,6 +702,7 @@ struct Rolling {
 impl FallingRain {
     fn new(world: &mut World, area_id: AreaId, area: &Arc<Area>) -> FallingRain {
         let (content, area) = (world.resource::<Content>().clone(), area.clone());
+        let work = world.resource::<Work>().clone();
         world
             .resource_mut::<Shelter>()
             .set_if_neq(Shelter::default());
@@ -707,10 +715,11 @@ impl FallingRain {
             sheltered_round: None,
             shelters: None,
             sheltering: None,
-            finding: area.climate.rain.is_some().then(|| {
-                AsyncComputeTaskPool::get_or_init(TaskPool::default)
-                    .spawn(async move { Shelters::of(&content, &area) })
-            }),
+            finding: area
+                .climate
+                .rain
+                .is_some()
+                .then(|| work.spawn(&SHELTERING, async move { Shelters::of(&content, &area) })),
             strokes: Vec::new(),
             thunder: Vec::new(),
             rng: Rng::fork_of(world),
@@ -764,7 +773,9 @@ impl FallingRain {
             since,
         };
         self.laying = Some(
-            AsyncComputeTaskPool::get_or_init(TaskPool::default).spawn(async move { job.lay() }),
+            world
+                .resource::<Work>()
+                .spawn(&RAINING, async move { job.lay() }),
         );
     }
 
@@ -808,7 +819,7 @@ impl FallingRain {
         let span = SHELTER_CELL.0 * SHELTER_SIDE as f64;
         let window = Rect::new(corner, Size::new(span, span));
         let shelters = shelters.clone();
-        let laying = AsyncComputeTaskPool::get_or_init(TaskPool::default).spawn(async move {
+        let laying = world.resource::<Work>().spawn(&SHELTERING, async move {
             let mut tops = vec![OPEN_TOP; SHELTER_SIDE * SHELTER_SIDE];
             for chunk in shelters.reaching(window) {
                 for sheltering in chunk.iter() {

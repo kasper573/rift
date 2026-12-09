@@ -250,7 +250,7 @@ fn start(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetSer
                 ),
             ),
         ),
-        outline_shader: bevy::asset::load_embedded_asset!(assets.as_ref(), "outline.wesl"),
+        outline_shader: crate::embedded_asset_handle!(assets.as_ref(), "outline.wesl"),
         between: device.create_sampler(&SamplerDescriptor {
             label: Some("outline marks"),
             mag_filter: FilterMode::Linear,

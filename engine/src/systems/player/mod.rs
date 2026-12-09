@@ -30,7 +30,7 @@ use crate::core::content::{
 use crate::core::math::{Offset, Pos, Rng};
 use crate::core::script::{EventKind, GlobalPlayerId, PlayerHost, Vocabulary};
 use crate::core::text::LineText;
-use crate::core::time::{self, DayClock, DayTold, TimeCourse, UnixMillis, WallClock, WeatherClock};
+use crate::core::time::{DayClock, DayTold, TimeCourse, UnixMillis, WallClock, WeatherClock};
 use crate::core::units::{Meters, MetersPerSec, PlaybackRate, Radians, Seconds};
 use crate::systems::account::{AccountId, AccountIdentity};
 use crate::systems::actor::preset::ModelPresetDef;
@@ -178,15 +178,9 @@ pub struct CommandLock;
 
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct ArrivalHold {
-    pub until: Seconds,
     /// Whether the client reported the place drawn.
     pub drawn: bool,
 }
-
-/// How long an arrival holds its character: the client reveals a view that is still not drawable
-/// after this long, and reports the arrival, while the server releases the hold on its own if no
-/// report comes in.
-pub const ARRIVAL_PATIENCE: Seconds = Seconds(5.0);
 
 #[derive(JsonSchema, Message, Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct AreaDrawn;
@@ -385,15 +379,12 @@ pub fn hold_arrival(world: &mut World, actor: Entity) {
     if world.get::<PlayedBy>(actor).is_none() {
         return;
     }
-    let until = time::uptime(world) + ARRIVAL_PATIENCE;
-    world.entity_mut(actor).insert(ArrivalHold {
-        until,
-        drawn: false,
-    });
+    world.entity_mut(actor).insert(ArrivalHold { drawn: false });
 }
 
-/// Lets go of each arrival its client has drawn, or whose patience ran out, once the character
-/// has been put down where it arrived.
+/// Lets go of each arrival its client has drawn, once the character has been put down where it
+/// arrived. Only the client knows when the place is drawn, so the hold waits on its word however
+/// long that takes: a client that never says so holds only its own character.
 pub fn arrival_holds(world: &mut World) {
     let drawn: Vec<Entity> = drain_requests::<AreaDrawn>(world)
         .into_iter()
@@ -406,11 +397,10 @@ pub fn arrival_holds(world: &mut World) {
             hold.drawn = true;
         }
     }
-    let now = time::uptime(world);
     let arrived: Vec<Entity> = world
         .query::<(Entity, &ArrivalHold, Has<Landing>)>()
         .iter(world)
-        .filter(|(_, hold, landing)| !landing && (hold.drawn || hold.until <= now))
+        .filter(|(_, hold, landing)| !landing && hold.drawn)
         .map(|(entity, ..)| entity)
         .collect();
     for player in arrived {

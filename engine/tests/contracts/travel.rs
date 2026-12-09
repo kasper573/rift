@@ -14,9 +14,7 @@ use engine::systems::held_ground;
 use engine::systems::interact::{self, InteractRequest};
 use engine::systems::memory::{self, MemoryDef};
 use engine::systems::movement::{self, MoveRequest, MoveSeq, Position, moving, position};
-use engine::systems::player::{
-    self, ARRIVAL_PATIENCE, AreaDrawn, JoinRequest, Welcome, Xp, commands_locked,
-};
+use engine::systems::player::{self, AreaDrawn, JoinRequest, Welcome, Xp, commands_locked};
 use engine::systems::{notification, npc, stat};
 use serde_json::{Value, json};
 use testkit::{Game, Map, Sim, dialogue};
@@ -24,9 +22,10 @@ use testkit::{Game, Map, Sim, dialogue};
 const ROAD: Pos<Meters> = Pos::new(13.0, 6.0);
 
 #[test]
-fn an_arrival_holds_until_the_client_reports_its_area_drawn_or_the_patience_runs_out() {
+fn an_arrival_holds_until_the_client_reports_its_area_drawn_however_long_that_takes() {
     let mut sim = harbour();
     let player = arriving(&mut sim);
+    sim.run(60.0);
     assert!(commands_locked(&sim.world, player));
     notification::error(&mut sim.world, player, "Mind the gap");
     sim.tick();
@@ -54,15 +53,6 @@ fn an_arrival_holds_until_the_client_reports_its_area_drawn_or_the_patience_runs
     );
     sim.send(conn, AreaDrawn);
     sim.tick();
-    assert!(!commands_locked(&sim.world, player));
-
-    let mut sim = harbour();
-    let player = arriving(&mut sim);
-
-    sim.run(ARRIVAL_PATIENCE.0 - 1.0);
-    assert!(commands_locked(&sim.world, player));
-
-    sim.run(2.0);
     assert!(!commands_locked(&sim.world, player));
 }
 

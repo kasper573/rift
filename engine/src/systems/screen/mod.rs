@@ -89,6 +89,7 @@ pub struct ClientScreenPlugin {
 
 impl Plugin for ClientScreenPlugin {
     fn build(&self, app: &mut App) {
+        crate::core::work::WorkPlugin::ensure(app);
         app.insert_state(ClientScreen::Loading);
         if let Some(credentials) = &self.credentials {
             app.insert_resource(credentials.clone());
@@ -457,5 +458,15 @@ messages! {
         awaiting_map,
         /// What the corner of the covered screen says while the materials the view draws with are made.
         awaiting_materials,
+        /// What the corner of the covered screen says while files and assets of another kind load.
+        awaiting_loading,
+        /// What the corner of the covered screen says while what is read is made ready in another way.
+        awaiting_preparing,
+        /// What the corner of the covered screen says while the view stands up something else.
+        awaiting_standing,
+        /// What the corner of the covered screen says while the view draws something else.
+        awaiting_drawing,
+        /// What the corner of the covered screen says while the view is bettered in another way.
+        awaiting_refining,
     }
 }

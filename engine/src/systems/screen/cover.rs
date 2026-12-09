@@ -1,14 +1,17 @@
 use bevy::prelude::*;
 use bevy_egui::EguiPrimaryContextPass;
-use strum::VariantArray;
 use ui::{dusk, egui, float};
 
 use super::{ClientScreen, ScreenMessages};
+use crate::core::assets;
 use crate::core::content::Content;
 use crate::core::gui::{self, Band};
 use crate::core::render::transition::{ActiveTransition, ScreenTransitionPhase};
-use crate::core::render::world::on_its_way;
-use crate::systems::area::{self, AreaDef, AreaId, scenery};
+use crate::core::render::world::gpu::{arena, clipmap};
+use crate::core::render::world::{self, material, paint, terrain};
+use crate::core::work::{WorkKind, WorkStep, WorkUnderWay, Working};
+use crate::systems::area::scenery;
+use crate::systems::area::{self, AreaDef, AreaId};
 use crate::systems::area_map;
 use crate::systems::messages;
 
@@ -28,27 +31,13 @@ impl Plugin for CoverStatusPlugin {
     }
 }
 
-/// Something a covered view of an area waits on before it is uncovered, in the order such things
-/// come: the area entered, what it draws with, then its scenery standing up and drawn. A kind of
-/// prop whose impostor is still baking draws as its model meanwhile, so the bake is not waited on.
-#[derive(VariantArray, Clone, Copy, Debug, PartialEq, Eq)]
+/// Something a covered view of an area waits on before it is uncovered: the cover closing over
+/// it, the area it is put down in, and any work under way a view waits on.
+#[derive(Clone, Copy)]
 pub enum ViewWait {
     Cover,
     Area,
-    Models,
-    Textures,
-    Pipelines,
-    GroundPictures,
-    Skins,
-    Ground,
-    Props,
-    Copies,
-    FarField,
-    Canopy,
-    Grass,
-    Scenery,
-    Map,
-    LeftOut,
+    Work(Working),
 }
 
 impl ViewWait {
@@ -57,67 +46,32 @@ impl ViewWait {
         match self {
             ViewWait::Cover => "the cover",
             ViewWait::Area => "the area shown",
-            ViewWait::Models => "models",
-            ViewWait::Textures => "textures",
-            ViewWait::Pipelines => "pipelines",
-            ViewWait::GroundPictures => "ground pictures",
-            ViewWait::Skins => "skins",
-            ViewWait::Ground => "ground",
-            ViewWait::Props => "props",
-            ViewWait::Copies => "copies",
-            ViewWait::FarField => "the far field",
-            ViewWait::Canopy => "canopy",
-            ViewWait::Grass => "grass",
-            ViewWait::Scenery => "the scenery drawn",
-            ViewWait::Map => "the map",
-            ViewWait::LeftOut => "a draw left out",
+            ViewWait::Work(working) => working.kind.name,
         }
     }
 }
 
-/// A wait still pending, with how many of its things are left where they are counted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PendingWait {
-    pub wait: ViewWait,
-    pub count: u32,
-}
-
-/// What a covered view of `area` still waits on, in [`ViewWait`]'s order.
-pub fn view_waits(world: &mut World, area: AreaId) -> Vec<PendingWait> {
-    let coming = on_its_way(world);
-    let short = scenery::shortfalls(world);
-    let pending = |wait: ViewWait| -> Option<u32> {
-        match wait {
-            ViewWait::Cover => (world.resource::<ActiveTransition>().phase()
-                == ScreenTransitionPhase::Out)
-                .then_some(0),
-            ViewWait::Area => (area::render::shown(world) != Some(area)).then_some(0),
-            ViewWait::Models => counted(coming.models),
-            ViewWait::Textures => counted(coming.textures),
-            ViewWait::Pipelines => counted(coming.compiling),
-            ViewWait::GroundPictures => counted(coming.pictures),
-            ViewWait::Skins => counted(coming.skins),
-            ViewWait::Ground => short.ground.any().then_some(0),
-            ViewWait::Props => short.props.any().then_some(0),
-            ViewWait::Copies => short.copies.any().then_some(0),
-            ViewWait::FarField => short.far.seen().then_some(0),
-            ViewWait::Canopy => short.canopy.seen().then_some(0),
-            ViewWait::Grass => short.grass.any().then_some(0),
-            ViewWait::Scenery => scenery::view_standing(world).then_some(0),
-            ViewWait::Map => (!area_map::ready_for(world, area)).then_some(0),
-            ViewWait::LeftOut => coming.left_out.then_some(0),
-        }
-    };
-    ViewWait::VARIANTS
-        .iter()
-        .filter_map(|&wait| pending(wait).map(|count| PendingWait { wait, count }))
+/// What a covered view of `area` still waits on, the earliest first.
+pub fn view_waits(world: &World, area: AreaId) -> Vec<ViewWait> {
+    let covering = world.resource::<ActiveTransition>().phase() == ScreenTransitionPhase::Out;
+    let shown = area::render::shown(world) == Some(area);
+    let holding = world.resource::<WorkUnderWay>().0.clone();
+    (covering.then_some(ViewWait::Cover))
+        .into_iter()
+        .chain((!shown).then_some(ViewWait::Area))
+        .chain(
+            holding
+                .into_iter()
+                .filter(|working| working.awaited)
+                .map(ViewWait::Work),
+        )
         .collect()
 }
 
 /// Says that the covered view of `area` waits on the first of `waits` under way behind the cover.
-pub fn await_view(world: &mut World, area: AreaId, waits: &[PendingWait]) {
-    if let Some(&pending) = waits.iter().find(|pending| pending.wait != ViewWait::Cover) {
-        world.resource_mut::<CoverStatus>().0 = Some(Awaited::View { area, pending });
+pub fn await_view(world: &mut World, area: AreaId, waits: &[ViewWait]) {
+    if let Some(&wait) = waits.iter().find(|wait| !matches!(wait, ViewWait::Cover)) {
+        world.resource_mut::<CoverStatus>().0 = Some(Awaited::View { area, wait });
     }
 }
 
@@ -131,11 +85,11 @@ pub fn await_answer(world: &mut World) {
 #[derive(Resource, Default)]
 struct CoverStatus(Option<Awaited>);
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy)]
 enum Awaited {
     Connection,
     Answer,
-    View { area: AreaId, pending: PendingWait },
+    View { area: AreaId, wait: ViewWait },
 }
 
 impl Awaited {
@@ -144,45 +98,89 @@ impl Awaited {
         match self {
             Awaited::Connection => words.awaiting_connection().to_owned(),
             Awaited::Answer => words.awaiting_answer().to_owned(),
-            Awaited::View { area, pending } => view_said(words, content, area, pending),
+            Awaited::View { area, wait } => match wait {
+                ViewWait::Cover | ViewWait::Area => entering(words, content, area),
+                ViewWait::Work(working) => work_said(words, content, area, working),
+            },
         }
     }
 }
 
-fn view_said(
-    words: &ScreenMessages,
-    content: &Content,
-    area: AreaId,
-    pending: PendingWait,
-) -> String {
-    let count = pending.count;
-    match pending.wait {
-        ViewWait::Cover | ViewWait::Area => {
-            let name = content
-                .table::<AreaDef>()
-                .get(area)
-                .map_or("", |def| def.name.as_str());
-            words.awaiting_area(name)
-        }
-        ViewWait::Models => words.awaiting_models(count),
-        ViewWait::Textures => words.awaiting_textures(count),
-        ViewWait::Pipelines => words.awaiting_shaders(count),
-        ViewWait::GroundPictures => words.awaiting_ground_pictures().to_owned(),
-        ViewWait::Skins => words.awaiting_skins(count),
-        ViewWait::Ground => words.awaiting_ground().to_owned(),
-        ViewWait::Props => words.awaiting_props().to_owned(),
-        ViewWait::Copies => words.awaiting_copies().to_owned(),
-        ViewWait::FarField => words.awaiting_far_field().to_owned(),
-        ViewWait::Canopy => words.awaiting_canopy().to_owned(),
-        ViewWait::Grass => words.awaiting_grass().to_owned(),
-        ViewWait::Scenery => words.awaiting_scenery().to_owned(),
-        ViewWait::Map => words.awaiting_map().to_owned(),
-        ViewWait::LeftOut => words.awaiting_materials().to_owned(),
+fn entering(words: &ScreenMessages, content: &Content, area: AreaId) -> String {
+    let name = content
+        .table::<AreaDef>()
+        .get(area)
+        .map_or("", |def| def.name.as_str());
+    words.awaiting_area(name)
+}
+
+/// How a player is told of `working`: in words of its own for the work a view most often waits
+/// on, and otherwise of the step it comes in, so work of a kind new to the engine is told too.
+fn work_said(words: &ScreenMessages, content: &Content, area: AreaId, working: Working) -> String {
+    let count = working.count;
+    let among =
+        |kinds: &[&'static WorkKind]| kinds.iter().any(|kind| std::ptr::eq(working.kind, *kind));
+    if among(&[&area::render::READING_TOPS]) {
+        entering(words, content, area)
+    } else if among(&[&assets::MODELS, &world::PLACING_MODELS, &arena::PREPARING]) {
+        words.awaiting_models(count)
+    } else if among(&[
+        &assets::TEXTURES,
+        &world::MODEL_TEXTURES,
+        &material::SCALING,
+    ]) {
+        words.awaiting_textures(count)
+    } else if among(&[&world::COMPILING]) {
+        words.awaiting_shaders(count)
+    } else if among(&[&world::PAINTING, &terrain::STACKING, &paint::BAKING_PAINTS]) {
+        words.awaiting_ground_pictures().to_owned()
+    } else if among(&[&world::DRESSING]) {
+        words.awaiting_skins(count)
+    } else if among(&[
+        &scenery::RAISING_GROUND,
+        &scenery::READING_TILES,
+        &clipmap::READING_GROUND,
+    ]) {
+        words.awaiting_ground().to_owned()
+    } else if among(&[
+        &scenery::PLACING_PROPS,
+        &scenery::PICKING,
+        &scenery::STANDING_LOTS,
+    ]) {
+        words.awaiting_props().to_owned()
+    } else if among(&[&scenery::SCATTERING]) {
+        words.awaiting_copies().to_owned()
+    } else if among(&[&scenery::FAR_FIELD]) {
+        words.awaiting_far_field().to_owned()
+    } else if among(&[&scenery::GROWING_CANOPY, &scenery::CANOPY]) {
+        words.awaiting_canopy().to_owned()
+    } else if among(&[&scenery::GROWING_GRASS]) {
+        words.awaiting_grass().to_owned()
+    } else if among(&[
+        &scenery::DRAWING_SCENERY,
+        &scenery::PLANNING,
+        &scenery::RESTANDING,
+    ]) {
+        words.awaiting_scenery().to_owned()
+    } else if among(&[&area_map::DRAWING_MAP]) {
+        words.awaiting_map().to_owned()
+    } else if among(&[&world::LEFT_OUT]) {
+        words.awaiting_materials().to_owned()
+    } else {
+        step_said(words, working.kind.step)
     }
 }
 
-fn counted(count: u32) -> Option<u32> {
-    (count > 0).then_some(count)
+fn step_said(words: &ScreenMessages, step: WorkStep) -> String {
+    match step {
+        WorkStep::Connecting => words.awaiting_connection(),
+        WorkStep::Loading => words.awaiting_loading(),
+        WorkStep::Preparing => words.awaiting_preparing(),
+        WorkStep::Standing => words.awaiting_standing(),
+        WorkStep::Drawing => words.awaiting_drawing(),
+        WorkStep::Refining => words.awaiting_refining(),
+    }
+    .to_owned()
 }
 
 fn forget_uncovered(

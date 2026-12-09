@@ -20,6 +20,7 @@ use crate::core::render::world::body::Body;
 use crate::core::render::{CameraRig, Look, RenderOrigin, Shot, ground_height, window_size};
 use crate::core::time::{self, UnixMillis};
 use crate::core::units::{Degrees, Meters, MetersPerSec, PlaybackRate, Radians, Seconds};
+use crate::core::work::WorkUnderWay;
 use crate::systems::GameSettings;
 use crate::systems::actor::held::{Held, stance_of};
 use crate::systems::actor::look::LookFraming;
@@ -112,8 +113,7 @@ pub fn ready(world: &mut World) -> bool {
     let select = character_select::area(world.resource::<Content>());
     select.is_some()
         && render::shown(world) == select
-        && !area::scenery::standing(world)
-        && !crate::core::render::world::readying(world)
+        && !world.resource::<WorkUnderWay>().awaited()
         && world
             .get_resource::<Lineup>()
             .is_some_and(|lineup| !lineup.glyphs.is_empty())

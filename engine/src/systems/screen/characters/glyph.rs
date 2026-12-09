@@ -458,7 +458,11 @@ fn draped(world: &World, def: &GlyphDef, at: Pos<Meters>, base: Meters) -> Mesh 
 
 /// A material that adds `picture` to what lies under it, unlit, dark until given a colour.
 fn glowing(world: &mut World, picture: &ImageRef) -> Handle<StandardMaterial> {
-    let texture = world.resource::<AssetServer>().load(picture.path());
+    let texture = world.resource::<crate::core::work::Work>().load(
+        world.resource::<AssetServer>(),
+        &crate::core::assets::TEXTURES,
+        picture.path(),
+    );
     world
         .resource_mut::<Assets<StandardMaterial>>()
         .add(StandardMaterial {

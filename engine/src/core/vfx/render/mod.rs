@@ -47,7 +47,7 @@ pub struct VfxMaterialsPlugin;
 impl Plugin for VfxMaterialsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<crate::core::render::RenderOrigin>();
-        bevy::shader::load_shader_library!(app, "effect_frame.wesl");
+        crate::shader_library!(app, "effect_frame.wesl");
         bevy::asset::embedded_asset!(app, "effect_vertex.wesl");
         app.add_plugins(Material2dPlugin::<TextMaterial>::default())
             .add_plugins(MaterialPlugin::<EffectMaterial>::default())
@@ -81,6 +81,7 @@ pub struct VfxRenderPlugin;
 
 impl Plugin for VfxRenderPlugin {
     fn build(&self, app: &mut App) {
+        crate::core::work::WorkPlugin::ensure(app);
         app.init_resource::<crate::core::render::RenderOrigin>();
         app.add_plugins((VfxMaterialsPlugin, HanabiPlugin))
             .init_resource::<play::ParticleAssets>()

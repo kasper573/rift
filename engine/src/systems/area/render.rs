@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
+use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
-use bevy::tasks::{AsyncComputeTaskPool, Task};
 
 use super::scenery::{self, Eyes, Scenery, SceneryPlugin, ShowsProp, Sight, SkyEffects};
 use super::shown_weather::ShownWeather;
@@ -25,6 +25,7 @@ use crate::core::timeline;
 use crate::core::units::{MeterSize, Meters};
 use crate::core::vfx::render::SiteExtent;
 use crate::core::vfx::standing::StandingVfx;
+use crate::core::work::{Work, WorkKind, WorkStep};
 use crate::systems::actor::Hitbox;
 use crate::systems::actor::plate::{self, PlateLabel};
 use crate::systems::area::rain::FallHeard;
@@ -34,10 +35,14 @@ use crate::systems::player::session::MyCharacter;
 use crate::systems::screen::{self, ClientScreen};
 use crate::systems::water::ripples::RippleSpot;
 
+/// The top tiles of an area's grounds read before it is shown.
+pub static READING_TOPS: WorkKind = WorkKind::new("Reading the area", WorkStep::Loading);
+
 pub struct AreaRenderPlugin;
 
 impl Plugin for AreaRenderPlugin {
     fn build(&self, app: &mut App) {
+        crate::core::work::WorkPlugin::ensure(app);
         app.init_resource::<crate::core::render::RenderOrigin>();
         app.add_plugins(SceneryPlugin)
             .init_resource::<ShownArea>()
@@ -157,8 +162,9 @@ fn tops_read(world: &mut World, area: AreaId) -> bool {
     if shown.tops_read() {
         return true;
     }
-    let task = AsyncComputeTaskPool::get()
-        .spawn(async move { timeline::time("area: ground tops read", || shown.read_tops()) });
+    let task = world.resource::<Work>().spawn(&READING_TOPS, async move {
+        timeline::time("area: ground tops read", || shown.read_tops())
+    });
     world.resource_mut::<ReadingTops>().0 = Some((area, task));
     false
 }

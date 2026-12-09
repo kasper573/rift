@@ -353,7 +353,7 @@ pub fn start_game_server(
         .map_err(|error| format!("{} doesn't run: {error}", binary.display()))?;
     let stdout = process.stdout.take().expect("a piped stdout");
     let (ready, readied) = channel();
-    std::thread::spawn(move || {
+    crate::core::work::service(move || {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             match serde_json::from_str::<ReadyLine>(&line) {
                 Ok(line) => {
