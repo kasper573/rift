@@ -2,32 +2,29 @@
 //! and never waits on one; a world stepped frame by frame for a picture takes each the frame after
 //! it was handed out, so it comes out alike every time.
 //!
-//! The work itself is handed out through [`Work`](crate::core::work::Work), which counts it.
+//! The work itself is handed out through [`Work`](work::Work), which counts it.
 
 use bevy::app::{TaskPoolOptions, TaskPoolThreadAssignmentPolicy};
 use bevy::prelude::*;
 use bevy::tasks::{Task, block_on};
 
-use crate::core::par;
+use crate::core::{par, work};
 
 /// How a program that draws a view shares the machine's threads out. What the view waits on
 /// off the frame (the scenery coming into it, the ground under it) is most of what such a
-/// program works at, where bevy by itself keeps it to a quarter of the threads and four at the
-/// most. It gets three in eight of them: with half, every core of a machine whose cores each
-/// run two threads is busy while scenery stands, and the frames beside it run a half longer for
-/// an arrival a tenth shorter. A frame's systems, which fill few, get what is left, no more
-/// than `frame_workers` of them. The parallel passes of the code such a program shares with
-/// every other run beside both, on a pool started here ([`par::start_beside_view`]).
+/// program works at: the engine's threads for it ([`work::start_threads`]) get three in eight of
+/// them, where with half every core of a machine whose cores each run two threads is busy while
+/// scenery stands, and the frames beside it run a half longer for an arrival a tenth shorter.
+/// A frame's systems, which fill few, get what is left, no more than `frame_workers` of them.
+/// Bevy's own pool for work off the frame keeps its own share. The parallel passes of the code
+/// such a program shares with every other run beside both, on a pool started here
+/// ([`par::start_beside_view`]).
 pub fn view_threads(frame_workers: usize) -> TaskPoolOptions {
     par::start_beside_view();
+    let threads = std::thread::available_parallelism().map_or(1, |threads| threads.get());
+    work::start_threads((threads * 3 / 8).max(2));
     let shares = TaskPoolOptions::default();
     TaskPoolOptions {
-        async_compute: TaskPoolThreadAssignmentPolicy {
-            min_threads: 2,
-            max_threads: usize::MAX,
-            percent: 0.375,
-            ..shares.async_compute
-        },
         compute: TaskPoolThreadAssignmentPolicy {
             max_threads: frame_workers,
             ..shares.compute

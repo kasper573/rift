@@ -12,8 +12,8 @@ use bevy::asset::RenderAssetUsages;
 use bevy::image::{ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
-use bevy::tasks::{AsyncComputeTaskPool, Task};
 use bevy_egui::{EguiTextureHandle, EguiUserTextures};
 use image::{RgbaImage, imageops};
 use schemars::JsonSchema;
@@ -620,7 +620,7 @@ const FADE_SECS: f64 = 0.25;
 /// again among the view's work once a map comes to want it.
 fn start_reading(world: &mut World, order: &[(Place, Wanted)]) {
     let jobs = world.resource::<Work>().clone();
-    let opened_room = AsyncComputeTaskPool::get().thread_num().max(1);
+    let opened_room = crate::core::work::threads();
     let room = (opened_room / 2).max(1);
     let beside_room = (room / 2).max(1);
     let mut map = world.resource_mut::<MapPictures>();

@@ -281,6 +281,8 @@ struct Progress {
     left_out: AtomicBool,
     whole: AtomicBool,
     missing: AtomicU32,
+    awaits_pipeline: AtomicBool,
+    awaited_pipeline: AtomicBool,
 }
 
 impl RenderProgress {
@@ -305,6 +307,11 @@ impl RenderProgress {
         self.0.left_out.store(true, Ordering::Relaxed);
     }
 
+    /// Whether a draw of the last frame was left out for want of a pipeline still compiling.
+    pub(crate) fn awaited_pipeline(&self) -> bool {
+        self.0.awaited_pipeline.load(Ordering::Relaxed)
+    }
+
     /// Notes how many instances the camera views' kernels drew coarser than their size asked, in
     /// the latest frame read back.
     pub(crate) fn missing_drawn(&self, instances: u32) {
@@ -314,6 +321,7 @@ impl RenderProgress {
     /// Notes a draw left out for want of a pipeline in `state`, unless it failed for good.
     pub(crate) fn awaiting(&self, state: &CachedPipelineState) {
         if !matches!(state, CachedPipelineState::Err(_)) {
+            self.0.awaits_pipeline.store(true, Ordering::Relaxed);
             self.left_out();
         }
     }
@@ -321,6 +329,7 @@ impl RenderProgress {
 
 fn begin_progress(progress: Res<RenderProgress>) {
     progress.0.left_out.store(false, Ordering::Relaxed);
+    progress.0.awaits_pipeline.store(false, Ordering::Relaxed);
 }
 
 fn count_progress(cache: Res<PipelineCache>, progress: Res<RenderProgress>) {
@@ -330,6 +339,10 @@ fn count_progress(cache: Res<PipelineCache>, progress: Res<RenderProgress>) {
         .store(cache.waiting_pipelines().count(), Ordering::Relaxed);
     progress.0.whole.store(
         !progress.0.left_out.load(Ordering::Relaxed),
+        Ordering::Relaxed,
+    );
+    progress.0.awaited_pipeline.store(
+        progress.0.awaits_pipeline.load(Ordering::Relaxed),
         Ordering::Relaxed,
     );
     progress.0.frames.fetch_add(1, Ordering::Relaxed);

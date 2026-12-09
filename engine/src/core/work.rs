@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use bevy::asset::{AssetPath, AssetServer, LoadBuilder};
 use bevy::prelude::*;
-use bevy::tasks::{AsyncComputeTaskPool, IoTaskPool, Task, TaskPool, TaskPoolBuilder};
+use bevy::tasks::{IoTaskPool, Task, TaskPool, TaskPoolBuilder};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use thread_priority::{ThreadPriority, set_current_thread_priority};
@@ -141,13 +141,14 @@ impl Work {
     }
 
     /// Hands `work` of `kind` to the threads for work the frames wait on, which a view's scenery
-    /// and ground go to.
+    /// and ground go to: the engine's own ([`start_threads`]), never a pool of bevy's, whose
+    /// pipeline tasks each hold a thread of its pool while they wait on one lock.
     pub fn spawn<T: Send + 'static>(
         &self,
         kind: &'static WorkKind,
         work: impl Future<Output = T> + Send + 'static,
     ) -> Task<T> {
-        self.counted(AsyncComputeTaskPool::get(), kind, work)
+        self.counted(waited_on(), kind, work)
     }
 
     /// Hands `work` of `kind`, which waits mostly on files or the network, to the threads for
@@ -344,9 +345,30 @@ pub fn service<T: Send + 'static>(
 /// holds up a frame: no work anything waits on.
 #[allow(clippy::disallowed_methods)]
 pub fn drop_off_thread<T: Send + 'static>(value: T) {
-    AsyncComputeTaskPool::get()
-        .spawn(async move { drop(value) })
-        .detach();
+    waited_on().spawn(async move { drop(value) }).detach();
+}
+
+/// Starts the threads [`Work::spawn`] hands work to, `threads` of them, unless they have started
+/// already. A program that doesn't start them has a quarter of the hardware threads, between one
+/// and four, as bevy gives its own pool for such work.
+pub fn start_threads(threads: usize) {
+    WAITED_ON.get_or_init(|| {
+        TaskPoolBuilder::new()
+            .num_threads(threads.max(1))
+            .thread_name("Work".to_owned())
+            .build()
+    });
+}
+
+/// How many threads [`Work::spawn`] hands work to.
+pub fn threads() -> usize {
+    waited_on().thread_num()
+}
+
+fn waited_on() -> &'static TaskPool {
+    let threads = std::thread::available_parallelism().map_or(1, |threads| threads.get());
+    start_threads((threads / 4).clamp(1, 4));
+    WAITED_ON.get().expect("started just now")
 }
 
 fn take_work_under_way(work: Res<Work>, mut under_way: ResMut<WorkUnderWay>) {
@@ -359,6 +381,7 @@ fn take_work_under_way(work: Res<Work>, mut under_way: ResMut<WorkUnderWay>) {
 }
 
 static BEHIND: OnceLock<TaskPool> = OnceLock::new();
+static WAITED_ON: OnceLock<TaskPool> = OnceLock::new();
 
 static LOADING_BUILT_IN: WorkKind = WorkKind::new("Loading built-in assets", WorkStep::Loading);
 

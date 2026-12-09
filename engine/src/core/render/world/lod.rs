@@ -145,16 +145,22 @@ fn coarser(indices: &[u32], positions: &[[f32; 3]], attributes: &[f32]) -> Vec<(
         NORMAL_WEIGHT,
     ];
     let unlocked = vec![false; positions.len()];
-    let mut levels = Vec::new();
+    let mut levels: Vec<(Vec<u32>, f32)> = Vec::new();
     let mut triangles = indices.len() / 3;
     loop {
         let target = triangles / 2;
         if target == 0 {
             return levels;
         }
+        // Each level halves the one before it rather than the whole mesh again, so the chain
+        // costs about two passes over the mesh however many levels it has; how far it strays is
+        // then at most what each step strayed, added up.
+        let (finer, strayed) = levels.last().map_or((indices, 0.0), |(finer, strays)| {
+            (finer.as_slice(), *strays)
+        });
         let mut strays = 0.0;
         let kept = meshopt::simplify_with_attributes_and_locks_decoder(
-            indices,
+            finer,
             positions,
             attributes,
             &weights,
@@ -169,7 +175,7 @@ fn coarser(indices: &[u32], positions: &[[f32; 3]], attributes: &[f32]) -> Vec<(
         if kept_triangles == 0 || kept_triangles * 4 > triangles * 3 {
             return levels;
         }
-        levels.push((kept, strays));
+        levels.push((kept, strayed + strays));
         triangles = kept_triangles;
     }
 }

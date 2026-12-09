@@ -8,7 +8,6 @@ use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats};
 use bevy::light::atmosphere::ScatteringMedium;
 use bevy::prelude::*;
 use bevy::shader::{Shader, ShaderLoader};
-use bevy::tasks::{AsyncComputeTaskPool, TaskPoolBuilder};
 use bevy::world_serialization::WorldSerializationPlugin;
 use bevy_egui::EguiUserTextures;
 use engine::core::content::Content;
@@ -222,7 +221,7 @@ fn every_square_the_map_shows_comes_however_many_it_asks_for() {
     world.init_resource::<EguiUserTextures>();
     world.init_resource::<PropKinds>();
     // Two threads start one square at a time, fewer than the map asks for at once.
-    AsyncComputeTaskPool::get_or_init(|| TaskPoolBuilder::new().num_threads(2).build());
+    engine::core::work::start_threads(2);
 
     let mut tiles = MapTileCounts::default();
     for _ in 0..FRAMES {

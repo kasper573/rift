@@ -102,6 +102,7 @@ impl Plugin for PropDrawPlugin {
                     (
                         bind_props.after(cull::prepare_occlusion),
                         draw_bakes
+                            .after(cull::prepare_culls)
                             .after(prepare_mesh_view_bind_groups)
                             .after(prepare_material_bind_groups)
                             .after(write_material_bind_group_buffers),
@@ -511,9 +512,13 @@ fn draw_bakes(bakes: BakeQueue) {
         prepass_keys,
         light_keys,
         views,
+        culls,
         mut orders,
+        progress,
     } = bakes;
-    if orders.bakes.is_empty() {
+    // The views' own draws come first: bevy makes one pipeline at a time, so a bake's, and the
+    // ones a bake readies for later draws, would hold up a pipeline a view is waiting on.
+    if orders.bakes.is_empty() || progress.awaited_pipeline() {
         return;
     }
     let (Some(mut pipeline), Some(atlas)) = (pipeline, atlas) else {
@@ -527,17 +532,35 @@ fn draw_bakes(bakes: BakeQueue) {
     ) else {
         return;
     };
-    let Some((view_key, view_group)) = views
+    let drawing: HashSet<RetainedViewEntity> = culls
+        .0
+        .values()
+        .flat_map(|cull| cull.views.keys().copied())
+        .collect();
+    let cameras: Vec<_> = views
         .iter()
-        .find_map(|(view, group)| Some((*keys.get(&view.retained_view_entity)?, group)))
-    else {
+        .filter(|(view, _)| drawing.contains(&view.retained_view_entity))
+        .filter_map(|(view, group)| Some((view, *keys.get(&view.retained_view_entity)?, group)))
+        .collect();
+    // The bake borrows one camera's view, the same one every frame while the cameras stay, so a
+    // material's bake pipeline is made once rather than once for each camera it happened to borrow.
+    let Some(&(_, view_key, view_group)) = cameras.iter().min_by_key(|(view, ..)| {
+        let retained = view.retained_view_entity;
+        (retained.main_entity.id(), retained.subview_index)
+    }) else {
         return;
     };
     let warmth = Warmth {
-        lit: keys.values().copied().collect(),
-        depth: prepass_keys
-            .values()
-            .chain(light_keys.values())
+        lit: cameras.iter().map(|(_, key, _)| *key).collect(),
+        depth: cameras
+            .iter()
+            .filter_map(|(view, ..)| prepass_keys.get(&view.retained_view_entity))
+            .chain(
+                light_keys
+                    .iter()
+                    .filter(|(light, _)| drawing.contains(*light))
+                    .map(|(_, key)| key),
+            )
             .copied()
             .collect(),
     };
@@ -627,12 +650,16 @@ struct BakeQueue<'w, 's> {
     light_keys: Res<'w, LightKeyCache>,
     views:
         Query<'w, 's, (&'static ExtractedView, &'static MeshViewBindGroup), Without<LightEntity>>,
+    culls: Res<'w, PropCulls>,
     orders: ResMut<'w, ImpostorOrders>,
+    progress: Res<'w, RenderProgress>,
 }
 
-/// The keys of every view there is, lit, and of every depth view, the cameras' prepasses and the
-/// lights', which every pipeline a model may draw with is queued for as the model is baked: a
-/// model is baked as it is readied, under the cover, so no pipeline compiles at its first draw.
+/// The keys of every view that draws props, lit, and of every depth view that does, the cameras'
+/// prepasses and the lights', which every pipeline a model may draw with is queued for as the
+/// model is baked: a model is baked as it is readied, so no pipeline compiles at its first draw. A
+/// view that draws no props is left out: its pipelines would only hold up the ones the props
+/// need, made one at a time.
 struct Warmth {
     lit: Vec<MeshPipelineKey>,
     depth: Vec<MeshPipelineKey>,
