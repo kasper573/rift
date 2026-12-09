@@ -339,7 +339,7 @@ impl Planner for SettleActions {
         let situations: Vec<_> = self.actors.query(world).into_iter().collect();
         self.settled = situations
             .par_iter()
-            .with_min_len(par::grain(situations.len()))
+            .with_min_len(par::grain(world, situations.len()))
             .filter_map(|&(entity, actor, stats, playing, walking)| {
                 let action = if stats.is_some_and(stat::dead) {
                     Action::Dead

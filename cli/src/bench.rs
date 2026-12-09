@@ -894,6 +894,10 @@ fn server_at(content: &Content, layout: sim::Layout, areas: usize, repeat: u32) 
         "[bench] as the run ended: {} players walking, {} in a conversation",
         median.walking, median.talking
     );
+    assert!(
+        median.walking > 0 && median.talking > 0,
+        "the players play their roles, or the ticks measure an idle world"
+    );
     println!(
         "[bench] as the run ended: {} npcs standing, {} of everything walking",
         median.alive.0, median.alive.1
@@ -1016,8 +1020,12 @@ fn measure_ticks(bench: &mut Bench) -> Timings {
     let mut samples = Vec::with_capacity(MEASURE);
     let mut sent = 0;
     for _ in 0..MEASURE {
+        // Each player decides what to do on a machine of its own: the server's tick is what it
+        // does with what they ask, and what it sends them back.
+        let clock = bench.play();
         let started = Instant::now();
-        sent += step(bench);
+        bench.tick(None, clock);
+        sent += bench.send_out();
         samples.push(started.elapsed().as_secs_f64() * 1000.0);
     }
     samples.sort_by(f64::total_cmp);

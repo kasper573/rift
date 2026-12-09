@@ -434,7 +434,7 @@ impl Planner for TrackUnderfoot {
             .collect();
         self.crossings = positions
             .par_iter()
-            .with_min_len(par::grain(positions.len()))
+            .with_min_len(par::grain(world, positions.len()))
             .filter_map(|&(actor, at, area_id)| {
                 let mut now: Vec<Entity> = filed
                     .within(Rect::new(at, Size::zero()))

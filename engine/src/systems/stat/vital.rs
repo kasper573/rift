@@ -148,7 +148,7 @@ impl Planner for SettleVitals {
         let entities: Vec<Entity> = self.living.query(world).iter().collect();
         self.past = entities
             .par_iter()
-            .with_min_len(par::grain(entities.len()))
+            .with_min_len(par::grain(world, entities.len()))
             .flat_map_iter(|&entity| {
                 Vital::BOTH
                     .into_iter()

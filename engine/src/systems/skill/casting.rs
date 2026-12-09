@@ -467,7 +467,7 @@ impl Planner for StepCasts {
         let casters = reach::casting(self.intents.query(world).iter());
         self.steps = casters
             .par_iter()
-            .with_min_len(par::grain(casters.len()))
+            .with_min_len(par::grain(world, casters.len()))
             .map(|&(caster, intent)| (caster, intent, step_of(world, caster, intent)))
             .collect();
     }

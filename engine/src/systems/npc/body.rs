@@ -166,7 +166,7 @@ impl Planner for DriveBodies {
         talking.sort_unstable();
         self.drives = npcs
             .par_iter()
-            .with_min_len(par::grain(npcs.len()))
+            .with_min_len(par::grain(world, npcs.len()))
             .filter_map(|&npc| Some((npc, drive_of(world, npc, &talking)?)))
             .collect();
     }

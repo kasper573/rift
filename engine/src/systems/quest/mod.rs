@@ -1254,7 +1254,7 @@ impl Planner for AnnounceQuests {
         let players: Vec<Entity> = self.logs.query(world).iter().collect();
         self.announced = players
             .par_iter()
-            .with_min_len(par::grain(players.len()))
+            .with_min_len(par::grain(world, players.len()))
             .filter_map(|&player| Some((player, announcement(world, player, clock)?)))
             .collect();
     }

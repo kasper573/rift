@@ -435,7 +435,7 @@ impl Planner for AdvanceWalks {
         let ids: Vec<Entity> = self.movers.query(world).iter().collect();
         self.strides = ids
             .par_iter()
-            .with_min_len(par::grain(ids.len()))
+            .with_min_len(par::grain(world, ids.len()))
             .map(|&id| stride(world, id, dt))
             .collect();
         self.stride_of.clear();

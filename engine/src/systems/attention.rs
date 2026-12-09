@@ -206,7 +206,7 @@ impl Planner for MarkAttention {
         let chunks = world.resource::<ChunkIndex>();
         let mut seen: Vec<(Entity, Entity)> = players
             .par_iter()
-            .with_min_len(par::grain(players.len()))
+            .with_min_len(par::grain(world, players.len()))
             .flat_map_iter(|&player| {
                 let standing = world
                     .get::<AreaTag>(player)
@@ -257,7 +257,7 @@ impl Planner for MarkAttention {
         let found = &self.found;
         self.changed = players
             .par_iter()
-            .with_min_len(par::grain(players.len()))
+            .with_min_len(par::grain(world, players.len()))
             .map(|&player| {
                 let mut attention = Attention::default();
                 let from = found.partition_point(|&(marked, ..)| marked < player);

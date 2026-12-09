@@ -2,6 +2,7 @@
 //! jobs leave cores idle behind the one slow item (a route to plan, a crowd to scan); too many cost
 //! more to hand out than to run. A few jobs per core balances the two.
 
+use bevy_ecs::prelude::{Resource, World};
 use std::collections::VecDeque;
 use std::sync::{LazyLock, Mutex, OnceLock, mpsc};
 
@@ -88,10 +89,30 @@ pub fn few(len: usize) -> bool {
     len < FEW
 }
 
-/// The fewest items a job of a pass over `len` items takes.
-pub fn grain(len: usize) -> usize {
-    let jobs = JOBS_PER_THREAD * rayon::current_num_threads();
-    len.div_ceil(jobs).max(1)
+/// The fewest items a job of a pass over `len` items takes, in a tick of `world`: a few jobs for
+/// each worker of its [`PoolShare`], or of the whole pool when it has none.
+pub fn grain(world: &World, len: usize) -> usize {
+    let workers = world
+        .get_resource::<PoolShare>()
+        .map_or_else(rayon::current_num_threads, |share| share.workers);
+    len.div_ceil(JOBS_PER_THREAD * workers).max(1)
+}
+
+/// The workers of the pool a world's tick may count on: its part of them when other worlds
+/// tick beside it. Those worlds keep the other workers busy, so cutting the world's passes
+/// for the whole pool only hands out jobs that no idle worker is waiting for.
+#[derive(Resource, Clone, Copy, Debug)]
+pub struct PoolShare {
+    workers: usize,
+}
+
+impl PoolShare {
+    /// A world's part of the pool when `worlds` tick at once.
+    pub fn among(worlds: usize) -> PoolShare {
+        PoolShare {
+            workers: rayon::current_num_threads().div_ceil(worlds.max(1)),
+        }
+    }
 }
 
 const THREADS_A_WORKER_BESIDE_VIEW: usize = 8;

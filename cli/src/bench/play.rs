@@ -16,7 +16,7 @@ use engine::systems::item::{Inventory, ItemDef, ItemKind, UseItemRequest};
 use engine::systems::movement::{MoveRequest, MoveSeq, Position};
 use engine::systems::npc::Npc;
 use engine::systems::player::snapshot::{CharacterSnapshot, JoinAs, JoinOrigin, start_of};
-use engine::systems::player::{ClientId, Players};
+use engine::systems::player::{AreaDrawn, ArrivalHold, ClientId, Players};
 use engine::systems::skill::{
     Affects, CastAim, Hotbar, HotbarEntry, SkillDef, Targeting, UseSkillRequest,
 };
@@ -102,6 +102,14 @@ pub fn act(
         let Some(player) = player_of(world, conn) else {
             continue;
         };
+        // The server holds a character where it arrives until its client says the place is
+        // drawn, and these clients draw nothing, as a headless one doesn't.
+        if world
+            .get::<ArrivalHold>(player)
+            .is_some_and(|hold| !hold.drawn)
+        {
+            from_client(world, conn, AreaDrawn);
+        }
         let turn = |every: usize| (tick + index).is_multiple_of(every);
         let round = |every: usize| tick / every + first + index;
         match Role::of(index) {
