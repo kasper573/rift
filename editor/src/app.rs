@@ -5,7 +5,7 @@ use std::mem;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 use ui::egui;
 use ui::words;
 
@@ -16,7 +16,9 @@ use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy_egui::{
     EguiContext, EguiPlugin, EguiPreUpdateSet, EguiPrimaryContextPass, PrimaryEguiContext,
 };
-use engine::core::content::{Content, ContentFile, FolderReader, Unreadable, fields_file, version};
+use engine::core::content::{
+    Content, ContentFile, ContentProblem, FolderReader, Unreadable, fields_file, version,
+};
 use engine::core::render::camera;
 use engine::core::render::video::VideoPreferences;
 use engine::core::render::world::{DRAWN_FRAMES_AFTER, OnItsWay, frames_drawn};
@@ -42,7 +44,7 @@ use crate::modal::ModalDialog;
 use crate::output_log::OutputLog;
 use crate::play::{self, PlayTest};
 use crate::project::journal::{
-    JournalRevision, RecoveryJournal, RecoveryJournalData, RecoveryJournalFile,
+    JournalHead, JournalRevision, RecoveryJournal, RecoveryJournalData, RecoveryJournalFile,
 };
 use crate::project::lock::ProjectLock;
 use crate::project::watch::FolderWatcher;
@@ -611,9 +613,23 @@ impl Editor {
         let Some(project) = &mut self.project else {
             return;
         };
+        let Some(changes) = project.recovered(recovered) else {
+            let refusal = EditRefusal {
+                file: String::new(),
+                pointer: String::new(),
+                problem: ContentProblem::new(
+                    "journal out of step",
+                    "changes kept for scenes that read otherwise now",
+                    "the scenes as the journal's changes were made to them",
+                ),
+                errors: 1,
+            };
+            let folder = folder.to_path_buf();
+            self.journal_refused(&folder, &refusal);
+            return;
+        };
         let mut edit = ContentEdit::new("Recover unsaved rows from the journal");
-        for file in recovered {
-            let change = file.change();
+        for change in changes {
             match change.bytes {
                 Some(bytes) => edit.write(change.file, bytes),
                 None => edit.remove(change.file),
@@ -1211,27 +1227,12 @@ impl Editor {
             return;
         }
         let unsaved = project.unsaved();
-        if unsaved.is_empty() {
-            journal.clear();
-            return;
-        }
-        let folder = project.root.clone();
-        journal.write(revision, move || RecoveryJournalData {
+        let head = JournalHead {
             build: version::build().to_owned(),
             content_version: content_version().to_owned(),
-            folder,
-            written: SystemTime::now().into(),
-            files: unsaved
-                .iter()
-                .map(|path| {
-                    RecoveryJournalFile::of(
-                        path,
-                        files.disk_hash(path).as_deref(),
-                        files.get(path).as_ref(),
-                    )
-                })
-                .collect(),
-        });
+            folder: project.root.clone(),
+        };
+        journal.keep(revision, &files, &unsaved, head);
     }
 }
 

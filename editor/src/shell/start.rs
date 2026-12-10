@@ -219,7 +219,7 @@ fn recover_dialog(editor: &mut Editor, ctx: &Context) {
                                 .unwrap_or_else(|| file.path.clone());
                             ui.label(face::mono(name).size(13.0));
                             ui.label(
-                                theme::faint(if file.bytes.is_some() {
+                                theme::faint(if !file.removed() {
                                     "unsaved edits"
                                 } else {
                                     "deleted here"

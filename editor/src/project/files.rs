@@ -9,8 +9,8 @@ use std::time::SystemTime;
 
 use engine::core::content::files;
 use engine::core::content::{
-    BundlePartLists, ContentFolder, FileHash, FileHashes, FileVersion, FolderEntry, SETTINGS_FILE,
-    entries_in, table_of,
+    BundlePartLists, ContentFolder, ContentScope, FileHash, FileHashes, FileVersion, FolderEntry,
+    SETTINGS_FILE, entries_in, table_of,
 };
 use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::registry;
@@ -21,6 +21,7 @@ use quick_cache::{Options, OptionsBuilder, Weighter};
 use rayon::prelude::*;
 
 pub use super::index::FolderIndex;
+use crate::doc::ops::SceneOp;
 
 pub type FileBytes = Arc<[u8]>;
 
@@ -152,7 +153,25 @@ struct Edited {
     make: Option<MakeBytes>,
     hash: OnceLock<String>,
     json: OnceLock<Option<Arc<serde_json::Value>>>,
+    /// How it was made from the entry before it at its path, when it was made by changing that
+    /// one's scene.
+    came: Option<Arc<SceneCame>>,
 }
+
+/// The changes that made a scene file from the one before it at its path, the entry `from` is the
+/// same as, their ids among the paths of `scope`; with how that one came, as far back as
+/// [`CAME_KEPT`] changes.
+pub(crate) struct SceneCame {
+    pub from: FileStamp,
+    pub ops: Vec<SceneOp>,
+    pub scope: ContentScope,
+    earlier: Option<Arc<SceneCame>>,
+    depth: usize,
+}
+
+/// How many edits back a scene file keeps the changes that made it: what lets the journal keep
+/// only the changes, however large the scene, while it falls no further behind than this.
+const CAME_KEPT: usize = 64;
 
 /// What makes a file's bytes from what the editor holds of it, on whatever thread first asks.
 pub type MakeBytes = Box<dyn Fn() -> FileBytes + Send + Sync>;
@@ -259,6 +278,7 @@ impl ProjectFiles {
             make: None,
             hash: OnceLock::new(),
             json: OnceLock::new(),
+            came: None,
         }));
         let entry = if is_folder(&path) {
             Entry::Folder
@@ -269,15 +289,32 @@ impl ProjectFiles {
     }
 
     /// Puts at `path` a file whose bytes `make` makes once something asks for them, the same as
-    /// the entry `same_as` when it is one made again; answers what it is the same as.
+    /// the entry `same_as` when it is one made again, made from the file there by `ops` when it is
+    /// its scene changed, their ids among `scope`'s paths; answers what it is the same as.
     pub(crate) fn project(
         &mut self,
         path: String,
         same_as: Option<FileStamp>,
         make: MakeBytes,
+        ops: Option<(Vec<SceneOp>, ContentScope)>,
     ) -> FileStamp {
         let stamp = FileStamp(next_revision());
         let same_as = same_as.unwrap_or(stamp);
+        let came = ops.and_then(|(ops, scope)| {
+            let from = self.same_as(&path)?;
+            let earlier = match self.entries.get(&path) {
+                Some(Entry::Edited(edited)) => edited.came.clone(),
+                _ => None,
+            }
+            .filter(|earlier| earlier.depth + 1 < CAME_KEPT);
+            Some(Arc::new(SceneCame {
+                from,
+                ops,
+                scope,
+                depth: earlier.as_ref().map_or(0, |earlier| earlier.depth + 1),
+                earlier,
+            }))
+        });
         let entry = Entry::Edited(Arc::new(Edited {
             stamp,
             same_as,
@@ -285,9 +322,36 @@ impl ProjectFiles {
             make: Some(make),
             hash: OnceLock::new(),
             json: OnceLock::new(),
+            came,
         }));
         self.put(path, Some(entry));
         same_as
+    }
+
+    /// The changes that made the scene file at `path` from the entry `since` is the same as, each
+    /// with the paths its ids are among, in the order they were made: none when it was not made
+    /// from that one by changes kept.
+    pub(crate) fn came_since(&self, path: &str, since: FileStamp) -> Option<Vec<Arc<SceneCame>>> {
+        let Some(Entry::Edited(edited)) = self.entries.get(path) else {
+            return None;
+        };
+        let mut came = Vec::new();
+        let mut next = edited.came.clone();
+        while let Some(step) = next {
+            let reached = step.from == since;
+            next = step.earlier.clone();
+            came.push(step);
+            if reached {
+                came.reverse();
+                return Some(came);
+            }
+        }
+        None
+    }
+
+    /// What the file on disk at `path` is the same as, once an edit stands over it.
+    pub(crate) fn saved_as(&self, path: &str) -> Option<FileStamp> {
+        self.saved_as.get(path).copied()
     }
 
     pub fn remove(&mut self, path: &str) {

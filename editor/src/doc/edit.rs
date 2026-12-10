@@ -9,6 +9,7 @@ use super::ops::{Hand, Held, NodeHead, NodeMove, NodePath, SceneOp, follow_throu
 pub struct SceneEdit<'a> {
     nodes: &'a mut Vec<SceneNode>,
     undo: Vec<SceneOp>,
+    made: Vec<Made>,
     moves: Vec<NodeMove>,
     /// Each node the edit made or changed, where it was then, and how many moves were made by
     /// then.
@@ -17,11 +18,13 @@ pub struct SceneEdit<'a> {
     next_held: u32,
 }
 
-/// What an edit to a scene did: the changes that take it back, in the order they do, how it
-/// moved nodes about, and where the nodes it made or changed stand after it.
+/// What an edit to a scene did: the changes that take it back, in the order they do, the changes
+/// that make it again from the scene as it was, in the order they do, how it moved nodes about,
+/// and where the nodes it made or changed stand after it.
 #[derive(Clone, Default)]
 pub struct SceneChanges {
     pub undo: Vec<SceneOp>,
+    pub redo: Vec<SceneOp>,
     pub moves: Vec<NodeMove>,
     pub touched: Vec<NodePath>,
 }
@@ -52,6 +55,7 @@ impl<'a> SceneEdit<'a> {
         SceneEdit {
             nodes,
             undo: Vec::new(),
+            made: Vec::new(),
             moves: Vec::new(),
             touched: Vec::new(),
             hand: Hand::default(),
@@ -87,6 +91,10 @@ impl<'a> SceneEdit<'a> {
             at: at.clone(),
             node: was,
         });
+        self.made.push(Made::Changed {
+            at: at.clone(),
+            after: self.moves.len(),
+        });
         self.touched.push((self.moves.len(), at.clone()));
         match node_at_mut(self.nodes, &at)? {
             SceneNode::Module(module) => Some(module),
@@ -117,12 +125,12 @@ impl<'a> SceneEdit<'a> {
         if head == NodeHead::of(node) {
             return Some(());
         }
-        let back = SceneOp::SetHead {
+        let op = SceneOp::SetHead {
             at: at.to_vec(),
             head,
-        }
-        .apply(self.nodes, &mut self.hand)
-        .ok()?;
+        };
+        self.made.push(Made::Op(Box::new(op.clone())));
+        let back = op.apply(self.nodes, &mut self.hand).ok()?;
         self.undo.push(back);
         Some(())
     }
@@ -183,6 +191,7 @@ impl<'a> SceneEdit<'a> {
         let SceneEdit {
             nodes,
             mut undo,
+            mut made,
             mut moves,
             touched,
             hand,
@@ -219,7 +228,33 @@ impl<'a> SceneEdit<'a> {
                     break;
                 }
             }
+            for change in made.iter_mut() {
+                if let Made::Op(op) = change
+                    && let SceneOp::Lift { at, held } = op.as_mut()
+                    && *held == dropped
+                {
+                    let at = std::mem::take(at);
+                    *change = Made::Op(Box::new(SceneOp::Remove { at }));
+                    break;
+                }
+            }
         }
+        let redo = made
+            .into_iter()
+            .filter_map(|made| match made {
+                Made::Op(op) => Some(*op),
+                Made::Changed { at, after } => {
+                    let now = follow_through(&moves[after..], &at)?;
+                    match node_at(nodes, &now)? {
+                        SceneNode::Module(module) => Some(SceneOp::Replace {
+                            at,
+                            node: module.clone(),
+                        }),
+                        SceneNode::Folder(_) => None,
+                    }
+                }
+            })
+            .collect();
         undo.reverse();
         let mut touched: Vec<NodePath> = touched
             .into_iter()
@@ -229,17 +264,30 @@ impl<'a> SceneEdit<'a> {
         touched.dedup();
         SceneChanges {
             undo,
+            redo,
             moves,
             touched,
         }
     }
 
-    /// Makes `op`, keeping the change that takes it back.
+    /// Makes `op`, keeping it and the change that takes it back.
     fn made(&mut self, op: SceneOp) -> Option<()> {
+        self.made.push(Made::Op(Box::new(op.clone())));
         let back = op.apply(self.nodes, &mut self.hand).ok()?;
         self.undo.push(back);
         Some(())
     }
+}
+
+/// A change an edit made, as it makes it again from the scene as it was.
+enum Made {
+    Op(Box<SceneOp>),
+    /// The module at `at`, once `after` moves were made, changed in place: made again by putting
+    /// it as the edit leaves it there.
+    Changed {
+        at: NodePath,
+        after: usize,
+    },
 }
 
 /// Whether `a` and `b` are the same module, labelled and flagged alike: as they write, ids among

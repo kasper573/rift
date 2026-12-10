@@ -37,6 +37,7 @@ use engine::core::script::Expr;
 use engine::core::text::LineText;
 use engine::core::timeline;
 use engine::core::work::{Work, WorkKind, WorkStep};
+use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::{self, AreaDef, AreaId, TimeOfDayName};
 use engine::systems::class::ClassId;
 use engine::systems::memory::MemoryId;
@@ -46,6 +47,7 @@ use engine::systems::status::{StatusEffectId, StatusTypeId};
 use engine::systems::{self, GameSettings, messages};
 
 use self::files::{Vouched, content_holding};
+use self::journal::RecoveryJournalFile;
 use self::watch::FolderChange;
 use crate::busy::Progress;
 use crate::doc::SceneChanges;
@@ -809,7 +811,14 @@ impl Project {
         };
         let mut next = self.files.with(&changes);
         for scene in scenes.iter().filter(|scene| !scene.changes.is_empty()) {
-            scene_files::put_scene(&mut next, &scene.bundle, &scene.scene, &scene.scope, None);
+            scene_files::put_scene(
+                &mut next,
+                &scene.bundle,
+                &scene.scene,
+                &scene.scope,
+                None,
+                Some(scene.changes.redo.clone()),
+            );
         }
         Ok(Some(PreparedEdit {
             label,
@@ -996,7 +1005,7 @@ impl Project {
                 )?
             };
             let mut nodes = read.nodes().to_vec();
-            let back = apply_all(&mut nodes, ops).ok()?;
+            let back = apply_all(&mut nodes, ops.clone()).ok()?;
             let changed = read.with_nodes(nodes);
             let same_as = side(scene);
             scene_files::put_scene(
@@ -1005,6 +1014,7 @@ impl Project {
                 &changed,
                 reader.scope(),
                 Some(same_as),
+                Some(ops),
             );
             made.push((scene, back, changed));
         }
@@ -1598,11 +1608,64 @@ impl EditChecker {
     }
 }
 
+impl Project {
+    /// The files `recovered` from a journal as they stand once each is put back: written whole,
+    /// or taken away, then its scene changed by the changes the journal kept. None where a scene's
+    /// changes don't apply to the scene they were kept over.
+    pub(crate) fn recovered(&self, recovered: &[RecoveryJournalFile]) -> Option<Vec<FileChange>> {
+        let whole: Vec<FileChange> = recovered
+            .iter()
+            .filter_map(RecoveryJournalFile::whole)
+            .collect();
+        let mut next = self.files.with(&whole);
+        let reader = FolderReader::new(systems::making_registry(), Arc::new(next.clone()));
+        for file in recovered.iter().filter(|file| !file.scene.is_empty()) {
+            let bundle = file
+                .path
+                .strip_suffix(&format!("/{}", area::scene::SCENE_FILE))?;
+            let read = match table_of(bundle)? {
+                AreaDef::TABLE => SceneBundle::Area(Arc::new(reader.read::<AreaDef>(bundle).ok()?)),
+                BlueprintDef::TABLE => {
+                    SceneBundle::Blueprint(Arc::new(reader.read::<BlueprintDef>(bundle).ok()?))
+                }
+                _ => return None,
+            };
+            let ops = scene_files::ops_journaled(&file.scene, reader.scope(), read.variables())?;
+            let mut nodes = read.nodes().to_vec();
+            apply_all(&mut nodes, ops).ok()?;
+            scene_files::put_scene(
+                &mut next,
+                bundle,
+                &read.with_nodes(nodes),
+                reader.scope(),
+                None,
+                None,
+            );
+        }
+        Some(
+            recovered
+                .iter()
+                .map(|file| FileChange {
+                    file: file.path.clone(),
+                    bytes: next.get(&file.path),
+                })
+                .collect(),
+        )
+    }
+}
+
 /// `files` as `edit` leaves them.
 fn files_after(files: &ProjectFiles, edit: &ContentEdit) -> ProjectFiles {
     let mut after = files.with(&edit.changes);
     for scene in edit.scenes.iter().filter(|scene| !scene.changes.is_empty()) {
-        scene_files::put_scene(&mut after, &scene.bundle, &scene.scene, &scene.scope, None);
+        scene_files::put_scene(
+            &mut after,
+            &scene.bundle,
+            &scene.scene,
+            &scene.scope,
+            None,
+            None,
+        );
     }
     after
 }
