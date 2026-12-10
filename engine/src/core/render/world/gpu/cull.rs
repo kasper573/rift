@@ -13,6 +13,7 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bevy::camera::primitives::{Aabb, Frustum};
@@ -213,6 +214,16 @@ impl CullView {
             subject_span: Vec3::ZERO,
             clears_all: 0,
             chunks_seen: 0,
+        }
+    }
+
+    /// The view but for what changes from frame to frame without changing what it sees: how far
+    /// its fades move, and how many chunks it sees.
+    fn sight(self) -> CullView {
+        CullView {
+            fade_step: 0.0,
+            chunks_seen: 0,
+            ..self
         }
     }
 
@@ -876,6 +887,24 @@ pub struct ViewCull {
     /// The props standing in the chunks the view sees, by their place in the table: no other's
     /// listings draw anything in it.
     props_seen: HashSet<u32>,
+    /// The view the chunks seen were worked out through, but for what it changes from frame to
+    /// frame without changing what it sees.
+    seen_through: Option<CullView>,
+    chunks_seen: u32,
+    instances_seen: u32,
+    sighting: Sighting,
+}
+
+/// Which working-out of what a view sees its cull holds: a new one whenever the props it sees
+/// change, so what is drawn of them needs working out again only then.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Sighting(u64);
+
+impl Sighting {
+    fn new() -> Sighting {
+        static SIGHTINGS: AtomicU64 = AtomicU64::new(0);
+        Sighting(SIGHTINGS.fetch_add(1, Ordering::Relaxed))
+    }
 }
 
 impl ViewCull {
@@ -894,12 +923,32 @@ impl ViewCull {
             occluding: None,
             occludes: false,
             props_seen: HashSet::new(),
+            seen_through: None,
+            chunks_seen: 0,
+            instances_seen: 0,
+            sighting: Sighting::new(),
         }
     }
 
     /// Whether the view sees any chunk the prop at `prop` in the table stands in.
     pub fn sees(&self, prop: u32) -> bool {
         self.props_seen.contains(&prop)
+    }
+
+    /// Whether the chunks the view sees are still those it sees through `view`: whether they were
+    /// worked out through a view that sees what it sees.
+    pub fn sees_through(&self, view: &CullView) -> bool {
+        self.seen_through == Some(view.sight())
+    }
+
+    /// How many chunks the view sees, and how many instances they hold.
+    pub fn seen(&self) -> (u32, u32) {
+        (self.chunks_seen, self.instances_seen)
+    }
+
+    /// Which working-out of the props the view sees it holds.
+    pub fn sighting(&self) -> Sighting {
+        self.sighting
     }
 
     /// Keeps for the lit passes only the listings whose instances the depth the prepass drew,
@@ -1030,19 +1079,42 @@ impl ViewCull {
             self.drawn = drawn_buffer(device, seen.listed);
             self.kept = drawn_buffer(device, seen.listed);
         }
-        self.occludes = false;
         self.groups = seen.instances.div_ceil(THREADS);
+        if self.props_seen != seen.props {
+            self.sighting = Sighting::new();
+        }
         self.props_seen = seen.props;
-        let view = CullView {
-            chunks_seen: seen.spans.len() as u32,
-            ..view
-        };
+        self.seen_through = Some(view.sight());
+        self.chunks_seen = seen.spans.len() as u32;
+        self.instances_seen = seen.instances;
         let chunks = if seen.spans.is_empty() {
             vec![UVec4::ZERO]
         } else {
             seen.spans
         };
         kept::hold_storage(&mut self.chunks, chunks, device, queue);
+        self.refresh(device, queue, kernel, table, records, shown, anchors, view);
+    }
+
+    /// Culls the chunks the view last saw through `view` this frame: for a frame whose view
+    /// [`Self::sees_through`] what the last one saw.
+    #[allow(clippy::too_many_arguments)]
+    pub fn refresh(
+        &mut self,
+        device: &RenderDevice,
+        queue: &RenderQueue,
+        kernel: &CullKernel,
+        table: &GpuDrawTable,
+        records: &Buffer,
+        shown: &Buffer,
+        anchors: &Buffer,
+        view: CullView,
+    ) {
+        self.occludes = false;
+        let view = CullView {
+            chunks_seen: self.chunks_seen,
+            ..view
+        };
         let uniform = self.view.get_or_insert_with(|| UniformBuffer::from(view));
         kept::hold_uniform(uniform, view, device, queue);
         self.bind_group = Some(KeptBindGroup::kept_or_made(
@@ -1498,14 +1570,28 @@ pub(super) fn prepare_culls(
                     culled.clearing(clearing.target, clearing.step)
                 };
             }
-            let seen = seen_chunks(&arena.chunks, &table.table, frustum, &culled, origin);
+            let view_cull = cull
+                .views
+                .entry(view.retained_view_entity)
+                .or_insert_with(|| ViewCull::new(&device, table));
+            if view_cull.sees_through(&culled) {
+                view_cull.refresh(
+                    &device, &queue, &kernel, table, records, shares, anchors, culled,
+                );
+            } else {
+                let seen = seen_chunks(&arena.chunks, &table.table, frustum, &culled, origin);
+                view_cull.update(
+                    &device, &queue, &kernel, table, records, shares, anchors, seen, culled,
+                );
+            }
             if let Some(counts) = &counts {
+                let (chunks_seen, instances_seen) = view_cull.seen();
                 counts.count(
                     ViewsOf::of(light),
                     "prop chunks",
                     DrawnCount {
                         tested: arena.chunks.len() as u32,
-                        drawn: seen.spans.len() as u32,
+                        drawn: chunks_seen,
                         ..default()
                     },
                 );
@@ -1513,17 +1599,11 @@ pub(super) fn prepare_culls(
                     ViewsOf::of(light),
                     "prop instances",
                     DrawnCount {
-                        tested: seen.instances,
+                        tested: instances_seen,
                         ..default()
                     },
                 );
             }
-            cull.views
-                .entry(view.retained_view_entity)
-                .or_insert_with(|| ViewCull::new(&device, table))
-                .update(
-                    &device, &queue, &kernel, table, records, shares, anchors, seen, culled,
-                );
             shown.insert(view.retained_view_entity);
         }
         cull.views.retain(|view, _| shown.contains(view));
