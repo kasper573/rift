@@ -290,6 +290,7 @@ impl ContentFile for AreaDef {
             lowest: Meters(-8.0),
             highest: Meters(16.0),
             detail: 0,
+            roughness: 0,
         };
         Ok(AreaDef {
             name: near.name(),
@@ -1633,6 +1634,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 lowest: Meters(-pictured_depth(def.clarity, PICTURED_REACH).0 - 1.0),
                 highest: Meters(8.0),
                 detail: 0,
+                roughness: 0,
             };
             let clarity = def.clarity;
             let band = PICTURED_BED.0 as u32 * SAMPLES_PER_METER;
@@ -1672,6 +1674,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 lowest: Meters(-2.0 * PICTURED_UNDER.0),
                 highest: Meters(2.0 * PICTURED_UNDER.0),
                 detail: 0,
+                roughness: 0,
             };
             let bed = Meters(if under.is_some() {
                 -PICTURED_UNDER.0

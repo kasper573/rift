@@ -1234,8 +1234,8 @@ impl<T: Value> GroundGrid<T> {
     /// The values of `level` from `from` to `to`, both within the level, each made from the
     /// level above as though nothing said it. Each made value comes of its place alone, so a
     /// window of them is made from no more of the level above than it lies under, whichever
-    /// tiles that crosses; and where that holds one value all over, every value made from it is
-    /// that value.
+    /// tiles that crosses; and where that holds one value all over and the value is made alike
+    /// ([`Value::made_alike`]), every value made from it is that value.
     fn made_window(
         &self,
         level: u8,
@@ -1251,6 +1251,7 @@ impl<T: Value> GroundGrid<T> {
         let columns = to.0 - from.0 + 1;
         let count = columns as usize * (to.1 - from.1 + 1) as usize;
         if let Some(&first) = above.values.first()
+            && T::made_alike(self.relief)
             && above.values.iter().all(|&value| value == first)
         {
             return Ok(Window {
@@ -2590,7 +2591,11 @@ impl<T: Level> GroundGrid<T> {
         let finer = if level == 0 {
             0.0
         } else {
-            (highest - lowest) * (MADE_OVERSHOOT + f64::from(self.relief.detail) / 500.0)
+            let detail = f64::from(self.relief.detail) / 500.0;
+            let roughness = f64::from(self.relief.roughness) / 1000.0;
+            let spacing = TileKey::spacing(level).0 * 1000.0;
+            (highest - lowest) * (MADE_OVERSHOOT + detail)
+                + roughness * spacing * ROUGH_LEVELS * (1.0 + MADE_OVERSHOOT + detail)
         };
         (highest + finer) / 1000.0
     }
@@ -2964,6 +2969,12 @@ impl Turns {
 /// shares of how far those values differ, every finer level together: the four-point rule
 /// overshoots by up to an eighth of it at each level, each level half as much as the one above.
 const MADE_OVERSHOOT: f64 = 0.3;
+
+/// How far over the values it lies between a level made from them may rise by the ground's
+/// roughness, in shares of the roughness of how far apart those values lie, every finer level
+/// together: each level lifts by up to the roughness of its own spacing, half the last's, and
+/// what one lifts the next makes more of by its overshoot and detail.
+const ROUGH_LEVELS: f64 = 2.0;
 
 /// How many of a level's values past one of them the ground made from it lies, every finer level
 /// together: each level reads three of its own values past what it is made from, half as far in

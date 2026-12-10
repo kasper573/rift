@@ -314,7 +314,9 @@ impl Survey {
         hasher.update(&[tile.level]);
         hasher.update(&tile.column.to_le_bytes());
         hasher.update(&tile.row.to_le_bytes());
-        hasher.update(&self.ground.heights.relief().detail.to_le_bytes());
+        let relief = self.ground.heights.relief();
+        hasher.update(&relief.detail.to_le_bytes());
+        hasher.update(&relief.roughness.to_le_bytes());
         for key in ground_drawn(self.size, rect) {
             hasher.update(self.ground.files_of(key, &self.ground_files).as_bytes());
         }

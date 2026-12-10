@@ -156,6 +156,9 @@ pub struct Rivers {
     pub cuts: Meters,
     /// The deepest canyon a river cuts.
     pub deepest: Meters,
+    /// The shoals in its bed, none where it has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shoals: Option<Shoals>,
 }
 
 /// The lakes the land's hollows hold.
@@ -165,6 +168,37 @@ pub struct Lakes {
     pub water: WaterId,
     /// How deep a hollow must be to hold a lake.
     pub deeper_than: Meters,
+    /// The shoals in their beds, none where they have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shoals: Option<Shoals>,
+}
+
+/// Banks a water's bed rises to under its surface, here and there: made finer, each breaks up
+/// into islets and the shallows and straits between them.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Shoals {
+    /// How far across the stretches they gather in run.
+    pub across: Meters,
+    /// The share of the water's samples they lie on.
+    pub share: f32,
+    /// How far over its bed a shoal rises at the most, and how far under the water's surface its
+    /// top lies at the most.
+    pub rise: Meters,
+}
+
+impl Shoals {
+    fn check(&self, pointer: &str, cx: &mut RowCheck) {
+        cx.at_least(format!("{pointer}/across"), self.across.0, 1.0, "m");
+        cx.range(
+            format!("{pointer}/share"),
+            self.share,
+            0.0,
+            1.0,
+            "of the water",
+        );
+        cx.at_least(format!("{pointer}/rise"), self.rise.0, 0.0, "m");
+    }
 }
 
 /// How warm and how wet the land lies.
@@ -378,9 +412,15 @@ impl ContentFile for LandDef {
             cx.at_least("/rivers/depth", rivers.depth.0, 0.0, "m");
             cx.at_least("/rivers/cuts", rivers.cuts.0, 0.0, "m");
             cx.at_least("/rivers/deepest", rivers.deepest.0, 0.0, "m");
+            if let Some(shoals) = &rivers.shoals {
+                shoals.check("/rivers/shoals", cx);
+            }
         }
         if let Some(lakes) = &self.lakes {
             cx.at_least("/lakes/deeper_than", lakes.deeper_than.0, 0.0, "m");
+            if let Some(shoals) = &lakes.shoals {
+                shoals.check("/lakes/shoals", cx);
+            }
         }
         cx.at_least("/climate/damp", self.climate.damp.0, 1.0, "m");
         if let Some(shadow) = self.climate.shadow {
@@ -456,6 +496,7 @@ pub fn raise(land: &LandDef, area: &mut AreaDef) {
     let roughened = f64::from(relief.detail) / 1000.0;
     let waters = water::lay(&mut heights, land, &kept, roughened);
     let lapse = area.climate.air.map_or(0.0, |air| f64::from(air.lapse.0));
+    water::shoal(&mut heights, &waters, land, &kept);
     let grounds = ground::lay(&heights, &waters, land, &wonders, lapse, &kept);
 
     let terrains: Vec<u8> = land

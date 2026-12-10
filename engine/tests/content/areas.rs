@@ -22,6 +22,10 @@ use testkit::{Game, HEIGHTS, Map, box_glb, path, png, roof_glb};
 
 use crate::support::game;
 
+/// The roughness, in thousandths, rough ground is made with, and how gently a gentle shore rises.
+const ROUGH: u16 = 10;
+const GENTLE: f64 = 0.005;
+
 /// The first tile of the finest level of a ground.
 const FIRST: TileKey = TileKey {
     level: 0,
@@ -676,6 +680,7 @@ fn ground_set_at_a_coarse_level_makes_the_finer_levels_under_it_but_where_they_s
         lowest: Meters(-100.0),
         highest: Meters(100.0),
         detail: 0,
+        roughness: 0,
     };
     let height = |meters: f64| GroundHeight::of(Meters(meters));
     let mut ground = Heightfield::new(size, relief);
@@ -754,6 +759,7 @@ fn ground_made_from_the_levels_above_reads_alike_however_it_is_reached() {
         lowest: Meters(-100.0),
         highest: Meters(100.0),
         detail: 600,
+        roughness: 0,
     };
     let ground = || {
         let mut ground = Heightfield::new(size, relief);
@@ -790,26 +796,34 @@ fn ground_made_from_the_levels_above_reads_alike_however_it_is_reached() {
     assert_eq!(block, one_by_one, "in a block across a seam, or one by one");
 }
 
+/// Ground made on a steep slope is carved into gullies down it. Flat ground stays as flat as the
+/// level above lays it where the relief has no roughness, and where it has, it bumps of its own,
+/// more the rougher it is, never so far as to stand out of the slope's own lie.
 #[test]
-fn ground_made_on_a_steep_slope_is_carved_into_gullies_down_it_and_flat_ground_stays_flat() {
+fn ground_made_on_a_steep_slope_is_carved_into_gullies_down_it_and_flat_ground_is_as_rough_as_its_relief()
+ {
     let size = GroundSize {
         width: 32768,
         height: 32768,
     };
-    let relief = Relief {
-        lowest: Meters(-100.0),
-        highest: Meters(2000.0),
-        detail: 500,
-    };
     let level = 6;
     let spacing = TileKey::spacing(level).0;
     let laid = |x: f64| 100.0 + 0.4 * (x - 2048.0).clamp(0.0, 2048.0);
-    let mut ground = Heightfield::new(size, relief);
-    ground.put_level(level, |column, _| {
-        Some(GroundHeight::of(Meters(laid(f64::from(column) * spacing))))
-    });
+    let ground = |roughness: u16| {
+        let relief = Relief {
+            lowest: Meters(-100.0),
+            highest: Meters(2000.0),
+            detail: 500,
+            roughness,
+        };
+        let mut ground = Heightfield::new(size, relief);
+        ground.put_level(level, |column, _| {
+            Some(GroundHeight::of(Meters(laid(f64::from(column) * spacing))))
+        });
+        ground
+    };
     let sample = TileKey::spacing(0).0;
-    let line = |first: (i64, i64), columns: u32, rows: u32| -> Vec<f64> {
+    let line = |ground: &Heightfield, first: (i64, i64), columns: u32, rows: u32| -> Vec<f64> {
         ground
             .block_at(0, first, columns, rows)
             .iter()
@@ -820,22 +834,41 @@ fn ground_made_on_a_steep_slope_is_carved_into_gullies_down_it_and_flat_ground_s
             })
             .collect()
     };
+    let flat_offs = |ground: &Heightfield| {
+        let mut offs = line(ground, (800, 3000), 2000, 1);
+        offs.extend(line(ground, (1600, 2000), 1, 2000));
+        offs
+    };
+    let smooth = ground(0);
     assert!(
-        line((800, 3000), 2000, 1)
-            .iter()
-            .chain(&line((1600, 2000), 1, 2000))
-            .all(|&off| off == 0.0),
+        flat_offs(&smooth).iter().all(|&off| off == 0.0),
         "flat ground stays as flat as the level above lays it"
     );
-    let spread = |offs: Vec<f64>| {
+    let spread = |offs: &[f64]| {
         let mean = offs.iter().sum::<f64>() / offs.len() as f64;
         (offs.iter().map(|off| (off - mean).powi(2)).sum::<f64>() / offs.len() as f64).sqrt()
     };
-    let across = spread(line((6000, 3000), 1, 2000));
-    let down = spread(line((5400, 5000), 2000, 1));
+    let across = spread(&line(&smooth, (6000, 3000), 1, 2000));
+    let down = spread(&line(&smooth, (5400, 5000), 2000, 1));
     assert!(
         across > 1.0 && across > 1.5 * down,
         "gullies run down the slope: {across:.2} m across it, {down:.2} m down it"
+    );
+    let [(rough, rough_most), (rougher, rougher_most)] = [ROUGH, 2 * ROUGH].map(|roughness| {
+        let offs = flat_offs(&ground(roughness));
+        let most = offs.iter().fold(0.0f64, |most, off| most.max(off.abs()));
+        (spread(&offs), most)
+    });
+    let bound = |roughness: u16| f64::from(roughness) / 1000.0 * 2.0 * spacing;
+    assert!(
+        rough > 0.0 && (1.5..2.5).contains(&(rougher / rough)),
+        "flat ground bumps as rough as its relief: {rough:.3} m at {ROUGH} thousandths, \
+         {rougher:.3} m at twice that"
+    );
+    assert!(
+        rough_most <= bound(ROUGH) && rougher_most <= bound(2 * ROUGH),
+        "no bump stands out past its roughness of the level's spacing: {rough_most:.3} m and \
+         {rougher_most:.3} m"
     );
 }
 
@@ -849,6 +882,7 @@ fn a_river_laid_on_a_coarse_level_wanders_through_the_levels_made_under_it_and_k
         lowest: Meters(-100.0),
         highest: Meters(2000.0),
         detail: 500,
+        roughness: 0,
     };
     let level = 6;
     let spacing = TileKey::spacing(level).0;
@@ -918,6 +952,7 @@ fn water_said_at_a_fine_level_stands_only_where_it_is_said() {
         lowest: Meters(-100.0),
         highest: Meters(100.0),
         detail: 0,
+        roughness: 0,
     };
     // A pond said on the finest level round a point every level samples, over ground that lies
     // under its surface all round it: the coarser levels hold its water on their points in it.
@@ -963,6 +998,7 @@ fn made_ground_takes_the_terrain_its_slope_and_air_lay_on_every_level_and_painte
         lowest: Meters(-100.0),
         highest: Meters(2000.0),
         detail: 0,
+        roughness: 0,
     };
     let level = 6;
     let spacing = TileKey::spacing(level).0;
@@ -1045,6 +1081,7 @@ fn where_the_air_and_the_rain_cross_a_bound_the_line_follows_no_grid() {
         lowest: Meters(-100.0),
         highest: Meters(2000.0),
         detail: 0,
+        roughness: 0,
     };
     let said = 10;
     let warms_by = |row: u32| f64::from(row) - 8.0;
@@ -1137,6 +1174,106 @@ fn where_the_air_and_the_rain_cross_a_bound_the_line_follows_no_grid() {
     }
 }
 
+/// A gentle shore laid on a coarse level runs on as that level lays it through the levels made
+/// under it on smooth ground, and on rough ground wanders into bays and spits, with islets
+/// standing clear of it in the shallows.
+#[test]
+fn a_gentle_shore_made_finer_on_rough_ground_wanders_and_leaves_islets() {
+    let size = GroundSize {
+        width: 1 << 18,
+        height: 1 << 18,
+    };
+    let said = 8;
+    let spacing = TileKey::spacing(said).0;
+    let shore = 8000.0;
+    let shore_at = |roughness: u16| {
+        let relief = Relief {
+            lowest: Meters(-100.0),
+            highest: Meters(2000.0),
+            detail: 200,
+            roughness,
+        };
+        let mut heights = Heightfield::new(size, relief);
+        heights.put_level(said, |column, _| {
+            let x = f64::from(column) * spacing;
+            Some(GroundHeight::of(Meters((x - shore) * GENTLE)))
+        });
+        let mut water = WaterSurface::new(size, relief);
+        water.put_level(said, |_, _| Some(WaterLevel::of(Meters(0.0))));
+        let level = 2;
+        let step = TileKey::spacing(level).0;
+        let (across, down) = (600u32, 1000u32);
+        let first = (((shore - 600.0) / step) as i64, (4000.0 / step) as i64);
+        let ground = heights.block_at(level, first, across, down);
+        let surface = water.block_at(level, first, across, down);
+        let wet: Vec<bool> = ground
+            .iter()
+            .zip(&surface)
+            .map(|(ground, surface)| {
+                ground::Level::height(*surface).is_some_and(|surface| surface > ground.meters())
+            })
+            .collect();
+        shore_line(&wet, across, down)
+    };
+    let (smooth_length, smooth_islets) = shore_at(0);
+    let (rough_length, rough_islets) = shore_at(ROUGH);
+    assert!(
+        smooth_islets == 0 && smooth_length < 1.5,
+        "on smooth ground the shore runs on as laid: {smooth_length:.2} steps a row, \
+         {smooth_islets} islets"
+    );
+    assert!(
+        rough_islets >= 10 && rough_length >= 2.0 * smooth_length,
+        "on rough ground the shore wanders: {rough_length:.2} steps a row against \
+         {smooth_length:.2}, and leaves {rough_islets} islets"
+    );
+}
+
+/// How long the line between wet and dry runs over a window `across` by `down`, in steps between
+/// its points per row, and how many stretches of dry ground stand clear of it in the water.
+fn shore_line(wet: &[bool], across: u32, down: u32) -> (f64, usize) {
+    let (across, down) = (across as usize, down as usize);
+    let mut steps = 0usize;
+    for row in 0..down {
+        for column in 0..across {
+            let at = row * across + column;
+            if column + 1 < across && wet[at] != wet[at + 1] {
+                steps += 1;
+            }
+            if row + 1 < down && wet[at] != wet[at + across] {
+                steps += 1;
+            }
+        }
+    }
+    let mut seen = vec![false; wet.len()];
+    let mut islets = 0;
+    for start in 0..wet.len() {
+        if seen[start] || wet[start] {
+            continue;
+        }
+        seen[start] = true;
+        let (mut open, mut clear) = (vec![start], true);
+        while let Some(at) = open.pop() {
+            let (column, row) = (at % across, at / across);
+            clear &= column > 0 && row > 0 && column + 1 < across && row + 1 < down;
+            let beside = [
+                (column > 0).then(|| at - 1),
+                (column + 1 < across).then(|| at + 1),
+                (row > 0).then(|| at - across),
+                (row + 1 < down).then(|| at + across),
+            ];
+            for beside in beside.into_iter().flatten() {
+                if !seen[beside] && !wet[beside] {
+                    seen[beside] = true;
+                    open.push(beside);
+                }
+            }
+        }
+        islets += usize::from(clear);
+    }
+    (steps as f64 / down as f64, islets)
+}
+
 /// Made ground lays its bed under the water and a strand along the water's edge at their own
 /// scale, however coarse the paint they are made from: the bed where the water stands, and on
 /// dry ground made from a coarse bed the terrain a rule gives it; the strand as far from the
@@ -1149,6 +1286,7 @@ fn made_ground_lays_its_bed_under_the_water_and_a_strand_along_its_edge() {
         lowest: Meters(-100.0),
         highest: Meters(2000.0),
         detail: 0,
+        roughness: 0,
     };
     let rule = |terrain: u8| MadeTerrainRule {
         terrain,
@@ -1252,6 +1390,7 @@ fn made_ground_lays_a_way_along_its_network_alike_whoever_asks() {
         lowest: Meters(-100.0),
         highest: Meters(2000.0),
         detail: 0,
+        roughness: 0,
     };
     let (heights, paint) = (Heightfield::new(size, relief), PaintMap::plain(size));
     let warmth = WarmthMap::climates(size);
@@ -1481,6 +1620,7 @@ fn an_areas_heights_paint_waters_and_rain_write_back_as_they_were_read() {
                 lowest: Meters(-1.0),
                 highest: Meters(1.0),
                 detail: 0,
+                roughness: 0,
             });
         })
         .try_load()

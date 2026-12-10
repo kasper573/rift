@@ -101,7 +101,7 @@ pub(super) fn raised(land: &LandDef, columns: usize, rows: usize, spacing: f64) 
 }
 
 /// The value that `share` of `values` lie past.
-fn past_share(values: &[f64], share: f64) -> f64 {
+pub(super) fn past_share(values: &[f64], share: f64) -> f64 {
     if values.is_empty() {
         return 0.0;
     }

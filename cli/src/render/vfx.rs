@@ -224,6 +224,7 @@ impl Page {
             lowest: Meters(-1.0),
             highest: Meters(1.0),
             detail: 0,
+            roughness: 0,
         };
         GroundHeights {
             heights: Heightfield::flat(size, range),

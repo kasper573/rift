@@ -147,6 +147,11 @@ pub trait Value: Copy + Eq + Ord + Send + Sync + std::fmt::Debug + 'static {
     /// The value a coarser level holds over `children`, the four values of the level below it
     /// that one of its values stands for: for samples, the one on the same point, `children[0]`.
     fn over(children: [Self; 4]) -> Self;
+    /// Whether a level made from the level above where it holds one value all over holds that
+    /// value all over too, under `relief`.
+    fn made_alike(_relief: Relief) -> bool {
+        true
+    }
     /// What a level gives of a value a finer level says there to the ground made beside it: the
     /// value itself, but for one that holds only on the ground it is said on.
     fn lent(self) -> Self {
@@ -179,10 +184,10 @@ impl Value for GroundHeight {
     }
 
     /// By the four-point rule between the points of the level above, lifted or lowered by up to
-    /// the relief's detail of how far those points lie apart in height. On gentle ground the point
-    /// is drawn from a little beside where it lies, by the level's drift there, so banks, shores
-    /// and ridges wander and a river laid on the level above keeps meandering, and its own draw
-    /// roughens it a little. The steeper the ground, the more the lift follows gullies running
+    /// the relief's detail of how far those points lie apart in height and its roughness of how
+    /// far apart they lie. On gentle ground the point is drawn from a little beside where it
+    /// lies, by the level's drift there, so banks, shores and ridges wander and a river laid on
+    /// the level above keeps meandering, and its own draw roughens it a little. The steeper the ground, the more the lift follows gullies running
     /// down the slope instead, so every level made finer carves the slopes of the level above it
     /// as water would.
     fn made(parents: &[[GroundHeight; 4]; 4], at: MadePoint, relief: Relief) -> GroundHeight {
@@ -222,7 +227,7 @@ impl Value for GroundHeight {
             own
         };
         let detail = f64::from(relief.detail) / 1000.0;
-        let most = spread as f64 * detail;
+        let most = spread as f64 * detail + f64::from(relief.roughness) / 1000.0 * step;
         let drifted = if most > 0.0 && gullied < 1.0 {
             // Ground drawn from `drift` points beside where it lies stands as much lower as it
             // falls that way; `east` and `south` are twice the fall over one point.
@@ -242,6 +247,11 @@ impl Value for GroundHeight {
 
     fn over(children: [GroundHeight; 4]) -> GroundHeight {
         children[0]
+    }
+
+    /// Unless the ground is rough: then flat ground made finer has bumps of its own.
+    fn made_alike(relief: Relief) -> bool {
+        relief.roughness == 0
     }
 
     fn within(self, relief: Relief) -> bool {

@@ -7,8 +7,10 @@
 use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BinaryHeap};
 
+use noise::{Fbm, MultiFractal, NoiseFn, Perlin};
 use rayon::prelude::*;
 
+use super::raise::past_share;
 use super::{Field, Kept, LandDef};
 use crate::systems::water::WaterId;
 
@@ -121,6 +123,55 @@ pub(super) fn lay(heights: &mut Field, land: &LandDef, kept: &Kept, roughened: f
         })
         .collect();
     Waters { lying, drains }
+}
+
+/// Lifts the beds of the waters `land` lays shoals in where their shoals lie: of each such
+/// water's samples, the share its shoals' noise runs highest over, each toward a top under the
+/// water's surface by no more than the shoals' rise, the nearer the higher among them the noise
+/// runs, evenly from the rise to the surface, and by no more than that rise over the bed: so only
+/// water already shallow holds banks near its surface, never a deep bed a tower. The water stands
+/// as it stood and over every sample it stood over, so a river a sample wide runs on through its
+/// shoals.
+pub(super) fn shoal(heights: &mut Field, waters: &Waters, land: &LandDef, kept: &Kept) {
+    let waters_shoals = [
+        (Which::River, land.rivers.and_then(|rivers| rivers.shoals)),
+        (Which::Lake, land.lakes.and_then(|lakes| lakes.shoals)),
+    ];
+    for (offset, (which, shoals)) in (0u32..).zip(waters_shoals) {
+        let Some(shoals) = shoals else {
+            continue;
+        };
+        let noise = Fbm::<Perlin>::new(land.seed.wrapping_add(SHOAL_SEEDS + offset))
+            .set_octaves(SHOAL_OCTAVES)
+            .set_frequency(1.0 / shoals.across.0);
+        let lying: Vec<(usize, f64, f64)> = (0..heights.len())
+            .into_par_iter()
+            .filter(|&at| !kept.shapes(at))
+            .filter_map(|at| {
+                let (surface, lies) = waters.at(at)?;
+                let (column, row) = (at % heights.columns, at / heights.columns);
+                let place = [
+                    column as f64 * heights.spacing,
+                    row as f64 * heights.spacing,
+                ];
+                (lies == which).then(|| (at, surface, noise.get(place)))
+            })
+            .collect();
+        let drawn: Vec<f64> = lying.iter().map(|&(_, _, drawn)| drawn).collect();
+        let threshold = past_share(&drawn, f64::from(shoals.share));
+        let mut picked: Vec<(usize, f64, f64)> = lying
+            .into_iter()
+            .filter(|&(_, _, drawn)| drawn > threshold)
+            .collect();
+        picked.sort_by(|a, b| a.2.total_cmp(&b.2));
+        let count = picked.len() as f64;
+        for (rank, (at, surface, _)) in picked.into_iter().enumerate() {
+            let up = (rank + 1) as f64 / count;
+            let bed = heights.values[at];
+            let shoal = (surface - shoals.rise.0 * (1.0 - up)).min(bed + shoals.rise.0);
+            heights.values[at] = bed.max(shoal);
+        }
+    }
 }
 
 /// The level of the lake over each sample, none where no lake lies. `stands` is the land with
@@ -603,3 +654,8 @@ const FLOOR_REACH: i64 = 2;
 /// how its walls curve: past 1 they steepen near the river and flatten away from it.
 const VALLEY_WIDENS: f64 = 2.5;
 const VALLEY_WALL: f64 = 1.6;
+
+/// Where the noises that lay each water's shoals take their seeds from the land's, and how many
+/// octaves each draws: enough that the shoals gather in stretches with ragged edges.
+const SHOAL_SEEDS: u32 = 96;
+const SHOAL_OCTAVES: usize = 4;

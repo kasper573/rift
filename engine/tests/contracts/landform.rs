@@ -95,6 +95,74 @@ fn raising_land_lays_its_sea_ranges_and_grounds_as_weather_would_the_same_every_
     );
 }
 
+/// A raise lays shoals in the waters whose land file asks for them: the beds of a share of its
+/// lakes' and rivers' samples rise toward their water's surface, by no more than the shoals'
+/// rise, never over it and never lower than they lay, and the water stands where it stood. Where
+/// the water was shallow, banks then lie close under its surface, many more than without them,
+/// and still no water stands as a wall over dry ground beside it.
+#[test]
+fn raised_shoals_lay_shallow_banks_under_the_waters_surface() {
+    let plain = isle().load();
+    let shoaled = Game::new()
+        .landscape("isle", ISLE, isle_air(), shoaled_land())
+        .hero("isle", 2.0, 2.0)
+        .load();
+    let (plain, shoaled) = (Raised::of(&plain), Raised::of(&shoaled));
+    let (mut lifted, mut inland) = (0usize, 0usize);
+    for (before, after) in plain.samples().zip(shoaled.samples()) {
+        assert_eq!(
+            before.water, after.water,
+            "shoals leave the water where it stood: {before:?} against {after:?}"
+        );
+        assert!(
+            after.ground >= before.ground && after.ground <= before.ground + SHOAL_RISE + 0.001,
+            "a shoal rises over its bed by no more than its rise: {before:?} against {after:?}"
+        );
+        let on_land = before
+            .water
+            .is_some_and(|water| water > SEA_LEVEL + HELD_WITHIN);
+        inland += usize::from(on_land);
+        if after.ground > before.ground {
+            assert!(
+                on_land,
+                "only a lake's or a river's bed is lifted: {before:?}"
+            );
+            assert!(
+                after.water.is_some_and(|water| water >= after.ground),
+                "a shoal stands under its water's surface: {after:?}"
+            );
+            lifted += 1;
+        }
+    }
+    let most = (SHOAL_SHARE * inland as f64).ceil() as usize;
+    assert!(
+        lifted > 0 && lifted <= most,
+        "{lifted} beds of {inland} lifted, of at most the {SHOAL_SHARE} share the file gives"
+    );
+    let banks = |land: &Raised| {
+        land.samples()
+            .filter(|sample| {
+                sample.water.is_some_and(|water| {
+                    water > SEA_LEVEL + HELD_WITHIN
+                        && water > sample.ground
+                        && water - sample.ground < SHOAL_RISE / 2.0
+                })
+            })
+            .count()
+    };
+    let (plain_banks, shoaled_banks) = (banks(&plain), banks(&shoaled));
+    assert!(
+        shoaled_banks * 2 >= plain_banks * 3,
+        "{shoaled_banks} samples lie close under the surface, against {plain_banks} without \
+         shoals: half as many again at least"
+    );
+    let unheld = shoaled.unheld();
+    assert_eq!(
+        unheld, 0,
+        "{unheld} samples hold water over dry ground beside them"
+    );
+}
+
 /// Raising land over an area that holds ground of its own at a finer level keeps that ground as
 /// it is, and blends the land into it: the land meets the kept ground at every edge without a
 /// step, stands on its own past the blend, and lays no lake where it dips toward water the area
@@ -371,6 +439,11 @@ fn kept_isle(level: u8, side: u32, tile: u32, lies: KeptTile, blend: f64) -> Arc
 /// kilometre up; the warmth the testkit's grounds lay snow under, the warmth its water freezes
 /// under, and how far the fray wanders the warmth either way.
 const SEA_SHARE: f64 = 0.3;
+/// The shoals a raise lays in the isle's lakes and rivers: how far across, their share of each
+/// water, and how far they rise over their beds and lie under the surface at the most.
+const SHOAL_ACROSS: f64 = 400.0;
+const SHOAL_SHARE: f64 = 0.25;
+const SHOAL_RISE: f64 = 2.0;
 const SEA_LEVEL: f64 = 0.0;
 const LOWLANDS: f64 = 150.0;
 const PEAKS: f64 = 2_800.0;
@@ -471,6 +544,15 @@ fn isle_land(seed: u32, water: &str) -> Value {
         "climate": { "warmth": { "north_west": NORTH, "north_east": NORTH, "south_west": SOUTH, "south_east": SOUTH }, "damp": 20000.0, "shadow": 1500.0, "soaks": 400.0 },
         "ice": { "below": ICE_BELOW, "terrain": path("terrain", "ground_ice") },
     }))
+}
+
+/// The isle's land file with shoals in its lakes and rivers.
+fn shoaled_land() -> Value {
+    let mut land = isle_land(3, POND);
+    let shoals = json!({ "across": SHOAL_ACROSS, "share": SHOAL_SHARE, "rise": SHOAL_RISE });
+    land["lakes"]["shoals"] = shoals.clone();
+    land["rivers"]["shoals"] = shoals;
+    land
 }
 
 /// A land file's fields of `fields`, and of a temperate climate, plain wear and a light fray

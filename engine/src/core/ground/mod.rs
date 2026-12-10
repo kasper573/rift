@@ -325,8 +325,9 @@ fn plain_number(text: &str) -> Option<u32> {
 /// How the ground's heights stand: the lowest and the highest any of them, or the water over
 /// them, lies, and how rugged it is made where no tile of it says what lies there. Each height
 /// made between others rises or falls by up to `detail` thousandths of how far those others
-/// differ, so steep land is made rougher as it is made finer and flat land stays flat, and
-/// never past the lowest or the highest.
+/// differ, so steep land is made rougher as it is made finer, and by up to `roughness`
+/// thousandths of how far apart they lie, so even flat land has bumps of its own at every scale
+/// (none at 0: flat land stays flat), and never past the lowest or the highest.
 ///
 /// By default it holds ground level alone, as a ground not read yet does.
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -336,11 +337,13 @@ pub struct Relief {
     pub highest: Meters,
     #[serde(default, skip_serializing_if = "is_smooth")]
     pub detail: u16,
+    #[serde(default, skip_serializing_if = "is_smooth")]
+    pub roughness: u16,
 }
 
 impl Relief {
     /// The most rugged ground: past it, made heights would rise beyond the heights they lie
-    /// between.
+    /// between, or bumps stand steeper than they are wide.
     pub const MOST: u16 = 1000;
 
     /// Refuses a relief that doesn't hold ground level, holds no height but it, or is more
@@ -377,6 +380,13 @@ impl Relief {
             Relief::MOST,
             "thousandths",
         );
+        cx.range(
+            format!("{pointer}/roughness"),
+            self.roughness,
+            0,
+            Relief::MOST,
+            "thousandths",
+        );
     }
 
     /// `height` held within the lowest and the highest.
@@ -389,8 +399,8 @@ impl Relief {
     }
 }
 
-fn is_smooth(detail: &u16) -> bool {
-    *detail == 0
+fn is_smooth(thousandths: &u16) -> bool {
+    *thousandths == 0
 }
 
 /// Which of the indices a paint map can hold a stretch of one names, a bit each.

@@ -86,6 +86,7 @@ pub const HEIGHTS: Relief = Relief {
     lowest: Meters(-8.0),
     highest: Meters(16.0),
     detail: 0,
+    roughness: 0,
 };
 
 /// The skeleton every declared model wears unless the test names another.
@@ -931,6 +932,7 @@ impl Game {
             lowest: Meters(LANDSCAPE_LOWEST),
             highest: Meters(LANDSCAPE_HIGHEST),
             detail: LANDSCAPE_DETAIL,
+            roughness: 0,
         };
         let climate = Climate {
             air: Some(air),

@@ -14,7 +14,9 @@ use bevy::window::PrimaryWindow;
 use bevy::world_serialization::WorldSerializationPlugin;
 use engine::core::audio::playback::{Listener, PlaySfx, SfxDef, SfxId, SfxPlace};
 use engine::core::content::gltf::PLACEHOLDER_LIFT;
-use engine::core::ground::{GroundSize, Heightfield, Relief, SAMPLES_PER_METER, WaterSurface};
+use engine::core::ground::{
+    GroundHeight, GroundSize, Heightfield, Relief, SAMPLES_PER_METER, WaterSurface,
+};
 use engine::core::math::{Pos, Rect};
 use engine::core::render::camera::{WorldCamera, ground_hit};
 use engine::core::render::transition::WorldViewSystems;
@@ -528,6 +530,7 @@ fn the_pointer_ray_lands_where_the_ground_shows() {
         lowest: Meters(-20.0),
         highest: Meters(500.0),
         detail: 0,
+        roughness: 0,
     });
     for (at, name) in spots {
         let ground = ORIGIN.world_point(at, lowland.height_at(at));
@@ -629,6 +632,21 @@ fn pointing_at_the_ground_meets_it_where_a_fine_march_does() {
         heights.set_sample(column, row, Meters(-5.0));
     }
     agree(&heights, "a mound raised and a pit dug");
+
+    let made_size = GroundSize {
+        width: 16384,
+        height: 16384,
+    };
+    let mut made = Heightfield::new(
+        made_size,
+        Relief {
+            detail: 300,
+            roughness: 200,
+            ..HEIGHTS
+        },
+    );
+    made.put_level(5, |_, _| Some(GroundHeight::of(Meters(3.0))));
+    agree(&made, "rough ground made finer from a flat coarse level");
 }
 
 /// Where a ray first comes down to the ground, marched a couple of centimetres at a time and the
