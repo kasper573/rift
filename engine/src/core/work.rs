@@ -1,13 +1,13 @@
 //! Work under way: everything an app loads, readies or works out besides its frames, as whoever
 //! does it tells its [`Work`]. Nothing loads unseen: off-frame work is handed to a pool only
-//! through [`Work::spawn`], [`Work::spawn_io`], [`Work::behind`], [`Work::spawn_on`] or
-//! [`Work::thread`], and an asset is loaded only through [`Work::loads`], each under a
-//! [`WorkKind`] counted while it lasts (clippy refuses the pools' own spawns and the asset
-//! server's loads anywhere else). Work that is a state rather than a task, as what a view has yet
-//! to draw, its owner reports each frame ([`Work::report`]), and only such a state says a view
-//! waits on it ([`Work::report_awaited`]): a task is the same whoever it is for, a model loaded
-//! for a view, for an impostor's bake or for what may come into sight, so only the view itself
-//! knows what it still lacks. Whatever shows progress (a covered screen's corner, the editor's footer, a
+//! through [`Work::spawn`], [`Work::refine`], [`Work::spawn_io`], [`Work::behind`],
+//! [`Work::spawn_on`] or [`Work::thread`], and an asset is loaded only through [`Work::loads`],
+//! each under a [`WorkKind`] counted while it lasts (clippy refuses the pools' own spawns and the
+//! asset server's loads anywhere else). Work that is a state rather than a task, as what a view has
+//! yet to draw, its owner reports each frame ([`Work::report`]), and only such a state says a view
+//! waits on it ([`Work::report_awaited`]): a task is the same whoever it is for, a model loaded for
+//! a view, for an impostor's bake or for what may come into sight, so only the view itself knows
+//! what it still lacks. Whatever shows progress (a covered screen's corner, the editor's footer, a
 //! probe) reads [`WorkUnderWay`] and knows no kind of work: a kind first used is listed from then
 //! on. Each app counts its own, so apps side by side in one process, as tests are, keep apart.
 
@@ -149,6 +149,20 @@ impl Work {
         work: impl Future<Output = T> + Send + 'static,
     ) -> Task<T> {
         self.counted(waited_on(), kind, work)
+    }
+
+    /// Hands `work` of `kind`, which betters what a view shows already, to the threads for work
+    /// the frames wait on, a few of them at most at once: the rest are left to what a view still
+    /// lacks, which never queues behind more of it than that.
+    pub fn refine<T: Send + 'static>(
+        &self,
+        kind: &'static WorkKind,
+        work: impl Future<Output = T> + Send + 'static,
+    ) -> Task<T> {
+        self.spawn(kind, async move {
+            let _turn = refining_turns().acquire().await;
+            work.await
+        })
     }
 
     /// Hands `work` of `kind`, which waits mostly on files or the network, to the threads for
@@ -368,6 +382,14 @@ fn waited_on() -> &'static TaskPool {
         work_pool((threads / 4).clamp(1, 4))
     })
 }
+
+fn refining_turns() -> &'static async_lock::Semaphore {
+    static TURNS: OnceLock<async_lock::Semaphore> = OnceLock::new();
+    TURNS.get_or_init(|| async_lock::Semaphore::new((threads() / REFINING_SHARE).max(1)))
+}
+
+/// What share of the threads for work the frames wait on refining work takes at most.
+const REFINING_SHARE: usize = 4;
 
 fn work_pool(threads: usize) -> TaskPool {
     TaskPoolBuilder::new()

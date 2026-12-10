@@ -444,23 +444,54 @@ impl ShownProp {
 
 /// How an area's props stand as nodes hold them, their models as large as `extents` says.
 pub struct Crowds<'a> {
-    pub area: &'a Area,
-    pub filed: &'a SourcesByChunk,
-    pub extents: &'a HashMap<PropId, ModelSize>,
+    area: &'a Area,
+    filed: &'a SourcesByChunk,
+    extents: &'a HashMap<PropId, ModelSize>,
+    /// How wide each of a stand's kinds is, in the order the area's stands are grown.
+    stood: Vec<Vec<f64>>,
+    /// How wide each prop a source strews is, by the source's place among the sources, once
+    /// a prop of it is asked about.
+    strewn: Vec<OnceCell<Vec<f64>>>,
 }
 
-impl Crowds<'_> {
+impl<'a> Crowds<'a> {
+    pub fn new(
+        area: &'a Area,
+        filed: &'a SourcesByChunk,
+        extents: &'a HashMap<PropId, ModelSize>,
+    ) -> Crowds<'a> {
+        let extent_of = |prop: PropId| extents.get(&prop).map_or(0.0, |size| size.extent.0);
+        Crowds {
+            area,
+            filed,
+            extents,
+            stood: (area.stands.grown().iter())
+                .map(|stand| {
+                    stand
+                        .stand
+                        .props
+                        .iter()
+                        .map(|kind| extent_of(kind.prop))
+                        .collect()
+                })
+                .collect(),
+            strewn: (0..filed.sources()).map(|_| OnceCell::new()).collect(),
+        }
+    }
+
     /// The prop `placed` the module at `source` among the sources places or strews, which draws
     /// its share from where it stands.
     pub fn sourced(&self, source: u32, placed: PropPlacement) -> ShownProp {
         let share = share_at(placed.at);
         let crowd = match self.filed.module(source) {
             AreaModule::Scatter(scatter) => {
-                let extents: Vec<f64> = (scatter.props.iter())
-                    .map(|&prop| self.extent_of(prop))
-                    .collect();
+                let extents = self.strewn[source as usize].get_or_init(|| {
+                    (scatter.props.iter())
+                        .map(|&prop| self.extent_of(prop))
+                        .collect()
+                });
                 let shows = shown_as(&placed, share, self.extent_of(placed.prop));
-                f64::from(scatter.per_square_meter) * strewn_shown(&extents, scatter.scale, shows)
+                f64::from(scatter.per_square_meter) * strewn_shown(extents, scatter.scale, shows)
             }
             _ => 0.0,
         };
@@ -475,18 +506,21 @@ impl Crowds<'_> {
     /// A prop a stand grows, which draws the share of its site.
     pub fn grown(&self, grown: GrownProp) -> ShownProp {
         let stand = &self.area.stands.grown()[grown.stand];
-        let extents: Vec<f64> = (stand.stand.props.iter())
-            .map(|kind| self.extent_of(kind.prop))
-            .collect();
         let shows = shown_as(
             &grown.placed,
             grown.share,
             self.extent_of(grown.placed.prop),
         );
         let grows_to = |share: f64| f64::from(stand.grows_to(share));
+        let kinds = &self.stood[grown.stand];
+        let shown = kinds
+            .iter()
+            .map(|extent| crowded_share_shown(*extent, shows, grows_to))
+            .sum::<f64>()
+            / kinds.len() as f64;
         ShownProp {
             source: None,
-            crowd: f64::from(stand.stand.per_square_meter) * grown_shown(&extents, shows, grows_to),
+            crowd: f64::from(stand.stand.per_square_meter) * shown,
             placed: grown.placed,
             share: grown.share,
         }
@@ -495,6 +529,26 @@ impl Crowds<'_> {
     fn extent_of(&self, prop: PropId) -> f64 {
         self.extents.get(&prop).map_or(0.0, |size| size.extent.0)
     }
+}
+
+/// [`ranked_share_shown`] no finer than a crowd's seed tells it, and never under it: halved in
+/// on over the share's octaves, down to the share of a stand's highest rank.
+fn crowded_share_shown(extent: f64, least: f64, grows_to: impl Fn(f64) -> f64) -> f64 {
+    let shows =
+        |octaves: f64| lod::share_drawn(extent * grows_to(octaves.exp2()) / least) > octaves.exp2();
+    let (mut low, mut high) = (-CROWDED_OCTAVES, 0.0);
+    if !shows(low) {
+        return low.exp2();
+    }
+    for _ in 0..CROWDED_STEPS {
+        let middle = (low + high) / 2.0;
+        if shows(middle) {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    high.exp2()
 }
 
 /// How large a prop `extent` across at its model's size, standing as `placed` and drawing
@@ -533,11 +587,7 @@ pub fn node_props(
         |props: &[PropId]| -> Vec<f64> { props.iter().map(|&prop| extent_of(prop)).collect() };
     let shows_as =
         |placed: &PropPlacement, share: f64| shown_as(placed, share, extent_of(placed.prop));
-    let crowds = Crowds {
-        area,
-        filed,
-        extents,
-    };
+    let crowds = Crowds::new(area, filed, extents);
     let spacing = node.ground_spacing();
     let span = node.chunks(ground);
     let mut props: Vec<ShownProp> = filed
@@ -690,6 +740,11 @@ const LEAST_STEPS: u32 = 24;
 
 /// How many times the share under which a stand's sites show is halved in on.
 const SHARE_STEPS: u32 = 24;
+
+/// The octaves of the shares a crowd is told over, and how many times they are halved in on: to
+/// a twentieth of an octave, finer than a seed tells a crowd by.
+const CROWDED_OCTAVES: f64 = 24.0;
+const CROWDED_STEPS: u32 = 9;
 
 /// How many shares a seed tells, as the GPU reads them off its upper 16 bits.
 const SEED_SHARES: f64 = 65_536.0;

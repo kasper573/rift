@@ -4,7 +4,7 @@
 
 use std::sync::OnceLock;
 
-use noise::{Fbm, MultiFractal, NoiseFn, Perlin};
+use noise::{NoiseFn, Perlin};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -44,17 +44,60 @@ struct GroveLayer {
 /// and its rank takes every share of the ground alike, so a share of the ground can be cut out
 /// of it.
 #[derive(Clone, Debug)]
-pub struct RankedNoise(Fbm<Perlin>);
+pub struct RankedNoise {
+    octaves: [Perlin; OCTAVES],
+    frequency: f64,
+}
 
 impl RankedNoise {
     pub fn new(seed: u64, across: Meters) -> RankedNoise {
         let seed = (seed ^ (seed >> 32)) as u32;
-        RankedNoise(noise_of(seed).set_frequency(1.0 / across.0))
+        RankedNoise::of(seed, 1.0 / across.0)
     }
 
     pub fn at(&self, at: Pos<Meters>) -> f64 {
-        rank_of(self.0.get([at.x, at.y]))
+        rank_of(self.value_unless(at, None).unwrap_or_default())
     }
+
+    /// Its value at `at`, unless reading its finer octaves could no longer carry it past
+    /// `bound`, a value it must lie past.
+    fn value_unless(&self, at: Pos<Meters>, bound: Option<Bound>) -> Option<f64> {
+        // Summed as the noise crate's `Fbm` sums its octaves, each a `Perlin` seeded one past the
+        // last, so every value and every rank of it stays what the groves were laid out by.
+        let mut point = [at.x * self.frequency, at.y * self.frequency];
+        let mut result = 0.0;
+        let mut attenuation = PERSISTENCE;
+        for octave in &self.octaves {
+            result += octave.get(point) * attenuation;
+            attenuation *= PERSISTENCE;
+            point = [point[0] * LACUNARITY, point[1] * LACUNARITY];
+            // Each octave left adds at most its attenuation, a `Perlin` lying within -1 and 1.
+            let left = attenuation * 2.0;
+            let falls_short = match bound {
+                Some(Bound::Over(least)) => (result + left) * SCALE + BOUND_MARGIN < least,
+                Some(Bound::Under(most)) => (result - left) * SCALE - BOUND_MARGIN > most,
+                None => false,
+            };
+            if falls_short {
+                return None;
+            }
+        }
+        Some(result * SCALE)
+    }
+
+    fn of(seed: u32, frequency: f64) -> RankedNoise {
+        RankedNoise {
+            octaves: std::array::from_fn(|octave| Perlin::new(seed.wrapping_add(octave as u32))),
+            frequency,
+        }
+    }
+}
+
+/// A value the noise must lie past to be of use: over the first, or under the second.
+#[derive(Clone, Copy, Debug)]
+enum Bound {
+    Over(f64),
+    Under(f64),
 }
 
 impl PartialEq for GroveLayer {
@@ -86,10 +129,11 @@ impl GroveField {
     }
 
     /// How much of the growth stands at `at`, where more than `least` of it does: told without
-    /// reading every field where one of them already leaves no more.
+    /// reading every field where one of them already leaves no more, nor all of a field where
+    /// it certainly does.
     pub fn above(&self, at: Pos<Meters>, least: f64) -> Option<f64> {
         self.0.iter().try_fold(1.0, |thick, layer| {
-            let thick = thick * layer.at(at);
+            let thick = thick * layer.past(at, least / thick)?;
             (thick > least).then_some(thick)
         })
     }
@@ -128,7 +172,24 @@ impl GroveField {
 
 impl GroveLayer {
     fn at(&self, at: Pos<Meters>) -> f64 {
-        let rank = self.noise.at(at);
+        self.of_rank(self.noise.at(at))
+    }
+
+    /// How much of the growth the layer leaves at `at`, unless it certainly leaves no more than
+    /// `least`.
+    fn past(&self, at: Pos<Meters>, least: f64) -> Option<f64> {
+        let (open, rim) = (f64::from(self.groves.open), f64::from(self.groves.rim));
+        let leaves = |least: f64| if rim > 0.0 { open + least * rim } else { open };
+        let bound = if self.glades {
+            ranked().over(leaves(1.0 - least)).map(Bound::Under)
+        } else {
+            ranked().under(leaves(least)).map(Bound::Over)
+        };
+        let value = self.noise.value_unless(at, bound)?;
+        Some(self.of_rank(rank_of(value)))
+    }
+
+    fn of_rank(&self, rank: f64) -> f64 {
         let (open, rim) = (f64::from(self.groves.open), f64::from(self.groves.rim));
         let thick = if rim > 0.0 {
             ((rank - open) / rim).clamp(0.0, 1.0)
@@ -145,25 +206,28 @@ impl GroveLayer {
     }
 }
 
-fn noise_of(seed: u32) -> Fbm<Perlin> {
-    Fbm::<Perlin>::new(seed)
-        .set_octaves(OCTAVES)
-        .set_persistence(PERSISTENCE)
-}
-
 /// Where `value` of the noise ranks among all it takes, 0 its lowest to 1 its highest: what
 /// turns the noise, which takes its middle values most, into shares of the ground.
 fn rank_of(value: f64) -> f64 {
+    let ranked = ranked();
+    let span = ranked_span(value);
+    let (from, to) = (ranked.starts[span], ranked.starts[span + 1]);
+    let below = from + ranked.values[from..to].partition_point(|&below| below < value);
+    below as f64 / ranked.values.len() as f64
+}
+
+fn ranked() -> &'static RankedValues {
     static RANKED: OnceLock<RankedValues> = OnceLock::new();
-    let ranked = RANKED.get_or_init(|| {
-        let noise = noise_of(0);
+    RANKED.get_or_init(|| {
+        let noise = RankedNoise::of(0, 1.0);
         let mut values: Vec<f64> = (0..RANKED_SIDE * RANKED_SIDE)
             .map(|at| {
                 let (column, row) = (at % RANKED_SIDE, at / RANKED_SIDE);
-                noise.get([
+                let at = Pos::new(
                     f64::from(column) * RANKED_STEP,
                     f64::from(row) * RANKED_STEP,
-                ])
+                );
+                noise.value_unless(at, None).unwrap_or_default()
             })
             .collect();
         values.sort_by(f64::total_cmp);
@@ -171,11 +235,7 @@ fn rank_of(value: f64) -> f64 {
             .map(|span| values.partition_point(|&value| ranked_span(value) < span))
             .collect();
         RankedValues { values, starts }
-    });
-    let span = ranked_span(value);
-    let (from, to) = (ranked.starts[span], ranked.starts[span + 1]);
-    let below = from + ranked.values[from..to].partition_point(|&below| below < value);
-    below as f64 / ranked.values.len() as f64
+    })
 }
 
 /// The values the noise takes over a lattice of points, lowest first, and where among them
@@ -186,15 +246,40 @@ struct RankedValues {
     starts: Vec<usize>,
 }
 
+impl RankedValues {
+    /// A value of the noise no value at or under ranks as high as `rank`, a couple of ranks
+    /// short of it so no rounding in reckoning a rank crosses it: none where there is none.
+    fn under(&self, rank: f64) -> Option<f64> {
+        let below = (rank * self.values.len() as f64).floor() as i64 - 2;
+        usize::try_from(below)
+            .ok()
+            .and_then(|below| self.values.get(below).copied())
+    }
+
+    /// A value of the noise no value over ranks as low as `rank`, a couple of ranks past it.
+    fn over(&self, rank: f64) -> Option<f64> {
+        let above = (rank * self.values.len() as f64).ceil() as i64 + 2;
+        usize::try_from(above)
+            .ok()
+            .and_then(|above| self.values.get(above).copied())
+    }
+}
+
 /// Which of the [`RANKED_SPANS`] equal spans of the values the noise takes `value` lies in: the
 /// higher the value, never the lower the span.
 fn ranked_span(value: f64) -> usize {
     ((value + 1.0) / 2.0 * RANKED_SPANS as f64).clamp(0.0, (RANKED_SPANS - 1) as f64) as usize
 }
 
-/// The noise's broad shapes, with half as strong a finer layer twice to break their outlines.
+/// The noise's broad shapes, with half as strong a finer layer twice to break their outlines,
+/// each `LACUNARITY` times finer than the last, their sum told within -1 and 1 by `SCALE`.
 const OCTAVES: usize = 3;
 const PERSISTENCE: f64 = 0.5;
+const LACUNARITY: f64 = core::f64::consts::PI * 2.0 / 3.0;
+const SCALE: f64 =
+    1.0 / (PERSISTENCE + PERSISTENCE * PERSISTENCE + PERSISTENCE * PERSISTENCE * PERSISTENCE);
+/// How far past a bound a sum of octaves is judged to fall, past what its rounding moves it.
+const BOUND_MARGIN: f64 = 1e-9;
 
 /// The lattice of points the noise is ranked from.
 const RANKED_SIDE: u32 = 96;

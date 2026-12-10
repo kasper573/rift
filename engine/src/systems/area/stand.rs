@@ -20,7 +20,7 @@ use crate::core::math::{Pos, Rect, Rng};
 use crate::core::units::{Bytes, Degrees, Meters};
 use crate::systems::area::PropPlacement;
 use crate::systems::area::prop::{Footprint, PropId, ScatterClearing, Wades};
-use crate::systems::area::scenery::expand::{SceneryChunk, mixed_seed};
+use crate::systems::area::scenery::expand::{SceneryChunk, SeedMix, mixed_seed};
 use crate::systems::area::scenery::tree::SceneryNode;
 use crate::systems::area::terrain::{Stand, StandKeepsTo, TerrainId};
 
@@ -44,10 +44,14 @@ pub struct GrownStand {
     /// The side of a cell of its lattice.
     cell: f64,
     groves: Option<GroveField>,
-    /// How thick its terrain's growth lies, which its kinds keep to the heart or the edges of.
-    thick: Option<GroveField>,
+    /// How thick its terrain's growth lies, where its kinds keep to the heart or the edges of it.
+    thick: KindsThick,
     /// How well each of its kinds thrives where, if its kinds keep to patches.
     patches: Vec<RankedNoise>,
+    /// What its sites' draws begin mixed from.
+    sites: SeedMix,
+    /// What the draws of the blocks of each rank begin mixed from.
+    ranks: [SeedMix; RANKS as usize + 1],
 }
 
 /// A prop a stand grows, the stand by its place among [`Stands::grown`], and the share its site
@@ -426,6 +430,13 @@ impl GrownStand {
     ) -> GrownStand {
         let thick = groves.map(GroveField::thick);
         let groves = stand.grows.grown_by(groves, stand.clumps);
+        let keeps_to_groves = (stand.props.iter()).any(|prop| !prop.keeps_to.is_anywhere());
+        let thick = match thick {
+            Some(_) if !keeps_to_groves => KindsThick::Unread,
+            Some(thick) if groves.as_ref() == Some(&thick) => KindsThick::AsRooted,
+            Some(thick) => KindsThick::Read(thick),
+            None => KindsThick::Unread,
+        };
         let patches = stand
             .patches
             .iter()
@@ -436,8 +447,11 @@ impl GrownStand {
                 })
             })
             .collect();
+        let mix = SeedMix::of(stand.seed);
         GrownStand {
             cell: 1.0 / f64::from(stand.per_square_meter).sqrt(),
+            sites: mix.with(STAND_SALT).with(0),
+            ranks: std::array::from_fn(|rank| mix.with(SHARE_SALT).with(rank as u64)),
             stand,
             slot,
             widths,
@@ -515,6 +529,7 @@ impl GrownStand {
             yaw: drawn.yaw,
             scale: self.scale(share, thick),
             share,
+            thick,
             kind: None,
         })
     }
@@ -522,10 +537,7 @@ impl GrownStand {
     /// What the site of `cell` draws by itself, before anything is read of the ground it lies
     /// on.
     fn drawn(&self, cell: (i64, i64)) -> SiteDrawn {
-        let mut rng = Rng::new(mixed_seed(
-            self.stand.seed,
-            [STAND_SALT, 0, cell.1 as u64, cell.0 as u64],
-        ));
+        let mut rng = Rng::new(self.sites.with(cell.1 as u64).with(cell.0 as u64).seed());
         SiteDrawn {
             at: Pos::new(
                 (cell.0 as f64 + f64::from(rng.rand_float())) * self.cell,
@@ -580,10 +592,7 @@ impl GrownStand {
         {
             rank += 1;
         }
-        let drawn = mixed_seed(
-            self.stand.seed,
-            [SHARE_SALT, 0, cell.1 as u64, cell.0 as u64],
-        );
+        let drawn = self.ranks[0].with(cell.1 as u64).with(cell.0 as u64).seed();
         let drawn = (drawn >> 11) as f64 / (1u64 << 53) as f64;
         0.25f64.powi(rank as i32) * (0.25 + 0.75 * drawn)
     }
@@ -591,10 +600,10 @@ impl GrownStand {
     /// Which quarter of the block at `block` among those of `rank` is its heir: 0 or 1 across
     /// and down.
     fn heir(&self, rank: u32, block: (i64, i64)) -> (i64, i64) {
-        let drawn = mixed_seed(
-            self.stand.seed,
-            [SHARE_SALT, u64::from(rank), block.1 as u64, block.0 as u64],
-        );
+        let drawn = self.ranks[rank as usize]
+            .with(block.1 as u64)
+            .with(block.0 as u64)
+            .seed();
         (((drawn >> 40) & 1) as i64, ((drawn >> 41) & 1) as i64)
     }
 
@@ -633,25 +642,37 @@ impl GrownStand {
             })
     }
 
-    /// The kind growing at `at`, `drawn` between 0 and 1: each as often as its share says, and
-    /// where the stand's kinds keep to patches, as much oftener as it thrives there.
-    fn kind_at(&self, at: Pos<Meters>, drawn: f32) -> usize {
-        let thick = self.thick.as_ref().map(|thick| thick.at(at));
+    /// The kind growing on the site `rooted`, by what it drew between 0 and 1: each as often as
+    /// its share says, and where the stand's kinds keep to patches, as much oftener as it thrives
+    /// there.
+    fn kind_at(&self, rooted: &Rooted) -> usize {
+        if self.stand.props.len() == 1 {
+            return 0;
+        }
+        let (at, drawn) = (rooted.at, rooted.picks);
+        let thick = match &self.thick {
+            KindsThick::Unread => None,
+            KindsThick::AsRooted => Some(rooted.thick),
+            KindsThick::Read(thick) => Some(thick.at(at)),
+        };
         let weights: Vec<f64> = self
             .stand
             .props
             .iter()
             .enumerate()
             .map(|(kind, prop)| {
+                let keeps = match (prop.keeps_to, thick) {
+                    (StandKeepsTo::Heart, Some(thick)) => thick,
+                    (StandKeepsTo::Edge, Some(thick)) => 1.0 - thick,
+                    _ => 1.0,
+                };
+                if keeps == 0.0 {
+                    return 0.0;
+                }
                 let thrives = match (&self.stand.patches, self.patches.get(kind)) {
                     (Some(patches), Some(thriving)) => {
                         f64::from(patches.dominance).powf(thriving.at(at))
                     }
-                    _ => 1.0,
-                };
-                let keeps = match (prop.keeps_to, thick) {
-                    (StandKeepsTo::Heart, Some(thick)) => thick,
-                    (StandKeepsTo::Edge, Some(thick)) => 1.0 - thick,
                     _ => 1.0,
                 };
                 f64::from(prop.share) * thrives * keeps
@@ -705,7 +726,20 @@ struct Rooted {
     yaw: Degrees,
     scale: f32,
     share: f64,
+    /// How thick the growth it took root by lies there.
+    thick: f64,
     kind: Option<usize>,
+}
+
+/// How thick a stand's kinds find the growth of its terrain, which they keep to the heart or the
+/// edges of.
+#[derive(Clone, Debug)]
+enum KindsThick {
+    /// Not at all: none of them keeps to either, or the terrain has no groves.
+    Unread,
+    /// As thick as its sites take root by, the very growth they keep to.
+    AsRooted,
+    Read(GroveField),
 }
 
 /// What a site that took root grows, and how wide it lies over the ground.
@@ -768,8 +802,9 @@ impl<'a> Sites<'a> {
             .entry(cell)
             .or_insert_with(|| grown.takes_root(cell, grown.drawn(cell), None))
             .as_mut()?;
-        let (at, picks) = (rooted.at, rooted.picks);
-        let kind = *rooted.kind.get_or_insert_with(|| grown.kind_at(at, picks));
+        let kind = rooted.kind.unwrap_or_else(|| grown.kind_at(rooted));
+        rooted.kind = Some(kind);
+        let at = rooted.at;
         Some(Sown {
             at,
             kind,
@@ -909,8 +944,10 @@ const PATCH_SALT: u64 = 0x0050_4154_4348;
 /// Sets the shares a stand's sites draw apart from what they grow.
 const SHARE_SALT: u64 = 0x0053_4841_5245;
 
-/// How many ranks a stand's sites have above the lowest: a site of the highest draws a share no
-/// seed of a prop tells from none, 24 bits being what a seed holds of it.
+/// How many ranks a stand's sites have above the lowest. A site of the highest draws a share
+/// finer than a seed of a prop holds, so the cull tells those of the top few ranks from none
+/// alike; but every site's share hangs on how many there are, so fewer would move every
+/// stand's props.
 const RANKS: u32 = 12;
 
 /// How much higher a share a site may draw than the one that grows it as wide as another, and

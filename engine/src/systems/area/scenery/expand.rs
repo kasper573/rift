@@ -201,6 +201,11 @@ impl SourcesByChunk {
         }
     }
 
+    /// How many sources there are.
+    pub fn sources(&self) -> usize {
+        self.modules.len()
+    }
+
     /// The module at `source` among the sources.
     pub fn module(&self, source: u32) -> &AreaModule {
         &self.modules[source as usize]
@@ -503,14 +508,32 @@ fn chunk_seed(cover: StrewnCover, spread: &Spread, chunk: PaintChunk) -> u64 {
 }
 
 pub(in crate::systems::area) fn mixed_seed(seed: u64, parts: [u64; 4]) -> u64 {
-    let mut mixed = seed ^ 0x9E37_79B9_7F4A_7C15;
-    for part in parts {
-        mixed ^= part.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    parts
+        .into_iter()
+        .fold(SeedMix::of(seed), SeedMix::with)
+        .seed()
+}
+
+/// A seed mixed from parts one at a time, as [`mixed_seed`] mixes them: what many seeds begin
+/// alike with is mixed once and each finished from it.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::systems::area) struct SeedMix(u64);
+
+impl SeedMix {
+    pub fn of(seed: u64) -> SeedMix {
+        SeedMix(seed ^ 0x9E37_79B9_7F4A_7C15)
+    }
+
+    pub fn with(self, part: u64) -> SeedMix {
+        let mut mixed = self.0 ^ part.wrapping_add(0x9E37_79B9_7F4A_7C15);
         mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        mixed ^= mixed >> 31;
+        SeedMix(mixed ^ (mixed >> 31))
     }
-    mixed
+
+    pub fn seed(self) -> u64 {
+        self.0
+    }
 }
 
 /// How many chunks `ground` has across and down.

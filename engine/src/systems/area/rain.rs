@@ -776,7 +776,7 @@ impl FallingRain {
         self.laying = Some(
             world
                 .resource::<Work>()
-                .spawn(&RAINING, async move { job.lay() }),
+                .refine(&RAINING, async move { job.lay() }),
         );
     }
 

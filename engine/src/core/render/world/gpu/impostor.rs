@@ -398,7 +398,7 @@ fn keep_impostors(
             Some(mut texels) => {
                 spreading.push((
                     key,
-                    work.spawn(&KEEPING, async move {
+                    work.refine(&KEEPING, async move {
                         texels.spread();
                         let seen = SeenFromAbove::of(&texels, frame);
                         let blocks = ImpostorBlocks::of(&texels);
@@ -962,9 +962,15 @@ impl ImpostorBlocks {
                 })
                 .collect()
         };
+        // An impostor stands in for a prop far off, a few pixels across, where the fitting's
+        // finer colours show no difference; the finer fit took thirty times as long an atlas.
+        let params = texpresso::Params {
+            algorithm: texpresso::Algorithm::RangeFit,
+            ..texpresso::Params::default()
+        };
         let blocks = |format: texpresso::Format, rgba: &[u8]| {
             let mut blocks = vec![0; format.compressed_size(side, side)];
-            format.compress(rgba, side, side, texpresso::Params::default(), &mut blocks);
+            format.compress(rgba, side, side, params, &mut blocks);
             blocks
         };
         ImpostorBlocks {

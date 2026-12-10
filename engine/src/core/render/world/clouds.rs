@@ -274,7 +274,7 @@ impl CloudSheet {
         {
             self.stale = false;
             let reading = self.reading.clone();
-            let painting = work.spawn(&SHADOWING, async move { reading.shadows(light, origin) });
+            let painting = work.refine(&SHADOWING, async move { reading.shadows(light, origin) });
             self.painting = Some((painting, Laid { light, origin }));
         }
         let Some(laid) = self.laid else {

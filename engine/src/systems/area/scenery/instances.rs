@@ -1616,11 +1616,7 @@ fn props_expanded(
     rows: Rows,
 ) -> Expanded {
     let anchor = chunk.bounds(ground).origin;
-    let crowds = Crowds {
-        area,
-        filed,
-        extents,
-    };
+    let crowds = Crowds::new(area, filed, extents);
     let shown: Vec<ShownProp> = filed
         .sourced_props_in(chunk)
         .into_iter()
