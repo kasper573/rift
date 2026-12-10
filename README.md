@@ -229,6 +229,7 @@ would, through the program's own bindings, confirming each input through the pro
 | `players` | Fifty other players walking about the game's spawn, in view. |
 | `editor-open` | The editor's opening, until the area the game starts in stands in view. |
 | `editor-camera` | The stage of that area turned, panned, and flicked in and out. |
+| `editor-zoom-out` | The stage drawn back from as near as it comes to as far as it goes a few steps at a time, turned all the way round at each. |
 | `editor-fly` | The stage drawn in close and dragged along the ground, drag after drag, and back. |
 | `editor-jump` | The stage drawn back, dragged far off and drawn in close there, to three other parts of the area. |
 | `editor-brush` | Its terrain sculpted. |
@@ -288,7 +289,8 @@ Every scenario's frames are held to the same criteria:
 - a mean frame rate at or over the floor of its video preset: 60 fps at the highest, 90 fps at the
   lowest;
 - at most 1% of frames slower than the floor's period;
-- no frame longer than 48 ms;
+- no frame longer than 48 ms, but for the editor's opening, which may take one: its window's
+  first picture;
 - nothing the view takes in missing. An opening is spared this one, as its view is still arriving.
 
 The `desktop` scenario guards the measurement itself. The engine's emptiest view must draw at over

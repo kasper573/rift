@@ -1,5 +1,6 @@
 //! The editor's scenarios, played as a designer works an area: on the area the game starts in, the
-//! stage turned, panned, zoomed and flown across, its ground sculpted and painted with brushes
+//! stage turned, panned, zoomed and flown across, drawn back from the ground in steps and looked
+//! round at each, its ground sculpted and painted with brushes
 //! small and wide, ponds dug and flooded, props placed, moved, scattered, copied and pasted, edits undone and done
 //! again, the scene's tree browsed and what it holds framed, and another area opened and left; and
 //! on the area of the game's home place, which may be far larger, the stage drawn back over all it
@@ -88,6 +89,7 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
     let picks = Picks::of(content);
     let mut scenarios = vec![
         scenario("editor-camera", Class::Typical, stage_camera),
+        scenario("editor-zoom-out", Class::Typical, zoom_out),
         scenario("editor-fly", Class::Busy, fly_low),
         scenario("editor-jump", Class::Busy, jump_about),
         EditorScenario {
@@ -230,6 +232,38 @@ fn stage_camera(driver: &mut EditorDriver) -> Result<(), Failure> {
     }
     for dx in [QUICK_TURN, -QUICK_TURN, QUICK_TURN, -QUICK_TURN] {
         quick_turn(driver, middle, dx)?;
+    }
+    Ok(())
+}
+
+/// The stage drawn in as near as it comes, then drawn back a few lines at a time as far as it
+/// draws back, turned all the way round at every stop: a designer rising slowly from the ground,
+/// looking round at each height to see the area from there.
+fn zoom_out(driver: &mut EditorDriver) -> Result<(), Failure> {
+    let middle = driver.stage_at_rest()?.viewport.center();
+    hands::move_pointer(driver, middle)?;
+    let mut height = all_the_way(driver, -FLICK)?.distance;
+    loop {
+        turn_round(driver, middle)?;
+        hands::move_pointer(driver, middle)?;
+        let next = driver.leap(RISE)?.distance;
+        if next == height {
+            return Ok(());
+        }
+        height = next;
+    }
+}
+
+/// Turns the stage, drag after drag, until it has turned all the way round.
+fn turn_round(driver: &mut EditorDriver, middle: Pos<WindowPx>) -> Result<(), Failure> {
+    let mut turned = 0.0;
+    while turned < std::f32::consts::TAU {
+        let before = driver.stage_at_rest()?.yaw.0;
+        turn(driver, middle, ORBIT_DRAG)?;
+        let after = driver.stage_at_rest()?.yaw.0;
+        let step = (after - before + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+            - std::f32::consts::PI;
+        turned += step.abs();
     }
     Ok(())
 }
@@ -974,6 +1008,8 @@ const ORBIT_DRAG: f32 = 320.0;
 const PAN_DRAG: Offset<WindowPx> = Offset::new(220.0, 120.0);
 /// Lines of the wheel, out when positive, in one quick flick.
 const FLICK: i32 = 40;
+/// Lines of the wheel each step of the zoom-out draws back.
+const RISE: i32 = 6;
 /// The tree the editor shows an area's scene in, by the name the probe reports it by.
 const SCENE_TREE: &str = "scene";
 const QUICK_TURN: f32 = 480.0;

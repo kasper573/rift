@@ -96,7 +96,10 @@ pub fn run(
                 Target::Editor,
                 Class::Busy,
                 video,
-                &Criteria::opening(video, gates::EDITOR_OPENING),
+                &Criteria {
+                    stalls: gates::EDITOR_OPENING_STALLS,
+                    ..Criteria::opening(video, gates::EDITOR_OPENING)
+                },
                 opened.map(|(window, opening)| (window, Some(opening))),
                 args.smoke,
             ));

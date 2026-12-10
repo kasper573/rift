@@ -1,8 +1,9 @@
 //! What the client and editor benches measure of the frames they watch, at each of the video
 //! settings they are watched at, against the criteria every scenario must meet: a frame rate no
 //! scenario's mean may fall below, higher for a scenario that asks less of the machine, a share of
-//! frames that may come slower than that, a stall no frame may reach, nothing the view takes in
-//! left missing, and how long the view may take to stand after it moves somewhere new.
+//! frames that may come slower than that, a stall no frame may reach but the few a scenario
+//! allows, nothing the view takes in left missing, and how long the view may take to stand after
+//! it moves somewhere new.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -71,8 +72,10 @@ pub struct Criteria {
     pub floor: Fps,
     /// The share of frames that may take longer than the floor's period.
     pub slow_share: f64,
-    /// How long no frame may take.
+    /// How long no frame may take, `stalls` aside.
     pub stall: Millis,
+    /// How many frames may take longer than `stall`.
+    pub stalls: u32,
     /// How many frames may show anything the view takes in missing, the frames between a move to
     /// a new place and the area standing there aside.
     pub missing_frames: u32,
@@ -87,6 +90,7 @@ impl Criteria {
             floor: class.headroom(video).unwrap_or(video.floor()),
             slow_share: 0.01,
             stall: Millis(48.0),
+            stalls: 0,
             missing_frames: 0,
             arrival: Seconds(gates::ARRIVAL.most() as f32),
         }
@@ -120,7 +124,7 @@ impl Criteria {
                 self.slow_share * 100.0
             ));
         }
-        if stats.stalls > 0 {
+        if stats.stalls > self.stalls {
             let waited_on = stats
                 .worst_frame
                 .as_ref()

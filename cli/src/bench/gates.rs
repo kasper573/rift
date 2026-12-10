@@ -159,6 +159,9 @@ pub const OPENING: Gate = at_most("arrival: opening", Unit::Seconds, 8.0);
 pub const ARRIVAL: Gate = at_most("arrival", Unit::Seconds, 2.0);
 /// The editor from its start until the area it opens stands drawn.
 pub const EDITOR_OPENING: Gate = at_most("arrival: editor opening", Unit::Seconds, 4.0);
+/// The frames past the stall the editor's opening may take: its window's first picture, on which
+/// the driver makes the window's swapchain and the render world first runs.
+pub const EDITOR_OPENING_STALLS: u32 = 1;
 /// The editor's save of one edit, from asking until the files are written.
 pub const EDITOR_SAVE: Gate = at_most("editor: save one edit", Unit::Seconds, 0.25);
 
