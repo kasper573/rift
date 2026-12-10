@@ -24,7 +24,7 @@ use super::expand::{self, LaidChunk, PaintChunk, SceneryChunk, SourcesByChunk};
 use super::kinds::{PropKindAsked, PropKinds};
 use super::plan::{Detail, KEEP_SHARE, Plan, Seen, Sight};
 use super::props;
-use super::tree::{self, SceneryNode, ShownProp, Thinning};
+use super::tree::{self, Crowds, SceneryNode, ShownProp, Thinning};
 use super::{Shortfall, Shortfalls, Streaming, distance_to, ground_loaded, held_heights};
 use crate::core::assets;
 use crate::core::content::load::FileHashes;
@@ -1571,8 +1571,8 @@ fn expansion(
                     &area,
                     &filed,
                     (&heights, &paint, &water),
-                    ground,
-                    chunk,
+                    (ground, chunk),
+                    &extents,
                     rows,
                 ),
                 None => node_expanded(
@@ -1605,20 +1605,26 @@ struct SharedGround {
 }
 
 /// The props standing in `chunk` of `area`'s `ground` as the arena holds them, placed, scattered
-/// and grown by its terrains' stands, each on the ground of `heights` under it.
+/// and grown by its terrains' stands, each on the ground of `heights` under it, their models as
+/// large as `extents` says.
 fn props_expanded(
     area: &Area,
     filed: &SourcesByChunk,
     (heights, paint, water): (&Heightfield, &PaintMap, &WaterSurface),
-    ground: Rect<Meters>,
-    chunk: SceneryChunk,
+    (ground, chunk): (Rect<Meters>, SceneryChunk),
+    extents: &HashMap<PropId, ModelSize>,
     rows: Rows,
 ) -> Expanded {
     let anchor = chunk.bounds(ground).origin;
+    let crowds = Crowds {
+        area,
+        filed,
+        extents,
+    };
     let shown: Vec<ShownProp> = filed
         .sourced_props_in(chunk)
         .into_iter()
-        .map(|(source, placed)| ShownProp::sourced(source, placed))
+        .map(|(source, placed)| crowds.sourced(source, placed))
         .chain(
             area.stands
                 .shared_props_in(
@@ -1628,7 +1634,7 @@ fn props_expanded(
                     chunk,
                 )
                 .into_iter()
-                .map(ShownProp::grown),
+                .map(|grown| crowds.grown(grown)),
         )
         .collect();
     let drawn: Vec<Drawn> = shown.iter().map(|shown| Drawn::of(area, shown)).collect();
@@ -2258,8 +2264,8 @@ fn prop_record(
 }
 
 /// The instance of the copy at `place`, told from `anchor`, drawn as the arena's prop `prop`: its
-/// seed in the upper bits of the instance's, as the GPU thins it by, and its tint in the lowest
-/// byte.
+/// seed in the upper 16 bits of the instance's, as the GPU thins it by, no crowd, as no node's
+/// count thins a copy, and its tint in the lowest byte.
 fn copy_record(place: &Place, prop: u32, anchor: Pos<Meters>) -> InstanceRecord {
     let seed = ((place.seed * SEED_STEPS) as u32).min(SEED_STEPS as u32 - 1);
     let tint = (place.tint.clamp(0.0, 1.0) * 255.0).round() as u32;
@@ -2272,10 +2278,10 @@ fn copy_record(place: &Place, prop: u32, anchor: Pos<Meters>) -> InstanceRecord 
         yaw: place.yaw.0,
         scale: place.scale,
         prop,
-        seed: seed << 8 | tint,
+        seed: seed << 16 | tint,
         lean: [0.0, 0.0],
     }
 }
 
 /// The steps a copy's seed takes in the upper bits of its instance's.
-const SEED_STEPS: f32 = 16_777_216.0;
+const SEED_STEPS: f32 = 65_536.0;

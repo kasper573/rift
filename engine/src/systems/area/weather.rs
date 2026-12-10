@@ -12,7 +12,7 @@ use crate::core::content::{
 };
 use crate::core::ground::{Air, AirWarmth};
 use crate::core::math::{Pos, Rect, Rgb, Rng, Within};
-use crate::core::render::world::clouds::CloudDrift;
+use crate::core::render::world::clouds::{CloudCover, CloudDrift, Cover};
 use crate::core::render::world::sky::Daylight;
 use crate::core::time::{
     self, DayClock, TimeCourse, UnixMillis, WallClock, WeatherClock, server_now,
@@ -562,11 +562,16 @@ pub fn tell_time(world: &mut World) {
 #[derive(Resource, Default)]
 pub struct ShownCourses(Option<(AreaId, Courses)>);
 
-/// Where each region's course stood when last asked, so asking again walks on from there.
+/// Where each region's course stood when last asked, so asking again walks on from there: the
+/// courses of the regions round where the weather was asked lately, and as many as the clouds'
+/// cover last asked of beside them.
 #[derive(Clone, Debug, Default)]
-pub struct Courses(HashMap<WeatherRegion, SpellCourse>);
+pub struct Courses {
+    walked: HashMap<WeatherRegion, SpellCourse>,
+    covered: usize,
+}
 
-/// How many regions' courses are kept: those round where the weather was asked lately.
+/// How many regions' courses are kept round where the weather was asked lately.
 const COURSES_KEPT: usize = 64;
 
 impl Courses {
@@ -583,6 +588,53 @@ impl Courses {
         area.climate
             .regions_round(at)
             .blend(|region| self.region_weather(area, course, now, region))
+    }
+
+    /// How cloud covers the sky over the ground of `area` at `now` on `course`, as far as `reach`
+    /// round `around`: each region's own cover at its middle, blended between them as the weather
+    /// is, so every stretch of ground is covered as the weather over it has it.
+    pub fn cloud_cover(
+        &mut self,
+        area: &Area,
+        course: TimeCourse<usize>,
+        now: UnixMillis,
+        around: Pos<Meters>,
+        reach: Meters,
+    ) -> CloudCover {
+        let Some(wide) = area
+            .climate
+            .regions
+            .filter(|_| matches!(course, TimeCourse::Since(_)))
+        else {
+            return self.weather_at(area, course, now, around).cloud_cover();
+        };
+        let middles = |at: f64, origin: f64| {
+            let place = |value: f64| (value - origin) / wide.0 - 0.5;
+            (
+                place(at - reach.0).floor() as i64,
+                place(at + reach.0).ceil() as i64,
+            )
+        };
+        let (west, east) = middles(around.x, GROUND_ORIGIN.x);
+        let (north, south) = middles(around.y, GROUND_ORIGIN.y);
+        let regions: Vec<WeatherRegion> = (north..=south)
+            .flat_map(|row| (west..=east).map(move |column| WeatherRegion { column, row }))
+            .collect();
+        self.covered = regions.len();
+        let covers = regions
+            .into_iter()
+            .map(|region| self.region_weather(area, course, now, region).cover())
+            .collect();
+        let middle = |index: i64, origin: f64| origin + (index as f64 + 0.5) * wide.0;
+        CloudCover {
+            first: Pos::new(
+                middle(west, GROUND_ORIGIN.x),
+                middle(north, GROUND_ORIGIN.y),
+            ),
+            spacing: wide,
+            columns: (east - west + 1) as usize,
+            covers,
+        }
     }
 
     /// The weather over `region` of `area` at `now` on `course`, its course walked on to `now`;
@@ -629,11 +681,12 @@ impl Courses {
         let region = area.weather_region(region);
         let along =
             area.climate
-                .course_at(course, now, self.0.get(&region.at).copied(), &region)?;
-        if self.0.len() >= COURSES_KEPT && !self.0.contains_key(&region.at) {
-            self.0.clear();
+                .course_at(course, now, self.walked.get(&region.at).copied(), &region)?;
+        if self.walked.len() >= COURSES_KEPT + self.covered && !self.walked.contains_key(&region.at)
+        {
+            self.walked.clear();
         }
-        self.0.insert(region.at, along);
+        self.walked.insert(region.at, along);
         Some(along)
     }
 }
@@ -709,6 +762,23 @@ pub fn weather_now(world: &mut World, area: AreaId, at: Pos<Meters>) -> (Weather
     let here = courses.weather_at(shown, course, now, at);
     let prevailing = courses.weather_at(shown, course, now, middle);
     (here, prevailing.wind)
+}
+
+/// How cloud covers the sky over the ground of `area` as far as `reach` round `around`, as the
+/// server's courses have it this moment: its climate's first spell's all over before the client
+/// knows them.
+pub fn cloud_cover_now(
+    world: &mut World,
+    area: AreaId,
+    around: Pos<Meters>,
+    reach: Meters,
+) -> CloudCover {
+    let content = world.resource::<Content>().clone();
+    let shown = super::shared(&content, area);
+    let (Some(now), Some(course)) = (server_now(world), world.resource::<WeatherClock>().0) else {
+        return shown.climate.first().cloud_cover();
+    };
+    courses_of(world, area).cloud_cover(shown, course, now, around, reach)
 }
 
 fn courses_of(world: &mut World, area: AreaId) -> &mut Courses {
@@ -814,6 +884,19 @@ pub struct Wind {
 }
 
 impl Weather {
+    /// The cloud of this weather covering all the ground alike.
+    pub fn cloud_cover(&self) -> CloudCover {
+        CloudCover::even(self.cover())
+    }
+
+    /// How much of the sky this weather's cloud covers and how much of it holds water.
+    pub fn cover(&self) -> Cover {
+        Cover {
+            clouds: self.clouds,
+            water: self.water,
+        }
+    }
+
     /// A light breeze from the south-west under a clear sky, as a day outside has.
     pub fn breezy() -> Weather {
         Weather {

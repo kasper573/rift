@@ -49,10 +49,11 @@ struct TerrainGround {
     canopy_side_max: f32,
     // How many pixels across a prop must span for the view to draw it rather than thin it away.
     grain_pixels: f32,
-    // How many props of one source a node of the tree they stand in holds at the most, and how
-    // wide a node stands as a share of how far off the eye it lies.
+    // How many props of one source a node of the tree they stand in holds at the most, and the
+    // widest a node of them standing may be, as a share of how far off the eye it lies: as wide
+    // a node the view draws props by, whichever stands.
     node_props: f32,
-    node_share: f32,
+    split_share: f32,
     // From where off the eye the props thin out toward the view's horizon, and the horizon: 0 and
     // 0 where they stand as far as the ground goes.
     horizon_start: f32,

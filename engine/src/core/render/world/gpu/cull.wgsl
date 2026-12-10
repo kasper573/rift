@@ -56,6 +56,16 @@ struct CullView {
     // as far as they go.
     horizon_start: f32,
     horizon: f32,
+    // From where the props thin as their nodes' counts keep them, how many props of one source a
+    // node holds at the most (0 for a view drawing whatever its nodes hold), the widest a node
+    // stands as a share of how far off the eye it lies, and how a seed tells how crowded its
+    // prop stands: in octaves of props a square metre from `crowd_least` up, `crowd_steps` to an
+    // octave.
+    crowded_from: vec3<f32>,
+    crowd_most: f32,
+    split_share: f32,
+    crowd_least: f32,
+    crowd_steps: f32,
     // Whom the view's camera follows, and how far a fade moves this frame: none for a view that
     // draws every prop whole.
     subject: vec3<f32>,
@@ -468,6 +478,9 @@ fn sight(instance: Instance) -> Sighted {
         }
         scale /= max(grains, 1e-6);
     }
+    if counted_out(instance.seed, center) {
+        return sighted;
+    }
     sighted.seen = true;
     sighted.scale = scale;
     sighted.allowed = view.stray_pixels / (pixels_per_meter * scale);
@@ -676,7 +689,20 @@ fn past_horizon(center: vec3<f32>, seed: u32) -> bool {
     return seed_share(seed) >= 1.0 - thinned;
 }
 
+// Whether a node as wide as the widest that may stand where an instance seeded `seed` stands, its
+// middle at `center`, leaves it out for its count: so the props drawn there follow how far off
+// they lie alone, whichever node stands.
+fn counted_out(seed: u32, center: vec3<f32>) -> bool {
+    let code = (seed >> 8u) & 0xffu;
+    if view.crowd_most <= 0.0 || code == 0u {
+        return false;
+    }
+    let crowd = exp2(f32(code) / view.crowd_steps + view.crowd_least);
+    let side = view.split_share * distance(center, view.crowded_from);
+    return crowd * side * side > view.crowd_most;
+}
+
 // An instance's seed as a share between 0 and 1.
 fn seed_share(seed: u32) -> f32 {
-    return f32(seed >> 8u) / 16777216.0;
+    return f32(seed >> 16u) / 65536.0;
 }

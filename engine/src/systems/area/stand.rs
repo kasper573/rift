@@ -50,11 +50,12 @@ pub struct GrownStand {
     patches: Vec<RankedNoise>,
 }
 
-/// A prop a stand grows, and the share its site draws among the stand's sites: the lower it is,
-/// the farther off a view still draws the prop.
+/// A prop a stand grows, the stand by its place among [`Stands::grown`], and the share its site
+/// draws among the stand's sites: the lower it is, the farther off a view still draws the prop.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GrownProp {
     pub placed: PropPlacement,
+    pub stand: usize,
     pub share: f64,
 }
 
@@ -341,6 +342,7 @@ impl Stands {
                         scale: sown.scale,
                         rise: Meters::default(),
                     },
+                    stand: index,
                     share: sown.share,
                 };
                 let grows = shown.shows(index, &prop)

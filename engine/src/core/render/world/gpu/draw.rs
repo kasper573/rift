@@ -85,7 +85,7 @@ use crate::core::render::origin::RenderOrigin;
 use crate::core::render::sample::{DrawnCount, DrawnViews, ViewsOf};
 use crate::core::render::video::{VideoPreferences, ViewDistance, WaterMirrors};
 use crate::core::render::world::RenderProgress;
-use crate::core::render::world::lod::{GRAIN_PIXELS, horizon_band, node_share};
+use crate::core::render::world::lod::{GRAIN_PIXELS, SPLIT_SHARE, horizon_band};
 use crate::core::render::world::sky_picture;
 use crate::core::render::world::water::{OPEN_REACH, SHORE_BACK, SHORE_REACH};
 use crate::core::units::{GROUND_ORIGIN, Meters};
@@ -294,10 +294,11 @@ struct TerrainGround {
     canopy_side_max: f32,
     /// How many pixels across a prop must span for the view to draw it rather than thin it away.
     grain_pixels: f32,
-    /// How many props of one source a node of the tree they stand in holds at the most, and how
-    /// wide a node stands as a share of how far off the eye it lies.
+    /// How many props of one source a node of the tree they stand in holds at the most, and the
+    /// widest a node of them standing may be, as a share of how far off the eye it lies: as wide
+    /// a node the view draws props by, whichever stands.
     node_props: f32,
-    node_share: f32,
+    split_share: f32,
     /// From where off the eye the props thin out toward the view's horizon, and the horizon: 0
     /// and 0 where they stand as far as the ground goes.
     horizon_start: f32,
@@ -891,7 +892,8 @@ fn prepare_grounds(
                     .unwrap_or(Meters(f64::from(buffers.lowest)));
                 let cameras = (views.iter()).map(|(camera, seen, ..)| (camera, seen));
                 let seen = cull::shadows_seen(view, of_light, &suns, cameras);
-                (cull::CullView::lit(view, &lit, floor, seen.as_ref()), lit)
+                let seen = seen.as_ref().map(|(seen, _)| seen);
+                (cull::CullView::lit(view, &lit, floor, seen), lit)
             });
             let seen: Vec<&LaidPiece> = buffers
                 .laid
@@ -1026,7 +1028,7 @@ impl GroundBuffers {
     }
 
     /// Lays the levels `shown` and their pieces as the shaders read them, placed from `origin`,
-    /// unless they are laid so already.
+    /// for a view `distance` far, unless they are laid so already.
     fn lay(
         &mut self,
         shown: &Arc<ClipmapShown>,
@@ -1156,7 +1158,7 @@ impl GroundBuffers {
                 canopy_side_max: CANOPY_SIDE_MAX,
                 grain_pixels: GRAIN_PIXELS,
                 node_props: distance.most_props_a_node() as f32,
-                node_share: node_share(),
+                split_share: SPLIT_SHARE as f32,
                 horizon_start,
                 horizon,
                 shore_reach: SHORE_REACH.0 as f32,

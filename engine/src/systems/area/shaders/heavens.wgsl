@@ -20,14 +20,20 @@ struct Heavens {
     cloud_base: f32,
     cloud_tile: f32,
     drift: vec2<f32>,
-    cloud_edge: f32,
+    // Where in the noise cloud begins under a clear sky and under a full cover, in x and y, and
+    // where cloud begins holding water when none of it does and when most does, in z and w.
+    cloud_edges: vec4<f32>,
     cloud_softness: f32,
     // The field's reads, two to a read: its turn and scale by columns, then where it reads the
     // render origin; and how far the broad noise's swells move where cloud begins.
     cloud_reads: array<vec4<f32>, 10>,
     cloud_swing: f32,
-    water_edge: f32,
     rain_lean: vec2<f32>,
+    // How cloud covers the sky over the ground: a grid of points, the first's place from the
+    // render origin in xy, how far apart they lie in z and how many to a row in w; and each
+    // point's cover and how much of its cloud holds water, in x and y, row by row.
+    cover_grid: vec4<f32>,
+    cover: array<vec4<f32>>,
 }
 
 fn light_way() -> vec3<f32> {
@@ -92,7 +98,8 @@ fn cloud_drift() -> vec2<f32> {
 // the field is drawn from, negative outside it. The field lies at the clouds' height
 // (`cloud_base`), drifting on the wind, and the sun casts its shadows where its rays carry them.
 fn cloud_at(point: vec3<f32>) -> vec2<f32> {
-    let inside = cloud_read(point, 0) - heavens.cloud_edge;
+    let edge = mix(heavens.cloud_edges.x, heavens.cloud_edges.y, saturate(cover_at(point.xz).x));
+    let inside = cloud_read(point, 0) - edge;
     return vec2<f32>(smoothstep(0.0, heavens.cloud_softness, inside), inside);
 }
 
@@ -100,7 +107,24 @@ fn cloud_at(point: vec3<f32>) -> vec2<f32> {
 // none where there is no cloud.
 fn cloud_water_at(point: vec3<f32>) -> f32 {
     let wet = cloud_read(point, 1);
-    return cloud_at(point).x * smoothstep(heavens.water_edge, heavens.water_edge + heavens.cloud_softness, wet);
+    let edge = mix(heavens.cloud_edges.z, heavens.cloud_edges.w, saturate(cover_at(point.xz).y));
+    return cloud_at(point).x * smoothstep(edge, edge + heavens.cloud_softness, wet);
+}
+
+// How cloud covers the sky over the ground at `at`, from the render origin, in x, and how much of
+// it holds water in y: blended between the four points of the cover's grid round it, and past
+// the grid as at its nearest edge.
+fn cover_at(at: vec2<f32>) -> vec2<f32> {
+    let columns = u32(heavens.cover_grid.w);
+    let rows = arrayLength(&heavens.cover) / columns;
+    let last = vec2<f32>(f32(columns - 1u), f32(rows - 1u));
+    let place = clamp((at - heavens.cover_grid.xy) / heavens.cover_grid.z, vec2<f32>(0.0), last);
+    let low = min(vec2<u32>(floor(place)), vec2<u32>(max(columns, 2u) - 2u, max(rows, 2u) - 2u));
+    let high = min(low + 1u, vec2<u32>(columns - 1u, rows - 1u));
+    let share = place - vec2<f32>(low);
+    let north = mix(heavens.cover[low.y * columns + low.x].xy, heavens.cover[low.y * columns + high.x].xy, share.x);
+    let south = mix(heavens.cover[high.y * columns + low.x].xy, heavens.cover[high.y * columns + high.x].xy, share.x);
+    return mix(north, south, share.y);
 }
 
 // How far the wind carries the rain sideways for every metre it falls (x east, z south).

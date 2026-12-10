@@ -15,11 +15,23 @@ use crate::core::units::Meters;
 /// reaches it stands a few nodes for each doubling of the distance.
 pub const SPLIT_SHARE: f64 = 0.5;
 
-/// How wide a node stands for how far off the eye it lies, as the ground's shader reckons what a
-/// node's count of props leaves out: between half of [`SPLIT_SHARE`] and all of it, the middle
-/// of the two by ratio.
-pub fn node_share() -> f32 {
-    (SPLIT_SHARE / std::f64::consts::SQRT_2) as f32
+/// The crowd a prop's seed tells, in its second byte: how many props a square metre of its
+/// source strews that show at least as large as it, the count a node keeps it by. A view draws
+/// a prop only while a node as wide as [`SPLIT_SHARE`] of its distance would keep it, which every
+/// node that may stand there does, so what it draws follows the distance alone, whichever node
+/// stands. The byte tells the crowd's octaves from `CROWD_LEAST` up, `CROWD_STEPS` to an octave,
+/// rounded up, so a prop is never told sparser than it stands; 0 tells none, which no count thins.
+pub const CROWD_LEAST: f32 = -26.0;
+pub const CROWD_STEPS: f32 = 7.0;
+
+/// The byte a seed tells `crowd`, props a square metre, by: see [`CROWD_LEAST`].
+pub fn crowd_code(crowd: f64) -> u32 {
+    if crowd <= 0.0 {
+        return 0;
+    }
+    ((crowd.log2() - f64::from(CROWD_LEAST)) * f64::from(CROWD_STEPS))
+        .ceil()
+        .clamp(1.0, 255.0) as u32
 }
 
 /// How many pixels across a thing among many alike must span for the view to tell it apart from

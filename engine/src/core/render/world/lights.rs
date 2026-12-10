@@ -11,7 +11,7 @@ use bevy::math::{DMat3, DQuat, DVec2, DVec3};
 use bevy::pbr::MAX_CASCADES_PER_LIGHT;
 use bevy::prelude::*;
 
-use super::clouds::{LOWEST_LIGHT, SHADOW_SPAN};
+use super::clouds::{LOWEST_LIGHT, shadow_span};
 use super::opacity::Opacity;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -76,7 +76,7 @@ pub fn sun(color: Color, illuminance: f32, elevation: Degrees, azimuth: Degrees)
         CascadeGrids::default(),
         VolumetricLight,
         SunDisk::OFF,
-        sun_transform(elevation, azimuth, Vec2::ZERO),
+        sun_transform(elevation, azimuth, Vec2::ZERO, Meters(0.0)),
     )
 }
 
@@ -296,13 +296,13 @@ pub(super) fn cast_shadows(
 }
 
 /// Where a sun `elevation` above the horizon at `azimuth` clockwise from north shines from, the
-/// field of cloud's shadows laid over the ground round `over` along its rays, squeezed across them
-/// as the light sinks so they reach as far at every hour, and no further once it stands on the
-/// horizon, where they would reach without end.
-pub fn sun_transform(elevation: Degrees, azimuth: Degrees, over: Vec2) -> Transform {
+/// field of cloud's shadows laid over the ground round `over`, under an eye standing `high` over
+/// it, along its rays, squeezed across them as the light sinks so they reach as far at every hour,
+/// and no further once it stands on the horizon, where they would reach without end.
+pub fn sun_transform(elevation: Degrees, azimuth: Degrees, over: Vec2, high: Meters) -> Transform {
     let toward_sun = toward(elevation, azimuth);
     let over = Vec3::new(over.x, 0.0, over.y);
-    let span = (SHADOW_SPAN.0 / 2.0) as f32;
+    let span = (shadow_span(high).0 / 2.0) as f32;
     let slant = Degrees(elevation.0.max(LOWEST_LIGHT)).radians().0.sin();
     Transform::from_translation(over + toward_sun * 50.0)
         .looking_at(over, Vec3::Y)

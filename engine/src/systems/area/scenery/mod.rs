@@ -71,7 +71,7 @@ use crate::core::render::world::RenderProgress;
 use crate::core::render::world::SIGHT_LENGTHS;
 use crate::core::render::world::air::FlatAir;
 use crate::core::render::world::backdrop::{BackdropMaterial, backdrop};
-use crate::core::render::world::clouds::{self, CLOUD_TILE, CloudDrift, CloudSheet};
+use crate::core::render::world::clouds::{self, CLOUD_TILE, CloudCover, CloudDrift, CloudSheet};
 use crate::core::render::world::gpu::arena::PropArena;
 use crate::core::render::world::gpu::clearing::{self, Clearing};
 use crate::core::render::world::gpu::clipmap::{ClipmapLayout, GroundClipmap, WINDOW_SAMPLES};
@@ -1516,17 +1516,18 @@ fn parts_of(world: &World, entity: Entity) -> usize {
     })
 }
 
-/// Lights `area` for the hour under its weather: its sun and its moon turned, whichever lights
-/// the ground the more strongly casting the shadows, the air as moist as the weather, the eye
-/// opened to how strongly they shine, its clouds carried on by its `prevailing` wind, and the ambient light,
-/// the haze and the area's sky put on `camera`; cheap enough to do every frame. Only what comes
+/// Lights `area` for the hour under the `weather` where the camera looks: its sun and its moon
+/// turned, whichever lights the ground the more strongly casting the shadows, the air as moist as
+/// the weather, the eye opened to how strongly they shine, its clouds covering the ground as
+/// `cover` says and carried on by its `prevailing` wind, and the ambient light, the haze and the
+/// area's sky put on `camera`; cheap enough to do every frame. Only what comes
 /// out different is written, so what follows the light sees a change only when there is one.
 /// Whether it settled: false while the floor of a fog bank it shows is still being worked out,
 /// so lighting again shows the bank once it is.
 pub fn light(
     world: &mut World,
     area: &Area,
-    weather: &Weather,
+    (weather, cover): (&Weather, &CloudCover),
     prevailing: Wind,
     daylight: Daylight,
     scenery: Scenery,
@@ -1565,7 +1566,6 @@ pub fn light(
             * sky::ambient_at(daylight, elevation, clouds, water, look),
         ..default()
     };
-    world.resource_mut::<CloudSheet>().cover(clouds, water);
     let shining = landed.map(|landed| landed.stronger());
     if let (Some(shone), Some(landed), Some(shining), Some(entity)) =
         (shone, landed, shining, scenery.sun)
@@ -1617,11 +1617,15 @@ pub fn light(
         // origin, see it carried as far less how far into a tile the origin lies.
         let drifted = drift - origin.within(CLOUD_TILE);
         let in_field = clouds::in_field(origin.at(), drift.as_dvec2(), Vec2::ZERO);
+        world
+            .resource_mut::<CloudSheet>()
+            .cover(cover.clone(), drift.as_dvec2());
         // The clouds' shadows reach only so far and repeat past it, so they are laid round the
         // eye, wherever in the area it is.
         let middle = origin.world_point(area.size.bounds().center(), Meters(0.0));
         let over = eye.map_or(middle.xz(), |eye| eye.xz());
-        let placed = lights::sun_transform(shining.elevation, shining.azimuth, over);
+        let high = eye.map_or(Meters(0.0), |eye| Meters(f64::from(eye.y) - ground.0));
+        let placed = lights::sun_transform(shining.elevation, shining.azimuth, over, high);
         let handoff = Handoff::of(world);
         let work = world.resource::<Work>().clone();
         let cast = world.resource_scope(|world, mut sheet: Mut<CloudSheet>| {
@@ -1663,8 +1667,8 @@ pub fn light(
             .through(air.crossed_to(eye.map_or(ground, |eye| Meters(f64::from(eye.y)))))
             .covered(
                 SkyWeather {
-                    clouds,
-                    water,
+                    cover: cover.clone(),
+                    origin,
                     rain_lean: area
                         .climate
                         .rain
@@ -1672,7 +1676,6 @@ pub fn light(
                         .map_or(Vec2::ZERO, |rainfall| rainfall.lean(weather.wind.blowing())),
                 },
                 (drifted, in_field),
-                &look.clouds,
             );
             lay_heavens(world, &scenery, &heavens);
         }
@@ -2084,9 +2087,9 @@ fn repaint(world: &mut World, root: Entity, camera: Entity, heavens: &Heavens) {
     let Some(mut painted) = held.get_mut::<PaintedHeavens>() else {
         return;
     };
-    let due = painted
-        .0
-        .due(*heavens, settled, |a, b| a.far_from(b, sky_picture::PIXEL));
+    let due = painted.0.due(heavens.clone(), settled, |a, b| {
+        a.far_from(b, sky_picture::PIXEL)
+    });
     if due && let Some(mut repainted) = world.get_mut::<Repainted>(camera) {
         repainted.0 = repainted.0.wrapping_add(1);
     }

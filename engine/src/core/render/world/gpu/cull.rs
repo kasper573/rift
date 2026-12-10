@@ -60,7 +60,9 @@ use crate::core::render::origin::{OriginPlugin, RenderOrigin};
 use crate::core::render::sample::{DrawnCount, DrawnViews, ViewsOf};
 use crate::core::render::video::VideoPreferences;
 use crate::core::render::world::RenderProgress;
-use crate::core::render::world::lod::{DRAWN_STRAY_PIXELS, GRAIN_PIXELS, horizon_band};
+use crate::core::render::world::lod::{
+    CROWD_LEAST, CROWD_STEPS, DRAWN_STRAY_PIXELS, GRAIN_PIXELS, SPLIT_SHARE, horizon_band,
+};
 use crate::core::units::Meters;
 
 pub struct PropCullPlugin;
@@ -156,6 +158,11 @@ pub struct CullView {
     focus: f32,
     horizon_start: f32,
     horizon: f32,
+    crowded_from: Vec3,
+    crowd_most: f32,
+    split_share: f32,
+    crowd_least: f32,
+    crowd_steps: f32,
     subject: Vec3,
     fade_step: f32,
     subject_span: Vec3,
@@ -196,6 +203,11 @@ impl CullView {
             focus: 0.0,
             horizon_start: 0.0,
             horizon: 0.0,
+            crowded_from: Vec3::ZERO,
+            crowd_most: 0.0,
+            split_share: 0.0,
+            crowd_least: CROWD_LEAST,
+            crowd_steps: CROWD_STEPS,
             subject: Vec3::ZERO,
             fade_step: 0.0,
             subject_span: Vec3::ZERO,
@@ -211,6 +223,17 @@ impl CullView {
         CullView {
             horizon_start,
             horizon,
+            ..self
+        }
+    }
+
+    /// The view thinning its props as a node holding `most` props of a source keeps them, as wide
+    /// as one that may stand as far off `from`, the eye whose nodes stand, as they lie.
+    pub fn crowded(self, from: Vec3, most: u32) -> CullView {
+        CullView {
+            crowded_from: from,
+            crowd_most: most as f32,
+            split_share: SPLIT_SHARE as f32,
             ..self
         }
     }
@@ -387,16 +410,17 @@ pub fn clip_from_world_of(view: &ExtractedView) -> Mat4 {
 /// How many texels past a shadow's edge a view still reads it, softened.
 const SOFTENED_TEXELS: f32 = 3.0;
 
-/// What the view the shadows of a light's `view` are seen through sees of them, for a light
-/// that casts into cascades, each for one camera: of the camera's among `cameras`, the depths
-/// along its gaze its cascade shades, from where the cascade before it has handed over in full
-/// to where its own bound ends. A cascade's own frustum is a box about that, far larger.
+/// The view the shadows of a light's `view` are seen through, for a light that casts into
+/// cascades, each for one camera: of the camera's among `cameras`, what it sees of them, the
+/// depths along its gaze its cascade shades, from where the cascade before it has handed over in
+/// full to where its own bound ends (a cascade's own frustum is a box about that, far larger),
+/// and where its eye stands.
 pub fn shadows_seen<'a>(
     view: &ExtractedView,
     light: &LightEntity,
     suns: &Query<&ExtractedDirectionalLight>,
     mut cameras: impl Iterator<Item = (&'a ExtractedView, &'a Frustum)>,
-) -> Option<Frustum> {
+) -> Option<(Frustum, Vec3)> {
     let LightEntity::Directional {
         light_entity,
         cascade_index,
@@ -417,7 +441,7 @@ pub fn shadows_seen<'a>(
     let mut seen = *frustum;
     seen.half_spaces[4] = HalfSpace::new(gaze.extend(-gaze.dot(eye) - near));
     seen.half_spaces[5] = HalfSpace::new((-gaze).extend(gaze.dot(eye) + far));
-    Some(seen)
+    Some((seen, eye))
 }
 
 /// `frustum` with its near half-space moved `beyond` metres back, so a light's view keeps the
@@ -1403,6 +1427,7 @@ pub(super) fn prepare_culls(
             continue;
         };
         let mut shown = HashSet::new();
+        let most = video.view_distance.most_props_a_node();
         for (view, frustum, layers, focus, of_light) in &views {
             if !layers.unwrap_or_default().intersects(&drawn.layers) {
                 continue;
@@ -1415,9 +1440,15 @@ pub(super) fn prepare_culls(
                     let floor = (floors.of(view.retained_view_entity)).unwrap_or(drawn.floor);
                     let cameras = (views.iter()).map(|(camera, seen, ..)| (camera, seen));
                     let seen = shadows_seen(view, of_light, &suns, cameras);
-                    CullView::lit(view, frustum, floor, seen.as_ref())
+                    let culled =
+                        CullView::lit(view, frustum, floor, seen.as_ref().map(|seen| &seen.0));
+                    match seen {
+                        Some((_, eye)) => culled.crowded(eye, most),
+                        None => culled,
+                    }
                 }
-                None => CullView::of(view, frustum, None),
+                None => CullView::of(view, frustum, None)
+                    .crowded(view.world_from_view.translation(), most),
             };
             if !light {
                 culled = culled

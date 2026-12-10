@@ -205,7 +205,7 @@ fn vertex(in: CopyVertex) -> VertexOutput {
     stem = placed.at;
     spot = at;
     let measure = clamp(in.position.y / strewn.height, 0.0, 1.0);
-    let steps = floor(f32(drawn >> 8u) / 16777216.0 * 255.0) + f32(strewn.piece) * 256.0;
+    let steps = floor(f32(drawn >> 16u) / 65536.0 * 255.0) + f32(strewn.piece) * 256.0;
     let marks = vec2<f32>(measure, 255.0 / 256.0 + steps);
     mark(marks);
     read_weather();

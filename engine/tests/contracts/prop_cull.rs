@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bevy::camera::primitives::{Aabb, Frustum, Sphere};
 use bevy::camera::{CameraProjection, OrthographicProjection, PerspectiveProjection};
@@ -9,10 +9,12 @@ use bevy::render::render_resource::{
 };
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::shape::{HalfSpace, ViewFrustum};
+use engine::core::ground::GroundSize;
 use engine::core::math::{Pos, Rng};
+use engine::core::render::camera::Lens;
 use engine::core::render::world::gpu::arena::{
     ColorVariety, GpuChunk, InstanceArena, InstanceChange, InstanceRecord, LevelRange, ModelKey,
-    PartRanges, PlacedModel,
+    ModelSize, PartRanges, PlacedModel,
 };
 use engine::core::render::world::gpu::cull::{
     BAND_PIXELS, CullKernel, CullReadback, CullView, DrawTable, DrawnProp, GpuDrawTable,
@@ -20,7 +22,13 @@ use engine::core::render::world::gpu::cull::{
 };
 use engine::core::render::world::gpu::impostor::{AtlasKey, atlas_key};
 use engine::core::render::world::gpu::slab::{SLABS, Slab};
-use engine::core::units::Meters;
+use engine::core::render::world::lod::SPLIT_SHARE;
+use engine::core::units::{Degrees, MeterSize, Meters};
+use engine::systems::area::prop::{PropDef, PropId};
+use engine::systems::area::scenery::tree::{self, SceneryNode, Thinning};
+use engine::systems::area::{self, AreaDef};
+use serde_json::json;
+use testkit::{Game, Map, path};
 
 const PROPS: u32 = 8;
 /// The props past the last with a model, whose instances the arena holds but nothing draws.
@@ -136,6 +144,251 @@ fn the_gpu_draws_each_prop_the_view_sees_at_the_level_its_size_asks_for() {
     for clears in [Clears::Fading, Clears::Everything] {
         culls_as_the_reference(seed, clears, &field);
     }
+}
+
+/// What a view draws of a stretch of ground follows how far off it lies, whichever node of the
+/// tree stands there: a coarse node and its four children, which a view may stand either of, show
+/// it the same props of a forest's scatter and of its turf's stand, though the children hold
+/// many more; a view farther off still shows fewer of them.
+#[test]
+fn a_node_and_its_four_children_show_a_view_that_may_stand_either_the_same_props() {
+    const GROUND: GroundSize = GroundSize {
+        width: 1024,
+        height: 1024,
+    };
+    const MOST: u32 = 8;
+    const PINE: f32 = 4.0;
+    let content = Game::new()
+        .prop("pine", json!({ "type": "none" }))
+        .area(
+            "forest",
+            &Map::open(GROUND.width as usize, GROUND.height as usize),
+            json!([{
+                "type": "scatter",
+                "props": [path("prop", "pine")],
+                "region": { "x": 12.0, "y": 12.0, "w": 1000.0, "h": 1000.0 },
+                "per_square_meter": 0.00049,
+                "scale": { "min": 0.6, "max": 1.4 },
+                "seed": 5,
+            }]),
+        )
+        .edit("terrain", testkit::TURF, |turf| {
+            turf["stands"] = json!([{
+                "props": [{ "prop": path("prop", "pine") }],
+                "per_square_meter": 0.05,
+                "scale": { "min": 0.6, "max": 1.4 },
+                "seed": 11,
+                "apart": 0.8,
+            }]);
+        })
+        .hero("forest", 1.0, 1.0)
+        .load();
+    let forest = area::load(
+        &content,
+        content
+            .by_path::<AreaDef>(&path("area", "forest"))
+            .expect("the forest loads"),
+    );
+    let ground = forest.size.bounds();
+    let pine: PropId = content
+        .by_path::<PropDef>(&path("prop", "pine"))
+        .expect("the pine loads");
+    let extents: bevy::platform::collections::HashMap<PropId, ModelSize> = [(
+        pine,
+        ModelSize {
+            extent: Meters(f64::from(PINE)),
+            tall: Meters(f64::from(PINE)),
+            radius: Meters(f64::from(PINE) / 2.0),
+        },
+    )]
+    .into_iter()
+    .collect();
+    let lens = Lens::new(1080.0, Degrees(60.0));
+    let held = |node: SceneryNode| -> Vec<InstanceRecord> {
+        tree::node_props(
+            forest,
+            &forest.sources_by_chunk,
+            forest.laid(),
+            (ground, node),
+            &extents,
+            Thinning::of(node.level, lens, MOST),
+        )
+        .into_iter()
+        .map(|shown| InstanceRecord {
+            position: [shown.placed.at.x as f32, 0.0, shown.placed.at.y as f32],
+            yaw: 0.0,
+            scale: shown.placed.scale,
+            prop: 0,
+            seed: shown.seed(),
+            lean: [0.0, 0.0],
+        })
+        .collect()
+    };
+    let node = SceneryNode::within(ground, 3, ground)
+        .next()
+        .expect("a node over the forest");
+    let side = SceneryNode::side(node.level) as f32;
+    let middle = node.bounds(ground).center();
+    let gpu = crate::gpu::exclusive();
+    let (device, queue) = gpu.device();
+    let coarse = held(node);
+    let fine: Vec<InstanceRecord> = node.children().into_iter().flat_map(held).collect();
+    assert!(
+        fine.len() > 2 * coarse.len(),
+        "the children hold many more props than their parent: {} against {}",
+        fine.len(),
+        coarse.len()
+    );
+    let mut shown_from = Vec::new();
+    for share_of_side in [1.25, 2.0] {
+        let eye = Vec3::new(
+            middle.x as f32,
+            share_of_side * side / SPLIT_SHARE as f32,
+            middle.y as f32,
+        );
+        let drawn =
+            |records: &[InstanceRecord]| drawn_by(&device, &queue, records, PINE, eye, MOST);
+        let (from_coarse, from_fine) = (drawn(&coarse), drawn(&fine));
+        assert_eq!(
+            from_coarse, from_fine,
+            "from {share_of_side} times as far off as a node as wide as the parent may stand, \
+             the parent and its children show the view the same props"
+        );
+        assert!(
+            !from_coarse.is_empty() && from_coarse.len() < coarse.len(),
+            "the view shows some of the parent's props and leaves some out: {} of {}",
+            from_coarse.len(),
+            coarse.len()
+        );
+        shown_from.push(from_coarse.len());
+    }
+    assert!(
+        shown_from[1] < shown_from[0],
+        "a view farther off shows fewer: {shown_from:?}"
+    );
+}
+
+/// Where the props of `records` a view from `eye` over all of them draws stand, to the
+/// centimetre: each a box `extent` across, the view thinning them as a node holding `most`
+/// props of a source keeps them.
+fn drawn_by(
+    device: &RenderDevice,
+    queue: &RenderQueue,
+    records: &[InstanceRecord],
+    extent: f32,
+    eye: Vec3,
+    most: u32,
+) -> HashSet<[i64; 2]> {
+    let model = PlacedModel {
+        bounds: Aabb {
+            center: Vec3::new(0.0, extent / 2.0, 0.0).into(),
+            half_extents: Vec3::splat(extent / 2.0).into(),
+        },
+        parts: vec![PartRanges {
+            material: None,
+            first_vertex: 0,
+            vertices: 8,
+            levels: vec![LevelRange {
+                first_index: 0,
+                indices: 36,
+                strays: 0.0,
+            }],
+        }],
+    };
+    let mut arena = InstanceArena::new(records.len() as u32 + 1);
+    let mut slab = Slab::new("instances", BufferUsages::STORAGE, &SLABS);
+    let Some(InstanceChange::Placed {
+        anchor,
+        offset,
+        bytes,
+        instances,
+        capacity,
+        contents,
+        ..
+    }) = arena
+        .insert(0, records, model_id, (ORIGIN, true))
+        .expect("room for the props")
+    else {
+        panic!("the props placed");
+    };
+    slab.fit(device, queue, capacity);
+    slab.write(queue, offset, &bytes);
+    let first = (offset / InstanceRecord::BYTES) as usize;
+    let chunks: HashMap<u64, GpuChunk> = [(
+        0,
+        GpuChunk {
+            offset,
+            instances,
+            anchor,
+            contents,
+            shown: true,
+        },
+    )]
+    .into_iter()
+    .collect();
+    let table = DrawTable::of([(
+        0,
+        DrawnProp {
+            model: model_id(0),
+            placed: &model,
+            instances: records.len() as u32,
+            dressed: true,
+            fades: false,
+            overhang: 0.0,
+            translucency: 0.0,
+            impostor: None,
+            variety: ColorVariety::default(),
+        },
+    )]);
+    let kernel = CullKernel::new(device);
+    let gpu_table = GpuDrawTable::new(device, queue, table.clone()).expect("a table to draw");
+    let everywhere = Frustum(ViewFrustum {
+        half_spaces: [
+            Vec3::X,
+            Vec3::NEG_X,
+            Vec3::Y,
+            Vec3::NEG_Y,
+            Vec3::Z,
+            Vec3::NEG_Z,
+        ]
+        .map(|normal| HalfSpace::new(normal.extend(1.0e5))),
+    });
+    let view = CullView::new(&everywhere, eye, PIXELS_AT_A_METER, false, false).crowded(eye, most);
+    let anchors = anchors_buffer(device, &chunks, ORIGIN);
+    let mut shown = Slab::new("instances shown", BufferUsages::STORAGE, &SLABS);
+    shown.fit(device, queue, (first + records.len()) as u64 * 4);
+    shown.write(
+        queue,
+        0,
+        &1.0f32.to_le_bytes().repeat(first + records.len()),
+    );
+    let mut culled = ViewCull::new(device, &gpu_table);
+    let instances_buffer = slab.buffer().expect("the props written");
+    for _ in 0..2 {
+        culled.update(
+            device,
+            queue,
+            &kernel,
+            &gpu_table,
+            instances_buffer,
+            shown.buffer().expect("the shares shown written"),
+            &anchors,
+            seen_chunks(&chunks, &table, &everywhere, &view, ORIGIN),
+            view,
+        );
+        let mut encoder = device.create_command_encoder(&default());
+        culled.encode(&kernel, &gpu_table, &mut encoder);
+        queue.submit([encoder.finish()]);
+    }
+    let read = culled.read(device, queue);
+    read.commands
+        .iter()
+        .flat_map(|region| &read.listed[region.start as usize..region.end as usize])
+        .map(|listed| {
+            let [x, _, z] = records[listed.record as usize - first].position;
+            [(x * 100.0).round() as i64, (z * 100.0).round() as i64]
+        })
+        .collect()
 }
 
 /// The field of props the kernel culls, on the GPU and as the reference reads it.
@@ -407,7 +660,7 @@ fn reference(
     if across < GRAIN_PIXELS {
         let spanned = (across / GRAIN_PIXELS).powi(2);
         let kept = spanned.min(2.0 * (spanned - (FEWEST_PIXELS / GRAIN_PIXELS).powi(2)));
-        let share = (record.seed >> 8) as f32 / 16_777_216.0;
+        let share = (record.seed >> 16) as f32 / 65_536.0;
         if near(share, kept) {
             return None;
         }

@@ -322,17 +322,7 @@ impl Thinning {
     pub fn least(self, per_square_meter: f64, extents: &[f64], scale: ScaleRange) -> Option<f64> {
         let largest = extents.iter().copied().fold(0.0, f64::max) * f64::from(scale.max);
         self.least_keeping(per_square_meter, largest, |least| {
-            extents
-                .iter()
-                .flat_map(|extent| {
-                    (0..SCALE_STEPS).map(move |step| {
-                        let along = (f64::from(step) + 0.5) / f64::from(SCALE_STEPS);
-                        let scale = f64::from(scale.min) + along * f64::from(scale.max - scale.min);
-                        lod::share_drawn(extent * scale / least)
-                    })
-                })
-                .sum::<f64>()
-                / (extents.len() as f64 * f64::from(SCALE_STEPS))
+            strewn_shown(extents, scale, least)
         })
     }
 
@@ -347,11 +337,7 @@ impl Thinning {
     ) -> Option<f64> {
         let largest = extents.iter().copied().fold(0.0, f64::max) * grows_to(0.0);
         self.least_keeping(per_square_meter, largest, |least| {
-            extents
-                .iter()
-                .map(|extent| ranked_share_shown(*extent, least, &grows_to))
-                .sum::<f64>()
-                / extents.len() as f64
+            grown_shown(extents, least, &grows_to)
         })
     }
 
@@ -391,6 +377,32 @@ impl Thinning {
     }
 }
 
+/// The share of a scatter's props that show at least as large as `least`, each one of those
+/// `extents` across at a scale within `scale`, drawing shares alike.
+fn strewn_shown(extents: &[f64], scale: ScaleRange, least: f64) -> f64 {
+    extents
+        .iter()
+        .flat_map(|extent| {
+            (0..SCALE_STEPS).map(move |step| {
+                let along = (f64::from(step) + 0.5) / f64::from(SCALE_STEPS);
+                let scale = f64::from(scale.min) + along * f64::from(scale.max - scale.min);
+                lod::share_drawn(extent * scale / least)
+            })
+        })
+        .sum::<f64>()
+        / (extents.len() as f64 * f64::from(SCALE_STEPS))
+}
+
+/// The share of a stand's props that show at least as large as `least`, each of its kinds one
+/// of those `extents` across, a site drawing a share growing to the scale `grows_to` gives.
+fn grown_shown(extents: &[f64], least: f64, grows_to: impl Fn(f64) -> f64) -> f64 {
+    extents
+        .iter()
+        .map(|extent| ranked_share_shown(*extent, least, &grows_to))
+        .sum::<f64>()
+        / extents.len() as f64
+}
+
 /// The share under which a site of a stand shows a prop `extent` across at its model's size at
 /// least as large as `least`, a site drawing a share growing to the scale `grows_to` gives for
 /// it: the lower the share the larger it grows and the coarser the grain it is still drawn at,
@@ -409,39 +421,79 @@ pub fn ranked_share_shown(extent: f64, least: f64, grows_to: impl Fn(f64) -> f64
 }
 
 /// A prop standing in a node: the place among the area's prop sources of the module standing
-/// it, none for one a stand grows, and the share it draws, which a view thins it by.
+/// it, none for one a stand grows, the share it draws, which a view thins it by, and how
+/// crowded it stands: how many props a square metre its source strews that show at least as
+/// large as it, which a node's count keeps it by (none for a prop placed by itself).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShownProp {
     pub source: Option<u32>,
     pub placed: PropPlacement,
     pub share: f64,
+    pub crowd: f64,
 }
 
 impl ShownProp {
-    /// A prop placed by itself or strewn by a scatter, which draws its share from where it
-    /// stands.
-    pub fn sourced(source: u32, placed: PropPlacement) -> ShownProp {
+    /// The prop's seed as the GPU holds it: its share in the upper 16 bits, which the kernel
+    /// thins it by, how crowded it stands in the next 8 ([`lod::crowd_code`]), and bits drawn
+    /// from where it stands in the lowest.
+    pub fn seed(&self) -> u32 {
+        let share = ((self.share * SEED_SHARES) as u32).min(SEED_SHARES as u32 - 1);
+        share << 16 | lod::crowd_code(self.crowd) << 8 | seed_at(self.placed.at) & 0xff
+    }
+}
+
+/// How an area's props stand as nodes hold them, their models as large as `extents` says.
+pub struct Crowds<'a> {
+    pub area: &'a Area,
+    pub filed: &'a SourcesByChunk,
+    pub extents: &'a HashMap<PropId, ModelSize>,
+}
+
+impl Crowds<'_> {
+    /// The prop `placed` the module at `source` among the sources places or strews, which draws
+    /// its share from where it stands.
+    pub fn sourced(&self, source: u32, placed: PropPlacement) -> ShownProp {
+        let share = share_at(placed.at);
+        let crowd = match self.filed.module(source) {
+            AreaModule::Scatter(scatter) => {
+                let extents: Vec<f64> = (scatter.props.iter())
+                    .map(|&prop| self.extent_of(prop))
+                    .collect();
+                let shows = shown_as(&placed, share, self.extent_of(placed.prop));
+                f64::from(scatter.per_square_meter) * strewn_shown(&extents, scatter.scale, shows)
+            }
+            _ => 0.0,
+        };
         ShownProp {
             source: Some(source),
-            share: share_at(placed.at),
             placed,
+            share,
+            crowd,
         }
     }
 
     /// A prop a stand grows, which draws the share of its site.
-    pub fn grown(grown: GrownProp) -> ShownProp {
+    pub fn grown(&self, grown: GrownProp) -> ShownProp {
+        let stand = &self.area.stands.grown()[grown.stand];
+        let extents: Vec<f64> = (stand.stand.props.iter())
+            .map(|kind| self.extent_of(kind.prop))
+            .collect();
+        let shows = shown_as(
+            &grown.placed,
+            grown.share,
+            self.extent_of(grown.placed.prop),
+        );
+        let grows_to = |share: f64| f64::from(stand.grows_to(share));
         ShownProp {
             source: None,
+            crowd: f64::from(stand.stand.per_square_meter) * grown_shown(&extents, shows, grows_to),
             placed: grown.placed,
             share: grown.share,
         }
     }
 
-    /// The prop's seed as the GPU holds it: its share in the upper bits, which the kernel thins
-    /// it by, and bits drawn from where it stands under them.
-    pub fn seed(&self) -> u32 {
-        let share = ((self.share * SEED_SHARES) as u32).min(SEED_SHARES as u32 - 1);
-        share << 8 | seed_at(self.placed.at) & 0xff
+    fn extent_of(&self, prop: PropId) -> f64 {
+        self.extents.get(&prop).map_or(0.0, |size| size.extent.0)
     }
 }
 
@@ -456,7 +508,7 @@ pub fn shown_as(placed: &PropPlacement, share: f64, extent: f64) -> f64 {
 /// The share a prop standing at `at` by itself draws: from where it stands, so it is the same
 /// in every node holding the prop.
 pub fn share_at(at: Pos<Meters>) -> f64 {
-    f64::from(seed_at(at) >> 8) / SEED_SHARES
+    f64::from(seed_at(at) >> 16) / SEED_SHARES
 }
 
 /// Bits drawn from where a prop stands.
@@ -481,6 +533,11 @@ pub fn node_props(
         |props: &[PropId]| -> Vec<f64> { props.iter().map(|&prop| extent_of(prop)).collect() };
     let shows_as =
         |placed: &PropPlacement, share: f64| shown_as(placed, share, extent_of(placed.prop));
+    let crowds = Crowds {
+        area,
+        filed,
+        extents,
+    };
     let spacing = node.ground_spacing();
     let span = node.chunks(ground);
     let mut props: Vec<ShownProp> = filed
@@ -499,7 +556,7 @@ pub fn node_props(
             |placed| shows_as(placed, share_at(placed.at)),
         )
         .into_iter()
-        .map(|(source, placed)| ShownProp::sourced(source, placed))
+        .map(|(source, placed)| crowds.sourced(source, placed))
         .collect();
     let stands = NodeStands {
         grown: area.stands.grown(),
@@ -533,7 +590,7 @@ pub fn node_props(
                     &stands,
                 )
                 .into_iter()
-                .map(ShownProp::grown),
+                .map(|grown| crowds.grown(grown)),
         );
     }
     let most = 2 * thinning.most as usize;
@@ -634,8 +691,8 @@ const LEAST_STEPS: u32 = 24;
 /// How many times the share under which a stand's sites show is halved in on.
 const SHARE_STEPS: u32 = 24;
 
-/// How many shares a seed draws, as the GPU reads them off its upper bits.
-const SEED_SHARES: f64 = 16_777_216.0;
+/// How many shares a seed tells, as the GPU reads them off its upper 16 bits.
+const SEED_SHARES: f64 = 65_536.0;
 
 /// A node waiting to be split or stood, by how much wider it is than a view stands it.
 struct Urgent {

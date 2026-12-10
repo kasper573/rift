@@ -20,7 +20,8 @@ use bevy::render::storage::ShaderBuffer;
 use bevy::shader::Shader;
 
 use crate::core::render::Look;
-use crate::core::render::world::clouds::{self, CLOUD_TILE, CloudLook};
+use crate::core::render::RenderOrigin;
+use crate::core::render::world::clouds::{self, CLOUD_TILE, CloudCover};
 use crate::core::render::world::sky::{AIR_WAYS, brightened_apart, turned_apart};
 
 use crate::core::render::camera::NEAR_PLANE;
@@ -70,12 +71,15 @@ pub struct SkyShaderKey {
 /// the sky's own it looks along), whether the stars twinkle, 1 or 0, how much air a light from
 /// beyond it crosses along each of the air's ways up from the horizon, and the field of cloud:
 /// the height it lies at, the ground a tile of it covers, how far the wind has carried its finer
-/// make, where in its noise cloud begins and how far past that it is thick, how each of its reads
-/// is turned, scaled and carried for points told from the render origin, and how far its broad
-/// swells move where cloud begins; where in the
-/// noise cloud holds water, and how far the wind carries the rain sideways for every metre it
-/// falls.
-#[derive(ShaderType, Clone, Copy, Debug, PartialEq)]
+/// make, where in its noise cloud begins under a clear sky and under a full cover, and where it
+/// begins holding water when none of it does and when most does, how far past that it is thick,
+/// how each of its reads is turned, scaled and carried for points told from the
+/// render origin, and how far its broad swells move where cloud begins; how far the wind carries
+/// the rain sideways for every metre it falls; and how cloud covers the sky over the ground, as
+/// the points of a grid tell it, the first's place from the render origin east and south in x and
+/// y, how far apart they lie in z and how many to a row in w, and each point's cover and how much
+/// of its cloud holds water in x and y, row by row.
+#[derive(ShaderType, Clone, Debug, PartialEq)]
 pub struct Heavens {
     pub toward: Vec3,
     pub shining: f32,
@@ -91,12 +95,14 @@ pub struct Heavens {
     pub cloud_base: f32,
     pub cloud_tile: f32,
     pub drift: Vec2,
-    pub cloud_edge: f32,
+    pub cloud_edges: Vec4,
     pub cloud_softness: f32,
     pub cloud_reads: [Vec4; 10],
     pub cloud_swing: f32,
-    pub water_edge: f32,
     pub rain_lean: Vec2,
+    pub cover_grid: Vec4,
+    #[shader(size(runtime))]
+    pub cover: Vec<Vec4>,
 }
 
 impl Heavens {
@@ -144,22 +150,27 @@ impl Heavens {
         }
     }
 
-    /// These heavens under `weather`'s clouds: covering as much of the sky as they do, as much of
-    /// them holding water, their rain carried as far. The field is read for points told from a
-    /// place `origin` lies at in it, in tiles; the clouds' finer make, which repeats, is carried
-    /// `drift` along.
-    pub fn covered(
-        self,
-        weather: SkyWeather,
-        (drift, origin): (Vec2, DVec2),
-        look: &CloudLook,
-    ) -> Heavens {
+    /// These heavens under `weather`'s clouds: covering the sky over the ground as its cover
+    /// says, their rain carried as far. The field is read for points told from a place `origin`
+    /// lies at in it, in tiles; the clouds' finer make, which repeats, is carried `drift` along.
+    pub fn covered(self, weather: SkyWeather, (drift, origin): (Vec2, DVec2)) -> Heavens {
+        let cover = &weather.cover;
+        let first = weather.origin.world_point(cover.first, Meters(0.0));
         Heavens {
             drift,
             cloud_reads: clouds::cloud_reads(origin),
-            cloud_edge: clouds::edge(weather.clouds, look),
-            water_edge: clouds::water_edge(weather.water),
             rain_lean: weather.rain_lean,
+            cover_grid: Vec4::new(
+                first.x,
+                first.z,
+                cover.spacing.0 as f32,
+                cover.columns as f32,
+            ),
+            cover: cover
+                .covers
+                .iter()
+                .map(|cover| Vec4::new(cover.clouds, cover.water, 0.0, 0.0))
+                .collect(),
             ..self
         }
     }
@@ -184,12 +195,13 @@ impl Heavens {
             cloud_base,
             cloud_tile,
             drift,
-            cloud_edge,
+            cloud_edges,
             cloud_softness,
             cloud_reads,
             cloud_swing,
-            water_edge,
             rain_lean,
+            cover_grid,
+            ref cover,
         } = *self;
         let share_apart = |a: f32, b: f32| brightened_apart(Vec3::splat(a), Vec3::splat(b));
         let spanned = pixel.0 * cloud_base;
@@ -224,14 +236,10 @@ impl Heavens {
                     other.cloud_base,
                     other.cloud_tile,
                 )
-            || (cloud_edge, cloud_softness, cloud_swing, water_edge)
-                != (
-                    other.cloud_edge,
-                    other.cloud_softness,
-                    other.cloud_swing,
-                    other.water_edge,
-                )
+            || (cloud_edges, cloud_softness, cloud_swing)
+                != (other.cloud_edges, other.cloud_softness, other.cloud_swing)
             || rain_lean != other.rain_lean
+            || (cover_grid, cover) != (other.cover_grid, &other.cover)
     }
 
     /// A sky of no light under clouds that look as `look` says, covering none of it.
@@ -252,22 +260,29 @@ impl Heavens {
             cloud_base: clouds.height.0 as f32,
             cloud_tile: CLOUD_TILE.0 as f32,
             drift: Vec2::ZERO,
-            cloud_edge: clouds::edge(0.0, clouds),
+            cloud_edges: Vec4::new(
+                clouds::edge(0.0, clouds),
+                clouds::edge(1.0, clouds),
+                clouds::water_edge(0.0),
+                clouds::water_edge(1.0),
+            ),
             cloud_softness: clouds.softness,
             cloud_reads: clouds::cloud_reads(DVec2::ZERO),
             cloud_swing: clouds::BROAD_SWING,
-            water_edge: clouds::water_edge(0.0),
             rain_lean: Vec2::ZERO,
+            cover_grid: Vec4::new(0.0, 0.0, 1.0, 1.0),
+            cover: vec![Vec4::ZERO],
         }
     }
 }
 
-/// The weather a sky paints: how much of it cloud covers and how much of the cloud holds water,
-/// each 0 to 1, and how far the wind carries the rain sideways for every metre it falls.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// The weather a sky paints: how cloud covers the sky over the ground, told to the shader from
+/// the render origin `origin`, and how far the wind carries the rain sideways for every metre it
+/// falls.
+#[derive(Clone, Debug, PartialEq)]
 pub struct SkyWeather {
-    pub clouds: f32,
-    pub water: f32,
+    pub cover: CloudCover,
+    pub origin: RenderOrigin,
     pub rain_lean: Vec2,
 }
 

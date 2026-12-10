@@ -373,7 +373,7 @@ fn light(world: &mut World, area: &Area, stood: Scenery, camera: Entity) -> bool
     scenery::light(
         world,
         area,
-        &weather,
+        (&weather, &weather.cloud_cover()),
         weather.wind,
         Daylight::Fixed,
         stood,

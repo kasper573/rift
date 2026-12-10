@@ -116,7 +116,7 @@ impl StandingScene {
         scenery::light(
             world,
             &stood.area,
-            weather,
+            (weather, &weather.cloud_cover()),
             weather.wind,
             daylight,
             stood.scenery,

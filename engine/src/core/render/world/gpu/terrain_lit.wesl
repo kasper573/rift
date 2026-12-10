@@ -466,7 +466,7 @@ fn canopied(level: u32, at: vec3<f32>, facing: f32) -> Canopied {
         let side = told.b * ground.canopy_side_max;
         let across = props.x * pixels_per_metre;
         let grained = clamp((2.0 * ground.grain_pixels - across) / ground.grain_pixels, 0.0, 1.0);
-        let strewn = away * ground.node_share / max(props.y, 1e-3);
+        let strewn = away * ground.split_share / max(props.y, 1e-3);
         let counted = 1.0 - clamp(ground.node_props / max(strewn * strewn, 1.0), 0.0, 1.0);
         let thinned = max(max(grained, counted), past);
         let hidden = (1.0 - (1.0 - look.a) * exp(-side * slant)) * thinned * shows;

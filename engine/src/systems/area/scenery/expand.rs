@@ -201,6 +201,11 @@ impl SourcesByChunk {
         }
     }
 
+    /// The module at `source` among the sources.
+    pub fn module(&self, source: u32) -> &AreaModule {
+        &self.modules[source as usize]
+    }
+
     /// The props the sources filed as reaching `chunk` stand there, placed and scattered: the
     /// same, bit for bit and in the same order, as those of the area's props that stand there.
     /// Each comes with the place among the sources of the module standing it.

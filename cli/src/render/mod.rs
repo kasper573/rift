@@ -923,7 +923,7 @@ fn shine(world: &mut World, stood: &Stood, flashing: bool) {
     scenery::light(
         world,
         &stood.area,
-        &stood.weather,
+        (&stood.weather, &stood.weather.cloud_cover()),
         stood.weather.wind,
         daylight,
         stood.scenery,

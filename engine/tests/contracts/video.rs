@@ -169,10 +169,15 @@ fn a_preset_picks_every_part_at_once_but_the_window_and_a_part_picked_by_hand_is
 #[test]
 fn the_suns_shadows_follow_it_as_the_day_turns_it_and_their_texels_hold_their_place() {
     for (elevation, azimuth) in [(52.0, 215.0), (52.01, 215.01), (12.3, 290.7)] {
-        let behind = lights::sun_transform(Degrees(elevation), Degrees(azimuth), Vec2::ZERO)
-            .forward()
-            .angle_between(-lights::toward(Degrees(elevation), Degrees(azimuth)))
-            .to_degrees();
+        let behind = lights::sun_transform(
+            Degrees(elevation),
+            Degrees(azimuth),
+            Vec2::ZERO,
+            Meters(0.0),
+        )
+        .forward()
+        .angle_between(-lights::toward(Degrees(elevation), Degrees(azimuth)))
+        .to_degrees();
         assert!(
             behind < 1e-3,
             "the shadows follow a sun {elevation}° up at {azimuth}° to within {behind}°"
@@ -199,8 +204,12 @@ fn the_suns_shadows_follow_it_as_the_day_turns_it_and_their_texels_hold_their_pl
         ))
         .id();
     let texel_at = |app: &mut App, turned: f32| {
-        *app.world_mut().get_mut::<Transform>(sun).expect("the sun") =
-            lights::sun_transform(Degrees(52.0 + turned), Degrees(215.0 + turned), over);
+        *app.world_mut().get_mut::<Transform>(sun).expect("the sun") = lights::sun_transform(
+            Degrees(52.0 + turned),
+            Degrees(215.0 + turned),
+            over,
+            Meters(EYE_HEIGHT.into()),
+        );
         app.update();
         let cascades = app
             .world()

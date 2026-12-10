@@ -913,6 +913,7 @@ fn aim(world: &mut World, filming: &Filming, turned: f32) {
             SUN_ELEVATION,
             Degrees(SUN_AZIMUTH.0 + turned * 360.0),
             Vec2::ZERO,
+            Meters(0.0),
         );
     }
     let page = filming.page;

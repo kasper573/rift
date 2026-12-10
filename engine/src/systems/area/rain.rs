@@ -171,7 +171,8 @@ pub struct Shelter {
 /// How hard it rains at `at` in `area` under `weather`, 0 none to 1 a cloudburst, with the field
 /// of cloud `sheet` carried `drift` along and the rain carried `lean` sideways for every metre it
 /// falls: as hard as the downpour under the cloud that holds water upwind of it, by as far as the
-/// rain is carried on its way down from the clouds' height to the ground, as the area's rain map
+/// rain is carried on its way down from the clouds' height to the ground, the cloud covering the
+/// sky as `weather` has it, so the server and every client rain alike, as the area's rain map
 /// shares it out where it lands. The ground is read no finer than a cell of the rain's field:
 /// the fall to it only tells which cloud the rain comes from, and a field of cells read at
 /// their finest would make a block of the finest ground for every one of them.
@@ -187,7 +188,7 @@ pub fn rain_at(
     let fallen = (sheet.height().0 - ground.0).max(0.0);
     let source = DVec2::new(at.x, at.y) - DVec2::from(lean) * fallen;
     let under = (source - DVec2::from(drift)) / CLOUD_TILE.0;
-    weather.rain * sheet.water(under) * area.rain_share(at)
+    weather.rain * sheet.water_under(under, weather.cover()) * area.rain_share(at)
 }
 
 /// How much of what falls at `at` in `area` falls as snow, 0 none to 1 all of it, by how warm the
@@ -222,7 +223,7 @@ pub fn falling_on(world: &World, at: Pos<Meters>) -> f32 {
         return 0.0;
     }
     let look = content.built::<GameSettings>().look.clouds;
-    let clouds = CloudReading::clear(look).covering(weather.clouds, weather.water);
+    let clouds = CloudReading::clear(look);
     let lean = rainfall.lean(weather.wind.blowing());
     let rain = rain_at(area, &weather, &clouds, sky.drift(), lean, middle)
         * (1.0 - snow_share(area, middle));

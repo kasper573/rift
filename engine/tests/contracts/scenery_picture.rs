@@ -1063,7 +1063,7 @@ fn stage(gpu: &Gpu, game: Game, eye: Vec3, toward: Vec3, video: VideoPreferences
         scenery::light(
             world,
             &lit,
-            &weather,
+            (&weather, &weather.cloud_cover()),
             weather.wind,
             Daylight::Fixed,
             stood,

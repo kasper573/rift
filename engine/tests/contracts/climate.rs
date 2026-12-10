@@ -4,7 +4,7 @@ use engine::core::audio::playback::SfxDef;
 use engine::core::content::gltf::{ModelTop, TOP_SIDE, Triangle};
 use engine::core::ground::{GroundSize, RainMap, WarmthMap};
 use engine::core::math::Pos;
-use engine::core::render::world::clouds::{CLOUD_TILE, CloudSheet};
+use engine::core::render::world::clouds::{CLOUD_TILE, CloudCover, CloudSheet, Cover};
 use engine::core::time::{TimeCourse, UnixMillis};
 use engine::core::units::{Celsius, Meters, Seconds};
 use engine::systems::area::rain::{rain_at, snow_share};
@@ -315,7 +315,13 @@ fn rain_falls_only_from_cloud_that_holds_water_carried_downwind_as_hard_as_the_s
             rain: pour,
             ..Weather::default()
         };
-        sheet.cover(weather.clouds, weather.water);
+        sheet.cover(
+            CloudCover::even(Cover {
+                clouds: weather.clouds,
+                water: weather.water,
+            }),
+            DVec2::ZERO,
+        );
         let (mut rained, mut cloud_without_rain) = (false, false);
         for x in 0..16 {
             for y in 0..16 {
