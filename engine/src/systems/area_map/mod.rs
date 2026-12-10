@@ -593,7 +593,7 @@ fn regions(ui: &mut Ui, view: &MapView) -> Vec<RegionName> {
                 fade(id, "name", false);
                 return None;
             };
-            let size = stepped(size.min(NAME_LARGEST));
+            let size = size.min(NAME_LARGEST);
             let centre = view.point(lettering.at);
             let angle = on_sheet(view, lettering.at, lettering.angle);
             let rot = egui::emath::Rot2::from_angle(angle);
@@ -607,7 +607,7 @@ fn regions(ui: &mut Ui, view: &MapView) -> Vec<RegionName> {
                     .all(|&corner| rect.contains(corner));
             let shown = fade(id, "name", set);
             (shown > 0.0).then(|| {
-                let galley = painter.layout_job(name_job(regions.name(id), size));
+                let galley = name_galley(&painter, regions.name(id), size);
                 let half = galley.size() / 2.0;
                 RegionName {
                     region: id,
@@ -854,11 +854,16 @@ fn lettering_of(
     lettering
 }
 
-/// A region's name as the map letters it, at `size`.
-/// `size` on a scale of [`NAME_STEPS`] sizes to each doubling: a zoom lays a name out afresh only
-/// every few frames, rather than at a size of its own on every one.
-fn stepped(size: f32) -> f32 {
-    ((size.log2() * NAME_STEPS).round() / NAME_STEPS).exp2()
+/// A region's name lettered at `size`: set at the nearest size at or above it of those a
+/// half-doubling apart, and drawn down to `size`. A zoom changes a name's size smoothly, and
+/// sets it afresh, its letters drawn by the font at a size it hasn't drawn them at, only as it
+/// crosses one of those few sizes.
+fn name_galley(painter: &egui::Painter, name: &str, size: f32) -> Arc<egui::Galley> {
+    let set = ((size.log2() * NAME_SET_STEPS).ceil() / NAME_SET_STEPS).exp2();
+    let galley = painter.layout_job(name_job(name, set));
+    let mut drawn = egui::epaint::TextShape::new(Pos2::ZERO, galley, REGION_NAME);
+    drawn.transform(TSTransform::from_scaling(size / set));
+    drawn.galley
 }
 
 fn name_job(name: &str, size: f32) -> egui::text::LayoutJob {
@@ -921,8 +926,8 @@ const NAME_FILL: f32 = 1.35;
 const NAME_SMALLEST: f32 = 12.0;
 /// The smallest a name is still drawn at while it fades out, below which it can't be seen.
 const NAME_FAINTEST: f32 = 4.0;
-/// How many sizes a name takes to each doubling of its size.
-const NAME_STEPS: f32 = 16.0;
+/// How many sizes a name is set at to each doubling of its size.
+const NAME_SET_STEPS: f32 = 2.0;
 /// How long a region's name or border takes to fade in or out.
 const REGION_FADE_SECS: f32 = 0.4;
 /// The largest a name is lettered at, however much room its region has.
