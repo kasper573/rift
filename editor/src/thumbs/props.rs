@@ -6,6 +6,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use bevy::anti_alias::taa::TemporalAntiAliasing;
+use bevy::asset::RecursiveDependencyLoadState;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{ClearColorConfig, RenderTarget};
 use bevy::light::AmbientLight;
@@ -13,12 +14,13 @@ use bevy::light::atmosphere::ScatteringMedium;
 use bevy::prelude::*;
 use bevy::render::gpu_readback::ReadbackOnce;
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
+use bevy::world_serialization::WorldAssetRoot;
 use bevy_egui::{EguiTextureHandle, EguiUserTextures};
 use engine::core::content::media::GltfInfos;
 use engine::core::render::Look;
 use engine::core::render::camera::{self as world_camera};
-use engine::core::render::world::lights;
 use engine::core::render::world::sky::{self, Sky};
+use engine::core::render::world::{RenderProgress, lights};
 use engine::core::units::Degrees;
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::scenery::ShowsProp;
@@ -35,15 +37,14 @@ const SUN_ELEVATION: Degrees = Degrees(50.0);
 const SUN_AZIMUTH: Degrees = Degrees(300.0);
 /// How much a prop's thumbnail's air scatters the light, of dry air's dust: as dry air does.
 const DRY_AIR: f32 = 1.0;
-/// How many frames a model gets to load and settle before it is read back.
-const SETTLE_FRAMES: u32 = 3;
-/// How many frames a model that never loads, or never draws, is waited on.
-const GIVE_UP_FRAMES: u32 = 600;
 
 /// The thumbnails rendered so far, by prop path, and the queue of those still to draw.
 #[derive(Default)]
 pub struct PropThumbnails {
     ready: HashMap<String, Ready>,
+    /// The props whose model failed to load, by the hash of the model that did: drawn again once
+    /// it changes.
+    failed: HashMap<String, String>,
     queue: VecDeque<String>,
     drawing: Option<Drawing>,
     stage: Option<Stage>,
@@ -70,7 +71,8 @@ struct Drawing {
     prop: String,
     model_hash: String,
     shown: Entity,
-    frames: u32,
+    /// The frame the renderer had drawn when the model stood loaded whole.
+    stood: Option<u64>,
     readback: Option<Entity>,
 }
 
@@ -80,7 +82,8 @@ impl PropThumbnails {
         match self.ready.get(prop) {
             Some(ready) => Some(ready.texture),
             None => {
-                if !self.queue.iter().any(|queued| queued == prop)
+                if !self.failed.contains_key(prop)
+                    && !self.queue.iter().any(|queued| queued == prop)
                     && self
                         .drawing
                         .as_ref()
@@ -98,6 +101,8 @@ impl PropThumbnails {
         &mut self,
         editor_hashes: &dyn Fn(&str) -> Option<String>,
     ) -> Vec<Handle<Image>> {
+        self.failed
+            .retain(|prop, failed| editor_hashes(prop).as_deref() == Some(failed.as_str()));
         let mut freed = Vec::new();
         self.ready.retain(|prop, ready| {
             let kept = editor_hashes(prop).as_deref() == Some(ready.model_hash.as_str());
@@ -133,11 +138,34 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
     }
     let thumbnails = &mut editor.form.prop_thumbnails;
     if let (Some(drawing), Some(stage)) = (&mut thumbnails.drawing, &thumbnails.stage) {
-        drawing.frames += 1;
-        let loaded = world
-            .get::<Children>(drawing.shown)
-            .is_some_and(|children| !children.is_empty());
-        if loaded && drawing.readback.is_none() && drawing.frames >= SETTLE_FRAMES {
+        let model = world
+            .get::<WorldAssetRoot>(drawing.shown)
+            .map(|root| root.0.id());
+        let state = model.map(|model| {
+            world
+                .resource::<AssetServer>()
+                .recursive_dependency_load_state(model)
+        });
+        if state
+            .as_ref()
+            .is_some_and(RecursiveDependencyLoadState::is_failed)
+        {
+            let drawing = thumbnails.drawing.take().expect("a thumbnail being drawn");
+            stage.put_away(world, drawing.shown);
+            thumbnails.failed.insert(drawing.prop, drawing.model_hash);
+            return;
+        }
+        let loaded = state
+            .as_ref()
+            .is_some_and(RecursiveDependencyLoadState::is_loaded)
+            && world
+                .get::<Children>(drawing.shown)
+                .is_some_and(|children| !children.is_empty());
+        let drawn = loaded
+            && world
+                .get_resource::<RenderProgress>()
+                .is_some_and(|progress| progress.drawn_since(&mut drawing.stood));
+        if drawn && drawing.readback.is_none() {
             drawing.readback = Some(
                 world
                     .spawn(ReadbackOnce::texture(stage.target.clone()))
@@ -179,9 +207,6 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
                     image,
                 },
             );
-        } else if drawing.frames > GIVE_UP_FRAMES {
-            let drawing = thumbnails.drawing.take().expect("a thumbnail being drawn");
-            stage.put_away(world, drawing.shown);
         }
         return;
     }
@@ -235,7 +260,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
             prop,
             model_hash: hash,
             shown,
-            frames: 0,
+            stood: None,
             readback: None,
         });
         break;

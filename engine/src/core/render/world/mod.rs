@@ -296,6 +296,13 @@ impl RenderProgress {
         self.0.compiling.load(Ordering::Relaxed)
     }
 
+    /// Whether the renderer has had the frames a change takes to reach the screen since it was
+    /// first asked of `since`, and is compiling no pipeline.
+    pub fn drawn_since(&self, since: &mut Option<u64>) -> bool {
+        let from = *since.get_or_insert(self.drawn());
+        self.compiling() == 0 && self.drawn() >= from + DRAWN_FRAMES_AFTER
+    }
+
     /// Whether the render world has drawn a frame and was compiling nothing at the end of the
     /// last.
     pub(crate) fn settled(&self) -> bool {

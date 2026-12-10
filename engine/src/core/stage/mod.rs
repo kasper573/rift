@@ -306,11 +306,9 @@ impl StageLayers {
 /// Whether the renderer has had the frames a change takes to reach the screen since it was
 /// first asked of `since`, and is compiling no pipeline.
 fn rendered(world: &World, since: &mut Option<u64>) -> bool {
-    let Some(progress) = world.get_resource::<RenderProgress>() else {
-        return false;
-    };
-    let from = *since.get_or_insert(progress.drawn());
-    progress.compiling() == 0 && progress.drawn() >= from + DRAWN_FRAMES_AFTER
+    world
+        .get_resource::<RenderProgress>()
+        .is_some_and(|progress| progress.drawn_since(since))
 }
 
 /// The part of the window a square of `side` pixels about `center` covers, and that square's top
