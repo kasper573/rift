@@ -1,4 +1,5 @@
 use bevy::asset::AssetPlugin;
+use bevy::light::Atmosphere;
 use bevy::prelude::*;
 use bevy::transform::{TransformPlugin, TransformSystems};
 use engine::core::render::world::SIGHT_LENGTHS;
@@ -129,7 +130,8 @@ fn a_camera_looks_through_the_haze_its_rays_cross_and_no_other() {
 /// air it is worked out over stands centred under the eye, in every frame the eye moves, however
 /// late in the frame the eye is placed and whatever they hang from. A step behind, a far eye
 /// tilting over the world sees it through the air of another place, from the air's side: hazed
-/// white, or with its waters mirroring a dark sky.
+/// white, or with its waters mirroring a dark sky. An eye drawn back far over the air's top has
+/// its air worked out from within the air, under it, where the sky shows.
 #[test]
 fn the_air_is_worked_out_where_the_eye_stands_in_every_frame_it_moves() {
     let mut app = App::new();
@@ -143,10 +145,12 @@ fn the_air_is_worked_out_where_the_eye_stands_in_every_frame_it_moves() {
     .add_systems(PostUpdate, place_eye.before(TransformSystems::Propagate));
     let world = app.world_mut();
     let root = world.spawn(Transform::from_xyz(-4.0e6, 0.0, -4.0e6)).id();
-    let deep = Vec3::new(0.0, -6.4e5, 0.0);
+    let atmosphere = Atmosphere::earth(Handle::default());
+    let (floor, top) = (atmosphere.inner_radius, atmosphere.outer_radius);
+    let deep = Vec3::new(0.0, -floor, 0.0);
     let worker = world.spawn((Transform::default(), ChildOf(root))).id();
     let round = world
-        .spawn((Transform::from_translation(deep), ChildOf(root)))
+        .spawn((Transform::from_translation(deep), atmosphere, ChildOf(root)))
         .id();
     world.spawn((
         Transform::default(),
@@ -172,7 +176,12 @@ fn the_air_is_worked_out_where_the_eye_stands_in_every_frame_it_moves() {
         };
         let (worked_at, centred) = (at(worker), at(round));
         assert!(
-            worked_at.distance(stands) < 1.0,
+            worked_at.xz().distance(stands.xz()) < 1.0
+                && if stands.y < NEAR_GROUND {
+                    (worked_at.y - stands.y).abs() < 1.0
+                } else {
+                    worked_at.y > 0.0 && worked_at.y < top - floor
+                },
             "the eye stands at {stands} and its air is worked out at {worked_at}"
         );
         assert!(
@@ -184,6 +193,8 @@ fn the_air_is_worked_out_where_the_eye_stands_in_every_frame_it_moves() {
 
 /// How far along the ground from under the eye the air may stand centred.
 const AIR_CENTRED: f32 = 256.0;
+/// How high an eye near the ground stands at the most.
+const NEAR_GROUND: f32 = 100.0;
 
 #[derive(Component)]
 struct Eye;

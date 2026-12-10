@@ -75,6 +75,21 @@ impl Spots {
         }
     }
 
+    /// Every spot in `area` within `reach` of `at`, with whose it is.
+    pub fn near(
+        &self,
+        area: AreaId,
+        at: Pos<Meters>,
+        reach: Meters,
+    ) -> impl Iterator<Item = (Entity, Pos<Meters>)> + '_ {
+        let spots = self.by_area.get(&area);
+        Chunk::around(at, reach)
+            .filter_map(move |chunk| spots?.get(&chunk))
+            .flatten()
+            .filter(move |(_, spot)| spot.distance(at) <= reach)
+            .copied()
+    }
+
     /// How many bodies resting on their spots in `area` a body at `at` would overlap, `except` for
     /// one actor's own.
     pub fn crowding(&self, area: AreaId, at: Pos<Meters>, except: Option<Entity>) -> u16 {

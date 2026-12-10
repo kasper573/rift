@@ -3,18 +3,20 @@
 //!
 //! The renderer's atmosphere lies round a world of its own, so the ground far along a flat world
 //! would bend down round it, and the sun stand under its horizon there. It works the air's light
-//! out round the eye of another camera, standing where the eye stands ([`FlatAir::from`]): the
-//! sky, the air's light on the world from above, and how much of the sun gets through the air to
-//! each height. The camera that sees through the air reads those and gathers the air between the
+//! out round the eye of another camera, standing where the eye stands but no higher than the sky
+//! is worked out from ([`FlatAir::from`]): the sky, the air's light on the world from above, and
+//! how much of the sun gets through the air to each height. The camera that sees through the air reads those and gathers the air between the
 //! eye and the world itself, along a straight way through air that lies level everywhere and
 //! thins upward, so the sun stands as high over every place however far the ground runs.
 
+use super::sky::SKY_SEEN_FROM;
 use crate::core::work::Work;
 use std::num::NonZeroU64;
 
 use bevy::camera::visibility::VisibilitySystems;
 use bevy::core_pipeline::core_3d::main_transparent_pass_3d;
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
+use bevy::light::Atmosphere;
 use bevy::light::atmosphere::ScatteringMedium;
 use bevy::pbr::resources::{
     AtmosphereSampler, AtmosphereTextures, AtmosphereTransform, AtmosphereTransforms,
@@ -55,7 +57,8 @@ use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, R
 use bevy::transform::TransformSystems;
 
 /// A camera that sees the world through the air the renderer's atmosphere works out round the eye
-/// of the camera `from`, which stands where it stands, over `air`, the round air it works it out
+/// of the camera `from`, which stands where it stands as high as the sky is worked out from, over
+/// `air`, the round air it works it out
 /// over, which stands centred under it.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FlatAir {
@@ -123,17 +126,31 @@ type AirPlaces = (
     Query<'static, 'static, (&'static mut Transform, &'static mut GlobalTransform)>,
 );
 
-/// Stands every camera the air is worked out round where the eye it works it out for stands, and
-/// the round air it works it out over centred under the eye, in the frame the eye is drawn: once
-/// every transform is propagated, so however late in the frame the eye is placed, its air is
-/// never worked out where it stood a frame before, nor seen from the side of a round air still
-/// standing under where it stood.
-pub(super) fn stand_air_cameras(hung: Query<&ChildOf>, mut placed: ParamSet<AirPlaces>) {
+/// Stands every camera the air is worked out round where the eye it works it out for stands, no
+/// higher than the sky is worked out from ([`SKY_SEEN_FROM`]), and the round air it works it out
+/// over centred under the eye, in the frame the eye is drawn: once every transform is propagated,
+/// so however late in the frame the eye is placed, its air is never worked out where it stood a
+/// frame before, nor seen from the side of a round air still standing under where it stood.
+pub(super) fn stand_air_cameras(
+    hung: Query<&ChildOf>,
+    airs: Query<&Atmosphere>,
+    mut placed: ParamSet<AirPlaces>,
+) {
     let eyes: Vec<(FlatAir, Vec3)> = (placed.p0().iter())
         .map(|(air, eye)| (*air, eye.translation()))
         .collect();
     for (air, eye) in eyes {
-        stand(&hung, &mut placed, air.from, |_| eye);
+        let highest = airs.get(air.air).ok().and_then(|atmosphere| {
+            let round = placed.p1().get(air.air).ok()?.affine();
+            Some(
+                round
+                    .transform_point3(Vec3::Y * (atmosphere.inner_radius + SKY_SEEN_FROM))
+                    .y,
+            )
+        });
+        stand(&hung, &mut placed, air.from, |_| {
+            eye.with_y(highest.map_or(eye.y, |highest| eye.y.min(highest)))
+        });
         let under = (eye.xz() / AIR_STEP).round() * AIR_STEP;
         stand(&hung, &mut placed, air.air, |stood| {
             Vec3::new(under.x, stood.y, under.y)

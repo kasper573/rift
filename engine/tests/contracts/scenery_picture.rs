@@ -585,15 +585,12 @@ fn raised_land_shows_its_skyline_where_its_heights_put_it_and_holds_it_still_as_
         );
         let elsewhere = Pos::new(eye.x + ORIGIN_REACH.0 * 3.0, eye.z);
         staged.reorigin(eye, eye + toward, RenderOrigin::around(elsewhere));
-        let reorigined = staged.shoot().skyline();
-        let shifted: Vec<(usize, Option<f32>, Option<f32>)> = shown
+        let reorigined = staged.shoot().skyline_either_way();
+        let shifted: Vec<(usize, Option<f32>, SkylineEitherWay)> = shown
             .iter()
             .zip(&reorigined)
             .enumerate()
-            .filter(|(_, (before, after))| match (before, after) {
-                (Some(before), Some(after)) => (before - after).abs() > 1.0,
-                (before, after) => before.is_some() != after.is_some(),
-            })
+            .filter(|(_, (before, after))| !after.holds(**before))
             .map(|(column, (before, after))| (column, *before, *after))
             .collect();
         assert!(
@@ -603,16 +600,16 @@ fn raised_land_shows_its_skyline_where_its_heights_put_it_and_holds_it_still_as_
         );
         let side = DVec3::new(-toward.z, 0.0, toward.x);
         staged.look(eye + side, eye + side + toward);
-        let stepped = staged.shoot().skyline();
-        let moved: Vec<(usize, f32, f32)> = shown
+        let stepped = staged.shoot().skyline_either_way();
+        let moved: Vec<(usize, f32, SkylineEitherWay)> = shown
             .iter()
             .zip(&stepped)
             .zip(&cast)
             .enumerate()
             .filter_map(|(column, ((before, after), cast))| {
-                let (before, after) = ((*before)?, (*after)?);
+                let (before, _) = ((*before)?, after.found?);
                 let far = cast.off >= STEADY_FROM;
-                (far && (before - after).abs() > 1.0).then_some((column, before, after))
+                (far && !after.holds(Some(before))).then_some((column, before, *after))
             })
             .collect();
         assert!(
@@ -643,6 +640,8 @@ const STEADY_FROM: f64 = 1_000.0;
 /// How far a pixel's colour must jump from the one over it, past how far the one over it jumped,
 /// to tell an edge from the sky's shading.
 const OUTLINE_STEP: f32 = 4.0;
+/// One step of a pixel's colour, as the picture holds it.
+const COLOUR_STEP: f32 = 1.0;
 
 /// A field [`LAND_SIDE`] wide of land raised as weather shapes it: ranges some three kilometres
 /// high, the sea round them, rivers and lakes.
@@ -908,6 +907,53 @@ fn a_wide_ground_seen_from_far_above_lies_in_one_daylight_from_edge_to_edge() {
         );
     }
 }
+
+/// The sky above a world's horizon is its area's sky from every height a camera reaches, over the
+/// air's lower part where the day's sky shows and far over its top alike: drawn back thousands of
+/// kilometres over the world, an eye looking out toward the horizon still sees the sky the ground
+/// sees, never the black of the empty space past the air.
+#[test]
+fn the_sky_over_the_horizon_shows_from_every_height_a_camera_reaches() {
+    let gpu = crate::gpu::exclusive();
+    let middle = Vec3::new(FIELD / 2.0, 0.0, FIELD / 2.0);
+    let looking = |height: f32| {
+        let eye = Vec3::new(middle.x, height, middle.z);
+        let toward = eye + Vec3::new(0.0, -SKY_DIP.tan(), -1.0).normalize() * SKY_LOOKS;
+        (eye, toward)
+    };
+    let (eye, toward) = looking(EYE_HEIGHT);
+    let mut staged = stage(&gpu, field(), eye, toward, plain_video());
+    let sky_of = |picture: &Picture| {
+        let row: Vec<[f32; 3]> = (0..SIDE).map(|x| picture.at(x, SKY_ROW)).collect();
+        let mean =
+            |channel: usize| row.iter().map(|color| color[channel]).sum::<f32>() / SIDE as f32;
+        [mean(0), mean(1), mean(2)]
+    };
+    let ground_sky = sky_of(&staged.shoot());
+    for height in SKY_HEIGHTS {
+        let (eye, toward) = looking(height);
+        staged.look(ORIGIN.world_space(eye), ORIGIN.world_space(toward));
+        let [r, g, b] = sky_of(&staged.shoot());
+        assert!(
+            luminance([r, g, b]) >= luminance(ground_sky) * SKY_KEPT && b >= r,
+            "from {height} m up the sky over the horizon shows {r} {g} {b}, against {:?} from \
+             near the ground",
+            ground_sky
+        );
+    }
+}
+
+/// How far under the horizon the sky's pictures look, the picture's top row looking over it.
+const SKY_DIP: f32 = 0.1;
+const SKY_ROW: u32 = 4;
+/// How far off the eye the point it looks at stands.
+const SKY_LOOKS: f32 = 1000.0;
+/// The heights over the field the sky is looked at from: under the clouds, over the air's thick
+/// lower part, past its top, and as far back as an editor draws over a world thousands of
+/// kilometres across.
+const SKY_HEIGHTS: [f32; 4] = [2_000.0, 30_000.0, 400_000.0, 8_000_000.0];
+/// How much of the sky's brightness near the ground it keeps from any height.
+const SKY_KEPT: f32 = 0.5;
 
 fn plain_video() -> VideoPreferences {
     VideoPreferences {
@@ -1198,6 +1244,29 @@ fn walls() -> Game {
 struct Read(Vec<(Entity, Vec<u8>)>);
 
 /// The picture taken, and the world it was taken of, to tell where a point of it shows.
+/// Where a column's skyline shows, and the soonest and latest it would show were each pixel's
+/// colour a step off either way.
+#[derive(Clone, Copy, Debug)]
+struct SkylineEitherWay {
+    found: Option<f32>,
+    soonest: Option<f32>,
+    latest: Option<f32>,
+}
+
+impl SkylineEitherWay {
+    /// Whether a skyline that showed at `before` holds where it was, to a pixel and a step of
+    /// colour.
+    fn holds(&self, before: Option<f32>) -> bool {
+        match before {
+            Some(before) => {
+                self.soonest.is_some_and(|soonest| soonest - 1.0 <= before)
+                    && self.latest.is_none_or(|latest| before <= latest + 1.0)
+            }
+            None => self.latest.is_none(),
+        }
+    }
+}
+
 struct Picture<'a> {
     pixels: Vec<u8>,
     app: &'a App,
@@ -1246,6 +1315,28 @@ impl Picture<'_> {
     /// The first row down each column that no longer shows sky: where the colour jumps from the
     /// one over it by more than the sky's shading did a row before; none where it never does.
     fn skyline(&self) -> Vec<Option<f32>> {
+        self.skyline_past(OUTLINE_STEP)
+    }
+
+    /// The skyline as [`Picture::skyline`] finds it, and where it would find it were each pixel's
+    /// colour a step off either way: a far ridge's hazed top may jump past the sky's shading by
+    /// no more than such a step, which the least change of the light tips either way.
+    fn skyline_either_way(&self) -> Vec<SkylineEitherWay> {
+        let found = self.skyline();
+        let soonest = self.skyline_past(OUTLINE_STEP - COLOUR_STEP);
+        let latest = self.skyline_past(OUTLINE_STEP + COLOUR_STEP);
+        (0..SIDE as usize)
+            .map(|column| SkylineEitherWay {
+                found: found[column],
+                soonest: soonest[column],
+                latest: latest[column],
+            })
+            .collect()
+    }
+
+    /// The first row down each column where the colour jumps from the one over it by more than
+    /// `step` past how far the sky's shading did a row before; none where it never does.
+    fn skyline_past(&self, step: f32) -> Vec<Option<f32>> {
         let jump = |x: u32, y: u32| {
             let (here, over) = (self.at(x, y), self.at(x, y - 1));
             here.iter()
@@ -1256,7 +1347,7 @@ impl Picture<'_> {
         (0..SIDE)
             .map(|x| {
                 (2..SIDE)
-                    .find(|&y| jump(x, y) > jump(x, y - 1) + OUTLINE_STEP)
+                    .find(|&y| jump(x, y) > jump(x, y - 1) + step)
                     .map(|y| y as f32)
             })
             .collect()

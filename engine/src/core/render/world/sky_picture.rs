@@ -5,10 +5,10 @@
 //!
 //! A camera of the picture's own draws it, seeing nothing but a face on a layer of its own,
 //! which whoever paints the sky gives a material that draws the sky spread over the picture
-//! (`sky_way` in `sky_picture.wesl`). The camera stands where the eye it draws for stands and is
-//! lit as that eye is, so what is painted reads the same light there as on the screen. Standing
-//! there, it is also the camera the air's own light is worked out round for that eye
-//! ([`FlatAir`](super::air::FlatAir)). It draws only on a frame when what it shows has changed by
+//! (`sky_way` in `sky_picture.wesl`). The camera stands where the eye it draws for stands, as
+//! high as the sky is worked out from, and is lit as that eye is, so what is painted reads the
+//! same light there as on the screen. Standing there, it is also the camera the air's own light is
+//! worked out round for that eye ([`FlatAir`](super::air::FlatAir)). It draws only on a frame when what it shows has changed by
 //! as much as it shows, and what it drew stands meanwhile: whoever paints the sky counts here when
 //! what it paints has moved on by as much as a pixel of the picture ([`Repainted`]), so a painting
 //! that moves only with the clock shows in the picture only as often as the sky is drawn anew.

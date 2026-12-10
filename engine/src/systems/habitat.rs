@@ -490,7 +490,13 @@ fn live(
     let Some(what) = world.resource_scope(|_, mut rng: Mut<Rng>| habitat.draw(&mut rng)) else {
         return;
     };
-    let suits = |at: Pos<Meters>| lives_on(area, habitat, at);
+    let suits = |world: &World, at: Pos<Meters>| {
+        lives_on(area, habitat, at)
+            && match what {
+                Spawns::Resource { resource } => resource::room_at(world, resource, at, area_id),
+                Spawns::Npc { .. } => true,
+            }
+    };
     let wild = matches!(what, Spawns::Npc { .. });
     let walk = area.walk_for(wild, false);
     let Some(at) =

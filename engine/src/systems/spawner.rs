@@ -1517,22 +1517,23 @@ fn spawn_drawn(
     watching: &[Pos<Meters>],
 ) -> Option<Entity> {
     let bounds = spawner.within.unwrap_or(area.ground_size().bounds());
-    let point = |world: &mut World, ground: &AreaWalk| {
-        free_point(
-            world,
-            area_id,
-            bounds,
-            watching,
-            &|_| true,
-            &|world, rng, fits| {
-                let held = &world.resource::<SpawnerEntries>().kept[&at].held;
-                draw_on(rng, ground, bounds, &held.chunks, fits)
-            },
-        )
-    };
+    let point =
+        |world: &mut World, ground: &AreaWalk, suits: &dyn Fn(&World, Pos<Meters>) -> bool| {
+            free_point(
+                world,
+                area_id,
+                bounds,
+                watching,
+                suits,
+                &|world, rng, fits| {
+                    let held = &world.resource::<SpawnerEntries>().kept[&at].held;
+                    draw_on(rng, ground, bounds, &held.chunks, fits)
+                },
+            )
+        };
     match what {
         Spawns::Npc { npc } => {
-            let at = point(world, &area.walk_for(true, false))?;
+            let at = point(world, &area.walk_for(true, false), &|_, _| true)?;
             let entity = npc::spawn(world, npc, at, area_id, Some(pack));
             match spawner.within {
                 Some(bounds) => world.entity_mut(entity).insert((Wild, Roams(bounds))),
@@ -1540,33 +1541,37 @@ fn spawn_drawn(
             };
             Some(entity)
         }
-        Spawns::Resource { resource: def } => match spawner.on {
-            SpawnSurface::Ground => {
-                let at = point(world, &area.walk())?;
-                Some(resource::spawn(world, def, at, area_id))
+        Spawns::Resource { resource: def } => {
+            let room = |world: &World, at| resource::room_at(world, def, at, area_id);
+            match spawner.on {
+                SpawnSurface::Ground => {
+                    let at = point(world, &area.walk(), &room)?;
+                    Some(resource::spawn(world, def, at, area_id))
+                }
+                SpawnSurface::Water => {
+                    let water = area
+                        .standing_water()
+                        .expect("an area that spawns on water keeps a field of its water");
+                    let at = point(world, &water, &room)?;
+                    let afloat = resource::spawn(world, def, at, area_id);
+                    world.entity_mut(afloat).insert(ResourceAfloat);
+                    Some(afloat)
+                }
             }
-            SpawnSurface::Water => {
-                let water = area
-                    .standing_water()
-                    .expect("an area that spawns on water keeps a field of its water");
-                let at = point(world, &water)?;
-                let afloat = resource::spawn(world, def, at, area_id);
-                world.entity_mut(afloat).insert(ResourceAfloat);
-                Some(afloat)
-            }
-        },
+        }
     }
 }
 
 /// A point `draw` finds within `bounds` where `suits` holds: one nobody stands on and none of
-/// `watching` has in sight if there is one, or else one nobody stands on, or else any. `draw`
+/// `watching` has in sight if there is one, or else one nobody stands on, or else any where it
+/// holds. `draw`
 /// finds a point that fits what it is asked, on the ground it draws from.
 pub(super) fn free_point(
     world: &mut World,
     area: AreaId,
     bounds: Rect<Meters>,
     watching: &[Pos<Meters>],
-    suits: &dyn Fn(Pos<Meters>) -> bool,
+    suits: &dyn Fn(&World, Pos<Meters>) -> bool,
     draw: &PointDraw,
 ) -> Option<Pos<Meters>> {
     let sight = visibility::sight(world);
@@ -1579,6 +1584,7 @@ pub(super) fn free_point(
     });
     world.resource_scope(|world, mut rng: Mut<Rng>| {
         let spots = world.resource::<Spots>();
+        let suits = |at| suits(world, at);
         let free = |at| suits(at) && spots.crowding(area, at, None) == 0;
         let unseen = |at: Pos<Meters>| watching.iter().all(|from| from.distance(at) > sight);
         let hidden = (!watching.is_empty() && !seen_whole)
@@ -1586,7 +1592,7 @@ pub(super) fn free_point(
             .flatten();
         hidden
             .or_else(|| draw(world, &mut rng, &free))
-            .or_else(|| draw(world, &mut rng, suits))
+            .or_else(|| draw(world, &mut rng, &suits))
     })
 }
 

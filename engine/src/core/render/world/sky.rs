@@ -39,6 +39,11 @@ const GAS_THINS: f32 = 8_000.0;
 const DUST_SCATTERS: f32 = 3.996e-6;
 const DUST_SWALLOWS: f32 = 0.444e-6;
 const DUST_THINS: f32 = 1_200.0;
+/// The highest over the air's floor the sky is worked out from, in the air's metres: within the
+/// hazy air the dust lies in, the sky is the one its ground sees, and over it the day's blue
+/// deepens toward the black of the space round a round world, which a flat world drawn far back
+/// over has none of. An eye drawn back higher sees the sky as from here.
+pub(super) const SKY_SEEN_FROM: f32 = DUST_THINS;
 /// How finely the shafts' air's shape is drawn across its box and up it, and how much of the
 /// box's width it thins out over at each side.
 const AIR_SHAPE_ACROSS: u32 = 32;

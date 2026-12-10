@@ -10,10 +10,10 @@
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import bevy_pbr::atmosphere::{
-    bindings::{atmosphere, view},
+    bindings::{atmosphere, atmosphere_transforms, view},
     functions::{
         sample_transmittance_lut, sample_sky_view_lut, sample_sun_radiance, sample_density_lut,
-        sample_local_inscattering, direction_world_to_atmosphere, get_view_position, uv_to_ndc,
+        sample_local_inscattering, direction_world_to_atmosphere, uv_to_ndc,
         ABSORPTION_DENSITY, SCATTERING_DENSITY,
     },
 };
@@ -36,6 +36,11 @@ const SEEN_THROUGH: f32 = 0.001;
 const LEAST_THICKNESS: vec3<f32> = vec3(1e-12);
 // The least height over the ground anything reads the air at, in the air's metres.
 const LOWEST: f32 = 1.0;
+// How much higher than the air's other camera an eye stands, in the air's metres, before it is
+// higher at all: the two are told as how far each stands from the middle of a round world
+// thousands of kilometres across, in single floats a metre or more apart there, and an eye a few
+// metres over where the sky is worked out from sees the same sky.
+const HIGHER: f32 = 16.0;
 
 struct AirOutput {
     @if(DUAL_SOURCE_BLENDING)
@@ -57,11 +62,10 @@ struct Crossed {
 fn main(in: FullscreenVertexOutput) -> AirOutput {
     let seen = textureLoad(depth, vec2<i32>(in.position.xy), 0);
     let way = way_of(in.uv);
-    let stands = get_view_position();
-    let r = length(stands);
+    let r = from_middle(view.world_position);
     var crossed: Crossed;
     if seen == 0.0 {
-        crossed = sky_from(r, normalize(stands), way);
+        crossed = sky_from(r, vec3(0.0, 1.0, 0.0), way);
     } else {
         let at = view.view_from_clip * vec4(uv_to_ndc(in.uv), seen, 1.0);
         crossed = level_air(r, way, length(at.xyz / at.w) * air_per_metre());
@@ -74,19 +78,35 @@ fn main(in: FullscreenVertexOutput) -> AirOutput {
 }
 
 // The sky the way `way` shows from `r` from the middle of the round world the air is worked out
-// over, `up` there. From within the air, as its other camera worked it out. Over the air's top,
-// where an eye drawn far back over the world stands and that camera's tables tell nothing, the
-// sun alone where the way climbs into empty space, and where it runs down, the air it crosses
-// down to the floor, past which no world lies.
+// over, `up` there. From where the air's other camera worked it out, as it did. An eye drawn back
+// higher than that camera stands sees the sky over its horizon as from where the camera stands,
+// as a flat world has no empty space round it to darken it, and under its horizon the air it
+// crosses down to the floor, past which no world lies.
 fn sky_from(r: f32, up: vec3<f32>, way: vec3<f32>) -> Crossed {
-    let high = r - atmosphere.inner_radius;
-    if high <= atmosphere.outer_radius - atmosphere.inner_radius {
+    let worked = worked_from();
+    if r <= worked + HIGHER {
         return sky(r, up, way);
     }
     if way.y >= 0.0 {
-        return Crossed(sample_sun_radiance(way), vec3(1.0));
+        return sky(worked, up, way);
     }
-    return level_air(r, way, high / -way.y);
+    return level_air(r, way, (r - atmosphere.inner_radius) / -way.y);
+}
+
+// How far from the middle of the round world the air's other camera stood as it worked the air
+// out.
+fn worked_from() -> f32 {
+    return from_middle(atmosphere_transforms.world_from_atmosphere[3].xyz);
+}
+
+// How far over the middle of the round world the air is worked out over `at` stands, in the air's
+// metres: its height over the air's floor, as a flat world's air lies level under every place.
+// The air stands centred under the eye whose air it is worked out for, but the tables an eye
+// reads are those its other camera last worked out, which may stand elsewhere along the ground,
+// so only the height is told: what lies along the ground of the world's middle tells nothing of
+// how high a place stands.
+fn from_middle(at: vec3<f32>) -> f32 {
+    return max((atmosphere.world_to_atmosphere * vec4(at, 1.0)).y, atmosphere.inner_radius);
 }
 
 // The sky the way `way` from `r` from the middle of the round world the air is worked out over,
