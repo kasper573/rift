@@ -14,7 +14,9 @@ use super::skeleton::{Colours, SkeletonDef, SkeletonId, TintName};
 use crate::core::content::ImageRef;
 use crate::core::content::gltf;
 use crate::core::content::media::ImageSizes;
-use crate::core::content::{Content, ContentFile, ContentId, Loading, Nearby, RowCheck, serial};
+use crate::core::content::{
+    Content, ContentFile, ContentId, FileHashes, Loading, Nearby, RowCheck, serial,
+};
 use crate::core::render::world::paint::{Paint, PaintLayer};
 
 pub type MaterialId = ContentId<MaterialDef>;
@@ -148,14 +150,30 @@ impl ShownTints {
     }
 }
 
-/// Finds the tints each part that loaded shows, reading its meshes and its material's masks.
+/// Finds the tints each part that loaded shows, reading its meshes and its material's masks: anew
+/// only for the parts the earlier thorough load can't say of.
 pub fn find_shown(loading: &mut Loading) {
     let content = loading.content();
     let folder = loading.folder();
-    let masks: Vec<String> = loading
-        .rows::<MaterialDef>(&content)
+    let before = ShownBefore::of(loading, &content);
+    let (kept, anew): (Vec<_>, Vec<_>) = loading
+        .rows::<ModelPartDef>(&content)
         .into_iter()
-        .flat_map(|(_, material)| material.masks.iter().map(|mask| mask.image.path()))
+        .partition(|(id, part)| {
+            before
+                .as_ref()
+                .is_some_and(|before| before.holds(loading, &content, *id, part))
+        });
+    let masks: Vec<String> = anew
+        .iter()
+        .filter_map(|(_, part)| part.material)
+        .flat_map(|material| {
+            material
+                .get(&content)
+                .masks
+                .iter()
+                .map(|mask| mask.image.path())
+        })
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
@@ -171,8 +189,7 @@ pub fn find_shown(loading: &mut Loading) {
         .into_iter()
         .flatten()
         .collect();
-    let parts: Vec<(ModelPartId, &ModelPartDef)> = loading.rows::<ModelPartDef>(&content);
-    let shown = loading.each(parts, |(id, part)| {
+    let shown = loading.each(anew, |(id, part)| {
         let Some(material) = part.material else {
             return (id, BTreeSet::new());
         };
@@ -202,6 +219,11 @@ pub fn find_shown(loading: &mut Loading) {
     let mut tints = vec![BTreeSet::new(); content.ids::<ModelPartDef>().count()];
     for (id, shown) in shown {
         tints[id.index()] = shown;
+    }
+    if let Some(before) = &before {
+        for (id, _) in kept {
+            tints[id.index()] = ShownTints::of(&before.earlier, id).clone();
+        }
     }
     loading.built(ShownTints(tints));
 }
@@ -279,5 +301,51 @@ fn check_tint(
             tint.as_str(),
             super::model::expected_name("tints", &names, skeleton.path(content)),
         );
+    }
+}
+
+/// The tints the earlier thorough load found each part shows, and the files both loads hashed.
+struct ShownBefore {
+    earlier: Content,
+}
+
+impl ShownBefore {
+    fn of(loading: &Loading, content: &Content) -> Option<ShownBefore> {
+        let earlier = loading.passed_earlier()?;
+        (earlier.has_built::<ShownTints>() && content.has_built::<FileHashes>()).then(|| {
+            ShownBefore {
+                earlier: earlier.clone(),
+            }
+        })
+    }
+
+    /// Whether `part` shows what it showed: it and its material are the rows the earlier load
+    /// read, and its meshes and its masks' pictures hash as they did.
+    fn holds(
+        &self,
+        loading: &Loading,
+        content: &Content,
+        id: ModelPartId,
+        part: &ModelPartDef,
+    ) -> bool {
+        let (was, now) = (
+            &self.earlier.built::<FileHashes>().0,
+            &content.built::<FileHashes>().0,
+        );
+        let alike = |path: &str| {
+            now.get(path)
+                .is_some_and(|hash| was.get(path) == Some(hash))
+        };
+        let mut meshes = part.meshes.iter().chain(part.builds.values().flatten());
+        loading.kept(content, id)
+            && meshes.all(|mesh| alike(mesh.as_str()))
+            && part.material.is_none_or(|material| {
+                loading.kept(content, material)
+                    && material
+                        .get(content)
+                        .masks
+                        .iter()
+                        .all(|mask| alike(&mask.image.path()))
+            })
     }
 }

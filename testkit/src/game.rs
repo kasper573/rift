@@ -7,8 +7,9 @@ use engine::core::audio::playback::SFX_CLIP;
 use engine::core::babble::BABBLE_LETTERS;
 use engine::core::babble::{Semitones, Speech, SpeechGaps, VoiceShift};
 use engine::core::content::{
-    CONFIG_FILE, Content, ContentFile, ContentId, ContentRegistry, FileShape, FolderReader,
-    LoadReport, MemoryFolder, PartSpec, SETTINGS_FILE, content_path, name_of, table_of, version,
+    CONFIG_FILE, Content, ContentFile, ContentFolder, ContentId, ContentRegistry, FileHash,
+    FileShape, FileVersion, FolderEntry, FolderReader, LoadReport, MemoryFolder, PartSpec,
+    SETTINGS_FILE, content_path, name_of, table_of, version,
 };
 use engine::core::ground::Air;
 use engine::core::ground::{
@@ -1138,6 +1139,31 @@ impl Game {
         )
     }
 
+    /// The game loaded again after `earlier` passed a thorough load, as an editor loads a folder
+    /// after an edit: its folder vouches for every file that holds what it held, and for every
+    /// bundle holding the parts it held, so what the earlier load worked out of them is taken in.
+    pub fn try_load_after(self, earlier: &Game) -> Result<Content, LoadReport> {
+        let passed = engine::core::content::load(
+            earlier.registry(),
+            Arc::new(earlier.folder()),
+            version::build(),
+            "the earlier test game did not load",
+            engine::core::content::LoadPurpose::Check,
+        )
+        .unwrap_or_else(|report| panic!("{report}"));
+        engine::core::content::load_again(
+            self.registry(),
+            Arc::new(AsWas {
+                now: self.folder(),
+                was: earlier.folder(),
+            }),
+            version::build(),
+            "the test game did not load",
+            engine::core::content::LoadPurpose::Check,
+            Some(passed),
+        )
+    }
+
     /// What the game is held to: a whole game's every type, settings and fixture, or, unless it is
     /// whole, only the types of the files declared, with the settings if there are any.
     pub fn registry(&self) -> &'static ContentRegistry {
@@ -1175,6 +1201,50 @@ impl Game {
 
     fn put(&mut self, path: &str, bytes: Vec<u8>) {
         self.files.insert(path.to_owned(), bytes.into());
+    }
+}
+
+/// A folder that vouches for what it holds as `was` held it.
+struct AsWas {
+    now: MemoryFolder,
+    was: MemoryFolder,
+}
+
+impl AsWas {
+    fn parts<'f>(folder: &'f MemoryFolder, bundle: &str) -> Vec<&'f String> {
+        let inside = format!("{bundle}/");
+        folder
+            .files
+            .keys()
+            .filter(|file| file.starts_with(&inside))
+            .collect()
+    }
+}
+
+impl ContentFolder for AsWas {
+    fn name(&self) -> String {
+        self.now.name()
+    }
+
+    fn entries(&self, dir: &str) -> Vec<FolderEntry> {
+        self.now.entries(dir)
+    }
+
+    fn read(&self, file: &str) -> std::io::Result<Vec<u8>> {
+        self.now.read(file)
+    }
+
+    fn checked(&self, file: &str) -> Option<FileHash> {
+        let now = self.now.files.get(file)?;
+        (self.was.files.get(file) == Some(now)).then(|| FileHash::of(now))
+    }
+
+    fn checked_parts(&self, bundle: &str, _parts: &FileHash) -> bool {
+        AsWas::parts(&self.now, bundle) == AsWas::parts(&self.was, bundle)
+    }
+
+    fn version(&self, file: &str) -> Option<FileVersion> {
+        self.now.version(file)
     }
 }
 

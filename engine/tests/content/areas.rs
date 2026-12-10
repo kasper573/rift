@@ -5,7 +5,7 @@ use std::sync::Arc;
 use bevy::math::{DVec3, Vec2, Vec3};
 use engine::core::content::{
     Content, ContentFolder, FileHash, FileVersion, FolderEntry, FolderReader, LoadPurpose,
-    LoadReport, LoadWarnings, MemoryFolder, SETTINGS_FILE, load, load_again, version, write,
+    LoadReport, LoadWarnings, MemoryFolder, SETTINGS_FILE, load, version, write,
 };
 use engine::core::ground::{
     self as ground, Air, AirWarmth, GroundHeight, GroundSize, Heightfield, LaidGround,
@@ -2086,9 +2086,21 @@ fn a_check_of_a_folder_loaded_again_finds_what_a_check_of_it_alone_finds() {
         "......#.....",
         "......#.....",
     ]);
-    let field = |map: &Map, shed: bool| {
+    let blocked = Map::of(&[
+        "............",
+        "...#........",
+        "............",
+        "............",
+    ]);
+    let field = |map: &Map, shed: bool, warp_x: f64| {
         let mut scene = vec![
             json!({ "type": "resident", "npc": path("npc", "hermit"), "at": { "x": 9.5, "y": 2.5 } }),
+            json!({
+                "type": "object",
+                "name": "gate",
+                "shape": { "type": "rect", "x": 1.0, "y": 3.0, "w": 1.0, "h": 1.0 },
+                "scripts": [{ "script": path("script", "gate") }],
+            }),
         ];
         if shed {
             scene.push(json!({ "type": "prop", "prop": path("prop", "shed"), "at": { "x": 9.5, "y": 2.5 } }));
@@ -2097,17 +2109,21 @@ fn a_check_of_a_folder_loaded_again_finds_what_a_check_of_it_alone_finds() {
             .npc("hermit", 10.0, json!([]))
             .prop("shed", json!({ "type": "box", "width": 3.0, "depth": 2.0 }))
             .area("field", map, json!(scene))
+            .script(
+                "gate",
+                "object",
+                json!({
+                    "entered": { "type": "on", "event": "entered", "by": "characters", "next": "away" },
+                    "away": { "type": "warp", "to": { "area": path("area", "field"), "x": warp_x, "y": 1.5 } },
+                }),
+            )
             .hero("field", 2.0, 2.0)
     };
-    let check = |game: Game, earlier: Option<Content>| {
-        let found = load_again(
-            game.registry(),
-            Arc::new(game.folder()),
-            version::build(),
-            "the test game did not load",
-            LoadPurpose::Check,
-            earlier,
-        );
+    let check = |game: Game, earlier: Option<&Game>| {
+        let found = match earlier {
+            Some(earlier) => game.try_load_after(earlier),
+            None => game.try_load(),
+        };
         let mut found: Vec<(String, &str, String)> = found
             .err()
             .map(|report| report.errors)
@@ -2124,23 +2140,42 @@ fn a_check_of_a_folder_loaded_again_finds_what_a_check_of_it_alone_finds() {
         found.sort();
         found
     };
-    let earlier = field(&open, false).load();
-    assert_eq!(check(field(&open, false), Some(earlier.clone())), []);
-    for (what, edited) in [
+    assert_eq!(
+        check(field(&open, false, 3.5), Some(&field(&open, false, 3.5))),
+        []
+    );
+    for (what, (map, shed, warp_x), edited) in [
         (
             "ground painted unwalkable under the hermit",
-            (&walled, false),
+            (&open, false, 3.5),
+            (&walled, false, 3.5),
         ),
-        ("a shed put down over the hermit", (&open, true)),
+        (
+            "a shed put down over the hermit",
+            (&open, false, 3.5),
+            (&open, true, 3.5),
+        ),
         (
             "ground painted unwalkable between the hermit and where the game starts",
-            (&split, false),
+            (&open, false, 3.5),
+            (&split, false, 3.5),
+        ),
+        (
+            "ground painted unwalkable where a warp sends someone",
+            (&open, false, 3.5),
+            (&blocked, false, 3.5),
+        ),
+        (
+            "a warp sending someone onto unwalkable ground",
+            (&blocked, false, 5.5),
+            (&blocked, false, 3.5),
         ),
     ] {
-        let alone = check(field(edited.0, edited.1), None);
+        let edited = || field(edited.0, edited.1, edited.2);
+        let alone = check(edited(), None);
         assert!(!alone.is_empty(), "{what} is refused");
         assert_eq!(
-            check(field(edited.0, edited.1), Some(earlier.clone())),
+            check(edited(), Some(&field(map, shed, warp_x))),
             alone,
             "{what}"
         );
@@ -2177,11 +2212,7 @@ fn a_check_of_a_folder_loaded_again_finds_what_a_check_of_it_alone_finds() {
         ),
         ("one thicket too many strewn", meadow(-0.5, 256)),
     ] {
-        assert_eq!(
-            check(meadow(-0.5, 257), Some(earlier.load())),
-            alone,
-            "{what}"
-        );
+        assert_eq!(check(meadow(-0.5, 257), Some(&earlier)), alone, "{what}");
     }
 }
 

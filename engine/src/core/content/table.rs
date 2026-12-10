@@ -95,11 +95,16 @@ impl<Row: ContentFile> Table<Row> {
     }
 
     pub fn insert(&mut self, path: &str, row: Row) {
+        self.keep(path, Arc::new(row));
+    }
+
+    /// Holds `row` as the row of the file at `path`, shared with whatever else holds it.
+    pub fn keep(&mut self, path: &str, row: Arc<Row>) {
         let index = self
             .paths
             .binary_search_by(|candidate| candidate.as_bytes().cmp(path.as_bytes()))
             .unwrap_or_else(|_| panic!("{} has no file {path:?}", Row::TABLE));
-        self.rows[index] = Some(Arc::new(row));
+        self.rows[index] = Some(row);
     }
 
     pub fn ids(&self) -> impl ExactSizeIterator<Item = ContentId<Row>> + Clone + '_ {

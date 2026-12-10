@@ -407,13 +407,16 @@ impl<T: Value> GroundGrid<T> {
 
     /// Which tiles of `from`, an earlier load of this ground, read the same in this one, given
     /// each tile `alike` says the files of both say alike; none where the two differ in size or
-    /// relief.
+    /// relief, or where this ground holds the very memory `from` does, and so all it holds.
     pub fn kept_from(
         &self,
         from: &GroundGrid<T>,
         alike: impl Fn(TileKey) -> bool,
     ) -> Option<KeptGround<T>> {
-        if from.size != self.size || from.relief != self.relief {
+        if from.size != self.size
+            || from.relief != self.relief
+            || Arc::ptr_eq(&self.cache, &from.cache)
+        {
             return None;
         }
         let top = self.top();

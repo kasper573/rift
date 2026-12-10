@@ -1029,7 +1029,7 @@ pub struct Area {
     pub climate: Climate,
     pub safe_zones: Vec<Rect<Meters>>,
     /// The parts of it its makers named, as a tree.
-    pub regions: Regions,
+    pub regions: Arc<Regions>,
     pub fogs: Vec<LaidFog>,
     pub soundscapes: Vec<SoundscapeDef>,
     /// The props the area's objects stand as: each one's look where it stands, keeping the ground
@@ -1745,7 +1745,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
         Bodies::of(content)?,
         &flattening.modules,
         &flattening.placements,
-        regions,
+        Arc::new(regions),
     );
     Some(Picture {
         area: Arc::new(area),
@@ -1868,8 +1868,15 @@ fn build_all(loading: &mut Loading) {
                 }
             }
         }
-        let (regions, faults) = Regions::of(&region_defs(modules));
-        report_region_faults(&content, id, modules, faults, loading);
+        let defs = region_defs(modules);
+        let regions = match regions_passed_earlier(loading, &content, id, &defs) {
+            Some(regions) => regions,
+            None => {
+                let (regions, faults) = Regions::of(&defs);
+                report_region_faults(&content, id, modules, faults, loading);
+                Arc::new(regions)
+            }
+        };
         let Some(bodies) = bodies else {
             continue;
         };
@@ -2010,8 +2017,20 @@ pub(super) struct Ground {
     climate: Climate,
 }
 
-/// The area a ground and its flattened modules make: where it walks, flies, is safe and sounds,
-/// what stands and shines on it. With it, the problems of too much standing or shining there.
+/// The regions of the area at `id` as the earlier thorough load that passed worked them out, where
+/// its regions are written as `defs` are: no region of it then breaks a rule.
+fn regions_passed_earlier(
+    loading: &Loading,
+    content: &Content,
+    id: AreaId,
+    defs: &[&RegionDef],
+) -> Option<Arc<Regions>> {
+    let earlier = loading.passed_earlier()?;
+    let was = earlier.by_path::<AreaDef>(id.path(content))?;
+    let area = loaded(earlier, was)?;
+    (region_defs(placed(earlier, was)) == defs).then(|| area.regions.clone())
+}
+
 fn region_defs(modules: &[Flattened]) -> Vec<&RegionDef> {
     modules
         .iter()
@@ -2046,13 +2065,15 @@ fn check_parents(loading: &mut Loading) {
     }
 }
 
+/// The area a ground and its flattened modules make: where it walks, flies, is safe and sounds,
+/// what stands and shines on it. With it, the problems of too much standing or shining there.
 fn build_area(
     content: &Content,
     ground: &Ground,
     bodies: Bodies,
     modules: &[Flattened],
     placements: &[PlacedBlueprint],
-    regions: Regions,
+    regions: Arc<Regions>,
 ) -> Area {
     let mut modules_by_chunk: HashMap<Chunk, Vec<u32>> = HashMap::new();
     let mut spawners: Vec<(u32, Rect<Meters>)> = Vec::new();
@@ -2817,8 +2838,7 @@ fn check_footing(
         .filter_map(footing)
         .chain(warps.iter().map(|(_, object, _)| ground_of(object)))
         .collect();
-    // A walk chunk reads the ground of the chunks beside it for the stands that reach into it.
-    let near = Meters(CHUNK_SIDE.0 * 2.0 + area.strewn_reach.0 * 2.0 + area.bodies.spacing().0);
+    let near = walk_reach(area);
     let asked: Vec<bool> = questions
         .iter()
         .map(|question| again.reaches(question.bounds(), near))
@@ -3101,6 +3121,12 @@ pub fn standable(content: &Content, place: Place) -> Option<Place> {
         area: place.area,
         at,
     })
+}
+
+/// How far from a point lies all that decides whether it walks in `area`.
+pub(crate) fn walk_reach(area: &Area) -> Meters {
+    // A walk chunk reads the ground of the chunks beside it for the stands that reach into it.
+    Meters(CHUNK_SIDE.0 * 2.0 + area.strewn_reach.0 * 2.0 + area.bodies.spacing().0)
 }
 
 pub fn check_place(content: &Content, place: Place) -> Result<(), ContentProblem> {

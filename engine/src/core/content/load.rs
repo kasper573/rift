@@ -973,6 +973,7 @@ pub fn load_again(
         settings_broken: false,
         media: Vec::new(),
         hashed: Vec::new(),
+        kept: HashMap::new(),
         purpose,
         earlier,
     };
@@ -1081,6 +1082,7 @@ pub(super) fn check_files(
         settings_broken: false,
         media: Vec::new(),
         hashed: Vec::new(),
+        kept: HashMap::new(),
         purpose: LoadPurpose::Check,
         earlier: None,
     };
@@ -1159,6 +1161,8 @@ pub struct Loading {
     media: Vec<String>,
     /// The files the folder didn't vouch for, hashed by this load.
     hashed: Vec<(String, FileHash)>,
+    /// The paths of the rows taken in as the earlier load read them, by their type's name.
+    kept: HashMap<&'static str, HashSet<String>>,
     purpose: LoadPurpose,
     earlier: Option<Content>,
 }
@@ -1179,6 +1183,15 @@ impl Loading {
         self.earlier
             .as_ref()
             .filter(|earlier| earlier.has_built::<PassedThorough>())
+    }
+
+    /// Whether the row of `id` is the very row the earlier thorough load read, taken in as it was:
+    /// every file it was read from is as it was then, and every reference in it names what it
+    /// named, by the same id.
+    pub fn kept<Row: ContentFile>(&self, content: &Content, id: ContentId<Row>) -> bool {
+        self.kept
+            .get(Row::TABLE)
+            .is_some_and(|kept| kept.contains(id.path(content)))
     }
 
     /// Whether the load runs the checks that build what play builds only once it needs it, such
@@ -1404,33 +1417,55 @@ impl Loading {
             .collect();
         let root = self.folder.clone();
         let listing = self.listing.clone();
-        let parsed: Vec<(usize, String, ParsedFile)> =
-            self.each(jobs, |(index, path, thorough)| {
-                let loader = registry.row_loaders()[index].as_ref();
-                let parsed = parse_file(registry, loader, &root, &listing, scope, thorough, &path);
-                (index, path, parsed)
-            });
+        let kept = KeptRows::of(self);
+        let read: Vec<(usize, String, FileRead)> = self.each(jobs, |(index, path, thorough)| {
+            let loader = registry.row_loaders()[index].as_ref();
+            let read = match kept.as_ref().and_then(|kept| kept.row(loader, &path)) {
+                Some((row, named)) => FileRead::Kept(row, named.clone()),
+                None => FileRead::Parsed(parse_file(
+                    registry, loader, &root, &listing, scope, thorough, &path,
+                )),
+            };
+            (index, path, read)
+        });
 
-        let mut rows: Vec<Vec<(String, Box<dyn Any + Send + Sync>)>> =
+        let mut rows: Vec<Vec<(String, LoadedRow)>> =
             registry.row_loaders().iter().map(|_| Vec::new()).collect();
         let mut media: BTreeSet<String> = BTreeSet::new();
-        for (loader, path, parsed) in parsed {
-            media.extend(parsed.media);
-            if let Some(index) = parsed.index {
-                self.indexes.insert(fields_file(&path), index);
-            }
-            self.indexes.extend(parsed.parts);
+        let mut named = HashMap::new();
+        for (loader, path, read) in read {
             let file = (registry.row_loaders()[loader].name(), path.clone());
-            if !parsed.errors.is_empty() {
-                self.failed.insert(file.clone());
-            }
-            if !parsed.whole {
-                self.broken.insert(file.clone());
-            }
-            self.names.insert(file, parsed.names);
-            self.errors.extend(parsed.errors);
-            if let Some(row) = parsed.row {
-                rows[loader].push((path, row));
+            match read {
+                FileRead::Kept(row, read_named) => {
+                    self.kept.entry(file.0).or_default().insert(path.clone());
+                    media.extend(read_named.media.iter().cloned());
+                    self.names.insert(file.clone(), read_named.files.clone());
+                    named.insert(file, read_named);
+                    rows[loader].push((path, LoadedRow::Kept(row)));
+                }
+                FileRead::Parsed(parsed) => {
+                    media.extend(parsed.media.iter().cloned());
+                    if let Some(index) = parsed.index {
+                        self.indexes.insert(fields_file(&path), index);
+                    }
+                    self.indexes.extend(parsed.parts);
+                    if !parsed.errors.is_empty() {
+                        self.failed.insert(file.clone());
+                    }
+                    if !parsed.whole {
+                        self.broken.insert(file.clone());
+                    }
+                    let read_named = RowNamed {
+                        media: parsed.media,
+                        files: parsed.names,
+                    };
+                    self.names.insert(file.clone(), read_named.files.clone());
+                    named.insert(file, read_named);
+                    self.errors.extend(parsed.errors);
+                    if let Some(row) = parsed.row {
+                        rows[loader].push((path, LoadedRow::Parsed(row)));
+                    }
+                }
             }
         }
         for (loader, rows) in registry.row_loaders().iter().zip(rows) {
@@ -1439,6 +1474,12 @@ impl Loading {
                 rows,
                 &mut self.builder,
             );
+        }
+        if only.is_none() {
+            self.builder.built(RowsRead {
+                listing: self.listing.clone(),
+                named,
+            });
         }
         self.snapshot = None;
 
@@ -1524,17 +1565,28 @@ impl Loading {
     }
 
     fn hash_files(&mut self) {
-        let mut files = content_files(&self.listing);
-        files.extend(self.media.iter().cloned());
+        let thorough = self.thorough();
+        let mut files: Vec<(String, bool)> = content_files(&self.listing)
+            .into_iter()
+            .map(|file| (file, false))
+            .collect();
+        files.extend(self.media.iter().map(|file| (file.clone(), thorough)));
         let root = self.folder.clone();
         let vouched = &self.unvouched.vouched;
-        let hashed: Vec<(String, io::Result<(FileHash, bool)>)> = self.each(files, |file| {
-            let hashed = match vouched.get(&file) {
-                Some(checked) => Ok((checked.clone(), true)),
-                None => root.read(&file).map(|bytes| (FileHash::of(&bytes), false)),
-            };
-            (file, hashed)
-        });
+        let hashed: Vec<(String, io::Result<(FileHash, bool)>)> =
+            self.each(files, |(file, ask)| {
+                // The folder was asked of the content files as the load began; media is known only
+                // once the rows that name it are read.
+                let checked = vouched
+                    .get(&file)
+                    .cloned()
+                    .or_else(|| ask.then(|| root.checked(&file)).flatten());
+                let hashed = match checked {
+                    Some(checked) => Ok((checked, true)),
+                    None => root.read(&file).map(|bytes| (FileHash::of(&bytes), false)),
+                };
+                (file, hashed)
+            });
         let mut hashes = BTreeMap::new();
         for (file, hashed) in hashed {
             match hashed {
@@ -1761,6 +1813,81 @@ pub(super) struct ParsedFile {
     names: Vec<FileKey>,
     /// Whether the file loaded whole, as `Loading::broken` says.
     whole: bool,
+}
+
+/// A content file's row, as a load reads it.
+pub(super) enum LoadedRow {
+    Parsed(Box<dyn Any + Send + Sync>),
+    /// The very row an earlier load read, shared with the content it made.
+    Kept(Arc<dyn Any + Send + Sync>),
+}
+
+/// What a load does with a content file: parse it, or keep the row an earlier load read of it.
+enum FileRead {
+    Parsed(ParsedFile),
+    Kept(Arc<dyn Any + Send + Sync>, RowNamed),
+}
+
+/// The files a content file's row names, as far as there are such files.
+#[derive(Clone)]
+struct RowNamed {
+    media: Vec<String>,
+    files: Vec<FileKey>,
+}
+
+/// Built into content a load made: the listing it read its rows in, and what each row named.
+struct RowsRead {
+    listing: Arc<Listing>,
+    named: HashMap<FileKey, RowNamed>,
+}
+
+/// The rows a load takes in from the content an earlier thorough load made, every rule held:
+/// those of every file the folder vouches for, read in the same listing, so every reference in
+/// them still names what it named.
+struct KeptRows {
+    earlier: Content,
+    /// Every row with a file the folder doesn't vouch for.
+    unvouched: HashSet<String>,
+}
+
+impl KeptRows {
+    fn of(loading: &Loading) -> Option<KeptRows> {
+        let earlier = loading.passed_earlier()?;
+        let read = earlier.try_built::<RowsRead>()?;
+        let alike = read.listing.content == loading.listing.content
+            && read.listing.media == loading.listing.media;
+        alike.then(|| KeptRows {
+            earlier: earlier.clone(),
+            unvouched: loading
+                .unvouched
+                .files
+                .iter()
+                .map(|file| {
+                    loading
+                        .listing
+                        .bundle_holding(file)
+                        .unwrap_or(file)
+                        .to_owned()
+                })
+                .collect(),
+        })
+    }
+
+    fn row(
+        &self,
+        loader: &dyn TableLoader,
+        path: &str,
+    ) -> Option<(Arc<dyn Any + Send + Sync>, &RowNamed)> {
+        if self.unvouched.contains(path) {
+            return None;
+        }
+        let named = self
+            .earlier
+            .built::<RowsRead>()
+            .named
+            .get(&(loader.name(), path.to_owned()))?;
+        Some((self.earlier.read_row(loader.row_type(), path)?, named))
+    }
 }
 
 pub struct ParseError {
@@ -2282,7 +2409,7 @@ pub(super) trait TableLoader: Send + Sync {
     fn finish(
         &self,
         keys: Vec<String>,
-        rows: Vec<(String, Box<dyn Any + Send + Sync>)>,
+        rows: Vec<(String, LoadedRow)>,
         builder: &mut ContentBuilder,
     );
     fn check_rows(&self, content: &Content, errors: &mut Vec<(&'static str, String, RowCheck)>);
@@ -2389,15 +2516,21 @@ impl<Row: ContentFile> TableLoader for RowLoader<Row> {
     fn finish(
         &self,
         paths: Vec<String>,
-        rows: Vec<(String, Box<dyn Any + Send + Sync>)>,
+        rows: Vec<(String, LoadedRow)>,
         builder: &mut ContentBuilder,
     ) {
         let mut table = Table::<Row>::of_paths(paths);
         for (path, row) in rows {
-            let row = *row
-                .downcast::<Row>()
-                .expect("a file parsed by its own loader");
-            table.insert(&path, row);
+            let row = match row {
+                LoadedRow::Parsed(row) => Arc::new(
+                    *row.downcast::<Row>()
+                        .expect("a file parsed by its own loader"),
+                ),
+                LoadedRow::Kept(row) => row
+                    .downcast::<Row>()
+                    .unwrap_or_else(|_| panic!("a row its own loader read")),
+            };
+            table.keep(&path, row);
         }
         builder.insert_table(table);
     }
