@@ -272,7 +272,7 @@ fn cloud_look(world: &mut World) {
 /// compiling, asked for only as the frame that first draws with it is queued, or its material or
 /// bindings not yet prepared.
 #[derive(Resource, Clone, Default)]
-pub(crate) struct RenderProgress(Arc<Progress>);
+pub struct RenderProgress(Arc<Progress>);
 
 #[derive(Default)]
 struct Progress {

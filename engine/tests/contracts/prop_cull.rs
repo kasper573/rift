@@ -3,11 +3,14 @@ use std::collections::{HashMap, HashSet};
 use bevy::camera::primitives::{Aabb, Frustum, Sphere};
 use bevy::camera::{CameraProjection, OrthographicProjection, PerspectiveProjection};
 use bevy::prelude::*;
+use bevy::render::render_resource::PollType;
 use bevy::render::render_resource::{
     BufferUsages, Extent3d, TexelCopyBufferLayout, TextureDescriptor, TextureDimension,
     TextureFormat, TextureUsages,
 };
 use bevy::render::renderer::{RenderDevice, RenderQueue};
+use bevy::render::sync_world::MainEntity;
+use bevy::render::view::RetainedViewEntity;
 use bevy::shape::{HalfSpace, ViewFrustum};
 use engine::core::ground::GroundSize;
 use engine::core::math::{Pos, Rng};
@@ -18,11 +21,13 @@ use engine::core::render::world::gpu::arena::{
 };
 use engine::core::render::world::gpu::cull::{
     BAND_PIXELS, CullKernel, CullReadback, CullView, DrawTable, DrawnProp, GpuDrawTable,
-    IMPOSTOR_PIXELS, ListedInstance, ViewCull, anchors_buffer, lit_frustum, seen_chunks,
+    IMPOSTOR_PIXELS, ListedInstance, MissingReadbacks, ViewCull, anchors_buffer, lit_frustum,
+    read_missing, seen_chunks,
 };
 use engine::core::render::world::gpu::impostor::{AtlasKey, atlas_key};
 use engine::core::render::world::gpu::slab::{SLABS, Slab};
 use engine::core::render::world::lod::SPLIT_SHARE;
+use engine::core::render::world::{RenderProgress, missing_drawn};
 use engine::core::units::{Degrees, MeterSize, Meters};
 use engine::systems::area::prop::{PropDef, PropId};
 use engine::systems::area::scenery::tree::{self, SceneryNode, Thinning};
@@ -268,6 +273,58 @@ fn a_node_and_its_four_children_show_a_view_that_may_stand_either_the_same_props
     );
 }
 
+/// What a view draws short, for want of a model or an impostor still on its way, is counted over
+/// every scenery it shows: the count a client tells is the sum of each scenery's.
+#[test]
+fn a_view_counts_what_it_draws_short_over_every_scenery_it_shows() {
+    let mut rng = Rng::new(testkit::drawn_seed());
+    let gpu = crate::gpu::exclusive();
+    let (device, queue) = gpu.device();
+    let eye = Vec3::new(-FIELD * 7.0 / 16.0, 40.0, -FIELD * 7.0 / 16.0);
+    let sceneries: Vec<ViewCull> = [120, 200]
+        .map(|count| {
+            let records: Vec<InstanceRecord> = (0..count)
+                .map(|_| InstanceRecord {
+                    prop: 0,
+                    ..instance(&mut rng, 0)
+                })
+                .collect();
+            culled_of(&device, &queue, &records, 2.0, eye, u32::MAX, false).0
+        })
+        .into();
+    let each: Vec<u32> = sceneries
+        .iter()
+        .map(|culled| culled.read(&device, &queue).missing)
+        .collect();
+    assert!(
+        each.iter().all(|&short| short > 0),
+        "each scenery draws some of its props short: {each:?}"
+    );
+    let mut app = App::new();
+    app.init_resource::<RenderProgress>()
+        .init_resource::<MissingReadbacks>()
+        .add_systems(Update, read_missing);
+    let view = RetainedViewEntity::new(MainEntity::from(Entity::PLACEHOLDER), None, 0);
+    let mut encoder = device.create_command_encoder(&default());
+    let mut readbacks = app.world_mut().resource_mut::<MissingReadbacks>();
+    for (index, culled) in (1..).zip(&sceneries) {
+        let scenery = Entity::from_raw_u32(index).expect("an entity");
+        readbacks.ask(&device, &mut encoder, view, scenery, culled);
+    }
+    queue.submit([encoder.finish()]);
+    for _ in 0..4 {
+        app.update();
+        device
+            .poll(PollType::wait_indefinitely())
+            .expect("the device answers");
+    }
+    assert_eq!(
+        missing_drawn(app.world()),
+        each.iter().sum::<u32>(),
+        "the view counts what it draws short over both its sceneries: {each:?}"
+    );
+}
+
 /// Where the props of `records` a view from `eye` over all of them draws stand, to the
 /// centimetre: each a box `extent` across, the view thinning them as a node holding `most`
 /// props of a source keeps them.
@@ -279,6 +336,30 @@ fn drawn_by(
     eye: Vec3,
     most: u32,
 ) -> HashSet<[i64; 2]> {
+    let (culled, first) = culled_of(device, queue, records, extent, eye, most, true);
+    let read = culled.read(device, queue);
+    read.commands
+        .iter()
+        .flat_map(|region| &read.listed[region.start as usize..region.end as usize])
+        .map(|listed| {
+            let [x, _, z] = records[listed.record as usize - first].position;
+            [(x * 100.0).round() as i64, (z * 100.0).round() as i64]
+        })
+        .collect()
+}
+
+/// The cull of `records` in a view from `eye` over all of them, as [`drawn_by`] makes it, of a
+/// prop whose model is on the GPU where `dressed`, and the place of the first record among the
+/// arena's.
+fn culled_of(
+    device: &RenderDevice,
+    queue: &RenderQueue,
+    records: &[InstanceRecord],
+    extent: f32,
+    eye: Vec3,
+    most: u32,
+    dressed: bool,
+) -> (ViewCull, usize) {
     let model = PlacedModel {
         bounds: Aabb {
             center: Vec3::new(0.0, extent / 2.0, 0.0).into(),
@@ -295,7 +376,7 @@ fn drawn_by(
             }],
         }],
     };
-    let mut arena = InstanceArena::new(records.len() as u32 + 1);
+    let mut arena = InstanceArena::new(ROOM);
     let mut slab = Slab::new("instances", BufferUsages::STORAGE, &SLABS);
     let Some(InstanceChange::Placed {
         anchor,
@@ -332,7 +413,7 @@ fn drawn_by(
             model: model_id(0),
             placed: &model,
             instances: records.len() as u32,
-            dressed: true,
+            dressed,
             fades: false,
             overhang: 0.0,
             translucency: 0.0,
@@ -380,15 +461,7 @@ fn drawn_by(
         culled.encode(&kernel, &gpu_table, &mut encoder);
         queue.submit([encoder.finish()]);
     }
-    let read = culled.read(device, queue);
-    read.commands
-        .iter()
-        .flat_map(|region| &read.listed[region.start as usize..region.end as usize])
-        .map(|listed| {
-            let [x, _, z] = records[listed.record as usize - first].position;
-            [(x * 100.0).round() as i64, (z * 100.0).round() as i64]
-        })
-        .collect()
+    (culled, first)
 }
 
 /// The field of props the kernel culls, on the GPU and as the reference reads it.
