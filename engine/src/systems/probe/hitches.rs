@@ -22,9 +22,10 @@ use crate::core::units::Millis;
 /// The layer for [`bevy::log::LogPlugin::custom_layer`] that times every system run into the
 /// app's [`SystemTimes`], where [`time_systems`] asked that of the app, and keeps every span
 /// closed where it didn't: a span opened costs the frame, and nothing else reads them. Where it
-/// times, only the spans that carry a name are open, a system's and a schedule's: the others
-/// are opened anew by the thousand every frame (a batch of a query, a scope of the renderer),
-/// which took a tenth of the frame's threads to tell what the system they ran in already tells.
+/// times, only a system's and a schedule's spans are open: the others are opened anew by the
+/// thousand every frame (a batch of a query, a scope of the renderer, a system's run
+/// conditions), which took a tenth of the frame's threads to tell what the system they ran in
+/// already tells.
 pub fn timing_layer(app: &mut App) -> Option<BoxedLayer> {
     let times = app.world().get_resource::<SystemTimes>().cloned();
     Some(Box::new(SystemTimer { times }))
@@ -136,6 +137,11 @@ struct SystemTimer {
 /// them by keeps the timing off the frames it times.
 const NOTED: Duration = Duration::from_micros(250);
 
+/// The spans bevy opens round a system's run and its commands', both made once with the system,
+/// and round a schedule's run. Others it names, as round a system's run conditions on every run,
+/// cost the frame more than what they would tell.
+const TIMED: [&str; 3] = ["system", "system_commands", "schedule"];
+
 /// The name a span carries in its `name` field, as a system's and a schedule's do.
 struct SpanNamed(String);
 
@@ -147,7 +153,7 @@ thread_local! {
 
 impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for SystemTimer {
     fn register_callsite(&self, metadata: &'static Metadata<'static>) -> Interest {
-        let timed = self.times.is_some() && metadata.fields().field("name").is_some();
+        let timed = self.times.is_some() && TIMED.contains(&metadata.name());
         if metadata.is_span() && !timed {
             Interest::never()
         } else {
