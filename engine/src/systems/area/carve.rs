@@ -49,13 +49,13 @@ impl Carvings {
     ) -> Carvings {
         let placed: Vec<(u32, &PropPlacement)> = placed.collect();
         let mut outlines: HashMap<PropId, Option<Arc<Gate>>> = HashMap::new();
-        let gates: Vec<(&PropPlacement, Arc<Gate>)> = placed
+        let gates: Vec<(&PropPlacement, Frame, Arc<Gate>)> = placed
             .iter()
             .filter_map(|(_, gate)| {
                 let outline = outlines
                     .entry(gate.prop)
                     .or_insert_with(|| Gate::of(content, gate.prop).map(Arc::new));
-                Some((*gate, outline.clone()?))
+                Some((*gate, Frame::flat(gate), outline.clone()?))
             })
             .collect();
         let mut carvings = Carvings::default();
@@ -63,6 +63,9 @@ impl Carvings {
             return carvings;
         }
         let infos = content.built::<GltfInfos>();
+        // A prop's height moves none of it across, and standing one is far dearer than looking
+        // from above, so only the walls and gates that meet seen from above are stood.
+        let mut stood_gates: HashMap<usize, Frame> = HashMap::new();
         for (source, wall) in &placed {
             let def = wall.prop.get(content);
             if !def.carvable {
@@ -71,12 +74,25 @@ impl Carvings {
             let Some(bounds) = infos.0.get(&def.model.path()).map(|info| info.bounds) else {
                 continue;
             };
+            let across = Frame::flat(wall);
+            let near: Vec<usize> = (0..gates.len())
+                .filter(|&at| {
+                    let (_, flat, gate) = &gates[at];
+                    gate.meets_across(flat, &across, &bounds)
+                })
+                .collect();
+            if near.is_empty() {
+                continue;
+            }
             let frame = Frame::of(wall, foot(wall));
-            let standing: Vec<(Opening, Vec<Pos<Meters>>)> = gates
-                .iter()
-                .filter_map(|(placed, gate)| {
-                    let at = Frame::of(placed, foot(placed));
-                    gate.within(&at, &frame, &bounds)
+            let standing: Vec<(Opening, Vec<Pos<Meters>>)> = near
+                .into_iter()
+                .filter_map(|at| {
+                    let (placed, _, gate) = &gates[at];
+                    let stood = stood_gates
+                        .entry(at)
+                        .or_insert_with(|| Frame::of(placed, foot(placed)));
+                    gate.within(stood, &frame, &bounds)
                 })
                 .collect();
             if standing.is_empty() {
@@ -151,6 +167,28 @@ impl Gate {
         })
     }
 
+    /// Whether the gate at `gate` reaches into the wall at `wall`, whose model fills `bounds`, seen
+    /// from above: as it would standing at any height.
+    fn meets_across(&self, gate: &Frame, wall: &Frame, bounds: &MeshBounds) -> bool {
+        let (low, high) = self.reach(gate, wall);
+        let (min, max) = (bounds.min.as_dvec3(), bounds.max.as_dvec3());
+        low.x <= max.x && low.z <= max.z && high.x >= min.x && high.z >= min.z
+    }
+
+    /// The box the gate at `gate` reaches through, in the space of the wall at `wall`.
+    fn reach(&self, gate: &Frame, wall: &Frame) -> (DVec3, DVec3) {
+        self.outline
+            .iter()
+            .flat_map(|at| [-self.deep, self.deep].map(|along| (*at, along)))
+            .map(|(at, along)| {
+                wall.local(gate.world(self.across * at.x + DVec3::Y * at.y + self.through * along))
+            })
+            .fold(
+                (DVec3::splat(f64::MAX), DVec3::splat(f64::MIN)),
+                |(low, high), at| (low.min(at), high.max(at)),
+            )
+    }
+
     /// The opening the gate standing at `gate` cuts in the wall standing at `wall`, whose model
     /// fills `bounds`, in the wall's own space, and the ground it opens, as placed: none when the
     /// gate doesn't stand in the wall.
@@ -164,6 +202,10 @@ impl Gate {
             wall.local(gate.world(self.across * at.x + DVec3::Y * at.y + self.through * along))
         };
         let (min, max) = (bounds.min.as_dvec3(), bounds.max.as_dvec3());
+        let (low, high) = self.reach(gate, wall);
+        if low.cmpgt(max).any() || high.cmplt(min).any() {
+            return None;
+        }
         let floor = self.outline.iter().map(|at| at.y).fold(f64::MAX, f64::min);
         let sink = (max - min).length() * wall.scale / gate.scale;
         let sunk = |at: DVec2| {
@@ -173,18 +215,6 @@ impl Gate {
                 at
             }
         };
-        let reach: Vec<DVec3> = self
-            .outline
-            .iter()
-            .flat_map(|at| [corner(*at, -self.deep), corner(*at, self.deep)])
-            .collect();
-        let (low, high) = reach.iter().fold(
-            (DVec3::splat(f64::MAX), DVec3::splat(f64::MIN)),
-            |(low, high), at| (low.min(*at), high.max(*at)),
-        );
-        if low.cmpgt(max).any() || high.cmplt(min).any() {
-            return None;
-        }
         let through = wall.local_way(gate.world_way(self.through));
         let deep = (max - min).length() + self.deep;
         let opening = Opening {
@@ -231,6 +261,11 @@ struct Frame {
 }
 
 impl Frame {
+    /// How `placed` stands seen from above, at no height in particular.
+    fn flat(placed: &PropPlacement) -> Frame {
+        Frame::of(placed, Meters(0.0))
+    }
+
     fn of(placed: &PropPlacement, foot: Meters) -> Frame {
         Frame {
             at: placed.at,

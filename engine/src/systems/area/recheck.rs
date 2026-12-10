@@ -180,7 +180,7 @@ fn modules_differing(
     (earlier, was): (&Content, &[Flattened]),
     (content, now): (&Content, &[Flattened]),
 ) -> Vec<Rect<Meters>> {
-    let mut count: HashMap<String, (i64, Option<Rect<Meters>>)> = HashMap::new();
+    let mut count: HashMap<&str, (i64, Option<Rect<Meters>>)> = HashMap::new();
     for (content, modules, one) in [(earlier, was, -1), (content, now, 1)] {
         for (text, covered) in written_modules(content, modules) {
             let entry = count.entry(text).or_insert((0, covered));
@@ -209,11 +209,11 @@ pub(super) fn modules_apart(
     for (text, _) in &was {
         *more.entry(text).or_default() -= 1;
     }
-    let only_in = |written: &[(String, Option<Rect<Meters>>)], sign: i64| {
+    let only_in = |written: &[(&str, Option<Rect<Meters>>)], sign: i64| {
         let mut left = more.clone();
         let mut only = Vec::new();
         for (index, (text, _)) in written.iter().enumerate() {
-            let count = left.entry(text.as_str()).or_default();
+            let count = left.entry(text).or_default();
             if *count * sign > 0 {
                 *count -= sign;
                 only.push(index);
@@ -226,20 +226,14 @@ pub(super) fn modules_apart(
 
 /// Each of `modules` as it is written, ids as the paths they name, with the ground the rules
 /// read it on.
-fn written_modules(
+fn written_modules<'a>(
     content: &Content,
-    modules: &[Flattened],
-) -> Vec<(String, Option<Rect<Meters>>)> {
-    let (written, _) = with_content(ContentScope::of(content), || {
-        modules
-            .iter()
-            .map(|placed| {
-                let text = serde_json::to_string(&placed.module).unwrap_or_default();
-                (text, covered(content, &placed.module))
-            })
-            .collect()
-    });
-    written
+    modules: &'a [Flattened],
+) -> Vec<(&'a str, Option<Rect<Meters>>)> {
+    modules
+        .iter()
+        .map(|placed| (placed.written(content), covered(content, &placed.module)))
+        .collect()
 }
 
 /// `objects` as they are written, ids as the paths they name, in order.

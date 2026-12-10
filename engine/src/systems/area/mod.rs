@@ -586,6 +586,49 @@ pub enum AreaModule {
     Region(RegionDef),
 }
 
+/// A module's own fields, written without its kind.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum ModuleFields<'a> {
+    Object(&'a ObjectDef),
+    SafeZone(&'a SafeZone),
+    Soundscape(&'a SoundscapeDef),
+    Prop(&'a PropPlacement),
+    Scatter(&'a Scatter),
+    Light(&'a PointLightDef),
+    Fog(&'a FogBank),
+    Blueprint(&'a Placement),
+    Spawner(&'a Spawner),
+    Habitat(&'a Habitat),
+    Resident(&'a Resident),
+    Script(&'a ScriptModule),
+    CharacterPlace(&'a CharacterPlace),
+    Overlook(&'a Overlook),
+    Region(&'a RegionDef),
+}
+
+impl AreaModule {
+    pub(crate) fn fields(&self) -> ModuleFields<'_> {
+        match self {
+            AreaModule::Object(fields) => ModuleFields::Object(fields),
+            AreaModule::SafeZone(fields) => ModuleFields::SafeZone(fields),
+            AreaModule::Soundscape(fields) => ModuleFields::Soundscape(fields),
+            AreaModule::Prop(fields) => ModuleFields::Prop(fields),
+            AreaModule::Scatter(fields) => ModuleFields::Scatter(fields),
+            AreaModule::Light(fields) => ModuleFields::Light(fields),
+            AreaModule::Fog(fields) => ModuleFields::Fog(fields),
+            AreaModule::Blueprint(fields) => ModuleFields::Blueprint(fields),
+            AreaModule::Spawner(fields) => ModuleFields::Spawner(fields),
+            AreaModule::Habitat(fields) => ModuleFields::Habitat(fields),
+            AreaModule::Resident(fields) => ModuleFields::Resident(fields),
+            AreaModule::Script(fields) => ModuleFields::Script(fields),
+            AreaModule::CharacterPlace(fields) => ModuleFields::CharacterPlace(fields),
+            AreaModule::Overlook(fields) => ModuleFields::Overlook(fields),
+            AreaModule::Region(fields) => ModuleFields::Region(fields),
+        }
+    }
+}
+
 #[derive(
     Clone,
     Copy,

@@ -4,7 +4,7 @@ use std::io;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::blueprint::{self, BlueprintDef};
+use super::blueprint::{self, BlueprintDef, WrittenModule};
 use super::{AreaModule, AreaModuleKind};
 use crate::core::content::load::{JsonPart, ParseError, parse_value, shape_problem};
 use crate::core::content::{ContentProblem, FileWriter, FolderReader, PartSpec, Parts, serial};
@@ -146,7 +146,9 @@ pub fn write(scene: &[SceneNode], bundle: &str, writer: &mut FileWriter) -> io::
 /// `nodes` as a scene file holds them, in the scope being written in: how nodes travel apart from
 /// their bundle, copied to be pasted elsewhere.
 pub fn write_nodes(nodes: &[SceneNode]) -> Result<Value, serde_json::Error> {
-    serde_json::to_value(files_of(nodes)?)
+    // Through text, since a `Value` holds an f32 widened to the f64 nearest it, which writes far
+    // longer than the f32 itself does.
+    serde_json::from_str(&serde_json::to_string(&files_of(nodes)?)?)
 }
 
 /// The nodes `json` holds as a scene file does, read as a blueprint declaring `variables` reads
@@ -197,10 +199,10 @@ enum NodeFile {
 /// and flags, then its own fields.
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-enum NodeOut {
-    Folder(FolderFile<NodeOut>),
+enum NodeOut<'a> {
+    Folder(FolderFile<NodeOut<'a>>),
     #[serde(untagged)]
-    Module(ModuleOut),
+    Module(ModuleOut<'a>),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -216,17 +218,17 @@ struct FolderFile<Node> {
 }
 
 #[derive(Serialize)]
-struct ModuleOut {
+struct ModuleOut<'a> {
     #[serde(rename = "type")]
     kind: AreaModuleKind,
     #[serde(skip_serializing_if = "Option::is_none")]
-    label: Option<String>,
+    label: Option<&'a str>,
     #[serde(skip_serializing_if = "serial::is_false")]
     hidden: bool,
     #[serde(skip_serializing_if = "serial::is_false")]
     locked: bool,
     #[serde(flatten)]
-    fields: serde_json::Map<String, Value>,
+    fields: WrittenModule<'a>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -368,7 +370,7 @@ fn module_file_fields(file: &ModuleFile) -> serde_json::Map<String, Value> {
 }
 
 /// The files `nodes` are written as, in the scope being written in.
-fn files_of(nodes: &[SceneNode]) -> Result<Vec<NodeOut>, serde_json::Error> {
+fn files_of(nodes: &[SceneNode]) -> Result<Vec<NodeOut<'_>>, serde_json::Error> {
     nodes
         .iter()
         .map(|node| {
@@ -381,7 +383,7 @@ fn files_of(nodes: &[SceneNode]) -> Result<Vec<NodeOut>, serde_json::Error> {
                 }),
                 SceneNode::Module(node) => NodeOut::Module(ModuleOut {
                     kind: node.module.kind(),
-                    label: node.label.clone(),
+                    label: node.label.as_deref(),
                     hidden: node.hidden,
                     locked: node.locked,
                     fields: blueprint::write_module(&node.module, &node.holes)?,
