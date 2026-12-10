@@ -8,9 +8,9 @@ use engine::core::content::{
     LoadReport, LoadWarnings, MemoryFolder, SETTINGS_FILE, load, load_again, version, write,
 };
 use engine::core::ground::{
-    self as ground, Air, GroundHeight, GroundSize, Heightfield, LaidGround, MadeTerrainRule,
-    MadeTerrains, PaintMap, PaintNames, RainMap, Relief, TileAt, TileKey, WarmthMap, WaterLevel,
-    WaterMap, WaterSurface, Ways,
+    self as ground, Air, AirWarmth, GroundHeight, GroundSize, Heightfield, LaidGround,
+    MadeTerrainRule, MadeTerrains, PaintMap, PaintNames, RainMap, RainShare, Relief, TileAt,
+    TileKey, WarmthMap, WaterLevel, WaterMap, WaterSurface, Ways,
 };
 use engine::core::math::{Pos, Rect, Size, Within};
 use engine::core::units::{Celsius, Degrees, GROUND_ORIGIN, MeterSize, Meters};
@@ -1029,6 +1029,112 @@ fn made_ground_takes_the_terrain_its_slope_and_air_lay_on_every_level_and_painte
         [1],
         "a coarser level lays the slope alike"
     );
+}
+
+/// Air that warms gently across the ground, and rain that thins gently across it, lay the line
+/// where they cross a bound along no grid: made ground meets the terrain past a warmth bound, and
+/// the rain thins past a share, along lines that wander at every scale, never along the edges of
+/// the pixels any level holds.
+#[test]
+fn where_the_air_and_the_rain_cross_a_bound_the_line_follows_no_grid() {
+    let size = GroundSize {
+        width: 1 << 21,
+        height: 1 << 21,
+    };
+    let relief = Relief {
+        lowest: Meters(-100.0),
+        highest: Meters(2000.0),
+        detail: 0,
+    };
+    let said = 10;
+    let warms_by = |row: u32| f64::from(row) - 8.0;
+    let mut warmth = WarmthMap::climates(size);
+    warmth.put_level(said, |_, row| {
+        Some(AirWarmth::of(Celsius(warms_by(row) as f32)))
+    });
+    let mut rain = RainMap::everywhere(size);
+    rain.put_level(said, |_, row| {
+        Some(RainShare::of((f64::from(row) / 32.0).clamp(0.0, 1.0)))
+    });
+    let made = MadeTerrains::new(
+        vec![MadeTerrainRule {
+            terrain: 2,
+            over: PaintNames::default(),
+            slope: None,
+            warmth: Some(Within {
+                from: None,
+                to: Some(Celsius(0.0)),
+            }),
+            way: None,
+            shore: None,
+            under_water: None,
+        }],
+        Some(Air {
+            warmth: Celsius(5.0),
+            lapse: Celsius(10.0),
+        }),
+    );
+    let (heights, paint) = (Heightfield::new(size, relief), PaintMap::plain(size));
+    let laid = LaidGround {
+        paint: &paint,
+        heights: &heights,
+        warmth: &warmth,
+        water: &WaterSurface::new(size, relief),
+        made: &made,
+    };
+    let level = 3;
+    let spacing = TileKey::spacing(level).0;
+    let said_spacing = TileKey::spacing(said).0;
+    let (columns, rows) = (2048u32, 1024u32);
+    let first = |line: f64| {
+        (
+            0i64,
+            ((line - f64::from(rows) / 2.0 * spacing) / spacing) as i64,
+        )
+    };
+    let cold_line = 8.5 * said_spacing;
+    let laid_block = laid.block_at(level, first(cold_line), columns, rows);
+    let wet_line = 16.5 * said_spacing;
+    let (_, wet_first) = first(wet_line);
+    let rain_block: Vec<bool> = (0..rows)
+        .flat_map(|row| (0..columns).map(move |column| (column, row)))
+        .map(|(column, row)| {
+            let at = Pos::new(
+                GROUND_ORIGIN.x + (f64::from(column) + 0.5) * spacing,
+                GROUND_ORIGIN.y + (wet_first as f64 + f64::from(row) + 0.5) * spacing,
+            );
+            rain.share_at(at, Meters(spacing)) >= 0.5
+        })
+        .collect();
+    for (what, past) in [
+        (
+            "made ground meets the warmer terrain",
+            &(|column: u32, row: u32| laid_block[(row * columns + column) as usize] != 2)
+                as &dyn Fn(u32, u32) -> bool,
+        ),
+        ("the rain thins past half", &|column: u32, row: u32| {
+            rain_block[(row * columns + column) as usize]
+        }),
+    ] {
+        let line: Vec<u32> = (0..columns)
+            .map(|column| {
+                (0..rows)
+                    .find(|&row| past(column, row))
+                    .unwrap_or_else(|| panic!("{what} within the block"))
+            })
+            .collect();
+        let longest_straight = line
+            .chunk_by(|a, b| a == b)
+            .map(<[u32]>::len)
+            .max()
+            .unwrap_or(0);
+        let straight_most = (said_spacing / spacing / 8.0) as usize;
+        assert!(
+            longest_straight <= straight_most,
+            "where {what}, the line runs straight for {longest_straight} pixels of {spacing} m, \
+             more than {straight_most}"
+        );
+    }
 }
 
 /// Made ground lays its bed under the water and a strand along the water's edge at their own

@@ -378,7 +378,7 @@ impl Value for RainShare {
             .iter()
             .map(|(share, weight)| u32::from(share.0) * weight)
             .sum();
-        RainShare(((sum + 8) / 16) as u8)
+        RainShare(dithered(sum, 16, at) as u8)
     }
 
     /// The mean of those said; unsaid where none is.
@@ -429,7 +429,7 @@ impl Value for AirWarmth {
         .fold((0, 0), |(sum, weight), (warmth, by)| {
             (sum + u32::from(warmth.0) * by, weight + by)
         });
-        AirWarmth(((sum + weight / 2) / weight) as u8)
+        AirWarmth(dithered(sum, weight, at) as u8)
     }
 
     /// The mean of those that say a warmth; the climate's own where only it holds, unsaid where
@@ -576,6 +576,14 @@ fn seed(level: u8, column: u32, row: u32) -> u32 {
     hash = hash.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
     hash ^= hash >> 33;
     hash as u32
+}
+
+/// `sum` over `weight`, rounded up at as many points as the share of a step it lies past the
+/// lower: a blend rounded to the nearest returns its parent's value wherever its neighbours differ
+/// from it by one step, so a gentle change would stop being made finer and stand in blocks.
+fn dithered(sum: u32, weight: u32, at: MadePoint) -> u32 {
+    let draw = (at.draw() >> 8) & 0xFF;
+    (sum + draw * weight / 256) / weight
 }
 
 /// The point between the second and third of four values, by the four-point rule that keeps the
