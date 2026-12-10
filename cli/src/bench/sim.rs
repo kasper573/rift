@@ -119,8 +119,6 @@ impl Bench {
         content: &Content,
         share: f64,
     ) -> Bench {
-        // The worlds here stand in for a game server's, so they hold what one may.
-        engine::systems::budgets::SERVER.adopt();
         let spawn = content.built::<GameSettings>().initial_spawn;
         let size = area::load(content, spawn.area).size;
         let peopled = size.height * share;
@@ -286,7 +284,10 @@ impl Bench {
     }
 }
 
+/// The game as a game server loads it. The bench's worlds stand in for a game server's, so they
+/// hold what one may from the first of the game they read.
 pub fn load(content_dir: &Path) -> Content {
+    engine::systems::budgets::SERVER.adopt();
     crate::folder::load(
         content_dir,
         "the program stopped",

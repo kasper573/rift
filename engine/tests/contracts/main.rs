@@ -33,6 +33,7 @@ mod glass;
 mod gpu;
 mod grass;
 mod ground_sound;
+mod ground_tiles;
 mod habitat;
 mod haze;
 mod headless;
