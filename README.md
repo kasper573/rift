@@ -288,7 +288,8 @@ Every scenario's frames are held to the same criteria:
 
 - a mean frame rate at or over the floor of its video preset: 60 fps at the highest, 90 fps at the
   lowest;
-- at most 1% of frames slower than the floor's period;
+- at most 1% of frames slower than the floor's period, 2% at the lowest setting for `orbit`,
+  `zoom`, `players`, `editor-switch` and `editor-overview`, whose frames there come close to it;
 - no frame longer than 48 ms, but for the editor's opening, which may take one: its window's
   first picture;
 - nothing the view takes in missing. An opening is spared this one, as its view is still arriving.

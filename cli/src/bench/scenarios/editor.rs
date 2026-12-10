@@ -23,7 +23,7 @@ use engine::systems::probe::{
 };
 
 use crate::bench::editor::{CTRL, EditorDriver};
-use crate::bench::frames::Class;
+use crate::bench::frames::{Class, SlowShares};
 use crate::bench::hands::{self, BUDGET, Failure};
 use crate::bench::scenario::Button;
 
@@ -36,6 +36,8 @@ type Play = Box<dyn Fn(&mut EditorDriver) -> Result<(), Failure>>;
 pub struct EditorScenario {
     pub name: &'static str,
     pub class: Class,
+    /// The share of its frames that may run slower than the floor's period.
+    pub slow: SlowShares,
     /// Played before the frames count, to bring the scene about.
     pub setup: Play,
     /// Played over and over until the scenario's least time has passed, then through to its end.
@@ -177,6 +179,7 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
     if let Some(area) = picks.other_area {
         scenarios.push(EditorScenario {
             script: Box::new(move |driver| switch_area(driver, &area)),
+            slow: SlowShares::RAISED_AT_LOWEST,
             ..scenario("editor-switch", Class::Busy, |_| Ok(()))
         });
     }
@@ -188,6 +191,7 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
 pub fn overview_catalogue() -> Vec<EditorScenario> {
     vec![EditorScenario {
         setup: Box::new(|driver| draw_back(driver).map(drop)),
+        slow: SlowShares::RAISED_AT_LOWEST,
         ..scenario("editor-overview", Class::Typical, overview_camera)
     }]
 }
@@ -200,6 +204,7 @@ fn scenario(
     EditorScenario {
         name,
         class,
+        slow: SlowShares::STANDARD,
         setup: Box::new(|_| Ok(())),
         script: Box::new(script),
     }

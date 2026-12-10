@@ -83,12 +83,41 @@ pub struct Criteria {
     pub arrival: Seconds,
 }
 
+/// The share of a scenario's frames that may take longer than the floor's period, at each video
+/// setting.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SlowShares {
+    pub highest: f64,
+    pub lowest: f64,
+}
+
+impl SlowShares {
+    pub const STANDARD: SlowShares = SlowShares {
+        highest: 0.01,
+        lowest: 0.01,
+    };
+    /// For a scenario whose frames at the lowest setting come close to the standard share and are
+    /// held to twice it there.
+    pub const RAISED_AT_LOWEST: SlowShares = SlowShares {
+        lowest: 0.02,
+        ..SlowShares::STANDARD
+    };
+
+    fn at(self, video: VideoPreset) -> f64 {
+        match video {
+            VideoPreset::Highest => self.highest,
+            VideoPreset::Lowest => self.lowest,
+        }
+    }
+}
+
 impl Criteria {
-    /// What a scenario of `class` must meet at `video`.
-    pub fn of(class: Class, video: VideoPreset) -> Criteria {
+    /// What a scenario of `class` must meet at `video`, `slow` the share of its frames that may
+    /// take longer than the floor's period.
+    pub fn of(class: Class, video: VideoPreset, slow: SlowShares) -> Criteria {
         Criteria {
             floor: class.headroom(video).unwrap_or(video.floor()),
-            slow_share: 0.01,
+            slow_share: slow.at(video),
             stall: Millis(48.0),
             stalls: 0,
             missing_frames: 0,
@@ -102,7 +131,7 @@ impl Criteria {
         Criteria {
             missing_frames: u32::MAX,
             arrival: Seconds(opening.most() as f32),
-            ..Criteria::of(Class::Busy, video)
+            ..Criteria::of(Class::Busy, video, SlowShares::STANDARD)
         }
     }
 

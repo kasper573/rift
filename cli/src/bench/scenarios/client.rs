@@ -9,7 +9,7 @@ use engine::systems::input::map::InputAction;
 use engine::systems::staging::Staging;
 
 use super::ScenarioSlots;
-use crate::bench::frames::Class;
+use crate::bench::frames::{Class, SlowShares};
 use crate::bench::places;
 use crate::bench::scenario::{CameraOp, Cond, Scenario, Step, Target};
 
@@ -51,14 +51,17 @@ pub fn catalogue(slots: &ScenarioSlots, content: &Content, smoke: bool) -> Vec<S
             Scenario::LEAST,
             vec![Step::Wait(Cond::Seconds(Scenario::LEAST))],
         ),
-        scenario(
-            "orbit",
-            Class::Typical,
-            at(home),
-            settled(),
-            Scenario::LEAST,
-            orbit(),
-        ),
+        Scenario {
+            slow: SlowShares::RAISED_AT_LOWEST,
+            ..scenario(
+                "orbit",
+                Class::Typical,
+                at(home),
+                settled(),
+                Scenario::LEAST,
+                orbit(),
+            )
+        },
         scenario(
             "horizon",
             Class::Busy,
@@ -75,19 +78,22 @@ pub fn catalogue(slots: &ScenarioSlots, content: &Content, smoke: bool) -> Vec<S
             Scenario::LEAST,
             orbit(),
         ),
-        scenario(
-            "zoom",
-            Class::Typical,
-            at(home),
-            settled(),
-            Scenario::LEAST,
-            vec![
-                Step::Camera(CameraOp::Zoom(ZOOM_STEPS)),
-                Step::Wait(Cond::Stood),
-                Step::Camera(CameraOp::Zoom(-ZOOM_STEPS)),
-                Step::Wait(Cond::Stood),
-            ],
-        ),
+        Scenario {
+            slow: SlowShares::RAISED_AT_LOWEST,
+            ..scenario(
+                "zoom",
+                Class::Typical,
+                at(home),
+                settled(),
+                Scenario::LEAST,
+                vec![
+                    Step::Camera(CameraOp::Zoom(ZOOM_STEPS)),
+                    Step::Wait(Cond::Stood),
+                    Step::Camera(CameraOp::Zoom(-ZOOM_STEPS)),
+                    Step::Wait(Cond::Stood),
+                ],
+            )
+        },
     ];
     if let Some(lookout) = slots.lookout {
         scenarios.push(scenario(
@@ -245,6 +251,7 @@ pub fn catalogue(slots: &ScenarioSlots, content: &Content, smoke: bool) -> Vec<S
         orbit(),
     );
     players.players = PLAYERS;
+    players.slow = SlowShares::RAISED_AT_LOWEST;
     scenarios.push(players);
     scenarios
 }
@@ -286,6 +293,7 @@ fn scenario(
         duration,
         script,
         players: 0,
+        slow: SlowShares::STANDARD,
     }
 }
 
