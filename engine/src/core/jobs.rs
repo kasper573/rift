@@ -45,11 +45,16 @@ pub struct FramesOnOneThread;
 impl Plugin for FramesOnOneThread {
     fn build(&self, _: &mut App) {}
 
-    fn cleanup(&self, app: &mut App) {
-        on_one_thread(app.world_mut());
+    // Pipelined rendering takes the render world out of the app to its own thread in its cleanup,
+    // so the render world is set here, before any plugin's cleanup.
+    fn finish(&self, app: &mut App) {
         if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
             on_one_thread(render.world_mut());
         }
+    }
+
+    fn cleanup(&self, app: &mut App) {
+        on_one_thread(app.world_mut());
     }
 }
 
