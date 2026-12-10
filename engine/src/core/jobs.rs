@@ -5,6 +5,7 @@
 //! The work itself is handed out through [`Work`](work::Work), which counts it.
 
 use bevy::app::{TaskPoolOptions, TaskPoolThreadAssignmentPolicy};
+use bevy::ecs::schedule::{Schedules, SingleThreadedExecutor};
 use bevy::prelude::*;
 use bevy::tasks::{Task, block_on};
 
@@ -15,7 +16,7 @@ use crate::core::{par, work};
 /// program works at: the engine's threads for it ([`work::start_threads`]) get three in eight of
 /// them, where with half every core of a machine whose cores each run two threads is busy while
 /// scenery stands, and the frames beside it run a half longer for an arrival a tenth shorter.
-/// A frame's systems, which fill few, get what is left, no more than `frame_workers` of them.
+/// The parallel passes within a frame's systems get what is left, no more than `frame_workers`.
 /// Bevy's own pool for work off the frame keeps its own share. The parallel passes of the code
 /// such a program shares with every other run beside both, on a pool started here
 /// ([`par::start_beside_view`]).
@@ -30,6 +31,31 @@ pub fn view_threads(frame_workers: usize) -> TaskPoolOptions {
             ..shares.compute
         },
         ..shares
+    }
+}
+
+/// Runs every schedule of a program that draws a view, in its main world and its render world,
+/// on one thread. Such a frame is a thousand systems of a few microseconds each, where handing
+/// them out to workers and gathering them again costs the frame more than the workers take off
+/// it: on one thread each of the frame's two threads works a tenth less. What takes long is worked
+/// off the frame ([`work`]), and a system's own parallel passes still run on the pools. It sets
+/// the schedules as the app's plugins leave them once they are finished, so it is added last.
+pub struct FramesOnOneThread;
+
+impl Plugin for FramesOnOneThread {
+    fn build(&self, _: &mut App) {}
+
+    fn cleanup(&self, app: &mut App) {
+        on_one_thread(app.world_mut());
+        if let Some(render) = app.get_sub_app_mut(bevy::render::RenderApp) {
+            on_one_thread(render.world_mut());
+        }
+    }
+}
+
+fn on_one_thread(world: &mut World) {
+    for (_, schedule) in world.resource_mut::<Schedules>().iter_mut() {
+        schedule.set_executor(SingleThreadedExecutor::new());
     }
 }
 

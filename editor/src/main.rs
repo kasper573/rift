@@ -104,13 +104,14 @@ fn main() -> AppExit {
     .add_plugins((StagePlugin, PortraitPlugin))
     .add_plugins(VideoBudgetPlugin(editor::budget::editor))
     .add_plugins(EditorPlugin { launch })
+    .add_plugins(jobs::FramesOnOneThread)
     .run()
 }
 
-/// How many workers at most run a frame's systems side by side. The editor's frame is its
-/// interface and a view of a world at rest: hundreds of systems of a few microseconds each, where
-/// waking one more worker costs the frame more than the worker takes off it. What takes long is
-/// worked off the frame, on the pools kept for that.
+/// How many workers at most run the parallel passes within a frame's systems. The editor's frame
+/// is its interface and a view of a world at rest, where waking one more worker costs a pass more
+/// than the worker takes off it. What takes long is worked off the frame, on the pools kept for
+/// that.
 const FRAME_WORKERS: usize = 4;
 
 fn scene_help() -> String {

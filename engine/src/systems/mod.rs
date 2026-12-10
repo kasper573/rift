@@ -800,6 +800,7 @@ pub fn client_app(
     if let Some(driver) = driver {
         probe::install(&mut app, driver);
     }
+    app.add_plugins(crate::core::jobs::FramesOnOneThread);
     app
 }
 
