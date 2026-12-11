@@ -719,8 +719,7 @@ fn browse_scene(driver: &mut EditorDriver) -> Result<(), Failure> {
         .collect();
     for folder in folders {
         hands::move_pointer(driver, folder.rect.center())?;
-        hands::click(driver, Button::Left, 2)?;
-        driver.settled()?;
+        show_folder(driver)?;
         let rows: Vec<_> = driver
             .trees()?
             .trees
@@ -743,10 +742,19 @@ fn browse_scene(driver: &mut EditorDriver) -> Result<(), Failure> {
             driver.arrived(since)?;
         }
         hands::move_pointer(driver, folder.rect.center())?;
-        hands::click(driver, Button::Left, 2)?;
-        driver.settled()?;
+        show_folder(driver)?;
     }
     hands::key(driver, "Escape")?;
+    Ok(())
+}
+
+/// Double-clicks the scene tree's folder under the pointer, which opens or closes it and shows it
+/// on the stage: the view taken to the folder, an arrival.
+fn show_folder(driver: &mut EditorDriver) -> Result<(), Failure> {
+    let since = hands::click(driver, Button::Left, 2)?.frame;
+    driver.settled()?;
+    driver.stage_at_rest()?;
+    driver.arrived(since)?;
     Ok(())
 }
 
