@@ -20,6 +20,7 @@ use crate::core::gui::{self, Band};
 use crate::core::math::Rng;
 use crate::core::net::auth::Credentials;
 use crate::core::os::{FetchFailure, Http, Profile, StartParams};
+use crate::core::par;
 use crate::core::render::transition::{ActiveTransition, ScreenTransitionPhase};
 use crate::core::time;
 use crate::core::timeline;
@@ -225,11 +226,13 @@ fn start(world: &mut World, retry: Retry) {
             }
             status.update(|progress| progress.phase = SyncPhase::Building);
             let content = timeline::time("content loaded", || {
-                load_content(
-                    Arc::new(synced.folder()),
-                    "the content did not load",
-                    LoadPurpose::Play,
-                )
+                par::on_every_thread(|| {
+                    load_content(
+                        Arc::new(synced.folder()),
+                        "the content did not load",
+                        LoadPurpose::Play,
+                    )
+                })
             })
             .map_err(|report| SyncError::Failed(report.to_string()))?;
             Ok(Some(Brought { synced, content }))

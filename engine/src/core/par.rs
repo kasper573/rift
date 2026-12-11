@@ -61,6 +61,26 @@ pub async fn run<R: Send + 'static>(work: impl FnOnce() -> R + Send + 'static) -
         .expect("a pass ends with what it came to")
 }
 
+/// Runs `work`, and every parallel pass within it, on a worker for every hardware thread, on a
+/// pool of its own for as long as it runs: what a program that draws a view loads before it has
+/// a view to draw, where the passes' own pool keeps to the few workers that run beside frames.
+/// On the passes' pool where that has as many workers already, or `RAYON_NUM_THREADS` chose its
+/// size.
+pub fn on_every_thread<R: Send>(work: impl FnOnce() -> R + Send) -> R {
+    let threads = std::thread::available_parallelism().map_or(1, |threads| threads.get());
+    if rayon::current_num_threads() >= threads || std::env::var_os("RAYON_NUM_THREADS").is_some() {
+        return work();
+    }
+    let pool = rayon::ThreadPoolBuilder::new()
+        .thread_name(|index| format!("load-{index}"))
+        .num_threads(threads)
+        .build();
+    match pool {
+        Ok(pool) => pool.install(work),
+        Err(_) => work(),
+    }
+}
+
 /// Begins `work`, and every parallel pass within it, on a pool of its own beside the one the
 /// tick runs on, and hands back what it will have done: work as long as a tick or longer, such
 /// as holding ground, so the tick's passes never queue behind its jobs and the tick never waits
