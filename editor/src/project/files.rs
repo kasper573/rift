@@ -651,6 +651,10 @@ impl ContentFolder for ProjectFiles {
         self.root.display().to_string()
     }
 
+    fn paths_version(&self) -> Option<u64> {
+        Some(self.paths_revision)
+    }
+
     fn entries(&self, dir: &str) -> Vec<FolderEntry> {
         entries_in(dir, |from| {
             self.entries

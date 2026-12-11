@@ -691,6 +691,13 @@ pub trait ContentFolder: Send + Sync {
     /// beside it, in this folder as it loaded whole.
     fn vouch_for_parts(&self, _bundles: &BundlePartLists) {}
 
+    /// What tells the paths the folder holds from every other set of paths, whatever the files
+    /// hold: the same for two folders only where they hold the same paths. None where the folder
+    /// can't tell without listing them.
+    fn paths_version(&self) -> Option<u64> {
+        None
+    }
+
     /// What tells this version of `file` from every other without reading it: its hash where the
     /// folder knows it, else its size and the time it last changed. None where there is no such
     /// file.
@@ -950,8 +957,20 @@ pub fn load_again(
     earlier: Option<Content>,
 ) -> Result<Content, LoadReport> {
     let version = registry.version();
+    let paths = folder.paths_version();
     let (listing, errors) = timeline::time("load: list files", || {
-        super::files::list_files(folder.as_ref(), &registry.file_types())
+        match earlier
+            .as_ref()
+            .and_then(|earlier| earlier.try_built::<ListedPaths>())
+            .filter(|listed| paths.is_some_and(|paths| paths == listed.paths))
+        {
+            Some(listed) => (listed.listing.clone(), listed.errors.clone()),
+            None => {
+                let (listing, errors) =
+                    super::files::list_files(folder.as_ref(), &registry.file_types());
+                (Arc::new(listing), errors)
+            }
+        }
     });
     let unvouched = timeline::time("load: vouching", || match purpose {
         LoadPurpose::Check => Unvouched::of(folder.as_ref(), &listing),
@@ -959,7 +978,7 @@ pub fn load_again(
     });
     let mut loading = Loading {
         folder: folder.clone(),
-        listing: Arc::new(listing),
+        listing,
         unvouched,
         builder: ContentBuilder::default(),
         snapshot: None,
@@ -977,6 +996,13 @@ pub fn load_again(
         purpose,
         earlier,
     };
+    if let Some(paths) = paths {
+        loading.builder.built(ListedPaths {
+            paths,
+            listing: loading.listing.clone(),
+            errors: loading.errors.clone(),
+        });
+    }
     timeline::time("load: parse rows", || loading.parse(registry, None));
     timeline::time("load: check rows", || loading.check_rows(registry));
     loading.check_version(registry, &version);
@@ -1836,6 +1862,14 @@ struct RowNamed {
 }
 
 /// Built into content a load made: the listing it read its rows in, and what each row named.
+/// The listing of a folder whose paths the folder tells apart, kept for the next load of the
+/// same paths.
+struct ListedPaths {
+    paths: u64,
+    listing: Arc<Listing>,
+    errors: Vec<LoadError>,
+}
+
 struct RowsRead {
     listing: Arc<Listing>,
     named: HashMap<FileKey, RowNamed>,

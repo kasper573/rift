@@ -35,14 +35,39 @@ struct MediaProblem {
 /// Every media file a thorough load checks is decoded whole, as the game decodes it, so a file
 /// damaged anywhere fails the load rather than showing nothing in play. A load to play, and a
 /// file this build already checked as it is, are trusted: only what the game needs of them is
-/// read.
+/// read. A file as the earlier thorough load passed it is taken as that load found it.
 pub fn check_media(loading: &mut Loading) {
     let mut paths: Vec<String> = loading.media().to_vec();
     paths.extend(loading.media_parts());
     let folder = loading.folder();
-    let hashes = loading.content().built::<FileHashes>().0.clone();
+    let content = loading.content();
+    let hashes = &content.built::<FileHashes>().0;
     let thorough = loading.thorough();
-    let checked: Vec<(String, MediaCheck)> = loading.each(paths, |path| {
+    let passed = loading.passed_earlier().cloned();
+    let (kept, anew): (Vec<String>, Vec<String>) = paths.into_iter().partition(|path| {
+        passed.as_ref().is_some_and(|earlier| {
+            let was = earlier.built::<FileHashes>().0.get(path);
+            was.is_some() && was == hashes.get(path)
+        })
+    });
+    let mut checked: Vec<(String, MediaCheck)> = match &passed {
+        Some(earlier) => kept
+            .into_iter()
+            .map(|path| {
+                let found = match (
+                    earlier.built::<ImageSizes>().0.get(&path),
+                    earlier.built::<GltfInfos>().0.get(&path),
+                ) {
+                    (Some(size), _) => Decoded::Image(*size),
+                    (_, Some(info)) => Decoded::Model(Box::new(info.clone())),
+                    _ => Decoded::Plain,
+                };
+                (path, Ok(found))
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    checked.extend(loading.each(anew, |path| {
         let trusted = !thorough || folder.checked(&path).is_some();
         let read = || match folder.read(&path) {
             Ok(bytes) if trusted => measure(&path, &bytes),
@@ -59,7 +84,7 @@ pub fn check_media(loading: &mut Loading) {
             None => read(),
         };
         (path, check)
-    });
+    }));
     let mut sizes = HashMap::new();
     let mut models = HashMap::new();
     for (path, result) in checked {
@@ -68,7 +93,7 @@ pub fn check_media(loading: &mut Loading) {
                 sizes.insert(path, size);
             }
             Ok(Decoded::Model(info)) => {
-                for problem in image_problems(&path, &info, &hashes) {
+                for problem in image_problems(&path, &info, hashes) {
                     loading.file_error(path.clone(), ErrorPlace::WholeFile, problem);
                 }
                 models.insert(path, *info);
