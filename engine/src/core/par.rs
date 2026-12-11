@@ -44,6 +44,23 @@ fn start_with(workers: Option<usize>) {
     });
 }
 
+/// Runs `work`, a pass over many items, on the pool such passes run on, for whoever awaits what
+/// it comes to: a thread that awaits it goes on with other work meanwhile, where one that runs a
+/// pass itself waits on the pool's workers until the pass is done.
+// A pass is no work of its own: whoever awaits it counts it among theirs.
+#[allow(clippy::disallowed_methods)]
+pub async fn run<R: Send + 'static>(work: impl FnOnce() -> R + Send + 'static) -> R {
+    let (done, taken) = async_channel::bounded(1);
+    rayon::spawn(move || {
+        // Whoever awaited the pass may be gone by the time it is done.
+        let _ = done.try_send(work());
+    });
+    taken
+        .recv()
+        .await
+        .expect("a pass ends with what it came to")
+}
+
 /// Begins `work`, and every parallel pass within it, on a pool of its own beside the one the
 /// tick runs on, and hands back what it will have done: work as long as a tick or longer, such
 /// as holding ground, so the tick's passes never queue behind its jobs and the tick never waits

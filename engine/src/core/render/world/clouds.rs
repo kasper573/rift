@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::jobs::Handoff;
 use crate::core::math::{Pos, smoothstep};
+use crate::core::par;
 use crate::core::units::{Meters, MetersPerSec};
 use crate::core::work::{Work, WorkKind, WorkStep};
 
@@ -42,6 +43,8 @@ pub const LOWEST_LIGHT: f32 = 2.0;
 /// rim round a real cloud's shadow, where the sun's disc is half hidden.
 const SHEET: u32 = 256;
 const SHADOWS: u32 = 2048;
+/// How many rows of the shadows a pass lays.
+const SHADOW_ROWS_A_PASS: u32 = SHADOWS / 16;
 /// How far the light and the clouds travel before the shadows are laid anew, as a share of the
 /// ground they are laid over: well within it, so the ground never sees where they repeat.
 const RELAID_SHARE: f64 = 1.0 / 32.0;
@@ -274,7 +277,7 @@ impl CloudSheet {
         {
             self.stale = false;
             let reading = self.reading.clone();
-            let painting = work.refine(&SHADOWING, async move { reading.shadows(light, origin) });
+            let painting = work.refine(&SHADOWING, reading.shadows(light, origin));
             self.painting = Some((painting, Laid { light, origin }));
         }
         let Some(laid) = self.laid else {
@@ -386,31 +389,48 @@ impl CloudReading {
     /// the field. Toward the rim they even out to the light all of them let through together,
     /// over the ground that passes from one repeat to the next when they are laid anew and as much
     /// again before it: so the repeats join, and no ground shows the shadows changing as they are
-    /// laid.
-    fn shadows(&self, light: Transform, origin: DVec2) -> Vec<u8> {
+    /// laid. Laid a stretch of rows at a time, each a pass of its own: whoever awaits them is free
+    /// meanwhile, and whatever else waits for the passes' pool takes its turn between two
+    /// stretches rather than after the whole field.
+    async fn shadows(self, light: Transform, origin: DVec2) -> Vec<u8> {
         let toward = light.back().as_vec3();
         let uv_of = |texel: u32| {
             (Vec2::new((texel % SHADOWS) as f32, (texel / SHADOWS) as f32) + 0.5) / SHADOWS as f32
         };
-        let lit: Vec<f32> = (0..SHADOWS * SHADOWS)
-            .into_par_iter()
-            .map(|texel| {
-                let uv = uv_of(texel);
-                let near =
-                    light.transform_point(Vec3::new(1.0 - 2.0 * uv.x, 2.0 * uv.y - 1.0, 0.0));
-                self.lit(near, toward, origin)
+        let mut lit: Vec<f32> = Vec::with_capacity((SHADOWS * SHADOWS) as usize);
+        for first in (0..SHADOWS).step_by(SHADOW_ROWS_A_PASS as usize) {
+            let reading = self.clone();
+            let texels = first * SHADOWS..(first + SHADOW_ROWS_A_PASS).min(SHADOWS) * SHADOWS;
+            let laid: Vec<f32> = par::run(move || {
+                texels
+                    .into_par_iter()
+                    .map(|texel| {
+                        let uv = uv_of(texel);
+                        let near = light.transform_point(Vec3::new(
+                            1.0 - 2.0 * uv.x,
+                            2.0 * uv.y - 1.0,
+                            0.0,
+                        ));
+                        reading.lit(near, toward, origin)
+                    })
+                    .collect()
             })
-            .collect();
-        let even = lit.iter().sum::<f32>() / lit.len() as f32;
-        let relaid = (2.0 * RELAID_SHARE) as f32;
-        lit.into_par_iter()
-            .enumerate()
-            .map(|(texel, lit)| {
-                let out = (uv_of(texel as u32) * 2.0 - 1.0).abs().max_element();
-                let evened = smoothstep(1.0 - 2.0 * relaid, 1.0 - relaid, out);
-                ((lit + (even - lit) * evened) * 255.0) as u8
-            })
-            .collect()
+            .await;
+            lit.extend(laid);
+        }
+        par::run(move || {
+            let even = lit.iter().sum::<f32>() / lit.len() as f32;
+            let relaid = (2.0 * RELAID_SHARE) as f32;
+            lit.into_par_iter()
+                .enumerate()
+                .map(|(texel, lit)| {
+                    let out = (uv_of(texel as u32) * 2.0 - 1.0).abs().max_element();
+                    let evened = smoothstep(1.0 - 2.0 * relaid, 1.0 - relaid, out);
+                    ((lit + (even - lit) * evened) * 255.0) as u8
+                })
+                .collect()
+        })
+        .await
     }
 }
 
