@@ -85,12 +85,14 @@ pub(super) const STRAY_PIXELS: f32 = 0.5;
 /// pixels the tufts' coarser levels drop blades the crowd does miss.
 pub(super) const DRAWN_STRAY_PIXELS: f32 = 1.0;
 
-/// The triangles of the mesh `indices` draw over `positions`, coarser and coarser: halved each
-/// time while the simplifier still can, collapsing across the seams of its texture coordinates and
-/// normals where how far they slide (`surface`) adds little to how far its shape moves, each with
-/// how far its shape strays from the mesh's, in the mesh's own units. Worked out once for a mesh
-/// and kept in the derived store, as the model is loaded again and again.
-pub(super) fn simplify(
+/// The triangles of the mesh `indices` draw over `positions`, as it is and then coarser and
+/// coarser: halved each time while the simplifier still can, collapsing across the seams of its
+/// texture coordinates and normals where how far they slide (`surface`) adds little to how far its
+/// shape moves, each with how far its shape strays from the mesh's, in the mesh's own units. Every
+/// level lists its triangles in the order that has a GPU work out the fewest of its vertices
+/// again. Worked out once for a mesh and kept in the derived store, as the model is loaded again
+/// and again.
+pub(super) fn levels(
     indices: &[u32],
     positions: &[[f32; 3]],
     surface: Surface,
@@ -108,11 +110,21 @@ pub(super) fn simplify(
     let store = derived::store();
     if let Some(levels) = store
         .and_then(|store| store.read(&kept))
-        .and_then(|bytes| postcard::from_bytes::<Coarser>(&bytes).ok())
+        .and_then(|bytes| postcard::from_bytes::<Levels>(&bytes).ok())
     {
         return levels.0;
     }
-    let levels = Coarser(coarser(indices, positions, &attributes));
+    let levels = Levels(
+        std::iter::once((indices.to_vec(), 0.0))
+            .chain(coarser(indices, positions, &attributes))
+            .map(|(level, strays)| {
+                (
+                    meshopt::optimize_vertex_cache(&level, positions.len()),
+                    strays,
+                )
+            })
+            .collect(),
+    );
     if let Some(store) = store
         && let Ok(bytes) = postcard::to_allocvec(&levels)
     {
@@ -121,7 +133,7 @@ pub(super) fn simplify(
     levels.0
 }
 
-/// What a mesh's surface carries besides its shape, for [`simplify`] to keep: its texture
+/// What a mesh's surface carries besides its shape, for [`levels`] to keep: its texture
 /// coordinates and normals, where it has them.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Surface<'a> {
@@ -129,12 +141,12 @@ pub(super) struct Surface<'a> {
     pub normals: Option<&'a [[f32; 3]]>,
 }
 
-/// What the derived store keeps a mesh's coarser levels as.
-const KIND: &str = "model levels";
+/// What the derived store keeps a mesh's levels as.
+const KIND: &str = "mesh levels";
 
-/// A mesh's coarser levels, as [`simplify`] gives them.
+/// A mesh's levels, as [`levels`] gives them.
 #[derive(Serialize, Deserialize)]
-struct Coarser(Vec<(Vec<u32>, f32)>);
+struct Levels(Vec<(Vec<u32>, f32)>);
 
 /// The attributes of each of `vertices` vertices the simplifier weighs: texture coordinates, then
 /// normal.

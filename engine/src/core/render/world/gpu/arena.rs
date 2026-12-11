@@ -161,7 +161,7 @@ impl PreparedPart {
     fn of(
         material: Option<Handle<GltfMaterial>>,
         vertices: Vec<ModelVertex>,
-        indices: Vec<u32>,
+        indices: &[u32],
     ) -> PreparedPart {
         let positions: Vec<[f32; 3]> = vertices.iter().map(|vertex| vertex.position).collect();
         let normals: Vec<[f32; 3]> = vertices.iter().map(|vertex| vertex.normal).collect();
@@ -170,17 +170,10 @@ impl PreparedPart {
             uvs: Some(&uvs),
             normals: Some(&normals),
         };
-        let coarser = lod::simplify(&indices, &positions, surface);
-        let levels = std::iter::once(PreparedLevel {
-            indices,
-            strays: 0.0,
-        })
-        .chain(
-            coarser
-                .into_iter()
-                .map(|(indices, strays)| PreparedLevel { indices, strays }),
-        )
-        .collect();
+        let levels = lod::levels(indices, &positions, surface)
+            .into_iter()
+            .map(|(indices, strays)| PreparedLevel { indices, strays })
+            .collect();
         PreparedPart {
             material,
             vertices,
@@ -220,7 +213,7 @@ impl PreparedModel {
                             .map_or([1.0; 4], |colors| colors[vertex]),
                     })
                     .collect();
-                PreparedPart::of(material, model_vertices, vertices.indices)
+                PreparedPart::of(material, model_vertices, &vertices.indices)
             })
             .collect();
         Some(PreparedModel { parts, bounds })
@@ -236,7 +229,7 @@ impl PreparedModel {
                 let full = &part.levels[0].indices;
                 match carve::carve(&part.vertices, full, openings) {
                     Some((vertices, indices)) => {
-                        PreparedPart::of(part.material.clone(), vertices, indices)
+                        PreparedPart::of(part.material.clone(), vertices, &indices)
                     }
                     None => {
                         warn!("an opening a gate cuts in a model doesn't go round a plane");
