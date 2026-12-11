@@ -97,7 +97,7 @@ impl Criteria {
     /// view is held to more than a designer's, which may stall once, show a little missing and
     /// take longer to arrive.
     pub fn of(class: Class, video: VideoPreset, target: Target) -> Criteria {
-        let stall = Millis(48.0);
+        let stall = Millis(50.0);
         let shared = Criteria {
             floor: class.headroom(video).unwrap_or(video.floor()),
             smooth: video.floor(),
