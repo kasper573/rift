@@ -244,7 +244,7 @@ fn play(
 ) -> Result<(), String> {
     let mut fresh = true;
     for scenario in scenarios {
-        let criteria = Criteria::of(scenario.class, video, scenario.slow);
+        let criteria = Criteria::of(scenario.class, video, scenario.allowed);
         let mut runs = Vec::new();
         for run in 0..args.repeat.max(1) {
             if !fresh {

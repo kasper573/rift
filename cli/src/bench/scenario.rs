@@ -11,7 +11,7 @@ use engine::systems::input::map::InputAction;
 use engine::systems::staging::Staging;
 use serde::{Deserialize, Serialize};
 
-use super::frames::{Class, SlowShares};
+use super::frames::{Allowances, Class};
 
 #[derive(Clone, Debug)]
 pub struct Scenario {
@@ -31,8 +31,8 @@ pub struct Scenario {
     /// Other players connected to the server while it plays, each walking about where the
     /// game's characters start.
     pub players: u32,
-    /// The share of its frames that may run slower than the floor's period.
-    pub slow: SlowShares,
+    /// What its frames are allowed at each video setting.
+    pub allowed: Allowances,
 }
 
 impl Scenario {

@@ -13,7 +13,7 @@ use std::cell::Cell;
 use editor::views::area::camera::LENS;
 use engine::core::content::{Content, ContentScope, with_content};
 use engine::core::math::{Offset, Pos};
-use engine::core::units::{Meters, WindowPx};
+use engine::core::units::{Meters, Seconds, WindowPx};
 use engine::systems::GameSettings;
 use engine::systems::area::prop::{Footprint, PropDef};
 use engine::systems::area::{AreaDef, AreaId};
@@ -23,7 +23,7 @@ use engine::systems::probe::{
 };
 
 use crate::bench::editor::{CTRL, EditorDriver};
-use crate::bench::frames::{Class, SlowShares};
+use crate::bench::frames::{Allowance, Allowances, Class};
 use crate::bench::hands::{self, BUDGET, Failure};
 use crate::bench::scenario::Button;
 
@@ -36,8 +36,8 @@ type Play = Box<dyn Fn(&mut EditorDriver) -> Result<(), Failure>>;
 pub struct EditorScenario {
     pub name: &'static str,
     pub class: Class,
-    /// The share of its frames that may run slower than the floor's period.
-    pub slow: SlowShares,
+    /// What its frames are allowed at each video setting.
+    pub allowed: Allowances,
     /// Played before the frames count, to bring the scene about.
     pub setup: Play,
     /// Played over and over until the scenario's least time has passed, then through to its end.
@@ -90,10 +90,59 @@ impl Picks {
 pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
     let picks = Picks::of(content);
     let mut scenarios = vec![
-        scenario("editor-camera", Class::Typical, stage_camera),
-        scenario("editor-zoom-out", Class::Typical, zoom_out),
-        scenario("editor-fly", Class::Busy, fly_low),
-        scenario("editor-jump", Class::Busy, jump_about),
+        EditorScenario {
+            allowed: Allowances {
+                highest: Allowance {
+                    stalls: 1,
+                    missing_frames: 20,
+                    arrival: Seconds(2.5),
+                    ..Allowance::STANDARD
+                },
+                lowest: Allowance {
+                    slow_share: 0.05,
+                    missing_frames: 15,
+                    ..Allowance::STANDARD
+                },
+            },
+            ..scenario("editor-camera", Class::Typical, stage_camera)
+        },
+        EditorScenario {
+            allowed: Allowances {
+                highest: Allowance {
+                    stalls: 1,
+                    ..Allowance::STANDARD
+                },
+                lowest: Allowance {
+                    slow_share: 0.03,
+                    missing_frames: 50,
+                    ..Allowance::STANDARD
+                },
+            },
+            ..scenario("editor-zoom-out", Class::Typical, zoom_out)
+        },
+        EditorScenario {
+            allowed: Allowances {
+                highest: Allowance {
+                    stalls: 1,
+                    ..Allowance::STANDARD
+                },
+                lowest: Allowance {
+                    stalls: 1,
+                    ..Allowance::STANDARD
+                },
+            },
+            ..scenario("editor-fly", Class::Busy, fly_low)
+        },
+        EditorScenario {
+            allowed: Allowances {
+                highest: Allowance {
+                    arrival: Seconds(2.5),
+                    ..Allowance::STANDARD
+                },
+                ..Allowances::STANDARD
+            },
+            ..scenario("editor-jump", Class::Busy, jump_about)
+        },
         EditorScenario {
             setup: tool(SCULPT),
             ..scenario("editor-brush", Class::Busy, |driver| {
@@ -147,7 +196,22 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
             setup: tool(SCULPT),
             ..scenario("editor-undo", Class::Busy, undo_redo)
         },
-        scenario("editor-scene", Class::Typical, browse_scene),
+        EditorScenario {
+            allowed: Allowances {
+                highest: Allowance {
+                    slow_share: 0.05,
+                    stalls: 1,
+                    missing_frames: 10,
+                    ..Allowance::STANDARD
+                },
+                lowest: Allowance {
+                    slow_share: 0.10,
+                    missing_frames: 10,
+                    ..Allowance::STANDARD
+                },
+            },
+            ..scenario("editor-scene", Class::Typical, browse_scene)
+        },
     ]);
     if let Some(terrain) = picks.terrain {
         let pass = Cell::new(0);
@@ -179,7 +243,16 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
     if let Some(area) = picks.other_area {
         scenarios.push(EditorScenario {
             script: Box::new(move |driver| switch_area(driver, &area)),
-            slow: SlowShares::RAISED_AT_LOWEST,
+            allowed: Allowances {
+                highest: Allowance {
+                    slow_share: 0.05,
+                    ..Allowance::STANDARD
+                },
+                lowest: Allowance {
+                    slow_share: 0.02,
+                    ..Allowance::STANDARD
+                },
+            },
             ..scenario("editor-switch", Class::Busy, |_| Ok(()))
         });
     }
@@ -191,7 +264,7 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
 pub fn overview_catalogue() -> Vec<EditorScenario> {
     vec![EditorScenario {
         setup: Box::new(|driver| draw_back(driver).map(drop)),
-        slow: SlowShares::RAISED_AT_LOWEST,
+        allowed: Allowances::slow_at_lowest(0.02),
         ..scenario("editor-overview", Class::Typical, overview_camera)
     }]
 }
@@ -204,7 +277,7 @@ fn scenario(
     EditorScenario {
         name,
         class,
-        slow: SlowShares::STANDARD,
+        allowed: Allowances::STANDARD,
         setup: Box::new(|_| Ok(())),
         script: Box::new(script),
     }

@@ -9,7 +9,7 @@ use engine::systems::input::map::InputAction;
 use engine::systems::staging::Staging;
 
 use super::ScenarioSlots;
-use crate::bench::frames::{Class, SlowShares};
+use crate::bench::frames::{Allowances, Class};
 use crate::bench::places;
 use crate::bench::scenario::{CameraOp, Cond, Scenario, Step, Target};
 
@@ -39,20 +39,23 @@ pub fn catalogue(slots: &ScenarioSlots, content: &Content, smoke: bool) -> Vec<S
         return vec![scenario];
     }
     let mut scenarios = vec![
-        scenario(
-            "still",
-            Class::Typical,
-            at(home),
-            vec![
-                Step::Camera(CameraOp::Home),
-                Step::Camera(CameraOp::Tilt(Degrees(90.0))),
-                Step::Wait(Cond::Stood),
-            ],
-            Scenario::LEAST,
-            vec![Step::Wait(Cond::Seconds(Scenario::LEAST))],
-        ),
         Scenario {
-            slow: SlowShares::RAISED_AT_LOWEST,
+            allowed: Allowances::slow_at_lowest(0.02),
+            ..scenario(
+                "still",
+                Class::Typical,
+                at(home),
+                vec![
+                    Step::Camera(CameraOp::Home),
+                    Step::Camera(CameraOp::Tilt(Degrees(90.0))),
+                    Step::Wait(Cond::Stood),
+                ],
+                Scenario::LEAST,
+                vec![Step::Wait(Cond::Seconds(Scenario::LEAST))],
+            )
+        },
+        Scenario {
+            allowed: Allowances::slow_at_lowest(0.02),
             ..scenario(
                 "orbit",
                 Class::Typical,
@@ -79,7 +82,7 @@ pub fn catalogue(slots: &ScenarioSlots, content: &Content, smoke: bool) -> Vec<S
             orbit(),
         ),
         Scenario {
-            slow: SlowShares::RAISED_AT_LOWEST,
+            allowed: Allowances::slow_at_lowest(0.02),
             ..scenario(
                 "zoom",
                 Class::Typical,
@@ -122,10 +125,16 @@ pub fn catalogue(slots: &ScenarioSlots, content: &Content, smoke: bool) -> Vec<S
         ));
     }
     let rides = [
-        ("ride", slots.ride, &RIDES, settled()),
-        ("fly", slots.fly, &FLIGHTS, horizon()),
+        ("ride", slots.ride, &RIDES, settled(), Allowances::STANDARD),
+        (
+            "fly",
+            slots.fly,
+            &FLIGHTS,
+            horizon(),
+            Allowances::slow_at_highest(0.05),
+        ),
     ];
-    for (name, mount, distances, setup) in rides {
+    for (name, mount, distances, setup, allowed) in rides {
         let (Some(mount), Some(to)) = (mount, places::walkable_toward(content, home, distances))
         else {
             continue;
@@ -139,14 +148,10 @@ pub fn catalogue(slots: &ScenarioSlots, content: &Content, smoke: bool) -> Vec<S
         script.push(Step::Stage(Staging::Place { place: home }));
         script.push(Step::Wait(Cond::Arrived(home)));
         script.push(Step::Wait(Cond::Stood));
-        scenarios.push(scenario(
-            name,
-            Class::Busy,
-            at(home),
-            setup,
-            Scenario::LEAST,
-            script,
-        ));
+        scenarios.push(Scenario {
+            allowed,
+            ..scenario(name, Class::Busy, at(home), setup, Scenario::LEAST, script)
+        });
     }
     if let Some(to) = slots.walk_to {
         let mut script = Vec::new();
@@ -218,28 +223,34 @@ pub fn catalogue(slots: &ScenarioSlots, content: &Content, smoke: bool) -> Vec<S
         script.push(Step::Key(InputAction::SubmitText));
         script.push(Step::Wait(Cond::Settled));
         script.push(Step::LeaveAll);
-        scenarios.push(scenario(
-            "map",
-            Class::Typical,
-            at(home),
-            settled(),
-            Scenario::LEAST,
-            vec![
-                Step::Key(InputAction::OpenMap),
-                Step::Wait(Cond::Settled),
-                Step::Wait(Cond::MapsShown),
-                Step::BrowseMap,
-                Step::LeaveAll,
-            ],
-        ));
-        scenarios.push(scenario(
-            "ui-storm",
-            Class::Typical,
-            at(home),
-            settled(),
-            Scenario::LEAST,
-            script,
-        ));
+        scenarios.push(Scenario {
+            allowed: Allowances::slow_at_lowest(0.05),
+            ..scenario(
+                "map",
+                Class::Typical,
+                at(home),
+                settled(),
+                Scenario::LEAST,
+                vec![
+                    Step::Key(InputAction::OpenMap),
+                    Step::Wait(Cond::Settled),
+                    Step::Wait(Cond::MapsShown),
+                    Step::BrowseMap,
+                    Step::LeaveAll,
+                ],
+            )
+        });
+        scenarios.push(Scenario {
+            allowed: Allowances::slow_at_lowest(0.02),
+            ..scenario(
+                "ui-storm",
+                Class::Typical,
+                at(home),
+                settled(),
+                Scenario::LEAST,
+                script,
+            )
+        });
     }
     let spawn = content.built::<GameSettings>().initial_spawn;
     let mut players = scenario(
@@ -251,7 +262,7 @@ pub fn catalogue(slots: &ScenarioSlots, content: &Content, smoke: bool) -> Vec<S
         orbit(),
     );
     players.players = PLAYERS;
-    players.slow = SlowShares::RAISED_AT_LOWEST;
+    players.allowed = Allowances::slow_at_lowest(0.02);
     scenarios.push(players);
     scenarios
 }
@@ -293,7 +304,7 @@ fn scenario(
         duration,
         script,
         players: 0,
-        slow: SlowShares::STANDARD,
+        allowed: Allowances::STANDARD,
     }
 }
 

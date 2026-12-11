@@ -542,7 +542,7 @@ fn measure(
     args: &BenchArgs,
     restart: &Restart,
 ) -> ScenarioResult {
-    let criteria = Criteria::of(scenario.class, video, scenario.slow);
+    let criteria = Criteria::of(scenario.class, video, scenario.allowed);
     let mut results = Vec::new();
     for run in 0..args.repeat.max(1) {
         let started = Instant::now();

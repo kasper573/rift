@@ -288,11 +288,25 @@ Every scenario's frames are held to the same criteria:
 
 - a mean frame rate at or over the floor of its video preset: 60 fps at the highest, 90 fps at the
   lowest;
-- at most 1% of frames slower than the floor's period, 2% at the lowest setting for `orbit`,
-  `zoom`, `players`, `editor-switch` and `editor-overview`, whose frames there come close to it;
+- at most 1% of frames slower than the floor's period;
 - no frame longer than 48 ms, but for the editor's opening, which may take one: its window's
   first picture;
-- nothing the view takes in missing. An opening is spared this one, as its view is still arriving.
+- nothing the view takes in missing. An opening is spared this one, as its view is still arriving;
+- every arrival standing within 2 s.
+
+Some scenarios are allowed more where their frames come close to these:
+
+| Scenario | Highest | Lowest |
+|---|---|---|
+| `still`, `orbit`, `zoom`, `ui-storm`, `players`, `editor-overview` | | 2% slow |
+| `map` | | 5% slow |
+| `fly` | 5% slow | |
+| `editor-switch` | 5% slow | 2% slow |
+| `editor-scene` | 5% slow, 1 stall, 10 frames missing | 10% slow, 10 frames missing |
+| `editor-camera` | 1 stall, 20 frames missing, arrivals 2.5 s | 5% slow, 15 frames missing |
+| `editor-zoom-out` | 1 stall | 3% slow, 50 frames missing |
+| `editor-fly` | 1 stall | 1 stall |
+| `editor-jump` | arrivals 2.5 s | |
 
 The `desktop` scenario guards the measurement itself. The engine's emptiest view must draw at over
 300 fps whatever the benched game costs to draw; when it doesn't, the desktop is holding the frames

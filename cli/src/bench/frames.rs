@@ -83,27 +83,64 @@ pub struct Criteria {
     pub arrival: Seconds,
 }
 
-/// The share of a scenario's frames that may take longer than the floor's period, at each video
-/// setting.
+/// What a scenario's frames are allowed at one video setting: the share of them that may take
+/// longer than the floor's period, how many may stall, how many may show the view's scenery
+/// missing, and how long an arrival may take.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SlowShares {
-    pub highest: f64,
-    pub lowest: f64,
+pub struct Allowance {
+    pub slow_share: f64,
+    pub stalls: u32,
+    pub missing_frames: u32,
+    pub arrival: Seconds,
 }
 
-impl SlowShares {
-    pub const STANDARD: SlowShares = SlowShares {
-        highest: 0.01,
-        lowest: 0.01,
+impl Allowance {
+    pub const STANDARD: Allowance = Allowance {
+        slow_share: 0.01,
+        stalls: 0,
+        missing_frames: 0,
+        arrival: Seconds(gates::ARRIVAL.most() as f32),
     };
-    /// For a scenario whose frames at the lowest setting come close to the standard share and are
-    /// held to twice it there.
-    pub const RAISED_AT_LOWEST: SlowShares = SlowShares {
-        lowest: 0.02,
-        ..SlowShares::STANDARD
+}
+
+/// What a scenario's frames are allowed at each video setting.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Allowances {
+    pub highest: Allowance,
+    pub lowest: Allowance,
+}
+
+impl Allowances {
+    pub const STANDARD: Allowances = Allowances {
+        highest: Allowance::STANDARD,
+        lowest: Allowance::STANDARD,
     };
 
-    fn at(self, video: VideoPreset) -> f64 {
+    /// The standard allowances but for the share of frames at the lowest setting that may be
+    /// slow.
+    pub const fn slow_at_lowest(share: f64) -> Allowances {
+        Allowances {
+            lowest: Allowance {
+                slow_share: share,
+                ..Allowance::STANDARD
+            },
+            ..Allowances::STANDARD
+        }
+    }
+
+    /// The standard allowances but for the share of frames at the highest setting that may be
+    /// slow.
+    pub const fn slow_at_highest(share: f64) -> Allowances {
+        Allowances {
+            highest: Allowance {
+                slow_share: share,
+                ..Allowance::STANDARD
+            },
+            ..Allowances::STANDARD
+        }
+    }
+
+    fn at(self, video: VideoPreset) -> Allowance {
         match video {
             VideoPreset::Highest => self.highest,
             VideoPreset::Lowest => self.lowest,
@@ -112,16 +149,16 @@ impl SlowShares {
 }
 
 impl Criteria {
-    /// What a scenario of `class` must meet at `video`, `slow` the share of its frames that may
-    /// take longer than the floor's period.
-    pub fn of(class: Class, video: VideoPreset, slow: SlowShares) -> Criteria {
+    /// What a scenario of `class` must meet at `video`, with what `allowed` allows it there.
+    pub fn of(class: Class, video: VideoPreset, allowed: Allowances) -> Criteria {
+        let allowed = allowed.at(video);
         Criteria {
             floor: class.headroom(video).unwrap_or(video.floor()),
-            slow_share: slow.at(video),
+            slow_share: allowed.slow_share,
             stall: Millis(48.0),
-            stalls: 0,
-            missing_frames: 0,
-            arrival: Seconds(gates::ARRIVAL.most() as f32),
+            stalls: allowed.stalls,
+            missing_frames: allowed.missing_frames,
+            arrival: allowed.arrival,
         }
     }
 
@@ -131,7 +168,7 @@ impl Criteria {
         Criteria {
             missing_frames: u32::MAX,
             arrival: Seconds(opening.most() as f32),
-            ..Criteria::of(Class::Busy, video, SlowShares::STANDARD)
+            ..Criteria::of(Class::Busy, video, Allowances::STANDARD)
         }
     }
 
