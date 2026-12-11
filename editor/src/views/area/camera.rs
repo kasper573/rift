@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use bevy::math::{DVec2, DVec3};
 use bevy::prelude::{Ray3d, Transform, Vec2, Vec3};
-use engine::core::ground::{GroundSize, Heightfield, TileKey};
+use engine::core::ground::{GroundHeight, GroundReader, GroundSize, Heightfield, TileKey};
 use engine::core::math::{Pos, Rect};
 use engine::core::render::camera::{Orbit, Shot, View, ground_hit_through};
 use engine::core::render::{RenderOrigin, WorldRay};
@@ -425,9 +425,10 @@ impl AreaCanvas {
         let Some(&first) = points.first() else {
             return out;
         };
-        out.push(self.to_screen(first));
+        let mut ground = self.ground.reader();
+        out.push(self.on_screen(&mut ground, first));
         for pair in points.windows(2) {
-            self.bend(pair[0], pair[1], &mut out);
+            self.bend(&mut ground, pair[0], pair[1], &mut out);
         }
         out
     }
@@ -436,23 +437,29 @@ impl AreaCanvas {
     /// the camera sees it and it shows long enough to bend, straight elsewhere. A long line is
     /// halved until each half is out of sight, shows too short to bend, or is short enough to bend
     /// at once, so a line costs what of it shows, however far it runs.
-    fn bend(&self, from: Pos<Meters>, to: Pos<Meters>, out: &mut Vec<Pos2>) {
-        let end = self.to_screen(to);
+    fn bend(
+        &self,
+        ground: &mut GroundReader<'_, GroundHeight>,
+        from: Pos<Meters>,
+        to: Pos<Meters>,
+        out: &mut Vec<Pos2>,
+    ) {
+        let end = self.on_screen(ground, to);
         if !self.sees_stretch(from, to) {
             out.push(end);
             return;
         }
         let start = *out.last().expect("a line starts at its first point");
         let across = start.distance(end);
-        let in_front = self.in_front(from) && self.in_front(to);
+        let in_front = self.in_front(ground, from) && self.in_front(ground, to);
         if in_front && across < BEND_PIXELS {
             out.push(end);
             return;
         }
         if from.distance(to).0 > SEEN_STRETCH {
             let middle = from.lerp(to, 0.5);
-            self.bend(from, middle, out);
-            self.bend(middle, to, out);
+            self.bend(ground, from, middle, out);
+            self.bend(ground, middle, to, out);
             return;
         }
         if across >= BEND_PIXELS {
@@ -463,16 +470,23 @@ impl AreaCanvas {
                 .max(1.0) as usize;
             for step in 1..steps {
                 let t = step as f64 / steps as f64;
-                out.push(self.to_screen(from.lerp(to, t)));
+                out.push(self.on_screen(ground, from.lerp(to, t)));
             }
         }
         out.push(end);
     }
 
     /// Whether the ground at `at` lies in front of the camera.
-    fn in_front(&self, at: Pos<Meters>) -> bool {
-        let ground = self.ground.height_at(at);
-        self.view.project(self.world_point(at, ground)).is_some()
+    fn in_front(&self, ground: &mut GroundReader<'_, GroundHeight>, at: Pos<Meters>) -> bool {
+        let height = ground.height_at(at);
+        self.view.project(self.world_point(at, height)).is_some()
+    }
+
+    /// Where a point of the ground shows on the screen, read through `ground`, which keeps hold
+    /// of the ground a line's points lie on one after another.
+    fn on_screen(&self, ground: &mut GroundReader<'_, GroundHeight>, at: Pos<Meters>) -> Pos2 {
+        let height = ground.height_at(at);
+        self.point(self.world_point(at, height))
     }
 
     /// Whether the camera may see any of the ground between `from` and `to`, at any height the

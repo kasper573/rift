@@ -1,4 +1,8 @@
+use std::sync::Arc;
+
 use editor::unused::{self, UnusedRow};
+use engine::systems::area::scene::{ModuleNode, SceneNode};
+use engine::systems::area::{AreaDef, AreaModule};
 use serde_json::json;
 use testkit::{Game, path, png};
 
@@ -93,6 +97,47 @@ fn what_nothing_in_use_reaches_is_unused_at_any_depth() {
             .as_ref()
             .is_some_and(|refusal| refusal.contains(&cap) && refusal.contains("icons/cap.png")),
         "{icon_alone:?}"
+    );
+
+    let rescened =
+        |editor: &mut editor::app::Editor, label: &str, change: fn(&mut Vec<SceneNode>)| {
+            let mut area = (*editor
+                .read::<AreaDef>(&support::area())
+                .expect("a project")
+                .expect("the area reads"))
+            .clone();
+            change(Arc::make_mut(&mut area.scene));
+            assert!(editor.write_content(label, &support::area(), &area));
+        };
+    rescened(&mut editor, "Move Wren", |scene| {
+        for node in scene {
+            if let SceneNode::Module(ModuleNode {
+                module: AreaModule::Resident(resident),
+                ..
+            }) = node
+            {
+                resident.at.x += 1.0;
+            }
+        }
+    });
+    let project = support::settled(&mut editor);
+    assert!(project.unused.row(&path("npc", "wren")).is_none());
+    rescened(&mut editor, "Send Wren away", |scene| {
+        scene.retain(|node| {
+            !matches!(
+                node,
+                SceneNode::Module(ModuleNode {
+                    module: AreaModule::Resident(_),
+                    ..
+                })
+            )
+        });
+    });
+    let project = support::settled(&mut editor);
+    assert_eq!(
+        project.unused.row(&path("npc", "wren")),
+        Some(&UnusedRow::Unnamed),
+        "what an edit leaves unnamed is unused once it loads"
     );
 }
 

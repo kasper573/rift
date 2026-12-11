@@ -347,7 +347,7 @@ pub struct Project {
     pub report: Option<Arc<LoadReport>>,
     pub history: EditHistory,
     pub usages: Arc<ContentUsages>,
-    pub unused: UnusedContent,
+    pub unused: Arc<UnusedContent>,
     pub shapes: Arc<SchemaShapes>,
     pub read_only: Option<String>,
     pub last_load: Option<Duration>,
@@ -405,7 +405,7 @@ struct Loaded {
     /// The revision of the files the content was loaded from.
     revision: u64,
     usages: ContentUsages,
-    unused: UnusedContent,
+    unused: Arc<UnusedContent>,
     took: Duration,
     usages_took: Duration,
     /// The files it loaded from, when it held them to every rule.
@@ -454,7 +454,7 @@ impl Project {
             report: None,
             history: EditHistory::default(),
             usages: Arc::default(),
-            unused: UnusedContent::default(),
+            unused: Arc::default(),
             shapes,
             read_only: None,
             last_load: None,
@@ -1075,16 +1075,23 @@ impl Project {
             self.stale = true;
             return;
         }
-        let (files, last, earlier) = (
+        let (files, last, unused, earlier) = (
             self.files.clone(),
             self.usages.clone(),
+            self.unused.clone(),
             self.content.clone(),
         );
         let (sender, receiver) = mpsc::channel();
         self.loading = Some(ChannelInbox::new(receiver));
         self.work.thread(&CHECKING, move || {
-            let outcome = background()
-                .install(|| Loaded::of(&files, LoadPurpose::Check, Some(&last), earlier.as_ref()));
+            let outcome = background().install(|| {
+                Loaded::of(
+                    &files,
+                    LoadPurpose::Check,
+                    Some((&last, &unused)),
+                    earlier.as_ref(),
+                )
+            });
             let _ = sender.send(outcome);
         });
     }
@@ -1325,11 +1332,12 @@ impl ContentNames for Project {
 impl Loaded {
     /// The files loaded for `purpose`, and the usages they hold, worked out side by side: anew
     /// only in the files `last` didn't read as they stand, and taking in what the `earlier`
-    /// content worked out that still holds alike.
+    /// content worked out that still holds alike. What is unused is `last`'s while the files
+    /// name what they named.
     fn of(
         files: &ProjectFiles,
         purpose: LoadPurpose,
-        last: Option<&ContentUsages>,
+        last: Option<(&ContentUsages, &Arc<UnusedContent>)>,
         earlier: Option<&Content>,
     ) -> Result<Loaded, LoadReport> {
         let began = Instant::now();
@@ -1339,7 +1347,7 @@ impl Loaded {
             || {
                 let started = Instant::now();
                 (
-                    ContentUsages::build(&reader, files, last),
+                    ContentUsages::build(&reader, files, last.map(|(usages, _)| usages)),
                     started.elapsed(),
                 )
             },
@@ -1352,9 +1360,12 @@ impl Loaded {
         );
         timeline::note("editor: usages built".to_owned(), began, usages_took);
         timeline::time("editor: area tops read", || read_area_tops(&content));
-        let unused = timeline::time("editor: unused content found", || {
-            UnusedContent::find(files, &usages)
-        });
+        let unused = match last {
+            Some((before, unused)) if usages.name_as(before) => unused.clone(),
+            _ => Arc::new(timeline::time("editor: unused content found", || {
+                UnusedContent::find(files, &usages)
+            })),
+        };
         let vouched = (purpose == LoadPurpose::Check).then(|| {
             timeline::time("editor: files vouched", || {
                 Arc::new(Vouched::of(
