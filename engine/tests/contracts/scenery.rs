@@ -193,7 +193,7 @@ fn an_areas_scenery_stands_what_the_view_takes_in_and_lets_go_of_what_it_leaves(
             !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
         });
         assert_eq!(
-            scenery::missing(app.world()),
+            scenery::shortfalls(app.world()).total().missing,
             0,
             "the view's props all stand"
         );

@@ -273,6 +273,9 @@ pub struct GpuReport {
     pub gpu_ms: Millis,
     pub passes: Vec<(String, Millis)>,
     pub props_drawn: Option<u32>,
+    /// Those of them the camera views drew coarser than their size asked, for want of a model or
+    /// an impostor still on its way.
+    pub props_coarser: Option<u32>,
     /// The prop instances the lights' views drew into their shadow maps, where any culled them.
     pub props_cast: Option<u32>,
 }
@@ -328,6 +331,7 @@ pub fn gpu_reports(store: &DiagnosticsStore, read: &mut GpuReportsRead) -> Vec<G
                 gpu_ms: Millis(passes.iter().map(|(_, ms)| ms.0).sum()),
                 passes,
                 props_drawn: counted(cull::PROPS_DRAWN, time),
+                props_coarser: counted(cull::PROPS_COARSER, time),
                 props_cast: counted(cull::PROPS_CAST, time),
             }
         })

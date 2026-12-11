@@ -65,12 +65,12 @@ use crate::core::render::sample::{
     self, FrameSamplingPlugin, FrameWork, GpuReportsRead, RenderReports,
 };
 use crate::core::render::transition::{ActiveTransition, ScreenTransitionPhase};
+use crate::core::render::world::OnItsWay;
 use crate::core::render::world::clouds::{self, CloudDrift, CloudSheet};
 use crate::core::render::world::haze::Haze;
 use crate::core::render::world::layers::Layered;
 use crate::core::render::world::outline::Outline;
 use crate::core::render::world::sky::{Daylight, SkyLights};
-use crate::core::render::world::{OnItsWay, missing_drawn};
 use crate::core::render::{
     self, CameraRig, Look, Pointed, RenderOrigin, View, ground_height, surface_height,
 };
@@ -286,8 +286,7 @@ pub fn sample_frame(world: &mut World) {
             Millis(began.elapsed().as_secs_f32() * 1000.0)
         });
     let shortfalls = area::scenery::shortfalls(world);
-    let drawn_coarser = missing_drawn(world);
-    let missing = shortfalls.total().missing + drawn_coarser;
+    let missing = shortfalls.total().missing;
     let missing_parts = MissingParts {
         ground: shortfalls.ground.missing,
         props: shortfalls.props.missing,
@@ -295,7 +294,7 @@ pub fn sample_frame(world: &mut World) {
         far: shortfalls.far.missing,
         canopy: shortfalls.canopy.missing,
         grass: shortfalls.grass.missing,
-        drawn: drawn_coarser,
+        drawn: 0,
     };
     let stale = shortfalls.total().stale;
     let visible_chunks = area::scenery::stood_chunks(world);

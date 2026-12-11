@@ -30,7 +30,9 @@ pub struct FrameSample {
     /// Prop instances the GPU drew into shadow maps over every light's view, known as
     /// `props_drawn` is.
     pub props_cast: Option<u32>,
-    /// Chunks of ground and scenery the view takes in that stand coarser than wanted, or not yet.
+    /// Chunks of ground and scenery the view takes in that stand coarser than wanted, or not yet,
+    /// and the props the frame drew coarser than their size asks, once the GPU's count of them
+    /// has come back.
     pub missing: u32,
     /// The same, by what is missing.
     pub missing_parts: MissingParts,
@@ -218,6 +220,9 @@ impl FrameSamples {
             sample.gpu_ms = Some(report.gpu_ms);
             sample.props_drawn = report.props_drawn;
             sample.props_cast = report.props_cast;
+            let coarser = report.props_coarser.unwrap_or(0);
+            sample.missing += coarser;
+            sample.missing_parts.drawn = coarser;
         }
         let passes: Vec<ProbePass> = report
             .passes

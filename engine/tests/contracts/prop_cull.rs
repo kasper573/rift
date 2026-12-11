@@ -3,14 +3,11 @@ use std::collections::{HashMap, HashSet};
 use bevy::camera::primitives::{Aabb, Frustum, Sphere};
 use bevy::camera::{CameraProjection, OrthographicProjection, PerspectiveProjection};
 use bevy::prelude::*;
-use bevy::render::render_resource::PollType;
 use bevy::render::render_resource::{
     BufferUsages, Extent3d, TexelCopyBufferLayout, TextureDescriptor, TextureDimension,
     TextureFormat, TextureUsages,
 };
 use bevy::render::renderer::{RenderDevice, RenderQueue};
-use bevy::render::sync_world::MainEntity;
-use bevy::render::view::RetainedViewEntity;
 use bevy::shape::{HalfSpace, ViewFrustum};
 use engine::core::ground::GroundSize;
 use engine::core::math::{Pos, Rng};
@@ -21,13 +18,11 @@ use engine::core::render::world::gpu::arena::{
 };
 use engine::core::render::world::gpu::cull::{
     BAND_PIXELS, CullKernel, CullReadback, CullView, DrawTable, DrawnProp, GpuDrawTable,
-    IMPOSTOR_PIXELS, ListedInstance, MissingReadbacks, ViewCull, anchors_buffer, lit_frustum,
-    read_missing, seen_chunks,
+    IMPOSTOR_PIXELS, ListedInstance, ViewCull, anchors_buffer, lit_frustum, seen_chunks,
 };
 use engine::core::render::world::gpu::impostor::{AtlasKey, atlas_key};
 use engine::core::render::world::gpu::slab::{SLABS, Slab};
 use engine::core::render::world::lod::SPLIT_SHARE;
-use engine::core::render::world::{RenderProgress, missing_drawn};
 use engine::core::units::{Degrees, MeterSize, Meters};
 use engine::systems::area::prop::{PropDef, PropId};
 use engine::systems::area::scenery::tree::{self, SceneryNode, Thinning};
@@ -270,58 +265,6 @@ fn a_node_and_its_four_children_show_a_view_that_may_stand_either_the_same_props
     assert!(
         shown_from[1] < shown_from[0],
         "a view farther off shows fewer: {shown_from:?}"
-    );
-}
-
-/// What a view draws short, for want of a model or an impostor still on its way, is counted over
-/// every scenery it shows: the count a client tells is the sum of each scenery's.
-#[test]
-fn a_view_counts_what_it_draws_short_over_every_scenery_it_shows() {
-    let mut rng = Rng::new(testkit::drawn_seed());
-    let gpu = crate::gpu::exclusive();
-    let (device, queue) = gpu.device();
-    let eye = Vec3::new(-FIELD * 7.0 / 16.0, 40.0, -FIELD * 7.0 / 16.0);
-    let sceneries: Vec<ViewCull> = [120, 200]
-        .map(|count| {
-            let records: Vec<InstanceRecord> = (0..count)
-                .map(|_| InstanceRecord {
-                    prop: 0,
-                    ..instance(&mut rng, 0)
-                })
-                .collect();
-            culled_of(&device, &queue, &records, 2.0, eye, u32::MAX, false).0
-        })
-        .into();
-    let each: Vec<u32> = sceneries
-        .iter()
-        .map(|culled| culled.read(&device, &queue).missing)
-        .collect();
-    assert!(
-        each.iter().all(|&short| short > 0),
-        "each scenery draws some of its props short: {each:?}"
-    );
-    let mut app = App::new();
-    app.init_resource::<RenderProgress>()
-        .init_resource::<MissingReadbacks>()
-        .add_systems(Update, read_missing);
-    let view = RetainedViewEntity::new(MainEntity::from(Entity::PLACEHOLDER), None, 0);
-    let mut encoder = device.create_command_encoder(&default());
-    let mut readbacks = app.world_mut().resource_mut::<MissingReadbacks>();
-    for (index, culled) in (1..).zip(&sceneries) {
-        let scenery = Entity::from_raw_u32(index).expect("an entity");
-        readbacks.ask(&device, &mut encoder, view, scenery, culled);
-    }
-    queue.submit([encoder.finish()]);
-    for _ in 0..4 {
-        app.update();
-        device
-            .poll(PollType::wait_indefinitely())
-            .expect("the device answers");
-    }
-    assert_eq!(
-        missing_drawn(app.world()),
-        each.iter().sum::<u32>(),
-        "the view counts what it draws short over both its sceneries: {each:?}"
     );
 }
 

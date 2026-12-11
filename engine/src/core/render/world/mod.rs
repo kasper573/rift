@@ -30,7 +30,7 @@ pub mod water;
 
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use bevy::app::HierarchyPropagatePlugin;
 use bevy::camera::visibility::RenderLayers;
@@ -279,7 +279,6 @@ struct Progress {
     frames: AtomicU64,
     left_out: AtomicBool,
     whole: AtomicBool,
-    missing: AtomicU32,
     awaits_pipeline: AtomicBool,
     awaited_pipeline: AtomicBool,
 }
@@ -316,12 +315,6 @@ impl RenderProgress {
     /// Whether a draw of the last frame was left out for want of a pipeline still compiling.
     pub(crate) fn awaited_pipeline(&self) -> bool {
         self.0.awaited_pipeline.load(Ordering::Relaxed)
-    }
-
-    /// Notes how many instances the camera views' kernels drew coarser than their size asked, in
-    /// the latest frame read back.
-    pub(crate) fn missing_drawn(&self, instances: u32) {
-        self.0.missing.store(instances, Ordering::Relaxed);
     }
 
     /// Notes a draw left out for want of a pipeline in `state`, unless it failed for good.
@@ -369,14 +362,6 @@ pub const DRAWN_FRAMES_AFTER: u64 = 2;
 /// How many lengths of fading through fog or water leave a twentieth of a thing's contrast: what
 /// counts as the farthest it is seen, as weather services measure visibility.
 pub const SIGHT_LENGTHS: f32 = 3.0;
-
-/// How many prop instances the camera views drew coarser than their size asked, for want of a
-/// model or an impostor still on its way, in the latest frame the kernel's count came back from.
-pub fn missing_drawn(world: &World) -> u32 {
-    world
-        .get_resource::<RenderProgress>()
-        .map_or(0, |progress| progress.0.missing.load(Ordering::Relaxed))
-}
 
 /// Whether anything the world draws is still on its way to standing. A view is shown only once
 /// nothing is, so it is first seen whole.

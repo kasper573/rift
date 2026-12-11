@@ -330,6 +330,7 @@ fn a_driver_reads_the_frames_on_from_the_last_it_saw_and_is_told_what_the_ring_l
         gpu_ms: Millis(4.0),
         passes: vec![("main_opaque_pass_3d".to_owned(), Millis(4.0))],
         props_drawn: Some(120),
+        props_coarser: Some(14),
         props_cast: None,
     });
     let read = frames.since(4);
@@ -338,6 +339,12 @@ fn a_driver_reads_the_frames_on_from_the_last_it_saw_and_is_told_what_the_ring_l
     assert_eq!(read.samples[0].upload_bytes, Bytes(1024));
     assert_eq!(read.samples[0].gpu_ms, Some(Millis(4.0)));
     assert_eq!(read.samples[0].props_drawn, Some(120));
+    assert_eq!(
+        (read.samples[0].missing, read.samples[0].missing_parts.drawn),
+        (14, 14),
+        "the props a frame drew coarser are missing from that frame, whenever the count lands"
+    );
+    assert_eq!(read.samples[1].missing, 0);
     assert_eq!(read.samples[1].cpu_render_ms, None);
     assert_eq!(read.samples[1].gpu_ms, None);
     let timed: Vec<(u32, &str)> = read
@@ -392,6 +399,7 @@ fn a_slow_frame_keeps_the_gpus_time_by_pass_and_the_systems_it_waited_on() {
         gpu_ms: Millis(50.0),
         passes: vec![("shadows".to_owned(), Millis(50.0))],
         props_drawn: None,
+        props_coarser: None,
         props_cast: None,
     });
     let read = frames.since(0);

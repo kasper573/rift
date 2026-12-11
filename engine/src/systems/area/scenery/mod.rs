@@ -87,7 +87,7 @@ use crate::core::render::world::sky::{self, AirLight, Daylight, SkyAir, SkyLight
 use crate::core::render::world::sky_picture::{self, Repainted, SkyPicture};
 use crate::core::render::world::terrain::{self, GroundLayer};
 use crate::core::render::world::water;
-use crate::core::render::world::{DRAWN_FRAMES_AFTER, frames_drawn, missing_drawn};
+use crate::core::render::world::{DRAWN_FRAMES_AFTER, frames_drawn};
 use crate::core::render::{CameraRig, Look, View, camera};
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::{Degrees, MeterSize, Meters};
@@ -906,12 +906,6 @@ pub fn sceneries_standing(world: &World) -> u32 {
         .values()
         .filter(|streaming| streaming.seen && !streaming.stands(drawn))
         .count() as u32
-}
-
-/// How much of the ground, the props, the covers' copies and their blades the sights take in has
-/// yet to stand at all.
-pub fn missing(world: &World) -> u32 {
-    shortfalls(world).total().missing + missing_drawn(world)
 }
 
 /// How much of each part of what the sights take in has yet to stand as it is now, over every

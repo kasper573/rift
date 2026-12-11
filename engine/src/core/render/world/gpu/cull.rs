@@ -14,7 +14,6 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 
 use bevy::camera::primitives::{Aabb, Frustum};
 use bevy::camera::visibility::RenderLayers;
@@ -60,7 +59,6 @@ use crate::core::render::camera::{CameraFocus, FEWEST_PIXELS, NEAR_PLANE};
 use crate::core::render::origin::{OriginPlugin, RenderOrigin};
 use crate::core::render::sample::{DrawnCount, DrawnViews, ViewsOf};
 use crate::core::render::video::VideoPreferences;
-use crate::core::render::world::RenderProgress;
 use crate::core::render::world::lod::{
     CROWD_LEAST, CROWD_STEPS, DRAWN_STRAY_PIXELS, GRAIN_PIXELS, SPLIT_SHARE, horizon_band,
 };
@@ -87,7 +85,6 @@ impl Plugin for PropCullPlugin {
         render_app
             .init_resource::<PropCulls>()
             .init_resource::<LitFloors>()
-            .init_resource::<MissingReadbacks>()
             .add_systems(RenderStartup, make_kernel)
             .add_systems(
                 Render,
@@ -98,7 +95,6 @@ impl Plugin for PropCullPlugin {
                         .after(impostor::ImpostorsPrepared)
                         .before(RenderSystems::Queue),
                     prepare_occlusion.in_set(RenderSystems::PrepareBindGroups),
-                    read_missing.in_set(RenderSystems::Cleanup),
                 ),
             )
             .add_systems(
@@ -119,6 +115,9 @@ impl Plugin for PropCullPlugin {
 /// The name the props a frame's views drew, read back from the GPU, go by among the render
 /// diagnostics: one measurement for each scenery a view culled.
 pub const PROPS_DRAWN: &str = "props_drawn";
+/// The name the props a frame's camera views drew coarser than their size asked go by among the
+/// render diagnostics, counted as `PROPS_DRAWN` is.
+pub const PROPS_COARSER: &str = "props_coarser";
 /// The diagnostic the lights' views count the prop instances they drew into shadow maps under.
 pub const PROPS_CAST: &str = "props_cast";
 
@@ -1376,50 +1375,6 @@ pub struct SceneryCull {
     pub views: HashMap<RetainedViewEntity, ViewCull>,
 }
 
-/// The missing counts of the camera views' sceneries on their way back from the GPU, and the
-/// buffers that brought earlier ones back, read and free to bring the next.
-#[derive(Resource, Default)]
-pub struct MissingReadbacks {
-    waiting: Vec<MissingReadback>,
-    free: Vec<Buffer>,
-}
-
-struct MissingReadback {
-    view: RetainedViewEntity,
-    scenery: Entity,
-    buffer: Buffer,
-    mapped: Option<Arc<Mutex<Option<bool>>>>,
-}
-
-impl MissingReadbacks {
-    /// Asks the GPU, once `encoder`'s commands are sent, how many instances `culled`, the cull of
-    /// `scenery` in `view`, drew coarser than their size asked.
-    pub fn ask(
-        &mut self,
-        device: &RenderDevice,
-        encoder: &mut CommandEncoder,
-        view: RetainedViewEntity,
-        scenery: Entity,
-        culled: &ViewCull,
-    ) {
-        let buffer = self.free.pop().unwrap_or_else(|| {
-            device.create_buffer(&BufferDescriptor {
-                label: Some("props missing"),
-                size: 4,
-                usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        });
-        encoder.copy_buffer_to_buffer(&culled.commands, 4, &buffer, 0, 4);
-        self.waiting.push(MissingReadback {
-            view,
-            scenery,
-            buffer,
-            mapped: None,
-        });
-    }
-}
-
 /// The bytes a drawn instance takes: its place among the arena's, its scale, how far it shows,
 /// and how far it fades in.
 const DRAWN_BYTES: u64 = 16;
@@ -1789,7 +1744,6 @@ fn cull_props(
     lights: Query<&ExtractedView, With<LightEntity>>,
     kernel: Option<Res<CullKernel>>,
     culls: Res<PropCulls>,
-    mut readbacks: ResMut<MissingReadbacks>,
     mut ctx: RenderContext,
 ) {
     let Some(kernel) = kernel else {
@@ -1811,12 +1765,11 @@ fn cull_props(
     if !culls.0.values().any(|cull| culled_here(&cull)) {
         return;
     }
-    let device = ctx.render_device().clone();
     let recorder = ctx.diagnostic_recorder();
     let recorder = recorder.as_deref();
     let encoder = ctx.command_encoder();
     let span = recorder.map(|recorder| recorder.time_span(encoder, PROP_CULL));
-    for (&scenery, cull) in &culls.0 {
+    for cull in culls.0.values() {
         let Some(table) = &cull.table else {
             continue;
         };
@@ -1824,8 +1777,8 @@ fn cull_props(
             culled.encode(&kernel, table, encoder);
             if let Some(recorder) = recorder {
                 recorder.record_u32(encoder, &culled.commands.slice(0..4), PROPS_DRAWN);
+                recorder.record_u32(encoder, &culled.commands.slice(4..8), PROPS_COARSER);
             }
-            readbacks.ask(&device, encoder, seen.retained_view_entity, scenery, culled);
         }
         for light in &shadows {
             if let Some(culled) = cull.views.get(light) {
@@ -1838,48 +1791,6 @@ fn cull_props(
     }
     if let Some(span) = span {
         span.end(encoder);
-    }
-}
-
-/// Asks the GPU for each camera view's missing count of each of its sceneries once the frame that
-/// wrote it is sent, and notes the latest counts, summed over the views and their sceneries, in
-/// the render progress once they come back.
-pub fn read_missing(mut readbacks: ResMut<MissingReadbacks>, progress: Res<RenderProgress>) {
-    let mut latest: HashMap<(RetainedViewEntity, Entity), u32> = HashMap::new();
-    let mut read = Vec::new();
-    readbacks.waiting.retain_mut(|readback| {
-        let Some(mapped) = &readback.mapped else {
-            let mapped = Arc::new(Mutex::new(None));
-            let answer = mapped.clone();
-            readback
-                .buffer
-                .slice(..)
-                .map_async(MapMode::Read, move |result| {
-                    *answer.lock().expect("the missing count's answer lock") = Some(result.is_ok());
-                });
-            readback.mapped = Some(mapped);
-            return true;
-        };
-        let Some(ok) = *mapped.lock().expect("the missing count's answer lock") else {
-            return true;
-        };
-        let count = ok
-            .then(|| {
-                let bytes = readback.buffer.slice(..).get_mapped_range().ok()?.to_vec();
-                Some(u32::from_le_bytes(bytes.try_into().ok()?))
-            })
-            .flatten()
-            .unwrap_or(0);
-        latest.insert((readback.view, readback.scenery), count);
-        if ok {
-            readback.buffer.unmap();
-            read.push(readback.buffer.clone());
-        }
-        false
-    });
-    readbacks.free.extend(read);
-    if !latest.is_empty() {
-        progress.missing_drawn(latest.into_values().sum());
     }
 }
 
