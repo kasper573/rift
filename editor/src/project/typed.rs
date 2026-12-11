@@ -81,30 +81,30 @@ impl TypedFiles {
             if let Some(kept) = typed.read.get(&key) {
                 return Some(kept.read.clone());
             }
+            if let Some(reading) = typed.reading.get(&key) {
+                let read = reading.get()?.clone();
+                typed.reading.remove(&key);
+                typed.read.insert(
+                    key,
+                    Kept {
+                        read: read.clone(),
+                        from: stamps_of(files, path),
+                    },
+                );
+                return Some(read);
+            }
             if let Some(kept) = typed.read_loaded(files, key.0, path) {
                 let read = kept.read.clone();
                 typed.read.insert(key, kept);
                 return Some(read);
             }
-            let Some(reading) = typed.reading.get(&key) else {
-                let slot = Arc::new(OnceLock::new());
-                let (reader, path, filled) = (typed.reader.clone(), path.to_owned(), slot.clone());
-                work.spawn_on(super::background(), &READING, move || {
-                    let _ = filled.set(kept_read(reader.read::<Row>(&path)));
-                });
-                typed.reading.insert(key, slot);
-                return None;
-            };
-            let read = reading.get()?.clone();
-            typed.reading.remove(&key);
-            typed.read.insert(
-                key,
-                Kept {
-                    read: read.clone(),
-                    from: stamps_of(files, path),
-                },
-            );
-            Some(read)
+            let slot = Arc::new(OnceLock::new());
+            let (reader, path, filled) = (typed.reader.clone(), path.to_owned(), slot.clone());
+            work.spawn_on(super::background(), &READING, move || {
+                let _ = filled.set(kept_read(reader.read::<Row>(&path)));
+            });
+            typed.reading.insert(key, slot);
+            None
         })?;
         Some(read.map(|row| row.downcast::<Row>().expect("read as its own type")))
     }
