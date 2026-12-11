@@ -152,6 +152,20 @@ impl ActiveTransition {
             .map_or(ScreenTransitionPhase::Idle, |cut| cut.progress().phase)
     }
 
+    /// Whether the cover stands whole over the world, so nothing of it shows until it falls.
+    pub fn hides_world(&self) -> bool {
+        self.phase() == ScreenTransitionPhase::Hold
+    }
+
+    /// Whether the place the view stands in is yet to show: the cover falls over a picture of the
+    /// view left, or stands whole.
+    pub fn covers_place(&self) -> bool {
+        matches!(
+            self.phase(),
+            ScreenTransitionPhase::Out | ScreenTransitionPhase::Hold
+        )
+    }
+
     pub(super) fn advance(
         &mut self,
         frame: Seconds,

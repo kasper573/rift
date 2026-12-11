@@ -9,7 +9,7 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-use crate::core::render::transition::{ActiveTransition, ScreenTransitionPhase};
+use crate::core::render::transition::ActiveTransition;
 
 pub struct UploadPlugin;
 
@@ -47,8 +47,11 @@ impl UploadBudget<'_> {
     /// Spends `bytes`, if what is left holds them: what is larger than the whole budget goes
     /// alone in a frame, the first thing spent.
     pub fn spend(&mut self, bytes: usize) -> bool {
-        let covered =
-            self.unwatched.is_some() || self.transition.as_deref().is_some_and(hides_world);
+        let covered = self.unwatched.is_some()
+            || self
+                .transition
+                .as_deref()
+                .is_some_and(ActiveTransition::hides_world);
         self.uploads.spend(bytes, per_frame(covered))
     }
 }
@@ -59,7 +62,7 @@ pub fn spend(world: &mut World, bytes: usize) -> bool {
     let covered = world.contains_resource::<Unwatched>()
         || world
             .get_resource::<ActiveTransition>()
-            .is_some_and(hides_world);
+            .is_some_and(ActiveTransition::hides_world);
     world
         .get_resource_mut::<FrameUploads>()
         .is_none_or(|mut uploads| uploads.spend(bytes, per_frame(covered)))
@@ -99,8 +102,4 @@ fn per_frame(covered: bool) -> usize {
     } else {
         PER_FRAME
     }
-}
-
-fn hides_world(transition: &ActiveTransition) -> bool {
-    transition.phase() == ScreenTransitionPhase::Hold
 }

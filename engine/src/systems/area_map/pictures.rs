@@ -25,6 +25,7 @@ use super::survey::Survey;
 use crate::core::content::Content;
 use crate::core::gui;
 use crate::core::math::{Pos, Rect};
+use crate::core::render::transition::ActiveTransition;
 use crate::core::timeline;
 use crate::core::units::{MeterSize, Meters};
 use crate::core::work::{THREADS_BEHIND, Work, WorkKind, WorkStep};
@@ -618,10 +619,19 @@ const FADE_SECS: f64 = 0.25;
 /// around it stands still, and a zoom shows sharp as soon as the threads can draw it. A square asked
 /// for ahead of any map's showing is drawn behind the view, as many at a time as work there, and
 /// again among the view's work once a map comes to want it.
+///
+/// While a cover keeps the place from showing, nothing comes into view: the cover waits on the
+/// maps and the ground alike, and falls the sooner the less any thread stands idle. So what a map
+/// waits for may then take every thread too, and no square is begun behind the view, where a
+/// thread would only share the cores of the work the cover waits on.
 fn start_reading(world: &mut World, order: &[(Place, Wanted)]) {
     let jobs = world.resource::<Work>().clone();
+    let covered = world
+        .get_resource::<ActiveTransition>()
+        .is_some_and(ActiveTransition::covers_place);
     let opened_room = crate::core::work::threads();
     let room = (opened_room / 2).max(1);
+    let awaited_room = if covered { opened_room } else { room };
     let beside_room = (room / 2).max(1);
     let mut map = world.resource_mut::<MapPictures>();
     let busy = |map: &MapPictures, lane: Lane| {
@@ -639,9 +649,9 @@ fn start_reading(world: &mut World, order: &[(Place, Wanted)]) {
         let lane = wanted.lane();
         let full = match lane {
             Lane::Opened => opened + awaited + beside >= opened_room,
-            Lane::Awaited => opened + awaited + beside >= room,
+            Lane::Awaited => opened + awaited + beside >= awaited_room,
             Lane::Beside => opened + awaited + beside >= room || beside >= beside_room,
-            Lane::Behind => behind >= THREADS_BEHIND,
+            Lane::Behind => covered || behind >= THREADS_BEHIND,
         };
         if full {
             continue;
