@@ -284,35 +284,24 @@ optional:
 
 #### What a scenario must meet
 
-Every scenario's frames are held to the same criteria:
+Every scenario's frames are held to:
 
-- a mean frame rate at or over the floor of its video preset: 60 fps at the highest, 90 fps at the
-  lowest;
-- at most 1% of frames slower than the floor's period;
-- no frame longer than 48 ms, but for the editor's opening, which may take one: its window's
-  first picture;
-- nothing the view takes in missing. An opening is spared this one, as its view is still arriving;
-- every arrival standing within 2 s.
+- a mean frame rate at or over the floor of its video preset;
+- at most a share of frames slower than the floor's period;
+- how many frames may stall, taking longer than the stall bound. The editor's opening may take one
+  more: its window's first picture;
+- how many frames may show anything the view takes in missing. An opening is spared this one, as its
+  view is still arriving;
+- how long an arrival may take to stand.
 
-Some scenarios are allowed more where their frames come close to these:
+Their values live in the bench alone: a standard allowance, and each scenario's own where its
+frames are allowed more. A scenario that misses one says by how much, against its bound.
 
-| Scenario | Highest | Lowest |
-|---|---|---|
-| `still`, `orbit`, `zoom`, `ui-storm`, `players`, `editor-overview` | | 2% slow |
-| `map` | | 5% slow |
-| `fly` | 5% slow | |
-| `editor-switch` | 5% slow | 2% slow |
-| `editor-scene` | 5% slow, 1 stall, 10 frames missing | 10% slow, 10 frames missing |
-| `editor-camera` | 1 stall, 20 frames missing, arrivals 2.5 s | 5% slow, 15 frames missing |
-| `editor-zoom-out` | 1 stall | 3% slow, 50 frames missing |
-| `editor-fly` | 1 stall | 1 stall |
-| `editor-jump` | arrivals 2.5 s | |
-
-The `desktop` scenario guards the measurement itself. The engine's emptiest view must draw at over
-300 fps whatever the benched game costs to draw; when it doesn't, the desktop is holding the frames
-back, every scenario would measure the desktop rather than the engine, and the harness fails. A
-machine whose load average is over half its cores is warned about, as its frames measure that load
-too.
+The `desktop` scenario guards the measurement itself. The engine's emptiest view must draw far
+faster than any floor whatever the benched game costs to draw; when it doesn't, the desktop is
+holding the frames back, every scenario would measure the desktop rather than the engine, and the
+harness fails. A machine whose load average is over half its cores is warned about, as its frames
+measure that load too.
 
 The memory part has rules of its own. It crosses a player back and forth between the spawn area and
 the area its first warp leads to, then stands them still: once the first crossings have filled the
