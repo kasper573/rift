@@ -13,6 +13,16 @@ use crate::core::render::transition::{ActiveTransition, ScreenTransitionPhase};
 
 pub struct UploadPlugin;
 
+impl UploadPlugin {
+    /// Adds the plugin to `app` unless it is there already. Every plugin whose systems spend
+    /// the budget calls it as it builds, so none spends a budget that no frame begins anew.
+    pub fn ensure(app: &mut App) {
+        if !app.is_plugin_added::<UploadPlugin>() {
+            app.add_plugins(UploadPlugin);
+        }
+    }
+}
+
 impl Plugin for UploadPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<FrameUploads>()

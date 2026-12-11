@@ -290,6 +290,7 @@ pub struct BodyPlugin;
 impl Plugin for BodyPlugin {
     fn build(&self, app: &mut App) {
         crate::core::work::WorkPlugin::ensure(app);
+        super::gpu::upload::UploadPlugin::ensure(app);
         app.init_resource::<Paints>()
             .init_resource::<PendingClips>()
             .init_asset::<GltfClips>()

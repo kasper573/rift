@@ -128,7 +128,6 @@ impl Plugin for WorldScenePlugin {
             HierarchyPropagatePlugin::<RenderLayers>::new(PostUpdate),
             body::BodyPlugin,
             gpu::draw::GroundDrawPlugin,
-            gpu::upload::UploadPlugin,
             gpu::arena::ModelArenaPlugin,
             gpu::cull::PropCullPlugin,
             gpu::prop_draw::PropDrawPlugin,

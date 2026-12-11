@@ -14,6 +14,7 @@ use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 use rayon::prelude::*;
 
+use super::gpu::upload::UploadBudget;
 use super::material::{SurfaceFinish, WorldMaterial};
 use crate::core::assets::loader::decode_png;
 use crate::core::math::Rgb;
@@ -58,27 +59,38 @@ pub struct Paints {
 
 enum PaintState {
     Baking(Task<Result<Baked, String>>),
+    Baked(Box<Baked>),
     Done(Painted),
     Failed,
 }
 
-/// Takes in every paint whose bake has finished.
-pub(super) fn advance_bakes(mut paints: ResMut<Paints>, mut images: ResMut<Assets<Image>>) {
+/// Takes in every paint whose bake has finished, as the frame's uploads have room for its
+/// textures: a body's paints finish together, and would all go to the GPU in one frame.
+pub(super) fn advance_bakes(
+    mut paints: ResMut<Paints>,
+    mut images: ResMut<Assets<Image>>,
+    mut budget: UploadBudget,
+) {
     let paints = paints.as_mut();
-    for (paint, baking) in paints.baked.iter_mut() {
-        if let PaintState::Baking(task) = baking
+    for (paint, state) in paints.baked.iter_mut() {
+        if let PaintState::Baking(task) = state
             && let Some(baked) = check_ready(task)
         {
-            *baking = match baked {
-                Ok(baked) => PaintState::Done(Painted {
-                    colour: images.add(baked.colour),
-                    surface: baked.surface.map(|surface| images.add(surface)),
-                }),
+            *state = match baked {
+                Ok(baked) => PaintState::Baked(Box::new(baked)),
                 Err(problem) => {
                     warn!("could not paint {}: {problem}", paint.base);
                     PaintState::Failed
                 }
             };
+        }
+        if matches!(state, PaintState::Baked(baked) if budget.spend(baked.bytes()))
+            && let PaintState::Baked(baked) = std::mem::replace(state, PaintState::Failed)
+        {
+            *state = PaintState::Done(Painted {
+                colour: images.add(baked.colour),
+                surface: baked.surface.map(|surface| images.add(surface)),
+            });
         }
     }
 }
@@ -120,7 +132,7 @@ impl Painter<'_> {
         });
         match baking {
             PaintState::Done(texture) => Some(texture.clone()),
-            PaintState::Baking(_) | PaintState::Failed => None,
+            PaintState::Baking(_) | PaintState::Baked(_) | PaintState::Failed => None,
         }
     }
 
@@ -206,6 +218,17 @@ async fn read_image(assets: &AssetServer, path: &str) -> Result<Image, String> {
 pub struct Baked {
     pub colour: Image,
     pub surface: Option<Image>,
+}
+
+impl Baked {
+    fn bytes(&self) -> usize {
+        [Some(&self.colour), self.surface.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter_map(|image| image.data.as_ref())
+            .map(Vec::len)
+            .sum()
+    }
 }
 
 /// `layers` baked over `base` for surfaces of `finish`, every row across the threads: none when a

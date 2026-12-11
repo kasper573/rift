@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 
 use super::impostor::AtlasKey;
 use super::slab::{SLABS, Slab, SlabBlock, SlabSpace};
-use super::upload::UploadBudget;
+use super::upload::{UploadBudget, UploadPlugin};
 use crate::core::budget::{self, Pool};
 use crate::core::carve::{self, Opening};
 use crate::core::math::Pos;
@@ -49,6 +49,7 @@ pub struct ModelArenaPlugin;
 
 impl Plugin for ModelArenaPlugin {
     fn build(&self, app: &mut App) {
+        UploadPlugin::ensure(app);
         app.add_plugins(ExtractComponentPlugin::<PropArena>::default())
             .init_resource::<PropModels>()
             .add_systems(Last, (forget_models, prepare_models, send_models).chain());

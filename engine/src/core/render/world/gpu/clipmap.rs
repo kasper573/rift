@@ -28,7 +28,7 @@ use bevy::tasks::Task;
 
 use super::canopy::{CANOPY_BANDS, CANOPY_TEXEL_SAMPLES, Canopy};
 use super::surface::{self, standing, surface_levels, surface_shapes, wet};
-use super::upload::UploadBudget;
+use super::upload::{UploadBudget, UploadPlugin};
 use crate::core::budget::{Held, Pool, Taken};
 use crate::core::ground::{
     GroundHeight, GroundSize, Heightfield, LaidGround, MadeTerrains, PaintMap, PaintNames,
@@ -55,6 +55,7 @@ pub struct GroundClipmapPlugin;
 
 impl Plugin for GroundClipmapPlugin {
     fn build(&self, app: &mut App) {
+        UploadPlugin::ensure(app);
         app.add_systems(PostUpdate, keep_clipmaps);
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;

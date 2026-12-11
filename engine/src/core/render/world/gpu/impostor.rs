@@ -33,7 +33,7 @@ use super::arena::{
     self, InstanceArenas, LevelRange, ModelArena, ModelKey, PartRanges, PlacedModel,
 };
 use super::residency::Residency;
-use super::upload::UploadBudget;
+use super::upload::{UploadBudget, UploadPlugin};
 use crate::core::budget::{Held, Pool, Taken};
 use crate::core::derived::{self, DerivedKey};
 use crate::core::jobs::Handoff;
@@ -73,6 +73,7 @@ impl Plugin for ImpostorPlugin {
                     read_bakes.in_set(RenderSystems::Cleanup),
                 ),
             );
+        UploadPlugin::ensure(app);
         app.insert_resource(ImpostorStore::new(baked, missed))
             .add_systems(Last, keep_impostors.after(arena::send_models));
     }
