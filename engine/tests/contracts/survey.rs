@@ -4,7 +4,7 @@ use std::sync::Arc;
 use bevy::color::LinearRgba;
 use bevy::math::Vec2;
 use engine::core::content::Content;
-use engine::core::ground::{GroundSize, WaterSurface};
+use engine::core::ground::{GroundSize, Heightfield, WaterSurface};
 use engine::core::render::world::gpu::impostor::{PLAN_PIXELS, PlanFromAbove};
 use engine::core::units::{MeterSize, Meters};
 use engine::systems::area::prop::PropDef;
@@ -81,6 +81,54 @@ fn a_map_draws_each_terrain_the_water_and_every_prop_from_its_plan_where_they_li
         standing_in != beside && standing_in[0].abs_diff(standing_in[2]) < 30,
         "the hut whose plan comes draws by its footprint {standing_in:?}, in no colour of its \
          own, over the rock {beside:?}"
+    );
+}
+
+#[test]
+fn a_map_traces_an_even_slope_in_contour_lines_unbroken_across_a_picture() {
+    let size = GroundSize {
+        width: 184,
+        height: 64,
+    };
+    let slope = Heightfield::from_fn(size, HEIGHTS, |column, _| {
+        Meters(f64::from(column) / 16.0 - 7.5)
+    });
+    let content = Game::new()
+        .area("slope", &Map::open(184, 64), json!([]))
+        .ground("slope", &slope)
+        .hero("slope", 1.0, 1.0)
+        .edit_settings(|settings| settings["map_detail"] = json!(DETAIL.0))
+        .load();
+    let id = content.declared::<AreaDef>("slope").expect("the slope");
+    let area = area::loaded(&content, id).expect("the slope is loaded");
+    let survey = Survey::new(&content, area, DETAIL, &PropPlans::new(), &HashSet::new());
+
+    let picture = survey
+        .draw(MapTile {
+            level: 0,
+            column: 1,
+            row: 0,
+        })
+        .expect("the slope's ground reads");
+
+    let (rows, _) = picture.as_chunks::<{ MAP_PICTURE_PIXELS as usize * 4 }>();
+    let (pixels, _) = rows[0].as_chunks::<4>();
+    let ground = pixels
+        .iter()
+        .max_by_key(|color| pixels.iter().filter(|other| other == color).count())
+        .expect("a row of pixels");
+    let lines = pixels
+        .windows(2)
+        .filter(|pair| pair[0] == *ground && pair[1] != *ground)
+        .count();
+    assert_eq!(
+        lines, 8,
+        "ground that rises a metre every 8 m shows eight lines across a square of 64 m"
+    );
+    let broken = rows.iter().position(|row| *row != rows[0]);
+    assert_eq!(
+        broken, None,
+        "every line runs down the whole picture, a slope that rises the same all the way down"
     );
 }
 

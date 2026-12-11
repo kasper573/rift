@@ -1132,6 +1132,60 @@ impl Field {
             .unwrap_or_default()
     }
 
+    /// The lines along which the values cross each of `thresholds`, which rise, in the grids'
+    /// cells: each line in the pieces the blocks it runs through cut it into, a piece ending on
+    /// the point the next begins on, which a line drawn thinner than a pixel shows nothing of. A
+    /// trace reads every cell it is given once for each threshold, and of many thresholds few
+    /// cross any one block: so each block is traced on its own, at the thresholds its values
+    /// lie on both sides of.
+    fn lines_in_pieces(&self, thresholds: &[f32]) -> Vec<MultiLineString<f64>> {
+        let mut lines = vec![Vec::new(); thresholds.len()];
+        for row in (0..self.rows.saturating_sub(1)).step_by(TRACED_BLOCK) {
+            for column in (0..self.columns.saturating_sub(1)).step_by(TRACED_BLOCK) {
+                let across = (TRACED_BLOCK + 1).min(self.columns - column);
+                let down = (TRACED_BLOCK + 1).min(self.rows - row);
+                let values: Vec<f64> = (row..row + down)
+                    .flat_map(|row| {
+                        let from = row * self.columns + column;
+                        self.values[from..from + across].iter().copied()
+                    })
+                    .map(f64::from)
+                    .collect();
+                let (low, high) = values
+                    .iter()
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), value| {
+                        (low.min(*value), high.max(*value))
+                    });
+                // A threshold is crossed between a value under it and one at or over it.
+                let first = thresholds.partition_point(|threshold| f64::from(*threshold) <= low);
+                let past = thresholds.partition_point(|threshold| f64::from(*threshold) <= high);
+                let builder = ContourBuilder::new(across, down, true);
+                let on_edge = |point: &Coord<f64>| {
+                    point.x == 0.0
+                        || point.y == 0.0
+                        || point.x == across as f64
+                        || point.y == down as f64
+                };
+                let origin = Coord {
+                    x: (self.column + column) as f64,
+                    y: (self.row + row) as f64,
+                };
+                for at in first..past {
+                    let Ok(traced) = builder.lines(&values, &[f64::from(thresholds[at])]) else {
+                        continue;
+                    };
+                    let rings = traced.into_iter().flat_map(|line| line.into_inner().0.0);
+                    lines[at].extend(
+                        rings
+                            .flat_map(|ring| pieces_off(ring.0, on_edge))
+                            .map(|piece| piece.into_iter().map(|point| point + origin).collect()),
+                    );
+                }
+            }
+        }
+        lines.into_iter().map(MultiLineString).collect()
+    }
+
     fn builder(&self) -> ContourBuilder {
         ContourBuilder::new(self.columns, self.rows, true)
             .x_origin(self.column as f64)
@@ -1142,6 +1196,34 @@ impl Field {
         self.values.iter().map(|value| f64::from(*value)).collect()
     }
 }
+
+/// The stretches of `ring`, which ends on the point it begins on, between the points `cut` holds
+/// for: the ring whole where it holds for none.
+fn pieces_off(ring: Vec<Coord<f64>>, cut: impl Fn(&Coord<f64>) -> bool) -> Vec<Vec<Coord<f64>>> {
+    let Some(first) = ring.iter().position(&cut) else {
+        return vec![ring];
+    };
+    let round = &ring[..ring.len() - 1];
+    let mut pieces = Vec::new();
+    let mut piece = Vec::new();
+    for point in round[first..].iter().chain(&round[..first]) {
+        if !cut(point) {
+            piece.push(*point);
+            continue;
+        }
+        let ended = std::mem::take(&mut piece);
+        if ended.len() > 1 {
+            pieces.push(ended);
+        }
+    }
+    if piece.len() > 1 {
+        pieces.push(piece);
+    }
+    pieces
+}
+
+/// How many cells a side the blocks a field's lines are traced in are.
+const TRACED_BLOCK: usize = 32;
 
 /// The grids of an area's ground the survey draws from.
 struct SurveyGround {
@@ -1553,7 +1635,7 @@ fn trace_contours(picture: &mut Pixmap, canvas: &Canvas, heights: &[f32]) {
     let steps: Vec<i64> =
         ((low / interval).ceil() as i64..=(high / interval).floor() as i64).collect();
     let thresholds: Vec<f32> = steps.iter().map(|step| *step as f32 * interval).collect();
-    for (step, line) in steps.iter().zip(heights.lines(&thresholds)) {
+    for (step, line) in steps.iter().zip(heights.lines_in_pieces(&thresholds)) {
         let (width, alpha) = if step.rem_euclid(CONTOUR_MAJOR) == 0 {
             CONTOUR_MAJOR_LINE
         } else {
