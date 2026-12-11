@@ -500,9 +500,10 @@ fn bind_props(
     }
 }
 
-/// Bakes every impostor waiting whose parts' pipelines are built and materials bound: each model
-/// drawn into the atlas's bake targets by its parts' own shaders, the view bound as the lit pass
-/// binds it and the atlas's cells where the instances would be, and its texels sent for.
+/// Bakes the impostors waiting whose parts' pipelines are built and materials bound, as many as a
+/// frame sets going: each model drawn into the atlas's bake targets by its parts' own shaders, the
+/// view bound as the lit pass binds it and the atlas's cells where the instances would be, and its
+/// texels sent for.
 fn draw_bakes(bakes: BakeQueue) {
     let BakeQueue {
         device,
@@ -572,8 +573,14 @@ fn draw_bakes(bakes: BakeQueue) {
     warmth.warm_impostors(&mut pipeline, &cache);
     let jobs = std::mem::take(&mut orders.bakes);
     let mut encoder = device.create_command_encoder(&default());
-    let mut baked = false;
+    let mut baked = 0;
     for job in jobs {
+        // Bakes whose pipelines came ready together would all be drawn, and all read back, on
+        // one frame: they are drawn as they are set going, a few a frame.
+        if baked == impostor::BAKES_PER_FRAME {
+            orders.bakes.push(job);
+            continue;
+        }
         let Some(parts) = bake_parts(
             &mut pipeline,
             &cache,
@@ -632,9 +639,9 @@ fn draw_bakes(bakes: BakeQueue) {
             job.key,
             job.frame(),
         ));
-        baked = true;
+        baked += 1;
     }
-    if baked {
+    if baked > 0 {
         queue.submit([encoder.finish()]);
     }
 }

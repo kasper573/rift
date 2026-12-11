@@ -87,9 +87,9 @@ pub(super) struct ImpostorsPrepared;
 /// fill a covered frame's budget, while what waits to be sent stays a few frames' worth.
 const READS_AHEAD: usize = 12;
 
-/// How many models' bakes are set going in one frame, each about a millisecond of the GPU's time
-/// once its parts' pipelines are built.
-const BAKES_PER_FRAME: usize = 4;
+/// How many models' bakes are set going in one frame, and how many drawn in one, each about a
+/// millisecond of the GPU's time once its parts' pipelines are built.
+pub const BAKES_PER_FRAME: usize = 4;
 
 /// The impostors of every model the world draws, as far as each has come: its file being read,
 /// waiting to be baked, being baked, its blocks waiting for room in the frame's upload budget, or
@@ -1602,7 +1602,7 @@ impl Readback {
         if !ok {
             return Some(Err(()));
         }
-        let bytes = self.buffer.slice(..).get_mapped_range().ok()?.to_vec();
+        let bytes = self.buffer.slice(..).get_mapped_range().ok()?;
         let pixels = (ATLAS_PIXELS * ATLAS_PIXELS) as usize;
         let (albedo, rest) = bytes.split_at(pixels * ALBEDO_BYTES);
         let (normal, depth) = rest.split_at(pixels * NORMAL_BYTES);
