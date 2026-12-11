@@ -544,9 +544,11 @@ impl EditorDriver {
         })
     }
 
-    /// The glance once every view's scenery stands whole after the view was taken somewhere new
-    /// at frame `since`: the frames until then take in what still stands, timed rather than
-    /// faulted, as on an arrival.
+    /// The glance once every view's scenery stands whole after the view was taken somewhere new:
+    /// the frames from `since` until then take in what still stands, timed rather than faulted,
+    /// as on an arrival. `since` is a frame glanced at before the input that takes the view
+    /// there is sent, as the view leaves on the frame the input lands, which the editor only
+    /// tells of afterwards.
     pub fn arrived(&mut self, since: u32) -> Result<EditorStageGlance, Failure> {
         let stood = self.stood()?;
         self.read_frames(true)?;
@@ -568,7 +570,7 @@ impl EditorDriver {
     /// the frames until then take in what still stands, timed rather than faulted, as on an
     /// arrival.
     pub fn leap(&mut self, lines: i32) -> Result<EditorStage, Failure> {
-        let since = self.snapshot()?.frame;
+        let since = self.stage_glance()?.frame;
         hands::wheel(self, lines)?;
         let stage = self.stage_at_rest()?;
         let stood = self.stage_for("the scenery to stand after the leap", LONG, |glance| {

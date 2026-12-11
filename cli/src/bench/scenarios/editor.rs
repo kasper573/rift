@@ -732,7 +732,8 @@ fn browse_scene(driver: &mut EditorDriver) -> Result<(), Failure> {
             driver.settled()?;
             let stage = driver.stage()?;
             hands::move_pointer(driver, stage.viewport.center())?;
-            let since = hands::key(driver, "f")?.frame;
+            let since = driver.stage_glance()?.frame;
+            hands::key(driver, "f")?;
             driver.stage_at_rest()?;
             driver.arrived(since)?;
         }
@@ -746,7 +747,8 @@ fn browse_scene(driver: &mut EditorDriver) -> Result<(), Failure> {
 /// Double-clicks the scene tree's folder under the pointer, which opens or closes it and shows it
 /// on the stage: the view taken to the folder, an arrival.
 fn show_folder(driver: &mut EditorDriver) -> Result<(), Failure> {
-    let since = hands::click(driver, Button::Left, 2)?.frame;
+    let since = driver.stage_glance()?.frame;
+    hands::click(driver, Button::Left, 2)?;
     driver.settled()?;
     driver.stage_at_rest()?;
     driver.arrived(since)?;
@@ -766,7 +768,8 @@ fn switch_area(driver: &mut EditorDriver, area: &str) -> Result<(), Failure> {
     driver.shortcut(CTRL, "a")?;
     hands::type_text(driver, area)?;
     driver.settled()?;
-    let since = hands::key(driver, "Return")?.frame;
+    let since = driver.stage_glance()?.frame;
+    hands::key(driver, "Return")?;
     hands::wait_for(driver, "the other area's tab", BUDGET, |snapshot| {
         (snapshot.tab.as_ref() != Some(&first) && snapshot.stage.is_some()).then_some(())
     })?;
@@ -778,7 +781,8 @@ fn switch_area(driver: &mut EditorDriver, area: &str) -> Result<(), Failure> {
         .find(|element| element.button && element.text.as_ref() == Some(&first))
         .ok_or_else(|| harness(&format!("the editor shows no tab {first}")))?;
     hands::move_pointer(driver, tab.rect.center())?;
-    let since = hands::click(driver, Button::Left, 1)?.frame;
+    let since = driver.stage_glance()?.frame;
+    hands::click(driver, Button::Left, 1)?;
     hands::wait_for(driver, "the first area's tab", BUDGET, |snapshot| {
         (snapshot.tab.as_ref() == Some(&first) && snapshot.stage.is_some()).then_some(())
     })?;
