@@ -1367,7 +1367,7 @@ pub struct PropCulls(pub HashMap<Entity, SceneryCull>);
 #[derive(Default)]
 pub struct SceneryCull {
     pub table: Option<GpuDrawTable>,
-    /// The arena's and the models' changes the table was made after.
+    /// The arena's changes to what it draws and the models' changes the table was made after.
     made_after: Option<(u64, u64)>,
     /// Where each chunk's anchor lies from the views' origin, by its place among the arena's
     /// anchors, as told for the arena's changes and the origin they were told for.
@@ -1507,7 +1507,7 @@ pub(super) fn prepare_culls(
             continue;
         };
         let cull = culls.0.entry(main.id()).or_default();
-        let changes = (arena.changes, models.changes);
+        let changes = (arena.drawn_changes, models.changes);
         if cull.made_after != Some(changes) {
             cull.table = GpuDrawTable::new(&device, &queue, draw_table(arena, &models));
             cull.made_after = Some(changes);
@@ -1924,29 +1924,22 @@ fn anchor_offset(anchor: Pos<Meters>, origin: Pos<Meters>) -> Vec3 {
 /// The table drawing what `arena` holds of the props whose models are on the GPU: their parts
 /// where they are dressed, their impostors and boxes regardless.
 fn draw_table(arena: &GpuInstances, models: &ModelArena) -> DrawTable {
-    DrawTable::of(arena.chunks.values().flat_map(|chunk| {
-        chunk
-            .contents
-            .props
-            .iter()
-            .filter_map(|&(prop, model, instances)| {
-                let dressed = arena.dressed.get(&prop);
-                Some((
-                    prop,
-                    DrawnProp {
-                        model,
-                        placed: models.slabs.get(&model)?,
-                        instances,
-                        dressed: dressed.is_some(),
-                        fades: dressed.is_some_and(|dressed| dressed.fades),
-                        overhang: dressed.map_or(0.0, |dressed| dressed.overhang.0 as f32),
-                        translucency: dressed.map_or(0.0, |dressed| dressed.translucency),
-                        impostor: dressed.and_then(|dressed| dressed.impostor),
-                        variety: dressed
-                            .map_or_else(ColorVariety::default, |dressed| dressed.variety),
-                    },
-                ))
-            })
+    DrawTable::of(arena.props.iter().filter_map(|(&prop, held)| {
+        let dressed = arena.dressed.get(&prop);
+        Some((
+            prop,
+            DrawnProp {
+                model: held.model,
+                placed: models.slabs.get(&held.model)?,
+                instances: held.instances,
+                dressed: dressed.is_some(),
+                fades: dressed.is_some_and(|dressed| dressed.fades),
+                overhang: dressed.map_or(0.0, |dressed| dressed.overhang.0 as f32),
+                translucency: dressed.map_or(0.0, |dressed| dressed.translucency),
+                impostor: dressed.and_then(|dressed| dressed.impostor),
+                variety: dressed.map_or_else(ColorVariety::default, |dressed| dressed.variety),
+            },
+        ))
     }))
 }
 

@@ -9,7 +9,7 @@
 //! instances keep their precision however far out on the ground they stand, and the origin moves
 //! without a single instance being written again.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -725,10 +725,55 @@ pub struct GpuInstances {
     /// where it hides the camera's subject. An instance placed starts whole.
     pub shown: Slab,
     pub chunks: HashMap<u64, GpuChunk>,
+    /// How many instances of each prop the chunks hold, with its model.
+    pub props: BTreeMap<u32, HeldProp>,
     pub dressed: HashMap<u32, Arc<DressedProp>>,
     pub changes: u64,
+    /// How many times what the arena draws has changed: a prop come or gone, its model or its
+    /// dressing. Chunks coming and going among props already held leave it.
+    pub drawn_changes: u64,
     pending: Vec<(u64, Arc<[u8]>)>,
     capacity: u64,
+}
+
+/// How many instances of a prop an arena's chunks hold, and the model they draw.
+pub struct HeldProp {
+    pub model: ModelKey,
+    pub instances: u32,
+}
+
+impl GpuInstances {
+    fn hold(&mut self, contents: &ChunkContents) {
+        for &(prop, model, instances) in contents.props.iter().filter(|held| held.2 > 0) {
+            match self.props.entry(prop) {
+                std::collections::btree_map::Entry::Vacant(vacant) => {
+                    vacant.insert(HeldProp { model, instances });
+                    self.drawn_changes += 1;
+                }
+                std::collections::btree_map::Entry::Occupied(mut occupied) => {
+                    let held = occupied.get_mut();
+                    held.instances += instances;
+                    if held.model != model {
+                        held.model = model;
+                        self.drawn_changes += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    fn let_go(&mut self, contents: &ChunkContents) {
+        for &(prop, _, instances) in &contents.props {
+            let Some(held) = self.props.get_mut(&prop) else {
+                continue;
+            };
+            held.instances = held.instances.saturating_sub(instances);
+            if held.instances == 0 {
+                self.props.remove(&prop);
+                self.drawn_changes += 1;
+            }
+        }
+    }
 }
 
 /// Where a chunk's instances lie in its arena's slab, in bytes, how many there are, the place of
@@ -755,8 +800,10 @@ impl Default for GpuInstances {
                 &PROP_INSTANCES,
             ),
             chunks: HashMap::new(),
+            props: BTreeMap::new(),
             dressed: HashMap::new(),
             changes: 0,
+            drawn_changes: 0,
             pending: Vec::new(),
             capacity: 0,
         }
@@ -1121,7 +1168,8 @@ fn extract_instances(mut main: ResMut<MainWorld>, mut arenas: ResMut<InstanceAre
                 shown,
             } => {
                 let arena = arenas.0.entry(scenery).or_default();
-                arena.chunks.insert(
+                arena.hold(&contents);
+                let replaced = arena.chunks.insert(
                     chunk,
                     GpuChunk {
                         offset,
@@ -1131,6 +1179,9 @@ fn extract_instances(mut main: ResMut<MainWorld>, mut arenas: ResMut<InstanceAre
                         shown,
                     },
                 );
+                if let Some(replaced) = replaced {
+                    arena.let_go(&replaced.contents);
+                }
                 arena.changes += 1;
                 arena.pending.push((offset, bytes));
                 arena.capacity = arena.capacity.max(capacity);
@@ -1144,8 +1195,10 @@ fn extract_instances(mut main: ResMut<MainWorld>, mut arenas: ResMut<InstanceAre
                 }
             }
             InstanceChange::Removed { chunk } => {
-                if let Some(arena) = arenas.0.get_mut(&scenery) {
-                    arena.chunks.remove(&chunk);
+                if let Some(arena) = arenas.0.get_mut(&scenery)
+                    && let Some(removed) = arena.chunks.remove(&chunk)
+                {
+                    arena.let_go(&removed.contents);
                     arena.changes += 1;
                 }
             }
@@ -1153,11 +1206,13 @@ fn extract_instances(mut main: ResMut<MainWorld>, mut arenas: ResMut<InstanceAre
                 let arena = arenas.0.entry(scenery).or_default();
                 arena.dressed.insert(prop, dressed);
                 arena.changes += 1;
+                arena.drawn_changes += 1;
             }
             InstanceChange::Undressed { prop } => {
                 if let Some(arena) = arenas.0.get_mut(&scenery) {
                     arena.dressed.remove(&prop);
                     arena.changes += 1;
+                    arena.drawn_changes += 1;
                 }
             }
             InstanceChange::Dropped => {

@@ -58,6 +58,7 @@ use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 use engine::core::content::media::GltfInfos;
 use engine::core::content::{Content, ContentFile, FolderReader, table_of};
+use engine::core::ground::{GroundHeight, GroundReader};
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::render::camera::View;
 use engine::core::render::{WorldPlace, WorldRay, facing_rotation};
@@ -966,6 +967,8 @@ fn shown_stage(editor: &Editor, frame: &AreaFrame, rect: ERect) -> shown::ShownS
     let pins = pins::pins_shown(editor, frame);
     let whole = frame.drawn_ground();
     let looked_at = frame.canvas.camera.target;
+    let heights = frame.area().heights.at_hand();
+    let mut ground = heights.reader();
     let mut half = FIRST_MARKS_LOOK.0;
     let mut shown = loop {
         let around = Rect::new(
@@ -980,7 +983,7 @@ fn shown_stage(editor: &Editor, frame: &AreaFrame, rect: ERect) -> shown::ShownS
             .filter_map(|(id, bounds, _)| {
                 let (at, _) = frame
                     .canvas
-                    .glance_from(frame.middle_of(*bounds), *bounds)?;
+                    .glance_from(middle_of(&mut ground, *bounds), *bounds)?;
                 let pressable = rect.contains(at) && !pins.iter().any(|(pin, _)| pin.contains(at));
                 pressable.then_some((*id, at))
             })
@@ -1014,6 +1017,13 @@ fn shown_stage(editor: &Editor, frame: &AreaFrame, rect: ERect) -> shown::ShownS
             .then(|| frame.hit_pointer())
             .flatten(),
     }
+}
+
+/// The middle of `bounds` on the ground, where the map glances at what takes them.
+fn middle_of(ground: &mut GroundReader<'_, GroundHeight>, bounds: Rect<Meters>) -> DVec3 {
+    let middle = bounds.center();
+    let height = ground.height_at(middle);
+    DVec3::new(middle.x, height.0, middle.y)
 }
 
 /// How many of what the stage holds the probe is told of, nearest the middle first.
@@ -1898,13 +1908,6 @@ impl AreaSnapshot {
 
     pub fn area(&self) -> &area::Area {
         &self.picture.area
-    }
-
-    /// The middle of `bounds` on the ground, where the map glances at what takes them.
-    fn middle_of(&self, bounds: Rect<Meters>) -> DVec3 {
-        let middle = bounds.center();
-        let height = self.picture.area.heights.at_hand().height_at(middle);
-        DVec3::new(middle.x, height.0, middle.y)
     }
 
     /// The terrain of the area as the editor holds it, edits not yet loaded among it: what the
