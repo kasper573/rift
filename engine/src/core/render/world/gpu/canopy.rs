@@ -3,7 +3,7 @@
 //! worked out from the spots of the canopy that reach into the pieces read, so however large the
 //! ground, only the canopy over what the views hold is ever worked out.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use bevy::color::{LinearRgba, Srgba};
 use bevy::math::Vec3;
@@ -186,32 +186,47 @@ impl Canopy {
             let per_texel = CANOPY_TEXEL_SAMPLES as usize;
             let pixels_across = across * per_texel;
             let pixel_share = 1.0 / (per_texel * per_texel) as f32;
-            let mut thick: HashMap<(usize, usize, usize), f32> = HashMap::new();
-            for (at, &pixel) in painted.iter().enumerate() {
-                let slot = usize::from(pixel);
-                let Some(looks) = self.stands.get(slot) else {
-                    continue;
-                };
-                let (column, row) = (at % pixels_across, at / pixels_across);
-                let within = row / per_texel * across + column / per_texel;
-                for (index, look) in looks.iter().enumerate() {
-                    let grown = look.thick.as_ref().map_or(1.0, |field| {
-                        *thick.entry((slot, index, within)).or_insert_with(|| {
-                            let middle = Pos::new(
-                                bounds.min_x() + ((within % across) as f64 + 0.5) * texel,
-                                bounds.min_y() + ((within / across) as f64 + 0.5) * texel,
-                            );
-                            field.over(middle, Meters(texel)) as f32
-                        })
-                    });
-                    let texel = band_of(look.extent) * band_texels + within;
-                    let share = look.cover * grown * pixel_share;
-                    covers[texel] += share;
-                    colors[texel] += look.color * share;
-                    extents[texel] += look.extent.0 as f32 * share;
-                    strewn[texel] += look.per_square_meter * grown * pixel_share;
-                    sides[texel] += look.side * grown * pixel_share;
-                    lits[texel] += look.lit * share;
+            // How thick each stand met in the texel at hand grows there, by its terrain's slot
+            // and its place among that terrain's stands: a texel meets few, each at many pixels.
+            let mut thick: Vec<(usize, usize, f32)> = Vec::new();
+            for within in 0..band_texels {
+                thick.clear();
+                let (texel_column, texel_row) = (within % across, within / across);
+                let middle = Pos::new(
+                    bounds.min_x() + (texel_column as f64 + 0.5) * texel,
+                    bounds.min_y() + (texel_row as f64 + 0.5) * texel,
+                );
+                for pixel in 0..per_texel * per_texel {
+                    let column = texel_column * per_texel + pixel % per_texel;
+                    let row = texel_row * per_texel + pixel / per_texel;
+                    let Some(&painted) = painted.get(row * pixels_across + column) else {
+                        continue;
+                    };
+                    let slot = usize::from(painted);
+                    let Some(looks) = self.stands.get(slot) else {
+                        continue;
+                    };
+                    for (index, look) in looks.iter().enumerate() {
+                        let grown = look.thick.as_ref().map_or(1.0, |field| {
+                            let known = thick
+                                .iter()
+                                .find(|(of, stand, _)| (*of, *stand) == (slot, index))
+                                .map(|known| known.2);
+                            known.unwrap_or_else(|| {
+                                let grown = field.over(middle, Meters(texel)) as f32;
+                                thick.push((slot, index, grown));
+                                grown
+                            })
+                        });
+                        let at = band_of(look.extent) * band_texels + within;
+                        let share = look.cover * grown * pixel_share;
+                        covers[at] += share;
+                        colors[at] += look.color * share;
+                        extents[at] += look.extent.0 as f32 * share;
+                        strewn[at] += look.per_square_meter * grown * pixel_share;
+                        sides[at] += look.side * grown * pixel_share;
+                        lits[at] += look.lit * share;
+                    }
                 }
             }
         }
