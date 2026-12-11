@@ -17,7 +17,7 @@ use editor::user::{EditorSettings, UserFolder};
 use editor::views::area::camera::OrbitCamera;
 use engine::core::content::Content;
 use engine::core::math::{Pos, Rect, Size};
-use engine::core::units::{Bytes, Meters, Seconds, WindowPx};
+use engine::core::units::{Bytes, Meters, Millis, Seconds, WindowPx};
 use engine::systems::GameSettings;
 use engine::systems::input::map::KeyModifiers;
 use engine::systems::launch::ProbeDriver;
@@ -98,7 +98,8 @@ pub fn run(
                 video,
                 &Criteria {
                     stalls: gates::EDITOR_OPENING_STALLS,
-                    ..Criteria::opening(video, gates::EDITOR_OPENING)
+                    freeze: Millis(f32::MAX),
+                    ..Criteria::opening(video, Target::Editor, gates::EDITOR_OPENING)
                 },
                 opened.map(|(window, opening)| (window, Some(opening))),
                 args.smoke,
@@ -244,7 +245,7 @@ fn play(
 ) -> Result<(), String> {
     let mut fresh = true;
     for scenario in scenarios {
-        let criteria = Criteria::of(scenario.class, video, scenario.allowed);
+        let criteria = Criteria::of(scenario.class, video, Target::Editor);
         let mut runs = Vec::new();
         for run in 0..args.repeat.max(1) {
             if !fresh {

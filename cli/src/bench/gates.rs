@@ -157,6 +157,10 @@ pub const OPENING: Gate = at_most("arrival: opening", Unit::Seconds, 8.0);
 /// The player's arrival somewhere, from the move until the view is uncovered over the scenery
 /// standing there.
 pub const ARRIVAL: Gate = at_most("arrival", Unit::Seconds, 2.0);
+/// A designer's arrival somewhere in the editor: a leap of the camera or another area opened.
+pub const EDITOR_ARRIVAL: Gate = at_most("arrival: editor", Unit::Seconds, 2.5);
+/// The player's arrival somewhere on a machine confined to a few cores.
+pub const CONFINED_ARRIVAL: Gate = at_most("arrival: confined", Unit::Seconds, 3.0);
 /// The editor from its start until the area it opens stands drawn.
 pub const EDITOR_OPENING: Gate = at_most("arrival: editor opening", Unit::Seconds, 4.0);
 /// The frames past the stall the editor's opening may take: its window's first picture, on which

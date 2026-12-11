@@ -136,6 +136,11 @@ enum Command {
         /// with it tells nothing of how fast they are.
         #[arg(long)]
         systems: bool,
+        /// Judges the client by what a machine of few cores must hold: a display's rate and a
+        /// longer arrival. The bench confines nothing itself: start it confined to the cores
+        /// meant, as with `taskset`.
+        #[arg(long)]
+        confined: bool,
     },
     /// Simulated players against a running game server that takes any account's sign-in:
     /// COUNT of them, or as many as it holds within its tick budget.
@@ -280,6 +285,7 @@ fn main() {
             adapter,
             smoke,
             systems,
+            confined,
         } => {
             let args = bench::BenchArgs {
                 game,
@@ -296,6 +302,7 @@ fn main() {
                 adapter,
                 smoke,
                 systems,
+                confined,
             };
             match bench::run(&args) {
                 Ok(code) => std::process::exit(code),

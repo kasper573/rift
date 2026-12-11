@@ -1,9 +1,9 @@
 //! What the client and editor benches measure of the frames they watch, at each of the video
 //! settings they are watched at, against the criteria every scenario must meet: a frame rate no
 //! scenario's mean may fall below, higher for a scenario that asks less of the machine, a share of
-//! frames that may come slower than that, a stall no frame may reach but the few a scenario
-//! allows, nothing the view takes in left missing, and how long the view may take to stand after
-//! it moves somewhere new.
+//! the time outside arrivals that may pass in frames slower than a display shows, a stall no frame
+//! may reach but those allowed, how long the view may show anything it takes in missing, and how
+//! long it may take to stand after it moves somewhere new.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,7 +16,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::gates::{self, Gate};
+use super::scenario::Target;
 use crate::render::VideoPreset;
+
+/// The frame rate a client confined to a few cores must hold: what a display shows.
+const CONFINED: Fps = Fps(60.0);
 
 impl VideoPreset {
     /// The frame rate no scenario's mean may fall below at these settings.
@@ -70,105 +74,72 @@ impl Class {
 pub struct Criteria {
     /// The frame rate the mean over the measured window must reach.
     pub floor: Fps,
-    /// The share of frames that may take longer than the floor's period.
+    /// The frame rate the frames outside arrivals must hold for all but `slow_share` of their
+    /// time: an arrival is judged by how long it takes and by its stalls alone.
+    pub smooth: Fps,
+    /// The share of the time outside arrivals that may pass in frames slower than `smooth`.
     pub slow_share: f64,
     /// How long no frame may take, `stalls` aside.
     pub stall: Millis,
     /// How many frames may take longer than `stall`.
     pub stalls: u32,
-    /// How many frames may show anything the view takes in missing, the frames between a move to
-    /// a new place and the area standing there aside.
-    pub missing_frames: u32,
+    /// How long no frame at all may take, those `stalls` allows among them.
+    pub freeze: Millis,
+    /// How long the view may show anything it takes in missing, the frames between a move to a
+    /// new place and the area standing there aside.
+    pub missing: Seconds,
     /// How long the area may take to stand after the view moves somewhere new.
     pub arrival: Seconds,
 }
 
-/// What a scenario's frames are allowed at one video setting: the share of them that may take
-/// longer than the floor's period, how many may stall, how many may show the view's scenery
-/// missing, and how long an arrival may take.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Allowance {
-    pub slow_share: f64,
-    pub stalls: u32,
-    pub missing_frames: u32,
-    pub arrival: Seconds,
-}
-
-impl Allowance {
-    pub const STANDARD: Allowance = Allowance {
-        slow_share: 0.01,
-        stalls: 0,
-        missing_frames: 0,
-        arrival: Seconds(gates::ARRIVAL.most() as f32),
-    };
-}
-
-/// What a scenario's frames are allowed at each video setting.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Allowances {
-    pub highest: Allowance,
-    pub lowest: Allowance,
-}
-
-impl Allowances {
-    pub const STANDARD: Allowances = Allowances {
-        highest: Allowance::STANDARD,
-        lowest: Allowance::STANDARD,
-    };
-
-    /// The standard allowances but for the share of frames at the lowest setting that may be
-    /// slow.
-    pub const fn slow_at_lowest(share: f64) -> Allowances {
-        Allowances {
-            lowest: Allowance {
-                slow_share: share,
-                ..Allowance::STANDARD
-            },
-            ..Allowances::STANDARD
-        }
-    }
-
-    /// The standard allowances but for the share of frames at the highest setting that may be
-    /// slow.
-    pub const fn slow_at_highest(share: f64) -> Allowances {
-        Allowances {
-            highest: Allowance {
-                slow_share: share,
-                ..Allowance::STANDARD
-            },
-            ..Allowances::STANDARD
-        }
-    }
-
-    fn at(self, video: VideoPreset) -> Allowance {
-        match video {
-            VideoPreset::Highest => self.highest,
-            VideoPreset::Lowest => self.lowest,
-        }
-    }
-}
-
 impl Criteria {
-    /// What a scenario of `class` must meet at `video`, with what `allowed` allows it there.
-    pub fn of(class: Class, video: VideoPreset, allowed: Allowances) -> Criteria {
-        let allowed = allowed.at(video);
-        Criteria {
+    /// What a scenario of `class` must meet at `video`, on the `target` it plays on: a player's
+    /// view is held to more than a designer's, which may stall once, show a little missing and
+    /// take longer to arrive.
+    pub fn of(class: Class, video: VideoPreset, target: Target) -> Criteria {
+        let stall = Millis(48.0);
+        let shared = Criteria {
             floor: class.headroom(video).unwrap_or(video.floor()),
-            slow_share: allowed.slow_share,
-            stall: Millis(48.0),
-            stalls: allowed.stalls,
-            missing_frames: allowed.missing_frames,
-            arrival: allowed.arrival,
+            smooth: video.floor(),
+            slow_share: 0.01,
+            stall,
+            stalls: 0,
+            freeze: stall,
+            missing: Seconds(0.0),
+            arrival: Seconds(gates::ARRIVAL.most() as f32),
+        };
+        match target {
+            Target::Client => shared,
+            Target::Editor => Criteria {
+                stalls: 1,
+                freeze: Millis(100.0),
+                missing: Seconds(0.25),
+                arrival: Seconds(gates::EDITOR_ARRIVAL.most() as f32),
+                ..shared
+            },
         }
     }
 
-    /// What an opening must meet: a busy scene's frames, drawing what the view takes in as it
-    /// still arrives, and standing within `opening` of the program's start.
-    pub fn opening(video: VideoPreset, opening: Gate) -> Criteria {
+    /// What a client's scenario must meet at `video` on a machine confined to a few cores: the
+    /// rate a display shows, whatever its class, and longer to arrive.
+    pub fn confined(video: VideoPreset) -> Criteria {
         Criteria {
-            missing_frames: u32::MAX,
+            floor: CONFINED,
+            smooth: CONFINED,
+            arrival: Seconds(gates::CONFINED_ARRIVAL.most() as f32),
+            ..Criteria::of(Class::Busy, video, Target::Client)
+        }
+    }
+
+    /// What an opening must meet: an arrival from the program's start, judged as one by its
+    /// stalls and by standing within `opening`, whatever its view shows and however fast while it
+    /// still arrives.
+    pub fn opening(video: VideoPreset, target: Target, opening: Gate) -> Criteria {
+        Criteria {
+            slow_share: 1.0,
+            missing: Seconds(f32::MAX),
             arrival: Seconds(opening.most() as f32),
-            ..Criteria::of(Class::Busy, video, Allowances::STANDARD)
+            ..Criteria::of(Class::Busy, video, target)
         }
     }
 
@@ -184,10 +155,16 @@ impl Criteria {
         }
         if stats.slow_share > self.slow_share {
             broken.push(format!(
-                "{:.2}% of frames slower than {:.1} ms (at most {:.2}%)",
+                "{:.2}% of the time outside arrivals in frames slower than {:.1} ms (at most {:.2}%)",
                 stats.slow_share * 100.0,
-                self.floor.period().0,
+                self.smooth.period().0,
                 self.slow_share * 100.0
+            ));
+        }
+        if self.freeze.0 > self.stall.0 && stats.worst.0 > self.freeze.0 {
+            broken.push(format!(
+                "a frame took {:.1} ms (at most {:.0})",
+                stats.worst.0, self.freeze.0
             ));
         }
         if stats.stalls > self.stalls {
@@ -203,8 +180,8 @@ impl Criteria {
                 })
                 .unwrap_or_default();
             broken.push(format!(
-                "{} frames stalled past {:.0} ms, the worst {:.1} ms{waited_on}",
-                stats.stalls, self.stall.0, stats.worst.0
+                "{} frames stalled past {:.0} ms (at most {}), the worst {:.1} ms{waited_on}",
+                stats.stalls, self.stall.0, self.stalls, stats.worst.0
             ));
         }
         if let Some(slowest) = stats.slowest_arrival
@@ -215,10 +192,10 @@ impl Criteria {
                 slowest.0, self.arrival.0
             ));
         }
-        if stats.missing_frames > self.missing_frames {
+        if stats.missing.0 > self.missing.0 {
             broken.push(format!(
-                "{} frames with the view's scenery missing (at most {})",
-                stats.missing_frames, self.missing_frames
+                "the view's scenery missing for {:.2} s over {} frames (at most {:.2} s)",
+                stats.missing.0, stats.missing_frames, self.missing.0
             ));
         }
         broken
@@ -377,8 +354,20 @@ impl Window {
         let at = |share: f64| super::nearest_rank(&times, share);
         let low_count = (count / 100).max(1);
         let low_mean = times[count - low_count..].iter().sum::<f32>() / low_count as f32;
-        let period = criteria.floor.period();
-        let slow = times.iter().filter(|&&time| time > period.0).count();
+        let period = criteria.smooth.period();
+        let (mut outside, mut slow, mut missing) = (0.0f32, 0.0f32, 0.0f32);
+        for sample in &self.samples {
+            if self.arriving(sample.frame) {
+                continue;
+            }
+            outside += sample.dt_ms.0;
+            if sample.dt_ms.0 > period.0 {
+                slow += sample.dt_ms.0;
+            }
+            if sample.missing > 0 {
+                missing += sample.dt_ms.0;
+            }
+        }
         let stalls = times
             .iter()
             .filter(|&&time| time > criteria.stall.0)
@@ -446,7 +435,8 @@ impl Window {
             p999: Millis(at(0.999)),
             low: Fps::of(Millis(low_mean)),
             worst: Millis(times[count - 1]),
-            slow_share: slow as f64 / count as f64,
+            slow_share: f64::from(slow) / f64::from(outside.max(f32::EPSILON)),
+            missing: Seconds(missing / 1000.0),
             stalls: stalls as u32,
             slowest_arrival: arrivals.iter().copied().max_by(|a, b| a.0.total_cmp(&b.0)),
             arrivals,
@@ -499,7 +489,8 @@ pub struct FrameStats {
     /// The mean frame rate of the slowest hundredth of the frames.
     pub low: Fps,
     pub worst: Millis,
-    /// The share of frames slower than the floor's period.
+    /// The share of the time outside arrivals that passed in frames slower than the criteria's
+    /// smooth rate.
     pub slow_share: f64,
     /// Frames slower than the stall the criteria allow.
     pub stalls: u32,
@@ -507,8 +498,10 @@ pub struct FrameStats {
     /// from the program's start.
     pub arrivals: Vec<Seconds>,
     pub slowest_arrival: Option<Seconds>,
-    /// Frames that showed anything the view takes in missing.
+    /// Frames outside arrivals that showed anything the view takes in missing, and how long they
+    /// showed it for.
     pub missing_frames: u32,
+    pub missing: Seconds,
     /// Frames that showed anything the view takes in as it stood before an edit.
     pub stale_frames: u32,
     pub cpu_main: Option<Millis>,
@@ -568,6 +561,7 @@ impl FrameStats {
             slowest_arrival: arrivals.iter().copied().max_by(|a, b| a.0.total_cmp(&b.0)),
             arrivals,
             missing_frames: 0,
+            missing: Seconds(0.0),
             stale_frames: 0,
             cpu_main: None,
             cpu_render: None,

@@ -89,6 +89,9 @@ pub struct BenchArgs {
     pub smoke: bool,
     /// Has the client and the editor time every run of their systems through each scenario.
     pub systems: bool,
+    /// Judges the client as on a machine confined to a few cores, which whoever starts the
+    /// bench confines it to.
+    pub confined: bool,
 }
 
 /// The server bench on the crowd, or on `game` followed by the client, editor and memory benches,
@@ -253,7 +256,7 @@ fn client(
                     Target::Client,
                     Class::Busy,
                     video,
-                    &Criteria::opening(video, gates::OPENING),
+                    &Criteria::opening(video, Target::Client, gates::OPENING),
                     opened.map(|(window, opening)| (window, Some(opening))),
                     args.smoke,
                 ));
@@ -542,7 +545,11 @@ fn measure(
     args: &BenchArgs,
     restart: &Restart,
 ) -> ScenarioResult {
-    let criteria = Criteria::of(scenario.class, video, scenario.allowed);
+    let criteria = if args.confined {
+        Criteria::confined(video)
+    } else {
+        Criteria::of(scenario.class, video, Target::Client)
+    };
     let mut results = Vec::new();
     for run in 0..args.repeat.max(1) {
         let started = Instant::now();

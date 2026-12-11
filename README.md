@@ -286,16 +286,24 @@ optional:
 
 Every scenario's frames are held to:
 
-- a mean frame rate at or over the floor of its video preset;
-- at most a share of frames slower than the floor's period;
-- how many frames may stall, taking longer than the stall bound. The editor's opening may take one
-  more: its window's first picture;
-- how many frames may show anything the view takes in missing. An opening is spared this one, as its
-  view is still arriving;
-- how long an arrival may take to stand.
+- a mean frame rate at or over a floor: its video preset's, and higher for a scenario that asks
+  less of the machine, so that weaker machines have room;
+- smoothness: outside arrivals, all but a small share of the time passes in frames no slower than
+  the preset's floor. The share is of time, not of frames, so a faster machine is judged alike;
+- no stall: no frame longer than the stall bound. The editor may take one a scenario, but never a
+  freeze, and its opening one more: its window's first picture;
+- nothing the view takes in missing outside arrivals. The editor may show a little, measured in
+  time; an opening is spared this, as its view is still arriving;
+- how long an arrival may take: from a move of the view somewhere new (a warp, a leap of the
+  editor's camera, another area opened) until the area stands there. An arrival is judged by its
+  time and its stalls alone.
 
-Their values live in the bench alone: a standard allowance, and each scenario's own where its
-frames are allowed more. A scenario that misses one says by how much, against its bound.
+Their values live in the bench alone. A scenario that misses one says by how much, against its
+bound.
+
+`--confined` judges the client by what a machine of few cores must hold: the rate a display shows
+and a longer arrival. The bench confines nothing itself, since the programs size their thread pools
+by the cores they are given: start it confined to the cores meant, as with `taskset`.
 
 The `desktop` scenario guards the measurement itself. The engine's emptiest view must draw far
 faster than any floor whatever the benched game costs to draw; when it doesn't, the desktop is
