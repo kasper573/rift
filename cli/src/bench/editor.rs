@@ -22,8 +22,8 @@ use engine::systems::GameSettings;
 use engine::systems::input::map::KeyModifiers;
 use engine::systems::launch::ProbeDriver;
 use engine::systems::probe::{
-    EditorFrameQuestion, EditorScenery, EditorSnapshot, EditorStage, EditorTrees, ProbeFrames,
-    ProbeGlance, ProbeInputSeen, ProbeMeasures, ProbeUiElement,
+    EditorFrameQuestion, EditorScenery, EditorSnapshot, EditorStage, EditorStageGlance,
+    EditorTrees, ProbeFrames, ProbeGlance, ProbeInputSeen, ProbeMeasures, ProbeUiElement,
 };
 use serde::de::DeserializeOwned;
 use tempfile::TempDir;
@@ -32,7 +32,7 @@ use super::desktop::BenchDesktop;
 use super::driver::Held;
 use super::frames::{Class, Criteria, Window};
 use super::gates;
-use super::hands::{self, BUDGET, Driven, Failure};
+use super::hands::{self, BUDGET, Driven, FAST_FRAMES, Failure};
 use super::report::BenchReport;
 use super::scenario::{Scenario, Target};
 use super::scenarios::ScenarioSlots;
@@ -526,17 +526,27 @@ impl EditorDriver {
         })
     }
 
-    /// The snapshot once every view's scenery stands whole.
-    pub fn stood(&mut self) -> Result<EditorSnapshot, Failure> {
-        hands::wait_for(self, "the scenery to stand", LONG, |snapshot| {
-            (snapshot.scenery == EditorScenery::Stood).then(|| snapshot.clone())
+    /// A glance at the stage a frame after asking, with the frames read when they are due.
+    pub fn stage_glance(&mut self) -> Result<EditorStageGlance, Failure> {
+        self.read_frames(false)?;
+        let glance: EditorStageGlance = self.ask(&EditorFrameQuestion::Stage)?;
+        self.seen = glance.input.seen;
+        self.cursor = glance.input.cursor;
+        self.frame = glance.frame;
+        Ok(glance)
+    }
+
+    /// The glance once every view's scenery stands whole.
+    pub fn stood(&mut self) -> Result<EditorStageGlance, Failure> {
+        self.stage_for("the scenery to stand", LONG, |glance| {
+            (glance.scenery == EditorScenery::Stood).then(|| glance.clone())
         })
     }
 
-    /// The snapshot once every view's scenery stands whole after the view was taken somewhere new
+    /// The glance once every view's scenery stands whole after the view was taken somewhere new
     /// at frame `since`: the frames until then take in what still stands, timed rather than
     /// faulted, as on an arrival.
-    pub fn arrived(&mut self, since: u32) -> Result<EditorSnapshot, Failure> {
+    pub fn arrived(&mut self, since: u32) -> Result<EditorStageGlance, Failure> {
         let stood = self.stood()?;
         self.read_frames(true)?;
         if let Some(measuring) = self.measuring.as_mut() {
@@ -560,12 +570,9 @@ impl EditorDriver {
         let since = self.snapshot()?.frame;
         hands::wheel(self, lines)?;
         let stage = self.stage_at_rest()?;
-        let stood = hands::wait_for(
-            self,
-            "the scenery to stand after the leap",
-            LONG,
-            |snapshot| (snapshot.scenery == EditorScenery::Stood).then_some(snapshot.frame),
-        )?;
+        let stood = self.stage_for("the scenery to stand after the leap", LONG, |glance| {
+            (glance.scenery == EditorScenery::Stood).then_some(glance.frame)
+        })?;
         self.read_frames(true)?;
         if let Some(measuring) = self.measuring.as_mut() {
             measuring.window.arrived(since, stood);
@@ -577,8 +584,8 @@ impl EditorDriver {
     pub fn stage_at_rest(&mut self) -> Result<EditorStage, Failure> {
         let mut last: Option<EditorStage> = None;
         let mut still = 0;
-        hands::wait_for(self, "the camera to come to rest", BUDGET, |snapshot| {
-            let stage = snapshot.stage.clone()?;
+        self.stage_for("the camera to come to rest", BUDGET, |glance| {
+            let stage = glance.stage.clone()?;
             let same = last.as_ref().is_some_and(|last| {
                 last.yaw == stage.yaw
                     && last.pitch == stage.pitch
@@ -587,8 +594,30 @@ impl EditorDriver {
             });
             still = if same { still + 1 } else { 0 };
             last = Some(stage.clone());
-            (still >= REST_SNAPSHOTS).then_some(stage)
+            (still >= REST_GLANCES).then_some(stage)
         })
+    }
+
+    /// Glances at the stage until a glance is `found`, giving up as [`hands::wait_for`] does: a
+    /// wait on the stage alone leaves the frames it waits through free of the interface a
+    /// snapshot reads.
+    fn stage_for<T>(
+        &mut self,
+        what: &str,
+        budget: Duration,
+        mut found: impl FnMut(&EditorStageGlance) -> Option<T>,
+    ) -> Result<T, Failure> {
+        let since = Instant::now();
+        let first = self.frame;
+        loop {
+            let glance = self.stage_glance()?;
+            if let Some(done) = found(&glance) {
+                return Ok(done);
+            }
+            if since.elapsed() >= budget && self.frame.saturating_sub(first) >= FAST_FRAMES {
+                return Err(Failure::Harness(format!("gave up waiting for {what}")));
+            }
+        }
     }
 
     /// Presses `key` with `held` down, as a shortcut is pressed.
@@ -784,7 +813,7 @@ const LONG: Duration = Duration::from_secs(300);
 /// How often the probe's ring of frames is read while measuring: well within what it holds at
 /// any frame rate the editor reaches.
 const READ_EVERY: Duration = Duration::from_secs(2);
-/// Snapshots in a row the camera must hold still in to count as at rest.
-const REST_SNAPSHOTS: u32 = 4;
+/// Glances in a row the camera must hold still in to count as at rest.
+const REST_GLANCES: u32 = 4;
 /// Frames an input has to have its edit show in the history.
 const EDIT_SETTLE: u32 = 6;

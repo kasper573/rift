@@ -7,8 +7,8 @@ mod sight;
 pub mod socket;
 
 pub use editor::{
-    EditorFrameQuestion, EditorPanel, EditorScenery, EditorSnapshot, EditorStage, EditorStageMark,
-    EditorTree, EditorTreeRow, EditorTrees,
+    EditorFrameQuestion, EditorPanel, EditorScenery, EditorSnapshot, EditorStage,
+    EditorStageGlance, EditorStageMark, EditorTree, EditorTreeRow, EditorTrees,
 };
 
 pub use frames::{
@@ -171,6 +171,7 @@ pub struct ProbeProtocol {
     pub shown: Vec<Option<ProbeShown>>,
     pub editor_question: EditorFrameQuestion,
     pub editor_snapshot: EditorSnapshot,
+    pub editor_stage: EditorStageGlance,
     pub editor_trees: EditorTrees,
 }
 

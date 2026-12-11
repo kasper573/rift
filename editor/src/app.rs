@@ -1240,10 +1240,10 @@ fn editor_ui(world: &mut World) {
     let Some(ctx) = primary_context(world) else {
         return;
     };
-    let snapshot_asked = world
+    let stage_asked = world
         .get_resource::<crate::probe::Probed>()
-        .is_some_and(|probed| probed.snapshot_asked);
-    shown::begin(&ctx, snapshot_asked);
+        .is_some_and(|probed| probed.stage_asked);
+    shown::begin(&ctx, stage_asked);
     let (ui_ms, tab, camera) = world.resource_scope(|world, mut editor: Mut<Editor>| {
         let started = Instant::now();
         editor.under_way = world.resource::<WorkUnderWay>().clone();

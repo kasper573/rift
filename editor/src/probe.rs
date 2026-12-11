@@ -14,18 +14,18 @@ use engine::core::work::WorkUnderWay;
 use engine::systems::probe::socket::ProbeSocket;
 use engine::systems::probe::{
     self, DrawnUi, EditorFrameQuestion, EditorPanel, EditorScenery, EditorSnapshot, EditorStage,
-    EditorStageMark, EditorTree, EditorTreeRow, EditorTrees, FrameSamples, ProbeGlance, ProbeInput,
-    ProbeInputSeen, ProbeInterfacePlugin, ReadsUi,
+    EditorStageGlance, EditorStageMark, EditorTree, EditorTreeRow, EditorTrees, FrameSamples,
+    ProbeGlance, ProbeInput, ProbeInputSeen, ProbeInterfacePlugin, ReadsUi,
 };
 
 use crate::app::{DrawnPasses, Editor, keep_pass, primary_context};
 use crate::shown;
 
-/// Marks an editor a probe watches: whether the probe asked this frame for a snapshot, which
-/// reports what only a probe reads of the interface's pass, so the pass works that out only then.
+/// Marks an editor a probe watches: whether the probe asked this frame for what the stage shows,
+/// which only a probe reads of the interface's pass, so the pass works that out only then.
 #[derive(Resource, Default)]
 pub struct Probed {
-    pub snapshot_asked: bool,
+    pub stage_asked: bool,
 }
 
 /// Answers the driver at `driver`, a frame after each question.
@@ -61,11 +61,16 @@ fn take_questions(
 ) {
     let asked = probe.socket.asked();
     probe.asked.extend(asked);
-    probed.snapshot_asked = probe
+    let snapshot_asked = probe
         .asked
         .iter()
         .any(|question| matches!(question, EditorFrameQuestion::Snapshot));
-    reads.0 = probed.snapshot_asked;
+    probed.stage_asked = snapshot_asked
+        || probe
+            .asked
+            .iter()
+            .any(|question| matches!(question, EditorFrameQuestion::Stage));
+    reads.0 = snapshot_asked;
 }
 
 fn count_clicks(
@@ -93,6 +98,15 @@ fn answer(world: &mut World) {
                 frame: world.resource::<FrameCount>().0,
                 input: input(world, &ctx),
                 view: None,
+            }),
+            EditorFrameQuestion::Stage => to_json(&EditorStageGlance {
+                frame: world.resource::<FrameCount>().0,
+                input: input(world, &ctx),
+                stage: shown::pass(&ctx).stage.map(editor_stage),
+                scenery: world
+                    .resource::<DrawnPasses>()
+                    .latest()
+                    .map_or(EditorScenery::None, |pass| pass.scenery),
             }),
             EditorFrameQuestion::Frames { since } => {
                 to_json(&world.resource::<FrameSamples>().since(since))
@@ -179,25 +193,7 @@ fn snapshot(world: &mut World, ctx: &ui::egui::Context) -> EditorSnapshot {
             })
             .collect(),
         tab: latest.as_ref().and_then(|pass| pass.tab.clone()),
-        stage: shown.stage.map(|stage| EditorStage {
-            viewport: gui::window_rect(stage.rect),
-            view_proj: stage.view_proj,
-            origin: stage.camera.origin().at(),
-            target: stage.camera.target,
-            yaw: stage.camera.yaw,
-            pitch: stage.camera.pitch,
-            distance: stage.camera.distance,
-            farthest: stage.farthest,
-            marks: stage
-                .marks
-                .into_iter()
-                .map(|(row, at)| EditorStageMark {
-                    row,
-                    at: Pos::new(at.x, at.y),
-                })
-                .collect(),
-            picked: stage.picked,
-        }),
+        stage: shown.stage.map(editor_stage),
         scenery: latest
             .as_ref()
             .map_or(EditorScenery::None, |pass| pass.scenery),
@@ -212,6 +208,28 @@ fn snapshot(world: &mut World, ctx: &ui::egui::Context) -> EditorSnapshot {
         redoable,
         unsaved,
         gpu_memory: probe::gpu_memory(world),
+    }
+}
+
+fn editor_stage(stage: shown::ShownStage) -> EditorStage {
+    EditorStage {
+        viewport: gui::window_rect(stage.rect),
+        view_proj: stage.view_proj,
+        origin: stage.camera.origin().at(),
+        target: stage.camera.target,
+        yaw: stage.camera.yaw,
+        pitch: stage.camera.pitch,
+        distance: stage.camera.distance,
+        farthest: stage.farthest,
+        marks: stage
+            .marks
+            .into_iter()
+            .map(|(row, at)| EditorStageMark {
+                row,
+                at: Pos::new(at.x, at.y),
+            })
+            .collect(),
+        picked: stage.picked,
     }
 }
 

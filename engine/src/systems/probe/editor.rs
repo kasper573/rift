@@ -19,6 +19,9 @@ pub enum EditorFrameQuestion {
     Snapshot,
     /// Answered with a [`super::ProbeGlance`] at a frame after the question, which tells no view.
     Glance,
+    /// Answered with an [`EditorStageGlance`] of a frame after the question: the stage alone,
+    /// without the interface a snapshot reads, which costs the frame it is read in.
+    Stage,
     /// The frames drawn after frame `since`, as far as they have settled. Answered with
     /// [`super::ProbeFrames`].
     Frames { since: u32 },
@@ -86,6 +89,16 @@ pub struct EditorPanel {
     pub name: String,
     #[schemars(with = "RectSchema")]
     pub rect: Rect<WindowPx>,
+}
+
+/// The stage in front and how its scenery stands, at one frame of the editor.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorStageGlance {
+    pub frame: u32,
+    pub input: ProbeInput,
+    /// The stage of the area or blueprint view in front, when one shows.
+    pub stage: Option<EditorStage>,
+    pub scenery: EditorScenery,
 }
 
 /// The stage of an area or a blueprint: where it shows in the window, how its camera projects the
