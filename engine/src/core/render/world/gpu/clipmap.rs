@@ -825,7 +825,7 @@ impl ClipGround {
         );
         let heights_from = |first, size| {
             level_block(
-                |level, first, columns, rows| self.heights.block_at(level, first, columns, rows),
+                |level, first, columns, rows| self.heights.block_kept(level, first, columns, rows),
                 (level, top),
                 first,
                 size,
@@ -833,7 +833,7 @@ impl ClipGround {
         };
         let water_from = |first, size| {
             level_block(
-                |level, first, columns, rows| self.water.block_at(level, first, columns, rows),
+                |level, first, columns, rows| self.water.block_kept(level, first, columns, rows),
                 (level, top),
                 first,
                 size,

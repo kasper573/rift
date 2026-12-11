@@ -1291,7 +1291,7 @@ impl<T: Value> Block<T> {
         sampled: bool,
     ) -> Block<T> {
         Block::read(level, from, to, sampled, |first, columns, rows| {
-            grid.block_at(level, first, columns, rows)
+            grid.block_kept(level, first, columns, rows)
         })
     }
 
