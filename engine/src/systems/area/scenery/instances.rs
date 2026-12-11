@@ -673,8 +673,9 @@ fn stand_lots(
     // What is missing is told by the sight itself: its reach and its horizon, without what a
     // plan adds ahead of them.
     let largest = largest_extent(&streaming.instances);
+    let at_hand = streaming.heights.at_hand();
     let now = streaming.sight.map(|sight| {
-        let mut now = Seen::of(sight, &streaming.heights);
+        let mut now = Seen::of(sight, &at_hand);
         now.reach = sight.reach;
         now.whole = sight.reach;
         let horizon = tree_reach(sight.horizon, largest, sight.lens).unwrap_or(sight.reach);
@@ -725,7 +726,6 @@ fn stand_lots(
         })
         .collect();
     let mut over_shown = None;
-    let at_hand = streaming.heights.at_hand();
     let mut shortfalls = Shortfalls::default();
     let mut to_work_out = Vec::new();
     for &lot in wanted {
