@@ -426,40 +426,39 @@ impl AreaCanvas {
             return out;
         };
         let mut ground = self.ground.reader();
-        out.push(self.on_screen(&mut ground, first));
+        let mut from = self.shown_point(&mut ground, first);
+        out.push(from.on_screen);
         for pair in points.windows(2) {
-            self.bend(&mut ground, pair[0], pair[1], &mut out);
+            let to = self.shown_point(&mut ground, pair[1]);
+            self.bend(&mut ground, (pair[0], from), (pair[1], to), &mut out);
+            from = to;
         }
         out
     }
 
-    /// The line from `from`, whose point `out` ends with, on to `to`: bent over the terrain where
-    /// the camera sees it and it shows long enough to bend, straight elsewhere. A long line is
-    /// halved until each half is out of sight, shows too short to bend, or is short enough to bend
-    /// at once, so a line costs what of it shows, however far it runs.
+    /// The line from `from`, whose point `out` ends with, on to `to`, each with where it shows:
+    /// bent over the terrain where the camera sees it and it shows long enough to bend, straight
+    /// elsewhere. A long line is halved until each half is out of sight, shows too short to bend,
+    /// or is short enough to bend at once, so a line costs what of it shows, however far it runs.
     fn bend(
         &self,
         ground: &mut GroundReader<'_, GroundHeight>,
-        from: Pos<Meters>,
-        to: Pos<Meters>,
+        (from, from_shown): (Pos<Meters>, ShownPoint),
+        (to, to_shown): (Pos<Meters>, ShownPoint),
         out: &mut Vec<Pos2>,
     ) {
-        let end = self.on_screen(ground, to);
-        if !self.sees_stretch(from, to) {
-            out.push(end);
-            return;
-        }
-        let start = *out.last().expect("a line starts at its first point");
-        let across = start.distance(end);
-        let in_front = self.in_front(ground, from) && self.in_front(ground, to);
-        if in_front && across < BEND_PIXELS {
+        let end = to_shown.on_screen;
+        let across = from_shown.on_screen.distance(end);
+        let in_front = from_shown.in_front && to_shown.in_front;
+        if (in_front && across < BEND_PIXELS) || !self.sees_stretch(from, to) {
             out.push(end);
             return;
         }
         if from.distance(to).0 > SEEN_STRETCH {
             let middle = from.lerp(to, 0.5);
-            self.bend(ground, from, middle, out);
-            self.bend(ground, middle, to, out);
+            let middle_shown = self.shown_point(ground, middle);
+            self.bend(ground, (from, from_shown), (middle, middle_shown), out);
+            self.bend(ground, (middle, middle_shown), (to, to_shown), out);
             return;
         }
         if across >= BEND_PIXELS {
@@ -470,23 +469,31 @@ impl AreaCanvas {
                 .max(1.0) as usize;
             for step in 1..steps {
                 let t = step as f64 / steps as f64;
-                out.push(self.on_screen(ground, from.lerp(to, t)));
+                out.push(self.shown_point(ground, from.lerp(to, t)).on_screen);
             }
         }
         out.push(end);
     }
 
-    /// Whether the ground at `at` lies in front of the camera.
-    fn in_front(&self, ground: &mut GroundReader<'_, GroundHeight>, at: Pos<Meters>) -> bool {
+    /// Where a point of the ground shows on the screen and whether it lies in front of the camera,
+    /// read through `ground`, which keeps hold of the ground a line's points lie on one after
+    /// another. A point behind the camera is put far off the screen.
+    fn shown_point(
+        &self,
+        ground: &mut GroundReader<'_, GroundHeight>,
+        at: Pos<Meters>,
+    ) -> ShownPoint {
         let height = ground.height_at(at);
-        self.view.project(self.world_point(at, height)).is_some()
-    }
-
-    /// Where a point of the ground shows on the screen, read through `ground`, which keeps hold
-    /// of the ground a line's points lie on one after another.
-    fn on_screen(&self, ground: &mut GroundReader<'_, GroundHeight>, at: Pos<Meters>) -> Pos2 {
-        let height = ground.height_at(at);
-        self.point(self.world_point(at, height))
+        match self.view.project(self.world_point(at, height)) {
+            Some(window) => ShownPoint {
+                on_screen: self.screen.min + ui::egui::Vec2::new(window.x, window.y),
+                in_front: true,
+            },
+            None => ShownPoint {
+                on_screen: Pos2::new(-1.0e5, -1.0e5),
+                in_front: false,
+            },
+        }
     }
 
     /// Whether the camera may see any of the ground between `from` and `to`, at any height the
@@ -583,4 +590,11 @@ fn ray_box(ray: WorldRay, min: DVec3, max: DVec3) -> Option<f64> {
         }
     }
     Some(enter)
+}
+
+/// A point of a ground line as the camera shows it.
+#[derive(Clone, Copy)]
+struct ShownPoint {
+    on_screen: Pos2,
+    in_front: bool,
 }
