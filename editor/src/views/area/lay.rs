@@ -21,8 +21,8 @@ use engine::systems::build::building::{
     BuildingFlight, BuildingOpening, FlightHeading, LatticeSteps,
 };
 use engine::systems::build::{
-    Building, BuildingStyleId, Climb, ClimbId, ClimbLook, Floor, FloorId, Lattice, RoofId, WallId,
-    WallRun,
+    Building, BuildingStyleId, Climb, ClimbDef, ClimbId, ClimbLook, Floor, FloorId, Lattice,
+    RoofId, WallId, WallRun, climb_lead,
 };
 use engine::systems::liquid::{LiquidId, LiquidLaid};
 use engine::systems::npc::NpcId;
@@ -461,7 +461,8 @@ pub fn building(style: BuildingStyleId, gesture: &Gesture, cx: &DrawCx) -> Laid 
     let storeys = Kind::Style(style)
         .amount()
         .map_or(1.0, |amount| amount.at(gesture.amount)) as usize;
-    let least = LEAST_ROOM.max(flight_run(cx, style, storeys).map_or(0, |run| run + 2));
+    let lead = (climb_lead(cx.content).0 / Lattice::STEP.0).ceil() as i32;
+    let least = LEAST_ROOM.max(flight_run(cx, style, storeys).map_or(0, |run| run + 2 * lead));
     if size.0.max(size.1) < least || size.0.min(size.1) < LEAST_ROOM {
         return Err(Refused::because(format!(
             "A house of {} is {:.1} m by {:.1} m at the least",
@@ -503,11 +504,12 @@ pub fn building(style: BuildingStyleId, gesture: &Gesture, cx: &DrawCx) -> Laid 
         let long_east = size.0 >= size.1;
         for (storey, held) in house.storeys.iter_mut().enumerate().take(storeys - 1) {
             let near = storey % 2 == 0;
+            // Whoever takes the flight stands clear of the wall at its foot and at its top.
             let (foot, rises) = match (long_east, near) {
-                (true, true) => (Lattice(1, 2), FlightHeading::East),
-                (true, false) => (Lattice(size.0 - 1, size.1 - 2), FlightHeading::West),
-                (false, true) => (Lattice(2, 1), FlightHeading::South),
-                (false, false) => (Lattice(size.0 - 2, size.1 - 1), FlightHeading::North),
+                (true, true) => (Lattice(lead, 2), FlightHeading::East),
+                (true, false) => (Lattice(size.0 - lead, size.1 - 2), FlightHeading::West),
+                (false, true) => (Lattice(2, lead), FlightHeading::South),
+                (false, false) => (Lattice(size.0 - 2, size.1 - lead), FlightHeading::North),
             };
             held.flights.push(BuildingFlight {
                 climb: None,
@@ -531,7 +533,7 @@ fn flight_run(cx: &DrawCx, style: BuildingStyleId, storeys: usize) -> Option<i32
         return None;
     };
     let high = cx.def(*def.walls.first()?)?.height.0;
-    let run = (high / rise.0).ceil() * going.0;
+    let (_, run) = ClimbDef::flight_of(rise, going, high);
     Some((run / Lattice::STEP.0).ceil() as i32)
 }
 

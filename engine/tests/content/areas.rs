@@ -2280,7 +2280,7 @@ fn a_check_holds_an_area_to_the_rules_its_ground_and_paths_need_again_only_when_
             "the test game did not load",
             LoadPurpose::Check,
         );
-        loaded.err().is_some_and(|report| {
+        loaded.and_then(Content::held).err().is_some_and(|report| {
             report
                 .errors
                 .iter()

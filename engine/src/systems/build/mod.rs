@@ -36,7 +36,7 @@ pub use building::{
     BuildingStyleId, BuiltKey, BuiltPiece, BuiltShape, FlightHeading, Indoors, Lattice,
     SpacedOpenings, StoodBuilding, StoreySight, TimedDoor,
 };
-pub use climb::{Climb, LaidClimb};
+pub use climb::{Climb, LaidClimb, lead as climb_lead};
 pub use floor::Floor;
 pub use laid::{LaidFault, LaidOn, LaidShape, LaidWork};
 pub use mesh::{BuiltModel, BuiltPart};

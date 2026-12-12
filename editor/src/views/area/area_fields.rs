@@ -2,6 +2,7 @@
 //! armed: its name, the climate and the lighting it names, the land it is raised from, and
 //! under More the ground it lies on and the terrains its paint lays.
 
+use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
 use engine::core::content::ContentFile;
@@ -80,6 +81,13 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
                     });
                     form::kv(ui, "seed", |ui| {
                         changed |= forms::of_type(ui, &mut cx, seed, "/land/seed");
+                        if controls::button(ui, "Roll")
+                            .on_hover_text("draws another seed: another land of the same recipe")
+                            .clicked()
+                        {
+                            *seed = RandomState::new().hash_one(*seed) as u32;
+                            changed = FormChange::at("/land/seed");
+                        }
                     });
                     match working {
                         Some((kind, elapsed)) => {

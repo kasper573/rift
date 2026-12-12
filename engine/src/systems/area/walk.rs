@@ -18,7 +18,7 @@ use crate::core::content::Content;
 use crate::core::ground::{TILE_SIDE, TileKey, UpperFloor};
 use crate::core::math::{Offset, Pos, Rect, Rng, Size};
 use crate::core::units::{
-    Bytes, CellPos, GridSize, GroundCell, MeterPos, MeterSize, Meters, Storey,
+    Bytes, CellPos, Degrees, GridSize, GroundCell, MeterPos, MeterSize, Meters, Storey,
 };
 use crate::systems::liquid::Footing;
 use crate::systems::movement::field::{
@@ -511,9 +511,7 @@ pub(super) fn rails(area: &Area, deck: usize) -> Vec<[Pos<Meters>; 2]> {
                     .0;
                 bounds.contains(beside)
                     && (stood - height).abs() <= step
-                    && !unwalked(area, Rect::new(beside, Size::zero()))
-                        .iter()
-                        .any(|patch| patch.contains(beside))
+                    && !unwalked_at(area, beside)
             }
         }
     };
@@ -601,14 +599,7 @@ fn unwalked(area: &Area, rect: Rect<Meters>) -> Vec<Rect<Meters>> {
     // Ground nothing read yet is read from a file each of its liquid, paint and heights: on a
     // core each, a chunk asked about for the first time waits for the slowest of them alone.
     let (liquids, (terrains, slopes)) = rayon::join(
-        || {
-            (!area.liquid.is_dry()).then(|| {
-                (
-                    area.liquid.depths_in(&area.heights, origin, dims),
-                    area.liquid_map.dominant_in(origin, dims),
-                )
-            })
-        },
+        || liquids_in(area, origin, dims),
         || {
             rayon::join(
                 || area.laid().dominant_in(origin, dims),
@@ -616,12 +607,44 @@ fn unwalked(area: &Area, rect: Rect<Meters>) -> Vec<Rect<Meters>> {
             )
         },
     );
+    let cells = barred(area, liquids, terrains, slopes);
+    patches(origin, dims, &under_no_deck(area, origin, dims, cells))
+}
+
+/// Whether nobody walks the ground at `at`, as [`unwalked`] tells it. Read on the thread that
+/// asks: a deck's rails are worked out under a lock, and a rayon thread waiting on work it
+/// handed out takes up other work meanwhile, which may want the lock the thread itself holds.
+fn unwalked_at(area: &Area, at: Pos<Meters>) -> bool {
+    let Some((origin, dims)) = cells_within(area, Rect::new(at, Size::zero())) else {
+        return false;
+    };
+    let cells = barred(
+        area,
+        liquids_in(area, origin, dims),
+        area.laid().dominant_in(origin, dims),
+        area.heights.steepest_in(origin, dims),
+    );
+    under_no_deck(area, origin, dims, cells).contains(&true)
+}
+
+type LiquidsIn = Option<(Vec<Meters>, Vec<u8>)>;
+
+fn liquids_in(area: &Area, origin: CellPos, dims: GridSize) -> LiquidsIn {
+    (!area.liquid.is_dry()).then(|| {
+        (
+            area.liquid.depths_in(&area.heights, origin, dims),
+            area.liquid_map.dominant_in(origin, dims),
+        )
+    })
+}
+
+fn barred(area: &Area, liquids: LiquidsIn, terrains: Vec<u8>, slopes: Vec<Degrees>) -> Vec<bool> {
     let footing = |index: usize| {
         let (depths, lying) = liquids.as_ref()?;
         let depth = depths[index];
         (depth.0 > 0.0).then(|| (area.afoot_in(lying[index]).footing, depth))
     };
-    let cells: Vec<bool> = terrains
+    terrains
         .into_iter()
         .zip(slopes)
         .enumerate()
@@ -630,8 +653,7 @@ fn unwalked(area: &Area, rect: Rect<Meters>) -> Vec<Rect<Meters>> {
             Some((footing, depth)) if footing.bars(depth) => true,
             _ => !area.underfoot_of(terrain).walkable || slope > area.max_slope,
         })
-        .collect();
-    patches(origin, dims, &under_no_deck(area, origin, dims, cells))
+        .collect()
 }
 
 /// `blocked`, the cells of the `size` from `origin` nobody walks, less those a deck lies over
