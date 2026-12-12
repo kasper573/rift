@@ -39,6 +39,7 @@ pub fn bounds(module: &AreaModule, placement_bounds: Option<Rect<Meters>>) -> Op
         AreaModule::Script(_) => None,
         AreaModule::CharacterPlace(place) => Some(cell_rect(place.at)),
         AreaModule::Overlook(overlook) => Some(cell_rect(overlook.eye)),
+        AreaModule::Building(building) => Some(cell_rect(building.at)),
         AreaModule::Region(region) => {
             let mut points = region.border.iter().copied();
             let first = points.next()?;

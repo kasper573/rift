@@ -23,6 +23,7 @@ use engine::systems::area::spawnable::SpawnableDef;
 use engine::systems::area::terrain::{SurfaceDef, TerrainDef};
 use engine::systems::area::world_map::WorldMapDef;
 use engine::systems::attention::AttentionDef;
+use engine::systems::build::{BuildingStyleDef, FloorDef, RoofDef, WallDef};
 use engine::systems::chat::ChatChannelDef;
 use engine::systems::class::ClassDef;
 use engine::systems::combat::damage_type::DamageTypeDef;
@@ -175,6 +176,10 @@ impl KindFamily {
             | BlueprintDef::TABLE
             | PropDef::TABLE
             | PropMaterialDef::TABLE
+            | WallDef::TABLE
+            | FloorDef::TABLE
+            | RoofDef::TABLE
+            | BuildingStyleDef::TABLE
             | TerrainDef::TABLE
             | SurfaceDef::TABLE
             | WaterDef::TABLE
@@ -246,6 +251,10 @@ pub fn of_table(table: &str) -> KindIcon {
         BlueprintDef::TABLE => KindIcon::plain(phosphor::STAMP),
         PropDef::TABLE => KindIcon::plain(phosphor::TREE).unpictured(),
         PropMaterialDef::TABLE => KindIcon::plain(phosphor::PAINT_BRUSH),
+        WallDef::TABLE => KindIcon::plain(phosphor::WALL),
+        FloorDef::TABLE => KindIcon::plain(phosphor::CHECKERBOARD),
+        RoofDef::TABLE => KindIcon::plain(phosphor::TRIANGLE),
+        BuildingStyleDef::TABLE => KindIcon::plain(phosphor::HOUSE_LINE),
         TerrainDef::TABLE => KindIcon::plain(phosphor::SQUARES_FOUR).unpictured(),
         SurfaceDef::TABLE => KindIcon::plain(phosphor::FOOTPRINTS),
         WaterDef::TABLE => KindIcon::plain(phosphor::WAVES).unpictured(),

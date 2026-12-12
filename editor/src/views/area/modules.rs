@@ -21,6 +21,7 @@ use engine::systems::area::{
     AreaModule, AreaModuleKind, FogBank, Resident, SafeZone, SoundChannel, SoundscapeDef,
 };
 use engine::systems::area::{CharacterPlace, Overlook, Place};
+use engine::systems::build::{Building, Lattice};
 use engine::systems::habitat::{Habitat, HabitatShare};
 use engine::systems::region::{MapIndicator, RegionDef, RegionKey};
 use engine::systems::spawner::Spawner;
@@ -365,6 +366,7 @@ pub(crate) const ADD_MENU: &[(&str, &[(AreaModuleKind, &str)])] = &[
             (AreaModuleKind::Prop, "one model standing here"),
             (AreaModuleKind::Scatter, "models strewn over a rect"),
             (AreaModuleKind::Light, "a point light"),
+            (AreaModuleKind::Building, "a building of a style"),
         ],
     ),
     (
@@ -513,6 +515,12 @@ pub fn module_template(
             script: reader.id_of(named).ok_or_else(unnamed)?,
             values: BTreeMap::new(),
         }),
+        AreaModuleKind::Building => AreaModule::Building(Building::boxed(
+            reader.id_of(named).ok_or_else(unnamed)?,
+            at.ok_or_else(placed)?,
+            Lattice(16, 12),
+            2,
+        )),
         AreaModuleKind::Region => {
             let rect = spot_rect(at.ok_or_else(placed)?);
             AreaModule::Region(RegionDef {

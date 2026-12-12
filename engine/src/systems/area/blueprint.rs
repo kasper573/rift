@@ -948,6 +948,10 @@ pub fn place(module: &mut AreaModule, at: Pos<Meters>, yaw: Degrees) {
                 *at = point(*at);
             }
         }
+        AreaModule::Building(building) => {
+            building.at = point(building.at);
+            building.yaw = turned(building.yaw);
+        }
         AreaModule::Blueprint(_) | AreaModule::Script(_) => {}
     }
 }

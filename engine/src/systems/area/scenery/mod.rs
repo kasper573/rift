@@ -51,6 +51,7 @@ use bevy::transform::TransformSystems;
 use super::heavens::{self, Heavens, HeavensBuffer, RainMaterial, SkyMaterial, SkyWeather};
 use super::lighting::DomeLook;
 use super::prop::PropDef;
+use super::prop_material::PropMaterialId;
 use super::rain::RainField;
 use super::shown_weather::{ShownWeather, ShownWeatherPlugin};
 use super::terrain::PieceShape;
@@ -752,23 +753,32 @@ impl Sources {
         if let Some(snow) = &area.climate.snow {
             files.insert(snow.shader.path(content));
         }
+        let mut materials: Vec<PropMaterialId> = Vec::new();
         for prop in props {
             let def = prop.get(content);
             files.insert(prop.path(content));
             files.insert(def.model.as_str());
-            for material in def.materials.values() {
-                files.insert(material.path(content));
-                let material = material.get(content);
-                files.extend(material.shader.map(|shader| shader.path(content)));
-                files.extend(material.color.as_ref().map(ImageRef::as_str));
-                files.extend(material.normal.as_ref().map(ImageRef::as_str));
-                files.extend(
-                    material
-                        .wear
-                        .iter()
-                        .flat_map(|wear| [wear.mask.as_str(), wear.mottle.as_str()]),
-                );
+            materials.extend(def.materials.values());
+        }
+        for source in area.prop_sources.iter() {
+            if let AreaModule::Building(building) = source {
+                let (built_from, drawn_in) = building.files(content);
+                files.extend(built_from);
+                materials.extend(drawn_in);
             }
+        }
+        for material in materials {
+            files.insert(material.path(content));
+            let material = material.get(content);
+            files.extend(material.shader.map(|shader| shader.path(content)));
+            files.extend(material.color.as_ref().map(ImageRef::as_str));
+            files.extend(material.normal.as_ref().map(ImageRef::as_str));
+            files.extend(
+                material
+                    .wear
+                    .iter()
+                    .flat_map(|wear| [wear.mask.as_str(), wear.mottle.as_str()]),
+            );
         }
         let hashes = &content.built::<FileHashes>().0;
         let held: BTreeMap<String, FileHash> = files
@@ -2426,6 +2436,7 @@ fn same_source(a: &AreaModule, b: &AreaModule) -> bool {
     match (a, b) {
         (AreaModule::Prop(a), AreaModule::Prop(b)) => a == b,
         (AreaModule::Scatter(a), AreaModule::Scatter(b)) => a == b,
+        (AreaModule::Building(a), AreaModule::Building(b)) => a == b,
         _ => false,
     }
 }
@@ -2435,6 +2446,7 @@ fn stretch_of(source: &AreaModule) -> Option<Rect<Meters>> {
     match source {
         AreaModule::Prop(prop) => Some(Rect::new(prop.at, Size::new(0.0, 0.0))),
         AreaModule::Scatter(scatter) => Some(scatter.region),
+        AreaModule::Building(building) => Some(Rect::new(building.at, Size::new(0.0, 0.0))),
         _ => None,
     }
     .map(|stretch| stretch.inflate(EDGE_REACH.0, EDGE_REACH.0))

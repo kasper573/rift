@@ -11,7 +11,7 @@ use bevy::prelude::*;
 use engine::core::math::{Pos, Rng};
 use engine::core::render::world::gpu::arena::{
     INDEX_BYTES, InstanceArena, InstanceChange, InstanceRecord, ModelKey, ModelSlabs, ModelVertex,
-    NoRoom, PartRanges, PreparedLevel, PreparedModel, PreparedPart,
+    NoRoom, PartMaterial, PartRanges, PreparedLevel, PreparedModel, PreparedPart,
 };
 use engine::core::render::world::gpu::residency::{Admitted, Residency};
 use engine::core::render::world::gpu::slab::{SlabBlock, SlabSpace};
@@ -398,7 +398,7 @@ fn model(rng: &mut Rng) -> PreparedModel {
         .map(|_| {
             let vertices = rng.rand_range(3..300);
             PreparedPart {
-                material: None,
+                material: PartMaterial::Gltf(None),
                 vertices: (0..vertices)
                     .map(|vertex| ModelVertex {
                         position: [vertex as f32, 0.0, 0.0],

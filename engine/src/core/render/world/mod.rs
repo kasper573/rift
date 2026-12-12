@@ -146,6 +146,7 @@ impl Plugin for WorldScenePlugin {
         .init_resource::<PointLightShadowMap>()
         .init_resource::<VideoPreferences>()
         .init_resource::<material::MaterialCache>()
+        .init_resource::<material::PlainMaterial>()
         .init_resource::<material::MaterialPictures>()
         .init_resource::<afloat::LidMaterial>()
         .init_resource::<sky::AirShape>()

@@ -172,6 +172,7 @@ impl Badge {
             AreaModuleKind::CharacterPlace => ('C', ink::OCHRE),
             AreaModuleKind::Overlook => ('O', ink::AZURE),
             AreaModuleKind::Region => ('R', ink::AZURE),
+            AreaModuleKind::Building => ('W', ink::INK2),
         };
         Badge { letter, color }
     }

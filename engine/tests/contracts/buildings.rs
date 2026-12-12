@@ -1,0 +1,310 @@
+use bevy::math::Vec3;
+use engine::core::math::Pos;
+use engine::core::units::Meters;
+use engine::systems::area::{self, Area, AreaDef};
+use engine::systems::build::BuiltModel;
+use serde_json::{Value, json};
+use testkit::{Game, Map, box_glb, path};
+
+const WIDE: f64 = 6.0;
+const DEEP: f64 = 4.0;
+const STOREY: f64 = 3.0;
+const THICK: f64 = 0.2;
+const DOOR: Vec3 = Vec3::new(1.0, 2.0, 0.4);
+const WINDOW: Vec3 = Vec3::new(0.6, 0.8, 0.3);
+const AT: Pos<Meters> = Pos::new(8.0, 8.0);
+const NEXT_AT: Pos<Meters> = Pos::new(20.0, 8.0);
+
+#[test]
+fn a_building_stands_as_its_storeys_under_a_roof_its_walls_cut_for_what_is_set_in_them() {
+    let content = town(json!([
+        house(AT, 2),
+        house(NEXT_AT, 2),
+        house(Pos::new(8.0, 20.0), 1)
+    ]))
+    .load();
+    let town = standing(&content);
+
+    let shapes: Vec<_> = town.built.shapes().collect();
+    let models: Vec<BuiltModel> = shapes.iter().map(|shape| shape.model(&content)).collect();
+    assert_eq!(
+        shapes
+            .iter()
+            .map(|shape| shape.is_roof())
+            .collect::<Vec<_>>(),
+        [false, false, true, false, false, true, false, true],
+        "each building is a piece for every storey, then its roof"
+    );
+    let top = |model: &BuiltModel| model.bounds().expect("a piece of something").1.y;
+    assert!(
+        (top(&models[0]) - STOREY as f32).abs() < 0.01
+            && (top(&models[1]) - 2.0 * STOREY as f32).abs() < 0.01,
+        "each storey stands on the one under it"
+    );
+    assert!(
+        top(&models[2]) > 2.0 * STOREY as f32 + 1.0,
+        "the roof rises over the top storey"
+    );
+    assert_eq!(
+        shapes[..3]
+            .iter()
+            .map(|shape| shape.key)
+            .collect::<Vec<_>>(),
+        shapes[3..6]
+            .iter()
+            .map(|shape| shape.key)
+            .collect::<Vec<_>>(),
+        "the same building standing elsewhere is built as the same shapes"
+    );
+    assert_ne!(
+        shapes[2].key, shapes[7].key,
+        "a roof a storey lower is a shape of its own"
+    );
+
+    let front = south_face(&models[0]);
+    let door = (
+        WIDE / 2.0 - f64::from(DOOR.x) / 2.0,
+        WIDE / 2.0 + f64::from(DOOR.x) / 2.0,
+    );
+    assert!(
+        front.iter().all(|corners| {
+            let middle = (corners[0] + corners[1] + corners[2]) / 3.0;
+            let across = f64::from(middle.x);
+            !(across > door.0 && across < door.1 && middle.y < DOOR.y)
+        }),
+        "no wall stands in the doorway"
+    );
+    let faced: f32 = front.iter().map(area_of).sum();
+    let expected = (WIDE * STOREY) as f32 - DOOR.x * DOOR.y;
+    assert!(
+        (faced - expected).abs() < 0.01,
+        "the wall's face is the wall less the doorway: {faced} against {expected}"
+    );
+
+    let set: Vec<_> = town
+        .placed_props()
+        .filter(|placed| placed.at.x < NEXT_AT.x - 1.0 && placed.at.y < AT.y + DEEP + 1.0)
+        .collect();
+    let door_path = path("prop", "door");
+    let doors: Vec<_> = set
+        .iter()
+        .filter(|placed| placed.prop.path(&content) == door_path)
+        .collect();
+    assert_eq!(doors.len(), 1, "the door it sets stands in the area");
+    assert!(
+        (doors[0].at.x - (AT.x + WIDE / 2.0)).abs() < 1e-6
+            && (doors[0].at.y - (AT.y + DEEP - THICK / 2.0)).abs() < 1e-6
+            && doors[0].yaw.0.abs() < 1e-3
+            && doors[0].rise.0.abs() < 1e-6,
+        "the door stands in the middle of its wall on the floor, facing out: {:?}",
+        doors[0]
+    );
+    let windows: Vec<_> = set
+        .iter()
+        .filter(|placed| placed.prop.path(&content) != door_path)
+        .collect();
+    assert_eq!(
+        windows.len(),
+        6,
+        "the style's windows stand along every outer wall of the storeys it names, one in \
+         each stretch it asks for"
+    );
+    assert!(
+        windows
+            .iter()
+            .all(|window| (window.rise.0 - (STOREY + 1.0)).abs() < 1e-6),
+        "each as high over its storey's floor as the style sets it"
+    );
+}
+
+#[test]
+fn a_building_that_cannot_be_built_is_refused() {
+    let rules = |game: Game| -> Vec<&'static str> {
+        let report = game.try_load().err().expect("refused");
+        report
+            .errors
+            .iter()
+            .map(|error| error.problem.rule)
+            .collect()
+    };
+    let changed = |change: &dyn Fn(&mut Value)| {
+        let mut house = house(AT, 2);
+        change(&mut house);
+        town(json!([house]))
+    };
+
+    assert_eq!(
+        rules(changed(&|house| {
+            house["storeys"][0]["openings"][0]["prop"] = json!(path("prop", "crate"));
+        })),
+        ["an opening no wall is cut for"]
+    );
+    assert_eq!(
+        rules(changed(
+            &|house| house["storeys"][0]["openings"][0]["up"] = json!(1.5)
+        )),
+        ["an opening wider or taller than its wall"]
+    );
+    assert_eq!(
+        rules(changed(
+            &|house| house["storeys"][0]["openings"][0]["along"] = json!(0)
+        )),
+        ["an opening wider or taller than its wall"]
+    );
+    assert_eq!(
+        rules(changed(
+            &|house| house["storeys"][1]["rooms"][0]["outline"][2] = json!([10, 6])
+        )),
+        ["a wall at a free angle"]
+    );
+    assert_eq!(
+        rules(changed(&|house| {
+            house["storeys"][1]["rooms"][0]["outline"] = json!([
+                [0, 0],
+                [12, 0],
+                [12, 8],
+                [4, 8],
+                [4, -4],
+                [8, -4],
+                [8, 4],
+                [0, 4]
+            ]);
+        })),
+        ["an outline that crosses itself"]
+    );
+    assert_eq!(
+        rules(
+            town(json!([house(AT, 2)])).edit("building_style", "house", |style| {
+                style["windows"]["prop"] = json!(path("prop", "crate"));
+            })
+        ),
+        ["a window no wall is cut for"]
+    );
+}
+
+fn standing(content: &engine::core::content::Content) -> &Area {
+    let id = content
+        .by_path::<AreaDef>(&path("area", "town"))
+        .expect("the town");
+    area::load(content, id)
+}
+
+/// A house of `storeys` storeys, one room across each, a door in the middle of its south wall.
+fn house(at: Pos<Meters>, storeys: usize) -> Value {
+    let room = json!({ "outline": [[0, 0], [12, 0], [12, 8], [0, 8]] });
+    let mut held = vec![json!({ "rooms": [room] }); storeys];
+    held[0]["openings"] = json!([{ "prop": path("prop", "door"), "side": 2, "along": 6 }]);
+    json!({
+        "type": "building",
+        "style": path("building_style", "house"),
+        "at": { "x": at.x, "y": at.y },
+        "storeys": held,
+    })
+}
+
+/// A town of level ground whose scene holds `scene`, with a style of plain walls, a floor and a
+/// roof to build houses of, windows along every wall above the ground storey.
+fn town(scene: Value) -> Game {
+    let grey = [0.5, 0.5, 0.5, 1.0];
+    let stone = path("prop_material", "stone");
+    Game::new()
+        .terrains()
+        .shader_on("stone", engine::systems::area::stages::PROP)
+        .row(
+            "prop_material",
+            "stone",
+            json!({ "shader": path("vfx_shader", "stone") }),
+        )
+        .row(
+            "wall",
+            "plain",
+            json!({
+                "name": "Plain wall",
+                "height": STOREY,
+                "thick": THICK,
+                "look": { "type": "faced", "material": stone, "tile": 2.0 },
+            }),
+        )
+        .row(
+            "floor",
+            "slab",
+            json!({
+                "name": "Slab",
+                "look": { "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2 },
+            }),
+        )
+        .row(
+            "roof",
+            "gable",
+            json!({
+                "name": "Gable",
+                "shape": "gable",
+                "pitch": 45.0,
+                "eaves": 0.5,
+                "verge": 0.5,
+                "cover": { "type": "sheet", "material": stone, "tile": 2.0, "thick": 0.1 },
+            }),
+        )
+        .row(
+            "building_style",
+            "house",
+            json!({
+                "name": "House",
+                "walls": [path("wall", "plain")],
+                "inner": path("wall", "plain"),
+                "floor": path("floor", "slab"),
+                "roof": path("roof", "gable"),
+                "windows": {
+                    "prop": path("prop", "window"),
+                    "every": 3.0,
+                    "up": 1.0,
+                    "from": 1,
+                },
+            }),
+        )
+        .prop_of(
+            "door",
+            box_glb(DOOR, "wood", grey),
+            json!({ "footprint": { "type": "none" }, "carves": { "through": "z" } }),
+        )
+        .prop_of(
+            "window",
+            box_glb(WINDOW, "wood", grey),
+            json!({ "footprint": { "type": "none" }, "carves": { "through": "z" } }),
+        )
+        .prop("crate", json!({ "type": "none" }))
+        .area("town", &Map::open(32, 32), scene)
+        .hero("town", 2.0, 2.0)
+}
+
+/// The faces of a storey that look south from its south wall's outer side, above its floor.
+fn south_face(model: &BuiltModel) -> Vec<[Vec3; 3]> {
+    model
+        .parts
+        .iter()
+        .flat_map(|part| {
+            part.indices.as_chunks::<3>().0.iter().map(|corners| {
+                corners.map(|index| {
+                    let vertex = &part.vertices[index as usize];
+                    (
+                        Vec3::from_array(vertex.position),
+                        Vec3::from_array(vertex.normal),
+                    )
+                })
+            })
+        })
+        .filter(|corners| {
+            corners.iter().all(|(at, normal)| {
+                normal.z > 0.9 && (f64::from(at.z) - DEEP).abs() < 1e-3 && at.y > -1e-3
+            })
+        })
+        .map(|corners| corners.map(|(at, _)| at))
+        .collect()
+}
+
+fn area_of(corners: &[Vec3; 3]) -> f32 {
+    (corners[1] - corners[0])
+        .cross(corners[2] - corners[0])
+        .length()
+        / 2.0
+}

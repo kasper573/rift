@@ -105,6 +105,7 @@ use crate::systems::area::sky::SkyTable;
 use crate::systems::area::stand::{GrownProp, Stands};
 use crate::systems::area_instance::AreaInstanceRules;
 use crate::systems::area_map::pictures::MapDetail;
+use crate::systems::build::{Building, BuiltPiece, BuiltPieces};
 use crate::systems::habitat::Habitat;
 use crate::systems::mount::MountKind;
 use crate::systems::movement::{Bodies, WalkLimits};
@@ -584,6 +585,7 @@ pub enum AreaModule {
     CharacterPlace(CharacterPlace),
     Overlook(Overlook),
     Region(RegionDef),
+    Building(Building),
 }
 
 /// A module's own fields, written without its kind.
@@ -605,6 +607,7 @@ pub(crate) enum ModuleFields<'a> {
     CharacterPlace(&'a CharacterPlace),
     Overlook(&'a Overlook),
     Region(&'a RegionDef),
+    Building(&'a Building),
 }
 
 impl AreaModule {
@@ -625,6 +628,7 @@ impl AreaModule {
             AreaModule::CharacterPlace(fields) => ModuleFields::CharacterPlace(fields),
             AreaModule::Overlook(fields) => ModuleFields::Overlook(fields),
             AreaModule::Region(fields) => ModuleFields::Region(fields),
+            AreaModule::Building(fields) => ModuleFields::Building(fields),
         }
     }
 }
@@ -661,6 +665,7 @@ pub enum AreaModuleKind {
     CharacterPlace,
     Overlook,
     Region,
+    Building,
 }
 
 impl AreaModuleKind {
@@ -687,6 +692,7 @@ impl AreaModule {
             AreaModule::CharacterPlace(_) => AreaModuleKind::CharacterPlace,
             AreaModule::Overlook(_) => AreaModuleKind::Overlook,
             AreaModule::Region(_) => AreaModuleKind::Region,
+            AreaModule::Building(_) => AreaModuleKind::Building,
         }
     }
 
@@ -727,6 +733,7 @@ impl AreaModule {
                     *point = moved(*point);
                 }
             }
+            AreaModule::Building(building) => building.at = moved(building.at),
         }
     }
 
@@ -751,6 +758,7 @@ impl AreaModule {
             AreaModule::CharacterPlace(place) => Some(place.at),
             AreaModule::Overlook(overlook) => Some(overlook.eye),
             AreaModule::Region(_) => None,
+            AreaModule::Building(building) => Some(building.at),
         }
     }
 
@@ -806,6 +814,7 @@ impl AreaModule {
             AreaModule::Scatter(scatter) => scatter.check(pointer, cx),
             AreaModule::Light(light) => light.check(pointer, cx),
             AreaModule::Fog(bank) => bank.check(pointer, cx),
+            AreaModule::Building(building) => building.check(pointer, cx),
             AreaModule::Resident(resident) => {
                 cx.range(
                     format!("{pointer}/facing"),
@@ -1096,6 +1105,9 @@ pub struct Area {
     pub prop_sources: Arc<[AreaModule]>,
     /// Which of `prop_sources` reach each chunk of the area's ground.
     pub sources_by_chunk: Arc<scenery::expand::SourcesByChunk>,
+    /// What its buildings build, each among `prop_sources` followed by the props set in its
+    /// walls.
+    pub built: Arc<BuiltPieces>,
     /// How many props and lights each block of its ground holds, once a thorough load counted
     /// them: what the load after it counts its own from.
     counted: Option<Arc<BudgetCounts>>,
@@ -1895,6 +1907,9 @@ fn build_all(loading: &mut Loading) {
             if let AreaModule::Habitat(habitat) = &module.module {
                 habitat.check_terrains(&pointer, &def.terrains, &mut check);
             }
+            if let AreaModule::Building(building) = &module.module {
+                building.check_made(&content, &pointer, &mut check);
+            }
             for (field, when) in module.module.whens() {
                 if let Err(fault) = sky.follow(&content, when) {
                     check.error(
@@ -2184,11 +2199,26 @@ fn build_area(
     let mut prop_sources: Vec<AreaModule> = Vec::new();
     let mut prop_origins: Vec<String> = Vec::new();
     let mut lights: Vec<PointLightDef> = Vec::new();
+    let mut built: Vec<(u32, BuiltPiece)> = Vec::new();
     for placed in modules {
         match &placed.module {
             AreaModule::Prop(_) | AreaModule::Scatter(_) => {
                 prop_sources.push(placed.module.clone());
                 prop_origins.push(placed.origin.clone());
+            }
+            AreaModule::Building(building) => {
+                let source = prop_sources.len() as u32;
+                prop_sources.push(placed.module.clone());
+                prop_origins.push(placed.origin.clone());
+                let foot = building
+                    .base
+                    .unwrap_or_else(|| ground.heights.height_at(building.middle()));
+                let stood = building.stand(content, foot, |at| ground.heights.height_at(at));
+                built.extend(stood.pieces.into_iter().map(|piece| (source, piece)));
+                for opening in stood.openings {
+                    prop_sources.push(AreaModule::Prop(opening));
+                    prop_origins.push(placed.origin.clone());
+                }
             }
             AreaModule::Light(light) => lights.push(light.clone()),
             _ => {}
@@ -2326,6 +2356,7 @@ fn build_area(
         prop_kinds: prop_kinds.into(),
         prop_sources,
         sources_by_chunk,
+        built: Arc::new(BuiltPieces::of(ground.size.meters().bounds(), built)),
         counted: None,
         prop_origins,
         lights,

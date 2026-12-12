@@ -103,21 +103,48 @@ impl ExtractComponent<RenderApp> for PropArena {
     }
 }
 
-/// A model the arena holds: the one a glTF file holds, or one cut from it by openings, told apart
-/// by the openings' hash.
+/// A model the arena holds: the one a glTF file holds, one cut from it by openings, told apart
+/// by the openings' hash, or one made in code, told apart by a hash of what it is made from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ModelKey {
     Whole(AssetId<Gltf>),
     Cut(AssetId<Gltf>, u64),
+    Made(u128),
 }
 
 impl ModelKey {
-    /// The glTF the model is, or is cut from.
-    pub fn base(self) -> AssetId<Gltf> {
+    /// The glTF the model is, or is cut from, none for a model made in code.
+    pub fn base(self) -> Option<AssetId<Gltf>> {
         match self {
-            ModelKey::Whole(gltf) | ModelKey::Cut(gltf, _) => gltf,
+            ModelKey::Whole(gltf) | ModelKey::Cut(gltf, _) => Some(gltf),
+            ModelKey::Made(_) => None,
         }
     }
+}
+
+/// The material a part of a model is drawn in: one of its glTF's, none where the file gives the
+/// part none, or of a model made in code, one its maker tells by a number of its own.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PartMaterial {
+    Gltf(Option<Handle<GltfMaterial>>),
+    Made(u32),
+}
+
+impl PartMaterial {
+    /// The glTF material the part is drawn in, if it is drawn in one.
+    pub fn gltf(&self) -> Option<&Handle<GltfMaterial>> {
+        match self {
+            PartMaterial::Gltf(material) => material.as_ref(),
+            PartMaterial::Made(_) => None,
+        }
+    }
+}
+
+/// A model made in code the arena is wanted to hold, for as long as this is held.
+#[derive(Clone, Debug)]
+pub struct MadeModel {
+    pub key: ModelKey,
+    _held: Arc<()>,
 }
 
 /// A vertex of a model as the slab holds it: where it stands in the model, the way it faces, its
@@ -151,18 +178,14 @@ pub struct PreparedModel {
 /// full one, in the model's own units.
 #[derive(Clone)]
 pub struct PreparedPart {
-    pub material: Option<Handle<GltfMaterial>>,
+    pub material: PartMaterial,
     pub vertices: Vec<ModelVertex>,
     pub levels: Vec<PreparedLevel>,
 }
 
 impl PreparedPart {
     /// The part of `vertices` and `indices` drawn in `material`, with its coarser levels.
-    fn of(
-        material: Option<Handle<GltfMaterial>>,
-        vertices: Vec<ModelVertex>,
-        indices: &[u32],
-    ) -> PreparedPart {
+    pub fn of(material: PartMaterial, vertices: Vec<ModelVertex>, indices: &[u32]) -> PreparedPart {
         let positions: Vec<[f32; 3]> = vertices.iter().map(|vertex| vertex.position).collect();
         let normals: Vec<[f32; 3]> = vertices.iter().map(|vertex| vertex.normal).collect();
         let uvs: Vec<[f32; 2]> = vertices.iter().map(|vertex| vertex.uv).collect();
@@ -213,7 +236,11 @@ impl PreparedModel {
                             .map_or([1.0; 4], |colors| colors[vertex]),
                     })
                     .collect();
-                PreparedPart::of(material, model_vertices, &vertices.indices)
+                PreparedPart::of(
+                    PartMaterial::Gltf(material),
+                    model_vertices,
+                    &vertices.indices,
+                )
             })
             .collect();
         Some(PreparedModel { parts, bounds })
@@ -271,7 +298,7 @@ pub struct PlacedModel {
 /// which its indices count from, and each of its levels' indices among the index slab's.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PartRanges {
-    pub material: Option<Handle<GltfMaterial>>,
+    pub material: PartMaterial,
     pub first_vertex: u32,
     pub vertices: u32,
     pub levels: Vec<LevelRange>,
@@ -804,10 +831,10 @@ impl Default for GpuInstances {
     }
 }
 
-/// The prop models the world wants on the GPU, each by its asset or as cut from one, as far as
-/// each has come: waiting for its asset to load or the model it is cut from to be prepared, being
-/// prepared, waiting for room in a frame's upload budget, or sent. A model that may be cut is
-/// kept prepared for the cuts wanted later.
+/// The prop models the world wants on the GPU, each by its asset, as cut from one or as made in
+/// code, as far as each has come: waiting for its asset to load or the model it is cut from to be
+/// prepared, being prepared, waiting for room in a frame's upload budget, or sent. A model that
+/// may be cut is kept prepared for the cuts wanted later.
 #[derive(Resource, Default)]
 pub struct PropModels {
     models: HashMap<ModelKey, ModelState>,
@@ -815,6 +842,8 @@ pub struct PropModels {
     /// once sent is gone from memory, and a cut is made from it whenever a gate comes to stand.
     carvable: HashSet<AssetId<Gltf>>,
     kept: HashMap<AssetId<Gltf>, Arc<PreparedModel>>,
+    /// The models made in code, each held for as long as anything else holds it too.
+    made: HashMap<u128, Arc<()>>,
     /// What the render world takes in this frame: models sent, and models let go.
     outgoing: Vec<(ModelKey, Option<Arc<PreparedModel>>)>,
 }
@@ -844,6 +873,27 @@ impl PropModels {
         key
     }
 
+    /// Wants the model `make` makes on the GPU, for as long as what this gives is held: `hash`
+    /// tells it from every other model made in code, so one wanted twice is made once.
+    pub fn want_made(
+        &mut self,
+        work: &Work,
+        hash: u128,
+        make: impl FnOnce() -> PreparedModel + Send + 'static,
+    ) -> MadeModel {
+        let key = ModelKey::Made(hash);
+        let held = self.made.entry(hash).or_default().clone();
+        self.models.entry(key).or_insert_with(|| {
+            ModelState::Preparing(None, work.spawn(&PREPARING, async move { Some(make()) }))
+        });
+        MadeModel { key, _held: held }
+    }
+
+    /// Whether `model` is still wanted.
+    pub fn holds(&self, model: ModelKey) -> bool {
+        self.models.contains_key(&model)
+    }
+
     /// The box `model` fills, once it is prepared.
     pub fn bounds(&self, model: ModelKey) -> Option<Aabb> {
         match self.models.get(&model)? {
@@ -855,7 +905,7 @@ impl PropModels {
 
     /// The material of each part of `model`, once the model is on the GPU or on its way there
     /// this frame.
-    pub fn parts(&self, model: ModelKey) -> Option<&[Option<Handle<GltfMaterial>>]> {
+    pub fn parts(&self, model: ModelKey) -> Option<&[PartMaterial]> {
         match self.models.get(&model)? {
             ModelState::Sent(parts, _) => Some(parts),
             _ => None,
@@ -949,38 +999,54 @@ enum ModelState {
     Loading(Handle<Gltf>),
     /// Cut from the model of the asset by the openings once that is prepared.
     Cutting(Handle<Gltf>, Arc<[Opening]>),
-    Preparing(Handle<Gltf>, Task<Option<PreparedModel>>),
+    Preparing(Option<Handle<Gltf>>, Task<Option<PreparedModel>>),
     Prepared {
         model: Arc<PreparedModel>,
-        _asset: Handle<Gltf>,
+        _asset: Option<Handle<Gltf>>,
     },
     /// On the GPU, with the material of each of its parts and its bounds.
-    Sent(Arc<[Option<Handle<GltfMaterial>>]>, Aabb),
+    Sent(Arc<[PartMaterial]>, Aabb),
 }
 
-/// Lets go of the models whose asset is gone, and those cut from them, on the GPU as well.
+/// Lets go of the models whose asset is gone, those cut from them, and those made in code that
+/// nothing holds any more, on the GPU as well.
 fn forget_models(mut events: MessageReader<AssetEvent<Gltf>>, mut models: ResMut<PropModels>) {
     let PropModels {
         models,
         carvable,
         kept,
+        made,
         outgoing,
     } = &mut *models;
     outgoing.clear();
+    let mut forget = |models: &mut HashMap<ModelKey, ModelState>,
+                      gone: &dyn Fn(ModelKey) -> bool| {
+        models.retain(|key, state| {
+            if !gone(*key) {
+                return true;
+            }
+            if matches!(state, ModelState::Sent(..)) {
+                outgoing.push((*key, None));
+            }
+            false
+        });
+    };
     for event in events.read() {
         if let AssetEvent::Removed { id } | AssetEvent::Unused { id } = *event {
             carvable.remove(&id);
             kept.remove(&id);
-            models.retain(|key, state| {
-                if key.base() != id {
-                    return true;
-                }
-                if matches!(state, ModelState::Sent(..)) {
-                    outgoing.push((*key, None));
-                }
-                false
-            });
+            forget(models, &|key| key.base() == Some(id));
         }
+    }
+    let unheld: HashSet<u128> = made
+        .extract_if(|_, held| Arc::strong_count(held) == 1)
+        .map(|(hash, _)| hash)
+        .collect();
+    if !unheld.is_empty() {
+        forget(
+            models,
+            &|key| matches!(key, ModelKey::Made(hash) if unheld.contains(&hash)),
+        );
     }
 }
 
@@ -1021,7 +1087,7 @@ fn prepare_models(
             let (gltf, openings) = (gltf.clone(), openings.clone());
             kept.insert(gltf.id(), base.clone());
             let task = work.spawn(&PREPARING, async move { Some(base.cut(&openings)) });
-            models.insert(key, ModelState::Preparing(gltf, task));
+            models.insert(key, ModelState::Preparing(Some(gltf), task));
         }
     }
     for (key, state) in models.iter_mut() {
@@ -1034,14 +1100,17 @@ fn prepare_models(
                     continue;
                 };
                 let task = work.spawn(&PREPARING, async move { PreparedModel::of(&pieces) });
-                *state = ModelState::Preparing(gltf.clone(), task);
+                *state = ModelState::Preparing(Some(gltf.clone()), task);
             }
             ModelState::Preparing(gltf, task) => {
                 if let Some(prepared) = check_ready(task) {
                     *state = match prepared {
                         Some(prepared) => {
                             let prepared = Arc::new(prepared);
-                            if *key == ModelKey::Whole(gltf.id()) && carvable.contains(&gltf.id()) {
+                            if let Some(gltf) = gltf
+                                && *key == ModelKey::Whole(gltf.id())
+                                && carvable.contains(&gltf.id())
+                            {
                                 kept.insert(gltf.id(), prepared.clone());
                             }
                             ModelState::Prepared {

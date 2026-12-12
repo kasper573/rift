@@ -14,7 +14,7 @@ use engine::core::math::{Pos, Rng};
 use engine::core::render::camera::Lens;
 use engine::core::render::world::gpu::arena::{
     ColorVariety, GpuChunk, InstanceArena, InstanceChange, InstanceRecord, LevelRange, ModelKey,
-    ModelSize, PartRanges, PlacedModel,
+    ModelSize, PartMaterial, PartRanges, PlacedModel,
 };
 use engine::core::render::world::gpu::cull::{
     BAND_PIXELS, CullKernel, CullReadback, CullView, DrawTable, DrawnProp, GpuDrawTable,
@@ -309,7 +309,7 @@ fn culled_of(
             half_extents: Vec3::splat(extent / 2.0).into(),
         },
         parts: vec![PartRanges {
-            material: None,
+            material: PartMaterial::Gltf(None),
             first_vertex: 0,
             vertices: 8,
             levels: vec![LevelRange {
@@ -819,7 +819,7 @@ fn model(rng: &mut Rng) -> PlacedModel {
             .map(|part| {
                 let mut strays = 0.0;
                 PartRanges {
-                    material: None,
+                    material: PartMaterial::Gltf(None),
                     first_vertex: part * 1000,
                     vertices: 1000,
                     levels: (0..1 + rng.rand_range(0..4))
@@ -977,7 +977,7 @@ fn the_gpu_hands_a_prop_from_its_model_to_its_impostor_across_the_band() {
             half_extents: Vec3::ONE.into(),
         },
         parts: vec![PartRanges {
-            material: None,
+            material: PartMaterial::Gltf(None),
             first_vertex: 0,
             vertices: 100,
             levels: vec![LevelRange {
@@ -1219,7 +1219,7 @@ fn a_lights_view_leaves_out_the_casters_whose_shadows_fall_short_of_it() {
             half_extents: Vec3::ONE.into(),
         },
         parts: vec![PartRanges {
-            material: None,
+            material: PartMaterial::Gltf(None),
             first_vertex: 0,
             vertices: 100,
             levels: vec![LevelRange {
@@ -1422,7 +1422,7 @@ fn the_lit_passes_leave_out_what_the_prepass_depth_hides() {
             half_extents: Vec3::ONE.into(),
         },
         parts: vec![PartRanges {
-            material: None,
+            material: PartMaterial::Gltf(None),
             first_vertex: 0,
             vertices: 100,
             levels: vec![LevelRange {

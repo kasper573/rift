@@ -7,6 +7,7 @@ use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::scene::{ModuleNode, SceneNode};
 use engine::systems::area::{self, AreaDef, AreaModuleKind};
+use engine::systems::build::BuildingStyleDef;
 use engine::systems::npc::NpcDef;
 
 use super::{AreaFrame, modules, nodes, shapes};
@@ -24,6 +25,7 @@ pub(crate) fn named_table(kind: AreaModuleKind) -> Option<&'static str> {
         AreaModuleKind::Blueprint => Some(BlueprintDef::TABLE),
         AreaModuleKind::Script => Some(ScriptDef::TABLE),
         AreaModuleKind::Prop | AreaModuleKind::Scatter => Some(PropDef::TABLE),
+        AreaModuleKind::Building => Some(BuildingStyleDef::TABLE),
         AreaModuleKind::Object
         | AreaModuleKind::SafeZone
         | AreaModuleKind::Fog

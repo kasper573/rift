@@ -437,9 +437,18 @@ impl ShownProp {
     /// thins it by, how crowded it stands in the next 8 ([`lod::crowd_code`]), and bits drawn
     /// from where it stands in the lowest.
     pub fn seed(&self) -> u32 {
-        let share = ((self.share * SEED_SHARES) as u32).min(SEED_SHARES as u32 - 1);
-        share << 16 | lod::crowd_code(self.crowd) << 8 | seed_at(self.placed.at) & 0xff
+        seed_of(self.share, self.crowd, self.placed.at)
     }
+}
+
+/// The seed of a thing standing at `at` by itself, as the GPU holds a prop's.
+pub fn seed_standing_at(at: Pos<Meters>) -> u32 {
+    seed_of(share_at(at), 0.0, at)
+}
+
+fn seed_of(share: f64, crowd: f64, at: Pos<Meters>) -> u32 {
+    let share = ((share * SEED_SHARES) as u32).min(SEED_SHARES as u32 - 1);
+    share << 16 | lod::crowd_code(crowd) << 8 | seed_at(at) & 0xff
 }
 
 /// How an area's props stand as nodes hold them, their models as large as `extents` says.

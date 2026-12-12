@@ -669,6 +669,36 @@ pub fn part_material(
     made
 }
 
+/// The world material of a surface no model gives a material of its own, under `look`: matte and
+/// white where the look has no colours for it, shared by every such surface dressed alike.
+pub fn plain_material(world: &mut World, look: &MaterialLook) -> Option<Handle<WorldMaterial>> {
+    let plain = world.get_resource::<PlainMaterial>()?.0.clone();
+    let mut wardrobe = SystemState::<Wardrobe>::new(world);
+    let made = wardrobe
+        .get_mut(world)
+        .ok()?
+        .material_for(&plain, Some(look), Glass::Solid);
+    wardrobe.apply(world);
+    made
+}
+
+/// The standard material [`plain_material`] dresses.
+#[derive(Resource)]
+pub(super) struct PlainMaterial(Handle<StandardMaterial>);
+
+impl FromWorld for PlainMaterial {
+    fn from_world(world: &mut World) -> PlainMaterial {
+        PlainMaterial(
+            world
+                .resource_mut::<Assets<StandardMaterial>>()
+                .add(StandardMaterial {
+                    perceptual_roughness: 1.0,
+                    ..default()
+                }),
+        )
+    }
+}
+
 /// Whether a part drawn in `look` casts a shadow, `glass` telling whether its model's own material
 /// is a pane: light passes through glass and through what its look lets pass.
 pub fn casts_shadow(look: Option<&MaterialLook>, glass: bool) -> bool {

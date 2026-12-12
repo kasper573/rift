@@ -5,6 +5,7 @@ mod bans;
 mod beside;
 mod bindings;
 mod blows;
+mod buildings;
 mod carve;
 mod chains;
 mod characters;

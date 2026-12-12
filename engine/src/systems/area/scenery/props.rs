@@ -22,6 +22,7 @@ use crate::core::vfx::standing::StandingVfx;
 use crate::core::vfx::uniform::{ParamsUniform, ShaderValue};
 use crate::systems::area::PropPlacement;
 use crate::systems::area::prop::{PropDef, PropEffect, PropId};
+use crate::systems::area::prop_material::PropMaterialDef;
 use crate::systems::area::sky::SkyNow;
 use crate::systems::area::snap::SnapSurfaces;
 use crate::systems::water::ripples::RippleSpot;
@@ -204,73 +205,80 @@ pub fn compiled_looks(
     content: &Content,
     def: &PropDef,
 ) -> Option<Vec<MaterialLook>> {
+    let looks: Vec<Option<MaterialLook>> = def
+        .materials
+        .iter()
+        .map(|(name, material)| compiled_look(world, content, name, material.get(content)))
+        .collect();
+    looks.into_iter().collect()
+}
+
+/// `material` as the game draws the material a model names `name`, once every one of its
+/// pictures is read and its shader compiled.
+pub fn compiled_look(
+    world: &mut World,
+    content: &Content,
+    name: &str,
+    material: &PropMaterialDef,
+) -> Option<MaterialLook> {
     let hashes = content.built::<FileHashes>();
     let largest = world
         .get_resource::<VideoPreferences>()
         .map_or_else(PropDetail::default, |video| video.detail)
         .largest_picture();
-    let looks: Vec<Option<MaterialLook>> = def
-        .materials
-        .iter()
-        .map(|(name, material)| {
-            let material = material.get(content);
-            let mut picture = |image: &Option<ImageRef>, kind| {
-                let Some(image) = image else {
-                    return Some(None);
-                };
-                let held = hashes.0.get(image.as_str()).map(|hash| hash.hash.as_str());
-                match material_picture(
-                    world,
-                    image.as_str(),
-                    held.unwrap_or_default(),
-                    kind,
-                    largest,
-                ) {
-                    PictureRead::Waiting => None,
-                    PictureRead::Ready(picture) => Some(Some(picture)),
-                    PictureRead::Unreadable => Some(None),
-                }
-            };
-            let color = picture(&material.color, PictureKind::Color);
-            let normal = picture(&material.normal, PictureKind::Relief);
-            let wear = match &material.wear {
-                Some(wear) => {
-                    let mask = picture(&Some(wear.mask.clone()), PictureKind::Mask)?;
-                    let mottle = picture(&Some(wear.mottle.clone()), PictureKind::Mask)?;
-                    mask.zip(mottle).map(|(mask, mottle)| LookWear {
-                        mask,
-                        mottle,
-                        colors: [wear.colors.from, wear.colors.to]
-                            .map(|color| color.color().to_linear()),
-                    })
-                }
-                None => None,
-            };
-            let shader = match material.shader {
-                Some(shader) => Some((
-                    vfx_render::compiled_shader(world, shader)?,
-                    ParamsUniform::pack(shader.get(content), |param| {
-                        material.params.get(param).copied().map(ShaderValue::from)
-                    }),
-                )),
-                None => None,
-            };
-            Some(MaterialLook {
-                material: name.clone(),
-                color: color?,
-                normal: normal?,
-                wear,
-                params: shader
-                    .as_ref()
-                    .map(|(_, params)| *params)
-                    .unwrap_or_default(),
-                shader: shader.map(|(shader, _)| shader),
-                translucency: material.translucency,
-                shadow: material.shadow,
+    let mut picture = |image: &Option<ImageRef>, kind| {
+        let Some(image) = image else {
+            return Some(None);
+        };
+        let held = hashes.0.get(image.as_str()).map(|hash| hash.hash.as_str());
+        match material_picture(
+            world,
+            image.as_str(),
+            held.unwrap_or_default(),
+            kind,
+            largest,
+        ) {
+            PictureRead::Waiting => None,
+            PictureRead::Ready(picture) => Some(Some(picture)),
+            PictureRead::Unreadable => Some(None),
+        }
+    };
+    let color = picture(&material.color, PictureKind::Color);
+    let normal = picture(&material.normal, PictureKind::Relief);
+    let wear = match &material.wear {
+        Some(wear) => {
+            let mask = picture(&Some(wear.mask.clone()), PictureKind::Mask)?;
+            let mottle = picture(&Some(wear.mottle.clone()), PictureKind::Mask)?;
+            mask.zip(mottle).map(|(mask, mottle)| LookWear {
+                mask,
+                mottle,
+                colors: [wear.colors.from, wear.colors.to].map(|color| color.color().to_linear()),
             })
-        })
-        .collect();
-    looks.into_iter().collect()
+        }
+        None => None,
+    };
+    let shader = match material.shader {
+        Some(shader) => Some((
+            vfx_render::compiled_shader(world, shader)?,
+            ParamsUniform::pack(shader.get(content), |param| {
+                material.params.get(param).copied().map(ShaderValue::from)
+            }),
+        )),
+        None => None,
+    };
+    Some(MaterialLook {
+        material: name.to_owned(),
+        color: color?,
+        normal: normal?,
+        wear,
+        params: shader
+            .as_ref()
+            .map(|(_, params)| *params)
+            .unwrap_or_default(),
+        shader: shader.map(|(shader, _)| shader),
+        translucency: material.translucency,
+        shadow: material.shadow,
+    })
 }
 
 /// The vfx a shown prop plays, each under the sky it follows.

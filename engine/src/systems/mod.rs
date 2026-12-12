@@ -7,6 +7,7 @@ pub mod area_map;
 pub mod attention;
 pub mod belongings;
 pub mod budgets;
+pub mod build;
 pub mod chat;
 pub mod class;
 pub mod combat;
@@ -1007,6 +1008,7 @@ pub fn tables() -> ContentRegistry {
     messages::content(&mut registry);
     actor::content(&mut registry);
     area::content(&mut registry);
+    build::content(&mut registry);
     water::content(&mut registry);
     crate::core::vfx::content(&mut registry);
     crate::core::script::bind::content(&mut registry);
