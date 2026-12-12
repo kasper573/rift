@@ -14,7 +14,7 @@ use crate::core::content::{
     Bundle, Content, ContentFile, ContentId, FileHashes, FileShape, FileWriter, Loading, Nearby,
     PartSpec, Parts, RowCheck, serial,
 };
-use crate::core::geometry::Capsule;
+use crate::core::geometry::{Capsule, inside_outline};
 use crate::core::ground::{Heightfield, LiquidSurface};
 use crate::core::math::{Offset, Pos, Rect, Rng, smoothstep};
 use crate::core::render::world::gpu::arena::ColorVariety;
@@ -375,7 +375,7 @@ impl Footprint {
             }
             Footprint::Polygon { parts, .. } => parts
                 .iter()
-                .any(|points| inside_polygon(points, Pos::origin() + local)),
+                .any(|points| inside_outline(points, Pos::origin() + local)),
         }
     }
 
@@ -832,7 +832,7 @@ impl ScatterClearing {
         let reach = Rect::from_points(own.iter().flatten().copied().chain([placed.at]));
         self.index.within(reach).all(|taken| {
             let taken = &self.taken[taken];
-            !inside_polygon(taken, placed.at) && own.iter().all(|part| !outlines_meet(part, taken))
+            !inside_outline(taken, placed.at) && own.iter().all(|part| !outlines_meet(part, taken))
         })
     }
 
@@ -955,25 +955,6 @@ fn area_of(points: &[Pos<Meters>]) -> f64 {
         / 2.0
 }
 
-pub(super) fn inside_polygon(points: &[Pos<Meters>], point: Pos<Meters>) -> bool {
-    let mut inside = false;
-    let mut previous = match points.last() {
-        Some(last) => *last,
-        None => return false,
-    };
-    for &current in points {
-        if (current.y > point.y) != (previous.y > point.y) {
-            let cross = (previous.x - current.x) * (point.y - current.y) / (previous.y - current.y)
-                + current.x;
-            if point.x < cross {
-                inside = !inside;
-            }
-        }
-        previous = current;
-    }
-    inside
-}
-
 /// Whether no two edges of the polygon cross, edges meeting only where they share an end.
 fn is_simple(points: &[Pos<Meters>]) -> bool {
     let count = points.len();
@@ -997,8 +978,8 @@ fn is_simple(points: &[Pos<Meters>]) -> bool {
 /// Whether two outlines share any ground: a corner of one lies within the other, or their edges
 /// cross.
 fn outlines_meet(a: &[Pos<Meters>], b: &[Pos<Meters>]) -> bool {
-    a.iter().any(|&corner| inside_polygon(b, corner))
-        || b.iter().any(|&corner| inside_polygon(a, corner))
+    a.iter().any(|&corner| inside_outline(b, corner))
+        || b.iter().any(|&corner| inside_outline(a, corner))
         || edges(a).any(|(p1, p2)| edges(b).any(|(q1, q2)| segments_cross(p1, p2, q1, q2)))
 }
 

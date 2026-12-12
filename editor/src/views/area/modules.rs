@@ -23,6 +23,7 @@ use engine::systems::area::{
 use engine::systems::area::{CharacterPlace, Overlook, Place};
 use engine::systems::build::{Building, Lattice};
 use engine::systems::habitat::{Habitat, HabitatShare};
+use engine::systems::liquid::LiquidLaid;
 use engine::systems::region::{MapIndicator, RegionDef, RegionKey};
 use engine::systems::spawner::Spawner;
 use ui::egui::{Pos2, RichText, Ui, Vec2};
@@ -521,6 +522,12 @@ pub fn module_template(
             Lattice(16, 12),
             2,
         )),
+        AreaModuleKind::Liquid => AreaModule::Liquid(LiquidLaid::Body {
+            liquid: reader.id_of(named).ok_or_else(unnamed)?,
+            at: at.ok_or_else(placed)?,
+            level: Meters(0.0),
+            within: Meters(64.0),
+        }),
         AreaModuleKind::Region => {
             let rect = spot_rect(at.ok_or_else(placed)?);
             AreaModule::Region(RegionDef {

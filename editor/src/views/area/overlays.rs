@@ -231,6 +231,7 @@ pub(crate) fn module_color(kind: AreaModuleKind) -> Color32 {
         AreaModuleKind::Overlook => Color32::from_rgb(200, 180, 255),
         AreaModuleKind::Region => Color32::from_rgb(0, 220, 240),
         AreaModuleKind::Building => Color32::from_rgb(220, 170, 120),
+        AreaModuleKind::Liquid => Color32::from_rgb(80, 150, 230),
     }
 }
 
@@ -701,7 +702,8 @@ fn outlined_on_ground(snapshot: &AreaSnapshot, module: &AreaModule) -> bool {
         | AreaModule::CharacterPlace(_)
         | AreaModule::Overlook(_)
         | AreaModule::Region(_)
-        | AreaModule::Building(_) => false,
+        | AreaModule::Building(_)
+        | AreaModule::Liquid(_) => false,
     }
 }
 

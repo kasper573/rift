@@ -194,6 +194,105 @@ fn a_liquid_lies_as_what_it_freezes_into_where_the_air_over_it_is_cold() {
     }
 }
 
+/// A body drawn on an area fills the hollow round its point up to its level: it lies wherever
+/// the ground of that hollow lies under the level, as deep as it lies under it, and nowhere else,
+/// however low other ground lies. A patch kept dry holds none of the liquid the area's tiles
+/// lay. And a body the ground doesn't hold is refused: one drawn where the ground lies over its
+/// level, and one whose hollow runs on past its reach.
+#[test]
+fn a_body_drawn_on_an_area_fills_the_hollow_round_its_point_and_a_patch_is_kept_dry() {
+    let size = GroundSize {
+        width: WIDTH,
+        height: HEIGHT,
+    };
+    let hollows = [8.0..14.0, 24.0..30.0];
+    let sunk = 2.0;
+    let heights = Heightfield::from_fn(size, HEIGHTS, |column, _| {
+        let x = f64::from(column) / 2.0;
+        Meters(if hollows.iter().any(|hollow| hollow.contains(&x)) {
+            -sunk
+        } else {
+            0.0
+        })
+    });
+    let level = -0.5;
+    let body = |at: f64, level: f64, within: f64| {
+        json!({
+            "type": "liquid", "as": "body", "liquid": path("liquid", POND),
+            "at": { "x": at, "y": 9.0 }, "level": level, "within": within,
+        })
+    };
+    let hollowed = |scene: Value| field(scene).pond().ground("field", &heights);
+    let content = hollowed(json!([body(11.0, level, 12.0)])).load();
+    let area = area::load(
+        &content,
+        content.by_path::<AreaDef>(&path("area", "field")).unwrap(),
+    );
+    let pond = content.by_path::<LiquidDef>(&path("liquid", POND)).unwrap();
+    let lying = area
+        .lying_at(Pos::new(11.0, 9.0))
+        .expect("the body lies in the hollow round its point");
+    assert_eq!(
+        (lying.liquid, lying.depth),
+        (pond, Meters(sunk + level)),
+        "as the liquid it names, as deep as the ground lies under its level"
+    );
+    for (dry, why) in [
+        (
+            27.0,
+            "another hollow, as low, that no ground under the level joins to it",
+        ),
+        (4.0, "ground over its level"),
+    ] {
+        assert_eq!(
+            area.lying_at(Pos::new(dry, 9.0)).map(|lying| lying.depth),
+            None,
+            "the body lies nowhere on {why}"
+        );
+    }
+
+    let drained = pool(
+        json!([{
+            "type": "liquid", "as": "dry",
+            "outline": [
+                { "x": 14.0, "y": -1.0 }, { "x": 17.0, "y": -1.0 },
+                { "x": 17.0, "y": 20.0 }, { "x": 14.0, "y": 20.0 },
+            ],
+        }]),
+        1.0,
+        |_| {},
+    )
+    .load();
+    let area = area::load(
+        &drained,
+        drained.by_path::<AreaDef>(&path("area", "field")).unwrap(),
+    );
+    assert_eq!(
+        [12.0, 15.5, 18.5].map(|x| area.lying_at(Pos::new(x, 9.0)).is_some()),
+        [true, false, true],
+        "a patch kept dry holds none of the pool that lies on either side of it"
+    );
+
+    let rules = |scene: Value| -> Vec<&'static str> {
+        let report = hollowed(scene).try_load().err().expect("refused");
+        report
+            .errors
+            .iter()
+            .map(|error| error.problem.rule)
+            .collect()
+    };
+    assert_eq!(
+        rules(json!([body(4.0, level, 12.0)])),
+        ["a body that holds no liquid"],
+        "a body drawn where the ground lies over its level"
+    );
+    assert_eq!(
+        rules(json!([body(11.0, level, 2.0)])),
+        ["a body that spills"],
+        "a body whose hollow runs on under its level past its reach"
+    );
+}
+
 struct Field {
     sim: Sim,
     conn: Entity,

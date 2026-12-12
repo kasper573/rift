@@ -952,6 +952,11 @@ pub fn place(module: &mut AreaModule, at: Pos<Meters>, yaw: Degrees) {
             building.at = point(building.at);
             building.yaw = turned(building.yaw);
         }
+        AreaModule::Liquid(laid) => {
+            for at in laid.points_mut() {
+                *at = point(*at);
+            }
+        }
         AreaModule::Blueprint(_) | AreaModule::Script(_) => {}
     }
 }

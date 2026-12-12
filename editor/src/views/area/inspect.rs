@@ -1155,6 +1155,7 @@ fn module_fields(
         AreaModule::Overlook(overlook) => forms::of_type(ui, cx, overlook, path),
         AreaModule::Region(region) => forms::of_type(ui, cx, region, path),
         AreaModule::Building(building) => forms::of_type(ui, cx, building, path),
+        AreaModule::Liquid(laid) => forms::of_type(ui, cx, laid, path),
     }
     .is_some()
 }

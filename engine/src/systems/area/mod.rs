@@ -88,11 +88,12 @@ use crate::core::content::{
     fields_file, serial,
 };
 use crate::core::derived::{self, DerivedKey};
+use crate::core::geometry::inside_outline;
 use crate::core::ground::{
-    FreezingLiquids, GroundGrid, GroundSize, GroundValue, Heightfield, KeptGround, LaidGround,
-    LiquidMap, LiquidSurface, MAX_TERRAINS, MIN_SIDE, MadeTerrains, PaintMap, RainMap, Relief,
-    SAMPLES_PER_METER, TILE_SIDE, TileAt, TileKey, TileVersion, WalkedLiquids, WarmthMap,
-    frozen_over,
+    BodyHeld, DrawnBody, DrawnLiquid, DrawnLiquids, FreezingLiquids, GroundGrid, GroundSize,
+    GroundValue, Heightfield, KeptGround, LaidGround, LiquidMap, LiquidSurface, MAX_TERRAINS,
+    MIN_SIDE, MadeTerrains, PaintMap, RainMap, Relief, SAMPLES_PER_METER, TILE_SIDE, TileAt,
+    TileKey, TileVersion, WalkedLiquids, WarmthMap, frozen_over,
 };
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::script::{Expr, ScriptModule, Scripts};
@@ -108,7 +109,7 @@ use crate::systems::area_instance::AreaInstanceRules;
 use crate::systems::area_map::pictures::MapDetail;
 use crate::systems::build::{Building, BuiltPiece, BuiltPieces};
 use crate::systems::habitat::Habitat;
-use crate::systems::liquid::{Footing, LiquidDef, LiquidId, MAX_LIQUIDS};
+use crate::systems::liquid::{Footing, LiquidDef, LiquidId, LiquidLaid, MAX_LIQUIDS};
 use crate::systems::mount::MountKind;
 use crate::systems::movement::{Bodies, WalkLimits};
 use crate::systems::npc::NpcId;
@@ -493,14 +494,18 @@ impl AreaDef {
     }
 
     /// The area's ground as it is played: what its files hold, with what is worked out over
-    /// them.
-    fn ground(&self, content: &Content) -> Ground {
-        let (liquids, liquid_map) = self.lying_liquids(content);
+    /// them, the liquid `laid` on it by its scene among it.
+    fn ground<'a>(
+        &self,
+        content: &Content,
+        laid: impl IntoIterator<Item = &'a LiquidLaid>,
+    ) -> Ground {
+        let lying = self.lying_liquids(content, laid);
         Ground {
             size: self.size,
             max_slope: self.max_slope,
             terrains: self.terrains.clone(),
-            liquids,
+            liquids: lying.liquids,
             made_terrains: made_terrain::rules(
                 &self.made_terrains,
                 &self.terrains,
@@ -508,8 +513,9 @@ impl AreaDef {
             ),
             heights: self.heights.clone(),
             paint: self.paint.clone(),
-            liquid: self.liquid.clone(),
-            liquid_map,
+            liquid: lying.surface,
+            liquid_map: lying.map,
+            drawn: lying.drawn,
             rain: self.rain.clone(),
             warmth: self.warmth.clone(),
             lighting: self.lighting.clone(),
@@ -517,31 +523,78 @@ impl AreaDef {
         }
     }
 
-    /// The liquids that lie on the area and which lies where, as its air has them: those it
-    /// names, each lying as the liquid it freezes into where the air over it is cold enough,
-    /// the frozen ones listed after its own.
-    fn lying_liquids(&self, content: &Content) -> (Vec<LiquidId>, LiquidMap) {
+    /// The liquids that lie on the area and where, as it is played: those its tiles hold with
+    /// what its scene lays worked in, each then lying as the liquid it freezes into where the
+    /// air over it is cold enough. A liquid only the scene lays, or only freezing makes, is
+    /// listed after the area's own.
+    fn lying_liquids<'a>(
+        &self,
+        content: &Content,
+        laid: impl IntoIterator<Item = &'a LiquidLaid>,
+    ) -> LyingLiquids {
         let mut liquids = self.liquids.clone();
-        let Some(air) = self.climate.air else {
-            return (liquids, self.liquid_map.clone());
+        let listed = |liquids: &mut Vec<LiquidId>, liquid: LiquidId| {
+            let at = liquids.iter().position(|listed| *listed == liquid);
+            let at = at.unwrap_or_else(|| {
+                liquids.push(liquid);
+                liquids.len() - 1
+            });
+            // An index past what a map can name is refused where the liquids are counted.
+            u8::try_from(at).unwrap_or(u8::MAX)
         };
-        let freezes = self
-            .liquids
-            .iter()
-            .map(|liquid| {
-                let freezes = content.table::<LiquidDef>().get(*liquid)?.freezes?;
-                let listed = liquids.iter().position(|listed| *listed == freezes.into);
-                let into = listed.unwrap_or_else(|| {
-                    liquids.push(freezes.into);
-                    liquids.len() - 1
-                });
-                Some((freezes.below, u8::try_from(into).ok()?))
+        let drawn = laid
+            .into_iter()
+            .map(|laid| match laid {
+                LiquidLaid::Body {
+                    liquid,
+                    at,
+                    level,
+                    within,
+                } => DrawnLiquid::Body(DrawnBody {
+                    liquid: listed(&mut liquids, *liquid),
+                    at: *at,
+                    level: *level,
+                    within: *within,
+                }),
+                LiquidLaid::Dry { outline } => DrawnLiquid::Dry(outline.clone()),
             })
             .collect();
-        let freezing = FreezingLiquids { freezes, air };
-        let lying = frozen_over(&self.liquid_map, &self.liquid, &self.warmth, freezing);
-        (liquids, lying)
+        let drawn = DrawnLiquids::over(&self.heights, &self.liquid, &self.liquid_map, drawn);
+        let (surface, map) = match &drawn {
+            Some(drawn) => (drawn.surface(), drawn.map(&self.liquid_map)),
+            None => (self.liquid.clone(), self.liquid_map.clone()),
+        };
+        let map = match self.climate.air {
+            Some(air) => {
+                let freezes = liquids
+                    .clone()
+                    .iter()
+                    .map(|liquid| {
+                        let freezes = content.table::<LiquidDef>().get(*liquid)?.freezes?;
+                        Some((freezes.below, listed(&mut liquids, freezes.into)))
+                    })
+                    .collect();
+                let freezing = FreezingLiquids { freezes, air };
+                frozen_over(&map, &surface, &self.warmth, freezing)
+            }
+            None => map,
+        };
+        LyingLiquids {
+            liquids,
+            surface,
+            map,
+            drawn,
+        }
     }
+}
+
+/// The liquids lying on an area as it is played, the surface they lie at and the map naming
+/// which lies where, with what the scene drew of them.
+struct LyingLiquids {
+    liquids: Vec<LiquidId>,
+    surface: LiquidSurface,
+    map: LiquidMap,
+    drawn: Option<Arc<DrawnLiquids>>,
 }
 
 /// Reads one grid of the ground from the bundle into `ground`: every tile of every level,
@@ -616,6 +669,7 @@ pub enum AreaModule {
     Overlook(Overlook),
     Region(RegionDef),
     Building(Building),
+    Liquid(LiquidLaid),
 }
 
 /// A module's own fields, written without its kind.
@@ -638,6 +692,7 @@ pub(crate) enum ModuleFields<'a> {
     Overlook(&'a Overlook),
     Region(&'a RegionDef),
     Building(&'a Building),
+    Liquid(&'a LiquidLaid),
 }
 
 impl AreaModule {
@@ -659,6 +714,7 @@ impl AreaModule {
             AreaModule::Overlook(fields) => ModuleFields::Overlook(fields),
             AreaModule::Region(fields) => ModuleFields::Region(fields),
             AreaModule::Building(fields) => ModuleFields::Building(fields),
+            AreaModule::Liquid(fields) => ModuleFields::Liquid(fields),
         }
     }
 }
@@ -696,6 +752,7 @@ pub enum AreaModuleKind {
     Overlook,
     Region,
     Building,
+    Liquid,
 }
 
 impl AreaModuleKind {
@@ -723,6 +780,7 @@ impl AreaModule {
             AreaModule::Overlook(_) => AreaModuleKind::Overlook,
             AreaModule::Region(_) => AreaModuleKind::Region,
             AreaModule::Building(_) => AreaModuleKind::Building,
+            AreaModule::Liquid(_) => AreaModuleKind::Liquid,
         }
     }
 
@@ -764,6 +822,11 @@ impl AreaModule {
                 }
             }
             AreaModule::Building(building) => building.at = moved(building.at),
+            AreaModule::Liquid(laid) => {
+                for point in laid.points_mut() {
+                    *point = moved(*point);
+                }
+            }
         }
     }
 
@@ -789,6 +852,7 @@ impl AreaModule {
             AreaModule::Overlook(overlook) => Some(overlook.eye),
             AreaModule::Region(_) => None,
             AreaModule::Building(building) => Some(building.at),
+            AreaModule::Liquid(laid) => Some(laid.anchor()),
         }
     }
 
@@ -845,6 +909,7 @@ impl AreaModule {
             AreaModule::Light(light) => light.check(pointer, cx),
             AreaModule::Fog(bank) => bank.check(pointer, cx),
             AreaModule::Building(building) => building.check(pointer, cx),
+            AreaModule::Liquid(laid) => laid.check(pointer, cx),
             AreaModule::Resident(resident) => {
                 cx.range(
                     format!("{pointer}/facing"),
@@ -1468,7 +1533,7 @@ impl Area {
         let models = content.built::<GltfInfos>();
         self.footprints_within(Rect::new(at, Size::zero()))
             .into_iter()
-            .filter(|obstacle| prop::inside_polygon(&obstacle.outline, at))
+            .filter(|obstacle| inside_outline(&obstacle.outline, at))
             .filter_map(|obstacle| {
                 let model = models
                     .0
@@ -1790,11 +1855,9 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
     let (ground, flattening) = match pictured {
         Pictured::Area(id) => {
             let def = content.table::<AreaDef>().get(id)?;
-            let ground = def.ground(content);
-            (
-                ground,
-                blueprint::flatten_kept(content, &def.scene, keep, &mut errors),
-            )
+            let flattening = blueprint::flatten_kept(content, &def.scene, keep, &mut errors);
+            let ground = def.ground(content, laid_liquid(&flattening.modules));
+            (ground, flattening)
         }
         Pictured::Blueprint(id) => {
             let def = content.table::<BlueprintDef>().get(id)?;
@@ -1808,6 +1871,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 paint: PaintMap::plain(def.size),
                 liquid: LiquidSurface::dry(def.size, Relief::default()),
                 liquid_map: LiquidMap::plain(def.size),
+                drawn: None,
                 rain: RainMap::everywhere(def.size),
                 warmth: WarmthMap::climates(def.size),
                 lighting: Lighting::day(),
@@ -1853,6 +1917,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 paint: PaintMap::from_fn(size, |_, row| (row / band).min(last) as u8),
                 liquid: LiquidSurface::from_fn(size, relief, |_, _| Meters(0.0)),
                 liquid_map: LiquidMap::plain(size),
+                drawn: None,
                 rain: RainMap::everywhere(size),
                 warmth: WarmthMap::climates(size),
                 lighting: lit_as.map_or_else(Lighting::day, |area| area.lighting.clone()),
@@ -1891,6 +1956,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                     None => LiquidSurface::dry(PROP_STAGE, relief),
                 },
                 liquid_map: LiquidMap::plain(PROP_STAGE),
+                drawn: None,
                 rain: RainMap::everywhere(PROP_STAGE),
                 warmth: WarmthMap::climates(PROP_STAGE),
                 lighting: Lighting::day(),
@@ -1912,6 +1978,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 paint: PaintMap::plain(PROP_STAGE),
                 liquid: LiquidSurface::dry(PROP_STAGE, Relief::default()),
                 liquid_map: LiquidMap::plain(PROP_STAGE),
+                drawn: None,
                 rain: RainMap::everywhere(PROP_STAGE),
                 warmth: WarmthMap::climates(PROP_STAGE),
                 lighting: Lighting::day(),
@@ -2080,7 +2147,7 @@ fn build_all(loading: &mut Loading) {
         let Some(bodies) = bodies else {
             continue;
         };
-        let ground = def.ground(&content);
+        let ground = def.ground(&content, laid_liquid(modules));
         let mut check = RowCheck::default();
         check_bounds(&content, ground.size, modules, &mut check);
         let mut area = build_area(
@@ -2117,6 +2184,7 @@ fn build_all(loading: &mut Loading) {
             check_terrains(&content, id, def, &again, loading);
             check_liquids(&content, id, def, &again, loading);
             check_footing(&content, id, &area, modules, &again, &mut check);
+            check_laid_liquid(&ground, modules, &mut check);
         }
         rechecked[id.index()] = again;
         let scene = scene_file(id.path(&content));
@@ -2211,6 +2279,8 @@ pub(super) struct Ground {
     paint: PaintMap,
     liquid: LiquidSurface,
     liquid_map: LiquidMap,
+    /// What the scene drew of the liquid, where it drew any.
+    drawn: Option<Arc<DrawnLiquids>>,
     rain: RainMap,
     warmth: WarmthMap,
     lighting: Lighting,
@@ -2999,6 +3069,68 @@ fn check_placed(content: &Content, id: AreaId, modules: &[Flattened], check: &mu
                     "warp objects that never overlap",
                 );
             }
+        }
+    }
+}
+
+/// The liquid `modules` lay on their area's ground.
+fn laid_liquid(modules: &[Flattened]) -> impl Iterator<Item = &LiquidLaid> {
+    modules.iter().filter_map(|placed| match &placed.module {
+        AreaModule::Liquid(laid) => Some(laid),
+        _ => None,
+    })
+}
+
+/// Whether every body of liquid the scene draws lies in a hollow that holds it within the body's
+/// reach, and the liquids lying on the area are no more than a map can name.
+fn check_laid_liquid(ground: &Ground, modules: &[Flattened], check: &mut RowCheck) {
+    let Some(drawn) = &ground.drawn else {
+        return;
+    };
+    if ground.liquids.len() > MAX_LIQUIDS {
+        check.error(
+            "",
+            "too many liquids",
+            format!("{} liquids lie on the area", ground.liquids.len()),
+            format!(
+                "at most {MAX_LIQUIDS}, those its scene lays and those they freeze into among them"
+            ),
+        );
+    }
+    let laid = modules
+        .iter()
+        .filter(|placed| matches!(placed.module, AreaModule::Liquid(_)));
+    for (index, placed) in laid.enumerate() {
+        let AreaModule::Liquid(LiquidLaid::Body {
+            at, level, within, ..
+        }) = &placed.module
+        else {
+            continue;
+        };
+        match drawn.held(index) {
+            Some(BodyHeld::Nothing) => check.error(
+                module_pointer(placed, "/level"),
+                "a body that holds no liquid",
+                format!(
+                    "a level of {} m where the ground at {} lies at {} m",
+                    level.0,
+                    describe_point(*at),
+                    ground.heights.height_at(*at).0
+                ),
+                "a level over the ground at the body's point",
+            ),
+            Some(BodyHeld::Spills) => check.error(
+                module_pointer(placed, "/within"),
+                "a body that spills",
+                format!(
+                    "the hollow runs on under {} m past {} m of {}",
+                    level.0,
+                    within.0,
+                    describe_point(*at)
+                ),
+                "a level the hollow holds within the body's reach, or a wider reach",
+            ),
+            Some(BodyHeld::Held) | None => {}
         }
     }
 }

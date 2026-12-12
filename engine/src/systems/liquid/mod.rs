@@ -20,10 +20,12 @@ use crate::systems::status::StatusEffectId;
 
 pub mod hiss;
 pub mod immerse;
+pub mod laid;
 pub mod ripples;
 pub mod shown;
 pub mod stage;
 
+pub use laid::LiquidLaid;
 pub use ripples::Ripples;
 pub use stage::LIQUID;
 

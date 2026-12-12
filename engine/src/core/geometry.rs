@@ -9,6 +9,26 @@ use crate::core::units::{Degrees, MeterPos, Meters, Radians};
 
 const OUTLINE_STEPS: usize = 40;
 
+/// Whether `point` lies inside the closed `outline`.
+pub fn inside_outline(outline: &[Pos<Meters>], point: Pos<Meters>) -> bool {
+    let mut inside = false;
+    let mut previous = match outline.last() {
+        Some(last) => *last,
+        None => return false,
+    };
+    for &current in outline {
+        if (current.y > point.y) != (previous.y > point.y) {
+            let cross = (previous.x - current.x) * (point.y - current.y) / (previous.y - current.y)
+                + current.x;
+            if point.x < cross {
+                inside = !inside;
+            }
+        }
+        previous = current;
+    }
+    inside
+}
+
 /// The corners of a rectangle, going round it.
 pub fn corners(rect: Rect<Meters>) -> [Pos<Meters>; 4] {
     let (min, max) = (rect.min(), rect.max());

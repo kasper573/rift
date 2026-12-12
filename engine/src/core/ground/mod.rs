@@ -19,6 +19,7 @@ use crate::core::units::{CellPos, GROUND_ORIGIN, GridSize, Meters};
 
 mod blocks;
 mod cache;
+mod drawn;
 mod fall;
 mod frozen;
 mod grid;
@@ -33,6 +34,7 @@ mod worked;
 
 pub use blocks::{BLOCK_AGES as GROUND_BLOCK_AGES, BLOCKS as GROUND_BLOCKS};
 pub use cache::{DRAWN as GROUND_TILES_DRAWN, SAID as GROUND_TILES};
+pub use drawn::{BODY_REACH, BodyHeld, DrawnBody, DrawnLiquid, DrawnLiquids};
 pub use fall::{LiquidFalls, fall_margin};
 pub use frozen::{FreezingLiquids, WalkedLiquids, frozen_over};
 pub use grid::{GroundGrid, GroundHeld, GroundReader, GroundWindow, KeptGround, TileVersion};

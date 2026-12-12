@@ -9,6 +9,7 @@ use engine::systems::area::prop::Footprint;
 use engine::systems::area::prop::Scatter;
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{AreaModule, ObjectShape, sixteenth};
+use engine::systems::liquid::LiquidLaid;
 use engine::systems::movement::field;
 use engine::systems::spawner::Spawns;
 use ui::egui;
@@ -40,6 +41,10 @@ pub fn bounds(module: &AreaModule, placement_bounds: Option<Rect<Meters>>) -> Op
         AreaModule::CharacterPlace(place) => Some(cell_rect(place.at)),
         AreaModule::Overlook(overlook) => Some(cell_rect(overlook.eye)),
         AreaModule::Building(building) => Some(cell_rect(building.at)),
+        AreaModule::Liquid(LiquidLaid::Body { at, .. }) => Some(cell_rect(*at)),
+        AreaModule::Liquid(LiquidLaid::Dry { outline }) => {
+            Some(Rect::from_points(outline.iter().copied()))
+        }
         AreaModule::Region(region) => {
             let mut points = region.border.iter().copied();
             let first = points.next()?;
