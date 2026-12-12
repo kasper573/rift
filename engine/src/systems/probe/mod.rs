@@ -1763,7 +1763,7 @@ pub fn show(world: &mut World, spots: &[Pos<Meters>]) -> Vec<Option<ProbeShown>>
 /// Where a click at `pixel` goes or aims, if it does either.
 fn landing(world: &mut World, view: &View, pixel: Pos<WindowPx>) -> Option<Pos<Meters>> {
     match claims::claim_at(world, Some(&pointed_through(world, view, pixel))) {
-        ClickClaim::Walk(at, _) | ClickClaim::AimAt(at) => Some(at),
+        ClickClaim::Walk { at, .. } | ClickClaim::AimAt(at) => Some(at),
         _ => None,
     }
 }
@@ -1802,7 +1802,7 @@ fn clicked(world: &mut World, pointed: &Pointed) -> Option<Entity> {
         ClickClaim::Interface
         | ClickClaim::Locked
         | ClickClaim::AimAt(_)
-        | ClickClaim::Walk(..)
+        | ClickClaim::Walk { .. }
         | ClickClaim::Nothing => None,
     }
 }

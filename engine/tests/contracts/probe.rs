@@ -300,7 +300,10 @@ fn a_driver_clicks_the_ground_where_the_probe_shows_it_and_finds_what_the_eye_ca
     window.set_cursor_position(Some(Vec2::new(before.at.x, before.at.y)));
     assert_eq!(
         claims::claim(&mut sim.world),
-        ClickClaim::Walk(before.lands, Storey::GROUND),
+        ClickClaim::Walk {
+            at: before.lands,
+            storey: Storey::GROUND,
+        },
         "the pointer resting where the probe shows the spot walks the player where it said"
     );
 }

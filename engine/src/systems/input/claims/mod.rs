@@ -66,7 +66,11 @@ pub enum ClickClaim {
         Entity,
     ),
     /// A walk to a spot of a storey.
-    Walk(#[schemars(with = "PosSchema")] Pos<Meters>, Storey),
+    Walk {
+        #[schemars(with = "PosSchema")]
+        at: Pos<Meters>,
+        storey: Storey,
+    },
     Nothing,
 }
 

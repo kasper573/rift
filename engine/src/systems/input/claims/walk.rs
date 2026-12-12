@@ -26,7 +26,10 @@ impl Claimant for WalkClaimant {
         }
         let me = session::me(world)?;
         let point = movement::pointed_spot(world, me, pointed?)?;
-        walks_at(world, me, point).then_some(ClickClaim::Walk(point.pos, point.storey))
+        walks_at(world, me, point).then_some(ClickClaim::Walk {
+            at: point.pos,
+            storey: point.storey,
+        })
     }
 
     fn drive(&self, world: &mut World, claim: Option<ClickClaim>, start: bool) {
@@ -34,7 +37,7 @@ impl Claimant for WalkClaimant {
             repeat(world);
             return;
         }
-        if let Some(ClickClaim::Walk(point, storey)) = claim {
+        if let Some(ClickClaim::Walk { at: point, storey }) = claim {
             let point = StoreyPos::new(point, storey);
             match movement::request_walk(world, point) {
                 Ok(()) => {
@@ -47,7 +50,7 @@ impl Claimant for WalkClaimant {
     }
 
     fn cursor(&self, world: &mut World, claim: ClickClaim) -> Option<Cursor> {
-        let ClickClaim::Walk(point, _) = claim else {
+        let ClickClaim::Walk { at: point, .. } = claim else {
             return None;
         };
         let shape = if area::warp_at(world, point).is_some() {
@@ -61,7 +64,7 @@ impl Claimant for WalkClaimant {
     }
 
     fn mark(&self, _world: &mut World, claim: ClickClaim) -> Option<GroundDecal> {
-        let ClickClaim::Walk(point, storey) = claim else {
+        let ClickClaim::Walk { at: point, storey } = claim else {
             return None;
         };
         Some(marks::hover_ring(StoreyPos::new(point, storey)))
