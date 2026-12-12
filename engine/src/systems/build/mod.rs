@@ -278,6 +278,11 @@ pub struct RoofDef {
     pub eaves: Meters,
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
     pub verge: Meters,
+    /// The widest a gable's two slopes reach across together: wider ground is roofed in rows
+    /// side by side, each under a ridge of its own with a valley between it and the next. One
+    /// ridge over ground however wide without.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<Meters>,
     pub cover: RoofCover,
     /// How its foot kicks out. Its slopes run straight to the eaves without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -379,6 +384,7 @@ impl ContentFile for RoofDef {
             pitch: Degrees(40.0),
             eaves: Meters(0.4),
             verge: Meters(0.2),
+            span: None,
             cover: RoofCover::Sheet {
                 material: near.file()?,
                 tile: Meters(2.0),
@@ -397,6 +403,9 @@ impl ContentFile for RoofDef {
         }
         cx.range("/eaves", self.eaves.0, 0.0, 4.0, "m over the walls");
         cx.range("/verge", self.verge.0, 0.0, 4.0, "m past the gables");
+        if let Some(span) = self.span {
+            cx.range("/span", span.0, 2.0, 64.0, "m across under one ridge");
+        }
         match &self.cover {
             RoofCover::Sheet { tile, thick, .. } => {
                 check_tile("/cover/tile", *tile, cx);

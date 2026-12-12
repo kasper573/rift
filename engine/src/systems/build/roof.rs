@@ -59,10 +59,12 @@ pub(super) fn reach(plan: &BuildingPlan, size: DVec2) -> (f64, f64, f64) {
         } => (proud.0 * 2.0, tile.0 / f64::from(rolls.max(1))),
     };
     let board = roof.trim.map_or(0.0, |trim| trim.board.0);
+    let across = size.x.max(size.y);
     let rise = match roof.shape {
         RoofShape::Flat => 0.0,
-        RoofShape::Shed => size.x.max(size.y) * steep,
-        RoofShape::Gable | RoofShape::Hip => size.x.max(size.y) / 2.0 * steep,
+        RoofShape::Shed => across * steep,
+        RoofShape::Hip => across / 2.0 * steep,
+        RoofShape::Gable => across / f64::from(rows_under(roof, across as f32)) / 2.0 * steep,
     };
     // A roof's timber lifts its cover by its depth, measured square to the slope.
     let lifted = board * (1.0 + steep * steep).sqrt();
@@ -71,6 +73,13 @@ pub(super) fn reach(plan: &BuildingPlan, size: DVec2) -> (f64, f64, f64) {
         rise + lifted + proud + wide,
         hang + lifted + proud + wide,
     )
+}
+
+/// How many rows side by side a gable of `roof` is laid in over ground `span` across.
+fn rows_under(roof: &RoofDef, span: f32) -> u16 {
+    roof.span.map_or(1.0, |widest| {
+        (span / widest.0 as f32).ceil().clamp(1.0, 64.0)
+    }) as u16
 }
 
 /// Roofs of the building's kind over `shells`, resting `level` high on walls of `wall`, beside
@@ -222,46 +231,77 @@ impl Pitched<'_> {
         match self.roof.shape {
             RoofShape::Flat => {}
             RoofShape::Gable => {
-                let profile = self.profile(half + eaves, eaves);
-                let ends = [self.end(-along, span), self.end(along, span)];
+                let rows = rows_under(self.roof, span);
+                let wide = span / f32::from(rows);
+                let half = wide / 2.0;
+                // The slope over a wall kicks out at its foot as the roof does; one that
+                // falls to a valley runs straight down to it from as high a ridge.
+                let walled = self.profile(half + eaves, eaves);
+                let top = walled.last().map_or(0.0, |top| top.y);
+                let valleyed = vec![Vec2::ZERO, Vec2::new(half, top)];
+                let rise = raised(&walled, lift).last().map_or(0.0, |top| top.y);
+                let ends = [self.end(-along, wide), self.end(along, wide)];
                 let reach = ends.map(|end| length / 2.0 + end.runs());
-                let middle = centre + along * ((reach[1] - reach[0]) / 2.0);
-                for side in [1.0, -1.0] {
-                    // Seen from outside, a slope has the ridge's far end to its right on one
-                    // side of it and to its left on the other.
-                    let verges = if side > 0.0 {
-                        [ends[0].verge(), ends[1].verge()]
-                    } else {
-                        [ends[1].verge(), ends[0].verge()]
+                let shift = along * ((reach[1] - reach[0]) / 2.0);
+                for row in 0..rows {
+                    let centre = centre + across * ((f32::from(row) + 0.5) * wide - span / 2.0);
+                    // Whether the slope on a side of the row falls to a valley between it and
+                    // the next.
+                    let valley = |side: f32| {
+                        if side > 0.0 { row + 1 < rows } else { row > 0 }
                     };
-                    let slope = Slope {
-                        roof: self.roof,
-                        tip: middle + across * side * (half + eaves),
-                        outward: across * side,
-                        length: reach[0] + reach[1],
-                        profile: profile.clone(),
-                        hipped: false,
-                        verges,
-                    };
-                    slope.build(mesher);
-                }
-                let rise = raised(&profile, lift).last().map_or(0.0, |top| top.y);
-                self.ridge(
-                    mesher,
-                    centre + Vec3::Y * rise - along * reach[0],
-                    centre + Vec3::Y * rise + along * reach[1],
-                );
-                for (end, toward) in ends.into_iter().zip([-along, along]) {
-                    let RidgeEnd::Gabled { past, .. } = end else {
-                        continue;
-                    };
-                    self.gable(
+                    for side in [1.0, -1.0] {
+                        // Seen from outside, a slope has the ridge's far end to its right on
+                        // one side of it and to its left on the other.
+                        let verges = if side > 0.0 {
+                            [ends[0].verge(), ends[1].verge()]
+                        } else {
+                            [ends[1].verge(), ends[0].verge()]
+                        };
+                        let (hang, profile) = if valley(side) {
+                            (0.0, valleyed.clone())
+                        } else {
+                            (eaves, walled.clone())
+                        };
+                        let slope = Slope {
+                            roof: self.roof,
+                            tip: centre + shift + across * side * (half + hang),
+                            outward: across * side,
+                            length: reach[0] + reach[1],
+                            profile,
+                            hipped: false,
+                            verges,
+                            valley: valley(side),
+                        };
+                        slope.build(mesher);
+                    }
+                    self.ridge(
                         mesher,
-                        centre + toward * (length / 2.0 + past),
-                        toward,
-                        &Self::under_ridge(&profile, span, eaves),
-                        true,
+                        centre + Vec3::Y * rise - along * reach[0],
+                        centre + Vec3::Y * rise + along * reach[1],
                     );
+                    for (end, toward) in ends.into_iter().zip([-along, along]) {
+                        let RidgeEnd::Gabled { past, .. } = end else {
+                            continue;
+                        };
+                        // Seen from outside, the wall has to its right the slope on the side
+                        // of the row that lies to the left of the way it faces.
+                        let right = if toward.dot(along) > 0.0 { -1.0 } else { 1.0 };
+                        let under = |side: f32| {
+                            if valley(side) {
+                                (valleyed.as_slice(), 0.0)
+                            } else {
+                                (walled.as_slice(), eaves)
+                            }
+                        };
+                        self.gable(
+                            mesher,
+                            centre + toward * (length / 2.0 + past),
+                            toward,
+                            &Self::under_ridge(under(-right), under(right), wide),
+                            true,
+                        );
+                    }
                 }
             }
             RoofShape::Hip => {
@@ -291,6 +331,7 @@ impl Pitched<'_> {
                         profile: profile.clone(),
                         hipped: true,
                         verges: [None, None],
+                        valley: false,
                     };
                     slope.build(mesher);
                 }
@@ -323,6 +364,7 @@ impl Pitched<'_> {
                     profile: profile.clone(),
                     hipped: false,
                     verges: [Some(verge), Some(verge)],
+                    valley: false,
                 };
                 slope.build(mesher);
                 let rise = span * self.roof.pitch.radians().0.tan();
@@ -422,19 +464,26 @@ impl Pitched<'_> {
             .collect()
     }
 
-    /// The outline of a wall under a ridge's end, `span` wide: along its foot, then up under one
-    /// slope and down under the other, as the slopes' `profile` runs over a wall `eaves` in.
-    fn under_ridge(profile: &[Vec2], span: f32, eaves: f32) -> Vec<Vec2> {
-        let rake: Vec<Vec2> = profile
-            .iter()
-            .filter(|point| point.x > eaves && point.x - eaves < span / 2.0)
-            .map(|point| Vec2::new(point.x - eaves, point.y))
-            .collect();
-        let rise = profile.last().map_or(0.0, |top| top.y);
+    /// The outline of a wall under a ridge's end, `span` wide: along its foot, then up under the
+    /// slope to its `right` and down under the one to its `left`, each as its profile runs
+    /// over the wall's end so far in from its tip.
+    fn under_ridge(left: (&[Vec2], f32), right: (&[Vec2], f32), span: f32) -> Vec<Vec2> {
+        let rake = |(profile, eaves): (&[Vec2], f32)| -> Vec<Vec2> {
+            profile
+                .iter()
+                .filter(|point| point.x > eaves && point.x - eaves < span / 2.0)
+                .map(|point| Vec2::new(point.x - eaves, point.y))
+                .collect()
+        };
+        let rise = left.0.last().map_or(0.0, |top| top.y);
         let mut corners = vec![Vec2::new(0.0, 0.0), Vec2::new(span, 0.0)];
-        corners.extend(rake.iter().map(|point| Vec2::new(span - point.x, point.y)));
+        corners.extend(
+            rake(right)
+                .iter()
+                .map(|point| Vec2::new(span - point.x, point.y)),
+        );
         corners.push(Vec2::new(span / 2.0, rise));
-        corners.extend(rake.iter().rev().copied());
+        corners.extend(rake(left).iter().rev().copied());
         corners
     }
 
@@ -695,7 +744,8 @@ fn up_where(line: &[Vec2], inward: f32) -> f32 {
 /// the roof rests at, its underside running up and in as `profile` does. Seen from `outward`
 /// its eaves are `length` long. A `hipped` slope narrows as it rises, by as much at either end
 /// as it has run in. `verges` tells how far it hangs past the wall under its left end and its
-/// right: none for an end no wall stands under, which no board closes.
+/// right: none for an end no wall stands under, which no board closes. One whose foot lies in a
+/// `valley` between it and the next roof hangs over no wall there either.
 struct Slope<'a> {
     roof: &'a RoofDef,
     tip: Vec3,
@@ -704,6 +754,7 @@ struct Slope<'a> {
     profile: Vec<Vec2>,
     hipped: bool,
     verges: [Option<f32>; 2],
+    valley: bool,
 }
 
 impl Slope<'_> {
@@ -1002,24 +1053,26 @@ impl Slope<'_> {
     }
 
     /// The boards closing the slope's edges between its underside and its `cover`: one along its
-    /// eaves, and one down each end a wall stands under.
+    /// eaves, where it has them, and one down each end a wall stands under.
     fn boards(&self, mesher: &mut Mesher, trim: &RoofTrim, cover: &[Vec2]) {
         let tile = trim.tile.0 as f32;
         let (under, over) = (self.profile[0], cover[0]);
         let deep = (over - under).length() / tile;
         let (narrow, _) = self.narrowed(under.x, under.x);
         let long = (self.length - narrow * 2.0) / tile;
-        facing_quad(
-            mesher,
-            trim.material,
-            self.outward,
-            [
-                (self.at(narrow, under), [0.0, deep]),
-                (self.at(self.length - narrow, under), [long, deep]),
-                (self.at(self.length - narrow, over), [long, 0.0]),
-                (self.at(narrow, over), [0.0, 0.0]),
-            ],
-        );
+        if !self.valley {
+            facing_quad(
+                mesher,
+                trim.material,
+                self.outward,
+                [
+                    (self.at(narrow, under), [0.0, deep]),
+                    (self.at(self.length - narrow, under), [long, deep]),
+                    (self.at(self.length - narrow, over), [long, 0.0]),
+                    (self.at(narrow, over), [0.0, 0.0]),
+                ],
+            );
+        }
         let right = self.right();
         for ((along, out), verge) in [(0.0, -right), (self.length, right)]
             .into_iter()
@@ -1060,7 +1113,11 @@ impl Slope<'_> {
             self.verges[1].map(|verge| (self.length - size, self.length - verge - BEAM_SHY)),
         ];
         let run = run_of(&self.profile);
-        let rests = up_where(&self.profile, self.roof.eaves.0 as f32);
+        let rests = if self.valley {
+            0.0
+        } else {
+            up_where(&self.profile, self.roof.eaves.0 as f32)
+        };
         let right = self.right();
         let mut up = rests;
         while up + size / 2.0 < run {

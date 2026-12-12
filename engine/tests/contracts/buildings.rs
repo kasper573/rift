@@ -194,6 +194,40 @@ fn roofs_that_meet_end_where_they_meet_and_a_wall_stands_under_only_the_ends_lef
 }
 
 #[test]
+fn ground_wider_than_a_roofs_span_is_roofed_in_rows_none_higher_than_a_ridge_over_one() {
+    let roofed = |span: Option<f64>| {
+        let game = town(json!([house(AT, 1)]));
+        let content = match span {
+            Some(span) => game.edit("roof", "gable", |roof| roof["span"] = json!(span)),
+            None => game,
+        }
+        .load();
+        let roof = standing(&content).built.shapes().last().expect("a roof");
+        roof.model(&content).bounds().expect("a roof of something")
+    };
+    let span = 2.5;
+    let (whole, rows) = (roofed(None), roofed(Some(span)));
+
+    let over_walls = |(_, high): (Vec3, Vec3)| f64::from(high.y) - STOREY;
+    assert!(
+        over_walls(whole) > DEEP / 2.0,
+        "a roof of no span rises to one ridge over ground however wide"
+    );
+    assert!(
+        over_walls(rows) < span / 2.0 + 0.2,
+        "one of a span rises no higher than a ridge over ground as wide as the span: {} m",
+        over_walls(rows)
+    );
+    assert!(
+        (rows.0.x - whole.0.x).abs() < 0.01
+            && (rows.0.z - whole.0.z).abs() < 0.01
+            && (rows.1.x - whole.1.x).abs() < 0.01
+            && (rows.1.z - whole.1.z).abs() < 0.01,
+        "and covers the same ground, its rows side by side: {rows:?} against {whole:?}"
+    );
+}
+
+#[test]
 fn a_building_that_cannot_be_built_is_refused() {
     let rules = |game: Game| -> Vec<&'static str> {
         let report = game.try_load().err().expect("refused");
