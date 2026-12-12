@@ -18,10 +18,12 @@ fn work_the_editor_waits_on_holds_its_input_and_says_what_it_waits_on_once_it_la
     editor::rows::new_file(&mut editor, "", "npc").expect("a new npc");
     support::files(&mut editor);
     let (finish, finished) = mpsc::channel::<()>();
+    let (told, telling) = mpsc::channel::<()>();
     editor.run_busy(
         "Pondering",
         move |progress| {
             progress.doing("Thinking it over", None);
+            let _ = told.send(());
             let _ = finished.recv();
         },
         |editor, ()| editor.toast("Pondered"),
@@ -36,6 +38,8 @@ fn work_the_editor_waits_on_holds_its_input_and_says_what_it_waits_on_once_it_la
     let at_once = frame(&mut editor, Vec::new());
     let saving = frame(&mut editor, support::key(Key::S, Modifiers::COMMAND));
     std::thread::sleep(SHOWN_AFTER);
+    // The work starts on the background pool whenever a thread there is free.
+    telling.recv().expect("the work says what it does");
     // A dialog takes its first frame to size itself, unseen.
     frame(&mut editor, Vec::new());
     let lasting = frame(&mut editor, Vec::new());

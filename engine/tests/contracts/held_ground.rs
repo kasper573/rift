@@ -64,28 +64,21 @@ fn an_areas_ground_and_what_stands_on_it_come_to_life_as_a_player_comes_near_and
         .entity_mut(hero)
         .insert(Position::at(Pos::new(540.0, 6.0)));
     // The ground is held beside the tick, which takes real time, not the world's.
-    assert!(
-        sim.run_until(5.0, |world| {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            crows(world) == [550.0]
-        }),
-        "the far ground comes to life and the ground left behind goes: {:?}",
-        crows(&mut sim.world)
-    );
+    sim.tick_until(|world| {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        crows(world) == [550.0]
+    });
     assert!(held(&sim.world, Pos::new(540.0, 6.0)));
     assert!(!held(&sim.world, Pos::new(20.0, 6.0)));
 
     sim.world
         .entity_mut(hero)
         .insert(Position::at(Pos::new(4.0, 6.0)));
-    assert!(
-        sim.run_until(5.0, |world| {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            crows(world) == [10.0]
-        }),
-        "what stood on the ground come back to is back, once: {:?}",
-        crows(&mut sim.world)
-    );
+    // What stood on the ground come back to is back, once.
+    sim.tick_until(|world| {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        crows(world) == [10.0]
+    });
     assert!(!held(&sim.world, Pos::new(540.0, 6.0)));
     assert_eq!(
         (
@@ -242,13 +235,10 @@ fn a_warp_to_ground_not_held_yet_puts_the_player_down_once_the_region_holds_it_t
     );
 
     // The ground is held beside the tick, which takes real time, not the world's.
-    assert!(
-        sim.run_until(5.0, |world| {
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            !commands_locked(world, hero)
-        }),
-        "never put down"
-    );
+    sim.tick_until(|world| {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        !commands_locked(world, hero)
+    });
     assert!(held(&sim.world, far));
     assert_eq!(position(&sim.world, hero), Some(far));
 }

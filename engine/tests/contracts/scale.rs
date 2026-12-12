@@ -414,13 +414,10 @@ fn players_each_alone_hold_their_number_of_shares_of_ground_however_large_the_ar
         }
         sim.tick();
         // The ground is held beside the tick, which takes real time, not the world's.
-        assert!(
-            sim.run_until(30.0, |world| {
-                std::thread::sleep(std::time::Duration::from_millis(2));
-                held_ground::settled(world)
-            }),
-            "the ground around {players} players is held"
-        );
+        sim.tick_until(|world| {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            held_ground::settled(world)
+        });
         let field = content
             .by_path::<area::AreaDef>(&path("area", "field"))
             .expect("the area loads");

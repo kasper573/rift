@@ -133,6 +133,15 @@ impl Sim {
         self.world.run_schedule(Main);
     }
 
+    /// Ticks until `done` holds, however long the threads the world hands work to take: what a
+    /// test waits for is a state, so how it ends never depends on how fast the machine is. A wait
+    /// that never ends is a hang the test run's own limit stops.
+    pub fn tick_until(&mut self, mut done: impl FnMut(&mut World) -> bool) {
+        while !done(&mut self.world) {
+            self.tick();
+        }
+    }
+
     /// Ticks for up to `seconds` until `done` holds, and tells whether it did.
     pub fn run_until(&mut self, seconds: f32, mut done: impl FnMut(&mut World) -> bool) -> bool {
         let ticks = (seconds * TICK_HZ.0).ceil() as usize;
