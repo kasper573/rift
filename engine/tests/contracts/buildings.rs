@@ -1,4 +1,5 @@
 use bevy::math::Vec3;
+use engine::core::content::Content;
 use engine::core::math::Pos;
 use engine::core::units::Meters;
 use engine::systems::area::prop_material::PropMaterialDef;
@@ -11,6 +12,7 @@ const WIDE: f64 = 6.0;
 const DEEP: f64 = 4.0;
 const STOREY: f64 = 3.0;
 const THICK: f64 = 0.2;
+const RISE: f64 = 2.0;
 const DOOR: Vec3 = Vec3::new(1.0, 2.0, 0.4);
 const WINDOW: Vec3 = Vec3::new(0.6, 0.8, 0.3);
 const AT: Pos<Meters> = Pos::new(8.0, 8.0);
@@ -143,31 +145,10 @@ fn roofs_that_meet_end_where_they_meet_and_a_wall_stands_under_only_the_ends_lef
     ]))
     .load();
     let town = standing(&content);
-    let plaster = content
-        .by_path::<PropMaterialDef>(&path("prop_material", "plaster"))
-        .expect("the gables' plaster");
     let gables: Vec<Vec<&str>> = town
         .built
         .shapes()
-        .map(|shape| {
-            let model = shape.model(&content);
-            let mut ways: Vec<&str> = model
-                .parts
-                .iter()
-                .filter(|part| part.material == plaster)
-                .flat_map(|part| &part.vertices)
-                .map(|vertex| match vertex.normal {
-                    [x, _, _] if x > 0.9 => "east",
-                    [x, _, _] if x < -0.9 => "west",
-                    [_, _, z] if z > 0.9 => "south",
-                    [_, _, z] if z < -0.9 => "north",
-                    _ => "aslant",
-                })
-                .collect();
-            ways.sort_unstable();
-            ways.dedup();
-            ways
-        })
+        .map(|shape| gable_walls(&content, &shape.model(&content)).0)
         .collect();
 
     assert_eq!(
@@ -194,36 +175,65 @@ fn roofs_that_meet_end_where_they_meet_and_a_wall_stands_under_only_the_ends_lef
 }
 
 #[test]
-fn ground_wider_than_a_roofs_span_is_roofed_in_rows_none_higher_than_a_ridge_over_one() {
-    let roofed = |span: Option<f64>| {
-        let game = town(json!([house(AT, 1)]));
-        let content = match span {
-            Some(span) => game.edit("roof", "gable", |roof| roof["span"] = json!(span)),
-            None => game,
-        }
-        .load();
-        let roof = standing(&content).built.shapes().last().expect("a roof");
-        roof.model(&content).bounds().expect("a roof of something")
+fn a_roof_takes_its_shape_from_its_kind_and_rises_as_high_as_it_is_set_to() {
+    let roofed = |building: &dyn Fn(&mut Value), roof: &dyn Fn(&mut Value)| {
+        let mut house = house(AT, 1);
+        building(&mut house);
+        let content = town(json!([house])).edit("roof", "gable", roof).load();
+        let shape = standing(&content).built.shapes().last().expect("a roof");
+        let model = shape.model(&content);
+        let walls = gable_walls(&content, &model);
+        (model, walls)
     };
-    let span = 2.5;
-    let (whole, rows) = (roofed(None), roofed(Some(span)));
+    let as_is = |_: &mut Value| {};
+    let over_walls =
+        |model: &BuiltModel| f64::from(model.bounds().expect("a roof of something").1.y) - STOREY;
+    // How high the roof lies over the walls, over the middle of the house's depth.
+    let over_middle = |model: &BuiltModel| {
+        let highest = model
+            .parts
+            .iter()
+            .flat_map(|part| &part.vertices)
+            .filter(|vertex| (f64::from(vertex.position[2]) - DEEP / 2.0).abs() < 0.2)
+            .map(|vertex| vertex.position[1])
+            .fold(f32::MIN, f32::max);
+        f64::from(highest) - STOREY
+    };
+    let near = |found: f64, wanted: f64| (found - wanted).abs() < 0.25;
 
-    let over_walls = |(_, high): (Vec3, Vec3)| f64::from(high.y) - STOREY;
+    let (gabled, _) = roofed(&as_is, &as_is);
     assert!(
-        over_walls(whole) > DEEP / 2.0,
-        "a roof of no span rises to one ridge over ground however wide"
+        near(over_walls(&gabled), RISE) && near(over_middle(&gabled), RISE),
+        "a gable's ridge stands its height over the walls, along their middle"
+    );
+    let (raised, _) = roofed(&|house| house["roof_height"] = json!(3.5), &as_is);
+    assert!(
+        near(over_walls(&raised), 3.5),
+        "a building's own height for its roof lifts the same roof steeper: {} m",
+        over_walls(&raised)
+    );
+    let (rows, _) = roofed(&as_is, &|roof| roof["shape"]["span"] = json!(2.5));
+    assert!(
+        near(over_walls(&rows), RISE) && over_middle(&rows) < 0.5,
+        "over ground wider than its span a gable lies in rows as high, a valley between them"
+    );
+    let (_, (ways, top)) = roofed(&as_is, &|roof| {
+        roof["shape"] = json!({ "type": "mono_pitch", "height": RISE })
+    });
+    assert_eq!(
+        ways,
+        ["east", "north", "west"],
+        "a roof of one slope has a wall standing up to it along every side but the one it \
+         falls to"
     );
     assert!(
-        over_walls(rows) < span / 2.0 + 0.2,
-        "one of a span rises no higher than a ridge over ground as wide as the span: {} m",
-        over_walls(rows)
+        near(f64::from(top) - STOREY, RISE),
+        "the wall along its high side its height over the walls"
     );
+    let (flat, _) = roofed(&as_is, &|roof| roof["shape"] = json!({ "type": "flat" }));
     assert!(
-        (rows.0.x - whole.0.x).abs() < 0.01
-            && (rows.0.z - whole.0.z).abs() < 0.01
-            && (rows.1.x - whole.1.x).abs() < 0.01
-            && (rows.1.z - whole.1.z).abs() < 0.01,
-        "and covers the same ground, its rows side by side: {rows:?} against {whole:?}"
+        over_walls(&flat) < 0.25,
+        "a flat roof lies level on the walls"
     );
 }
 
@@ -284,6 +294,14 @@ fn a_building_that_cannot_be_built_is_refused() {
     );
     assert_eq!(
         rules(
+            changed(&|house| house["roof_height"] = json!(3.0))
+                .edit("roof", "gable", |roof| roof["shape"] =
+                    json!({ "type": "flat" }))
+        ),
+        ["a height for a roof that lies flat"]
+    );
+    assert_eq!(
+        rules(
             town(json!([house(AT, 2)])).edit("building_style", "house", |style| {
                 style["windows"]["prop"] = json!(path("prop", "crate"));
             })
@@ -292,13 +310,42 @@ fn a_building_that_cannot_be_built_is_refused() {
     );
 }
 
+/// The ways the faces of a model's gable walls look, each once, and how high the walls reach.
+fn gable_walls(content: &Content, model: &BuiltModel) -> (Vec<&'static str>, f32) {
+    let plaster = content
+        .by_path::<PropMaterialDef>(&path("prop_material", "plaster"))
+        .expect("the gables' plaster");
+    let faces = || {
+        model
+            .parts
+            .iter()
+            .filter(|part| part.material == plaster)
+            .flat_map(|part| &part.vertices)
+    };
+    let mut ways: Vec<&str> = faces()
+        .map(|vertex| match vertex.normal {
+            [x, _, _] if x > 0.9 => "east",
+            [x, _, _] if x < -0.9 => "west",
+            [_, _, z] if z > 0.9 => "south",
+            [_, _, z] if z < -0.9 => "north",
+            _ => "aslant",
+        })
+        .collect();
+    ways.sort_unstable();
+    ways.dedup();
+    let top = faces()
+        .map(|vertex| vertex.position[1])
+        .fold(f32::MIN, f32::max);
+    (ways, top)
+}
+
 /// The box the `at`th of the area's built shapes fills.
 fn shapes_box(area: &Area, at: usize) -> (Vec3, Vec3) {
     let shape = area.built.shapes().nth(at).expect("a built shape");
     (shape.low, shape.high)
 }
 
-fn standing(content: &engine::core::content::Content) -> &Area {
+fn standing(content: &Content) -> &Area {
     let id = content
         .by_path::<AreaDef>(&path("area", "town"))
         .expect("the town");
@@ -354,8 +401,7 @@ fn town(scene: Value) -> Game {
             "gable",
             json!({
                 "name": "Gable",
-                "shape": "gable",
-                "pitch": 45.0,
+                "shape": { "type": "gable", "height": RISE },
                 "eaves": 0.5,
                 "verge": 0.5,
                 "cover": { "type": "sheet", "material": stone, "tile": 2.0, "thick": 0.1 },

@@ -265,24 +265,18 @@ impl NamedContent for FloorDef {
     }
 }
 
-/// A roof over an outline: its shape, how steep it is, how far it hangs over the walls under its
-/// `eaves` and past its gables' at its `verge`, what covers it, the boards along its edges, and
-/// the wall its gables are built as.
+/// A roof over an outline: its shape, how far it hangs over the walls under its `eaves` and
+/// past its gables' at its `verge`, what covers it, the boards along its edges, and the wall
+/// its gables are built as.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoofDef {
     pub name: String,
     pub shape: RoofShape,
-    pub pitch: Degrees,
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
     pub eaves: Meters,
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
     pub verge: Meters,
-    /// The widest a gable's two slopes reach across together: wider ground is roofed in rows
-    /// side by side, each under a ridge of its own with a valley between it and the next. One
-    /// ridge over ground however wide without.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub span: Option<Meters>,
     pub cover: RoofCover,
     /// How its foot kicks out. Its slopes run straight to the eaves without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -295,17 +289,41 @@ pub struct RoofDef {
     pub gable: Option<WallId>,
 }
 
-/// The shape of a roof over a rectangle.
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// The shape of a roof, worked out from the outline it lies over. One that rises does so by
+/// its `height` over the widest part of the building's top storey, and as steeply over the rest
+/// of the building, so the height sets how steep the roof is.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RoofShape {
-    /// Two slopes meeting at a ridge, a gable wall under each end of it.
-    Gable,
-    /// A slope on every side.
-    Hip,
-    /// One slope, falling away from its high side.
-    Shed,
+    /// Two slopes meeting at a ridge `height` over the walls, a gable wall under each end of
+    /// it. Ground wider than `span` is roofed in rows side by side, each under a ridge of its
+    /// own with a valley between it and the next; one ridge over ground however wide without.
+    Gable {
+        height: Meters,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        span: Option<Meters>,
+    },
+    /// A slope on every side, meeting `height` over the walls.
+    Hip {
+        height: Meters,
+    },
+    /// One slope over all of the outline, its high side `height` over its low one.
+    MonoPitch {
+        height: Meters,
+    },
     Flat,
+}
+
+impl RoofShape {
+    /// How high the roof rises, none for one that lies flat.
+    pub fn height(self) -> Option<Meters> {
+        match self {
+            RoofShape::Gable { height, .. }
+            | RoofShape::Hip { height }
+            | RoofShape::MonoPitch { height } => Some(height),
+            RoofShape::Flat => None,
+        }
+    }
 }
 
 /// What covers a roof.
@@ -339,13 +357,13 @@ impl RoofCover {
     }
 }
 
-/// The foot of a roof kicking out: the lowest `over` of each slope, measured level, runs at
-/// `pitch`, flatter than the roof's own.
+/// The foot of a roof kicking out: the lowest `over` of each slope, measured level, eases from
+/// `flatter` than the roof by so much to as steep as the roof is.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoofFlare {
     pub over: Meters,
-    pub pitch: Degrees,
+    pub flatter: Degrees,
 }
 
 /// The timber of a roof, in a material whose picture repeats every `tile`: the roof is `board`
@@ -361,8 +379,12 @@ pub struct RoofTrim {
     pub purlins: Option<Meters>,
 }
 
-/// The steepest a roof may be: steeper, its ridge runs away from its walls.
+/// The steepest a roof is built: over ground too narrow to lift it to its height that steeply,
+/// it rises less.
 pub const STEEPEST_ROOF: Degrees = Degrees(75.0);
+/// The least and the most a roof that rises may be set to rise.
+pub const LOWEST_ROOF: Meters = Meters(0.1);
+pub const HIGHEST_ROOF: Meters = Meters(32.0);
 
 impl RoofDef {
     /// Every material the roof is drawn in.
@@ -380,11 +402,12 @@ impl ContentFile for RoofDef {
     fn fresh(near: &Nearby) -> Result<RoofDef, String> {
         Ok(RoofDef {
             name: near.name(),
-            shape: RoofShape::Gable,
-            pitch: Degrees(40.0),
+            shape: RoofShape::Gable {
+                height: Meters(2.5),
+                span: None,
+            },
             eaves: Meters(0.4),
             verge: Meters(0.2),
-            span: None,
             cover: RoofCover::Sheet {
                 material: near.file()?,
                 tile: Meters(2.0),
@@ -398,14 +421,23 @@ impl ContentFile for RoofDef {
 
     fn check(&self, cx: &mut RowCheck) {
         cx.text("/name", &self.name, 1, 60);
-        if self.shape != RoofShape::Flat {
-            cx.range("/pitch", self.pitch.0, 1.0, STEEPEST_ROOF.0, "°");
+        if let Some(height) = self.shape.height() {
+            cx.range(
+                "/shape/height",
+                height.0,
+                LOWEST_ROOF.0,
+                HIGHEST_ROOF.0,
+                "m over the walls",
+            );
+        }
+        if let RoofShape::Gable {
+            span: Some(span), ..
+        } = self.shape
+        {
+            cx.range("/shape/span", span.0, 2.0, 64.0, "m across under one ridge");
         }
         cx.range("/eaves", self.eaves.0, 0.0, 4.0, "m over the walls");
         cx.range("/verge", self.verge.0, 0.0, 4.0, "m past the gables");
-        if let Some(span) = self.span {
-            cx.range("/span", span.0, 2.0, 64.0, "m across under one ridge");
-        }
         match &self.cover {
             RoofCover::Sheet { tile, thick, .. } => {
                 check_tile("/cover/tile", *tile, cx);
@@ -439,11 +471,11 @@ impl ContentFile for RoofDef {
         if let Some(flare) = &self.flare {
             cx.range("/flare/over", flare.over.0, 0.05, 8.0, "m");
             cx.range(
-                "/flare/pitch",
-                flare.pitch.0,
+                "/flare/flatter",
+                flare.flatter.0,
                 0.0,
-                self.pitch.0,
-                "°, no steeper than the roof,",
+                STEEPEST_ROOF.0,
+                "° flatter than the roof",
             );
         }
         if let Some(trim) = &self.trim {

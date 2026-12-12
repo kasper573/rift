@@ -9,7 +9,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::outline::{self, Shell};
-use super::{FloorDef, FloorId, FloorLook, RoofDef, RoofId, WallDef, WallId, roof, storey};
+use super::{
+    FloorDef, FloorId, FloorLook, HIGHEST_ROOF, LOWEST_ROOF, RoofDef, RoofId, WallDef, WallId,
+    roof, storey,
+};
 use crate::core::carve::CarveAxis;
 use crate::core::content::{
     Content, ContentFile, ContentId, ContentScope, Loading, NamedContent, Nearby, RowCheck, serial,
@@ -130,6 +133,10 @@ pub struct Building {
     /// The roof it wears in place of its style's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roof: Option<RoofId>,
+    /// How high its roof rises, in place of its roof's own height: lower lays it flatter over
+    /// the same walls, and higher steeper.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roof_height: Option<Meters>,
     /// How many quarter turns its roof is turned from running its ridge along its long side.
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub roof_turns: u8,
@@ -233,6 +240,7 @@ impl Building {
                 storeys
             ],
             roof: None,
+            roof_height: None,
             roof_turns: 0,
         }
     }
@@ -252,6 +260,15 @@ impl Building {
             3,
             "quarter turns",
         );
+        if let Some(height) = self.roof_height {
+            cx.range(
+                format!("{pointer}/roof_height"),
+                height.0,
+                LOWEST_ROOF.0,
+                HIGHEST_ROOF.0,
+                "m over the walls",
+            );
+        }
         for (index, storey) in self.storeys.iter().enumerate() {
             let at = format!("{pointer}/storeys/{index}");
             cx.count(
@@ -305,9 +322,19 @@ impl Building {
     }
 
     /// What is wrong with the building by the files it names: an opening no wall is cut for,
-    /// or one that doesn't fit the wall it is set in.
+    /// one that doesn't fit the wall it is set in, or a height for a roof that has none.
     pub fn check_made(&self, content: &Content, pointer: &str, cx: &mut RowCheck) {
         let plan = BuildingPlan::of(content, self);
+        if let Some(height) = self.roof_height
+            && plan.roof().shape.height().is_none()
+        {
+            cx.error(
+                format!("{pointer}/roof_height"),
+                "a height for a roof that lies flat",
+                height.0,
+                "a roof that rises, or no height",
+            );
+        }
         for (storey, held) in self.storeys.iter().enumerate() {
             for (index, set) in held.openings.iter().enumerate() {
                 let at = format!("{pointer}/storeys/{storey}/openings/{index}");
@@ -684,6 +711,12 @@ impl<'a> BuildingPlan<'a> {
             .get(self.content)
     }
 
+    /// How high the building's roof rises, none for one that lies flat.
+    pub fn roof_height(&self) -> Option<f64> {
+        let height = self.roof().shape.height()?;
+        Some(self.building.roof_height.unwrap_or(height).0)
+    }
+
     /// The wall under the ends of a ridge resting on walls of `under`.
     pub fn gable(&self, under: &'a WallDef) -> &'a WallDef {
         self.roof()
@@ -901,6 +934,7 @@ impl<'a> BuildingPlan<'a> {
             write(serde_json::to_string(&(
                 &self.building.storeys,
                 self.building.roof,
+                self.building.roof_height,
                 self.building.roof_turns,
             )));
             write(serde_json::to_string(self.style));

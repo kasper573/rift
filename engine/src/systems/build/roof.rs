@@ -1,6 +1,7 @@
-//! The roof of a building as it is built: over every rectangle its top storey's outline is cut
-//! into, slopes covered in sheets or in rows of tiles, the timber they lie on and the boards
-//! closing their edges, and the gable walls under a ridge's ends.
+//! The roof of a building as it is built, worked out from the outline of its top storey: ridged
+//! roofs over the rectangles the outline is cut into, one slope or a flat slab over all of it;
+//! slopes covered in sheets or in rows of tiles, the timber they lie on and the boards closing
+//! their edges, and the walls standing up to them.
 
 use bevy::math::{DVec2, Vec2, Vec3};
 
@@ -8,7 +9,7 @@ use super::building::BuildingPlan;
 use super::frame;
 use super::mesh::{BuiltModel, Face, Lay, Mesher, vertex};
 use super::outline::{self, Patch, Shell};
-use super::{RoofCover, RoofDef, RoofShape, RoofTrim, WallDef, WallLook};
+use super::{RoofCover, RoofDef, RoofShape, RoofTrim, STEEPEST_ROOF, WallDef, WallLook};
 use crate::systems::area::prop_material::PropMaterialId;
 
 /// The roof of the building as it is drawn: what covers its top storey.
@@ -50,7 +51,7 @@ pub(super) fn beside(mesher: &mut Mesher, plan: &BuildingPlan, storey: usize) {
 /// past it, at the most.
 pub(super) fn reach(plan: &BuildingPlan, size: DVec2) -> (f64, f64, f64) {
     let roof = plan.roof();
-    let steep = f64::from(roof.pitch.radians().0).tan();
+    let steep = f64::from(pitch(plan).tan());
     let hang = roof.eaves.0.max(roof.verge.0);
     let (proud, wide) = match roof.cover {
         RoofCover::Sheet { thick, .. } => (thick.0, 0.0),
@@ -62,9 +63,11 @@ pub(super) fn reach(plan: &BuildingPlan, size: DVec2) -> (f64, f64, f64) {
     let across = size.x.max(size.y);
     let rise = match roof.shape {
         RoofShape::Flat => 0.0,
-        RoofShape::Shed => across * steep,
-        RoofShape::Hip => across / 2.0 * steep,
-        RoofShape::Gable => across / f64::from(rows_under(roof, across as f32)) / 2.0 * steep,
+        RoofShape::MonoPitch { .. } => across * steep,
+        RoofShape::Hip { .. } => across / 2.0 * steep,
+        RoofShape::Gable { .. } => {
+            across / f64::from(rows_under(roof, across as f32)) / 2.0 * steep
+        }
     };
     // A roof's timber lifts its cover by its depth, measured square to the slope.
     let lifted = board * (1.0 + steep * steep).sqrt();
@@ -75,11 +78,84 @@ pub(super) fn reach(plan: &BuildingPlan, size: DVec2) -> (f64, f64, f64) {
     )
 }
 
+/// How steep the building's roofs are: as steep as lifts the roof over the widest part of its
+/// top storey to its height, never steeper than a roof is built, and level for a roof that lies
+/// flat.
+fn pitch(plan: &BuildingPlan) -> f32 {
+    let roof = plan.roof();
+    let widest = plan
+        .storeys()
+        .checked_sub(1)
+        .map(|top| plan.shells(top))
+        .unwrap_or_default()
+        .into_iter()
+        .max_by(|a, b| outline::area(&a.outer).total_cmp(&outline::area(&b.outer)));
+    let (Some(height), Some(shell)) = (plan.roof_height(), widest) else {
+        return 0.0;
+    };
+    let Some(patches) = outline::patches(&shell, &[]) else {
+        return 0.0;
+    };
+    let height = height as f32;
+    let steepest = STEEPEST_ROOF.radians().0;
+    let turned = plan.building.roof_turns % 2 == 1;
+    let size = patches.first().map_or(DVec2::ZERO, Patch::size);
+    let (short, long) = (size.min_element() as f32, size.max_element() as f32);
+    match roof.shape {
+        RoofShape::Flat => 0.0,
+        RoofShape::MonoPitch { .. } => {
+            let fall = fall_of(plan, &shell, &patches);
+            let (low, high) = shell.bounds();
+            let run = (high - low)
+                .dot(DVec2::new(fall.x.into(), fall.z.into()))
+                .abs() as f32;
+            (height / run.max(f32::EPSILON)).atan().min(steepest)
+        }
+        RoofShape::Hip { .. } => steep_enough(roof, short / 2.0, height),
+        RoofShape::Gable { .. } => {
+            let span = if turned { long } else { short };
+            steep_enough(roof, span / f32::from(rows_under(roof, span)) / 2.0, height)
+        }
+    }
+}
+
+/// How steep a slope of `roof` running `half` in from the wall it rests on rises `height` over
+/// that wall, its foot kicking out as the roof's does: no steeper than a roof is built.
+fn steep_enough(roof: &RoofDef, half: f32, height: f32) -> f32 {
+    let eaves = roof.eaves.0 as f32;
+    let rises = |pitch: f32| {
+        profile(roof, pitch, half + eaves, eaves)
+            .last()
+            .map_or(0.0, |top| top.y)
+    };
+    let (mut low, mut high) = (0.0, STEEPEST_ROOF.radians().0);
+    if rises(high) <= height {
+        return high;
+    }
+    for _ in 0..PITCH_STEPS {
+        let middle = (low + high) / 2.0;
+        if rises(middle) < height {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    (low + high) / 2.0
+}
+
+/// How many times the range a roof's pitch lies in is halved to find it: to well under a
+/// hundredth of a degree.
+const PITCH_STEPS: usize = 16;
+
 /// How many rows side by side a gable of `roof` is laid in over ground `span` across.
 fn rows_under(roof: &RoofDef, span: f32) -> u16 {
-    roof.span.map_or(1.0, |widest| {
-        (span / widest.0 as f32).ceil().clamp(1.0, 64.0)
-    }) as u16
+    let RoofShape::Gable {
+        span: Some(widest), ..
+    } = roof.shape
+    else {
+        return 1;
+    };
+    (span / widest.0 as f32).ceil().clamp(1.0, 64.0) as u16
 }
 
 /// Roofs of the building's kind over `shells`, resting `level` high on walls of `wall`, beside
@@ -98,30 +174,69 @@ fn over(
         tile: inside_tile,
         ..
     } = plan.inner().look;
+    let gables = GableWalls {
+        wall: plan.gable(wall),
+        inside: (inside, inside_tile.0 as f32),
+    };
+    let pitch = pitch(plan);
     for shell in shells {
-        let patches = outline::patches(shell, higher).filter(|_| roof.shape != RoofShape::Flat);
-        let Some(patches) = patches else {
-            flat(mesher, roof, shell, level);
-            continue;
-        };
-        for (index, patch) in patches.iter().enumerate() {
-            // The building turns the roof over the largest of its parts alone.
-            let turns = if index == 0 {
-                plan.building.roof_turns
-            } else {
-                0
-            };
-            let pitched = Pitched {
-                roof,
-                gable: plan.gable(wall),
-                inside: (inside, inside_tile.0 as f32),
-                level,
-                patch: *patch,
-                turns,
-            };
-            pitched.build(mesher);
+        match (roof.shape, outline::patches(shell, higher)) {
+            (RoofShape::Flat, _) | (_, None) => flat(mesher, roof, shell, level),
+            (RoofShape::MonoPitch { .. }, Some(patches)) => {
+                let sloped = MonoPitch {
+                    roof,
+                    gables,
+                    higher,
+                    level,
+                    pitch,
+                    fall: fall_of(plan, shell, &patches),
+                };
+                sloped.build(mesher, shell);
+            }
+            (RoofShape::Gable { .. } | RoofShape::Hip { .. }, Some(patches)) => {
+                for (index, patch) in patches.iter().enumerate() {
+                    // The building turns the roof over the largest of its parts alone.
+                    let turns = if index == 0 {
+                        plan.building.roof_turns
+                    } else {
+                        0
+                    };
+                    let pitched = Pitched {
+                        roof,
+                        gables,
+                        level,
+                        pitch,
+                        patch: *patch,
+                        turns,
+                    };
+                    pitched.build(mesher);
+                }
+            }
         }
     }
+}
+
+/// The way a roof of one slope over `shell` falls: away from the storey that stands higher
+/// along one side of it, and without one across the shell's shorter side, turned as the
+/// building turns its roof.
+fn fall_of(plan: &BuildingPlan, shell: &Shell, patches: &[Patch]) -> Vec3 {
+    let against = [
+        (patches.iter().any(|patch| patch.walled.west), Vec3::X),
+        (patches.iter().any(|patch| patch.walled.east), -Vec3::X),
+        (patches.iter().any(|patch| patch.walled.north), Vec3::Z),
+        (patches.iter().any(|patch| patch.walled.south), -Vec3::Z),
+    ];
+    let mut falls = against.iter().filter(|(walled, _)| *walled);
+    if let (Some((_, fall)), None) = (falls.next(), falls.next()) {
+        return *fall;
+    }
+    let (low, high) = shell.bounds();
+    let size = high - low;
+    let mut along = if size.x >= size.y { Vec3::X } else { Vec3::Z };
+    for _ in 0..plan.building.roof_turns % 4 {
+        along = along.cross(Vec3::Y);
+    }
+    along.cross(Vec3::Y)
 }
 
 /// A flat roof over `shell`: a slab of its cover.
@@ -186,13 +301,30 @@ fn flat(mesher: &mut Mesher, roof: &RoofDef, shell: &Shell, level: f32) {
     }
 }
 
-/// A pitched roof over one rectangle, resting `level` high.
+/// What the top of a wall standing up to a roof runs under.
+#[derive(Clone, Copy)]
+enum WallTop {
+    /// The two slopes of a ridge, meeting over its middle.
+    Ridge,
+    /// One slope, `near` high where the wall starts as it is seen from outside and `far` high
+    /// where it ends.
+    Slope { near: f32, far: f32 },
+}
+
+/// The walls a roof stands under its ends and along its high sides: of `wall`'s kind, faced
+/// inside as `inside` says.
+#[derive(Clone, Copy)]
+struct GableWalls<'a> {
+    wall: &'a WallDef,
+    inside: (PropMaterialId, f32),
+}
+
+/// A roof under a ridge over one rectangle, resting `level` high, its slopes rising at `pitch`.
 struct Pitched<'a> {
     roof: &'a RoofDef,
-    /// The wall under the ends of its ridge.
-    gable: &'a WallDef,
-    inside: (PropMaterialId, f32),
+    gables: GableWalls<'a>,
     level: f32,
+    pitch: f32,
     patch: Patch,
     turns: u8,
 }
@@ -225,18 +357,16 @@ impl Pitched<'_> {
         }
         let across = along.cross(Vec3::Y);
         let eaves = self.roof.eaves.0 as f32;
-        let verge = self.roof.verge.0 as f32;
         let lift = self.roof.trim.map_or(0.0, |trim| trim.board.0 as f32);
-        let half = span / 2.0;
         match self.roof.shape {
-            RoofShape::Flat => {}
-            RoofShape::Gable => {
+            RoofShape::Flat | RoofShape::MonoPitch { .. } => {}
+            RoofShape::Gable { .. } => {
                 let rows = rows_under(self.roof, span);
                 let wide = span / f32::from(rows);
                 let half = wide / 2.0;
                 // The slope over a wall kicks out at its foot as the roof does; one that
                 // falls to a valley runs straight down to it from as high a ridge.
-                let walled = self.profile(half + eaves, eaves);
+                let walled = profile(self.roof, self.pitch, half + eaves, eaves);
                 let top = walled.last().map_or(0.0, |top| top.y);
                 let valleyed = vec![Vec2::ZERO, Vec2::new(half, top)];
                 let rise = raised(&walled, lift).last().map_or(0.0, |top| top.y);
@@ -271,12 +401,13 @@ impl Pitched<'_> {
                             profile,
                             hipped: false,
                             verges,
-                            valley: valley(side),
+                            eaves: !valley(side),
                         };
                         slope.build(mesher);
                     }
-                    self.ridge(
+                    ridge_row(
                         mesher,
+                        self.roof,
                         centre + Vec3::Y * rise - along * reach[0],
                         centre + Vec3::Y * rise + along * reach[1],
                     );
@@ -294,17 +425,17 @@ impl Pitched<'_> {
                                 (walled.as_slice(), eaves)
                             }
                         };
-                        self.gable(
+                        self.gables.stand(
                             mesher,
                             centre + toward * (length / 2.0 + past),
                             toward,
                             &Self::under_ridge(under(-right), under(right), wide),
-                            true,
+                            WallTop::Ridge,
                         );
                     }
                 }
             }
-            RoofShape::Hip => {
+            RoofShape::Hip { .. } => {
                 // A hip slopes alike on every side, its ridge along the longer.
                 let (along, length, span) = if length >= span {
                     (along, length, span)
@@ -313,7 +444,7 @@ impl Pitched<'_> {
                 };
                 let across = along.cross(Vec3::Y);
                 let half = span / 2.0;
-                let profile = self.profile(half + eaves, eaves);
+                let profile = profile(self.roof, self.pitch, half + eaves, eaves);
                 let cover = raised(&profile, lift);
                 let rise = cover.last().map_or(0.0, |top| top.y);
                 let sides = [
@@ -331,13 +462,14 @@ impl Pitched<'_> {
                         profile: profile.clone(),
                         hipped: true,
                         verges: [None, None],
-                        valley: false,
+                        eaves: true,
                     };
                     slope.build(mesher);
                 }
                 let ridge = (length - span) / 2.0;
-                self.ridge(
+                ridge_row(
                     mesher,
+                    self.roof,
                     centre + Vec3::Y * rise - along * ridge,
                     centre + Vec3::Y * rise + along * ridge,
                 );
@@ -349,52 +481,9 @@ impl Pitched<'_> {
                         corner - (along * end + across * side) * cover[0].x + Vec3::Y * cover[0].y;
                     for knee in cover.iter().skip(1) {
                         let to = corner - (along * end + across * side) * knee.x + Vec3::Y * knee.y;
-                        self.ridge(mesher, from, to);
+                        ridge_row(mesher, self.roof, from, to);
                         from = to;
                     }
-                }
-            }
-            RoofShape::Shed => {
-                let profile = self.profile(span + eaves + verge, eaves);
-                let slope = Slope {
-                    roof: self.roof,
-                    tip: centre + across * (half + eaves),
-                    outward: across,
-                    length: length + verge * 2.0,
-                    profile: profile.clone(),
-                    hipped: false,
-                    verges: [Some(verge), Some(verge)],
-                    valley: false,
-                };
-                slope.build(mesher);
-                let rise = span * self.roof.pitch.radians().0.tan();
-                self.gable(
-                    mesher,
-                    centre - across * half,
-                    -across,
-                    &[
-                        Vec2::new(0.0, 0.0),
-                        Vec2::new(length, 0.0),
-                        Vec2::new(length, rise),
-                        Vec2::new(0.0, rise),
-                    ],
-                    false,
-                );
-                for end in [1.0, -1.0] {
-                    // Seen from outside, the high side lies to the right of one end and to the
-                    // left of the other.
-                    let high = if end > 0.0 { span } else { 0.0 };
-                    self.gable(
-                        mesher,
-                        centre + along * end * (length / 2.0),
-                        along * end,
-                        &[
-                            Vec2::new(0.0, 0.0),
-                            Vec2::new(span, 0.0),
-                            Vec2::new(high, rise),
-                        ],
-                        false,
-                    );
                 }
             }
         }
@@ -433,37 +522,6 @@ impl Pitched<'_> {
         }
     }
 
-    /// How the underside of a slope runs from the tip of its eaves up to its top, `run` in from
-    /// the tip, measured level, resting on the wall `eaves` in: each point so far in and so high
-    /// over the wall's top. A foot that kicks out steepens little by little to the roof's pitch.
-    fn profile(&self, run: f32, eaves: f32) -> Vec<Vec2> {
-        let pitch = self.roof.pitch.radians().0;
-        let mut line = vec![Vec2::ZERO];
-        if let Some(flare) = self.roof.flare.filter(|flare| (flare.over.0 as f32) < run) {
-            let step = flare.over.0 as f32 / FLARE_STEPS as f32;
-            let kicked = flare.pitch.radians().0;
-            for at in 0..FLARE_STEPS {
-                let share = (at as f32 + 0.5) / FLARE_STEPS as f32;
-                let steep = (kicked + (pitch - kicked) * share).tan();
-                let last = line[line.len() - 1];
-                line.push(last + Vec2::new(step, step * steep));
-            }
-        }
-        let last = line[line.len() - 1];
-        line.push(Vec2::new(run, last.y + (run - last.x) * pitch.tan()));
-        // The wall carries whichever stretch of the slope passes over it.
-        let rest = line
-            .windows(2)
-            .find(|step| eaves <= step[1].x)
-            .map_or(0.0, |step| {
-                let wide = (step[1].x - step[0].x).max(f32::EPSILON);
-                step[0].y + (step[1].y - step[0].y) * ((eaves - step[0].x) / wide).max(0.0)
-            });
-        line.into_iter()
-            .map(|point| Vec2::new(point.x, point.y - rest))
-            .collect()
-    }
-
     /// The outline of a wall under a ridge's end, `span` wide: along its foot, then up under the
     /// slope to its `right` and down under the one to its `left`, each as its profile runs
     /// over the wall's end so far in from its tip.
@@ -486,96 +544,26 @@ impl Pitched<'_> {
         corners.extend(rake(left).iter().rev().copied());
         corners
     }
+}
 
-    /// The tiles along a ridge or a hip from `from` to `to`: a row of the cover's rolls laid over
-    /// it. A roof of sheets meets there bare.
-    fn ridge(&self, mesher: &mut Mesher, from: Vec3, to: Vec3) {
-        let RoofCover::Rolls {
-            material,
-            tile,
-            rolls,
-            courses,
-            proud,
-        } = self.roof.cover
-        else {
-            return;
-        };
-        let length = (to - from).length();
-        if length <= f32::EPSILON {
-            return;
-        }
-        let way = (to - from) / length;
-        let side = way.cross(Vec3::Y).normalize_or_zero();
-        let up = side.cross(way);
-        let wide = tile.0 as f32 / rolls.max(1) as f32;
-        let round = wide * RIDGE_ROUND;
-        let course = tile.0 as f32 / courses.max(1) as f32;
-        // The row sits astride the ridge, its crown standing twice as proud of it as a tile.
-        let sunk = (round - proud.0 as f32 * 2.0).max(0.0);
-        let around = |step: usize| {
-            let turn = std::f32::consts::PI * step as f32 / RIDGE_STEPS as f32;
-            let out = side * turn.cos() + up * turn.sin();
-            (
-                out * round - up * sunk,
-                out,
-                step as f32 / RIDGE_STEPS as f32,
-            )
-        };
-        for step in 0..RIDGE_STEPS {
-            let (near, near_out, near_share) = around(step);
-            let (far, far_out, far_share) = around(step + 1);
-            let uv = |share: f32, on: f32| {
-                [
-                    share / rolls.max(1) as f32,
-                    on / course / courses.max(1) as f32,
-                ]
-            };
-            mesher.quad(
-                material,
-                [
-                    vertex(from + near, near_out, uv(near_share, 0.0), [0.0, 1.0]),
-                    vertex(to + near, near_out, uv(near_share, length), [0.0, 1.0]),
-                    vertex(to + far, far_out, uv(far_share, length), [0.0, 1.0]),
-                    vertex(from + far, far_out, uv(far_share, 0.0), [0.0, 1.0]),
-                ],
-            );
-        }
-        for (end, facing) in [(from, -way), (to, way)] {
-            for step in 0..RIDGE_STEPS {
-                let (near, _, near_share) = around(step);
-                let (far, _, far_share) = around(step + 1);
-                let uv = |share: f32| [share / rolls.max(1) as f32, 0.0];
-                facing_triangle(
-                    mesher,
-                    material,
-                    facing,
-                    [
-                        (end - up * sunk, uv(0.5)),
-                        (end + near, uv(near_share)),
-                        (end + far, uv(far_share)),
-                    ],
-                );
-            }
-        }
-    }
-
-    /// A wall under a roof's end, standing on the wall under it at `foot`, the middle of its
-    /// foot, and facing `outward`: `corners` round it, along its foot and up. Framed as its wall
-    /// is when it stands `under_ridge`.
-    fn gable(
+impl GableWalls<'_> {
+    /// A wall under a roof's end or its high side, standing on the wall under it at `foot`, the
+    /// middle of its foot, and facing `outward`: `corners` round it, along its foot and up.
+    /// Framed as its wall is, for what it stands `under`.
+    fn stand(
         &self,
         mesher: &mut Mesher,
         foot: Vec3,
         outward: Vec3,
         corners: &[Vec2],
-        under_ridge: bool,
+        under: WallTop,
     ) {
         let WallLook::Faced {
             material,
             tile,
             frame,
             ..
-        } = &self.gable.look;
+        } = &self.wall.look;
         let wide = corners.iter().map(|corner| corner.x).fold(0.0, f32::max);
         let rise = corners.iter().map(|corner| corner.y).fold(0.0, f32::max);
         if rise <= f32::EPSILON {
@@ -594,7 +582,7 @@ impl Pitched<'_> {
             span: rise,
         };
         mesher.polygon(*material, &face, corners, &[], &lay);
-        let thick = self.gable.thick.0 as f32;
+        let thick = self.wall.thick.0 as f32;
         let (inside, inside_tile) = self.inside;
         let back = face.out(-thick).behind(wide);
         let mirrored: Vec<Vec2> = corners
@@ -611,11 +599,281 @@ impl Pitched<'_> {
                 ..lay
             },
         );
-        if let Some(frame) = frame.as_ref().filter(|_| under_ridge) {
-            frame::gable(mesher, frame, &face, wide, rise);
+        match (frame, under) {
+            (Some(frame), WallTop::Ridge) => frame::gable(mesher, frame, &face, wide, rise),
+            (Some(frame), WallTop::Slope { near, far }) => {
+                frame::under_slope(mesher, frame, &face, wide, (near, far));
+            }
+            (None, _) => {}
         }
     }
 }
+
+/// How the underside of a slope of `roof` rising at `pitch` runs from the tip of its eaves up to
+/// its top, `run` in from the tip, measured level, resting on the wall `eaves` in: each point so
+/// far in and so high over the wall's top. A foot that kicks out steepens little by little to
+/// the slope's pitch.
+fn profile(roof: &RoofDef, pitch: f32, run: f32, eaves: f32) -> Vec<Vec2> {
+    let mut line = vec![Vec2::ZERO];
+    if let Some(flare) = roof.flare.filter(|flare| (flare.over.0 as f32) < run) {
+        let step = flare.over.0 as f32 / FLARE_STEPS as f32;
+        let kicked = (pitch - flare.flatter.radians().0).max(0.0);
+        for at in 0..FLARE_STEPS {
+            let share = (at as f32 + 0.5) / FLARE_STEPS as f32;
+            let steep = (kicked + (pitch - kicked) * share).tan();
+            let last = line[line.len() - 1];
+            line.push(last + Vec2::new(step, step * steep));
+        }
+    }
+    let last = line[line.len() - 1];
+    line.push(Vec2::new(run, last.y + (run - last.x) * pitch.tan()));
+    // The wall carries whichever stretch of the slope passes over it.
+    let rest = line
+        .windows(2)
+        .find(|step| eaves <= step[1].x)
+        .map_or(0.0, |step| {
+            let wide = (step[1].x - step[0].x).max(f32::EPSILON);
+            step[0].y + (step[1].y - step[0].y) * ((eaves - step[0].x) / wide).max(0.0)
+        });
+    line.into_iter()
+        .map(|point| Vec2::new(point.x, point.y - rest))
+        .collect()
+}
+
+/// The tiles along a ridge or a hip from `from` to `to`: a row of the cover's rolls laid over
+/// it. A roof of sheets meets there bare.
+fn ridge_row(mesher: &mut Mesher, roof: &RoofDef, from: Vec3, to: Vec3) {
+    let RoofCover::Rolls {
+        material,
+        tile,
+        rolls,
+        courses,
+        proud,
+    } = roof.cover
+    else {
+        return;
+    };
+    let length = (to - from).length();
+    if length <= f32::EPSILON {
+        return;
+    }
+    let way = (to - from) / length;
+    let side = way.cross(Vec3::Y).normalize_or_zero();
+    let up = side.cross(way);
+    let wide = tile.0 as f32 / rolls.max(1) as f32;
+    let round = wide * RIDGE_ROUND;
+    let course = tile.0 as f32 / courses.max(1) as f32;
+    // The row sits astride the ridge, its crown standing twice as proud of it as a tile.
+    let sunk = (round - proud.0 as f32 * 2.0).max(0.0);
+    let around = |step: usize| {
+        let turn = std::f32::consts::PI * step as f32 / RIDGE_STEPS as f32;
+        let out = side * turn.cos() + up * turn.sin();
+        (
+            out * round - up * sunk,
+            out,
+            step as f32 / RIDGE_STEPS as f32,
+        )
+    };
+    for step in 0..RIDGE_STEPS {
+        let (near, near_out, near_share) = around(step);
+        let (far, far_out, far_share) = around(step + 1);
+        let uv = |share: f32, on: f32| {
+            [
+                share / rolls.max(1) as f32,
+                on / course / courses.max(1) as f32,
+            ]
+        };
+        mesher.quad(
+            material,
+            [
+                vertex(from + near, near_out, uv(near_share, 0.0), [0.0, 1.0]),
+                vertex(to + near, near_out, uv(near_share, length), [0.0, 1.0]),
+                vertex(to + far, far_out, uv(far_share, length), [0.0, 1.0]),
+                vertex(from + far, far_out, uv(far_share, 0.0), [0.0, 1.0]),
+            ],
+        );
+    }
+    for (end, facing) in [(from, -way), (to, way)] {
+        for step in 0..RIDGE_STEPS {
+            let (near, _, near_share) = around(step);
+            let (far, _, far_share) = around(step + 1);
+            let uv = |share: f32| [share / rolls.max(1) as f32, 0.0];
+            facing_triangle(
+                mesher,
+                material,
+                facing,
+                [
+                    (end - up * sunk, uv(0.5)),
+                    (end + near, uv(near_share)),
+                    (end + far, uv(far_share)),
+                ],
+            );
+        }
+    }
+}
+
+/// A roof of one slope over all of a shell: resting `level` high on the wall along the side it
+/// falls to, and rising at `pitch` from there over the rest, a wall standing up to it along
+/// every other side but where the `higher` storey beside it stands.
+struct MonoPitch<'a> {
+    roof: &'a RoofDef,
+    gables: GableWalls<'a>,
+    higher: &'a [Shell],
+    level: f32,
+    pitch: f32,
+    /// The way it falls, level.
+    fall: Vec3,
+}
+
+impl MonoPitch<'_> {
+    fn build(&self, mesher: &mut Mesher, shell: &Shell) {
+        let eaves = self.roof.eaves.0;
+        // The roof hangs as far over the walls on every side as over the one it falls to.
+        let plate = Shell {
+            outer: outline::moved_in(&shell.outer, -eaves),
+            yards: shell
+                .yards
+                .iter()
+                .map(|yard| outline::moved_in(yard, -eaves))
+                .collect(),
+        };
+        let plates = outline::outside(&[plate], self.higher);
+        let fall = DVec2::new(self.fall.x.into(), self.fall.z.into());
+        let foot = shell
+            .outer
+            .iter()
+            .map(|corner| corner.dot(fall))
+            .fold(f64::MIN, f64::max);
+        let steep = self.pitch.tan();
+        let rise = |at: DVec2| (foot - at.dot(fall)) as f32 * steep;
+        let under = |at: DVec2| Vec3::new(at.x as f32, self.level + rise(at), at.y as f32);
+        let sheets = plates
+            .iter()
+            .filter_map(|plate| outline::patches(plate, &[]))
+            .flatten();
+        for sheet in sheets {
+            let size = sheet.size();
+            let (deep, wide) = if fall.x.abs() > 0.5 {
+                (size.x as f32, size.y as f32)
+            } else {
+                (size.y as f32, size.x as f32)
+            };
+            let slope = Slope {
+                roof: self.roof,
+                tip: under(sheet.middle() + fall * f64::from(deep / 2.0)),
+                outward: self.fall,
+                length: wide,
+                profile: vec![Vec2::ZERO, Vec2::new(deep, deep * steep)],
+                hipped: false,
+                verges: [None, None],
+                eaves: false,
+            };
+            slope.build(mesher);
+        }
+        let facing = Vec3::Y * self.pitch.cos() + self.fall * self.pitch.sin();
+        let lift = self.roof.trim.map_or(0.0, |trim| trim.board.0 as f32);
+        for ring in plates.iter().flat_map(Shell::rings) {
+            for (from, to) in outline::edges(ring) {
+                let Some(way) = (to - from).try_normalize() else {
+                    continue;
+                };
+                let out = outline::outward(way);
+                if self.stands_past((from + to) / 2.0, out) {
+                    continue;
+                }
+                let outward = Vec3::new(out.x as f32, 0.0, out.y as f32);
+                let (low, high) = (under(from), under(to));
+                let (over_low, over_high) = (low + facing * lift, high + facing * lift);
+                let long = (to - from).length() as f32;
+                if let Some(trim) = &self.roof.trim {
+                    let tile = trim.tile.0 as f32;
+                    facing_quad(
+                        mesher,
+                        trim.material,
+                        outward,
+                        [
+                            (low, [0.0, lift / tile]),
+                            (high, [long / tile, lift / tile]),
+                            (over_high, [long / tile, 0.0]),
+                            (over_low, [0.0, 0.0]),
+                        ],
+                    );
+                }
+                if outward.dot(self.fall) > -0.5 {
+                    continue;
+                }
+                // Along its high side the cover ends in the open: a row of tiles caps it, and
+                // sheets show how deep they are.
+                match self.roof.cover {
+                    RoofCover::Rolls { .. } => ridge_row(mesher, self.roof, over_low, over_high),
+                    RoofCover::Sheet {
+                        material,
+                        tile,
+                        thick,
+                    } => {
+                        let (tile, thick) = (tile.0 as f32, thick.0 as f32);
+                        facing_quad(
+                            mesher,
+                            material,
+                            outward,
+                            [
+                                (over_low, [0.0, thick / tile]),
+                                (over_high, [long / tile, thick / tile]),
+                                (over_high + facing * thick, [long / tile, 0.0]),
+                                (over_low + facing * thick, [0.0, 0.0]),
+                            ],
+                        );
+                    }
+                }
+            }
+        }
+        for ring in shell.rings() {
+            for (from, to) in outline::edges(ring) {
+                let Some(way) = (to - from).try_normalize() else {
+                    continue;
+                };
+                let out = outline::outward(way);
+                if self.stands_past((from + to) / 2.0, out) {
+                    continue;
+                }
+                let long = (to - from).length() as f32;
+                // Seen from outside, a wall runs from the far end of its edge to the near one.
+                let corners: Vec<Vec2> = [
+                    Vec2::new(0.0, 0.0),
+                    Vec2::new(long, 0.0),
+                    Vec2::new(long, rise(from)),
+                    Vec2::new(0.0, rise(to)),
+                ]
+                .into_iter()
+                .enumerate()
+                .filter(|(at, corner)| *at < 2 || corner.y > f32::EPSILON)
+                .map(|(_, corner)| corner)
+                .collect();
+                let middle = (from + to) / 2.0;
+                self.gables.stand(
+                    mesher,
+                    Vec3::new(middle.x as f32, self.level, middle.y as f32),
+                    Vec3::new(out.x as f32, 0.0, out.y as f32),
+                    &corners,
+                    WallTop::Slope {
+                        near: rise(to),
+                        far: rise(from),
+                    },
+                );
+            }
+        }
+    }
+
+    /// Whether the higher storey stands just `out` past `at`, where the roof ends at its wall.
+    fn stands_past(&self, at: DVec2, out: DVec2) -> bool {
+        self.higher
+            .iter()
+            .any(|shell| shell.holds(at + out * PAST_AN_EDGE))
+    }
+}
+
+/// How far past an edge the ground is asked about to tell what stands beyond it.
+const PAST_AN_EDGE: f64 = 0.01;
 
 /// How the end of a ridge is finished.
 #[derive(Clone, Copy)]
@@ -744,8 +1002,9 @@ fn up_where(line: &[Vec2], inward: f32) -> f32 {
 /// the roof rests at, its underside running up and in as `profile` does. Seen from `outward`
 /// its eaves are `length` long. A `hipped` slope narrows as it rises, by as much at either end
 /// as it has run in. `verges` tells how far it hangs past the wall under its left end and its
-/// right: none for an end no wall stands under, which no board closes. One whose foot lies in a
-/// `valley` between it and the next roof hangs over no wall there either.
+/// right: none for an end no wall stands under, which no board closes. One with `eaves` hangs
+/// its foot over a wall, closed by a board; one without ends at its foot where a valley or a
+/// roof's own edge takes over.
 struct Slope<'a> {
     roof: &'a RoofDef,
     tip: Vec3,
@@ -754,7 +1013,7 @@ struct Slope<'a> {
     profile: Vec<Vec2>,
     hipped: bool,
     verges: [Option<f32>; 2],
-    valley: bool,
+    eaves: bool,
 }
 
 impl Slope<'_> {
@@ -1060,7 +1319,7 @@ impl Slope<'_> {
         let deep = (over - under).length() / tile;
         let (narrow, _) = self.narrowed(under.x, under.x);
         let long = (self.length - narrow * 2.0) / tile;
-        if !self.valley {
+        if self.eaves {
             facing_quad(
                 mesher,
                 trim.material,
@@ -1113,10 +1372,10 @@ impl Slope<'_> {
             self.verges[1].map(|verge| (self.length - size, self.length - verge - BEAM_SHY)),
         ];
         let run = run_of(&self.profile);
-        let rests = if self.valley {
-            0.0
-        } else {
+        let rests = if self.eaves {
             up_where(&self.profile, self.roof.eaves.0 as f32)
+        } else {
+            0.0
         };
         let right = self.right();
         let mut up = rests;

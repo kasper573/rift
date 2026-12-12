@@ -1,5 +1,6 @@
 //! The beams standing proud of a framed wall: rails along its foot and head, posts at its ends
-//! and between them, braces up from its end posts, and under a roof the frame of a gable.
+//! and between them, braces up from its end posts, and under a roof the frame of a gable or of
+//! a wall under one slope.
 
 use bevy::math::Vec2;
 
@@ -104,6 +105,68 @@ pub(super) fn wall(
                 }
             }
         }
+    }
+}
+
+/// The frame of a wall under one slope on `face`, `wide` long, `near` high where it starts and
+/// `far` high where it ends: a beam under the slope, posts up to it as far apart as the wall's
+/// are, and a rail along its foot where the wall has rails.
+pub(super) fn under_slope(
+    mesher: &mut Mesher,
+    frame: &WallFrame,
+    face: &Face,
+    wide: f32,
+    (near, far): (f32, f32),
+) {
+    let beam = frame.beam.0 as f32;
+    let proud = frame.proud.0 as f32;
+    let tile = frame.tile.0 as f32;
+    if wide <= beam * 2.0 || near.max(far) <= beam * 2.0 {
+        return;
+    }
+    let mut lay = |from: Vec2, to: Vec2, across: f32, proud: f32| {
+        mesher.beam(
+            frame.material,
+            face,
+            (from, to),
+            (across, proud, SUNK),
+            tile,
+        );
+    };
+    let slope = Vec2::new(wide, far - near).normalize();
+    // The rafter lies just under the slope, so it shows whole under the roof's edge.
+    let under = beam / 2.0 / slope.x.max(f32::EPSILON);
+    lay(
+        Vec2::new(0.0, near - under),
+        Vec2::new(wide, far - under),
+        beam,
+        proud,
+    );
+    let foot = if frame.rails {
+        lay(
+            Vec2::new(0.0, beam / 2.0),
+            Vec2::new(wide, beam / 2.0),
+            beam,
+            proud,
+        );
+        beam
+    } else {
+        0.0
+    };
+    let bays = (wide / frame.posts.0 as f32).ceil().max(1.0) as usize;
+    for bay in 0..=bays {
+        // The posts at its ends stand within it, the rest astride their marks.
+        let along = (wide * bay as f32 / bays as f32).clamp(beam / 2.0, wide - beam / 2.0);
+        let head = near + (far - near) * along / wide - under * 2.0;
+        if head - foot <= beam {
+            continue;
+        }
+        lay(
+            Vec2::new(along, foot),
+            Vec2::new(along, head),
+            beam,
+            proud * BRACE_PROUD,
+        );
     }
 }
 
