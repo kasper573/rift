@@ -4,7 +4,7 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 
-use engine::core::ground::{Heightfield, WaterSurface};
+use engine::core::ground::{Heightfield, LiquidSurface};
 use engine::core::math::Pos;
 use engine::core::units::Meters;
 use engine::systems::area::AreaDef;
@@ -18,8 +18,8 @@ use super::trace;
 const CELLS_ACROSS: f64 = 1000.0;
 /// How many cells a region with a reach is cut into along its longer side.
 const REACH_CELLS_ACROSS: f64 = 400.0;
-/// What crossing a cell of water costs, against a cell of level land.
-const WATER_COST: f32 = 26.0;
+/// What crossing a cell of liquid costs, against a cell of level land.
+const LIQUID_COST: f32 = 26.0;
 /// How the land is judged: over a region's span, where its mountain belts and the way the land
 /// rises are measured against the rest of it, or round a place, where only ground too steep to
 /// walk holds it in and a metre climbed costs as much as walking a few.
@@ -36,11 +36,11 @@ const SHEER: f32 = 1.2;
 const CLIFF_COST: f32 = 20.0;
 /// How many metres walked a metre climbed costs round a place.
 const LOCAL_CLIMB: f32 = 3.0;
-/// What crossing a cell of water costs a region with a reach: a place's own shore and the water
+/// What crossing a cell of liquid costs a region with a reach: a place's own shore and the liquid
 /// it works, its piers and its moorings, are part of it.
-const NEAR_WATER_COST: f32 = 1.5;
+const NEAR_LIQUID_COST: f32 = 1.5;
 /// What the heart of a mountain belt adds to crossing a cell: borders run along belts, as they
-/// run along water.
+/// run along liquid.
 const BELT_COST: f32 = 25.0;
 /// How many cells round a cell its ruggedness is taken over, so a belt of mountains shows and
 /// a lone rough cell doesn't.
@@ -52,9 +52,9 @@ const OUTSIDE_COST: f32 = 40.0;
 /// walked: borders keep to ridges and valleys rather than cross them.
 const CLIMB: f32 = 1.5;
 /// How many spots across a cell is looked at, to tell how rugged it is and how much of it is
-/// water.
+/// liquid.
 const LOOKS_ACROSS: u32 = 3;
-/// How deep water must stand over the ground for a cell to be water.
+/// How deep liquid must stand over the ground for a cell to be liquid.
 const WET: f64 = 0.05;
 fn smoothstep(from: f32, to: f32, at: f32) -> f32 {
     let t = ((at - from) / (to - from)).clamp(0.0, 1.0);
@@ -101,7 +101,7 @@ const BALANCE_ROUNDS: usize = 120;
 /// The land an area's regions grow over.
 pub struct Land<'a> {
     heights: &'a Heightfield,
-    water: &'a WaterSurface,
+    liquid: &'a LiquidSurface,
 }
 
 /// Where a region grows from, if pinned, and how far it reaches.
@@ -114,16 +114,16 @@ impl<'a> Land<'a> {
     pub fn of(area: &'a AreaDef) -> Land<'a> {
         Land {
             heights: &area.heights,
-            water: &area.water,
+            liquid: &area.liquid,
         }
     }
 
-    /// How high the ground lies at `at`, and whether water stands over it, as the land is drawn
+    /// How high the ground lies at `at`, and whether liquid stands over it, as the land is drawn
     /// `spacing` apart.
     pub fn sample(&self, at: Pos<Meters>, spacing: Meters) -> (f64, bool) {
         let ground = self.heights.height_at_spacing(at, spacing).0;
-        let water = self.water.height_at_spacing(at, spacing).0;
-        (ground.max(water), water - ground > WET)
+        let liquid = self.liquid.height_at_spacing(at, spacing).0;
+        (ground.max(liquid), liquid - ground > WET)
     }
 }
 
@@ -196,13 +196,13 @@ impl Grid {
     }
 }
 
-/// What the land under a grid is: which cells lie within the parent, which are water, and what
+/// What the land under a grid is: which cells lie within the parent, which are liquid, and what
 /// crossing each costs.
 struct Ground {
     inside: Vec<bool>,
-    water: Vec<bool>,
+    liquid: Vec<bool>,
     cost: Vec<f32>,
-    /// How high each cell's ground or water lies.
+    /// How high each cell's ground or liquid lies.
     height: Vec<f32>,
     /// What climbing a metre costs, in metres walked.
     climb: f32,
@@ -211,7 +211,7 @@ struct Ground {
 /// What a cell's land is like, looked at in `LOOKS_ACROSS` by `LOOKS_ACROSS` spots over it.
 struct Looked {
     height: f64,
-    /// How much of it lies under water.
+    /// How much of it lies under liquid.
     wet: f32,
     /// How far its highest spot lies above its lowest.
     range: f32,
@@ -295,14 +295,14 @@ impl Ground {
             let (_, typical, _) = rises.select_nth_unstable_by(at, f32::total_cmp);
             typical.max(1e-3)
         };
-        let water_cost = match scale {
-            Scale::Regional => WATER_COST,
-            Scale::Local => NEAR_WATER_COST,
+        let liquid_cost = match scale {
+            Scale::Regional => LIQUID_COST,
+            Scale::Local => NEAR_LIQUID_COST,
         };
         let cost = (0..grid.len())
             .map(|index| match (inside[index], sampled[index].1) {
                 (false, _) => OUTSIDE_COST,
-                (true, true) => water_cost,
+                (true, true) => liquid_cost,
                 (true, false) => {
                     let rough = match scale {
                         Scale::Regional => BELT_COST * smoothstep(plain, peak, belts[index]),
@@ -311,7 +311,7 @@ impl Ground {
                             CLIFF_COST * smoothstep(GENTLE, SHEER, slope)
                         }
                     };
-                    1.0 + rough + (water_cost - 1.0) * looked[index].wet
+                    1.0 + rough + (liquid_cost - 1.0) * looked[index].wet
                 }
             })
             .collect();
@@ -321,7 +321,7 @@ impl Ground {
         };
         Ground {
             inside,
-            water: sampled.iter().map(|(_, wet)| *wet).collect(),
+            liquid: sampled.iter().map(|(_, wet)| *wet).collect(),
             cost,
             height: sampled.iter().map(|(height, _)| *height as f32).collect(),
             climb,
@@ -329,7 +329,7 @@ impl Ground {
     }
 
     fn land(&self, index: usize) -> bool {
-        self.inside[index] && !self.water[index]
+        self.inside[index] && !self.liquid[index]
     }
 }
 

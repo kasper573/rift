@@ -35,6 +35,7 @@ use engine::systems::input::map::InputDef;
 use engine::systems::interface::{CursorDef, InterfaceIconDef};
 use engine::systems::item::rarity::ItemRarityDef;
 use engine::systems::item::{ItemDef, ToolTypeDef};
+use engine::systems::liquid::LiquidDef;
 use engine::systems::memory::MemoryDef;
 use engine::systems::messages::Messages;
 use engine::systems::mount::MountDef;
@@ -49,7 +50,6 @@ use engine::systems::screen::characters::glyph::GlyphDef;
 use engine::systems::shop::ShopDef;
 use engine::systems::skill::{SkillDef, SkillTypeDef};
 use engine::systems::status::{StatusEffectDef, StatusTypeDef};
-use engine::systems::water::WaterDef;
 use ui::egui;
 use ui::egui::{Color32, Painter, Rect, TextureId, Vec2};
 use ui::glyph::{Icon, Mark, phosphor};
@@ -182,7 +182,7 @@ impl KindFamily {
             | BuildingStyleDef::TABLE
             | TerrainDef::TABLE
             | SurfaceDef::TABLE
-            | WaterDef::TABLE
+            | LiquidDef::TABLE
             | ResourceDef::TABLE
             | SpawnableDef::TABLE
             | WorldMapDef::TABLE => KindFamily::World,
@@ -257,7 +257,7 @@ pub fn of_table(table: &str) -> KindIcon {
         BuildingStyleDef::TABLE => KindIcon::plain(phosphor::HOUSE_LINE),
         TerrainDef::TABLE => KindIcon::plain(phosphor::SQUARES_FOUR).unpictured(),
         SurfaceDef::TABLE => KindIcon::plain(phosphor::FOOTPRINTS),
-        WaterDef::TABLE => KindIcon::plain(phosphor::WAVES).unpictured(),
+        LiquidDef::TABLE => KindIcon::plain(phosphor::WAVES).unpictured(),
         WorldMapDef::TABLE => KindIcon::plain(phosphor::GLOBE_HEMISPHERE_WEST),
         NpcDef::TABLE => KindIcon::plain(phosphor::ROBOT).unpictured(),
         CharacterDef::TABLE => KindIcon::plain(phosphor::USER).unpictured(),

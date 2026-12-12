@@ -18,8 +18,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::gpu::draw::{GroundDraw, GroundPaint};
+use super::liquid::{self, LiquidOptics};
 use super::material::SurfaceFinish;
-use super::water::{self, WaterLook};
 use crate::core::ground::SAMPLES_PER_METER;
 use crate::core::math::Pos;
 use crate::core::render::RenderOrigin;
@@ -38,8 +38,8 @@ const SHARPNESS: u16 = 16;
 
 /// How one terrain paints the ground: its colour, the picture laid over it, if any, repeating
 /// every `tile` metres, its shades multiplied into the colour, how its colour strays in broad
-/// patches, how it looks soaked, if rain or a waterline wets it, and how much of itself it gives
-/// the water over it.
+/// patches, how it looks soaked, if rain or a shoreline wets it, and how much of itself it gives
+/// the liquid over it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GroundLayer {
     pub color: LinearRgba,
@@ -61,7 +61,7 @@ pub struct Mottle {
 }
 
 /// How a surface looks soaked through: `darkening` of its colour left, 0 to 1, as wet earth
-/// darkens, and as rough as `roughness`, 0 a mirror to 1 matte, as water films it; between its
+/// darkens, and as rough as `roughness`, 0 a mirror to 1 matte, as liquid films it; between its
 /// own look and this as it lies wet.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -83,7 +83,7 @@ pub struct GroundPictures {
 /// for them to.
 pub fn ground_paint(
     layers: &[GroundLayer],
-    waters: &[WaterLook],
+    liquids: &[LiquidOptics],
     finish: &SurfaceFinish,
     board: Handle<Image>,
     origin: &RenderOrigin,
@@ -100,7 +100,7 @@ pub fn ground_paint(
     let paint = GroundPaint {
         pictures: images.add(stack(1, &[])),
         layers: images.add(phased(layers_image(layers, &vec![0; layers.len()]), origin)),
-        waters: images.add(water::looks_image(waters)),
+        liquids: images.add(liquid::looks_image(liquids)),
         board,
         roughness: finish.roughness,
         reflectance: finish.reflectance,
@@ -341,7 +341,7 @@ fn stack(side: u32, pictures: &[RgbaImage]) -> Image {
 
 /// A patch `size` metres across, centred on `at` and turned by `yaw`, as a grid of quads half a
 /// metre apart laid `lift` above what stands as high as `height` says, for what is drawn on the
-/// ground or the water over it. Its uv runs 0..1 over the patch, y down as a picture's does.
+/// ground or the liquid over it. Its uv runs 0..1 over the patch, y down as a picture's does.
 pub fn patch(
     height: impl Fn(Pos<Meters>) -> Meters,
     origin: &RenderOrigin,

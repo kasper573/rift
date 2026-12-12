@@ -1,5 +1,5 @@
 //! Where an area's bodies go: a field for each way of going (the ground and the air, each for
-//! everyone and for the wild, and the water deep enough for each draught), built a chunk at a time
+//! everyone and for the wild, and the liquid deep enough for each draught), built a chunk at a time
 //! from the area's ground and what stands on it, when a question first reaches the chunk. An area
 //! as wide as a continent costs what was asked of it lately, and what someone holds of it.
 
@@ -18,6 +18,7 @@ use crate::core::content::Content;
 use crate::core::ground::TILE_SIDE;
 use crate::core::math::{Pos, Rect, Rng, Size};
 use crate::core::units::{Bytes, CellPos, GridSize, GroundCell, MeterPos, MeterSize, Meters};
+use crate::systems::liquid::Footing;
 use crate::systems::movement::field::{
     BlockedOutline, CELL, WALK_FIELD_AGES, WalkBlocking, WalkChunk, WalkChunkAt, WalkChunkSource,
     WalkField, WalkFieldReach,
@@ -35,21 +36,21 @@ pub struct Underfoot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WalkLayer {
     /// The ground: it blocks where it is painted mostly with a terrain that blocks, where it is
-    /// steeper than the area's `max_slope`, where its water is too deep to wade and under every
+    /// steeper than the area's `max_slope`, where its liquid is too deep to wade and under every
     /// prop's footprint, an object's look standing as a prop does. A safe zone keeps the wild
     /// out of it.
     Ground { wild: bool },
     /// The air, which knows only the area's edge and, for the wild, the safe zones.
     Air { wild: bool },
-    /// The water at least as deep as the draught at this place among the area's, whatever lies
+    /// The liquid at least as deep as the draught at this place among the area's, whatever lies
     /// under it, less every prop's footprint.
-    Water { draught: usize },
+    Liquid { draught: usize },
 }
 
 /// The fields of an area, as far as they were asked about lately.
 pub struct WalkFields {
     chunks: Arc<Aged<(WalkLayer, WalkChunkAt), WalkChunk>>,
-    /// The water each floating field is laid over, at the shallowest.
+    /// The liquid each floating field is laid over, at the shallowest.
     draughts: Vec<Meters>,
 }
 
@@ -300,8 +301,8 @@ pub enum WalkQuestion {
     Walkable(Pos<Meters>),
     /// Whether some ground within the bounds is walked: by the wild, or by everyone.
     Covers { bounds: Rect<Meters>, wild: bool },
-    /// Whether water stands somewhere within the bounds, clear of every prop. Asked only of an
-    /// area that spawns on water.
+    /// Whether liquid stands somewhere within the bounds, clear of every prop. Asked only of an
+    /// area that spawns on liquid.
     Wet(Rect<Meters>),
 }
 
@@ -323,40 +324,40 @@ pub(super) fn answer(area: &Area, questions: &[WalkQuestion]) -> Vec<bool> {
             WalkQuestion::Walkable(at) => area.walk().walkable(at),
             WalkQuestion::Covers { bounds, wild } => area.walk_for(wild, false).covers(bounds),
             WalkQuestion::Wet(bounds) => area
-                .standing_water()
-                .is_some_and(|water| water.covers(bounds)),
+                .standing_liquid()
+                .is_some_and(|liquid| liquid.covers(bounds)),
         })
         .collect()
 }
 
-/// The least water there is: any at all. What an area spawns on water lies wherever it stands.
-pub(super) const ANY_WATER: Meters = Meters(0.0);
+/// The least liquid there is: any at all. What an area spawns on liquid lies wherever it stands.
+pub(super) const ANY_LIQUID: Meters = Meters(0.0);
 
-/// The draughts `area_modules` and the game's mounts have an area keep a field of water for, the
-/// shallowest first: every mount's, and any water at all where something is spawned on it.
+/// The draughts `area_modules` and the game's mounts have an area keep a field of liquid for, the
+/// shallowest first: every mount's, and any liquid at all where something is spawned on it.
 pub(super) fn draughts(content: &Content, area_modules: &[super::Flattened]) -> Vec<Meters> {
     let mut draughts = crate::systems::mount::draughts(content);
     let spawns_afloat = area_modules.iter().any(|placed| {
         matches!(
             &placed.module,
-            super::AreaModule::Spawner(spawner) if spawner.on == SpawnSurface::Water
+            super::AreaModule::Spawner(spawner) if spawner.on == SpawnSurface::Liquid
         )
     });
-    if spawns_afloat && !draughts.contains(&ANY_WATER) {
-        draughts.insert(0, ANY_WATER);
+    if spawns_afloat && !draughts.contains(&ANY_LIQUID) {
+        draughts.insert(0, ANY_LIQUID);
     }
     draughts
 }
 
-/// The field whatever draws `draught` of water floats on in `area`: none for a draught the area
+/// The field whatever draws `draught` of liquid floats on in `area`: none for a draught the area
 /// keeps no field for.
-pub(super) fn water(area: &Area, draught: Meters) -> Option<AreaWalk<'_>> {
+pub(super) fn liquid(area: &Area, draught: Meters) -> Option<AreaWalk<'_>> {
     let place = area
         .fields
         .draughts
         .iter()
         .position(|held| *held == draught)?;
-    Some(AreaWalk::of(area, WalkLayer::Water { draught: place }))
+    Some(AreaWalk::of(area, WalkLayer::Liquid { draught: place }))
 }
 
 /// What each of `terrains` is underfoot, by its index in the area.
@@ -417,7 +418,7 @@ fn blocking(area: &Area, layer: WalkLayer, at: WalkChunkAt) -> WalkBlocking {
     let (mut patches, outlines) = match layer {
         WalkLayer::Air { .. } => (Vec::new(), Vec::new()),
         WalkLayer::Ground { .. } => (unwalked(area, near), taken_within(area, near)),
-        WalkLayer::Water { draught } => (
+        WalkLayer::Liquid { draught } => (
             shallow(area, near, area.fields.draughts[draught]),
             taken_within(area, near),
         ),
@@ -468,17 +469,22 @@ fn cells_within(area: &Area, rect: Rect<Meters>) -> Option<(CellPos, GridSize)> 
 }
 
 /// The patches of ground within `rect` nobody walks: terrain that doesn't walk, ground steeper
-/// than the area allows, and ground under water too deep to wade.
+/// than the area allows, and ground under liquid too deep to wade or that nobody enters on foot.
+/// A liquid walked on as ground is carries anyone, whatever lies under it.
 fn unwalked(area: &Area, rect: Rect<Meters>) -> Vec<Rect<Meters>> {
     let Some((origin, dims)) = cells_within(area, rect) else {
         return Vec::new();
     };
-    // Ground nothing read yet is read from a file each of its water, paint and heights: on a
+    // Ground nothing read yet is read from a file each of its liquid, paint and heights: on a
     // core each, a chunk asked about for the first time waits for the slowest of them alone.
-    let (depths, (terrains, slopes)) = rayon::join(
+    let (liquids, (terrains, slopes)) = rayon::join(
         || {
-            area.too_deep
-                .map(|too_deep| (too_deep, area.water.depths_in(&area.heights, origin, dims)))
+            (!area.liquid.is_dry()).then(|| {
+                (
+                    area.liquid.depths_in(&area.heights, origin, dims),
+                    area.liquid_map.dominant_in(origin, dims),
+                )
+            })
         },
         || {
             rayon::join(
@@ -487,33 +493,39 @@ fn unwalked(area: &Area, rect: Rect<Meters>) -> Vec<Rect<Meters>> {
             )
         },
     );
-    let too_deep = |index: usize| {
-        depths
-            .as_ref()
-            .is_some_and(|(too_deep, depths)| depths[index] > *too_deep)
+    let footing = |index: usize| {
+        let (depths, lying) = liquids.as_ref()?;
+        let depth = depths[index];
+        (depth.0 > 0.0).then(|| (area.afoot_in(lying[index]).footing, depth))
     };
     let cells: Vec<bool> = terrains
         .into_iter()
         .zip(slopes)
         .enumerate()
-        .map(|(index, (terrain, slope))| {
-            !area.underfoot_of(terrain).walkable || slope > area.max_slope || too_deep(index)
+        .map(|(index, (terrain, slope))| match footing(index) {
+            Some((Footing::Solid, _)) => false,
+            Some((footing, depth)) if footing.bars(depth) => true,
+            _ => !area.underfoot_of(terrain).walkable || slope > area.max_slope,
         })
         .collect();
     patches(origin, dims, &cells)
 }
 
-/// The patches of ground within `rect` whose water stands shallower than `draught`, or not at
-/// all.
+/// The patches of ground within `rect` whose liquid stands shallower than `draught`, or not at
+/// all, or floats nothing.
 fn shallow(area: &Area, rect: Rect<Meters>, draught: Meters) -> Vec<Rect<Meters>> {
     let Some((origin, dims)) = cells_within(area, rect) else {
         return Vec::new();
     };
+    let lying = area.liquid_map.dominant_in(origin, dims);
     let cells: Vec<bool> = area
-        .water
+        .liquid
         .depths_in(&area.heights, origin, dims)
         .into_iter()
-        .map(|depth| depth <= Meters(0.0) || depth < draught)
+        .zip(lying)
+        .map(|(depth, lying)| {
+            depth <= Meters(0.0) || depth < draught || !area.afoot_in(lying).floats
+        })
         .collect();
     patches(origin, dims, &cells)
 }

@@ -130,7 +130,7 @@ fn a_camera_looks_through_the_haze_its_rays_cross_and_no_other() {
 /// air it is worked out over stands centred under the eye, in every frame the eye moves, however
 /// late in the frame the eye is placed and whatever they hang from. A step behind, a far eye
 /// tilting over the world sees it through the air of another place, from the air's side: hazed
-/// white, or with its waters mirroring a dark sky. An eye drawn back far over the air's top has
+/// white, or with its liquids mirroring a dark sky. An eye drawn back far over the air's top has
 /// its air worked out from within the air, under it, where the sky shows.
 #[test]
 fn the_air_is_worked_out_where_the_eye_stands_in_every_frame_it_moves() {

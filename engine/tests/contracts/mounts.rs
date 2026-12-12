@@ -1,6 +1,6 @@
 use bevy_ecs::prelude::*;
 use engine::core::content::Content;
-use engine::core::ground::{GroundSize, WaterSurface};
+use engine::core::ground::{GroundSize, LiquidSurface};
 use engine::core::math::Pos;
 use engine::core::script::Value as Recalled;
 use engine::core::units::{MeterPos, Meters, Seconds};
@@ -25,7 +25,7 @@ use testkit::{APEX, BODY, Game, HEIGHTS, Map, Sim, path, rig_clips};
 
 use crate::server::Server;
 
-/// Where the village's lake begins: dry ground west of it, a metre of water east, over a bed
+/// Where the village's lake begins: dry ground west of it, a metre of liquid east, over a bed
 /// nobody walks from a metre in.
 const SHORE: f64 = 14.0;
 const BEACH: Pos<Meters> = Pos::new(10.0, 6.0);
@@ -83,7 +83,7 @@ fn a_mount_goes_where_its_kind_travels_and_is_left_through_what_called_it() {
     walk(&mut server, 1, FAR_OUT);
     assert!(
         at(&server, wren).distance(FAR_OUT) < Meters(0.1),
-        "and over water"
+        "and over liquid"
     );
     server.send(1, MountRequest::StepOff { at: None });
     assert_eq!(
@@ -126,7 +126,7 @@ fn a_mount_goes_where_its_kind_travels_and_is_left_through_what_called_it() {
                 server.village.errors(1).last().cloned()
             ),
             (None, Some(refusal.to_owned())),
-            "a boat is called onto water within the skill's range, never walked toward"
+            "a boat is called onto liquid within the skill's range, never walked toward"
         );
     }
     let jumps = |server: &Server| {
@@ -138,12 +138,12 @@ fn a_mount_goes_where_its_kind_travels_and_is_left_through_what_called_it() {
     assert_eq!(
         (seat(&server, wren), at(&server, wren), jumps(&server)),
         (Some("boat"), OFFSHORE, ashore_jumps),
-        "a good spot launches: the caster is on the water there, aboard, with no jump to cut their view for"
+        "a good spot launches: the caster is on the liquid there, aboard, with no jump to cut their view for"
     );
     walk(&mut server, 1, BEACH);
     assert!(
         at(&server, wren).x >= SHORE,
-        "a boat goes only where the water floats it, so it is never beached"
+        "a boat goes only where the liquid floats it, so it is never beached"
     );
     let hale = server.sign_in(2, "Hale", "village");
     stand(&mut server, hale, BEACH);
@@ -272,6 +272,19 @@ fn a_mount_is_refused_before_anything_is_spent() {
         (seat(&server, wren), server.village.count(wren, "raft")),
         (Some("boat"), 0),
         "and is spent as it launches"
+    );
+
+    let mut server = server_of(game().edit("liquid", testkit::POND, |pond| {
+        pond["floats"] = json!(false);
+    }));
+    let wren = server.sign_in(1, "Wren", "village");
+    stand(&mut server, wren, BEACH);
+    server.village.give(wren, "raft", 1);
+    cast(&mut server, 1, "call_raft", CastAim::Point(OFFSHORE));
+    assert_eq!(
+        (seat(&server, wren), server.village.count(wren, "raft")),
+        (None, 1),
+        "a liquid that floats nothing carries no boat, however deep it stands"
     );
 }
 
@@ -544,7 +557,7 @@ fn a_warp_keeps_its_rider_mounted_only_where_the_mount_may_be_at_the_spot_it_lea
     assert_eq!(
         (seat(&server, hale), at(&server, hale)),
         (Some("boat"), FAR_OUT),
-        "within the area, onto water the boat floats on: still afloat"
+        "within the area, onto liquid the boat floats on: still afloat"
     );
     warp(&mut server.village, hale, "village", landing);
     server.send(2, AreaDrawn);
@@ -750,7 +763,7 @@ fn the_game_answers_where_each_of_its_mounts_goes() {
     }
     assert!(
         !goes(Some("boat"), village, Pos::new(SHORE + 0.5, 1.0)),
-        "a boat floats only where the water is as deep as it draws"
+        "a boat floats only where the liquid is as deep as it draws"
     );
 }
 
@@ -791,7 +804,7 @@ fn game() -> Game {
     let casts =
         |skill: &str| json!({ "kind": { "type": "usable", "casts": path("skill", skill) } });
     let seat = |joint: &str, rides: &str, may: Value| json!({ "joint": joint, "rides": rides, "may": may });
-    let water = WaterSurface::from_fn(
+    let liquid = LiquidSurface::from_fn(
         GroundSize {
             width: 24,
             height: 12,
@@ -806,7 +819,7 @@ fn game() -> Game {
             })
         },
     );
-    // The lake's bed is ground like the beach's: only how deep the water stands over it keeps
+    // The lake's bed is ground like the beach's: only how deep the liquid stands over it keeps
     // a walker off it, but for the shallows along its north shore, which lie over rock.
     let mut rows = vec![".".repeat(24); 12];
     for row in &mut rows[..4] {
@@ -843,7 +856,6 @@ fn game() -> Game {
         .asset("icons/skill.png", testkit::png(1, 1))
         .edit_settings(|settings| {
             settings["lingers_for"] = json!(30.0);
-            settings["wading"] = json!({ "deepest": 0.5, "slowest": 0.5, "too_deep": 0.6 });
         })
         .model("mare", 2.0, json!([]))
         .model("crow", 2.0, json!([]))
@@ -1000,7 +1012,11 @@ fn game() -> Game {
         game.row("skill", &name, row)
             .script(&format!("{name}_used"), "skill", script)
     });
-    game.water("village", &water)
+    game.liquid("village", &liquid)
+        .edit("liquid", testkit::POND, |pond| {
+            pond["footing"] =
+                json!({ "type": "waded", "deepest": 0.5, "slowest": 0.5, "too_deep": 0.6 });
+        })
 }
 
 fn server() -> Server {

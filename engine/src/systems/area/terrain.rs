@@ -37,8 +37,8 @@ pub struct TerrainDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sounds: Option<GroundSounds>,
     pub walk: Walk,
-    /// How much of itself the terrain gives the water over it, 0 clean sand or rock to 1 a mud
-    /// that clouds shallow water in its own colour.
+    /// How much of itself the terrain gives the liquid over it, 0 clean sand or rock to 1 a mud
+    /// that clouds shallow liquid in its own colour.
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub silt: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -51,7 +51,7 @@ pub struct TerrainDef {
     /// How its stands lie in groves and glades; evenly over all of it without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub groves: Option<Groves>,
-    /// How the ground looks soaked through where rain or a waterline wets it; they leave it as
+    /// How the ground looks soaked through where rain or a shoreline wets it; they leave it as
     /// it is without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wet: Option<WetLook>,
@@ -133,7 +133,7 @@ pub struct Stand {
     /// How its kinds keep to patches of their own; mixed evenly without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patches: Option<StandPatches>,
-    /// How it grows where water lies over the ground: without it, it grows on dry ground alone.
+    /// How it grows where liquid lies over the ground: without it, it grows on dry ground alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wading: Option<Wading>,
 }
@@ -368,7 +368,13 @@ impl ContentFile for TerrainDef {
 
     fn check(&self, cx: &mut RowCheck) {
         cx.text("/name", &self.name, 1, 60);
-        cx.range("/silt", self.silt, 0.0, 1.0, "of itself given to the water");
+        cx.range(
+            "/silt",
+            self.silt,
+            0.0,
+            1.0,
+            "of itself given to the liquid",
+        );
         if let Some(sounds) = &self.sounds {
             sounds.check(cx);
         }

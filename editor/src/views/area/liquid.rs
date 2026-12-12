@@ -1,8 +1,8 @@
-//! Laying water over an area's ground. A flood fills the basin under the pointer up to a level,
-//! stopping at its rim the way poured water would, a tile of ground at a time on the view's task
+//! Laying liquid over an area's ground. A flood fills the basin under the pointer up to a level,
+//! stopping at its rim the way poured liquid would, a tile of ground at a time on the view's task
 //! threads so a wide basin floods over the frames it takes without costing them, and no farther
 //! than its reach, so a flood on ground of any size costs at most the ground within it; the other
-//! modes are strokes of the brush over water that already lies.
+//! modes are strokes of the brush over liquid that already lies.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -11,16 +11,16 @@ use std::time::{Duration, Instant};
 use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 use engine::core::ground::{
-    GroundHeight, Heightfield, SAMPLES_PER_METER, TILE_PIXELS, TileAt, WaterMap, WaterSurface,
+    GroundHeight, Heightfield, LiquidMap, LiquidSurface, SAMPLES_PER_METER, TILE_PIXELS, TileAt,
 };
 use engine::core::math::Pos;
 use engine::core::units::Meters;
 use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::area::AreaDef;
-use engine::systems::water::WaterId;
+use engine::systems::liquid::LiquidId;
 use strum::{AsRefStr, VariantArray};
 
-use super::brush::{GroundReads, Stroke, StrokeKind, next_revision, water_index};
+use super::brush::{GroundReads, Stroke, StrokeKind, liquid_index, next_revision};
 
 /// How far over the ground under the pointer a flood's level stands until one is set.
 pub const OVER_THE_GROUND: Meters = Meters(1.0);
@@ -30,46 +30,48 @@ pub const FLOOD_REACH_TILES: u32 = 8;
 /// How many samples a flood comes to between asking whether to go on.
 const SAMPLES_BETWEEN_ASKS: u32 = 4096;
 
-/// What the Water tool does where it is used.
+/// What the Liquid tool does where it is used.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, VariantArray, AsRefStr)]
 #[strum(serialize_all = "lowercase")]
-pub enum WaterMode {
+pub enum LiquidMode {
     /// Fills the basin under the pointer up to the level.
     #[default]
     Flood,
-    /// Lifts the level of the water under the brush.
+    /// Lifts the level of the liquid under the brush.
     Raise,
     /// Sinks it.
     Lower,
     /// Leaves the ground under the brush dry.
     Drain,
-    /// Lays another water where water lies under the brush, at the level it has.
+    /// Lays another liquid where liquid lies under the brush, at the level it has.
     Repaint,
 }
 
-impl WaterMode {
+impl LiquidMode {
     /// What the mode does, for whoever picks it.
     pub fn hint(self) -> &'static str {
         match self {
-            WaterMode::Flood => "Fills the basin under the pointer up to the level.",
-            WaterMode::Raise => "Lifts the level of the water under the brush.",
-            WaterMode::Lower => "Sinks the level of the water under the brush.",
-            WaterMode::Drain => "Leaves the ground under the brush dry.",
-            WaterMode::Repaint => "Lays this water where water lies under the brush, at its level.",
+            LiquidMode::Flood => "Fills the basin under the pointer up to the level.",
+            LiquidMode::Raise => "Lifts the level of the liquid under the brush.",
+            LiquidMode::Lower => "Sinks the level of the liquid under the brush.",
+            LiquidMode::Drain => "Leaves the ground under the brush dry.",
+            LiquidMode::Repaint => {
+                "Lays this liquid where liquid lies under the brush, at its level."
+            }
         }
     }
 }
 
-/// What the Water tool is set to in a view, and the flood it shows or lays.
+/// What the Liquid tool is set to in a view, and the flood it shows or lays.
 #[derive(Default)]
-pub struct WaterTool {
-    /// The water file the tool lays, once one is picked.
+pub struct LiquidTool {
+    /// The liquid file the tool lays, once one is picked.
     pub file: Option<String>,
-    pub mode: WaterMode,
+    pub mode: LiquidMode,
     /// The level a flood fills to, once one is set: until then a flood stands
     /// [`OVER_THE_GROUND`] over what lies under the pointer.
     pub level: Option<Meters>,
-    /// Whether the next click takes the level of the water it lands on.
+    /// Whether the next click takes the level of the liquid it lands on.
     pub picking_level: bool,
     /// The flood shown from under the pointer before it is laid, and spreading once it is.
     pub flood: Option<Flood>,
@@ -86,7 +88,7 @@ pub struct WaterTool {
     pub flood_on: Option<u64>,
 }
 
-impl WaterTool {
+impl LiquidTool {
     /// Lets go of the flood and of a level being picked: whether there was either.
     pub fn cancel(&mut self) -> bool {
         self.refused = None;
@@ -103,11 +105,11 @@ impl WaterTool {
 pub enum FloodRefused {
     /// The ground where it would start stands at `ground`, at or above the level.
     AboveTheLevel { ground: Meters },
-    /// Water already stands where it would start, its surface at `surface`, at or above the
+    /// Liquid already stands where it would start, its surface at `surface`, at or above the
     /// level.
     AlreadyUnder { surface: Meters },
-    /// The area already names every water it can.
-    NoRoomForAWater,
+    /// The area already names every liquid it can.
+    NoRoomForALiquid,
 }
 
 /// The sides of an area a flood ran out over, where its basin has no rim.
@@ -135,11 +137,11 @@ impl OpenSides {
 }
 
 /// A flood spreading from where it began: the ground as it has flooded it so far, what is left
-/// to flood, and how much water it has laid. It spreads off the frame on the view's task threads
+/// to flood, and how much liquid it has laid. It spreads off the frame on the view's task threads
 /// a run at a time, and shows the ground as the last run left it until the next is done.
 pub struct Flood {
     pub stroke: Stroke,
-    pub water: WaterId,
+    pub liquid: LiquidId,
     pub from: Pos<Meters>,
     /// The level asked for.
     pub level: Meters,
@@ -147,8 +149,8 @@ pub struct Flood {
     held: Meters,
     /// The sample it begins on.
     start: (u32, u32),
-    /// The water as the area held it before the flood.
-    before: Arc<WaterSurface>,
+    /// The liquid as the area held it before the flood.
+    before: Arc<LiquidSurface>,
     /// The samples of ground flooded so far.
     flooded: u64,
     pub deepest: Meters,
@@ -164,26 +166,27 @@ pub struct Flood {
 }
 
 impl Flood {
-    /// A flood of `water` from the ground of `area` at `at`, up to `level` once one is set and
+    /// A flood of `liquid` from the ground of `area` at `at`, up to `level` once one is set and
     /// until then [`OVER_THE_GROUND`] over what stands there, as its files say: the levels above
     /// tell the ground only roughly.
     pub fn begin(
         work: &Work,
         area: &AreaDef,
         at: Pos<Meters>,
-        water: WaterId,
+        liquid: LiquidId,
         level: Option<Meters>,
     ) -> Result<Flood, FloodRefused> {
-        let what = StrokeKind::Water {
-            water,
-            mode: WaterMode::Flood,
+        let what = StrokeKind::Liquid {
+            liquid,
+            mode: LiquidMode::Flood,
         };
-        let mut stroke = Stroke::begin(work, area, what).ok_or(FloodRefused::NoRoomForAWater)?;
-        let index = water_index(&mut stroke.waters, water).ok_or(FloodRefused::NoRoomForAWater)?;
+        let mut stroke = Stroke::begin(work, area, what).ok_or(FloodRefused::NoRoomForALiquid)?;
+        let index =
+            liquid_index(&mut stroke.liquids, liquid).ok_or(FloodRefused::NoRoomForALiquid)?;
         let from = stroke.heights.sample_near(at);
         let tiles = stroke.heights.size().tiles();
         let start = tile_holding(tiles, from);
-        let before = stroke.water.clone();
+        let before = stroke.liquid.clone();
         load(&stroke.heights, &before, start);
         let ground = stroke.heights.sample(from.0, from.1);
         let surface = before.sample(from.0, from.1);
@@ -197,8 +200,8 @@ impl Flood {
         }
         let mut front = Front {
             heights: stroke.heights.clone(),
-            water: stroke.water.clone(),
-            water_map: stroke.water_map.clone(),
+            liquid: stroke.liquid.clone(),
+            liquid_map: stroke.liquid_map.clone(),
             before: before.clone(),
             held,
             index,
@@ -216,7 +219,7 @@ impl Flood {
         front.seed(from);
         Ok(Flood {
             stroke,
-            water,
+            liquid,
             from: at,
             level,
             held,
@@ -243,15 +246,15 @@ impl Flood {
         self.whole
     }
 
-    /// Whether the flood has laid its water over the ground at `at`, as far as it has spread: where
-    /// both the ground and the water that stood before lie under its level, and it began there or
+    /// Whether the flood has laid its liquid over the ground at `at`, as far as it has spread: where
+    /// both the ground and the liquid that stood before lie under its level, and it began there or
     /// has laid its level over it.
     pub fn floods(&self, at: Pos<Meters>) -> bool {
         let sample = self.stroke.heights.sample_near(at);
         let (column, row) = sample;
         self.stroke.heights.sample(column, row) < self.held
             && self.before.sample(column, row) < self.held
-            && (sample == self.start || self.stroke.water.sample(column, row) == self.held)
+            && (sample == self.start || self.stroke.liquid.sample(column, row) == self.held)
     }
 
     /// The tiles of ground the flood is done with, of those it has reached.
@@ -284,8 +287,8 @@ impl Flood {
     }
 
     fn take_in(&mut self, front: Box<Front>) {
-        self.stroke.water = front.water.clone();
-        self.stroke.water_map = front.water_map.clone();
+        self.stroke.liquid = front.liquid.clone();
+        self.stroke.liquid_map = front.liquid_map.clone();
         self.stroke.revision = next_revision();
         self.flooded = front.flooded;
         self.deepest = front.deepest;
@@ -305,11 +308,11 @@ const A_RUN: Duration = Duration::from_millis(16);
 /// yet to flood.
 struct Front {
     heights: Arc<Heightfield>,
-    water: Arc<WaterSurface>,
-    water_map: Arc<WaterMap>,
-    /// The water as the area held it before the flood: what the flood writes reaches the samples
-    /// around it through the levels above, which must not read as water already standing.
-    before: Arc<WaterSurface>,
+    liquid: Arc<LiquidSurface>,
+    liquid_map: Arc<LiquidMap>,
+    /// The liquid as the area held it before the flood: what the flood writes reaches the samples
+    /// around it through the levels above, which must not read as liquid already standing.
+    before: Arc<LiquidSurface>,
     held: Meters,
     index: u8,
     /// The tile it starts on.
@@ -354,7 +357,7 @@ impl Front {
             return true;
         };
         let (columns, rows) = self.heights.samples();
-        let (pixels_across, pixels_down) = self.water_map.pixels();
+        let (pixels_across, pixels_down) = self.liquid_map.pixels();
         let tiles = self.tiles;
         let level = self.held;
         let first = (tile.column * TILE_PIXELS, tile.row * TILE_PIXELS);
@@ -436,15 +439,19 @@ impl Front {
             self.seeds.insert(tile, reach);
         }
         if let Some((first, columns, rows)) = laid.span() {
-            Arc::make_mut(&mut self.water).set_samples(first, columns, rows, |column, row| {
+            Arc::make_mut(&mut self.liquid).set_samples(first, columns, rows, |column, row| {
                 laid.marked(column, row).then_some(level)
             });
         }
         if let Some((first, columns, rows)) = named.span() {
             let index = self.index;
-            Arc::make_mut(&mut self.water_map).put_block(0, first, columns, rows, |column, row| {
-                named.marked(column, row).then_some(index)
-            });
+            Arc::make_mut(&mut self.liquid_map).put_block(
+                0,
+                first,
+                columns,
+                rows,
+                |column, row| named.marked(column, row).then_some(index),
+            );
         }
         done
     }
@@ -462,30 +469,33 @@ pub fn start_tile(area: &AreaDef, at: Pos<Meters>) -> TileAt {
     tile_holding(area.heights.size().tiles(), area.heights.sample_near(at))
 }
 
-/// Whether the ground of `tile` and the water standing on it are read from their files, setting
+/// Whether the ground of `tile` and the liquid standing on it are read from their files, setting
 /// them reading off the frame with `reads` where they aren't.
 pub fn read(
     work: &Work,
     reads: &mut GroundReads,
     heights: &Heightfield,
-    water: &WaterSurface,
+    liquid: &LiquidSurface,
     tile: TileAt,
 ) -> bool {
     let key = tile.key();
-    let loaded = heights.is_read(key) && water.is_read(key);
-    let (heights, water) = (heights.clone(), water.clone());
-    reads.ready(work, key, loaded, move || load(&heights, &water, tile))
+    let loaded = heights.is_read(key) && liquid.is_read(key);
+    let (heights, liquid) = (heights.clone(), liquid.clone());
+    reads.ready(work, key, loaded, move || load(&heights, &liquid, tile))
 }
 
 static FLOODING: WorkKind = WorkKind::new("Spreading a flood", WorkStep::Preparing);
 
-/// Reads the ground of `tile` and the water standing on it from their files, where they haven't
+/// Reads the ground of `tile` and the liquid standing on it from their files, where they haven't
 /// been.
-fn load(heights: &Heightfield, water: &WaterSurface, tile: TileAt) -> bool {
+fn load(heights: &Heightfield, liquid: &LiquidSurface, tile: TileAt) -> bool {
     let mut whole = true;
-    for problem in [heights.read(tile.key()).err(), water.read(tile.key()).err()]
-        .into_iter()
-        .flatten()
+    for problem in [
+        heights.read(tile.key()).err(),
+        liquid.read(tile.key()).err(),
+    ]
+    .into_iter()
+    .flatten()
     {
         bevy::log::warn!("ground tile {} doesn't load: {problem}", tile.key().name());
         whole = false;

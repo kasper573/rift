@@ -646,7 +646,7 @@ const COLOUR_STEP: f32 = 1.0;
 /// A field [`LAND_SIDE`] wide of land raised as weather shapes it: ranges some three kilometres
 /// high, the sea round them, rivers and lakes.
 fn landscape() -> Game {
-    let pond = path("water", testkit::POND);
+    let pond = path("liquid", testkit::POND);
     Game::new()
         .landscape(
             "field",
@@ -665,10 +665,10 @@ fn landscape() -> Game {
                     "lowlands": 250.0, "rolling": 180.0, "ranges": 0.35, "peaks": 3200.0,
                     "ridges": 22000.0, "apart": 70400.0, "swells": 24200.0, "warp": 9000.0,
                 },
-                "sea": { "water": pond, "share": 0.15, "level": 0.0, "depth": 600.0, "lands": 160000.0 },
+                "sea": { "liquid": pond, "share": 0.15, "level": 0.0, "depth": 600.0, "lands": 160000.0 },
                 "wear": { "rain": 0.5, "rest": 38.0 },
-                "rivers": { "water": pond, "gathers": 400.0, "depth": 2.0, "cuts": 30.0, "deepest": 600.0 },
-                "lakes": { "water": pond, "deeper_than": 4.0 },
+                "rivers": { "liquid": pond, "gathers": 400.0, "depth": 2.0, "cuts": 30.0, "deepest": 600.0 },
+                "lakes": { "liquid": pond, "deeper_than": 4.0 },
                 "climate": { "warmth": { "north_west": 12.0, "north_east": 12.0, "south_west": 12.0, "south_east": 12.0 }, "damp": 40000.0, "soaks": 2000.0 },
                 "fray": { "reach": 3000.0, "warmth": 1.5, "wetness": 0.08, "slope": 4.0 },
                 "blend": 0.0,
@@ -765,11 +765,11 @@ impl Land {
             .collect()
     }
 
-    /// The height of the land at `at`, or of the water over it, at the detail of `spacing`.
+    /// The height of the land at `at`, or of the liquid over it, at the detail of `spacing`.
     fn surface(&self, at: Pos<Meters>, spacing: Meters) -> f64 {
         let ground = self.area.heights.height_at_spacing(at, spacing).0;
-        let water = self.area.water.height_at_spacing(at, spacing).0;
-        ground.max(water)
+        let liquid = self.area.liquid.height_at_spacing(at, spacing).0;
+        ground.max(liquid)
     }
 }
 

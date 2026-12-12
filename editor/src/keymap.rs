@@ -46,7 +46,7 @@ pub enum EditorKey {
     SelectTool,
     SculptTool,
     PaintTool,
-    WaterTool,
+    LiquidTool,
     PlaceTool,
     ScatterTool,
     ModuleTool,
@@ -246,7 +246,7 @@ impl EditorKey {
             | Cancel | Move | Pick | Copy | Paste | SelectAll | ToggleSelection
             | ExtendSelection | FineStep | Unsnapped | Pan | Zoom | ContextMenu | FirstLine
             | LastLine => KeyScope::Everywhere,
-            SelectTool | SculptTool | PaintTool | WaterTool | PlaceTool | ScatterTool
+            SelectTool | SculptTool | PaintTool | LiquidTool | PlaceTool | ScatterTool
             | ModuleTool | RegionTool | TurnClockwise | TurnCounter | WalkOverlay
             | ContoursOverlay | FootprintsOverlay | BrushSmaller | BrushLarger | FrameSelection
             | TopDown | SelectAtCursor | PasteInPlace | MakeBlueprint | Listen | HourEarlier
@@ -303,7 +303,7 @@ impl EditorKey {
             SelectTool => "select",
             SculptTool => "sculpt the ground",
             PaintTool => "paint the ground",
-            WaterTool => "lay water",
+            LiquidTool => "lay liquid",
             PlaceTool => "place a prop or blueprint",
             ScatterTool => "scatter props",
             ModuleTool => "module",
@@ -411,7 +411,7 @@ impl EditorKey {
             SelectTool => press(plain, Key::V),
             SculptTool => press(plain, Key::S),
             PaintTool => press(plain, Key::B),
-            WaterTool => press(plain, Key::W),
+            LiquidTool => press(plain, Key::W),
             PlaceTool => press(plain, Key::P),
             ScatterTool => press(plain, Key::G),
             ModuleTool => press(plain, Key::M),

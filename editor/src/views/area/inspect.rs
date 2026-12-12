@@ -24,8 +24,8 @@ use engine::systems::area::prop::PropDef;
 use strum::VariantArray;
 
 use super::brush::{Brush, LARGEST_RADIUS, PaintMask, SMALLEST_RADIUS, SculptMode};
+use super::liquid::LiquidMode;
 use super::tools::{flood_said, refusal_said};
-use super::water::WaterMode;
 use engine::core::jobs::Handoff;
 use engine::core::render::world::haze::MAX_HAZE_BOXES;
 use engine::core::script::ScriptModule;
@@ -37,8 +37,8 @@ use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::object::ObjectDef;
 use engine::systems::area::scene::{self, ModuleNode, SceneNode, scene_file};
 use engine::systems::area::{Area, AreaDef, AreaModule, FogBank, SoundscapeDef};
+use engine::systems::liquid::LiquidDef;
 use engine::systems::spawner::Spawner;
-use engine::systems::water::WaterDef;
 
 use super::clipboard::clipboard_panel;
 use super::nodes::SceneBundle;
@@ -104,7 +104,7 @@ fn tool(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super::Area
     match editor.views.area.view(view_key).tool {
         AreaTool::Sculpt => sculpt_card(editor, ui, view_key),
         AreaTool::Paint => paint_card(editor, ui, view_key, snapshot),
-        AreaTool::Water => water_card(editor, ui, view_key, snapshot),
+        AreaTool::Liquid => liquid_card(editor, ui, view_key, snapshot),
         AreaTool::Place => match editor.views.area.view(view_key).placeable.clone() {
             Some(super::Placeable::Prop(prop)) => prop_card(editor, ui, view_key, &prop),
             _ => stamp_card(editor, ui, view_key, &content),
@@ -221,7 +221,7 @@ fn paint_card(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super
                     form::hint(
                         ui,
                         &format!(
-                            "Silts {}: it clouds shallow water over it in its own colour.",
+                            "Silts {}: it clouds shallow liquid over it in its own colour.",
                             terrain.silt
                         ),
                     );
@@ -259,10 +259,10 @@ fn paint_card(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super
                 }
             });
         });
-        form::kv(ui, "water", |ui| {
+        form::kv(ui, "liquid", |ui| {
             let mut shown = !view.bare_bed;
             if controls::tick(ui, &mut shown)
-                .on_hover_text("off, the picture leaves the water out and shows the bare bed")
+                .on_hover_text("off, the picture leaves the liquid out and shows the bare bed")
                 .changed()
             {
                 view.bare_bed = !shown;
@@ -276,22 +276,22 @@ fn paint_card(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super
         editor.views.area.view_mut(view_key).paint_terrain = Some(picked);
     }
 }
-/// The Water tool's card: the water it lays, what it does where it is used, and for a flood the
+/// The Liquid tool's card: the liquid it lays, what it does where it is used, and for a flood the
 /// level it fills to and what it would lay.
-fn water_card(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super::AreaSnapshot) {
+fn liquid_card(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super::AreaSnapshot) {
     let viewed = snapshot.bundle.clone();
     let mut picked = editor
         .views
         .area
         .view(view_key)
-        .water
+        .liquid
         .file
         .clone()
         .unwrap_or_default();
     let mut actions = Vec::new();
     let mut changed = false;
     let mut make = false;
-    tool_card(ui, "Water", |ui| {
+    tool_card(ui, "Liquid", |ui| {
         {
             let Editor {
                 project,
@@ -302,15 +302,15 @@ fn water_card(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super
             let project = project.as_ref().expect("a project");
             let mut cx = FormCx::schemaless(project, shapes, form, &mut actions)
                 .editing(table_of(&viewed).unwrap_or_default(), Some(&viewed));
-            form::kv(ui, "water", |ui| {
-                changed = picker::row(ui, &mut cx, WaterDef::TABLE, &mut picked, "/water/file");
+            form::kv(ui, "liquid", |ui| {
+                changed = picker::row(ui, &mut cx, LiquidDef::TABLE, &mut picked, "/liquid/file");
             });
         }
         let view = editor.views.area.view_mut(view_key);
-        let tool = &mut view.water;
+        let tool = &mut view.liquid;
         if picked.is_empty() {
-            form::hint(ui, "Water lies over the ground you sculpt and paint.");
-            make = controls::marked_primary(ui, Mark::Plus, "New water").clicked();
+            form::hint(ui, "Liquid lies over the ground you sculpt and paint.");
+            make = controls::marked_primary(ui, Mark::Plus, "New liquid").clicked();
             return;
         }
         form::kv(ui, "", |ui| {
@@ -318,7 +318,7 @@ fn water_card(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super
         });
         form::kv(ui, "mode", |ui| {
             ui.horizontal_wrapped(|ui| {
-                for mode in WaterMode::VARIANTS {
+                for mode in LiquidMode::VARIANTS {
                     if chip::mode(ui, mode.as_ref(), tool.mode == *mode)
                         .on_hover_text(mode.hint())
                         .clicked()
@@ -330,7 +330,7 @@ fn water_card(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super
             });
         });
         form::hint(ui, tool.mode.hint());
-        if tool.mode != WaterMode::Flood {
+        if tool.mode != LiquidMode::Flood {
             brush_fields(ui, &mut view.brush);
             return;
         }
@@ -345,7 +345,7 @@ fn water_card(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super
                 tool.level = Some(Meters(level));
             }
             if chip::mode(ui, "pick", tool.picking_level)
-                .on_hover_text("click water in the picture to take its level and lay more of it")
+                .on_hover_text("click liquid in the picture to take its level and lay more of it")
                 .clicked()
             {
                 tool.picking_level = !tool.picking_level;
@@ -363,7 +363,7 @@ fn water_card(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super
         controls::key_hint_sentence(
             ui,
             &EditorKey::Unsnapped.cap(),
-            "and a click take the level and the water under the pointer",
+            "and a click take the level and the liquid under the pointer",
         );
         ui.add_space(4.0);
         match (&tool.flood, tool.refused) {
@@ -404,7 +404,7 @@ fn water_card(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super
                         ui,
                         &format!(
                             "The basin has no rim within {} tiles to the {sides}: the flood stops there.",
-                            super::water::FLOOD_REACH_TILES
+                            super::liquid::FLOOD_REACH_TILES
                         ),
                     );
                 }
@@ -419,14 +419,14 @@ fn water_card(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super
     }
     if make {
         let folder = engine::core::content::parent_of(&viewed).to_owned();
-        match rows::new_file(editor, &folder, WaterDef::TABLE) {
+        match rows::new_file(editor, &folder, LiquidDef::TABLE) {
             Ok(path) => picked = path,
-            Err(error) => editor.toast(format!("No new water: {error}")),
+            Err(error) => editor.toast(format!("No new liquid: {error}")),
         }
         changed = !picked.is_empty();
     }
     if changed && !picked.is_empty() {
-        let tool = &mut editor.views.area.view_mut(view_key).water;
+        let tool = &mut editor.views.area.view_mut(view_key).liquid;
         tool.cancel();
         tool.file = Some(picked);
     }
@@ -1062,13 +1062,13 @@ fn fog_extras(ui: &mut Ui, work: &Work, area: &AreaDef, built: Option<&Area>, ba
             .find(|laid| laid.bank == *bank)
             .map(|laid| (laid, built))
     });
-    let floor =
-        laid.map(|(laid, built)| laid.floor(&built.heights, &built.water, (work, Handoff::AsDone)));
+    let floor = laid
+        .map(|(laid, built)| laid.floor(&built.heights, &built.liquid, (work, Handoff::AsDone)));
     match floor.flatten() {
         Some(floor) => form::hint(
             ui,
             &format!(
-                "Its top stands at {} m, over the lowest ground or water in it at {} m: whatever \
+                "Its top stands at {} m, over the lowest ground or liquid in it at {} m: whatever \
                  is higher rises out of it.",
                 forms::metres(floor.0 + bank.depth.0),
                 forms::metres(floor.0),
@@ -1077,7 +1077,7 @@ fn fog_extras(ui: &mut Ui, work: &Work, area: &AreaDef, built: Option<&Area>, ba
         None => {
             form::hint(
                 ui,
-                "How high its top stands is worked out from the lowest ground or water in it.",
+                "How high its top stands is worked out from the lowest ground or liquid in it.",
             );
             if floor.is_some() {
                 ui.ctx().request_repaint();

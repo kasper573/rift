@@ -1,14 +1,15 @@
-//! The ripples that travel over water from where its surface is broken: a field of how far the
+//! The ripples that travel over liquid from where its surface is broken: a field of how far the
 //! surface stands over or under its level round the camera's subject, in which whatever disturbs
-//! it spreads as waves at the game's one speed and fades. Whatever breaks the surface stirs it by
+//! it spreads as waves and fades, as the liquid lying there ripples: a liquid that doesn't lies
+//! smooth whatever breaks it. Whatever breaks the surface stirs it by
 //! how its flesh moved through the surface since the frame before, limb by limb as its skeleton
 //! holds them: a hull pushes a wave ahead of its bow and trails a wake as wide as it is, a wader
 //! one from each leg in the shallows and one from the hips where it stands deep, a body that
 //! only shifts its weight sends a ring as slight as the shift, and what stands wholly still
-//! leaves the water still. Rain, and a prop that stirs the water it stands in, as a shoal of
+//! leaves the liquid still. Rain, and a prop that stirs the liquid it stands in, as a shoal of
 //! fish does, break it as the [`RippleSource`] each names tells. Beside the waves the field
-//! holds the froth: where the water was churned by what broke it, which stays where it was
-//! churned and settles. A water's shader reads both and draws them as it likes.
+//! holds the froth: where the liquid was churned by what broke it, which stays where it was
+//! churned and settles. A liquid's shader reads both and draws them as it likes.
 
 use std::ops::Range;
 
@@ -17,21 +18,22 @@ use bevy::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::content::{Content, RowCheck};
+use crate::core::content::RowCheck;
 use crate::core::interpolate::Jumps;
-use crate::core::math::Rng;
+use crate::core::math::{Pos, Rng};
 use crate::core::render::origin::OriginMoved;
 use crate::core::render::{CameraRig, GroundHeights, RenderOrigin};
 use crate::core::units::{Meters, MetersPerSec, Seconds};
 use crate::core::vfx::field::{ShaderFieldPlugin, ShaderFieldWrite};
-use crate::systems::GameSettings;
 use crate::systems::area::rain::{RainField, Shelter};
 use crate::systems::area::shown_weather::{ShownWeather, Treading, TreadingLimb, blow, tread};
+use crate::systems::liquid::RainOn;
+use crate::systems::liquid::shown::ShownLiquids;
 
-/// How ripples travel over the game's waters: at `speed`, fading to a twentieth over `lasts` on
-/// calm water and over `lasts_in_gale` in a gale, whose chop swallows them sooner; how long the
-/// `froth` lies where the water was churned before it has settled to a twentieth; and how fast
-/// flesh moves through the water to churn it to froth all over, `froths_at`: slower flesh
+/// How ripples travel over a liquid: at `speed`, fading to a twentieth over `lasts` on
+/// calm liquid and over `lasts_in_gale` in a gale, whose chop swallows them sooner; how long the
+/// `froth` lies where the liquid was churned before it has settled to a twentieth; and how fast
+/// flesh moves through the liquid to churn it to froth all over, `froths_at`: slower flesh
 /// churns it less, by the square of its speed, so a wader leaves a lace and a hull a wake.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -43,9 +45,9 @@ pub struct Ripples {
     pub froths_at: MetersPerSec,
 }
 
-/// What breaks the water without a body moving through it: once `every` so often, anywhere
+/// What breaks the liquid without a body moving through it: once `every` so often, anywhere
 /// within `scatter` of where it is, over a place `size` wide and `strength` strong, 0 to 1, a
-/// full one as flesh that wide come into the water.
+/// full one as flesh that wide come into the liquid.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RippleSource {
@@ -56,7 +58,7 @@ pub struct RippleSource {
     pub strength: f32,
 }
 
-/// Marks a thing standing in the world that keeps the water round it broken.
+/// Marks a thing standing in the world that keeps the liquid round it broken.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct RippleSpot(pub RippleSource);
 
@@ -71,7 +73,7 @@ pub const FASTEST_RIPPLE: MetersPerSec = MetersPerSec(Meters(
     RIPPLE_CELL.0 / STEP as f64 * std::f64::consts::FRAC_1_SQRT_2,
 ));
 
-/// Keeps the field of the water's ripples, and the picture of it the waters' shaders read.
+/// Keeps the field of the liquid's ripples, and the picture of it the liquids' shaders read.
 pub struct RipplesPlugin;
 
 impl Plugin for RipplesPlugin {
@@ -84,8 +86,8 @@ impl Plugin for RipplesPlugin {
     }
 }
 
-/// The water's rise and fall round the camera's subject, a cell every [`RIPPLE_CELL`], row by
-/// row from its north-west corner. It lies still until something breaks the water, and again
+/// The liquid's rise and fall round the camera's subject, a cell every [`RIPPLE_CELL`], row by
+/// row from its north-west corner. It lies still until something breaks the liquid, and again
 /// once what broke it has faded.
 #[derive(Resource)]
 pub struct RippleField {
@@ -95,31 +97,35 @@ pub struct RippleField {
     before: Vec<f32>,
     /// What the next step is worked out into.
     next: Vec<f32>,
-    /// How churned the water is, from still at 0 to all froth at 1.
+    /// How churned the liquid is, from still at 0 to all froth at 1.
     froth: Vec<f32>,
     /// The time passed that no step has answered for yet, in seconds.
     owed: f32,
-    /// How long ago the water was last broken, in seconds; none while it lies still.
+    /// How long ago the liquid was last broken, in seconds; none while it lies still.
     quiet: Option<f32>,
-    /// The cells the water is broken in: every cell beyond them lies level, so a step, and what
-    /// is published of it, cost what the broken water covers and not the field.
+    /// The cells the liquid is broken in: every cell beyond them lies level, so a step, and what
+    /// is published of it, cost what the broken liquid covers and not the field.
     stirred: Option<StirredCells>,
-    /// The rows the picture shows broken water in, as last published.
+    /// The rows the picture shows broken liquid in, as last published.
     shown: Range<usize>,
     unpublished: bool,
+    /// Which liquid lies under each block of [`BLOCK`] cells each way, row by row, by its place
+    /// among the liquids the field is passed, [`SMOOTH`] where none that ripples does: the
+    /// first of them until the field is told otherwise.
+    lying: Vec<u8>,
 }
 
 /// The rows of the field that changed since they were last published, from the row `from` on:
-/// the water's rise and fall in them and its froth, row by row.
+/// the liquid's rise and fall in them and its froth, row by row.
 pub struct RippleRows<'a> {
     pub from: usize,
     pub heights: &'a [f32],
     pub froth: &'a [f32],
 }
 
-/// The flesh of a body in water: its limbs, and the level of the water they stand or float in.
+/// The flesh of a body in liquid: its limbs, and the level of the liquid they stand or float in.
 #[derive(Clone, Copy, Debug)]
-pub struct LimbsInWater<'a> {
+pub struct LimbsInLiquid<'a> {
     pub limbs: &'a [TreadingLimb],
     pub level: f32,
 }
@@ -147,6 +153,15 @@ impl Ripples {
             100.0,
             "meters a second",
         );
+    }
+
+    /// These ripples over a liquid of `viscosity`: as much slower as it is thick.
+    pub fn thickened(self, viscosity: f32) -> Ripples {
+        let thin = f64::from(1.0 - viscosity.clamp(0.0, 1.0));
+        Ripples {
+            speed: MetersPerSec(Meters(self.speed.0.0 * thin)),
+            ..self
+        }
     }
 
     /// How long a ripple lasts under a wind of `strength`, from calm at 0 to a gale at 1.
@@ -177,7 +192,7 @@ impl RippleSource {
             self.strength,
             0.0,
             1.0,
-            "of flesh as wide come into the water",
+            "of flesh as wide come into the liquid",
         );
     }
 }
@@ -195,6 +210,7 @@ impl Default for RippleField {
             stirred: None,
             shown: 0..0,
             unpublished: false,
+            lying: vec![0; BLOCKS * BLOCKS],
         }
     }
 }
@@ -205,7 +221,7 @@ impl RippleField {
         self.corner.as_vec2() * RIPPLE_CELL.0 as f32
     }
 
-    /// How far the water stands over its level at the ground point `at`, under it where
+    /// How far the liquid stands over its level at the ground point `at`, under it where
     /// negative; nothing off the field.
     pub fn height_at(&self, at: Vec2) -> f32 {
         let cell = (at / RIPPLE_CELL.0 as f32).floor().as_ivec2() - self.corner;
@@ -216,7 +232,7 @@ impl RippleField {
         self.now[cell.y as usize * RIPPLE_SIDE + cell.x as usize]
     }
 
-    /// How churned the water is at the ground point `at`, from still at 0 to all froth at 1.
+    /// How churned the liquid is at the ground point `at`, from still at 0 to all froth at 1.
     pub fn froth_at(&self, at: Vec2) -> f32 {
         let cell = (at / RIPPLE_CELL.0 as f32).floor().as_ivec2() - self.corner;
         let side = RIPPLE_SIDE as i32;
@@ -255,12 +271,24 @@ impl RippleField {
         self.unpublished = true;
     }
 
-    /// Breaks the water at the ground point `at`, over a place `size` wide and `strength`
-    /// strong: the water is pushed up there, and falls back as a ring.
+    /// Tells the field which liquid lies where: `lying` says, of the ground point at the middle
+    /// of each block of its cells, the place among the liquids it is passed of the one lying
+    /// there, none where none that ripples does.
+    pub fn survey(&mut self, lying: impl Fn(Vec2) -> Option<u8>) {
+        let cell = RIPPLE_CELL.0 as f32;
+        for (index, block) in self.lying.iter_mut().enumerate() {
+            let at = IVec2::new((index % BLOCKS) as i32, (index / BLOCKS) as i32);
+            let middle = self.corner + at * BLOCK as i32 + IVec2::splat(BLOCK as i32 / 2);
+            *block = lying(middle.as_vec2() * cell).unwrap_or(SMOOTH);
+        }
+    }
+
+    /// Breaks the liquid at the ground point `at`, over a place `size` wide and `strength`
+    /// strong: the liquid is pushed up there, and falls back as a ring.
     pub fn strike(&mut self, at: Vec2, size: Meters, strength: f32) {
         let reach = (size.0 as f32 * 0.5).max(FINEST);
         // A place too small for the field to hold is laid as wide as it can hold one, with as
-        // much less water as it is smaller.
+        // much less liquid as it is smaller.
         let pushed = strength * (size.0 as f32 * 0.5 / reach).powi(2);
         self.raise(
             at - reach,
@@ -273,18 +301,18 @@ impl RippleField {
         );
     }
 
-    /// Moves a body's flesh through the water, from where it lay in the surface `over` ago to
-    /// where it lies now: the water rises where flesh came into the surface and falls where it
+    /// Moves a body's flesh through the liquid, from where it lay in the surface `over` ago to
+    /// where it lies now: the liquid rises where flesh came into the surface and falls where it
     /// left, and is churned by how fast the flesh went through it, as `ripples` tell. A body
-    /// newly in the water has no `was`, one that left it no `now`.
+    /// newly in the liquid has no `was`, one that left it no `now`.
     pub fn part(
         &mut self,
-        was: Option<LimbsInWater>,
-        now: Option<LimbsInWater>,
+        was: Option<LimbsInLiquid>,
+        now: Option<LimbsInLiquid>,
         over: Seconds,
         ripples: &Ripples,
     ) {
-        let cuts = |wading: Option<LimbsInWater>| -> Vec<(TreadingLimb, f32)> {
+        let cuts = |wading: Option<LimbsInLiquid>| -> Vec<(TreadingLimb, f32)> {
             wading.map_or_else(Vec::new, |wading| {
                 wading
                     .limbs
@@ -319,37 +347,53 @@ impl RippleField {
         );
     }
 
-    /// Lets `passed` go by: the ripples travel on and fade as `ripples` tell, sooner the
-    /// stronger the `wind`, from calm at 0 to a gale at 1. Water nothing broke for long enough
-    /// lies still again.
-    pub fn pass(&mut self, passed: Seconds, ripples: &Ripples, wind: f32) {
+    /// Lets `passed` go by: the ripples travel on and fade as each of `liquids` tells where it
+    /// lies, sooner the stronger the `wind`, from calm at 0 to a gale at 1, and a liquid with
+    /// none lies level. Liquid nothing broke for long enough lies still again.
+    pub fn pass(&mut self, passed: Seconds, liquids: &[Option<Ripples>], wind: f32) {
         let Some(quiet) = self.quiet.as_mut() else {
             return;
         };
-        let lasts = ripples.lasts_under(wind);
+        let longest = liquids
+            .iter()
+            .flatten()
+            .map(|ripples| ripples.lasts_under(wind).max(ripples.froth.0))
+            .fold(0.0, f32::max);
         *quiet += passed.0;
-        if *quiet > lasts.max(ripples.froth.0) * SPENT_AFTER {
+        if *quiet > longest * SPENT_AFTER {
             self.still();
             return;
         }
         self.owed += passed.0;
         let steps = ((self.owed / STEP) as usize).min(MOST_STEPS);
         self.owed = (self.owed - steps as f32 * STEP).min(STEP);
-        let spreads = (ripples.speed.0.0.min(FASTEST_RIPPLE.0.0) as f32 * STEP
-            / RIPPLE_CELL.0 as f32)
-            .powi(2);
-        let keeps = (-SPENT_LENGTHS * STEP / lasts).exp();
         if steps == 0 {
             return;
         }
+        let paces: Vec<Option<RipplePace>> = liquids
+            .iter()
+            .map(|ripples| {
+                let ripples = ripples.as_ref()?;
+                Some(RipplePace {
+                    spreads: (ripples.speed.0.0.min(FASTEST_RIPPLE.0.0) as f32 * STEP
+                        / RIPPLE_CELL.0 as f32)
+                        .powi(2),
+                    keeps: (-SPENT_LENGTHS * STEP / ripples.lasts_under(wind)).exp(),
+                    settles: (-SPENT_LENGTHS * STEP * steps as f32 / ripples.froth.0).exp(),
+                })
+            })
+            .collect();
         for _ in 0..steps {
-            self.step(spreads, keeps);
+            self.step(&paces);
         }
-        let settles = (-SPENT_LENGTHS * STEP * steps as f32 / ripples.froth.0).exp();
         if let Some(cells) = &self.stirred {
             for row in cells.rows.clone() {
-                for froth in &mut self.froth[cells.of_row(row)] {
-                    *froth *= settles;
+                for (columns, lying) in blocks_of(&self.lying, row, cells.columns.clone()) {
+                    let settles = pace_of(&paces, lying).map_or(0.0, |pace| pace.settles);
+                    let cells = row * RIPPLE_SIDE + columns.start..row * RIPPLE_SIDE + columns.end;
+                    for froth in &mut self.froth[cells] {
+                        *froth *= settles;
+                    }
                 }
             }
         }
@@ -357,8 +401,8 @@ impl RippleField {
         self.unpublished = true;
     }
 
-    /// The rows whose water changed since they were last asked for, if the ripples travelled on
-    /// or the field followed its middle since: water broken since then shows once it has
+    /// The rows whose liquid changed since they were last asked for, if the ripples travelled on
+    /// or the field followed its middle since: liquid broken since then shows once it has
     /// travelled a step.
     pub fn unpublished(&mut self) -> Option<RippleRows<'_>> {
         if !std::mem::take(&mut self.unpublished) {
@@ -398,7 +442,7 @@ impl RippleField {
         self.unpublished = true;
     }
 
-    /// Lets go of the rim of the broken water where it has faded: a row or a column at its edge
+    /// Lets go of the rim of the broken liquid where it has faded: a row or a column at its edge
     /// is levelled once it and the [`CALM_RIM`] inside it lie under [`FADED`], and all of it
     /// once nothing is left.
     fn let_go_of_faded(&mut self) {
@@ -432,7 +476,7 @@ impl RippleField {
         self.quiet = None;
     }
 
-    /// Whether the water has faded in every cell of `rows` and `columns`.
+    /// Whether the liquid has faded in every cell of `rows` and `columns`.
     fn faded(&self, rows: Range<usize>, columns: Range<usize>) -> bool {
         rows.flat_map(|row| {
             columns
@@ -460,7 +504,7 @@ impl RippleField {
         }
     }
 
-    /// Raises the water by what `by` tells at each cell's middle between the ground points
+    /// Raises the liquid by what `by` tells at each cell's middle between the ground points
     /// `from` and `to`, moving it without setting it in motion: what is raised falls back and
     /// spreads on its own, and churned by what `churns` makes of how far it was raised.
     fn raise(
@@ -502,20 +546,20 @@ impl RippleField {
         }
     }
 
-    /// Carries the ripples on by one [`STEP`]: each cell is drawn toward the cells round it,
-    /// `spreads` of the way, its motion evened out with theirs by [`EVENS`], which wears the
-    /// finest ripples away first as water does, and all of it is left `keeps` of what it was.
-    /// The field's rim stays level, so a ripple that reaches it is turned back, long since
-    /// faded.
-    fn step(&mut self, spreads: f32, keeps: f32) {
+    /// Carries the ripples on by one [`STEP`]: each cell is drawn toward the cells round it, as
+    /// far of the way as the liquid lying there spreads, its motion evened out with theirs by
+    /// [`EVENS`], which wears the finest ripples away first as liquid does, and all of it is
+    /// left as much of what it was as that liquid keeps. A cell no liquid that ripples lies
+    /// under is left level. The field's rim stays level, so a ripple that reaches it is turned
+    /// back, long since faded.
+    fn step(&mut self, paces: &[Option<RipplePace>]) {
         let Some(cells) = self.stirred.as_mut() else {
             return;
         };
-        // A step carries the water one cell on at the most.
+        // A step carries the liquid one cell on at the most.
         cells.rows = cells.rows.start.max(2) - 1..(cells.rows.end + 1).min(RIPPLE_SIDE - 1);
         cells.columns =
             cells.columns.start.max(2) - 1..(cells.columns.end + 1).min(RIPPLE_SIDE - 1);
-        let draws = spreads + EVENS;
         let now = self.now.as_chunks::<RIPPLE_SIDE>().0;
         let was = self.before.as_chunks::<RIPPLE_SIDE>().0;
         let next = self.next.as_chunks_mut::<RIPPLE_SIDE>().0;
@@ -523,18 +567,58 @@ impl RippleField {
             let (north, here, south) = (&now[row - 1], &now[row], &now[row + 1]);
             let (north_before, before, south_before) = (&was[row - 1], &was[row], &was[row + 1]);
             let next = &mut next[row];
-            for column in cells.columns.clone() {
-                next[column] = keeps
-                    * (2.0 * here[column] + draws * around(north, here, south, column))
-                    - keeps
-                        * keeps
-                        * (before[column]
-                            + EVENS * around(north_before, before, south_before, column));
+            for (columns, lying) in blocks_of(&self.lying, row, cells.columns.clone()) {
+                let Some(pace) = pace_of(paces, lying) else {
+                    next[columns].fill(0.0);
+                    continue;
+                };
+                let (draws, keeps) = (pace.spreads + EVENS, pace.keeps);
+                for column in columns {
+                    next[column] = keeps
+                        * (2.0 * here[column] + draws * around(north, here, south, column))
+                        - keeps
+                            * keeps
+                            * (before[column]
+                                + EVENS * around(north_before, before, south_before, column));
+                }
             }
         }
         std::mem::swap(&mut self.before, &mut self.now);
         std::mem::swap(&mut self.now, &mut self.next);
     }
+}
+
+/// How a liquid's ripples go over a step of the field: how far of the way a cell is drawn toward
+/// the cells round it, how much of itself it keeps, and how much of its froth is left once the
+/// steps of a frame have passed.
+#[derive(Clone, Copy)]
+struct RipplePace {
+    spreads: f32,
+    keeps: f32,
+    settles: f32,
+}
+
+fn pace_of(paces: &[Option<RipplePace>], lying: u8) -> Option<RipplePace> {
+    paces.get(usize::from(lying)).copied().flatten()
+}
+
+/// The cells of `columns` in the row `row`, a block's at a time, each with the liquid `lying`
+/// says lies under it.
+fn blocks_of(
+    lying: &[u8],
+    row: usize,
+    columns: Range<usize>,
+) -> impl Iterator<Item = (Range<usize>, u8)> + '_ {
+    let lying = &lying[(row / BLOCK) * BLOCKS..][..BLOCKS];
+    let mut from = columns.start;
+    std::iter::from_fn(move || {
+        (from < columns.end).then(|| {
+            let until = ((from / BLOCK + 1) * BLOCK).min(columns.end);
+            let block = (from..until, lying[from / BLOCK]);
+            from = until;
+            block
+        })
+    })
 }
 
 /// Whether a surface at `level` cuts through the flesh of `limb`, or lies near enough to.
@@ -562,12 +646,12 @@ fn flesh_at(limb: &TreadingLimb, point: Vec2, level: f32) -> f32 {
     (0.5 - away / EDGE).clamp(0.0, 1.0)
 }
 
-/// What the ripples are stirred by: the moment, the game's ripples, who treads the water, what
-/// keeps it broken, the rain and the wind, and where the camera looks.
+/// What the ripples are stirred by: the moment, how the liquids on view ripple, who treads the
+/// liquid, what keeps it broken, the rain and the wind, and where the camera looks.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct Stirring<'w, 's> {
     time: Res<'w, Time>,
-    content: Option<Res<'w, Content>>,
+    liquids: Option<Res<'w, ShownLiquids>>,
     treading: Res<'w, Treading>,
     spots: Query<'w, 's, (&'static GlobalTransform, &'static RippleSpot)>,
     climate: Option<Res<'w, ShownWeather>>,
@@ -578,7 +662,7 @@ pub(crate) struct Stirring<'w, 's> {
     ground: Option<Res<'w, GroundHeights>>,
 }
 
-/// Every frame, breaks the water where the bodies treading it moved through its surface, where
+/// Every frame, breaks the liquid where the bodies treading it moved through its surface, where
 /// the rain strikes it and where a thing keeps it broken, lets the ripples travel on, and
 /// publishes the field where it changed.
 pub(crate) fn stir(
@@ -587,10 +671,11 @@ pub(crate) fn stir(
     mut write: ResMut<ShaderFieldWrite>,
     mut waded: Local<HashMap<Entity, Waded>>,
     mut rng: Local<Option<Rng>>,
+    mut surveyed: Local<Option<(IVec2, Pos<Meters>)>>,
 ) {
     let Stirring {
         time,
-        content,
+        liquids,
         treading,
         spots,
         climate,
@@ -600,33 +685,43 @@ pub(crate) fn stir(
         rig,
         ground,
     } = sources;
-    let ripples = content.and_then(|content| content.built::<GameSettings>().ripples);
-    let (Some(ripples), Some(ground), Some(rig)) = (ripples, ground, rig) else {
+    let (Some(liquids), Some(ground), Some(rig)) = (liquids, ground, rig) else {
         return;
     };
+    if !liquids.any_ripples() {
+        return;
+    }
     let field = &mut *field;
     let rng = rng.get_or_insert_with(Rng::from_entropy);
     let passed = time.delta_secs();
     field.follow(rig.target().xz());
+    let ground_at = |point: Vec2| origin.ground_pos(Vec3::new(point.x, 0.0, point.y));
+    let lies = (field.corner, origin.at());
+    if liquids.is_changed() || *surveyed != Some(lies) {
+        field.survey(|point| liquids.rippling(ground_at(point)));
+        *surveyed = Some(lies);
+    }
     waded.retain(|entity, _| treading.0.iter().any(|body| body.entity == *entity));
     for body in &treading.0 {
         let now = Waded {
             limbs: body.limbs.clone(),
-            level: body.water,
+            level: body.liquid,
             put: body.put,
         };
-        // A body put where it is came no way through the water to stir it along.
+        // A body put where it is came no way through the liquid to stir it along.
         if let Some(was) = waded.get(&body.entity)
             && was.put == now.put
             && (was.limbs != now.limbs || was.level != now.level)
+            && let Some(ripples) = liquids.ripples_at(ground_at(body.ground))
         {
-            field.part(was.wading(), now.wading(), Seconds(passed), &ripples);
+            field.part(was.wading(), now.wading(), Seconds(passed), ripples);
         }
         waded.insert(body.entity, now);
     }
     let level_at = |point: Vec2| {
-        let at = origin.ground_pos(Vec3::new(point.x, 0.0, point.y));
-        let surface = ground.water.surface_over(&ground.heights, at);
+        let surface = ground
+            .liquid
+            .surface_over(&ground.heights, ground_at(point));
         surface.map(|surface| surface.0 as f32)
     };
     for (placed, spot) in &spots {
@@ -636,7 +731,7 @@ pub(crate) fn stir(
         let turn = rng.rand_float() * std::f32::consts::TAU;
         let off = Vec2::from_angle(turn) * rng.rand_float().sqrt() * spot.0.scatter.0 as f32;
         let at = placed.translation().xz() + off;
-        if level_at(at).is_some() {
+        if liquids.rippling(ground_at(at)).is_some() && level_at(at).is_some() {
             field.strike(at, spot.0.size, spot.0.strength);
         }
     }
@@ -649,7 +744,10 @@ pub(crate) fn stir(
         let struck = (patches * passed / drops.every.0 + rng.rand_float()).min(MOST_DROPS);
         for _ in 0..struck as usize {
             let at = field.corner() + Vec2::new(rng.rand_float(), rng.rand_float()) * side;
-            if rng.rand_float() >= rain.rain_at(origin.ground_pos(Vec3::new(at.x, 0.0, at.y))) {
+            if liquids.rippling(ground_at(at)).is_none()
+                || liquids.rain_on(ground_at(at)) != Some(RainOn::Rings)
+                || rng.rand_float() >= rain.rain_at(ground_at(at))
+            {
                 continue;
             }
             let Some(level) = level_at(at) else {
@@ -660,13 +758,13 @@ pub(crate) fn stir(
             }
         }
     }
-    field.pass(Seconds(passed), &ripples, wind);
+    field.pass(Seconds(passed), liquids.ripples(), wind);
     if let Some(rows) = field.unpublished() {
         *write = ShaderFieldWrite::rows(rows.from, rows.heights, rows.froth);
     }
 }
 
-/// What a body's flesh was like the frame before: its limbs, the level of the water it stood or
+/// What a body's flesh was like the frame before: its limbs, the level of the liquid it stood or
 /// floated in, none on dry ground, and the count of the times it was put where it stood.
 pub(crate) struct Waded {
     limbs: Vec<TreadingLimb>,
@@ -675,26 +773,21 @@ pub(crate) struct Waded {
 }
 
 impl Waded {
-    fn wading(&self) -> Option<LimbsInWater<'_>> {
-        self.level.map(|level| LimbsInWater {
+    fn wading(&self) -> Option<LimbsInLiquid<'_>> {
+        self.level.map(|level| LimbsInLiquid {
             limbs: &self.limbs,
             level,
         })
     }
 }
 
-/// The rows and the columns of the field the water is broken in.
+/// The rows and the columns of the field the liquid is broken in.
 struct StirredCells {
     rows: Range<usize>,
     columns: Range<usize>,
 }
 
 impl StirredCells {
-    /// The cells of the row `row` among them, as the field holds them.
-    fn of_row(&self, row: usize) -> Range<usize> {
-        row * RIPPLE_SIDE + self.columns.start..row * RIPPLE_SIDE + self.columns.end
-    }
-
     /// These and `other` together.
     fn with(&self, other: &StirredCells) -> StirredCells {
         StirredCells {
@@ -769,12 +862,12 @@ const STEP: f32 = 1.0 / 60.0;
 const MOST_STEPS: usize = 4;
 
 /// How many lengths of fading leave a twentieth of a ripple, and after how many times as long
-/// as a ripple lasts unbroken water lies still again.
+/// as a ripple lasts unbroken liquid lies still again.
 const SPENT_LENGTHS: f32 = 3.0;
 const SPENT_AFTER: f32 = 2.0;
 
-/// How little of the water a place fully struck raises still tells as a ripple, and how many
-/// cells of water under it stay round the broken water: a ripple's foot rises in them before it
+/// How little of the liquid a place fully struck raises still tells as a ripple, and how many
+/// cells of liquid under it stay round the broken liquid: a ripple's foot rises in them before it
 /// tells, so letting go of the rim never holds a ripple back.
 const FADED: f32 = 0.0001;
 const CALM_RIM: usize = 8;
@@ -791,10 +884,17 @@ const FINEST: f32 = RIPPLE_CELL.0 as f32 * 2.0;
 /// How much of the way a cell's motion is evened out with that of the cells round it in a step.
 const EVENS: f32 = 0.06;
 
+/// How many cells of the field each way share one reading of which liquid lies under them, how
+/// many such blocks the field holds each way, and what marks a block no liquid that ripples
+/// lies under.
+const BLOCK: usize = 8;
+const BLOCKS: usize = RIPPLE_SIDE / BLOCK;
+const SMOOTH: u8 = u8::MAX;
+
 /// How many drops of rain strike the field in a frame at most.
 const MOST_DROPS: f32 = 256.0;
 
-/// Keeps the field over the same water as the views' origin moves under it.
+/// Keeps the field over the same liquid as the views' origin moves under it.
 fn keep_over_origin(mut moved: MessageReader<OriginMoved>, mut field: ResMut<RippleField>) {
     for OriginMoved(by) in moved.read() {
         let cells = (*by / RIPPLE_CELL.0 as f32).round().as_ivec2();

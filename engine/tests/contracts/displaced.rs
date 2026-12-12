@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use bevy::math::{Vec2, Vec3};
 use bevy_ecs::prelude::*;
 use engine::core::geometry::facing_from;
-use engine::core::ground::{GroundSize, Heightfield, SAMPLES_PER_METER, WaterSurface};
+use engine::core::ground::{GroundSize, Heightfield, LiquidSurface, SAMPLES_PER_METER};
 use engine::core::math::Pos;
 use engine::core::units::{MeterPos, Meters, Seconds};
 use engine::systems::actor::held::Wielded;
@@ -110,13 +110,13 @@ fn a_move_lands_as_far_along_its_line_as_its_way_and_the_ground_let_it() {
     );
 
     let at = landed(&mut sim, "blink", POND);
-    assert!(aimed(at, POND), "water never blocks a line: {at:?}");
+    assert!(aimed(at, POND), "liquid never blocks a line: {at:?}");
     let at = landed(&mut sim, "leap", POND);
     assert!(aimed(at, POND), "nor an arc: {at:?}");
     let at = landed(&mut sim, "dash", POND);
     assert!(
         short_of(at, POND, ACROSS),
-        "a dash stops at the water's edge: {at:?}"
+        "a dash stops at the liquid's edge: {at:?}"
     );
 
     place(&mut sim, player, Pos::new(FROM, POCKET));
@@ -374,7 +374,7 @@ fn course() -> (Sim, Entity, Entity) {
             0.0
         })
     });
-    let water = WaterSurface::from_fn(SIZE, HEIGHTS, |column, row| {
+    let liquid = LiquidSurface::from_fn(SIZE, HEIGHTS, |column, row| {
         Meters(if lane(row, POND) && mid(column, 1.0) {
             1.0
         } else {
@@ -414,7 +414,11 @@ fn course() -> (Sim, Entity, Entity) {
             ]),
         )
         .ground("course", &heights)
-        .water("course", &water)
+        .liquid("course", &liquid)
+        .edit("liquid", testkit::POND, |pond| {
+            pond["footing"] =
+                json!({ "type": "waded", "deepest": 0.5, "slowest": 0.5, "too_deep": 0.6 });
+        })
         .script(
             "plate_stepped",
             "object",
@@ -424,9 +428,6 @@ fn course() -> (Sim, Entity, Entity) {
             }),
         )
         .hero("course", FROM, OPEN)
-        .edit_settings(|settings| {
-            settings["wading"] = json!({ "deepest": 0.5, "slowest": 0.5, "too_deep": 0.6 });
-        })
         .edit("class", "hero", |hero| {
             hero["tree"] = json!({
                 "blink": { "skill": "blink.skill.json", "at": { "x": 0.0, "y": 0.0 } },

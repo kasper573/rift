@@ -8,8 +8,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Heightfield, Level, PaintMap, PaintNames, SAMPLES_PER_METER, TileKey, WarmthMap, WaterLevel,
-    WaterSurface, Ways, shore_distances,
+    Heightfield, Level, LiquidLevel, LiquidSurface, PaintMap, PaintNames, SAMPLES_PER_METER,
+    TileKey, WarmthMap, Ways, shore_distances,
 };
 use crate::core::math::{Pos, Rect, Size, Within};
 use crate::core::units::{CellPos, Celsius, Degrees, GROUND_ORIGIN, GridDims, GridSize, Meters};
@@ -45,8 +45,8 @@ pub struct MadeTerrains {
 /// Where a made pixel takes `terrain`, the index of a terrain of its paint: over the terrains of
 /// `over`, or any where it names none, where its slope and the warmth of the air over it lie
 /// within the bounds it gives, on a way of `way`'s network where it names one, on dry ground
-/// within `shore` of the water's edge where it gives one, and under the water or out of it as
-/// `under_water` says where it says.
+/// within `shore` of the liquid's edge where it gives one, and under the liquid or out of it as
+/// `under_liquid` says where it says.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MadeTerrainRule {
     pub terrain: u8,
@@ -55,7 +55,7 @@ pub struct MadeTerrainRule {
     pub warmth: Option<Within<Celsius>>,
     pub way: Option<Ways>,
     pub shore: Option<Meters>,
-    pub under_water: Option<bool>,
+    pub under_liquid: Option<bool>,
 }
 
 /// An area's paint as it lies on its heights under its air: what everything that reads which
@@ -65,7 +65,7 @@ pub struct LaidGround<'a> {
     pub paint: &'a PaintMap,
     pub heights: &'a Heightfield,
     pub warmth: &'a WarmthMap,
-    pub water: &'a WaterSurface,
+    pub liquid: &'a LiquidSurface,
     pub made: &'a MadeTerrains,
 }
 
@@ -103,7 +103,7 @@ impl MadeTerrains {
                 bound(hasher, to);
             }
             bound(hasher, rule.shore.map(|reach| reach.0 as f32));
-            hasher.update(&[match rule.under_water {
+            hasher.update(&[match rule.under_liquid {
                 None => 0,
                 Some(false) => 1,
                 Some(true) => 2,
@@ -126,9 +126,9 @@ impl MadeTerrains {
         self.air.is_some() && self.rules.iter().any(|rule| rule.warmth.is_some())
     }
 
-    /// Whether a rule asks whether the ground lies under the water, so laying the ground reads it.
-    fn reads_water(&self) -> bool {
-        self.rules.iter().any(|rule| rule.under_water.is_some())
+    /// Whether a rule asks whether the ground lies under the liquid, so laying the ground reads it.
+    fn reads_liquid(&self) -> bool {
+        self.rules.iter().any(|rule| rule.under_liquid.is_some())
     }
 
     /// Every terrain that may lie where paint names `names`: those and every terrain a rule lays
@@ -143,13 +143,13 @@ impl MadeTerrains {
     }
 
     /// The terrain the made pixel `pixel` takes, `on_way` telling of each rule that names a
-    /// network whether a way of it lies there, and `by_water` of each that gives a shore whether
-    /// the pixel lies on dry ground that near the water's edge.
+    /// network whether a way of it lies there, and `by_liquid` of each that gives a shore whether
+    /// the pixel lies on dry ground that near the liquid's edge.
     fn terrain(
         &self,
         pixel: MadePixel,
         on_way: impl Fn(usize) -> bool,
-        by_water: impl Fn(usize) -> bool,
+        by_liquid: impl Fn(usize) -> bool,
     ) -> u8 {
         let MadePixel {
             painted,
@@ -166,8 +166,8 @@ impl MadeTerrains {
             .find(|(index, rule)| {
                 (rule.over == PaintNames::default() || rule.over.contains(painted))
                     && (rule.way.is_none() || on_way(*index))
-                    && (rule.shore.is_none() || by_water(*index))
-                    && rule.under_water.is_none_or(|under| under == wet)
+                    && (rule.shore.is_none() || by_liquid(*index))
+                    && rule.under_liquid.is_none_or(|under| under == wet)
                     && rule
                         .slope
                         .is_none_or(|bounds| bounds.holds(degrees(), |bound| f64::from(bound.0)))
@@ -193,10 +193,10 @@ impl LaidGround<'_> {
             return painted.values;
         }
         let corners = self.heights.block_kept(level, first, columns + 1, rows + 1);
-        let waters = self
+        let liquids = self
             .made
-            .reads_water()
-            .then(|| self.water.block_kept(level, first, columns + 1, rows + 1));
+            .reads_liquid()
+            .then(|| self.liquid.block_kept(level, first, columns + 1, rows + 1));
         let warmth = self
             .made
             .reads_warmth()
@@ -222,7 +222,7 @@ impl LaidGround<'_> {
             .iter()
             .map(|rule| {
                 rule.shore
-                    .map(|reach| self.by_water(level, first, columns, rows, reach))
+                    .map(|reach| self.by_liquid(level, first, columns, rows, reach))
             })
             .collect();
         let across = (columns + 1) as usize;
@@ -247,10 +247,10 @@ impl LaidGround<'_> {
                 );
                 let on_way =
                     |rule: usize| ways[rule].as_ref().is_some_and(|ways| ways.holds(middle));
-                let by_water = |rule: usize| shores[rule].as_ref().is_some_and(|near| near[at]);
-                let wet = waters.as_ref().is_some_and(|waters| {
+                let by_liquid = |rule: usize| shores[rule].as_ref().is_some_and(|near| near[at]);
+                let wet = liquids.as_ref().is_some_and(|liquids| {
                     let depth = |x: usize, y: usize| {
-                        depth_of(waters[(row + y) * across + column + x], corner(x, y))
+                        depth_of(liquids[(row + y) * across + column + x], corner(x, y))
                     };
                     depth(0, 0) + depth(1, 0) + depth(0, 1) + depth(1, 1) > 0.0
                 });
@@ -261,7 +261,7 @@ impl LaidGround<'_> {
                     at_zero,
                     wet,
                 };
-                paint[at] = self.made.terrain(pixel, on_way, by_water);
+                paint[at] = self.made.terrain(pixel, on_way, by_liquid);
             }
         }
         paint
@@ -306,11 +306,11 @@ impl LaidGround<'_> {
     }
 
     /// Of each of the `columns` × `rows` pixels of `level` from `first`, whether its middle lies
-    /// on dry ground within `reach` of ground the water stands over. Told on the level whose
+    /// on dry ground within `reach` of ground the liquid stands over. Told on the level whose
     /// samples lie at most [`SAMPLES_PER_REACH`] to the reach, or on its own where that is
     /// coarser, so a read costs alike however fine its level and however wide the ground; on no
     /// pixel wider than the reach, as a strand narrower than a pixel lies on none of it.
-    fn by_water(
+    fn by_liquid(
         &self,
         level: u8,
         first: (i64, i64),
@@ -339,11 +339,11 @@ impl LaidGround<'_> {
         );
         let (across, down) = ((to.0 - from.0 + 1) as u32, (to.1 - from.1 + 1) as u32);
         let ground = self.heights.block_kept(judged, from, across, down);
-        let water = self.water.block_kept(judged, from, across, down);
+        let liquid = self.liquid.block_kept(judged, from, across, down);
         let depths: Vec<f64> = ground
             .iter()
-            .zip(&water)
-            .map(|(ground, water)| depth_of(*water, ground.meters().0))
+            .zip(&liquid)
+            .map(|(ground, liquid)| depth_of(*liquid, ground.meters().0))
             .collect();
         let judged_spacing = Meters(spacing(judged));
         let distances = shore_distances(
@@ -372,7 +372,7 @@ impl LaidGround<'_> {
 }
 
 /// What a made pixel lies on: the paint made from the level above, how its ground slopes (rise
-/// over run), how high it lies under air `at_zero` warm at height zero, and whether the water
+/// over run), how high it lies under air `at_zero` warm at height zero, and whether the liquid
 /// stands over it.
 struct MadePixel {
     painted: u8,
@@ -382,11 +382,11 @@ struct MadePixel {
     wet: bool,
 }
 
-/// How deep `water` stands over ground `ground` metres up: as far below nothing as it lies under
-/// the ground. Ground that holds no water lies a metre over any the water beside it is spent at,
-/// so the waterline runs near the wet sample, as the water spreads no further than it lies.
-fn depth_of(water: WaterLevel, ground: f64) -> f64 {
-    water.height().map_or(-1.0, |level| level.0 - ground)
+/// How deep `liquid` stands over ground `ground` metres up: as far below nothing as it lies under
+/// the ground. Ground that holds no liquid lies a metre over any the liquid beside it is spent at,
+/// so the shoreline runs near the wet sample, as the liquid spreads no further than it lies.
+fn depth_of(liquid: LiquidLevel, ground: f64) -> f64 {
+    liquid.height().map_or(-1.0, |level| level.0 - ground)
 }
 
 /// How many samples of the level a strand is judged on lie across its reach at the least: the

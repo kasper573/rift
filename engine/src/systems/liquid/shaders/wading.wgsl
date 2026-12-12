@@ -1,12 +1,12 @@
-// What breaks a water's surface, and what the water shows of it: the flesh of the bodies treading
-// nearby where the surface cuts through it (`waterline`), and the ripples that travel over the
-// water from wherever it was broken (`ripple`): by a body's flesh moving through the surface, by
-// rain, by a thing that keeps the water round it stirred, as a shoal of fish does. A body's flesh
-// is its limbs, each a bone with the skin round it, and the water is broken by how they move, so
+// What breaks a liquid's surface, and what the liquid shows of it: the flesh of the bodies treading
+// nearby where the surface cuts through it (`shoreline`), and the ripples that travel over the
+// liquid from wherever it was broken (`ripple`): by a body's flesh moving through the surface, by
+// rain, by a thing that keeps the liquid round it stirred, as a shoal of fish does. A body's flesh
+// is its limbs, each a bone with the skin round it, and the liquid is broken by how they move, so
 // its ripples take the shape of what moves through it: a wake from each leg in the shallows, one
 // from the hips of whoever wades deep, a hull's from its bow back along its sides. They are
-// waves in the water and not drawings on it: each spreads at the game's one speed from where the
-// water was broken, crosses the others and fades, sooner in a wind.
+// waves in the liquid and not drawings on it: each spreads at the game's one speed from where the
+// liquid was broken, crosses the others and fades, sooner in a wind.
 
 @group(3) @binding(103) var ripple_picture: texture_2d<f32>;
 @group(3) @binding(104) var ripple_sampler: sampler;
@@ -14,7 +14,7 @@
 // How far outside the flesh of the bodies treading nearby `at`, a ground point, lies where a
 // surface at `level` cuts through them, in metres, negative within it; `far` where none lies
 // within `far`.
-fn waterline(at: vec2<f32>, level: f32, far: f32) -> f32 {
+fn shoreline(at: vec2<f32>, level: f32, far: f32) -> f32 {
     var nearest = far;
     let point = vec3<f32>(at.x, level, at.y);
     for (var tread = 0u; tread < weather.treads; tread++) {
@@ -38,9 +38,9 @@ fn waterline(at: vec2<f32>, level: f32, far: f32) -> f32 {
     return nearest;
 }
 
-// The ripples at a ground point: how far the water stands over its level there, under it where
-// negative, as much as 1 where flesh came into the water at once (`high`); how it slopes there,
-// that rise a metre toward east and south (`slope`); how far it stands over the water round it,
+// The ripples at a ground point: how far the liquid stands over its level there, under it where
+// negative, as much as 1 where flesh came into the liquid at once (`high`); how it slopes there,
+// that rise a metre toward east and south (`slope`); how far it stands over the liquid round it,
 // a cell of the field away, which is most along a crest (`peaked`); and how churned it is, from
 // still at 0 to all froth at 1 (`churned`).
 struct Ripple {

@@ -11,7 +11,7 @@ use super::{PaintNames, TILE_PIXELS};
 use crate::core::content::ContentProblem;
 
 /// One tile's values row by row, `side` each way, with the file they came from while they are as
-/// it holds them. A tile whose values are all the same, as most of a large ground's water is,
+/// it holds them. A tile whose values are all the same, as most of a large ground's liquid is,
 /// shares them with every other such tile of the same value.
 #[derive(Clone, Debug)]
 pub(super) struct Tile<T> {

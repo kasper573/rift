@@ -321,7 +321,8 @@ fn pointing_asks_the_ground_only_where_the_character_may_act_however_far_the_cam
         let field = area::shared(sim.content(), sim.id::<area::AreaDef>("field")).clone();
         sim.world.insert_resource(GroundHeights {
             heights: field.heights.clone(),
-            water: field.water.clone(),
+            liquid: field.liquid.clone(),
+            walked: field.walked.clone(),
             bounds: field.size.bounds(),
         });
         sim.add((held_ground::hold_ground_around_me, claims::reach_pointer));

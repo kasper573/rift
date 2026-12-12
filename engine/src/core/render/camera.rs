@@ -27,7 +27,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::origin::{OriginMoved, RenderOrigin, WorldRay};
-use crate::core::ground::{GroundGrid, Heightfield, Level, WaterSurface};
+use crate::core::ground::{GroundGrid, Heightfield, Level, LiquidSurface, WalkedLiquids};
 use crate::core::gui;
 use crate::core::math::{Pos, Rect, Rgb};
 use crate::core::render::video::VideoPreferences;
@@ -992,18 +992,27 @@ impl View {
 #[derive(Resource, Clone)]
 pub struct GroundHeights {
     pub heights: Heightfield,
-    pub water: WaterSurface,
+    pub liquid: LiquidSurface,
+    /// The liquids walked on as ground is, where the ground holds any.
+    pub walked: Option<WalkedLiquids>,
     pub bounds: Rect<Meters>,
 }
 
 impl GroundHeights {
+    /// How high what stands at `at` stands: on the ground, or on a liquid walked on as ground
+    /// is where one lies over it.
     pub fn height_at(&self, at: Pos<Meters>) -> Meters {
-        self.heights.height_at(at)
+        WalkedLiquids::stood_at(self.walked.as_ref(), &self.heights, &self.liquid, at)
     }
 
-    /// How high what lies open to the sky at `at` stands: the water where it covers the ground.
+    /// How high what lies open to the sky at `at` stands: the liquid where it covers the ground.
     pub fn surface_at(&self, at: Pos<Meters>) -> Meters {
-        Meters(self.heights.height_at(at).0.max(self.water.height_at(at).0))
+        Meters(
+            self.heights
+                .height_at(at)
+                .0
+                .max(self.liquid.height_at(at).0),
+        )
     }
 
     /// Where the ray, told from `origin`, meets the ground within `reach`, if it does there.
@@ -1015,12 +1024,18 @@ impl GroundHeights {
     ) -> Option<Pos<Meters>> {
         let ray = origin.ray(ray);
         let span = reach.along(ray, over(self.bounds, ray));
-        let along = reach_along(&self.heights, ray, span, f64::INFINITY)?;
-        Some(ray.landing(along))
+        let ground = reach_along(&self.heights, ray, span, f64::INFINITY)?;
+        // A liquid walked on is ground to whoever points at it: the ray stops on it.
+        let walked = self.walked.as_ref().and_then(|_| {
+            let along = reach_along(&self.liquid, ray, span, f64::INFINITY)?;
+            let at = ray.landing(along);
+            (along < ground && self.height_at(at) > self.heights.height_at(at)).then_some(along)
+        });
+        Some(ray.landing(walked.unwrap_or(ground)))
     }
 
     /// Where the ray meets what lies open to the sky within `reach`, if it does there: the
-    /// water where it covers the ground it would have met.
+    /// liquid where it covers the ground it would have met.
     pub fn surface_hit(
         &self,
         origin: &RenderOrigin,
@@ -1030,8 +1045,8 @@ impl GroundHeights {
         let ray = origin.ray(ray);
         let span = reach.along(ray, over(self.bounds, ray));
         let ground = reach_along(&self.heights, ray, span, f64::INFINITY)?;
-        let along = reach_along(&self.water, ray, span, f64::INFINITY)
-            .map_or(ground, |water| water.min(ground));
+        let along = reach_along(&self.liquid, ray, span, f64::INFINITY)
+            .map_or(ground, |liquid| liquid.min(ground));
         Some(ray.landing(along))
     }
 }
@@ -1169,7 +1184,7 @@ pub fn ground_height(world: &World, at: Pos<Meters>) -> Meters {
         .map_or(Meters(0.0), |ground| ground.height_at(at))
 }
 
-/// How high what lies open to the sky at `at` stands: the ground, or the water over it.
+/// How high what lies open to the sky at `at` stands: the ground, or the liquid over it.
 pub fn surface_height(world: &World, at: Pos<Meters>) -> Meters {
     world
         .get_resource::<GroundHeights>()

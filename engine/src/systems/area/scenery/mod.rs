@@ -18,7 +18,7 @@ mod props;
 pub mod tree;
 
 pub use props::SkyEffects;
-mod waters;
+mod liquids;
 
 pub use instances::{CANOPY, PICKING, STANDING_LOTS};
 pub use kinds::{PropKindAsked, PropKinds};
@@ -60,7 +60,7 @@ use super::{
 };
 use crate::core::chunk::{Chunk, ChunkSpan};
 use crate::core::content::{Content, ContentFile, FileHash, FileHashes, ImageRef};
-use crate::core::ground::{Heightfield, PaintMap, TileAt, WaterMap, WaterSurface};
+use crate::core::ground::{Heightfield, LiquidMap, LiquidSurface, PaintMap, TileAt};
 use crate::core::jobs::Handoff;
 use crate::core::math::{Pos, Rect, Rng, Size};
 use crate::core::render::camera::WorldPicture;
@@ -81,13 +81,13 @@ use crate::core::render::world::haze::{
     Haze, HazeBox, HazeLight, HazeSight, HazeSky, MAX_HAZE_BOXES,
 };
 use crate::core::render::world::lights::{self, Lamp};
+use crate::core::render::world::liquid;
 use crate::core::render::world::opacity::Opacity;
 use crate::core::render::world::shine::MeshesTagged;
 use crate::core::render::world::sky::SkyRest;
 use crate::core::render::world::sky::{self, AirLight, Daylight, SkyAir, SkyLights, SunLight};
 use crate::core::render::world::sky_picture::{self, Repainted, SkyPicture};
 use crate::core::render::world::terrain::{self, GroundLayer};
-use crate::core::render::world::water;
 use crate::core::render::world::{DRAWN_FRAMES_AFTER, frames_drawn};
 use crate::core::render::{CameraRig, Look, View, camera};
 use crate::core::spatial::SpatialIndex;
@@ -99,7 +99,7 @@ use crate::core::vfx::{ParamValue, VfxShaderId};
 use crate::core::work::{self, Work, WorkKind, WorkStep};
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::sky::SkyNow;
-use crate::systems::water::WaterId;
+use crate::systems::liquid::LiquidId;
 
 /// What a scenery stands for a sight planned.
 pub static PLANNING: WorkKind = WorkKind::new("Planning scenery", WorkStep::Standing);
@@ -272,11 +272,11 @@ pub fn spawn(
     let covers = Covers::new(world, content, area);
     let sky = sky_camera.and_then(|sky_camera| picture_of(world, sky_camera));
     let mut sheets = covers.sheets();
-    sheets.extend(waters::sheets(
+    sheets.extend(liquids::sheets(
         world,
         content,
         area,
-        &area.waters,
+        &area.liquids,
         sky.as_ref(),
     ));
     if let Some(mut draw) = world.get_mut::<GroundDraw>(terrain) {
@@ -294,9 +294,9 @@ pub fn spawn(
         area: area.clone(),
         heights: area.heights.clone(),
         paint: area.paint.clone(),
-        water: area.water.clone(),
-        water_map: area.water_map.clone(),
-        waters: area.waters.clone(),
+        liquid: area.liquid.clone(),
+        liquid_map: area.liquid_map.clone(),
+        liquids: area.liquids.clone(),
         mirrored: sky,
         terrain,
         grass,
@@ -444,7 +444,7 @@ pub enum Restood {
 
 /// Stands `area`, read from `content`, in place of the area `scenery` stands, keeping all both
 /// stand alike: the props of every chunk where none moved, came or went, the ground and what
-/// grows on it wherever its tiles hold what they held, its waters, and the lights while none
+/// grows on it wherever its tiles hold what they held, its liquids, and the lights while none
 /// changed. What both stand alike is worked out off the frame, as it reaches over all of the
 /// area however little changed: until it is, the scenery stands what it stood. Anew, changing
 /// nothing, when the two differ in what only standing anew takes in: the ground's size, the
@@ -501,8 +501,8 @@ impl Restanding {
             area: streaming.area.clone(),
             heights: streaming.heights.clone(),
             paint: streaming.paint.clone(),
-            water: streaming.water.clone(),
-            water_map: streaming.water_map.clone(),
+            liquid: streaming.liquid.clone(),
+            liquid_map: streaming.liquid_map.clone(),
         };
         let (content, area_now) = (content.clone(), area.clone());
         Restanding {
@@ -520,8 +520,8 @@ struct Earlier {
     area: Arc<Area>,
     heights: Heightfield,
     paint: PaintMap,
-    water: WaterSurface,
-    water_map: WaterMap,
+    liquid: LiquidSurface,
+    liquid_map: LiquidMap,
 }
 
 impl Earlier {
@@ -529,9 +529,9 @@ impl Earlier {
         ShapedGround {
             heights: &self.heights,
             paint: &self.paint,
-            water: &self.water,
-            water_map: &self.water_map,
-            waters: &self.area.waters,
+            liquid: &self.liquid,
+            liquid_map: &self.liquid_map,
+            liquids: &self.area.liquids,
         }
     }
 }
@@ -543,14 +543,14 @@ struct Restand {
     earlier: Earlier,
     heights: Heightfield,
     paint: PaintMap,
-    water: WaterSurface,
-    water_map: WaterMap,
+    liquid: LiquidSurface,
+    liquid_map: LiquidMap,
     changed: Vec<Rect<Meters>>,
     first: usize,
     old_end: usize,
     new_end: usize,
     touched: Vec<Rect<Meters>>,
-    waters_changed: bool,
+    liquids_changed: bool,
     lit_alike: bool,
 }
 
@@ -569,10 +569,10 @@ impl Restand {
                 .map(|terrain| terrain.path(content).to_owned())
                 .collect()
         };
-        let waters = |content: &Content, area: &Area| -> Vec<String> {
-            area.waters
+        let liquids = |content: &Content, area: &Area| -> Vec<String> {
+            area.liquids
                 .iter()
-                .map(|water| water.path(content).to_owned())
+                .map(|liquid| liquid.path(content).to_owned())
                 .collect()
         };
         let alike = area.size == before.size
@@ -593,20 +593,20 @@ impl Restand {
         let paint = area.paint.keeping(&earlier.paint, |key| {
             tile_alike(&earlier.paint, &area.paint, key, hashes)
         });
-        let water = area.water.keeping(&earlier.water, |key| {
-            tile_alike(&earlier.water, &area.water, key, hashes)
+        let liquid = area.liquid.keeping(&earlier.liquid, |key| {
+            tile_alike(&earlier.liquid, &area.liquid, key, hashes)
         });
-        let water_map = area.water_map.keeping(&earlier.water_map, |key| {
-            tile_alike(&earlier.water_map, &area.water_map, key, hashes)
+        let liquid_map = area.liquid_map.keeping(&earlier.liquid_map, |key| {
+            tile_alike(&earlier.liquid_map, &area.liquid_map, key, hashes)
         });
         let changed = ground_changed(
             earlier.ground(),
             ShapedGround {
                 heights: &heights,
                 paint: &paint,
-                water: &water,
-                water_map: &water_map,
-                waters: &area.waters,
+                liquid: &liquid,
+                liquid_map: &liquid_map,
+                liquids: &area.liquids,
             },
         );
         let (old, new) = (&before.prop_sources, &area.prop_sources);
@@ -633,12 +633,12 @@ impl Restand {
             )
             .collect();
         Some(Restand {
-            waters_changed: waters(was, before) != waters(content, area),
+            liquids_changed: liquids(was, before) != liquids(content, area),
             lit_alike: area.lights == before.lights && area.acting == before.acting,
             heights,
             paint,
-            water,
-            water_map,
+            liquid,
+            liquid_map,
             changed,
             first,
             old_end,
@@ -653,8 +653,10 @@ impl Restand {
         Arc::ptr_eq(&streaming.area, &self.earlier.area)
             && streaming.heights.shares_sources(&self.earlier.heights)
             && streaming.paint.shares_sources(&self.earlier.paint)
-            && streaming.water.shares_sources(&self.earlier.water)
-            && streaming.water_map.shares_sources(&self.earlier.water_map)
+            && streaming.liquid.shares_sources(&self.earlier.liquid)
+            && streaming
+                .liquid_map
+                .shares_sources(&self.earlier.liquid_map)
     }
 
     /// Stands `area` of `content` in `streaming` in place of what it stood.
@@ -665,19 +667,19 @@ impl Restand {
         content: &Content,
         area: &Arc<Area>,
     ) {
-        if self.waters_changed {
-            lay_waters(world, streaming, content, &area.waters);
+        if self.liquids_changed {
+            lay_liquids(world, streaming, content, &area.liquids);
         }
-        streaming.waters.clone_from(&area.waters);
+        streaming.liquids.clone_from(&area.liquids);
         lay_changed_ground(
             world,
             streaming,
             ShapedGround {
                 heights: &self.heights,
                 paint: &self.paint,
-                water: &self.water,
-                water_map: &self.water_map,
-                waters: &area.waters,
+                liquid: &self.liquid,
+                liquid_map: &self.liquid_map,
+                liquids: &area.liquids,
             },
             &self.changed,
         );
@@ -719,7 +721,7 @@ impl Restand {
 }
 
 /// The files the scenery of an area is made from beyond the area itself, each with what it held
-/// when read: its terrains, their covers' shaders, its waters and their shaders, the props it
+/// when read: its terrains, their covers' shaders, its liquids and their shaders, the props it
 /// stands and strews, their models, and the pictures and shaders their materials are drawn with. Scenery stood from equal sources looks alike, so it need
 /// not stand again.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -740,9 +742,9 @@ impl Sources {
                 PieceShape::Blade { .. } => None,
             }));
         }
-        for water in &area.waters {
-            files.insert(water.path(content));
-            files.insert(water.get(content).shader.path(content));
+        for liquid in &area.liquids {
+            files.insert(liquid.path(content));
+            files.insert(liquid.get(content).look.shader.path(content));
         }
         if let Some(dome) = &area.lighting.dome {
             files.insert(dome.shader.path(content));
@@ -1123,12 +1125,12 @@ struct Streaming {
     area: Arc<Area>,
     heights: Heightfield,
     paint: PaintMap,
-    water: WaterSurface,
-    water_map: WaterMap,
-    /// The waters whose sheets lie and whose looks the ground reads, by their place in the
-    /// water map.
-    waters: Vec<WaterId>,
-    /// The picture of the sky the waters' sheets mirror, where the area has one.
+    liquid: LiquidSurface,
+    liquid_map: LiquidMap,
+    /// The liquids whose sheets lie and whose looks the ground reads, by their place in the
+    /// liquid map.
+    liquids: Vec<LiquidId>,
+    /// The picture of the sky the liquids' sheets mirror, where the area has one.
     mirrored: Option<Handle<Image>>,
     terrain: Entity,
     grass: Grass,
@@ -1331,7 +1333,7 @@ const WORKED_OUT_KEPT: usize = 4096;
 /// allow and none works out ground nothing stands on. What stands on the ground waits for it,
 /// so the frame that stands it reads ground already at hand.
 fn ground_loaded(streaming: &mut Streaming, bounds: Rect<Meters>) -> bool {
-    let (heights, paint, water) = (&streaming.heights, &streaming.paint, &streaming.water);
+    let (heights, paint, liquid) = (&streaming.heights, &streaming.paint, &streaming.liquid);
     let mut ready = true;
     for chunk in ChunkSpan::holding(bounds).chunks() {
         if streaming.worked_out.contains(&chunk) {
@@ -1341,12 +1343,12 @@ fn ground_loaded(streaming: &mut Streaming, bounds: Rect<Meters>) -> bool {
         if streaming.loading.contains_key(&chunk) {
             continue;
         }
-        let (heights, paint, water) = (heights.clone(), paint.clone(), water.clone());
+        let (heights, paint, liquid) = (heights.clone(), paint.clone(), liquid.clone());
         let rect = chunk.rect();
         let task = streaming.work.spawn(&READING_TILES, async move {
             heights.warm(rect);
             paint.warm(rect);
-            water.warm(rect);
+            liquid.warm(rect);
         });
         streaming.loading.insert(chunk, task);
     }
@@ -1451,7 +1453,7 @@ fn stream_acting(world: &mut World, streaming: &mut Streaming, plan: &Plan, root
         let entity = props::stand_acting(
             world,
             &streaming.content,
-            (&streaming.heights, &streaming.water),
+            (&streaming.heights, &streaming.liquid),
             &streaming.area.snap_surfaces,
             placed,
             root,
@@ -1732,7 +1734,7 @@ pub fn light(
             .into_iter()
             .take(MAX_HAZE_BOXES)
             .map(|(laid, share)| {
-                let floor = laid.floor(&area.heights, &area.water, (&work, handoff));
+                let floor = laid.floor(&area.heights, &area.liquid, (&work, handoff));
                 floor.map(|floor| laid.seen(floor, moist, rains, share, white, &origin))
             })
             .collect();
@@ -1891,7 +1893,7 @@ fn air_round(
         return Some(clear());
     };
     let work = world.resource::<Work>().clone();
-    let floor = laid.floor(&area.heights, &area.water, (&work, Handoff::of(world)))?;
+    let floor = laid.floor(&area.heights, &area.liquid, (&work, Handoff::of(world)))?;
     Some(sky::air(
         within,
         floor,
@@ -2154,14 +2156,14 @@ pub fn grade(lighting: &Lighting) -> AreaGrade {
 }
 
 /// An area's ground as it is shaped: its heights, the terrains painted over it, the surface of its
-/// water, and which of `waters` lies where.
+/// liquid, and which of `liquids` lies where.
 #[derive(Clone, Copy)]
 pub struct ShapedGround<'a> {
     pub heights: &'a Heightfield,
     pub paint: &'a PaintMap,
-    pub water: &'a WaterSurface,
-    pub water_map: &'a WaterMap,
-    pub waters: &'a [WaterId],
+    pub liquid: &'a LiquidSurface,
+    pub liquid_map: &'a LiquidMap,
+    pub liquids: &'a [LiquidId],
 }
 
 impl<'a> ShapedGround<'a> {
@@ -2169,14 +2171,14 @@ impl<'a> ShapedGround<'a> {
         ShapedGround {
             heights: &area.heights,
             paint: &area.paint,
-            water: &area.water,
-            water_map: &area.water_map,
-            waters: &area.waters,
+            liquid: &area.liquid,
+            liquid_map: &area.liquid_map,
+            liquids: &area.liquids,
         }
     }
 }
 
-/// Lays every scenery's waters anew once the origin has moved, so they lie round it.
+/// Lays every scenery's liquids anew once the origin has moved, so they lie round it.
 fn resite(world: &mut World, mut cursor: Local<MessageCursor<OriginMoved>>) {
     let moved = world
         .get_resource::<Messages<OriginMoved>>()
@@ -2186,8 +2188,8 @@ fn resite(world: &mut World, mut cursor: Local<MessageCursor<OriginMoved>>) {
     }
     world.resource_scope(|world, mut streams: Mut<Streams>| {
         for streaming in streams.0.values_mut() {
-            let (content, waters) = (streaming.content.clone(), streaming.waters.clone());
-            lay_waters(world, streaming, &content, &waters);
+            let (content, liquids) = (streaming.content.clone(), streaming.liquids.clone());
+            lay_liquids(world, streaming, &content, &liquids);
         }
     });
 }
@@ -2196,29 +2198,34 @@ fn resite(world: &mut World, mut cursor: Local<MessageCursor<OriginMoved>>) {
 pub fn lay_ground(world: &mut World, scenery: Scenery, ground: ShapedGround) {
     world.resource_scope(|world, mut streams: Mut<Streams>| {
         if let Some(streaming) = streams.0.get_mut(&scenery.root) {
-            if ground.waters != streaming.waters {
+            if ground.liquids != streaming.liquids {
                 let content = streaming.content.clone();
-                lay_waters(world, streaming, &content, ground.waters);
+                lay_liquids(world, streaming, &content, ground.liquids);
             }
             lay_streamed_ground(world, streaming, ground);
         }
     });
 }
 
-/// Lays the sheets and the looks of `waters`, read from `content`, in place of those of the
-/// waters the scenery stood with.
-fn lay_waters(world: &mut World, streaming: &mut Streaming, content: &Content, waters: &[WaterId]) {
-    let looks = water::looks_image(&waters::looks(content, waters));
+/// Lays the sheets and the looks of `liquids`, read from `content`, in place of those of the
+/// liquids the scenery stood with.
+fn lay_liquids(
+    world: &mut World,
+    streaming: &mut Streaming,
+    content: &Content,
+    liquids: &[LiquidId],
+) {
+    let looks = liquid::looks_image(&liquids::looks(content, liquids));
     let looks = world.resource_mut::<Assets<Image>>().add(looks);
-    let lying = waters::sheets(
+    let lying = liquids::sheets(
         world,
         content,
         &streaming.area,
-        waters,
+        liquids,
         streaming.mirrored.as_ref(),
     );
     if let Some(mut draw) = world.get_mut::<GroundDraw>(streaming.terrain) {
-        draw.paint.waters = looks;
+        draw.paint.liquids = looks;
         draw.sheets = draw
             .sheets
             .iter()
@@ -2227,16 +2234,16 @@ fn lay_waters(world: &mut World, streaming: &mut Streaming, content: &Content, w
             .chain(lying)
             .collect();
     }
-    streaming.waters = waters.to_vec();
+    streaming.liquids = liquids.to_vec();
 }
 
 fn lay_streamed_ground(world: &mut World, streaming: &mut Streaming, ground: ShapedGround) {
     let was = ShapedGround {
         heights: &streaming.heights,
         paint: &streaming.paint,
-        water: &streaming.water,
-        water_map: &streaming.water_map,
-        waters: &streaming.waters,
+        liquid: &streaming.liquid,
+        liquid_map: &streaming.liquid_map,
+        liquids: &streaming.liquids,
     };
     let changed = ground_changed(was, ground);
     lay_changed_ground(world, streaming, ground, &changed);
@@ -2249,8 +2256,8 @@ fn ground_changed(was: ShapedGround, now: ShapedGround) -> Vec<Rect<Meters>> {
         .finest_changed(was.heights)
         .into_iter()
         .chain(now.paint.finest_changed(was.paint))
-        .chain(now.water.finest_changed(was.water))
-        .chain(now.water_map.finest_changed(was.water_map))
+        .chain(now.liquid.finest_changed(was.liquid))
+        .chain(now.liquid_map.finest_changed(was.liquid_map))
         .collect::<BTreeSet<TileAt>>()
         .into_iter()
         .map(|at| at.rect(size).inflate(EDGE_REACH.0, EDGE_REACH.0))
@@ -2266,16 +2273,16 @@ fn lay_changed_ground(
 ) {
     streaming.heights = ground.heights.clone();
     streaming.paint = ground.paint.clone();
-    streaming.water = ground.water.clone();
-    streaming.water_map = ground.water_map.clone();
+    streaming.liquid = ground.liquid.clone();
+    streaming.liquid_map = ground.liquid_map.clone();
     if changed.is_empty() {
         return;
     }
     if let Some(mut clipmap) = world.get_mut::<GroundClipmap>(streaming.terrain) {
         clipmap.lay(
             streaming.area.laid_on(ground.heights, ground.paint),
-            ground.water,
-            ground.water_map,
+            ground.liquid,
+            ground.liquid_map,
             WINDOW_SAMPLES,
             changed,
         );
@@ -2302,14 +2309,14 @@ fn spawn_terrain(
     root: Entity,
 ) -> Entity {
     let layers = ground_layers(content, area);
-    let waters = waters::looks(content, &area.waters);
+    let liquids = liquids::looks(content, &area.liquids);
     let weather = world.resource::<ShaderBoardImage>().image.clone();
     let origin = *world.resource::<RenderOrigin>();
     let (paint, pictures) = world.resource_scope(|world, mut images: Mut<Assets<Image>>| {
         let loading = (world.resource::<Work>(), world.resource::<AssetServer>());
         terrain::ground_paint(
             &layers,
-            &waters,
+            &liquids,
             &look.materials,
             weather,
             &origin,
@@ -2320,8 +2327,8 @@ fn spawn_terrain(
     let mut clipmap = GroundClipmap::default();
     clipmap.lay(
         area.laid(),
-        &area.water,
-        &area.water_map,
+        &area.liquid,
+        &area.liquid_map,
         WINDOW_SAMPLES,
         &[],
     );

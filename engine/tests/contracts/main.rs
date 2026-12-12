@@ -44,6 +44,7 @@ mod instances;
 mod interaction;
 mod landform;
 mod launch;
+mod liquids;
 mod looks;
 mod loot_names;
 mod mail;

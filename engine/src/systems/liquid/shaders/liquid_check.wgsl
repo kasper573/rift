@@ -1,5 +1,5 @@
-// The water header as the validator sees it, in plain WGSL: the same bindings and helpers, and
-// an entry that calls what a water shader must define, `vfx`.
+// The liquid header as the validator sees it, in plain WGSL: the same bindings and helpers, and
+// an entry that calls what a liquid shader must define, `vfx`.
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) world_position: vec4<f32>,
@@ -9,7 +9,7 @@ struct VertexOutput {
 @group(3) @binding(100) var<uniform> site: Site;
 @group(3) @binding(101) var<uniform> params: Params;
 
-struct Water {
+struct Liquid {
     depths: vec3<f32>,
     murk: f32,
 }
@@ -52,8 +52,8 @@ fn bends() -> f32 {
     return 1.0;
 }
 
-fn water() -> Water {
-    return Water(vec3<f32>(0.0, 0.1, 0.2), 0.25);
+fn liquid() -> Liquid {
+    return Liquid(vec3<f32>(0.0, 0.1, 0.2), 0.25);
 }
 
 fn silt() -> vec4<f32> {

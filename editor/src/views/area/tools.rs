@@ -7,7 +7,7 @@ use engine::core::units::{MeterSize, Meters};
 
 use engine::systems::area::TerrainDef;
 use engine::systems::area::{AreaDef, AreaModule, AreaModuleKind};
-use engine::systems::water::WaterDef;
+use engine::systems::liquid::LiquidDef;
 use strum::VariantArray;
 use ui::egui;
 use ui::egui::{Color32, Pos2, Stroke as EStroke, Ui, Vec2};
@@ -17,12 +17,12 @@ use ui::words;
 
 use super::brush::{HeldStroke, SculptMode, StrokeKind};
 use super::camera::{self, OrbitCamera};
+use super::liquid::{Flood, FloodRefused, LiquidMode, OVER_THE_GROUND};
 use super::modules::{context_menu_at, open_add_menu, show_add_menu};
 use super::select::{
     copy_selection, delete_selection, duplicate_selection, move_selection, paste_anchor,
     paste_in_place, select_input, selected_nodes, snapped_delta, start_paste,
 };
-use super::water::{Flood, FloodRefused, OVER_THE_GROUND, WaterMode};
 use super::{
     AreaDrag, AreaFrame, AreaTool, AreaViewState, Placeable, blueprint, nodes, pins, place,
     placement, scatter, shapes, stamp,
@@ -130,7 +130,7 @@ fn tool_icon(painter: &egui::Painter, tool: AreaTool, c: Pos2, ink: Color32) {
                 EStroke::NONE,
             ));
         }
-        AreaTool::Water => {
+        AreaTool::Liquid => {
             for y in [-4.0, 1.0, 6.0] {
                 painter.add(egui::Shape::line(
                     vec![
@@ -218,7 +218,7 @@ pub fn input(
     match tool {
         AreaTool::Select => select_input(editor, ui, view_key, frame, modifiers),
         AreaTool::Sculpt | AreaTool::Paint => brush_input(editor, ui, view_key, frame, tool),
-        AreaTool::Water => water_input(editor, ui, view_key, frame),
+        AreaTool::Liquid => liquid_input(editor, ui, view_key, frame),
         AreaTool::Place => place::input(editor, ui, view_key, frame),
         AreaTool::Scatter => scatter::input(editor, ui, view_key, frame),
         AreaTool::Module => {
@@ -262,14 +262,14 @@ pub(crate) fn navigate(
 const LEVEL_A_NOTCH: Meters = Meters(0.25);
 const POINTS_A_NOTCH: f32 = 50.0;
 
-/// While the Water tool shows a flood, the wheel moves its level in place of the camera, which
+/// While the Liquid tool shows a flood, the wheel moves its level in place of the camera, which
 /// the zoom key still gives the wheel to.
 fn level_by_wheel(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame) {
     let view = editor.views.area.view_mut(view_key);
-    if view.tool != AreaTool::Water
-        || view.water.mode != WaterMode::Flood
-        || view.water.laying
-        || view.water.flood.is_none()
+    if view.tool != AreaTool::Liquid
+        || view.liquid.mode != LiquidMode::Flood
+        || view.liquid.laying
+        || view.liquid.flood.is_none()
         || !frame.response.hovered()
         || ui.input(|i| EditorKey::Zoom.held(i))
     {
@@ -280,53 +280,53 @@ fn level_by_wheel(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &Area
         return;
     }
     let from = view
-        .water
+        .liquid
         .level
-        .or(view.water.flood.as_ref().map(|flood| flood.level));
+        .or(view.liquid.flood.as_ref().map(|flood| flood.level));
     if let Some(from) = from {
-        view.water.level = Some(Meters(
+        view.liquid.level = Some(Meters(
             from.0 + f64::from(scrolled / POINTS_A_NOTCH) * LEVEL_A_NOTCH.0,
         ));
     }
 }
 
-/// The Water tool at work: a level picked off water that lies, the flood shown from under the
-/// pointer and laid at a click, or a stroke of the brush over water.
-fn water_input(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame) {
+/// The Liquid tool at work: a level picked off liquid that lies, the flood shown from under the
+/// pointer and laid at a click, or a stroke of the brush over liquid.
+fn liquid_input(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame) {
     let response = frame.response;
     let nodes::SceneBundle::Area(area) = frame.doc.bundle().clone() else {
         if response.clicked() || response.drag_started() {
-            editor.toast("A blueprint has no ground to lay water on; lay it in an area");
+            editor.toast("A blueprint has no ground to lay liquid on; lay it in an area");
         }
         return;
     };
     let view = editor.views.area.view_mut(view_key);
-    let picking = view.water.picking_level || ui.input(|i| EditorKey::Unsnapped.held(i));
+    let picking = view.liquid.picking_level || ui.input(|i| EditorKey::Unsnapped.held(i));
     if picking && response.clicked() {
         let Some(ground) = frame.pointer_ground else {
             return;
         };
-        if area.water.depth_at(&area.heights, ground).0 > 0.0 {
+        if area.liquid.depth_at(&area.heights, ground).0 > 0.0 {
             let lying = area
-                .waters
-                .get(usize::from(area.water_map.at(ground)))
-                .and_then(|&water| frame.reader.path_of(water));
-            view.water.cancel();
-            view.water.level = Some(area.water.height_at(ground));
+                .liquids
+                .get(usize::from(area.liquid_map.at(ground)))
+                .and_then(|&liquid| frame.reader.path_of(liquid));
+            view.liquid.cancel();
+            view.liquid.level = Some(area.liquid.height_at(ground));
             if let Some(lying) = lying {
-                view.water.file = Some(lying.to_owned());
+                view.liquid.file = Some(lying.to_owned());
             }
         } else {
-            editor.toast("No water lies there to take a level from");
+            editor.toast("No liquid lies there to take a level from");
         }
         return;
     }
-    if view.water.picking_level {
+    if view.liquid.picking_level {
         return;
     }
-    match view.water.mode {
-        WaterMode::Flood => flood_input(editor, ui, view_key, frame, &area),
-        _ => brush_input(editor, ui, view_key, frame, AreaTool::Water),
+    match view.liquid.mode {
+        LiquidMode::Flood => flood_input(editor, ui, view_key, frame, &area),
+        _ => brush_input(editor, ui, view_key, frame, AreaTool::Liquid),
     }
 }
 
@@ -347,18 +347,18 @@ fn flood_input(
         .map(|project| project.files.revision());
     let view = editor.views.area.view_mut(view_key);
     let picked = view
-        .water
+        .liquid
         .file
         .as_deref()
-        .and_then(|path| frame.reader.id_of::<WaterDef>(path));
-    let Some(water) = picked else {
-        view.water.cancel();
+        .and_then(|path| frame.reader.id_of::<LiquidDef>(path));
+    let Some(liquid) = picked else {
+        view.liquid.cancel();
         if response.clicked() {
-            editor.toast("Pick a water to lay in the inspector, or make a new one there");
+            editor.toast("Pick a liquid to lay in the inspector, or make a new one there");
         }
         return;
     };
-    let tool = &mut view.water;
+    let tool = &mut view.liquid;
     if response.clicked() && !tool.laying {
         tool.asked = frame
             .pointer_ground
@@ -375,17 +375,17 @@ fn flood_input(
             .or(tool.flood.as_ref().map(|flood| flood.from));
         if let Some(at) = at {
             let shown = tool.flood.as_ref().is_some_and(|flood| {
-                flood.water == water
+                flood.liquid == liquid
                     && tool.level.is_none_or(|level| level == flood.level)
                     && (frame.pointer_ground.is_none() || flood.floods(at))
             });
-            let start = super::water::start_tile(area, at);
+            let start = super::liquid::start_tile(area, at);
             if !shown
-                && !super::water::read(&work, &mut tool.reads, &area.heights, &area.water, start)
+                && !super::liquid::read(&work, &mut tool.reads, &area.heights, &area.liquid, start)
             {
                 ui.ctx().request_repaint();
             } else if !shown {
-                match Flood::begin(&work, area, at, water, tool.level) {
+                match Flood::begin(&work, area, at, liquid, tool.level) {
                     Ok(flood) => {
                         tool.flood = Some(flood);
                         tool.flood_on = revision;
@@ -482,7 +482,7 @@ fn brush_input(
         let Some(stroke) = held.begin(&work, &area, what) else {
             view.held_strokes.clear();
             editor.toast(format!(
-                "{} already names every terrain or water it can; pick one it has",
+                "{} already names every terrain or liquid it can; pick one it has",
                 frame.bundle
             ));
             return;
@@ -522,16 +522,16 @@ fn stroke_kind(
                 mask: view.paint_mask,
             })
             .ok_or("Pick a terrain to paint with in the inspector"),
-        AreaTool::Water => view
-            .water
+        AreaTool::Liquid => view
+            .liquid
             .file
             .as_deref()
-            .and_then(|path| frame.reader.id_of::<WaterDef>(path))
-            .map(|water| StrokeKind::Water {
-                water,
-                mode: view.water.mode,
+            .and_then(|path| frame.reader.id_of::<LiquidDef>(path))
+            .map(|liquid| StrokeKind::Liquid {
+                liquid,
+                mode: view.liquid.mode,
             })
-            .ok_or("Pick a water to lay in the inspector, or make a new one there"),
+            .ok_or("Pick a liquid to lay in the inspector, or make a new one there"),
         _ => Ok(StrokeKind::Sculpt(sculpt)),
     }
 }
@@ -734,8 +734,8 @@ pub fn overlay(editor: &mut Editor, painter: &egui::Painter, view_key: &str, fra
         AreaTool::Place => place::overlay(editor, painter, view_key, frame),
         AreaTool::Scatter => scatter::overlay(editor, painter, view_key, frame),
         AreaTool::Sculpt | AreaTool::Paint => brush_overlay(editor, painter, view_key, frame),
-        AreaTool::Water => match view.water.mode {
-            WaterMode::Flood => flood_overlay(editor, view_key, frame),
+        AreaTool::Liquid => match view.liquid.mode {
+            LiquidMode::Flood => flood_overlay(editor, view_key, frame),
             _ => brush_overlay(editor, painter, view_key, frame),
         },
         AreaTool::Select => {}
@@ -759,7 +759,7 @@ fn fog_overlay(editor: &Editor, painter: &egui::Painter, frame: &AreaFrame) {
         .fogs
         .iter()
         .find(|laid| laid.bank == *bank)
-        .and_then(|laid| laid.floor(&area.heights, &area.water, (&editor.work, Handoff::AsDone)));
+        .and_then(|laid| laid.floor(&area.heights, &area.liquid, (&editor.work, Handoff::AsDone)));
     match floor {
         Some(floor) => {
             let top = floor + bank.depth;
@@ -795,13 +795,13 @@ fn fog_overlay(editor: &Editor, painter: &egui::Painter, frame: &AreaFrame) {
 
 /// What a flood would lay, or why it lays nothing, said at the pointer.
 fn flood_overlay(editor: &Editor, view_key: &str, frame: &AreaFrame) {
-    let tool = &editor.views.area.view(view_key).water;
+    let tool = &editor.views.area.view(view_key).liquid;
     let Some(pointer) = frame.pointer_ground else {
         return;
     };
     let ink = Color32::from_rgb(120, 190, 255);
     let said = if tool.picking_level {
-        "click water to take its level".to_owned()
+        "click liquid to take its level".to_owned()
     } else {
         match (&tool.flood, tool.refused) {
             (Some(flood), _) => flood_said(flood),
@@ -843,12 +843,12 @@ pub(super) fn refusal_said(refused: FloodRefused, set: Option<Meters>) -> String
             level(ground)
         ),
         FloodRefused::AlreadyUnder { surface } => format!(
-            "Water already stands here at {} m, above {}.",
+            "Liquid already stands here at {} m, above {}.",
             crate::forms::metres(surface.0),
             level(surface)
         ),
-        FloodRefused::NoRoomForAWater => {
-            "This area already names every water it can; pick one it has.".to_owned()
+        FloodRefused::NoRoomForALiquid => {
+            "This area already names every liquid it can; pick one it has.".to_owned()
         }
     }
 }
@@ -886,9 +886,9 @@ fn brush_overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, frame
                 None => (Color32::GRAY, "no terrain picked".to_owned()),
             }
         }
-        AreaTool::Water => (
+        AreaTool::Liquid => (
             Color32::from_rgb(120, 190, 255),
-            view.water.mode.as_ref().to_owned(),
+            view.liquid.mode.as_ref().to_owned(),
         ),
         _ => {
             let modifiers = painter.ctx().input(|i| i.modifiers);
@@ -916,7 +916,7 @@ fn brush_overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, frame
             crate::forms::metres(view.brush.radius.0),
             match view.tool {
                 AreaTool::Paint => format!("{}% fray", (view.brush.falloff * 100.0).round()),
-                AreaTool::Water => format!("{}% soft", (view.brush.falloff * 100.0).round()),
+                AreaTool::Liquid => format!("{}% soft", (view.brush.falloff * 100.0).round()),
                 _ => format!(
                     "{} inverts · {} smooths",
                     EditorKey::ExtendSelection.name(),

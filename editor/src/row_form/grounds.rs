@@ -1,5 +1,5 @@
-//! The previews of what lies on the ground: a water over each bed it lies on, from its shore out
-//! past its clarity, and a terrain dry and under a metre of a water, each drawn by the game's own
+//! The previews of what lies on the ground: a liquid over each bed it lies on, from its shore out
+//! past its clarity, and a terrain dry and under a metre of a liquid, each drawn by the game's own
 //! renderer under a light picked beside it.
 
 use engine::core::content::{ContentFile, NamedContent};
@@ -9,7 +9,7 @@ use engine::systems::area::{
     self, AreaDef, PICTURED_BED, PICTURED_CLARITIES, PICTURED_REACH, PICTURED_SHORE,
     PICTURED_UNDER, Pictured, TerrainDef, Weather,
 };
-use engine::systems::water::WaterDef;
+use engine::systems::liquid::LiquidDef;
 use strum::{AsRefStr, VariantArray};
 use ui::egui::{self, Color32, Ui, Vec2};
 use ui::{chip, form, sheet, theme};
@@ -56,22 +56,22 @@ impl PreviewLight {
     }
 }
 
-/// A water as the game draws it: over each bed it lies on in the areas that lay it, from the
+/// A liquid as the game draws it: over each bed it lies on in the areas that lay it, from the
 /// shore out to twice its clarity, and the areas a change to it reaches.
-pub(super) fn show_water(editor: &mut Editor, ui: &mut Ui, key: &str) {
+pub(super) fn show_liquid(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(content) = editor.loaded() else {
         ui.label(theme::muted("the preview stands once the content loads"));
         return;
     };
-    let Some(water) = content.by_path::<WaterDef>(key) else {
+    let Some(liquid) = content.by_path::<LiquidDef>(key) else {
         ui.label(theme::muted("the preview stands once the row loads"));
         return;
     };
-    let clarity = water.get(&content).clarity;
-    let beds = area::pictured_beds(&content, water);
+    let clarity = liquid.get(&content).look.clarity;
+    let beds = area::pictured_beds(&content, liquid);
     sheet::section(ui, "over each bed it lies on");
     lights(editor, ui);
-    let view_key = format!("preview:{}/{key}", WaterDef::TABLE);
+    let view_key = format!("preview:{}/{key}", LiquidDef::TABLE);
     let across = PICTURED_SHORE.0 + PICTURED_REACH.0;
     let down = (beds.len() as f64 * PICTURED_BED.0).max(f64::from(engine::core::ground::MIN_SIDE));
     let width = ui.available_width();
@@ -81,7 +81,7 @@ pub(super) fn show_water(editor: &mut Editor, ui: &mut Ui, key: &str) {
         view_key,
         Vec2::new(width, (width * 0.7).min(420.0)),
         (Pos::new(across / 2.0, down / 2.0), across),
-        Pictured::Water(water),
+        Pictured::Liquid(liquid),
     );
     if let Some(turntable) = turntable {
         let painter = ui.painter_at(turntable.rect);
@@ -126,13 +126,13 @@ pub(super) fn show_water(editor: &mut Editor, ui: &mut Ui, key: &str) {
         stand(editor, ui, turntable);
     }
     sheet::section(ui, "laid in");
-    let laid: Vec<String> = area::laying(&content, water)
+    let laid: Vec<String> = area::laying(&content, liquid)
         .map(|area| area.path(&content).to_owned())
         .collect();
     if laid.is_empty() {
         form::hint(
             ui,
-            "No area lays this water yet: the Water tool of an area's view lays it.",
+            "No area lays this liquid yet: the Liquid tool of an area's view lays it.",
         );
     }
     let mut opened = None;
@@ -149,7 +149,7 @@ pub(super) fn show_water(editor: &mut Editor, ui: &mut Ui, key: &str) {
 }
 
 /// A terrain as the game draws it: a patch of it dry, and the same patch under a metre of a
-/// water picked beside it.
+/// liquid picked beside it.
 pub(super) fn show_terrain(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(content) = editor.loaded() else {
         ui.label(theme::muted("the preview stands once the content loads"));
@@ -180,7 +180,7 @@ pub(super) fn show_terrain(editor: &mut Editor, ui: &mut Ui, key: &str) {
         let mut cx = FormCx::schemaless(project, shapes, form, &mut actions)
             .editing(TerrainDef::TABLE, Some(key));
         form::kv(ui, "under", |ui| {
-            if picker::row(ui, &mut cx, WaterDef::TABLE, &mut under, "/preview/under") {
+            if picker::row(ui, &mut cx, LiquidDef::TABLE, &mut under, "/preview/under") {
                 editor.views.preview.under = Some(under.clone());
             }
         });
@@ -188,12 +188,12 @@ pub(super) fn show_terrain(editor: &mut Editor, ui: &mut Ui, key: &str) {
     for action in actions {
         crate::row_form::act(editor, action, TerrainDef::TABLE, key);
     }
-    let Some(water) = content.by_path::<WaterDef>(&under) else {
-        form::hint(ui, "Pick a water to see this ground through it.");
+    let Some(liquid) = content.by_path::<LiquidDef>(&under) else {
+        form::hint(ui, "Pick a liquid to see this ground through it.");
         return;
     };
-    let said = format!("under {} m of water", PICTURED_UNDER.0);
-    let pictured = Pictured::Terrain(terrain, Some(water));
+    let said = format!("under {} m of liquid", PICTURED_UNDER.0);
+    let pictured = Pictured::Terrain(terrain, Some(liquid));
     patch(editor, ui, (key, "wet"), &said, pictured);
 }
 

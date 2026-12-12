@@ -1,6 +1,6 @@
 //! The sky's picture: the sky as the eye sees it, the air's own under whatever is painted over
 //! it, drawn small into one round picture of everything above the horizon. The air's light on
-//! the world holds the air alone, so whatever must show the sky itself, a sheet of water that
+//! the world holds the air alone, so whatever must show the sky itself, a sheet of liquid that
 //! mirrors it or a bank of fog lit by it, reads this picture: a cloud is in it, and the moon.
 //!
 //! A camera of the picture's own draws it, seeing nothing but a face on a layer of its own,
@@ -15,7 +15,7 @@
 //!
 //! The picture is kept at every coarser size too, each made from the one finer as soon as the
 //! camera has drawn, so a reader takes the sky as widely round a way as it likes in one read:
-//! all of a quarter of the sky for a fog bank's light, a blur as wide as a rough water throws
+//! all of a quarter of the sky for a fog bank's light, a blur as wide as a rough liquid throws
 //! its mirror.
 
 use bevy::app::PropagateOver;

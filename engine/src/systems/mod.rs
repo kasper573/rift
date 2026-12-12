@@ -29,6 +29,7 @@ pub mod interact;
 pub mod interface;
 pub mod item;
 pub mod launch;
+pub mod liquid;
 pub mod mail;
 pub mod market;
 pub mod memory;
@@ -66,7 +67,6 @@ pub mod terminal;
 pub mod trade;
 pub mod view;
 pub mod visibility;
-pub mod water;
 pub mod window;
 pub mod worlds;
 
@@ -281,13 +281,6 @@ pub struct GameSettings {
     /// no detail of its own: sharper maps take longer for a player's machine to draw, and more room
     /// to keep.
     pub map_detail: area_map::pictures::MapDetail,
-    /// Without it, water slows no one who wades through it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wading: Option<movement::Wading>,
-    /// How ripples travel over water from where its surface is broken. Without them, water
-    /// shows nothing of what breaks it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ripples: Option<water::ripples::Ripples>,
     /// How long a fallen npc that never comes back lies before it is gone.
     pub corpses_linger: Seconds,
     /// How long a character's claim on a foe holds after their last hit: whoever holds it when the
@@ -652,6 +645,7 @@ fn tick_planners() -> Tick {
         movement::AdvanceWalks::default(),
     ));
     tick.add((
+        liquid::immerse::Immerse::default(),
         mount::UnseatFallen::default(),
         stat::SettleVitals::default(),
         shield::SettleShields::default(),
@@ -1009,7 +1003,7 @@ pub fn tables() -> ContentRegistry {
     actor::content(&mut registry);
     area::content(&mut registry);
     build::content(&mut registry);
-    water::content(&mut registry);
+    liquid::content(&mut registry);
     crate::core::vfx::content(&mut registry);
     crate::core::script::bind::content(&mut registry);
     registry
@@ -1079,12 +1073,6 @@ fn check_settings(loading: &mut Loading) {
         f32::EPSILON,
         "pixels a meter",
     );
-    if let Some(wading) = &settings.wading {
-        wading.check("/wading", &mut check);
-    }
-    if let Some(ripples) = &settings.ripples {
-        ripples.check("/ripples", &mut check);
-    }
     check.at_least("/corpses_linger", settings.corpses_linger.0, 0.0, "seconds");
     check.at_least("/claims_last", settings.claims_last.0, 0.0, "seconds");
     settings.resistance.check(&mut check);
@@ -1447,7 +1435,7 @@ fn install_spans() {
 fn install_stages() {
     Stages::install(|stages| {
         area::stages::register(stages);
-        water::stage::register(stages);
+        liquid::stage::register(stages);
     });
 }
 

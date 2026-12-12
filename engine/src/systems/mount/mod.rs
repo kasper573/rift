@@ -49,7 +49,7 @@ messages! {
         /// through a warp into one.
         barred_here,
         /// What a player is told calling a mount that floats at a spot where nothing floats it.
-        no_water_in_reach,
+        no_liquid_in_reach,
         /// What a rider is told calling a mount.
         step_off_first,
         /// What a rider is told stepping off where no ground lies within their mount's reach.
@@ -111,9 +111,9 @@ pub enum Travels {
     /// Over the ground a walker walks.
     Riding,
     /// Over everything within the area's bounds. Its riders are drawn `height` over the land or
-    /// the water below, their drawn height following what lies below over `eases`.
+    /// the liquid below, their drawn height following what lies below over `eases`.
     Flying { height: Meters, eases: Seconds },
-    /// Wherever water stands at least `draught` deep.
+    /// Wherever liquid stands at least `draught` deep.
     Floating { draught: Meters },
 }
 
@@ -276,7 +276,7 @@ pub fn travels(content: &Content, world: &World, entity: Entity) -> Option<Trave
         .map(|riding| riding.mount.get(content).travels)
 }
 
-/// Whether what `entity` rides carries them over water and steep ground alike: a mount that
+/// Whether what `entity` rides carries them over liquid and steep ground alike: a mount that
 /// flies or floats wades through nothing.
 pub fn lifted(content: &Content, world: &World, entity: Entity) -> bool {
     matches!(
@@ -296,7 +296,7 @@ pub fn under_way(world: &World, rider: Entity) -> bool {
     rides(world, rider) && movement::moving(world, rider)
 }
 
-/// Every depth of water some mount of the game floats at, the shallowest first.
+/// Every depth of liquid some mount of the game floats at, the shallowest first.
 pub fn draughts(content: &Content) -> Vec<Meters> {
     let mut draughts: Vec<Meters> = content
         .table::<MountDef>()
@@ -387,10 +387,10 @@ pub fn uncallable(world: &World, caster: Entity, mount: MountId, aim: CastAim) -
             let floats = match aim {
                 CastAim::Point(spot) => area::load(content, tag.area)
                     .afloat(draught)
-                    .is_some_and(|water| water.walkable(spot)),
+                    .is_some_and(|liquid| liquid.walkable(spot)),
                 CastAim::Actor(_) | CastAim::None => false,
             };
-            (!floats).then(|| words.no_water_in_reach().into())
+            (!floats).then(|| words.no_liquid_in_reach().into())
         }
     }
 }
@@ -411,7 +411,7 @@ fn unwelcome(world: &World, caster: Entity, mount: MountId) -> Option<LineText> 
 }
 
 /// Seats `caster` on a `mount` of their own: where they stand, or for a mount that floats on the
-/// water at the spot `aim` picks.
+/// liquid at the spot `aim` picks.
 pub fn call(
     world: &mut World,
     caster: Entity,

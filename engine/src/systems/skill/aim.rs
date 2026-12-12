@@ -605,7 +605,7 @@ fn prompt(world: &mut World, gui: &egui::Context, me: Entity, aimed: Aimed) {
             (words.pick_shore(), words.step_off(), words.stay_aboard())
         }
         Aimed::Skill { skill, .. } if mount::called_by(world, skill).is_some_and(floats) => {
-            (words.pick_water(), words.launch(), words.put_away())
+            (words.pick_liquid(), words.launch(), words.put_away())
         }
         Aimed::Skill { .. } => (words.pick_spot(), words.use_there(), words.put_away()),
     };
@@ -665,7 +665,7 @@ fn spot_refusal(world: &World, me: Entity, aimed: Aimed, at: Pos<Meters>) -> Opt
     }
 }
 
-/// The outline of `shape` as the window shows it, lying on the ground or the water over it: none
+/// The outline of `shape` as the window shows it, lying on the ground or the liquid over it: none
 /// while any of it is out of the camera's sight.
 fn outline(world: &mut World, shape: &PlacedShape) -> Option<Vec<egui::Pos2>> {
     let view = render::view_of(world)?;
@@ -682,7 +682,7 @@ fn outline(world: &mut World, shape: &PlacedShape) -> Option<Vec<egui::Pos2>> {
 }
 
 /// What a skill of the targeting cast where the pointer points lands on: the fitting actor there,
-/// the ground point for an area, the point on the ground or the water over it for a spot, or
+/// the ground point for an area, the point on the ground or the liquid over it for a spot, or
 /// nothing fitting.
 fn aim_at(world: &mut World, pointed: &Pointed, targeting: Targeting) -> Option<CastAim> {
     match targeting {

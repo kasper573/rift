@@ -1,23 +1,23 @@
 // A sheet over the ground's pieces: a point on every point of a piece, lying a hair over the
-// ground wherever the sheet's terrain paints it, or on the water wherever the sheet's water lies,
+// ground wherever the sheet's terrain paints it, or on the liquid wherever the sheet's liquid lies,
 // weighted by how many of the four pixels round it name the sheet's terrain, or by how far the
-// sheet's water leads the other waters among them. Toward the rim of what a level draws, its
+// sheet's liquid leads the other liquids among them. Toward the rim of what a level draws, its
 // points move onto those of the level above, as the ground's do.
 import engine::core::render::world::gpu::terrain::{
-    ground, levels, lie_at, paint_of, piece_point, place_of, shape_at, shore_of, water_level,
-    water_of,
+    ground, levels, lie_at, paint_of, piece_point, place_of, shape_at, shore_of, liquid_level,
+    liquid_of,
 };
 
 struct Sheet {
     color: vec4<f32>,
-    // Which of the area's terrains the sheet lies over, or which of its waters on water.
+    // Which of the area's terrains the sheet lies over, or which of its liquids on liquid.
     index: u32,
-    on_water: u32,
+    on_liquid: u32,
     // How many samples off a point its openness is sought.
     open_samples: u32,
     // The steepest fall the surface tells, in metres a metre.
     fall_most: f32,
-    // For a sheet on water: whether a picture of the sky is bound for it to mirror, whether its
+    // For a sheet on liquid: whether a picture of the sky is bound for it to mirror, whether its
     // mirror looks for the land as well as the sky, and how much it bends what lies under it,
     // 0 for a player who has stilled that.
     under_sky: u32,
@@ -27,11 +27,11 @@ struct Sheet {
 
 @group(2) @binding(110) var<uniform> drawn_sheet: Sheet;
 // For each of the area's terrains its colour in the first row and its silt, in g, in the
-// second; for each of its waters how fast it fades each colour and its murk in the first row,
+// second; for each of its liquids how fast it fades each colour and its murk in the first row,
 // and the colour of its depths in the second.
 @group(2) @binding(111) var terrain_looks: texture_2d<f32>;
-@group(2) @binding(112) var water_looks: texture_2d<f32>;
-// The sky's picture, for a sheet on water to mirror, at every size.
+@group(2) @binding(112) var liquid_looks: texture_2d<f32>;
+// The sky's picture, for a sheet on liquid to mirror, at every size.
 @group(2) @binding(113) var sky_picture: texture_2d<f32>;
 @group(2) @binding(114) var sky_picture_sampler: sampler;
 
@@ -43,23 +43,23 @@ const SHEET_LIFT: f32 = 0.02;
 // square root.
 const FALL_MIDDLE: f32 = 32768.0;
 const FALL_LEVELS: f32 = 32767.0;
-// By how much of the pixels round a point the water named first leads one that ties with it.
+// By how much of the pixels round a point the liquid named first leads one that ties with it.
 const TIE_LEAD: f32 = 0.01;
-// How far behind the waterline dry ground lies before no waterline runs near it, as a share of
+// How far behind the shoreline dry ground lies before no shoreline runs near it, as a share of
 // how far back the shore's texels reach.
 const ASHORE: f32 = 0.95;
 
 // A point of a sheet: where it lies, its normal, its uv over the tile of ground under it, how much
-// water stands
-// over the ground under it, less than nothing where the ground stands over the water's level,
-// how heavily the sheet's terrain is painted there or how far the sheet's water leads the other
-// waters round it, more than nothing where the point is the sheet's and never nothing where
-// waters meet, how far it lies out from the waterline, less than nothing on dry ground behind it,
-// how far from the waterline the water round it lies at its most, and how the water's surface
-// falls there, in metres a metre toward east and south; and on water what the bed under
-// it gives the water (its colour, and its silt in a) and what the waters round it are like, the
-// waters meeting there blended: how fast they fade each colour with their murk in a, and the
-// colour of their depths. Off water, all of those are nothing.
+// liquid stands
+// over the ground under it, less than nothing where the ground stands over the liquid's level,
+// how heavily the sheet's terrain is painted there or how far the sheet's liquid leads the other
+// liquids round it, more than nothing where the point is the sheet's and never nothing where
+// liquids meet, how far it lies out from the shoreline, less than nothing on dry ground behind it,
+// how far from the shoreline the liquid round it lies at its most, and how the liquid's surface
+// falls there, in metres a metre toward east and south; and on liquid what the bed under
+// it gives the liquid (its colour, and its silt in a) and what the liquids round it are like, the
+// liquids meeting there blended: how fast they fade each colour with their murk in a, and the
+// colour of their depths. Off liquid, all of those are nothing.
 struct SheetPoint {
     world: vec3<f32>,
     normal: vec3<f32>,
@@ -99,14 +99,14 @@ fn sample_space_tile(level: u32, place: vec2<f32>) -> vec2<f32> {
 fn sheet_at(level: u32, sample: vec2<i32>) -> SheetPoint {
     var point: SheetPoint;
     let lie = lie_at(level, sample);
-    if drawn_sheet.on_water == 0u {
+    if drawn_sheet.on_liquid == 0u {
         point.weight = painted(level, sample);
         point.world = vec3<f32>(0.0, lie.w + SHEET_LIFT, 0.0);
         point.normal = normalize(lie.xyz);
         return point;
     }
     point = lying_round(level, sample);
-    let stands = water_level(level, sample);
+    let stands = liquid_level(level, sample);
     let shape = shape_at(level, sample);
     let spacing = levels[level].spacing;
     point.world = vec3<f32>(0.0, stands, 0.0);
@@ -116,7 +116,7 @@ fn sheet_at(level: u32, sample: vec2<i32>) -> SheetPoint {
     point.normal = normalize(vec3<f32>(point.fall.x, 1.0, point.fall.y));
     point.shore = shore_of(shape);
     point.open = point.shore;
-    // Only a point near a waterline has water round it that may lie no farther out than it. The
+    // Only a point near a shoreline has liquid round it that may lie no farther out than it. The
     // openness is sought as many metres off as the finest level's samples it is told in.
     let samples = max(u32(f32(drawn_sheet.open_samples) * 0.5 / spacing), 1u);
     if point.shore > -ground.shore_back * ASHORE && point.shore < f32(samples) * spacing {
@@ -161,10 +161,10 @@ fn painted(level: u32, sample: vec2<i32>) -> f32 {
     return select(0.0, total / count, count > 0.0);
 }
 
-// What lies round the sample `sample` of `level` of a sheet on water, of the four pixels round it: how far
-// the sheet's water leads the others among them, what their terrains give the water and what
-// their waters are like. Two waters that share the pixels evenly tie, and the one named first
-// in the area leads by a hair, so every point is one water's alone.
+// What lies round the sample `sample` of `level` of a sheet on liquid, of the four pixels round it: how far
+// the sheet's liquid leads the others among them, what their terrains give the liquid and what
+// their liquids are like. Two liquids that share the pixels evenly tie, and the one named first
+// in the area leads by a hair, so every point is one liquid's alone.
 fn lying_round(level: u32, sample: vec2<i32>) -> SheetPoint {
     let laid = levels[level];
     var point: SheetPoint;
@@ -173,21 +173,21 @@ fn lying_round(level: u32, sample: vec2<i32>) -> SheetPoint {
     for (var corner = 0; corner < 4; corner++) {
         let pixel = sample + vec2<i32>(corner % 2, corner / 2) - 1;
         if all(pixel >= laid.read_low) && all(pixel < laid.read_high) {
-            let water = i32(min(water_of(level, pixel), textureDimensions(water_looks).x - 1u));
+            let liquid = i32(min(liquid_of(level, pixel), textureDimensions(liquid_looks).x - 1u));
             let terrain = i32(min(paint_of(level, pixel), textureDimensions(terrain_looks).x - 1u));
-            named[count] = u32(water);
+            named[count] = u32(liquid);
             count += 1u;
             point.bed += vec4<f32>(
                 textureLoad(terrain_looks, vec2<i32>(terrain, 0), 0).rgb,
                 textureLoad(terrain_looks, vec2<i32>(terrain, 1), 0).g,
             );
-            point.fading += textureLoad(water_looks, vec2<i32>(water, 0), 0);
-            point.depths += textureLoad(water_looks, vec2<i32>(water, 1), 0).rgb;
+            point.fading += textureLoad(liquid_looks, vec2<i32>(liquid, 0), 0);
+            point.depths += textureLoad(liquid_looks, vec2<i32>(liquid, 1), 0).rgb;
         }
     }
     var own = 0.0;
     var rival = 0.0;
-    var rival_water = drawn_sheet.index;
+    var rival_liquid = drawn_sheet.index;
     for (var one = 0u; one < count; one++) {
         var alike = 0.0;
         for (var other = 0u; other < count; other++) {
@@ -195,15 +195,15 @@ fn lying_round(level: u32, sample: vec2<i32>) -> SheetPoint {
         }
         if named[one] == drawn_sheet.index {
             own = alike;
-        } else if alike > rival || (alike == rival && named[one] < rival_water) {
+        } else if alike > rival || (alike == rival && named[one] < rival_liquid) {
             rival = alike;
-            rival_water = named[one];
+            rival_liquid = named[one];
         }
     }
     let share = 1.0 / max(f32(count), 1.0);
     point.weight = (own - rival) * share;
     if rival > 0.0 {
-        point.weight += select(-TIE_LEAD, TIE_LEAD, drawn_sheet.index < rival_water);
+        point.weight += select(-TIE_LEAD, TIE_LEAD, drawn_sheet.index < rival_liquid);
     }
     point.bed *= share;
     point.fading *= share;

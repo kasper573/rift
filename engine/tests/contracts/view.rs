@@ -15,7 +15,7 @@ use bevy::world_serialization::WorldSerializationPlugin;
 use engine::core::audio::playback::{Listener, PlaySfx, SfxDef, SfxId, SfxPlace};
 use engine::core::content::gltf::PLACEHOLDER_LIFT;
 use engine::core::ground::{
-    GroundHeight, GroundSize, Heightfield, Relief, SAMPLES_PER_METER, WaterSurface,
+    GroundHeight, GroundSize, Heightfield, LiquidSurface, Relief, SAMPLES_PER_METER,
 };
 use engine::core::math::{Pos, Rect};
 use engine::core::render::camera::{WorldCamera, ground_hit};
@@ -158,9 +158,9 @@ fn the_camera_eases_toward_a_turn_and_comes_to_rest_on_it_at_any_frame_rate() {
 
 /// A player put close by, as off a boat onto a pier, shows there at once, and the camera glides
 /// after them from the first frame: on its way it looks no lower than where they floated and no
-/// higher than where they stand, whatever ground lies under the water between.
+/// higher than where they stand, whatever ground lies under the liquid between.
 #[test]
-fn the_camera_glides_after_a_player_put_ashore_without_looking_down_into_the_water() {
+fn the_camera_glides_after_a_player_put_ashore_without_looking_down_into_the_liquid() {
     let size = GroundSize {
         width: 32,
         height: 32,
@@ -182,7 +182,8 @@ fn the_camera_glides_after_a_player_put_ashore_without_looking_down_into_the_wat
         )))
         .insert_resource(GroundHeights {
             heights,
-            water: WaterSurface::dry(size, HEIGHTS),
+            liquid: LiquidSurface::dry(size, HEIGHTS),
+            walked: None,
             bounds: size.bounds(),
         })
         .insert_resource(CameraRig::new(testkit::look().camera))
@@ -1389,8 +1390,8 @@ fn spawn_hero(app: &mut App, content: &engine::core::content::Content, action: A
 }
 
 #[test]
-fn a_body_sounds_the_cues_its_clip_crosses_and_steps_on_the_ground_or_in_the_water_under_it() {
-    let pond = WaterSurface::from_fn(
+fn a_body_sounds_the_cues_its_clip_crosses_and_steps_on_the_ground_or_in_the_liquid_under_it() {
+    let pond = LiquidSurface::from_fn(
         GroundSize {
             width: 8,
             height: 8,
@@ -1400,7 +1401,7 @@ fn a_body_sounds_the_cues_its_clip_crosses_and_steps_on_the_ground_or_in_the_wat
     );
     let game = Game::new()
         .area("field", &Map::open(5, 5), json!([]))
-        .water("field", &pond)
+        .liquid("field", &pond)
         .sfx("whoosh")
         .sfx("thud")
         .sfx("crash")
@@ -1544,7 +1545,7 @@ fn a_body_sounds_the_cues_its_clip_crosses_and_steps_on_the_ground_or_in_the_wat
     );
     assert!(
         of(wader).len() >= 2 && of(wader).iter().all(|id| *id == sfx(testkit::POND)),
-        "a wader's feet sound the water they come down in, whatever lies under it: {heard:?}"
+        "a wader's feet sound the liquid they come down in, whatever lies under it: {heard:?}"
     );
     assert_eq!(
         of(sneaker),

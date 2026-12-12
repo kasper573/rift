@@ -31,8 +31,8 @@ use super::surface::{self, standing, surface_levels, surface_shapes, wet};
 use super::upload::{UploadBudget, UploadPlugin};
 use crate::core::budget::{Held, Pool, Taken};
 use crate::core::ground::{
-    GroundHeight, GroundSize, Heightfield, LaidGround, MadeTerrains, PaintMap, PaintNames,
-    SAMPLES_PER_METER, TILE_PIXELS, WarmthMap, WaterFalls, WaterLevel, WaterMap, WaterSurface,
+    GroundHeight, GroundSize, Heightfield, LaidGround, LiquidFalls, LiquidLevel, LiquidMap,
+    LiquidSurface, MadeTerrains, PaintMap, PaintNames, SAMPLES_PER_METER, TILE_PIXELS, WarmthMap,
     fall_margin,
 };
 use crate::core::jobs::Handoff;
@@ -103,14 +103,14 @@ pub struct SampleRect {
     pub high: (i64, i64),
 }
 
-/// What a piece of a level tells of its ground: how low and how high it lies, the water over it
-/// counted in, in metres, and which terrains paint it and which waters lie on it.
+/// What a piece of a level tells of its ground: how low and how high it lies, the liquid over it
+/// counted in, in metres, and which terrains paint it and which liquids lie on it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PieceTold {
     pub low: f32,
     pub high: f32,
     pub terrains: PaintNames,
-    pub waters: PaintNames,
+    pub liquids: PaintNames,
 }
 
 /// What is drawn of a clipmap: each level drawn, from the finest, every one up to the coarsest,
@@ -156,14 +156,14 @@ pub struct ClipmapShortfall {
 }
 
 impl GroundClipmap {
-    /// Holds the ground `laid`, with `water` and `waters`, in windows `side` samples across:
+    /// Holds the ground `laid`, with `liquid` and `liquids`, in windows `side` samples across:
     /// laid anew for a ground of another size, laid by other made terrains or held in other
     /// windows, else read again wherever it `changed`.
     pub fn lay(
         &mut self,
         laid: LaidGround,
-        water: &WaterSurface,
-        waters: &WaterMap,
+        liquid: &LiquidSurface,
+        liquids: &LiquidMap,
         side: u32,
         changed: &[Rect<Meters>],
     ) {
@@ -172,8 +172,8 @@ impl GroundClipmap {
             paint: laid.paint.clone(),
             warmth: laid.warmth.clone(),
             made: laid.made.clone(),
-            water: water.clone(),
-            waters: waters.clone(),
+            liquid: liquid.clone(),
+            liquids: liquids.clone(),
         };
         let layout = ClipmapLayout::of(laid.heights.size(), side);
         match &mut self.laid {
@@ -566,13 +566,13 @@ pub struct GpuClipmap {
 /// The textures of a clipmap, as they are bound to draw: arrays a layer a level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClipmapTexture {
-    /// At each sample the ground's height, then the height of the surface a sheet on water lies
-    /// on there: the water's where it stands, under the ground away from any. In metres.
+    /// At each sample the ground's height, then the height of the surface a sheet on liquid lies
+    /// on there: the liquid's where it stands, under the ground away from any. In metres.
     Heights,
     /// At each sample how the surface falls toward east and south, kept as
-    /// [`surface::SURFACE_FALL_MOST`] tells, and how far it lies out from the waterline; then
+    /// [`surface::SURFACE_FALL_MOST`] tells, and how far it lies out from the shoreline; then
     /// what lies on the pixel that begins there: the terrain painting it in the low byte, and
-    /// in the high one the water of the area's that lies there wherever any does.
+    /// in the high one the liquid of the area's that lies there wherever any does.
     Surface,
     /// The canopy over each square of [`CANOPY_TEXEL_SAMPLES`] samples: its colour with how
     /// much of the ground it covers, each of its bands in a layer of its own, a level's bands
@@ -623,8 +623,8 @@ struct ClipGround {
     paint: PaintMap,
     warmth: WarmthMap,
     made: MadeTerrains,
-    water: WaterSurface,
-    waters: WaterMap,
+    liquid: LiquidSurface,
+    liquids: LiquidMap,
 }
 
 /// A ground laid in a clipmap, and what is under way to keep the GPU's in step with it.
@@ -745,7 +745,7 @@ impl ClipGround {
             paint: &self.paint,
             heights: &self.heights,
             warmth: &self.warmth,
-            water: &self.water,
+            liquid: &self.liquid,
             made: &self.made,
         }
     }
@@ -777,9 +777,9 @@ impl ClipGround {
             Vec::new()
         };
         let ground = (parts == Parts::All).then(|| self.read_ground(level, rect));
-        let waters: Vec<u8> = if ground.is_some() {
+        let liquids: Vec<u8> = if ground.is_some() {
             level_block(
-                |level, first, columns, rows| self.waters.block_at(level, first, columns, rows),
+                |level, first, columns, rows| self.liquids.block_at(level, first, columns, rows),
                 (level, top),
                 ring,
                 ringed,
@@ -793,7 +793,7 @@ impl ClipGround {
             spacing,
             ground: ground.as_ref(),
             terrains: &terrains,
-            waters: &waters,
+            liquids: &liquids,
             canopy,
         };
         let band_rows = BAND_PIECES * i64::from(layout.piece());
@@ -811,7 +811,7 @@ impl ClipGround {
             .collect()
     }
 
-    /// The ground's heights and the surface of its water over the samples `rect` of `level`
+    /// The ground's heights and the surface of its liquid over the samples `rect` of `level`
     /// and as far round them as the surface is worked out from.
     fn read_ground(&self, level: u8, rect: SampleRect) -> GroundRead {
         let top = self.heights.top();
@@ -831,24 +831,24 @@ impl ClipGround {
                 size,
             )
         };
-        let water_from = |first, size| {
+        let liquid_from = |first, size| {
             level_block(
-                |level, first, columns, rows| self.water.block_kept(level, first, columns, rows),
+                |level, first, columns, rows| self.liquid.block_kept(level, first, columns, rows),
                 (level, top),
                 first,
                 size,
             )
         };
         let heights: Vec<GroundHeight> = heights_from(around, (wide, tall));
-        let water: Vec<WaterLevel> = water_from(around, (wide, tall));
-        let wet: Vec<bool> = wet(&heights, &water).collect();
+        let liquid: Vec<LiquidLevel> = liquid_from(around, (wide, tall));
+        let wet: Vec<bool> = wet(&heights, &liquid).collect();
         let falls = if wet.iter().any(|wet| *wet) {
             // The fall is read farther round than the shore, on a block of its own.
             let far = fall_margin(spacing);
             let wider = (wide + far as u32 * 2, tall + far as u32 * 2);
             let around = (around.0 - far as i64, around.1 - far as i64);
-            WaterFalls::read(
-                &standing(&heights_from(around, wider), &water_from(around, wider)),
+            LiquidFalls::read(
+                &standing(&heights_from(around, wider), &liquid_from(around, wider)),
                 wider.0 as usize,
                 spacing,
             )
@@ -856,7 +856,7 @@ impl ClipGround {
         } else {
             vec![Vec2::ZERO; heights.len()]
         };
-        let levels = surface_levels(&heights, &water, wide as usize);
+        let levels = surface_levels(&heights, &liquid, wide as usize);
         let ground: Vec<f64> = heights.iter().map(|height| height.meters().0).collect();
         let shapes = surface_shapes(&ground, &levels, &falls, wide as usize, spacing);
         GroundRead {
@@ -882,14 +882,14 @@ struct GroundRead {
 }
 
 /// What was read of the rectangle `rect` of `level`: its ground, where that was read, the
-/// terrains and waters over it and a pixel round it, and the canopy over it.
+/// terrains and liquids over it and a pixel round it, and the canopy over it.
 struct Read<'a> {
     level: u8,
     rect: SampleRect,
     spacing: Meters,
     ground: Option<&'a GroundRead>,
     terrains: &'a [u8],
-    waters: &'a [u8],
+    liquids: &'a [u8],
     canopy: Option<&'a Canopy>,
 }
 
@@ -928,7 +928,7 @@ impl Read<'_> {
                 let pixel = self.pixel(column, row);
                 heights.push([ground.ground[at] as f32, ground.levels[at] as f32]);
                 let [east, south, shore] = ground.shapes[at];
-                let lying = u16::from(self.terrains[pixel]) | u16::from(self.waters[pixel]) << 8;
+                let lying = u16::from(self.terrains[pixel]) | u16::from(self.liquids[pixel]) << 8;
                 surface.push([east, south, shore, lying]);
             }
         }
@@ -1057,10 +1057,10 @@ impl Read<'_> {
             low: low as f32,
             high: high as f32,
             terrains: names(self.terrains),
-            // Ground no water stands on or beside has none of the waters on it, whatever the
-            // water map says there.
-            waters: if wet {
-                names(self.waters)
+            // Ground no liquid stands on or beside has none of the liquids on it, whatever the
+            // liquid map says there.
+            liquids: if wet {
+                names(self.liquids)
             } else {
                 PaintNames::default()
             },

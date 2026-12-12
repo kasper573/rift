@@ -100,7 +100,7 @@ pub(super) fn overlay_walk(
 }
 
 /// Lines where the ground crosses each whole metre of height, every fifth one stronger, and where
-/// the bed under water drops to each depth traced.
+/// the bed under liquid drops to each depth traced.
 pub(super) fn overlay_contours(
     editor: &mut Editor,
     painter: &egui::Painter,

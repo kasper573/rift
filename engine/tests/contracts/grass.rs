@@ -2,8 +2,8 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{BufferDescriptor, BufferUsages};
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use engine::core::ground::{
-    GroundSize, Heightfield, LaidGround, MadeTerrains, PaintMap, SAMPLES_PER_METER, WarmthMap,
-    WaterSurface,
+    GroundSize, Heightfield, LaidGround, LiquidSurface, MadeTerrains, PaintMap, SAMPLES_PER_METER,
+    WarmthMap,
 };
 use engine::core::math::Pos;
 use engine::core::render::world::gpu::grass::{
@@ -50,12 +50,12 @@ fn a_covers_blades_grow_on_the_gpu_where_its_terrain_paints_rooted_on_the_ground
         .flat_map(|row| (0..2).map(move |column| GrassCell { column, row }))
         .collect();
     let (warmth, made) = (WarmthMap::climates(SIZE), MadeTerrains::default());
-    let water = WaterSurface::new(SIZE, HEIGHTS);
+    let liquid = LiquidSurface::new(SIZE, HEIGHTS);
     let laid = LaidGround {
         paint: &paint,
         heights: &heights,
         warmth: &warmth,
-        water: &water,
+        liquid: &liquid,
         made: &made,
     };
     let grounds: Vec<GrassGround> = cells

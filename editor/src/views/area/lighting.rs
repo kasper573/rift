@@ -71,7 +71,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
         part(
             ui,
             "Air",
-            "How many times more the water in saturated air scatters the sky's light than dry \
+            "How many times more the liquid in saturated air scatters the sky's light than dry \
              air's dust.",
             |ui| {
                 changed |= forms::of_type(

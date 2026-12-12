@@ -197,7 +197,7 @@ impl Stands {
 
     /// The props the stands grow `within` a stretch of `ground` that a view from far off
     /// `shows`: where `paint`, the paint of a stretch of the ground holding `within` at whatever
-    /// level, has the stand's terrain, and by the water and the ground read no finer than
+    /// level, has the stand's terrain, and by the liquid and the ground read no finer than
     /// `spacing`, or at their finest with none. Only the sites drawing a share low enough to
     /// show are gone over, and of those only the ones that could grow large enough have
     /// anything worked out, so a view that shows few works out and reads little, however much

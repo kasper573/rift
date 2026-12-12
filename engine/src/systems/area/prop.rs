@@ -15,7 +15,7 @@ use crate::core::content::{
     PartSpec, Parts, RowCheck, serial,
 };
 use crate::core::geometry::Capsule;
-use crate::core::ground::{Heightfield, WaterSurface};
+use crate::core::ground::{Heightfield, LiquidSurface};
 use crate::core::math::{Offset, Pos, Rect, Rng, smoothstep};
 use crate::core::render::world::gpu::arena::ColorVariety;
 use crate::core::spatial::SpatialIndex;
@@ -23,7 +23,7 @@ use crate::core::units::{Degrees, Meters};
 use crate::core::vfx::VfxPlay;
 use crate::systems::area::prop_material::PropMaterialId;
 use crate::systems::area::sky::{SkyCondition, SkyNow};
-use crate::systems::water::ripples::RippleSource;
+use crate::systems::liquid::ripples::RippleSource;
 
 pub type PropId = ContentId<PropDef>;
 
@@ -89,8 +89,8 @@ pub struct PropDef {
     /// ground or held in a hand: the flame of a lantern, the glow of a crystal.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effects: Vec<PropEffect>,
-    /// How it breaks the water it stands in, as a shoal of fish or a spring does. Without it,
-    /// it leaves the water as it is.
+    /// How it breaks the liquid it stands in, as a shoal of fish or a spring does. Without it,
+    /// it leaves the liquid as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ripples: Option<RippleSource>,
     /// Whether it is set into the walls it stands in, as a mason sets a gate: each wall that
@@ -117,7 +117,7 @@ pub enum PropStance {
     /// floor placed where it stands onto the floor's top, let down onto the floor or ground under
     /// it, and tilted along a slope, its shape as it is.
     Snap,
-    /// The water's surface where water lies over the ground under its middle, as ice, a buoy or
+    /// The liquid's surface where liquid lies over the ground under its middle, as ice, a buoy or
     /// a raft does; the ground where it is dry.
     Afloat,
 }
@@ -497,14 +497,14 @@ pub struct Scatter {
     pub seed: u64,
     #[serde(default, skip_serializing_if = "ScaleRange::is_default")]
     pub scale: ScaleRange,
-    /// How it grows where water lies over the ground: without it, it grows on dry ground alone.
+    /// How it grows where liquid lies over the ground: without it, it grows on dry ground alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wading: Option<Wading>,
 }
 
-/// How a strewn kind grows where water lies over the ground, as reeds and rushes do: in clumps
-/// about `clumps` wide, dense within them and none between, fewer and smaller as the water
-/// deepens, until none grow where it lies `deepest` deep; and on the dry ground beside the water
+/// How a strewn kind grows where liquid lies over the ground, as reeds and rushes do: in clumps
+/// about `clumps` wide, dense within them and none between, fewer and smaller as the liquid
+/// deepens, until none grow where it lies `deepest` deep; and on the dry ground beside the liquid
 /// in its clumps, as thickly as `ashore` of how thickly it grows in them.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -534,9 +534,9 @@ impl Wading {
     }
 }
 
-/// Whether what a scatter or a stand strews grows where it would stand, by the water over the
+/// Whether what a scatter or a stand strews grows where it would stand, by the liquid over the
 /// ground there, as its wading has it. Its clumps lie by place alone, so the scatters a stretch of
-/// water is split into join up, and kinds that wade alike share their shallows; which of the
+/// liquid is split into join up, and kinds that wade alike share their shallows; which of the
 /// places in them it fills it draws from its seed, the same on every machine.
 pub struct Wades {
     wading: Option<(Wading, Fbm<Perlin>)>,
@@ -557,7 +557,7 @@ impl Wades {
         }
     }
 
-    /// Whether it grows at `at`, under `depth` of water there, none on dry ground.
+    /// Whether it grows at `at`, under `depth` of liquid there, none on dry ground.
     pub fn grows(&self, at: Pos<Meters>, depth: Option<Meters>) -> bool {
         let Some((wading, noise)) = &self.wading else {
             return depth.is_none();
@@ -590,7 +590,7 @@ fn drawn_at(at: Pos<Meters>, seed: u64) -> f64 {
 }
 
 /// How a wading kind's clumps lie: noise from this seed, of so many octaves, each this much of the last; where in
-/// it, from 0 to 1, a clump's edge lies in the shallowest water and how much higher in the
+/// it, from 0 to 1, a clump's edge lies in the shallowest liquid and how much higher in the
 /// deepest it grows in, so its clumps grow fewer and smaller; and how far past its edge a clump
 /// grows whole.
 const CLUMP_SEED: u32 = 0x5EED_C1A5;
@@ -673,7 +673,7 @@ impl Scatter {
             .filter(move |placed| clearing.lets_grow(placed, &wades))
     }
 
-    /// The props of [`Scatter::expand`] that `shows` takes: by the water and the ground read no
+    /// The props of [`Scatter::expand`] that `shows` takes: by the liquid and the ground read no
     /// finer than `spacing`, or at their finest with none. A prop is asked about its ground only
     /// once `shows` takes it, so a view from far off, which takes few, reads little.
     pub fn expand_shown<'a>(
@@ -740,7 +740,7 @@ pub struct ScatterClearing {
     taken: Vec<Vec<Pos<Meters>>>,
     index: SpatialIndex,
     strewn: HashMap<PropId, Footprint>,
-    ground: Option<(Heightfield, WaterSurface)>,
+    ground: Option<(Heightfield, LiquidSurface)>,
 }
 
 impl Default for ScatterClearing {
@@ -756,12 +756,12 @@ impl Default for ScatterClearing {
 
 impl ScatterClearing {
     /// The ground `placed` takes, clear of the props `strewn`, scattered or grown by a stand, over
-    /// `heights` under `water`, where only what wades grows.
+    /// `heights` under `liquid`, where only what wades grows.
     pub fn of<'a>(
         content: &Content,
         placed: impl IntoIterator<Item = &'a PropPlacement>,
         strewn: impl IntoIterator<Item = PropId>,
-        (heights, water): (&Heightfield, &WaterSurface),
+        (heights, liquid): (&Heightfield, &LiquidSurface),
     ) -> ScatterClearing {
         let taken: Vec<Vec<Pos<Meters>>> = placed
             .into_iter()
@@ -784,22 +784,22 @@ impl ScatterClearing {
             taken,
             index,
             strewn,
-            ground: (!water.is_dry()).then(|| (heights.clone(), water.clone())),
+            ground: (!liquid.is_dry()).then(|| (heights.clone(), liquid.clone())),
         }
     }
 
-    /// Whether a prop strewn at `placed` grows there: clear of the ground taken, and where water
+    /// Whether a prop strewn at `placed` grows there: clear of the ground taken, and where liquid
     /// lies over the ground, only as `wades` lets it.
     pub fn lets_grow(&self, placed: &PropPlacement, wades: &Wades) -> bool {
-        let depth = self.ground.as_ref().and_then(|(heights, water)| {
-            water
+        let depth = self.ground.as_ref().and_then(|(heights, liquid)| {
+            liquid
                 .surface_over(heights, placed.at)
                 .map(|surface| Meters(surface.0 - heights.height_at(placed.at).0))
         });
         wades.grows(placed.at, depth) && self.keeps_clear(placed)
     }
 
-    /// [`ScatterClearing::lets_grow`] by the water and the ground read no finer than `spacing`,
+    /// [`ScatterClearing::lets_grow`] by the liquid and the ground read no finer than `spacing`,
     /// making no finer tile of either.
     pub fn lets_grow_from_afar(
         &self,
@@ -807,8 +807,8 @@ impl ScatterClearing {
         wades: &Wades,
         spacing: Meters,
     ) -> bool {
-        let depth = self.ground.as_ref().and_then(|(heights, water)| {
-            water
+        let depth = self.ground.as_ref().and_then(|(heights, liquid)| {
+            liquid
                 .surface_over_spacing(heights, placed.at, spacing)
                 .map(|surface| Meters(surface.0 - heights.height_at_spacing(placed.at, spacing).0))
         });

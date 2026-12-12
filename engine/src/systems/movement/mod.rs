@@ -21,7 +21,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::chunk::{Chunk, InChunk};
-use crate::core::content::{Content, RowCheck};
+use crate::core::content::Content;
 use crate::core::interpolate::{
     Interpolate, InterpolatePlugin, Jumps, PlaybackSystems, RenderValueSystems,
 };
@@ -555,7 +555,7 @@ fn stride(world: &World, id: Entity, dt: Seconds) -> MoverStep {
     }
 }
 
-/// How fast the actor moves: its pace, slowed by the water it wades through.
+/// How fast the actor moves: its pace, slowed by the liquid it wades through.
 pub fn speed_of(world: &World, entity: Entity) -> MetersPerSec {
     let pace = stat::effective(world, entity, StatKind::MovementSpeed);
     MetersPerSec(Meters(
@@ -563,67 +563,30 @@ pub fn speed_of(world: &World, entity: Entity) -> MetersPerSec {
     ))
 }
 
-/// How water slows whoever wades through it: not at all at its edge, easing to `slowest` of their
-/// pace where it stands `deepest`, and no slower past it, until it stands `too_deep` and carries
-/// nobody on foot.
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Wading {
-    pub deepest: Meters,
-    pub slowest: f32,
-    pub too_deep: Meters,
-}
-
-impl Wading {
-    /// The share of their pace a wader keeps in water `depth` deep.
-    pub fn share_at(&self, depth: Meters) -> f32 {
-        let deep = (depth.0 / self.deepest.0).clamp(0.0, 1.0) as f32;
-        1.0 - (1.0 - self.slowest) * deep
-    }
-
-    pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
-        cx.range(
-            format!("{pointer}/deepest"),
-            self.deepest.0,
-            0.01,
-            100.0,
-            "meters",
-        );
-        cx.range(
-            format!("{pointer}/slowest"),
-            self.slowest,
-            0.01,
-            1.0,
-            "of a wader's pace",
-        );
-        cx.at_least(
-            format!("{pointer}/too_deep"),
-            self.too_deep.0,
-            self.deepest.0,
-            "meters, no shallower than `deepest`",
-        );
-    }
-}
-
-/// The share of its pace the actor keeps in the water it stands in: all of it on dry ground, in
-/// the air, or in a game where water slows no one.
+/// The share of its pace the actor keeps in the liquid it stands in: all of it on dry ground, in
+/// the air, or on what carries it over the liquid.
 fn wading_share(world: &World, entity: Entity) -> f32 {
-    let content = world.resource::<Content>();
-    let Some(wading) = content.built::<GameSettings>().wading else {
-        return 1.0;
-    };
-    if airborne(world, entity) || mount::lifted(content, world, entity) {
+    if !afoot(world, entity) {
         return 1.0;
     }
+    let content = world.resource::<Content>();
     match (area::of_in(content, world, entity), position(world, entity)) {
-        (Some(area), Some(at)) => wading.share_at(area.water.depth_at(&area.heights, at)),
+        (Some(area), Some(at)) => area
+            .immersed(content, at)
+            .map_or(1.0, |immersed| immersed.pace_kept(content)),
         _ => 1.0,
     }
 }
 
+/// Whether the actor goes on the ground, through whatever liquid lies on it: not one that
+/// flies, nor one a mount carries through the air or over the liquid.
+pub fn afoot(world: &World, entity: Entity) -> bool {
+    !airborne(world, entity) && !mount::lifted(world.resource::<Content>(), world, entity)
+}
+
 /// Where the actor goes: over its area's ground, or through its air for a flyer, kept out of the
 /// safe zones when it is wild. A rider goes where what they ride goes: over the ground, through
-/// the air, or on the water deep enough to float it.
+/// the air, or on the liquid deep enough to float it.
 pub fn walk_of<'a>(content: &'a Content, world: &World, entity: Entity) -> Option<AreaWalk<'a>> {
     let area = area::of_in(content, world, entity)?;
     match mount::travels(content, world, entity) {
@@ -643,7 +606,7 @@ pub fn aloft(content: &Content, world: &World, entity: Entity) -> bool {
     }
 }
 
-/// The point `walker` would head for where the pointer points: on the water's surface for one
+/// The point `walker` would head for where the pointer points: on the liquid's surface for one
 /// whose mount carries them over it, on the ground for anyone else.
 pub fn pointed_spot(world: &World, walker: Entity, pointed: &Pointed) -> Option<Pos<Meters>> {
     if mount::lifted(world.resource::<Content>(), world, walker) {

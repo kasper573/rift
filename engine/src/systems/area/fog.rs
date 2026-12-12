@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::{ContentProblem, Loading, RowCheck, serial};
-use crate::core::ground::{Heightfield, WaterSurface};
+use crate::core::ground::{Heightfield, LiquidSurface};
 use crate::core::jobs::Handoff;
 use crate::core::math::{Pos, Rect, Rgb};
 use crate::core::render::RenderOrigin;
@@ -21,7 +21,7 @@ use crate::systems::GameSettings;
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::{AreaDef, AreaModule, placed};
 
-/// The floors of fog banks worked out over the ground and water under them.
+/// The floors of fog banks worked out over the ground and liquid under them.
 pub static LAYING: WorkKind = WorkKind::new("Laying fog banks", WorkStep::Standing);
 
 /// A bank of fog lying over the ground within `rect`: thickest at the lowest ground it lies
@@ -70,7 +70,7 @@ impl FogShafts {
     }
 }
 
-/// A bank as it lies in an area: over ground and water that lie nowhere lower than its floor
+/// A bank as it lies in an area: over ground and liquid that lie nowhere lower than its floor
 /// within it, worked out off the main thread the first time it is asked for, so neither a game
 /// loading nor a frame waits on reading the ground under every bank.
 #[derive(Clone, Debug)]
@@ -136,9 +136,9 @@ impl FogBank {
         Meters(at.distance_to(nearest))
     }
 
-    /// The lowest that `ground` and `water` lie within the bank, as near as a walk across it at
+    /// The lowest that `ground` and `liquid` lie within the bank, as near as a walk across it at
     /// every `FLOOR_STEPS`th of its sides finds, read no finer than the walk's step.
-    pub fn floor(&self, ground: &Heightfield, water: &WaterSurface) -> Meters {
+    pub fn floor(&self, ground: &Heightfield, liquid: &LiquidSurface) -> Meters {
         let low = self.rect.min();
         let size = self.rect.size;
         let step = Meters(size.width.min(size.height) / f64::from(FLOOR_STEPS));
@@ -150,7 +150,7 @@ impl FogBank {
                     low.y + size.height * f64::from(row) / f64::from(FLOOR_STEPS),
                 );
                 let height = ground.height_at_spacing(at, step).0;
-                height.max(water.height_at_spacing(at, step).0)
+                height.max(liquid.height_at_spacing(at, step).0)
             })
             .fold(f64::INFINITY, f64::min);
         Meters(floor)
@@ -197,13 +197,13 @@ impl FogBank {
 }
 
 impl LaidFog {
-    /// The bank's floor once it is worked out over `ground` and `water`, as [`FogBank::floor`]
+    /// The bank's floor once it is worked out over `ground` and `liquid`, as [`FogBank::floor`]
     /// finds it; none until then, while the working out, begun at the first ask, goes on off the
     /// main thread and is taken back as `handoff` says.
     pub fn floor(
         &self,
         ground: &Heightfield,
-        water: &WaterSurface,
+        liquid: &LiquidSurface,
         (work, handoff): (&Work, Handoff),
     ) -> Option<Meters> {
         let mut floor = self.floor.lock().unwrap_or_else(PoisonError::into_inner);
@@ -223,9 +223,10 @@ impl LaidFog {
                 }
             },
             Floor::Unasked => {
-                let (bank, ground, water) = (self.bank.clone(), ground.clone(), water.clone());
-                *floor =
-                    Floor::Working(work.spawn(&LAYING, async move { bank.floor(&ground, &water) }));
+                let (bank, ground, liquid) = (self.bank.clone(), ground.clone(), liquid.clone());
+                *floor = Floor::Working(
+                    work.spawn(&LAYING, async move { bank.floor(&ground, &liquid) }),
+                );
                 None
             }
         }

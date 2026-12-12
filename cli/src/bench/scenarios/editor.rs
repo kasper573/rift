@@ -5,7 +5,7 @@
 //! again, the scene's tree browsed and what it holds framed, and another area opened and left; and
 //! on the area of the game's home place, which may be far larger, the stage drawn back over all it
 //! takes in. Every target comes from what the editor's probe reports, and what a scenario picks
-//! from the game (a prop, a terrain, a water, another area) from the game's own content, so a
+//! from the game (a prop, a terrain, a liquid, another area) from the game's own content, so a
 //! scenario names nothing of any game.
 
 use std::cell::Cell;
@@ -19,7 +19,7 @@ use engine::systems::area::prop::{Footprint, PropDef};
 use engine::systems::area::{AreaDef, AreaId};
 use engine::systems::input::map::KeyModifiers;
 use engine::systems::probe::{
-    EditorSnapshot, EditorStage, GameAnswers, ProbeGameQuestion, ProbeUiElement, ProbeWater,
+    EditorSnapshot, EditorStage, GameAnswers, ProbeGameQuestion, ProbeLiquid, ProbeUiElement,
 };
 
 use crate::bench::editor::{CTRL, EditorDriver};
@@ -47,13 +47,13 @@ struct Picks {
     start: AreaId,
     prop: Option<String>,
     terrain: Option<String>,
-    water: Option<String>,
+    liquid: Option<String>,
     other_area: Option<String>,
 }
 
 impl Picks {
     /// The first prop of the game nobody walks around, so that placing or scattering it anywhere
-    /// changes no walk the game checks; the first terrain and the first water the area the game
+    /// changes no walk the game checks; the first terrain and the first liquid the area the game
     /// starts in lays, each by the name its file goes by; and the widest other area of the game,
     /// by its path.
     fn of(content: &Content) -> Picks {
@@ -73,7 +73,7 @@ impl Picks {
                 .min()
                 .map(stem),
             terrain: def.terrains.first().map(|id| stem(id.path(content))),
-            water: def.waters.first().map(|id| stem(id.path(content))),
+            liquid: def.liquids.first().map(|id| stem(id.path(content))),
             other_area: content
                 .table::<AreaDef>()
                 .iter()
@@ -160,18 +160,18 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
             })
         });
     }
-    if let Some(water) = picks.water {
+    if let Some(liquid) = picks.liquid {
         let land = DryLand {
             content: content.clone(),
             area: picks.start,
         };
         scenarios.push(EditorScenario {
             setup: Box::new(move |driver| {
-                take_tool(driver, WATER)?;
-                pick_in_inspector(driver, "water", &water)
+                take_tool(driver, LIQUID)?;
+                pick_in_inspector(driver, "liquid", &liquid)
             }),
             script: Box::new(move |driver| floods(driver, &land)),
-            ..scenario("editor-water", Class::Busy, |_| Ok(()))
+            ..scenario("editor-liquid", Class::Busy, |_| Ok(()))
         });
     }
     if let Some(area) = picks.other_area {
@@ -396,7 +396,7 @@ fn fresh_strokes(driver: &mut EditorDriver, pass: u32) -> Result<(), Failure> {
 }
 
 /// Ponds dug on dry land round the stage's middle, as many as [`FLOODS`]: each dug with strokes
-/// of the sculpt brush, Shift lowering it, and flooded with a click of the water tool, which fills
+/// of the sculpt brush, Shift lowering it, and flooded with a click of the liquid tool, which fills
 /// the pit it is clicked in. A pond whose flood spills past its pit, or that the game refuses, as
 /// where it would drown ground someone must stand on, is left dry, and the next is dug.
 fn floods(driver: &mut EditorDriver, land: &DryLand) -> Result<(), Failure> {
@@ -419,10 +419,10 @@ fn floods(driver: &mut EditorDriver, land: &DryLand) -> Result<(), Failure> {
         }
         let before = driver.snapshot()?.undoable;
         hands::move_pointer(driver, site)?;
-        hands::key(driver, WATER)?;
+        hands::key(driver, LIQUID)?;
         let would = hands::wait_for(
             driver,
-            "the water tool to show the flood whole",
+            "the liquid tool to show the flood whole",
             BUDGET,
             |snapshot| {
                 let says = |starts: &str| {
@@ -462,7 +462,7 @@ struct DryLand {
 impl DryLand {
     /// Where the stage shows dry land round its middle, as many as [`FLOOD_TRIES`]: points spread
     /// evenly over the ground round what the camera looks at, nearest first, each kept where the
-    /// game says no water lies and it shows well inside the stage.
+    /// game says no liquid lies and it shows well inside the stage.
     fn sites(&self, stage: &EditorStage) -> Vec<Pos<WindowPx>> {
         let mut answers = GameAnswers::default();
         let reach = stage.distance.0 * SITES_REACH;
@@ -475,17 +475,17 @@ impl DryLand {
                     stage.target.x + off * turn.cos(),
                     stage.target.y + off * turn.sin(),
                 );
-                let question = ProbeGameQuestion::Water {
+                let question = ProbeGameQuestion::Liquid {
                     area: self.area,
                     at,
                 };
                 let answer = answers.answer(&self.content, &question);
-                let (water, _) = with_content(ContentScope::of(&self.content), || {
-                    serde_json::from_str::<ProbeWater>(&answer)
+                let (liquid, _) = with_content(ContentScope::of(&self.content), || {
+                    serde_json::from_str::<ProbeLiquid>(&answer)
                 });
-                let water = water.ok()?;
-                let site = stage.window_point(at, water.ground);
-                (water.water.is_none() && inside.contains(site)).then_some(site)
+                let liquid = liquid.ok()?;
+                let site = stage.window_point(at, liquid.ground);
+                (liquid.liquid.is_none() && inside.contains(site)).then_some(site)
             })
             .take(FLOOD_TRIES as usize)
             .collect()
@@ -1003,7 +1003,7 @@ fn harness(why: &str) -> Failure {
 const SELECT: &str = "v";
 const SCULPT: &str = "s";
 const PAINT: &str = "b";
-const WATER: &str = "w";
+const LIQUID: &str = "w";
 const PLACE: &str = "p";
 const SCATTER: &str = "g";
 const SHIFT: KeyModifiers = KeyModifiers {
@@ -1033,10 +1033,10 @@ const STROKE_ROWS: [f32; 3] = [-80.0, 0.0, 80.0];
 /// [`PASS_SHIFTS_WITHIN`]: no multiple of it comes back to a row of [`STROKE_ROWS`] in a band.
 const PASS_SHIFT: f32 = 23.0;
 const PASS_SHIFTS_WITHIN: f32 = 240.0;
-/// How many floods the water scenario lays, of how many spots it tries.
+/// How many floods the liquid scenario lays, of how many spots it tries.
 const FLOODS: u32 = 3;
 const FLOOD_TRIES: u32 = 12;
-/// What the Water tool's inspector says while it reads the ground under the pointer, while the
+/// What the Liquid tool's inspector says while it reads the ground under the pointer, while the
 /// flood it shows spreads, and once it shows the flood a click lays there; and what it says of a
 /// flood that spills past the pit it is shown in, which is no pond.
 const FLOOD_READING: &str = "Point at the ground to see what a flood would fill";

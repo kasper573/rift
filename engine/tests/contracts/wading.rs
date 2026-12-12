@@ -1,4 +1,4 @@
-use engine::core::ground::{GroundSize, WaterSurface};
+use engine::core::ground::{GroundSize, LiquidSurface};
 use engine::core::math::Rng;
 use engine::core::units::Meters;
 use engine::systems::area::{self, AreaDef, AreaModule, PropPlacement};
@@ -10,7 +10,7 @@ const HEIGHT: u32 = 68;
 /// Where the scatters lie across the shore, clear of where the hero comes in.
 const STREWN_FROM: f64 = 2.0;
 const STREWN_DOWN: f64 = 64.0;
-/// Where the water's edge lies across the shore, and how far past it the water deepens by a metre.
+/// Where the liquid's edge lies across the shore, and how far past it the liquid deepens by a metre.
 const SHORE: f64 = 16.0;
 const DEEPENS_OVER: f64 = 24.0;
 const CLUMPS: f64 = 4.0;
@@ -22,19 +22,19 @@ const STREWN: f64 = 1.9;
 const TILE: f64 = 16.0;
 const CELL: f64 = 2.0;
 
-/// Plants keep out of the water unless they wade. Those that wade grow in it in clumps, fewer as
+/// Plants keep out of the liquid unless they wade. Those that wade grow in it in clumps, fewer as
 /// it deepens and none past their deepest, and thinly on the dry ground beside it; and their
 /// clumps lie by place alone, so the scatters a strew of them is split into join up, and two strews clump alike whatever
 /// their seeds.
 #[test]
-fn only_plants_that_wade_grow_in_water_in_clumps_that_thin_as_it_deepens() {
+fn only_plants_that_wade_grow_in_liquid_in_clumps_that_thin_as_it_deepens() {
     let seed = testkit::drawn_seed();
     let mut rng = Rng::new(seed);
     let size = GroundSize {
         width: WIDTH,
         height: HEIGHT,
     };
-    let water = WaterSurface::from_fn(size, HEIGHTS, |column, _| {
+    let liquid = LiquidSurface::from_fn(size, HEIGHTS, |column, _| {
         Meters(depth_at(f64::from(column) / 2.0))
     });
     let tiles = (0..(f64::from(WIDTH - 1) / TILE) as u32).flat_map(|column| {
@@ -77,7 +77,7 @@ fn only_plants_that_wade_grow_in_water_in_clumps_that_thin_as_it_deepens() {
         .prop("grass", json!({ "type": "circle", "radius": 0.05 }))
         .prop("reed", json!({ "type": "circle", "radius": 0.05 }))
         .area("shore", &Map::open(WIDTH as usize, HEIGHT as usize), scene)
-        .water("shore", &water)
+        .liquid("shore", &liquid)
         .hero("shore", 1.0, 1.0)
         .load();
     let id = content
@@ -131,13 +131,13 @@ fn only_plants_that_wade_grow_in_water_in_clumps_that_thin_as_it_deepens() {
     let (shallow, deep) = (per_square_meter(0.0, 1.0), per_square_meter(1.0, DEEPEST));
     assert!(
         deep < shallow,
-        "reeds grow fewer in deep water, {deep:.2} per m², than in shallow, {shallow:.2} (test seed {seed})"
+        "reeds grow fewer in deep liquid, {deep:.2} per m², than in shallow, {shallow:.2} (test seed {seed})"
     );
     let ashore =
         reeds.iter().filter(|placed| depth(placed) <= 0.0).count() as f64 / (SHORE * STREWN_DOWN);
     assert!(
         ashore > 0.0 && ashore < shallow,
-        "reeds grow on the dry ground beside the water, more thinly, {ashore:.2} per m², than in its shallows, {shallow:.2} (test seed {seed})"
+        "reeds grow on the dry ground beside the liquid, more thinly, {ashore:.2} per m², than in its shallows, {shallow:.2} (test seed {seed})"
     );
 
     let wet_cells = cells(SHORE, SHORE + DEEPENS_OVER);
@@ -155,7 +155,7 @@ fn only_plants_that_wade_grow_in_water_in_clumps_that_thin_as_it_deepens() {
     let bare = held.iter().filter(|held| !**held).count() as f64 / held.len() as f64;
     assert!(
         (0.1..0.9).contains(&bare),
-        "reeds in the shallows grow in clumps, leaving bare water between: {:.0}% of {CELL} m squares bare, where an even strew of {STREWN} per m² leaves next to none (test seed {seed})",
+        "reeds in the shallows grow in clumps, leaving bare liquid between: {:.0}% of {CELL} m squares bare, where an even strew of {STREWN} per m² leaves next to none (test seed {seed})",
         bare * 100.0
     );
     let alike =
@@ -167,7 +167,7 @@ fn only_plants_that_wade_grow_in_water_in_clumps_that_thin_as_it_deepens() {
     );
 }
 
-/// How deep the water lies `x` metres across the shore, below nothing on the dry ground.
+/// How deep the liquid lies `x` metres across the shore, below nothing on the dry ground.
 fn depth_at(x: f64) -> f64 {
     (x - SHORE) / DEEPENS_OVER
 }

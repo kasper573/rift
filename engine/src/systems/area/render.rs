@@ -31,10 +31,11 @@ use crate::systems::actor::Hitbox;
 use crate::systems::actor::plate::{self, PlateLabel};
 use crate::systems::area::rain::FallHeard;
 use crate::systems::area::sky::{self, Sky};
+use crate::systems::liquid::ripples::RippleSpot;
+use crate::systems::liquid::shown::ShownLiquids;
 use crate::systems::movement::{Position, RenderPosition};
 use crate::systems::player::session::MyCharacter;
 use crate::systems::screen::{self, ClientScreen};
-use crate::systems::water::ripples::RippleSpot;
 
 /// The top tiles of an area's grounds read before it is shown.
 pub static READING_TOPS: WorkKind = WorkKind::new("Reading the area", WorkStep::Loading);
@@ -146,9 +147,11 @@ fn show_area(world: &mut World) {
     let area = super::shared(&content, area_id).clone();
     world.insert_resource(GroundHeights {
         heights: area.heights.clone(),
-        water: area.water.clone(),
+        liquid: area.liquid.clone(),
+        walked: area.walked.clone(),
         bounds: area.size.bounds(),
     });
+    world.insert_resource(ShownLiquids::of(&content, &area));
     world.insert_resource(scenery::grade(&area.lighting));
     let (weather, _, cover) = weather(world, area_id, &area);
     world.insert_resource(scenery::shown_weather(&area.climate, &weather, 0.0));
@@ -432,7 +435,7 @@ fn place_objects(world: &mut World) {
 struct EffectsSought;
 
 /// Has every model newly shown play the vfx of the prop it is the model of, and send its
-/// ripples over the water, wherever it is shown: as an object's look, lying on the ground or
+/// ripples over the liquid, wherever it is shown: as an object's look, lying on the ground or
 /// held in a hand. A model no one gave an extent takes that of its mesh.
 fn play_prop_effects(world: &mut World) {
     let content = world.resource::<Content>().clone();

@@ -316,7 +316,7 @@ pub struct Resource {
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Left(pub u32);
 
-/// On a resource that lies on water: it stands on the water's surface, over the bed below.
+/// On a resource that lies on liquid: it stands on the liquid's surface, over the bed below.
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResourceAfloat;
 

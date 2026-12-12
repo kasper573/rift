@@ -348,6 +348,32 @@ pub fn apply_by(
     Applied::Took
 }
 
+/// Keeps a status on `actor` until `lasts` from now: put on anew where the actor doesn't carry
+/// it, and only held longer where it does, as the status it has been since it was put on, so
+/// what it does on a beat keeps its beat.
+pub fn renew(world: &mut World, actor: Entity, effect: StatusEffectId, lasts: Seconds) -> Applied {
+    let until = Some(world.resource::<WallClock>().now.after(lasts));
+    let held = world.get::<Statuses>(actor).and_then(|statuses| {
+        let held = statuses.get(effect)?;
+        Some(
+            held.until
+                .is_none_or(|held| until.is_some_and(|until| held >= until)),
+        )
+    });
+    match held {
+        None => apply(world, actor, effect, 1.0, Some(lasts)),
+        Some(true) => Applied::Took,
+        Some(false) => {
+            if let Some(mut statuses) = world.get_mut::<Statuses>(actor)
+                && let Some(held) = statuses.0.iter_mut().find(|held| held.effect == effect)
+            {
+                held.until = until;
+            }
+            Applied::Took
+        }
+    }
+}
+
 pub fn remove(world: &mut World, actor: Entity, effect: StatusEffectId) -> bool {
     let Some(mut statuses) = world.get_mut::<Statuses>(actor) else {
         return false;

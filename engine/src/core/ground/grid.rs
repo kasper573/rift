@@ -16,14 +16,15 @@ use rayon::prelude::*;
 
 use super::blocks::{BLOCK_AGES, BLOCK_MARGIN, BLOCK_PIXELS, BLOCK_SHIFT, Block, BlockKey, Blocks};
 use super::cache::{Cache, DRAWN, SAID};
-use super::tile::Tile;
+use super::tile::{Tile, next_revision};
 use super::values::{Level, MadePoint, Value};
+use super::worked::{TileWorker, WorkedFrom, WorkedTiles};
 use super::{
     GroundSize, PaintNames, Relief, SAMPLES_PER_METER, TILE_PIXELS, TILE_SHIFT, TileAt, TileKey,
     TilesChecked,
 };
 use crate::core::aged::AgedHold;
-use crate::core::content::{ContentProblem, FileVersion, StoredPart};
+use crate::core::content::{ContentFolder, ContentProblem, FileVersion, StoredPart};
 use crate::core::derived::{self, DerivedKey};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::units::{
@@ -338,6 +339,98 @@ impl<T: Value> GroundGrid<T> {
         self.forget_over(key);
         self.blocks.clear();
         self.earlier.store(None);
+    }
+
+    /// This ground with each tile of `tiles` worked out by `worker` over what this ground says
+    /// of it, when it is first read: what everything that reads the ground as played reads,
+    /// where this is the ground as its files have it. Each tile comes with what tells what the
+    /// worker works it out from, beside what this ground says: the same only while it would
+    /// work out the same values, and none where that can't be told, for a tile worked out
+    /// whenever it is read and never kept.
+    pub fn worked(
+        &self,
+        tiles: impl IntoIterator<Item = (TileKey, Option<WorkedFrom>)>,
+        worker: Arc<dyn TileWorker<T>>,
+    ) -> GroundGrid<T> {
+        let said = self.said_version();
+        let tiles: BTreeMap<TileKey, (String, Option<WorkedFrom>)> = tiles
+            .into_iter()
+            .map(|(key, from)| {
+                let from = said.zip(from).map(|(said, from)| {
+                    let mut hasher = blake3::Hasher::new();
+                    hasher.update(&said);
+                    hasher.update(&from);
+                    hasher.update(key.name().as_bytes());
+                    *hasher.finalize().as_bytes()
+                });
+                let told = match from {
+                    Some(from) => blake3::Hash::from_bytes(from).to_hex().to_string(),
+                    None => format!("unkept {}", next_revision()),
+                };
+                (key, (format!("worked/{}/{told}", key.name()), from))
+            })
+            .collect();
+        if tiles.is_empty() {
+            return self.clone();
+        }
+        let folder: Arc<dyn ContentFolder> = Arc::new(WorkedTiles {
+            files: self.clone(),
+            worker,
+            tiles: tiles
+                .iter()
+                .map(|(key, (path, from))| (path.clone(), (*key, *from)))
+                .collect(),
+        });
+        let mut worked = self.clone();
+        worked.own();
+        let top = worked.top();
+        let (stored, over_said) = (
+            Arc::make_mut(&mut worked.stored),
+            Arc::make_mut(&mut worked.over_said),
+        );
+        for (key, (path, _)) in &tiles {
+            stored.insert(*key, StoredPart::in_folder(folder.clone(), path.clone()));
+            over_said.extend(over([*key], top));
+        }
+        for key in tiles.keys() {
+            worked.forget_over(*key);
+        }
+        worked.blocks.clear();
+        worked
+    }
+
+    /// What tells what the files of this ground say from anything else they could: none while
+    /// an edit says anything, or a file can't tell its version.
+    pub fn said_version(&self) -> Option<WorkedFrom> {
+        if !self.edits.is_empty() {
+            return None;
+        }
+        let top = self.top();
+        let (across, down) = self.size.tiles_at(top);
+        let mut hasher = blake3::Hasher::new();
+        for row in 0..down {
+            for column in 0..across {
+                let key = TileKey {
+                    level: top,
+                    column,
+                    row,
+                };
+                if self.over_said.contains(&key) || self.says(key) {
+                    hasher.update(&key.name().into_bytes());
+                    hasher.update(&self.versions_under(key)?);
+                }
+            }
+        }
+        Some(*hasher.finalize().as_bytes())
+    }
+
+    /// What the files and edits say of the tile at `key`, each value unsaid where they leave it
+    /// to the level above.
+    pub(super) fn said_of(&self, key: TileKey) -> Result<Vec<T>, ContentProblem> {
+        Ok(match self.base(key)? {
+            Some(tile) => tile.values.to_vec(),
+            None => vec![T::UNSAID; (Tile::<T>::SIDE * Tile::<T>::SIDE) as usize],
+        })
     }
 
     /// Every tile a file or an edit says anything of, by level, coarsest last.
@@ -2619,23 +2712,23 @@ impl GroundGrid<super::GroundHeight> {
     }
 }
 
-impl GroundGrid<super::WaterLevel> {
-    /// No water anywhere over ground of `size`.
-    pub fn dry(size: GroundSize, relief: Relief) -> GroundGrid<super::WaterLevel> {
+impl GroundGrid<super::LiquidLevel> {
+    /// No liquid anywhere over ground of `size`.
+    pub fn dry(size: GroundSize, relief: Relief) -> GroundGrid<super::LiquidLevel> {
         GroundGrid::new(size, relief)
     }
 
-    /// Whether no water lies anywhere: no tile says any does.
+    /// Whether no liquid lies anywhere: no tile says any does.
     pub fn is_dry(&self) -> bool {
         !self.is_said()
     }
 
-    /// How deep the water stands over `ground` at `at`: nothing where the ground is dry.
+    /// How deep the liquid stands over `ground` at `at`: nothing where the ground is dry.
     pub fn depth_at(&self, ground: &super::Heightfield, at: Pos<Meters>) -> Meters {
         Meters((self.height_at(at).0 - ground.height_at(at).0).max(0.0))
     }
 
-    /// How deep the water stands over `ground` at the middle of each metre cell of the `size`
+    /// How deep the liquid stands over `ground` at the middle of each metre cell of the `size`
     /// cells from `origin`, row by row, as [`GroundGrid::depth_at`] tells it there: each middle
     /// lies on a sample.
     pub fn depths_in(
@@ -2650,27 +2743,27 @@ impl GroundGrid<super::WaterLevel> {
         let first = (sample(origin.x), sample(origin.y));
         let span = |cells: u32| cells.saturating_sub(1) * SAMPLES_PER_METER + 1;
         let (columns, rows) = (span(size.width), span(size.height));
-        let water = self.block(first, columns, rows);
+        let liquid = self.block(first, columns, rows);
         let heights = ground.block(first, columns, rows);
         size.cells()
             .map(|cell| {
                 let at = (cell.y as u32 * SAMPLES_PER_METER * columns
                     + cell.x as u32 * SAMPLES_PER_METER) as usize;
                 let depth =
-                    i64::from(water[at].millimeters()) - i64::from(heights[at].millimeters());
+                    i64::from(liquid[at].millimeters()) - i64::from(heights[at].millimeters());
                 Meters(depth.max(0) as f64 / 1000.0)
             })
             .collect()
     }
 
-    /// How high the water's surface stands at `at` where it stands over `ground`: none where the
+    /// How high the liquid's surface stands at `at` where it stands over `ground`: none where the
     /// ground is dry.
     pub fn surface_over(&self, ground: &super::Heightfield, at: Pos<Meters>) -> Option<Meters> {
         let surface = self.height_at(at);
         (surface.0 > ground.height_at(at).0).then_some(surface)
     }
 
-    /// [`GroundGrid::surface_over`] as the water and the ground lie at the coarsest level whose
+    /// [`GroundGrid::surface_over`] as the liquid and the ground lie at the coarsest level whose
     /// samples lie no farther apart than `spacing`, making no finer tile of either.
     pub fn surface_over_spacing(
         &self,
@@ -2684,7 +2777,7 @@ impl GroundGrid<super::WaterLevel> {
 
     /// Sets sample `(column, row)` dry.
     pub fn set_dry(&mut self, column: u32, row: u32) {
-        self.put(column, row, super::WaterLevel::DRY);
+        self.put(column, row, super::LiquidLevel::DRY);
     }
 }
 
@@ -2716,6 +2809,27 @@ impl GroundGrid<u8> {
     }
 
     /// The middle of pixel `(column, row)` on the ground.
+    /// The index named on most of each metre cell of the `size` cells from `origin`, row by row;
+    /// of equals, the first.
+    pub fn dominant_in(&self, origin: CellPos, size: GridSize) -> Vec<u8> {
+        let columns = size.width * SAMPLES_PER_METER;
+        let pixels = self.block(
+            (
+                i64::from(origin.x.max(0)) * i64::from(SAMPLES_PER_METER),
+                i64::from(origin.y.max(0)) * i64::from(SAMPLES_PER_METER),
+            ),
+            columns,
+            size.height * SAMPLES_PER_METER,
+        );
+        size.cells()
+            .map(|cell| {
+                super::dominant_of(cell, |column, row| {
+                    pixels[(row * columns + column) as usize]
+                })
+            })
+            .collect()
+    }
+
     pub fn pixel_pos(column: u32, row: u32) -> Pos<Meters> {
         let step = 1.0 / f64::from(SAMPLES_PER_METER);
         Pos::new(

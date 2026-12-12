@@ -132,7 +132,7 @@ fn a_preset_picks_every_part_at_once_but_the_window_and_a_part_picked_by_hand_is
         fullscreen: true,
         vsync: true,
         twinkling: false,
-        water_bends: false,
+        liquid_bends: false,
         ..VideoPreferences::default()
     };
     assert_eq!(
@@ -148,8 +148,8 @@ fn a_preset_picks_every_part_at_once_but_the_window_and_a_part_picked_by_hand_is
             "{quality:?} leaves the window as it was"
         );
         assert!(
-            !picked.twinkling && !picked.water_bends,
-            "{quality:?} leaves the stars held still and what lies under water unbent"
+            !picked.twinkling && !picked.liquid_bends,
+            "{quality:?} leaves the stars held still and what lies under liquid unbent"
         );
         let by_hand = VideoPreferences {
             bloom: !picked.bloom,

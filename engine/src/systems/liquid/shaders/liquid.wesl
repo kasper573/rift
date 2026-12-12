@@ -1,16 +1,16 @@
-// The header of a shader that paints a body of water: the sheet an area lays on the water's
-// surface wherever one of its waters lies, drawn once everything solid is, over a copy of that
+// The header of a shader that paints a body of liquid: the sheet an area lays on the liquid's
+// surface wherever one of its liquids lies, drawn once everything solid is, over a copy of that
 // picture. The engine's part is the optics, and the shader composes them in `vfx`, which says
 // what colour a pixel of the surface is and, in alpha, how much of the surface is there at all:
 //
 // `bed(bend)` is the picture behind the surface where a line of sight bent by `bend` lands, as
-// lit and shadowed in this very frame, with whatever stands in the water; a line that would
+// lit and shadowed in this very frame, with whatever stands in the liquid; a line that would
 // land on something in front of the surface falls back to the unbent one, which is also what
 // `sample` gives, as the image the shader is handed to work on. `column(bend)` is how
-// many metres of water the light crosses on the way to that point of the bed and back to the
+// many metres of liquid the light crosses on the way to that point of the bed and back to the
 // eye. `seen_through(behind, path)` is what is left of `behind` after `path` metres of this
-// water, each colour fading at its own rate, with the water's own body lit by the hour's light
-// laid over it. `water()` is the water the point belongs to, waters that meet blended across
+// liquid, each colour fading at its own rate, with the liquid's own body lit by the hour's light
+// laid over it. `liquid()` is the liquid the point belongs to, liquids that meet blended across
 // the metre they meet in, and `silt()` what the bed gives it: its colour, and its silt in a.
 //
 // `mirror(normal, rough)` is what the mirror of a face turned to `normal` shows, as rough as
@@ -20,12 +20,12 @@
 // the image is read. A shader calls `mirror` outside any branch that only some of its pixels
 // take: the glint reads the sky's lights, which llvmpipe faults on inside such a branch.
 // `mirrors(normal)` is how much of a mirror the face is from where the eye stands. `bends()` is
-// 0 for a player who has stilled the bending of what lies under water, 1 otherwise.
+// 0 for a player who has stilled the bending of what lies under liquid, 1 otherwise.
 //
-// As a sheet has them: `depth()` how many metres of water stand over the ground, `shore()` how
-// far the point lies out from the waterline, as far as the area's surface tells it, `open()` how far from
-// the waterline the water round the point lies at its most, which tells a brook or a pool from
-// the edge of a lake: no farther than `shore()` far out on open water, `fall()` how the
+// As a sheet has them: `depth()` how many metres of liquid stand over the ground, `shore()` how
+// far the point lies out from the shoreline, as far as the area's surface tells it, `open()` how far from
+// the shoreline the liquid round the point lies at its most, which tells a brook or a pool from
+// the edge of a lake: no farther than `shore()` far out on open liquid, `fall()` how the
 // surface falls there in metres a metre toward east and south, `position()` where the point lies
 // in the world, `eye()` where the camera looks from, `light()` what the hour lights a white,
 // level face to there, and the weather.
@@ -43,7 +43,7 @@ import bevy_pbr::render::mesh_view_bindings::{view_transmission_sampler, view_tr
 import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
 @if(DEPTH_PREPASS)
 import bevy_pbr::ssr::raymarch::{depth_ray_march_from_cs, depth_ray_march_march, depth_ray_march_new_from_depth, depth_ray_march_to_ws_dir};
-import engine::core::render::world::gpu::sheet::{drawn_sheet, sheet_point, sky_picture, sky_picture_sampler};
+import engine::core::render::world::gpu::sheet::{drawn_sheet, liquid_looks, sheet_point, sky_picture, sky_picture_sampler};
 import engine::core::render::world::gpu::terrain::{level_of, shore_at};
 import engine::core::render::world::shade::{caster_way, lighting};
 import engine::core::render::world::sky_picture::sky_round;
@@ -51,28 +51,28 @@ import engine::core::render::world::sky_picture::sky_round;
 @group(3) @binding(100) var<uniform> site: Site;
 @group(3) @binding(101) var<uniform> params: Params;
 
-// The water a point belongs to: the colour of its depths under a white light, and how much light
+// The liquid a point belongs to: the colour of its depths under a white light, and how much light
 // it sends back from within.
-struct Water {
+struct Liquid {
     depths: vec3<f32>,
     murk: f32,
 }
 
 const PI: f32 = 3.1415927;
-// How near the waterline, in metres, a pixel reads its place from it for itself.
+// How near the shoreline, in metres, a pixel reads its place from it for itself.
 const SHORE_READ: f32 = 1.5;
-// How much faster a bed all silt fades the light through the water over it, a metre, and within
+// How much faster a bed all silt fades the light through the liquid over it, a metre, and within
 // how many metres of depth its silt hangs: a third of it is left that far over the bed.
 const SILT_FADING: f32 = 3.0;
 const SILT_HANGS: f32 = 1.5;
 // How far across the screen a bent line of sight lands from the unbent one, in screen heights,
-// for a bend of one over a metre of water seen from a metre off; and the deepest water that
+// for a bend of one over a metre of liquid seen from a metre off; and the deepest liquid that
 // bends it any farther.
 const BEND_REACH: f32 = 0.5;
 const BEND_DEEPEST: f32 = 2.0;
-// What water bends light by, as glass does: how much slower light is in it than in air.
-const WATER_SLOWS: f32 = 1.333;
-// How much of a mirror water is seen straight on.
+// What liquid bends light by, as glass does: how much slower light is in it than in air.
+const LIQUID_SLOWS: f32 = 1.333;
+// How much of a mirror liquid is seen straight on.
 const MIRRORS_STRAIGHT: f32 = 0.02;
 // The least a mirrored line of sight climbs: a mirror never shows what lies under it.
 const MIRROR_CLIMBS: f32 = 0.02;
@@ -96,7 +96,7 @@ const IMAGE_SHAKES: f32 = 0.04;
 const GLINT_WIDENS: f32 = 0.0004;
 const GLINT_MOST: f32 = 8.0;
 
-struct WaterOutput {
+struct LiquidOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) world_position: vec4<f32>,
     @location(1) world_normal: vec3<f32>,
@@ -154,8 +154,8 @@ fn bends() -> f32 {
     return drawn_sheet.bends;
 }
 
-fn water() -> Water {
-    return Water(body, fades.a);
+fn liquid() -> Liquid {
+    return Liquid(body, fades.a);
 }
 
 fn silt() -> vec4<f32> {
@@ -174,8 +174,8 @@ fn column(bend: vec2<f32>) -> f32 {
     let under = bed_under(landing(bend));
     let seen = distance(under, spot);
     let sunk = max(spot.y - under.y, 0.0);
-    // The light goes down through the water no flatter than the surface bends it.
-    let steep = sqrt(1.0 - (1.0 - caster.y * caster.y) / (WATER_SLOWS * WATER_SLOWS));
+    // The light goes down through the liquid no flatter than the surface bends it.
+    let steep = sqrt(1.0 - (1.0 - caster.y * caster.y) / (LIQUID_SLOWS * LIQUID_SLOWS));
     return seen + sunk / steep;
 }
 
@@ -249,7 +249,7 @@ fn glint(face: vec3<f32>, rough: f32, toward: vec3<f32>) -> vec3<f32> {
 }
 
 // Where on screen the line of sight bent by `bend` lands: the pixel's own place moved by the
-// bend, farther the deeper the water and the nearer the surface; the pixel's own place where
+// bend, farther the deeper the liquid and the nearer the surface; the pixel's own place where
 // what shows there stands in front of the surface.
 fn landing(bend: vec2<f32>) -> vec2<f32> {
     let own = frag_coord_to_uv(pixel.xy);
@@ -284,7 +284,7 @@ fn depth_behind(at: vec2<f32>) -> f32 {
 }
 
 // Where in the world what lies behind the surface at `at` on screen lies: straight under the
-// surface's own point, as deep as the water stands, for a view that kept no depth of it.
+// surface's own point, as deep as the liquid stands, for a view that kept no depth of it.
 @if(DEPTH_PREPASS)
 fn bed_under(at: vec2<f32>) -> vec3<f32> {
     let behind = depth_behind(at);
@@ -334,9 +334,9 @@ fn land_met(level: vec3<f32>, shaken: vec3<f32>) -> vec4<f32> {
 }
 
 @vertex
-fn vertex(@builtin(instance_index) instance: u32, @location(0) grid: vec3<f32>) -> WaterOutput {
+fn vertex(@builtin(instance_index) instance: u32, @location(0) grid: vec3<f32>) -> LiquidOutput {
     let point = sheet_point(grid, instance);
-    var out: WaterOutput;
+    var out: LiquidOutput;
     out.world_position = vec4<f32>(point.world, 1.0);
     out.position = position_world_to_clip(point.world);
     out.world_normal = point.normal;
@@ -351,16 +351,16 @@ fn vertex(@builtin(instance_index) instance: u32, @location(0) grid: vec3<f32>) 
 }
 
 @fragment
-fn fragment(in: WaterOutput) -> FragmentOutput {
+fn fragment(in: LiquidOutput) -> FragmentOutput {
     caster = caster_way();
-    // Near the waterline its place is read for the pixel itself, so it runs smoothly where the
+    // Near the shoreline its place is read for the pixel itself, so it runs smoothly where the
     // sheet's own points would turn it at each of them.
     var offshore = in.lies.y;
     if abs(offshore) < SHORE_READ {
         offshore = mix(shore_at(level_of(in.instance), in.world_position.xz), offshore, smoothstep(0.6 * SHORE_READ, SHORE_READ, abs(offshore)));
     }
-    // A point belongs to the water that leads among the pixels round it, and no water lies
-    // where none stands over the ground, or behind the waterline.
+    // A point belongs to the liquid that leads among the pixels round it, and no liquid lies
+    // where none stands over the ground, or behind the shoreline.
     if in.depths.a <= 0.0 || in.lies.x <= 0.0 || offshore <= 0.0 {
         discard;
     }
@@ -390,7 +390,12 @@ fn fragment(in: WaterOutput) -> FragmentOutput {
     input.V = calculate_view(in.world_position, input.is_orthographic);
     shine = lighting(input).rgb;
     let painted = vfx(in.uv);
-    let shown = mix(behind_at(frag_coord_to_uv(pixel.xy)), painted.rgb, clamp(painted.a, 0.0, 1.0));
+    let there = clamp(painted.a, 0.0, 1.0);
+    // The sheet's own liquid's glow, and in alpha whether snow lies on it.
+    let shows = textureLoad(liquid_looks, vec2<i32>(i32(min(drawn_sheet.index, textureDimensions(liquid_looks).x - 1u)), 2), 0);
+    let snowed = shows.a * snow_lying(spot, 1.0) * there;
+    let lit = mix(behind_at(frag_coord_to_uv(pixel.xy)), painted.rgb, there) + shows.rgb * there;
+    let shown = mix(lit, snow_color * shine, snowed);
     var out: FragmentOutput;
     out.color = main_pass_post_lighting_processing(input, vec4<f32>(shown, 1.0));
     return out;

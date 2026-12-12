@@ -1,10 +1,10 @@
 use bevy::prelude::*;
 use engine::core::ground::{
-    GroundSize, Heightfield, SAMPLES_PER_METER, WaterFalls, shore_distances,
+    GroundSize, Heightfield, LiquidFalls, SAMPLES_PER_METER, shore_distances,
 };
 use engine::core::render::world::cover::{Patch, Place, Spread, strew_places};
+use engine::core::render::world::liquid::{SHORE_BACK, SHORE_REACH};
 use engine::core::render::world::lod::GRAIN_PIXELS;
-use engine::core::render::world::water::{SHORE_BACK, SHORE_REACH};
 use engine::core::units::{GROUND_ORIGIN, Meters};
 use testkit::HEIGHTS;
 
@@ -59,7 +59,7 @@ fn a_river_whose_level_drops_in_steps_runs_evenly_downstream_round_its_bends() {
             Some(1.0 - 0.008 * (along / 20) as f64)
         })
         .collect();
-    let falls = WaterFalls::read(&river, side, spacing);
+    let falls = LiquidFalls::read(&river, side, spacing);
     let even = 0.008 / 10.0;
     for (column, row, way) in [(80, 45, Vec2::X), (155, 120, Vec2::Y)] {
         let fall = falls.at(column, row);
@@ -77,18 +77,18 @@ fn a_river_whose_level_drops_in_steps_runs_evenly_downstream_round_its_bends() {
     let pond: Vec<Option<f64>> = (0..side * side)
         .map(|at| (at % side > 30).then_some(1.0))
         .collect();
-    let still = WaterFalls::read(&pond, side, spacing);
+    let still = LiquidFalls::read(&pond, side, spacing);
     assert!(
         (0..side * side).all(|at| still.at(at % side, at / side).length() < 1e-6),
-        "still water falls no way"
+        "still liquid falls no way"
     );
 }
 
 #[test]
-fn water_tells_how_far_it_lies_from_the_waterline_where_the_ground_comes_through_it() {
+fn liquid_tells_how_far_it_lies_from_the_shoreline_where_the_ground_comes_through_it() {
     let spacing = Meters(1.0 / SAMPLES_PER_METER as f64);
     let (columns, rows) = (80, 4);
-    // A bank three times as steep under the water as over it: the waterline lies three
+    // A bank three times as steep under the liquid as over it: the shoreline lies three
     // quarters of the way from the last wet point to the first dry one.
     let lake: Vec<f64> = (0..columns * rows)
         .map(|at| if at % columns < 60 { 0.3 } else { -0.1 })

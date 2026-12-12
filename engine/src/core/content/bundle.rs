@@ -103,6 +103,11 @@ pub struct StoredPart {
 }
 
 impl StoredPart {
+    /// The file at `path` of `folder`, to read later.
+    pub fn in_folder(folder: Arc<dyn ContentFolder>, path: String) -> StoredPart {
+        StoredPart { folder, path }
+    }
+
     pub fn read(&self) -> std::io::Result<Vec<u8>> {
         self.folder.read(&self.path)
     }

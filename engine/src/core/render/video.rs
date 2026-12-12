@@ -45,10 +45,10 @@ pub struct VideoPreferences {
     pub detail: PropDetail,
     /// The stars flicker, each at its own pace; off, each holds its mean brightness.
     pub twinkling: bool,
-    /// What water's mirror looks for.
-    pub water_mirrors: WaterMirrors,
-    /// What lies under water shows bent by the ripples over it; off, it shows where it lies.
-    pub water_bends: bool,
+    /// What liquid's mirror looks for.
+    pub liquid_mirrors: LiquidMirrors,
+    /// What lies under liquid shows bent by the ripples over it; off, it shows where it lies.
+    pub liquid_bends: bool,
 }
 
 impl Default for VideoPreferences {
@@ -65,8 +65,8 @@ impl Default for VideoPreferences {
             grass: GrassQuality::default(),
             detail: PropDetail::default(),
             twinkling: true,
-            water_mirrors: WaterMirrors::default(),
-            water_bends: true,
+            liquid_mirrors: LiquidMirrors::default(),
+            liquid_bends: true,
         }
     }
 }
@@ -74,10 +74,10 @@ impl Default for VideoPreferences {
 impl VideoPreferences {
     /// These preferences with every part of the finish at `quality`, the window as it is.
     pub fn at(self, quality: Quality) -> VideoPreferences {
-        let water_mirrors = if quality >= Quality::Medium {
-            WaterMirrors::LandAndSky
+        let liquid_mirrors = if quality >= Quality::Medium {
+            LiquidMirrors::LandAndSky
         } else {
-            WaterMirrors::SkyOnly
+            LiquidMirrors::SkyOnly
         };
         let (shadows, ambient_occlusion, anti_aliasing, view_distance, grass, detail) =
             match quality {
@@ -131,7 +131,7 @@ impl VideoPreferences {
             view_distance,
             grass,
             detail,
-            water_mirrors,
+            liquid_mirrors,
             ..self
         }
     }
@@ -359,13 +359,13 @@ impl ViewDistance {
     }
 }
 
-/// What water's mirror looks for: the sky alone, or the land, the boats and whatever else
-/// stands over the water as well, found by following each mirrored line of sight across the
-/// picture, which is the dearest thing water draws.
+/// What liquid's mirror looks for: the sky alone, or the land, the boats and whatever else
+/// stands over the liquid as well, found by following each mirrored line of sight across the
+/// picture, which is the dearest thing liquid draws.
 #[derive(
     Serialize, Deserialize, VariantArray, AsRefStr, Clone, Copy, Debug, Default, PartialEq, Eq,
 )]
-pub enum WaterMirrors {
+pub enum LiquidMirrors {
     SkyOnly,
     #[default]
     LandAndSky,

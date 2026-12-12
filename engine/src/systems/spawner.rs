@@ -65,7 +65,7 @@ pub struct Spawner {
         skip_serializing_if = "Option::is_none"
     )]
     pub within: Option<Rect<Meters>>,
-    /// What its entries are placed on. Only resources lie on water.
+    /// What its entries are placed on. Only resources lie on liquid.
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub on: SpawnSurface,
 }
@@ -137,8 +137,8 @@ pub enum SpawnSurface {
     /// The ground everyone walks.
     #[default]
     Ground,
-    /// Wherever water stands, clear of every prop.
-    Water,
+    /// Wherever liquid stands, clear of every prop.
+    Liquid,
 }
 
 #[derive(JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -319,12 +319,12 @@ impl Population {
                 1,
                 "shares",
             );
-            if on == SpawnSurface::Water && matches!(share.what, Spawns::Npc { .. }) {
+            if on == SpawnSurface::Liquid && matches!(share.what, Spawns::Npc { .. }) {
                 cx.error(
                     format!("{pointer}/spawns/{index}"),
-                    "walks on water",
-                    "an npc in a spawner that places on water",
-                    "resources alone on water: an npc walks the ground",
+                    "walks on liquid",
+                    "an npc in a spawner that places on liquid",
+                    "resources alone on liquid: an npc walks the ground",
                 );
             }
             if self.spawns[..index]
@@ -1548,11 +1548,11 @@ fn spawn_drawn(
                     let at = point(world, &area.walk(), &room)?;
                     Some(resource::spawn(world, def, at, area_id))
                 }
-                SpawnSurface::Water => {
-                    let water = area
-                        .standing_water()
-                        .expect("an area that spawns on water keeps a field of its water");
-                    let at = point(world, &water, &room)?;
+                SpawnSurface::Liquid => {
+                    let liquid = area
+                        .standing_liquid()
+                        .expect("an area that spawns on liquid keeps a field of its liquid");
+                    let at = point(world, &liquid, &room)?;
                     let afloat = resource::spawn(world, def, at, area_id);
                     world.entity_mut(afloat).insert(ResourceAfloat);
                     Some(afloat)

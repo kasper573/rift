@@ -337,7 +337,7 @@ fn warm_questions(content: &Content) -> Result<Vec<WarmQuestions>, String> {
         ("pictured", gates::ASK_WARM, &|at| {
             ProbeGameQuestion::Pictured { area, at }
         }),
-        ("water", gates::ASK_WARM, &|at| ProbeGameQuestion::Water {
+        ("liquid", gates::ASK_WARM, &|at| ProbeGameQuestion::Liquid {
             area,
             at,
         }),

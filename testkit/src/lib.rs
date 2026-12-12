@@ -25,7 +25,7 @@ pub use bag::saved_bag;
 pub use crowd::{crowd, wide_crowd};
 pub use game::{
     APEX, BODY, CLIP, Declared, GEAR, Game, HEIGHTS, Map, POND, ROCK, RUN_PACE, TURF, WALK_PACE,
-    clip, clip_on, look, part_file, path, rig_clips, rig_file, speech, stats, typing,
+    clip, clip_on, look, part_file, path, rig_clips, rig_file, speech, stats, still_liquid, typing,
 };
 pub use landscape::{Material, ground_picture};
 pub use players::{confer, saved_as};

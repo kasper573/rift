@@ -8,6 +8,7 @@ pub mod flags;
 pub mod hour;
 pub mod inspect;
 pub mod lighting;
+pub mod liquid;
 pub mod modules;
 pub mod nodes;
 pub mod overlays;
@@ -34,7 +35,6 @@ pub mod tools;
 pub mod viewport;
 pub mod walkable;
 pub mod warps;
-pub mod water;
 
 pub use resize::ResizeDialog;
 
@@ -161,7 +161,7 @@ pub enum AreaTool {
     Select,
     Sculpt,
     Paint,
-    Water,
+    Liquid,
     Place,
     Scatter,
     Module,
@@ -200,7 +200,7 @@ impl AreaTool {
             AreaTool::Select => EditorKey::SelectTool,
             AreaTool::Sculpt => EditorKey::SculptTool,
             AreaTool::Paint => EditorKey::PaintTool,
-            AreaTool::Water => EditorKey::WaterTool,
+            AreaTool::Liquid => EditorKey::LiquidTool,
             AreaTool::Place => EditorKey::PlaceTool,
             AreaTool::Scatter => EditorKey::ScatterTool,
             AreaTool::Module => EditorKey::ModuleTool,
@@ -246,7 +246,7 @@ pub struct AreaViewState {
     pub paint_terrain: Option<String>,
     /// Which ground the paint brush lays it on.
     pub paint_mask: PaintMask,
-    /// Whether the picture leaves the water out, to show the bare bed.
+    /// Whether the picture leaves the liquid out, to show the bare bed.
     pub bare_bed: bool,
     pub stroke: Option<Stroke>,
     /// The strokes the brush has begun that wait to be laid, in order: each on the bundle as it
@@ -254,7 +254,7 @@ pub struct AreaViewState {
     pub held_strokes: VecDeque<HeldStroke>,
     /// A stroke whose files are being written, shown until they are.
     pub committing: Option<Stroke>,
-    pub water: water::WaterTool,
+    pub liquid: liquid::LiquidTool,
     pub placeable: Option<Placeable>,
     /// How a prop placed next is turned.
     pub place_yaw: Degrees,
@@ -324,8 +324,8 @@ impl AreaViewState {
     pub fn laying(&self) -> bool {
         self.stroke.as_ref().is_some_and(Stroke::ended)
             || self.held_strokes.iter().any(HeldStroke::ended)
-            || self.water.laying
-            || self.water.asked.is_some()
+            || self.liquid.laying
+            || self.liquid.asked.is_some()
     }
 
     fn new(bundle: &str) -> AreaViewState {
@@ -394,7 +394,7 @@ impl AreaViewState {
             | self.placing.take().is_some()
             | self.stroke.take().is_some()
             | !std::mem::take(&mut self.held_strokes).is_empty()
-            | self.water.cancel()
+            | self.liquid.cancel()
     }
 
     /// The blueprint the Place tool stamps, when one is picked.
@@ -1046,17 +1046,17 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         .stroke
         .as_ref()
         .or(view.committing.as_ref())
-        .or(view.water.flood.as_ref().map(|flood| &flood.stroke))
+        .or(view.liquid.flood.as_ref().map(|flood| &flood.stroke))
         .map(|stroke| StrokeTerrain {
             revision: stroke.revision,
             heights: stroke.heights.clone(),
             paint: stroke.paint.clone(),
-            water: stroke.water.clone(),
-            water_map: stroke.water_map.clone(),
-            waters: stroke
-                .waters
+            liquid: stroke.liquid.clone(),
+            liquid_map: stroke.liquid_map.clone(),
+            liquids: stroke
+                .liquids
                 .iter()
-                .filter_map(|&water| frame.reader.path_of(water).map(str::to_owned))
+                .filter_map(|&liquid| frame.reader.path_of(liquid).map(str::to_owned))
                 .collect(),
         })
         .or_else(|| frame.edited_terrain());
@@ -1502,7 +1502,7 @@ fn stand_spot(
     let stand_prop = |prop: PropId, at: Pos<Meters>, yaw: Degrees| Ghost {
         prop,
         place: area.snap_surfaces.stand(
-            (&area.heights, &area.water),
+            (&area.heights, &area.liquid),
             &PropPlacement {
                 prop,
                 at,
@@ -1925,12 +1925,12 @@ impl AreaSnapshot {
             revision: self.made,
             heights: Arc::new(def.heights.clone()),
             paint: Arc::new(def.paint.clone()),
-            water: Arc::new(def.water.clone()),
-            water_map: Arc::new(def.water_map.clone()),
-            waters: def
-                .waters
+            liquid: Arc::new(def.liquid.clone()),
+            liquid_map: Arc::new(def.liquid_map.clone()),
+            liquids: def
+                .liquids
                 .iter()
-                .filter_map(|&water| self.reader.path_of(water).map(str::to_owned))
+                .filter_map(|&liquid| self.reader.path_of(liquid).map(str::to_owned))
                 .collect(),
         })
     }
@@ -1942,7 +1942,7 @@ impl AreaSnapshot {
             Pictured::Blueprint(_)
             | Pictured::Prop(_)
             | Pictured::Stage
-            | Pictured::Water(_)
+            | Pictured::Liquid(_)
             | Pictured::Terrain(..) => None,
         }
     }

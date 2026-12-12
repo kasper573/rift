@@ -25,7 +25,7 @@ use crate::systems::area::heavens::NEAREST_SHELL;
 use crate::systems::area::sky::{self, Sky};
 use crate::systems::area::{Area, AreaId};
 use crate::systems::launch::{ServerDay, ServerDaylight};
-use crate::systems::water::ripples::{RIPPLE_CELL, RippleSource};
+use crate::systems::liquid::ripples::{RIPPLE_CELL, RippleSource};
 use crate::systems::{GameSettings, WorldArea};
 
 /// How many shells rain is drawn on round the eye at most, each over the whole picture.
@@ -122,8 +122,8 @@ impl Snowfall {
 /// every metre it falls in a full wind, so it lands downwind of the cloud it falls from; drawn
 /// round the eye by a shader of the rain stage, filled with `params`, on a shell at each distance
 /// of `shells`; the ground soaking through over `wets` of a cloudburst and drying over `dries` once
-/// the rain stops; breaking the water it strikes as `ripples` tell, a drop `every` so often on
-/// each patch of water `scatter` wide in a cloudburst and fewer in lighter rain, or leaving it
+/// the rain stops; breaking the liquid it strikes as `ripples` tell, a drop `every` so often on
+/// each patch of liquid `scatter` wide in a cloudburst and fewer in lighter rain, or leaving it
 /// as it is without them; and sounding as `sounds` say.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1369,7 +1369,7 @@ impl Rainfall {
                 format!("{pointer}/ripples/scatter"),
                 ripples.scatter.0,
                 RIPPLE_CELL.0,
-                "meters, the width of a patch of water a drop strikes, no narrower than the \
+                "meters, the width of a patch of liquid a drop strikes, no narrower than the \
                  ripples are followed at",
             );
         }

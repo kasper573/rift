@@ -1,15 +1,15 @@
-//! The stage a water's shader runs in: the sheet an area lays over its ground wherever one of
-//! its waters lies, drawn after everything solid, over the picture of what lies behind it.
+//! The stage a liquid's shader runs in: the sheet an area lays over its ground wherever one of
+//! its liquids lies, drawn after everything solid, over the picture of what lies behind it.
 
 use crate::core::vfx::shader::{CLOCK_CHECK, site_prelude};
 use crate::core::vfx::stage::{BLANK_VFX, main_defs, with_defs};
 use crate::core::vfx::{ShaderPass, Stage, StageKind, StageSpec, Stages};
 use crate::systems::area::stages::{treading, weather_helpers};
-use crate::systems::water::ripples::{RIPPLE_CELL, RIPPLE_SIDE};
+use crate::systems::liquid::ripples::{RIPPLE_CELL, RIPPLE_SIDE};
 
-/// A shader painting the surface of a body of water.
-pub const WATER: Stage = Stage::registered(&StageSpec {
-    name: "water",
+/// A shader painting the surface of a body of liquid.
+pub const LIQUID: Stage = Stage::registered(&StageSpec {
+    name: "liquid",
     kind: StageKind::Pass,
     header,
     check_header,
@@ -22,7 +22,7 @@ pub const WATER: Stage = Stage::registered(&StageSpec {
         "wind_gust",
         "bed",
         "column",
-        "water",
+        "liquid",
         "silt",
         "seen_through",
         "mirror",
@@ -35,18 +35,18 @@ pub const WATER: Stage = Stage::registered(&StageSpec {
         "position",
         "eye",
         "light",
-        "waterline",
+        "shoreline",
         "ripple",
     ],
     passes,
 });
 
 pub fn register(stages: &mut Stages) {
-    stages.add(WATER);
+    stages.add(LIQUID);
 }
 
-const HEADER: &str = include_str!("shaders/water.wesl");
-const CHECK_HEADER: &str = include_str!("shaders/water_check.wgsl");
+const HEADER: &str = include_str!("shaders/liquid.wesl");
+const CHECK_HEADER: &str = include_str!("shaders/liquid_check.wgsl");
 const WADING: &str = include_str!("shaders/wading.wgsl");
 
 fn header() -> String {
@@ -59,7 +59,7 @@ fn check_header() -> String {
 
 fn helpers() -> String {
     format!(
-        "{}\n{}\n// How far apart the points of the water the ripples are followed at lie, in metres, and how many of them the field holds each way.\nconst RIPPLE_CELL: f32 = {:?};\nconst RIPPLE_SIDE: f32 = {:?};",
+        "{}\n{}\n// How far apart the points of the liquid the ripples are followed at lie, in metres, and how many of them the field holds each way.\nconst RIPPLE_CELL: f32 = {:?};\nconst RIPPLE_SIDE: f32 = {:?};",
         weather_helpers(),
         treading(WADING),
         RIPPLE_CELL.0,
@@ -67,7 +67,7 @@ fn helpers() -> String {
     )
 }
 
-/// A water draws as the sheet over the ground's patches alone.
+/// A liquid draws as the sheet over the ground's patches alone.
 fn passes() -> Vec<ShaderPass> {
     vec![ShaderPass {
         name: "sheet",

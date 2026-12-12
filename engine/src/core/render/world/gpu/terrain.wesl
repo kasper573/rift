@@ -58,8 +58,8 @@ struct TerrainGround {
     // 0 where they stand as far as the ground goes.
     horizon_start: f32,
     horizon: f32,
-    // How far the surface's texels tell a point lies from the waterline at their most, in
-    // metres, out on the water and back over dry ground.
+    // How far the surface's texels tell a point lies from the shoreline at their most, in
+    // metres, out on the liquid and back over dry ground.
     shore_reach: f32,
     shore_back: f32,
 }
@@ -68,13 +68,13 @@ struct TerrainGround {
 // The pieces each view draws, the view's from its first instance.
 @group(2) @binding(101) var<storage, read> pieces: array<GroundPiece>;
 @group(2) @binding(102) var<storage, read> levels: array<GroundLevel>;
-// At each sample the ground's height and the height of the water's surface over it, under the
-// ground away from any water, in metres.
+// At each sample the ground's height and the height of the liquid's surface over it, under the
+// ground away from any liquid, in metres.
 @group(2) @binding(103) var heights: texture_2d_array<f32>;
-// At each sample the water's surface: its fall toward east and south as levels over the
+// At each sample the liquid's surface: its fall toward east and south as levels over the
 // midpoint, and how far it lies from the nearest dry ground, up to the shore's reach at the
 // texel's most; then what lies on the pixel that begins there: the terrain painting it in the
-// low byte, the water of the area's that lies there in the high one.
+// low byte, the liquid of the area's that lies there in the high one.
 @group(2) @binding(108) var surfaces: texture_2d_array<u32>;
 
 // Where a point of the shared grid lies on the piece a view draws: its level, its sample, how
@@ -168,9 +168,9 @@ fn height_of(level: u32, sample: vec2<i32>) -> f32 {
     return textureLoad(heights, texel_of(level, readable(level, sample)), level, 0).r;
 }
 
-// How high the water's surface stands at `sample` of `level`, in metres: under the ground away
-// from water.
-fn water_level(level: u32, sample: vec2<i32>) -> f32 {
+// How high the liquid's surface stands at `sample` of `level`, in metres: under the ground away
+// from liquid.
+fn liquid_level(level: u32, sample: vec2<i32>) -> f32 {
     return textureLoad(heights, texel_of(level, readable(level, sample)), level, 0).g;
 }
 
@@ -184,23 +184,23 @@ fn paint_of(level: u32, pixel: vec2<i32>) -> u32 {
     return textureLoad(surfaces, texel_of(level, readable_pixel(level, pixel)), level, 0).a & 0xffu;
 }
 
-// Which of the area's waters the pixel `pixel` of `level` belongs to.
-fn water_of(level: u32, pixel: vec2<i32>) -> u32 {
+// Which of the area's liquids the pixel `pixel` of `level` belongs to.
+fn liquid_of(level: u32, pixel: vec2<i32>) -> u32 {
     return textureLoad(surfaces, texel_of(level, readable_pixel(level, pixel)), level, 0).a >> 8u;
 }
 
 // The shore level of a surface at the shore's reach.
 const SHORE_MOST: f32 = 65535.0;
 
-// How far out from the waterline the point a surface is of lies, in metres, less than nothing
+// How far out from the shoreline the point a surface is of lies, in metres, less than nothing
 // behind it.
 fn shore_of(shape: vec3<f32>) -> f32 {
     return shape.z / SHORE_MOST * (ground.shore_reach + ground.shore_back) - ground.shore_back;
 }
 
-// How far out from the waterline the point `at` of `level`, metres from the views' origin, lies,
+// How far out from the shoreline the point `at` of `level`, metres from the views' origin, lies,
 // in metres, less than nothing behind it: read from the nine samples of the ground round it,
-// each weighing less the farther off, so the waterline it tells runs smoothly between them,
+// each weighing less the farther off, so the shoreline it tells runs smoothly between them,
 // where a mesh's own points would have it turn at every one.
 fn shore_at(level: u32, at: vec2<f32>) -> f32 {
     let sample = sample_space(level, at);

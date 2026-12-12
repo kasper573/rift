@@ -16,7 +16,7 @@ use crate::systems::messages;
 use crate::systems::skill::casting::CastAim;
 
 /// Seats an actor on a mount of their own: where they stand, or for a mount that
-/// floats, on the water at the spot the skill that runs this was aimed at.
+/// floats, on the liquid at the spot the skill that runs this was aimed at.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[schemars(transform = SchemaMark::System.with("mount"))]
 pub struct Mount {

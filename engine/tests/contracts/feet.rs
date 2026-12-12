@@ -1,7 +1,7 @@
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use bevy::transform::TransformPlugin;
-use engine::core::ground::{GroundSize, Heightfield, SAMPLES_PER_METER, WaterSurface};
+use engine::core::ground::{GroundSize, Heightfield, LiquidSurface, SAMPLES_PER_METER};
 use engine::core::render::GroundHeights;
 use engine::core::render::RenderOrigin;
 use engine::core::render::world::layers::{
@@ -195,7 +195,8 @@ fn walk(across: f32, along: f32, most_roll: f32, pace: f32, stops: Option<usize>
         )))
         .insert_resource(GroundHeights {
             heights: heights.clone(),
-            water: WaterSurface::dry(SIZE, HEIGHTS),
+            liquid: LiquidSurface::dry(SIZE, HEIGHTS),
+            walked: None,
             bounds: SIZE.bounds(),
         })
         .insert_resource(Ground(heights))

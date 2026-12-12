@@ -1,5 +1,5 @@
 //! `rift regions`: draws an area's regions from its land, as a spec lays them out. Each region
-//! grows from a spot over the land, crossing water and steep ground at a cost, so the borders
+//! grows from a spot over the land, crossing liquid and steep ground at a cost, so the borders
 //! between neighbours settle in seas, along rivers and over ridges; siblings that cover their
 //! parent share its land as the spec balances it, and the line between two neighbours is one line
 //! both borders follow point for point. The same spec draws the same regions every run, so a

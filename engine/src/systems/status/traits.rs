@@ -46,7 +46,7 @@ pub enum Trait {
     Ban(Ban),
     Exemption(Exemption),
     /// Seen only by itself, its party and those who perceive it, and spectral: with no footsteps,
-    /// treading no cover and stirring no water.
+    /// treading no cover and stirring no liquid.
     Concealment,
     /// The actor sees the concealed: those within a distance of it, or all of them with none.
     Perception {

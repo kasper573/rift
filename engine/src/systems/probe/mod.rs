@@ -17,8 +17,8 @@ pub use frames::{
 };
 pub use game::{
     GameAnswers, ProbeArea, ProbeBinding, ProbeBindings, ProbeButton, ProbeFrameQuestion,
-    ProbeGame, ProbeGameQuestion, ProbeGesture, ProbeInterfaceIcon, ProbeItem, ProbeNamedObject,
-    ProbeNpc, ProbeProp, ProbeResident, ProbeSkill, ProbeSpawner, ProbeStanding, ProbeWater,
+    ProbeGame, ProbeGameQuestion, ProbeGesture, ProbeInterfaceIcon, ProbeItem, ProbeLiquid,
+    ProbeNamedObject, ProbeNpc, ProbeProp, ProbeResident, ProbeSkill, ProbeSpawner, ProbeStanding,
     STANDING_ASKED_AT_MOST,
 };
 pub use hitches::{SystemTimes, time_systems, timing_layer};
@@ -162,7 +162,7 @@ pub struct ProbeProtocol {
     pub route: Option<Vec<Pos<Meters>>>,
     #[schemars(with = "Vec<PosSchema>")]
     pub points: Vec<Pos<Meters>>,
-    pub water: ProbeWater,
+    pub liquid: ProbeLiquid,
     pub terrain: Option<TerrainId>,
     pub standing: Option<Vec<ProbeStanding>>,
     pub batch: Vec<serde_json::Value>,

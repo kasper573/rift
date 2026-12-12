@@ -234,7 +234,7 @@ pub fn falling_on(world: &World, at: Pos<Meters>) -> f32 {
         .resource::<ServerShelters>()
         .0
         .get_or_init(|| Shelters::of(content, area));
-    let stood = DVec3::new(at.x, area.heights.height_at(at).0, at.y);
+    let stood = DVec3::new(at.x, area.stood_at(at).0, at.y);
     if kept_off(stood, lean, |ground| shelters.top_over(ground)) {
         0.0
     } else {
@@ -664,7 +664,7 @@ impl Shelters {
                 Some(Sheltering {
                     stance: area
                         .snap_surfaces
-                        .stand((&area.heights, &area.water), &placed),
+                        .stand((&area.heights, &area.liquid), &placed),
                     low: model.low,
                     high: model.high,
                     top: model.top.clone(),

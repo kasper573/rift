@@ -10,7 +10,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::ShaderType;
 use bevy::render::storage::ShaderBuffer;
 
-use super::afloat::WaterLid;
+use super::afloat::LiquidLid;
 use super::gpu::clearing::ClearedAway;
 use super::opacity::Opacity;
 
@@ -123,7 +123,7 @@ pub(super) fn install(app: &mut App) {
 /// slot of the look it wears, those its scene spawns among them meanwhile, and lays the looks in
 /// the buffer. A mesh takes each from the nearest thing it is drawn with that says it: its own
 /// tree's, or for a piece another thing holds, its holder's. A mesh under a thing that stopped
-/// shining loses its look. A lid over the water keeps its tag for the water's level.
+/// shining loses its look. A lid over the liquid keeps its tag for the liquid's level.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn tag(
     fading: Query<(Entity, Ref<Opacity>)>,
@@ -133,7 +133,7 @@ pub(super) fn tag(
     said: Query<(Option<&Opacity>, Option<&ClearedAway>)>,
     holders: Query<&ChildOf>,
     children: Query<&Children>,
-    meshes: Query<Option<&MeshTag>, (With<Mesh3d>, Without<WaterLid>)>,
+    meshes: Query<Option<&MeshTag>, (With<Mesh3d>, Without<LiquidLid>)>,
     pieces: Query<&HeldPiece>,
     holding: Query<&Holds>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,

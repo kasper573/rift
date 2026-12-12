@@ -15,7 +15,7 @@ use crate::core::units::Meters;
 pub struct Pointed {
     pub ray: Ray3d,
     pub ground: Option<Pos<Meters>>,
-    /// Where the ray meets what lies open to the sky: over water its surface, short of the bed
+    /// Where the ray meets what lies open to the sky: over liquid its surface, short of the bed
     /// beneath that `ground` is.
     pub surface: Option<Pos<Meters>>,
 }

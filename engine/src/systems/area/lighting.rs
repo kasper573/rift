@@ -22,7 +22,7 @@ pub const MAX_LIGHTS: usize = 8;
 /// The light an area stands in: a sun, if it is outside, standing where it stands at noon, which
 /// also lights the sky above it unless the sky is dark, the full moon opposite it lighting the
 /// world by night; how the dome of that sky is painted, the ambient light everywhere, the grade
-/// its picture is tinted by, and how many times more the water in saturated air scatters the
+/// its picture is tinted by, and how many times more the liquid in saturated air scatters the
 /// sky's light than dry air's dust.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

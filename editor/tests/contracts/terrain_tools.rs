@@ -2,14 +2,14 @@ use std::time::{Duration, Instant};
 
 use editor::app::Editor;
 use editor::views::area::brush::{Brush, PaintMask, SculptMode, Stroke, StrokeKind, commit};
-use editor::views::area::water::{Flood, FloodRefused, OpenSides};
+use editor::views::area::liquid::{Flood, FloodRefused, OpenSides};
 use editor::views::area::{AreaSnapshot, AreaTool, contours, nodes, place, scatter, view_key};
-use engine::core::ground::{GroundSize, TileKey, WaterSurface};
+use engine::core::ground::{GroundSize, LiquidSurface, TileKey};
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{Degrees, Meters};
 use engine::core::work::Work;
 use engine::systems::area::{AreaDef, AreaModule, TerrainDef};
-use engine::systems::water::WaterDef;
+use engine::systems::liquid::LiquidDef;
 use serde_json::json;
 use testkit::{Game, HEIGHTS, Map, POND, path};
 use ui::egui;
@@ -122,7 +122,7 @@ fn strokes_made_one_right_after_another_each_land_as_a_step() {
 
 #[test]
 fn a_paint_stroke_lands_in_the_paint_map_on_the_ground_its_mask_lets_it() {
-    let pond = WaterSurface::from_fn(
+    let pond = LiquidSurface::from_fn(
         GroundSize {
             width: 8,
             height: 8,
@@ -131,7 +131,7 @@ fn a_paint_stroke_lands_in_the_paint_map_on_the_ground_its_mask_lets_it() {
         |column, _| Meters(if column >= 8 { 0.5 } else { 0.0 }),
     );
     let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(support::game().water(support::AREA, &pond), &scratch);
+    let mut editor = support::open(support::game().liquid(support::AREA, &pond), &scratch);
     let before = terrain(&editor);
     let rock = editor
         .reader()
@@ -150,7 +150,7 @@ fn a_paint_stroke_lands_in_the_paint_map_on_the_ground_its_mask_lets_it() {
     };
     for (mask, painted, kept) in [
         (PaintMask::Anywhere, vec![wet, dry], vec![beyond]),
-        (PaintMask::UnderWater, vec![wet], vec![dry, beyond]),
+        (PaintMask::UnderLiquid, vec![wet], vec![dry, beyond]),
         (PaintMask::DryGround, vec![dry], vec![wet, beyond]),
     ] {
         let masked = StrokeKind::Paint {
@@ -205,8 +205,8 @@ fn a_flood_fills_a_basin_to_its_rim_and_is_undone_as_one_step() {
     let pond = editor
         .reader()
         .expect("a reader")
-        .id_of::<WaterDef>(&path("water", POND))
-        .expect("the pond is a water");
+        .id_of::<LiquidDef>(&path("liquid", POND))
+        .expect("the pond is a liquid");
     let level = Meters(-0.1);
     assert_eq!(
         Flood::begin(&Work::default(), &basin, beyond, pond, Some(level)).err(),
@@ -233,27 +233,27 @@ fn a_flood_fills_a_basin_to_its_rim_and_is_undone_as_one_step() {
     support::settled(&mut editor);
     let flooded = terrain(&editor);
     assert!(
-        flooded.water.depth_at(&flooded.heights, middle) > Meters(0.1),
-        "water stands in the basin"
+        flooded.liquid.depth_at(&flooded.heights, middle) > Meters(0.1),
+        "liquid stands in the basin"
     );
     assert_eq!(
-        flooded.water.depth_at(&flooded.heights, beyond),
+        flooded.liquid.depth_at(&flooded.heights, beyond),
         Meters(0.0),
         "the ground beyond the rim stays dry"
     );
-    assert_eq!(flooded.waters, [pond], "the area names the water laid");
+    assert_eq!(flooded.liquids, [pond], "the area names the liquid laid");
     assert!(
         Flood::begin(&Work::default(), &flooded, middle, pond, Some(level)).is_err(),
-        "water already standing at the level takes no more"
+        "liquid already standing at the level takes no more"
     );
     editor.undo();
     let undone = terrain(&editor);
     assert_eq!(
-        undone.water.depth_at(&undone.heights, middle),
+        undone.liquid.depth_at(&undone.heights, middle),
         Meters(0.0),
         "undoing the flood leaves the basin dry"
     );
-    assert!(undone.waters.is_empty(), "and the area names no water");
+    assert!(undone.liquids.is_empty(), "and the area names no liquid");
 }
 
 #[test]
@@ -301,7 +301,7 @@ fn contours_follow_the_whole_metres_of_a_hill() {
         column: 0,
         row: 0,
     };
-    let flat_contours = contours::trace_tile(&flat.heights, &flat.water, tile);
+    let flat_contours = contours::trace_tile(&flat.heights, &flat.liquid, tile);
     assert!(flat_contours.heights.is_empty() && flat_contours.depths.is_empty());
     let at = Pos::new(8.0, 8.0);
     let mut stroke = Stroke::begin(
@@ -311,7 +311,7 @@ fn contours_follow_the_whole_metres_of_a_hill() {
     )
     .expect("a sculpt stroke");
     laid(&mut stroke, &Brush::default(), at, 8.0, Meters(0.0));
-    let traced = contours::trace_tile(&stroke.heights, &stroke.water, tile).heights;
+    let traced = contours::trace_tile(&stroke.heights, &stroke.liquid, tile).heights;
     let heights: Vec<f64> = traced.iter().map(|contour| contour.level.0).collect();
     assert!(
         heights.contains(&1.0),

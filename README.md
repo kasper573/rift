@@ -241,14 +241,14 @@ would, through the program's own bindings, confirming each input through the pro
 | `editor-undo` | Strokes of the brush undone, then done again. |
 | `editor-scene` | The scene's tree scrolled through, its folders opened and rows in them framed on the stage. |
 | `editor-paint` | Its ground painted with its first terrain. |
-| `editor-water` | Water laid with its first water. |
+| `editor-liquid` | Liquid laid with its first liquid. |
 | `editor-switch` | The game's widest other area opened from the files' filter, and the first area's tab clicked again. |
 | `editor-overview` | The stage of the home area turned and panned, drawn back as far as it goes. |
 
 A scenario the game has nothing to play with is left out: `walk` without open ground to walk to,
 `crossings` without a warp out of the home area, `combat` without a crowd place, `lookout` and
 `journey` without walkable ground, `ride` and `fly` without such a mount, `editor-paint` and
-`editor-water` without a terrain or a water, `editor-switch` without another area.
+`editor-liquid` without a terrain or a liquid, `editor-switch` without another area.
 
 These flags choose what runs:
 

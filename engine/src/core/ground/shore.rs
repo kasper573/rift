@@ -1,14 +1,14 @@
-//! How far the water lies from its shore: what a sheet on the water tells its shader of where it
+//! How far the liquid lies from its shore: what a sheet on the liquid tells its shader of where it
 //! laps the dry ground.
 
 use crate::core::units::Meters;
 
-/// How far each point of a lattice `columns` across lies from the waterline: out on the water up
+/// How far each point of a lattice `columns` across lies from the shoreline: out on the liquid up
 /// to `reach`, and on dry ground as far behind it as it lies, below nothing, down to `back`.
-/// `depths` say of each point, row by row, how much water stands over it, in metres, nothing or
-/// less on dry ground, as far as the ground stands over the water beside it; the points lie
-/// `spacing` apart. The waterline runs between a wet point and a dry one beside it where the
-/// water between them, falling evenly, is spent, so it follows the ground and not the lattice.
+/// `depths` say of each point, row by row, how much liquid stands over it, in metres, nothing or
+/// less on dry ground, as far as the ground stands over the liquid beside it; the points lie
+/// `spacing` apart. The shoreline runs between a wet point and a dry one beside it where the
+/// liquid between them, falling evenly, is spent, so it follows the ground and not the lattice.
 /// Beyond the points beside it, measured by the two sweeps of an eight-way chamfer: at most 8.3%
 /// over the straight-line distance.
 pub fn shore_distances(
@@ -53,7 +53,7 @@ pub fn shore_distances(
             }
         }
     }
-    // A point farther from the waterline than the farthest distance told lies that far off
+    // A point farther from the shoreline than the farthest distance told lies that far off
     // whatever way leads there, so the sweeps reach no farther round it; where a step between
     // points is that far already they change nothing.
     let band = (reach.0.max(back.0) / spacing.0).ceil() as usize;

@@ -1,7 +1,7 @@
 use bevy::math::Vec3;
 use bevy_ecs::entity::Entity;
 use engine::core::content::gltf::Triangle;
-use engine::core::ground::{GroundSize, WaterSurface};
+use engine::core::ground::{GroundSize, LiquidSurface};
 use engine::core::math::{Offset, Pos};
 use engine::core::units::{Degrees, MeterPos, Meters};
 use engine::systems::actor::{Action, Actor};
@@ -10,7 +10,7 @@ use engine::systems::held_ground;
 use engine::systems::movement::{self, Bodies, HeardMove, MoveRequest, MoveSeq, position};
 use engine::systems::player::CommandLock;
 use serde_json::{Value, json};
-use testkit::{BODY, Game, HEIGHTS, Map, RUN_PACE, Sim, WALK_PACE, path, rig_clips};
+use testkit::{BODY, Game, HEIGHTS, Map, POND, RUN_PACE, Sim, WALK_PACE, path, rig_clips};
 
 const TICKS: usize = 240;
 
@@ -540,30 +540,32 @@ fn a_walker_covers_ground_in_the_gait_whose_clip_covers_nearest_its_speed() {
     }
 }
 
+/// What a liquid is to walk into is the liquid's own: one waded slows a walker as it deepens,
+/// the sooner the thicker it is, and carries nobody where it is too deep; one barred nobody
+/// enters; and one walked on as ground is carries anyone at their pace, however deep it stands.
 #[test]
-fn a_wader_slows_as_the_water_deepens_keeps_pace_where_water_slows_no_one_and_stops_where_it_is_too_deep()
- {
+fn a_liquid_slows_a_walker_stops_them_or_carries_them_as_its_footing_says() {
     let (start, shore) = (2.0, 10.0);
+    let waded = |deepest: f64, slowest: f64| json!({ "type": "waded", "deepest": deepest, "slowest": slowest, "too_deep": 1.4 });
     for (wading, deep, kept) in [
+        (Some(json!({ "footing": waded(1.0, 0.5) })), 0.5, Some(0.75)),
+        (Some(json!({ "footing": waded(0.25, 0.4) })), 0.5, Some(0.4)),
         (
-            Some(json!({ "deepest": 1.0, "slowest": 0.5, "too_deep": 1.4 })),
-            0.5,
+            Some(json!({ "footing": waded(1.0, 0.5), "viscosity": 0.5 })),
+            0.25,
             Some(0.75),
-        ),
-        (
-            Some(json!({ "deepest": 0.25, "slowest": 0.4, "too_deep": 1.4 })),
-            0.5,
-            Some(0.4),
         ),
         (None, 0.5, Some(1.0)),
         (None, 2.0, Some(1.0)),
+        (Some(json!({ "footing": waded(1.0, 0.5) })), 2.0, None),
+        (Some(json!({ "footing": { "type": "barred" } })), 0.1, None),
         (
-            Some(json!({ "deepest": 1.0, "slowest": 0.5, "too_deep": 1.4 })),
+            Some(json!({ "footing": { "type": "solid" } })),
             2.0,
-            None,
+            Some(1.0),
         ),
     ] {
-        let water = WaterSurface::from_fn(
+        let liquid = LiquidSurface::from_fn(
             GroundSize {
                 width: 19,
                 height: 19,
@@ -580,9 +582,13 @@ fn a_wader_slows_as_the_water_deepens_keeps_pace_where_water_slows_no_one_and_st
         let game = Game::new()
             .area("field", &Map::open(19, 19), json!([]))
             .hero("field", start, 9.0)
-            .water("field", &water);
+            .liquid("field", &liquid);
         let game = match &wading {
-            Some(wading) => game.edit_settings(|settings| settings["wading"] = wading.clone()),
+            Some(wading) => game.edit("liquid", POND, |pond| {
+                for (field, value) in wading.as_object().expect("the pond's fields") {
+                    pond[field] = value.clone();
+                }
+            }),
             None => game,
         };
         let mut walk = Walk::on(game).toward(Offset::new(15.0, 0.0));
@@ -591,7 +597,7 @@ fn a_wader_slows_as_the_water_deepens_keeps_pace_where_water_slows_no_one_and_st
             let furthest = trail.iter().map(|at| start + at.x).fold(0.0, f64::max);
             assert!(
                 furthest < shore + 1.0,
-                "{wading:?}: {deep} m of water carries nobody on foot, yet a walker got to {furthest}",
+                "{wading:?}: {deep} m of liquid carries nobody on foot, yet a walker got to {furthest}",
             );
             continue;
         };
@@ -605,10 +611,10 @@ fn a_wader_slows_as_the_water_deepens_keeps_pace_where_water_slows_no_one_and_st
             .zip(&steps)
             .find(|(pair, _)| pair[0].x > 9.0 && pair[1].x < 14.0)
             .map(|(_, step)| *step)
-            .expect("a step through the water");
+            .expect("a step through the liquid");
         assert!(
             (wet / dry - kept).abs() < 0.02,
-            "{wading:?}: a wader in {deep} m of water keeps {} of their pace, not {kept}",
+            "{wading:?}: a wader in {deep} m of liquid keeps {} of their pace, not {kept}",
             wet / dry
         );
     }

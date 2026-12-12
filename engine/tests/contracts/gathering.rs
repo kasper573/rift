@@ -4,7 +4,7 @@ use bevy_replication::ToClient;
 use bevy_terminal::{TerminalInput, TerminalLine};
 use engine::core::audio::playback::{SfxDef, SfxId};
 use engine::core::content::Content;
-use engine::core::ground::{GroundSize, WaterSurface};
+use engine::core::ground::{GroundSize, LiquidSurface};
 use engine::core::math::{Offset, Pos};
 use engine::core::units::{Meters, Seconds};
 use engine::systems::actor::Hitbox;
@@ -348,7 +348,7 @@ fn a_resource_takes_what_it_spends_with_every_extraction_and_is_worked_from_as_f
 }
 
 #[test]
-fn a_spawner_on_water_keeps_its_resources_afloat_where_water_stands() {
+fn a_spawner_on_liquid_keeps_its_resources_afloat_where_liquid_stands() {
     let shoals = |more: Value| {
         let mut spawner = json!({
             "type": "spawner",
@@ -356,7 +356,7 @@ fn a_spawner_on_water_keeps_its_resources_afloat_where_water_stands() {
                 "spawns": [{ "type": "resource", "resource": path("resource", "vein") }],
                 "max_spawned_at_once": 8,
             }],
-            "on": "water",
+            "on": "liquid",
         });
         spawner
             .as_object_mut()
@@ -376,10 +376,10 @@ fn a_spawner_on_water_keeps_its_resources_afloat_where_water_stands() {
         .collect();
     assert_eq!(afloat.len(), 8);
     let meadow = area::load(sim.world.resource::<Content>(), sim.id::<AreaDef>("meadow"));
-    let wet = |at: Pos<Meters>| meadow.water.depth_at(&meadow.heights, at) > Meters(0.0);
+    let wet = |at: Pos<Meters>| meadow.liquid.depth_at(&meadow.heights, at) > Meters(0.0);
     assert!(
         afloat.iter().all(|(_, at, afloat)| wet(*at) && *afloat),
-        "each lies where water stands, and is told apart from what stands on the ground: {afloat:?}"
+        "each lies where liquid stands, and is told apart from what stands on the ground: {afloat:?}"
     );
     assert!(!wet(Pos::new(2.0, 5.0)), "the meadow's west is dry");
     assert!(
@@ -395,13 +395,13 @@ fn a_spawner_on_water_keeps_its_resources_afloat_where_water_stands() {
     ask(&mut sim, 1, nearest.0);
     assert!(
         sim.run_until(4.0 * WALK, |world| world.get::<Working>(miner).is_some()),
-        "one on the water is worked as any other, from within its reach"
+        "one on the liquid is worked as any other, from within its reach"
     );
 
     let dry = shoals(json!({ "within": { "x": 1.0, "y": 1.0, "w": 6.0, "h": 6.0 } }));
     assert_eq!(
         refused(lake(game(far.clone()), dry)),
-        ["no water to spawn on"]
+        ["no liquid to spawn on"]
     );
     let mut walkers = shoals(json!({}));
     walkers["populations"][0]["spawns"] = json!([{ "type": "npc", "npc": path("npc", "wolf") }]);
@@ -409,7 +409,7 @@ fn a_spawner_on_water_keeps_its_resources_afloat_where_water_stands() {
         .npc("wolf", 20.0, json!([]))
         .shader("damage_pop")
         .vfx("defeated");
-    assert_eq!(refused(wolves), ["walks on water"]);
+    assert_eq!(refused(wolves), ["walks on liquid"]);
 }
 
 /// A spawner stands each resource clear of every resource standing, by the room both take: on
@@ -658,7 +658,7 @@ fn lake(game: Game, spawner: Value) -> Game {
         width: 20,
         height: 10,
     };
-    let water = WaterSurface::from_fn(size, HEIGHTS, |column, _| {
+    let liquid = LiquidSurface::from_fn(size, HEIGHTS, |column, _| {
         Meters(if column as f32 >= SHORE * 2.0 {
             1.0
         } else {
@@ -666,7 +666,7 @@ fn lake(game: Game, spawner: Value) -> Game {
         })
     });
     game.area("meadow", &Map::open(20, 10), json!([spawner]))
-        .water("meadow", &water)
+        .liquid("meadow", &liquid)
 }
 
 fn refused(game: Game) -> Vec<&'static str> {

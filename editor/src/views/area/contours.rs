@@ -1,5 +1,5 @@
 //! Contours of an area's terrain: a line wherever the ground crosses a whole step of height, and
-//! under water one wherever the bed drops to one, two, four steps of depth and on, each found by
+//! under liquid one wherever the bed drops to one, two, four steps of depth and on, each found by
 //! marching the squares between samples. They are traced a tile at a time, over the tiles the view
 //! shows, each at the level whose samples lie a few pixels apart on the screen, and the step grows
 //! with the level, so a view of a continent costs what a view of a field does.
@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use engine::core::ground::{
-    GroundSize, Heightfield, Level, TILE_PIXELS, TileKey, TileVersion, WaterSurface,
+    GroundSize, Heightfield, Level, LiquidSurface, TILE_PIXELS, TileKey, TileVersion,
 };
 use engine::core::math::Pos;
 use engine::core::units::{GROUND_ORIGIN, Meters};
@@ -27,7 +27,7 @@ const SAMPLE_PIXELS: f32 = 4.0;
 /// rest come in the frames after.
 const TRACED_PER_FRAME: usize = 4;
 
-/// A contour: the level it runs at, a height of the ground or a depth under water, and the line
+/// A contour: the level it runs at, a height of the ground or a depth under liquid, and the line
 /// segments that make it.
 pub struct Contour {
     pub level: Meters,
@@ -37,7 +37,7 @@ pub struct Contour {
 }
 
 /// The contours over a stretch of ground: those of its heights, and those of the depths of its
-/// water.
+/// liquid.
 #[derive(Default)]
 pub struct Contours {
     pub heights: Vec<Contour>,
@@ -57,16 +57,16 @@ struct Traced {
 
 impl ContourCache {
     /// The contours over the ground `canvas` shows: each tile's traced anew where its heights or
-    /// water changed since, as many as a frame allows, and those it no longer shows let go.
+    /// liquid changed since, as many as a frame allows, and those it no longer shows let go.
     pub fn shown(&mut self, canvas: &AreaCanvas) -> Vec<Arc<Contours>> {
         let area = canvas.area();
-        let (heights, water) = (&area.heights, &area.water);
+        let (heights, liquid) = (&area.heights, &area.liquid);
         let shown = shown_tiles(canvas, heights.size());
         self.traced.retain(|key, _| shown.contains(key));
         let mut budget = TRACED_PER_FRAME;
         let mut contours = Vec::with_capacity(shown.len());
         for key in shown {
-            let current = (heights.version_of(key), water.version_of(key));
+            let current = (heights.version_of(key), liquid.version_of(key));
             let kept = self
                 .traced
                 .get(&key)
@@ -82,8 +82,8 @@ impl ContourCache {
                 continue;
             }
             budget -= 1;
-            let traced = Arc::new(trace_tile(heights, water, key));
-            let from = (heights.version_of(key), water.version_of(key));
+            let traced = Arc::new(trace_tile(heights, liquid, key));
+            let from = (heights.version_of(key), liquid.version_of(key));
             self.traced.insert(
                 key,
                 Traced {
@@ -97,10 +97,10 @@ impl ContourCache {
     }
 }
 
-/// The contours over the tile at `key` of `heights`, and of the depths of `water` over it.
-pub fn trace_tile(heights: &Heightfield, water: &WaterSurface, key: TileKey) -> Contours {
+/// The contours over the tile at `key` of `heights`, and of the depths of `liquid` over it.
+pub fn trace_tile(heights: &Heightfield, liquid: &LiquidSurface, key: TileKey) -> Contours {
     let side = TILE_PIXELS + 1;
-    let (Ok(ground), Ok(surface)) = (heights.tile_values(key), water.tile_values(key)) else {
+    let (Ok(ground), Ok(surface)) = (heights.tile_values(key), liquid.tile_values(key)) else {
         return Contours::default();
     };
     let meters = |value: i32| f64::from(value) / 1000.0;
@@ -198,7 +198,7 @@ fn trace(
     contours
 }
 
-/// A contour wherever the water `depth` gives stands a step deep, and at every doubling of that.
+/// A contour wherever the liquid `depth` gives stands a step deep, and at every doubling of that.
 fn trace_depths(
     side: u32,
     interval: f64,

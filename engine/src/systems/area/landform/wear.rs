@@ -66,7 +66,7 @@ pub(super) fn by_rain(land: &mut Field, design: &LandDef) {
 fn drop_from(land: &mut Field, mut x: f64, mut y: f64, sea: Option<f64>) {
     let (last_x, last_y) = ((land.columns - 2) as f64, (land.rows - 2) as f64);
     let (mut dx, mut dy) = (0.0f64, 0.0f64);
-    let (mut speed, mut water, mut carried) = (1.0f64, 1.0f64, 0.0f64);
+    let (mut speed, mut liquid, mut carried) = (1.0f64, 1.0f64, 0.0f64);
     for _ in 0..DROP_STEPS {
         let (height, rise_x, rise_y) = land.gradient(x, y);
         if sea.is_some_and(|sea| height < sea) {
@@ -89,7 +89,7 @@ fn drop_from(land: &mut Field, mut x: f64, mut y: f64, sea: Option<f64>) {
         let (next, _, _) = land.gradient(x, y);
         let fall = next - height;
         let slope = (-fall / land.spacing).max(DROP_LEAST_SLOPE);
-        let capacity = slope * speed * water * DROP_CAPACITY * land.spacing;
+        let capacity = slope * speed * liquid * DROP_CAPACITY * land.spacing;
         if fall > 0.0 || carried > capacity {
             let dropped = if fall > 0.0 {
                 fall.min(carried)
@@ -104,7 +104,7 @@ fn drop_from(land: &mut Field, mut x: f64, mut y: f64, sea: Option<f64>) {
             land.spread(from_x, from_y, -taken);
         }
         speed = (speed * speed + fall.abs() / land.spacing * DROP_GRAVITY).sqrt();
-        water *= 1.0 - DROP_EVAPORATES;
+        liquid *= 1.0 - DROP_EVAPORATES;
     }
 }
 
@@ -202,7 +202,7 @@ impl Field {
 }
 
 /// How a raindrop wears the land: how many steps it runs, how much of its heading it keeps from one
-/// step to the next, how much it can carry for its speed, its water and the slope it runs down (in
+/// step to the next, how much it can carry for its speed, its liquid and the slope it runs down (in
 /// samples' spacing, and the least slope that counts), how much of what it could still carry it
 /// takes up in a step and of what it carries past that it drops, how fast falling speeds it up,
 /// and how fast it dries up.

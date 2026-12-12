@@ -8,9 +8,9 @@ use engine::core::content::{
     LoadReport, LoadWarnings, MemoryFolder, SETTINGS_FILE, load, version, write,
 };
 use engine::core::ground::{
-    self as ground, Air, AirWarmth, GroundHeight, GroundSize, Heightfield, LaidGround,
-    MadeTerrainRule, MadeTerrains, PaintMap, PaintNames, RainMap, RainShare, Relief, TileAt,
-    TileKey, WarmthMap, WaterLevel, WaterMap, WaterSurface, Ways,
+    self as ground, Air, AirWarmth, GroundHeight, GroundSize, Heightfield, LaidGround, LiquidLevel,
+    LiquidMap, LiquidSurface, MadeTerrainRule, MadeTerrains, PaintMap, PaintNames, RainMap,
+    RainShare, Relief, TileAt, TileKey, WarmthMap, Ways,
 };
 use engine::core::math::{Pos, Rect, Size, Within};
 use engine::core::units::{Celsius, Degrees, GROUND_ORIGIN, MeterSize, Meters};
@@ -187,8 +187,8 @@ fn a_props_footprint_blocks_the_ground_under_it_and_a_scatter_strews_the_same_pr
 
 /// A prop snapping to the ground rests on what lies under it, its shape as it is: out of a floor
 /// it is placed inside onto the floor's top, on bare ground where nothing else lies, and along a
-/// slope, lifted until no part of it sinks in. A prop afloat stands on the water's surface where
-/// water lies, and on the ground where it is dry.
+/// slope, lifted until no part of it sinks in. A prop afloat stands on the liquid's surface where
+/// liquid lies, and on the ground where it is dry.
 #[test]
 fn a_prop_stands_on_the_ground_under_it_sunk_or_raised_as_placed_snapped_along_its_slope_or_afloat()
 {
@@ -222,7 +222,7 @@ fn a_prop_stands_on_the_ground_under_it_sunk_or_raised_as_placed_snapped_along_i
         let placed = hill_area.placed_props().nth(index).expect("a placed prop");
         hill_area
             .snap_surfaces
-            .stand((&hill_area.heights, &hill_area.water), placed)
+            .stand((&hill_area.heights, &hill_area.liquid), placed)
     };
     let slope = Vec3::new(-0.5, 1.0, 0.0).normalize();
     for (index, foot, up, case) in [
@@ -280,9 +280,9 @@ fn a_prop_stands_on_the_ground_under_it_sunk_or_raised_as_placed_snapped_along_i
                 ]),
             )
             .ground("hill", &hill())
-            .water(
+            .liquid(
                 "hill",
-                &WaterSurface::from_fn(hill().size(), HEIGHTS, |_, _| Meters(POND_SURFACE)),
+                &LiquidSurface::from_fn(hill().size(), HEIGHTS, |_, _| Meters(POND_SURFACE)),
             )
             .load();
         let hill_area = area::load(&content, area_id(&content, "hill"));
@@ -292,7 +292,7 @@ fn a_prop_stands_on_the_ground_under_it_sunk_or_raised_as_placed_snapped_along_i
             .map(|placed| {
                 hill_area
                     .snap_surfaces
-                    .stand((&hill_area.heights, &hill_area.water), placed)
+                    .stand((&hill_area.heights, &hill_area.liquid), placed)
                     .foot
                     .0 as f32
             })
@@ -311,7 +311,7 @@ fn a_prop_stands_on_the_ground_under_it_sunk_or_raised_as_placed_snapped_along_i
                 .zip(expected)
                 .all(|(stands, ground)| (stands - ground).abs() < 0.01),
             "a prop stands on the ground, a sunk or raised one that far under or over it, and one \
-             afloat on the water's surface where water lies, on the ground where it is dry: \
+             afloat on the liquid's surface where liquid lies, on the ground where it is dry: \
              {standing:?}, not {expected:?}"
         );
     }
@@ -412,7 +412,7 @@ fn fog_lies_over_the_ground_where_it_is_placed_no_thicker_than_the_game_lets_a_p
         .fogs
         .iter()
         .map(|laid| {
-            let floor = laid.bank.floor(&meadow.heights, &meadow.water);
+            let floor = laid.bank.floor(&meadow.heights, &meadow.liquid);
             (laid.bank.rect, laid.bank.sight, laid.bank.depth, floor)
         })
         .collect();
@@ -873,7 +873,7 @@ fn ground_made_on_a_steep_slope_is_carved_into_gullies_down_it_and_flat_ground_i
 }
 
 #[test]
-fn a_river_laid_on_a_coarse_level_wanders_through_the_levels_made_under_it_and_keeps_its_water() {
+fn a_river_laid_on_a_coarse_level_wanders_through_the_levels_made_under_it_and_keeps_its_liquid() {
     let size = GroundSize {
         width: 32768,
         height: 32768,
@@ -894,16 +894,16 @@ fn a_river_laid_on_a_coarse_level_wanders_through_the_levels_made_under_it_and_k
         let off = (f64::from(row) * spacing - bed).abs();
         Some(GroundHeight::of(Meters(100.0 + 0.2 * off)))
     });
-    let mut water = WaterSurface::dry(size, relief);
-    water.put_level(level, |_, row| {
-        (row == bed_row).then(|| WaterLevel::of(Meters(103.0)))
+    let mut liquid = LiquidSurface::dry(size, relief);
+    liquid.put_level(level, |_, row| {
+        (row == bed_row).then(|| LiquidLevel::of(Meters(103.0)))
     });
 
     let sample = TileKey::spacing(0).0;
     let (columns, rows) = (6000, 256);
     let first = (4000, (bed / sample) as i64 - i64::from(rows / 2));
     let heights = ground.block_at(0, first, columns, rows);
-    let levels = water.block_at(0, first, columns, rows);
+    let levels = liquid.block_at(0, first, columns, rows);
     let courses: Vec<(f64, f64)> = (0..columns as usize)
         .map(|column| {
             let wet: Vec<f64> = (0..rows as usize)
@@ -943,7 +943,7 @@ fn a_river_laid_on_a_coarse_level_wanders_through_the_levels_made_under_it_and_k
 }
 
 #[test]
-fn water_said_at_a_fine_level_stands_only_where_it_is_said() {
+fn liquid_said_at_a_fine_level_stands_only_where_it_is_said() {
     let size = GroundSize {
         width: 8192,
         height: 8192,
@@ -955,19 +955,19 @@ fn water_said_at_a_fine_level_stands_only_where_it_is_said() {
         roughness: 0,
     };
     // A pond said on the finest level round a point every level samples, over ground that lies
-    // under its surface all round it: the coarser levels hold its water on their points in it.
+    // under its surface all round it: the coarser levels hold its liquid on their points in it.
     let (middle, reach) = (4096u32, 40u32);
-    let mut water = WaterSurface::dry(size, relief);
-    water.put_block(
+    let mut liquid = LiquidSurface::dry(size, relief);
+    liquid.put_block(
         0,
         (middle - reach, middle - reach),
         2 * reach + 1,
         2 * reach + 1,
-        |_, _| Some(WaterLevel::of(Meters(5.0))),
+        |_, _| Some(LiquidLevel::of(Meters(5.0))),
     );
 
     let (first, side) = (middle - 4 * reach, 8 * reach + 1);
-    let levels = water.block_at(0, (i64::from(first), i64::from(first)), side, side);
+    let levels = liquid.block_at(0, (i64::from(first), i64::from(first)), side, side);
     let in_pond = |at: u32| at.abs_diff(middle) <= reach;
     let (mut wet_in, mut wet_out) = (0, 0);
     for (index, level) in levels.iter().enumerate() {
@@ -984,7 +984,7 @@ fn water_said_at_a_fine_level_stands_only_where_it_is_said() {
     assert_eq!(
         (wet_in, wet_out),
         ((2 * reach + 1).pow(2), 0),
-        "the pond's water stands on every sample it is said on and on none made beside them"
+        "the pond's liquid stands on every sample it is said on and on none made beside them"
     );
 }
 
@@ -1022,7 +1022,7 @@ fn made_ground_takes_the_terrain_its_slope_and_air_lay_on_every_level_and_painte
                 warmth: None,
                 way: None,
                 shore: None,
-                under_water: None,
+                under_liquid: None,
             },
             MadeTerrainRule {
                 terrain: 2,
@@ -1034,7 +1034,7 @@ fn made_ground_takes_the_terrain_its_slope_and_air_lay_on_every_level_and_painte
                 }),
                 way: None,
                 shore: None,
-                under_water: None,
+                under_liquid: None,
             },
         ],
         Some(Air {
@@ -1046,7 +1046,7 @@ fn made_ground_takes_the_terrain_its_slope_and_air_lay_on_every_level_and_painte
         paint: &paint,
         heights: &heights,
         warmth: &warmth,
-        water: &WaterSurface::new(size, relief),
+        liquid: &LiquidSurface::new(size, relief),
         made: &made,
     };
     let at = |x: f64, y: f64| laid.at(Pos::new(GROUND_ORIGIN.x + x, GROUND_ORIGIN.y + y));
@@ -1104,7 +1104,7 @@ fn where_the_air_and_the_rain_cross_a_bound_the_line_follows_no_grid() {
             }),
             way: None,
             shore: None,
-            under_water: None,
+            under_liquid: None,
         }],
         Some(Air {
             warmth: Celsius(5.0),
@@ -1116,7 +1116,7 @@ fn where_the_air_and_the_rain_cross_a_bound_the_line_follows_no_grid() {
         paint: &paint,
         heights: &heights,
         warmth: &warmth,
-        water: &WaterSurface::new(size, relief),
+        liquid: &LiquidSurface::new(size, relief),
         made: &made,
     };
     let level = 3;
@@ -1198,14 +1198,14 @@ fn a_gentle_shore_made_finer_on_rough_ground_wanders_and_leaves_islets() {
             let x = f64::from(column) * spacing;
             Some(GroundHeight::of(Meters((x - shore) * GENTLE)))
         });
-        let mut water = WaterSurface::new(size, relief);
-        water.put_level(said, |_, _| Some(WaterLevel::of(Meters(0.0))));
+        let mut liquid = LiquidSurface::new(size, relief);
+        liquid.put_level(said, |_, _| Some(LiquidLevel::of(Meters(0.0))));
         let level = 2;
         let step = TileKey::spacing(level).0;
         let (across, down) = (600u32, 1000u32);
         let first = (((shore - 600.0) / step) as i64, (4000.0 / step) as i64);
         let ground = heights.block_at(level, first, across, down);
-        let surface = water.block_at(level, first, across, down);
+        let surface = liquid.block_at(level, first, across, down);
         let wet: Vec<bool> = ground
             .iter()
             .zip(&surface)
@@ -1230,7 +1230,7 @@ fn a_gentle_shore_made_finer_on_rough_ground_wanders_and_leaves_islets() {
 }
 
 /// How long the line between wet and dry runs over a window `across` by `down`, in steps between
-/// its points per row, and how many stretches of dry ground stand clear of it in the water.
+/// its points per row, and how many stretches of dry ground stand clear of it in the liquid.
 fn shore_line(wet: &[bool], across: u32, down: u32) -> (f64, usize) {
     let (across, down) = (across as usize, down as usize);
     let mut steps = 0usize;
@@ -1274,14 +1274,14 @@ fn shore_line(wet: &[bool], across: u32, down: u32) -> (f64, usize) {
     (steps as f64 / down as f64, islets)
 }
 
-/// Made ground lays its bed under the water and a strand along the water's edge at their own
-/// scale, however coarse the paint they are made from: the bed where the water stands, and on
+/// Made ground lays its bed under the liquid and a strand along the liquid's edge at their own
+/// scale, however coarse the paint they are made from: the bed where the liquid stands, and on
 /// dry ground made from a coarse bed the terrain a rule gives it; the strand as far from the
-/// water as the rule says and no farther, on dry ground only, and on no level whose pixels lie
+/// liquid as the rule says and no farther, on dry ground only, and on no level whose pixels lie
 /// further apart than the strand is wide; alike in a small area and one a million times larger.
 /// What the coarse level itself says stands.
 #[test]
-fn made_ground_lays_its_bed_under_the_water_and_a_strand_along_its_edge() {
+fn made_ground_lays_its_bed_under_the_liquid_and_a_strand_along_its_edge() {
     let relief = Relief {
         lowest: Meters(-100.0),
         highest: Meters(2000.0),
@@ -1295,12 +1295,12 @@ fn made_ground_lays_its_bed_under_the_water_and_a_strand_along_its_edge() {
         warmth: None,
         way: None,
         shore: None,
-        under_water: None,
+        under_liquid: None,
     };
     let made = MadeTerrains::new(
         vec![
             MadeTerrainRule {
-                under_water: Some(true),
+                under_liquid: Some(true),
                 ..rule(2)
             },
             MadeTerrainRule {
@@ -1309,7 +1309,7 @@ fn made_ground_lays_its_bed_under_the_water_and_a_strand_along_its_edge() {
             },
             MadeTerrainRule {
                 over: PaintNames::of(&[2]),
-                under_water: Some(false),
+                under_liquid: Some(false),
                 ..rule(3)
             },
         ],
@@ -1324,9 +1324,9 @@ fn made_ground_lays_its_bed_under_the_water_and_a_strand_along_its_edge() {
             height: width,
         };
         let heights = Heightfield::new(size, relief);
-        let mut water = WaterSurface::new(size, relief);
-        water.put_block(0, (lake, lake), side, side, |_, _| {
-            Some(WaterLevel::of(Meters(0.5)))
+        let mut liquid = LiquidSurface::new(size, relief);
+        liquid.put_block(0, (lake, lake), side, side, |_, _| {
+            Some(LiquidLevel::of(Meters(0.5)))
         });
         let mut paint = PaintMap::plain(size);
         let coarse = |at: f64| (at / TileKey::spacing(6).0) as u32;
@@ -1344,7 +1344,7 @@ fn made_ground_lays_its_bed_under_the_water_and_a_strand_along_its_edge() {
                 paint: &paint,
                 heights: &heights,
                 warmth: &warmth,
-                water: &water,
+                liquid: &liquid,
                 made: &made,
             };
             let pixel = |at: f64| (at / TileKey::spacing(level).0) as i64;
@@ -1367,7 +1367,7 @@ fn made_ground_lays_its_bed_under_the_water_and_a_strand_along_its_edge() {
     assert_eq!(
         small,
         [2, 2, 1, 1, 3, 0, 2, 1, 3, 2],
-        "under the water the bed, beside it a strand to 16 m, past it the dry ground's own over the \
+        "under the liquid the bed, beside it a strand to 16 m, past it the dry ground's own over the \
          coarse bed and the plain ground past that, and on a level of 32 m pixels the bed it says"
     );
     assert_eq!(
@@ -1409,7 +1409,7 @@ fn made_ground_lays_a_way_along_its_network_alike_whoever_asks() {
             warmth: None,
             way: Some(way),
             shore: None,
-            under_water: None,
+            under_liquid: None,
         }],
         None,
     );
@@ -1417,7 +1417,7 @@ fn made_ground_lays_a_way_along_its_network_alike_whoever_asks() {
         paint: &paint,
         heights: &heights,
         warmth: &warmth,
-        water: &WaterSurface::new(size, relief),
+        liquid: &LiquidSurface::new(size, relief),
         made: &made,
     };
     let side = 1024usize;
@@ -1486,47 +1486,36 @@ fn made_ground_lays_a_way_along_its_network_alike_whoever_asks() {
 }
 
 #[test]
-fn an_areas_heights_paint_waters_and_rain_write_back_as_they_were_read() {
+fn an_areas_heights_paint_liquids_and_rain_write_back_as_they_were_read() {
     let size = GroundSize {
         width: 8,
         height: 8,
     };
     let paint = PaintMap::from_fn(size, |column, row| u8::from(column < 4 && row < 4));
-    let pond = WaterSurface::from_fn(size, HEIGHTS, |column, _| {
+    let pond = LiquidSurface::from_fn(size, HEIGHTS, |column, _| {
         Meters(if column < 6 { 1.5 } else { 0.0 })
     });
-    let waters = WaterMap::from_fn(size, |column, _| u8::from(column >= 3));
+    let liquids = LiquidMap::from_fn(size, |column, _| u8::from(column >= 3));
     let rain = RainMap::from_fn(size, |column, row| {
         f64::from(column) / 16.0 * (1.0 - f64::from(row) / 16.0)
     });
     let game = game()
         .area("hill", &Map::open(8, 8), json!([]))
-        .water("hill", &pond)
-        .row(
-            "water",
-            "brook",
-            json!({
-                "name": "Brook",
-                "clarity": 1.0,
-                "depths": [70, 50, 20],
-                "murk": 0.3,
-                "surface": path("surface", testkit::POND),
-                "shader": path("vfx_shader", testkit::POND),
-            }),
-        )
+        .liquid("hill", &pond)
+        .row("liquid", "brook", testkit::still_liquid("Brook"))
         .edit("area", "hill", |hill| {
-            hill["waters"] = json!([path("water", testkit::POND), path("water", "brook")]);
+            hill["liquids"] = json!([path("liquid", testkit::POND), path("liquid", "brook")]);
         })
         .ground("hill", &hill())
         .tiles("hill", area::PAINT, &paint)
-        .tiles("hill", area::WATER_MAP, &waters)
+        .tiles("hill", area::LIQUID_MAP, &liquids)
         .tiles("hill", area::RAIN, &rain);
     let out = tempfile::tempdir().expect("a folder");
     let registry = game.registry();
     let content = game.load();
     let read = area::load(&content, area_id(&content, "hill"));
-    assert_eq!(read.water, pond);
-    assert_eq!(read.water_map, waters);
+    assert_eq!(read.liquid, pond);
+    assert_eq!(read.liquid_map, liquids);
     assert_eq!(read.rain, rain);
 
     write(registry, content, out.path()).expect("written");
@@ -1534,10 +1523,10 @@ fn an_areas_heights_paint_waters_and_rain_write_back_as_they_were_read() {
     let hill_area = out.path().join(path("area", "hill"));
     let written = |file: &str| std::fs::read(hill_area.join(file)).expect(file);
     let first = |encoded: Option<Arc<[u8]>>| encoded.expect("a tile that says something").to_vec();
-    assert_eq!(written("water/0_0_0.png"), first(pond.encode_tile(FIRST)));
+    assert_eq!(written("liquid/0_0_0.png"), first(pond.encode_tile(FIRST)));
     assert_eq!(
-        written("water_map/0_0_0.png"),
-        first(waters.encode_tile(FIRST))
+        written("liquid_map/0_0_0.png"),
+        first(liquids.encode_tile(FIRST))
     );
     assert_eq!(written("rain/0_0_0.png"), first(rain.encode_tile(FIRST)));
     assert_eq!(written("height/0_0_0.png"), tile(&hill()));
@@ -1548,10 +1537,10 @@ fn an_areas_heights_paint_waters_and_rain_write_back_as_they_were_read() {
         "a flat area keeps no height tiles"
     );
     assert!(
-        !start.join("water").exists()
-            && !start.join("water_map").exists()
+        !start.join("liquid").exists()
+            && !start.join("liquid_map").exists()
             && !start.join("rain").exists(),
-        "a dry area keeps no water tiles or water map, and one where rain falls alike no rain map"
+        "a dry area keeps no liquid tiles or liquid map, and one where rain falls alike no rain map"
     );
 
     // A ground wider than a tile is held tile by tile, the seams shared, its coarser level kept
@@ -1907,17 +1896,17 @@ fn a_grounds_cover_names_a_cover_stage_shader_fills_only_what_it_declares_and_gr
 }
 
 #[test]
-fn a_water_is_drawn_by_a_water_stage_shader_and_an_area_lists_every_water_its_map_names() {
+fn a_liquid_is_drawn_by_a_liquid_stage_shader_and_an_area_lists_every_liquid_its_map_names() {
     let size = GroundSize {
         width: 8,
         height: 8,
     };
-    let pond = WaterSurface::from_fn(size, HEIGHTS, |_, _| Meters(0.5));
-    let second = WaterMap::from_fn(size, |_, _| 1);
+    let pond = LiquidSurface::from_fn(size, HEIGHTS, |_, _| Meters(0.5));
+    let second = LiquidMap::from_fn(size, |_, _| 1);
     let flooded = || {
         game()
             .area("hill", &Map::open(8, 8), json!([]))
-            .water("hill", &pond)
+            .liquid("hill", &pond)
     };
     flooded().load();
     let cases = [
@@ -1926,12 +1915,12 @@ fn a_water_is_drawn_by_a_water_stage_shader_and_an_area_lists_every_water_its_ma
             flooded().shader_on(testkit::POND, COVER),
         ),
         (
-            "the water map names a missing water",
-            flooded().edit("area", "hill", |hill| hill["waters"] = json!([])),
+            "the liquid map names a missing liquid",
+            flooded().edit("area", "hill", |hill| hill["liquids"] = json!([])),
         ),
         (
-            "the water map names a missing water",
-            flooded().tiles("hill", area::WATER_MAP, &second),
+            "the liquid map names a missing liquid",
+            flooded().tiles("hill", area::LIQUID_MAP, &second),
         ),
     ];
     for (rule, game) in cases {
@@ -2186,7 +2175,7 @@ fn a_check_of_a_folder_loaded_again_finds_what_a_check_of_it_alone_finds() {
         height: 16,
     };
     let meadow = |depth: f64, thickets: usize| {
-        let water = WaterSurface::from_fn(size, HEIGHTS, |_, _| Meters(depth));
+        let liquid = LiquidSurface::from_fn(size, HEIGHTS, |_, _| Meters(depth));
         let thicket = json!({
             "type": "scatter",
             "props": [path("prop", "tuft")],
@@ -2198,7 +2187,7 @@ fn a_check_of_a_folder_loaded_again_finds_what_a_check_of_it_alone_finds() {
             .prop("tuft", json!({ "type": "none" }))
             .area("meadow", &Map::open(16, 16), json!(vec![thicket; thickets]))
             .hero("meadow", 2.0, 2.0)
-            .water("meadow", &water)
+            .liquid("meadow", &liquid)
     };
     let alone = check(meadow(-0.5, 257), None);
     assert!(
@@ -2207,7 +2196,7 @@ fn a_check_of_a_folder_loaded_again_finds_what_a_check_of_it_alone_finds() {
     );
     for (what, earlier) in [
         (
-            "water drained from over thickets that grow only on dry ground",
+            "liquid drained from over thickets that grow only on dry ground",
             meadow(0.5, 257),
         ),
         ("one thicket too many strewn", meadow(-0.5, 256)),
@@ -2271,4 +2260,84 @@ fn a_check_holds_an_area_to_the_rules_its_ground_and_paths_need_again_only_when_
         !refuses(&[]),
         "nothing changed since the folder loaded whole"
     );
+}
+
+/// What an area works out over its ground is kept a tile at a time, so a load reads back what an
+/// earlier one worked out: a lake that freezes lies as its ice and a tarn that doesn't as itself,
+/// each on the tile it lies on, on the load that works it out and on the next.
+#[test]
+fn what_is_worked_out_over_an_areas_ground_is_kept_tile_by_tile() {
+    let derived = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("derived");
+    engine::core::derived::install(derived, engine::core::units::Bytes(1 << 30));
+    let size = GroundSize {
+        width: 2 * ground::TILE_SIDE.0 as u32,
+        height: 32,
+    };
+    let tile = ground::TILE_SIDE.0;
+    let lakes = [(20.0..40.0, "ice"), (tile + 20.0..tile + 40.0, "tarn")];
+    let surface = LiquidSurface::from_fn(size, HEIGHTS, |column, _| {
+        let wet = lakes
+            .iter()
+            .any(|(lake, _)| lake.contains(&(f64::from(column) / 2.0)));
+        Meters(if wet { 2.0 } else { 0.0 })
+    });
+    let named = LiquidMap::from_fn(size, |column, _| u8::from(f64::from(column) / 2.0 >= tile));
+    let game = Game::new()
+        .area(
+            "fells",
+            &Map::open(size.width as usize, size.height as usize),
+            json!([]),
+        )
+        .hero("fells", 2.0, 2.0)
+        .liquid("fells", &surface)
+        .tiles("fells", area::LIQUID_MAP, &named)
+        .row("liquid", "tarn", testkit::still_liquid("Tarn"))
+        .row("liquid", "ice", {
+            let mut ice = testkit::still_liquid("Ice");
+            ice["footing"] = json!({ "type": "solid" });
+            ice
+        })
+        .edit("liquid", testkit::POND, |lake| {
+            lake["freezes"] = json!({ "below": 0.0, "into": path("liquid", "ice") });
+        })
+        .edit("area", "fells", |fells| {
+            fells["liquids"] = json!([path("liquid", testkit::POND), path("liquid", "tarn")]);
+            fells["climate"] = json!(area::Climate {
+                air: Some(Air {
+                    warmth: Celsius(-5.0),
+                    lapse: Celsius(6.5),
+                }),
+                ..area::Climate::default()
+            });
+        });
+    let on_disk = tempfile::tempdir().expect("a scratch folder");
+    game.write_to(on_disk.path());
+    let frozen = || {
+        load(
+            game.registry(),
+            Arc::new(engine::core::content::FilesystemFolder(
+                on_disk.path().to_path_buf(),
+            )),
+            version::build(),
+            "the game on disk did not load",
+            LoadPurpose::Play,
+        )
+        .unwrap_or_else(|report| panic!("{report}"))
+    };
+    for load in ["the first load", "the next load"] {
+        let content = frozen();
+        let fells = content
+            .by_path::<AreaDef>(&path("area", "fells"))
+            .expect("the fells load");
+        let area = area::load(&content, fells);
+        for (lake, lies_as) in &lakes {
+            let at = Pos::new((lake.start + lake.end) / 2.0, 9.0);
+            assert_eq!(
+                area.lying_at(at)
+                    .map(|lying| lying.liquid.path(&content).to_owned()),
+                Some(path("liquid", lies_as)),
+                "on {load} the liquid at {at:?} lies as the {lies_as}"
+            );
+        }
+    }
 }

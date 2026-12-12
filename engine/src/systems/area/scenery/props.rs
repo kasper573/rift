@@ -9,7 +9,7 @@ use crate::core::assets;
 use crate::core::content::gltf::GltfInfo;
 use crate::core::content::media::GltfInfos;
 use crate::core::content::{Content, FileHashes, ImageRef};
-use crate::core::ground::{Heightfield, WaterSurface};
+use crate::core::ground::{Heightfield, LiquidSurface};
 use crate::core::render::RenderOrigin;
 use crate::core::render::video::{PropDetail, VideoPreferences};
 use crate::core::render::world::gpu::clearing::{ClearedAway, Clearing, ClearingAim};
@@ -25,7 +25,7 @@ use crate::systems::area::prop::{PropDef, PropEffect, PropId};
 use crate::systems::area::prop_material::PropMaterialDef;
 use crate::systems::area::sky::SkyNow;
 use crate::systems::area::snap::SnapSurfaces;
-use crate::systems::water::ripples::RippleSpot;
+use crate::systems::liquid::ripples::RippleSpot;
 
 /// How big a thing drawn as a model of `info` at `scale` times its size is, for what plays on it.
 pub fn extent_of(info: &GltfInfo, scale: f32) -> SiteExtent {
@@ -111,11 +111,11 @@ pub(super) fn clear_in_the_way(
 
 /// Stands, under `root`, what a placed prop acts through of its own accord: the prop's place
 /// and size and each point of its model its vfx name, where the model has it, for its vfx to
-/// play on, and where it sends ripples over the water, the spot they spread from.
+/// play on, and where it sends ripples over the liquid, the spot they spread from.
 pub(super) fn stand_acting(
     world: &mut World,
     content: &Content,
-    ground: (&Heightfield, &WaterSurface),
+    ground: (&Heightfield, &LiquidSurface),
     surfaces: &SnapSurfaces,
     placed: &PropPlacement,
     root: Entity,

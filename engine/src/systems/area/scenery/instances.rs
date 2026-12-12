@@ -32,7 +32,7 @@ use crate::core::content::load::FileHashes;
 use crate::core::content::media::GltfInfos;
 use crate::core::content::{Content, ImageRef};
 use crate::core::derived::DerivedKey;
-use crate::core::ground::{Heightfield, LaidGround, PaintMap, WaterSurface};
+use crate::core::ground::{Heightfield, LaidGround, LiquidSurface, PaintMap};
 use crate::core::jobs::Handoff;
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::render::camera::Lens;
@@ -911,7 +911,7 @@ fn stand_lots(
         let shared = shared.get_or_insert_with(|| SharedGround {
             heights: Arc::new(streaming.heights.clone()),
             paint: Arc::new(streaming.paint.clone()),
-            water: Arc::new(streaming.water.clone()),
+            liquid: Arc::new(streaming.liquid.clone()),
         });
         let task = expansion(
             streaming,
@@ -1631,10 +1631,10 @@ fn expansion(
     let anchor = lot.bounds(ground).origin;
     let area = streaming.area.clone();
     let filed = streaming.instances.filed.clone();
-    let (heights, paint, water) = (
+    let (heights, paint, liquid) = (
         shared.heights.clone(),
         shared.paint.clone(),
-        shared.water.clone(),
+        shared.liquid.clone(),
     );
     let copies = streaming.instances.copies.clone();
     let rows = streaming.instances.rows;
@@ -1646,7 +1646,7 @@ fn expansion(
                 Some(chunk) => props_expanded(
                     &area,
                     &filed,
-                    (&heights, &paint, &water),
+                    (&heights, &paint, &liquid),
                     (ground, chunk),
                     &extents,
                     (rows, &built),
@@ -1654,7 +1654,7 @@ fn expansion(
                 None => node_expanded(
                     &area,
                     &filed,
-                    (&heights, &paint, &water),
+                    (&heights, &paint, &liquid),
                     (ground, node),
                     &extents,
                     Thinning::of(node.level, lens, budget.props),
@@ -1677,7 +1677,7 @@ fn expansion(
 struct SharedGround {
     heights: Arc<Heightfield>,
     paint: Arc<PaintMap>,
-    water: Arc<WaterSurface>,
+    liquid: Arc<LiquidSurface>,
 }
 
 /// The props standing in `chunk` of `area`'s `ground` as the arena holds them, placed, scattered
@@ -1686,7 +1686,7 @@ struct SharedGround {
 fn props_expanded(
     area: &Area,
     filed: &SourcesByChunk,
-    (heights, paint, water): (&Heightfield, &PaintMap, &WaterSurface),
+    (heights, paint, liquid): (&Heightfield, &PaintMap, &LiquidSurface),
     (ground, chunk): (Rect<Meters>, SceneryChunk),
     extents: &HashMap<PropId, ModelSize>,
     (rows, built): (Rows, &BuiltRows),
@@ -1716,7 +1716,7 @@ fn props_expanded(
             .zip(&drawn)
             .map(|(shown, drawn)| {
                 prop_record(
-                    area.snap_surfaces.stand((heights, water), &shown.placed),
+                    area.snap_surfaces.stand((heights, liquid), &shown.placed),
                     (shown, drawn.id(rows)),
                     anchor,
                 )
@@ -1741,7 +1741,7 @@ fn props_expanded(
 fn node_expanded(
     area: &Area,
     filed: &SourcesByChunk,
-    (heights, paint, water): (&Heightfield, &PaintMap, &WaterSurface),
+    (heights, paint, liquid): (&Heightfield, &PaintMap, &LiquidSurface),
     (ground, node): (Rect<Meters>, SceneryNode),
     extents: &HashMap<PropId, ModelSize>,
     thinning: Thinning,
@@ -1759,8 +1759,8 @@ fn node_expanded(
     let stands = |placed: &PropPlacement| match node.ground_spacing() {
         Some(spacing) => area
             .snap_surfaces
-            .stand_from_afar((heights, water), placed, spacing),
-        None => area.snap_surfaces.stand((heights, water), placed),
+            .stand_from_afar((heights, liquid), placed, spacing),
+        None => area.snap_surfaces.stand((heights, liquid), placed),
     };
     let drawn: Vec<Drawn> = shown.iter().map(|shown| Drawn::of(area, shown)).collect();
     let mut expanded = Expanded {

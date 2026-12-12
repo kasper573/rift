@@ -1,5 +1,5 @@
 //! The grids an area's ground is made of: its size in whole metres, the height of the ground at
-//! every half metre, which terrain paints it there and where its water lies. Each grid is a
+//! every half metre, which terrain paints it there and where its liquid lies. Each grid is a
 //! pyramid of levels, each level half as fine as the one below it, cut into tiles of the same
 //! size at every level, so a tile of a coarser level spans four of the level below it. A tile a
 //! file of the area's bundle holds is what its level is there; where no file says, the level is
@@ -20,6 +20,7 @@ use crate::core::units::{CellPos, GROUND_ORIGIN, GridSize, Meters};
 mod blocks;
 mod cache;
 mod fall;
+mod frozen;
 mod grid;
 mod groves;
 mod laid;
@@ -28,18 +29,21 @@ mod shore;
 mod tile;
 mod values;
 mod ways;
+mod worked;
 
 pub use blocks::{BLOCK_AGES as GROUND_BLOCK_AGES, BLOCKS as GROUND_BLOCKS};
 pub use cache::{DRAWN as GROUND_TILES_DRAWN, SAID as GROUND_TILES};
-pub use fall::{WaterFalls, fall_margin};
+pub use fall::{LiquidFalls, fall_margin};
+pub use frozen::{FreezingLiquids, WalkedLiquids, frozen_over};
 pub use grid::{GroundGrid, GroundHeld, GroundReader, GroundWindow, KeptGround, TileVersion};
 pub use groves::{GroveField, Groves, RankedNoise};
 pub use laid::{Air, LaidGround, MadeTerrainRule, MadeTerrains};
 pub use shore::shore_distances;
 pub use values::{
-    AirWarmth, GroundHeight, Level, MadePoint, RainShare, Value as GroundValue, WaterLevel,
+    AirWarmth, GroundHeight, Level, LiquidLevel, MadePoint, RainShare, Value as GroundValue,
 };
 pub use ways::{Ways, WaysNear};
+pub use worked::{TileWorker, WorkedFrom};
 
 /// The widest ground: positions on it are `f64` metres snapped to sixteenths, which stay exact far
 /// past here, and its half-metre samples are counted in `u32`.
@@ -66,17 +70,17 @@ pub type Heightfield = GroundGrid<GroundHeight>;
 /// pixel, the index of the terrain in the area's list.
 pub type PaintMap = GroundGrid<u8>;
 
-/// The height of the water's surface at every half metre of an area, as its `water/` tiles hold
-/// it, sampled as its heights are: water lies wherever its surface stands above the ground, as
+/// The height of the liquid's surface at every half metre of an area, as its `liquid/` tiles hold
+/// it, sampled as its heights are: liquid lies wherever its surface stands above the ground, as
 /// deep as it stands above it, and the ground is dry wherever it doesn't. With no tile, the whole
 /// area is dry.
-pub type WaterSurface = GroundGrid<WaterLevel>;
+pub type LiquidSurface = GroundGrid<LiquidLevel>;
 
-/// Which of an area's waters lies at every half metre of it, as its `water_map/` tiles hold it: a
-/// byte per pixel, the index of the water in the area's list, as the paint names its terrains. It
-/// says which water, never whether any: water lies wherever the [`WaterSurface`] stands above the
-/// ground. With no tile, all of it is the area's first water.
-pub type WaterMap = GroundGrid<u8>;
+/// Which of an area's liquids lies at every half metre of it, as its `liquid_map/` tiles hold it: a
+/// byte per pixel, the index of the liquid in the area's list, as the paint names its terrains. It
+/// says which liquid, never whether any: liquid lies wherever the [`LiquidSurface`] stands above the
+/// ground. With no tile, all of it is the area's first liquid.
+pub type LiquidMap = GroundGrid<u8>;
 
 /// The share of the downpour every half metre of an area gets, as its `rain/` tiles hold it, a
 /// tile at whatever level its maker likes, the levels under it made smoothly from it. With no
@@ -322,7 +326,7 @@ fn plain_number(text: &str) -> Option<u32> {
         .flatten()
 }
 
-/// How the ground's heights stand: the lowest and the highest any of them, or the water over
+/// How the ground's heights stand: the lowest and the highest any of them, or the liquid over
 /// them, lies, and how rugged it is made where no tile of it says what lies there. Each height
 /// made between others rises or falls by up to `detail` thousandths of how far those others
 /// differ, so steep land is made rougher as it is made finer, and by up to `roughness`

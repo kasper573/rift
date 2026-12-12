@@ -14,7 +14,7 @@ use super::query::{place, placed};
 use super::{MoveTarget, Path, RenderPosition, hop_beside, position, walk_of};
 use crate::core::content::{Content, SchemaMark, serial};
 use crate::core::geometry::{PlacedShape, Shape, facing_from};
-use crate::core::math::{Pos, Rect};
+use crate::core::math::{Offset, Pos, Rect};
 use crate::core::script::{
     self, Answer, Arrow, Compiler, EffectCall, EffectDef, EffectStep, Expr, FlowKey, NEXT, Reach,
     ReachDef, ScriptFault, Value, ValueType, Vocabulary,
@@ -47,6 +47,14 @@ messages! {
         /// them to see.
         target_lost,
     }
+}
+
+/// Where a push of `by` carries `actor` from where it stands: none where it stands nowhere, or
+/// where no body such as it goes on what lies there.
+pub fn carried(world: &World, actor: Entity, by: Offset<Meters>) -> Option<Pos<Meters>> {
+    let to = position(world, actor)? + by;
+    let content = world.resource::<Content>();
+    walk_of(content, world, actor)?.walkable(to).then_some(to)
 }
 
 /// How far apart the points of a move's line lie that it is tried to land on, and that its line
@@ -230,7 +238,7 @@ pub fn clear_between(
     let steps = (reach.0 / STEP.0).ceil().max(1.0) as usize;
     let stride = reach.0 / steps as f64;
     let point = |step: usize| from.0.toward(to.0, Meters(stride * step as f64));
-    let start = area.heights.height_at(from.0).0 + from.1.0;
+    let start = area.stood_at(from.0).0 + from.1.0;
     let line = Line::over(content, area, start, (0..=steps).map(point));
     let rise = to.1.0;
     line.clear(steps, |share| rise * share)
@@ -244,7 +252,7 @@ pub fn standing(world: &World, mover: Entity) -> Option<DVec3> {
     }
     let at = position(world, mover)?;
     let area = area::of(world, mover)?;
-    Some(DVec3::new(at.x, area.heights.height_at(at).0, at.y))
+    Some(DVec3::new(at.x, area.stood_at(at).0, at.y))
 }
 
 /// Puts every actor whose dash or leap has run on its landing, and goes on with every script that
@@ -456,7 +464,7 @@ impl Taking {
         }
         let landing = landing(world, mover, self.to, way)?;
         let from = standing(world, mover)?;
-        let ground = area::of(world, mover)?.heights.height_at(landing);
+        let ground = area::of(world, mover)?.stood_at(landing);
         let start = Pos::new(from.x, from.z);
         let facing = match (self.face, self.by) {
             (Some(face), _) => Some(facing_from(landing, face)),
@@ -547,7 +555,7 @@ impl Line {
     ) -> Line {
         let (ground, tops) = points
             .map(|at| {
-                let ground = area.heights.height_at(at).0;
+                let ground = area.stood_at(at).0;
                 let top = area.top_over(content, at).map_or(ground, |top| top.0);
                 (ground, ground.max(top))
             })

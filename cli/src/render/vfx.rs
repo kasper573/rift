@@ -27,7 +27,7 @@ use engine::core::audio::playback::Listener;
 use engine::core::content::media::GltfInfos;
 use engine::core::content::{Content, LoadPurpose};
 use engine::core::geometry::{PlacedShape, Shape, facing_from};
-use engine::core::ground::{GroundSize, Heightfield, Relief, WaterSurface};
+use engine::core::ground::{GroundSize, Heightfield, LiquidSurface, Relief};
 use engine::core::gui::{self, Band, GuiPlugin};
 use engine::core::jobs::Handoff;
 use engine::core::math::{Pos, Rng};
@@ -228,7 +228,8 @@ impl Page {
         };
         GroundHeights {
             heights: Heightfield::flat(size, range),
-            water: WaterSurface::dry(size, range),
+            liquid: LiquidSurface::dry(size, range),
+            walked: None,
             bounds: size.bounds(),
         }
     }

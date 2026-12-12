@@ -17,7 +17,7 @@ use bevy::tasks::Task;
 use bevy_egui::{EguiTextureHandle, EguiUserTextures};
 use engine::core::audio::playback::{self, PlaySfx, SfxPlace};
 use engine::core::content::Content;
-use engine::core::ground::{Heightfield, PaintMap, WaterMap, WaterSurface};
+use engine::core::ground::{Heightfield, LiquidMap, LiquidSurface, PaintMap};
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::render::origin::{self, OriginFrame};
 use engine::core::render::video::VideoPreferences;
@@ -47,7 +47,7 @@ use engine::systems::area::sky;
 use engine::systems::area::sky::Sky;
 use engine::systems::area::{Area, Picture, Weather};
 use engine::systems::item::{PropHold, Steady};
-use engine::systems::water::{WaterDef, WaterId};
+use engine::systems::liquid::{LiquidDef, LiquidId};
 use ui::egui;
 
 use super::camera::{OrbitCamera, view_from};
@@ -77,7 +77,7 @@ pub struct Request {
     pub content: Content,
     /// The terrain as a brush stroke is shaping it, shown in place of the picture's.
     pub stroke: Option<StrokeTerrain>,
-    /// Whether the ground is shown without its water.
+    /// Whether the ground is shown without its liquid.
     pub bare_bed: bool,
     pub ghost: Option<Ghost>,
     pub cast: Arc<[StandingActor]>,
@@ -95,10 +95,10 @@ pub struct StrokeTerrain {
     pub revision: u64,
     pub heights: Arc<Heightfield>,
     pub paint: Arc<PaintMap>,
-    pub water: Arc<WaterSurface>,
-    pub water_map: Arc<WaterMap>,
-    /// The files of the waters the water map names, by their place in it.
-    pub waters: Vec<String>,
+    pub liquid: Arc<LiquidSurface>,
+    pub liquid_map: Arc<LiquidMap>,
+    /// The files of the liquids the liquid map names, by their place in it.
+    pub liquids: Vec<String>,
 }
 
 /// A model shown where nothing of the scene stands: a prop following the pointer before it is
@@ -226,7 +226,7 @@ struct RenderedView {
     size: [u32; 2],
     rendered: OrbitCamera,
     scene: StandingScene,
-    /// The stroke whose terrain is laid, and whether it is laid bare of water.
+    /// The stroke whose terrain is laid, and whether it is laid bare of liquid.
     shaped: (Option<u64>, bool),
     /// The stroke whose terrain's top tiles are being read before it is laid.
     reading_tops: Option<(u64, Task<()>)>,
@@ -479,7 +479,7 @@ impl RenderedView {
     }
 
     /// Lays the terrain as the stroke shapes it, once per step of the stroke, and without its
-    /// water while the bare bed is asked for.
+    /// liquid while the bare bed is asked for.
     fn shape(&mut self, world: &mut World, request: &Request) {
         let Some(area) = self.scene.area().cloned() else {
             return;
@@ -494,12 +494,12 @@ impl RenderedView {
         let stroked = match &request.stroke {
             Some(stroke) if !self.tops_read(world.resource::<Work>(), stroke) => return,
             Some(stroke) => {
-                let listed: Option<Vec<WaterId>> = stroke
-                    .waters
+                let listed: Option<Vec<LiquidId>> = stroke
+                    .liquids
                     .iter()
-                    .map(|water| request.content.by_path::<WaterDef>(water))
+                    .map(|liquid| request.content.by_path::<LiquidDef>(liquid))
                     .collect();
-                // A stroke naming a water the game no longer holds is laid once it does.
+                // A stroke naming a liquid the game no longer holds is laid once it does.
                 let Some(listed) = listed else {
                     return;
                 };
@@ -512,18 +512,18 @@ impl RenderedView {
             Some((stroke, listed)) => ShapedGround {
                 heights: &stroke.heights,
                 paint: &stroke.paint,
-                water: &stroke.water,
-                water_map: &stroke.water_map,
-                waters: listed,
+                liquid: &stroke.liquid,
+                liquid_map: &stroke.liquid_map,
+                liquids: listed,
             },
             None => ShapedGround::of(&area),
         };
-        let dry = WaterSurface::dry(area.heights.size(), area.water.relief());
+        let dry = LiquidSurface::dry(area.heights.size(), area.liquid.relief());
         self.scene.lay_ground(
             world,
             if request.bare_bed {
                 ShapedGround {
-                    water: &dry,
+                    liquid: &dry,
                     ..ground
                 }
             } else {
@@ -538,8 +538,8 @@ impl RenderedView {
     fn tops_read(&mut self, work: &Work, stroke: &StrokeTerrain) -> bool {
         let read = stroke.heights.top_read()
             && stroke.paint.top_read()
-            && stroke.water.top_read()
-            && stroke.water_map.top_read();
+            && stroke.liquid.top_read()
+            && stroke.liquid_map.top_read();
         if read {
             self.reading_tops = None;
             return true;
@@ -556,8 +556,8 @@ impl RenderedView {
             let read = [
                 grounds.heights.read_top(),
                 grounds.paint.read_top(),
-                grounds.water.read_top(),
-                grounds.water_map.read_top(),
+                grounds.liquid.read_top(),
+                grounds.liquid_map.read_top(),
             ];
             for problem in read.into_iter().filter_map(Result::err) {
                 warn!("the ground being edited doesn't load: {problem}");

@@ -25,14 +25,14 @@ pub struct MadeTerrain {
     /// A network of ways it lies along and nowhere else: a path worn through the land.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub way: Option<Ways>,
-    /// How far from the water's edge it lies, on dry ground, and nowhere farther: a strand along
+    /// How far from the liquid's edge it lies, on dry ground, and nowhere farther: a strand along
     /// the shores, as narrow as the shore's own ground however coarse the paint it lies over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shore: Option<Meters>,
-    /// Whether it lies only where the water stands over the ground, or only out of it; anywhere
-    /// without: a lake's bed, as close to its edge as the ground under the water lies.
+    /// Whether it lies only where the liquid stands over the ground, or only out of it; anywhere
+    /// without: a lake's bed, as close to its edge as the ground under the liquid lies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub under_water: Option<bool>,
+    pub under_liquid: Option<bool>,
 }
 
 /// How wide a way may be, how far apart its junctions lie, and how far it may wander.
@@ -40,7 +40,7 @@ const NARROWEST_WAY: Meters = Meters(1.0);
 const WIDEST_WAY: Meters = Meters(32.0);
 const CLOSEST_JUNCTIONS: Meters = Meters(64.0);
 const FARTHEST_JUNCTIONS: Meters = Meters(100_000.0);
-/// How wide a strand may lie along the water's edge.
+/// How wide a strand may lie along the liquid's edge.
 const NARROWEST_SHORE: Meters = Meters(1.0);
 const WIDEST_SHORE: Meters = Meters(500.0);
 
@@ -143,7 +143,7 @@ pub(super) fn rules(
                 warmth: rule.warmth,
                 way: rule.way,
                 shore: rule.shore,
-                under_water: rule.under_water,
+                under_liquid: rule.under_liquid,
             })
         })
         .collect();

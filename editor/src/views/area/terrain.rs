@@ -39,7 +39,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
             changed |= forms::of_type(ui, &mut cx, &mut edited.relief, "/relief");
             form::hint(
                 ui,
-                "How low and how high the ground and its water may reach, which shaping never \
+                "How low and how high the ground and its liquid may reach, which shaping never \
                  passes, and how rugged the land is made where nothing shaped it.",
             );
             form::kv(ui, "walks up to", |ui| {
@@ -67,7 +67,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
                         .filter(|&silt| silt > 0.0)
                     {
                         ui::chip::plain(ui, format!("silts {silt}")).on_hover_text(
-                            "how much of itself this terrain gives the water over it",
+                            "how much of itself this terrain gives the liquid over it",
                         );
                     }
                 });

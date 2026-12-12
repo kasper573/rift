@@ -144,8 +144,8 @@ messages! {
         step_off,
         /// What the dismiss key does while aiming where to step off a mount.
         stay_aboard,
-        /// The prompt shown while aiming where to launch a mount on water.
-        pick_water,
+        /// The prompt shown while aiming where to launch a mount on liquid.
+        pick_liquid,
         /// What the click does while aiming where to launch a mount.
         launch,
         /// What the dismiss key does while aiming a skill at a spot.

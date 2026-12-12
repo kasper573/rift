@@ -1,23 +1,22 @@
 //! Which terrain lies on each sample of the land: the first of the land's rules that holds for the
-//! sample's warmth, wetness, height, slope and water, each measure frayed as weather and soil fray
+//! sample's warmth, wetness, height, slope and liquid, each measure frayed as weather and soil fray
 //! the borders between grounds.
 
 use noise::{Fbm, MultiFractal, NoiseFn, Perlin};
 use rayon::prelude::*;
 
-use super::water::{Waters, Which};
+use super::liquid::{Liquids, Which};
 use super::wonder::Raised;
 use super::{Field, GroundRule, Kept, LandDef, Spot, distances_through};
 use crate::core::math::{Rng, Within, smoothstep};
 use crate::core::units::Celsius;
 
 /// What lies on a sample of the land: the terrain of one of the land's rules, by its place among
-/// them, the ice its frozen water turned to, or a terrain of the area's own that the ground it
-/// keeps is painted with, by its place among the area's.
+/// them, or a terrain of the area's own that the ground it keeps is painted with, by its place
+/// among the area's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Laid {
     Rule(usize),
-    Ice,
     Kept(u8),
 }
 
@@ -37,7 +36,7 @@ pub(super) struct Lying {
 /// else end on the ruled line its tiles end on, wherever the land's own rules lay another terrain.
 pub(super) fn lay(
     heights: &Field,
-    waters: &Waters,
+    liquids: &Liquids,
     land: &LandDef,
     wonders: &Raised,
     lapse: f64,
@@ -45,8 +44,8 @@ pub(super) fn lay(
 ) -> Vec<Lying> {
     let climate = &land.climate;
     let base = land.sea.map_or(0.0, |sea| sea.level.0);
-    let under_water = |at: usize| {
-        waters
+    let under_liquid = |at: usize| {
+        liquids
             .at(at)
             .is_some_and(|(surface, _)| surface > heights.values[at])
     };
@@ -55,7 +54,7 @@ pub(super) fn lay(
         distances_through(
             heights.columns,
             heights.rows,
-            |at| waters.at(at).is_some_and(|(_, which)| which == Which::Sea),
+            |at| liquids.at(at).is_some_and(|(_, which)| which == Which::Sea),
             |at| {
                 shadow.map_or(1.0, |shadow| {
                     1.0 + (heights.values[at] - base).max(0.0) / shadow
@@ -104,18 +103,18 @@ pub(super) fn lay(
                     .map_or(0.0, |noise| noise.get(place) * by)
             };
             let height = heights.values[at];
-            let wet = under_water(at);
+            let wet = under_liquid(at);
             let sea_level_warmth = climate
                 .warmth
                 .at(column as f64 / last_column, row as f64 / last_row);
-            let standing = waters
+            let standing = liquids
                 .at(at)
                 .map_or(height, |(surface, _)| surface.max(height));
             let up = (standing - base).max(0.0) / 1000.0;
             let sea_damp = off_sea.as_ref().map_or(0.0, |away| {
                 (-away[at] * heights.spacing / climate.damp.0).exp()
             });
-            let drained = (waters.drains(at) / soaks).sqrt().min(1.0);
+            let drained = (liquids.drains(at) / soaks).sqrt().min(1.0);
             let (odd_warmth, odd_wetness) = oddities.at(place);
             let (lean_warmth, lean_wetness) = wonders.leaning(at);
             let (swing_warmth, swing_wetness) =
@@ -141,11 +140,8 @@ pub(super) fn lay(
                     + moved(1, f64::from(fray.wetness)),
                 height: height + moved(2, fray.height.0),
                 slope: heights.slope(at) + moved(3, f64::from(fray.slope.0)),
-                under_water: wet,
+                under_liquid: wet,
             };
-            let frozen = land.ice.is_some_and(|ice| {
-                waters.at(at).is_some() && measures.warmth < f64::from(ice.below.0)
-            });
             let kept_terrain = kept
                 .terrain(at)
                 .filter(|_| !wet)
@@ -154,9 +150,7 @@ pub(super) fn lay(
                     let draw = 0.5 + 0.5 * patches.as_ref()?.get(place);
                     (draw > thins).then_some(terrain)
                 });
-            let laid = if frozen {
-                Laid::Ice
-            } else if let Some(terrain) = kept_terrain {
+            let laid = if let Some(terrain) = kept_terrain {
                 Laid::Kept(terrain)
             } else {
                 Laid::Rule(
@@ -244,7 +238,7 @@ struct Measures {
     wetness: f64,
     height: f64,
     slope: f64,
-    under_water: bool,
+    under_liquid: bool,
 }
 
 impl Measures {
@@ -254,8 +248,8 @@ impl Measures {
             && within(rule.height, self.height, |height| height.0)
             && within(rule.slope, self.slope, |slope| f64::from(slope.0))
             && rule
-                .under_water
-                .is_none_or(|under| under == self.under_water)
+                .under_liquid
+                .is_none_or(|under| under == self.under_liquid)
     }
 }
 

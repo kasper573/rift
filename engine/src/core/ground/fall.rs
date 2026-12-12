@@ -1,31 +1,31 @@
-//! Which way water runs: how its surface falls along itself, read across the steps its levels
+//! Which way liquid runs: how its surface falls along itself, read across the steps its levels
 //! are kept in and round the bends of its banks, so the gentlest river tells its way downstream.
 
 use bevy::math::Vec2;
 
 use crate::core::units::Meters;
 
-/// How the water of a lattice of points falls, read once for the whole lattice and asked of each
+/// How the liquid of a lattice of points falls, read once for the whole lattice and asked of each
 /// point.
-pub struct WaterFalls {
+pub struct LiquidFalls {
     cells: Cells,
     /// How many points across a cell is.
     side: usize,
-    /// How each wet cell falls, none on dry ground; empty where no water of the lattice falls.
+    /// How each wet cell falls, none on dry ground; empty where no liquid of the lattice falls.
     falls: Vec<Option<Vec2>>,
-    /// Which cells lie near enough to a step for their water to fall at all.
+    /// Which cells lie near enough to a step for their liquid to fall at all.
     near: Vec<bool>,
 }
 
-impl WaterFalls {
-    /// Reads how the water falls on a lattice `columns` across. `levels` say of each point, row
-    /// by row, how high the water stands there, in metres, none on dry ground; the points lie
+impl LiquidFalls {
+    /// Reads how the liquid falls on a lattice `columns` across. `levels` say of each point, row
+    /// by row, how high the liquid stands there, in metres, none on dry ground; the points lie
     /// `spacing` apart. A level is kept in steps, so a gentle river stands as a flight of flat
-    /// reaches: its surface is taken to slope evenly along each reach, the way the water runs
-    /// through it, from the step above it down to the step below, sought as far along the water
+    /// reaches: its surface is taken to slope evenly along each reach, the way the liquid runs
+    /// through it, from the step above it down to the step below, sought as far along the liquid
     /// as [`FALL_REACH`] and never across dry ground. A river so falls evenly along its whole
-    /// run, along its banks, and still water doesn't fall at all.
-    pub fn read(levels: &[Option<f64>], columns: usize, spacing: Meters) -> WaterFalls {
+    /// run, along its banks, and still liquid doesn't fall at all.
+    pub fn read(levels: &[Option<f64>], columns: usize, spacing: Meters) -> LiquidFalls {
         let rows = levels.len().checked_div(columns).unwrap_or(0);
         let side = fall_cell(spacing);
         let cells = Cells {
@@ -39,7 +39,7 @@ impl WaterFalls {
                 (lowest.min(*level), highest.max(*level))
             });
         if highest - lowest <= SAME_REACH {
-            return WaterFalls::still(cells, side);
+            return LiquidFalls::still(cells, side);
         }
         let stands: Vec<Option<f64>> = if side == 1 {
             levels.to_vec()
@@ -60,9 +60,9 @@ impl WaterFalls {
         };
         let stepping = cells.stepping(&stands);
         if stepping.is_empty() {
-            return WaterFalls::still(cells, side);
+            return LiquidFalls::still(cells, side);
         }
-        // Water falls only where a reach ends in a step, as far round it as the evening spreads
+        // Liquid falls only where a reach ends in a step, as far round it as the evening spreads
         // the slope: everywhere else it stands level, and its cells are left as they are.
         let near = cells.near(&stepping, fall_reach(spacing) + FALL_EVENED + 1);
         let reach = fall_reach(spacing) as u32 * STRAIGHT;
@@ -125,7 +125,7 @@ impl WaterFalls {
                 ))
             };
         }
-        WaterFalls {
+        LiquidFalls {
             cells,
             side,
             falls,
@@ -133,8 +133,8 @@ impl WaterFalls {
         }
     }
 
-    /// How the water falls at the point `column`, `row` of the lattice, in metres a metre toward
-    /// east and south. A dry point beside the water falls as the water next to it.
+    /// How the liquid falls at the point `column`, `row` of the lattice, in metres a metre toward
+    /// east and south. A dry point beside the liquid falls as the liquid next to it.
     pub fn at(&self, column: usize, row: usize) -> Vec2 {
         if self.falls.is_empty() {
             return Vec2::ZERO;
@@ -162,8 +162,8 @@ impl WaterFalls {
         }
     }
 
-    /// How the water falls at each of `columns` × `rows` points of the lattice from `first`,
-    /// row by row, as [`WaterFalls::at`] tells each.
+    /// How the liquid falls at each of `columns` × `rows` points of the lattice from `first`,
+    /// row by row, as [`LiquidFalls::at`] tells each.
     pub fn block(&self, first: (usize, usize), columns: usize, rows: usize) -> Vec<Vec2> {
         let mut falls = vec![Vec2::ZERO; columns * rows];
         if self.falls.is_empty() {
@@ -191,9 +191,9 @@ impl WaterFalls {
         falls
     }
 
-    /// Water that falls nowhere.
-    fn still(cells: Cells, side: usize) -> WaterFalls {
-        WaterFalls {
+    /// Liquid that falls nowhere.
+    fn still(cells: Cells, side: usize) -> LiquidFalls {
+        LiquidFalls {
             cells,
             side,
             falls: Vec::new(),
@@ -209,10 +209,10 @@ pub fn fall_margin(spacing: Meters) -> usize {
     (fall_reach(spacing) + FALL_EVENED + 2) * fall_cell(spacing)
 }
 
-/// How far along the water the steps above and below a reach are sought.
+/// How far along the liquid the steps above and below a reach are sought.
 const FALL_REACH: Meters = Meters(64.0);
 
-/// How wide the cells are that the water is read in: a few across a brook.
+/// How wide the cells are that the liquid is read in: a few across a brook.
 const FALL_CELL: Meters = Meters(2.0);
 
 /// How many times the sloped surface is evened out with the cells beside it, which rounds off
@@ -247,12 +247,12 @@ fn fall_cell(spacing: Meters) -> usize {
     ((FALL_CELL.0 / spacing.0).round() as usize).max(1)
 }
 
-/// How many cells along the water a reach's steps are sought.
+/// How many cells along the liquid a reach's steps are sought.
 fn fall_reach(spacing: Meters) -> usize {
     (FALL_REACH.0 / (spacing.0 * fall_cell(spacing) as f64)).ceil() as usize
 }
 
-/// A step in the water's level as a cell on a reach knows it: how far along the reach it lies,
+/// A step in the liquid's level as a cell on a reach knows it: how far along the reach it lies,
 /// in the costs of the way there, and how high it is, in metres.
 #[derive(Clone, Copy)]
 struct Step {
@@ -289,7 +289,7 @@ impl Nearest {
     }
 }
 
-/// The cells the water is read in, row by row.
+/// The cells the liquid is read in, row by row.
 struct Cells {
     across: usize,
     down: usize,
@@ -308,7 +308,7 @@ impl Cells {
         )
     }
 
-    /// The cells whose water stands off the water of a cell beside them, by more than cells of
+    /// The cells whose liquid stands off the liquid of a cell beside them, by more than cells of
     /// one reach differ: where reaches end.
     fn stepping(&self, stands: &[Option<f64>]) -> Vec<usize> {
         (0..stands.len())
@@ -365,7 +365,7 @@ impl Cells {
     }
 
     /// The nearest step each wet cell's reach ends in, no farther along the reach than `reach`:
-    /// a step is where the water beside a cell stands `drop(here, there)` off it, by more than
+    /// a step is where the liquid beside a cell stands `drop(here, there)` off it, by more than
     /// cells of one reach differ.
     fn steps(
         &self,

@@ -1,7 +1,7 @@
-//! Where water lies on the land: the sea over what lies below its level, rivers along the valleys
-//! the rain gathers into, cut down into the land as deep as their water runs strong, and lakes in
-//! the hollows the land holds once the rivers are cut. Water is laid only where the ground holds
-//! it: no dry sample beside a water lies under its surface, since the levels made finer carry a
+//! Where liquid lies on the land: the sea over what lies below its level, rivers along the valleys
+//! the rain gathers into, cut down into the land as deep as their liquid runs strong, and lakes in
+//! the hollows the land holds once the rivers are cut. Liquid is laid only where the ground holds
+//! it: no dry sample beside a liquid lies under its surface, since the levels made finer carry a
 //! surface on to the next dry sample and would stand it there as a wall.
 
 use std::cmp::{Ordering, Reverse};
@@ -12,9 +12,9 @@ use rayon::prelude::*;
 
 use super::raise::past_share;
 use super::{Field, Kept, LandDef};
-use crate::systems::water::WaterId;
+use crate::systems::liquid::LiquidId;
 
-/// Which of the land's waters lies on a sample.
+/// Which of the land's liquids lies on a sample.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Which {
     Sea,
@@ -26,23 +26,23 @@ impl Which {
     pub(super) const ALL: [Which; 3] = [Which::Sea, Which::River, Which::Lake];
 }
 
-/// The water `land` lays as `which`, none where it lays none.
-pub(super) fn id_of(land: &LandDef, which: Which) -> Option<WaterId> {
+/// The liquid `land` lays as `which`, none where it lays none.
+pub(super) fn id_of(land: &LandDef, which: Which) -> Option<LiquidId> {
     match which {
-        Which::Sea => land.sea.map(|sea| sea.water),
-        Which::River => land.rivers.map(|rivers| rivers.water),
-        Which::Lake => land.lakes.map(|lakes| lakes.water),
+        Which::Sea => land.sea.map(|sea| sea.liquid),
+        Which::River => land.rivers.map(|rivers| rivers.liquid),
+        Which::Lake => land.lakes.map(|lakes| lakes.liquid),
     }
 }
 
-/// On each sample, the water over it, its surface's height and which water it is, and how many
+/// On each sample, the liquid over it, its surface's height and which liquid it is, and how many
 /// square kilometres of land drain through it.
-pub(super) struct Waters {
+pub(super) struct Liquids {
     lying: Vec<Option<(f32, Which)>>,
     drains: Vec<f32>,
 }
 
-impl Waters {
+impl Liquids {
     pub(super) fn at(&self, at: usize) -> Option<(f64, Which)> {
         self.lying[at].map(|(surface, which)| (f64::from(surface), which))
     }
@@ -52,18 +52,18 @@ impl Waters {
     }
 }
 
-/// Lays `land`'s waters on `heights`, cutting its rivers into them, wherever `kept` keeps nothing;
+/// Lays `land`'s liquids on `heights`, cutting its rivers into them, wherever `kept` keeps nothing;
 /// `roughened` is the share of the height two samples lie apart by which the levels made finer
 /// lift or lower the ground between them.
-/// A river runs over the still water it stands higher than, a lake it is about to enter or the
+/// A river runs over the still liquid it stands higher than, a lake it is about to enter or the
 /// sea over a bed cut under its level; lower than that, it has run into it.
-pub(super) fn lay(heights: &mut Field, land: &LandDef, kept: &Kept, roughened: f64) -> Waters {
+pub(super) fn lay(heights: &mut Field, land: &LandDef, kept: &Kept, roughened: f64) -> Liquids {
     let sea = land.sea.map(|sea| Sea::of(heights, kept, sea.level.0));
     let sea = sea.as_ref();
     let in_sea = |heights: &Field, at: usize| sea.is_some_and(|sea| sea.over(heights, kept, at));
     let into_sea = |heights: &Field, at: usize| in_sea(heights, at).then_some(heights.values[at]);
     let drained =
-        |heights: &Field| Drained::of(heights, |at| kept.water(at).or(into_sea(heights, at)));
+        |heights: &Field| Drained::of(heights, |at| kept.liquid(at).or(into_sea(heights, at)));
     if let Some(rivers) = land.rivers {
         let to_the_sea = Drained::of(heights, |at| into_sea(heights, at));
         breach(heights, &to_the_sea, sea, rivers.deepest.0, kept);
@@ -122,22 +122,22 @@ pub(super) fn lay(heights: &mut Field, land: &LandDef, kept: &Kept, roughened: f
                 .map(|(surface, which)| (surface as f32, which))
         })
         .collect();
-    Waters { lying, drains }
+    Liquids { lying, drains }
 }
 
-/// Lifts the beds of the waters `land` lays shoals in where their shoals lie: of each such
-/// water's samples, the share its shoals' noise runs highest over, each toward a top under the
-/// water's surface by no more than the shoals' rise, the nearer the higher among them the noise
+/// Lifts the beds of the liquids `land` lays shoals in where their shoals lie: of each such
+/// liquid's samples, the share its shoals' noise runs highest over, each toward a top under the
+/// liquid's surface by no more than the shoals' rise, the nearer the higher among them the noise
 /// runs, evenly from the rise to the surface, and by no more than that rise over the bed: so only
-/// water already shallow holds banks near its surface, never a deep bed a tower. The water stands
+/// liquid already shallow holds banks near its surface, never a deep bed a tower. The liquid stands
 /// as it stood and over every sample it stood over, so a river a sample wide runs on through its
 /// shoals.
-pub(super) fn shoal(heights: &mut Field, waters: &Waters, land: &LandDef, kept: &Kept) {
-    let waters_shoals = [
+pub(super) fn shoal(heights: &mut Field, liquids: &Liquids, land: &LandDef, kept: &Kept) {
+    let liquids_shoals = [
         (Which::River, land.rivers.and_then(|rivers| rivers.shoals)),
         (Which::Lake, land.lakes.and_then(|lakes| lakes.shoals)),
     ];
-    for (offset, (which, shoals)) in (0u32..).zip(waters_shoals) {
+    for (offset, (which, shoals)) in (0u32..).zip(liquids_shoals) {
         let Some(shoals) = shoals else {
             continue;
         };
@@ -148,7 +148,7 @@ pub(super) fn shoal(heights: &mut Field, waters: &Waters, land: &LandDef, kept: 
             .into_par_iter()
             .filter(|&at| !kept.shapes(at))
             .filter_map(|at| {
-                let (surface, lies) = waters.at(at)?;
+                let (surface, lies) = liquids.at(at)?;
                 let (column, row) = (at % heights.columns, at / heights.columns);
                 let place = [
                     column as f64 * heights.spacing,
@@ -189,11 +189,11 @@ fn lake_levels(stands: &Field, level: &[f64], deeper_than: f64) -> Vec<Option<f6
 
 /// The surface of the river over each sample once its banks hold it, none where none runs;
 /// `planned` is where each would lie. In one pass down every river, the ground beside it that
-/// holds no water (neither a river, nor `still` water, nor anything `kept`) is lifted to its
+/// holds no liquid (neither a river, nor `still` liquid, nor anything `kept`) is lifted to its
 /// surface wherever it lies lower, a valley side cut too low or a bed left dry, so no river is
 /// left without banks and none runs dry for want of them. Ground `kept` is never lifted: beside
 /// such ground lying lower a river is held to its height, and where that leaves it next to no
-/// water it runs none, its bed filled to the rivers beside it.
+/// liquid it runs none, its bed filled to the rivers beside it.
 fn banked(
     heights: &mut Field,
     drained: &Drained,
@@ -232,14 +232,14 @@ fn banked(
 
 /// Drains every hollow of `heights` no deeper than `most` as a river would, by the canyon it cuts
 /// through the hollow's rim: each sample of the hollow holds every sample it drains through
-/// under it, on down the way its water takes, until the land lies lower by itself. So a canyon
+/// under it, on down the way its liquid takes, until the land lies lower by itself. So a canyon
 /// follows the valley the hollow spills into, never straight for the nearest low ground, and
 /// cuts no deeper than the hollow was; and the hollows within a hollow drain with it. Deeper
-/// hollows hold their lakes, and so does what lies under the water its way runs down to, a
-/// deeper hollow's lake, the `sea` or water `kept`: no canyon drains under the water it ends in.
+/// hollows hold their lakes, and so does what lies under the liquid its way runs down to, a
+/// deeper hollow's lake, the `sea` or liquid `kept`: no canyon drains under the liquid it ends in.
 /// What `kept` keeps is never cut, and drains nothing through the land: the land is `drained` to
-/// the sea by itself here, and only what still runs to kept water once it is ends there, where
-/// a land that takes kept water for its way out sends whole rivers to it.
+/// the sea by itself here, and only what still runs to kept liquid once it is ends there, where
+/// a land that takes kept liquid for its way out sends whole rivers to it.
 fn breach(heights: &mut Field, drained: &Drained, sea: Option<&Sea>, most: f64, kept: &Kept) {
     let deepest = hollow_depths(heights, &drained.level);
     let down_to = drained.down_to(|at| {
@@ -277,7 +277,7 @@ fn breach(heights: &mut Field, drained: &Drained, sea: Option<&Sea>, most: f64, 
     }
 }
 
-/// The one of `corners`, the two samples beside a step water takes across a corner, to open for
+/// The one of `corners`, the two samples beside a step liquid takes across a corner, to open for
 /// it at `floor`, the level it steps down from: the lower, of those `kept` doesn't keep; none
 /// where the step crosses no corner, or one of them lies no higher than the floor already. Made
 /// finer, the ground between two samples that touch at a corner takes after the two beside them
@@ -302,10 +302,10 @@ fn open_corner(
         .min_by(|&a, &b| heights.values[a].total_cmp(&heights.values[b]))
 }
 
-/// The level of the water standing over a sample whatever the land round it does: water `kept`
+/// The level of the liquid standing over a sample whatever the land round it does: liquid `kept`
 /// there, or the `sea` over ground under its level.
 fn standing(heights: &Field, kept: &Kept, sea: Option<&Sea>, at: usize) -> Option<f64> {
-    kept.water(at).or(sea
+    kept.liquid(at).or(sea
         .filter(|sea| sea.over(heights, kept, at))
         .map(|sea| sea.level))
 }
@@ -320,7 +320,7 @@ impl Sea {
     /// The sea at `level` over `heights`: it lies over the land's own ground under its level,
     /// and from there over the ground under it that it reaches where the `kept` ground shapes
     /// the land, the ground kept and the land blended into it. A pit the area digs under the
-    /// sea's level inland lies apart from it, as the bed of whatever water the land lays round
+    /// sea's level inland lies apart from it, as the bed of whatever liquid the land lays round
     /// it.
     fn of(heights: &Field, kept: &Kept, level: f64) -> Sea {
         let under = |at: usize| heights.values[at] < level;
@@ -351,14 +351,14 @@ impl Sea {
 
 /// Cuts the rivers into `heights` wherever the land a sample drains passes what a river gathers,
 /// and returns the surface each would lie at, none where no river runs. A river is laid by its
-/// surface. Where the land stands high over the water it runs down to (the sea, a lake, water
+/// surface. Where the land stands high over the liquid it runs down to (the sea, a lake, liquid
 /// `kept`) its bed lies its whole cut under the land, deeper the more it drains: canyons where a
-/// big river crosses high ground. The lower the land lies over that water the less of its cut it
-/// cuts, and never to that water's level, so it crosses a lowland in a shallow valley rather than
-/// level with the sea far inland. Where land beside it that holds no water lies lower, it is cut
+/// big river crosses high ground. The lower the land lies over that liquid the less of its cut it
+/// cuts, and never to that liquid's level, so it crosses a lowland in a shallow valley rather than
+/// level with the sea far inland. Where land beside it that holds no liquid lies lower, it is cut
 /// down to that. And its surface falls all its way: never under the surface it runs to as the
 /// land is `drained`, so rivers meet level, and a river meets a lake or the sea level too. Its
-/// bed lies as deep under its surface as its water runs, in a valley that widens up its sides;
+/// bed lies as deep under its surface as its liquid runs, in a valley that widens up its sides;
 /// nothing `kept` is cut, and no river runs over it. Where it steps across a corner it runs
 /// through one of the two samples beside the step as well, at the level it steps down from (see
 /// [`open_corner`]). The ground beside a river is cut to a valley floor low enough over its
@@ -419,14 +419,14 @@ fn cut_rivers(
     let mut opened = BTreeMap::new();
     for &at in &downstream_first {
         let corners = drained.to(at).and_then(|to| heights.corners(at, to));
-        let holds_water = |corner: usize| {
+        let holds_liquid = |corner: usize| {
             let ground = heights.values[corner];
             surfaces[corner].is_some()
                 || in_sea(corner)
                 || kept.wet(corner)
                 || drained.level[corner] > ground
         };
-        if corners.is_some_and(|corners| corners.into_iter().any(holds_water)) {
+        if corners.is_some_and(|corners| corners.into_iter().any(holds_liquid)) {
             continue;
         }
         if let Some(corner) = open_corner(heights, corners, f64::NEG_INFINITY, kept) {
@@ -489,8 +489,8 @@ fn cut_rivers(
     surfaces
 }
 
-/// How the land.s water runs off it, which its rivers are laid along: how the land is `drained`,
-/// the level of the water each sample's water runs `down_to`, and how many square kilometres of
+/// How the land.s liquid runs off it, which its rivers are laid along: how the land is `drained`,
+/// the level of the liquid each sample's liquid runs `down_to`, and how many square kilometres of
 /// land each sample `drains`.
 #[derive(Clone, Copy)]
 struct Runoff<'a> {
@@ -500,7 +500,7 @@ struct Runoff<'a> {
 }
 
 /// How deep the hollow each sample lies in lies at its deepest, nothing where it lies in none: a
-/// hollow is the samples lying under the `level` their water would spill at, gathered where they
+/// hollow is the samples lying under the `level` their liquid would spill at, gathered where they
 /// touch.
 fn hollow_depths(heights: &Field, level: &[f64]) -> Vec<f64> {
     let depth = |at: usize| level[at] - heights.values[at];
@@ -532,9 +532,9 @@ fn hollow_depths(heights: &Field, level: &[f64]) -> Vec<f64> {
     deepest
 }
 
-/// The land as its water drains off it: the sample each sample's water runs to, none for the
+/// The land as its liquid drains off it: the sample each sample's liquid runs to, none for the
 /// samples it leaves the land at, every sample in an order that has it after the one it runs to,
-/// and the `level` water stands at over each sample before it runs on, its own height unless it
+/// and the `level` liquid stands at over each sample before it runs on, its own height unless it
 /// lies in a hollow.
 struct Drained {
     downstream_first: Vec<u32>,
@@ -544,12 +544,12 @@ struct Drained {
 
 impl Drained {
     /// How `heights` drain off their edges and into the samples `drain` gives a level for, the
-    /// level of the water standing there: the land is flooded from there inward, its lowest
+    /// level of the liquid standing there: the land is flooded from there inward, its lowest
     /// sample yet reached first, and a sample drains to the one it was reached from (Barnes,
     /// Lehman and Mulla's priority flood, taking each sample by its own height as Soille's
     /// carving does). The flood passes a rim only once nothing lower is left to take, so a
     /// hollow's level is exactly the lowest pass out of it, and in a hollow a sample drains along
-    /// the line the flood came down into it by, the lowest there is. Standing water takes its
+    /// the line the flood came down into it by, the lowest there is. Standing liquid takes its
     /// turn at its surface, not at the ground under it: taken at its floor, a lake would drain
     /// all the land round it that lies lower than its shore before that land's own way out.
     fn of(heights: &Field, drain: impl Fn(usize) -> Option<f64> + Sync) -> Drained {
@@ -598,8 +598,8 @@ impl Drained {
         self.downstream_first.iter().map(|&at| at as usize)
     }
 
-    /// The level of the water each sample's water runs down to: `stands` where water stands over
-    /// a sample of its way, the sea, a lake or water kept, and the ground it leaves the land
+    /// The level of the liquid each sample's liquid runs down to: `stands` where liquid stands over
+    /// a sample of its way, the sea, a lake or liquid kept, and the ground it leaves the land
     /// over where it meets none.
     fn down_to(&self, stands: impl Fn(usize) -> Option<f64>) -> Vec<f64> {
         let mut down_to = vec![0.0; self.level.len()];
@@ -641,13 +641,13 @@ impl Ord for Queued {
     }
 }
 
-/// The least water a river runs: a river held lower than this over its bed runs dry.
+/// The least liquid a river runs: a river held lower than this over its bed runs dry.
 const RIVER_LEAST: f64 = 0.05;
 /// The share of its depth a river keeps wherever the levels made finer roughen its bed most.
 const RIVER_KEEPS: f64 = 0.5;
 /// How many samples out from a river its valley's floor reaches. The levels made finer lay the
 /// ground between two samples by the four along their line, so a wall standing right beyond the
-/// samples beside a river pulls the ground between the river and them under its water, which
+/// samples beside a river pulls the ground between the river and them under its liquid, which
 /// then lies to them all round, in squares.
 const FLOOR_REACH: i64 = 2;
 /// How far out a river's valley reaches for every metre it cuts down, in samples per sample, and
@@ -655,7 +655,7 @@ const FLOOR_REACH: i64 = 2;
 const VALLEY_WIDENS: f64 = 2.5;
 const VALLEY_WALL: f64 = 1.6;
 
-/// Where the noises that lay each water's shoals take their seeds from the land's, and how many
+/// Where the noises that lay each liquid's shoals take their seeds from the land's, and how many
 /// octaves each draws: enough that the shoals gather in stretches with ragged edges.
 const SHOAL_SEEDS: u32 = 96;
 const SHOAL_OCTAVES: usize = 4;

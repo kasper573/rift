@@ -13,6 +13,7 @@ pub mod gpu;
 pub mod haze;
 pub mod layers;
 pub mod lights;
+pub mod liquid;
 pub mod lod;
 pub mod mannequin;
 pub mod material;
@@ -26,7 +27,6 @@ pub mod shine;
 pub mod sky;
 pub mod sky_picture;
 pub mod terrain;
-pub mod water;
 
 use std::fmt;
 use std::sync::Arc;
@@ -117,8 +117,8 @@ impl Plugin for WorldScenePlugin {
         app.add_plugins((
             MaterialPlugin::<cover::CoverMaterial>::default(),
             MaterialPlugin::<backdrop::BackdropMaterial>::default(),
-            MaterialPlugin::<water::WaterMaterial>::default(),
-            MaterialPlugin::<afloat::WaterLidMaterial>::default(),
+            MaterialPlugin::<liquid::LiquidMaterial>::default(),
+            MaterialPlugin::<afloat::LiquidLidMaterial>::default(),
             sky_picture::SkyPicturePlugin,
             air::FlatAirPlugin,
         ));
@@ -360,7 +360,7 @@ pub fn frames_drawn(world: &World) -> Option<u64> {
 
 pub const DRAWN_FRAMES_AFTER: u64 = 2;
 
-/// How many lengths of fading through fog or water leave a twentieth of a thing's contrast: what
+/// How many lengths of fading through fog or liquid leave a twentieth of a thing's contrast: what
 /// counts as the farthest it is seen, as weather services measure visibility.
 pub const SIGHT_LENGTHS: f32 = 3.0;
 

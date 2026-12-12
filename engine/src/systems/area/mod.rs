@@ -89,9 +89,10 @@ use crate::core::content::{
 };
 use crate::core::derived::{self, DerivedKey};
 use crate::core::ground::{
-    GroundGrid, GroundSize, GroundValue, Heightfield, KeptGround, LaidGround, MAX_TERRAINS,
-    MIN_SIDE, MadeTerrains, PaintMap, RainMap, Relief, SAMPLES_PER_METER, TILE_SIDE, TileAt,
-    TileKey, TileVersion, WarmthMap, WaterMap, WaterSurface,
+    FreezingLiquids, GroundGrid, GroundSize, GroundValue, Heightfield, KeptGround, LaidGround,
+    LiquidMap, LiquidSurface, MAX_TERRAINS, MIN_SIDE, MadeTerrains, PaintMap, RainMap, Relief,
+    SAMPLES_PER_METER, TILE_SIDE, TileAt, TileKey, TileVersion, WalkedLiquids, WarmthMap,
+    frozen_over,
 };
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::script::{Expr, ScriptModule, Scripts};
@@ -107,12 +108,12 @@ use crate::systems::area_instance::AreaInstanceRules;
 use crate::systems::area_map::pictures::MapDetail;
 use crate::systems::build::{Building, BuiltPiece, BuiltPieces};
 use crate::systems::habitat::Habitat;
+use crate::systems::liquid::{Footing, LiquidDef, LiquidId, MAX_LIQUIDS};
 use crate::systems::mount::MountKind;
 use crate::systems::movement::{Bodies, WalkLimits};
 use crate::systems::npc::NpcId;
 use crate::systems::region::{self, AreaParent, RegionDef, RegionFault, Regions};
 use crate::systems::spawner::{SpawnSurface, Spawner};
-use crate::systems::water::{MAX_WATERS, WaterDef, WaterId};
 use blueprint::{FlattenAt, FlattenError};
 use lighting::MAX_LIGHTS;
 use prop::MAX_PROPS;
@@ -184,10 +185,10 @@ const GROWN_CHUNKS_KEPT: usize = 512;
 const REGION_READS: f64 = 4.0;
 /// Ground can lean no further than upright.
 const UPRIGHT: Degrees = Degrees(90.0);
-/// Metres a pictured water's shore rises for each metre back from the waterline.
+/// Metres a pictured liquid's shore rises for each metre back from the shoreline.
 const SHORE_RISE: f64 = 0.15;
 
-/// The ground's heights, its paint, the surface of its water and the map of which of its waters
+/// The ground's heights, its paint, the surface of its liquid and the map of which of its liquids
 /// lies where, a tile of each level of each to a file named by the tile's level and place.
 pub const HEIGHT: PartSpec = PartSpec::Keyed {
     folder: "height",
@@ -197,12 +198,12 @@ pub const PAINT: PartSpec = PartSpec::Keyed {
     folder: "paint",
     exts: AssetKind::Image.extensions(),
 };
-pub const WATER: PartSpec = PartSpec::Keyed {
-    folder: "water",
+pub const LIQUID: PartSpec = PartSpec::Keyed {
+    folder: "liquid",
     exts: AssetKind::Image.extensions(),
 };
-pub const WATER_MAP: PartSpec = PartSpec::Keyed {
-    folder: "water_map",
+pub const LIQUID_MAP: PartSpec = PartSpec::Keyed {
+    folder: "liquid_map",
     exts: AssetKind::Image.extensions(),
 };
 /// The share of the downpour each stretch of the area gets, in tiles at whatever level their maker
@@ -218,9 +219,9 @@ pub const WARMTH: PartSpec = PartSpec::Keyed {
     exts: AssetKind::Image.extensions(),
 };
 
-/// A place in the world: a stretch of ground painted with terrains, with water lying on it, the
+/// A place in the world: a stretch of ground painted with terrains, with liquid lying on it, the
 /// light it stands in, its climate and how its rain falls over it, and a scene of modules on it.
-/// Its scene, the tiles of its heights, paint and water, and its rain map are parts of its bundle.
+/// Its scene, the tiles of its heights, paint and liquid, and its rain map are parts of its bundle.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AreaDef {
@@ -234,10 +235,10 @@ pub struct AreaDef {
     /// The terrains the paint names by their index here: the first is the ground where nothing is
     /// painted. The editor adds a terrain as it is first painted.
     pub terrains: Vec<TerrainId>,
-    /// The waters the water map names by their index here. The editor adds a water as it is
+    /// The liquids the liquid map names by their index here. The editor adds a liquid as it is
     /// first laid.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub waters: Vec<WaterId>,
+    pub liquids: Vec<LiquidId>,
     /// The terrains its made ground takes by its slope and the air over it, finer than any file
     /// of its paint says: the first that holds for a made pixel wins.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -269,9 +270,9 @@ pub struct AreaDef {
     #[serde(skip)]
     pub paint: PaintMap,
     #[serde(skip)]
-    pub water: WaterSurface,
+    pub liquid: LiquidSurface,
     #[serde(skip)]
-    pub water_map: WaterMap,
+    pub liquid_map: LiquidMap,
     #[serde(skip)]
     pub rain: RainMap,
     #[serde(skip)]
@@ -299,7 +300,7 @@ impl ContentFile for AreaDef {
             relief,
             max_slope: Degrees(38.0),
             terrains: vec![near.file()?],
-            waters: Vec::new(),
+            liquids: Vec::new(),
             made_terrains: Vec::new(),
             lighting: Lighting::day(),
             climate: Climate::always(Weather::breezy()),
@@ -312,8 +313,8 @@ impl ContentFile for AreaDef {
             ))]),
             heights: Heightfield::flat(size, relief),
             paint: PaintMap::plain(size),
-            water: WaterSurface::dry(size, relief),
-            water_map: WaterMap::plain(size),
+            liquid: LiquidSurface::dry(size, relief),
+            liquid_map: LiquidMap::plain(size),
             rain: RainMap::everywhere(size),
             warmth: WarmthMap::climates(size),
         })
@@ -337,7 +338,7 @@ impl ContentFile for AreaDef {
             MAX_TERRAINS,
             "terrains",
         );
-        cx.range("/waters", self.waters.len(), 0, MAX_WATERS, "waters");
+        cx.range("/liquids", self.liquids.len(), 0, MAX_LIQUIDS, "liquids");
         made_terrain::check(&self.made_terrains, &self.terrains, self.climate.air, cx);
         self.lighting.check("/lighting", cx);
         self.climate.check("/climate", cx);
@@ -357,9 +358,9 @@ impl NamedContent for AreaDef {
 }
 
 impl Bundle for AreaDef {
-    const PARTS: &'static [PartSpec] = &[SCENE, HEIGHT, PAINT, WATER, WATER_MAP, RAIN, WARMTH];
+    const PARTS: &'static [PartSpec] = &[SCENE, HEIGHT, PAINT, LIQUID, LIQUID_MAP, RAIN, WARMTH];
     const WRITTEN: &'static [PartSpec] = Self::PARTS;
-    const STREAMED: &'static [PartSpec] = &[HEIGHT, PAINT, WATER, WATER_MAP, RAIN, WARMTH];
+    const STREAMED: &'static [PartSpec] = &[HEIGHT, PAINT, LIQUID, LIQUID_MAP, RAIN, WARMTH];
 
     fn part_shapes(settings: &SchemaSettings) -> BTreeMap<&'static str, serde_json::Value> {
         let modules = settings
@@ -374,13 +375,13 @@ impl Bundle for AreaDef {
         scene::read(Arc::make_mut(&mut self.scene), &BTreeMap::new(), parts);
         self.heights = Heightfield::flat(self.size, self.relief);
         self.paint = PaintMap::plain(self.size);
-        self.water = WaterSurface::dry(self.size, self.relief);
-        self.water_map = WaterMap::plain(self.size);
+        self.liquid = LiquidSurface::dry(self.size, self.relief);
+        self.liquid_map = LiquidMap::plain(self.size);
         read_ground(parts, HEIGHT, &mut self.heights);
         read_ground(parts, PAINT, &mut self.paint);
-        read_ground(parts, WATER, &mut self.water);
+        read_ground(parts, LIQUID, &mut self.liquid);
         self.rain = RainMap::everywhere(self.size);
-        read_ground(parts, WATER_MAP, &mut self.water_map);
+        read_ground(parts, LIQUID_MAP, &mut self.liquid_map);
         read_ground(parts, RAIN, &mut self.rain);
         self.warmth = WarmthMap::climates(self.size);
         read_ground(parts, WARMTH, &mut self.warmth);
@@ -399,14 +400,14 @@ impl Bundle for AreaDef {
                 self.paint.encode_tile(key)
             })?;
         }
-        for key in self.water.sources() {
-            put(writer, part(WATER, &key.name()), || {
-                self.water.encode_tile(key)
+        for key in self.liquid.sources() {
+            put(writer, part(LIQUID, &key.name()), || {
+                self.liquid.encode_tile(key)
             })?;
         }
-        for key in self.water_map.sources() {
-            put(writer, part(WATER_MAP, &key.name()), || {
-                self.water_map.encode_tile(key)
+        for key in self.liquid_map.sources() {
+            put(writer, part(LIQUID_MAP, &key.name()), || {
+                self.liquid_map.encode_tile(key)
             })?;
         }
         for key in self.rain.sources() {
@@ -425,7 +426,7 @@ impl Bundle for AreaDef {
 
 impl AreaDef {
     /// The files of the area at `bundle` its ground keeps that differ from `before`'s: each tile
-    /// of its heights, paint, water or water map whose values changed.
+    /// of its heights, paint, liquid or liquid map whose values changed.
     pub fn ground_files_changed(&self, before: &AreaDef, bundle: &str) -> BTreeSet<String> {
         let part = |spec: PartSpec, key: &str| format!("{bundle}/{}", spec.named(key, "png"));
         let resized = self.size != before.size;
@@ -452,14 +453,14 @@ impl AreaDef {
             &|key| self.paint.changed(&before.paint, key),
         );
         changed(
-            WATER,
-            both(self.water.sources(), before.water.sources()),
-            &|key| self.water.changed(&before.water, key),
+            LIQUID,
+            both(self.liquid.sources(), before.liquid.sources()),
+            &|key| self.liquid.changed(&before.liquid, key),
         );
         changed(
-            WATER_MAP,
-            both(self.water_map.sources(), before.water_map.sources()),
-            &|key| self.water_map.changed(&before.water_map, key),
+            LIQUID_MAP,
+            both(self.liquid_map.sources(), before.liquid_map.sources()),
+            &|key| self.liquid_map.changed(&before.liquid_map, key),
         );
         changed(
             RAIN,
@@ -474,14 +475,14 @@ impl AreaDef {
         files
     }
 
-    /// The area over ground of `size`, its heights, paint and water kept from the top-left corner.
+    /// The area over ground of `size`, its heights, paint and liquid kept from the top-left corner.
     pub fn resized(&self, size: GroundSize) -> AreaDef {
         let mut area = self.clone();
         area.size = size;
         area.heights = self.heights.resized(size);
         area.paint = self.paint.resized(size);
-        area.water = self.water.resized(size);
-        area.water_map = self.water_map.resized(size);
+        area.liquid = self.liquid.resized(size);
+        area.liquid_map = self.liquid_map.resized(size);
         area.rain = self.rain.resized(size);
         area.warmth = self.warmth.resized(size);
         area
@@ -491,12 +492,15 @@ impl AreaDef {
         self.size.meters()
     }
 
-    fn ground(&self) -> Ground {
+    /// The area's ground as it is played: what its files hold, with what is worked out over
+    /// them.
+    fn ground(&self, content: &Content) -> Ground {
+        let (liquids, liquid_map) = self.lying_liquids(content);
         Ground {
             size: self.size,
             max_slope: self.max_slope,
             terrains: self.terrains.clone(),
-            waters: self.waters.clone(),
+            liquids,
             made_terrains: made_terrain::rules(
                 &self.made_terrains,
                 &self.terrains,
@@ -504,13 +508,39 @@ impl AreaDef {
             ),
             heights: self.heights.clone(),
             paint: self.paint.clone(),
-            water: self.water.clone(),
-            water_map: self.water_map.clone(),
+            liquid: self.liquid.clone(),
+            liquid_map,
             rain: self.rain.clone(),
             warmth: self.warmth.clone(),
             lighting: self.lighting.clone(),
             climate: self.climate.clone(),
         }
+    }
+
+    /// The liquids that lie on the area and which lies where, as its air has them: those it
+    /// names, each lying as the liquid it freezes into where the air over it is cold enough,
+    /// the frozen ones listed after its own.
+    fn lying_liquids(&self, content: &Content) -> (Vec<LiquidId>, LiquidMap) {
+        let mut liquids = self.liquids.clone();
+        let Some(air) = self.climate.air else {
+            return (liquids, self.liquid_map.clone());
+        };
+        let freezes = self
+            .liquids
+            .iter()
+            .map(|liquid| {
+                let freezes = content.table::<LiquidDef>().get(*liquid)?.freezes?;
+                let listed = liquids.iter().position(|listed| *listed == freezes.into);
+                let into = listed.unwrap_or_else(|| {
+                    liquids.push(freezes.into);
+                    liquids.len() - 1
+                });
+                Some((freezes.below, u8::try_from(into).ok()?))
+            })
+            .collect();
+        let freezing = FreezingLiquids { freezes, air };
+        let lying = frozen_over(&self.liquid_map, &self.liquid, &self.warmth, freezing);
+        (liquids, lying)
     }
 }
 
@@ -1056,6 +1086,37 @@ pub struct Obstacle {
     pub placed: PropPlacement,
 }
 
+/// A liquid lying at a place, and how deep it stands there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LiquidLying {
+    pub liquid: LiquidId,
+    pub depth: Meters,
+}
+
+impl LiquidLying {
+    /// The share of their pace a body on foot keeps in it.
+    pub fn pace_kept(&self, content: &Content) -> f32 {
+        let liquid = self.liquid.get(content);
+        liquid.footing.pace_kept(liquid.viscosity, self.depth)
+    }
+}
+
+/// What a liquid is to whoever goes on it: on foot, and afloat.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct LiquidAfoot {
+    pub footing: Footing,
+    pub floats: bool,
+}
+
+impl LiquidAfoot {
+    fn of(liquid: &LiquidDef) -> LiquidAfoot {
+        LiquidAfoot {
+            footing: liquid.footing,
+            floats: liquid.floats && liquid.footing != Footing::Solid,
+        }
+    }
+}
+
 /// An area as the game plays it: its ground, where it walks and flies, what stands and shines on
 /// it, and what it sounds like.
 pub struct Area {
@@ -1064,15 +1125,13 @@ pub struct Area {
     /// The bodies its walk fields keep clear of what blocks.
     pub bodies: Bodies,
     pub terrains: Vec<TerrainId>,
-    pub waters: Vec<WaterId>,
+    pub liquids: Vec<LiquidId>,
     pub heights: Heightfield,
     pub paint: PaintMap,
     /// What its made paint takes by its slope and the air over it.
     pub made_terrains: MadeTerrains,
-    pub water: WaterSurface,
-    pub water_map: WaterMap,
-    /// How deep water carries nobody on foot, in a game whose water stops anyone.
-    pub too_deep: Option<Meters>,
+    pub liquid: LiquidSurface,
+    pub liquid_map: LiquidMap,
     /// The share of the downpour each stretch of the area gets.
     pub rain: RainMap,
     /// How warm the air lies at height zero over each stretch of the area.
@@ -1116,11 +1175,16 @@ pub struct Area {
     pub prop_origins: Vec<String>,
     pub lights: Vec<PointLightDef>,
     /// The props, placed and scattered, that act of their own accord, playing vfx or sending
-    /// ripples over the water.
+    /// ripples over the liquid.
     pub acting: Vec<PropPlacement>,
     underfoot: Vec<walk::Underfoot>,
-    /// What a step in each of `waters` sounds like.
+    /// What a step in each of `liquids` sounds like.
     wading: Vec<SfxId>,
+    /// What each of `liquids` is to whoever goes on it.
+    afoot: Vec<LiquidAfoot>,
+    /// The liquids walked on as ground is, where the area lays any.
+    pub walked: Option<WalkedLiquids>,
+    liquids_act: bool,
     /// The walls the gates set into them cut, in their models and on the ground.
     pub carvings: Arc<Carvings>,
     /// The footprints of the props placed one by one and of those its objects stand as.
@@ -1176,9 +1240,87 @@ impl Area {
             paint,
             heights,
             warmth: &self.warmth,
-            water: &self.water,
+            liquid: &self.liquid,
             made: &self.made_terrains,
         }
+    }
+
+    /// The liquid lying at `at` and how deep it stands there: none on dry ground.
+    pub fn lying_at(&self, at: Pos<Meters>) -> Option<LiquidLying> {
+        let depth = self.liquid.depth_at(&self.heights, at);
+        if depth.0 <= 0.0 {
+            return None;
+        }
+        let liquid = *self.liquids.get(usize::from(self.liquid_map.at(at)))?;
+        Some(LiquidLying { liquid, depth })
+    }
+
+    /// The liquid a body on foot at `at` stands in: none on dry ground, nor on a liquid walked
+    /// on as ground is.
+    pub fn immersed(&self, content: &Content, at: Pos<Meters>) -> Option<LiquidLying> {
+        self.lying_at(at)
+            .filter(|lying| lying.liquid.get(content).footing != Footing::Solid)
+    }
+
+    /// How high what a body stands on at `at` lies: the ground, or the surface of a liquid
+    /// walked on as ground is where one lies over it.
+    pub fn stood_at(&self, at: Pos<Meters>) -> Meters {
+        WalkedLiquids::stood_at(self.walked.as_ref(), &self.heights, &self.liquid, at)
+    }
+
+    /// Whether any liquid of the area does anything to whoever stands in it: gives a status
+    /// effect, or carries them along.
+    pub fn liquids_act(&self) -> bool {
+        self.liquids_act
+    }
+
+    /// Which way and how fast the liquid lying at `at` runs, in metres a second east and south:
+    /// down the fall of its surface, as fast as the liquid runs down a fall that steep. None
+    /// where none lies, or it lies still.
+    pub fn flow_at(&self, content: &Content, at: Pos<Meters>) -> Option<Offset<Meters>> {
+        let lying = self.lying_at(at)?;
+        let liquid = lying.liquid.get(content);
+        let flow = liquid.flow?;
+        let level = |at: Pos<Meters>| self.liquid.surface_over(&self.heights, at);
+        let here = level(at)?;
+        let reach = TileKey::spacing(0).0;
+        let falls = |east: f64, south: f64| {
+            let ahead = level(at + Offset::new(east, south)).unwrap_or(here);
+            let behind = level(at - Offset::new(east, south)).unwrap_or(here);
+            (behind.0 - ahead.0) / (2.0 * reach)
+        };
+        let down = Offset::new(falls(reach, 0.0), falls(0.0, reach));
+        let fall = down.length();
+        (fall > 0.0).then(|| down * (flow.speed(liquid.viscosity, fall).0.0 / fall))
+    }
+
+    /// How fast the liquid lying at `at` carries whoever stands in it there, in metres a second
+    /// east and south: as much of its flow as it carries a body along, the less the shallower
+    /// it is waded. None where nothing carries.
+    pub fn carries_at(&self, content: &Content, at: Pos<Meters>) -> Option<Offset<Meters>> {
+        let lying = self.immersed(content, at)?;
+        let liquid = lying.liquid.get(content);
+        let carries = liquid
+            .flow
+            .map(|flow| flow.carries)
+            .filter(|carries| *carries > 0.0)?;
+        let deep = match liquid.footing {
+            Footing::Waded { deepest, .. } => (lying.depth.0 / deepest.0).clamp(0.0, 1.0),
+            Footing::Solid | Footing::Barred => 1.0,
+        };
+        Some(self.flow_at(content, at)? * (f64::from(carries) * deep))
+    }
+
+    /// What the liquid the area's map names `index` is to whoever goes on it: one nobody goes on
+    /// where the map names none of the area's.
+    pub(super) fn afoot_in(&self, index: u8) -> LiquidAfoot {
+        self.afoot
+            .get(usize::from(index))
+            .copied()
+            .unwrap_or(LiquidAfoot {
+                footing: Footing::Barred,
+                floats: false,
+            })
     }
 
     pub fn safe(&self, at: Pos<Meters>) -> bool {
@@ -1241,15 +1383,15 @@ impl Area {
         )
     }
 
-    /// Where whatever draws `draught` of water floats: none for a draught no mount of the game
+    /// Where whatever draws `draught` of liquid floats: none for a draught no mount of the game
     /// floats at.
     pub fn afloat(&self, draught: Meters) -> Option<AreaWalk<'_>> {
-        walk::water(self, draught)
+        walk::liquid(self, draught)
     }
 
-    /// Wherever water stands: none in an area that spawns nothing on water.
-    pub fn standing_water(&self) -> Option<AreaWalk<'_>> {
-        walk::water(self, walk::ANY_WATER)
+    /// Wherever liquid stands: none in an area that spawns nothing on liquid.
+    pub fn standing_liquid(&self) -> Option<AreaWalk<'_>> {
+        walk::liquid(self, walk::ANY_LIQUID)
     }
 
     /// What the area keeps in memory of where its bodies walk.
@@ -1258,7 +1400,7 @@ impl Area {
     }
 
     /// Holds the ground of `rect` at hand for as long as what this hands back lives: where
-    /// bodies walk over it, everyone and the wild, and how high it and its water lie, worked out
+    /// bodies walk over it, everyone and the wild, and how high it and its liquid lie, worked out
     /// where they aren't. Whoever can't wait for any of it (a tick, a frame) asks for it ahead,
     /// off the tick or the frame, and keeps the hold while it has bodies there.
     pub fn hold_ground(&self, rect: Rect<Meters>) -> AgedHold {
@@ -1266,7 +1408,7 @@ impl Area {
             .hold(rect)
             .and(self.walk_for(true, false).hold(rect))
             .and(self.heights.hold(rect))
-            .and(self.water.hold(rect))
+            .and(self.liquid.hold(rect))
     }
 
     /// The props placed one by one in the area's scene.
@@ -1333,7 +1475,7 @@ impl Area {
                     .get(&obstacle.placed.prop.get(content).model.path())?;
                 let stands = self
                     .snap_surfaces
-                    .stand((&self.heights, &self.water), &obstacle.placed);
+                    .stand((&self.heights, &self.liquid), &obstacle.placed);
                 let local = stands.into_model(at, stands.foot).xz();
                 let height = model.top.over(local)?;
                 Some(Meters(
@@ -1347,8 +1489,8 @@ impl Area {
     pub fn tops_read(&self) -> bool {
         self.heights.top_read()
             && self.paint.top_read()
-            && self.water.top_read()
-            && self.water_map.top_read()
+            && self.liquid.top_read()
+            && self.liquid_map.top_read()
             && self.rain.top_read()
             && self.warmth.top_read()
     }
@@ -1360,8 +1502,8 @@ impl Area {
         let reads: [&(dyn Fn() -> Result<(), ContentProblem> + Sync); 6] = [
             &|| self.heights.read_top(),
             &|| self.paint.read_top(),
-            &|| self.water.read_top(),
-            &|| self.water_map.read_top(),
+            &|| self.liquid.read_top(),
+            &|| self.liquid_map.read_top(),
             &|| self.rain.read_top(),
             &|| self.warmth.read_top(),
         ];
@@ -1378,8 +1520,8 @@ impl Area {
         let hashes = (&was.built::<FileHashes>().0, &now.built::<FileHashes>().0);
         take_in(&self.heights, &earlier.heights, hashes);
         take_in(&self.paint, &earlier.paint, hashes);
-        take_in(&self.water, &earlier.water, hashes);
-        take_in(&self.water_map, &earlier.water_map, hashes);
+        take_in(&self.liquid, &earlier.liquid, hashes);
+        take_in(&self.liquid_map, &earlier.liquid_map, hashes);
         take_in(&self.rain, &earlier.rain, hashes);
         take_in(&self.warmth, &earlier.warmth, hashes);
     }
@@ -1445,14 +1587,14 @@ impl Area {
             .map_or(&[], Vec::as_slice)
     }
 
-    /// What a foot put down at `at` sounds like: the water's surface where water stands over
+    /// What a foot put down at `at` sounds like: the liquid's surface where liquid stands over
     /// the ground there, and else the terrain painting most of the cell.
     pub fn footstep_at(&self, at: Pos<Meters>) -> Option<&SfxId> {
         let cell = self.size.grid().cell_under(at)?;
         let wading = self
             .wading
-            .get(usize::from(self.water_map.at(at)))
-            .filter(|_| self.water.depth_at(&self.heights, at).0 > 0.0);
+            .get(usize::from(self.liquid_map.at(at)))
+            .filter(|_| self.liquid.depth_at(&self.heights, at).0 > 0.0);
         Some(wading.unwrap_or_else(|| &self.underfoot_of(self.laid().dominant(cell)).footstep))
     }
 
@@ -1536,59 +1678,59 @@ pub fn shared(content: &Content, area: AreaId) -> &Arc<Area> {
 }
 
 /// What the editor pictures: an area, a blueprint on its own canvas, a prop standing in the
-/// middle of a stage, the bare stage for a rig the editor stands on it, a water over each bed it
-/// lies on, or a patch of a terrain, dry or under a metre of a water.
+/// middle of a stage, the bare stage for a rig the editor stands on it, a liquid over each bed it
+/// lies on, or a patch of a terrain, dry or under a metre of a liquid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Pictured {
     Area(AreaId),
     Blueprint(blueprint::BlueprintId),
     Prop(prop::PropId),
     Stage,
-    Water(WaterId),
-    Terrain(TerrainId, Option<WaterId>),
+    Liquid(LiquidId),
+    Terrain(TerrainId, Option<LiquidId>),
 }
 
-/// How wide the dry shore of a pictured water is, how far out from it the water's bed runs, and
+/// How wide the dry shore of a pictured liquid is, how far out from it the liquid's bed runs, and
 /// how wide the band of each bed it is pictured over is.
 pub const PICTURED_SHORE: Meters = Meters(4.0);
 pub const PICTURED_REACH: Meters = Meters(28.0);
 pub const PICTURED_BED: Meters = Meters(4.0);
-/// How deep a terrain pictured under a water lies.
+/// How deep a terrain pictured under a liquid lies.
 pub const PICTURED_UNDER: Meters = Meters(1.0);
 
-/// How many times its clarity deep a pictured water stands where its bed ends: deep enough to
+/// How many times its clarity deep a pictured liquid stands where its bed ends: deep enough to
 /// show the colour of its depths.
 pub const PICTURED_CLARITIES: f64 = 2.0;
 
-/// How deep a pictured water of `clarity` stands `out` from its shore: nothing at the shore,
-/// deepening faster the farther out, so the shallows, where a water's colour turns, take most of
+/// How deep a pictured liquid of `clarity` stands `out` from its shore: nothing at the shore,
+/// deepening faster the farther out, so the shallows, where a liquid's colour turns, take most of
 /// the picture.
 fn pictured_depth(clarity: Meters, out: Meters) -> Meters {
     let share = (out.0 / PICTURED_REACH.0).clamp(0.0, 1.0);
     Meters(PICTURED_CLARITIES * clarity.0 * share * share)
 }
 
-/// How far out from its shore a pictured water of `clarity` stands `depth` deep.
+/// How far out from its shore a pictured liquid of `clarity` stands `depth` deep.
 pub fn pictured_out(clarity: Meters, depth: Meters) -> Meters {
     let share = depth.0 / (PICTURED_CLARITIES * clarity.0);
     Meters(PICTURED_REACH.0 * share.clamp(0.0, 1.0).sqrt())
 }
 
-/// The areas that lay `water`.
-pub fn laying(content: &Content, water: WaterId) -> impl Iterator<Item = AreaId> + '_ {
+/// The areas that lay `liquid`.
+pub fn laying(content: &Content, liquid: LiquidId) -> impl Iterator<Item = AreaId> + '_ {
     content.ids::<AreaDef>().filter(move |&area| {
         content
             .table::<AreaDef>()
             .get(area)
-            .is_some_and(|def| def.waters.contains(&water))
+            .is_some_and(|def| def.liquids.contains(&liquid))
     })
 }
 
-/// The beds `water` is pictured over: every terrain of the areas that lay it, the home terrain
+/// The beds `liquid` is pictured over: every terrain of the areas that lay it, the home terrain
 /// when none does.
-pub fn pictured_beds(content: &Content, water: WaterId) -> Vec<TerrainId> {
+pub fn pictured_beds(content: &Content, liquid: LiquidId) -> Vec<TerrainId> {
     let mut beds = Vec::new();
-    for area in laying(content, water) {
+    for area in laying(content, liquid) {
         let Some(def) = content.table::<AreaDef>().get(area) else {
             continue;
         };
@@ -1648,7 +1790,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
     let (ground, flattening) = match pictured {
         Pictured::Area(id) => {
             let def = content.table::<AreaDef>().get(id)?;
-            let ground = def.ground();
+            let ground = def.ground(content);
             (
                 ground,
                 blueprint::flatten_kept(content, &def.scene, keep, &mut errors),
@@ -1660,12 +1802,12 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 size: def.size,
                 max_slope: UPRIGHT,
                 terrains: vec![home_terrain(content)?],
-                waters: Vec::new(),
+                liquids: Vec::new(),
                 made_terrains: MadeTerrains::default(),
                 heights: Heightfield::flat(def.size, Relief::default()),
                 paint: PaintMap::plain(def.size),
-                water: WaterSurface::dry(def.size, Relief::default()),
-                water_map: WaterMap::plain(def.size),
+                liquid: LiquidSurface::dry(def.size, Relief::default()),
+                liquid_map: LiquidMap::plain(def.size),
                 rain: RainMap::everywhere(def.size),
                 warmth: WarmthMap::climates(def.size),
                 lighting: Lighting::day(),
@@ -1676,29 +1818,29 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 blueprint::flatten_blueprint(content, id, keep, &mut errors),
             )
         }
-        Pictured::Water(water) => {
-            let def = content.table::<WaterDef>().get(water)?;
-            let beds = pictured_beds(content, water);
+        Pictured::Liquid(liquid) => {
+            let def = content.table::<LiquidDef>().get(liquid)?;
+            let beds = pictured_beds(content, liquid);
             let lit_as =
-                laying(content, water).find_map(|area| content.table::<AreaDef>().get(area));
+                laying(content, liquid).find_map(|area| content.table::<AreaDef>().get(area));
             let size = GroundSize {
                 width: (PICTURED_SHORE.0 + PICTURED_REACH.0) as u32,
                 height: (beds.len() as u32 * PICTURED_BED.0 as u32).max(MIN_SIDE),
             };
             let relief = Relief {
-                lowest: Meters(-pictured_depth(def.clarity, PICTURED_REACH).0 - 1.0),
+                lowest: Meters(-pictured_depth(def.look.clarity, PICTURED_REACH).0 - 1.0),
                 highest: Meters(8.0),
                 detail: 0,
                 roughness: 0,
             };
-            let clarity = def.clarity;
+            let clarity = def.look.clarity;
             let band = PICTURED_BED.0 as u32 * SAMPLES_PER_METER;
             let last = beds.len().saturating_sub(1) as u32;
             let ground = Ground {
                 size,
                 max_slope: UPRIGHT,
                 terrains: beds,
-                waters: vec![water],
+                liquids: vec![liquid],
                 made_terrains: MadeTerrains::default(),
                 heights: Heightfield::from_fn(size, relief, |column, _| {
                     let out = f64::from(column) / f64::from(SAMPLES_PER_METER) - PICTURED_SHORE.0;
@@ -1709,8 +1851,8 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                     }
                 }),
                 paint: PaintMap::from_fn(size, |_, row| (row / band).min(last) as u8),
-                water: WaterSurface::from_fn(size, relief, |_, _| Meters(0.0)),
-                water_map: WaterMap::plain(size),
+                liquid: LiquidSurface::from_fn(size, relief, |_, _| Meters(0.0)),
+                liquid_map: LiquidMap::plain(size),
                 rain: RainMap::everywhere(size),
                 warmth: WarmthMap::climates(size),
                 lighting: lit_as.map_or_else(Lighting::day, |area| area.lighting.clone()),
@@ -1740,15 +1882,15 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 size: PROP_STAGE,
                 max_slope: UPRIGHT,
                 terrains: vec![terrain],
-                waters: under.into_iter().collect(),
+                liquids: under.into_iter().collect(),
                 made_terrains: MadeTerrains::default(),
                 heights: Heightfield::from_fn(PROP_STAGE, relief, |_, _| bed),
                 paint: PaintMap::plain(PROP_STAGE),
-                water: match under {
-                    Some(_) => WaterSurface::from_fn(PROP_STAGE, relief, |_, _| Meters(0.0)),
-                    None => WaterSurface::dry(PROP_STAGE, relief),
+                liquid: match under {
+                    Some(_) => LiquidSurface::from_fn(PROP_STAGE, relief, |_, _| Meters(0.0)),
+                    None => LiquidSurface::dry(PROP_STAGE, relief),
                 },
-                water_map: WaterMap::plain(PROP_STAGE),
+                liquid_map: LiquidMap::plain(PROP_STAGE),
                 rain: RainMap::everywhere(PROP_STAGE),
                 warmth: WarmthMap::climates(PROP_STAGE),
                 lighting: Lighting::day(),
@@ -1764,12 +1906,12 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 size: PROP_STAGE,
                 max_slope: UPRIGHT,
                 terrains: vec![home_terrain(content)?],
-                waters: Vec::new(),
+                liquids: Vec::new(),
                 made_terrains: MadeTerrains::default(),
                 heights: Heightfield::flat(PROP_STAGE, Relief::default()),
                 paint: PaintMap::plain(PROP_STAGE),
-                water: WaterSurface::dry(PROP_STAGE, Relief::default()),
-                water_map: WaterMap::plain(PROP_STAGE),
+                liquid: LiquidSurface::dry(PROP_STAGE, Relief::default()),
+                liquid_map: LiquidMap::plain(PROP_STAGE),
                 rain: RainMap::everywhere(PROP_STAGE),
                 warmth: WarmthMap::climates(PROP_STAGE),
                 lighting: Lighting::day(),
@@ -1938,7 +2080,7 @@ fn build_all(loading: &mut Loading) {
         let Some(bodies) = bodies else {
             continue;
         };
-        let ground = def.ground();
+        let ground = def.ground(&content);
         let mut check = RowCheck::default();
         check_bounds(&content, ground.size, modules, &mut check);
         let mut area = build_area(
@@ -1973,7 +2115,7 @@ fn build_all(loading: &mut Loading) {
         }
         if again.anything() {
             check_terrains(&content, id, def, &again, loading);
-            check_waters(&content, id, def, &again, loading);
+            check_liquids(&content, id, def, &again, loading);
             check_footing(&content, id, &area, modules, &again, &mut check);
         }
         rechecked[id.index()] = again;
@@ -2029,10 +2171,10 @@ fn check_terrains(
     }
 }
 
-/// Every water the water map names must be listed, in an area that keeps any water: a check over
-/// every tile of the map held to the rules `again`. An area without water names none, and its
+/// Every liquid the liquid map names must be listed, in an area that keeps any liquid: a check over
+/// every tile of the map held to the rules `again`. An area without liquid names none, and its
 /// map says nothing.
-fn check_waters(
+fn check_liquids(
     content: &Content,
     id: AreaId,
     def: &AreaDef,
@@ -2040,18 +2182,18 @@ fn check_waters(
     loading: &mut Loading,
 ) {
     let under = |key: TileKey| again.reaches(key.rect(def.size), Meters(0.0));
-    let highest = usize::from(def.water_map.highest(under));
-    let wet = !def.water.is_dry();
-    if (wet || highest > 0) && highest >= def.waters.len() {
+    let highest = usize::from(def.liquid_map.highest(under));
+    let wet = !def.liquid.is_dry();
+    if (wet || highest > 0) && highest >= def.liquids.len() {
         loading.json_error(
             fields_file(id.path(content)),
-            "/waters",
+            "/liquids",
             ContentProblem::new(
-                "the water map names a missing water",
-                format!("the water map names water {highest}"),
-                match def.waters.len() {
-                    0 => "a water listed for the area's water to be".to_string(),
-                    listed => format!("waters 0 to {} listed", listed - 1),
+                "the liquid map names a missing liquid",
+                format!("the liquid map names liquid {highest}"),
+                match def.liquids.len() {
+                    0 => "a liquid listed for the area's liquid to be".to_string(),
+                    listed => format!("liquids 0 to {} listed", listed - 1),
                 },
             ),
         );
@@ -2063,12 +2205,12 @@ pub(super) struct Ground {
     size: GroundSize,
     max_slope: Degrees,
     terrains: Vec<TerrainId>,
-    waters: Vec<WaterId>,
+    liquids: Vec<LiquidId>,
     made_terrains: MadeTerrains,
     heights: Heightfield,
     paint: PaintMap,
-    water: WaterSurface,
-    water_map: WaterMap,
+    liquid: LiquidSurface,
+    liquid_map: LiquidMap,
     rain: RainMap,
     warmth: WarmthMap,
     lighting: Lighting,
@@ -2194,7 +2336,7 @@ fn build_area(
             })
             .flatten()
             .chain(stands.kinds()),
-        (&ground.heights, &ground.water),
+        (&ground.heights, &ground.liquid),
     );
     let mut prop_sources: Vec<AreaModule> = Vec::new();
     let mut prop_origins: Vec<String> = Vec::new();
@@ -2241,7 +2383,7 @@ fn build_area(
     );
     let carvings = Carvings::of(content, sourced_props.iter().copied(), |placed| {
         snap_surfaces
-            .stand((&ground.heights, &ground.water), placed)
+            .stand((&ground.heights, &ground.liquid), placed)
             .foot
     });
     let footprints = walk::footprints(
@@ -2314,16 +2456,12 @@ fn build_area(
         max_slope: ground.max_slope,
         bodies,
         terrains: ground.terrains.clone(),
-        waters: ground.waters.clone(),
+        liquids: ground.liquids.clone(),
         heights: ground.heights.clone(),
         paint: ground.paint.clone(),
         made_terrains: ground.made_terrains.clone(),
-        water: ground.water.clone(),
-        water_map: ground.water_map.clone(),
-        too_deep: content
-            .try_built::<GameSettings>()
-            .and_then(|settings| settings.wading)
-            .map(|wading| wading.too_deep),
+        liquid: ground.liquid.clone(),
+        liquid_map: ground.liquid_map.clone(),
         rain: ground.rain.clone(),
         warmth: ground.warmth.clone(),
         lighting: ground.lighting.clone(),
@@ -2340,10 +2478,27 @@ fn build_area(
             .collect(),
         underfoot: walk::underfoot(content, &ground.terrains),
         wading: ground
-            .waters
+            .liquids
             .iter()
-            .map(|water| water.get(content).surface.get(content).footstep)
+            .map(|liquid| liquid.get(content).surface.get(content).footstep)
             .collect(),
+        afoot: ground
+            .liquids
+            .iter()
+            .map(|liquid| LiquidAfoot::of(liquid.get(content)))
+            .collect(),
+        walked: WalkedLiquids::of(
+            &ground.liquid_map,
+            ground
+                .liquids
+                .iter()
+                .map(|liquid| liquid.get(content).footing == Footing::Solid)
+                .collect(),
+        ),
+        liquids_act: ground.liquids.iter().any(|liquid| {
+            let liquid = liquid.get(content);
+            !liquid.carries.is_empty() || liquid.flow.is_some_and(|flow| flow.carries > 0.0)
+        }),
         carvings: Arc::new(carvings),
         footprints,
         footprint_index,
@@ -2895,7 +3050,7 @@ fn check_footing(
                     bounds,
                     wild: spawner.keeps_wild(),
                 },
-                SpawnSurface::Water => WalkQuestion::Wet(bounds),
+                SpawnSurface::Liquid => WalkQuestion::Wet(bounds),
             })
         }
         _ => None,
@@ -2979,7 +3134,7 @@ fn check_footing(
             }
             AreaModule::Spawner(spawner) if !stands => {
                 let (rule, wanted) = match spawner.on {
-                    SpawnSurface::Water => ("no water to spawn on", "water to spawn on"),
+                    SpawnSurface::Liquid => ("no liquid to spawn on", "liquid to spawn on"),
                     SpawnSurface::Ground if spawner.keeps_wild() => (
                         "no ground to spawn on",
                         "walkable ground outside every safe zone to spawn on",

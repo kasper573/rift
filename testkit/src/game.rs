@@ -13,8 +13,8 @@ use engine::core::content::{
 };
 use engine::core::ground::Air;
 use engine::core::ground::{
-    GroundGrid, GroundSize, GroundValue, Heightfield, MIN_SIDE, PaintMap, Relief,
-    SAMPLES_PER_METER, WaterSurface,
+    GroundGrid, GroundSize, GroundValue, Heightfield, LiquidSurface, MIN_SIDE, PaintMap, Relief,
+    SAMPLES_PER_METER,
 };
 use engine::core::math::Rgb;
 use engine::core::math::Rgba;
@@ -40,7 +40,7 @@ use engine::systems::area::prop::PROP_GLB;
 use engine::systems::area::scene::SCENE;
 use engine::systems::area::{AreaDef, Climate};
 use engine::systems::item;
-use engine::systems::water::WATER;
+use engine::systems::liquid::LIQUID;
 use serde_json::{Value, json};
 use strum::VariantArray;
 
@@ -138,7 +138,24 @@ pub const GEAR: &str = "gear";
 /// The terrains and the footstep of every area a test declares.
 pub const TURF: &str = "turf";
 pub const ROCK: &str = "rock";
-/// The water [`Game::water`] lays.
+/// A liquid called `name` that looks and sounds as the pond does: waded without slowing anyone
+/// however deep it stands, still, smooth, and floating what draws no more than it.
+pub fn still_liquid(name: &str) -> Value {
+    json!({
+        "name": name,
+        "look": {
+            "clarity": 4.0,
+            "depths": [22, 74, 112],
+            "murk": 0.2,
+            "shader": path("vfx_shader", POND),
+        },
+        "surface": path("surface", POND),
+        "footing": { "type": "waded", "slowest": 1.0, "deepest": 100.0, "too_deep": 1.0e6 },
+        "floats": true,
+    })
+}
+
+/// The liquid [`Game::liquid`] lays.
 pub const POND: &str = "pond";
 const STEP: &str = "step";
 
@@ -958,7 +975,7 @@ impl Game {
     /// Declares the land `name` over the area `name`, of `design`: the fields of a land file but
     /// the area it names and, where the design gives none, the rules of where each of its grounds
     /// lies. Each of the grounds is a terrain of its own under a picture of its own, and the pond
-    /// is its every water.
+    /// is its every liquid.
     pub fn land(self, name: &str, design: Value) -> Game {
         let game = Material::VARIANTS
             .iter()
@@ -1020,12 +1037,12 @@ impl Game {
         self.tiles(area, area::HEIGHT, heights)
     }
 
-    /// Lays `water` on the area `area`, as the one water the area names: the pond.
-    pub fn water(self, area: &str, water: &WaterSurface) -> Game {
+    /// Lays `liquid` on the area `area`, as the one liquid the area names: the pond.
+    pub fn liquid(self, area: &str, liquid: &LiquidSurface) -> Game {
         let game = self.pond().edit("area", area, |row| {
-            row["waters"] = json!([path("water", POND)]);
+            row["liquids"] = json!([path("liquid", POND)]);
         });
-        game.tiles(area, area::WATER, water)
+        game.tiles(area, area::LIQUID, liquid)
     }
 
     /// Writes every tile `grid` says anything of into the area `area`'s bundle, as the part of
@@ -1044,28 +1061,17 @@ impl Game {
             })
     }
 
-    /// The pond: a water drawn by a shader that draws nothing, which sounds like nothing else to
-    /// wade.
+    /// The pond: a liquid drawn by a shader that draws nothing, which sounds like nothing else to
+    /// wade, slows nobody however deep it stands, and floats what draws no more than it.
     pub fn pond(self) -> Game {
-        self.shader_on(POND, WATER)
+        self.shader_on(POND, LIQUID)
             .sfx(POND)
             .row(
                 "surface",
                 POND,
                 json!({ "name": "Pond", "footstep": path("sfx", POND) }),
             )
-            .row(
-                "water",
-                POND,
-                json!({
-                    "name": "Pond",
-                    "clarity": 4.0,
-                    "depths": [22, 74, 112],
-                    "murk": 0.2,
-                    "surface": path("surface", POND),
-                    "shader": path("vfx_shader", POND),
-                }),
-            )
+            .row("liquid", POND, still_liquid("Pond"))
     }
 
     /// The two terrains every declared area is painted with: turf to walk on and rock that
@@ -1444,15 +1450,15 @@ fn landscape_terrain(material: Material) -> String {
 }
 
 /// Where each ground of a landscape lies, as land shaped by weather lays it: sand and gravel
-/// under its waters, bare rock on cliffs, glacier ice where it lies coldest and
+/// under its liquids, bare rock on cliffs, glacier ice where it lies coldest and
 /// gentle enough to hold it, snow where it lies cold and gentle enough, scree under the cliffs and
 /// where it lies too cold for anything to grow, dirt where it lies dry or barely warm enough, and
 /// grass everywhere else.
 fn landscape_grounds() -> Value {
     let terrain = |material: Material| path("terrain", &landscape_terrain(material));
     json!([
-        { "terrain": terrain(Material::Gravel), "under_water": true, "slope": { "from": 6.0 } },
-        { "terrain": terrain(Material::Sand), "under_water": true },
+        { "terrain": terrain(Material::Gravel), "under_liquid": true, "slope": { "from": 6.0 } },
+        { "terrain": terrain(Material::Sand), "under_liquid": true },
         { "terrain": terrain(Material::Rock), "slope": { "from": 40.0 } },
         { "terrain": terrain(Material::Ice), "warmth": { "to": -10.0 }, "slope": { "to": 30.0 } },
         { "terrain": terrain(Material::Snow), "warmth": { "to": -2.0 }, "slope": { "to": 36.0 } },
@@ -1464,13 +1470,13 @@ fn landscape_grounds() -> Value {
     ])
 }
 
-/// What a landscape's ground lies under at its waters, at the ground's own scale finer than its
-/// land's samples: gravel and sand under the water, and sand along it.
+/// What a landscape's ground lies under at its liquids, at the ground's own scale finer than its
+/// land's samples: gravel and sand under the liquid, and sand along it.
 fn landscape_beds() -> Value {
     let terrain = |material: Material| path("terrain", &landscape_terrain(material));
     json!([
-        { "terrain": terrain(Material::Gravel), "under_water": true, "slope": { "from": 6.0 } },
-        { "terrain": terrain(Material::Sand), "under_water": true },
+        { "terrain": terrain(Material::Gravel), "under_liquid": true, "slope": { "from": 6.0 } },
+        { "terrain": terrain(Material::Sand), "under_liquid": true },
         { "terrain": terrain(Material::Sand), "shore": 20.0, "slope": { "to": 14.0 } },
     ])
 }

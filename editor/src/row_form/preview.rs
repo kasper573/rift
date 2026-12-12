@@ -23,6 +23,7 @@ use engine::systems::equipment::{self, Belongings, Equipment};
 use engine::systems::item::card::CardLook;
 use engine::systems::item::rarity::ItemRarityDef;
 use engine::systems::item::{ItemId, ItemStack};
+use engine::systems::liquid::LiquidDef;
 use engine::systems::npc::summon::{TurnsFriendly, TurnsHostile};
 use engine::systems::npc::{NpcDef, NpcModule};
 use engine::systems::player::CharacterDef;
@@ -31,7 +32,6 @@ use engine::systems::quest::card::{QuestCardLook, QuestMoment};
 use engine::systems::quest::{self, Parties, QuestDef};
 use engine::systems::skill::SkillDef;
 use engine::systems::status::StatusEffectDef;
-use engine::systems::water::WaterDef;
 use strum::VariantArray;
 use ui::egui::{self, Ui, Vec2};
 use ui::face;
@@ -69,9 +69,9 @@ pub struct RowPreviewState {
     pub status_applied: bool,
     /// The turntable of each actor row shown, by the row.
     pub stages: HashMap<String, StageState>,
-    /// The light a water's and a terrain's previews are drawn under.
+    /// The light a liquid's and a terrain's previews are drawn under.
     pub light: PreviewLight,
-    /// The water file a terrain is previewed under, once one is picked.
+    /// The liquid file a terrain is previewed under, once one is picked.
     pub under: Option<String>,
     /// Whether a test character is shown in what it wears and holds.
     pub show_equipment: bool,
@@ -120,7 +120,7 @@ pub(crate) fn preview_place(table: &str) -> Option<PreviewPlace> {
         | ItemRarityDef::TABLE
         | CardStyleDef::TABLE
         | MaterialDef::TABLE
-        | WaterDef::TABLE
+        | LiquidDef::TABLE
         | TerrainDef::TABLE => Some(PreviewPlace::Beside),
         SfxDef::TABLE | BabbleDef::TABLE | BabbleBankDef::TABLE => Some(PreviewPlace::Below),
         _ => None,
@@ -140,7 +140,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         ResourceDef::TABLE => return show_resource(editor, ui, key),
         ItemRarityDef::TABLE => return styles::show_rarity(editor, ui, key),
         CardStyleDef::TABLE => return styles::show_card_style(editor, ui, key),
-        WaterDef::TABLE => return grounds::show_water(editor, ui, key),
+        LiquidDef::TABLE => return grounds::show_liquid(editor, ui, key),
         TerrainDef::TABLE => return grounds::show_terrain(editor, ui, key),
         _ => {}
     }

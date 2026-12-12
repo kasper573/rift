@@ -257,7 +257,7 @@ impl SourcesByChunk {
 
     /// The props of [`SourcesByChunk::sourced_props_within`] that a view from far off shows, each
     /// with the place among the sources of the module standing it: of each source `least` gives
-    /// a least for, those `shown_as` tells at least as large, by the water and the ground read
+    /// a least for, those `shown_as` tells at least as large, by the liquid and the ground read
     /// no finer than `spacing`, or at their finest with none. A scatter is drawn anew each time,
     /// and its props asked about their ground only once they show, so it reads little.
     pub fn shown_props_within(
