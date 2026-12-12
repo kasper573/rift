@@ -156,6 +156,20 @@ pub(super) fn moved_in(corners: &[DVec2], by: f64) -> Vec<DVec2> {
 pub(super) struct Patch {
     pub low: DVec2,
     pub high: DVec2,
+    /// How far past each of its sides, all along the side, the ground of the patches before it
+    /// runs on: nothing past a side that is an edge of what they cover together.
+    pub beyond: PatchSides<f64>,
+    /// The sides that run all along what stands higher beside the patch.
+    pub walled: PatchSides<bool>,
+}
+
+/// Something told of each side of a patch.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct PatchSides<T> {
+    pub west: T,
+    pub east: T,
+    pub north: T,
+    pub south: T,
 }
 
 impl Patch {
@@ -168,10 +182,12 @@ impl Patch {
     }
 }
 
-/// The rectangles that together cover `shell`, the largest first, each as large as fits in it:
-/// they lie over one another where the shell turns a corner, so what is roofed over each meets
-/// what is roofed over the next. None for a shell whose edges don't all run east or south.
-pub(super) fn patches(shell: &Shell) -> Option<Vec<Patch>> {
+/// The rectangles that together cover `shell`, none over another: the largest first, then
+/// whichever covers the most of what is left. Each tells where it lies along those before it
+/// and along `higher`, what stands higher beside the shell, so what is roofed over it can run
+/// in under the one and end at the other. None for a shell whose edges don't all run east or
+/// south.
+pub(super) fn patches(shell: &Shell, higher: &[Shell]) -> Option<Vec<Patch>> {
     let square = shell.rings().all(|ring| {
         edges(ring).all(|(from, to)| {
             let way = to - from;
@@ -189,14 +205,19 @@ pub(super) fn patches(shell: &Shell) -> Option<Vec<Patch>> {
     };
     let (across, down) = (cuts(|corner| corner.x), cuts(|corner| corner.y));
     let (columns, rows) = (across.len().saturating_sub(1), down.len().saturating_sub(1));
-    let cell = |column: usize, row: usize| Patch {
-        low: DVec2::new(across[column], down[row]),
-        high: DVec2::new(across[column + 1], down[row + 1]),
+    let cell = |column: usize, row: usize| {
+        (
+            DVec2::new(across[column], down[row]),
+            DVec2::new(across[column + 1], down[row + 1]),
+        )
     };
     let built: Vec<Vec<bool>> = (0..rows)
         .map(|row| {
             (0..columns)
-                .map(|column| shell.holds(cell(column, row).middle()))
+                .map(|column| {
+                    let (low, high) = cell(column, row);
+                    shell.holds((low + high) / 2.0)
+                })
                 .collect()
         })
         .collect();
@@ -204,7 +225,7 @@ pub(super) fn patches(shell: &Shell) -> Option<Vec<Patch>> {
     let mut patches = Vec::new();
     loop {
         // The rectangle of built cells that covers the most ground not yet covered, and of
-        // those the largest.
+        // those the one lying least over what is.
         let mut best: Option<((f64, f64), [usize; 4])> = None;
         for top in 0..rows {
             for left in 0..columns {
@@ -218,16 +239,18 @@ pub(super) fn patches(shell: &Shell) -> Option<Vec<Patch>> {
                     for right in left..widest {
                         let cells = (top..=bottom)
                             .flat_map(|row| (left..=right).map(move |column| (column, row)));
-                        let (mut fresh, mut whole) = (0.0, 0.0);
+                        let (mut fresh, mut stale) = (0.0, 0.0);
                         for (column, row) in cells {
-                            let size = cell(column, row).size();
-                            whole += size.x * size.y;
-                            if !covered[row][column] {
-                                fresh += size.x * size.y;
+                            let (low, high) = cell(column, row);
+                            let size = (high - low).element_product();
+                            if covered[row][column] {
+                                stale += size;
+                            } else {
+                                fresh += size;
                             }
                         }
-                        if fresh > SLIVER && best.is_none_or(|(most, _)| (fresh, whole) > most) {
-                            best = Some(((fresh, whole), [left, top, right, bottom]));
+                        if fresh > SLIVER && best.is_none_or(|(most, _)| (fresh, -stale) > most) {
+                            best = Some(((fresh, -stale), [left, top, right, bottom]));
                         }
                     }
                 }
@@ -236,15 +259,65 @@ pub(super) fn patches(shell: &Shell) -> Option<Vec<Patch>> {
         let Some((_, [left, top, right, bottom])) = best else {
             break;
         };
+        let (low, high) = (cell(left, top).0, cell(right, bottom).1);
+        // How far covered ground runs on from the patch, a column or a row at a time, each
+        // covered all along the side it lies past.
+        let reach = |lines: &mut dyn Iterator<Item = usize>, along_rows: bool| -> f64 {
+            lines
+                .take_while(|&line| {
+                    let mut side = if along_rows {
+                        top..=bottom
+                    } else {
+                        left..=right
+                    };
+                    side.all(|at| {
+                        let (column, row) = if along_rows { (line, at) } else { (at, line) };
+                        covered[row][column]
+                    })
+                })
+                .map(|line| {
+                    if along_rows {
+                        across[line + 1] - across[line]
+                    } else {
+                        down[line + 1] - down[line]
+                    }
+                })
+                .sum()
+        };
+        let beyond = PatchSides {
+            west: reach(&mut (0..left).rev(), true),
+            east: reach(&mut (right + 1..columns), true),
+            north: reach(&mut (0..top).rev(), false),
+            south: reach(&mut (bottom + 1..rows), false),
+        };
+        let stands = |from: DVec2, to: DVec2, out: DVec2| {
+            let steps = ((to - from).length() / WALLED_STEP).ceil().max(1.0) as usize;
+            (0..steps).all(|step| {
+                let at = from.lerp(to, (step as f64 + 0.5) / steps as f64) + out * WALLED_STEP;
+                higher.iter().any(|shell| shell.holds(at))
+            })
+        };
+        let walled = PatchSides {
+            west: stands(low, DVec2::new(low.x, high.y), -DVec2::X),
+            east: stands(DVec2::new(high.x, low.y), high, DVec2::X),
+            north: stands(low, DVec2::new(high.x, low.y), -DVec2::Y),
+            south: stands(DVec2::new(low.x, high.y), high, DVec2::Y),
+        };
         for row in covered.iter_mut().take(bottom + 1).skip(top) {
             for cell in row.iter_mut().take(right + 1).skip(left) {
                 *cell = true;
             }
         }
         patches.push(Patch {
-            low: cell(left, top).low,
-            high: cell(right, bottom).high,
+            low,
+            high,
+            beyond,
+            walled,
         });
     }
     Some(patches)
 }
+
+/// How far apart, and how far past a patch's side, the ground beside it is asked about: less
+/// than a step of a building's lattice.
+const WALLED_STEP: f64 = 0.25;

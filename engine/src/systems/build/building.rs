@@ -843,46 +843,51 @@ impl<'a> BuildingPlan<'a> {
                     (low.min(shell_low), high.max(shell_high))
                 })
         };
-        let (low, high, under, over, out) = if piece < self.storeys() {
-            let (low, high) = around(&self.shells(piece))?;
-            let deepest = |floor: &FloorDef| {
-                let FloorLook::Slab { thick, .. } = floor.look;
-                let footing = floor
-                    .edge
-                    .filter(|_| piece == 0)
-                    .map_or(0.0, |edge| edge.get(self.content).height.0);
-                thick.0.max(footing)
-            };
-            let under = self.building.storeys[piece]
-                .rooms
-                .iter()
-                .map(|room| deepest(self.floor(room)))
-                .fold(0.0, f64::max);
-            (
-                low,
-                high,
-                under,
-                self.wall(piece).height.0,
-                storey::reach(self, piece),
-            )
-        } else {
-            let (low, high) = around(&self.shells(piece - 1))?;
-            let (under, over, out) = roof::reach(self, high - low);
-            (low, high, under, over, out)
-        };
         let level = self.level(piece);
-        Some((
-            Vec3::new(
-                (low.x - out) as f32,
-                (level - under) as f32,
-                (low.y - out) as f32,
-            ),
-            Vec3::new(
-                (high.x + out) as f32,
-                (level + over) as f32,
-                (high.y + out) as f32,
-            ),
-        ))
+        let filled = |(low, high): (DVec2, DVec2), (under, over, out): (f64, f64, f64)| {
+            (
+                Vec3::new(
+                    (low.x - out) as f32,
+                    (level - under) as f32,
+                    (low.y - out) as f32,
+                ),
+                Vec3::new(
+                    (high.x + out) as f32,
+                    (level + over) as f32,
+                    (high.y + out) as f32,
+                ),
+            )
+        };
+        if piece >= self.storeys() {
+            let (low, high) = around(&self.shells(piece.checked_sub(1)?))?;
+            return Some(filled((low, high), roof::reach(self, high - low)));
+        }
+        let deepest = |floor: &FloorDef| {
+            let FloorLook::Slab { thick, .. } = floor.look;
+            let footing = floor
+                .edge
+                .filter(|_| piece == 0)
+                .map_or(0.0, |edge| edge.get(self.content).height.0);
+            thick.0.max(footing)
+        };
+        let under = self.building.storeys[piece]
+            .rooms
+            .iter()
+            .map(|room| deepest(self.floor(room)))
+            .fold(0.0, f64::max);
+        let storey = filled(
+            around(&self.shells(piece))?,
+            (under, self.wall(piece).height.0, storey::reach(self, piece)),
+        );
+        // A storey is built with the roofs over what the storey under it leaves uncovered
+        // beside it.
+        let beside = piece
+            .checked_sub(1)
+            .and_then(|below| around(&outline::outside(&self.shells(below), &self.shells(piece))))
+            .map(|(low, high)| filled((low, high), roof::reach(self, high - low)));
+        Some(beside.map_or(storey, |(low, high)| {
+            (storey.0.min(low), storey.1.max(high))
+        }))
     }
 
     /// All the building is built from, as its files write it: the building but for where it

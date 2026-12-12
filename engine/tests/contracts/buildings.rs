@@ -1,6 +1,7 @@
 use bevy::math::Vec3;
 use engine::core::math::Pos;
 use engine::core::units::Meters;
+use engine::systems::area::prop_material::PropMaterialDef;
 use engine::systems::area::{self, Area, AreaDef};
 use engine::systems::build::BuiltModel;
 use serde_json::{Value, json};
@@ -118,6 +119,81 @@ fn a_building_stands_as_its_storeys_under_a_roof_its_walls_cut_for_what_is_set_i
 }
 
 #[test]
+fn roofs_that_meet_end_where_they_meet_and_a_wall_stands_under_only_the_ends_left_free() {
+    let storey = |rooms: Value| json!({ "rooms": rooms });
+    let building = |at: Pos<Meters>, storeys: Value| {
+        json!({
+            "type": "building",
+            "style": path("building_style", "house"),
+            "at": { "x": at.x, "y": at.y },
+            "storeys": storeys,
+        })
+    };
+    let round_a_corner = json!([[0, 0], [24, 0], [24, 12], [10, 12], [10, 26], [0, 26]]);
+    let (main, wing) = (
+        json!({ "outline": [[0, 0], [12, 0], [12, 16], [0, 16]] }),
+        json!({ "outline": [[12, 4], [22, 4], [22, 14], [12, 14]] }),
+    );
+    let content = town(json!([
+        building(AT, json!([storey(json!([{ "outline": round_a_corner }]))])),
+        building(
+            NEXT_AT,
+            json!([storey(json!([main, wing])), storey(json!([main]))])
+        ),
+    ]))
+    .load();
+    let town = standing(&content);
+    let plaster = content
+        .by_path::<PropMaterialDef>(&path("prop_material", "plaster"))
+        .expect("the gables' plaster");
+    let gables: Vec<Vec<&str>> = town
+        .built
+        .shapes()
+        .map(|shape| {
+            let model = shape.model(&content);
+            let mut ways: Vec<&str> = model
+                .parts
+                .iter()
+                .filter(|part| part.material == plaster)
+                .flat_map(|part| &part.vertices)
+                .map(|vertex| match vertex.normal {
+                    [x, _, _] if x > 0.9 => "east",
+                    [x, _, _] if x < -0.9 => "west",
+                    [_, _, z] if z > 0.9 => "south",
+                    [_, _, z] if z < -0.9 => "north",
+                    _ => "aslant",
+                })
+                .collect();
+            ways.sort_unstable();
+            ways.dedup();
+            ways
+        })
+        .collect();
+
+    assert_eq!(
+        gables[1],
+        ["east", "south", "west"],
+        "a wing's roof runs in under the roof of the range it stands against: a gable closes \
+         each end of the range and the wing's free end, and none stands where they meet"
+    );
+    assert_eq!(
+        gables[3],
+        ["east"],
+        "a lower wing's roof stands with the storey beside it and ends at that storey's wall"
+    );
+    assert_eq!(
+        gables[4],
+        ["north", "south"],
+        "the storey above keeps its own"
+    );
+    let (beside, above) = (shapes_box(town, 3), shapes_box(town, 4));
+    assert!(
+        beside.1.x > above.1.x + 4.0,
+        "and that storey fills as much room as the wing's roof takes beside it"
+    );
+}
+
+#[test]
 fn a_building_that_cannot_be_built_is_refused() {
     let rules = |game: Game| -> Vec<&'static str> {
         let report = game.try_load().err().expect("refused");
@@ -182,6 +258,12 @@ fn a_building_that_cannot_be_built_is_refused() {
     );
 }
 
+/// The box the `at`th of the area's built shapes fills.
+fn shapes_box(area: &Area, at: usize) -> (Vec3, Vec3) {
+    let shape = area.built.shapes().nth(at).expect("a built shape");
+    (shape.low, shape.high)
+}
+
 fn standing(content: &engine::core::content::Content) -> &Area {
     let id = content
         .by_path::<AreaDef>(&path("area", "town"))
@@ -243,6 +325,23 @@ fn town(scene: Value) -> Game {
                 "eaves": 0.5,
                 "verge": 0.5,
                 "cover": { "type": "sheet", "material": stone, "tile": 2.0, "thick": 0.1 },
+                "gable": path("wall", "gable"),
+            }),
+        )
+        .shader_on("plaster", engine::systems::area::stages::PROP)
+        .row(
+            "prop_material",
+            "plaster",
+            json!({ "shader": path("vfx_shader", "plaster") }),
+        )
+        .row(
+            "wall",
+            "gable",
+            json!({
+                "name": "Gable wall",
+                "height": STOREY,
+                "thick": THICK,
+                "look": { "type": "faced", "material": path("prop_material", "plaster"), "tile": 2.0 },
             }),
         )
         .row(
