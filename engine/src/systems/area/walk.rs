@@ -15,13 +15,13 @@ use super::{Area, Obstacle};
 use crate::core::aged::{Aged, AgedHold};
 use crate::core::audio::playback::SfxId;
 use crate::core::content::Content;
-use crate::core::ground::TILE_SIDE;
-use crate::core::math::{Pos, Rect, Rng, Size};
+use crate::core::ground::{TILE_SIDE, TileKey};
+use crate::core::math::{Offset, Pos, Rect, Rng, Size};
 use crate::core::units::{Bytes, CellPos, GridSize, GroundCell, MeterPos, MeterSize, Meters};
 use crate::systems::liquid::Footing;
 use crate::systems::movement::field::{
     BlockedOutline, CELL, WALK_FIELD_AGES, WalkBlocking, WalkChunk, WalkChunkAt, WalkChunkSource,
-    WalkField, WalkFieldReach,
+    WalkDeck, WalkField, WalkFieldReach,
 };
 use crate::systems::spawner::SpawnSurface;
 
@@ -429,15 +429,90 @@ fn blocking(area: &Area, layer: WalkLayer, at: WalkChunkAt) -> WalkBlocking {
     ) {
         patches.extend(zones());
     }
+    let decks = match layer {
+        WalkLayer::Ground { .. } => area
+            .stood_on
+            .decks_within(near)
+            .map(|(index, deck)| WalkDeck::new(deck.outline.clone(), area.rails_of(index).to_vec()))
+            .collect(),
+        WalkLayer::Air { .. } | WalkLayer::Liquid { .. } => Vec::new(),
+    };
     WalkBlocking {
         bounds: (!bounds.contains_rect(&near)).then_some(bounds),
         patches,
         outlines,
+        decks,
     }
 }
 
-/// The outlines of the ground the props standing within `reach` take up: those placed and
-/// scattered, and those the terrains' stands grow there.
+/// The stretches of the edge of the deck at `deck` among those `area` lays that no body
+/// crosses: wherever what lies beside the deck lies more than a step higher or lower than it,
+/// or is ground nobody walks.
+pub(super) fn rails(area: &Area, deck: usize) -> Vec<[Pos<Meters>; 2]> {
+    let Some(laid) = area.stood_on.decks().nth(deck) else {
+        return Vec::new();
+    };
+    let spacing = TileKey::spacing(0).0;
+    let step = spacing * f64::from(area.max_slope.0).to_radians().tan();
+    let bounds = area.size.bounds();
+    let count = laid.outline.len();
+    let turns: f64 = (0..count)
+        .map(|at| {
+            laid.outline[at]
+                .to_vector()
+                .cross(laid.outline[(at + 1) % count].to_vector())
+        })
+        .sum();
+    let crossed = |on: Pos<Meters>, beside: Pos<Meters>| {
+        let height = laid.height_at(on).0;
+        match area.stood_on.deck_at(beside) {
+            Some((other, _)) if other == deck => true,
+            Some((_, other)) => (other.height_at(beside).0 - height).abs() <= step,
+            None => {
+                let stood = area
+                    .stood_on
+                    .under_decks(&area.heights, &area.liquid, beside)
+                    .0;
+                bounds.contains(beside)
+                    && (stood - height).abs() <= step
+                    && !unwalked(area, Rect::new(beside, Size::zero()))
+                        .iter()
+                        .any(|patch| patch.contains(beside))
+            }
+        }
+    };
+    let mut rails: Vec<[Pos<Meters>; 2]> = Vec::new();
+    for at in 0..count {
+        let (from, to) = (laid.outline[at], laid.outline[(at + 1) % count]);
+        let run = from.distance_to(to);
+        if run <= 0.0 {
+            continue;
+        }
+        let way = (to - from) / run;
+        // Round to the left the outside of an edge lies to its right.
+        let out = Offset::new(way.y, -way.x) * turns.signum();
+        let steps = (run / CELL.0).ceil().max(1.0) as usize;
+        let mut open: Option<Pos<Meters>> = None;
+        for step in 0..steps {
+            let (start, end) = (
+                from + way * (run * step as f64 / steps as f64),
+                from + way * (run * (step + 1) as f64 / steps as f64),
+            );
+            let middle = start.lerp(end, 0.5);
+            if crossed(middle, middle + out * spacing) {
+                rails.extend(open.take().map(|began| [began, start]));
+            } else {
+                open.get_or_insert(start);
+            }
+        }
+        rails.extend(open.map(|began| [began, to]));
+    }
+    rails
+}
+
+/// The outlines of the ground the props standing within `reach` take up, those placed and
+/// scattered and those the terrains' stands grow there, and of the ground the walls of the
+/// area's scene stand on.
 fn taken_within(area: &Area, reach: Rect<Meters>) -> Vec<BlockedOutline> {
     let grown = SceneryChunk::within(area.size.bounds(), reach)
         .iter()
@@ -445,6 +520,7 @@ fn taken_within(area: &Area, reach: Rect<Meters>) -> Vec<BlockedOutline> {
     area.footprints_within(reach)
         .into_iter()
         .map(|footprint| footprint.outline)
+        .chain(area.blocks_within(reach).cloned())
         .chain(grown.flat_map(|grown| {
             let outlines = grown.iter().map(|grown| &grown.placed);
             outlines
@@ -470,7 +546,7 @@ fn cells_within(area: &Area, rect: Rect<Meters>) -> Option<(CellPos, GridSize)> 
 
 /// The patches of ground within `rect` nobody walks: terrain that doesn't walk, ground steeper
 /// than the area allows, and ground under liquid too deep to wade or that nobody enters on foot.
-/// A liquid walked on as ground is carries anyone, whatever lies under it.
+/// A liquid walked on as ground is carries anyone, whatever lies under it, and so does a deck.
 fn unwalked(area: &Area, rect: Rect<Meters>) -> Vec<Rect<Meters>> {
     let Some((origin, dims)) = cells_within(area, rect) else {
         return Vec::new();
@@ -508,7 +584,37 @@ fn unwalked(area: &Area, rect: Rect<Meters>) -> Vec<Rect<Meters>> {
             _ => !area.underfoot_of(terrain).walkable || slope > area.max_slope,
         })
         .collect();
-    patches(origin, dims, &cells)
+    patches(origin, dims, &under_no_deck(area, origin, dims, cells))
+}
+
+/// `blocked`, the cells of the `size` from `origin` nobody walks, less those a deck lies over
+/// the middle of: what lies under a deck keeps nobody off it.
+fn under_no_deck(
+    area: &Area,
+    origin: CellPos,
+    size: GridSize,
+    mut blocked: Vec<bool>,
+) -> Vec<bool> {
+    let over = Rect::from_points([
+        origin.bounds().min(),
+        (origin + CellPos::new(size.width as i32 - 1, size.height as i32 - 1).to_vector())
+            .bounds()
+            .max(),
+    ]);
+    if area.stood_on.decks_within(over).next().is_none() {
+        return blocked;
+    }
+    let width = size.width as usize;
+    for (index, blocked) in blocked
+        .iter_mut()
+        .enumerate()
+        .filter(|(_, blocked)| **blocked)
+    {
+        let cell =
+            origin + CellPos::new((index % width) as i32, (index / width) as i32).to_vector();
+        *blocked = area.stood_on.deck_at(cell.bounds().center()).is_none();
+    }
+    blocked
 }
 
 /// The patches of ground within `rect` whose liquid stands shallower than `draught`, or not at

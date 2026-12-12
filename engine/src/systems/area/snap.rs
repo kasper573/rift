@@ -15,7 +15,7 @@ use bevy::prelude::*;
 use crate::core::content::Content;
 use crate::core::content::gltf::ModelTop;
 use crate::core::content::media::GltfInfos;
-use crate::core::ground::{Heightfield, LiquidSurface};
+use crate::core::ground::{Heightfield, LiquidSurface, StoodOn};
 use crate::core::math::{Pos, Rect};
 use crate::core::render::WorldPlace;
 use crate::core::spatial::SpatialIndex;
@@ -30,6 +30,8 @@ pub struct SnapSurfaces {
     afloat: HashSet<PropId>,
     floors: Vec<Floor>,
     index: SpatialIndex,
+    /// The decks laid over the area's ground, which a prop standing on one stands on.
+    decks: StoodOn,
 }
 
 impl SnapSurfaces {
@@ -37,6 +39,7 @@ impl SnapSurfaces {
     pub fn of<'a>(
         content: &Content,
         placed: impl IntoIterator<Item = &'a PropPlacement>,
+        decks: StoodOn,
     ) -> SnapSurfaces {
         let models = content.built::<GltfInfos>();
         let afloat = content
@@ -74,6 +77,7 @@ impl SnapSurfaces {
             afloat,
             floors,
             index,
+            decks,
         }
     }
 
@@ -126,7 +130,10 @@ impl SnapSurfaces {
         placed: &PropPlacement,
         spacing: Meters,
     ) -> WorldPlace {
-        let under = heights.height_at_spacing(placed.at, spacing);
+        let under = match self.decks.deck_at(placed.at) {
+            Some((_, deck)) => deck.height_at(placed.at),
+            None => heights.height_at_spacing(placed.at, spacing),
+        };
         let base = if self.afloat.contains(&placed.prop) {
             liquid
                 .surface_over_spacing(heights, placed.at, spacing)
@@ -146,7 +153,7 @@ impl SnapSurfaces {
         ground: DVec2,
         foot: f64,
     ) -> f64 {
-        let under = heights.height_at(Pos::new(ground.x, ground.y)).0;
+        let under = self.under(heights, Pos::new(ground.x, ground.y)).0;
         let models: Vec<Vec<StoodFace>> = self
             .index
             .within(Rect::new(Pos::new(ground.x, ground.y), Default::default()))
@@ -181,13 +188,21 @@ impl SnapSurfaces {
         (heights, liquid): (&Heightfield, &LiquidSurface),
         placed: &PropPlacement,
     ) -> Meters {
-        let under = heights.height_at(placed.at);
+        let under = self.under(heights, placed.at);
         let base = if self.afloat.contains(&placed.prop) {
             liquid.surface_over(heights, placed.at).unwrap_or(under)
         } else {
             under
         };
         base + placed.rise
+    }
+
+    /// How high what a prop standing at `at` stands on lies: a deck laid there, or the ground.
+    fn under(&self, heights: &Heightfield, at: Pos<Meters>) -> Meters {
+        match self.decks.deck_at(at) {
+            Some((_, deck)) => deck.height_at(at),
+            None => heights.height_at(at),
+        }
     }
 }
 

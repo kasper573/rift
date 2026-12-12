@@ -67,6 +67,7 @@ pub mod terminal;
 pub mod trade;
 pub mod view;
 pub mod visibility;
+pub mod way;
 pub mod window;
 pub mod worlds;
 
@@ -1004,6 +1005,7 @@ pub fn tables() -> ContentRegistry {
     area::content(&mut registry);
     build::content(&mut registry);
     liquid::content(&mut registry);
+    way::content(&mut registry);
     crate::core::vfx::content(&mut registry);
     crate::core::script::bind::content(&mut registry);
     registry

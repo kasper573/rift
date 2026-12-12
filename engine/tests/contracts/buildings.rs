@@ -6,8 +6,10 @@ use engine::core::units::Meters;
 use engine::systems::area::prop_material::PropMaterialDef;
 use engine::systems::area::{self, Area, AreaDef};
 use engine::systems::build::BuiltModel;
+use engine::systems::held_ground;
+use engine::systems::movement::{self, MoveRequest, MoveSeq, position};
 use serde_json::{Value, json};
-use testkit::{Game, HEIGHTS, Map, box_glb, path};
+use testkit::{Game, HEIGHTS, Map, Sim, box_glb, path};
 
 const WIDE: f64 = 6.0;
 const DEEP: f64 = 4.0;
@@ -420,6 +422,86 @@ fn standing(content: &Content) -> &Area {
     area::load(content, id)
 }
 
+/// A house is walked into through a door that stands open and through nothing else: its walls
+/// keep a body out as a prop's footprint does, a door that is shut is wall, and so is the wall
+/// between two rooms no door leads through. Whoever asks for a spot past one is refused it,
+/// however they ask.
+#[test]
+fn nobody_walks_through_a_wall_or_a_door_that_is_shut() {
+    let door = |passes: &str| json!({ "prop": path("prop", "door"), "side": 2, "along": 6, "passes": passes });
+    let between = |passes: &str| json!({ "prop": path("prop", "door"), "room": 1, "side": 3, "along": 4, "passes": passes });
+    let rooms = json!([
+        { "outline": [[0, 0], [12, 0], [12, 8], [0, 8]] },
+        { "outline": [[12, 0], [24, 0], [24, 8], [12, 8]] },
+    ]);
+    let house = |openings: Value| {
+        json!([{
+            "type": "building",
+            "style": path("building_style", "house"),
+            "at": { "x": AT.x, "y": AT.y },
+            "storeys": [{ "rooms": rooms, "openings": openings }],
+        }])
+    };
+    let outside: Pos<Meters> = Pos::new(AT.x + 3.0, AT.y + DEEP + 3.0);
+    let hall: Pos<Meters> = Pos::new(AT.x + 3.0, AT.y + 2.0);
+    let store: Pos<Meters> = Pos::new(AT.x + 9.0, AT.y + 2.0);
+    for (openings, enters, crosses) in [
+        (json!([door("shut")]), false, false),
+        (json!([door("open")]), true, false),
+        (json!([door("open"), between("shut")]), true, false),
+        (json!([door("open"), between("open")]), true, true),
+    ] {
+        let told = openings.to_string();
+        let game = town(house(openings)).edit_settings(|settings| {
+            settings["initial_spawn"]["x"] = json!(outside.x);
+            settings["initial_spawn"]["y"] = json!(outside.y);
+        });
+        let mut sim = Sim::new(game.load());
+        sim.serve("town")
+            .accept::<MoveRequest>()
+            .add(movement::move_request)
+            .plan(movement::AdvanceWalks::default());
+        held_ground::hold_whole(&mut sim.world);
+        let player = sim.join(1);
+        let conn = sim.conn(1);
+        let mut asked = 0;
+        let mut reaches = |sim: &mut Sim, to: Pos<Meters>| {
+            asked += 1;
+            sim.send(
+                conn,
+                MoveRequest {
+                    pos: to,
+                    seq: MoveSeq(asked),
+                },
+            );
+            sim.run_until(8.0, |world| position(world, player) == Some(to))
+        };
+        assert_eq!(
+            reaches(&mut sim, hall),
+            enters,
+            "asking for a spot in the hall of a house with {told}"
+        );
+        assert_eq!(
+            reaches(&mut sim, store),
+            crosses,
+            "asking for a spot in the room past the hall of a house with {told}"
+        );
+        let area = standing(sim.content());
+        let stands = position(&sim.world, player).expect("the player");
+        let inside = |at: Pos<Meters>, room: Pos<Meters>| {
+            (at.x - room.x).abs() < 3.0 && (at.y - room.y).abs() < 2.0
+        };
+        assert!(
+            (enters || !inside(stands, hall)) && (crosses || !inside(stands, store)),
+            "nobody ends up past a wall no open door leads through: at {stands:?} with {told}"
+        );
+        assert!(
+            area.walk().walkable(hall) && area.walk().walkable(store),
+            "the rooms themselves are stood in"
+        );
+    }
+}
+
 /// A house of `storeys` storeys, one room across each, a door in the middle of its south wall.
 fn house(at: Pos<Meters>, storeys: usize) -> Value {
     let room = json!({ "outline": [[0, 0], [12, 0], [12, 8], [0, 8]] });
@@ -440,6 +522,12 @@ fn town(scene: Value) -> Game {
     let stone = path("prop_material", "stone");
     Game::new()
         .terrains()
+        .sfx("creak")
+        .row(
+            "surface",
+            "boards",
+            json!({ "name": "Boards", "footstep": path("sfx", "creak") }),
+        )
         .shader_on("stone", engine::systems::area::stages::PROP)
         .row(
             "prop_material",
@@ -461,7 +549,10 @@ fn town(scene: Value) -> Game {
             "slab",
             json!({
                 "name": "Slab",
-                "look": { "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2 },
+                "look": {
+                    "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
+                    "surface": path("surface", "boards"),
+                },
             }),
         )
         .row(

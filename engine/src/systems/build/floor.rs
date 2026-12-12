@@ -1,0 +1,258 @@
+//! A floor laid on an area: all inside its outline lies at one height. A floor that is the
+//! ground levels it and lays its terrain there; a slab stands over whatever lies under it. Its
+//! edge is held wherever the ground beside it lies lower.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::laid::{LaidBuilder, LaidLine, LaidOn, LaidWork, SUNK, WallStation, stand_along};
+use super::{FloorDef, FloorId, FloorLook};
+use crate::core::content::{Content, RowCheck, serial};
+use crate::core::ground::{Deck, Groundwork, Heightfield, LaysGroundwork, TileKey};
+use crate::core::math::{Offset, Pos, Rect};
+use crate::core::units::Meters;
+use crate::systems::area::sixteenth;
+use crate::systems::area::terrain::{SurfaceId, TerrainId};
+
+/// How many corners the outline of a floor has at the most.
+pub const MAX_FLOOR_CORNERS: usize = 256;
+
+/// A floor of a kind laid on an area: all inside `outline` lies `height` high.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Floor {
+    pub floor: FloorId,
+    #[schemars(with = "Vec<serial::PosRow>")]
+    #[serde(
+        serialize_with = "serial::points",
+        deserialize_with = "serial::points_from"
+    )]
+    pub outline: Vec<Pos<Meters>>,
+    pub height: Meters,
+}
+
+impl Floor {
+    pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
+        cx.count(
+            format!("{pointer}/outline"),
+            self.outline.len(),
+            3,
+            MAX_FLOOR_CORNERS,
+            "corners",
+        );
+    }
+
+    /// The middle of the box round it.
+    pub fn middle(&self) -> Pos<Meters> {
+        Rect::from_points(self.outline.iter().copied()).center()
+    }
+
+    /// The terrain it lays inside its outline: none for a slab, which leaves the ground as it is.
+    pub fn terrain(&self, content: &Content) -> Option<TerrainId> {
+        match self.floor.get(content).look {
+            FloorLook::Ground { terrain } => Some(terrain),
+            FloorLook::Slab { .. } => None,
+        }
+    }
+
+    /// What a body stands on inside it and what a step on it sounds like: none for a floor that
+    /// is the ground.
+    pub fn deck(&self, content: &Content) -> Option<(Deck, SurfaceId)> {
+        match self.floor.get(content).look {
+            FloorLook::Slab { surface, .. } => {
+                Some((Deck::level(self.outline.clone(), self.height), surface))
+            }
+            FloorLook::Ground { .. } => None,
+        }
+    }
+
+    /// Builds what the floor is on `on`: its slab on its posts, the wall under its edge and
+    /// what stands along it wherever what lies beside it lies lower.
+    pub fn lay(&self, on: &LaidOn, work: &mut LaidWork) {
+        let content = on.content;
+        let def = self.floor.get(content);
+        let mut builder = LaidBuilder::at(snapped(self.middle()), self.height.0);
+        let ring = self.ring();
+        let slab = match def.look {
+            FloorLook::Slab {
+                material,
+                tile,
+                thick,
+                posts,
+                ..
+            } => {
+                let deck = Deck::level(self.outline.clone(), self.height);
+                builder.slab(material, (tile, thick), &deck);
+                if let Some(posts) = posts {
+                    let line = LaidLine::of(&ring);
+                    let inset = posts.thick.0 / 2.0;
+                    for along in spaced_corners(&line, posts.every.0) {
+                        let (at, way) = line.at(along);
+                        let at = at + inward(way) * inset;
+                        builder.post(
+                            posts.material,
+                            (posts.tile, posts.thick),
+                            at,
+                            (on.ground(at) - SUNK, self.height.0 - thick.0),
+                        );
+                    }
+                }
+                Some(thick.0)
+            }
+            FloorLook::Ground { .. } => None,
+        };
+        self.hold_edge(on, def, (&ring, slab), &mut builder, work);
+        work.pieces.extend(builder.finish(content));
+    }
+
+    /// The wall under the floor's edge and what stands along it, wherever what lies beside the
+    /// floor lies lower.
+    fn hold_edge(
+        &self,
+        on: &LaidOn,
+        def: &FloorDef,
+        (ring, slab): (&[Pos<Meters>], Option<f64>),
+        builder: &mut LaidBuilder,
+        work: &mut LaidWork,
+    ) {
+        let Some(edge) = &def.edge else {
+            return;
+        };
+        let content = on.content;
+        let wall = edge.wall.map(|wall| wall.get(content));
+        let height = self.height.0;
+        // The wall under a slab hangs within its edge; one holding ground stands outside it,
+        // over the bank the ground's samples leave between the floor and what lies beside it.
+        let thick = wall.map_or(0.0, |wall| wall.thick.0);
+        let (across, beside) = match slab {
+            Some(_) => ((0.0, thick), TileKey::spacing(0).0),
+            None => ((-thick, 0.0), thick + TileKey::spacing(0).0),
+        };
+        let line = LaidLine::of(ring);
+        let measured: Vec<(f64, Pos<Meters>, f64)> = line
+            .measured(0.0, line.length())
+            .into_iter()
+            .map(|along| {
+                let (at, way) = line.at(along);
+                // Where a deck meets the edge within a step of it, the edge stands open to it.
+                let met = on
+                    .stood
+                    .deck_at(at - inward(way) * MEETS_WITHIN)
+                    .map(|(_, deck)| deck.height_at(at).0)
+                    .filter(|deck| (deck - height).abs() <= on.step());
+                let lies = met.map_or_else(|| on.stood(at - inward(way) * beside), |_| height);
+                (along, at, lies)
+            })
+            .collect();
+        let dropped = |least: f64| -> Vec<Vec<(f64, Pos<Meters>, f64)>> {
+            let mut stretches: Vec<Vec<(f64, Pos<Meters>, f64)>> = Vec::new();
+            let mut open = false;
+            for measure in &measured {
+                if height - measure.2 > least {
+                    if !open {
+                        stretches.push(Vec::new());
+                    }
+                    stretches
+                        .last_mut()
+                        .expect("a stretch begun")
+                        .push(*measure);
+                    open = true;
+                } else {
+                    open = false;
+                }
+            }
+            stretches.retain(|stretch| stretch.len() > 1);
+            stretches
+        };
+        if let Some(faced) = wall.and_then(|wall| wall.look.faced()) {
+            for stretch in dropped(LEAST_DROP) {
+                let stations: Vec<WallStation> = stretch
+                    .iter()
+                    .map(|(_, at, beside)| WallStation {
+                        at: *at,
+                        foot: beside - SUNK,
+                        top: height - slab.unwrap_or(0.0),
+                    })
+                    .collect();
+                builder.wall(faced, across, &stations);
+            }
+        }
+        let toward = if slab.is_some() { 1.0 } else { -1.0 };
+        for stretch in dropped(on.step()) {
+            let points: Vec<Pos<Meters>> = stretch.iter().map(|(_, at, _)| *at).collect();
+            stand_along(
+                on,
+                (&mut *builder, &mut *work),
+                &edge.along,
+                &points,
+                toward,
+                &|_| Some(height),
+            );
+        }
+    }
+
+    /// The outline going round to the left with its first corner again at its end, so what lies
+    /// inside lies to the left of each edge.
+    fn ring(&self) -> Vec<Pos<Meters>> {
+        let mut ring = self.outline.clone();
+        let turns: f64 = (0..ring.len())
+            .map(|at| {
+                ring[at]
+                    .to_vector()
+                    .cross(ring[(at + 1) % ring.len()].to_vector())
+            })
+            .sum();
+        if turns < 0.0 {
+            ring.reverse();
+        }
+        ring.extend(ring.first().copied());
+        ring
+    }
+}
+
+/// A floor that is the ground levels it inside its outline: ground that lay higher beside it
+/// comes back over the floor's skirt, and ground that lay lower is left as it lay.
+impl LaysGroundwork for Floor {
+    fn groundwork(&self, content: &Content, _sculpted: &Heightfield) -> Vec<Groundwork> {
+        let def = self.floor.get(content);
+        match def.look {
+            FloorLook::Ground { .. } => vec![Groundwork::Level {
+                outline: self.outline.clone(),
+                height: self.height,
+                skirt: def.skirt,
+                drops: true,
+            }],
+            FloorLook::Slab { .. } => Vec::new(),
+        }
+    }
+}
+
+/// How near a floor's edge a deck lies to meet it.
+const MEETS_WITHIN: f64 = 0.05;
+
+/// The least the ground beside a floor lies under it for the floor's edge to be held there.
+const LEAST_DROP: f64 = 0.02;
+
+/// The way into what an edge running along `way` goes round to the left.
+fn inward(way: Offset<Meters>) -> Offset<Meters> {
+    Offset::new(-way.y, way.x)
+}
+
+fn snapped(at: Pos<Meters>) -> Pos<Meters> {
+    Pos::new(sixteenth(at.x), sixteenth(at.y))
+}
+
+/// How far along `line` something stands that stands at each of its corners and between them no
+/// farther apart than `every`.
+fn spaced_corners(line: &LaidLine, every: f64) -> Vec<f64> {
+    let whole = line.stretch(0.0, line.length());
+    let mut along = Vec::new();
+    let mut walked = 0.0;
+    for ends in whole.windows(2) {
+        let run = ends[0].distance_to(ends[1]);
+        let steps = (run / every).ceil().max(1.0) as usize;
+        along.extend((0..steps).map(|step| walked + run * step as f64 / steps as f64));
+        walked += run;
+    }
+    along
+}

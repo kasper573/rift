@@ -229,7 +229,7 @@ impl Page {
         GroundHeights {
             heights: Heightfield::flat(size, range),
             liquid: LiquidSurface::dry(size, range),
-            walked: None,
+            stood: Default::default(),
             bounds: size.bounds(),
         }
     }

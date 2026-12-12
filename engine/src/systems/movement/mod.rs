@@ -563,17 +563,15 @@ pub fn speed_of(world: &World, entity: Entity) -> MetersPerSec {
     ))
 }
 
-/// The share of its pace the actor keeps in the liquid it stands in: all of it on dry ground, in
-/// the air, or on what carries it over the liquid.
+/// The share of its pace the actor keeps in the liquid it stands in or on the steps it climbs:
+/// all of it on dry ground, in the air, or on what carries it over the liquid.
 fn wading_share(world: &World, entity: Entity) -> f32 {
     if !afoot(world, entity) {
         return 1.0;
     }
     let content = world.resource::<Content>();
     match (area::of_in(content, world, entity), position(world, entity)) {
-        (Some(area), Some(at)) => area
-            .immersed(content, at)
-            .map_or(1.0, |immersed| immersed.pace_kept(content)),
+        (Some(area), Some(at)) => area.pace_at(content, at),
         _ => 1.0,
     }
 }

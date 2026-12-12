@@ -23,6 +23,8 @@ use crate::core::script::ScriptModule;
 use crate::core::script::{RowValue, VarValue, Variable, VariableType};
 use crate::core::units::{Degrees, Meters};
 use crate::systems::area::Place;
+use crate::systems::build::{Floor, WallRun};
+use crate::systems::way::Way;
 
 pub type BlueprintId = ContentId<BlueprintDef>;
 
@@ -954,6 +956,15 @@ pub fn place(module: &mut AreaModule, at: Pos<Meters>, yaw: Degrees) {
         }
         AreaModule::Liquid(laid) => {
             for at in laid.points_mut() {
+                *at = point(*at);
+            }
+        }
+        AreaModule::Floor(Floor {
+            outline: points, ..
+        })
+        | AreaModule::Wall(WallRun { points, .. })
+        | AreaModule::Way(Way { points, .. }) => {
+            for at in points {
                 *at = point(*at);
             }
         }

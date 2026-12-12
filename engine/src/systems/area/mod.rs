@@ -4,6 +4,7 @@ pub mod character_select;
 pub mod fog;
 pub mod ground_sound;
 pub mod heavens;
+pub mod laid;
 pub mod landform;
 pub mod lighting;
 pub mod made_terrain;
@@ -57,7 +58,7 @@ pub use weather::{
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::convert::Infallible;
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use rayon::prelude::*;
 
@@ -78,6 +79,7 @@ use crate::core::audio::playback::SfxId;
 use crate::core::audio::soundscape::{
     SoundscapeChannel, SoundscapeLayer, SoundscapeShape, SoundscapeZone,
 };
+use crate::core::carve::Opening;
 use crate::core::chunk::{CHUNK_SIDE, Chunk};
 use crate::core::content::ErrorPlace;
 use crate::core::content::media::GltfInfos;
@@ -91,10 +93,10 @@ use crate::core::derived::{self, DerivedKey};
 use crate::core::geometry::inside_outline;
 use crate::core::ground::{
     BodyHeld, Channel, DrawnBody, DrawnLiquid, DrawnLiquids, FreezingLiquids, GroundGrid,
-    GroundSize, GroundValue, Groundworks, Heightfield, KeptGround, LaidGround, LaysGroundwork,
+    GroundSize, GroundValue, Groundwork, Groundworks, Heightfield, KeptGround, LaidGround,
     LiquidMap, LiquidSurface, MAX_TERRAINS, MIN_SIDE, MadeTerrains, PaintMap, RainMap, Relief,
-    SAMPLES_PER_METER, TILE_SIDE, TileAt, TileKey, TileVersion, WalkedLiquids, WarmthMap,
-    frozen_over,
+    SAMPLES_PER_METER, StoodOn, TILE_SIDE, TileAt, TileKey, TileVersion, WalkedLiquids, WarmthMap,
+    frozen_over, painted_over,
 };
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::script::{Expr, ScriptModule, Scripts};
@@ -108,7 +110,7 @@ use crate::systems::area::sky::SkyTable;
 use crate::systems::area::stand::{GrownProp, Stands};
 use crate::systems::area_instance::AreaInstanceRules;
 use crate::systems::area_map::pictures::MapDetail;
-use crate::systems::build::{Building, BuiltPiece, BuiltPieces};
+use crate::systems::build::{Building, BuiltPiece, BuiltPieces, Floor, LaidFault, LaidOn, WallRun};
 use crate::systems::habitat::Habitat;
 use crate::systems::liquid::{Footing, LiquidDef, LiquidId, LiquidLaid, MAX_LIQUIDS};
 use crate::systems::mount::MountKind;
@@ -116,6 +118,7 @@ use crate::systems::movement::{Bodies, WalkLimits};
 use crate::systems::npc::NpcId;
 use crate::systems::region::{self, AreaParent, RegionDef, RegionFault, Regions};
 use crate::systems::spawner::{SpawnSurface, Spawner};
+use crate::systems::way::Way;
 use blueprint::{FlattenAt, FlattenError};
 use lighting::MAX_LIGHTS;
 use prop::MAX_PROPS;
@@ -509,38 +512,73 @@ impl AreaDef {
                 _ => None,
             })
             .collect();
+        // The bed each laid liquid cuts, by the liquid's place among those laid.
+        let beds: Vec<Option<Groundwork>> = laid
+            .iter()
+            .map(|path| path.bed(self.joined_by(path, &laid)))
+            .collect();
+        let channels_of = |worked: &Option<Arc<Groundworks>>, at: &[Option<usize>]| {
+            let channels: Vec<Option<Arc<Channel>>> = at
+                .iter()
+                .map(|bed| worked.as_ref()?.channel((*bed)?))
+                .collect();
+            channels
+        };
+        // A way grades and paints only what lies dry of it, so the liquid is first laid over
+        // the ground with nothing but its beds cut, to tell where that is.
+        let has_ways = modules
+            .iter()
+            .any(|module| matches!(module, AreaModule::Way(_)));
+        let before_ways = has_ways.then(|| {
+            let cut: Vec<Groundwork> = beds.iter().flatten().cloned().collect();
+            let mut next = 0;
+            let at: Vec<Option<usize>> = beds
+                .iter()
+                .map(|bed| {
+                    bed.as_ref().map(|_| {
+                        next += 1;
+                        next - 1
+                    })
+                })
+                .collect();
+            let worked = Groundworks::over(&self.heights, &cut);
+            let heights = worked
+                .as_ref()
+                .map_or_else(|| self.heights.clone(), |worked| worked.heights());
+            let lying = self.lying_liquids(content, &heights, &laid, &channels_of(&worked, &at));
+            (heights, lying.surface)
+        });
+        let depth = |at: Pos<Meters>| match &before_ways {
+            Some((heights, liquid)) => liquid.depth_at(heights, at).0,
+            None => 0.0,
+        };
         let mut groundwork = Vec::new();
-        // The groundwork each laid liquid's bed is, by the liquid's place among those laid.
-        let mut beds = vec![None; laid.len()];
+        let mut bed_at = vec![None; laid.len()];
+        let mut painted = Vec::new();
         let mut liquid = 0;
         for module in &modules {
-            match module {
-                AreaModule::Building(building) => {
-                    groundwork.extend(building.groundwork(content, &self.heights));
+            if let AreaModule::Liquid(_) = module {
+                if let Some(bed) = &beds[liquid] {
+                    bed_at[liquid] = Some(groundwork.len());
+                    groundwork.push(bed.clone());
                 }
-                AreaModule::Liquid(path) => {
-                    if let Some(bed) = path.bed(self.joined_by(path, &laid)) {
-                        beds[liquid] = Some(groundwork.len());
-                        groundwork.push(bed);
-                    }
-                    liquid += 1;
-                }
-                _ => {}
+                liquid += 1;
             }
+            groundwork.extend(laid::groundwork(content, &self.heights, module, &depth));
+            painted.extend(laid::terrains(content, module, &depth));
         }
+        let mut terrains = self.terrains.clone();
+        let painted = laid::paint(&mut terrains, painted);
         let worked = Groundworks::over(&self.heights, &groundwork);
         let heights = worked
             .as_ref()
             .map_or_else(|| self.heights.clone(), |worked| worked.heights());
-        let channels: Vec<Option<Arc<Channel>>> = beds
-            .iter()
-            .map(|bed| worked.as_ref()?.channel((*bed)?))
-            .collect();
+        let channels = channels_of(&worked, &bed_at);
         let lying = self.lying_liquids(content, &heights, &laid, &channels);
         Ground {
             size: self.size,
             max_slope: self.max_slope,
-            terrains: self.terrains.clone(),
+            terrains,
             liquids: lying.liquids,
             made_terrains: made_terrain::rules(
                 &self.made_terrains,
@@ -549,7 +587,7 @@ impl AreaDef {
             ),
             sculpted: worked.is_some().then(|| self.heights.clone()),
             heights,
-            paint: self.paint.clone(),
+            paint: painted_over(&self.paint, painted),
             liquid: lying.surface,
             liquid_map: lying.map,
             drawn: lying.drawn,
@@ -734,6 +772,9 @@ pub enum AreaModule {
     Region(RegionDef),
     Building(Building),
     Liquid(LiquidLaid),
+    Floor(Floor),
+    Wall(WallRun),
+    Way(Way),
 }
 
 /// A module's own fields, written without its kind.
@@ -757,6 +798,9 @@ pub(crate) enum ModuleFields<'a> {
     Region(&'a RegionDef),
     Building(&'a Building),
     Liquid(&'a LiquidLaid),
+    Floor(&'a Floor),
+    Wall(&'a WallRun),
+    Way(&'a Way),
 }
 
 impl AreaModule {
@@ -779,6 +823,9 @@ impl AreaModule {
             AreaModule::Region(fields) => ModuleFields::Region(fields),
             AreaModule::Building(fields) => ModuleFields::Building(fields),
             AreaModule::Liquid(fields) => ModuleFields::Liquid(fields),
+            AreaModule::Floor(fields) => ModuleFields::Floor(fields),
+            AreaModule::Wall(fields) => ModuleFields::Wall(fields),
+            AreaModule::Way(fields) => ModuleFields::Way(fields),
         }
     }
 }
@@ -817,6 +864,9 @@ pub enum AreaModuleKind {
     Region,
     Building,
     Liquid,
+    Floor,
+    Wall,
+    Way,
 }
 
 impl AreaModuleKind {
@@ -845,6 +895,9 @@ impl AreaModule {
             AreaModule::Region(_) => AreaModuleKind::Region,
             AreaModule::Building(_) => AreaModuleKind::Building,
             AreaModule::Liquid(_) => AreaModuleKind::Liquid,
+            AreaModule::Floor(_) => AreaModuleKind::Floor,
+            AreaModule::Wall(_) => AreaModuleKind::Wall,
+            AreaModule::Way(_) => AreaModuleKind::Way,
         }
     }
 
@@ -891,6 +944,15 @@ impl AreaModule {
                     *point = moved(*point);
                 }
             }
+            AreaModule::Floor(Floor {
+                outline: points, ..
+            })
+            | AreaModule::Wall(WallRun { points, .. })
+            | AreaModule::Way(Way { points, .. }) => {
+                for point in points {
+                    *point = moved(*point);
+                }
+            }
         }
     }
 
@@ -917,6 +979,9 @@ impl AreaModule {
             AreaModule::Region(_) => None,
             AreaModule::Building(building) => Some(building.at),
             AreaModule::Liquid(laid) => Some(laid.anchor()),
+            AreaModule::Floor(floor) => Some(floor.middle()),
+            AreaModule::Wall(run) => Some(run.middle()),
+            AreaModule::Way(way) => Some(way.middle()),
         }
     }
 
@@ -974,6 +1039,9 @@ impl AreaModule {
             AreaModule::Fog(bank) => bank.check(pointer, cx),
             AreaModule::Building(building) => building.check(pointer, cx),
             AreaModule::Liquid(laid) => laid.check(pointer, cx),
+            AreaModule::Floor(floor) => floor.check(pointer, cx),
+            AreaModule::Wall(run) => run.check(pointer, cx),
+            AreaModule::Way(way) => way.check(pointer, cx),
             AreaModule::Resident(resident) => {
                 cx.range(
                     format!("{pointer}/facing"),
@@ -1311,8 +1379,19 @@ pub struct Area {
     wading: Vec<SfxId>,
     /// What each of `liquids` is to whoever goes on it.
     afoot: Vec<LiquidAfoot>,
-    /// The liquids walked on as ground is, where the area lays any.
-    pub walked: Option<WalkedLiquids>,
+    /// What stands over its ground for bodies to stand on: the decks its scene lays, and the
+    /// liquids walked on as ground is.
+    pub stood_on: StoodOn,
+    /// What each deck of `stood_on` is underfoot, by its place among them.
+    deck_underfoot: Vec<laid::DeckUnderfoot>,
+    /// The stretches of each deck's edge no body crosses, worked out when first asked for.
+    deck_rails: Vec<OnceLock<Vec<[Pos<Meters>; 2]>>>,
+    /// The outlines of the ground its scene's walls stand on, which no body on foot stands
+    /// within, and where each is found among them.
+    laid_blocks: Vec<Vec<Pos<Meters>>>,
+    laid_block_index: SpatialIndex,
+    /// What its scene could not lay, each with the place among its modules of what lays it.
+    laid_faults: Vec<(usize, LaidFault)>,
     liquids_act: bool,
     /// The walls the gates set into them cut, in their models and on the ground.
     pub carvings: Arc<Carvings>,
@@ -1384,17 +1463,45 @@ impl Area {
         Some(LiquidLying { liquid, depth })
     }
 
-    /// The liquid a body on foot at `at` stands in: none on dry ground, nor on a liquid walked
-    /// on as ground is.
+    /// The liquid a body on foot at `at` stands in: none on dry ground, on a deck laid over
+    /// the liquid, nor on a liquid walked on as ground is.
     pub fn immersed(&self, content: &Content, at: Pos<Meters>) -> Option<LiquidLying> {
         self.lying_at(at)
             .filter(|lying| lying.liquid.get(content).footing != Footing::Solid)
+            .filter(|_| self.stood_on.deck_at(at).is_none())
     }
 
-    /// How high what a body stands on at `at` lies: the ground, or the surface of a liquid
-    /// walked on as ground is where one lies over it.
+    /// How high what a body stands on at `at` lies: the ground, a deck laid over it, or the
+    /// surface of a liquid walked on as ground is where one lies over it.
     pub fn stood_at(&self, at: Pos<Meters>) -> Meters {
-        WalkedLiquids::stood_at(self.walked.as_ref(), &self.heights, &self.liquid, at)
+        self.stood_on.stood_at(&self.heights, &self.liquid, at)
+    }
+
+    /// The share of its pace a body on foot keeps at `at`: what the steps it climbs there
+    /// leave it, or the liquid it wades.
+    pub fn pace_at(&self, content: &Content, at: Pos<Meters>) -> f32 {
+        match self.stood_on.deck_at(at) {
+            Some((deck, _)) => self.deck_underfoot[deck].pace,
+            None => self
+                .immersed(content, at)
+                .map_or(1.0, |immersed| immersed.pace_kept(content)),
+        }
+    }
+
+    /// The outlines within `rect` of the ground the walls of its scene stand on.
+    pub(super) fn blocks_within(
+        &self,
+        rect: Rect<Meters>,
+    ) -> impl Iterator<Item = &Vec<Pos<Meters>>> {
+        self.laid_block_index
+            .within(rect)
+            .map(|index| &self.laid_blocks[index])
+    }
+
+    /// The stretches of the edge of the deck at `deck` among those stood on that no body
+    /// crosses.
+    pub(super) fn rails_of(&self, deck: usize) -> &[[Pos<Meters>; 2]] {
+        self.deck_rails[deck].get_or_init(|| walk::rails(self, deck))
     }
 
     /// Whether any liquid of the area does anything to whoever stands in it: gives a status
@@ -1716,10 +1823,19 @@ impl Area {
             .map_or(&[], Vec::as_slice)
     }
 
-    /// What a foot put down at `at` sounds like: the liquid's surface where liquid stands over
-    /// the ground there, and else the terrain painting most of the cell.
+    /// What a foot put down at `at` sounds like: the deck laid there where it says, else the
+    /// liquid's surface where liquid stands over the ground, and else the terrain painting
+    /// most of the cell.
     pub fn footstep_at(&self, at: Pos<Meters>) -> Option<&SfxId> {
         let cell = self.size.grid().cell_under(at)?;
+        if let Some((deck, _)) = self.stood_on.deck_at(at) {
+            return Some(
+                self.deck_underfoot[deck]
+                    .footstep
+                    .as_ref()
+                    .unwrap_or_else(|| &self.underfoot_of(self.laid().dominant(cell)).footstep),
+            );
+        }
         let wading = self
             .wading
             .get(usize::from(self.liquid_map.at(at)))
@@ -2248,6 +2364,7 @@ fn build_all(loading: &mut Loading) {
             area.doorways = warp::doorways(scripts, id, modules);
         }
         check_placed(&content, id, modules, &mut check);
+        check_laid(&ground, &area, modules, &mut check);
         let again = Rechecked::of(loading, &content, id, def, modules);
         if !matches!(again, Rechecked::Nothing) {
             let earlier = (&again, before.as_ref());
@@ -2470,6 +2587,31 @@ fn build_area(
         .filter_map(|(_, object)| object.standing())
         .collect();
     let stands = Stands::of(content, &ground.terrains);
+    let walked = WalkedLiquids::of(
+        &ground.liquid_map,
+        ground
+            .liquids
+            .iter()
+            .map(|liquid| liquid.get(content).footing == Footing::Solid)
+            .collect(),
+    );
+    let mut decks = laid::LaidDecks::of(content, ground, modules, walked);
+    let on = LaidOn {
+        content,
+        heights: &ground.heights,
+        liquid: &ground.liquid,
+        stood: &decks.stood,
+        max_slope: ground.max_slope,
+    };
+    let ways = laid::LaidWays::of(content, modules);
+    let cleared: Vec<Vec<Pos<Meters>>> = modules
+        .iter()
+        .filter_map(|placed| match &placed.module {
+            AreaModule::Floor(floor) => floor.deck(content).map(|(deck, _)| deck.outline),
+            _ => None,
+        })
+        .chain(ways.cleared(&on, &decks))
+        .collect();
     let scatter_clearing = ScatterClearing::of(
         content,
         modules
@@ -2488,12 +2630,34 @@ fn build_area(
             .flatten()
             .chain(stands.kinds()),
         (&ground.heights, &ground.liquid),
+        cleared,
     );
     let mut prop_sources: Vec<AreaModule> = Vec::new();
     let mut prop_origins: Vec<String> = Vec::new();
     let mut lights: Vec<PointLightDef> = Vec::new();
     let mut built: Vec<(u32, BuiltPiece)> = Vec::new();
-    for placed in modules {
+    let mut laid_blocks: Vec<Vec<Pos<Meters>>> = Vec::new();
+    let mut laid_faults = std::mem::take(&mut decks.faults);
+    // The props cut to fit where they are laid, each by its place among the prop sources.
+    let mut cut_to_fit: Vec<(u32, PropId, Opening)> = Vec::new();
+    let mut nth_way = 0;
+    for (index, placed) in modules.iter().enumerate() {
+        if let Some(work) = laid::lay(&on, &placed.module, (&ways, &decks, nth_way)) {
+            let source = prop_sources.len() as u32;
+            prop_sources.push(placed.module.clone());
+            prop_origins.push(placed.origin.clone());
+            built.extend(work.pieces.into_iter().map(|piece| (source, piece)));
+            for (prop, cut) in work.props {
+                if let Some(cut) = cut {
+                    cut_to_fit.push((prop_sources.len() as u32, prop.prop, cut));
+                }
+                prop_sources.push(AreaModule::Prop(prop));
+                prop_origins.push(placed.origin.clone());
+            }
+            laid_blocks.extend(work.blocks);
+            laid_faults.extend(work.faults.into_iter().map(|fault| (index, fault)));
+            nth_way += usize::from(matches!(placed.module, AreaModule::Way(_)));
+        }
         match &placed.module {
             AreaModule::Prop(_) | AreaModule::Scatter(_) => {
                 prop_sources.push(placed.module.clone());
@@ -2504,7 +2668,8 @@ fn build_area(
                 prop_sources.push(placed.module.clone());
                 prop_origins.push(placed.origin.clone());
                 let foot = building.foot(ground.sculpted.as_ref().unwrap_or(&ground.heights));
-                let stood = building.stand(content, foot, |at| ground.heights.height_at(at));
+                let stood = building.stand(content, foot, |at| Meters(on.under(at)));
+                laid_blocks.extend(building.blocks(content));
                 built.extend(stood.pieces.into_iter().map(|piece| (source, piece)));
                 for opening in stood.openings {
                     prop_sources.push(AreaModule::Prop(opening));
@@ -2529,12 +2694,16 @@ fn build_area(
             .iter()
             .map(|(_, placed)| *placed)
             .chain(&stood),
+        decks.stood.clone(),
     );
-    let carvings = Carvings::of(content, sourced_props.iter().copied(), |placed| {
+    let mut carvings = Carvings::of(content, sourced_props.iter().copied(), |placed| {
         snap_surfaces
             .stand((&ground.heights, &ground.liquid), placed)
             .foot
     });
+    for (source, prop, cut) in cut_to_fit {
+        carvings.cut(source, prop, cut);
+    }
     let footprints = walk::footprints(
         content,
         sourced_props
@@ -2548,6 +2717,12 @@ fn build_area(
         footprints
             .iter()
             .map(|obstacle| Rect::from_points(obstacle.outline.iter().copied())),
+    );
+    let mut laid_block_index = SpatialIndex::new(prop::FOOTPRINT_CELL);
+    laid_block_index.refile(
+        laid_blocks
+            .iter()
+            .map(|outline| Rect::from_points(outline.iter().copied())),
     );
     let acts = |prop: PropId| {
         let def = prop.get(content);
@@ -2636,14 +2811,12 @@ fn build_area(
             .iter()
             .map(|liquid| LiquidAfoot::of(liquid.get(content)))
             .collect(),
-        walked: WalkedLiquids::of(
-            &ground.liquid_map,
-            ground
-                .liquids
-                .iter()
-                .map(|liquid| liquid.get(content).footing == Footing::Solid)
-                .collect(),
-        ),
+        deck_rails: decks.underfoot.iter().map(|_| OnceLock::new()).collect(),
+        deck_underfoot: decks.underfoot,
+        stood_on: decks.stood,
+        laid_block_index,
+        laid_blocks,
+        laid_faults,
         liquids_act: ground.liquids.iter().any(|liquid| {
             let liquid = liquid.get(content);
             !liquid.carries.is_empty() || liquid.flow.is_some_and(|flow| flow.carries > 0.0)
@@ -3155,6 +3328,26 @@ fn check_placed(content: &Content, id: AreaId, modules: &[Flattened], check: &mu
 /// Whether every body of liquid the scene draws lies in a hollow that holds it within the body's
 /// reach, every path's bed runs its whole path, and the liquids lying on the area are no more
 /// than a map can name.
+/// What the scene could not lay on the area's ground, each told at the module that lays it.
+fn check_laid(ground: &Ground, area: &Area, modules: &[Flattened], check: &mut RowCheck) {
+    if ground.terrains.len() > MAX_TERRAINS {
+        check.error(
+            "",
+            "too many terrains",
+            format!("{} terrains lie on the area", ground.terrains.len()),
+            format!("at most {MAX_TERRAINS}, those its floors and ways lay among them"),
+        );
+    }
+    for (index, fault) in &area.laid_faults {
+        check.error(
+            module_pointer(&modules[*index], fault.field),
+            fault.rule,
+            &fault.found,
+            fault.expected.clone(),
+        );
+    }
+}
+
 fn check_laid_liquid(ground: &Ground, modules: &[Flattened], check: &mut RowCheck) {
     let laid = modules
         .iter()

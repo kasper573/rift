@@ -1,0 +1,265 @@
+//! What an area's scene lays on its ground beside its props: floors, walls and ways. Each
+//! shapes and paints the ground under it before the ground is played, and is then built over
+//! the ground as it lies: decks to stand on, shapes the engine builds, props stood, outlines
+//! that block.
+
+use super::blueprint::Flattened;
+use super::terrain::TerrainId;
+use super::{AreaModule, Ground};
+use crate::core::audio::playback::SfxId;
+use crate::core::content::Content;
+use crate::core::ground::{
+    Deck, Groundwork, Heightfield, LaidPaint, LaysGroundwork, PaintedOver, StoodOn, WalkedLiquids,
+};
+use crate::core::math::Pos;
+use crate::core::units::Meters;
+use crate::systems::build::{LaidFault, LaidOn, LaidWork, WallGap};
+use crate::systems::way::{Way, WayDeck, WaySection};
+
+/// What a step on a deck sounds like, where the deck says, and the share of one's pace kept
+/// on it.
+#[derive(Clone, Debug)]
+pub struct DeckUnderfoot {
+    pub footstep: Option<SfxId>,
+    pub pace: f32,
+}
+
+/// What the scene lays for bodies to stand on over the ground.
+pub(super) struct LaidDecks {
+    pub stood: StoodOn,
+    /// What each deck is underfoot, by its place among the decks.
+    pub underfoot: Vec<DeckUnderfoot>,
+    /// The decks each way lays, by the way's place among the scene's ways.
+    of_ways: Vec<Vec<WayDeck>>,
+    /// What could not be laid, each with the place among the modules of what lays it.
+    pub faults: Vec<(usize, LaidFault)>,
+}
+
+/// The ground `modules` shape under themselves besides the beds of their liquids: level under
+/// a building and a floor that is the ground, graded along every stretch of a way lying dry
+/// where liquid stands as deep as `depth` tells.
+pub(super) fn groundwork(
+    content: &Content,
+    sculpted: &Heightfield,
+    module: &AreaModule,
+    depth: &dyn Fn(Pos<Meters>) -> f64,
+) -> Vec<Groundwork> {
+    match module {
+        AreaModule::Building(building) => building.groundwork(content, sculpted),
+        AreaModule::Floor(floor) => floor.groundwork(content, sculpted),
+        AreaModule::Way(way) => way.groundwork(content, &way.dry(depth)),
+        _ => Vec::new(),
+    }
+}
+
+/// The terrain `module` lays on the ground under itself and where: inside a floor that is the
+/// ground, and along every stretch of a way lying dry where liquid stands as deep as `depth`
+/// tells.
+pub(super) fn terrains(
+    content: &Content,
+    module: &AreaModule,
+    depth: &dyn Fn(Pos<Meters>) -> f64,
+) -> Vec<(TerrainId, PaintedOver)> {
+    match module {
+        AreaModule::Building(building) => building
+            .terrains(content)
+            .into_iter()
+            .map(|(terrain, outline)| (terrain, PaintedOver::Outline(outline)))
+            .collect(),
+        AreaModule::Floor(floor) => floor
+            .terrain(content)
+            .map(|terrain| (terrain, PaintedOver::Outline(floor.outline.clone())))
+            .into_iter()
+            .collect(),
+        AreaModule::Way(way) => {
+            let def = way.way.get(content);
+            let half = Meters(way.width(content).0 / 2.0);
+            way.dry(depth)
+                .into_iter()
+                .map(|section| {
+                    let path = way.stretch(section);
+                    (def.terrain, PaintedOver::Along { path, half })
+                })
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// `laid` as paint of a ground whose terrains are `listed`: a terrain it doesn't list yet is
+/// listed after them.
+pub(super) fn paint(
+    listed: &mut Vec<TerrainId>,
+    laid: Vec<(TerrainId, PaintedOver)>,
+) -> Vec<LaidPaint> {
+    laid.into_iter()
+        .map(|(terrain, over)| {
+            let at = listed.iter().position(|listed| *listed == terrain);
+            let at = at.unwrap_or_else(|| {
+                listed.push(terrain);
+                listed.len() - 1
+            });
+            LaidPaint {
+                // An index past what a paint can name is refused where the terrains are counted.
+                terrain: u8::try_from(at).unwrap_or(u8::MAX),
+                over,
+            }
+        })
+        .collect()
+}
+
+impl LaidDecks {
+    /// What `modules` lay for bodies to stand on over `ground`, beside the liquids `walked` on
+    /// as ground is.
+    pub(super) fn of(
+        content: &Content,
+        ground: &Ground,
+        modules: &[Flattened],
+        walked: Option<WalkedLiquids>,
+    ) -> LaidDecks {
+        let bare = StoodOn::default();
+        let on = LaidOn {
+            content,
+            heights: &ground.heights,
+            liquid: &ground.liquid,
+            stood: &bare,
+            max_slope: ground.max_slope,
+        };
+        let footstep = |surface: super::terrain::SurfaceId| surface.get(content).footstep;
+        let mut decks: Vec<Deck> = Vec::new();
+        let mut underfoot = Vec::new();
+        let mut of_ways = Vec::new();
+        let mut faults = Vec::new();
+        for (index, placed) in modules.iter().enumerate() {
+            let laid: Vec<(Deck, DeckUnderfoot)> = match &placed.module {
+                AreaModule::Floor(floor) => floor
+                    .deck(content)
+                    .into_iter()
+                    .map(|(deck, surface)| (deck, (Some(footstep(surface)), 1.0)))
+                    .map(under)
+                    .collect(),
+                AreaModule::Building(building) => {
+                    let foot = building.foot(ground.sculpted.as_ref().unwrap_or(&ground.heights));
+                    building
+                        .decks(content, foot)
+                        .into_iter()
+                        .map(|(deck, surface)| (deck, (Some(footstep(surface)), 1.0)))
+                        .map(under)
+                        .collect()
+                }
+                AreaModule::Way(way) => {
+                    let mut refused = Vec::new();
+                    let laid = way.decks(&on, &mut refused);
+                    faults.extend(refused.into_iter().map(|fault| (index, fault)));
+                    let stood = laid
+                        .iter()
+                        .map(|laid| (laid.deck.clone(), (laid.surface.map(footstep), laid.pace)))
+                        .map(under)
+                        .collect();
+                    of_ways.push(laid);
+                    stood
+                }
+                _ => Vec::new(),
+            };
+            for (deck, stepped) in laid {
+                decks.push(deck);
+                underfoot.push(stepped);
+            }
+        }
+        LaidDecks {
+            stood: StoodOn::of(decks, walked),
+            underfoot,
+            of_ways,
+            faults,
+        }
+    }
+}
+
+fn under((deck, (footstep, pace)): (Deck, (Option<SfxId>, f32))) -> (Deck, DeckUnderfoot) {
+    (deck, DeckUnderfoot { footstep, pace })
+}
+
+/// What the scene's ways are to one another and to its walls.
+pub(super) struct LaidWays<'a> {
+    content: &'a Content,
+    ways: Vec<&'a Way>,
+    /// The ground each way takes along all of it.
+    taken: Vec<Vec<Pos<Meters>>>,
+}
+
+impl<'a> LaidWays<'a> {
+    pub(super) fn of(content: &'a Content, modules: &'a [Flattened]) -> LaidWays<'a> {
+        let ways: Vec<&Way> = modules
+            .iter()
+            .filter_map(|placed| match &placed.module {
+                AreaModule::Way(way) => Some(way),
+                _ => None,
+            })
+            .collect();
+        let taken = ways
+            .iter()
+            .map(|way| {
+                let whole = WaySection {
+                    from: 0.0,
+                    to: f64::MAX,
+                };
+                way.taken(content, whole)
+            })
+            .collect();
+        LaidWays {
+            content,
+            ways,
+            taken,
+        }
+    }
+
+    /// The stretches of the line through `points` the ways pass through.
+    fn gaps_in(&self, points: &[Pos<Meters>]) -> Vec<WallGap> {
+        self.ways
+            .iter()
+            .flat_map(|way| way.gaps_in(self.content, points))
+            .collect()
+    }
+
+    /// The ground the ways take that nothing is strewn on: every stretch of each lying dry on
+    /// `on`, and under each deck `decks` holds of them.
+    pub(super) fn cleared(&self, on: &LaidOn, decks: &LaidDecks) -> Vec<Vec<Pos<Meters>>> {
+        let dry = self.ways.iter().flat_map(|way| {
+            way.dry(|at| on.depth(at))
+                .into_iter()
+                .map(|section| way.taken(self.content, section))
+        });
+        let decked = decks
+            .of_ways
+            .iter()
+            .flatten()
+            .map(|laid| laid.deck.outline.clone());
+        dry.chain(decked).collect()
+    }
+}
+
+/// What `module` builds over the ground of `on`, the `nth_way` of the scene's ways when it is
+/// one: none for a module that lays nothing there.
+pub(super) fn lay(
+    on: &LaidOn,
+    module: &AreaModule,
+    (ways, decks, nth_way): (&LaidWays, &LaidDecks, usize),
+) -> Option<LaidWork> {
+    let mut work = LaidWork::default();
+    match module {
+        AreaModule::Floor(floor) => floor.lay(on, &mut work),
+        AreaModule::Wall(run) => run.lay(on, &ways.gaps_in(&run.points), &mut work),
+        AreaModule::Way(way) => {
+            let others: Vec<Vec<Pos<Meters>>> = ways
+                .taken
+                .iter()
+                .enumerate()
+                .filter(|(other, _)| *other != nth_way)
+                .map(|(_, taken)| taken.clone())
+                .collect();
+            way.lay(on, &decks.of_ways[nth_way], &others, &mut work);
+        }
+        _ => return None,
+    }
+    Some(work)
+}

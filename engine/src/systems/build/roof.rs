@@ -9,7 +9,7 @@ use super::building::BuildingPlan;
 use super::frame;
 use super::mesh::{BuiltModel, Face, Lay, Mesher, vertex};
 use super::outline::{self, Patch, Shell};
-use super::{RoofCover, RoofDef, RoofShape, RoofTrim, STEEPEST_ROOF, WallDef, WallLook};
+use super::{FacedWall, RoofCover, RoofDef, RoofShape, RoofTrim, STEEPEST_ROOF, WallDef};
 use crate::systems::area::prop_material::PropMaterialId;
 
 /// The roof of the building as it is drawn: what covers its top storey.
@@ -169,14 +169,12 @@ fn over(
     wall: &WallDef,
 ) {
     let roof = plan.roof();
-    let WallLook::Faced {
-        material: inside,
-        tile: inside_tile,
-        ..
-    } = plan.inner().look;
+    let Some(inside) = plan.inner().look.faced() else {
+        return;
+    };
     let gables = GableWalls {
         wall: plan.gable(wall),
-        inside: (inside, inside_tile.0 as f32),
+        inside: (inside.material, inside.tile.0 as f32),
     };
     let pitch = pitch(plan);
     for shell in shells {
@@ -558,12 +556,15 @@ impl GableWalls<'_> {
         corners: &[Vec2],
         under: WallTop,
     ) {
-        let WallLook::Faced {
+        let Some(FacedWall {
             material,
             tile,
             frame,
             ..
-        } = &self.wall.look;
+        }) = self.wall.look.faced()
+        else {
+            return;
+        };
         let wide = corners.iter().map(|corner| corner.x).fold(0.0, f32::max);
         let rise = corners.iter().map(|corner| corner.y).fold(0.0, f32::max);
         if rise <= f32::EPSILON {

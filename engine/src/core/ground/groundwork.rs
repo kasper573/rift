@@ -27,16 +27,18 @@ pub const GROUNDWORK_REACH: Meters = Meters(64.0);
 #[derive(Clone, Debug, PartialEq)]
 pub enum Groundwork {
     /// The ground inside `outline` lies at `height`. Outside, it comes back to the ground as it
-    /// lay over `skirt` metres, but along the `held` sides, each the side from the corner of
-    /// that index to the next, where it drops sheer.
+    /// lay over `skirt` metres. Where it `drops`, only ground that lay higher does: ground that
+    /// lay lower beside the outline is left as it lay, a sheer drop whatever laid the level
+    /// holds with a wall.
     Level {
         outline: Vec<Pos<Meters>>,
         height: Meters,
         skirt: Meters,
-        held: Vec<u16>,
+        drops: bool,
     },
     /// The ground along `path` runs no steeper than `steepest`, flat across `width`, coming back
-    /// to the ground as it lay over `shoulder` metres either side.
+    /// to the ground as it lay over `shoulder` metres either side. At each end of the path it
+    /// lies as the ground lay there, and nothing before or past the path is shaped.
     Grade {
         path: Vec<Pos<Meters>>,
         width: Meters,
@@ -234,6 +236,20 @@ impl TilePoints {
     fn index(&self, column: u32, row: u32) -> usize {
         (row * self.side + column) as usize
     }
+
+    /// Calls `visit` with the place among the points of every one inside `outline`.
+    pub(super) fn inside(&self, outline: &[Pos<Meters>], mut visit: impl FnMut(usize)) {
+        let (low, high) = bounds(outline.iter().map(|at| DVec2::new(at.x, at.y)));
+        let (columns, rows) = self.within(low, high);
+        for row in rows {
+            for column in columns.clone() {
+                let point = self.at(column, row);
+                if inside_outline(outline, Pos::new(point.x, point.y)) {
+                    visit(self.index(column, row));
+                }
+            }
+        }
+    }
 }
 
 /// One piece of groundwork readied to shape tiles.
@@ -250,12 +266,12 @@ impl Work {
                 outline,
                 height,
                 skirt,
-                held,
+                drops,
             } => Work::Level(Levelled {
                 outline: outline.clone(),
                 height: height.0,
                 skirt: skirt.0.clamp(0.0, GROUNDWORK_REACH.0),
-                held: held.clone(),
+                drops: *drops,
             }),
             Groundwork::Grade {
                 path,
@@ -324,9 +340,7 @@ impl Work {
                 );
                 number(hasher, level.height);
                 number(hasher, level.skirt);
-                for held in &level.held {
-                    hasher.update(&held.to_le_bytes());
-                }
+                hasher.update(&[u8::from(level.drops)]);
             }
             Work::Grade(grade) => {
                 hasher.update(&[1]);
@@ -383,7 +397,7 @@ struct Levelled {
     outline: Vec<Pos<Meters>>,
     height: f64,
     skirt: f64,
-    held: Vec<u16>,
+    drops: bool,
 }
 
 impl Levelled {
@@ -409,8 +423,8 @@ impl Levelled {
                     *height = self.height;
                     continue;
                 }
-                let (side, away) = nearest_side(&corners, point);
-                if away < self.skirt && !self.held.contains(&(side as u16)) {
+                let away = distance_to(&corners, point);
+                if away < self.skirt && !(self.drops && *height < self.height) {
                     *height = eased(self.height, *height, away / self.skirt);
                 }
             }
@@ -418,18 +432,15 @@ impl Levelled {
     }
 }
 
-/// The side of the outline of `corners` nearest `point`, by the index of the corner it leaves
-/// from, and how far off it lies.
-fn nearest_side(corners: &[DVec2], point: DVec2) -> (usize, f64) {
-    let mut nearest = (0, f64::MAX);
-    for (side, &from) in corners.iter().enumerate() {
-        let to = corners[(side + 1) % corners.len()];
-        let (_, away) = along_segment(from, to, point);
-        if away < nearest.1 {
-            nearest = (side, away);
-        }
-    }
-    nearest
+/// How far `point` lies from the outline of `corners`.
+fn distance_to(corners: &[DVec2], point: DVec2) -> f64 {
+    (0..corners.len())
+        .map(|side| {
+            let (_, away) =
+                along_segment(corners[side], corners[(side + 1) % corners.len()], point);
+            away
+        })
+        .fold(f64::MAX, f64::min)
 }
 
 /// How far along the segment from `from` to `to` the point of it nearest `point` lies, from 0
@@ -446,7 +457,7 @@ fn along_segment(from: DVec2, to: DVec2, point: DVec2) -> (f64, f64) {
 }
 
 /// A path over the ground, measured along itself.
-struct Line {
+pub(super) struct Line {
     points: Vec<DVec2>,
     /// How far along the path each point lies.
     along: Vec<f64>,
@@ -457,7 +468,7 @@ struct Line {
 const STATION: f64 = 1.0 / SAMPLES_PER_METER as f64;
 
 impl Line {
-    fn of(points: impl Iterator<Item = DVec2>) -> Line {
+    pub(super) fn of(points: impl Iterator<Item = DVec2>) -> Line {
         let points: Vec<DVec2> = points.collect();
         let mut along = Vec::with_capacity(points.len());
         let mut length = 0.0;
@@ -470,7 +481,7 @@ impl Line {
         Line { points, along }
     }
 
-    fn length(&self) -> f64 {
+    pub(super) fn length(&self) -> f64 {
         self.along.last().copied().unwrap_or(0.0)
     }
 
@@ -516,12 +527,13 @@ impl Line {
 
     /// Calls `visit` with every point of `lattice` within `reach` of the path no farther
     /// `along` it than `ends`: the point's place in the lattice, how far along the path the
-    /// point of it nearest lies, and how far off.
-    fn near(
+    /// point of it nearest lies, and how far off. A path that ends `square` reaches no point
+    /// lying before where it starts or past where it ends.
+    pub(super) fn near(
         &self,
         lattice: &TilePoints,
         reach: f64,
-        ends: f64,
+        (ends, square): (f64, bool),
         mut visit: impl FnMut(usize, f64, f64),
     ) {
         if self.points.is_empty() {
@@ -549,6 +561,12 @@ impl Line {
             for row in rows {
                 for column in columns.clone() {
                     let point = lattice.at(column, row);
+                    let ahead = (point - from).dot(to - from);
+                    let outside = (segment == 0 && ahead < 0.0)
+                        || (segment + 1 == segments && ahead > (to - from).length_squared());
+                    if square && outside {
+                        continue;
+                    }
                     let (through, _) = along_segment(from, to, point);
                     let along = (self.along[segment] + through * span).min(ends);
                     let (on, _) = self.at(along);
@@ -614,25 +632,43 @@ impl Graded {
                 filled[station] = filled[station].max(filled[station + 1] - rise);
                 cut[station] = cut[station].min(cut[station + 1] + rise);
             }
+            // At each of its ends the way lies on the ground as it lay, and nears it no
+            // steeper than it runs anywhere.
+            let length = self.line.length();
+            let (Some(&first), Some(&last)) = (lies.first(), lies.last()) else {
+                return lies;
+            };
             filled
                 .into_iter()
                 .zip(cut)
-                .map(|(filled, cut)| (filled + cut) / 2.0)
+                .enumerate()
+                .map(|(station, (filled, cut))| {
+                    let along = self.line.station_along(station);
+                    let from_first = along * self.rises;
+                    let from_last = (length - along) * self.rises;
+                    ((filled + cut) / 2.0)
+                        .clamp(first - from_first, first + from_first)
+                        .clamp(last - from_last, last + from_last)
+                })
                 .collect()
         })
     }
 
     fn shape(&self, lattice: &TilePoints, heights: &mut [f64]) {
         let reach = self.half + self.shoulder;
-        self.line
-            .near(lattice, reach, self.line.length(), |index, along, away| {
+        self.line.near(
+            lattice,
+            reach,
+            (self.line.length(), true),
+            |index, along, away| {
                 let graded = at_station(self.profile(), along);
                 heights[index] = if away <= self.half {
                     graded
                 } else {
                     eased(graded, heights[index], (away - self.half) / self.shoulder)
                 };
-            });
+            },
+        );
     }
 }
 
@@ -762,8 +798,11 @@ impl Channel {
             return;
         }
         let reach = self.widest() / 2.0 + self.bank;
-        self.line
-            .near(lattice, reach, profile.ends, |index, along, away| {
+        self.line.near(
+            lattice,
+            reach,
+            (profile.ends, false),
+            |index, along, away| {
                 let half = at_station(&profile.half, along);
                 if away > half + self.bank {
                     return;
@@ -775,7 +814,8 @@ impl Channel {
                     eased(floor, heights[index], (away - half) / self.bank)
                 };
                 heights[index] = heights[index].min(cut);
-            });
+            },
+        );
     }
 
     /// Calls `visit` with every point of `lattice` the bed or its banks lie under, and how high
@@ -786,11 +826,15 @@ impl Channel {
             return;
         }
         let reach = self.widest() / 2.0 + self.bank;
-        self.line
-            .near(lattice, reach, profile.ends, |index, along, away| {
+        self.line.near(
+            lattice,
+            reach,
+            (profile.ends, false),
+            |index, along, away| {
                 if away <= at_station(&profile.half, along) + self.bank {
                     visit(index, at_station(&profile.surface, along));
                 }
-            });
+            },
+        );
     }
 }

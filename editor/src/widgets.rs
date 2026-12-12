@@ -174,6 +174,9 @@ impl Badge {
             AreaModuleKind::Region => ('R', ink::AZURE),
             AreaModuleKind::Building => ('W', ink::INK2),
             AreaModuleKind::Liquid => ('~', ink::AZURE),
+            AreaModuleKind::Floor => ('F', ink::INK2),
+            AreaModuleKind::Wall => ('|', ink::INK2),
+            AreaModuleKind::Way => ('=', ink::OCHRE),
         };
         Badge { letter, color }
     }

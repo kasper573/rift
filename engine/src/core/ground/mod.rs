@@ -26,8 +26,10 @@ mod grid;
 mod groundwork;
 mod groves;
 mod laid;
+mod painted;
 mod ray;
 mod shore;
+mod stood;
 mod tile;
 mod values;
 mod ways;
@@ -44,7 +46,9 @@ pub use groundwork::{
 };
 pub use groves::{GroveField, Groves, RankedNoise};
 pub use laid::{Air, LaidGround, MadeTerrainRule, MadeTerrains};
+pub use painted::{LaidPaint, PaintedOver, painted_over};
 pub use shore::shore_distances;
+pub use stood::{Deck, DeckRamp, StoodOn};
 pub use values::{
     AirWarmth, GroundHeight, Level, LiquidLevel, MadePoint, RainShare, Value as GroundValue,
 };

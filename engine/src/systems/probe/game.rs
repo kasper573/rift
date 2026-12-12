@@ -777,9 +777,7 @@ fn liquid(content: &Content, id: AreaId, at: Pos<Meters>) -> ProbeLiquid {
         liquid: lying.map(|lying| lying.liquid),
         surface: area.liquid.surface_over(&area.heights, at),
         depth: area.liquid.depth_at(&area.heights, at),
-        pace: area
-            .immersed(content, at)
-            .map_or(1.0, |immersed| immersed.pace_kept(content)),
+        pace: area.pace_at(content, at),
     }
 }
 

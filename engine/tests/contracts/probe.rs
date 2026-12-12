@@ -248,7 +248,7 @@ fn a_driver_clicks_the_ground_where_the_probe_shows_it_and_finds_what_the_eye_ca
     sim.world.insert_resource(GroundHeights {
         heights: valley.heights.clone(),
         liquid: valley.liquid.clone(),
-        walked: valley.walked.clone(),
+        stood: valley.stood_on.clone(),
         bounds: valley.size.bounds(),
     });
     let mut rig = CameraRig::new(testkit::look().camera);

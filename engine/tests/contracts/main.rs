@@ -43,6 +43,7 @@ mod held_ground;
 mod impostor;
 mod instances;
 mod interaction;
+mod laid;
 mod landform;
 mod launch;
 mod liquids;

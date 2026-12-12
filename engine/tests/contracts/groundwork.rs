@@ -77,7 +77,7 @@ fn groundwork_grades_the_ground_along_a_path_and_levels_it_inside_an_outline() {
         ],
         height: Meters(height),
         skirt: Meters(2.0),
-        held: Vec::new(),
+        drops: false,
     };
     let levelled = Groundworks::over(&files, &[square(8.0, 24.0, 1.0), square(16.0, 30.0, 2.0)])
         .expect("groundwork to work in")

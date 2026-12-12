@@ -7,9 +7,10 @@ use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::scene::{ModuleNode, SceneNode};
 use engine::systems::area::{self, AreaDef, AreaModuleKind};
-use engine::systems::build::BuildingStyleDef;
+use engine::systems::build::{BuildingStyleDef, FloorDef, WallDef};
 use engine::systems::liquid::LiquidDef;
 use engine::systems::npc::NpcDef;
+use engine::systems::way::WayDef;
 
 use super::{AreaFrame, modules, nodes, shapes};
 use crate::app::{BottomTab, Editor};
@@ -28,6 +29,9 @@ pub(crate) fn named_table(kind: AreaModuleKind) -> Option<&'static str> {
         AreaModuleKind::Prop | AreaModuleKind::Scatter => Some(PropDef::TABLE),
         AreaModuleKind::Building => Some(BuildingStyleDef::TABLE),
         AreaModuleKind::Liquid => Some(LiquidDef::TABLE),
+        AreaModuleKind::Floor => Some(FloorDef::TABLE),
+        AreaModuleKind::Wall => Some(WallDef::TABLE),
+        AreaModuleKind::Way => Some(WayDef::TABLE),
         AreaModuleKind::Object
         | AreaModuleKind::SafeZone
         | AreaModuleKind::Fog

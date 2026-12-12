@@ -9,7 +9,7 @@ use super::building::{BuildingPlan, WallOpening};
 use super::frame;
 use super::mesh::{BuiltModel, Face, Lay, Mesher};
 use super::outline::{self, Shell};
-use super::{FloorLook, WallCap, WallDef, WallLook};
+use super::{FacedWall, FloorLook, WallCap, WallDef};
 use crate::systems::area::prop_material::PropMaterialId;
 
 /// The `storey`th storey of the building as it is drawn.
@@ -22,16 +22,16 @@ pub(super) fn built(plan: &BuildingPlan, storey: usize) -> BuiltModel {
     );
     let shells = plan.shells(storey);
     let openings = plan.openings(storey);
-    let WallLook::Faced {
-        material: inside,
-        tile: inside_tile,
-        ..
-    } = plan.inner().look;
+    let inside = plan
+        .inner()
+        .look
+        .faced()
+        .map(|faced| (faced.material, faced.tile.0 as f32));
     for shell in &shells {
         for ring in shell.rings() {
-            let run = WallRun {
+            let run = RingWall {
                 wall,
-                inside: Some((inside, inside_tile.0 as f32)),
+                inside,
                 low,
                 high,
                 openings: &openings,
@@ -54,23 +54,26 @@ pub(super) fn built(plan: &BuildingPlan, storey: usize) -> BuiltModel {
 /// the footing under it.
 pub(super) fn reach(plan: &BuildingPlan, storey: usize) -> f64 {
     let proud = |wall: &WallDef| {
-        let WallLook::Faced { cap, frame, .. } = &wall.look;
-        cap.map_or(0.0, |cap| cap.proud.0)
-            .max(frame.map_or(0.0, |frame| frame.proud.0))
+        wall.look.faced().map_or(0.0, |faced| {
+            faced
+                .cap
+                .map_or(0.0, |cap| cap.proud.0)
+                .max(faced.frame.map_or(0.0, |frame| frame.proud.0))
+        })
     };
     let footing = plan.building.storeys[storey]
         .rooms
         .iter()
         .filter(|_| storey == 0)
-        .filter_map(|room| plan.floor(room).edge)
+        .filter_map(|room| plan.floor(room).edge_wall())
         .map(|edge| proud(edge.get(plan.content)))
         .fold(0.0, f64::max);
     proud(plan.wall(storey)).max(footing)
 }
 
-/// A wall run round a ring of a shell, from `low` to `high`: faced outside as its kind looks,
-/// and inside as `inside` says, with no inner face without.
-struct WallRun<'a> {
+/// A wall round a ring of a shell, from `low` to `high`: faced outside as its kind looks, and
+/// inside as `inside` says, with no inner face without.
+struct RingWall<'a> {
     wall: &'a WallDef,
     inside: Option<(PropMaterialId, f32)>,
     low: f32,
@@ -78,7 +81,7 @@ struct WallRun<'a> {
     openings: &'a [WallOpening],
 }
 
-impl WallRun<'_> {
+impl RingWall<'_> {
     /// Builds the run round `ring`, leaving out of each edge the stretches `open` tells, each
     /// from so far along the edge to so far.
     fn build(
@@ -87,12 +90,15 @@ impl WallRun<'_> {
         ring: &[DVec2],
         open: impl Fn(DVec2, DVec2) -> Vec<(f64, f64)>,
     ) {
-        let WallLook::Faced {
+        let Some(FacedWall {
             material,
             tile,
             cap,
             frame,
-        } = &self.wall.look;
+        }) = self.wall.look.faced()
+        else {
+            return;
+        };
         let thick = self.wall.thick.0;
         let inner = outline::moved_in(ring, thick);
         let round: f64 = outline::edges(ring)
@@ -392,13 +398,117 @@ fn inner_walls(
     (low, high): (f32, f32),
 ) {
     let wall = plan.inner();
-    let WallLook::Faced { material, tile, .. } = &wall.look;
+    let Some(FacedWall { material, tile, .. }) = wall.look.faced() else {
+        return;
+    };
     let thick = wall.thick.0;
+    for SharedSide {
+        from,
+        way,
+        across,
+        start,
+        end,
+    } in shared_sides(plan, storey)
+    {
+        let on_line = |at: DVec2| (at - from).dot(across).abs() <= ON_LINE;
+        let lay = Lay {
+            tile: tile.0 as f32,
+            shift: Vec2::new(0.0, -high),
+            foot: low,
+            span: high - low,
+        };
+        // The wall stands astride the line the rooms share: a face on either side.
+        for side in [1.0, -1.0] {
+            let out = across * side;
+            let (near, far) = if side > 0.0 {
+                (from + way * end, from + way * start)
+            } else {
+                (from + way * start, from + way * end)
+            };
+            let run = (far - near).normalize_or_zero();
+            let origin = near + out * (thick / 2.0);
+            let face = Face {
+                origin: Vec3::new(origin.x as f32, 0.0, origin.y as f32),
+                right: Vec3::new(run.x as f32, 0.0, run.y as f32),
+                up: Vec3::Y,
+            };
+            let holes: Vec<Polygon<f64>> = openings
+                .iter()
+                .filter(|opening| {
+                    let along = (opening.on - from).dot(way);
+                    on_line(opening.on) && (start..=end).contains(&along)
+                })
+                .map(|opening| {
+                    let middle = (opening.on - near).dot(run);
+                    let mirror = opening.outward.dot(out).signum();
+                    ring_polygon(opening.outline.iter().map(|corner| {
+                        DVec2::new(
+                            middle + corner.x * mirror,
+                            f64::from(low) + opening.up + corner.y,
+                        )
+                    }))
+                })
+                .collect();
+            let holes = unary_union(&holes);
+            let panel = rect_polygon(
+                DVec2::new(0.0, f64::from(low)),
+                DVec2::new(end - start, f64::from(high)),
+            );
+            for piece in &MultiPolygon::new(vec![panel.clone()]).difference(&holes) {
+                let (outer, yards) = corners_of(piece, |corner| corner);
+                mesher.polygon(*material, &face, &outer, &yards, &lay);
+            }
+            if side > 0.0 {
+                for hole in &holes.intersection(&MultiPolygon::new(vec![panel])) {
+                    for (from, to) in outline::edges(&ring_of(hole.exterior())) {
+                        let foot = f64::from(low);
+                        if (from.y - foot).abs() <= ON_LINE && (to.y - foot).abs() <= ON_LINE {
+                            continue;
+                        }
+                        reveal(mesher, *material, &face, (from, to), thick as f32, lay.tile);
+                    }
+                }
+            }
+        }
+        let top = Face {
+            origin: Vec3::new(0.0, high, 0.0),
+            right: Vec3::X,
+            up: -Vec3::Z,
+        };
+        let flat = |at: DVec2| Vec2::new(at.x as f32, -at.y as f32);
+        let (near, far) = (from + way * start, from + way * end);
+        let half = across * (thick / 2.0);
+        let mut corners = [near + half, far + half, far - half, near - half];
+        if outline::area(&corners) < 0.0 {
+            corners.reverse();
+        }
+        mesher.polygon(
+            *material,
+            &top,
+            &corners.map(flat),
+            &[],
+            &Lay::tiled(lay.tile),
+        );
+    }
+}
+
+/// A stretch two rooms of a storey share a side over: along the line from `from` running
+/// `way`, from `start` to `end` along it, `across` being the way out of the first of the two.
+struct SharedSide {
+    from: DVec2,
+    way: DVec2,
+    across: DVec2,
+    start: f64,
+    end: f64,
+}
+
+fn shared_sides(plan: &BuildingPlan, storey: usize) -> Vec<SharedSide> {
     let rooms: Vec<Vec<DVec2>> = plan.building.storeys[storey]
         .rooms
         .iter()
         .map(|room| room.corners())
         .collect();
+    let mut shared = Vec::new();
     for (first, room) in rooms.iter().enumerate() {
         for (from, to) in outline::edges(room) {
             let Some(way) = (to - from).try_normalize() else {
@@ -414,100 +524,78 @@ fn inner_walls(
                     }
                     let (start, end) = ((a - from).dot(way), (b - from).dot(way));
                     let (start, end) = (start.min(end).max(0.0), start.max(end).min(length));
-                    if end - start <= ON_LINE {
-                        continue;
+                    if end - start > ON_LINE {
+                        shared.push(SharedSide {
+                            from,
+                            way,
+                            across,
+                            start,
+                            end,
+                        });
                     }
-                    let lay = Lay {
-                        tile: tile.0 as f32,
-                        shift: Vec2::new(0.0, -high),
-                        foot: low,
-                        span: high - low,
-                    };
-                    // The wall stands astride the line the rooms share: a face on either side.
-                    for side in [1.0, -1.0] {
-                        let out = across * side;
-                        let (near, far) = if side > 0.0 {
-                            (from + way * end, from + way * start)
-                        } else {
-                            (from + way * start, from + way * end)
-                        };
-                        let run = (far - near).normalize_or_zero();
-                        let origin = near + out * (thick / 2.0);
-                        let face = Face {
-                            origin: Vec3::new(origin.x as f32, 0.0, origin.y as f32),
-                            right: Vec3::new(run.x as f32, 0.0, run.y as f32),
-                            up: Vec3::Y,
-                        };
-                        let holes: Vec<Polygon<f64>> = openings
-                            .iter()
-                            .filter(|opening| {
-                                let along = (opening.on - from).dot(way);
-                                on_line(opening.on) && (start..=end).contains(&along)
-                            })
-                            .map(|opening| {
-                                let middle = (opening.on - near).dot(run);
-                                let mirror = opening.outward.dot(out).signum();
-                                ring_polygon(opening.outline.iter().map(|corner| {
-                                    DVec2::new(
-                                        middle + corner.x * mirror,
-                                        f64::from(low) + opening.up + corner.y,
-                                    )
-                                }))
-                            })
-                            .collect();
-                        let holes = unary_union(&holes);
-                        let panel = rect_polygon(
-                            DVec2::new(0.0, f64::from(low)),
-                            DVec2::new(end - start, f64::from(high)),
-                        );
-                        for piece in &MultiPolygon::new(vec![panel.clone()]).difference(&holes) {
-                            let (outer, yards) = corners_of(piece, |corner| corner);
-                            mesher.polygon(*material, &face, &outer, &yards, &lay);
-                        }
-                        if side > 0.0 {
-                            for hole in &holes.intersection(&MultiPolygon::new(vec![panel])) {
-                                for (from, to) in outline::edges(&ring_of(hole.exterior())) {
-                                    let foot = f64::from(low);
-                                    if (from.y - foot).abs() <= ON_LINE
-                                        && (to.y - foot).abs() <= ON_LINE
-                                    {
-                                        continue;
-                                    }
-                                    reveal(
-                                        mesher,
-                                        *material,
-                                        &face,
-                                        (from, to),
-                                        thick as f32,
-                                        lay.tile,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                    let top = Face {
-                        origin: Vec3::new(0.0, high, 0.0),
-                        right: Vec3::X,
-                        up: -Vec3::Z,
-                    };
-                    let flat = |at: DVec2| Vec2::new(at.x as f32, -at.y as f32);
-                    let (near, far) = (from + way * start, from + way * end);
-                    let half = across * (thick / 2.0);
-                    let mut corners = [near + half, far + half, far - half, near - half];
-                    if outline::area(&corners) < 0.0 {
-                        corners.reverse();
-                    }
-                    mesher.polygon(
-                        *material,
-                        &top,
-                        &corners.map(flat),
-                        &[],
-                        &Lay::tiled(lay.tile),
-                    );
                 }
             }
         }
     }
+    shared
+}
+
+/// The ground the walls of the storey stand on, each stretch of wall a box going round it,
+/// those round its rooms first and then those between them, each told as outer or not: less
+/// the sides that stand open, and less every opening a body passes through.
+pub(super) fn standing(plan: &BuildingPlan, storey: usize) -> Vec<(bool, [DVec2; 4])> {
+    let openings = plan.openings(storey);
+    let passed = |from: DVec2, way: DVec2, across: DVec2| -> Vec<(f64, f64)> {
+        openings
+            .iter()
+            .filter(|opening| opening.passes && (opening.on - from).dot(across).abs() <= ON_LINE)
+            .map(|opening| {
+                let (low, high) = opening
+                    .outline
+                    .iter()
+                    .fold((f64::MAX, f64::MIN), |span, at| {
+                        (span.0.min(at.x), span.1.max(at.x))
+                    });
+                let middle = (opening.on - from).dot(way);
+                (middle + low, middle + high)
+            })
+            .collect()
+    };
+    let mut boxes = Vec::new();
+    let thick = plan.wall(storey).thick.0;
+    for shell in plan.shells(storey) {
+        for ring in shell.rings() {
+            for (from, to) in outline::edges(ring) {
+                let Some(way) = (to - from).try_normalize() else {
+                    continue;
+                };
+                let outward = outline::outward(way);
+                let mut open = open_spans(plan, storey, from, to);
+                open.extend(passed(from, way, outward));
+                for (start, end) in stretches((to - from).length(), &open) {
+                    let (near, far) = (from + way * start, from + way * end);
+                    boxes.push((
+                        true,
+                        [near, far, far - outward * thick, near - outward * thick],
+                    ));
+                }
+            }
+        }
+    }
+    let half = plan.inner().thick.0 / 2.0;
+    for side in shared_sides(plan, storey) {
+        let open: Vec<(f64, f64)> = passed(side.from, side.way, side.across)
+            .into_iter()
+            .map(|(low, high)| (low - side.start, high - side.start))
+            .collect();
+        for (start, end) in stretches(side.end - side.start, &open) {
+            let near = side.from + side.way * (side.start + start);
+            let far = side.from + side.way * (side.start + end);
+            let out = side.across * half;
+            boxes.push((false, [near + out, far + out, far - out, near - out]));
+        }
+    }
+    boxes
 }
 
 /// The floor of every room of the storey: a slab seen from above, and over a storey below it
@@ -523,7 +611,11 @@ fn floors(mesher: &mut Mesher, plan: &BuildingPlan, storey: usize, shells: &[She
             material,
             tile,
             thick,
-        } = plan.floor(room).look;
+            ..
+        } = plan.floor(room).look
+        else {
+            continue;
+        };
         let lay = Lay::tiled(tile.0 as f32);
         let corners = room.corners();
         let above: Vec<Vec2> = corners
@@ -549,7 +641,11 @@ fn floors(mesher: &mut Mesher, plan: &BuildingPlan, storey: usize, shells: &[She
         material,
         tile,
         thick,
-    } = plan.style.floor.get(plan.content).look;
+        ..
+    } = plan.style.floor.get(plan.content).look
+    else {
+        return;
+    };
     for shell in shells {
         for ring in shell.rings() {
             for (from, to) in outline::edges(&outline::moved_in(ring, SEAM)) {
@@ -576,11 +672,11 @@ fn floors(mesher: &mut Mesher, plan: &BuildingPlan, storey: usize, shells: &[She
 /// The footing under a ground floor whose kind has its edge held: the edge's wall built down
 /// from the floor, round everything the storey stands on.
 fn footing(mesher: &mut Mesher, plan: &BuildingPlan, shells: &[Shell], level: f32) {
-    let Some(edge) = plan.style.floor.get(plan.content).edge else {
+    let Some(edge) = plan.style.floor.get(plan.content).edge_wall() else {
         return;
     };
     let wall = edge.get(plan.content);
-    let run = WallRun {
+    let run = RingWall {
         wall,
         inside: None,
         low: level - wall.height.0 as f32,

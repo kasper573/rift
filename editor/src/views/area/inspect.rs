@@ -1156,6 +1156,9 @@ fn module_fields(
         AreaModule::Region(region) => forms::of_type(ui, cx, region, path),
         AreaModule::Building(building) => forms::of_type(ui, cx, building, path),
         AreaModule::Liquid(laid) => forms::of_type(ui, cx, laid, path),
+        AreaModule::Floor(floor) => forms::of_type(ui, cx, floor, path),
+        AreaModule::Wall(run) => forms::of_type(ui, cx, run, path),
+        AreaModule::Way(way) => forms::of_type(ui, cx, way, path),
     }
     .is_some()
 }

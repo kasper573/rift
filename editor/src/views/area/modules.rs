@@ -21,11 +21,12 @@ use engine::systems::area::{
     AreaModule, AreaModuleKind, FogBank, Resident, SafeZone, SoundChannel, SoundscapeDef,
 };
 use engine::systems::area::{CharacterPlace, Overlook, Place};
-use engine::systems::build::{Building, Lattice};
+use engine::systems::build::{Building, Floor, Lattice, WallRun};
 use engine::systems::habitat::{Habitat, HabitatShare};
 use engine::systems::liquid::LiquidLaid;
 use engine::systems::region::{MapIndicator, RegionDef, RegionKey};
 use engine::systems::spawner::Spawner;
+use engine::systems::way::Way;
 use ui::egui::{Pos2, RichText, Ui, Vec2};
 use ui::menu;
 
@@ -368,6 +369,9 @@ pub(crate) const ADD_MENU: &[(&str, &[(AreaModuleKind, &str)])] = &[
             (AreaModuleKind::Scatter, "models strewn over a rect"),
             (AreaModuleKind::Light, "a point light"),
             (AreaModuleKind::Building, "a building of a style"),
+            (AreaModuleKind::Floor, "a floor of a kind"),
+            (AreaModuleKind::Wall, "a wall of a kind along a line"),
+            (AreaModuleKind::Way, "a way of a kind along a line"),
         ],
     ),
     (
@@ -522,6 +526,34 @@ pub fn module_template(
             Lattice(16, 12),
             2,
         )),
+        AreaModuleKind::Floor => {
+            let rect = spot_rect(at.ok_or_else(placed)?);
+            AreaModule::Floor(Floor {
+                floor: reader.id_of(named).ok_or_else(unnamed)?,
+                outline: vec![
+                    rect.origin,
+                    Pos::new(rect.max_x(), rect.min_y()),
+                    Pos::new(rect.max_x(), rect.max_y()),
+                    Pos::new(rect.min_x(), rect.max_y()),
+                ],
+                height: Meters(0.0),
+            })
+        }
+        AreaModuleKind::Wall => {
+            let rect = spot_rect(at.ok_or_else(placed)?);
+            AreaModule::Wall(WallRun {
+                wall: reader.id_of(named).ok_or_else(unnamed)?,
+                points: vec![rect.origin, Pos::new(rect.max_x(), rect.min_y())],
+            })
+        }
+        AreaModuleKind::Way => {
+            let rect = spot_rect(at.ok_or_else(placed)?);
+            AreaModule::Way(Way {
+                way: reader.id_of(named).ok_or_else(unnamed)?,
+                points: vec![rect.origin, Pos::new(rect.max_x(), rect.min_y())],
+                width: None,
+            })
+        }
         AreaModuleKind::Liquid => AreaModule::Liquid(LiquidLaid::Body {
             liquid: reader.id_of(named).ok_or_else(unnamed)?,
             at: at.ok_or_else(placed)?,

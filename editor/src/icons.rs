@@ -23,7 +23,7 @@ use engine::systems::area::spawnable::SpawnableDef;
 use engine::systems::area::terrain::{SurfaceDef, TerrainDef};
 use engine::systems::area::world_map::WorldMapDef;
 use engine::systems::attention::AttentionDef;
-use engine::systems::build::{BuildingStyleDef, FloorDef, RoofDef, WallDef};
+use engine::systems::build::{BuildingStyleDef, ClimbDef, FloorDef, RoofDef, WallDef};
 use engine::systems::chat::ChatChannelDef;
 use engine::systems::class::ClassDef;
 use engine::systems::combat::damage_type::DamageTypeDef;
@@ -50,6 +50,7 @@ use engine::systems::screen::characters::glyph::GlyphDef;
 use engine::systems::shop::ShopDef;
 use engine::systems::skill::{SkillDef, SkillTypeDef};
 use engine::systems::status::{StatusEffectDef, StatusTypeDef};
+use engine::systems::way::WayDef;
 use ui::egui;
 use ui::egui::{Color32, Painter, Rect, TextureId, Vec2};
 use ui::glyph::{Icon, Mark, phosphor};
@@ -179,6 +180,8 @@ impl KindFamily {
             | WallDef::TABLE
             | FloorDef::TABLE
             | RoofDef::TABLE
+            | ClimbDef::TABLE
+            | WayDef::TABLE
             | BuildingStyleDef::TABLE
             | TerrainDef::TABLE
             | SurfaceDef::TABLE
@@ -254,6 +257,8 @@ pub fn of_table(table: &str) -> KindIcon {
         WallDef::TABLE => KindIcon::plain(phosphor::WALL),
         FloorDef::TABLE => KindIcon::plain(phosphor::CHECKERBOARD),
         RoofDef::TABLE => KindIcon::plain(phosphor::TRIANGLE),
+        ClimbDef::TABLE => KindIcon::plain(phosphor::STAIRS),
+        WayDef::TABLE => KindIcon::plain(phosphor::ROAD_HORIZON),
         BuildingStyleDef::TABLE => KindIcon::plain(phosphor::HOUSE_LINE),
         TerrainDef::TABLE => KindIcon::plain(phosphor::SQUARES_FOUR).unpictured(),
         SurfaceDef::TABLE => KindIcon::plain(phosphor::FOOTPRINTS),

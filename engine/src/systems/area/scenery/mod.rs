@@ -99,7 +99,9 @@ use crate::core::vfx::{ParamValue, VfxShaderId};
 use crate::core::work::{self, Work, WorkKind, WorkStep};
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::sky::SkyNow;
+use crate::systems::build::{Floor, WallRun};
 use crate::systems::liquid::LiquidId;
+use crate::systems::way::Way;
 
 /// What a scenery stands for a sight planned.
 pub static PLANNING: WorkKind = WorkKind::new("Planning scenery", WorkStep::Standing);
@@ -2444,6 +2446,9 @@ fn same_source(a: &AreaModule, b: &AreaModule) -> bool {
         (AreaModule::Prop(a), AreaModule::Prop(b)) => a == b,
         (AreaModule::Scatter(a), AreaModule::Scatter(b)) => a == b,
         (AreaModule::Building(a), AreaModule::Building(b)) => a == b,
+        (AreaModule::Floor(a), AreaModule::Floor(b)) => a == b,
+        (AreaModule::Wall(a), AreaModule::Wall(b)) => a == b,
+        (AreaModule::Way(a), AreaModule::Way(b)) => a == b,
         _ => false,
     }
 }
@@ -2454,6 +2459,11 @@ fn stretch_of(source: &AreaModule) -> Option<Rect<Meters>> {
         AreaModule::Prop(prop) => Some(Rect::new(prop.at, Size::new(0.0, 0.0))),
         AreaModule::Scatter(scatter) => Some(scatter.region),
         AreaModule::Building(building) => Some(Rect::new(building.at, Size::new(0.0, 0.0))),
+        AreaModule::Floor(Floor {
+            outline: points, ..
+        })
+        | AreaModule::Wall(WallRun { points, .. })
+        | AreaModule::Way(Way { points, .. }) => Some(Rect::from_points(points.iter().copied())),
         _ => None,
     }
     .map(|stretch| stretch.inflate(EDGE_REACH.0, EDGE_REACH.0))

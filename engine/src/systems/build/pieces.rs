@@ -1,4 +1,5 @@
-//! The pieces an area's buildings build, where each stands.
+//! The pieces the engine builds of an area's buildings and of what its scene lays, where each
+//! stands.
 
 use std::sync::Arc;
 
@@ -35,6 +36,12 @@ impl BuiltPieces {
             .iter()
             .filter(|(chunk, ..)| span.holds(*chunk))
             .map(|(_, source, piece)| (*source, piece))
+    }
+
+    /// Every piece where it stands, each with its building's place among the area's prop
+    /// sources.
+    pub fn stood(&self) -> impl Iterator<Item = (u32, &BuiltPiece)> {
+        self.stood.iter().map(|(_, source, piece)| (*source, piece))
     }
 
     /// The shape of every piece, once for each piece built as it.

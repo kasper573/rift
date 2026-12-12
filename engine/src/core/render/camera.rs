@@ -27,7 +27,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::origin::{OriginMoved, RenderOrigin, WorldRay};
-use crate::core::ground::{GroundGrid, Heightfield, Level, LiquidSurface, WalkedLiquids};
+use crate::core::ground::{GroundGrid, Heightfield, Level, LiquidSurface, StoodOn};
 use crate::core::gui;
 use crate::core::math::{Pos, Rect, Rgb};
 use crate::core::render::video::VideoPreferences;
@@ -993,16 +993,16 @@ impl View {
 pub struct GroundHeights {
     pub heights: Heightfield,
     pub liquid: LiquidSurface,
-    /// The liquids walked on as ground is, where the ground holds any.
-    pub walked: Option<WalkedLiquids>,
+    /// What stands over the ground for bodies to stand on.
+    pub stood: StoodOn,
     pub bounds: Rect<Meters>,
 }
 
 impl GroundHeights {
-    /// How high what stands at `at` stands: on the ground, or on a liquid walked on as ground
-    /// is where one lies over it.
+    /// How high what stands at `at` stands: on the ground, on a deck laid over it, or on a
+    /// liquid walked on as ground is where one lies over it.
     pub fn height_at(&self, at: Pos<Meters>) -> Meters {
-        WalkedLiquids::stood_at(self.walked.as_ref(), &self.heights, &self.liquid, at)
+        self.stood.stood_at(&self.heights, &self.liquid, at)
     }
 
     /// How high what lies open to the sky at `at` stands: the liquid where it covers the ground.
@@ -1026,12 +1026,18 @@ impl GroundHeights {
         let span = reach.along(ray, over(self.bounds, ray));
         let ground = reach_along(&self.heights, ray, span, f64::INFINITY)?;
         // A liquid walked on is ground to whoever points at it: the ray stops on it.
-        let walked = self.walked.as_ref().and_then(|_| {
+        let walked = self.stood.walks_liquid().then_some(()).and_then(|()| {
             let along = reach_along(&self.liquid, ray, span, f64::INFINITY)?;
             let at = ray.landing(along);
-            (along < ground && self.height_at(at) > self.heights.height_at(at)).then_some(along)
+            let stood = self.stood.under_decks(&self.heights, &self.liquid, at);
+            (along < ground && stood > self.heights.height_at(at)).then_some(along)
         });
-        Some(ray.landing(walked.unwrap_or(ground)))
+        let under = walked.unwrap_or(ground);
+        // And so is a deck, which the ray stops on before anything under it.
+        let deck = self
+            .stood
+            .deck_under(ray.origin, ray.direction, (span.0, under.min(span.1)));
+        Some(ray.landing(deck.unwrap_or(under)))
     }
 
     /// Where the ray meets what lies open to the sky within `reach`, if it does there: the

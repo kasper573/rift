@@ -1,6 +1,7 @@
-//! What a game builds from: walls, floors and roofs as files of their own, each saying what it
-//! is made of and how it is shaped, and the styles that put them together into buildings. The
-//! engine builds the meshes from them, so a house needs no model of its own.
+//! What a game builds from: walls, floors, roofs and climbs as files of their own, each saying
+//! what it is made of and how it is shaped, and the styles that put them together into
+//! buildings. The engine builds the meshes from them, so a house needs no model of its own, and
+//! a wall or a floor is laid on an area as a line or an outline.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -9,26 +10,35 @@ use crate::core::content::{
     ContentFile, ContentId, ContentRegistry, LoadStep, NamedContent, Nearby, RowCheck, serial,
 };
 use crate::core::units::{Degrees, Meters};
+use crate::systems::area::prop::PropId;
 use crate::systems::area::prop_material::PropMaterialId;
+use crate::systems::area::terrain::{SurfaceId, TerrainId};
 
 pub mod building;
+mod floor;
 mod frame;
+pub mod laid;
 pub mod mesh;
 mod outline;
 pub mod pieces;
 mod roof;
+mod run;
 mod storey;
 
 pub use building::{
     Building, BuildingOpening, BuildingRoom, BuildingStorey, BuildingStyleDef, BuildingStyleId,
-    BuiltPiece, BuiltShape, Lattice, SpacedOpenings, StoodBuilding,
+    BuiltKey, BuiltPiece, BuiltShape, Lattice, OpeningPasses, SpacedOpenings, StoodBuilding,
 };
+pub use floor::Floor;
+pub use laid::{LaidFault, LaidOn, LaidShape, LaidWork};
 pub use mesh::{BuiltModel, BuiltPart};
 pub use pieces::BuiltPieces;
+pub use run::{WallGap, WallRun};
 
 pub type WallId = ContentId<WallDef>;
 pub type FloorId = ContentId<FloorDef>;
 pub type RoofId = ContentId<RoofDef>;
+pub type ClimbId = ContentId<ClimbDef>;
 
 pub fn content(registry: &mut ContentRegistry) {
     registry
@@ -38,6 +48,8 @@ pub fn content(registry: &mut ContentRegistry) {
         .named::<FloorDef>()
         .file::<RoofDef>()
         .named::<RoofDef>()
+        .file::<ClimbDef>()
+        .named::<ClimbDef>()
         .file::<BuildingStyleDef>()
         .named::<BuildingStyleDef>()
         .hook(LoadStep::Across, building::check_styles);
@@ -52,7 +64,13 @@ pub const HIGHEST_WALL: Meters = Meters(32.0);
 pub const FINEST_TILE: Meters = Meters(0.05);
 pub const COARSEST_TILE: Meters = Meters(64.0);
 
-/// A wall a building stands: how high and thick it is, and what it looks like.
+/// The closest and the farthest apart the pieces of a wall, the props along an edge and the
+/// posts under a floor stand.
+pub const CLOSEST_SPACING: Meters = Meters(0.1);
+pub const FARTHEST_SPACING: Meters = Meters(256.0);
+
+/// A wall an area or a building stands: how high and thick it is, what it looks like, and what
+/// it stops.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WallDef {
@@ -60,23 +78,73 @@ pub struct WallDef {
     pub height: Meters,
     pub thick: Meters,
     pub look: WallLook,
+    #[serde(default, skip_serializing_if = "serial::is_default")]
+    pub stops: WallStops,
+    /// The prop it stands where a way passes through it. It just opens there without.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate: Option<PropId>,
+    #[serde(default, skip_serializing_if = "serial::is_default")]
+    pub top: WallCrest,
+}
+
+/// What a wall stops: a kerb nobody, a fence everyone on foot, a house wall everything.
+#[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WallStops {
+    Nobody,
+    OnFoot,
+    #[default]
+    Everything,
+}
+
+impl WallStops {
+    /// Whether a body on foot is kept from crossing it.
+    pub fn stops_feet(self) -> bool {
+        self != WallStops::Nobody
+    }
+}
+
+/// How the top of a wall standing along a line runs: as high over the ground all along, or level
+/// from where the wall starts.
+#[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WallCrest {
+    #[default]
+    FollowsGround,
+    Level,
 }
 
 /// What a wall looks like.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum WallLook {
-    /// Faces the engine builds and draws in a material, its picture repeating every `tile`:
-    /// under a coping along its top with a `cap`, and behind beams standing proud of it with a
-    /// `frame`.
-    Faced {
-        material: PropMaterialId,
-        tile: Meters,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        cap: Option<WallCap>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        frame: Option<WallFrame>,
-    },
+    Faced(FacedWall),
+    Pieces(WallPieces),
+}
+
+/// Faces the engine builds and draws in a material, its picture repeating every `tile`: under a
+/// coping along its top with a `cap`, and behind beams standing proud of it with a `frame`. A
+/// wall standing along a line in an area is built without its frame.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FacedWall {
+    pub material: PropMaterialId,
+    pub tile: Meters,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cap: Option<WallCap>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<WallFrame>,
+}
+
+/// A model repeated along the wall's line, one every `every`, its length along its own x and
+/// the last cut to fit, with a `post` at each corner and end: a fence, a drystone wall.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WallPieces {
+    pub piece: PropId,
+    pub every: Meters,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post: Option<PropId>,
 }
 
 /// A coping along the top of a wall, `thick` high and standing `proud` of its faces: the ledge
@@ -111,20 +179,23 @@ pub struct WallFrame {
 
 impl WallLook {
     /// Every material the wall is drawn in.
-    pub fn materials(&self) -> impl Iterator<Item = PropMaterialId> {
-        let WallLook::Faced {
-            material,
-            cap,
-            frame,
-            ..
-        } = self;
+    pub fn materials(&self) -> impl Iterator<Item = PropMaterialId> + use<> {
+        let faced = self.faced();
         [
-            Some(*material),
-            cap.map(|cap| cap.material),
-            frame.map(|frame| frame.material),
+            faced.map(|faced| faced.material),
+            faced.and_then(|faced| faced.cap.map(|cap| cap.material)),
+            faced.and_then(|faced| faced.frame.map(|frame| frame.material)),
         ]
         .into_iter()
         .flatten()
+    }
+
+    /// The faces the engine builds of it: none for a wall of pieces.
+    pub fn faced(&self) -> Option<&FacedWall> {
+        match self {
+            WallLook::Faced(faced) => Some(faced),
+            WallLook::Pieces(_) => None,
+        }
     }
 }
 
@@ -136,18 +207,21 @@ impl ContentFile for WallDef {
             name: near.name(),
             height: Meters(3.0),
             thick: Meters(0.3),
-            look: WallLook::Faced {
+            look: WallLook::Faced(FacedWall {
                 material: near.file()?,
                 tile: Meters(2.0),
                 cap: None,
                 frame: None,
-            },
+            }),
+            stops: WallStops::default(),
+            gate: None,
+            top: WallCrest::default(),
         })
     }
 
     fn check(&self, cx: &mut RowCheck) {
         cx.text("/name", &self.name, 1, 60);
-        cx.range("/height", self.height.0, 0.25, HIGHEST_WALL.0, "m high");
+        cx.range("/height", self.height.0, 0.05, HIGHEST_WALL.0, "m high");
         cx.range(
             "/thick",
             self.thick.0,
@@ -155,9 +229,15 @@ impl ContentFile for WallDef {
             THICKEST_WALL.0,
             "m thick",
         );
-        let WallLook::Faced {
+        let FacedWall {
             tile, cap, frame, ..
-        } = &self.look;
+        } = match &self.look {
+            WallLook::Faced(faced) => faced,
+            WallLook::Pieces(pieces) => {
+                check_spacing("/look/every", pieces.every, cx);
+                return;
+            }
+        };
         check_tile("/look/tile", *tile, cx);
         if let Some(cap) = cap {
             check_tile("/look/cap/tile", cap.tile, cx);
@@ -202,19 +282,19 @@ impl NamedContent for WallDef {
     }
 }
 
-/// A floor of a building: what it looks like, and what holds its edge where the ground beside
-/// it lies lower.
+/// A floor laid on an area or in a building: what it looks like, what stands along its edge
+/// where the ground beside it lies lower, and how the ground it levels comes back to the ground
+/// as it lay.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FloorDef {
     pub name: String,
     pub look: FloorLook,
-    /// The wall built down from its edge, as deep as that wall is high, which a building on a
-    /// slope stands on. Its edge hangs free without.
+    /// What holds its edge. The edge hangs free without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub edge: Option<WallId>,
-    /// How far out from it the ground it levels comes back to the ground as it lay. The ground
-    /// drops sheer at its edge without.
+    pub edge: Option<FloorEdge>,
+    /// How far out from it the ground it levels comes back to the ground as it lay, where that
+    /// lay higher. The ground is cut sheer at its edge without.
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
     pub skirt: Meters,
 }
@@ -223,20 +303,92 @@ pub struct FloorDef {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FloorLook {
+    /// The ground itself, levelled and laid with a terrain: a terrace, a market place, the
+    /// earth floor of a barn.
+    Ground { terrain: TerrainId },
     /// A slab `thick` deep, drawn in a material above and below, its picture repeating every
-    /// `tile`.
+    /// `tile`, sounding underfoot as `surface` does. Laid on an area it stands over whatever
+    /// lies under it, the ground left as it is, on its `posts` where it has any: a pier, a deck.
     Slab {
         material: PropMaterialId,
         tile: Meters,
         thick: Meters,
+        surface: SurfaceId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        posts: Option<FloorPosts>,
     },
 }
 
+/// The posts a slab stands on, each `thick` across and reaching down to the ground, one under
+/// each corner of the slab and along its edges no farther apart than `every`.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FloorPosts {
+    pub material: PropMaterialId,
+    pub tile: Meters,
+    pub thick: Meters,
+    pub every: Meters,
+}
+
+/// What holds the edge of a floor wherever the ground beside it lies lower: a `wall` built down
+/// from the edge to that ground, as deep as the drop is at each point, and what stands `along`
+/// the edge where the drop is too high to step down.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FloorEdge {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall: Option<WallId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub along: Vec<Alongside>,
+}
+
+/// What stands along a line: a wall, or a prop every so many metres.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Alongside {
+    /// A wall all along it: a parapet, a kerb, a fence.
+    Wall { wall: WallId },
+    /// A prop every `every` along it, the first half as far from its start: bollards, lamp posts.
+    Props { prop: PropId, every: Meters },
+}
+
+impl Alongside {
+    fn check(&self, pointer: &str, cx: &mut RowCheck) {
+        if let Alongside::Props { every, .. } = self {
+            check_spacing(&format!("{pointer}/every"), *every, cx);
+        }
+    }
+}
+
+/// Holds each of `along`, written at `pointer`, to its rules.
+pub fn check_along(pointer: &str, along: &[Alongside], cx: &mut RowCheck) {
+    for (index, along) in along.iter().enumerate() {
+        along.check(&format!("{pointer}/{index}"), cx);
+    }
+}
+
 impl FloorLook {
-    /// The material the floor is drawn in.
-    pub fn material(&self) -> PropMaterialId {
-        let FloorLook::Slab { material, .. } = self;
-        *material
+    /// The material the floor is drawn in: none for the ground itself.
+    pub fn material(&self) -> Option<PropMaterialId> {
+        match self {
+            FloorLook::Slab { material, .. } => Some(*material),
+            FloorLook::Ground { .. } => None,
+        }
+    }
+
+    /// How deep the floor is: nothing for the ground itself.
+    pub fn thick(&self) -> Meters {
+        match self {
+            FloorLook::Slab { thick, .. } => *thick,
+            FloorLook::Ground { .. } => Meters(0.0),
+        }
+    }
+}
+
+impl FloorDef {
+    /// The wall built down from its edge.
+    pub fn edge_wall(&self) -> Option<WallId> {
+        self.edge.as_ref()?.wall
     }
 }
 
@@ -250,6 +402,8 @@ impl ContentFile for FloorDef {
                 material: near.file()?,
                 tile: Meters(2.0),
                 thick: Meters(0.2),
+                surface: near.file()?,
+                posts: None,
             },
             edge: None,
             skirt: Meters(0.0),
@@ -258,13 +412,114 @@ impl ContentFile for FloorDef {
 
     fn check(&self, cx: &mut RowCheck) {
         cx.text("/name", &self.name, 1, 60);
-        let FloorLook::Slab { tile, thick, .. } = &self.look;
-        check_tile("/look/tile", *tile, cx);
-        cx.range("/look/thick", thick.0, 0.01, 2.0, "m deep");
+        if let FloorLook::Slab {
+            tile, thick, posts, ..
+        } = &self.look
+        {
+            check_tile("/look/tile", *tile, cx);
+            cx.range("/look/thick", thick.0, 0.01, 2.0, "m deep");
+            if let Some(posts) = posts {
+                check_tile("/look/posts/tile", posts.tile, cx);
+                cx.range("/look/posts/thick", posts.thick.0, 0.02, 4.0, "m across");
+                check_spacing("/look/posts/every", posts.every, cx);
+            }
+        }
+        cx.range(
+            "/skirt",
+            self.skirt.0,
+            0.0,
+            crate::core::ground::GROUNDWORK_REACH.0,
+            "m out from its edge",
+        );
+        if let Some(edge) = &self.edge {
+            check_along("/edge/along", &edge.along, cx);
+            if edge.wall.is_none() && edge.along.is_empty() {
+                cx.error(
+                    "/edge",
+                    "an edge held by nothing",
+                    "neither a wall nor anything along it",
+                    "a wall built down from the edge, something standing along it, or no edge",
+                );
+            }
+        }
     }
 }
 
 impl NamedContent for FloorDef {
+    fn shown_name(&self) -> &str {
+        &self.name
+    }
+}
+
+/// A way up: what it is to go up it, the share of one's pace kept on it, and what it looks like.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClimbDef {
+    pub name: String,
+    pub gait: ClimbGait,
+    pub pace: f32,
+    pub look: ClimbLook,
+}
+
+/// How a climb is gone up.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ClimbGait {
+    /// Walked, as stairs are.
+    Walked,
+}
+
+/// What a climb looks like.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ClimbLook {
+    /// Steps built in a material, its picture repeating every `tile`, each rising `rise` and
+    /// `going` deep, `width` across where nothing else says how wide.
+    Steps {
+        material: PropMaterialId,
+        tile: Meters,
+        rise: Meters,
+        going: Meters,
+        width: Meters,
+    },
+}
+
+impl ContentFile for ClimbDef {
+    const TABLE: &'static str = "climb";
+
+    fn fresh(near: &Nearby) -> Result<ClimbDef, String> {
+        Ok(ClimbDef {
+            name: near.name(),
+            gait: ClimbGait::Walked,
+            pace: 0.8,
+            look: ClimbLook::Steps {
+                material: near.file()?,
+                tile: Meters(2.0),
+                rise: Meters(0.18),
+                going: Meters(0.3),
+                width: Meters(1.2),
+            },
+        })
+    }
+
+    fn check(&self, cx: &mut RowCheck) {
+        cx.text("/name", &self.name, 1, 60);
+        cx.above_up_to("/pace", self.pace, 0.0, 1.0, "of one's pace");
+        let ClimbLook::Steps {
+            tile,
+            rise,
+            going,
+            width,
+            ..
+        } = &self.look;
+        check_tile("/look/tile", *tile, cx);
+        cx.range("/look/rise", rise.0, 0.02, 1.0, "m up a step");
+        cx.range("/look/going", going.0, 0.05, 4.0, "m deep a step");
+        cx.range("/look/width", width.0, 0.2, 64.0, "m across");
+    }
+}
+
+impl NamedContent for ClimbDef {
     fn shown_name(&self) -> &str {
         &self.name
     }
@@ -503,6 +758,16 @@ impl NamedContent for RoofDef {
     fn shown_name(&self) -> &str {
         &self.name
     }
+}
+
+fn check_spacing(pointer: &str, every: Meters, cx: &mut RowCheck) {
+    cx.range(
+        pointer,
+        every.0,
+        CLOSEST_SPACING.0,
+        FARTHEST_SPACING.0,
+        "m apart",
+    );
 }
 
 fn check_tile(pointer: &str, tile: Meters, cx: &mut RowCheck) {

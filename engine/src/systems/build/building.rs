@@ -8,6 +8,7 @@ use bevy::math::{DVec2, Vec3};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::laid::LaidShape;
 use super::outline::{self, Shell};
 use super::{
     FloorDef, FloorId, FloorLook, HIGHEST_ROOF, LOWEST_ROOF, RoofDef, RoofId, WallDef, WallId,
@@ -18,12 +19,14 @@ use crate::core::content::{
     Content, ContentFile, ContentId, ContentScope, Loading, NamedContent, Nearby, RowCheck, serial,
     with_content,
 };
+use crate::core::ground::Deck;
 use crate::core::ground::{Groundwork, Heightfield, LaysGroundwork};
 use crate::core::math::{Offset, Pos};
 use crate::core::units::{Degrees, Meters};
 use crate::systems::area::prop::{PropId, PropPlacement};
 use crate::systems::area::prop_material::PropMaterialId;
 use crate::systems::area::sixteenth;
+use crate::systems::area::terrain::{SurfaceId, TerrainId};
 use crate::systems::build::mesh::BuiltModel;
 
 pub type BuildingStyleId = ContentId<BuildingStyleDef>;
@@ -104,6 +107,26 @@ pub fn check_styles(loading: &mut Loading) {
     let content = loading.content();
     for (id, style) in loading.rows::<BuildingStyleDef>(&content) {
         let mut check = RowCheck::default();
+        let floor = style.floor.get(&content);
+        let roof = style.roof.get(&content);
+        let built_as = style
+            .walls
+            .iter()
+            .enumerate()
+            .map(|(index, wall)| (format!("/walls/{index}"), *wall))
+            .chain([("/inner".to_owned(), style.inner)])
+            .chain(floor.edge_wall().map(|edge| ("/floor".to_owned(), edge)))
+            .chain(roof.gable.map(|gable| ("/roof".to_owned(), gable)));
+        for (pointer, wall) in built_as {
+            if wall.get(&content).look.faced().is_none() {
+                check.error(
+                    pointer,
+                    "a building's wall made of pieces",
+                    wall.path(&content),
+                    "a wall whose look is faced, which the engine builds",
+                );
+            }
+        }
         if let Some(windows) = &style.windows
             && windows.prop.get(&content).carves.is_none()
         {
@@ -208,6 +231,18 @@ pub struct BuildingOpening {
     pub along: LatticeSteps,
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
     pub up: Meters,
+    #[serde(default, skip_serializing_if = "serial::is_default")]
+    pub passes: OpeningPasses,
+}
+
+/// Whether a body passes through an opening: one that is shut looks like a door and is a wall,
+/// and one that stands open is a gap anyone walks through.
+#[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpeningPasses {
+    #[default]
+    Shut,
+    Open,
 }
 
 impl Building {
@@ -337,6 +372,18 @@ impl Building {
                 "a roof that rises, or no height",
             );
         }
+        for (storey, held) in self.storeys.iter().enumerate().skip(1) {
+            for (room, held) in held.rooms.iter().enumerate() {
+                if let FloorLook::Ground { .. } = plan.floor(held).look {
+                    cx.error(
+                        format!("{pointer}/storeys/{storey}/rooms/{room}"),
+                        "a floor of ground above the ground",
+                        held.floor.unwrap_or(plan.style.floor).path(content),
+                        "a floor whose look is a slab",
+                    );
+                }
+            }
+        }
         for (storey, held) in self.storeys.iter().enumerate() {
             for (index, set) in held.openings.iter().enumerate() {
                 let at = format!("{pointer}/storeys/{storey}/openings/{index}");
@@ -417,6 +464,62 @@ impl Building {
             .unwrap_or_else(|| sculpted.height_at(self.middle()))
     }
 
+    /// The terrain each room of its ground storey whose floor is the ground lays inside its
+    /// outline.
+    pub fn terrains(&self, content: &Content) -> Vec<(TerrainId, Vec<Pos<Meters>>)> {
+        let plan = BuildingPlan::of(content, self);
+        self.ground_rooms()
+            .filter_map(|room| match plan.floor(room).look {
+                FloorLook::Ground { terrain } => Some((terrain, self.placed(room))),
+                FloorLook::Slab { .. } => None,
+            })
+            .collect()
+    }
+
+    /// What a body stands on in each room of its ground storey floored with a slab, the
+    /// building's ground floor lying `foot` high, and what a step on it sounds like.
+    pub fn decks(&self, content: &Content, foot: Meters) -> Vec<(Deck, SurfaceId)> {
+        let plan = BuildingPlan::of(content, self);
+        self.ground_rooms()
+            .filter_map(|room| match plan.floor(room).look {
+                FloorLook::Slab { surface, .. } => {
+                    Some((Deck::level(self.placed(room), foot), surface))
+                }
+                FloorLook::Ground { .. } => None,
+            })
+            .collect()
+    }
+
+    /// The outline of the ground each stretch of the walls of its ground storey stands on that
+    /// stops whoever goes on foot: none where a side stands open or an opening passes.
+    pub fn blocks(&self, content: &Content) -> Vec<Vec<Pos<Meters>>> {
+        let plan = BuildingPlan::of(content, self);
+        if self.storeys.is_empty() {
+            return Vec::new();
+        }
+        let (outer, inner) = (plan.wall(0).stops, plan.inner().stops);
+        storey::standing(&plan, 0)
+            .into_iter()
+            .filter(|(is_outer, _)| if *is_outer { outer } else { inner }.stops_feet())
+            .map(|(_, corners)| corners.iter().map(|corner| self.place(*corner)).collect())
+            .collect()
+    }
+
+    fn ground_rooms(&self) -> impl Iterator<Item = &BuildingRoom> {
+        self.storeys
+            .first()
+            .into_iter()
+            .flat_map(|storey| &storey.rooms)
+    }
+
+    /// The outline of `room` where the building stands.
+    fn placed(&self, room: &BuildingRoom) -> Vec<Pos<Meters>> {
+        room.corners()
+            .into_iter()
+            .map(|corner| self.place(corner))
+            .collect()
+    }
+
     /// Every file the building is built from but the props set in its walls, by its path, and
     /// the materials among them.
     pub fn files<'a>(&self, content: &'a Content) -> (Vec<&'a str>, Vec<PropMaterialId>) {
@@ -434,7 +537,11 @@ impl Building {
             .iter()
             .copied()
             .chain([style.inner])
-            .chain(floors.iter().filter_map(|floor| floor.get(content).edge))
+            .chain(
+                floors
+                    .iter()
+                    .filter_map(|floor| floor.get(content).edge_wall()),
+            )
             .chain(roof.get(content).gable)
             .collect();
         let files = [self.style.path(content), roof.path(content)]
@@ -448,7 +555,7 @@ impl Building {
             .chain(
                 floors
                     .iter()
-                    .map(|floor| floor.get(content).look.material()),
+                    .filter_map(|floor| floor.get(content).look.material()),
             )
             .chain(roof.get(content).materials())
             .collect();
@@ -476,8 +583,10 @@ impl Building {
                 Some(BuiltPiece {
                     shape: Arc::new(BuiltShape {
                         key: BuiltKey(*key.finalize().as_bytes()),
-                        building: building.clone(),
-                        piece,
+                        of: BuiltOf::Building {
+                            building: building.clone(),
+                            piece,
+                        },
                         low,
                         high,
                     }),
@@ -634,32 +743,58 @@ impl BuiltKey {
     }
 }
 
-/// A piece of a building as the engine builds it, in the building's own space: one of its
-/// storeys, or after them its roof.
+/// Something the engine builds, in a space of its own: a storey of a building or its roof, or
+/// what is built where it is laid on an area.
 #[derive(Clone, Debug)]
 pub struct BuiltShape {
     pub key: BuiltKey,
-    building: Arc<Building>,
-    piece: usize,
-    /// The box it fills, east, up and south of where the building stands.
+    of: BuiltOf,
+    /// The box it fills, east, up and south of where it stands.
     pub low: Vec3,
     pub high: Vec3,
 }
 
+#[derive(Clone, Debug)]
+enum BuiltOf {
+    /// One of a building's storeys, or after them its roof.
+    Building {
+        building: Arc<Building>,
+        piece: usize,
+    },
+    Laid(LaidShape),
+}
+
 impl BuiltShape {
-    /// The shape as it is drawn. Worked out anew each time: call it off the frame.
-    pub fn model(&self, content: &Content) -> BuiltModel {
-        let plan = BuildingPlan::of(content, &self.building);
-        if self.piece < self.building.storeys.len() {
-            storey::built(&plan, self.piece)
-        } else {
-            roof::built(&plan)
+    pub(super) fn laid(key: BuiltKey, shape: LaidShape, (low, high): (Vec3, Vec3)) -> BuiltShape {
+        BuiltShape {
+            key,
+            of: BuiltOf::Laid(shape),
+            low,
+            high,
         }
     }
 
-    /// Whether the piece is the building's roof, which a view from inside lifts.
+    /// The shape as it is drawn. Worked out anew each time: call it off the frame.
+    pub fn model(&self, content: &Content) -> BuiltModel {
+        match &self.of {
+            BuiltOf::Building { building, piece } => {
+                let plan = BuildingPlan::of(content, building);
+                if *piece < building.storeys.len() {
+                    storey::built(&plan, *piece)
+                } else {
+                    roof::built(&plan)
+                }
+            }
+            BuiltOf::Laid(shape) => shape.model(),
+        }
+    }
+
+    /// Whether the piece is a building's roof, which a view from inside lifts.
     pub fn is_roof(&self) -> bool {
-        self.piece == self.building.storeys.len()
+        match &self.of {
+            BuiltOf::Building { building, piece } => *piece == building.storeys.len(),
+            BuiltOf::Laid(_) => false,
+        }
     }
 }
 
@@ -674,6 +809,8 @@ pub(super) struct WallOpening {
     /// The way out of the room through it.
     pub outward: DVec2,
     pub up: f64,
+    /// Whether a body passes through it.
+    pub passes: bool,
     pub through: CarveAxis,
     /// Its outline as one sees it from outside: to the right of its middle, and up from its foot.
     pub outline: Vec<DVec2>,
@@ -779,7 +916,9 @@ impl<'a> BuildingPlan<'a> {
                 } else {
                     0.0
                 };
-                self.opening(set.prop, (on, outward), sunk, set.up.0)
+                let mut opening = self.opening(set.prop, (on, outward), sunk, set.up.0)?;
+                opening.passes = set.passes == OpeningPasses::Open;
+                Some(opening)
             })
             .collect();
         if let Some(windows) = self
@@ -866,6 +1005,7 @@ impl<'a> BuildingPlan<'a> {
             stands: on - outward * sunk,
             outward,
             up,
+            passes: false,
             through: carving.through,
             outline: carving
                 .outline
@@ -905,12 +1045,11 @@ impl<'a> BuildingPlan<'a> {
             return Some(filled((low, high), roof::reach(self, high - low)));
         }
         let deepest = |floor: &FloorDef| {
-            let FloorLook::Slab { thick, .. } = floor.look;
             let footing = floor
-                .edge
+                .edge_wall()
                 .filter(|_| piece == 0)
                 .map_or(0.0, |edge| edge.get(self.content).height.0);
-            thick.0.max(footing)
+            floor.look.thick().0.max(footing)
         };
         let under = self.building.storeys[piece]
             .rooms
@@ -957,7 +1096,7 @@ impl<'a> BuildingPlan<'a> {
                 for room in &self.building.storeys[storey].rooms {
                     let floor = self.floor(room);
                     write(serde_json::to_string(floor));
-                    if let Some(edge) = floor.edge {
+                    if let Some(edge) = floor.edge_wall() {
                         write(serde_json::to_string(edge.get(self.content)));
                     }
                 }
@@ -1004,7 +1143,7 @@ impl LaysGroundwork for Building {
                     .collect(),
                 height,
                 skirt,
-                held: Vec::new(),
+                drops: false,
             })
             .collect()
     }

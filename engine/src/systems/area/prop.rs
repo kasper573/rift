@@ -755,13 +755,15 @@ impl Default for ScatterClearing {
 }
 
 impl ScatterClearing {
-    /// The ground `placed` takes, clear of the props `strewn`, scattered or grown by a stand, over
-    /// `heights` under `liquid`, where only what wades grows.
+    /// The ground `placed` takes, and the outlines `laid` on it besides, clear of the props
+    /// `strewn`, scattered or grown by a stand, over `heights` under `liquid`, where only what
+    /// wades grows.
     pub fn of<'a>(
         content: &Content,
         placed: impl IntoIterator<Item = &'a PropPlacement>,
         strewn: impl IntoIterator<Item = PropId>,
         (heights, liquid): (&Heightfield, &LiquidSurface),
+        laid: Vec<Vec<Pos<Meters>>>,
     ) -> ScatterClearing {
         let taken: Vec<Vec<Pos<Meters>>> = placed
             .into_iter()
@@ -769,6 +771,7 @@ impl ScatterClearing {
                 let def = placed.prop.get(content);
                 def.footprint.outlines(placed.at, placed.yaw, placed.scale)
             })
+            .chain(laid)
             .collect();
         let mut index = SpatialIndex::new(FOOTPRINT_CELL);
         index.refile(

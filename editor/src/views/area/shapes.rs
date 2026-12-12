@@ -9,9 +9,11 @@ use engine::systems::area::prop::Footprint;
 use engine::systems::area::prop::Scatter;
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{AreaModule, ObjectShape, sixteenth};
+use engine::systems::build::{Floor, WallRun};
 use engine::systems::liquid::LiquidLaid;
 use engine::systems::movement::field;
 use engine::systems::spawner::Spawns;
+use engine::systems::way::Way;
 use ui::egui;
 use ui::egui::Stroke as EStroke;
 
@@ -44,7 +46,12 @@ pub fn bounds(module: &AreaModule, placement_bounds: Option<Rect<Meters>>) -> Op
         AreaModule::Liquid(LiquidLaid::Body { at, .. }) => Some(cell_rect(*at)),
         AreaModule::Liquid(
             LiquidLaid::Path { points, .. } | LiquidLaid::Dry { outline: points },
-        ) => Some(Rect::from_points(points.iter().copied())),
+        )
+        | AreaModule::Floor(Floor {
+            outline: points, ..
+        })
+        | AreaModule::Wall(WallRun { points, .. })
+        | AreaModule::Way(Way { points, .. }) => Some(Rect::from_points(points.iter().copied())),
         AreaModule::Region(region) => {
             let mut points = region.border.iter().copied();
             let first = points.next()?;

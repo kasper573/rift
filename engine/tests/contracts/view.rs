@@ -183,7 +183,7 @@ fn the_camera_glides_after_a_player_put_ashore_without_looking_down_into_the_liq
         .insert_resource(GroundHeights {
             heights,
             liquid: LiquidSurface::dry(size, HEIGHTS),
-            walked: None,
+            stood: Default::default(),
             bounds: size.bounds(),
         })
         .insert_resource(CameraRig::new(testkit::look().camera))
