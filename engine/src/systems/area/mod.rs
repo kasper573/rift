@@ -124,6 +124,7 @@ use crate::systems::build::{
 };
 use crate::systems::liquid::{Footing, LiquidDef, LiquidId, LiquidLaid, MAX_LIQUIDS};
 use crate::systems::mount::MountKind;
+use crate::systems::movement::field::CELL;
 use crate::systems::movement::{Bodies, WalkLimits};
 use crate::systems::npc::NpcId;
 use crate::systems::population::{Lives, PopulationDef, ThickPopulation};
@@ -2322,13 +2323,20 @@ fn build_all(loading: &mut Loading) {
     let mut sky = SkyTable::default();
     for (id, def) in loading.rows::<AreaDef>(&content) {
         let modules = placed(&content, id);
+        let climbs: Vec<&Climb> = modules
+            .iter()
+            .filter_map(|placed| match &placed.module {
+                AreaModule::Climb(climb) => Some(climb),
+                _ => None,
+            })
+            .collect();
         for module in modules {
             let (file, pointer) = module.site(&content, id);
             let mut check = RowCheck::default();
             module.module.check(&pointer, &mut check);
             match &module.module {
                 AreaModule::Building(building) => {
-                    building.check_made(&content, &pointer, &mut check);
+                    building.check_made(&content, &climbs, &pointer, &mut check);
                 }
                 AreaModule::Floor(floor) => floor.check_made(&content, &pointer, &mut check),
                 AreaModule::Strewn(strewn) => strewn.check_count(&pointer, &mut check),
@@ -2406,6 +2414,7 @@ fn build_all(loading: &mut Loading) {
             check_footing(&content, id, &area, modules, &again, &mut check);
             check_laid_liquid(&ground, modules, &mut check);
             check_lived(&content, &area, modules, &again, &mut check);
+            check_used(&content, &area, modules, &again, &mut check);
         }
         rechecked[id.index()] = again;
         let scene = scene_file(id.path(&content));
@@ -3590,7 +3599,7 @@ fn check_lived(
             population.suits(area, &ground, at)
         });
         if !lived {
-            check.error(
+            check.flaw(
                 module_pointer(placed, ""),
                 "no ground it lives on",
                 format!("{} lives nowhere inside it", population.named(content)),
@@ -3599,6 +3608,102 @@ fn check_lived(
         }
     }
 }
+
+/// Finds what is laid where nobody can use it: a floor on the ground's storey that liquid
+/// stands over, and a way a prop standing on it closes from side to side.
+fn check_used(
+    content: &Content,
+    area: &Area,
+    modules: &[Flattened],
+    again: &Rechecked,
+    check: &mut RowCheck,
+) {
+    let near = walk_reach(area);
+    let spacing = area.bodies.spacing().0.max(CELL.0);
+    let standing: Vec<&PropPlacement> = modules
+        .iter()
+        .filter_map(|placed| match &placed.module {
+            AreaModule::Prop(prop) => Some(prop),
+            _ => None,
+        })
+        .collect();
+    let walk = area.walk();
+    for placed in modules {
+        match &placed.module {
+            AreaModule::Floor(floor) if floor.storey.is_ground() => {
+                let bounds = Rect::from_points(floor.outline.iter().copied());
+                if !again.reaches(bounds, near) {
+                    continue;
+                }
+                let across = LIVED_LOOKS;
+                let step = bounds.size / f64::from(across);
+                let deepest = (0..across * across)
+                    .filter_map(|look| {
+                        let at = bounds.origin
+                            + Offset::new(
+                                (f64::from(look % across) + 0.5) * step.width,
+                                (f64::from(look / across) + 0.5) * step.height,
+                            );
+                        if !inside_outline(&floor.outline, at) {
+                            return None;
+                        }
+                        let lying = area.lying_at(at)?;
+                        let over = area.heights.height_at(at).0 + lying.depth.0 - floor.height.0;
+                        (over > FLOODED.0).then_some((over, lying.liquid))
+                    })
+                    .max_by(|a, b| a.0.total_cmp(&b.0));
+                if let Some((over, liquid)) = deepest {
+                    check.flaw(
+                        module_pointer(placed, "/height"),
+                        "a floor under liquid",
+                        format!("{over:.1} m under {}", liquid.get(content).name),
+                        "a floor over the liquid's level, or liquid that lies lower",
+                    );
+                }
+            }
+            AreaModule::Way(way) => {
+                let bounds = Rect::from_points(way.points.iter().copied());
+                if !again.reaches(bounds, near) {
+                    continue;
+                }
+                let half = way.width.unwrap_or(way.way.get(content).width).0 / 2.0;
+                let closed = way.points.windows(2).find_map(|ends| {
+                    let stretch = ends[0].distance_to(ends[1]);
+                    let along = (ends[1] - ends[0]) / stretch.max(f64::EPSILON);
+                    let across = Offset::new(-along.y, along.x);
+                    let sides = (half / spacing).floor() as i32;
+                    (0..(stretch / spacing).ceil() as u32).find_map(|step| {
+                        let at = ends[0] + along * (f64::from(step) * spacing);
+                        let by = standing.iter().find(|prop| {
+                            let footprint = &prop.prop.get(content).footprint;
+                            footprint.covers(prop.at, prop.yaw, prop.scale, at)
+                        })?;
+                        let passed = (-sides..=sides)
+                            .any(|side| walk.walkable(at + across * (f64::from(side) * spacing)));
+                        (!passed).then_some((at, *by))
+                    })
+                });
+                if let Some((at, by)) = closed {
+                    check.problem(
+                        module_pointer(placed, "/points"),
+                        ContentProblem::new(
+                            "a way something closes",
+                            format!("closed {} by {}", describe_point(at), by.prop.path(content)),
+                            "room to walk past whatever stands on it",
+                        )
+                        .at_spot(Some(at))
+                        .flaw(),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// How far liquid stands over a floor before the floor lies under it: what a height loses
+/// kept to the centimetre.
+const FLOODED: Meters = Meters(0.01);
 
 /// How finely the ground of a lair or a patch is looked at for ground its population lives on.
 const LIVED_LOOKS: u32 = 16;
@@ -3649,7 +3754,7 @@ fn check_laid_liquid(ground: &Ground, modules: &[Flattened], check: &mut RowChec
             continue;
         };
         match drawn.held(index) {
-            Some(BodyHeld::Nothing) => check.error(
+            Some(BodyHeld::Nothing) => check.flaw(
                 module_pointer(placed, "/level"),
                 "a body that holds no liquid",
                 format!(
@@ -3660,7 +3765,7 @@ fn check_laid_liquid(ground: &Ground, modules: &[Flattened], check: &mut RowChec
                 ),
                 "a level over the ground at the body's point",
             ),
-            Some(BodyHeld::Spills) => check.error(
+            Some(BodyHeld::Spills) => check.flaw(
                 module_pointer(placed, "/within"),
                 "a body that spills",
                 format!(
@@ -3779,7 +3884,8 @@ fn check_footing(
                                 None => "a point object on walkable ground",
                             },
                         )
-                        .near(nearest_ground(at)),
+                        .near(nearest_ground(at))
+                        .flaw(),
                     );
                 }
             }
@@ -3793,7 +3899,8 @@ fn check_footing(
                             format!("{key} {}", describe_point(resident.at)),
                             "a resident on walkable ground",
                         )
-                        .near(nearest_ground(resident.at)),
+                        .near(nearest_ground(resident.at))
+                        .flaw(),
                     );
                 } else if let Some(door) = in_warp(resident.at) {
                     check.error(
@@ -3822,7 +3929,7 @@ fn check_footing(
                 } else {
                     ("no ground to spawn on", "walkable ground to spawn on")
                 };
-                check.error(
+                check.flaw(
                     site(""),
                     rule,
                     format!("{} in {}", spawner.named(content), id.path(content)),
@@ -3834,7 +3941,7 @@ fn check_footing(
     }
     for ((object_index, _, name), covered) in warps.iter().zip(answered) {
         if !covered {
-            check.error(
+            check.flaw(
                 module_pointer(&modules[*object_index as usize], ""),
                 "warp object has no ground",
                 name.clone(),
@@ -3978,7 +4085,8 @@ pub fn check_islands(content: &Content, spawn: Place) -> Vec<(IslandSite, Conten
                     "ground a walk leads out of, or a warp into the area or the spawn reaches",
                 )
                 .near(nearest.map(describe_point))
-                .at_spot(nearest),
+                .at_spot(nearest)
+                .flaw(),
             ));
         }
     }

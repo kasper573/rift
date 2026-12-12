@@ -345,6 +345,9 @@ pub struct Project {
     unsaved: Mutex<Option<UnsavedFiles>>,
     pub content: Option<Content>,
     pub report: Option<Arc<LoadReport>>,
+    /// What is wrong with the game as the last load that held it to every rule found it,
+    /// which it loads with.
+    pub flaws: Arc<[LoadError]>,
     pub history: EditHistory,
     pub usages: Arc<ContentUsages>,
     pub unused: Arc<UnusedContent>,
@@ -408,8 +411,10 @@ struct Loaded {
     unused: Arc<UnusedContent>,
     took: Duration,
     usages_took: Duration,
-    /// The files it loaded from, when it held them to every rule.
+    /// The files it loaded from, when it held them to every rule and found nothing wrong.
     vouched: Option<Arc<Vouched>>,
+    /// What it found wrong that the game loads with, when it held the files to every rule.
+    flaws: Option<Arc<[LoadError]>>,
     asset_copies: Arc<AssetCopies>,
 }
 
@@ -452,6 +457,7 @@ impl Project {
             unsaved: Mutex::new(None),
             content: None,
             report: None,
+            flaws: Arc::default(),
             history: EditHistory::default(),
             usages: Arc::default(),
             unused: Arc::default(),
@@ -644,8 +650,13 @@ impl Project {
         match outcome {
             Ok(loaded) if verified => {
                 self.report = None;
+                if let Some(flaws) = &loaded.flaws {
+                    self.flaws = flaws.clone();
+                }
                 self.keep_rows(&loaded);
-                self.content = self.content.as_ref().map(Content::passed_thorough);
+                if self.flaws.is_empty() {
+                    self.content = self.content.as_ref().map(Content::passed_thorough);
+                }
                 drop_in_background(loaded);
             }
             Ok(loaded) => {
@@ -653,6 +664,9 @@ impl Project {
                     self.unverified = None;
                 }
                 self.report = None;
+                if let Some(flaws) = &loaded.flaws {
+                    self.flaws = flaws.clone();
+                }
                 self.install(loaded);
             }
             Err(_) if self.stale => {}
@@ -1366,7 +1380,7 @@ impl Loaded {
                 UnusedContent::find(files, &usages)
             })),
         };
-        let vouched = (purpose == LoadPurpose::Check).then(|| {
+        let vouched = (purpose == LoadPurpose::Check && content.flaws().is_empty()).then(|| {
             timeline::time("editor: files vouched", || {
                 Arc::new(Vouched::of(
                     files,
@@ -1379,6 +1393,7 @@ impl Loaded {
             Arc::new(AssetCopies::in_folder(files, content.built::<FileHashes>()))
         });
         Ok(Loaded {
+            flaws: (purpose == LoadPurpose::Check).then(|| content.flaws().into()),
             vouched,
             asset_copies,
             content,

@@ -710,7 +710,10 @@ fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: AreaSnapsh
         labels: AreaLabels::default(),
     };
     if shown::probed(ui.ctx()) {
-        shown::stage(ui.ctx(), shown_stage(editor, &frame, rect));
+        shown::stage(
+            ui.ctx(),
+            shown_stage(editor, ui.ctx(), view_key, &frame, rect),
+        );
     }
     let overlays_began = Instant::now();
     overlay_bounds(&painter, &frame);
@@ -794,7 +797,13 @@ fn ground_beside(editor: &Editor, ui: &Ui, view_key: &str, frame: &AreaFrame) {
 /// and a press picks it rather than a pin over it: looked for round the ground the camera looks at,
 /// which shows in the middle, a square twice as wide each time until the square holds enough or all
 /// the ground the canvas shows things on.
-fn shown_stage(editor: &Editor, frame: &AreaFrame, rect: ERect) -> shown::ShownStage {
+fn shown_stage(
+    editor: &Editor,
+    ctx: &egui::Context,
+    view_key: &str,
+    frame: &AreaFrame,
+    rect: ERect,
+) -> shown::ShownStage {
     let middle = rect.center();
     let pins = pins::pins_shown(editor, frame);
     let whole = frame.drawn_ground();
@@ -848,6 +857,25 @@ fn shown_stage(editor: &Editor, frame: &AreaFrame, rect: ERect) -> shown::ShownS
             .hovered()
             .then(|| frame.hit_pointer())
             .flatten(),
+        drawing: shown_drawing(editor, ctx, view_key, frame),
+    }
+}
+
+fn shown_drawing(
+    editor: &Editor,
+    ctx: &egui::Context,
+    view_key: &str,
+    frame: &AreaFrame,
+) -> shown::ShownDrawing {
+    let view = editor.views.area.view(view_key);
+    let (tip, refused) = draw::said(editor, ctx, view_key, frame).unzip();
+    shown::ShownDrawing {
+        armed: view.drawing.armed().map(kinds::Armed::key),
+        tip,
+        refused: refused.flatten(),
+        points: view.drawing.points(),
+        storey: view.storey.0,
+        inside: view.inside.clone(),
     }
 }
 

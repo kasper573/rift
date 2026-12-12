@@ -13,6 +13,7 @@ use engine::systems::build::{BuildingStyleDef, ClimbDef, FloorDef, RoofDef, Wall
 use engine::systems::liquid::LiquidDef;
 use engine::systems::npc::NpcDef;
 use engine::systems::population::PopulationDef;
+use engine::systems::region::naming::LandNamesDef;
 use engine::systems::way::WayDef;
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
@@ -26,6 +27,7 @@ use super::kinds::{Armed, GroundBrush, PlainKind, Shelf};
 use crate::app::Editor;
 use crate::icons::{self, IconTone};
 use crate::keymap::EditorKey;
+use crate::shown::{self, ShownCard, ShownSlot};
 use crate::tabs::file_title;
 use crate::user::UserFolder;
 use ui::glyph::Mark;
@@ -197,9 +199,17 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSna
                             match cards.get(at) {
                                 Some(card) => {
                                     let lit = armed.as_ref() == Some(&card.armed);
-                                    if show_card(editor, ui, snapshot, card, lit).clicked()
-                                        && card.refused.is_none()
-                                    {
+                                    let response = show_card(editor, ui, snapshot, card, lit);
+                                    shown::catalogue(ui.ctx(), |shown| {
+                                        shown.cards.push(ShownCard {
+                                            kind: card.armed.key(),
+                                            name: card.armed.name(),
+                                            rect: response.rect,
+                                            armed: lit,
+                                            refused: card.refused.clone(),
+                                        });
+                                    });
+                                    if response.clicked() && card.refused.is_none() {
                                         picked = Some(card.armed.clone());
                                     }
                                 }
@@ -258,6 +268,9 @@ fn bar(editor: &mut Editor, ui: &mut Ui, view_key: &str) -> (Shelf, String) {
     ui.horizontal(|ui| {
         for &shelf in Shelf::VARIANTS {
             let response = ui::chip::mode(ui, shelf.as_ref(), catalogue.shelf == shelf);
+            shown::catalogue(ui.ctx(), |shown| {
+                shown.shelves.push((shelf.into(), response.rect));
+            });
             if armed_shelf == Some(shelf) {
                 let under = response.rect.left_bottom() + Vec2::new(4.0, 2.0);
                 ui.painter().line_segment(
@@ -279,13 +292,16 @@ fn bar(editor: &mut Editor, ui: &mut Ui, view_key: &str) -> (Shelf, String) {
                         input::search(ui, &mut catalogue.search, "Search every shelf", Some(&key))
                     })
                     .inner;
+                shown::catalogue(ui.ctx(), |shown| shown.search = response.rect);
                 if std::mem::take(&mut catalogue.focus_search) {
                     response.request_focus();
                 }
             });
         });
     });
-    (catalogue.shelf, catalogue.search.to_lowercase())
+    let shelf = catalogue.shelf;
+    shown::catalogue(ui.ctx(), |shown| shown.shelf = shelf.into());
+    (shelf, catalogue.search.to_lowercase())
 }
 
 /// The cards of `shelf`, or of every shelf when something is searched for: the brushes and the
@@ -386,6 +402,7 @@ fn loads(snapshot: &AreaSnapshot, path: &str) -> bool {
             BlueprintDef::TABLE => content.by_path::<BlueprintDef>(path).is_some(),
             TerrainDef::TABLE => content.by_path::<TerrainDef>(path).is_some(),
             LandDef::TABLE => content.by_path::<LandDef>(path).is_some(),
+            LandNamesDef::TABLE => content.by_path::<LandNamesDef>(path).is_some(),
             LiquidDef::TABLE => content.by_path::<LiquidDef>(path).is_some(),
             WayDef::TABLE => content.by_path::<WayDef>(path).is_some(),
             WallDef::TABLE => content.by_path::<WallDef>(path).is_some(),
@@ -413,6 +430,7 @@ fn paths_of<'r>(reader: &'r FolderReader, table: &str) -> &'r [String] {
         BlueprintDef::TABLE => reader.paths_of::<BlueprintDef>(),
         TerrainDef::TABLE => reader.paths_of::<TerrainDef>(),
         LandDef::TABLE => reader.paths_of::<LandDef>(),
+        LandNamesDef::TABLE => reader.paths_of::<LandNamesDef>(),
         LiquidDef::TABLE => reader.paths_of::<LiquidDef>(),
         WayDef::TABLE => reader.paths_of::<WayDef>(),
         WallDef::TABLE => reader.paths_of::<WallDef>(),
@@ -610,9 +628,19 @@ fn show_hotbar(editor: &mut Editor, ui: &mut Ui, armed: Option<&Armed>) -> Optio
                 Some(_) if hotbar.pinned(slot) => chip.on_hover_text("pinned"),
                 _ => chip,
             };
-            if chip.clicked()
-                && let Some(kind) = held
-            {
+            let Some(kind) = held else {
+                continue;
+            };
+            shown::catalogue(ui.ctx(), |shown| {
+                shown.hotbar.push(ShownSlot {
+                    digit: slot as u8 + 1,
+                    kind: kind.key(),
+                    pinned: hotbar.pinned(slot),
+                    armed: lit,
+                    rect: chip.rect,
+                });
+            });
+            if chip.clicked() {
                 picked = Some(kind.clone());
             }
         }

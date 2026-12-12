@@ -13,7 +13,8 @@ use engine::core::math::{Pos, Size};
 use engine::core::work::WorkUnderWay;
 use engine::systems::probe::socket::ProbeSocket;
 use engine::systems::probe::{
-    self, DrawnUi, EditorFrameQuestion, EditorPanel, EditorScenery, EditorSnapshot, EditorStage,
+    self, DrawnUi, EditorCard, EditorCatalogue, EditorDrawing, EditorFrameQuestion,
+    EditorHotbarSlot, EditorPanel, EditorScenery, EditorShelf, EditorSnapshot, EditorStage,
     EditorStageGlance, EditorStageMark, EditorTree, EditorTreeRow, EditorTrees, FrameSamples,
     ProbeGlance, ProbeInput, ProbeInputSeen, ProbeInterfacePlugin, ReadsUi,
 };
@@ -194,6 +195,7 @@ fn snapshot(world: &mut World, ctx: &ui::egui::Context) -> EditorSnapshot {
             .collect(),
         tab: latest.as_ref().and_then(|pass| pass.tab.clone()),
         stage: shown.stage.map(editor_stage),
+        catalogue: shown.catalogue.map(editor_catalogue),
         scenery: latest
             .as_ref()
             .map_or(EditorScenery::None, |pass| pass.scenery),
@@ -230,6 +232,51 @@ fn editor_stage(stage: shown::ShownStage) -> EditorStage {
             })
             .collect(),
         picked: stage.picked,
+        drawing: EditorDrawing {
+            armed: stage.drawing.armed,
+            tip: stage.drawing.tip,
+            refused: stage.drawing.refused,
+            points: stage.drawing.points,
+            storey: stage.drawing.storey,
+            inside: stage.drawing.inside,
+        },
+    }
+}
+
+fn editor_catalogue(catalogue: shown::ShownCatalogue) -> EditorCatalogue {
+    EditorCatalogue {
+        shelf: catalogue.shelf.to_owned(),
+        shelves: catalogue
+            .shelves
+            .into_iter()
+            .map(|(name, rect)| EditorShelf {
+                name: name.to_owned(),
+                rect: gui::window_rect(rect),
+            })
+            .collect(),
+        search: gui::window_rect(catalogue.search),
+        cards: catalogue
+            .cards
+            .into_iter()
+            .map(|card| EditorCard {
+                kind: card.kind,
+                name: card.name,
+                rect: gui::window_rect(card.rect),
+                armed: card.armed,
+                refused: card.refused,
+            })
+            .collect(),
+        hotbar: catalogue
+            .hotbar
+            .into_iter()
+            .map(|slot| EditorHotbarSlot {
+                digit: slot.digit,
+                kind: slot.kind,
+                pinned: slot.pinned,
+                armed: slot.armed,
+                rect: gui::window_rect(slot.rect),
+            })
+            .collect(),
     }
 }
 

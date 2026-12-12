@@ -7,8 +7,9 @@ mod sight;
 pub mod socket;
 
 pub use editor::{
-    EditorFrameQuestion, EditorPanel, EditorScenery, EditorSnapshot, EditorStage,
-    EditorStageGlance, EditorStageMark, EditorTree, EditorTreeRow, EditorTrees,
+    EditorCard, EditorCatalogue, EditorDrawing, EditorFrameQuestion, EditorHotbarSlot, EditorPanel,
+    EditorScenery, EditorShelf, EditorSnapshot, EditorStage, EditorStageGlance, EditorStageMark,
+    EditorTree, EditorTreeRow, EditorTrees,
 };
 
 pub use frames::{

@@ -22,7 +22,7 @@ use engine::systems::population::{Lives, LivesOn, PopulationDef, PopulationId};
 use engine::systems::region::naming::{LandNamesDef, LandNamesId, NamedLand};
 use engine::systems::way::{WayDef, WayId};
 use serde::{Deserialize, Serialize};
-use strum::{AsRefStr, VariantArray};
+use strum::{AsRefStr, IntoStaticStr, VariantArray};
 use ui::egui::Color32;
 
 use super::draw::{
@@ -49,6 +49,16 @@ impl Armed {
             Armed::File(path) => name_of(path).to_owned(),
             Armed::Brush(brush) => brush.as_ref().to_owned(),
             Armed::Plain(plain) => plain.title().to_owned(),
+        }
+    }
+
+    /// What tells it from every other kind: the path of its file, or the name of its brush or
+    /// of its module that has no file.
+    pub fn key(&self) -> String {
+        match self {
+            Armed::File(path) => path.clone(),
+            Armed::Brush(brush) => brush.as_ref().to_owned(),
+            Armed::Plain(plain) => plain.as_ref().to_owned(),
         }
     }
 
@@ -186,7 +196,18 @@ impl PlainKind {
 
 /// The shelves of the catalogue.
 #[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, VariantArray, AsRefStr,
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    VariantArray,
+    AsRefStr,
+    IntoStaticStr,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum Shelf {

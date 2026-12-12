@@ -175,7 +175,7 @@ fn nobody_reaches_a_storey_but_over_a_climb_they_may_take() {
         !left && standing(&sim.world, player) != Some(to)
     };
 
-    let (mut sim, player) = play(town(house(false, "open", false)));
+    let (mut sim, player) = play(town(house(false, "shut", false)));
     assert!(
         stays_down(&mut sim, player, StoreyPos::new(UPSTAIRS, UP), 8.0),
         "upstairs in a house whose flight was taken away is asked for in vain"

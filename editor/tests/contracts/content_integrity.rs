@@ -317,6 +317,42 @@ fn removing_or_renaming_what_another_file_names_holds_to_it_even_while_that_file
     );
 }
 
+/// What an edit makes wrong with the world the files make is the designer's to mend there:
+/// the edit stays, and what is wrong is listed with the folder's problems until it is mended.
+#[test]
+fn an_edit_that_leaves_the_world_flawed_stays_and_is_listed_as_a_problem() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(camp(), &scratch);
+    let scene = format!("{}/scene.json", support::area());
+    let orc =
+        json!({ "type": "resident", "npc": path("npc", "orc"), "at": { "x": 4.0, "y": 4.0 } });
+    let plank =
+        json!({ "type": "prop", "prop": path("prop", "plank"), "at": { "x": 4.0, "y": 4.0 } });
+    let written = |nodes: Value| FileBytes::from(serde_json::to_vec_pretty(&nodes).expect("json"));
+
+    let mut edit = ContentEdit::new("stand an orc in a plank");
+    edit.write(scene.clone(), written(json!([orc, plank])));
+    editor.try_apply(edit).expect("the scene alone reads");
+    let project = editor.project.as_mut().expect("a project");
+    project.settle();
+    assert!(project.take_refused().is_none() && project.loads());
+    assert_eq!(project.history.steps().len(), 1, "the edit stays");
+    let problems = editor::views::area::problems::all(&editor);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].text.contains("not walkable"), "{problems:?}");
+    assert_eq!(problems[0].node.as_deref(), Some("/0"));
+
+    let mut edit = ContentEdit::new("take the plank away");
+    edit.write(scene, written(json!([orc])));
+    editor.try_apply(edit).expect("applies");
+    editor.project.as_mut().expect("a project").settle();
+    assert_eq!(
+        editor::views::area::problems::all(&editor),
+        [],
+        "what is mended is listed no longer"
+    );
+}
+
 /// An area placing a yard blueprint, and a post blueprint the yard may place.
 fn yard() -> Game {
     let post = json!([{

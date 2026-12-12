@@ -17,6 +17,7 @@ pub struct ShownPass {
     pub panels: Vec<(&'static str, Rect)>,
     pub trees: Vec<ShownTree>,
     pub stage: Option<ShownStage>,
+    pub catalogue: Option<ShownCatalogue>,
     pub tree_time: Duration,
     pub overlay_time: Duration,
 }
@@ -47,6 +48,46 @@ pub struct ShownStage {
     pub marks: Vec<(String, Pos2)>,
     /// The scene row a click at the pointer picks.
     pub picked: Option<String>,
+    pub drawing: ShownDrawing,
+}
+
+/// What is being drawn on the stage: the kind armed, what its ghost says and why it is
+/// refused, the points of the gesture not yet ended, and the storey and building worked in.
+#[derive(Clone, Default)]
+pub struct ShownDrawing {
+    pub armed: Option<String>,
+    pub tip: Option<String>,
+    pub refused: Option<String>,
+    pub points: usize,
+    pub storey: u8,
+    pub inside: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct ShownCatalogue {
+    pub shelf: &'static str,
+    pub shelves: Vec<(&'static str, Rect)>,
+    pub search: Rect,
+    pub cards: Vec<ShownCard>,
+    pub hotbar: Vec<ShownSlot>,
+}
+
+#[derive(Clone)]
+pub struct ShownCard {
+    pub kind: String,
+    pub name: String,
+    pub rect: Rect,
+    pub armed: bool,
+    pub refused: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct ShownSlot {
+    pub digit: u8,
+    pub kind: String,
+    pub pinned: bool,
+    pub armed: bool,
+    pub rect: Rect,
 }
 
 /// Begins a pass, reporting what only a probe reads when `probed`: when a probe asked for it.
@@ -86,6 +127,21 @@ pub fn tree(ctx: &Context, tree: ShownTree, took: Duration) {
 
 pub fn stage(ctx: &Context, stage: ShownStage) {
     with_pass(ctx, |pass| pass.stage = Some(stage));
+}
+
+/// Tells the pass of the catalogue it draws, where a probe asked for it.
+pub fn catalogue(ctx: &Context, change: impl FnOnce(&mut ShownCatalogue)) {
+    if probed(ctx) {
+        with_pass(ctx, |pass| {
+            change(pass.catalogue.get_or_insert(ShownCatalogue {
+                shelf: "",
+                shelves: Vec::new(),
+                search: Rect::NOTHING,
+                cards: Vec::new(),
+                hotbar: Vec::new(),
+            }));
+        });
+    }
 }
 
 pub fn overlays(ctx: &Context, took: Duration) {

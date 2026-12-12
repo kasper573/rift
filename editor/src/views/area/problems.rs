@@ -64,14 +64,17 @@ fn scene_name() -> String {
     scene_file("").trim_start_matches('/').to_owned()
 }
 
-/// Every problem the last load found.
+/// Every problem the last load found: what the folder doesn't load for, and what is wrong
+/// with the world it loads as.
 pub fn all(editor: &Editor) -> Vec<Problem> {
-    editor
-        .project
-        .as_ref()
-        .and_then(|project| project.report.as_ref())
-        .map(|report| report.errors.iter().map(Problem::of).collect())
-        .unwrap_or_default()
+    let Some(project) = &editor.project else {
+        return Vec::new();
+    };
+    let refused = project.report.iter().flat_map(|report| &report.errors);
+    refused
+        .chain(project.flaws.iter())
+        .map(Problem::of)
+        .collect()
 }
 
 /// The problems in `bundle`'s files.

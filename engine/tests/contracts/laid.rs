@@ -354,6 +354,48 @@ fn a_way_gets_over_liquid_up_steep_ground_and_through_walls() {
     );
 }
 
+/// What is laid where nobody can use it is a flaw: the game loads with it, so its designer can
+/// mend it on the stage, and is held to it all the same. A floor is one where liquid stands
+/// over it, and a way where something standing on it closes it.
+#[test]
+fn a_floor_under_liquid_and_a_way_something_closes_are_flaws_the_game_loads_with() {
+    let lane = json!({
+        "type": "way",
+        "way": path("way", "lane"),
+        "points": [{ "x": 4.0, "y": 16.0 }, { "x": 20.0, "y": 16.0 }],
+    });
+    let wagon = |x: f64, y: f64| json!({ "type": "prop", "prop": path("prop", "wagon"), "at": { "x": x, "y": y } });
+    let with_wagon = |scene: Value| {
+        yard(scene).prop(
+            "wagon",
+            json!({ "type": "box", "width": 4.0, "depth": 4.0 }),
+        )
+    };
+    assert_eq!(
+        with_wagon(json!([lane, wagon(12.0, 16.0)])).flaws(),
+        ["a way something closes"]
+    );
+    assert_eq!(
+        with_wagon(json!([lane, wagon(12.0, 24.0)])).flaws(),
+        [""; 0],
+        "what stands beside a way closes nothing"
+    );
+    let sunk = |height: f64| {
+        river(yard(json!([{
+            "type": "floor",
+            "floor": path("floor", "terrace"),
+            "outline": outline(22.0, 10.0, 30.0, 14.0),
+            "height": height,
+        }])))
+    };
+    assert_eq!(sunk(-1.0).flaws(), ["a floor under liquid"]);
+    assert_eq!(
+        sunk(0.5).flaws(),
+        [""; 0],
+        "a floor over the liquid's level lies dry"
+    );
+}
+
 fn standing(content: &Content) -> &Area {
     let id = content
         .by_path::<AreaDef>(&path("area", "yard"))

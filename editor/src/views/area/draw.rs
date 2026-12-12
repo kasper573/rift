@@ -212,6 +212,11 @@ impl Drawing {
         held
     }
 
+    /// How many points the gesture in hand holds so far.
+    pub fn points(&self) -> usize {
+        self.points.len()
+    }
+
     /// Whether a gesture is in hand.
     pub fn in_hand(&self) -> bool {
         !self.points.is_empty() || self.press.is_some()
@@ -591,12 +596,7 @@ pub fn overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, frame: 
             painter.circle_filled(canvas.to_screen(*point), 3.0, ink);
         }
     }
-    let mut tip = kind.tip(&frame.reader, drawing, whole, take_away);
-    if let (Kind::Liquid(_), Some(flood)) = (kind, &view.liquid.flood)
-        && !take_away
-    {
-        tip = format!("{tip} · {}", super::tools::flood_said(flood));
-    }
+    let tip = tip_of(editor, view_key, frame, &kind, whole, take_away);
     match would_lay(editor, view_key, frame) {
         None => {
             painter.circle_stroke(at, 5.0, EStroke::new(1.5, ink));
@@ -626,6 +626,44 @@ pub fn overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, frame: 
             frame.labels.chip(tip_at, why, theme::DANGER);
         }
     }
+}
+
+/// What the ghost of `kind` says the next click and drag do.
+fn tip_of(
+    editor: &Editor,
+    view_key: &str,
+    frame: &AreaFrame,
+    kind: &Kind,
+    whole: bool,
+    take_away: bool,
+) -> String {
+    let view = editor.views.area.view(view_key);
+    let tip = kind.tip(&frame.reader, &view.drawing, whole, take_away);
+    match (kind, &view.liquid.flood) {
+        (Kind::Liquid(_), Some(flood)) if !take_away => {
+            format!("{tip} · {}", super::tools::flood_said(flood))
+        }
+        _ => tip,
+    }
+}
+
+/// What the ghost says where the pointer is, and why the gesture is refused there when it
+/// is: nothing with no kind armed or the pointer off the stage.
+pub fn said(
+    editor: &Editor,
+    ctx: &egui::Context,
+    view_key: &str,
+    frame: &AreaFrame,
+) -> Option<(String, Option<String>)> {
+    let (kind, _) = pending(editor, view_key, frame)?;
+    frame.pointer_ground?;
+    let (whole, take_away, _) = ctx.input(held);
+    let tip = tip_of(editor, view_key, frame, &kind, whole, take_away);
+    let refused = match would_lay(editor, view_key, frame) {
+        Some(Err(Refused(why))) => Some(why),
+        _ => None,
+    };
+    Some((tip, refused))
 }
 
 /// The outline of what `module` lays, dashed.

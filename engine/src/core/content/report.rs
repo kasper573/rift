@@ -20,6 +20,9 @@ pub struct ContentProblem {
     pub nearest: Option<String>,
     /// A point of the ground where what is wrong would be fine, when the rule knows one.
     pub spot: Option<Pos<Meters>>,
+    /// Whether the game loads with it: something wrong with the world the files make, which
+    /// its designer mends there, and which a game is held to all the same.
+    pub flaw: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +48,7 @@ pub const VERSION_RULE: &str = "content version";
 /// The rule a path breaks when nothing is at it.
 pub const MISSING_FILE: &str = "missing file";
 
+#[derive(Clone)]
 pub struct LoadReport {
     pub folder: String,
     pub build: String,
@@ -97,7 +101,13 @@ impl ContentProblem {
             expected: expected.to_string(),
             nearest: None,
             spot: None,
+            flaw: false,
         }
+    }
+
+    /// The problem as one the game loads with.
+    pub fn flaw(self) -> ContentProblem {
+        ContentProblem { flaw: true, ..self }
     }
 
     pub fn near(self, nearest: Option<String>) -> ContentProblem {

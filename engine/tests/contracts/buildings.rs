@@ -313,6 +313,49 @@ fn a_building_that_cannot_be_built_is_refused() {
         ),
         ["an opening no wall is cut for"]
     );
+    let parted = |change: &dyn Fn(&mut Value)| {
+        changed(&|house| {
+            house["storeys"] = json!([{
+                "rooms": [
+                    { "outline": [[0, 0], [6, 0], [6, 8], [0, 8]] },
+                    { "outline": [[6, 0], [12, 0], [12, 8], [6, 8]] },
+                ],
+                "openings": [{ "prop": path("prop", "door"), "side": 2, "along": 3 }],
+            }]);
+            change(house);
+        })
+    };
+    let open = |house: &mut Value| {
+        house["storeys"][0]["openings"][0]["passes"] = json!("open");
+    };
+    assert!(
+        parted(&|_| {}).try_load().is_ok(),
+        "a room no door leads to is a locked store while every door of the building is shut"
+    );
+    assert_eq!(
+        rules(parted(&open)),
+        ["a room no door leads to"],
+        "once a door of the building stands open"
+    );
+    let led = |lead: &dyn Fn(&mut Value)| {
+        parted(&|house| {
+            open(house);
+            lead(&mut house["storeys"][0]);
+        })
+        .try_load()
+        .is_ok()
+    };
+    assert!(
+        led(&|ground| ground["rooms"][1]["open"] = json!([3])),
+        "a side that stands open leads to the room beside it"
+    );
+    assert!(
+        led(&|ground| {
+            let door = json!({ "prop": path("prop", "door"), "room": 1, "side": 3, "along": 4 });
+            ground["openings"] = json!([ground["openings"][0], door]);
+        }),
+        "a door that is shut leads to a store kept locked"
+    );
     for (partition, rule) in [
         (
             json!({ "from": [2, 2], "to": [2, 2] }),
@@ -442,8 +485,8 @@ fn standing(content: &Content) -> &Area {
 }
 
 /// A house is walked into through a door that stands open and through nothing else: its walls
-/// keep a body out as a prop's footprint does, a door that is shut is wall, and so is the wall
-/// between two rooms no door leads through. A door that keeps hours is a gap while the sky
+/// keep a body out as a prop's footprint does, and a door that is shut is wall, out of the
+/// house or between two of its rooms. A door that keeps hours is a gap while the sky
 /// holds its condition and wall while it doesn't, to a body and to a line of reach alike, and
 /// whoever set out for it while it stood open stops before it once it has shut. A wall inside
 /// a room is walked round, and stops a line of reach only where it stands to the ceiling and
@@ -508,7 +551,7 @@ fn nobody_walks_through_a_wall_or_a_door_that_is_shut() {
     let inside = |at: Pos<Meters>, room: Pos<Meters>| {
         (at.x - room.x).abs() < 3.0 && (at.y - room.y).abs() < 2.0
     };
-    let open = || json!([door(json!("open"))]);
+    let open = || json!([door(json!("open")), between("shut")]);
     for (openings, partitions, hour, (enters, crosses, seen)) in [
         (
             json!([door(json!("shut"))]),
@@ -518,25 +561,19 @@ fn nobody_walks_through_a_wall_or_a_door_that_is_shut() {
         ),
         (open(), json!([]), NOON, (true, false, true)),
         (
-            json!([door(json!("open")), between("shut")]),
-            json!([]),
-            NOON,
-            (true, false, true),
-        ),
-        (
             json!([door(json!("open")), between("open")]),
             json!([]),
             NOON,
             (true, true, true),
         ),
         (
-            json!([door(by_day.clone())]),
+            json!([door(by_day.clone()), between("shut")]),
             json!([]),
             NOON,
             (true, false, true),
         ),
         (
-            json!([door(by_day.clone())]),
+            json!([door(by_day.clone()), between("shut")]),
             json!([]),
             MIDNIGHT,
             (false, false, false),
@@ -598,7 +635,7 @@ fn nobody_walks_through_a_wall_or_a_door_that_is_shut() {
         "a wall inside a room stands faced all round, as high as its kind: {ways:?} to {top}"
     );
 
-    let (mut sim, player) = served(json!([door(by_day)]), json!([]), NOON);
+    let (mut sim, player) = served(json!([door(by_day), between("shut")]), json!([]), NOON);
     ask(&mut sim, 1, hall);
     sim.tick();
     assert_ne!(

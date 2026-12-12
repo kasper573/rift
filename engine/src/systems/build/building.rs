@@ -8,7 +8,7 @@ use bevy::math::{DVec2, Vec3};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::climb::{self, LaidClimb};
+use super::climb::{self, Climb, LaidClimb};
 use super::laid::LaidShape;
 use super::outline::{self, Shell};
 use super::{
@@ -550,9 +550,16 @@ impl Building {
         }
     }
 
-    /// What is wrong with the building by the files it names: an opening no wall is cut for,
-    /// one that doesn't fit the wall it is set in, or a height for a roof that has none.
-    pub fn check_made(&self, content: &Content, pointer: &str, cx: &mut RowCheck) {
+    /// What is wrong with the building by the files it names and the `climbs` standing in its
+    /// area: an opening no wall is cut for, one that doesn't fit the wall it is set in, a
+    /// height for a roof that has none, or a room no way leads to.
+    pub fn check_made(
+        &self,
+        content: &Content,
+        climbs: &[&Climb],
+        pointer: &str,
+        cx: &mut RowCheck,
+    ) {
         let plan = BuildingPlan::of(content, self);
         if let Some(height) = self.roof_height
             && plan.roof().shape.height().is_none()
@@ -562,6 +569,15 @@ impl Building {
                 "a height for a roof that lies flat",
                 height.0,
                 "a roof that rises, or no height",
+            );
+        }
+        for (storey, room) in plan.shut_rooms(climbs) {
+            cx.flaw(
+                format!("{pointer}/storeys/{storey}/rooms/{room}"),
+                "a room no door leads to",
+                "walls all round it, no door in them, and no flight to it",
+                "a door, a side that stands open, or a flight, while any door of its \
+                 building stands open",
             );
         }
         for (storey, held) in self.storeys.iter().enumerate().skip(1) {
@@ -709,6 +725,12 @@ impl Building {
     /// Where a point of the building's own metres lies in its area.
     pub fn place(&self, local: DVec2) -> Pos<Meters> {
         self.at + self.yaw.rotate(Offset::new(local.x, local.y))
+    }
+
+    /// Where a point of the area lies in the building's own metres.
+    pub fn local(&self, at: Pos<Meters>) -> DVec2 {
+        let from = Degrees(-self.yaw.0).rotate(at - self.at);
+        DVec2::new(from.x, from.y)
     }
 
     /// The middle of the box round its ground storey.
@@ -1382,6 +1404,15 @@ impl PlannedPartition<'_> {
     }
 }
 
+/// Where a way through a building leads: out of it, into a room of a storey, or to nothing a
+/// body stands on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Led {
+    Outside,
+    Room(usize, usize),
+    Nowhere,
+}
+
 /// A building with the kinds it is made of at hand.
 pub(super) struct BuildingPlan<'a> {
     pub content: &'a Content,
@@ -1454,6 +1485,95 @@ impl<'a> BuildingPlan<'a> {
                 from: partition.from.meters(),
                 to: partition.to.meters(),
             })
+            .collect()
+    }
+
+    /// The rooms no way leads to, each by its storey and its place among the storey's rooms:
+    /// those reached from outside through no door, shut or open, no side that stands open, no
+    /// flight and none of the `climbs` standing in the building's area. None while no door of
+    /// the building ever passes a body and no side of it stands open, since a house shut all
+    /// round is one nobody is meant to enter.
+    pub fn shut_rooms(&self, climbs: &[&Climb]) -> Vec<(usize, usize)> {
+        let storeys = &self.building.storeys;
+        let room_at = |storey: usize, at: DVec2| {
+            let rooms = &storeys.get(storey)?.rooms;
+            let room = rooms
+                .iter()
+                .position(|room| outline::holds(&room.corners(), at))?;
+            Some(Led::Room(storey, room))
+        };
+        // Only the ground storey's walls stand on ground a body walks up to.
+        let beside = |storey: usize, at: DVec2| {
+            room_at(storey, at).unwrap_or(if storey == 0 {
+                Led::Outside
+            } else {
+                Led::Nowhere
+            })
+        };
+        let mut links: Vec<(Led, Led)> = Vec::new();
+        let mut entered = false;
+        for (storey, held) in storeys.iter().enumerate() {
+            let across = |on: DVec2, outward: DVec2| {
+                (
+                    beside(storey, on - outward * PROBE),
+                    beside(storey, on + outward * PROBE),
+                )
+            };
+            for opening in self.openings(storey) {
+                // A window is no way in, however it stands.
+                if opening.passes != OpeningPasses::Sight {
+                    links.push(across(opening.on, opening.outward));
+                }
+                entered |= opening.passes.bodies() || opening.passes.when().is_some();
+            }
+            for room in &held.rooms {
+                for side in &room.open {
+                    let Some((from, to)) = room.side(*side) else {
+                        continue;
+                    };
+                    if let Some(way) = (to - from).try_normalize() {
+                        links.push(across((from + to) / 2.0, outline::outward(way)));
+                        entered = true;
+                    }
+                }
+            }
+            for flight in self.flights(storey) {
+                let top = flight.foot + flight.way * (flight.run + PROBE);
+                links.push((
+                    beside(storey, flight.foot + flight.way * PROBE),
+                    beside(storey + 1, top),
+                ));
+            }
+        }
+        if !entered {
+            return Vec::new();
+        }
+        for climb in climbs {
+            let end = |at: Pos<Meters>, storey: Storey| {
+                room_at(usize::from(storey.0), self.building.local(at)).unwrap_or(Led::Outside)
+            };
+            links.push((end(climb.foot, climb.from), end(climb.top, climb.to)));
+        }
+        let mut reached = vec![Led::Outside];
+        let mut next = 0;
+        while let Some(&from) = reached.get(next) {
+            next += 1;
+            for &(a, b) in &links {
+                let to = match from {
+                    _ if a == from => b,
+                    _ if b == from => a,
+                    _ => continue,
+                };
+                if to != Led::Nowhere && !reached.contains(&to) {
+                    reached.push(to);
+                }
+            }
+        }
+        storeys
+            .iter()
+            .enumerate()
+            .flat_map(|(storey, held)| (0..held.rooms.len()).map(move |room| (storey, room)))
+            .filter(|(storey, room)| !reached.contains(&Led::Room(*storey, *room)))
             .collect()
     }
 

@@ -1199,6 +1199,24 @@ impl Game {
         .unwrap_or_else(|report| panic!("{report}"))
     }
 
+    /// The rules of the flaws the game loads with, held to every rule: what is wrong with the
+    /// world its files make, which it loads with all the same.
+    pub fn flaws(self) -> Vec<&'static str> {
+        let content = engine::core::content::load(
+            self.registry(),
+            Arc::new(self.folder()),
+            version::build(),
+            "the test game did not load",
+            engine::core::content::LoadPurpose::Check,
+        )
+        .unwrap_or_else(|report| panic!("{report}"));
+        content
+            .flaws()
+            .iter()
+            .map(|flaw| flaw.problem.rule)
+            .collect()
+    }
+
     /// Holds the game to everything a whole game must provide besides what it declares: every file
     /// the engine itself requires, and every quest and shop within a character's reach.
     pub fn whole(mut self) -> Game {
@@ -1214,6 +1232,7 @@ impl Game {
             "the test game did not load",
             engine::core::content::LoadPurpose::Check,
         )
+        .and_then(Content::held)
     }
 
     /// The game loaded again after `earlier` passed a thorough load, as an editor loads a folder
@@ -1239,6 +1258,7 @@ impl Game {
             engine::core::content::LoadPurpose::Check,
             Some(passed),
         )
+        .and_then(Content::held)
     }
 
     /// What the game is held to: a whole game's every type, settings and fixture, or, unless it is

@@ -983,6 +983,7 @@ pub fn load_again(
         builder: ContentBuilder::default(),
         snapshot: None,
         errors,
+        flaws: Vec::new(),
         warnings: Vec::new(),
         indexes: HashMap::new(),
         failed: HashSet::new(),
@@ -1028,16 +1029,23 @@ pub fn load_again(
         let mut warnings = std::mem::take(&mut loading.warnings);
         warnings.sort_by(|a, b| (&a.file, &a.problem.found).cmp(&(&b.file, &b.problem.found)));
         loading.built(LoadWarnings(warnings));
-        if purpose == LoadPurpose::Check {
+        let flaws = std::mem::take(&mut loading.flaws);
+        // A load that found flaws vouches for nothing, so the next finds them again.
+        let passed = purpose == LoadPurpose::Check && flaws.is_empty();
+        loading.built(LoadFlaws((!flaws.is_empty()).then(|| {
+            LoadReport::new(folder.name(), build, version.0, outcome, flaws)
+        })));
+        if passed {
             loading.built(PassedThorough);
         }
         let content = loading.content();
-        if purpose == LoadPurpose::Check {
+        if passed {
             folder.vouch_for(&loading.hashed);
             folder.vouch_for_parts(content.built::<BundlePartLists>());
         }
         Ok(content)
     } else {
+        loading.errors.append(&mut loading.flaws);
         Err(LoadReport::new(
             folder.name(),
             build,
@@ -1048,6 +1056,10 @@ pub fn load_again(
     }
 }
 
+/// What is wrong with a game that loaded, in the world its files make: its flaws, which it is
+/// held to as to any rule, though it loads with them so its designer can mend them there.
+pub struct LoadFlaws(pub Option<LoadReport>);
+
 /// What a game that loaded costs or leaves unseen, by the file each is about: the loader's warnings,
 /// the designer's to accept.
 pub struct LoadWarnings(pub Vec<LoadError>);
@@ -1057,6 +1069,24 @@ pub struct LoadWarnings(pub Vec<LoadError>);
 struct PassedThorough;
 
 impl Content {
+    /// The flaws the game loaded with.
+    pub fn flaws(&self) -> &[LoadError] {
+        self.try_built::<LoadFlaws>()
+            .and_then(|flaws| flaws.0.as_ref())
+            .map_or(&[], |report| &report.errors)
+    }
+
+    /// The content as a game is held to it: refused for the flaws it loaded with.
+    pub fn held(self) -> Result<Content, LoadReport> {
+        match self
+            .try_built::<LoadFlaws>()
+            .and_then(|flaws| flaws.0.clone())
+        {
+            Some(report) => Err(report),
+            None => Ok(self),
+        }
+    }
+
     /// This content as one a thorough load made, for content loaded to play that a thorough load
     /// of the very files it was loaded from has passed since.
     pub fn passed_thorough(&self) -> Content {
@@ -1099,6 +1129,7 @@ pub(super) fn check_files(
             .filter(|error| touches(&error.file))
             .cloned()
             .collect(),
+        flaws: Vec::new(),
         warnings: Vec::new(),
         indexes: HashMap::new(),
         failed: HashSet::new(),
@@ -1172,6 +1203,8 @@ pub struct Loading {
     builder: ContentBuilder,
     snapshot: Option<Content>,
     errors: Vec<LoadError>,
+    /// What is wrong that the game loads with.
+    flaws: Vec<LoadError>,
     warnings: Vec<LoadError>,
     indexes: HashMap<String, Arc<JsonIndex>>,
     failed: HashSet<FileKey>,
@@ -1254,11 +1287,15 @@ impl Loading {
     }
 
     pub fn error(&mut self, error: LoadError) {
-        self.errors.push(error);
+        if error.problem.flaw {
+            self.flaws.push(error);
+        } else {
+            self.errors.push(error);
+        }
     }
 
     pub fn file_error(&mut self, file: impl Into<String>, at: ErrorPlace, problem: ContentProblem) {
-        self.errors.push(LoadError {
+        self.error(LoadError {
             file: file.into(),
             at,
             problem,
