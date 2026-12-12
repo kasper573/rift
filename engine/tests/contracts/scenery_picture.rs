@@ -32,10 +32,11 @@ use engine::core::render::world::sky::Daylight;
 use engine::core::render::world::terrain::PICTURE_STRETCH;
 use engine::core::render::world::{self, WorldScenePlugin};
 use engine::core::render::{CameraRig, Shot, WorldCamera};
-use engine::core::units::{Celsius, Degrees, Meters};
+use engine::core::units::{Celsius, Degrees, Meters, Storey};
 use engine::core::vfx::render::VfxMaterialsPlugin;
 use engine::systems::area::rain::{RainField, Shelter};
 use engine::systems::area::scenery::{self, Eyes, SceneryPlugin, ShowsProp, Sight};
+use engine::systems::area::storey::StoreyPos;
 use engine::systems::area::{self, Area, AreaDef, PropDef};
 use serde_json::json;
 use tempfile::TempDir;
@@ -366,6 +367,40 @@ fn a_prop_in_the_cameras_way_clears_round_the_one_it_follows_and_shows_whole_els
 
 /// The field standing whole before a camera whose picture is read back: the app, kept so what
 /// it holds can be asked, and the game's folder, kept for as long as the app reads it.
+/// A door bodies go through swings out of the way of one that comes to it, and shut again
+/// once it has gone: its leaf fills its doorway until a body stands before it, turns aside into
+/// the house, away from the body, and fills the doorway again behind it.
+#[test]
+fn a_door_bodies_go_through_swings_out_of_the_way_of_one_that_comes_to_it_and_shut_behind_it() {
+    let gpu = crate::gpu::exclusive();
+    let middle = ORIGIN.world_point(DOOR, Meters(1.0));
+    let eye = ORIGIN.world_point(Pos::new(DOOR.x, DOOR.y + 8.0), Meters(3.0));
+    let mut staged = stage(&gpu, doored(), eye, middle, plain_video());
+    let red = |[r, g, b]: [f32; 3]| r > 2.0 * g && r > 2.0 * b;
+    let mut leaf_shown = |bodies: &[StoreyPos]| {
+        scenery::bodies_stand(staged.app.world_mut(), staged.stood, bodies);
+        staged.app.update();
+        staged.shoot().counted_near(middle, 10, red)
+    };
+    let shut = leaf_shown(&[]);
+    assert!(
+        shut > 400,
+        "shut, the leaf fills its doorway: {shut} pixels"
+    );
+    let before_it = StoreyPos::ground(Pos::new(DOOR.x, DOOR.y + 0.6));
+    let open = leaf_shown(&[before_it]);
+    assert!(
+        open * 10 < shut,
+        "with a body before it the leaf stands aside: {open} of {shut} pixels"
+    );
+    let upstairs = StoreyPos::new(before_it.pos, Storey(1));
+    let behind = leaf_shown(&[upstairs]);
+    assert!(
+        behind * 10 > shut * 9,
+        "and shut again once no body of its storey is near: {behind} of {shut} pixels"
+    );
+}
+
 struct Staged {
     app: App,
     camera: Entity,
@@ -1239,6 +1274,81 @@ fn walls() -> Game {
             ]),
         )
         .hero("field", 2.0, 2.0)
+}
+
+/// Where the door of the house of [`doored`] stands: in the middle of its south wall.
+const DOOR: Pos<Meters> = Pos::new(16.0, 14.0);
+
+/// A field with a house of grey stone on it, a red door bodies go through in its south wall.
+fn doored() -> Game {
+    let stone = path("prop_material", "stone");
+    open(json!([{
+        "type": "building",
+        "style": path("building_style", "house"),
+        "at": { "x": DOOR.x - 4.0, "y": DOOR.y - 4.0 },
+        "storeys": [{
+            "rooms": [{ "outline": [[0, 0], [16, 0], [16, 8], [0, 8]] }],
+            "openings": [{ "prop": path("prop", "door"), "side": 2, "along": 8 }],
+        }],
+    }]))
+    .shader_on("stone", PROP)
+    .row(
+        "prop_material",
+        "stone",
+        json!({ "shader": path("vfx_shader", "stone") }),
+    )
+    .row(
+        "wall",
+        "plain",
+        json!({
+            "name": "Plain wall",
+            "height": 3.0,
+            "thick": 0.2,
+            "look": { "type": "faced", "material": stone, "tile": 2.0 },
+        }),
+    )
+    .row(
+        "floor",
+        "slab",
+        json!({
+            "name": "Slab",
+            "look": {
+                "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
+                "surface": path("surface", testkit::TURF),
+            },
+        }),
+    )
+    .row(
+        "roof",
+        "flat",
+        json!({
+            "name": "Flat",
+            "shape": { "type": "flat" },
+            "eaves": 0.2,
+            "verge": 0.2,
+            "cover": { "type": "sheet", "material": stone, "tile": 2.0, "thick": 0.1 },
+        }),
+    )
+    .row(
+        "building_style",
+        "house",
+        json!({
+            "name": "House",
+            "walls": [path("wall", "plain")],
+            "inner": path("wall", "plain"),
+            "floor": path("floor", "slab"),
+            "roof": path("roof", "flat"),
+            "door": path("prop", "door"),
+        }),
+    )
+    .prop_of(
+        "door",
+        box_glb(Vec3::new(2.0, 2.2, 0.1), "paint", [1.0, 0.0, 0.0, 1.0]),
+        json!({
+            "footprint": { "type": "none" },
+            "opening": { "through": "z", "passes": "open" },
+        }),
+    )
 }
 
 /// What the camera read back, by the readback that asked for it.

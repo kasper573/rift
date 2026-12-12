@@ -369,8 +369,21 @@ fn an_area_is_held_to_its_budgets_of_lights_and_props() {
             1,
         )
     };
-    let cases: [(&str, Value); 3] = [
+    let lamp = |x: f32| json!({ "type": "prop", "prop": path("prop", "lamp"), "at": { "x": x, "y": 2.0 } });
+    let lamps: Vec<Value> = (0..513).map(|i| lamp((i % 14) as f32 + 1.0)).collect();
+    let game = || {
+        game()
+            .prop("lamp", json!({ "type": "none" }))
+            .edit("prop", "lamp", |lamp| {
+                lamp["light"] = json!({
+                    "color": [255, 200, 120], "intensity": 4.0, "radius": 3.0,
+                    "at": { "x": 0.0, "y": 1.0 }, "height": 2.0,
+                });
+            })
+    };
+    let cases: [(&str, Value); 4] = [
         ("too many lights", Value::Array(lights)),
+        ("too many lights", Value::Array(lamps)),
         ("too many props", json!([scatter(2.0)])),
         (
             "too many props",
@@ -393,6 +406,25 @@ fn an_area_is_held_to_its_budgets_of_lights_and_props() {
         .load();
     let meadow = area::load(&content, area_id(&content, "meadow"));
     assert_eq!(meadow.props_within(meadow.size.bounds()).len(), 487);
+
+    let turned = json!({
+        "type": "prop", "prop": path("prop", "lamp"), "at": { "x": 8.0, "y": 8.0 },
+        "yaw": 90.0, "scale": 2.0,
+    });
+    let content = game()
+        .area("meadow", &Map::open(16, 16), json!([turned]))
+        .load();
+    let meadow = area::load(&content, area_id(&content, "meadow"));
+    let lit: Vec<(Pos<Meters>, Meters)> = meadow
+        .lights
+        .iter()
+        .map(|light| (light.at, light.height))
+        .collect();
+    assert_eq!(
+        lit,
+        [(Pos::new(6.0, 8.0), Meters(4.0))],
+        "a lamp's kind carries its light, which sits on the lamp as it is turned and sized"
+    );
 }
 
 #[test]

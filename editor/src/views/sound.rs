@@ -14,6 +14,7 @@ use engine::core::text::{StyledLine, Typewriter};
 use engine::core::units::Meters;
 use engine::systems::GameSettings;
 use engine::systems::area::sky::Sky;
+use engine::systems::area::soundscape::HeardAround;
 use engine::systems::area::{self, AreaId};
 use ui::egui::Ui;
 
@@ -49,10 +50,9 @@ pub fn listen(
 ) {
     let area = area::load(content, area_id);
     let hearing = content.built::<GameSettings>().hearing;
-    let heard = area
-        .soundscapes
-        .iter()
-        .map(|soundscape| soundscape.zone(content, |when| sky.share(when)))
+    let around = HeardAround::of(area, content, at);
+    let heard = area::soundscape::zones(area, content, &around, |when| sky.share(when))
+        .into_iter()
         .enumerate()
         .filter_map(|(index, zone)| {
             let positional = zone.heard_from(at, &hearing)?;

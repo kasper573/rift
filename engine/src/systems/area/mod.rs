@@ -118,6 +118,7 @@ use crate::systems::area::sky::SkyTable;
 use crate::systems::area::stand::{GrownProp, Stands};
 use crate::systems::area_instance::AreaInstanceRules;
 use crate::systems::area_map::pictures::MapDetail;
+use crate::systems::build::building::DoorLeaf;
 use crate::systems::build::{
     Building, BuiltPiece, BuiltPieces, Climb, Floor, LaidFault, LaidOn, WallRun,
 };
@@ -1282,7 +1283,14 @@ pub struct Area {
     /// Where each of `prop_sources` was written: the path of the node in the area's scene that is
     /// the module or brings it.
     pub prop_origins: Vec<String>,
+    /// The lights standing in it: those its scene places, and those the props it stands carry.
     pub lights: Vec<PointLightDef>,
+    /// The module that brings each of `lights`, by its place among the placed modules.
+    pub lit_by: Vec<u32>,
+    /// The props standing in it whose kinds are heard round them.
+    pub sounding: Vec<PropPlacement>,
+    /// The doors bodies go through, by their place among the prop sources.
+    pub door_leaves: Arc<HashMap<u32, DoorLeaf>>,
     /// The props, placed and scattered, that act of their own accord, playing vfx or sending
     /// ripples over the liquid.
     pub acting: Vec<PropPlacement>,
@@ -2413,7 +2421,11 @@ fn build_all(loading: &mut Loading) {
         let door = prop.opening.iter().filter_map(|opening| {
             Some(("/opening/passes/when".to_owned(), opening.passes.when()?))
         });
-        for (pointer, when) in effects.chain(door) {
+        let light = (prop.light.iter())
+            .filter_map(|light| Some(("/light/when".to_owned(), light.when.as_ref()?)));
+        let sound = (prop.sound.iter())
+            .filter_map(|sound| Some(("/sound/when".to_owned(), sound.when.as_ref()?)));
+        for (pointer, when) in effects.chain(door).chain(light).chain(sound) {
             if let Err(fault) = sky.follow(&content, when) {
                 check.error(pointer, fault.rule, format!("{when:?}"), fault.expected);
             }
@@ -2707,10 +2719,14 @@ fn build_area(
     );
     let mut prop_sources: Vec<AreaModule> = Vec::new();
     let mut prop_origins: Vec<String> = Vec::new();
+    // The module that brings each prop source, by its place among the placed modules.
+    let mut brought_by: Vec<u32> = Vec::new();
     let mut lights: Vec<PointLightDef> = Vec::new();
+    let mut lit_by: Vec<u32> = Vec::new();
     let mut built: Vec<(u32, BuiltPiece)> = Vec::new();
     // The storey of its building each prop set in a wall is of, by its place among the sources.
     let mut set_in_walls: HashMap<usize, Housed> = HashMap::default();
+    let mut door_leaves: HashMap<u32, DoorLeaf> = HashMap::default();
     let mut laid_blocks: Vec<Vec<Pos<Meters>>> = Vec::new();
     let mut laid_faults = std::mem::take(&mut decks.faults);
     // The props cut to fit where they are laid, each by its place among the prop sources.
@@ -2739,6 +2755,7 @@ fn build_area(
             let source = prop_sources.len() as u32;
             prop_sources.push(placed.module.clone());
             prop_origins.push(placed.origin.clone());
+            brought_by.push(index as u32);
             built.extend(work.pieces.into_iter().map(|piece| (source, piece)));
             for (prop, cut) in work.props {
                 if let Some(cut) = cut {
@@ -2746,6 +2763,7 @@ fn build_area(
                 }
                 prop_sources.push(AreaModule::Prop(prop));
                 prop_origins.push(placed.origin.clone());
+                brought_by.push(index as u32);
             }
             match &placed.module {
                 AreaModule::Floor(floor) if !floor.storey.is_ground() => over_ground
@@ -2765,11 +2783,13 @@ fn build_area(
             AreaModule::Prop(_) | AreaModule::Strewn(_) => {
                 prop_sources.push(placed.module.clone());
                 prop_origins.push(placed.origin.clone());
+                brought_by.push(index as u32);
             }
             AreaModule::Building(building) => {
                 let source = prop_sources.len() as u32;
                 prop_sources.push(placed.module.clone());
                 prop_origins.push(placed.origin.clone());
+                brought_by.push(index as u32);
                 let foot = building.foot(ground.sculpted.as_ref().unwrap_or(&ground.heights));
                 let nth = over_ground.buildings.len() as u32;
                 let stood = building.stand(content, foot, nth, |at| Meters(on.under(at)));
@@ -2789,14 +2809,45 @@ fn build_area(
                     .doors
                     .extend(building.timed_doors(content, foot));
                 built.extend(stood.pieces.into_iter().map(|piece| (source, piece)));
-                for (housed, opening) in stood.openings {
-                    set_in_walls.insert(prop_sources.len(), housed);
-                    prop_sources.push(AreaModule::Prop(opening));
+                for opening in stood.openings {
+                    if opening.passes.bodies() || opening.passes.when().is_some() {
+                        door_leaves.insert(
+                            prop_sources.len() as u32,
+                            DoorLeaf {
+                                storey: Storey(opening.housed.storey()),
+                                when: opening.passes.when().cloned(),
+                            },
+                        );
+                    }
+                    set_in_walls.insert(prop_sources.len(), opening.housed);
+                    prop_sources.push(AreaModule::Prop(opening.placed));
                     prop_origins.push(placed.origin.clone());
+                    brought_by.push(index as u32);
                 }
             }
-            AreaModule::Light(light) => lights.push(light.clone()),
+            AreaModule::Light(light) => {
+                lights.push(light.clone());
+                lit_by.push(index as u32);
+            }
             _ => {}
+        }
+    }
+    let mut sounding: Vec<PropPlacement> = Vec::new();
+    for (module, &brought_by) in prop_sources.iter().zip(&brought_by) {
+        let AreaModule::Prop(placed) = module else {
+            continue;
+        };
+        let kind = placed.prop.get(content);
+        if let Some(light) = &kind.light {
+            let over = match kind.stands {
+                PropStance::Afloat => ground.liquid.depth_at(&ground.heights, placed.at),
+                PropStance::Ground | PropStance::Snap => Meters(0.0),
+            };
+            lights.push(light.carried(placed, Meters(over.0 + placed.rise.0)));
+            lit_by.push(brought_by);
+        }
+        if kind.sound.is_some() {
+            sounding.push(placed.clone());
         }
     }
     let sourced_props: Vec<(u32, &PropPlacement)> = prop_sources
@@ -2978,6 +3029,9 @@ fn build_area(
         counted: None,
         prop_origins,
         lights,
+        lit_by,
+        sounding,
+        door_leaves: Arc::new(door_leaves),
         acting,
         fields: walk::WalkFields::empty(walk::draughts(content, modules)),
         // A game whose settings didn't load is only told what is wrong with it.
@@ -3045,32 +3099,41 @@ fn count_budgets(
             _ => Vec::new(),
         })
         .collect();
+    let mut refuse = |placed: &Flattened, over: Option<usize>, what: &str, per_tile: usize| {
+        let Some(over) = over else {
+            return;
+        };
+        let side = block.0;
+        check.error(
+            module_pointer(placed, ""),
+            match what {
+                "lights" => "too many lights",
+                _ => "too many props",
+            },
+            format!("{over} {what} on a {side} m square of ground"),
+            format!(
+                "at most {per_tile} {what} a {} m tile of ground on average over each {side} m \
+                 square, {} in all",
+                TILE_SIDE.0,
+                BlockBudget::most(per_tile),
+            ),
+        );
+    };
     for (placed, strewn) in modules.iter().zip(&strewn) {
-        let (over, rule, what, per_tile) = match &placed.module {
-            AreaModule::Prop(prop) => (propped.add(prop.at), "too many props", "props", MAX_PROPS),
-            AreaModule::Strewn(_) => {
-                let over = strewn.iter().filter_map(|&at| propped.add(at)).last();
-                (over, "too many props", "props", MAX_PROPS)
-            }
-            AreaModule::Light(light) => {
-                (lit.add(light.at), "too many lights", "lights", MAX_LIGHTS)
-            }
+        let over = match &placed.module {
+            AreaModule::Prop(prop) => propped.add(prop.at),
+            AreaModule::Strewn(_) => strewn.iter().filter_map(|&at| propped.add(at)).last(),
             _ => continue,
         };
-        if let Some(over) = over {
-            let side = block.0;
-            check.error(
-                module_pointer(placed, ""),
-                rule,
-                format!("{over} {what} on a {side} m square of ground"),
-                format!(
-                    "at most {per_tile} {what} a {} m tile of ground on average over each {side} \
-                     m square, {} in all",
-                    TILE_SIDE.0,
-                    BlockBudget::most(per_tile),
-                ),
-            );
-        }
+        refuse(placed, over, "props", MAX_PROPS);
+    }
+    for (light, &by) in area.lights.iter().zip(&area.lit_by) {
+        refuse(
+            &modules[by as usize],
+            lit.add(light.at),
+            "lights",
+            MAX_LIGHTS,
+        );
     }
     BudgetCounts {
         props: propped.counts,
@@ -3166,10 +3229,10 @@ impl BudgetCounts {
         };
         let mut shifts: Vec<(Counted, Pos<Meters>, bool)> = Vec::new();
         let apart = [
-            (&gone, before.modules, was, false),
-            (&come, modules, now, true),
+            (&gone, before.modules, (before.area, was), false),
+            (&come, modules, (area, now), true),
         ];
-        for (places, modules, clearing, more) in apart {
+        for (places, modules, (area, clearing), more) in apart {
             for placed in places.iter().map(|&place| &modules[place]) {
                 match &placed.module {
                     AreaModule::Prop(prop) => shifts.push((Counted::Prop, prop.at, more)),
@@ -3178,10 +3241,12 @@ impl BudgetCounts {
                             .expand(clearing)
                             .map(|strewn| (Counted::Prop, strewn.at, more)),
                     ),
-                    AreaModule::Light(light) => shifts.push((Counted::Light, light.at, more)),
                     _ => {}
                 }
             }
+            let brought = (area.lights.iter().zip(&area.lit_by))
+                .filter(|(_, by)| places.contains(&(**by as usize)));
+            shifts.extend(brought.map(|(light, _)| (Counted::Light, light.at, more)));
         }
         let mut stretches = ground.to_vec();
         if !scene.is_empty() {

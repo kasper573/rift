@@ -54,6 +54,7 @@ use super::prop::PropDef;
 use super::prop_material::PropMaterialId;
 use super::rain::RainField;
 use super::shown_weather::{ShownWeather, ShownWeatherPlugin};
+use super::storey::StoreyPos;
 use super::terrain::PieceShape;
 use super::{
     Area, AreaModule, ClimateDef, LaidFog, LightingDef, PointLightDef, Weather, Wind, tile_alike,
@@ -357,6 +358,15 @@ pub fn view_from(world: &mut World, scenery: Scenery, sight: Sight) {
             if ground_shortfall(&clipmap).any() {
                 streaming.unsettle();
             }
+        }
+    });
+}
+
+/// Tells `scenery` where the bodies of its area stand, for its doors to swing out of their way.
+pub fn bodies_stand(world: &mut World, scenery: Scenery, bodies: &[StoreyPos]) {
+    world.resource_scope(|world, mut streams: Mut<Streams>| {
+        if let Some(streaming) = streams.bypass_change_detection().0.get_mut(&scenery.root) {
+            instances::swing_doors(world, streaming, scenery.root, bodies);
         }
     });
 }

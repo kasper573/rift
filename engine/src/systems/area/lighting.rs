@@ -271,21 +271,29 @@ pub struct PointLightDef {
 
 impl PointLightDef {
     pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
-        cx.range(
-            format!("{pointer}/intensity"),
-            self.intensity,
-            0.0,
-            100.0,
-            "brightness",
-        );
-        cx.range(format!("{pointer}/radius"), self.radius.0, 0.5, 32.0, "m");
-        cx.range(format!("{pointer}/height"), self.height.0, 0.0, 16.0, "m");
-        cx.range(
-            format!("{pointer}/flicker"),
-            self.flicker,
-            0.0,
-            1.0,
-            "flicker",
+        check_point(
+            pointer,
+            cx,
+            (self.intensity, self.radius, self.height, self.flicker),
         );
     }
+}
+
+/// Holds a point light at `pointer`, a scene's own or one a prop carries, to how bright it
+/// shines, how far it reaches, how high it sits and how much it flickers.
+pub fn check_point(
+    pointer: &str,
+    cx: &mut RowCheck,
+    (intensity, radius, height, flicker): (f32, Meters, Meters, f32),
+) {
+    cx.range(
+        format!("{pointer}/intensity"),
+        intensity,
+        0.0,
+        100.0,
+        "brightness",
+    );
+    cx.range(format!("{pointer}/radius"), radius.0, 0.5, 32.0, "m");
+    cx.range(format!("{pointer}/height"), height.0, 0.0, 16.0, "m");
+    cx.range(format!("{pointer}/flicker"), flicker, 0.0, 1.0, "flicker");
 }

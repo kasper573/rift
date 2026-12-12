@@ -29,10 +29,11 @@ use crate::core::units::{MeterSize, Meters};
 use crate::core::vfx::render::SiteExtent;
 use crate::core::vfx::standing::StandingVfx;
 use crate::core::work::{Work, WorkKind, WorkStep};
-use crate::systems::actor::Hitbox;
 use crate::systems::actor::plate::{self, PlateLabel};
+use crate::systems::actor::{Actor, Hitbox};
 use crate::systems::area::rain::FallHeard;
 use crate::systems::area::sky::{self, Sky};
+use crate::systems::area::storey::StoreyPos;
 use crate::systems::liquid::ripples::RippleSpot;
 use crate::systems::liquid::shown::ShownLiquids;
 use crate::systems::movement::{Position, RenderPosition};
@@ -59,6 +60,7 @@ impl Plugin for AreaRenderPlugin {
                     super::weather::tell_time.run_if(resource_exists::<Content>),
                     show_area,
                     follow_view,
+                    swing_doors,
                     follow_daylight,
                     place_objects,
                     play_prop_effects,
@@ -235,6 +237,20 @@ fn follow_view(world: &mut World) {
         eyes: Eyes::orbiting(rig.framing(), lift),
     };
     scenery::view_from(world, stood, sight);
+}
+
+/// Tells the shown scenery where every body stands, so its doors swing out of their way.
+fn swing_doors(world: &mut World, bodies: &mut QueryState<&RenderPosition, With<Actor>>) {
+    let Some(stood) = world
+        .resource::<ShownArea>()
+        .0
+        .as_ref()
+        .map(|standing| standing.scenery)
+    else {
+        return;
+    };
+    let bodies: Vec<StoreyPos> = bodies.iter(world).map(RenderPosition::stands).collect();
+    scenery::bodies_stand(world, stood, &bodies);
 }
 
 /// How much wider and higher than the camera's view the scenery takes its view to be: a camera

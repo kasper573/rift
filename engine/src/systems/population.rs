@@ -273,8 +273,8 @@ impl PopulationDef {
     }
 
     /// Whether one of it may be put down at `at` of `area`, where the terrain `terrain` of the
-    /// area's lies: on what it lives on, within `ground`, and inside no building but the one the
-    /// ground was laid in.
+    /// area's lies: on what it lives on, within `ground`, and in the building the ground was laid
+    /// in, or in none when it was laid under the open sky.
     fn lives_at(&self, area: &Area, ground: &LivedGround, at: Pos<Meters>, terrain: u8) -> bool {
         if !ground.holds(at) {
             return false;
@@ -282,7 +282,7 @@ impl PopulationDef {
         let housed = area
             .building_at(at, Storey::GROUND)
             .map(|(building, _)| building);
-        if housed.is_some() && housed != ground.home(area) {
+        if housed != ground.home(area) {
             return false;
         }
         match &self.lives_on {
@@ -519,11 +519,20 @@ impl LivedGround {
     /// The building of `area` it was laid in, by its place among the area's: none for ground laid
     /// under the open sky, or over more than a building holds.
     fn home(&self, area: &Area) -> Option<u32> {
-        match self.shape {
+        let housed = |at: Pos<Meters>| {
+            area.building_at(at, Storey::GROUND)
+                .map(|(building, _)| building)
+        };
+        match &self.shape {
             LivedShape::All => None,
-            _ => area
-                .building_at(self.middle(), Storey::GROUND)
-                .map(|(building, _)| building),
+            LivedShape::Round { at, .. } => housed(*at),
+            LivedShape::Outline(outline) => {
+                let home = housed(*outline.first()?)?;
+                outline
+                    .iter()
+                    .all(|&corner| housed(corner) == Some(home))
+                    .then_some(home)
+            }
         }
     }
 

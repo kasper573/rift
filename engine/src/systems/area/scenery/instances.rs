@@ -15,6 +15,7 @@ use std::sync::Arc;
 
 use bevy::camera::primitives::Aabb;
 use bevy::gltf::{Gltf, GltfMaterial};
+use bevy::math::DVec2;
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::tasks::Task;
@@ -53,12 +54,14 @@ use crate::core::render::world::gpu::upload;
 use crate::core::render::world::lod::{self, GRAIN_PIXELS};
 use crate::core::render::world::material::{self, MaterialLook, WorldMaterial};
 use crate::core::render::{RenderOrigin, WorldPlace};
-use crate::core::units::{GROUND_ORIGIN, MeterSize, Meters};
+use crate::core::units::{GROUND_ORIGIN, MeterSize, Meters, Storey};
 use crate::core::vfx::shader::CompiledVfxShaders;
 use crate::core::vfx::uniform::{ParamsUniform, ShaderValue};
 use crate::core::work::{Work, WorkKind, WorkStep};
 use crate::systems::area::prop::{PropDef, PropId, StrewMix};
 use crate::systems::area::prop_material::{PropMaterialDef, PropMaterialId};
+use crate::systems::area::sky::{SkyCondition, SkyOver};
+use crate::systems::area::storey::StoreyPos;
 use crate::systems::area::{Area, AreaModule, PropPlacement};
 use crate::systems::build::building::{BuiltKey, BuiltPiece, BuiltShape};
 
@@ -103,6 +106,7 @@ pub(super) struct Instances {
     dressed_for: Option<PropDetail>,
     standing: HashMap<u64, Standing>,
     stale: HashSet<u64>,
+    doors: Doors,
     /// Counts each time the props standing change.
     props_revision: u64,
     wanted: Option<Wanted>,
@@ -193,6 +197,7 @@ impl Instances {
             dressed_for: None,
             standing: HashMap::default(),
             stale: HashSet::default(),
+            doors: Doors::of(content, area),
             props_revision: 0,
             wanted: None,
             picking: None,
@@ -271,6 +276,7 @@ impl Instances {
             .filter(|(prop, _)| !self.looks.contains_key(prop))
             .collect();
         self.filed = area.sources_by_chunk.clone();
+        self.doors = self.doors.following(content, area, &moved);
         let lots = &self.dressing.lots;
         self.built = Arc::new(BuiltRows::following(&self.built, area, |row| {
             lots.contains_key(&Drawn::Built(row))
@@ -396,6 +402,7 @@ struct Standing {
     drawn: HashSet<Drawn>,
     instances: u32,
     sources: Vec<Option<u32>>,
+    leaves: Vec<StoodLeaf>,
     /// The key of what stood at the lot's place before, drawn on until this lot is dressed, so
     /// the place is never bare while the models it needs load.
     replacing: Option<u64>,
@@ -1979,6 +1986,14 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
         let instances = &mut streaming.instances;
         let anchor = lot.bounds(streaming.area.size.bounds()).origin;
         let shown = matches!(lot, Lot::Copies(..));
+        let mut expanded = expanded;
+        let leaves = instances.doors.leaves_of(&expanded);
+        for leaf in &leaves {
+            let turned = instances
+                .doors
+                .turned(expanded.sources[leaf.instance as usize]);
+            expanded.records[leaf.instance as usize] = leaf.swung(turned);
+        }
         let placed = instances
             .arena
             .insert(
@@ -2002,6 +2017,7 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
                 drawn: expanded.drawn,
                 instances: expanded.records.len() as u32,
                 sources: expanded.sources,
+                leaves,
                 replacing: instances
                     .standing
                     .contains_key(&replaced)
@@ -2015,6 +2031,253 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
         changed(world, root, placed);
     }
 }
+
+/// Swings the leaf of every door a body of `bodies` comes to out of its way, and shut again
+/// behind it.
+pub(super) fn swing_doors(
+    world: &mut World,
+    streaming: &mut Streaming,
+    root: Entity,
+    bodies: &[StoreyPos],
+) {
+    let sky = SkyOver::of(world);
+    let turned = streaming
+        .instances
+        .doors
+        .turn(bodies, |when| sky.holds(when));
+    if turned.is_empty() {
+        return;
+    }
+    let instances = &streaming.instances;
+    let moved: Vec<InstanceChange> = instances
+        .standing
+        .iter()
+        .flat_map(|(&key, standing)| {
+            let turned = &turned;
+            standing.leaves.iter().filter_map(move |leaf| {
+                let source = standing.sources[leaf.instance as usize]?;
+                let angle = *turned.get(&source)?;
+                instances
+                    .arena
+                    .moved(key, leaf.instance, &leaf.swung(angle))
+            })
+        })
+        .collect();
+    changed(world, root, moved);
+}
+
+/// A door's leaf standing in a lot: its place among the lot's instances, how it stands shut, and
+/// where its hinge lies from where it stands, in its model's metres as it is sized.
+struct StoodLeaf {
+    instance: u32,
+    shut: InstanceRecord,
+    hinge: Vec3,
+}
+
+impl StoodLeaf {
+    /// The leaf turned about its hinge by `angle` from shut.
+    fn swung(&self, angle: f32) -> InstanceRecord {
+        let hinge =
+            Vec3::from(self.shut.position) + Quat::from_rotation_y(self.shut.yaw) * self.hinge;
+        let yaw = self.shut.yaw + angle;
+        InstanceRecord {
+            position: (hinge - Quat::from_rotation_y(yaw) * self.hinge).to_array(),
+            yaw,
+            ..self.shut
+        }
+    }
+}
+
+/// The doors of an area bodies go through, and how far each leaf stands turned from shut.
+#[derive(Default)]
+struct Doors {
+    doors: HashMap<u32, Door>,
+    /// Which doors a body standing in each cell of [`DOOR_CELL`] metres may reach.
+    by_cell: HashMap<(i32, i32), Vec<u32>>,
+    turned: HashMap<u32, f32>,
+}
+
+/// A door bodies go through, by where it stands: its middle and the storey it is set on, how
+/// near a body comes before its leaf starts to turn, the way through it, which way round its
+/// leaf turns toward that way, where its hinge lies from its middle in its model's metres, and
+/// the condition of the sky it stands open under.
+struct Door {
+    at: Pos<Meters>,
+    storey: Storey,
+    reach: f64,
+    through: DVec2,
+    toward: f32,
+    hinge: Vec3,
+    when: Option<SkyCondition>,
+}
+
+impl Doors {
+    fn of(content: &Content, area: &Area) -> Doors {
+        let doors: HashMap<u32, Door> = area
+            .door_leaves
+            .iter()
+            .filter_map(|(&source, leaf)| {
+                let AreaModule::Prop(placed) = area.prop_sources.get(source as usize)? else {
+                    return None;
+                };
+                let opening = placed.prop.get(content).opening.as_ref()?;
+                let (low, high) = opening
+                    .outline
+                    .iter()
+                    .fold((f64::MAX, f64::MIN), |(low, high), corner| {
+                        (low.min(corner.x), high.max(corner.x))
+                    });
+                let scale = f64::from(placed.scale);
+                let hinge = (opening.through.across() * low * scale).as_vec3();
+                let turn = Quat::from_rotation_y(-placed.yaw.radians().0);
+                let through = turn * opening.through.way().as_vec3();
+                let toward = Vec3::Y.cross(turn * -hinge).dot(through).signum();
+                Some((
+                    source,
+                    Door {
+                        at: placed.at,
+                        storey: leaf.storey,
+                        reach: (high - low) * scale * REACH_IN_WIDTHS,
+                        through: DVec2::new(f64::from(through.x), f64::from(through.z)),
+                        toward,
+                        hinge,
+                        when: leaf.when.clone(),
+                    },
+                ))
+            })
+            .collect();
+        let mut by_cell: HashMap<(i32, i32), Vec<u32>> = HashMap::default();
+        for (&source, door) in &doors {
+            let [first, last] =
+                [-door.reach, door.reach].map(|off| cell_of(door.at + Offset::new(off, off)));
+            for column in first.0..=last.0 {
+                for row in first.1..=last.1 {
+                    by_cell.entry((column, row)).or_default().push(source);
+                }
+            }
+        }
+        Doors {
+            doors,
+            by_cell,
+            turned: HashMap::default(),
+        }
+    }
+
+    /// The doors of `area` as its prop sources changed has them, each leaf turned as far as it
+    /// stood, by its source's place before as `moved` tells it.
+    fn following(
+        &self,
+        content: &Content,
+        area: &Area,
+        moved: impl Fn(u32) -> Option<u32>,
+    ) -> Doors {
+        let mut doors = Doors::of(content, area);
+        doors.turned = self
+            .turned
+            .iter()
+            .filter_map(|(&source, &angle)| Some((moved(source)?, angle)))
+            .filter(|(source, _)| doors.doors.contains_key(source))
+            .collect();
+        doors
+    }
+
+    /// How far the leaf of the door at `source` among the area's prop sources stands turned.
+    fn turned(&self, source: Option<u32>) -> f32 {
+        source
+            .and_then(|source| self.turned.get(&source))
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    /// The leaves among the instances of a lot worked out.
+    fn leaves_of(&self, expanded: &Expanded) -> Vec<StoodLeaf> {
+        expanded
+            .sources
+            .iter()
+            .enumerate()
+            .filter_map(|(instance, source)| {
+                let door = self.doors.get(source.as_ref()?)?;
+                Some(StoodLeaf {
+                    instance: instance as u32,
+                    shut: expanded.records[instance],
+                    hinge: door.hinge,
+                })
+            })
+            .collect()
+    }
+
+    /// Turns every leaf as `bodies` stand: out of the way of the nearest body within its door's
+    /// reach, the farther the nearer it comes, a right angle once it is half as near, on the
+    /// side it began to turn to until it is shut again, and shut where no body is near or the
+    /// sky doesn't hold `holds` of the door's condition. Tells each leaf that turned, with how
+    /// far it stands turned now.
+    fn turn(
+        &mut self,
+        bodies: &[StoreyPos],
+        holds: impl Fn(&SkyCondition) -> bool,
+    ) -> HashMap<u32, f32> {
+        let mut nearest: HashMap<u32, (f64, f64)> = HashMap::default();
+        for body in bodies {
+            for source in self.by_cell.get(&cell_of(body.pos)).into_iter().flatten() {
+                let door = &self.doors[source];
+                let off = body.pos - door.at;
+                let far = off.length();
+                if body.storey != door.storey || far >= door.reach {
+                    continue;
+                }
+                let side = off.x * door.through.x + off.y * door.through.y;
+                let near = nearest.entry(*source).or_insert((far, side));
+                if far < near.0 {
+                    *near = (far, side);
+                }
+            }
+        }
+        let asked: HashSet<u32> = nearest.keys().chain(self.turned.keys()).copied().collect();
+        let mut changed = HashMap::default();
+        for source in asked {
+            let door = &self.doors[&source];
+            let stood = self.turned.get(&source).copied().unwrap_or(0.0);
+            let open = door.when.as_ref().is_none_or(&holds);
+            let wanted = nearest
+                .get(&source)
+                .filter(|_| open)
+                .map_or(0.0, |&(far, side)| {
+                    let share = ((door.reach - far) / (door.reach / 2.0)).clamp(0.0, 1.0) as f32;
+                    let way = if stood == 0.0 {
+                        -door.toward * side.signum() as f32
+                    } else {
+                        stood.signum()
+                    };
+                    way * share * std::f32::consts::FRAC_PI_2
+                });
+            if wanted == stood {
+                continue;
+            }
+            if wanted == 0.0 {
+                self.turned.remove(&source);
+            } else {
+                self.turned.insert(source, wanted);
+            }
+            changed.insert(source, wanted);
+        }
+        changed
+    }
+}
+
+/// The cell of [`DOOR_CELL`] metres `at` lies in.
+fn cell_of(at: Pos<Meters>) -> (i32, i32) {
+    (
+        (at.x / DOOR_CELL).floor() as i32,
+        (at.y / DOOR_CELL).floor() as i32,
+    )
+}
+
+/// How wide the cells the doors are filed under are, in metres.
+const DOOR_CELL: f64 = 8.0;
+
+/// How near its door's middle a body comes before a leaf starts to turn, in widths of the door:
+/// it stands at a right angle once the body is half as near, before the body reaches the leaf.
+const REACH_IN_WIDTHS: f64 = 1.5;
 
 /// Lets go of what stood at a place once what replaces it there stands dressed, which is drawn
 /// from then on if what it replaces was.

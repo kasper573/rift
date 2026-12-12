@@ -454,6 +454,11 @@ impl Housed {
         self.0
     }
 
+    /// The storey of its building it is, the ground's for what stands in none.
+    pub fn storey(self) -> u8 {
+        (self.0 & 0xff) as u8
+    }
+
     /// Whether a view whose viewer stands in the part `inside` lifts it off: a part of the same
     /// building, over the viewer's storey.
     pub fn lifted_from(self, inside: Housed) -> bool {
@@ -529,8 +534,8 @@ pub struct InstanceArena {
 
 /// A change to a scenery's arena the render world takes in: a chunk's instances written at an
 /// offset, with the bytes the slab must hold for them, drawn from then on or held unseen; a
-/// chunk held unseen drawn from then on; a chunk let go; a prop dressed or its dress let go; or
-/// the whole arena gone. The changes of a frame are taken in together, so what one chunk gives
+/// chunk held unseen drawn from then on; one instance of a chunk standing otherwise; a chunk let
+/// go; a prop dressed or its dress let go; or the whole arena gone. The changes of a frame are taken in together, so what one chunk gives
 /// over to others changes hands between two frames.
 #[derive(Clone)]
 pub enum InstanceChange {
@@ -547,6 +552,10 @@ pub enum InstanceChange {
     },
     Shown {
         chunk: u64,
+    },
+    Moved {
+        offset: u64,
+        bytes: Arc<[u8]>,
     },
     Removed {
         chunk: u64,
@@ -707,6 +716,21 @@ impl InstanceArena {
         }))
     }
 
+    /// Stands the `instance`th of `chunk`'s instances as `record` has it, shown as far as it
+    /// was: the change that writes it, none for an instance the chunk doesn't hold.
+    pub fn moved(
+        &self,
+        chunk: u64,
+        instance: u32,
+        record: &InstanceRecord,
+    ) -> Option<InstanceChange> {
+        let (block, count, slot) = self.chunks.get(&chunk)?.as_ref()?;
+        (instance < *count).then(|| InstanceChange::Moved {
+            offset: u64::from(block.offset + instance) * InstanceRecord::BYTES,
+            bytes: bytemuck::bytes_of(&record.in_slab(*slot)).into(),
+        })
+    }
+
     /// Whether it has room for `records` more beside what it holds.
     pub fn has_room_for(&mut self, records: usize) -> bool {
         let Ok(records) = u32::try_from(records) else {
@@ -784,8 +808,16 @@ pub struct GpuInstances {
     /// How many times what the arena draws has changed: a prop come or gone, its model or its
     /// dressing. Chunks coming and going among props already held leave it.
     pub drawn_changes: u64,
-    pending: Vec<(u64, Arc<[u8]>)>,
+    pending: Vec<SlabWrite>,
     capacity: u64,
+}
+
+/// Bytes the slab takes at an offset: instances placed, which start shown whole, or ones
+/// standing otherwise, which show as far as they did.
+struct SlabWrite {
+    offset: u64,
+    bytes: Arc<[u8]>,
+    placed: bool,
 }
 
 /// How many instances of a prop an arena's chunks hold, and the model they draw.
@@ -1277,8 +1309,21 @@ fn extract_instances(mut main: ResMut<MainWorld>, mut arenas: ResMut<InstanceAre
                     arena.let_go(&replaced.contents);
                 }
                 arena.changes += 1;
-                arena.pending.push((offset, bytes));
+                arena.pending.push(SlabWrite {
+                    offset,
+                    bytes,
+                    placed: true,
+                });
                 arena.capacity = arena.capacity.max(capacity);
+            }
+            InstanceChange::Moved { offset, bytes } => {
+                if let Some(arena) = arenas.0.get_mut(&scenery) {
+                    arena.pending.push(SlabWrite {
+                        offset,
+                        bytes,
+                        placed: false,
+                    });
+                }
             }
             InstanceChange::Shown { chunk } => {
                 if let Some(arena) = arenas.0.get_mut(&scenery)
@@ -1330,11 +1375,16 @@ pub(super) fn write_instances(
         arena
             .shown
             .fit(&device, &queue, shown_bytes(arena.capacity));
-        for (offset, bytes) in arena.pending.drain(..) {
-            arena.slab.write(&queue, offset, &bytes);
+        for written in arena.pending.drain(..) {
+            arena.slab.write(&queue, written.offset, &written.bytes);
+            if !written.placed {
+                continue;
+            }
             let whole = 1.0f32.to_le_bytes();
-            let shown: Vec<u8> = whole.repeat(bytes.len() / InstanceRecord::BYTES as usize);
-            arena.shown.write(&queue, shown_bytes(offset), &shown);
+            let shown: Vec<u8> = whole.repeat(written.bytes.len() / InstanceRecord::BYTES as usize);
+            arena
+                .shown
+                .write(&queue, shown_bytes(written.offset), &shown);
         }
     }
 }

@@ -6,7 +6,8 @@ use engine::core::ground::{
     GroundSize, Heightfield, Level, LiquidLevel, LiquidSurface, PaintMap, TILE_PIXELS, TileKey,
 };
 use engine::core::units::{Celsius, Meters};
-use engine::systems::area::{self, Area, AreaDef};
+use engine::systems::area::{self, Area, AreaDef, AreaModule};
+use engine::systems::population::Lives;
 use serde_json::{Value, json};
 use testkit::{Game, Map, POND, path};
 
@@ -497,6 +498,55 @@ fn frozen_round(game: Game) -> Game {
         sea["freezes"] = json!({ "below": ICE_BELOW, "into": path("liquid", "ice") });
     })
     .hero("isle", 2.0, 2.0)
+}
+
+/// A recipe lists what lives on its land, and raising lays each over the whole of the area: what
+/// the raise before laid goes with it, so a recipe changed and raised again leaves the area with
+/// what it lists now, each once.
+#[test]
+fn raising_lays_the_populations_a_recipe_lists_over_the_whole_area_in_place_of_those_before() {
+    let moor = GroundSize {
+        width: 2048,
+        height: 2048,
+    };
+    let land = |populations: &[&str]| {
+        let listed: Vec<String> = (populations.iter())
+            .map(|name| path("population", name))
+            .collect();
+        design(json!({
+            "level": 4,
+            "relief": { "lowlands": 20.0, "rolling": 0.0, "swells": 220.0, "ranges": 0.0, "apart": 640.0, "peaks": 0.0, "ridges": 200.0, "warp": 0.0 },
+            "wear": { "rain": 0.0, "rest": 38.0 },
+            "populations": listed,
+        }))
+    };
+    let lives = |npc: &str| json!({ "spawns": [{ "type": "npc", "npc": path("npc", npc) }], "per_square_km": 4.0 });
+    let content = Game::new()
+        .npc("gull", 5.0, json!([]))
+        .npc("crab", 5.0, json!([]))
+        .population("gulls", lives("gull"))
+        .population("crabs", lives("crab"))
+        .landscape("moor", moor, isle_air(), land(&["gulls"]))
+        .land("moor", land(&["crabs", "gulls"]))
+        .raised("moor")
+        .hero("moor", 2.0, 2.0)
+        .load();
+    let id = content
+        .by_path::<AreaDef>(&path("area", "moor"))
+        .expect("the moor loads");
+    let laid: Vec<&str> = area::placed(&content, id)
+        .iter()
+        .filter_map(|placed| match &placed.module {
+            AreaModule::Population(Lives::Everywhere { population }) => {
+                Some(population.path(&content))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        laid,
+        [path("population", "crabs"), path("population", "gulls")]
+    );
 }
 
 /// How cold the air lies where the isle's sea lies frozen over, which the isle's hero stands on.

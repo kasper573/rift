@@ -17,6 +17,7 @@ use engine::systems::command;
 use engine::systems::item::{ItemDef, ItemId};
 use engine::systems::movement::{self, MoveRequest, Position, position};
 use engine::systems::notification::SoundPlayed;
+use engine::systems::population::Inhabits;
 use engine::systems::resource::{
     self, GatherRequest, Left, ResourceAfloat, ResourceDef, StopGathering, Working,
 };
@@ -410,6 +411,38 @@ fn a_spawner_on_liquid_keeps_its_resources_afloat_where_liquid_stands() {
         .shader("damage_pop")
         .vfx("defeated");
     assert_eq!(refused(wolves), ["walks on liquid"]);
+}
+
+/// A population that lives on a liquid is laid over an area like any other, and lies afloat
+/// wherever that liquid stands.
+#[test]
+fn a_population_that_lives_on_a_liquid_lies_afloat_wherever_it_stands() {
+    let shoals = json!({
+        "spawns": [{ "type": "resource", "resource": path("resource", "vein") }],
+        "lives_on": { "liquids": [path("liquid", "pond")] },
+        "per_square_km": 200_000.0,
+    });
+    let everywhere = json!({
+        "type": "population", "as": "everywhere", "population": path("population", "shoals"),
+    });
+    let (mut sim, _) = quarry(json!({}), |game| {
+        lake(game, everywhere).population("shoals", shoals)
+    });
+    held_ground::hold_whole(&mut sim.world);
+    let mut living = sim
+        .world
+        .query_filtered::<(&Position, Has<ResourceAfloat>), With<Inhabits>>();
+    let shoals: Vec<(Pos<Meters>, bool)> = living
+        .iter(&sim.world)
+        .map(|(at, afloat)| (at.pos, afloat))
+        .collect();
+    let meadow = area::load(sim.world.resource::<Content>(), sim.id::<AreaDef>("meadow"));
+    let wet = |at: Pos<Meters>| meadow.liquid.depth_at(&meadow.heights, at) > Meters(0.0);
+    assert!(shoals.len() >= 4, "as thickly as it says: {shoals:?}");
+    assert!(
+        shoals.iter().all(|(at, afloat)| wet(*at) && *afloat),
+        "each lies afloat where the liquid stands: {shoals:?}"
+    );
 }
 
 /// A spawner stands each resource clear of every resource standing, by the room both take: on

@@ -14,6 +14,8 @@ mod wonder;
 
 pub use wonder::{Aura, Sizes, Wonder, WonderShape};
 
+use std::sync::Arc;
+
 use rayon::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -25,9 +27,11 @@ use crate::core::ground::{
 };
 use crate::core::math::{Within, smoothstep};
 use crate::core::units::{Celsius, Degrees, Meters, SquareKm};
+use crate::systems::area::scene::{ModuleNode, SceneFolder, SceneNode};
 use crate::systems::area::terrain::TerrainId;
-use crate::systems::area::{AreaDef, ClimateDef};
+use crate::systems::area::{AreaDef, AreaModule, ClimateDef};
 use crate::systems::liquid::LiquidId;
+use crate::systems::population::{Lives, PopulationId};
 
 pub type LandId = ContentId<LandDef>;
 
@@ -59,7 +63,15 @@ pub struct LandDef {
     pub wonders: Vec<Wonder>,
     /// How far out from the ground the area holds at finer levels the raised land blends into it.
     pub blend: Meters,
+    /// What lives on the land: raising it lays each over the whole area, wherever the ground it
+    /// lives on lies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub populations: Vec<PopulationId>,
 }
+
+/// The folder of an area's scene that holds what raising its land lays there, replaced by each
+/// raise.
+pub const LAND_FOLDER: &str = "Of the land";
 
 /// How the land rises: its lowlands, and the ranges standing over them.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -343,6 +355,7 @@ impl ContentFile for LandDef {
             fray: Fray::default(),
             wonders: Vec::new(),
             blend: Meters(500.0),
+            populations: Vec::new(),
         })
     }
 
@@ -380,6 +393,16 @@ impl ContentFile for LandDef {
                     0.0,
                     1.0,
                     "of the land's",
+                );
+            }
+        }
+        for (index, population) in self.populations.iter().enumerate() {
+            if self.populations[..index].contains(population) {
+                cx.error(
+                    format!("/populations/{index}"),
+                    "listed twice",
+                    "the same population on two lines",
+                    "each population once",
                 );
             }
         }
@@ -560,10 +583,14 @@ pub fn raise(recipe: &LandDef, seed: u32, air: Option<Air>, area: &mut AreaDef) 
     area.warmth.put_level(level, |x, y| {
         Some(AirWarmth::of(grounds[index(x, y)].warmth))
     });
+    lay_life(recipe, area);
+    if !wets {
+        return;
+    }
     area.liquid
         .put_level(level, |x, y| match laid[index(x, y)].liquid {
             Some((surface, _)) => Some(LiquidLevel::of(relief.clamp(Meters(surface)))),
-            None => wets.then_some(LiquidLevel::DRY),
+            None => Some(LiquidLevel::DRY),
         });
     // A sample's liquid lies over the four pixels it is a corner of, so a pixel takes the liquid
     // of its corners: the one standing highest, which runs onto the others. A pixel no liquid
@@ -585,6 +612,30 @@ pub fn raise(recipe: &LandDef, seed: u32, air: Option<Air>, area: &mut AreaDef) 
     let nearest = nearest(columns, rows, over_pixels);
     area.liquid_map
         .put_level(level, |x, y| nearest[index(x, y)]);
+}
+
+/// Lays what lives on the land over the whole of `area`, in the folder of its scene a raise
+/// keeps for it, in place of what the raise before laid there.
+fn lay_life(recipe: &LandDef, area: &mut AreaDef) {
+    let scene = Arc::make_mut(&mut area.scene);
+    scene.retain(|node| !matches!(node, SceneNode::Folder(folder) if folder.label == LAND_FOLDER));
+    if recipe.populations.is_empty() {
+        return;
+    }
+    scene.push(SceneNode::Folder(SceneFolder {
+        label: LAND_FOLDER.to_owned(),
+        hidden: false,
+        locked: false,
+        children: recipe
+            .populations
+            .iter()
+            .map(|&population| {
+                SceneNode::Module(ModuleNode::new(AreaModule::Population(Lives::Everywhere {
+                    population,
+                })))
+            })
+            .collect(),
+    }));
 }
 
 /// What the land lays on one sample of its level: the ground's height, its terrain where it lays

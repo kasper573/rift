@@ -1,5 +1,5 @@
 //! Sounds a game lays as a file of its own, which the regions of its areas carry: a town's
-//! murmur, a wood's music.
+//! murmur, a wood's music; and everything an area sounds like for a listener in it.
 
 use std::sync::Arc;
 
@@ -11,9 +11,12 @@ use crate::core::audio::soundscape::{
     SoundscapeChannel, SoundscapeLayer, SoundscapeShape, SoundscapeZone,
 };
 use crate::core::content::{AudioRef, Content, ContentFile, ContentId, Nearby, RowCheck, serial};
-use crate::core::math::Pos;
+use crate::core::math::{Pos, Rect, Size};
 use crate::core::units::Meters;
+use crate::systems::area::Area;
+use crate::systems::area::ground_sound::{self, GroundHeard};
 use crate::systems::area::sky::SkyCondition;
+use crate::systems::liquid::sound::{self, LiquidHeard};
 
 pub type SoundscapeId = ContentId<SoundscapeDef>;
 
@@ -152,4 +155,57 @@ impl LaidSoundscape {
 
 fn is_ambience(category: &AudioCategory) -> bool {
     *category == AudioCategory::Ambience
+}
+
+/// The channel the sounds of props share, apart from every channel content numbers.
+pub const PROP_CHANNEL: SoundscapeChannel = SoundscapeChannel(u32::MAX);
+
+/// What is heard round a place of an area's ground and its liquids: read once for as long as
+/// the listener stays where they were read for.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HeardAround {
+    pub ground: GroundHeard,
+    pub liquids: Vec<LiquidHeard>,
+}
+
+impl HeardAround {
+    pub fn of(area: &Area, content: &Content, at: Pos<Meters>) -> HeardAround {
+        HeardAround {
+            ground: ground_sound::ground_heard(area, content, at),
+            liquids: sound::liquids_heard(area, content, at),
+        }
+    }
+}
+
+/// Every zone `area` sounds in for a listener who hears `around` of its ground and liquids, but
+/// for its rain and snow: the soundscapes its regions carry, the props heard round them, its
+/// liquids from where they lie nearest and the ground round the listener, each sound that
+/// follows the sky as much there as `share` says of its `when`.
+pub fn zones(
+    area: &Area,
+    content: &Content,
+    around: &HeardAround,
+    share: impl Fn(Option<&SkyCondition>) -> f32,
+) -> Vec<SoundscapeZone> {
+    let regions = (area.soundscapes.iter()).map(|soundscape| soundscape.zone(content, &share));
+    let props = area.sounding.iter().filter_map(|placed| {
+        let sound = placed.prop.get(content).sound.as_ref()?;
+        Some(SoundscapeZone {
+            shape: SoundscapeShape::Rect(Rect::new(placed.at, Size::zero())),
+            reach: sound.reach,
+            layers: vec![SoundscapeLayer {
+                channel: PROP_CHANNEL,
+                share: share(sound.when.as_ref()),
+                src: sound.file.clone(),
+                volume: sound.volume,
+                pan: 0.0,
+                category: AudioCategory::Ambience,
+            }],
+        })
+    });
+    regions
+        .chain(props)
+        .chain(sound::liquid_zones(content, &around.liquids))
+        .chain(ground_sound::ground_zones(area, content, &around.ground))
+        .collect()
 }

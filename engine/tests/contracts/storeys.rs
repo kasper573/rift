@@ -26,11 +26,12 @@ use engine::systems::build::BuildingStyleDef;
 use engine::systems::combat::{self, AttackRequest, Attitude};
 use engine::systems::mount::seat::MountRequest;
 use engine::systems::mount::{self, MountDef};
-use engine::systems::movement::{self, MoveRequest, MoveSeq, standing};
+use engine::systems::movement::{self, MoveRequest, MoveSeq, Position, standing};
 use engine::systems::npc::{self, NpcDef};
 use engine::systems::player;
 use engine::systems::player::snapshot::{CharacterSnapshot, CharacterStart, JoinAs, JoinOrigin};
 use engine::systems::skill::{self, CastAim, SkillDef, UseSkillRequest};
+use engine::systems::spawner::Spawned;
 use engine::systems::stat::{self, StatKind};
 use engine::systems::status::{self, StatusEffectDef};
 use engine::systems::{actor, held_ground};
@@ -875,6 +876,43 @@ fn standing_in(content: &Content) -> &Area {
         .by_path::<AreaDef>(&path("area", "town"))
         .expect("the town");
     area::load(content, id)
+}
+
+/// Nothing a population lays under the open sky is rolled a place inside a house, and what is
+/// laid in a house lives in it.
+#[test]
+fn a_population_lives_in_no_house_but_the_one_it_is_laid_in() {
+    let dummies = path("population", "dummies");
+    let game = town(house(true, "open", false))
+        .population(
+            "dummies",
+            json!({ "spawns": [{ "type": "npc", "npc": path("npc", "dummy") }] }),
+        )
+        .edit_scene("area", "town", |scene| {
+            let laid = scene.as_array_mut().expect("the town's scene");
+            laid.push(json!({
+                "type": "population", "as": "patch", "population": dummies,
+                "outline": testkit::box_border([6.0, 6.0, 12.0, 14.0]),
+                "count": 12,
+            }));
+            laid.push(json!({
+                "type": "population", "as": "lair", "population": dummies,
+                "at": { "x": HALL.x - 2.5, "y": HALL.y - 1.0 }, "count": 3, "within": 1.5,
+            }));
+        });
+    let (mut sim, _) = play(game);
+    let content = sim.content().clone();
+    let town = standing_in(&content);
+    let mut kept = sim.world.query_filtered::<&Position, With<Spawned>>();
+    let indoors = kept
+        .iter(&sim.world)
+        .filter(|at| town.building_at(at.pos, Storey::GROUND).is_some())
+        .count();
+    assert_eq!(kept.iter(&sim.world).count(), 15);
+    assert_eq!(
+        indoors, 3,
+        "the lair laid in the house lives in it, and nothing of the patch round it does"
+    );
 }
 
 /// A world playing `game`'s town: walks, casts and what they play out, creatures and their

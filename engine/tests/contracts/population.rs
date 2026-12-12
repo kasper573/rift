@@ -2,14 +2,17 @@ use bevy_ecs::entity_disabling::Disabled;
 use bevy_ecs::prelude::*;
 use bevy_ecs::query::Allow;
 use engine::core::chunk::ChunkSpan;
+use engine::core::geometry::inside_outline;
 use engine::core::ground::{GroundSize, PaintMap, SAMPLES_PER_METER};
 use engine::core::math::{Pos, Rect, Size};
-use engine::core::units::{GROUND_ORIGIN, Meters};
+use engine::core::time::{DayClock, TimeCourse};
+use engine::core::units::{GROUND_ORIGIN, HourOfDay, Meters};
 use engine::systems::area;
 use engine::systems::combat;
 use engine::systems::movement::Position;
-use engine::systems::npc::{self, Npc};
+use engine::systems::npc::{self, Npc, NpcDef};
 use engine::systems::population::{self, Inhabits};
+use engine::systems::spawner::Spawned;
 use engine::systems::{GameSettings, held_ground, sleep, stat};
 use serde_json::{Value, json};
 use testkit::{Game, Map, Sim, path};
@@ -113,6 +116,144 @@ fn a_population_lives_only_on_terrains_its_area_paints() {
         .map(|error| error.problem.rule)
         .collect();
     assert_eq!(rules, ["lives on terrains the area doesn't paint"]);
+}
+
+/// A lair keeps its count of a population within its ring, and a patch with a count keeps that
+/// many inside its outline; neither has a creature stand on safe ground.
+#[test]
+fn a_lair_keeps_its_count_about_its_spot_and_a_counted_patch_inside_its_outline_off_safe_ground() {
+    const DEN: Pos<Meters> = Pos::new(8.0, 10.0);
+    const WITHIN: f64 = 4.0;
+    let patch = [
+        Pos::new(20.0, 2.0),
+        Pos::new(38.0, 2.0),
+        Pos::new(38.0, 18.0),
+    ];
+    let wolves = path("population", "wolves");
+    let game = Game::new()
+        .npc("wolf", 20.0, json!([]))
+        .population(
+            "wolves",
+            json!({ "spawns": [{ "type": "npc", "npc": path("npc", "wolf") }] }),
+        )
+        .area(
+            "glade",
+            &Map::open(40, 20),
+            json!([
+                {
+                    "type": "population", "as": "lair", "population": wolves,
+                    "at": { "x": DEN.x, "y": DEN.y }, "count": 5, "within": WITHIN,
+                },
+                {
+                    "type": "population", "as": "patch", "population": wolves,
+                    "outline": patch.map(|corner| json!({ "x": corner.x, "y": corner.y })),
+                    "count": 9,
+                },
+                { "type": "region", "safe": true, "border": testkit::box_border([28.0, 2.0, 10.0, 6.0]) },
+            ]),
+        )
+        .hero("glade", 1.0, 1.0);
+    let mut sim = Sim::new(game.load());
+    sim.serve("glade");
+    held_ground::hold_whole(&mut sim.world);
+    let content = sim.content().clone();
+    let glade = area::load(&content, sim.id::<area::AreaDef>("glade"));
+    let mut kept = sim
+        .world
+        .query_filtered::<&Position, (With<Spawned>, With<Npc>)>();
+    let (denned, roaming): (Vec<Pos<Meters>>, Vec<Pos<Meters>>) = kept
+        .iter(&sim.world)
+        .map(|position| position.pos)
+        .partition(|at| at.x < 15.0);
+    assert_eq!(denned.len(), 5, "the lair's count: {denned:?}");
+    assert!(
+        denned.iter().all(|at| at.distance_to(DEN) <= WITHIN),
+        "each within the lair's ring: {denned:?}"
+    );
+    assert_eq!(roaming.len(), 9, "the patch's count: {roaming:?}");
+    assert!(
+        roaming
+            .iter()
+            .all(|&at| inside_outline(&patch, at) && !glade.safe(at)),
+        "each inside the patch, off safe ground: {roaming:?}"
+    );
+}
+
+/// What a population laid by its thickness is made of follows the sky as a spawner's does: at
+/// nightfall what is out by day leaves, and its places are lived on by what is out by night.
+#[test]
+fn a_population_laid_by_its_thickness_turns_with_the_sky() {
+    let time = |name: &str, from: f32| json!({ "name": name, "from": from, "eases": 0.0, "color": [0, 0, 0], "icon": "icons/time.png" });
+    let during = |time: &str| json!({ "type": "during", "time": time });
+    let game = Game::new()
+        .npc("wolf", 20.0, json!([]))
+        .npc("boar", 30.0, json!([]))
+        .shader("damage_pop")
+        .vfx("defeated")
+        .population(
+            "beasts",
+            json!({
+                "spawns": [
+                    { "type": "npc", "npc": path("npc", "boar"), "when": during("Day") },
+                    { "type": "npc", "npc": path("npc", "wolf"), "when": during("Night") },
+                ],
+                "per_square_km": 10_000.0,
+                "respawn": RESPAWN,
+            }),
+        )
+        .area(
+            "heath",
+            &Map::open(64, 64),
+            json!([{ "type": "population", "as": "everywhere", "population": path("population", "beasts") }]),
+        )
+        .hero("heath", 1.0, 1.0)
+        .asset("icons/time.png", testkit::png(1, 1))
+        .edit_settings(|settings| {
+            settings["daylight"] = json!({
+                "day_length": 1200.0,
+                "start": 12.0,
+                "times": [time("Day", 6.0), time("Night", 21.0)],
+            });
+        });
+    let mut sim = Sim::new(game.load());
+    sim.serve("heath").add((
+        area::weather::turn_sky,
+        combat::defeats,
+        (npc::clear_fallen, population::tend).chain(),
+    ));
+    let hold = |sim: &mut Sim, hour: f32| {
+        sim.world
+            .insert_resource(DayClock(Some(TimeCourse::Held(HourOfDay(hour)))));
+    };
+    hold(&mut sim, 12.0);
+    area::weather::turn_sky(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
+    let boar = sim.id::<NpcDef>("boar");
+    let living = |sim: &mut Sim| -> (usize, usize) {
+        let mut living = sim
+            .world
+            .query_filtered::<&Npc, (With<Inhabits>, Allow<Disabled>)>();
+        let boars = living
+            .iter(&sim.world)
+            .filter(|npc| npc.def == boar)
+            .count();
+        (boars, living.iter(&sim.world).count() - boars)
+    };
+    let (by_day, wolves) = living(&mut sim);
+    assert!(
+        by_day >= 30 && wolves == 0,
+        "by day the heath is lived on by boars alone, as thickly as it says: {by_day} boars, {wolves} wolves"
+    );
+
+    hold(&mut sim, 0.0);
+    sim.run(0.5);
+    assert_eq!(living(&mut sim).0, 0, "at nightfall every boar leaves");
+    sim.run(RESPAWN + 1.0);
+    assert_eq!(
+        living(&mut sim),
+        (0, by_day),
+        "and its place is lived on by a wolf"
+    );
 }
 
 /// A strip of turf and moss where `lives` lays the wolves, served.

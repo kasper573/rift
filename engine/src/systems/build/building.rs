@@ -1072,7 +1072,11 @@ impl Building {
                     scale: 1.0,
                     rise: Meters(foot.0 + level + opening.up - ground(at).0),
                 };
-                (Housed::on(index, storey as u8), placed)
+                StoodOpening {
+                    housed: Housed::on(index, storey as u8),
+                    placed,
+                    passes: opening.passes,
+                }
             })
             .collect();
         StoodBuilding { pieces, openings }
@@ -1199,7 +1203,23 @@ pub struct TimedDoor {
 /// with the storey whose wall it is set in.
 pub struct StoodBuilding {
     pub pieces: Vec<BuiltPiece>,
-    pub openings: Vec<(Housed, PropPlacement)>,
+    pub openings: Vec<StoodOpening>,
+}
+
+/// A prop set in a building's wall where it stands, with the storey whose wall it is set in and
+/// what passes through it.
+pub struct StoodOpening {
+    pub housed: Housed,
+    pub placed: PropPlacement,
+    pub passes: OpeningPasses,
+}
+
+/// A door bodies go through, whose leaf a view swings out of their way: the storey it is set on,
+/// and the condition of the sky it stands open under when it keeps one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DoorLeaf {
+    pub storey: Storey,
+    pub when: Option<SkyCondition>,
 }
 
 /// A piece of a building where it stands: the shape built, its corner over `at` at `foot` high,

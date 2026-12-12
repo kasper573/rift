@@ -23,6 +23,7 @@ pub mod immerse;
 pub mod laid;
 pub mod ripples;
 pub mod shown;
+pub mod sound;
 pub mod stage;
 
 pub use laid::LiquidLaid;

@@ -9,20 +9,22 @@ use bevy::math::DVec2;
 use crate::core::carve::{self, CarveAxis};
 use crate::core::content::gltf::{self, GltfInfo, Triangle};
 use crate::core::content::media::GltfInfos;
-use crate::core::content::{AssetKind, FileSize, ModelRef};
+use crate::core::content::{AssetKind, AudioRef, FileSize, ModelRef};
 use crate::core::content::{
     Bundle, Content, ContentFile, ContentId, FileHashes, FileShape, FileWriter, Loading, Nearby,
     PartSpec, Parts, RowCheck, serial,
 };
 use crate::core::geometry::{Capsule, inside_outline};
 use crate::core::ground::{Heightfield, LiquidSurface};
-use crate::core::math::{Offset, Pos, Rect, Rng, smoothstep};
+use crate::core::math::{Offset, Pos, Rect, Rgb, Rng, smoothstep};
 use crate::core::render::world::gpu::arena::ColorVariety;
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::{Degrees, Meters};
 use crate::core::vfx::VfxPlay;
+use crate::systems::area::lighting::{self, PointLightDef};
 use crate::systems::area::prop_material::PropMaterialId;
 use crate::systems::area::sky::{SkyCondition, SkyNow};
+use crate::systems::area::soundscape;
 use crate::systems::liquid::ripples::RippleSource;
 
 pub type PropId = ContentId<PropDef>;
@@ -104,6 +106,74 @@ pub struct PropDef {
     /// How far its instances vary in colour from one to the next, so no two stand alike.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub varies: Option<ColorVariety>,
+    /// The light it shines wherever an area's scene places it, a way lays it or a building sets
+    /// it in a wall: a lamp post's lantern, a window's glow. One a patch strews or a terrain
+    /// grows shines none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light: Option<PropLight>,
+    /// What is heard round it wherever it stands as one that shines would: a forge, a mill
+    /// wheel, an oven.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<PropSound>,
+}
+
+/// The light a prop carries: a point at `at` of its footprint, in its own metres about its
+/// origin as it faces, `height` above its foot, reaching `radius` around and flickering
+/// `flicker` of the way between dark and full.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PropLight {
+    pub color: Rgb,
+    pub intensity: f32,
+    pub radius: Meters,
+    #[schemars(with = "serial::PosRow")]
+    #[serde(
+        default,
+        serialize_with = "serial::pos",
+        deserialize_with = "serial::pos_from"
+    )]
+    pub at: Pos<Meters>,
+    pub height: Meters,
+    #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
+    pub flicker: f32,
+    /// How much of its brightness it shines with under the sky; all of it without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<SkyCondition>,
+}
+
+impl PropLight {
+    /// The light as `placed` carries it in an area, its foot `over` the ground under it.
+    pub fn carried(&self, placed: &PropPlacement, over: Meters) -> PointLightDef {
+        let scale = f64::from(placed.scale);
+        let aside = placed.yaw.rotate(self.at - Pos::origin()) * scale;
+        PointLightDef {
+            at: placed.at + aside,
+            color: self.color,
+            intensity: self.intensity,
+            radius: self.radius,
+            height: Meters(over.0 + self.height.0 * scale),
+            flicker: self.flicker,
+            when: self.when.clone(),
+        }
+    }
+}
+
+/// What is heard round a prop: `file` playing over and over, as loud as `volume` at the prop
+/// and fading out over `reach` from it.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PropSound {
+    pub file: AudioRef,
+    #[schemars(extend("default" = serial::one_f32()))]
+    #[serde(
+        default = "serial::one_f32",
+        skip_serializing_if = "serial::is_one_f32"
+    )]
+    pub volume: f32,
+    pub reach: Meters,
+    /// How much of it is there under the sky; all of it without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<SkyCondition>,
 }
 
 /// What a prop's foot stands on.
@@ -320,11 +390,30 @@ impl ContentFile for PropDef {
             opening: None,
             carvable: false,
             varies: None,
+            light: None,
+            sound: None,
         })
     }
 
     fn check(&self, cx: &mut RowCheck) {
         cx.count("/effects", self.effects.len(), 0, MAX_EFFECTS, "vfx");
+        if let Some(light) = &self.light {
+            lighting::check_point(
+                "/light",
+                cx,
+                (light.intensity, light.radius, light.height, light.flicker),
+            );
+        }
+        if let Some(sound) = &self.sound {
+            cx.range("/sound/volume", sound.volume, 0.0, 4.0, "volume");
+            cx.range(
+                "/sound/reach",
+                sound.reach.0,
+                soundscape::NEAREST_HEARD.0,
+                soundscape::FARTHEST_HEARD.0,
+                "m",
+            );
+        }
         if let Some(ripples) = &self.ripples {
             ripples.check("/ripples", cx);
         }
