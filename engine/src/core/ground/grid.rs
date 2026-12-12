@@ -382,20 +382,28 @@ impl<T: Value> GroundGrid<T> {
                 .collect(),
         });
         let mut worked = self.clone();
-        worked.own();
+        // A worked tile changes the levels over it and all that is made from those, so nothing
+        // this ground has read holds for the worked one.
         let top = worked.top();
-        let (stored, over_said) = (
+        worked.cache = Cache::new(&DRAWN, top);
+        worked.said = Cache::new(&SAID, top);
+        worked.blocks = Blocks::new(&BLOCK_AGES);
+        worked.versions = Arc::default();
+        worked.working = Arc::default();
+        worked.reading = Arc::default();
+        worked.missed = Arc::default();
+        worked.last_top = Arc::default();
+        worked.earlier = Arc::default();
+        let (stored, edits, over_said) = (
             Arc::make_mut(&mut worked.stored),
+            Arc::make_mut(&mut worked.edits),
             Arc::make_mut(&mut worked.over_said),
         );
         for (key, (path, _)) in &tiles {
             stored.insert(*key, StoredPart::in_folder(folder.clone(), path.clone()));
+            edits.remove(key);
             over_said.extend(over([*key], top));
         }
-        for key in tiles.keys() {
-            worked.forget_over(*key);
-        }
-        worked.blocks.clear();
         worked
     }
 

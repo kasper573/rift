@@ -18,10 +18,12 @@ use crate::core::content::{
     Content, ContentFile, ContentId, ContentScope, Loading, NamedContent, Nearby, RowCheck, serial,
     with_content,
 };
+use crate::core::ground::{Groundwork, Heightfield, LaysGroundwork};
 use crate::core::math::{Offset, Pos};
 use crate::core::units::{Degrees, Meters};
 use crate::systems::area::prop::{PropId, PropPlacement};
 use crate::systems::area::prop_material::PropMaterialId;
+use crate::systems::area::sixteenth;
 use crate::systems::build::mesh::BuiltModel;
 
 pub type BuildingStyleId = ContentId<BuildingStyleDef>;
@@ -406,6 +408,13 @@ impl Building {
             return self.at;
         }
         self.place((low + high) / 2.0)
+    }
+
+    /// How high its ground floor lies on ground of `sculpted` heights: where it says, or else as
+    /// high as that ground under its middle.
+    pub fn foot(&self, sculpted: &Heightfield) -> Meters {
+        self.base
+            .unwrap_or_else(|| sculpted.height_at(self.middle()))
     }
 
     /// Every file the building is built from but the props set in its walls, by its path, and
@@ -972,4 +981,31 @@ fn span(outline: &[DVec2]) -> (DVec2, DVec2) {
         (DVec2::splat(f64::MAX), DVec2::splat(f64::MIN)),
         |(low, high), corner| (low.min(*corner), high.max(*corner)),
     )
+}
+
+/// The ground under a building lies level at its ground floor, inside the outline of each
+/// shell its ground storey's rooms make, and comes back to the ground as it lay over the skirt
+/// of its style's floor.
+impl LaysGroundwork for Building {
+    fn groundwork(&self, content: &Content, sculpted: &Heightfield) -> Vec<Groundwork> {
+        let plan = BuildingPlan::of(content, self);
+        let height = self.foot(sculpted);
+        let skirt = plan.style.floor.get(content).skirt;
+        plan.shells(0)
+            .into_iter()
+            .map(|shell| Groundwork::Level {
+                outline: shell
+                    .outer
+                    .iter()
+                    .map(|corner| {
+                        let at = self.place(*corner);
+                        Pos::new(sixteenth(at.x), sixteenth(at.y))
+                    })
+                    .collect(),
+                height,
+                skirt,
+                held: Vec::new(),
+            })
+            .collect()
+    }
 }

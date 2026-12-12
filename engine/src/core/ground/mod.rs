@@ -23,6 +23,7 @@ mod drawn;
 mod fall;
 mod frozen;
 mod grid;
+mod groundwork;
 mod groves;
 mod laid;
 mod ray;
@@ -38,6 +39,9 @@ pub use drawn::{BODY_REACH, BodyHeld, DrawnBody, DrawnLiquid, DrawnLiquids};
 pub use fall::{LiquidFalls, fall_margin};
 pub use frozen::{FreezingLiquids, WalkedLiquids, frozen_over};
 pub use grid::{GroundGrid, GroundHeld, GroundReader, GroundWindow, KeptGround, TileVersion};
+pub use groundwork::{
+    BedPoint, Channel, GROUNDWORK_REACH, Groundwork, Groundworks, LaysGroundwork,
+};
 pub use groves::{GroveField, Groves, RankedNoise};
 pub use laid::{Air, LaidGround, MadeTerrainRule, MadeTerrains};
 pub use shore::shore_distances;

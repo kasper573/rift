@@ -293,6 +293,114 @@ fn a_body_drawn_on_an_area_fills_the_hollow_round_its_point_and_a_patch_is_kept_
     );
 }
 
+/// A path drawn on an area is its bed: the ground is cut along it, as deep under the liquid's
+/// surface as the path says all the way across it, and comes back to the ground as it lay over
+/// the path's banks. The liquid lies along the whole path and its surface never rises on the
+/// way down, so over a rise the bed is cut deeper, and a path whose bed would have to be cut
+/// deeper than it may is refused. A path that ends in a body runs down to the body's level.
+#[test]
+fn a_path_drawn_on_an_area_cuts_the_bed_its_liquid_runs_down() {
+    let size = GroundSize {
+        width: WIDTH,
+        height: HEIGHT,
+    };
+    let rise = 18.0..22.0;
+    let lay = |x: f64| 1.0 - 0.02 * x + if rise.contains(&x) { 0.6 } else { 0.0 };
+    let heights = Heightfield::from_fn(size, HEIGHTS, |column, _| {
+        Meters(lay(f64::from(column) / 2.0))
+    });
+    let (width, depth, bank) = (2.0, 0.5, 1.5);
+    let path_of = |from: f64, to: f64, deepest: f64| {
+        json!([{
+            "type": "liquid", "as": "path", "liquid": path("liquid", POND),
+            "points": [{ "x": from, "y": 9.0 }, { "x": to, "y": 9.0 }],
+            "width": width, "depth": depth, "bank": bank, "deepest_cut": deepest,
+        }])
+    };
+    let sloped = |scene: Value| field(scene).pond().ground("field", &heights);
+    let content = sloped(path_of(4.0, 36.0, 3.0)).load();
+    let area = area::load(
+        &content,
+        content.by_path::<AreaDef>(&path("area", "field")).unwrap(),
+    );
+    let mut upstream = f64::MAX;
+    for x in (4..=36).map(f64::from) {
+        let at = Pos::new(x, 9.0);
+        let surface = area.liquid.height_at(at).0;
+        assert!(
+            surface <= upstream + 0.001,
+            "the surface never rises on the way down: {surface} m at {x} under {upstream} m"
+        );
+        upstream = surface;
+        let lying = area.lying_at(at).expect("liquid lies all along the path");
+        assert!(
+            (lying.depth.0 - depth).abs() <= 0.002,
+            "the bed lies the path's depth under the surface in its middle: {} m at {x}",
+            lying.depth.0
+        );
+        assert!(
+            surface <= lay(x) + 0.001,
+            "the surface stands no higher than the ground lay: {surface} m at {x}"
+        );
+        let beyond = Pos::new(x, 9.0 + width / 2.0 + bank + 1.0);
+        assert_eq!(
+            (
+                area.heights.height_at(beyond),
+                area.lying_at(beyond).is_some()
+            ),
+            (heights.height_at(beyond), false),
+            "past its banks the ground lies as it lay, dry"
+        );
+    }
+    let report = sloped(path_of(4.0, 36.0, 0.8))
+        .try_load()
+        .err()
+        .expect("refused");
+    assert_eq!(
+        report
+            .errors
+            .iter()
+            .map(|error| error.problem.rule)
+            .collect::<Vec<_>>(),
+        ["a path cut too deep"],
+        "a path over a rise its bed may not be cut through"
+    );
+
+    let hollow = 8.0..14.0;
+    let (sunk, level) = (2.0, -0.5);
+    let hollowed = Heightfield::from_fn(size, HEIGHTS, |column, _| {
+        Meters(if hollow.contains(&(f64::from(column) / 2.0)) {
+            -sunk
+        } else {
+            0.0
+        })
+    });
+    let mut scene = path_of(22.0, 11.0, 3.0);
+    scene.as_array_mut().unwrap().push(json!({
+        "type": "liquid", "as": "body", "liquid": path("liquid", POND),
+        "at": { "x": 11.0, "y": 9.0 }, "level": level, "within": 12.0,
+    }));
+    let content = field(scene).pond().ground("field", &hollowed).load();
+    let area = area::load(
+        &content,
+        content.by_path::<AreaDef>(&path("area", "field")).unwrap(),
+    );
+    assert_eq!(
+        [18.0, 12.0].map(|x| {
+            let at = Pos::new(x, 9.0);
+            (
+                area.liquid.height_at(at),
+                area.lying_at(at).map(|lying| lying.depth),
+            )
+        }),
+        [
+            (Meters(0.0), Some(Meters(depth))),
+            (Meters(level), Some(Meters(sunk + level))),
+        ],
+        "a path runs along the ground and then down to the level of the body it ends in"
+    );
+}
+
 struct Field {
     sim: Sim,
     conn: Entity,

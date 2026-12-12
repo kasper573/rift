@@ -2,12 +2,14 @@
 //! to a level: it lies wherever the ground lies under that level and is joined to the point by
 //! ground that does, no farther from the point than the body reaches, so its shore is wherever
 //! the ground rises over the level. A patch kept dry holds none of the liquid the files lay
-//! there. The liquid's surface and its map as played are the files' with these worked in, a
-//! tile at a time, each body filled when a tile it may lie on is first read.
+//! there. A path lies in the bed cut for it, at the surface the bed gives it. The liquid's
+//! surface and its map as played are the files' with these worked in, a tile at a time, each
+//! body filled when a tile it may lie on is first read.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
+use super::groundwork::{Channel, TilePoints, tiles_in};
 use super::values::Value;
 use super::worked::{TileWorker, WorkedFrom};
 use super::{
@@ -22,11 +24,16 @@ use crate::core::units::Meters;
 pub const BODY_REACH: Meters = Meters(512.0);
 
 /// Liquid drawn on a ground.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone)]
 pub enum DrawnLiquid {
     Body(DrawnBody),
     /// No liquid the files lay lies inside the outline.
     Dry(Vec<Pos<Meters>>),
+    /// The liquid at index `liquid` of the ground's list, lying in the bed `channel` cuts.
+    Path {
+        liquid: u8,
+        channel: Arc<Channel>,
+    },
 }
 
 /// The liquid at index `liquid` of the ground's list, filling the hollow round `at` up to
@@ -57,6 +64,7 @@ pub struct DrawnLiquids {
     drawn: Vec<DrawnLiquid>,
     /// Each body's basin, by its place among `drawn`, filled when first needed.
     basins: Vec<OnceLock<Basin>>,
+    /// What tells the ground drawn over apart from any other.
     from: Option<WorkedFrom>,
 }
 
@@ -72,7 +80,7 @@ impl DrawnLiquids {
         if drawn.is_empty() {
             return None;
         }
-        let from = worked_from(heights, surface, map, &drawn);
+        let from = ground_version(heights, surface, map);
         Some(Arc::new(DrawnLiquids {
             heights: heights.clone(),
             surface: surface.clone(),
@@ -111,11 +119,10 @@ impl DrawnLiquids {
         Some(self.basins[index].get_or_init(|| Basin::of(body, &self.heights)))
     }
 
-    /// Every finest tile something drawn may lie on.
+    /// Every finest tile something drawn may lie on, with what tells what may lie on it apart.
     fn tiles(&self) -> Vec<(TileKey, Option<WorkedFrom>)> {
-        let (across, down) = self.heights.size().tiles();
-        let (last_column, last_row) = (across.saturating_sub(1), down.saturating_sub(1));
-        let mut tiles = BTreeSet::new();
+        let tiles = self.heights.size().tiles();
+        let mut reached: BTreeMap<TileKey, blake3::Hasher> = BTreeMap::new();
         for drawn in &self.drawn {
             let reach = match drawn {
                 DrawnLiquid::Body(body) => {
@@ -123,20 +130,24 @@ impl DrawnLiquids {
                     Rect::new(body.at, Size::zero()).inflate(reach, reach)
                 }
                 DrawnLiquid::Dry(outline) => Rect::from_points(outline.iter().copied()),
+                DrawnLiquid::Path { channel, .. } => channel.reach(),
             };
-            let low = self.heights.sample_near(reach.min());
-            let high = self.heights.sample_near(reach.max());
-            for row in low.1 / TILE_PIXELS..=(high.1 / TILE_PIXELS).min(last_row) {
-                for column in low.0 / TILE_PIXELS..=(high.0 / TILE_PIXELS).min(last_column) {
-                    tiles.insert(TileKey {
-                        level: 0,
-                        column,
-                        row,
-                    });
-                }
+            for key in tiles_in(reach, tiles) {
+                tell(drawn, reached.entry(key).or_default());
             }
         }
-        tiles.into_iter().map(|key| (key, self.from)).collect()
+        reached
+            .into_iter()
+            .map(|(key, hasher)| {
+                let from = self.from.map(|ground| {
+                    let mut told = blake3::Hasher::new();
+                    told.update(&ground);
+                    told.update(hasher.finalize().as_bytes());
+                    *told.finalize().as_bytes()
+                });
+                (key, from)
+            })
+            .collect()
     }
 
     /// Whether what the files say of the surface at the finest `(column, row)` is dry.
@@ -187,6 +198,16 @@ impl TileWorker<LiquidLevel> for DrawnLiquids {
                 }
             }
         }
+        // A path's liquid lies at its bed's surface all the way across its bed and banks, over
+        // whatever else lies there, so it runs down into a body it joins without a step.
+        for drawn in &self.drawn {
+            let DrawnLiquid::Path { channel, .. } = drawn else {
+                continue;
+            };
+            channel.surface_over(&TilePoints::samples(key), |index, surface| {
+                said[index] = LiquidLevel::of(Meters(surface));
+            });
+        }
         said
     }
 }
@@ -207,6 +228,14 @@ impl TileWorker<u8> for DrawnLiquids {
                     *said = body.liquid;
                 }
             }
+        }
+        for drawn in &self.drawn {
+            let DrawnLiquid::Path { liquid, channel } = drawn else {
+                continue;
+            };
+            channel.surface_over(&TilePoints::pixels(key), |index, _| {
+                said[index] = *liquid;
+            });
         }
         said
     }
@@ -325,38 +354,43 @@ impl Basin {
     }
 }
 
-/// What tells what the liquid is drawn from apart from anything else: none while the ground or
-/// the liquid's files are being edited.
-fn worked_from(
+/// What tells the ground the liquid is drawn over apart from any other: none while the ground
+/// or the liquid's files are being edited.
+fn ground_version(
     heights: &Heightfield,
     surface: &LiquidSurface,
     map: &GroundGrid<u8>,
-    drawn: &[DrawnLiquid],
 ) -> Option<WorkedFrom> {
     let mut hasher = blake3::Hasher::new();
     hasher.update(&heights.said_version()?);
     hasher.update(&surface.said_version()?);
     hasher.update(&map.said_version()?);
+    Some(*hasher.finalize().as_bytes())
+}
+
+/// Tells `hasher` all that `drawn` is worked out from, beside the ground.
+fn tell(drawn: &DrawnLiquid, hasher: &mut blake3::Hasher) {
     let point = |hasher: &mut blake3::Hasher, at: Pos<Meters>| {
         hasher.update(&at.x.to_le_bytes());
         hasher.update(&at.y.to_le_bytes());
     };
-    for drawn in drawn {
-        match drawn {
-            DrawnLiquid::Body(body) => {
-                hasher.update(&[0, body.liquid]);
-                point(&mut hasher, body.at);
-                hasher.update(&body.level.0.to_le_bytes());
-                hasher.update(&body.within.0.to_le_bytes());
-            }
-            DrawnLiquid::Dry(outline) => {
-                hasher.update(&[1]);
-                hasher.update(&(outline.len() as u64).to_le_bytes());
-                for at in outline {
-                    point(&mut hasher, *at);
-                }
+    match drawn {
+        DrawnLiquid::Body(body) => {
+            hasher.update(&[0, body.liquid]);
+            point(hasher, body.at);
+            hasher.update(&body.level.0.to_le_bytes());
+            hasher.update(&body.within.0.to_le_bytes());
+        }
+        DrawnLiquid::Dry(outline) => {
+            hasher.update(&[1]);
+            hasher.update(&(outline.len() as u64).to_le_bytes());
+            for at in outline {
+                point(hasher, *at);
             }
         }
+        DrawnLiquid::Path { liquid, channel } => {
+            hasher.update(&[2, *liquid]);
+            channel.tell(hasher);
+        }
     }
-    Some(*hasher.finalize().as_bytes())
 }

@@ -213,6 +213,10 @@ pub struct FloorDef {
     /// slope stands on. Its edge hangs free without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edge: Option<WallId>,
+    /// How far out from it the ground it levels comes back to the ground as it lay. The ground
+    /// drops sheer at its edge without.
+    #[serde(default, skip_serializing_if = "Meters::is_zero")]
+    pub skirt: Meters,
 }
 
 /// What a floor looks like.
@@ -248,6 +252,7 @@ impl ContentFile for FloorDef {
                 thick: Meters(0.2),
             },
             edge: None,
+            skirt: Meters(0.0),
         })
     }
 

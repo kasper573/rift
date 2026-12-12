@@ -1,12 +1,13 @@
 use bevy::math::Vec3;
 use engine::core::content::Content;
+use engine::core::ground::{GroundSize, Heightfield};
 use engine::core::math::Pos;
 use engine::core::units::Meters;
 use engine::systems::area::prop_material::PropMaterialDef;
 use engine::systems::area::{self, Area, AreaDef};
 use engine::systems::build::BuiltModel;
 use serde_json::{Value, json};
-use testkit::{Game, Map, box_glb, path};
+use testkit::{Game, HEIGHTS, Map, box_glb, path};
 
 const WIDE: f64 = 6.0;
 const DEEP: f64 = 4.0;
@@ -311,6 +312,73 @@ fn a_building_that_cannot_be_built_is_refused() {
 }
 
 /// The ways the faces of a model's gable walls look, each once, and how high the walls reach.
+/// The ground follows a building. Inside the building's outline it lies level at the building's
+/// ground floor, which stands as high as the ground its files hold lies under the building's
+/// middle. Out from the outline it comes back to the ground as the files hold it over the skirt
+/// of the style's floor, and past the skirt it lies as they hold it. What levels the ground is
+/// worked in after what cuts it: a bed cut across the building's plot ends at its skirt.
+#[test]
+fn the_ground_lies_level_under_a_building_and_comes_back_to_itself_over_its_floors_skirt() {
+    let size = GroundSize {
+        width: 32,
+        height: 32,
+    };
+    let lay = |x: f64| 0.1 * (x + 0.5);
+    let heights = Heightfield::from_fn(size, HEIGHTS, |column, _| {
+        Meters(lay(f64::from(column) / 2.0 - 0.5))
+    });
+    let skirt = 3.0;
+    let brook = json!({
+        "type": "liquid", "as": "path", "liquid": path("liquid", testkit::POND),
+        "points": [{ "x": 30.0, "y": 10.0 }, { "x": 2.0, "y": 10.0 }],
+        "width": 1.0, "depth": 0.5, "bank": 1.0, "deepest_cut": 4.0,
+    });
+    let content = town(json!([house(AT, 1), brook]))
+        .pond()
+        .ground("town", &heights)
+        .edit("floor", "slab", |floor| floor["skirt"] = json!(skirt))
+        .load();
+    let area = standing(&content);
+    let foot = lay(AT.x + WIDE / 2.0);
+    let lies = |x: f64, y: f64| area.heights.height_at(Pos::new(x, y)).0;
+    for (x, y) in [
+        (AT.x + 0.5, AT.y + 0.5),
+        (AT.x + WIDE - 0.5, AT.y + DEEP - 0.5),
+        (AT.x + WIDE / 2.0, 10.0),
+    ] {
+        assert!(
+            (lies(x, y) - foot).abs() <= 0.001,
+            "inside the building the ground lies level at its ground floor, over a bed cut \
+             across it too: {} m at {x}, {y} for {foot} m",
+            lies(x, y)
+        );
+    }
+    let north = AT.y - skirt - 1.0;
+    for x in [
+        AT.x - skirt - 1.0,
+        AT.x + WIDE / 2.0,
+        AT.x + WIDE + skirt + 1.0,
+    ] {
+        assert!(
+            (lies(x, north) - lay(x)).abs() <= 0.001,
+            "past the skirt the ground lies as its files hold it: {} m at {x}, {north}",
+            lies(x, north)
+        );
+    }
+    let within = lies(AT.x - skirt / 2.0, AT.y + 0.5);
+    assert!(
+        within > lay(AT.x - skirt / 2.0) + 0.01 && within < foot - 0.01,
+        "over the skirt the ground comes back from the floor's height to its own: {within} m"
+    );
+    assert!(
+        area.lying_at(Pos::new(AT.x + WIDE / 2.0, 10.0)).is_none()
+            && area
+                .lying_at(Pos::new(AT.x + WIDE + skirt + 2.0, 10.0))
+                .is_some(),
+        "the brook runs to the building's plot and lies nowhere under the building"
+    );
+}
+
 fn gable_walls(content: &Content, model: &BuiltModel) -> (Vec<&'static str>, f32) {
     let plaster = content
         .by_path::<PropMaterialDef>(&path("prop_material", "plaster"))

@@ -35,6 +35,7 @@ mod gpu;
 mod grass;
 mod ground_sound;
 mod ground_tiles;
+mod groundwork;
 mod habitat;
 mod haze;
 mod headless;

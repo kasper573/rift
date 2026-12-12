@@ -90,10 +90,11 @@ use crate::core::content::{
 use crate::core::derived::{self, DerivedKey};
 use crate::core::geometry::inside_outline;
 use crate::core::ground::{
-    BodyHeld, DrawnBody, DrawnLiquid, DrawnLiquids, FreezingLiquids, GroundGrid, GroundSize,
-    GroundValue, Heightfield, KeptGround, LaidGround, LiquidMap, LiquidSurface, MAX_TERRAINS,
-    MIN_SIDE, MadeTerrains, PaintMap, RainMap, Relief, SAMPLES_PER_METER, TILE_SIDE, TileAt,
-    TileKey, TileVersion, WalkedLiquids, WarmthMap, frozen_over,
+    BodyHeld, Channel, DrawnBody, DrawnLiquid, DrawnLiquids, FreezingLiquids, GroundGrid,
+    GroundSize, GroundValue, Groundworks, Heightfield, KeptGround, LaidGround, LaysGroundwork,
+    LiquidMap, LiquidSurface, MAX_TERRAINS, MIN_SIDE, MadeTerrains, PaintMap, RainMap, Relief,
+    SAMPLES_PER_METER, TILE_SIDE, TileAt, TileKey, TileVersion, WalkedLiquids, WarmthMap,
+    frozen_over,
 };
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::script::{Expr, ScriptModule, Scripts};
@@ -493,14 +494,49 @@ impl AreaDef {
         self.size.meters()
     }
 
-    /// The area's ground as it is played: what its files hold, with what is worked out over
-    /// them, the liquid `laid` on it by its scene among it.
+    /// The area's ground as it is played: what its files hold with what its scene's `modules`
+    /// lay on it worked in, the ground they shape first and then the liquid they lay.
     fn ground<'a>(
         &self,
         content: &Content,
-        laid: impl IntoIterator<Item = &'a LiquidLaid>,
+        modules: impl IntoIterator<Item = &'a AreaModule>,
     ) -> Ground {
-        let lying = self.lying_liquids(content, laid);
+        let modules: Vec<&AreaModule> = modules.into_iter().collect();
+        let laid: Vec<&LiquidLaid> = modules
+            .iter()
+            .filter_map(|module| match module {
+                AreaModule::Liquid(laid) => Some(laid),
+                _ => None,
+            })
+            .collect();
+        let mut groundwork = Vec::new();
+        // The groundwork each laid liquid's bed is, by the liquid's place among those laid.
+        let mut beds = vec![None; laid.len()];
+        let mut liquid = 0;
+        for module in &modules {
+            match module {
+                AreaModule::Building(building) => {
+                    groundwork.extend(building.groundwork(content, &self.heights));
+                }
+                AreaModule::Liquid(path) => {
+                    if let Some(bed) = path.bed(self.joined_by(path, &laid)) {
+                        beds[liquid] = Some(groundwork.len());
+                        groundwork.push(bed);
+                    }
+                    liquid += 1;
+                }
+                _ => {}
+            }
+        }
+        let worked = Groundworks::over(&self.heights, &groundwork);
+        let heights = worked
+            .as_ref()
+            .map_or_else(|| self.heights.clone(), |worked| worked.heights());
+        let channels: Vec<Option<Arc<Channel>>> = beds
+            .iter()
+            .map(|bed| worked.as_ref()?.channel((*bed)?))
+            .collect();
+        let lying = self.lying_liquids(content, &heights, &laid, &channels);
         Ground {
             size: self.size,
             max_slope: self.max_slope,
@@ -511,11 +547,13 @@ impl AreaDef {
                 &self.terrains,
                 self.climate.air,
             ),
-            heights: self.heights.clone(),
+            sculpted: worked.is_some().then(|| self.heights.clone()),
+            heights,
             paint: self.paint.clone(),
             liquid: lying.surface,
             liquid_map: lying.map,
             drawn: lying.drawn,
+            channels,
             rain: self.rain.clone(),
             warmth: self.warmth.clone(),
             lighting: self.lighting.clone(),
@@ -523,14 +561,35 @@ impl AreaDef {
         }
     }
 
+    /// The level of the liquid a path runs into where it ends: that of a body among `laid`
+    /// whose hollow its last point lies in, or of the liquid the area's tiles hold there. None
+    /// for what is no path, or ends on dry ground.
+    fn joined_by(&self, path: &LiquidLaid, laid: &[&LiquidLaid]) -> Option<Meters> {
+        let LiquidLaid::Path { points, .. } = path else {
+            return None;
+        };
+        let end = *points.last()?;
+        let ground = self.heights.height_at(end);
+        let body = laid.iter().find_map(|laid| match laid {
+            LiquidLaid::Body {
+                at, level, within, ..
+            } if level.0 > ground.0 && at.distance_to(end) <= within.0 => Some(*level),
+            _ => None,
+        });
+        body.or_else(|| self.liquid.surface_over(&self.heights, end))
+    }
+
     /// The liquids that lie on the area and where, as it is played: those its tiles hold with
-    /// what its scene lays worked in, each then lying as the liquid it freezes into where the
-    /// air over it is cold enough. A liquid only the scene lays, or only freezing makes, is
-    /// listed after the area's own.
-    fn lying_liquids<'a>(
+    /// those `laid` by its scene worked in over the ground of `heights`, a path in the bed of
+    /// `channels` cut for it, each then lying as the liquid it freezes into where the air over
+    /// it is cold enough. A liquid only the scene lays, or only freezing makes, is listed after
+    /// the area's own.
+    fn lying_liquids(
         &self,
         content: &Content,
-        laid: impl IntoIterator<Item = &'a LiquidLaid>,
+        heights: &Heightfield,
+        laid: &[&LiquidLaid],
+        channels: &[Option<Arc<Channel>>],
     ) -> LyingLiquids {
         let mut liquids = self.liquids.clone();
         let listed = |liquids: &mut Vec<LiquidId>, liquid: LiquidId| {
@@ -543,23 +602,28 @@ impl AreaDef {
             u8::try_from(at).unwrap_or(u8::MAX)
         };
         let drawn = laid
-            .into_iter()
-            .map(|laid| match laid {
+            .iter()
+            .zip(channels)
+            .filter_map(|(laid, channel)| match laid {
                 LiquidLaid::Body {
                     liquid,
                     at,
                     level,
                     within,
-                } => DrawnLiquid::Body(DrawnBody {
+                } => Some(DrawnLiquid::Body(DrawnBody {
                     liquid: listed(&mut liquids, *liquid),
                     at: *at,
                     level: *level,
                     within: *within,
+                })),
+                LiquidLaid::Dry { outline } => Some(DrawnLiquid::Dry(outline.clone())),
+                LiquidLaid::Path { liquid, .. } => Some(DrawnLiquid::Path {
+                    liquid: listed(&mut liquids, *liquid),
+                    channel: channel.clone()?,
                 }),
-                LiquidLaid::Dry { outline } => DrawnLiquid::Dry(outline.clone()),
             })
             .collect();
-        let drawn = DrawnLiquids::over(&self.heights, &self.liquid, &self.liquid_map, drawn);
+        let drawn = DrawnLiquids::over(heights, &self.liquid, &self.liquid_map, drawn);
         let (surface, map) = match &drawn {
             Some(drawn) => (drawn.surface(), drawn.map(&self.liquid_map)),
             None => (self.liquid.clone(), self.liquid_map.clone()),
@@ -1856,7 +1920,10 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
         Pictured::Area(id) => {
             let def = content.table::<AreaDef>().get(id)?;
             let flattening = blueprint::flatten_kept(content, &def.scene, keep, &mut errors);
-            let ground = def.ground(content, laid_liquid(&flattening.modules));
+            let ground = def.ground(
+                content,
+                flattening.modules.iter().map(|placed| &placed.module),
+            );
             (ground, flattening)
         }
         Pictured::Blueprint(id) => {
@@ -1871,7 +1938,9 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 paint: PaintMap::plain(def.size),
                 liquid: LiquidSurface::dry(def.size, Relief::default()),
                 liquid_map: LiquidMap::plain(def.size),
+                sculpted: None,
                 drawn: None,
+                channels: Vec::new(),
                 rain: RainMap::everywhere(def.size),
                 warmth: WarmthMap::climates(def.size),
                 lighting: Lighting::day(),
@@ -1917,7 +1986,9 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 paint: PaintMap::from_fn(size, |_, row| (row / band).min(last) as u8),
                 liquid: LiquidSurface::from_fn(size, relief, |_, _| Meters(0.0)),
                 liquid_map: LiquidMap::plain(size),
+                sculpted: None,
                 drawn: None,
+                channels: Vec::new(),
                 rain: RainMap::everywhere(size),
                 warmth: WarmthMap::climates(size),
                 lighting: lit_as.map_or_else(Lighting::day, |area| area.lighting.clone()),
@@ -1956,7 +2027,9 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                     None => LiquidSurface::dry(PROP_STAGE, relief),
                 },
                 liquid_map: LiquidMap::plain(PROP_STAGE),
+                sculpted: None,
                 drawn: None,
+                channels: Vec::new(),
                 rain: RainMap::everywhere(PROP_STAGE),
                 warmth: WarmthMap::climates(PROP_STAGE),
                 lighting: Lighting::day(),
@@ -1978,7 +2051,9 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 paint: PaintMap::plain(PROP_STAGE),
                 liquid: LiquidSurface::dry(PROP_STAGE, Relief::default()),
                 liquid_map: LiquidMap::plain(PROP_STAGE),
+                sculpted: None,
                 drawn: None,
+                channels: Vec::new(),
                 rain: RainMap::everywhere(PROP_STAGE),
                 warmth: WarmthMap::climates(PROP_STAGE),
                 lighting: Lighting::day(),
@@ -2147,7 +2222,7 @@ fn build_all(loading: &mut Loading) {
         let Some(bodies) = bodies else {
             continue;
         };
-        let ground = def.ground(&content, laid_liquid(modules));
+        let ground = def.ground(&content, modules.iter().map(|placed| &placed.module));
         let mut check = RowCheck::default();
         check_bounds(&content, ground.size, modules, &mut check);
         let mut area = build_area(
@@ -2275,12 +2350,18 @@ pub(super) struct Ground {
     terrains: Vec<TerrainId>,
     liquids: Vec<LiquidId>,
     made_terrains: MadeTerrains,
+    /// The heights as the files hold them, where what is laid on the ground shapes it: `heights`
+    /// are those without.
+    sculpted: Option<Heightfield>,
     heights: Heightfield,
     paint: PaintMap,
     liquid: LiquidSurface,
     liquid_map: LiquidMap,
     /// What the scene drew of the liquid, where it drew any.
     drawn: Option<Arc<DrawnLiquids>>,
+    /// The bed cut for each liquid the scene lays, by its place among them: none for what is
+    /// no path.
+    channels: Vec<Option<Arc<Channel>>>,
     rain: RainMap,
     warmth: WarmthMap,
     lighting: Lighting,
@@ -2422,9 +2503,7 @@ fn build_area(
                 let source = prop_sources.len() as u32;
                 prop_sources.push(placed.module.clone());
                 prop_origins.push(placed.origin.clone());
-                let foot = building
-                    .base
-                    .unwrap_or_else(|| ground.heights.height_at(building.middle()));
+                let foot = building.foot(ground.sculpted.as_ref().unwrap_or(&ground.heights));
                 let stood = building.stand(content, foot, |at| ground.heights.height_at(at));
                 built.extend(stood.pieces.into_iter().map(|piece| (source, piece)));
                 for opening in stood.openings {
@@ -3073,17 +3152,31 @@ fn check_placed(content: &Content, id: AreaId, modules: &[Flattened], check: &mu
     }
 }
 
-/// The liquid `modules` lay on their area's ground.
-fn laid_liquid(modules: &[Flattened]) -> impl Iterator<Item = &LiquidLaid> {
-    modules.iter().filter_map(|placed| match &placed.module {
-        AreaModule::Liquid(laid) => Some(laid),
-        _ => None,
-    })
-}
-
 /// Whether every body of liquid the scene draws lies in a hollow that holds it within the body's
-/// reach, and the liquids lying on the area are no more than a map can name.
+/// reach, every path's bed runs its whole path, and the liquids lying on the area are no more
+/// than a map can name.
 fn check_laid_liquid(ground: &Ground, modules: &[Flattened], check: &mut RowCheck) {
+    let laid = modules
+        .iter()
+        .filter(|placed| matches!(placed.module, AreaModule::Liquid(_)));
+    for (placed, channel) in laid.zip(&ground.channels) {
+        let ends = channel.as_ref().and_then(|channel| channel.ends_short());
+        let (Some(ends), AreaModule::Liquid(LiquidLaid::Path { deepest_cut, .. })) =
+            (ends, &placed.module)
+        else {
+            continue;
+        };
+        check.error(
+            module_pointer(placed, "/deepest_cut"),
+            "a path cut too deep",
+            format!(
+                "past {} its bed would be cut deeper than {} m to keep falling",
+                describe_point(ends),
+                deepest_cut.0
+            ),
+            "a path over ground its bed can fall across, or a deeper cut",
+        );
+    }
     let Some(drawn) = &ground.drawn else {
         return;
     };

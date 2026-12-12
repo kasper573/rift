@@ -42,9 +42,9 @@ pub fn bounds(module: &AreaModule, placement_bounds: Option<Rect<Meters>>) -> Op
         AreaModule::Overlook(overlook) => Some(cell_rect(overlook.eye)),
         AreaModule::Building(building) => Some(cell_rect(building.at)),
         AreaModule::Liquid(LiquidLaid::Body { at, .. }) => Some(cell_rect(*at)),
-        AreaModule::Liquid(LiquidLaid::Dry { outline }) => {
-            Some(Rect::from_points(outline.iter().copied()))
-        }
+        AreaModule::Liquid(
+            LiquidLaid::Path { points, .. } | LiquidLaid::Dry { outline: points },
+        ) => Some(Rect::from_points(points.iter().copied())),
         AreaModule::Region(region) => {
             let mut points = region.border.iter().copied();
             let first = points.next()?;
