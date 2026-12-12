@@ -605,34 +605,44 @@ fn a_shield_on_a_bar_passes_through_two_bands_or_more_from_top_to_bottom() {
 fn what_follows_the_sky_or_is_away_by_it_reads_the_sky_alone_by_times_of_day_the_game_names() {
     let night = json!({ "type": "time_share", "time": "Night" });
     let light = |when: Value| {
-        json!([{
+        let lit = json!([{
             "type": "light", "at": { "x": 2.0, "y": 2.0 }, "color": [255, 200, 120],
             "intensity": 4.0, "radius": 3.0, "height": 2.0, "when": when,
-        }])
+        }]);
+        (lit, None)
     };
     let sound = |when: Value| {
-        json!([{
-            "type": "soundscape",
-            "shape": { "type": "rect", "x": -0.5, "y": -0.5, "w": 8.0, "h": 8.0 },
+        let heard = json!([{
+            "type": "region",
+            "border": testkit::box_border([-0.5, -0.5, 8.0, 8.0]),
+            "soundscape": path("soundscape", "nightly"),
             "reach": 4.0,
+        }]);
+        let birds = json!({
+            "name": "Birds",
             "channels": [
                 { "channel": 1, "file": "audio/owls.wav", "when": when },
                 { "channel": 1, "file": "audio/larks.wav" },
             ],
-        }])
+        });
+        (heard, Some(("soundscape", birds)))
     };
     let pack = |more: Value| {
         let mut population = json!({
-            "max_spawned_at_once": 2,
+            "name": "Pack",
             "spawns": [{ "type": "npc", "npc": path("npc", "wolf"), "when": night.clone() }],
         });
         population
             .as_object_mut()
             .expect("the population")
             .extend(more.as_object().expect("fields").clone());
-        json!([{ "type": "spawner", "populations": [population] }])
+        let kept = json!([{
+            "type": "spawner",
+            "populations": [{ "population": path("population", "nightly"), "max_spawned_at_once": 2 }],
+        }]);
+        (kept, Some(("population", population)))
     };
-    for (modules, refused) in [
+    for ((modules, nightly), refused) in [
         (light(night.clone()), None),
         (
             sound(json!({ "type": "not", "of": { "type": "during", "time": "Night" } })),
@@ -664,8 +674,12 @@ fn what_follows_the_sky_or_is_away_by_it_reads_the_sky_alone_by_times_of_day_the
                     ],
                 });
             })
-            .area("meadow", &Map::open(16, 16), modules.clone())
-            .try_load();
+            .area("meadow", &Map::open(16, 16), modules.clone());
+        let loaded = match nightly {
+            Some((table, fields)) => loaded.row(table, "nightly", fields),
+            None => loaded,
+        }
+        .try_load();
         let rules: Vec<&str> = loaded
             .as_ref()
             .err()

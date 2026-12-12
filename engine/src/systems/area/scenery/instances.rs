@@ -57,7 +57,7 @@ use crate::core::units::{GROUND_ORIGIN, MeterSize, Meters};
 use crate::core::vfx::shader::CompiledVfxShaders;
 use crate::core::vfx::uniform::{ParamsUniform, ShaderValue};
 use crate::core::work::{Work, WorkKind, WorkStep};
-use crate::systems::area::prop::{PropDef, PropId, Scatter};
+use crate::systems::area::prop::{PropDef, PropId, StrewMix};
 use crate::systems::area::prop_material::{PropMaterialDef, PropMaterialId};
 use crate::systems::area::{Area, AreaModule, PropPlacement};
 use crate::systems::build::building::{BuiltKey, BuiltPiece, BuiltShape};
@@ -1412,18 +1412,20 @@ fn canopy_spots(
                     per_square_meter: strewn,
                 })
             }
-            AreaModule::Scatter(scatter) => {
-                let hiding = scattered_hiding(scatter, &hides)?;
-                let (min, max) = (scatter.scale.min, scatter.scale.max);
+            AreaModule::Strewn(strewn) => {
+                let mix = &strewn.mix;
+                let hiding = strewn_hiding(mix, &hides)?;
+                let (min, max) = (mix.scale.min, mix.scale.max);
                 let mean_square = (min * min + min * max + max * max) / 3.0;
+                let thick = mix.per_square_meter * strewn.fills();
                 Some(CanopySpot {
-                    region: scatter.region,
-                    cover: scatter.per_square_meter * hiding.ground * mean_square,
-                    side: scatter.per_square_meter * hiding.side * mean_square,
+                    region: strewn.bounds(),
+                    cover: thick * hiding.ground * mean_square,
+                    side: thick * hiding.side * mean_square,
                     color: hiding.color,
                     lit: hiding.lit,
                     extent: Meters(f64::from(hiding.extent * (min + max) / 2.0)),
-                    per_square_meter: scatter.per_square_meter,
+                    per_square_meter: thick,
                 })
             }
             _ => None,
@@ -1494,13 +1496,9 @@ impl Hiding {
     }
 }
 
-/// What `scatter`'s props hide from above, one of them on average, as the scatter strews them
-/// alike.
-fn scattered_hiding(
-    scatter: &Scatter,
-    hides: &impl Fn(PropId) -> Option<Hiding>,
-) -> Option<Hiding> {
-    props_hiding(scatter.props.iter().map(|&prop| (prop, 1.0)), hides)
+/// What `mix`'s props hide from above, one of them on average, as a patch strews them alike.
+fn strewn_hiding(mix: &StrewMix, hides: &impl Fn(PropId) -> Option<Hiding>) -> Option<Hiding> {
+    props_hiding(mix.props.iter().map(|&prop| (prop, 1.0)), hides)
 }
 
 /// What one of `props` hides from above on average, each as common among them as its share
@@ -1702,7 +1700,7 @@ fn props_expanded(
             area.stands
                 .shared_props_in(
                     area.laid_on(heights, paint),
-                    &area.scatter_clearing,
+                    &area.strew_clearing,
                     ground,
                     chunk,
                 )

@@ -598,7 +598,7 @@ impl Shelters {
             .iter()
             .map(|module| match module {
                 AreaModule::Prop(prop) => prop.scale,
-                AreaModule::Scatter(scatter) => scatter.scale.max,
+                AreaModule::Strewn(strewn) => strewn.mix.scale.max,
                 _ => 0.0,
             })
             .chain(

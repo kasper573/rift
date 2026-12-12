@@ -280,9 +280,7 @@ pub fn stills(land: &Land, whole: Rect<Meters>, drawn: &[(usize, RegionDef)], fo
     for (_, region) in drawn {
         let inner: Vec<&(usize, RegionDef)> = drawn
             .iter()
-            .filter(|(_, other)| {
-                other.key == region.key || other.within.as_ref() == Some(&region.key)
-            })
+            .filter(|(_, other)| other.key == region.key || other.within == region.key)
             .collect();
         if inner.len() < 2 {
             continue;
@@ -291,8 +289,9 @@ pub fn stills(land: &Land, whole: Rect<Meters>, drawn: &[(usize, RegionDef)], fo
             region_span(&region.border) * 0.05,
             region_span(&region.border) * 0.05,
         );
+        let key = region.key.as_ref().map_or("", |key| key.0.as_str());
         picture(land, bounds, &inner)
-            .save(folder.join(format!("{}.png", region.key.0)))
+            .save(folder.join(format!("{key}.png")))
             .expect("a picture written");
     }
 }

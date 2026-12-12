@@ -2,7 +2,7 @@ use bevy_ecs::entity::Entity;
 use engine::core::ground::{Air, GroundSize, Heightfield, LiquidSurface};
 use engine::core::math::Pos;
 use engine::core::units::{Celsius, Meters, Storey};
-use engine::systems::area::{self, AreaDef, Climate};
+use engine::systems::area::{self, AreaDef, ClimateDef};
 use engine::systems::held_ground;
 use engine::systems::liquid::LiquidDef;
 use engine::systems::liquid::immerse::Immerse;
@@ -154,15 +154,16 @@ fn a_liquid_lies_as_what_it_freezes_into_where_the_air_over_it_is_cold() {
             ice["footing"] = json!({ "type": "solid" });
             ice
         })
-        .edit("area", "field", |field| {
-            field["climate"] = json!(Climate {
+        .climate(
+            "field",
+            json!(ClimateDef {
                 air: Some(Air {
                     warmth: Celsius(warmth),
                     lapse: Celsius(6.5),
                 }),
-                ..Climate::default()
-            });
-        });
+                ..ClimateDef::default()
+            }),
+        );
         let mut field = Field::on(game);
         let content = field.sim.content().clone();
         let area = area::load(&content, field.sim.id::<AreaDef>("field"));

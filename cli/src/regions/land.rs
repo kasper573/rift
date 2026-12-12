@@ -4,6 +4,7 @@
 
 use std::fmt;
 
+use engine::core::ground::Air;
 use engine::core::math::Pos;
 use engine::core::units::Meters;
 use engine::systems::area::AreaDef;
@@ -20,7 +21,7 @@ pub struct Ground {
 }
 
 impl Ground {
-    pub fn of(area: &AreaDef, border: &[Pos<Meters>]) -> Ground {
+    pub fn of(area: &AreaDef, air: Option<Air>, border: &[Pos<Meters>]) -> Ground {
         let ring: Vec<Coord<f64>> = border.iter().map(|at| Coord { x: at.x, y: at.y }).collect();
         let polygon = Polygon::new(LineString::new(ring), Vec::new());
         let (mut min, mut max): (Pos<Meters>, Pos<Meters>) =
@@ -47,7 +48,7 @@ impl Ground {
                         wet += 1;
                     } else {
                         heights.push(ground);
-                        if let Some(air) = &area.climate.air {
+                        if let Some(air) = &air {
                             let near_sea = area.warmth.warmth_at(at, spacing);
                             warmths.push(f64::from(air.warmth(near_sea, Meters(ground)).0));
                         }

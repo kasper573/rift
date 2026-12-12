@@ -39,29 +39,23 @@ fn only_plants_that_wade_grow_in_liquid_in_clumps_that_thin_as_it_deepens() {
     });
     let tiles = (0..(f64::from(WIDTH - 1) / TILE) as u32).flat_map(|column| {
         (0..(STREWN_DOWN / TILE) as u32).map(move |row| {
-            json!({
-                "x": f64::from(column) * TILE,
-                "y": STREWN_FROM + f64::from(row) * TILE,
-                "w": TILE,
-                "h": TILE,
-            })
+            [
+                f64::from(column) * TILE,
+                STREWN_FROM + f64::from(row) * TILE,
+                TILE,
+                TILE,
+            ]
         })
     });
     let strew = |prop: &str, rng: &mut Rng, wading: &serde_json::Value| {
         tiles
             .clone()
             .map(|region| {
-                let mut scatter = json!({
-                    "type": "scatter",
-                    "props": [path("prop", prop)],
-                    "region": region,
-                    "per_square_meter": STREWN,
-                    "seed": rng.rand_range(0..u32::MAX),
-                });
+                let mut mix = json!({ "props": [path("prop", prop)], "per_square_meter": STREWN });
                 if !wading.is_null() {
-                    scatter["wading"] = wading.clone();
+                    mix["wading"] = wading.clone();
                 }
-                scatter
+                testkit::strewn_over(mix, region, u64::from(rng.rand_range(0..u32::MAX)))
             })
             .collect::<Vec<_>>()
     };
@@ -87,7 +81,7 @@ fn only_plants_that_wade_grow_in_liquid_in_clumps_that_thin_as_it_deepens() {
     let scatters: Vec<_> = area::placed(&content, id)
         .iter()
         .filter_map(|placed| match &placed.module {
-            AreaModule::Scatter(scatter) => Some(scatter),
+            AreaModule::Strewn(scatter) => Some(scatter),
             _ => None,
         })
         .collect();
@@ -96,7 +90,7 @@ fn only_plants_that_wade_grow_in_liquid_in_clumps_that_thin_as_it_deepens() {
         .map(|strew| {
             strew
                 .iter()
-                .flat_map(|scatter| scatter.expand(&shore.scatter_clearing))
+                .flat_map(|scatter| scatter.expand(&shore.strew_clearing))
                 .collect()
         })
         .collect();

@@ -22,6 +22,7 @@ pub mod script;
 pub mod shown_weather;
 pub mod sky;
 pub mod snap;
+pub mod soundscape;
 pub mod spawnable;
 pub mod stages;
 pub mod stand;
@@ -39,24 +40,28 @@ pub use character_select::{AreaFixture, CharacterPlace, CharacterPlaceIndex, Ove
 pub use fog::{FogBank, FogShafts, LaidFog};
 
 pub use climbs::{ClimbStep, FoundWay, Goer};
-pub use lighting::{Lighting, PointLightDef};
+pub use lighting::{LightingDef, LightingId, PointLightDef};
 pub use made_terrain::MadeTerrain;
 pub use object::{AreaObject, ObjectDef, ObjectShape};
-pub use prop::{Footprint, PropDef, PropId, PropPlacement, PropStance, Scatter, ScatterClearing};
+pub use prop::{
+    Footprint, PropDef, PropId, PropPlacement, PropStance, StrewClearing, StrewDef, StrewId,
+    StrewMix, StrewOf, Strewn,
+};
 pub use scene::SceneNode;
 pub use script::{
     AREA_RUNNER, BLUEPRINT_RUNNER, OBJECT_RUNNER, PLACED_RUNNERS, Place, Started, Warps,
 };
 pub use snap::SnapSurfaces;
+pub use soundscape::{LaidSoundscape, SoundChannel, SoundscapeDef, SoundscapeId};
 pub use storey::{AreaBuilding, AreaClimb, ReachEnd, StoreyPos, Storeys};
 
 use self::carve::Carvings;
 pub use terrain::{SurfaceDef, SurfaceId, TerrainDef, TerrainId, Walk};
 pub use walk::{AreaWalk, WalkLayer, WalkQuestion, WalkReach, WalksHeld};
 pub use weather::{
-    Climate, ClimateRegion, DayCycle, FallSound, Lightning, MAX_RAIN_SHELLS, NextSpell, Rainfall,
-    RegionClimate, Snowfall, Spell, SpellBounds, SpellCourse, SpellLength, TimeOfDay,
-    TimeOfDayName, Weather, WeatherRegion, Wind,
+    ClimateDef, ClimateId, ClimateRegion, DayCycle, FallSound, Lightning, MAX_RAIN_SHELLS,
+    NextSpell, Rainfall, RegionClimate, Snowfall, Spell, SpellBounds, SpellCourse, SpellLength,
+    TimeOfDay, TimeOfDayName, Weather, WeatherRegion, Wind,
 };
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -78,16 +83,12 @@ use strum::{EnumString, IntoStaticStr, VariantArray};
 
 use self::recheck::{AreasRechecked, Rechecked};
 use crate::core::aged::AgedHold;
-use crate::core::audio::mix::AudioCategory;
 use crate::core::audio::playback::SfxId;
-use crate::core::audio::soundscape::{
-    SoundscapeChannel, SoundscapeLayer, SoundscapeShape, SoundscapeZone,
-};
 use crate::core::carve::Opening;
 use crate::core::chunk::{CHUNK_SIDE, Chunk};
+use crate::core::content::AssetKind;
 use crate::core::content::ErrorPlace;
 use crate::core::content::media::GltfInfos;
-use crate::core::content::{AssetKind, AudioRef};
 use crate::core::content::{
     Bundle, Content, ContentFile, ContentId, ContentProblem, ContentRegistry, FileHash, FileHashes,
     FileShape, FileWriter, LoadStep, Loading, NamedContent, Nearby, PartSpec, Parts, RowCheck,
@@ -120,13 +121,13 @@ use crate::systems::area_map::pictures::MapDetail;
 use crate::systems::build::{
     Building, BuiltPiece, BuiltPieces, Climb, Floor, LaidFault, LaidOn, WallRun,
 };
-use crate::systems::habitat::Habitat;
 use crate::systems::liquid::{Footing, LiquidDef, LiquidId, LiquidLaid, MAX_LIQUIDS};
 use crate::systems::mount::MountKind;
 use crate::systems::movement::{Bodies, WalkLimits};
 use crate::systems::npc::NpcId;
+use crate::systems::population::{Lives, PopulationDef, ThickPopulation};
 use crate::systems::region::{self, AreaParent, RegionDef, RegionFault, Regions};
-use crate::systems::spawner::{SpawnSurface, Spawner};
+use crate::systems::spawner::{Spawner, Stocked};
 use crate::systems::way::Way;
 use blueprint::{FlattenAt, FlattenError};
 use lighting::MAX_LIGHTS;
@@ -153,6 +154,10 @@ pub fn content(registry: &mut ContentRegistry) {
         .bundle::<BlueprintDef>()
         .bundle::<AreaDef>()
         .named::<AreaDef>()
+        .file::<LightingDef>()
+        .file::<ClimateDef>()
+        .file::<SoundscapeDef>()
+        .file::<StrewDef>()
         .file::<landform::LandDef>()
         .file::<world_map::WorldMapDef>()
         .file::<spawnable::SpawnableDef>()
@@ -166,7 +171,8 @@ pub fn content(registry: &mut ContentRegistry) {
         .hook(LoadStep::Across, terrain::check_pictures)
         .hook(LoadStep::Across, prop_material::check_all)
         .hook(LoadStep::Across, prop::check_pictured)
-        .hook(LoadStep::Across, lighting::check_area_shaders)
+        .hook(LoadStep::Across, lighting::check_shaders)
+        .hook(LoadStep::Across, check_made_warmth)
         .hook(LoadStep::Expand, flatten_all)
         .hook(LoadStep::Assemble, build_all)
         .hook(LoadStep::Across, world_map::check_all)
@@ -257,9 +263,12 @@ pub struct AreaDef {
     /// of its paint says: the first that holds for a made pixel wins.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub made_terrains: Vec<MadeTerrain>,
-    pub lighting: Lighting,
-    #[serde(default, skip_serializing_if = "Climate::is_still")]
-    pub climate: Climate,
+    pub lighting: LightingId,
+    pub climate: ClimateId,
+    /// The recipe its land is raised from, with the seed that makes this land of it. Its ground
+    /// is only what its tiles hold without.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub land: Option<landform::AreaLand>,
     /// The kinds of mount nobody rides here: one called here is refused, and a rider who warps in
     /// arrives on foot.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -316,8 +325,9 @@ impl ContentFile for AreaDef {
             terrains: vec![near.file()?],
             liquids: Vec::new(),
             made_terrains: Vec::new(),
-            lighting: Lighting::day(),
-            climate: Climate::always(Weather::breezy()),
+            lighting: near.file()?,
+            climate: near.file()?,
+            land: None,
             bars_mounts: Vec::new(),
             instance: None,
             map_detail: None,
@@ -353,9 +363,7 @@ impl ContentFile for AreaDef {
             "terrains",
         );
         cx.range("/liquids", self.liquids.len(), 0, MAX_LIQUIDS, "liquids");
-        made_terrain::check(&self.made_terrains, &self.terrains, self.climate.air, cx);
-        self.lighting.check("/lighting", cx);
-        self.climate.check("/climate", cx);
+        made_terrain::check(&self.made_terrains, &self.terrains, cx);
         if let Some(rules) = &self.instance {
             rules.check("/instance", cx);
         }
@@ -592,7 +600,7 @@ impl AreaDef {
             made_terrains: made_terrain::rules(
                 &self.made_terrains,
                 &self.terrains,
-                self.climate.air,
+                self.climate.get(content).air,
             ),
             sculpted: worked.is_some().then(|| self.heights.clone()),
             heights,
@@ -603,8 +611,8 @@ impl AreaDef {
             channels,
             rain: self.rain.clone(),
             warmth: self.warmth.clone(),
-            lighting: self.lighting.clone(),
-            climate: self.climate.clone(),
+            lighting: self.lighting.get(content).clone(),
+            climate: self.climate.get(content).clone(),
         }
     }
 
@@ -675,7 +683,7 @@ impl AreaDef {
             Some(drawn) => (drawn.surface(), drawn.map(&self.liquid_map)),
             None => (self.liquid.clone(), self.liquid_map.clone()),
         };
-        let map = match self.climate.air {
+        let map = match self.climate.get(content).air {
             Some(air) => {
                 let freezes = liquids
                     .clone()
@@ -765,15 +773,13 @@ fn read_ground<T: GroundValue>(parts: &mut Parts, spec: PartSpec, ground: &mut G
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AreaModule {
     Object(ObjectDef),
-    SafeZone(SafeZone),
-    Soundscape(SoundscapeDef),
     Prop(PropPlacement),
-    Scatter(Scatter),
+    Strewn(Strewn),
     Light(PointLightDef),
     Fog(FogBank),
     Blueprint(Placement),
     Spawner(Spawner),
-    Habitat(Habitat),
+    Population(Lives),
     Resident(Resident),
     Script(ScriptModule),
     CharacterPlace(CharacterPlace),
@@ -792,15 +798,13 @@ pub enum AreaModule {
 #[serde(untagged)]
 pub(crate) enum ModuleFields<'a> {
     Object(&'a ObjectDef),
-    SafeZone(&'a SafeZone),
-    Soundscape(&'a SoundscapeDef),
     Prop(&'a PropPlacement),
-    Scatter(&'a Scatter),
+    Strewn(&'a Strewn),
     Light(&'a PointLightDef),
     Fog(&'a FogBank),
     Blueprint(&'a Placement),
     Spawner(&'a Spawner),
-    Habitat(&'a Habitat),
+    Population(&'a Lives),
     Resident(&'a Resident),
     Script(&'a ScriptModule),
     CharacterPlace(&'a CharacterPlace),
@@ -818,15 +822,13 @@ impl AreaModule {
     pub(crate) fn fields(&self) -> ModuleFields<'_> {
         match self {
             AreaModule::Object(fields) => ModuleFields::Object(fields),
-            AreaModule::SafeZone(fields) => ModuleFields::SafeZone(fields),
-            AreaModule::Soundscape(fields) => ModuleFields::Soundscape(fields),
             AreaModule::Prop(fields) => ModuleFields::Prop(fields),
-            AreaModule::Scatter(fields) => ModuleFields::Scatter(fields),
+            AreaModule::Strewn(fields) => ModuleFields::Strewn(fields),
             AreaModule::Light(fields) => ModuleFields::Light(fields),
             AreaModule::Fog(fields) => ModuleFields::Fog(fields),
             AreaModule::Blueprint(fields) => ModuleFields::Blueprint(fields),
             AreaModule::Spawner(fields) => ModuleFields::Spawner(fields),
-            AreaModule::Habitat(fields) => ModuleFields::Habitat(fields),
+            AreaModule::Population(fields) => ModuleFields::Population(fields),
             AreaModule::Resident(fields) => ModuleFields::Resident(fields),
             AreaModule::Script(fields) => ModuleFields::Script(fields),
             AreaModule::CharacterPlace(fields) => ModuleFields::CharacterPlace(fields),
@@ -860,15 +862,13 @@ impl AreaModule {
 #[strum(serialize_all = "snake_case")]
 pub enum AreaModuleKind {
     Object,
-    SafeZone,
-    Soundscape,
     Prop,
-    Scatter,
+    Strewn,
     Light,
     Fog,
     Blueprint,
     Spawner,
-    Habitat,
+    Population,
     Resident,
     Script,
     CharacterPlace,
@@ -892,15 +892,13 @@ impl AreaModule {
     pub fn kind(&self) -> AreaModuleKind {
         match self {
             AreaModule::Object(_) => AreaModuleKind::Object,
-            AreaModule::SafeZone(_) => AreaModuleKind::SafeZone,
-            AreaModule::Soundscape(_) => AreaModuleKind::Soundscape,
             AreaModule::Prop(_) => AreaModuleKind::Prop,
-            AreaModule::Scatter(_) => AreaModuleKind::Scatter,
+            AreaModule::Strewn(_) => AreaModuleKind::Strewn,
             AreaModule::Light(_) => AreaModuleKind::Light,
             AreaModule::Fog(_) => AreaModuleKind::Fog,
             AreaModule::Blueprint(_) => AreaModuleKind::Blueprint,
             AreaModule::Spawner(_) => AreaModuleKind::Spawner,
-            AreaModule::Habitat(_) => AreaModuleKind::Habitat,
+            AreaModule::Population(_) => AreaModuleKind::Population,
             AreaModule::Resident(_) => AreaModuleKind::Resident,
             AreaModule::Script(_) => AreaModuleKind::Script,
             AreaModule::CharacterPlace(_) => AreaModuleKind::CharacterPlace,
@@ -926,29 +924,28 @@ impl AreaModule {
                     ObjectShape::Rect(rect) => ObjectShape::Rect(moved_rect(rect)),
                 };
             }
-            AreaModule::Soundscape(soundscape) => {
-                soundscape.shape = match soundscape.shape {
-                    SoundscapeShape::Rect(rect) => SoundscapeShape::Rect(moved_rect(rect)),
-                    SoundscapeShape::Ellipse(rect) => SoundscapeShape::Ellipse(moved_rect(rect)),
-                };
-            }
-            AreaModule::SafeZone(zone) => zone.rect = moved_rect(zone.rect),
             AreaModule::Fog(bank) => bank.rect = moved_rect(bank.rect),
             AreaModule::Prop(prop) => prop.at = moved(prop.at),
-            AreaModule::Scatter(scatter) => scatter.region = moved_rect(scatter.region),
             AreaModule::Light(light) => light.at = moved(light.at),
             AreaModule::Blueprint(placement) => placement.at = moved(placement.at),
             AreaModule::Resident(resident) => resident.at = moved(resident.at),
             AreaModule::Spawner(spawner) => spawner.within = spawner.within.map(moved_rect),
-            AreaModule::Habitat(habitat) => habitat.within = habitat.within.map(moved_rect),
+            AreaModule::Population(lives) => {
+                for point in lives.points_mut() {
+                    *point = moved(*point);
+                }
+            }
             AreaModule::Script(_) => {}
             AreaModule::CharacterPlace(place) => place.at = moved(place.at),
             AreaModule::Overlook(overlook) => {
                 overlook.eye = moved(overlook.eye);
                 overlook.target = moved(overlook.target);
             }
-            AreaModule::Region(region) => {
-                for point in &mut region.border {
+            AreaModule::Region(RegionDef { border: points, .. })
+            | AreaModule::Strewn(Strewn {
+                outline: points, ..
+            }) => {
+                for point in points {
                     *point = moved(*point);
                 }
             }
@@ -979,18 +976,14 @@ impl AreaModule {
     pub fn anchor(&self) -> Option<Pos<Meters>> {
         match self {
             AreaModule::Object(object) => Some(object.shape.center()),
-            AreaModule::Soundscape(soundscape) => Some(match soundscape.shape {
-                SoundscapeShape::Rect(rect) | SoundscapeShape::Ellipse(rect) => rect.center(),
-            }),
-            AreaModule::SafeZone(zone) => Some(zone.rect.center()),
             AreaModule::Fog(bank) => Some(bank.rect.center()),
             AreaModule::Prop(prop) => Some(prop.at),
-            AreaModule::Scatter(scatter) => Some(scatter.region.center()),
+            AreaModule::Strewn(strewn) => Some(strewn.bounds().center()),
             AreaModule::Light(light) => Some(light.at),
             AreaModule::Blueprint(placement) => Some(placement.at),
             AreaModule::Resident(resident) => Some(resident.at),
             AreaModule::Spawner(spawner) => spawner.within.map(|within| within.center()),
-            AreaModule::Habitat(habitat) => habitat.within.map(|within| within.center()),
+            AreaModule::Population(lives) => lives.anchor(),
             AreaModule::Script(_) => None,
             AreaModule::CharacterPlace(place) => Some(place.at),
             AreaModule::Overlook(overlook) => Some(overlook.eye),
@@ -1007,14 +1000,6 @@ impl AreaModule {
     /// Every condition of the sky the module follows, with where in the module it is written.
     pub fn whens(&self) -> Vec<(String, &SkyCondition)> {
         match self {
-            AreaModule::Soundscape(soundscape) => soundscape
-                .channels
-                .iter()
-                .enumerate()
-                .filter_map(|(index, channel)| {
-                    Some((format!("/channels/{index}/when"), channel.when.as_ref()?))
-                })
-                .collect(),
             AreaModule::Light(light) => light
                 .when
                 .iter()
@@ -1026,23 +1011,6 @@ impl AreaModule {
                 .map(|when| ("/when".to_owned(), when))
                 .collect(),
             AreaModule::Building(building) => building.whens(),
-            AreaModule::Spawner(spawner) => spawner
-                .populations
-                .iter()
-                .enumerate()
-                .flat_map(|(population, held)| {
-                    held.spawns
-                        .iter()
-                        .enumerate()
-                        .map(move |(index, share)| (population, index, share))
-                })
-                .filter_map(|(population, index, share)| {
-                    Some((
-                        format!("/populations/{population}/spawns/{index}/when"),
-                        share.when.as_ref()?,
-                    ))
-                })
-                .collect(),
             _ => Vec::new(),
         }
     }
@@ -1051,10 +1019,9 @@ impl AreaModule {
     pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
         match self {
             AreaModule::Spawner(spawner) => spawner.check(pointer, cx),
-            AreaModule::Habitat(habitat) => habitat.check(pointer, cx),
-            AreaModule::Soundscape(soundscape) => soundscape.check(pointer, cx),
+            AreaModule::Population(lives) => lives.check(pointer, cx),
             AreaModule::Prop(prop) => prop.check(pointer, cx),
-            AreaModule::Scatter(scatter) => scatter.check(pointer, cx),
+            AreaModule::Strewn(strewn) => strewn.check(pointer, cx),
             AreaModule::Light(light) => light.check(pointer, cx),
             AreaModule::Fog(bank) => bank.check(pointer, cx),
             AreaModule::Building(building) => building.check(pointer, cx),
@@ -1080,108 +1047,16 @@ impl AreaModule {
     }
 }
 
-#[derive(JsonSchema, Clone, Copy, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SafeZone {
-    #[schemars(with = "serial::RectRow")]
-    #[serde(
-        serialize_with = "serial::rect",
-        deserialize_with = "serial::rect_from"
-    )]
-    pub rect: Rect<Meters>,
+/// The ground of a safe region.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SafeGround {
+    pub outline: Vec<Pos<Meters>>,
+    pub bounds: Rect<Meters>,
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SoundscapeDef {
-    pub shape: SoundscapeShape,
-    /// How far from its shape it is heard, fading out as it goes.
-    pub reach: Meters,
-    pub channels: Vec<SoundChannel>,
-}
-
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SoundChannel {
-    pub channel: u32,
-    pub file: AudioRef,
-    #[schemars(extend("default" = serial::one_f32()))]
-    #[serde(
-        default = "serial::one_f32",
-        skip_serializing_if = "serial::is_one_f32"
-    )]
-    pub volume: f32,
-    #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
-    pub pan: f32,
-    #[serde(default, skip_serializing_if = "is_ambience")]
-    pub category: AudioCategory,
-    /// How much of the sound is there under the sky, taking that share of its channel's power;
-    /// all of it without one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub when: Option<SkyCondition>,
-}
-
-fn is_ambience(category: &AudioCategory) -> bool {
-    *category == AudioCategory::Ambience
-}
-
-impl SoundscapeDef {
-    fn check(&self, pointer: &str, cx: &mut RowCheck) {
-        cx.range(format!("{pointer}/reach"), self.reach.0, 0.5, 64.0, "m");
-        cx.count(
-            format!("{pointer}/channels"),
-            self.channels.len(),
-            1,
-            16,
-            "channels",
-        );
-        for (index, channel) in self.channels.iter().enumerate() {
-            let at = format!("{pointer}/channels/{index}");
-            cx.range(
-                format!("{at}/channel"),
-                channel.channel,
-                1,
-                16,
-                "a channel number",
-            );
-            cx.range(format!("{at}/volume"), channel.volume, 0.0, 4.0, "volume");
-            cx.range(format!("{at}/pan"), channel.pan, -1.0, 1.0, "pan");
-            if self.channels[..index]
-                .iter()
-                .any(|other| other.channel == channel.channel && other.file == channel.file)
-            {
-                cx.error(
-                    format!("{at}/file"),
-                    "duplicate name",
-                    format!(
-                        "{} twice on channel {}",
-                        channel.file.as_str(),
-                        channel.channel
-                    ),
-                    "each sound once per channel of a soundscape",
-                );
-            }
-        }
-    }
-
-    /// The zone it sounds in, each of its sounds as much there as `share` says of its `when`.
-    pub fn zone(&self, share: impl Fn(Option<&SkyCondition>) -> f32) -> SoundscapeZone {
-        SoundscapeZone {
-            shape: self.shape,
-            reach: self.reach,
-            layers: self
-                .channels
-                .iter()
-                .map(|channel| SoundscapeLayer {
-                    channel: SoundscapeChannel(channel.channel),
-                    share: share(channel.when.as_ref()),
-                    src: channel.file.clone(),
-                    volume: channel.volume,
-                    pan: channel.pan,
-                    category: channel.category,
-                })
-                .collect(),
-        }
+impl SafeGround {
+    pub fn holds(&self, at: Pos<Meters>) -> bool {
+        self.bounds.contains(at) && inside_outline(&self.outline, at)
     }
 }
 
@@ -1264,14 +1139,17 @@ pub fn objects(modules: &[Flattened]) -> impl Iterator<Item = (u32, &ObjectDef)>
         })
 }
 
-pub fn npcs(modules: &[Flattened]) -> impl Iterator<Item = NpcId> + '_ {
+pub fn npcs<'a>(
+    content: &'a Content,
+    modules: &'a [Flattened],
+) -> impl Iterator<Item = NpcId> + 'a {
     modules
         .iter()
-        .flat_map(|placed| -> Box<dyn Iterator<Item = NpcId> + '_> {
+        .flat_map(move |placed| -> Box<dyn Iterator<Item = NpcId> + 'a> {
             match &placed.module {
                 AreaModule::Resident(resident) => Box::new(std::iter::once(resident.npc)),
-                AreaModule::Spawner(spawner) => Box::new(spawner.npcs()),
-                AreaModule::Habitat(habitat) => Box::new(habitat.npcs()),
+                AreaModule::Spawner(spawner) => Box::new(spawner.npcs(content)),
+                AreaModule::Population(lives) => Box::new(lives.population().get(content).npcs()),
                 _ => Box::new(std::iter::empty()),
             }
         })
@@ -1363,13 +1241,15 @@ pub struct Area {
     pub rain: RainMap,
     /// How warm the air lies at height zero over each stretch of the area.
     pub warmth: WarmthMap,
-    pub lighting: Lighting,
-    pub climate: Climate,
-    pub safe_zones: Vec<Rect<Meters>>,
+    pub lighting: LightingDef,
+    pub climate: ClimateDef,
+    /// The ground of its regions that are safe, which the wild keep out of.
+    pub safe: Vec<SafeGround>,
     /// The parts of it its makers named, as a tree.
     pub regions: Arc<Regions>,
     pub fogs: Vec<LaidFog>,
-    pub soundscapes: Vec<SoundscapeDef>,
+    /// The soundscapes its regions carry, each over its region's ground.
+    pub soundscapes: Vec<LaidSoundscape>,
     /// The props the area's objects stand as: each one's look where it stands, keeping the ground
     /// under it as a placed prop does.
     pub stood: Vec<PropPlacement>,
@@ -1379,9 +1259,9 @@ pub struct Area {
     /// ground (where bodies walk on it, what shelters it) asks about every chunk around it, and
     /// many ask about the same.
     grown_lately: quick_cache::sync::Cache<SceneryChunk, Arc<[GrownProp]>>,
-    /// The ground the area's scatters strew nothing on, which every expansion of them keeps
-    /// clear of.
-    pub scatter_clearing: Arc<ScatterClearing>,
+    /// The ground the area's strewn patches strew nothing on, which every expansion of them
+    /// keeps clear of.
+    pub strew_clearing: Arc<StrewClearing>,
     /// What its props that snap to the ground rest on.
     pub snap_surfaces: SnapSurfaces,
     /// Every prop the area's placed props, scatters and stands may stand, once each and in order.
@@ -1442,13 +1322,14 @@ pub struct Area {
     /// The objects and residents of its scene by the chunk they are anchored in, as indices among
     /// its placed modules.
     modules_by_chunk: HashMap<Chunk, Vec<u32>>,
-    /// The spawners of its scene, each with the ground it spawns on, and where each is found
-    /// among them by that ground.
-    spawners: Vec<(u32, Rect<Meters>)>,
+    /// What its scene keeps stocked by a count, its spawners and the populations it lays so,
+    /// each by its place among the placed modules, in their order, and where each is found among
+    /// them by the ground it stocks.
+    spawners: Vec<(u32, Stocked)>,
     spawner_index: SpatialIndex,
     placements_by_chunk: HashMap<Chunk, Vec<u32>>,
-    /// The habitats of its scene, as indices among its placed modules.
-    habitats: Vec<u32>,
+    /// The populations its scene lays by their thickness, in their order among its modules.
+    populations: Vec<ThickPopulation>,
     /// Its doorways, as its scripts say once the game has loaded.
     pub doorways: Vec<warp::WarpObject>,
 }
@@ -1467,7 +1348,7 @@ impl Area {
         let Ok(grown) = self.grown_lately.get_or_insert_with(&chunk, || {
             let grown = self.stands.shared_props_in(
                 self.laid(),
-                &self.scatter_clearing,
+                &self.strew_clearing,
                 self.size.bounds(),
                 chunk,
             );
@@ -1616,7 +1497,7 @@ impl Area {
     }
 
     pub fn safe(&self, at: Pos<Meters>) -> bool {
-        self.safe_zones.iter().any(|zone| zone.contains(at))
+        self.safe.iter().any(|ground| ground.holds(at))
     }
 
     /// The share of the downpour that falls at `at`, 0 none to 1 all of it.
@@ -1738,11 +1619,11 @@ impl Area {
             .collect()
     }
 
-    /// The props the area's scatters strew within `rect`, in the order of the scatters.
-    pub fn scattered_within(&self, rect: Rect<Meters>) -> Vec<PropPlacement> {
+    /// The props the area's strewn patches strew within `rect`, in the order of the patches.
+    pub fn strewn_within(&self, rect: Rect<Meters>) -> Vec<PropPlacement> {
         self.sourced_within(rect)
             .filter(|(source, _)| {
-                matches!(self.prop_sources[*source as usize], AreaModule::Scatter(_))
+                matches!(self.prop_sources[*source as usize], AreaModule::Strewn(_))
             })
             .map(|(_, placed)| placed)
             .collect()
@@ -1753,10 +1634,10 @@ impl Area {
     pub fn footprints_within(&self, rect: Rect<Meters>) -> Vec<Obstacle> {
         let reach = self.strewn_reach.0;
         let scattered = self
-            .scattered_within(rect.inflate(reach, reach))
+            .strewn_within(rect.inflate(reach, reach))
             .into_iter()
             .flat_map(|placed| {
-                self.scatter_clearing
+                self.strew_clearing
                     .strewn_footprint(placed.prop)
                     .map(|footprint| footprint.outlines(placed.at, placed.yaw, placed.scale))
                     .unwrap_or_default()
@@ -1871,27 +1752,44 @@ impl Area {
         let mut reaching: Vec<u32> = self
             .spawner_index
             .within(ground)
-            .map(|found| self.spawners[found])
-            .filter(|(_, spawns_on)| chunk.share_of(*spawns_on) > 0.0)
-            .map(|(index, _)| index)
+            .map(|found| &self.spawners[found])
+            .filter(|(_, stocked)| chunk.share_of(stocked.ground.bounds) > 0.0)
+            .map(|(index, _)| *index)
             .collect();
         reaching.sort_unstable();
         reaching
     }
 
-    /// The ground `module` stands what it keeps on: a spawner's bounds, or all the area's ground
-    /// without them, and a resident's home.
-    pub fn spawns_on(&self, module: &AreaModule) -> Rect<Meters> {
-        match module {
-            AreaModule::Spawner(spawner) => spawner.within.unwrap_or(self.size.bounds()),
-            AreaModule::Resident(resident) => Rect::new(resident.at, Size::zero()),
-            _ => Rect::new(self.size.bounds().origin, Size::zero()),
-        }
+    /// What the `module`th of the area's placed modules keeps stocked by a count, where it
+    /// keeps anything so: a spawner, or a population laid as a lair or a counted patch.
+    pub fn stocked(&self, module: u32) -> Option<&Stocked> {
+        let at = self
+            .spawners
+            .binary_search_by_key(&module, |(index, _)| *index)
+            .ok()?;
+        Some(&self.spawners[at].1)
     }
 
-    /// The habitats of the area's scene, as indices among its placed modules.
-    pub fn habitats(&self) -> impl Iterator<Item = u32> + '_ {
-        self.habitats.iter().copied()
+    /// Everything the area's scene keeps stocked by a count, each with its place among the
+    /// placed modules, in their order.
+    pub fn all_stocked(&self) -> impl Iterator<Item = (u32, &Stocked)> {
+        self.spawners
+            .iter()
+            .map(|(module, stocked)| (*module, stocked))
+    }
+
+    /// The populations the area's scene lays by their thickness.
+    pub fn thick_populations(&self) -> impl Iterator<Item = &ThickPopulation> + '_ {
+        self.populations.iter()
+    }
+
+    /// The population the `module`th of the area's placed modules lays by its thickness.
+    pub fn thick_population(&self, module: u32) -> Option<&ThickPopulation> {
+        let at = self
+            .populations
+            .binary_search_by_key(&module, |laid| laid.module)
+            .ok()?;
+        Some(&self.populations[at])
     }
 
     /// The blueprint placements anchored in `chunk`, as indices among the area's.
@@ -2169,8 +2067,8 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 channels: Vec::new(),
                 rain: RainMap::everywhere(def.size),
                 warmth: WarmthMap::climates(def.size),
-                lighting: Lighting::day(),
-                climate: Climate::always(Weather::breezy()),
+                lighting: LightingDef::day(),
+                climate: ClimateDef::always(Weather::breezy()),
             };
             (
                 ground,
@@ -2217,10 +2115,11 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 channels: Vec::new(),
                 rain: RainMap::everywhere(size),
                 warmth: WarmthMap::climates(size),
-                lighting: lit_as.map_or_else(Lighting::day, |area| area.lighting.clone()),
+                lighting: lit_as
+                    .map_or_else(LightingDef::day, |area| area.lighting.get(content).clone()),
                 climate: lit_as.map_or_else(
-                    || Climate::always(Weather::breezy()),
-                    |area| area.climate.clone(),
+                    || ClimateDef::always(Weather::breezy()),
+                    |area| area.climate.get(content).clone(),
                 ),
             };
             (
@@ -2258,8 +2157,8 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 channels: Vec::new(),
                 rain: RainMap::everywhere(PROP_STAGE),
                 warmth: WarmthMap::climates(PROP_STAGE),
-                lighting: Lighting::day(),
-                climate: Climate::always(Weather::breezy()),
+                lighting: LightingDef::day(),
+                climate: ClimateDef::always(Weather::breezy()),
             };
             (
                 ground,
@@ -2282,8 +2181,8 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 channels: Vec::new(),
                 rain: RainMap::everywhere(PROP_STAGE),
                 warmth: WarmthMap::climates(PROP_STAGE),
-                lighting: Lighting::day(),
-                climate: Climate::always(Weather::breezy()),
+                lighting: LightingDef::day(),
+                climate: ClimateDef::always(Weather::breezy()),
             };
             let standing: Vec<scene::SceneNode> = match pictured {
                 Pictured::Prop(id) => vec![scene::SceneNode::Module(scene::ModuleNode::new(
@@ -2414,14 +2313,16 @@ fn build_all(loading: &mut Loading) {
             let (file, pointer) = module.site(&content, id);
             let mut check = RowCheck::default();
             module.module.check(&pointer, &mut check);
-            if let AreaModule::Habitat(habitat) = &module.module {
-                habitat.check_terrains(&pointer, &def.terrains, &mut check);
-            }
             match &module.module {
                 AreaModule::Building(building) => {
                     building.check_made(&content, &pointer, &mut check);
                 }
                 AreaModule::Floor(floor) => floor.check_made(&content, &pointer, &mut check),
+                AreaModule::Strewn(strewn) => strewn.check_count(&pointer, &mut check),
+                AreaModule::Spawner(spawner) => spawner.check_waves(&content, &pointer, &mut check),
+                AreaModule::Population(lives) => {
+                    lives.check_laid(&content, &def.terrains, &pointer, &mut check);
+                }
                 _ => {}
             }
             for (field, when) in module.module.whens() {
@@ -2491,6 +2392,7 @@ fn build_all(loading: &mut Loading) {
             check_liquids(&content, id, def, &again, loading);
             check_footing(&content, id, &area, modules, &again, &mut check);
             check_laid_liquid(&ground, modules, &mut check);
+            check_lived(&content, &area, modules, &again, &mut check);
         }
         rechecked[id.index()] = again;
         let scene = scene_file(id.path(&content));
@@ -2512,6 +2414,24 @@ fn build_all(loading: &mut Loading) {
             Some(("/opening/passes/when".to_owned(), opening.passes.when()?))
         });
         for (pointer, when) in effects.chain(door) {
+            if let Err(fault) = sky.follow(&content, when) {
+                check.error(pointer, fault.rule, format!("{when:?}"), fault.expected);
+            }
+        }
+        loading.row_errors(id, check);
+    }
+    for (id, soundscape) in loading.rows::<SoundscapeDef>(&content) {
+        let mut check = RowCheck::default();
+        for (pointer, when) in soundscape.whens() {
+            if let Err(fault) = sky.follow(&content, when) {
+                check.error(pointer, fault.rule, format!("{when:?}"), fault.expected);
+            }
+        }
+        loading.row_errors(id, check);
+    }
+    for (id, population) in loading.rows::<PopulationDef>(&content) {
+        let mut check = RowCheck::default();
+        for (pointer, when) in population.whens() {
             if let Err(fault) = sky.follow(&content, when) {
                 check.error(pointer, fault.rule, format!("{when:?}"), fault.expected);
             }
@@ -2597,8 +2517,8 @@ pub(super) struct Ground {
     channels: Vec<Option<Arc<Channel>>>,
     rain: RainMap,
     warmth: WarmthMap,
-    lighting: Lighting,
-    climate: Climate,
+    lighting: LightingDef,
+    climate: ClimateDef,
 }
 
 /// The regions of the area at `id` as the earlier thorough load that passed worked them out, where
@@ -2642,6 +2562,28 @@ fn report_region_faults(
     }
 }
 
+/// A made terrain that bounds a warmth needs the area's climate to tell its air.
+fn check_made_warmth(loading: &mut Loading) {
+    let content = loading.content();
+    for (id, area) in loading.rows::<AreaDef>(&content) {
+        if area.climate.get(&content).air.is_some() {
+            continue;
+        }
+        let mut check = RowCheck::default();
+        for (index, rule) in area.made_terrains.iter().enumerate() {
+            if rule.warmth.is_some() {
+                check.error(
+                    format!("/made_terrains/{index}/warmth"),
+                    "bounds a warmth the area can't tell",
+                    "a climate with no air",
+                    "an air in the area's climate",
+                );
+            }
+        }
+        loading.row_errors(id, check);
+    }
+}
+
 fn check_parents(loading: &mut Loading) {
     let content = loading.content();
     for (area, problem) in region::check_parents(&content) {
@@ -2660,13 +2602,25 @@ fn build_area(
     regions: Arc<Regions>,
 ) -> Area {
     let mut modules_by_chunk: HashMap<Chunk, Vec<u32>> = HashMap::new();
-    let mut spawners: Vec<(u32, Rect<Meters>)> = Vec::new();
+    let mut spawners: Vec<(u32, Stocked)> = Vec::new();
+    let mut populations: Vec<ThickPopulation> = Vec::new();
     for (index, placed) in modules.iter().enumerate() {
         let anchor = match &placed.module {
             AreaModule::Object(object) => object.shape.center(),
             AreaModule::Resident(resident) => resident.at,
-            AreaModule::Spawner(spawner) => {
-                spawners.push((index as u32, spawner.within.unwrap_or(ground.size.bounds())));
+            AreaModule::Spawner(_) | AreaModule::Population(_) => {
+                match (
+                    Stocked::of(&placed.module, ground.size.bounds()),
+                    &placed.module,
+                ) {
+                    (Some(stocked), _) => spawners.push((index as u32, stocked)),
+                    (None, AreaModule::Population(lives)) => populations.push(ThickPopulation {
+                        module: index as u32,
+                        population: lives.population(),
+                        ground: lives.ground(ground.size.bounds()),
+                    }),
+                    _ => {}
+                }
                 continue;
             }
             _ => continue,
@@ -2677,7 +2631,7 @@ fn build_area(
             .push(index as u32);
     }
     let mut spawner_index = SpatialIndex::new(TILE_SIDE);
-    spawner_index.refile(spawners.iter().map(|(_, spawns_on)| *spawns_on));
+    spawner_index.refile(spawners.iter().map(|(_, stocked)| stocked.ground.bounds));
     let mut placements_by_chunk: HashMap<Chunk, Vec<u32>> = HashMap::new();
     for (index, placement) in placements.iter().enumerate() {
         placements_by_chunk
@@ -2685,10 +2639,13 @@ fn build_area(
             .or_default()
             .push(index as u32);
     }
-    let safe_zones: Vec<Rect<Meters>> = modules
+    let safe: Vec<SafeGround> = modules
         .iter()
         .filter_map(|placed| match &placed.module {
-            AreaModule::SafeZone(zone) => Some(zone.rect),
+            AreaModule::Region(region) if region.safe => Some(SafeGround {
+                bounds: Rect::from_points(region.border.iter().copied()),
+                outline: region.border.clone(),
+            }),
             _ => None,
         })
         .collect();
@@ -2728,7 +2685,7 @@ fn build_area(
         })
         .chain(ways.cleared(&on, &decks))
         .collect();
-    let scatter_clearing = ScatterClearing::of(
+    let strew_clearing = StrewClearing::of(
         content,
         modules
             .iter()
@@ -2740,7 +2697,7 @@ fn build_area(
         modules
             .iter()
             .filter_map(|placed| match &placed.module {
-                AreaModule::Scatter(scatter) => Some(scatter.props.iter().copied()),
+                AreaModule::Strewn(strewn) => Some(strewn.mix.props.iter().copied()),
                 _ => None,
             })
             .flatten()
@@ -2805,7 +2762,7 @@ fn build_area(
             nth_way += usize::from(matches!(placed.module, AreaModule::Way(_)));
         }
         match &placed.module {
-            AreaModule::Prop(_) | AreaModule::Scatter(_) => {
+            AreaModule::Prop(_) | AreaModule::Strewn(_) => {
                 prop_sources.push(placed.module.clone());
                 prop_origins.push(placed.origin.clone());
             }
@@ -2908,9 +2865,9 @@ fn build_area(
         .flat_map(|module| -> Vec<PropPlacement> {
             match module {
                 AreaModule::Prop(prop) if acts(prop.prop) => vec![prop.clone()],
-                AreaModule::Scatter(scatter) if scatter.props.iter().any(|&prop| acts(prop)) => {
-                    scatter
-                        .expand(&scatter_clearing)
+                AreaModule::Strewn(strewn) if strewn.mix.props.iter().any(|&prop| acts(prop)) => {
+                    strewn
+                        .expand(&strew_clearing)
                         .filter(|placed| acts(placed.prop))
                         .collect()
                 }
@@ -2921,13 +2878,13 @@ fn build_area(
     let strewn_reach = prop_sources
         .iter()
         .filter_map(|module| match module {
-            AreaModule::Scatter(scatter) => Some(scatter),
+            AreaModule::Strewn(strewn) => Some(&strewn.mix),
             _ => None,
         })
-        .flat_map(|scatter| {
-            scatter.props.iter().filter_map(|prop| {
+        .flat_map(|mix| {
+            mix.props.iter().filter_map(|prop| {
                 let reach = prop.get(content).footprint.reach()?;
-                Some(reach.0 * f64::from(scatter.scale.max))
+                Some(reach.0 * f64::from(mix.scale.max))
             })
         })
         .fold(0.0, f64::max);
@@ -2935,7 +2892,7 @@ fn build_area(
         .iter()
         .flat_map(|module| match module {
             AreaModule::Prop(prop) => vec![prop.prop],
-            AreaModule::Scatter(scatter) => scatter.props.clone(),
+            AreaModule::Strewn(strewn) => strewn.mix.props.clone(),
             _ => Vec::new(),
         })
         .chain(stands.kinds())
@@ -2943,10 +2900,10 @@ fn build_area(
     prop_kinds.sort_unstable();
     prop_kinds.dedup();
     let prop_sources: Arc<[AreaModule]> = prop_sources.into();
-    let scatter_clearing = Arc::new(scatter_clearing);
+    let strew_clearing = Arc::new(strew_clearing);
     let sources_by_chunk = Arc::new(scenery::expand::SourcesByChunk::of(
         prop_sources.clone(),
-        scatter_clearing.clone(),
+        strew_clearing.clone(),
         ground.size.meters().bounds(),
     ));
     Area {
@@ -2965,13 +2922,17 @@ fn build_area(
         warmth: ground.warmth.clone(),
         lighting: ground.lighting.clone(),
         climate: ground.climate.clone(),
-        safe_zones,
+        safe,
         regions,
         fogs,
         soundscapes: modules
             .iter()
             .filter_map(|placed| match &placed.module {
-                AreaModule::Soundscape(soundscape) => Some(soundscape.clone()),
+                AreaModule::Region(region) => Some(LaidSoundscape {
+                    soundscape: region.soundscape?,
+                    border: region.border.as_slice().into(),
+                    reach: region.reach,
+                }),
                 _ => None,
             })
             .collect(),
@@ -3007,7 +2968,7 @@ fn build_area(
         stood,
         stands,
         grown_lately: quick_cache::sync::Cache::new(GROWN_CHUNKS_KEPT),
-        scatter_clearing,
+        strew_clearing,
         snap_surfaces,
         prop_kinds: prop_kinds.into(),
         prop_sources,
@@ -3027,12 +2988,7 @@ fn build_area(
         spawners,
         spawner_index,
         placements_by_chunk,
-        habitats: modules
-            .iter()
-            .enumerate()
-            .filter(|(_, placed)| matches!(placed.module, AreaModule::Habitat(_)))
-            .map(|(index, _)| index as u32)
-            .collect(),
+        populations,
     }
 }
 
@@ -3066,7 +3022,7 @@ fn check_budgets(
     count_budgets(area, modules, &Rechecked::Whole, check)
 }
 
-/// Counts the props and lights `modules` stand in `area` block by block, each scatter that
+/// Counts the props and lights `modules` stand in `area` block by block, each strewn patch that
 /// strews a block held to the rules `again` strewn over all of its ground for it, and refuses
 /// what brings a block over its share. A block none of them reaches counts fewer than it holds.
 fn count_budgets(
@@ -3082,8 +3038,8 @@ fn count_budgets(
     let strewn: Vec<Vec<Pos<Meters>>> = modules
         .par_iter()
         .map(|placed| match &placed.module {
-            AreaModule::Scatter(scatter) if again.reaches(scatter.region, block) => scatter
-                .expand(&area.scatter_clearing)
+            AreaModule::Strewn(strewn) if again.reaches(strewn.bounds(), block) => strewn
+                .expand(&area.strew_clearing)
                 .map(|strewn| strewn.at)
                 .collect(),
             _ => Vec::new(),
@@ -3092,7 +3048,7 @@ fn count_budgets(
     for (placed, strewn) in modules.iter().zip(&strewn) {
         let (over, rule, what, per_tile) = match &placed.module {
             AreaModule::Prop(prop) => (propped.add(prop.at), "too many props", "props", MAX_PROPS),
-            AreaModule::Scatter(_) => {
+            AreaModule::Strewn(_) => {
                 let over = strewn.iter().filter_map(|&at| propped.add(at)).last();
                 (over, "too many props", "props", MAX_PROPS)
             }
@@ -3192,7 +3148,7 @@ impl BudgetCounts {
     }
 
     /// These counts, of the area as it was `before`, as the area and its modules `now` change
-    /// them: by the modules gone and come where its `scene` differs, and by what each scatter
+    /// them: by the modules gone and come where its `scene` differs, and by what each patch
     /// left as it was strews otherwise where the `ground` differs or the ground its props keep
     /// clear of does. With them, the blocks that now hold more than their share.
     fn changed_by(
@@ -3202,7 +3158,7 @@ impl BudgetCounts {
         before: &AreaBefore,
     ) -> (BudgetCounts, Vec<Rect<Meters>>) {
         let size = area.ground_size();
-        let (now, was) = (&area.scatter_clearing, &before.area.scatter_clearing);
+        let (now, was) = (&area.strew_clearing, &before.area.strew_clearing);
         let (gone, come) = if scene.is_empty() {
             (Vec::new(), Vec::new())
         } else {
@@ -3217,8 +3173,8 @@ impl BudgetCounts {
             for placed in places.iter().map(|&place| &modules[place]) {
                 match &placed.module {
                     AreaModule::Prop(prop) => shifts.push((Counted::Prop, prop.at, more)),
-                    AreaModule::Scatter(scatter) => shifts.extend(
-                        scatter
+                    AreaModule::Strewn(strewn) => shifts.extend(
+                        strewn
                             .expand(clearing)
                             .map(|strewn| (Counted::Prop, strewn.at, more)),
                     ),
@@ -3238,25 +3194,27 @@ impl BudgetCounts {
                 .enumerate()
                 .filter(|(place, _)| !come.contains(place))
                 .flat_map_iter(|(_, placed)| {
-                    let AreaModule::Scatter(scatter) = &placed.module else {
+                    let AreaModule::Strewn(strewn) = &placed.module else {
                         return Vec::new();
                     };
-                    let reach = scatter
+                    let mix = &strewn.mix;
+                    let reach = mix
                         .props
                         .iter()
                         .filter_map(|&prop| now.strewn_footprint(prop)?.reach())
-                        .map(|reach| reach.0 * f64::from(scatter.scale.max))
+                        .map(|reach| reach.0 * f64::from(mix.scale.max))
                         .fold(0.0, f64::max);
+                    let bounds = strewn.bounds();
                     let near: Vec<Rect<Meters>> = stretches
                         .iter()
                         .map(|stretch| stretch.inflate(reach, reach))
-                        .filter(|stretch| stretch.intersects(&scatter.region))
+                        .filter(|stretch| stretch.intersects(&bounds))
                         .collect();
                     if near.is_empty() {
                         return Vec::new();
                     }
                     let within = |at| near.iter().any(|stretch| stretch.contains(at));
-                    scatter.grows_otherwise(within, now, was).collect()
+                    strewn.grows_otherwise(within, now, was).collect()
                 })
                 .collect();
             shifts.extend(
@@ -3402,7 +3360,7 @@ fn check_bounds(content: &Content, size: GroundSize, modules: &[Flattened], chec
         let lands = match &placed.module {
             AreaModule::Object(object) => corner_outside(object.shape.bounds()),
             AreaModule::Prop(prop) => outside(prop.at),
-            AreaModule::Scatter(scatter) => corner_outside(scatter.region),
+            AreaModule::Strewn(strewn) => corner_outside(strewn.bounds()),
             AreaModule::Fog(bank) => corner_outside(bank.rect),
             AreaModule::Light(light) => outside(light.at),
             AreaModule::Resident(resident) => outside(resident.at),
@@ -3411,11 +3369,12 @@ fn check_bounds(content: &Content, size: GroundSize, modules: &[Flattened], chec
             AreaModule::Spawner(Spawner {
                 within: Some(within),
                 ..
-            })
-            | AreaModule::Habitat(Habitat {
-                within: Some(within),
-                ..
             }) => outside(within.min()),
+            AreaModule::Population(lives) => match lives {
+                Lives::Lair { at, .. } => outside(*at),
+                Lives::Patch { outline, .. } => outline.iter().find_map(|at| outside(*at)),
+                Lives::Everywhere { .. } => None,
+            },
             _ => None,
         };
         if let Some(at) = lands {
@@ -3527,6 +3486,52 @@ fn check_laid(ground: &Ground, area: &Area, modules: &[Flattened], check: &mut R
         );
     }
 }
+
+/// Refuses a lair or a patch that holds no ground its population lives on, naming what it
+/// needs.
+fn check_lived(
+    content: &Content,
+    area: &Area,
+    modules: &[Flattened],
+    again: &Rechecked,
+    check: &mut RowCheck,
+) {
+    let near = walk_reach(area);
+    for placed in modules {
+        let AreaModule::Population(lives) = &placed.module else {
+            continue;
+        };
+        if matches!(lives, Lives::Everywhere { .. }) {
+            continue;
+        }
+        let ground = lives.ground(area.size.bounds());
+        if !again.reaches(ground.bounds, near) {
+            continue;
+        }
+        let population = lives.population().get(content);
+        let across = LIVED_LOOKS;
+        let step = ground.bounds.size / f64::from(across);
+        let lived = (0..across * across).any(|look| {
+            let at = ground.bounds.origin
+                + Offset::new(
+                    (f64::from(look % across) + 0.5) * step.width,
+                    (f64::from(look / across) + 0.5) * step.height,
+                );
+            population.suits(area, &ground, at)
+        });
+        if !lived {
+            check.error(
+                module_pointer(placed, ""),
+                "no ground it lives on",
+                format!("{} lives nowhere inside it", population.named(content)),
+                format!("ground of {} inside it", population.ground_named(content)),
+            );
+        }
+    }
+}
+
+/// How finely the ground of a lair or a patch is looked at for ground its population lives on.
+const LIVED_LOOKS: u32 = 16;
 
 fn check_laid_liquid(ground: &Ground, modules: &[Flattened], check: &mut RowCheck) {
     let laid = modules
@@ -3641,14 +3646,16 @@ fn check_footing(
             ObjectShape::Rect(_) => None,
         },
         AreaModule::Resident(resident) => Some(WalkQuestion::Walkable(resident.at)),
-        AreaModule::Spawner(spawner) => {
-            let bounds = spawner.within?;
-            Some(match spawner.on {
-                SpawnSurface::Ground => WalkQuestion::Covers {
+        AreaModule::Spawner(_) | AreaModule::Population(_) => {
+            let stocked = Stocked::of(&placed.module, area.size.bounds())?;
+            let bounds = stocked.spawner.within?;
+            Some(if stocked.spawner.afloat(content) {
+                WalkQuestion::Wet(bounds)
+            } else {
+                WalkQuestion::Covers {
                     bounds,
-                    wild: spawner.keeps_wild(),
-                },
-                SpawnSurface::Liquid => WalkQuestion::Wet(bounds),
+                    wild: stocked.spawner.keeps_wild(content),
+                }
             })
         }
         _ => None,
@@ -3730,16 +3737,20 @@ fn check_footing(
                     );
                 }
             }
-            AreaModule::Spawner(spawner) if !stands => {
-                let (rule, wanted) = match spawner.on {
-                    SpawnSurface::Liquid => ("no liquid to spawn on", "liquid to spawn on"),
-                    SpawnSurface::Ground if spawner.keeps_wild() => (
+            AreaModule::Spawner(_) | AreaModule::Population(_) if !stands => {
+                let Some(Stocked { spawner, .. }) = Stocked::of(&placed.module, area.size.bounds())
+                else {
+                    continue;
+                };
+                let (rule, wanted) = if spawner.afloat(content) {
+                    ("no liquid to spawn on", "liquid to spawn on")
+                } else if spawner.keeps_wild(content) {
+                    (
                         "no ground to spawn on",
-                        "walkable ground outside every safe zone to spawn on",
-                    ),
-                    SpawnSurface::Ground => {
-                        ("no ground to spawn on", "walkable ground to spawn on")
-                    }
+                        "walkable ground outside every safe region to spawn on",
+                    )
+                } else {
+                    ("no ground to spawn on", "walkable ground to spawn on")
                 };
                 check.error(
                     site(""),
@@ -3811,15 +3822,18 @@ pub fn check_islands(content: &Content, spawn: Place) -> Vec<(IslandSite, Conten
                     AskedPlace::At(resident.at),
                     None,
                 ),
-                AreaModule::Spawner(spawner) => match spawner.within {
-                    Some(within) => (
-                        site(""),
-                        spawner.named(content),
-                        AskedPlace::Within(within),
-                        None,
-                    ),
-                    None => continue,
-                },
+                AreaModule::Spawner(_) | AreaModule::Population(_) => {
+                    let stocked = Stocked::of(&placed.module, area.size.bounds());
+                    match stocked.and_then(|stocked| Some((stocked.spawner.within?, stocked))) {
+                        Some((within, stocked)) => (
+                            site(""),
+                            stocked.spawner.named(content),
+                            AskedPlace::Within(within),
+                            None,
+                        ),
+                        None => continue,
+                    }
+                }
                 AreaModule::Object(object)
                     if several
                         && entrances

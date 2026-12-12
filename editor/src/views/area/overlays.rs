@@ -89,12 +89,10 @@ pub(super) fn overlay_walk(
             painter.line_segment([canvas.to_screen(*from), canvas.to_screen(*to)], outline);
         }
     }
-    for zone in &area.safe_zones {
-        let corners = engine::core::geometry::corners(*zone).map(|corner| canvas.to_screen(corner));
-        painter.add(egui::Shape::convex_polygon(
-            corners.to_vec(),
-            Color32::from_rgba_unmultiplied(80, 120, 220, 40),
-            EStroke::NONE,
+    for ground in &area.safe {
+        painter.add(egui::Shape::closed_line(
+            canvas.closed(&ground.outline),
+            EStroke::new(2.0, Color32::from_rgba_unmultiplied(80, 120, 220, 160)),
         ));
     }
 }
@@ -171,7 +169,7 @@ pub(super) fn overlay_footprints(painter: &egui::Painter, frame: &AreaFrame) {
         .seen_tiles(size, |_, across| across < STREWN_TILE_PIXELS)
         .into_iter()
         .filter(|key| key.level == 0)
-        .flat_map(|key| area.scattered_within(key.rect(size)))
+        .flat_map(|key| area.strewn_within(key.rect(size)))
         .collect();
     for prop in area.placed_props().chain(&area.stood).chain(&scattered) {
         let def = prop.prop.get(&frame.content);
@@ -205,26 +203,21 @@ pub(super) fn overlay_footprints(painter: &egui::Painter, frame: &AreaFrame) {
 /// over it to be drawn: on a tile any smaller, each would be lost in the pixel it falls on.
 const STREWN_TILE_PIXELS: f32 = 64.0;
 
-/// The colour `module` is outlined in: its kind's, but a spawner of resources alone in its own.
+/// The colour `module` is outlined in.
 pub(crate) fn color_of(module: &AreaModule) -> Color32 {
-    match module {
-        AreaModule::Spawner(spawner) if !spawner.keeps_wild() => Color32::from_rgb(110, 170, 255),
-        _ => module_color(module.kind()),
-    }
+    module_color(module.kind())
 }
 
 pub(crate) fn module_color(kind: AreaModuleKind) -> Color32 {
     match kind {
         AreaModuleKind::Object => Color32::from_rgb(255, 200, 80),
-        AreaModuleKind::SafeZone => Color32::from_rgb(90, 160, 255),
         AreaModuleKind::Fog => Color32::from_rgb(200, 210, 225),
-        AreaModuleKind::Soundscape => Color32::from_rgb(170, 110, 255),
         AreaModuleKind::Prop => Color32::from_rgb(140, 220, 140),
-        AreaModuleKind::Scatter => Color32::from_rgb(110, 190, 110),
+        AreaModuleKind::Strewn => Color32::from_rgb(110, 190, 110),
         AreaModuleKind::Light => Color32::from_rgb(255, 240, 160),
         AreaModuleKind::Blueprint => Color32::from_rgb(90, 220, 220),
         AreaModuleKind::Spawner => Color32::from_rgb(255, 120, 120),
-        AreaModuleKind::Habitat => Color32::from_rgb(230, 150, 90),
+        AreaModuleKind::Population => Color32::from_rgb(230, 150, 90),
         AreaModuleKind::Resident => Color32::from_rgb(255, 160, 200),
         AreaModuleKind::Script => Color32::from_gray(200),
         AreaModuleKind::CharacterPlace => Color32::from_rgb(255, 220, 150),
@@ -684,21 +677,17 @@ pub(super) fn drawn_unasked(snapshot: &AreaSnapshot, module: &AreaModule) -> boo
 /// Whether a module shows on the map when nothing asks for it: a scatter or a blueprint placement,
 /// which can tile a whole area, only when selected or hovered.
 fn shown_unasked(module: &AreaModule) -> bool {
-    !matches!(module, AreaModule::Scatter(_) | AreaModule::Blueprint(_))
+    !matches!(module, AreaModule::Strewn(_) | AreaModule::Blueprint(_))
 }
 
 /// Whether a module is outlined on the ground by the rectangle it takes, as a line the viewport
 /// draws: every module shaped as its rectangle, rather than as a point, a circle or a footprint.
 fn outlined_on_ground(snapshot: &AreaSnapshot, module: &AreaModule) -> bool {
     match module {
-        AreaModule::Soundscape(_) => !shapes::is_ellipse(module),
         AreaModule::Object(_) => !shapes::is_point(module),
         AreaModule::Blueprint(_) => loads(snapshot, module),
-        AreaModule::SafeZone(_)
-        | AreaModule::Fog(_)
-        | AreaModule::Scatter(_)
-        | AreaModule::Spawner(_) => true,
-        AreaModule::Habitat(habitat) => habitat.within.is_some(),
+        AreaModule::Fog(_) | AreaModule::Strewn(_) | AreaModule::Spawner(_) => true,
+        AreaModule::Population(lives) => lives.anchor().is_some(),
         AreaModule::Prop(_)
         | AreaModule::Light(_)
         | AreaModule::Resident(_)
@@ -799,7 +788,7 @@ fn pick_outlines<'a>(
 fn stands_props(module: &AreaModule) -> bool {
     matches!(
         module,
-        AreaModule::Prop(_) | AreaModule::Scatter(_) | AreaModule::Blueprint(_)
+        AreaModule::Prop(_) | AreaModule::Strewn(_) | AreaModule::Blueprint(_)
     )
 }
 
@@ -813,9 +802,6 @@ fn draw_shape(
     stroke: EStroke,
 ) {
     match module {
-        AreaModule::Soundscape(_) => {
-            painter.add(egui::Shape::closed_line(canvas.ellipse(bounds), stroke));
-        }
         AreaModule::Prop(prop) => match footprint {
             Some(footprint) => shapes::draw_footprint(
                 painter, canvas, footprint, prop.at, prop.yaw, prop.scale, stroke,
@@ -880,18 +866,16 @@ pub(super) fn overlay_soundscape_reach(
 ) {
     let canvas = &frame.canvas;
     for part in selected_parts(editor, &frame.bundle) {
-        let Some(module @ AreaModule::Soundscape(soundscape)) = frame.module(&part) else {
+        let Some(AreaModule::Region(region)) = frame.module(&part) else {
             continue;
         };
-        let bounds = soundscape.shape.bounds();
-        let reach = soundscape.reach.0;
-        let outer = bounds.inflate(reach, reach);
+        if region.soundscape.is_none() || region.border.is_empty() {
+            continue;
+        }
+        let reach = region.reach.0;
+        let outer = Rect::from_points(region.border.iter().copied()).inflate(reach, reach);
         let color = Color32::from_rgba_unmultiplied(170, 110, 255, 120);
-        let line = if shapes::is_ellipse(module) {
-            canvas.ellipse(outer)
-        } else {
-            canvas.outline(outer)
-        };
+        let line = canvas.outline(outer);
         ui::paint::dashed_line(painter, &line, EStroke::new(1.0, color), 6.0, 6.0);
         frame.labels.chip(
             canvas.rect(outer).left_bottom() + Vec2::new(0.0, 22.0),

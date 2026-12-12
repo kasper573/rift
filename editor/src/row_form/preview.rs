@@ -237,7 +237,7 @@ fn show_resource(editor: &mut Editor, ui: &mut Ui, key: &str) {
                 view_stage::center(),
                 Degrees(0.0),
                 1.0,
-                egui::Stroke::new(1.0, module_color(AreaModuleKind::SafeZone)),
+                egui::Stroke::new(1.0, module_color(AreaModuleKind::Region)),
             );
         }
         plate::draw_label(

@@ -493,14 +493,15 @@ impl<'a> Crowds<'a> {
     pub fn sourced(&self, source: u32, placed: PropPlacement) -> ShownProp {
         let share = share_at(placed.at);
         let crowd = match self.filed.module(source) {
-            AreaModule::Scatter(scatter) => {
+            AreaModule::Strewn(strewn) => {
+                let mix = &strewn.mix;
                 let extents = self.strewn[source as usize].get_or_init(|| {
-                    (scatter.props.iter())
+                    (mix.props.iter())
                         .map(|&prop| self.extent_of(prop))
                         .collect()
                 });
                 let shows = shown_as(&placed, share, self.extent_of(placed.prop));
-                f64::from(scatter.per_square_meter) * strewn_shown(extents, scatter.scale, shows)
+                f64::from(mix.per_square_meter) * strewn_shown(extents, mix.scale, shows)
             }
             _ => 0.0,
         };
@@ -605,10 +606,10 @@ pub fn node_props(
             spacing,
             |module| match module {
                 AreaModule::Prop(_) => Some(thinning.least_placed()),
-                AreaModule::Scatter(scatter) => thinning.least(
-                    f64::from(scatter.per_square_meter),
-                    &extents_of(&scatter.props),
-                    scatter.scale,
+                AreaModule::Strewn(strewn) => thinning.least(
+                    f64::from(strewn.mix.per_square_meter),
+                    &extents_of(&strewn.mix.props),
+                    strewn.mix.scale,
                 ),
                 _ => None,
             },
@@ -643,7 +644,7 @@ pub fn node_props(
             area.stands
                 .props_shown_in(
                     &paint,
-                    &area.scatter_clearing,
+                    &area.strew_clearing,
                     (ground, node.bounds(ground)),
                     spacing,
                     &stands,

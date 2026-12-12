@@ -17,7 +17,7 @@ use engine::core::content::{FilesystemFolder, FolderReader};
 use engine::core::math::{Pos, Rect};
 use engine::core::units::Meters;
 use engine::systems::area::scene::{Holes, ModuleNode, SceneFolder, SceneNode};
-use engine::systems::area::{AreaDef, AreaModule};
+use engine::systems::area::{AreaDef, AreaModule, ClimateDef};
 use engine::systems::region::{MapIndicator, RegionDef, RegionKey};
 use engine::systems::registry;
 use serde::Deserialize;
@@ -87,6 +87,10 @@ pub fn run(game: &Path, spec: &Path, stills: Option<&Path>) {
     let mut area: AreaDef = reader
         .read(&spec.area)
         .unwrap_or_else(|errors| panic!("{} does not read as an area: {errors:?}", spec.area));
+    let air = reader
+        .path_of(area.climate)
+        .and_then(|climate| reader.read::<ClimateDef>(climate).ok())
+        .and_then(|climate| climate.air);
     let land = Land::of(&area);
     let whole = area.size.bounds();
     let ring = rect_ring(whole);
@@ -104,8 +108,8 @@ pub fn run(game: &Path, spec: &Path, stills: Option<&Path>) {
         trace::stills(&land, whole, &drawn, stills);
     }
     for (depth, region) in &drawn {
-        let ground = land::Ground::of(&area, &region.border);
-        println!("{}{}: {ground}", "  ".repeat(*depth), region.name);
+        let ground = land::Ground::of(&area, air, &region.border);
+        println!("{}{}: {ground}", "  ".repeat(*depth), name_of(region));
     }
     let regions = drawn.len();
     let mut scene: Vec<SceneNode> = area
@@ -175,11 +179,9 @@ fn divide(
         drawn.push((
             depth,
             RegionDef {
-                key: key.clone(),
-                name: part.name.clone(),
                 within: parent.cloned(),
-                border: border.clone(),
                 map_indicator: part.map_indicator,
+                ..RegionDef::named(key.clone(), part.name.clone(), border.clone())
             },
         ));
         divide(
@@ -203,16 +205,16 @@ fn nest(drawn: &[(usize, RegionDef)], parent: Option<&RegionKey>) -> Vec<SceneNo
         .filter(|(_, region)| region.within.as_ref() == parent)
     {
         nodes.push(SceneNode::Module(ModuleNode {
-            label: Some(region.name.clone()),
+            label: region.name.clone(),
             hidden: false,
             locked: false,
             module: AreaModule::Region(region.clone()),
             holes: Holes::default(),
         }));
-        let within = nest(drawn, Some(&region.key));
+        let within = nest(drawn, region.key.as_ref());
         if !within.is_empty() {
             nodes.push(SceneNode::Folder(SceneFolder {
-                label: format!("Within {}", region.name),
+                label: format!("Within {}", name_of(region)),
                 hidden: false,
                 locked: false,
                 children: within,
@@ -229,4 +231,8 @@ fn rect_ring(rect: Rect<Meters>) -> Vec<Pos<Meters>> {
         Pos::new(rect.max_x(), rect.max_y()),
         Pos::new(rect.min_x(), rect.max_y()),
     ]
+}
+
+fn name_of(region: &RegionDef) -> &str {
+    region.name.as_deref().unwrap_or_default()
 }

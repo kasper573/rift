@@ -35,10 +35,10 @@ use engine::core::vfx::{
 };
 use engine::systems::actor::Action;
 use engine::systems::area;
-use engine::systems::area::landform::{self, LandDef};
+use engine::systems::area::landform;
 use engine::systems::area::prop::PROP_GLB;
 use engine::systems::area::scene::SCENE;
-use engine::systems::area::{AreaDef, Climate};
+use engine::systems::area::{AreaDef, ClimateDef};
 use engine::systems::item;
 use engine::systems::liquid::LIQUID;
 use serde_json::{Value, json};
@@ -158,6 +158,27 @@ pub fn still_liquid(name: &str) -> Value {
 /// The liquid [`Game::liquid`] lays.
 pub const POND: &str = "pond";
 const STEP: &str = "step";
+
+/// A patch of a scene strewing `strew`, a strew file's path or a mix of its own, over the box
+/// `x, y, w, h` from `seed`.
+pub fn strewn_over(strew: Value, [x, y, w, h]: [f64; 4], seed: u64) -> Value {
+    json!({
+        "type": "strewn",
+        "strew": strew,
+        "outline": box_border([x, y, w, h]),
+        "seed": seed,
+    })
+}
+
+/// The border of a region of a scene over the box `x, y, w, h`.
+pub fn box_border([x, y, w, h]: [f64; 4]) -> Value {
+    json!([
+        { "x": x, "y": y },
+        { "x": x + w, "y": y },
+        { "x": x + w, "y": y + h },
+        { "x": x, "y": y + h },
+    ])
+}
 
 /// The path of the file of type `table` a test declares as `name`: the fixture of that name where
 /// the engine has one, and otherwise `<name>.<table>.json`, or the bundle `<name>.<table>`, at the
@@ -922,24 +943,48 @@ impl Game {
 
     /// The area `name`'s fields and scene, its ground plain turf.
     fn area_row(self, name: &str, size: GroundSize, modules: Value) -> Game {
-        let game = self.terrains().row(
-            "area",
-            name,
-            json!({
-                "name": name,
-                "size": { "width": size.width, "height": size.height },
-                "relief": HEIGHTS,
-                "max_slope": 38.0,
-                "terrains": [path("terrain", TURF), path("terrain", ROCK)],
-                "lighting": {
+        let game = self
+            .terrains()
+            .row(
+                "lighting",
+                name,
+                json!({
+                    "name": name,
                     "sun": { "elevation": 52.0, "azimuth": 215.0, "color": [255, 236, 190] },
                     "ambient": [98, 122, 160],
                     "grade": { "color": [255, 255, 255], "strength": 0.0 },
                     "moist_scatter": 12.0,
-                },
-            }),
-        );
+                }),
+            )
+            .climate(name, json!(ClimateDef::default()))
+            .row(
+                "area",
+                name,
+                json!({
+                    "name": name,
+                    "size": { "width": size.width, "height": size.height },
+                    "relief": HEIGHTS,
+                    "max_slope": 38.0,
+                    "terrains": [path("terrain", TURF), path("terrain", ROCK)],
+                    "lighting": path("lighting", name),
+                    "climate": path("climate", name),
+                }),
+            );
         game.part("area", name, &SCENE.named("", "json"), json_bytes(&modules))
+    }
+
+    /// Declares the climate of the area `name`, a file of its own named as the area is: `fields`
+    /// in place of the still air an area is declared in.
+    pub fn climate(self, name: &str, mut fields: Value) -> Game {
+        fields["name"] = json!(name);
+        self.row("climate", name, fields)
+    }
+
+    /// Declares the population `name` of `fields`: what spawns, and where and how thickly it lives
+    /// where a test says.
+    pub fn population(self, name: &str, mut fields: Value) -> Game {
+        fields["name"] = json!(name);
+        self.row("population", name, fields)
     }
 
     /// Declares an area `size` across whose climate's air is `air`, and the land `name` over it, of
@@ -952,14 +997,14 @@ impl Game {
             detail: LANDSCAPE_DETAIL,
             roughness: 0,
         };
-        let climate = Climate {
+        let climate = ClimateDef {
             air: Some(air),
-            ..Climate::default()
+            ..ClimateDef::default()
         };
         self.area_row(name, size, json!([]))
+            .climate(name, json!(climate))
             .edit("area", name, |row| {
                 row["relief"] = json!(relief);
-                row["climate"] = json!(climate);
                 let listed = row["terrains"]
                     .as_array_mut()
                     .expect("an area lists its terrains");
@@ -972,9 +1017,9 @@ impl Game {
             .raised(name)
     }
 
-    /// Declares the land `name` over the area `name`, of `design`: the fields of a land file but
-    /// the area it names and, where the design gives none, the rules of where each of its grounds
-    /// lies. Each of the grounds is a terrain of its own under a picture of its own, and the pond
+    /// Declares the land recipe `name`, of `design`, and has the area `name` name it: the fields
+    /// of a land file with the seed the area raises it from, 1 without, and, where the design
+    /// gives none, the rules of where each of its grounds lies. Each of the grounds is a terrain of its own under a picture of its own, and the pond
     /// is its every liquid.
     pub fn land(self, name: &str, design: Value) -> Game {
         let game = Material::VARIANTS
@@ -997,28 +1042,27 @@ impl Game {
                     )
             });
         let mut land = design;
-        land["area"] = json!(path("area", name));
+        let seed = land
+            .as_object_mut()
+            .and_then(|land| land.remove("seed"))
+            .unwrap_or(json!(1));
         if land.get("grounds").is_none() {
             land["grounds"] = landscape_grounds();
         }
-        game.row("land", name, land)
+        game.row("land", name, land).edit("area", name, |area| {
+            area["land"] = json!({ "recipe": path("land", name), "seed": seed });
+        })
     }
 
-    /// Raises the land `name` over the area it names, as `rift raise` does.
+    /// Raises over the area `name` the land it names, as `rift raise` does.
     pub fn raised(mut self, name: &str) -> Game {
         let reader = FolderReader::new(self.registry(), Arc::new(self.folder()));
-        let land_path = path("land", name);
-        let land: LandDef = reader
-            .read(&land_path)
-            .unwrap_or_else(|errors| panic!("{land_path} does not read: {errors:?}"));
-        let area_path = reader
-            .path_of(land.area)
-            .expect("the land's area declared")
-            .to_owned();
+        let area_path = path("area", name);
         let mut area: AreaDef = reader
             .read(&area_path)
             .unwrap_or_else(|errors| panic!("{area_path} does not read: {errors:?}"));
-        landform::raise(&land, &mut area);
+        landform::raise_named(&reader, &mut area)
+            .unwrap_or_else(|why| panic!("{area_path}: {why}"));
         let written = reader
             .write(&area_path, &area)
             .unwrap_or_else(|error| panic!("{area_path} does not write: {error}"));

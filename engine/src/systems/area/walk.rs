@@ -25,7 +25,6 @@ use crate::systems::movement::field::{
     BlockedOutline, CELL, WALK_FIELD_AGES, WalkBlocking, WalkChunk, WalkChunkAt, WalkChunkSource,
     WalkDeck, WalkField, WalkFieldReach,
 };
-use crate::systems::spawner::SpawnSurface;
 
 /// What a terrain is underfoot: whether actors walk on it, and what a step on it sounds like.
 #[derive(Clone, Debug)]
@@ -267,9 +266,9 @@ impl<'a> AreaWalk<'a> {
         let near = near(self.area, at);
         let zoned = || {
             self.area
-                .safe_zones
+                .safe
                 .iter()
-                .any(|zone| zone.intersects(&near))
+                .any(|ground| ground.bounds.intersects(&near))
         };
         match self.layer {
             WalkLayer::Ground { wild: true } if !zoned() => WalkLayer::Ground { wild: false },
@@ -347,11 +346,10 @@ pub(super) const ANY_LIQUID: Meters = Meters(0.0);
 /// shallowest first: every mount's, and any liquid at all where something is spawned on it.
 pub(super) fn draughts(content: &Content, area_modules: &[super::Flattened]) -> Vec<Meters> {
     let mut draughts = crate::systems::mount::draughts(content);
-    let spawns_afloat = area_modules.iter().any(|placed| {
-        matches!(
-            &placed.module,
-            super::AreaModule::Spawner(spawner) if spawner.on == SpawnSurface::Liquid
-        )
+    let spawns_afloat = area_modules.iter().any(|placed| match &placed.module {
+        super::AreaModule::Spawner(spawner) => spawner.afloat(content),
+        super::AreaModule::Population(lives) => lives.population().get(content).afloat(),
+        _ => false,
     });
     if spawns_afloat && !draughts.contains(&ANY_LIQUID) {
         draughts.insert(0, ANY_LIQUID);
@@ -419,13 +417,13 @@ fn near(area: &Area, at: WalkChunkAt) -> Rect<Meters> {
 fn blocking(area: &Area, layer: WalkLayer, at: WalkChunkAt) -> WalkBlocking {
     let near = near(area, at);
     let bounds = area.size.bounds();
-    let zones = || {
-        area.safe_zones
+    let safe = || {
+        area.safe
             .iter()
-            .filter(|zone| zone.intersects(&near))
-            .copied()
+            .filter(|ground| ground.bounds.intersects(&near))
+            .map(|ground| BlockedOutline::new(ground.outline.clone()))
     };
-    let (mut patches, outlines) = match layer {
+    let (patches, mut outlines) = match layer {
         WalkLayer::Air { .. } => (Vec::new(), Vec::new()),
         WalkLayer::Ground { .. } => (
             unwalked(area, near),
@@ -443,7 +441,7 @@ fn blocking(area: &Area, layer: WalkLayer, at: WalkChunkAt) -> WalkBlocking {
             | WalkLayer::Air { wild: true }
             | WalkLayer::Upper { wild: true, .. }
     ) {
-        patches.extend(zones());
+        outlines.extend(safe());
     }
     let decks = match layer {
         WalkLayer::Ground { .. } => area

@@ -526,7 +526,7 @@ fn enemy_model(content: &Content, zone: AreaId) -> ModelId {
     area::modules(content, zone)
         .find_map(|module| match module {
             AreaModule::Spawner(spawner) => spawner
-                .npcs()
+                .npcs(content)
                 .next()
                 .map(|npc| npc.get(content).look(content).model),
             _ => None,

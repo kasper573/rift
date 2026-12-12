@@ -7,9 +7,9 @@ use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{GROUND_ORIGIN, Meters};
 use engine::systems::area;
 use engine::systems::combat;
-use engine::systems::habitat::{self, Inhabits};
 use engine::systems::movement::Position;
 use engine::systems::npc::{self, Npc};
+use engine::systems::population::{self, Inhabits};
 use engine::systems::{GameSettings, held_ground, sleep, stat};
 use serde_json::{Value, json};
 use testkit::{Game, Map, Sim, path};
@@ -18,22 +18,26 @@ use testkit::{Game, Map, Sim, path};
 const WIDE: u32 = 1280;
 const DEEP: u32 = 96;
 const MOSS_FROM: f64 = 512.0;
-/// The moss the habitat is bound to: whole chunks of it, twenty-three across and two deep.
+/// The moss the wolves' patch is laid over: whole chunks of it, twenty-three across and two deep.
 const HOME: Rect<Meters> = Rect::new(Pos::new(544.0, 0.0), Size::new(704.0, 64.0));
 /// One wolf to a chunk of moss: a chunk is 32 m a side.
 const DENSITY: f64 = 1_000_000.0 / (32.0 * 32.0);
 const RESPAWN: f32 = 20.0;
 
 #[test]
-fn wildlife_lives_on_its_terrains_as_densely_as_its_habitat_says_on_the_ground_a_player_is_near_and_goes_with_it()
+fn a_population_lives_on_its_terrains_as_thickly_as_it_says_on_the_ground_a_player_is_near_and_goes_with_it()
  {
+    let corner = |x: f64, y: f64| json!({ "x": x, "y": y });
     let mut sim = wilds(json!({
-        "type": "habitat",
-        "spawns": [{ "type": "npc", "npc": path("npc", "wolf") }],
-        "terrains": [path("terrain", "moss")],
-        "per_square_km": DENSITY,
-        "respawn": RESPAWN,
-        "within": { "x": HOME.origin.x, "y": HOME.origin.y, "w": HOME.width(), "h": HOME.height() },
+        "type": "population",
+        "as": "patch",
+        "population": path("population", "wolves"),
+        "outline": [
+            corner(HOME.min_x(), HOME.min_y()),
+            corner(HOME.max_x(), HOME.min_y()),
+            corner(HOME.max_x(), HOME.max_y()),
+            corner(HOME.min_x(), HOME.max_y()),
+        ],
     }));
     let hero = sim.join(1);
     settle(&mut sim, |wolves| wolves.is_empty());
@@ -88,33 +92,31 @@ fn wildlife_lives_on_its_terrains_as_densely_as_its_habitat_says_on_the_ground_a
 }
 
 #[test]
-fn a_habitat_lives_only_on_terrains_its_area_paints() {
-    let report = moss(Game::new())
-        .npc("wolf", 20.0, json!([]))
+fn a_population_lives_only_on_terrains_its_area_paints() {
+    let report = wolves_on_moss(Game::new())
         .area(
             "wilds",
             &Map::open(40, 40),
             json!([{
-                "type": "habitat",
-                "spawns": [{ "type": "npc", "npc": path("npc", "wolf") }],
-                "terrains": [path("terrain", "moss")],
-                "per_square_km": 10.0,
+                "type": "population",
+                "as": "everywhere",
+                "population": path("population", "wolves"),
             }]),
         )
         .hero("wilds", 1.0, 1.0)
         .try_load()
         .err()
-        .expect("a habitat on a terrain the area never paints");
+        .expect("a population on a terrain the area never paints");
     let rules: Vec<&str> = report
         .errors
         .iter()
         .map(|error| error.problem.rule)
         .collect();
-    assert_eq!(rules, ["a terrain the area doesn't paint"]);
+    assert_eq!(rules, ["lives on terrains the area doesn't paint"]);
 }
 
-/// A strip of turf and moss where `habitat` lives, served.
-fn wilds(habitat: Value) -> Sim {
+/// A strip of turf and moss where `lives` lays the wolves, served.
+fn wilds(lives: Value) -> Sim {
     let size = GroundSize {
         width: WIDE,
         height: DEEP,
@@ -122,14 +124,13 @@ fn wilds(habitat: Value) -> Sim {
     let paint = PaintMap::from_fn(size, |column, _| {
         u8::from(f64::from(column / SAMPLES_PER_METER) >= MOSS_FROM) * 2
     });
-    let game = moss(Game::new())
-        .npc("wolf", 20.0, json!([]))
+    let game = wolves_on_moss(Game::new())
         .shader("damage_pop")
         .vfx("defeated")
         .area(
             "wilds",
             &Map::open(WIDE as usize, DEEP as usize),
-            json!([habitat]),
+            json!([lives]),
         )
         .edit("area", "wilds", |row| {
             row["terrains"] = json!([
@@ -145,23 +146,35 @@ fn wilds(habitat: Value) -> Sim {
         sleep::settle,
         held_ground::settle,
         combat::defeats,
-        (npc::clear_fallen, habitat::tend).chain(),
+        (npc::clear_fallen, population::tend).chain(),
     ));
     sim
 }
 
-/// A terrain as walkable as turf, that only the areas that list it paint.
-fn moss(game: Game) -> Game {
-    game.terrains().row(
-        "terrain",
-        "moss",
-        json!({
-            "name": "Moss",
-            "color": [70, 110, 60, 255],
-            "surface": path("surface", testkit::TURF),
-            "walk": "walkable",
-        }),
-    )
+/// Wolves that live a wolf to a chunk of moss: a terrain as walkable as turf, that only the
+/// areas that list it paint.
+fn wolves_on_moss(game: Game) -> Game {
+    game.npc("wolf", 20.0, json!([]))
+        .population(
+            "wolves",
+            json!({
+                "spawns": [{ "type": "npc", "npc": path("npc", "wolf") }],
+                "lives_on": { "terrains": [path("terrain", "moss")] },
+                "per_square_km": DENSITY,
+                "respawn": RESPAWN,
+            }),
+        )
+        .terrains()
+        .row(
+            "terrain",
+            "moss",
+            json!({
+                "name": "Moss",
+                "color": [70, 110, 60, 255],
+                "surface": path("surface", testkit::TURF),
+                "walk": "walkable",
+            }),
+        )
 }
 
 /// Every living wolf, asleep or awake, by where it stands.

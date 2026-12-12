@@ -36,7 +36,7 @@ use engine::systems::area::blueprint;
 use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::object::ObjectDef;
 use engine::systems::area::scene::{self, ModuleNode, SceneNode, scene_file};
-use engine::systems::area::{Area, AreaDef, AreaModule, FogBank, SoundscapeDef};
+use engine::systems::area::{Area, AreaDef, AreaModule, FogBank, LightingDef};
 use engine::systems::liquid::LiquidDef;
 use engine::systems::spawner::Spawner;
 
@@ -44,8 +44,7 @@ use super::clipboard::clipboard_panel;
 use super::nodes::SceneBundle;
 use super::pins::place_pick_panel;
 use super::placement::{self, placement_extras};
-use super::soundscape::soundscape_extras;
-use super::spawner::{from_npc, from_spawned, populations_card};
+use super::spawner::{from_npc, from_population, populations_card};
 use super::{AreaTool, AreaViewState, nodes, scene_tree, stamp};
 use crate::app::Editor;
 use crate::forms::{self, FieldHole, FormAction, FormCx, FormHoles, HoleRequest};
@@ -952,7 +951,13 @@ fn module_inspector(
         ui.add_space(4.0);
         let bounded = matches!(&module.module, AreaModule::Spawner(s) if s.within.is_some());
         let area = cx.project.read::<AreaDef>(bundle).ok();
-        let under_air = area.as_ref().is_some_and(|area| area.lighting.sky.is_air());
+        let under_air = area.as_ref().is_some_and(|area| {
+            let reader = cx.project.reader();
+            reader
+                .path_of(area.lighting)
+                .and_then(|lighting| cx.project.read::<LightingDef>(lighting).ok())
+                .is_some_and(|lighting| lighting.sky.is_air())
+        });
         changed |= module_fields(ui, cx, &mut module.module, &path, under_air);
         if let (AreaModule::Fog(bank), Some(area)) = (&module.module, &area) {
             let built = cx.content.as_ref().and_then(|content| {
@@ -963,7 +968,7 @@ fn module_inspector(
             fog_extras(
                 ui,
                 &cx.project.work,
-                area,
+                (area, under_air),
                 built.map(|built| &**built),
                 bank,
             );
@@ -974,7 +979,9 @@ fn module_inspector(
         {
             *within = size.meters().bounds();
         }
-        if let (AreaModule::Spawner(_), Some(view)) = (&mut module.module, view) {
+        if let (AreaModule::Spawner(_) | AreaModule::Population(_), Some(view)) =
+            (&mut module.module, view)
+        {
             let preview = view.spawner_previews.entry(path.clone()).or_default();
             form::kv(ui, "preview", |ui| {
                 let mut shown = !preview.hidden;
@@ -1005,13 +1012,14 @@ fn module_inspector(
         }
         AreaModule::Spawner(spawner) => {
             let mut shown = Vec::new();
-            for share in spawner.shares() {
-                if !shown.contains(&share.what) {
-                    shown.push(share.what);
-                    from_spawned(ui, cx, share.what);
+            for wave in &spawner.populations {
+                if !shown.contains(&wave.population) {
+                    shown.push(wave.population);
+                    from_population(ui, cx, wave.population);
                 }
             }
         }
+        AreaModule::Population(lives) => from_population(ui, cx, lives.population()),
         AreaModule::Resident(resident) => {
             if let Some(npc) = reader.path_of(resident.npc) {
                 from_npc(ui, cx, npc);
@@ -1022,16 +1030,13 @@ fn module_inspector(
             changed |= object_scripts(ui, cx, object, node);
             object_extras(ui, object, reader.as_ref(), out, node);
         }
-        AreaModule::Soundscape(soundscape) => {
-            changed |= soundscape_extras(ui, cx, soundscape, &path)
-        }
-        AreaModule::Scatter(scatter) => {
+        AreaModule::Strewn(strewn) => {
             ui.add_space(4.0);
-            if controls::button(ui, "Reseed")
+            if controls::button(ui, "Roll again")
                 .on_hover_text("lays the copies out anew")
                 .clicked()
             {
-                scatter.seed = Rng::random_seed();
+                strewn.seed = Rng::random_seed();
                 changed = true;
             }
         }
@@ -1054,7 +1059,13 @@ fn module_inspector(
 /// What a fog bank's fields leave unsaid: how high its top stands over the ground it lies on in
 /// the area as `built`, what lights it, and how many banks the picture draws of those the area
 /// lays.
-fn fog_extras(ui: &mut Ui, work: &Work, area: &AreaDef, built: Option<&Area>, bank: &FogBank) {
+fn fog_extras(
+    ui: &mut Ui,
+    work: &Work,
+    (area, under_air): (&AreaDef, bool),
+    built: Option<&Area>,
+    bank: &FogBank,
+) {
     let laid = built.and_then(|built| {
         built
             .fogs
@@ -1084,7 +1095,7 @@ fn fog_extras(ui: &mut Ui, work: &Work, area: &AreaDef, built: Option<&Area>, ba
             }
         }
     }
-    if area.lighting.sky.is_air() {
+    if under_air {
         form::hint(
             ui,
             "Under the air the sky lights the fog; a glow of its own shows only under a dark sky.",
@@ -1124,16 +1135,12 @@ fn module_fields(
         AreaModule::Object(object) => {
             forms::of_type_without(ui, cx, object, path, &[field!(ObjectDef, scripts)])
         }
-        AreaModule::SafeZone(zone) => forms::of_type(ui, cx, zone, path),
         AreaModule::Fog(bank) if under_air && bank.glow.is_none() => {
             forms::of_type_without(ui, cx, bank, path, &[field!(FogBank, glow)])
         }
         AreaModule::Fog(bank) => forms::of_type(ui, cx, bank, path),
-        AreaModule::Soundscape(soundscape) => {
-            forms::of_type_without(ui, cx, soundscape, path, &[field!(SoundscapeDef, channels)])
-        }
         AreaModule::Prop(prop) => forms::of_type(ui, cx, prop, path),
-        AreaModule::Scatter(scatter) => forms::of_type(ui, cx, scatter, path),
+        AreaModule::Strewn(strewn) => forms::of_type(ui, cx, strewn, path),
         AreaModule::Light(light) => forms::of_type(ui, cx, light, path),
         AreaModule::Blueprint(placement) => forms::of_type_without(
             ui,
@@ -1148,7 +1155,7 @@ fn module_fields(
             let populations = populations_card(ui, cx, spawner, path);
             return populations || rest.is_some();
         }
-        AreaModule::Habitat(habitat) => forms::of_type(ui, cx, habitat, path),
+        AreaModule::Population(lives) => forms::of_type(ui, cx, lives, path),
         AreaModule::Resident(resident) => forms::of_type(ui, cx, resident, path),
         AreaModule::Script(script) => forms::of_type(ui, cx, script, path),
         AreaModule::CharacterPlace(place) => forms::of_type(ui, cx, place, path),

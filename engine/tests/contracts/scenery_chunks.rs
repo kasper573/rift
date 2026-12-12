@@ -6,9 +6,9 @@ use engine::core::ground::{
 use engine::core::math::{Pos, Rect, Rng, Size};
 use engine::core::render::world::cover::{CHUNK_CELLS, Spread};
 use engine::core::units::{GROUND_ORIGIN, MeterSize, Meters};
-use engine::systems::area::prop::{PropDef, ScaleRange, Scatter};
+use engine::systems::area::prop::{PropDef, ScaleRange, StrewMix, Strewn};
 use engine::systems::area::scenery::expand::{
-    LaidChunk, PaintChunk, SceneryChunk, StrewnCover, scattered_in, strewn_in,
+    LaidChunk, PaintChunk, SceneryChunk, StrewnCover, patch_strewn_in, strewn_in,
 };
 use engine::systems::area::{self, AreaDef, AreaModule, PropPlacement};
 use serde_json::json;
@@ -42,10 +42,9 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
     for _ in 0..AREA_SCATTERS {
         let region = region(&mut rng, ground);
         scene.push(json!({
-            "type": "scatter",
-            "props": [path("prop", "pine"), path("prop", "rock")],
-            "region": { "x": region.origin.x, "y": region.origin.y, "w": region.size.width, "h": region.size.height },
-            "per_square_meter": ((0.1 + f64::from(rng.rand_float()) * 0.9) * 60.0 / region.area()).min(2.0),
+            "type": "strewn",
+            "strew": { "props": [path("prop", "pine"), path("prop", "rock")], "per_square_meter": ((0.1 + f64::from(rng.rand_float()) * 0.9) * 60.0 / region.area()).min(2.0) },
+            "outline": testkit::box_border([region.origin.x, region.origin.y, region.size.width, region.size.height]),
             "seed": seed_of(&mut rng),
         }));
     }
@@ -75,7 +74,7 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
     let expanded: Vec<PropPlacement> = modules()
         .flat_map(|module| match module {
             AreaModule::Prop(prop) => vec![prop.clone()],
-            AreaModule::Scatter(scatter) => scatter.expand(&field.scatter_clearing).collect(),
+            AreaModule::Strewn(scatter) => scatter.expand(&field.strew_clearing).collect(),
             _ => Vec::new(),
         })
         .collect();
@@ -119,15 +118,17 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
     };
     let props = vec![prop("pine"), prop("rock")];
     for _ in 0..SCATTERS {
-        let scatter = Scatter {
-            props: props.clone(),
-            region: region(&mut rng, ground),
-            per_square_meter: rng.rand_float() * 0.2,
-            seed: seed_of(&mut rng),
-            scale: ScaleRange { min: 0.5, max: 2.0 },
-            wading: None,
-        };
-        let whole: Vec<_> = scatter.expand(&field.scatter_clearing).collect();
+        let scatter = Strewn::over(
+            region(&mut rng, ground),
+            StrewMix {
+                props: props.clone(),
+                per_square_meter: rng.rand_float() * 0.2,
+                scale: ScaleRange { min: 0.5, max: 2.0 },
+                wading: None,
+            },
+            seed_of(&mut rng),
+        );
+        let whole: Vec<_> = scatter.expand(&field.strew_clearing).collect();
         let mut found = 0;
         for chunk in SceneryChunk::all(ground) {
             let held: Vec<_> = whole
@@ -135,7 +136,7 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
                 .filter(|placed| chunk.holds(ground, placed.at))
                 .cloned()
                 .collect();
-            let worked_out = scattered_in(&scatter, &field.scatter_clearing, ground, chunk);
+            let worked_out = patch_strewn_in(&scatter, &field.strew_clearing, ground, chunk);
             assert_eq!(
                 worked_out, held,
                 "the scatter seeded {} strews the same in chunk {chunk:?} (test seed {seed})",

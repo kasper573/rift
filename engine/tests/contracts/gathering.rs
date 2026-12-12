@@ -349,14 +349,12 @@ fn a_resource_takes_what_it_spends_with_every_extraction_and_is_worked_from_as_f
 
 #[test]
 fn a_spawner_on_liquid_keeps_its_resources_afloat_where_liquid_stands() {
+    let floating = |spawns: Value| json!({ "spawns": spawns, "lives_on": { "liquids": [path("liquid", "pond")] } });
+    let shoal = floating(json!([{ "type": "resource", "resource": path("resource", "vein") }]));
     let shoals = |more: Value| {
         let mut spawner = json!({
             "type": "spawner",
-            "populations": [{
-                "spawns": [{ "type": "resource", "resource": path("resource", "vein") }],
-                "max_spawned_at_once": 8,
-            }],
-            "on": "liquid",
+            "populations": [{ "population": path("population", "shoal"), "max_spawned_at_once": 8 }],
         });
         spawner
             .as_object_mut()
@@ -365,7 +363,9 @@ fn a_spawner_on_liquid_keeps_its_resources_afloat_where_liquid_stands() {
         spawner
     };
     let far = json!({ "reach": 8.0, "max_occupants": 8 });
-    let (mut sim, on_land) = quarry(far.clone(), |game| lake(game, shoals(json!({}))));
+    let (mut sim, on_land) = quarry(far.clone(), |game| {
+        lake(game, shoals(json!({}))).population("shoal", shoal.clone())
+    });
     held_ground::hold_whole(&mut sim.world);
     let mut spawned = sim
         .world
@@ -400,12 +400,12 @@ fn a_spawner_on_liquid_keeps_its_resources_afloat_where_liquid_stands() {
 
     let dry = shoals(json!({ "within": { "x": 1.0, "y": 1.0, "w": 6.0, "h": 6.0 } }));
     assert_eq!(
-        refused(lake(game(far.clone()), dry)),
+        refused(lake(game(far.clone()), dry).population("shoal", shoal)),
         ["no liquid to spawn on"]
     );
-    let mut walkers = shoals(json!({}));
-    walkers["populations"][0]["spawns"] = json!([{ "type": "npc", "npc": path("npc", "wolf") }]);
-    let wolves = lake(game(far), walkers)
+    let walkers = floating(json!([{ "type": "npc", "npc": path("npc", "wolf") }]));
+    let wolves = lake(game(far), shoals(json!({})))
+        .population("shoal", walkers)
         .npc("wolf", 20.0, json!([]))
         .shader("damage_pop")
         .vfx("defeated");
@@ -418,14 +418,15 @@ fn a_spawner_on_liquid_keeps_its_resources_afloat_where_liquid_stands() {
 fn a_spawner_stands_its_resources_clear_of_each_other() {
     let crowded = json!({
         "type": "spawner",
-        "populations": [{
-            "spawns": [{ "type": "resource", "resource": path("resource", "vein") }],
-            "max_spawned_at_once": 24,
-        }],
+        "populations": [{ "population": path("population", "veins"), "max_spawned_at_once": 24 }],
         "within": { "x": 8.0, "y": 3.0, "w": 2.0, "h": 2.0 },
     });
     let (mut sim, _) = quarry(json!({}), |game| {
         game.prop("rock", json!({ "type": "circle", "radius": VEIN_ROOM }))
+            .population(
+                "veins",
+                json!({ "spawns": [{ "type": "resource", "resource": path("resource", "vein") }] }),
+            )
             .area("meadow", &Map::open(20, 10), json!([crowded]))
     });
     held_ground::hold_whole(&mut sim.world);

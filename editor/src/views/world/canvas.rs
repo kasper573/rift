@@ -1270,10 +1270,10 @@ fn ground_facts(map: &OpenWorldMap, hit: &MapGroundHit) -> String {
     } else {
         "not walkable"
     };
-    let safe = if loaded.safe_zones.iter().any(|zone| zone.contains(cell)) {
-        "in a safe zone"
+    let safe = if loaded.safe(cell) {
+        "in a safe region"
     } else {
-        "no safe zone"
+        "no safe region"
     };
     let nearest_npc = info
         .residents

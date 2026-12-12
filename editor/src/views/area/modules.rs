@@ -5,27 +5,23 @@ use ui::paint;
 use ui::theme;
 
 use crate::widgets::Badge;
-use engine::core::audio::mix::AudioCategory;
-use engine::core::audio::soundscape::SoundscapeShape;
-use engine::core::content::{FolderReader, Nearby};
+use engine::core::content::FolderReader;
 use engine::core::math::{Offset, Pos, Rect, Rgb, Size};
 use engine::core::script::ScriptModule;
-use engine::core::units::{Degrees, Meters, PerSquareKm, Seconds, Storey};
+use engine::core::units::{Degrees, Meters, Seconds, Storey};
 use engine::systems::actor::Pose;
 use engine::systems::area::blueprint::Placement;
 use engine::systems::area::lighting::PointLightDef;
 use engine::systems::area::object::{ObjectDef, ObjectShape};
-use engine::systems::area::prop::{PropPlacement, ScaleRange, Scatter};
+use engine::systems::area::prop::{PropPlacement, ScaleRange, StrewMix, Strewn};
 use engine::systems::area::scene::{ModuleNode, SceneNode};
-use engine::systems::area::{
-    AreaModule, AreaModuleKind, FogBank, Resident, SafeZone, SoundChannel, SoundscapeDef,
-};
+use engine::systems::area::{AreaModule, AreaModuleKind, FogBank, Resident};
 use engine::systems::area::{CharacterPlace, Overlook, Place};
 use engine::systems::build::{Building, Climb, Floor, Lattice, WallRun};
-use engine::systems::habitat::{Habitat, HabitatShare};
 use engine::systems::liquid::LiquidLaid;
-use engine::systems::region::{MapIndicator, RegionDef, RegionKey};
-use engine::systems::spawner::Spawner;
+use engine::systems::population::Lives;
+use engine::systems::region::{RegionDef, RegionKey};
+use engine::systems::spawner::{Schedule, Spawner, SpawnerWave};
 use engine::systems::way::Way;
 use ui::egui::{Pos2, RichText, Ui, Vec2};
 use ui::menu;
@@ -340,9 +336,7 @@ pub(crate) const ADD_MENU: &[(&str, &[(AreaModuleKind, &str)])] = &[
         "Shapes",
         &[
             (AreaModuleKind::Object, "a point or rect with scripts"),
-            (AreaModuleKind::SafeZone, "a rect where no one fights"),
             (AreaModuleKind::Fog, "a bank of fog over a rect"),
-            (AreaModuleKind::Soundscape, "a sound zone"),
         ],
     ),
     (
@@ -350,11 +344,11 @@ pub(crate) const ADD_MENU: &[(&str, &[(AreaModuleKind, &str)])] = &[
         &[
             (
                 AreaModuleKind::Spawner,
-                "npcs or resources kept filled in a rect",
+                "populations kept filled in a rect, wave after wave",
             ),
             (
-                AreaModuleKind::Habitat,
-                "wildlife living on its terrains, as many as a density",
+                AreaModuleKind::Population,
+                "a lair of a population, a count kept about a spot",
             ),
             (AreaModuleKind::Resident, "one npc at one spot"),
         ],
@@ -363,7 +357,7 @@ pub(crate) const ADD_MENU: &[(&str, &[(AreaModuleKind, &str)])] = &[
         "Things",
         &[
             (AreaModuleKind::Prop, "one model standing here"),
-            (AreaModuleKind::Scatter, "models strewn over a rect"),
+            (AreaModuleKind::Strewn, "models strewn over a patch"),
             (AreaModuleKind::Light, "a point light"),
             (AreaModuleKind::Building, "a building of a style"),
             (AreaModuleKind::Floor, "a floor of a kind"),
@@ -384,25 +378,21 @@ pub(crate) const ADD_MENU: &[(&str, &[(AreaModuleKind, &str)])] = &[
 /// What a module of `kind` first covers when it is placed at `at`.
 pub(crate) fn template_bounds(kind: AreaModuleKind, at: Pos<Meters>) -> Rect<Meters> {
     match kind {
-        AreaModuleKind::SafeZone
-        | AreaModuleKind::Fog
-        | AreaModuleKind::Soundscape
+        AreaModuleKind::Fog
         | AreaModuleKind::Spawner
-        | AreaModuleKind::Habitat
-        | AreaModuleKind::Scatter => spot_rect(at),
+        | AreaModuleKind::Population
+        | AreaModuleKind::Strewn => spot_rect(at),
         _ => shapes::cell_rect(at),
     }
 }
 
 /// A module of `kind` as it is first added at `at`, or area-wide without one, naming the file at
-/// `named`; a habitat lives on `underfoot`, the terrain painted where it is added.
+/// `named`.
 pub fn module_template(
     reader: &FolderReader,
-    bundle: &str,
     kind: AreaModuleKind,
     at: Option<Pos<Meters>>,
     named: Option<&str>,
-    underfoot: Option<&str>,
 ) -> Result<AreaModule, String> {
     let placed = || format!("a {} is placed on the map", kind.tag().replace('_', " "));
     let named = named.unwrap_or_default();
@@ -418,47 +408,34 @@ pub fn module_template(
             shown: None,
             scripts: Vec::new(),
         }),
-        AreaModuleKind::SafeZone => AreaModule::SafeZone(SafeZone {
-            rect: spot_rect(at.ok_or_else(placed)?),
-        }),
         AreaModuleKind::Fog => {
             AreaModule::Fog(FogBank::light_over(spot_rect(at.ok_or_else(placed)?)))
         }
-        AreaModuleKind::Soundscape => AreaModule::Soundscape(SoundscapeDef {
-            shape: SoundscapeShape::Rect(spot_rect(at.ok_or_else(placed)?)),
-            reach: Meters(8.0),
-            channels: vec![SoundChannel {
-                channel: 1,
-                file: Nearby::new(reader, bundle).audio()?,
-                volume: 1.0,
-                pan: 0.0,
-                category: AudioCategory::default(),
-                when: None,
+        AreaModuleKind::Spawner => AreaModule::Spawner(Spawner {
+            name: None,
+            populations: vec![SpawnerWave {
+                population: reader.id_of(named).ok_or_else(unnamed)?,
+                size: None,
+                max_spawned_at_once: 4,
             }],
-        }),
-        AreaModuleKind::Spawner => {
-            let mut spawner = Spawner::of(
-                super::spawner::spawned(reader, named).ok_or_else(unnamed)?,
-                at.map(spot_rect),
-            );
-            for population in &mut spawner.populations {
-                population.respawn = Some(Seconds(60.0));
-            }
-            AreaModule::Spawner(spawner)
-        }
-        AreaModuleKind::Habitat => AreaModule::Habitat(Habitat {
-            spawns: vec![HabitatShare {
-                what: super::spawner::spawned(reader, named).ok_or_else(unnamed)?,
-                weight: 1,
-            }],
-            terrains: underfoot
-                .and_then(|path| reader.id_of(path))
-                .into_iter()
-                .collect(),
-            per_square_km: PerSquareKm(20.0),
-            respawn: Some(Seconds(300.0)),
+            schedule: Schedule::Ordered,
+            repopulate: false,
+            delay_between: Seconds(0.0),
+            dormant: false,
             within: at.map(spot_rect),
         }),
+        AreaModuleKind::Population => {
+            let population = reader.id_of(named).ok_or_else(unnamed)?;
+            AreaModule::Population(match at {
+                Some(at) => Lives::Lair {
+                    population,
+                    at,
+                    count: 4,
+                    within: Meters(8.0),
+                },
+                None => Lives::Everywhere { population },
+            })
+        }
         AreaModuleKind::Resident => AreaModule::Resident(Resident {
             npc: reader.id_of(named).ok_or_else(unnamed)?,
             at: at.ok_or_else(placed)?,
@@ -481,14 +458,16 @@ pub fn module_template(
             scale: 1.0,
             rise: Meters::default(),
         }),
-        AreaModuleKind::Scatter => AreaModule::Scatter(Scatter {
-            props: vec![reader.id_of(named).ok_or_else(unnamed)?],
-            region: spot_rect(at.ok_or_else(placed)?),
-            per_square_meter: 0.25,
-            seed: 1,
-            scale: ScaleRange::default(),
-            wading: None,
-        }),
+        AreaModuleKind::Strewn => AreaModule::Strewn(Strewn::over(
+            spot_rect(at.ok_or_else(placed)?),
+            StrewMix {
+                props: vec![reader.id_of(named).ok_or_else(unnamed)?],
+                per_square_meter: 0.25,
+                scale: ScaleRange::default(),
+                wading: None,
+            },
+            1,
+        )),
         AreaModuleKind::CharacterPlace => AreaModule::CharacterPlace(CharacterPlace {
             at: at.ok_or_else(placed)?,
             facing: Degrees::default(),
@@ -571,18 +550,16 @@ pub fn module_template(
         }),
         AreaModuleKind::Region => {
             let rect = spot_rect(at.ok_or_else(placed)?);
-            AreaModule::Region(RegionDef {
-                key: RegionKey(format!("region-{}-{}", rect.origin.x, rect.origin.y)),
-                name: "Region".to_owned(),
-                within: None,
-                border: vec![
+            AreaModule::Region(RegionDef::named(
+                RegionKey(format!("region-{}-{}", rect.origin.x, rect.origin.y)),
+                "Region".to_owned(),
+                vec![
                     rect.origin,
                     Pos::new(rect.max_x(), rect.min_y()),
                     Pos::new(rect.max_x(), rect.max_y()),
                     Pos::new(rect.min_x(), rect.max_y()),
                 ],
-                map_indicator: MapIndicator::Border,
-            })
+            ))
         }
     })
 }
@@ -608,7 +585,7 @@ pub(crate) fn add_module(
     let view = editor.views.area.view(view_key);
     let picked = match kind {
         AreaModuleKind::Blueprint => view.stamp().map(str::to_owned),
-        AreaModuleKind::Prop | AreaModuleKind::Scatter => view.prop().map(str::to_owned),
+        AreaModuleKind::Prop | AreaModuleKind::Strewn => view.prop().map(str::to_owned),
         _ => None,
     };
     match (kind, picked) {
@@ -620,7 +597,7 @@ pub(crate) fn add_module(
             let Some(reader) = editor.reader() else {
                 return;
             };
-            match module_template(&reader, &bundle, kind, Some(at), None, None) {
+            match module_template(&reader, kind, Some(at), None) {
                 Ok(module) => {
                     let label = format!(
                         "Add {} to {}",

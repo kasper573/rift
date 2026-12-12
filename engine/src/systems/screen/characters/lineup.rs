@@ -486,7 +486,7 @@ fn hear(world: &mut World, content: &Content) {
     let zones: Vec<_> = area::load(content, area)
         .soundscapes
         .iter()
-        .map(|soundscape| soundscape.zone(|_| 1.0))
+        .map(|soundscape| soundscape.zone(content, |_| 1.0))
         .collect();
     let mut soundscape = world.resource_mut::<Soundscape>();
     if soundscape.0 != zones {

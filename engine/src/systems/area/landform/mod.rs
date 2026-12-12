@@ -18,30 +18,28 @@ use rayon::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::content::{ContentFile, ContentId, Nearby, RowCheck};
+use crate::core::content::{ContentFile, ContentId, FolderReader, Nearby, RowCheck};
 use crate::core::ground::{
-    AirWarmth, GroundHeight, GroundSize, Level, LiquidLevel, MAX_SIDE, RainShare, TILE_PIXELS,
+    Air, AirWarmth, GroundHeight, GroundSize, Level, LiquidLevel, MAX_SIDE, RainShare, TILE_PIXELS,
     TileKey,
 };
 use crate::core::math::{Within, smoothstep};
 use crate::core::units::{Celsius, Degrees, Meters, SquareKm};
 use crate::systems::area::terrain::TerrainId;
-use crate::systems::area::{AreaDef, AreaId};
+use crate::systems::area::{AreaDef, ClimateDef};
 use crate::systems::liquid::LiquidId;
 
 pub type LandId = ContentId<LandDef>;
 
-/// How an area's land lies where its own ground says nothing finer: what raising it writes at
-/// `level` of the area's ground, the same every time for the same file.
+/// A recipe for the land of the areas that name it, each with a seed of its own: how the land
+/// lies where an area's own ground says nothing finer, what raising it writes at `level` of the
+/// area's ground, the same every time for the same recipe and seed.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LandDef {
-    /// The area the land is raised over.
-    pub area: AreaId,
-    /// The level of the area's ground the land is written at: its samples lie 2^level half metres
+    /// The level of an area's ground the land is written at: its samples lie 2^level half metres
     /// apart, and the levels below it are made from it.
     pub level: u8,
-    pub seed: u32,
     pub relief: LandRelief,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sea: Option<Sea>,
@@ -303,9 +301,7 @@ impl ContentFile for LandDef {
 
     fn fresh(near: &Nearby) -> Result<LandDef, String> {
         Ok(LandDef {
-            area: near.file()?,
             level: 6,
-            seed: 1,
             relief: LandRelief {
                 lowlands: Meters(200.0),
                 rolling: Meters(150.0),
@@ -455,13 +451,58 @@ impl ContentFile for LandDef {
     }
 }
 
-/// Raises `land` over `area`, the area it names: writes the land's heights, terrains, liquids and
-/// which liquid lies where at the land's level wherever no finer level of the area's ground says
-/// what lies there, blends it into what the finer levels say over the land's `blend`, and names
-/// every terrain and liquid it lays in the area, how much of a downpour falls where and how warm the
-/// air lies there at height zero, colder up high by the lapse of the area's air, if it tells one.
-/// Its heights are held within the area's relief.
-pub fn raise(land: &LandDef, area: &mut AreaDef) {
+/// The recipe an area's land is raised from, and the seed that makes this land of it.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AreaLand {
+    pub recipe: LandId,
+    pub seed: u32,
+}
+
+/// A recipe as raised from one seed.
+#[derive(Clone, Copy)]
+struct SeededLand<'a> {
+    recipe: &'a LandDef,
+    seed: u32,
+}
+
+impl std::ops::Deref for SeededLand<'_> {
+    type Target = LandDef;
+
+    fn deref(&self) -> &LandDef {
+        self.recipe
+    }
+}
+
+/// Raises over `area` the land it names, as `reader` reads the recipe and the area's climate: none
+/// for an area that names no land.
+pub fn raise_named(reader: &FolderReader, area: &mut AreaDef) -> Result<(), String> {
+    let land = area.land.ok_or("the area names no land to raise")?;
+    let no_file = |what: &str| format!("the area's {what} is no file");
+    let recipe_path = reader
+        .path_of(land.recipe)
+        .ok_or_else(|| no_file("land recipe"))?;
+    let recipe: LandDef = reader
+        .read(recipe_path)
+        .map_err(|errors| format!("{recipe_path} does not read as a land: {errors:?}"))?;
+    let climate_path = reader
+        .path_of(area.climate)
+        .ok_or_else(|| no_file("climate"))?;
+    let climate: ClimateDef = reader
+        .read(climate_path)
+        .map_err(|errors| format!("{climate_path} does not read as a climate: {errors:?}"))?;
+    raise(&recipe, land.seed, climate.air, area);
+    Ok(())
+}
+
+/// Raises the land `recipe` makes of `seed` over `area`: writes the land's heights, terrains,
+/// liquids and which liquid lies where at the land's level wherever no finer level of the area's
+/// ground says what lies there, blends it into what the finer levels say over the land's `blend`,
+/// and names every terrain and liquid it lays in the area, how much of a downpour falls where and
+/// how warm the air lies there at height zero, colder up high by the lapse of `air`, the area's,
+/// if it tells one. Its heights are held within the area's relief.
+pub fn raise(recipe: &LandDef, seed: u32, air: Option<Air>, area: &mut AreaDef) {
+    let land = &SeededLand { recipe, seed };
     let level = land.level.min(area.heights.top());
     let spacing = TileKey::spacing(level).0;
     let (samples_x, samples_y) = area.heights.samples();
@@ -480,7 +521,7 @@ pub fn raise(land: &LandDef, area: &mut AreaDef) {
     }
     let roughened = f64::from(relief.detail) / 1000.0;
     let liquids = liquid::lay(&mut heights, land, &kept, roughened);
-    let lapse = area.climate.air.map_or(0.0, |air| f64::from(air.lapse.0));
+    let lapse = air.map_or(0.0, |air| f64::from(air.lapse.0));
     liquid::shoal(&mut heights, &liquids, land, &kept);
     let grounds = ground::lay(&heights, &liquids, land, &wonders, lapse, &kept);
 

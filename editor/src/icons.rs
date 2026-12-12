@@ -14,14 +14,14 @@ use engine::systems::actor::preset::ModelPresetDef;
 use engine::systems::actor::skeleton::SkeletonDef;
 use engine::systems::actor::stance::StanceDef;
 use engine::systems::actor::{MaterialDef, ModelDef, ModelPartDef};
-use engine::systems::area::AreaDef;
 use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::landform::LandDef;
-use engine::systems::area::prop::PropDef;
+use engine::systems::area::prop::{PropDef, StrewDef};
 use engine::systems::area::prop_material::PropMaterialDef;
 use engine::systems::area::spawnable::SpawnableDef;
 use engine::systems::area::terrain::{SurfaceDef, TerrainDef};
 use engine::systems::area::world_map::WorldMapDef;
+use engine::systems::area::{AreaDef, ClimateDef, LightingDef, SoundscapeDef};
 use engine::systems::attention::AttentionDef;
 use engine::systems::build::{BuildingStyleDef, ClimbDef, FloorDef, RoofDef, WallDef};
 use engine::systems::chat::ChatChannelDef;
@@ -44,6 +44,7 @@ use engine::systems::npc::NpcDef;
 use engine::systems::player::CharacterDef;
 use engine::systems::player::names::WordListDef;
 use engine::systems::player::snapshot::CharacterSnapshot;
+use engine::systems::population::PopulationDef;
 use engine::systems::quest::QuestDef;
 use engine::systems::resource::ResourceDef;
 use engine::systems::screen::characters::glyph::GlyphDef;
@@ -173,6 +174,11 @@ impl KindFamily {
     pub fn of_table(table: &str) -> Option<KindFamily> {
         Some(match table {
             AreaDef::TABLE
+            | LightingDef::TABLE
+            | ClimateDef::TABLE
+            | SoundscapeDef::TABLE
+            | StrewDef::TABLE
+            | PopulationDef::TABLE
             | LandDef::TABLE
             | BlueprintDef::TABLE
             | PropDef::TABLE
@@ -250,6 +256,11 @@ impl KindFamily {
 pub fn of_table(table: &str) -> KindIcon {
     let icon = match table {
         AreaDef::TABLE => KindIcon::plain(phosphor::MAP_TRIFOLD),
+        LightingDef::TABLE => KindIcon::plain(phosphor::SUN),
+        ClimateDef::TABLE => KindIcon::plain(phosphor::CLOUD_SUN),
+        SoundscapeDef::TABLE => KindIcon::plain(phosphor::VINYL_RECORD),
+        StrewDef::TABLE => KindIcon::plain(phosphor::GRAINS),
+        PopulationDef::TABLE => KindIcon::plain(phosphor::PAW_PRINT),
         LandDef::TABLE => KindIcon::plain(phosphor::MOUNTAINS),
         BlueprintDef::TABLE => KindIcon::plain(phosphor::STAMP),
         PropDef::TABLE => KindIcon::plain(phosphor::TREE).unpictured(),

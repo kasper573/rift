@@ -358,8 +358,8 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
 
     let lit_folder = tempfile::tempdir().expect("a scratch folder");
     let (content, lit) = picture(
-        field(tufts(&[8.0, 9.0, 100.0])).edit("area", "field", |row| {
-            row["lighting"]["moist_scatter"] = json!(0.9);
+        field(tufts(&[8.0, 9.0, 100.0])).edit("lighting", "field", |row| {
+            row["moist_scatter"] = json!(0.9);
         }),
         lit_folder.path(),
     );
@@ -372,10 +372,9 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
 
     let strewn = |shed: bool| {
         let mut scene = vec![json!({
-            "type": "scatter",
-            "props": [path("prop", "tuft")],
-            "region": { "x": 56.0, "y": -0.5, "w": 16.0, "h": 16.0 },
-            "per_square_meter": 0.5,
+            "type": "strewn",
+            "strew": { "props": [path("prop", "tuft")], "per_square_meter": 0.5 },
+            "outline": testkit::box_border([56.0, -0.5, 16.0, 16.0]),
             "seed": 3,
         })];
         if shed {
@@ -435,10 +434,9 @@ fn props_seen_from_afar_thin_out_with_distance_rather_than_end_at_a_line() {
     })];
     for &off in BANDS.iter().chain([&TOO_FAR]) {
         scene.push(json!({
-            "type": "scatter",
-            "props": [path("prop", "shrub")],
-            "region": { "x": EYE.x + off, "y": 0.0, "w": BAND_WIDTH, "h": BAND_DEPTH },
-            "per_square_meter": SHRUBS_PER_SQUARE_METER,
+            "type": "strewn",
+            "strew": { "props": [path("prop", "shrub")], "per_square_meter": SHRUBS_PER_SQUARE_METER },
+            "outline": testkit::box_border([EYE.x + off, 0.0, BAND_WIDTH, BAND_DEPTH]),
             "seed": 5,
         }));
     }
@@ -521,10 +519,9 @@ fn a_wood_far_off_stays_drawn_while_finer_nodes_take_its_ground_over() {
             "field",
             &Map::open(2048, 64),
             json!([{
-                "type": "scatter",
-                "props": [path("prop", "pine")],
-                "region": { "x": WOOD, "y": 0.0, "w": WOOD_WIDTH, "h": WOOD_DEPTH },
-                "per_square_meter": TREES_PER_SQUARE_METER,
+                "type": "strewn",
+                "strew": { "props": [path("prop", "pine")], "per_square_meter": TREES_PER_SQUARE_METER },
+                "outline": testkit::box_border([WOOD, 0.0, WOOD_WIDTH, WOOD_DEPTH]),
                 "seed": 3,
             }]),
         )
@@ -609,10 +606,9 @@ fn the_far_field_out_of_a_view_stands_ahead_of_it() {
             "field",
             &Map::open(2048, 64),
             json!([{
-                "type": "scatter",
-                "props": [path("prop", "pine")],
-                "region": { "x": 1200.0, "y": 0.0, "w": 256.0, "h": 63.0 },
-                "per_square_meter": 0.02,
+                "type": "strewn",
+                "strew": { "props": [path("prop", "pine")], "per_square_meter": 0.02 },
+                "outline": testkit::box_border([1200.0, 0.0, 256.0, 63.0]),
                 "seed": 3,
             }]),
         )

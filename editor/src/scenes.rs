@@ -60,7 +60,7 @@ pub enum SceneStep {
     Overlay(area_view::AreaOverlay),
     /// Shows a page of the open area's view.
     Page(area_view::AreaPage),
-    /// Picks the spell at `index` on the open area's climate page, showing the area under it.
+    /// Shows the open area under the spell at `index` of its climate.
     Spell {
         index: usize,
     },
@@ -393,9 +393,7 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
         }
         SceneStep::Spell { index } => {
             if let Some(bundle) = last_opened_bundle(editor) {
-                let view = editor.views.area.ensure_view(&bundle);
-                view.page = area_view::AreaPage::Climate;
-                view.climate.pick_spell(*index);
+                editor.views.area.ensure_view(&bundle).shown_spell = Some(*index);
             }
         }
         SceneStep::Hour(hour) => editor.views.area.day.show_at(*hour),

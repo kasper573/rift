@@ -280,7 +280,7 @@ fn placing_and_scattering_a_prop_land_as_modules() {
     )));
     assert!(placed.iter().any(|module| matches!(
         module,
-        AreaModule::Scatter(scatter) if scatter.region == region
+        AreaModule::Strewn(strewn) if strewn.bounds() == region
     )));
 }
 

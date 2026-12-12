@@ -53,7 +53,7 @@ use serde::{Deserialize, Serialize};
 use crate::core::audio::Hearing;
 use crate::core::audio::mix::AudioCategory;
 use crate::core::audio::playback::{self, Listener};
-use crate::core::audio::soundscape::{self, SoundscapeMixer, SoundscapeShape};
+use crate::core::audio::soundscape::{self, SoundscapeMixer};
 use crate::core::card::{CardMaterial, CardStyleDef, CardStyleId};
 use crate::core::content::{Content, ContentScope, with_content};
 use crate::core::geometry::Capsule;
@@ -928,7 +928,6 @@ pub struct ProbeSoundscape {
 pub struct ProbeSoundZone {
     #[schemars(with = "RectSchema")]
     pub bounds: Rect<Meters>,
-    pub ellipse: bool,
     pub reach: Meters,
     pub proximity: f32,
     pub tracks: Vec<ProbeTrack>,
@@ -1451,7 +1450,6 @@ fn soundscape(world: &World) -> ProbeSoundscape {
             .iter()
             .map(|zone| ProbeSoundZone {
                 bounds: zone.shape.bounds(),
-                ellipse: matches!(zone.shape, SoundscapeShape::Ellipse(_)),
                 reach: zone.reach,
                 proximity: listener
                     .zip(hearing)

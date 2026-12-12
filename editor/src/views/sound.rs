@@ -52,7 +52,7 @@ pub fn listen(
     let heard = area
         .soundscapes
         .iter()
-        .map(|soundscape| soundscape.zone(|when| sky.share(when)))
+        .map(|soundscape| soundscape.zone(content, |when| sky.share(when)))
         .enumerate()
         .filter_map(|(index, zone)| {
             let positional = zone.heard_from(at, &hearing)?;

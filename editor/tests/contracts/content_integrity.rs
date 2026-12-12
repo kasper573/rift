@@ -106,6 +106,7 @@ fn a_new_file_of_any_type_names_the_content_nearest_it_and_holds_as_it_is() {
             )
         });
     let game = game
+        .file("wilds/wind.wav", testkit::wav())
         .babble("low")
         .skeleton_of(
             "wilds/built",

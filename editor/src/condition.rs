@@ -1,6 +1,4 @@
-use engine::core::script::{Expr, ExprKind, ScriptQuery, ValueType};
-use engine::systems::GameSettings;
-use engine::systems::area::sky::During;
+use engine::core::script::{Expr, ExprKind, ValueType};
 use engine::systems::area::sky::SkyCondition;
 use serde_json::Value;
 use strum::VariantArray;
@@ -230,23 +228,6 @@ pub fn edit_sky(ui: &mut Ui, cx: &mut FormCx, when: &mut SkyCondition, path: &st
         day::strip(ui, cx, when);
     });
     changed
-}
-
-/// A condition of the sky to begin a `when` from: during the first of the game's times of day,
-/// or one that always holds in a game without any.
-pub fn fresh_sky(cx: &FormCx) -> SkyCondition {
-    let first = cx
-        .content
-        .as_ref()
-        .and_then(|content| content.try_built::<GameSettings>())
-        .and_then(|settings| settings.daylight.as_ref())
-        .and_then(|cycle| cycle.times.first());
-    SkyCondition::from(match first {
-        Some(time) => Expr::Query(ScriptQuery::new(During {
-            time: time.name.clone(),
-        })),
-        None => Expr::Bool(true),
-    })
 }
 
 /// The queries a block may be, as the schema of a condition states them.

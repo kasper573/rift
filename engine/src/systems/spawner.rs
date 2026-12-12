@@ -11,7 +11,7 @@ use crate::core::chunk::{CHUNK_SIDE, Chunk, InChunk};
 use crate::core::content::{Content, RowCheck, SchemaMark, serial};
 use crate::core::content::{ContentProblem, Loading};
 use crate::core::geometry::corners;
-use crate::core::math::{Offset, Pos, Rect, Rng};
+use crate::core::math::{Offset, Pos, Rect, Rng, Size};
 use crate::core::script::{
     Arrow, Compiler, EffectCall, EffectDef, EffectStep, EventDef, EventKind, Instances, NEXT,
     ScriptEvent, ScriptFault, Scripts, Value, ValueType, Vocabulary,
@@ -24,27 +24,30 @@ use crate::systems::area::sky;
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::warp::Landing;
 use crate::systems::area::{
-    self, Area, AreaId, AreaModule, AreaWalk, StoreyPos, TimeOfDayName, Wild,
+    self, Area, AreaId, AreaModule, AreaWalk, Resident, StoreyPos, TimeOfDayName, Wild,
 };
 use crate::systems::movement::{self, Position, Spots};
 use crate::systems::npc::{self, AbsenceSpanAt, Npc, NpcId, Pack, Roams, absence};
 use crate::systems::player::{ArrivalHold, PlayedBy};
+use crate::systems::population::{
+    self, LivedGround, PopulationDef, PopulationId, ShareAt, SpawnShare, Spawns,
+};
 use crate::systems::resource::{self, ResourceAfloat, ResourceId};
 use crate::systems::visibility::Viewers;
 use crate::systems::{WorldArea, combat, dialogue, held_ground, stat, visibility};
 
-/// Keeps what it spawns standing within a rect of the area, from one of its populations at a
-/// time: an endless one for as long as it is there, a finite one until all it spawned has fallen.
-/// They stand only where players are near: of a rect wider than that, as many as the part
-/// players are near is of the whole, at least one.
+/// Keeps what it spawns standing within a rect of the area, from one of its waves at a time: an
+/// endless one for as long as it is there, a finite one until all it spawned has fallen. They
+/// stand only where players are near: of a rect wider than that, as many as the part players are
+/// near is of the whole, at least one.
 #[derive(JsonSchema, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Spawner {
     /// The name the area's scripts hear it by, in its events and to wake it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// What it spawns, one population at a time, each numbered from 1 in this order.
-    pub populations: Vec<Population>,
+    /// What it spawns, one wave at a time, each numbered from 1 in this order.
+    pub populations: Vec<SpawnerWave>,
     /// In which order its populations take their turns.
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub schedule: Schedule,
@@ -67,9 +70,6 @@ pub struct Spawner {
         skip_serializing_if = "Option::is_none"
     )]
     pub within: Option<Rect<Meters>>,
-    /// What its entries are placed on. Only resources lie on liquid.
-    #[serde(default, skip_serializing_if = "serial::is_default")]
-    pub on: SpawnSurface,
 }
 
 /// Wakes the dormant spawners of this world named `spawner`: the first population of each takes
@@ -103,12 +103,12 @@ impl EffectDef for WakeSpawner {
     }
 }
 
-/// One population of a spawner: what it spawns, how many stand at once, and how many in all.
-#[derive(JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq)]
+/// One wave of a spawner: the population it spawns of, how many stand at once, and how many in
+/// all.
+#[derive(JsonSchema, Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-pub struct Population {
-    /// What an entry may be. Every fill draws one, by weight, of those whose `when` holds.
-    pub spawns: Vec<SpawnShare>,
+pub struct SpawnerWave {
+    pub population: PopulationId,
     /// How many it spawns in all, after which it is exhausted once every one of them has fallen.
     /// Endless without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -116,9 +116,6 @@ pub struct Population {
     pub size: Option<u32>,
     #[schemars(transform = SchemaMark::Count.with(true))]
     pub max_spawned_at_once: u32,
-    /// How long a freed entry stays empty. Without one it is never filled again.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub respawn: Option<Seconds>,
 }
 
 /// In which order a spawner's populations take their turns.
@@ -132,112 +129,92 @@ pub enum Schedule {
     Random,
 }
 
-/// What a spawner places its entries on.
-#[derive(JsonSchema, Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum SpawnSurface {
-    /// The ground everyone walks.
-    #[default]
-    Ground,
-    /// Wherever liquid stands, clear of every prop.
-    Liquid,
+/// What an area keeps stocked by a count on some of its ground: a spawner of its scene, or a
+/// population laid as a lair or a counted patch, kept as a spawner of that one endless wave is.
+#[derive(Clone, PartialEq)]
+pub struct Stocked {
+    pub spawner: Spawner,
+    pub ground: LivedGround,
 }
 
-#[derive(JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct SpawnShare {
-    #[serde(flatten)]
-    pub what: Spawns,
-    #[schemars(transform = SchemaMark::Count.with(true))]
-    #[schemars(extend("default" = serial::one()))]
-    #[serde(default = "serial::one", skip_serializing_if = "serial::is_one")]
-    pub weight: u32,
-    /// The sky it is drawn under, its weight counting for as much as the condition holds; always
-    /// without one. What stands of it once it holds no longer leaves at once, but for what is in
-    /// combat, which leaves once its fight is over.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub when: Option<SkyCondition>,
-}
-
-impl SpawnShare {
-    pub fn of(what: Spawns) -> SpawnShare {
-        SpawnShare {
-            what,
-            weight: 1,
-            when: None,
-        }
-    }
-}
-
-#[derive(JsonSchema, Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Spawns {
-    Npc { npc: NpcId },
-    Resource { resource: ResourceId },
-}
-
-impl Spawns {
-    pub fn path(self, content: &Content) -> &str {
-        match self {
-            Spawns::Npc { npc } => npc.path(content),
-            Spawns::Resource { resource } => resource.path(content),
+impl Stocked {
+    /// What `module` keeps stocked in an area whose ground spans `area`: none for a module that
+    /// keeps nothing by a count.
+    pub fn of(module: &AreaModule, area: Rect<Meters>) -> Option<Stocked> {
+        match module {
+            AreaModule::Spawner(spawner) => Some(Stocked {
+                spawner: spawner.clone(),
+                ground: LivedGround::all(spawner.within.unwrap_or(area)),
+            }),
+            AreaModule::Population(lives) => {
+                let ground = lives.ground(area);
+                Some(Stocked {
+                    spawner: Spawner {
+                        name: None,
+                        populations: vec![SpawnerWave {
+                            population: lives.population(),
+                            size: None,
+                            max_spawned_at_once: lives.count()?,
+                        }],
+                        schedule: Schedule::Ordered,
+                        repopulate: false,
+                        delay_between: Seconds(0.0),
+                        dormant: false,
+                        within: Some(ground.bounds),
+                    },
+                    ground,
+                })
+            }
+            _ => None,
         }
     }
 }
 
 impl Spawner {
-    /// One endless population of one thing, one at a time.
-    pub fn of(what: Spawns, within: Option<Rect<Meters>>) -> Spawner {
-        Spawner {
-            name: None,
-            populations: vec![Population::of(what)],
-            schedule: Schedule::Ordered,
-            repopulate: false,
-            delay_between: Seconds(0.0),
-            dormant: false,
-            within,
-            on: SpawnSurface::Ground,
-        }
-    }
-
-    /// Every share of every population.
-    pub fn shares(&self) -> impl Iterator<Item = &SpawnShare> + '_ {
+    /// The population of each of its waves.
+    pub fn waves<'a>(&'a self, content: &'a Content) -> impl Iterator<Item = &'a PopulationDef> {
         self.populations
             .iter()
+            .map(|wave| wave.population.get(content))
+    }
+
+    /// Every share of every wave.
+    pub fn shares<'a>(&'a self, content: &'a Content) -> impl Iterator<Item = &'a SpawnShare> {
+        self.waves(content)
             .flat_map(|population| &population.spawns)
     }
 
-    pub fn npcs(&self) -> impl Iterator<Item = NpcId> + '_ {
-        self.shares().filter_map(|share| match share.what {
-            Spawns::Npc { npc } => Some(npc),
-            Spawns::Resource { .. } => None,
-        })
+    pub fn npcs<'a>(&'a self, content: &'a Content) -> impl Iterator<Item = NpcId> + 'a {
+        self.waves(content).flat_map(PopulationDef::npcs)
     }
 
-    pub fn resources(&self) -> impl Iterator<Item = ResourceId> + '_ {
-        self.shares().filter_map(|share| match share.what {
-            Spawns::Resource { resource } => Some(resource),
-            Spawns::Npc { .. } => None,
-        })
+    pub fn resources<'a>(&'a self, content: &'a Content) -> impl Iterator<Item = ResourceId> + 'a {
+        self.waves(content).flat_map(PopulationDef::resources)
     }
 
-    /// The most entries any of its populations keeps standing at once.
+    /// The most entries any of its waves keeps standing at once.
     pub fn most_at_once(&self) -> u32 {
         self.populations
             .iter()
-            .map(|population| population.max_spawned_at_once)
+            .map(|wave| wave.max_spawned_at_once)
             .max()
             .unwrap_or(0)
     }
 
-    /// Whether what it spawns keeps out of the safe zones, as wild npcs do.
-    pub fn keeps_wild(&self) -> bool {
-        self.npcs().next().is_some()
+    /// Whether what it spawns keeps out of the safe regions, as wild npcs do.
+    pub fn keeps_wild(&self, content: &Content) -> bool {
+        self.npcs(content).next().is_some()
+    }
+
+    /// Whether what it spawns lies afloat on liquid.
+    pub fn afloat(&self, content: &Content) -> bool {
+        self.waves(content).any(PopulationDef::afloat)
     }
 
     /// The files it spawns, as a problem names them.
     pub fn named(&self, content: &Content) -> String {
         let mut paths: Vec<&str> = Vec::new();
-        for path in self.shares().map(|share| share.what.path(content)) {
+        for path in self.shares(content).map(|share| share.what.path(content)) {
             if !paths.contains(&path) {
                 paths.push(path);
             }
@@ -268,129 +245,52 @@ impl Spawner {
             ),
             None => {}
         }
-        for (index, population) in self.populations.iter().enumerate() {
-            population.check(&format!("{pointer}/populations/{index}"), self.on, cx);
-        }
-    }
-}
-
-impl Population {
-    /// An endless population of one thing, one at a time, never filled again once it falls.
-    pub fn of(what: Spawns) -> Population {
-        Population {
-            spawns: vec![SpawnShare::of(what)],
-            size: None,
-            max_spawned_at_once: 1,
-            respawn: None,
-        }
-    }
-
-    pub fn check(&self, pointer: &str, on: SpawnSurface, cx: &mut RowCheck) {
-        cx.at_least(
-            format!("{pointer}/max_spawned_at_once"),
-            self.max_spawned_at_once,
-            1,
-            "entries",
-        );
-        cx.at_least(
-            format!("{pointer}/spawns"),
-            self.spawns.len(),
-            1,
-            "things to spawn",
-        );
-        if let Some(size) = self.size {
+        for (index, wave) in self.populations.iter().enumerate() {
+            let at = format!("{pointer}/populations/{index}");
             cx.at_least(
-                format!("{pointer}/size"),
-                size,
-                self.max_spawned_at_once,
-                "spawned in all, as many as stand at once",
-            );
-            if size > self.max_spawned_at_once && self.respawn.is_none() {
-                cx.error(
-                    format!("{pointer}/respawn"),
-                    "never spawns its size",
-                    "more in all than stand at once, and no respawn to fill a freed entry",
-                    "a respawn, after which a freed entry is filled again",
-                );
-            }
-        }
-        for (index, share) in self.spawns.iter().enumerate() {
-            cx.at_least(
-                format!("{pointer}/spawns/{index}/weight"),
-                share.weight,
+                format!("{at}/max_spawned_at_once"),
+                wave.max_spawned_at_once,
                 1,
-                "shares",
+                "entries",
             );
-            if on == SpawnSurface::Liquid && matches!(share.what, Spawns::Npc { .. }) {
-                cx.error(
-                    format!("{pointer}/spawns/{index}"),
-                    "walks on liquid",
-                    "an npc in a spawner that places on liquid",
-                    "resources alone on liquid: an npc walks the ground",
-                );
-            }
-            if self.spawns[..index]
-                .iter()
-                .any(|other| other.what == share.what)
-            {
-                cx.error(
-                    format!("{pointer}/spawns/{index}"),
-                    "listed twice",
-                    "the same thing on two lines",
-                    "each thing once, with its whole share",
+            if let Some(size) = wave.size {
+                cx.at_least(
+                    format!("{at}/size"),
+                    size,
+                    wave.max_spawned_at_once,
+                    "spawned in all, as many as stand at once",
                 );
             }
         }
-        match self.respawn {
-            Some(respawn) => cx.at_least(format!("{pointer}/respawn"), respawn.0, 0.0, "seconds"),
-            None if self.follows_sky() => cx.error(
-                format!("{pointer}/respawn"),
-                "needs a respawn",
-                "a share that follows the sky, and no respawn",
-                "a respawn, over which the spawner turns from one share to the next",
-            ),
-            None => {}
+    }
+
+    /// Holds its waves to what only their populations' files tell: a wave that spawns more in
+    /// all than stand at once needs a respawn to fill a freed entry, and its waves lie all on
+    /// the ground or all on liquid.
+    pub fn check_waves(&self, content: &Content, pointer: &str, cx: &mut RowCheck) {
+        for (index, wave) in self.populations.iter().enumerate() {
+            let population = wave.population.get(content);
+            let spawns_more = wave
+                .size
+                .is_some_and(|size| size > wave.max_spawned_at_once);
+            if spawns_more && population.respawn.is_none() {
+                cx.error(
+                    format!("{pointer}/populations/{index}/size"),
+                    "never spawns its size",
+                    "more in all than stand at once, and a population with no respawn",
+                    "a population with a respawn, after which a freed entry is filled again",
+                );
+            }
         }
-    }
-
-    /// Whether any of what it spawns comes and goes with the sky.
-    pub fn follows_sky(&self) -> bool {
-        self.spawns.iter().any(|share| share.when.is_some())
-    }
-
-    /// Which of its shares an entry is filled from, each as likely as its weight times how much
-    /// of it `holds`; none while nothing of any holds.
-    pub fn draw(&self, rng: &mut Rng, holds: impl Fn(&SpawnShare) -> f32) -> Option<ShareAt> {
-        let odds: Vec<f32> = self
-            .spawns
-            .iter()
-            .map(|share| share.weight as f32 * holds(share))
-            .collect();
-        let total: f32 = odds.iter().sum();
-        if total <= 0.0 {
-            return None;
+        let afloat = self.waves(content).filter(|wave| wave.afloat()).count();
+        if afloat != 0 && afloat != self.populations.len() {
+            cx.error(
+                format!("{pointer}/populations"),
+                "waves on liquid and on the ground",
+                "populations that live on liquid beside ones that live on the ground",
+                "waves that all lie on liquid or all on the ground",
+            );
         }
-        let mut drawn = rng.rand_float() * total;
-        let last = odds.iter().rposition(|&odds| odds > 0.0)?;
-        let at = odds[..last]
-            .iter()
-            .position(|&odds| {
-                let within = drawn < odds;
-                drawn -= odds;
-                within
-            })
-            .unwrap_or(last);
-        Some(ShareAt(at as u32))
-    }
-}
-
-/// Which of a spawner's shares, by its place among them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ShareAt(pub u32);
-
-impl ShareAt {
-    pub fn of(self, population: &Population) -> &SpawnShare {
-        &population.spawns[self.0 as usize]
     }
 }
 
@@ -591,20 +491,20 @@ impl SpawnerEntries {
     }
 
     /// Keeps the entries of the module at `at`: a resident's one, due as of `now`, and none yet
-    /// of a spawner, whose population makes them as it takes its turn.
-    fn keep(&mut self, at: SpawnerAt, pack: Pack, module: &AreaModule, now: Seconds) {
-        let (entries, course) = match module {
-            AreaModule::Spawner(spawner) => {
+    /// of what is `stocked`, whose wave makes them as it takes its turn.
+    fn keep(&mut self, at: SpawnerAt, pack: Pack, stocked: Option<&Stocked>, now: Seconds) {
+        let (entries, course) = match stocked {
+            Some(stocked) => {
                 let course = Course {
                     stage: Stage::Dormant,
                     last: None,
                     spawned: 0,
                     turn: 0,
-                    exhausted: vec![false; spawner.populations.len()],
+                    exhausted: vec![false; stocked.spawner.populations.len()],
                 };
                 (Vec::new(), Some(course))
             }
-            _ => (vec![Entry::due(now)], None),
+            None => (vec![Entry::due(now)], None),
         };
         self.kept.insert(
             at,
@@ -623,7 +523,7 @@ impl SpawnerEntries {
     /// Has the ticks tend the module kept at `at`, some of whose ground the world has come to
     /// hold: its empty entries are theirs to fill, and they look to the sky for it when the
     /// module has anything come and go with it.
-    fn tend_again(&mut self, at: SpawnerAt, content: &Content, module: &AreaModule) {
+    fn tend_again(&mut self, at: SpawnerAt, content: &Content, kept_by: Keeper<'_>) {
         let Some(kept) = self.kept.get(&at) else {
             return;
         };
@@ -635,20 +535,17 @@ impl SpawnerEntries {
                 .filter(|(_, entry)| empty(entry))
                 .map(|(entry, _)| (at, entry as u32)),
         );
-        let shares: Vec<&SpawnShare> = match module {
-            AreaModule::Spawner(spawner) => {
-                let finite = spawner
-                    .populations
-                    .iter()
-                    .any(|population| population.size.is_some());
+        let shares: Vec<&SpawnShare> = match kept_by {
+            Keeper::Stocked(Stocked { spawner, .. }) => {
+                let finite = spawner.populations.iter().any(|wave| wave.size.is_some());
                 if finite || spawner.dormant {
                     self.moving.insert(at);
                 }
-                spawner.shares().collect()
+                spawner.shares(content).collect()
             }
-            _ => Vec::new(),
+            Keeper::Home(_) => Vec::new(),
         };
-        let keeps_hours = keeps_hours(content, module);
+        let keeps_hours = keeps_hours(content, kept_by);
         if !keeps_hours && shares.iter().all(|share| share.when.is_none()) {
             return;
         }
@@ -700,10 +597,20 @@ impl SpawnerEntries {
         allowed.saturating_sub(standing)
     }
 
-    /// The population at its turn in the spawner kept at `at`.
-    fn active<'s>(&self, at: SpawnerAt, spawner: &'s Spawner) -> Option<&'s Population> {
-        let population = self.kept.get(&at)?.course.as_ref()?.active()?;
-        spawner.populations.get(population)
+    /// The wave at its turn in the spawner kept at `at`.
+    fn active<'s>(&self, at: SpawnerAt, spawner: &'s Spawner) -> Option<&'s SpawnerWave> {
+        let wave = self.kept.get(&at)?.course.as_ref()?.active()?;
+        spawner.populations.get(wave)
+    }
+
+    /// The population of the wave at its turn in the spawner kept at `at`.
+    fn active_population<'c>(
+        &self,
+        content: &'c Content,
+        at: SpawnerAt,
+        spawner: &Spawner,
+    ) -> Option<&'c PopulationDef> {
+        Some(self.active(at, spawner)?.population.get(content))
     }
 
     /// Gives the spawner kept at `at` entries for `count` to stand at once, all of them empty
@@ -759,18 +666,16 @@ impl SpawnerEntries {
 pub fn hold(world: &mut World, at: SpawnerAt, chunk: Chunk) {
     let content = world.resource::<Content>().clone();
     let area_id = world.resource::<WorldArea>().0;
-    let area = area::load(&content, area_id);
-    let module = &area::placed(&content, area_id)[at.0 as usize].module;
-    if !matches!(module, AreaModule::Spawner(_) | AreaModule::Resident(_)) {
+    let Some(kept_by) = Keeper::of(&content, area_id, at) else {
         return;
-    }
+    };
     if !world.resource::<SpawnerEntries>().kept.contains_key(&at) {
         let pack = npc::next_pack(world);
         let now = time::uptime(world);
         world
             .resource_mut::<SpawnerEntries>()
-            .keep(at, pack, module, now);
-        if let AreaModule::Spawner(spawner) = module {
+            .keep(at, pack, kept_by.stocked(), now);
+        if let Keeper::Stocked(Stocked { spawner, .. }) = kept_by {
             let woken = spawner
                 .name
                 .as_ref()
@@ -780,7 +685,7 @@ pub fn hold(world: &mut World, at: SpawnerAt, chunk: Chunk) {
             }
         }
     }
-    let share = chunk.share_of(area.spawns_on(module));
+    let share = chunk.share_of(kept_by.ground());
     let mut spawners = world.resource_mut::<SpawnerEntries>();
     let kept = spawners.kept.get_mut(&at).expect("kept as it was reached");
     if !kept.held.insert(chunk) {
@@ -791,7 +696,7 @@ pub fn hold(world: &mut World, at: SpawnerAt, chunk: Chunk) {
     let first = kept.held.chunks.len() == 1;
     spawners.owing = true;
     if first {
-        spawners.tend_again(at, &content, module);
+        spawners.tend_again(at, &content, kept_by);
     }
 }
 
@@ -801,9 +706,10 @@ pub fn hold(world: &mut World, at: SpawnerAt, chunk: Chunk) {
 pub fn let_go(world: &mut World, at: SpawnerAt, chunk: Chunk) {
     let content = world.resource::<Content>().clone();
     let area_id = world.resource::<WorldArea>().0;
-    let area = area::load(&content, area_id);
-    let module = &area::placed(&content, area_id)[at.0 as usize].module;
-    let share = chunk.share_of(area.spawns_on(module));
+    let Some(kept_by) = Keeper::of(&content, area_id, at) else {
+        return;
+    };
+    let share = chunk.share_of(kept_by.ground());
     let mut spawners = world.resource_mut::<SpawnerEntries>();
     let Some(kept) = spawners.kept.get_mut(&at) else {
         return;
@@ -872,19 +778,20 @@ pub fn owes_on(world: &World, chunk: Chunk) -> bool {
     let content = world.resource::<Content>();
     let area_id = world.resource::<WorldArea>().0;
     let area = area::load(content, area_id);
-    let placed = area::placed(content, area_id);
     let spawners = world.resource::<SpawnerEntries>();
     let now = time::uptime(world);
     let residents = area.modules_in(chunk).iter().copied();
     residents.chain(area.spawners_reaching(chunk)).any(|index| {
         let at = SpawnerAt(index);
-        let respawn = match &placed[index as usize].module {
-            AreaModule::Spawner(spawner) => match spawners.active(at, spawner) {
-                Some(population) => population.respawn,
-                None => return false,
-            },
-            AreaModule::Resident(resident) => resident.respawn,
-            _ => return false,
+        let respawn = match Keeper::of(content, area_id, at) {
+            Some(Keeper::Stocked(Stocked { spawner, .. })) => {
+                match spawners.active_population(content, at, spawner) {
+                    Some(population) => population.respawn,
+                    None => return false,
+                }
+            }
+            Some(Keeper::Home(resident)) => resident.respawn,
+            None => return false,
         };
         spawners.room(at) > 0
             && spawners.kept[&at]
@@ -973,13 +880,13 @@ fn advance(world: &mut World) {
     }
     let content = world.resource::<Content>().clone();
     let area_id = world.resource::<WorldArea>().0;
-    let placed = area::placed(&content, area_id);
+    let area = area::load(&content, area_id);
     let now = time::uptime(world);
     let mut exhausted: Vec<SpawnerAt> = Vec::new();
     let mut due: Vec<(SpawnerAt, usize)> = Vec::new();
     for &at in &spawners.moving {
-        let (Some(kept), AreaModule::Spawner(spawner)) =
-            (spawners.kept.get(&at), &placed[at.0 as usize].module)
+        let (Some(kept), Some(Stocked { spawner, .. })) =
+            (spawners.kept.get(&at), area.stocked(at.0))
         else {
             continue;
         };
@@ -1006,7 +913,7 @@ fn advance(world: &mut World) {
         return;
     }
     for at in exhausted {
-        let AreaModule::Spawner(spawner) = &placed[at.0 as usize].module else {
+        let Some(Stocked { spawner, .. }) = area.stocked(at.0) else {
             continue;
         };
         let next = world.resource_scope(|world, mut rng: Mut<Rng>| {
@@ -1047,7 +954,7 @@ fn advance(world: &mut World) {
 
 /// Has the first population to take a turn in the spawner kept at `at` take it at once.
 fn begin(world: &mut World, content: &Content, area_id: AreaId, at: SpawnerAt) {
-    let AreaModule::Spawner(spawner) = &area::placed(content, area_id)[at.0 as usize].module else {
+    let Some(Stocked { spawner, .. }) = area::load(content, area_id).stocked(at.0) else {
         return;
     };
     let first = world.resource_scope(|world, mut rng: Mut<Rng>| {
@@ -1082,7 +989,7 @@ fn activate(
     at: SpawnerAt,
     population: usize,
 ) {
-    let AreaModule::Spawner(spawner) = &area::placed(content, area_id)[at.0 as usize].module else {
+    let Some(Stocked { spawner, .. }) = area::load(content, area_id).stocked(at.0) else {
         return;
     };
     let count = spawner.populations[population].max_spawned_at_once;
@@ -1142,15 +1049,17 @@ fn retire(world: &mut World, sessions: &mut dialogue::Sessions) -> bool {
         return true;
     }
     let content = world.resource::<Content>().clone();
-    let placed = area::placed(&content, world.resource::<WorldArea>().0);
+    let area_id = world.resource::<WorldArea>().0;
+    let area = area::load(&content, area_id);
+    let placed = area::placed(&content, area_id);
     let mut settled = keep_residents(world, placed, &under_sky, sessions);
     let spawners = world.resource::<SpawnerEntries>();
     let mut over: Vec<(SpawnerAt, u32, Entity, Seconds)> = Vec::new();
     for &at in &under_sky {
-        let AreaModule::Spawner(spawner) = &placed[at.0 as usize].module else {
+        let Some(Stocked { spawner, .. }) = area.stocked(at.0) else {
             continue;
         };
-        let Some(population) = spawners.active(at, spawner) else {
+        let Some(population) = spawners.active_population(&content, at, spawner) else {
             continue;
         };
         let Some(respawn) = population.respawn else {
@@ -1226,7 +1135,6 @@ fn refill(world: &mut World, characters: &mut Watching, turned: bool, most: usiz
     let content = world.resource::<Content>().clone();
     let area_id = world.resource::<WorldArea>().0;
     let area = area::load(&content, area_id);
-    let placed = area::placed(&content, area_id);
     let now = time::uptime(world);
     let mut due: Vec<(SpawnerAt, u32)> = Vec::new();
     let mut woken: Vec<(SpawnerAt, u32, Seconds)> = Vec::new();
@@ -1234,14 +1142,17 @@ fn refill(world: &mut World, characters: &mut Watching, turned: bool, most: usiz
     let mut room: Option<(SpawnerAt, usize)> = None;
     let mut owing = false;
     for &(at, entry) in &spawners.empty {
-        let module = &placed[at.0 as usize].module;
-        let (respawn, eases_in) = match module {
-            AreaModule::Spawner(spawner) => match spawners.active(at, spawner) {
-                Some(population) => (population.respawn, true),
-                None => continue,
-            },
-            AreaModule::Resident(resident) => (resident.respawn, false),
-            _ => continue,
+        let Some(kept_by) = Keeper::of(&content, area_id, at) else {
+            continue;
+        };
+        let (respawn, eases_in) = match kept_by {
+            Keeper::Stocked(Stocked { spawner, .. }) => {
+                match spawners.active_population(&content, at, spawner) {
+                    Some(population) => (population.respawn, true),
+                    None => continue,
+                }
+            }
+            Keeper::Home(resident) => (resident.respawn, false),
         };
         match (spawners.kept[&at].entries[entry as usize], respawn) {
             (freed, respawn) if freed.is_due(respawn, now) => {
@@ -1264,7 +1175,7 @@ fn refill(world: &mut World, characters: &mut Watching, turned: bool, most: usiz
                     Some((known, holds)) if known == at => holds,
                     _ => {
                         looked
-                            .insert((at, holds_any(world, spawners, at, module)))
+                            .insert((at, holds_any(world, spawners, at, kept_by)))
                             .1
                     }
                 };
@@ -1317,18 +1228,21 @@ fn spawn_entry(
     watching: &[Pos<Meters>],
 ) {
     let pack = world.resource::<SpawnerEntries>().kept[&at].pack;
-    let module = &area::placed(content, area_id)[at.0 as usize].module;
-    let (stands, share) = match module {
-        AreaModule::Spawner(spawner) => {
+    let Some(kept_by) = Keeper::of(content, area_id, at) else {
+        return;
+    };
+    let (stands, share) = match kept_by {
+        Keeper::Stocked(stocked) => {
             let spawners = world.resource::<SpawnerEntries>();
-            let Some(population) = spawners.active(at, spawner) else {
+            let Some(wave) = spawners.active(at, &stocked.spawner) else {
                 return;
             };
+            let population = wave.population.get(content);
             let spawned = spawners.kept[&at]
                 .course
                 .as_ref()
                 .map_or(0, |course| course.spawned);
-            if population.size.is_some_and(|size| spawned >= size) {
+            if wave.size.is_some_and(|size| spawned >= size) {
                 world
                     .resource_mut::<SpawnerEntries>()
                     .set(at, entry, Entry::Spent);
@@ -1340,8 +1254,8 @@ fn spawn_entry(
             let stands = match drawn {
                 Some(share) => {
                     let what = share.of(population).what;
-                    let stands =
-                        spawn_drawn(world, area, area_id, (at, spawner), what, pack, watching);
+                    let stocks = (at, stocked, population);
+                    let stands = spawn_drawn(world, area, area_id, stocks, what, pack, watching);
                     if stands.is_none() {
                         let mut spawners = world.resource_mut::<SpawnerEntries>();
                         if let Some(kept) = spawners.kept.get_mut(&at) {
@@ -1364,14 +1278,13 @@ fn spawn_entry(
             }
             (stands, drawn)
         }
-        AreaModule::Resident(resident) => match absence::away(world, resident.npc) {
+        Keeper::Home(resident) => match absence::away(world, resident.npc) {
             Some(_) => (None, None),
             None => (
                 Some(npc::settle(world, content, area, area_id, resident, pack)),
                 None,
             ),
         },
-        _ => return,
     };
     let state = stands.map_or(Entry::Idle, |stands| Entry::Filled { share, stands });
     world.resource_mut::<SpawnerEntries>().set(at, entry, state);
@@ -1398,32 +1311,68 @@ pub(super) fn file(world: &mut World, body: Entity) {
 fn holding(world: &World, share: &SpawnShare) -> f32 {
     match share.what {
         Spawns::Npc { npc } if absence::away(world, npc).is_some() => 0.0,
-        _ => sky::share(world, share.when.as_ref()),
+        _ => population::out(world, share),
     }
 }
 
-/// Whether anything `module` keeps standing is there under the world's sky: of a spawner, of
-/// the population at its turn.
-fn holds_any(world: &World, spawners: &SpawnerEntries, at: SpawnerAt, module: &AreaModule) -> bool {
-    match module {
-        AreaModule::Spawner(spawner) => spawners.active(at, spawner).is_some_and(|population| {
-            population
-                .spawns
-                .iter()
-                .any(|share| holding(world, share) > 0.0)
-        }),
-        AreaModule::Resident(resident) => absence::away(world, resident.npc).is_none(),
-        _ => false,
+/// Whether anything `kept_by` keeps standing is there under the world's sky: of a spawner, of
+/// the wave at its turn.
+fn holds_any(world: &World, spawners: &SpawnerEntries, at: SpawnerAt, kept_by: Keeper) -> bool {
+    match kept_by {
+        Keeper::Stocked(Stocked { spawner, .. }) => spawners
+            .active_population(world.resource::<Content>(), at, spawner)
+            .is_some_and(|population| {
+                population
+                    .spawns
+                    .iter()
+                    .any(|share| holding(world, share) > 0.0)
+            }),
+        Keeper::Home(resident) => absence::away(world, resident.npc).is_none(),
     }
 }
 
-/// Whether any npc `module` keeps standing is away for some of the game's day.
-fn keeps_hours(content: &Content, module: &AreaModule) -> bool {
+/// Whether any npc `kept_by` keeps standing is away for some of the game's day.
+fn keeps_hours(content: &Content, kept_by: Keeper) -> bool {
     let absent = |npc: NpcId| npc.get(content).absence().is_some();
-    match module {
-        AreaModule::Spawner(spawner) => spawner.npcs().any(absent),
-        AreaModule::Resident(resident) => absent(resident.npc),
-        _ => false,
+    match kept_by {
+        Keeper::Stocked(Stocked { spawner, .. }) => spawner.npcs(content).any(absent),
+        Keeper::Home(resident) => absent(resident.npc),
+    }
+}
+
+/// What keeps an entry: something an area keeps stocked, or the home of a resident.
+#[derive(Clone, Copy)]
+enum Keeper<'a> {
+    Stocked(&'a Stocked),
+    Home(&'a Resident),
+}
+
+impl<'a> Keeper<'a> {
+    /// What the module at `at` of the area `area` keeps entries as: none for a module that
+    /// keeps none.
+    fn of(content: &'a Content, area: AreaId, at: SpawnerAt) -> Option<Keeper<'a>> {
+        if let Some(stocked) = area::load(content, area).stocked(at.0) {
+            return Some(Keeper::Stocked(stocked));
+        }
+        match &area::placed(content, area).get(at.0 as usize)?.module {
+            AreaModule::Resident(resident) => Some(Keeper::Home(resident)),
+            _ => None,
+        }
+    }
+
+    fn stocked(self) -> Option<&'a Stocked> {
+        match self {
+            Keeper::Stocked(stocked) => Some(stocked),
+            Keeper::Home(_) => None,
+        }
+    }
+
+    /// The ground what it keeps stands on: the bounds of what is stocked, or a resident's home.
+    fn ground(self) -> Rect<Meters> {
+        match self {
+            Keeper::Stocked(stocked) => stocked.ground.bounds,
+            Keeper::Home(resident) => Rect::new(resident.at, Size::zero()),
+        }
     }
 }
 
@@ -1507,18 +1456,20 @@ fn watchers(world: &World, characters: &mut Watching) -> Vec<Pos<Meters>> {
         .collect()
 }
 
-/// Spawns `what` for the spawner kept at `at`, somewhere on what the world holds of its ground:
-/// nothing where nothing can stand there.
+/// Spawns `what` of `population` for what is `stocked` and kept at `at`, somewhere on what the
+/// world holds of its ground that the population lives on: nothing where nothing can stand
+/// there.
 fn spawn_drawn(
     world: &mut World,
     area: &Area,
     area_id: AreaId,
-    (at, spawner): (SpawnerAt, &Spawner),
+    (at, stocked, population): (SpawnerAt, &Stocked, &PopulationDef),
     what: Spawns,
     pack: Pack,
     watching: &[Pos<Meters>],
 ) -> Option<Entity> {
-    let bounds = spawner.within.unwrap_or(area.ground_size().bounds());
+    let bounds = stocked.ground.bounds;
+    let lives = |at: Pos<Meters>| population.suits(area, &stocked.ground, at);
     let point =
         |world: &mut World, ground: &AreaWalk, suits: &dyn Fn(&World, Pos<Meters>) -> bool| {
             free_point(
@@ -1535,30 +1486,27 @@ fn spawn_drawn(
         };
     match what {
         Spawns::Npc { npc } => {
-            let at = point(world, &area.walk_for(true, false), &|_, _| true)?;
+            let at = point(world, &area.walk_for(true, false), &|_, at| lives(at))?;
             let entity = npc::spawn(world, npc, at, area_id, Some(pack));
-            match spawner.within {
+            match stocked.spawner.within {
                 Some(bounds) => world.entity_mut(entity).insert((Wild, Roams(bounds))),
                 None => world.entity_mut(entity).insert(Wild),
             };
             Some(entity)
         }
         Spawns::Resource { resource: def } => {
-            let room = |world: &World, at| resource::room_at(world, def, at, area_id);
-            match spawner.on {
-                SpawnSurface::Ground => {
-                    let at = point(world, &area.walk(), &room)?;
-                    Some(resource::spawn(world, def, at, area_id))
-                }
-                SpawnSurface::Liquid => {
-                    let liquid = area
-                        .standing_liquid()
-                        .expect("an area that spawns on liquid keeps a field of its liquid");
-                    let at = point(world, &liquid, &room)?;
-                    let afloat = resource::spawn(world, def, at, area_id);
-                    world.entity_mut(afloat).insert(ResourceAfloat);
-                    Some(afloat)
-                }
+            let room = |world: &World, at| lives(at) && resource::room_at(world, def, at, area_id);
+            if population.afloat() {
+                let liquid = area
+                    .standing_liquid()
+                    .expect("an area that spawns on liquid keeps a field of its liquid");
+                let at = point(world, &liquid, &room)?;
+                let afloat = resource::spawn(world, def, at, area_id);
+                world.entity_mut(afloat).insert(ResourceAfloat);
+                Some(afloat)
+            } else {
+                let at = point(world, &area.walk(), &room)?;
+                Some(resource::spawn(world, def, at, area_id))
             }
         }
     }

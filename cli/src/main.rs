@@ -64,12 +64,13 @@ enum Command {
         #[arg(long)]
         tall: Option<f64>,
     },
-    /// Raises each LAND of GAME, named by its path in the game folder, over the area it names:
-    /// writes the area's ground where the area says nothing finer, as the land file lays it out.
+    /// Raises over each AREA of GAME, named by its path in the game folder, the land it names:
+    /// writes the area's ground where the area says nothing finer, as its land recipe lays it out
+    /// from the area's seed.
     Raise {
         game: PathBuf,
         #[arg(required = true)]
-        lands: Vec<String>,
+        areas: Vec<String>,
     },
     /// Draws the regions of an area of GAME from its land, as SPEC lays them out, into the area's
     /// scene, replacing the regions drawn before.
@@ -242,7 +243,7 @@ fn main() {
         Command::Check { game, timings } => check::run(&game, timings.as_deref()),
         Command::Format { game } => check::format(&game),
         Command::Fit { game, props, tall } => fit::run(&game, tall.map(Meters), &props),
-        Command::Raise { game, lands } => raise::run(&game, &lands),
+        Command::Raise { game, areas } => raise::run(&game, &areas),
         Command::Regions { game, spec, stills } => regions::run(&game, &spec, stills.as_deref()),
         Command::Ask { game } => ask::run(&game),
         Command::Render(Render::Area {

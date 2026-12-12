@@ -6,7 +6,7 @@ use engine::core::math::Pos;
 use engine::core::units::Meters;
 use engine::systems::area::scene::{ModuleNode, SceneNode};
 use engine::systems::area::{self, AreaDef, AreaModule, AreaModuleKind};
-use engine::systems::region::{MapIndicator, RegionDef, RegionKey};
+use engine::systems::region::{RegionDef, RegionKey};
 use ui::egui::{self, Pos2, Stroke, Ui};
 
 use super::AreaFrame;
@@ -208,7 +208,7 @@ fn close(editor: &mut Editor, frame: &AreaFrame, points: Vec<Pos<Meters>>) {
         .doc
         .of_kind(AreaModuleKind::Region)
         .filter_map(|module| match &module.node.module {
-            AreaModule::Region(region) => Some(region.key.clone()),
+            AreaModule::Region(region) => region.key.clone(),
             _ => None,
         })
         .collect();
@@ -224,11 +224,12 @@ fn close(editor: &mut Editor, frame: &AreaFrame, points: Vec<Pos<Meters>>) {
             Some(loaded.regions.key(deepest).clone())
         });
     let region = RegionDef {
-        key: RegionKey(format!("region-{number}")),
-        name: format!("Region {number}"),
         within,
-        border: points,
-        map_indicator: MapIndicator::Border,
+        ..RegionDef::named(
+            RegionKey(format!("region-{number}")),
+            format!("Region {number}"),
+            points,
+        )
     };
     nodes::add(
         editor,

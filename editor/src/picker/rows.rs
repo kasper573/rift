@@ -306,16 +306,9 @@ fn npc_places(cx: &FormCx) -> Option<NpcPlaces> {
             match &placed.module {
                 AreaModule::Resident(resident) => *counts.entry(resident.npc).or_default() += 1,
                 AreaModule::Spawner(spawner) => {
-                    for population in &spawner.populations {
-                        for npc in population
-                            .spawns
-                            .iter()
-                            .filter_map(|share| match share.what {
-                                engine::systems::spawner::Spawns::Npc { npc } => Some(npc),
-                                engine::systems::spawner::Spawns::Resource { .. } => None,
-                            })
-                        {
-                            *counts.entry(npc).or_default() += population.max_spawned_at_once;
+                    for wave in &spawner.populations {
+                        for npc in wave.population.get(&content).npcs() {
+                            *counts.entry(npc).or_default() += wave.max_spawned_at_once;
                         }
                     }
                 }

@@ -136,16 +136,12 @@ fn ctrl_g_over_the_scene_graph_groups_the_selection_into_a_new_folder() {
 fn an_optional_field_set_to_what_the_game_reads_without_it_stays_shown_to_edit_in_that_file_alone()
 {
     let scratch = tempfile::tempdir().expect("scratch");
-    let wind = json!({
-        "type": "soundscape",
-        "shape": { "type": "rect", "x": -0.5, "y": -0.5, "w": 8.0, "h": 8.0 },
-        "reach": 4.0,
-        "channels": [{ "channel": 1, "file": "audio/wind.wav" }],
-    });
+    let tuft =
+        json!({ "type": "prop", "prop": path("prop", "tuft"), "at": { "x": 4.0, "y": 4.0 } });
     let game = Game::new()
-        .file("audio/wind.wav", testkit::wav())
-        .area(support::AREA, &Map::open(8, 8), json!([wind.clone()]))
-        .area("cellar", &Map::open(8, 8), json!([wind]))
+        .prop("tuft", json!({ "type": "none" }))
+        .area(support::AREA, &Map::open(8, 8), json!([tuft.clone()]))
+        .area("cellar", &Map::open(8, 8), json!([tuft]))
         .hero(support::AREA, 1.0, 1.0)
         .engine_rows()
         .whole();
@@ -156,19 +152,19 @@ fn an_optional_field_set_to_what_the_game_reads_without_it_stays_shown_to_edit_i
         support::area_frames(&mut frames, editor, area, events)
     };
     show(&mut editor, &area(), Vec::new());
-    let set_volume = show(&mut editor, &area(), Vec::new()).at("+ volume");
+    let set_scale = show(&mut editor, &area(), Vec::new()).at("+ scale");
 
-    for events in support::click(set_volume) {
+    for events in support::click(set_scale) {
         show(&mut editor, &area(), events);
     }
 
     let drawn = show(&mut editor, &area(), Vec::new());
-    assert!(!drawn.any(|text| text == "+ volume"), "{drawn:?}");
-    assert!(drawn.any(|text| text == "volume"), "{drawn:?}");
+    assert!(!drawn.any(|text| text == "+ scale"), "{drawn:?}");
+    assert!(drawn.any(|text| text == "scale"), "{drawn:?}");
     let cellar = path("area", "cellar");
     show(&mut editor, &cellar, Vec::new());
     let drawn = show(&mut editor, &cellar, Vec::new());
-    assert!(drawn.any(|text| text == "+ volume"), "{drawn:?}");
+    assert!(drawn.any(|text| text == "+ scale"), "{drawn:?}");
 }
 
 #[test]
@@ -249,10 +245,14 @@ fn a_spawner_given_a_rect_first_spawns_over_the_whole_area_it_spawned_over_witho
     let scratch = tempfile::tempdir().expect("scratch");
     let wolves = json!({
         "type": "spawner",
-        "populations": [{ "spawns": [{ "type": "npc", "npc": path("npc", "wolf") }], "max_spawned_at_once": 2 }],
+        "populations": [{ "population": path("population", "wolves"), "max_spawned_at_once": 2 }],
     });
     let game = Game::new()
         .npc("wolf", 20.0, json!([]))
+        .population(
+            "wolves",
+            json!({ "spawns": [{ "type": "npc", "npc": path("npc", "wolf") }] }),
+        )
         .area(support::AREA, &Map::open(10, 8), json!([wolves]))
         .hero(support::AREA, 1.0, 1.0)
         .engine_rows()

@@ -7,8 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::scene::{self, Holes, ModuleNode, SCENE, SCENE_FILE, SceneNode, scene_file};
-use super::{AreaId, AreaModule, ModuleFields, ObjectShape};
-use crate::core::audio::soundscape::SoundscapeShape;
+use super::{AreaId, AreaModule, ModuleFields, ObjectShape, Strewn};
 use crate::core::content::id::{Leaf, in_scope, nearest, nearest_path, read_aside};
 use crate::core::content::is_device;
 use crate::core::content::load::{ParseError, parse_value, shape_problem};
@@ -24,6 +23,7 @@ use crate::core::script::{RowValue, VarValue, Variable, VariableType};
 use crate::core::units::{Degrees, Meters};
 use crate::systems::area::Place;
 use crate::systems::build::{Floor, WallRun};
+use crate::systems::region::RegionDef;
 use crate::systems::way::Way;
 
 pub type BlueprintId = ContentId<BlueprintDef>;
@@ -357,7 +357,15 @@ pub struct Flattened {
 }
 
 impl Flattened {
-    fn new(module: AreaModule, origin: String, chain: Vec<(BlueprintId, String)>) -> Flattened {
+    fn new(
+        content: &Content,
+        mut module: AreaModule,
+        origin: String,
+        chain: Vec<(BlueprintId, String)>,
+    ) -> Flattened {
+        if let AreaModule::Strewn(strewn) = &mut module {
+            strewn.resolve(content);
+        }
         Flattened {
             module,
             origin,
@@ -482,7 +490,7 @@ pub fn flatten_kept(
                 };
                 cx.expand(placement, placement.at, placement.yaw, &placement.values);
             }
-            module => out.push(Flattened::new(module.clone(), pointer, Vec::new())),
+            module => out.push(Flattened::new(content, module.clone(), pointer, Vec::new())),
         }
     }
     Flattening {
@@ -782,8 +790,12 @@ impl Expansion<'_> {
                 }
                 mut module => {
                     place(&mut module, at, yaw);
-                    self.out
-                        .push(Flattened::new(module, self.origin.clone(), chain));
+                    self.out.push(Flattened::new(
+                        self.content,
+                        module,
+                        self.origin.clone(),
+                        chain,
+                    ));
                 }
             }
         }
@@ -911,25 +923,19 @@ pub fn place(module: &mut AreaModule, at: Pos<Meters>, yaw: Degrees) {
             };
             object.yaw = turned(object.yaw);
         }
-        AreaModule::SafeZone(zone) => zone.rect = rect(zone.rect),
         AreaModule::Fog(bank) => bank.rect = rect(bank.rect),
-        AreaModule::Soundscape(soundscape) => {
-            soundscape.shape = match soundscape.shape {
-                SoundscapeShape::Rect(r) => SoundscapeShape::Rect(rect(r)),
-                SoundscapeShape::Ellipse(r) => SoundscapeShape::Ellipse(rect(r)),
-            };
-        }
         AreaModule::Prop(prop) => {
             prop.at = point(prop.at);
             prop.yaw = turned(prop.yaw);
         }
-        AreaModule::Scatter(scatter) => scatter.region = rect(scatter.region),
         AreaModule::Light(light) => light.at = point(light.at),
         AreaModule::Spawner(spawner) => {
             spawner.within = spawner.within.map(rect);
         }
-        AreaModule::Habitat(habitat) => {
-            habitat.within = habitat.within.map(rect);
+        AreaModule::Population(lives) => {
+            for at in lives.points_mut() {
+                *at = point(*at);
+            }
         }
         AreaModule::Resident(resident) => {
             resident.at = point(resident.at);
@@ -943,8 +949,11 @@ pub fn place(module: &mut AreaModule, at: Pos<Meters>, yaw: Degrees) {
             overlook.eye = point(overlook.eye);
             overlook.target = point(overlook.target);
         }
-        AreaModule::Region(region) => {
-            for at in &mut region.border {
+        AreaModule::Region(RegionDef { border: points, .. })
+        | AreaModule::Strewn(Strewn {
+            outline: points, ..
+        }) => {
+            for at in points {
                 *at = point(*at);
             }
         }

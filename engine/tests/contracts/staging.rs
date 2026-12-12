@@ -97,8 +97,9 @@ fn a_bench_holds_an_areas_weather_at_a_named_spell_or_starts_its_course_anew_unt
     let mut sim = Sim::new(
         Game::new()
             .area("yard", &Map::open(20, 9), json!([]))
-            .edit("area", "yard", |area| {
-                area["climate"] = json!({
+            .climate(
+                "yard",
+                json!({
                     "turns": 10.0,
                     "spells": [
                         {
@@ -114,8 +115,8 @@ fn a_bench_holds_an_areas_weather_at_a_named_spell_or_starts_its_course_anew_unt
                             "next": [{ "spell": "fair", "weight": 1.0 }],
                         },
                     ],
-                });
-            })
+                }),
+            )
             .hero("yard", SPAWN.x, SPAWN.y)
             .load(),
     );

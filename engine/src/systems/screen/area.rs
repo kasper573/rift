@@ -283,7 +283,7 @@ fn play_area_soundscape(
     let mut zones: Vec<SoundscapeZone> = area
         .soundscapes
         .iter()
-        .map(|soundscape| soundscape.zone(share))
+        .map(|soundscape| soundscape.zone(&content, share))
         .collect();
     zones.extend(rain::fall_zones(
         area,

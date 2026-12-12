@@ -1,0 +1,26 @@
+{
+  "name": "Daylight",
+  "sun": {
+    "elevation": 52.0,
+    "azimuth": 215.0,
+    "color": [
+      255,
+      248,
+      236
+    ]
+  },
+  "ambient": [
+    80,
+    95,
+    125
+  ],
+  "grade": {
+    "color": [
+      255,
+      255,
+      255
+    ],
+    "strength": 0.0
+  },
+  "moist_scatter": 12.0
+}

@@ -56,7 +56,7 @@ use super::rain::RainField;
 use super::shown_weather::{ShownWeather, ShownWeatherPlugin};
 use super::terrain::PieceShape;
 use super::{
-    Area, AreaModule, Climate, LaidFog, Lighting, PointLightDef, Weather, Wind, tile_alike,
+    Area, AreaModule, ClimateDef, LaidFog, LightingDef, PointLightDef, Weather, Wind, tile_alike,
 };
 use crate::core::chunk::{Chunk, ChunkSpan};
 use crate::core::content::{Content, ContentFile, FileHash, FileHashes, ImageRef};
@@ -631,8 +631,8 @@ impl Restand {
             .chain(&new[first..new_end])
             .filter_map(stretch_of)
             .chain(
-                area.scatter_clearing
-                    .changes_from(&before.scatter_clearing)
+                area.strew_clearing
+                    .changes_from(&before.strew_clearing)
                     .map(|taken| taken.inflate(EDGE_REACH.0, EDGE_REACH.0)),
             )
             .collect();
@@ -2137,7 +2137,7 @@ fn lights_at(area: &Area, weather: &Weather, daylight: Daylight, look: &Look) ->
 /// The wind, cloud and rain `weather` makes under `climate` for what the client draws, lightning
 /// lighting the world `flash` of the way to a strike close by, and the color its snow covers the
 /// ground in.
-pub fn shown_weather(climate: &Climate, weather: &Weather, flash: f32) -> ShownWeather {
+pub fn shown_weather(climate: &ClimateDef, weather: &Weather, flash: f32) -> ShownWeather {
     ShownWeather {
         wind: weather.wind.blowing(),
         clouds: weather.clouds,
@@ -2152,7 +2152,7 @@ pub fn shown_weather(climate: &Climate, weather: &Weather, flash: f32) -> ShownW
     }
 }
 
-pub fn grade(lighting: &Lighting) -> AreaGrade {
+pub fn grade(lighting: &LightingDef) -> AreaGrade {
     tint(lighting.grade)
 }
 
@@ -2178,7 +2178,7 @@ pub struct IndoorLight {
 impl IndoorLight {
     /// The view a step nearer the light `inside` a building, or the area's own with none,
     /// `step` of the way at the most.
-    pub fn nearer(self, inside: Option<&Lighting>, step: f32) -> IndoorLight {
+    pub fn nearer(self, inside: Option<&LightingDef>, step: f32) -> IndoorLight {
         match inside {
             Some(lighting) => IndoorLight {
                 taken: Some((lighting.ambient, lighting.grade)),
@@ -2195,7 +2195,7 @@ impl IndoorLight {
     }
 
     /// The ambient light and the finish a view of an area lit by `lighting` is drawn in.
-    pub fn over(&self, lighting: &Lighting) -> (Rgb, Grade) {
+    pub fn over(&self, lighting: &LightingDef) -> (Rgb, Grade) {
         match self.taken {
             Some((ambient, grade)) => (
                 lighting.ambient.toward(ambient, self.share),
@@ -2502,7 +2502,7 @@ fn same_paths<Row: ContentFile>(a: &Content, b: &Content) -> bool {
 fn same_source(a: &AreaModule, b: &AreaModule) -> bool {
     match (a, b) {
         (AreaModule::Prop(a), AreaModule::Prop(b)) => a == b,
-        (AreaModule::Scatter(a), AreaModule::Scatter(b)) => a == b,
+        (AreaModule::Strewn(a), AreaModule::Strewn(b)) => a == b,
         (AreaModule::Building(a), AreaModule::Building(b)) => a == b,
         (AreaModule::Floor(a), AreaModule::Floor(b)) => a == b,
         (AreaModule::Wall(a), AreaModule::Wall(b)) => a == b,
@@ -2515,7 +2515,7 @@ fn same_source(a: &AreaModule, b: &AreaModule) -> bool {
 fn stretch_of(source: &AreaModule) -> Option<Rect<Meters>> {
     match source {
         AreaModule::Prop(prop) => Some(Rect::new(prop.at, Size::new(0.0, 0.0))),
-        AreaModule::Scatter(scatter) => Some(scatter.region),
+        AreaModule::Strewn(strewn) => Some(strewn.bounds()),
         AreaModule::Building(building) => Some(Rect::new(building.at, Size::new(0.0, 0.0))),
         AreaModule::Floor(Floor {
             outline: points, ..

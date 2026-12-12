@@ -1,18 +1,17 @@
 use std::collections::HashSet;
 
 use super::camera::AreaCanvas;
-use engine::core::audio::soundscape::SoundscapeShape;
 use engine::core::content::name_of;
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::units::{Degrees, Meters};
 use engine::systems::area::prop::Footprint;
-use engine::systems::area::prop::Scatter;
+use engine::systems::area::prop::{StrewOf, Strewn};
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{AreaModule, ObjectShape, sixteenth};
 use engine::systems::build::{Floor, WallRun};
 use engine::systems::liquid::LiquidLaid;
 use engine::systems::movement::field;
-use engine::systems::spawner::Spawns;
+use engine::systems::population::{Lives, PopulationId};
 use engine::systems::way::Way;
 use ui::egui;
 use ui::egui::Stroke as EStroke;
@@ -27,17 +26,16 @@ const DOT_PIXELS: f32 = 3.0;
 pub fn bounds(module: &AreaModule, placement_bounds: Option<Rect<Meters>>) -> Option<Rect<Meters>> {
     match module {
         AreaModule::Object(object) => Some(object.shape.bounds()),
-        AreaModule::SafeZone(zone) => Some(zone.rect),
         AreaModule::Fog(bank) => Some(bank.rect),
-        AreaModule::Soundscape(soundscape) => Some(soundscape.shape.bounds()),
         AreaModule::Prop(prop) => Some(cell_rect(prop.at)),
-        AreaModule::Scatter(scatter) => Some(scatter.region),
+        AreaModule::Strewn(strewn) => Some(strewn.bounds()),
         AreaModule::Light(light) => Some(cell_rect(light.at)),
         AreaModule::Blueprint(placement) => {
             placement_bounds.or_else(|| Some(cell_rect(placement.at)))
         }
         AreaModule::Spawner(spawner) => spawner.within,
-        AreaModule::Habitat(habitat) => habitat.within,
+        AreaModule::Population(Lives::Everywhere { .. }) => None,
+        AreaModule::Population(lives) => Some(lives.ground(Rect::zero()).bounds),
         AreaModule::Resident(resident) => Some(cell_rect(resident.at)),
         AreaModule::Script(_) => None,
         AreaModule::CharacterPlace(place) => Some(cell_rect(place.at)),
@@ -61,13 +59,6 @@ pub fn bounds(module: &AreaModule, placement_bounds: Option<Rect<Meters>>) -> Op
             }))
         }
     }
-}
-
-pub(crate) fn is_ellipse(module: &AreaModule) -> bool {
-    matches!(
-        module,
-        AreaModule::Soundscape(soundscape) if matches!(soundscape.shape, SoundscapeShape::Ellipse(_))
-    )
 }
 
 pub(crate) fn is_point(module: &AreaModule) -> bool {
@@ -97,12 +88,8 @@ pub fn resize(module: &mut AreaModule, w: f64, h: f64) {
 pub(crate) fn has_size(module: &AreaModule) -> bool {
     match module {
         AreaModule::Object(object) => matches!(object.shape, ObjectShape::Rect(_)),
-        AreaModule::Soundscape(_)
-        | AreaModule::SafeZone(_)
-        | AreaModule::Fog(_)
-        | AreaModule::Scatter(_) => true,
+        AreaModule::Fog(_) => true,
         AreaModule::Spawner(spawner) => spawner.within.is_some(),
-        AreaModule::Habitat(habitat) => habitat.within.is_some(),
         _ => false,
     }
 }
@@ -135,21 +122,26 @@ pub fn label(module: &AreaModule, paths: &impl IdPaths) -> String {
         AreaModule::Spawner(spawner) => {
             format!(
                 "{} × {}",
-                spawned_names(spawner.shares().map(|share| share.what), paths),
+                population_names(
+                    spawner.populations.iter().map(|wave| wave.population),
+                    paths
+                ),
                 spawner.most_at_once()
             )
         }
-        AreaModule::Habitat(habitat) => format!(
-            "{} habitat",
-            spawned_names(habitat.spawns.iter().map(|share| share.what), paths)
-        ),
+        AreaModule::Population(lives) => {
+            format!("{} population", named(paths.path_of(lives.population())))
+        }
         AreaModule::Resident(resident) => {
             format!("resident {}", named(paths.path_of(resident.npc)))
         }
         AreaModule::Prop(prop) => format!("prop {}", named(paths.path_of(prop.prop))),
-        AreaModule::Scatter(scatter) => format!("scatter of {}", scatter_names(scatter, paths)),
+        AreaModule::Strewn(strewn) => format!("strewn {}", strewn_names(strewn, paths)),
         AreaModule::Script(script) => format!("script {}", named(paths.path_of(script.script))),
-        AreaModule::Region(region) => format!("region {}", region.name),
+        AreaModule::Region(region) => match &region.name {
+            Some(name) => format!("region {name}"),
+            None => "region".to_owned(),
+        },
         other => other.kind().tag().replace('_', " "),
     }
 }
@@ -168,14 +160,14 @@ pub(crate) fn node_label(node: &SceneNode, paths: &impl IdPaths) -> String {
     match module {
         AreaModule::Object(object) => object.name.clone().unwrap_or_else(|| "object".to_owned()),
         AreaModule::Resident(resident) => named(paths.path_of(resident.npc)),
-        AreaModule::Spawner(spawner) => {
-            spawned_names(spawner.shares().map(|share| share.what), paths)
-        }
-        AreaModule::Habitat(habitat) => {
-            spawned_names(habitat.spawns.iter().map(|share| share.what), paths)
-        }
+        AreaModule::Spawner(spawner) => population_names(
+            spawner.populations.iter().map(|wave| wave.population),
+            paths,
+        ),
+        AreaModule::Population(lives) => named(paths.path_of(lives.population())),
+        AreaModule::Region(region) => region.name.clone().unwrap_or_else(|| "region".to_owned()),
         AreaModule::Prop(prop) => named(paths.path_of(prop.prop)),
-        AreaModule::Scatter(scatter) => scatter_names(scatter, paths),
+        AreaModule::Strewn(strewn) => strewn_names(strewn, paths),
         AreaModule::Script(script) => named(paths.path_of(script.script)),
         AreaModule::Blueprint(placement) => named(paths.path_of(placement.blueprint)),
         other => other.kind().tag().replace('_', " "),
@@ -208,25 +200,32 @@ pub(crate) fn node_detail(module: &AreaModule, paths: &impl IdPaths) -> String {
     };
     match module {
         AreaModule::Spawner(spawner) => format!("× {}", spawner.most_at_once()),
-        AreaModule::Habitat(habitat) => format!("{} per km²", habitat.per_square_km.0),
+        AreaModule::Population(lives) => match lives.count() {
+            Some(count) => format!("× {count}"),
+            None => "by its thickness".to_owned(),
+        },
         AreaModule::Resident(resident) => point(resident.at),
         AreaModule::Prop(prop) => point(prop.at),
         AreaModule::Light(light) => point(light.at),
-        AreaModule::Scatter(scatter) => format!("× {}", scatter.count()),
+        AreaModule::Strewn(strewn) => match &strewn.strew {
+            StrewOf::Mix(mix) => format!(
+                "× {}",
+                Strewn::over(strewn.bounds(), mix.clone(), strewn.seed).count()
+            ),
+            StrewOf::File(_) => bounds(module, None).map(size).unwrap_or_default(),
+        },
         AreaModule::Object(object) if is_point(module) => point(object.shape.bounds().center()),
         AreaModule::Blueprint(_) | AreaModule::Script(_) => String::new(),
         _ => bounds(module, None).map(size).unwrap_or_default(),
     }
 }
 
-fn spawned_names(spawns: impl Iterator<Item = Spawns>, paths: &impl IdPaths) -> String {
-    let mut names: Vec<String> = spawns
-        .map(|what| match what {
-            Spawns::Npc { npc } => name_of(paths.path_of(npc).unwrap_or_default()).to_owned(),
-            Spawns::Resource { resource } => {
-                name_of(paths.path_of(resource).unwrap_or_default()).to_owned()
-            }
-        })
+fn population_names(
+    populations: impl Iterator<Item = PopulationId>,
+    paths: &impl IdPaths,
+) -> String {
+    let mut names: Vec<String> = populations
+        .map(|population| name_of(paths.path_of(population).unwrap_or_default()).to_owned())
         .collect();
     let mut seen = Vec::new();
     names.retain(|name| {
@@ -237,10 +236,14 @@ fn spawned_names(spawns: impl Iterator<Item = Spawns>, paths: &impl IdPaths) -> 
     names.join(" · ")
 }
 
-fn scatter_names(scatter: &Scatter, paths: &impl IdPaths) -> String {
-    let names: Vec<String> = scatter
-        .props
-        .iter()
+fn strewn_names(strewn: &Strewn, paths: &impl IdPaths) -> String {
+    let mix = match &strewn.strew {
+        StrewOf::File(strew) => {
+            return name_of(paths.path_of(*strew).unwrap_or_default()).to_owned();
+        }
+        StrewOf::Mix(mix) => mix,
+    };
+    let names: Vec<String> = (mix.props.iter())
         .map(|prop| name_of(paths.path_of(*prop).unwrap_or_default()).to_owned())
         .collect();
     match names.as_slice() {
@@ -256,14 +259,8 @@ fn sized_rect(module: &mut AreaModule) -> Option<&mut Rect<Meters>> {
             ObjectShape::Rect(rect) => Some(rect),
             ObjectShape::Point(_) => None,
         },
-        AreaModule::Soundscape(soundscape) => match &mut soundscape.shape {
-            SoundscapeShape::Rect(rect) | SoundscapeShape::Ellipse(rect) => Some(rect),
-        },
-        AreaModule::SafeZone(zone) => Some(&mut zone.rect),
         AreaModule::Fog(bank) => Some(&mut bank.rect),
-        AreaModule::Scatter(scatter) => Some(&mut scatter.region),
         AreaModule::Spawner(spawner) => spawner.within.as_mut(),
-        AreaModule::Habitat(habitat) => habitat.within.as_mut(),
         _ => None,
     }
 }

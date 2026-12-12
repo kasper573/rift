@@ -206,7 +206,7 @@ pub fn input(
         && let Some(Dragged::Row { table, key }) = response
             .dnd_release_payload::<Dragged>()
             .map(|dragged| (*dragged).clone())
-        && super::spawner::spawns_table(&table)
+        && super::spawner::lays_table(&table)
     {
         super::spawner::drop_file(editor, frame, &key, ground);
         return;

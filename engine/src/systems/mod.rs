@@ -19,7 +19,6 @@ pub mod emote;
 pub mod equipment;
 pub mod frame_rate;
 pub mod friend;
-pub mod habitat;
 pub mod held_ground;
 pub mod history;
 pub mod hud;
@@ -41,6 +40,7 @@ pub mod notification;
 pub mod npc;
 pub mod party;
 pub mod player;
+pub mod population;
 pub mod probe;
 pub mod prompt;
 pub mod quest;
@@ -213,7 +213,7 @@ pub fn area_state(world: &mut World, content: &Content) {
     world.init_resource::<npc::Packs>();
     world.init_resource::<spawner::SpawnerEntries>();
     world.init_resource::<area::object::PlacedObjects>();
-    world.init_resource::<habitat::Inhabitants>();
+    world.init_resource::<population::Inhabitants>();
     world.init_resource::<area::weather::ServerSky>();
     world.init_resource::<area::sky::Sky>();
     world.init_resource::<area::sky::DayWatch>();
@@ -603,7 +603,7 @@ pub fn server_app(
                     (
                         npc::clear_fallen,
                         spawner::tend,
-                        habitat::tend,
+                        population::tend,
                         npc::dismiss,
                     )
                         .chain(),
@@ -977,6 +977,7 @@ pub fn tables() -> ContentRegistry {
         .named::<quest::QuestDef>()
         .modules::<quest::QuestDef>()
         .file::<resource::ResourceDef>()
+        .file::<population::PopulationDef>()
         .named::<resource::ResourceDef>()
         .modules::<resource::ResourceDef>()
         .file::<crate::core::script::ScriptDef>()

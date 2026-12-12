@@ -3,7 +3,7 @@
 
 use engine::core::math::{Rect, Rng};
 use engine::systems::area::AreaModule;
-use engine::systems::area::prop::{PropDef, ScaleRange, Scatter};
+use engine::systems::area::prop::{PropDef, ScaleRange, StrewMix, Strewn};
 use engine::systems::area::scene::{ModuleNode, SceneNode};
 use ui::egui;
 use ui::egui::{Stroke as EStroke, Ui, Vec2};
@@ -63,14 +63,16 @@ pub fn scatter(
         editor.toast(format!("{prop} is not a prop that loads"));
         return;
     };
-    let module = AreaModule::Scatter(Scatter {
-        props: vec![id],
+    let module = AreaModule::Strewn(Strewn::over(
         region,
-        per_square_meter: DENSITY,
-        seed: Rng::random_seed(),
-        scale: ScaleRange::default(),
-        wading: None,
-    });
+        StrewMix {
+            props: vec![id],
+            per_square_meter: DENSITY,
+            scale: ScaleRange::default(),
+            wading: None,
+        },
+        Rng::random_seed(),
+    ));
     let label = format!(
         "Scatter {} over {} m² of {}",
         file_title(prop),
@@ -93,7 +95,7 @@ pub fn scatter(
 
 pub fn overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, frame: &AreaFrame) {
     let view = editor.views.area.view(view_key);
-    let color = super::overlays::module_color(engine::systems::area::AreaModuleKind::Scatter);
+    let color = super::overlays::module_color(engine::systems::area::AreaModuleKind::Strewn);
     let fine = painter.ctx().input(|i| EditorKey::Unsnapped.held(i));
     if let Some(AreaDrag::Scatter { from }) = view.drag.as_ref()
         && let Some(to) = frame.drag_ground()

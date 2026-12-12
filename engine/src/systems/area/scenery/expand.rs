@@ -10,7 +10,7 @@ use crate::core::math::{Pos, Rect, Size};
 use crate::core::render::world::cover::{self, Place, Spread};
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::{GROUND_ORIGIN, Meters};
-use crate::systems::area::prop::{MAX_SCATTERED, Scatter, ScatterClearing};
+use crate::systems::area::prop::{MAX_STREWN, StrewClearing, Strewn};
 use crate::systems::area::{AreaModule, PropPlacement};
 
 use super::PLACEMENT_CELL;
@@ -135,7 +135,7 @@ impl IntoIterator for ChunkSpan {
 pub struct SourcesByChunk {
     ground: Rect<Meters>,
     modules: Arc<[AreaModule]>,
-    clearing: Arc<ScatterClearing>,
+    clearing: Arc<StrewClearing>,
     /// The placed props among the sources, each by its place there with the chunk it stands in.
     placed: Vec<(u32, SceneryChunk)>,
     /// `placed` filed by where they stand.
@@ -152,7 +152,7 @@ impl Default for SourcesByChunk {
     fn default() -> SourcesByChunk {
         SourcesByChunk::of(
             Arc::from([]),
-            Arc::new(ScatterClearing::default()),
+            Arc::new(StrewClearing::default()),
             Rect::default(),
         )
     }
@@ -162,7 +162,7 @@ impl SourcesByChunk {
     /// The sources among `modules`, strewn clear of what `clearing` keeps clear, over `ground`.
     pub fn of(
         modules: Arc<[AreaModule]>,
-        clearing: Arc<ScatterClearing>,
+        clearing: Arc<StrewClearing>,
         ground: Rect<Meters>,
     ) -> SourcesByChunk {
         let mut placed = Vec::new();
@@ -177,7 +177,7 @@ impl SourcesByChunk {
                         at.push(prop.at);
                     }
                 }
-                AreaModule::Scatter(scatter) => strewn.push((source, scatter.region)),
+                AreaModule::Strewn(patch) => strewn.push((source, patch.bounds())),
                 _ => {}
             }
         }
@@ -194,7 +194,7 @@ impl SourcesByChunk {
             strewn,
             regions,
             kept: quick_cache::sync::Cache::with_weighter(
-                STREWN_KEPT / MAX_SCATTERED as usize,
+                STREWN_KEPT / MAX_STREWN as usize,
                 STREWN_KEPT as u64,
                 ByProps,
             ),
@@ -244,8 +244,8 @@ impl SourcesByChunk {
                         props.push((source, chunk, prop.clone()));
                     }
                 }
-                AreaModule::Scatter(scatter) => {
-                    props.extend(self.strewn_by(source, scatter).iter().filter_map(|placed| {
+                AreaModule::Strewn(strewn) => {
+                    props.extend(self.strewn_by(source, strewn).iter().filter_map(|placed| {
                         chunk_within(placed).map(|chunk| (source, chunk, placed.clone()))
                     }))
                 }
@@ -258,7 +258,7 @@ impl SourcesByChunk {
     /// The props of [`SourcesByChunk::sourced_props_within`] that a view from far off shows, each
     /// with the place among the sources of the module standing it: of each source `least` gives
     /// a least for, those `shown_as` tells at least as large, by the liquid and the ground read
-    /// no finer than `spacing`, or at their finest with none. A scatter is drawn anew each time,
+    /// no finer than `spacing`, or at their finest with none. A strewn patch is drawn anew each time,
     /// and its props asked about their ground only once they show, so it reads little.
     pub fn shown_props_within(
         &self,
@@ -284,8 +284,8 @@ impl SourcesByChunk {
                         props.push((source, prop.clone()));
                     }
                 }
-                AreaModule::Scatter(scatter) => props.extend(
-                    scatter
+                AreaModule::Strewn(strewn) => props.extend(
+                    strewn
                         .expand_shown(&self.clearing, spacing, |placed| shows(placed, least))
                         .map(|placed| (source, placed)),
                 ),
@@ -295,13 +295,13 @@ impl SourcesByChunk {
         props
     }
 
-    /// What `scatter`, the source at `source`, strews: kept from the last time it was worked out
+    /// What `patch`, the source at `source`, strews: kept from the last time it was worked out
     /// where it still is.
-    fn strewn_by(&self, source: u32, scatter: &Scatter) -> Arc<[PropPlacement]> {
+    fn strewn_by(&self, source: u32, patch: &Strewn) -> Arc<[PropPlacement]> {
         if let Some(strewn) = self.kept.get(&source) {
             return strewn;
         }
-        let strewn: Arc<[PropPlacement]> = scatter.expand(&self.clearing).collect();
+        let strewn: Arc<[PropPlacement]> = patch.expand(&self.clearing).collect();
         self.kept.insert(source, strewn.clone());
         strewn
     }
@@ -346,16 +346,16 @@ impl SourcesByChunk {
     }
 }
 
-/// The props `scatter` strews that stand in `chunk` of `ground`: the same, bit for bit and in the
-/// same order, as those of [`Scatter::expand`] that stand there.
-pub fn scattered_in(
-    scatter: &Scatter,
-    clearing: &ScatterClearing,
+/// The props `strewn` strews that stand in `chunk` of `ground`: the same, bit for bit and in the
+/// same order, as those of [`Strewn::expand`] that stand there.
+pub fn patch_strewn_in(
+    strewn: &Strewn,
+    clearing: &StrewClearing,
     ground: Rect<Meters>,
     chunk: SceneryChunk,
 ) -> Vec<PropPlacement> {
     let bounds = chunk.bounds(ground);
-    let region = scatter.region;
+    let region = strewn.bounds();
     // A prop lands at most on the region's far edges, which the chunk past them may hold.
     let apart = region.max_x() < bounds.min_x()
         || region.max_y() < bounds.min_y()
@@ -364,7 +364,7 @@ pub fn scattered_in(
     if apart {
         return Vec::new();
     }
-    scatter
+    strewn
         .expand(clearing)
         .filter(|placed| chunk.holds(ground, placed.at))
         .collect()

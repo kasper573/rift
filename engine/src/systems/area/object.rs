@@ -688,7 +688,7 @@ pub fn check_watched(loading: &mut Loading) {
         let object = heard.event.object.as_str();
         let placed = content.ids::<AreaDef>().any(|area| {
             let modules = area::placed(&content, area);
-            area::npcs(modules).any(|placed| placed == npc)
+            area::npcs(&content, modules).any(|placed| placed == npc)
                 && area::objects(modules).any(|(_, placed)| placed.name.as_deref() == Some(object))
         });
         if !placed {

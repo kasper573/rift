@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::core::content::{Content, ContentProblem, serial};
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::units::{MeterSize, Meters};
+use crate::systems::area::soundscape::{self, SoundscapeId};
 use crate::systems::area::{self, AreaDef, AreaId, AreaModule, AreaTag};
 use crate::systems::movement::Position;
 use crate::systems::player::PlayedBy;
@@ -24,14 +25,18 @@ use crate::systems::player::PlayedBy;
 /// taken as sharing the line between them.
 pub const BORDER_SLACK: Meters = Meters(0.01);
 
-/// A named part of an area, drawn as a closed ring of points.
+/// A part of an area, drawn as a closed ring of points, that carries any of a name players
+/// read, safety and a soundscape. The named ones are the area's tree of places; where regions
+/// overlap, the wild keep out of any that is safe and each soundscape is heard over its own fade.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RegionDef {
-    /// What other regions and areas name it by, unique in its area.
-    pub key: RegionKey,
-    /// What players read.
-    pub name: String,
+    /// What other regions and areas name it by, unique in its area: a region with a name has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<RegionKey>,
+    /// What players read. A region without one is on no map and in no trail of names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// The region it lies in; without one it lies in the area itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub within: Option<RegionKey>,
@@ -44,6 +49,103 @@ pub struct RegionDef {
     /// How the map shows it.
     #[serde(default, skip_serializing_if = "MapIndicator::is_border")]
     pub map_indicator: MapIndicator,
+    /// Whether the wild keep out of it.
+    #[serde(default, skip_serializing_if = "serial::is_false")]
+    pub safe: bool,
+    /// What is heard in it, and out to `reach` past its border, fading as it goes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub soundscape: Option<SoundscapeId>,
+    #[serde(default, skip_serializing_if = "Meters::is_zero")]
+    pub reach: Meters,
+}
+
+impl RegionDef {
+    /// A place of `name`, known to others by `key`, within `border`: on the map, and carrying
+    /// nothing else.
+    pub fn named(key: RegionKey, name: String, border: Vec<Pos<Meters>>) -> RegionDef {
+        RegionDef {
+            key: Some(key),
+            name: Some(name),
+            within: None,
+            border,
+            map_indicator: MapIndicator::Border,
+            safe: false,
+            soundscape: None,
+            reach: Meters(0.0),
+        }
+    }
+
+    /// Its key and name, where it is one of its area's named places.
+    pub fn place(&self) -> Option<(&RegionKey, &str)> {
+        Some((self.key.as_ref()?, self.name.as_deref()?))
+    }
+
+    /// What is wrong with what it carries, by the field it is written in.
+    fn carried_problem(&self) -> Option<(&'static str, ContentProblem)> {
+        match (&self.key, &self.name) {
+            (Some(_), None) => {
+                return Some((
+                    "/name",
+                    ContentProblem::new("a key without a name", "no name", "a name players read"),
+                ));
+            }
+            (None, Some(_)) => {
+                return Some((
+                    "/key",
+                    ContentProblem::new(
+                        "a name without a key",
+                        "no key",
+                        "a key other regions and areas name it by",
+                    ),
+                ));
+            }
+            (None, None) if self.within.is_some() => {
+                return Some((
+                    "/within",
+                    ContentProblem::new(
+                        "a nameless region within another",
+                        "no name",
+                        "a name and a key, for a region that is one of the area's places",
+                    ),
+                ));
+            }
+            (None, None) if !self.safe && self.soundscape.is_none() => {
+                return Some((
+                    "",
+                    ContentProblem::new(
+                        "a region of nothing",
+                        "no name, no safety and no soundscape",
+                        "something for the region to carry",
+                    ),
+                ));
+            }
+            _ => {}
+        }
+        let heard = soundscape::NEAREST_HEARD.0..=soundscape::FARTHEST_HEARD.0;
+        match self.soundscape {
+            Some(_) if !heard.contains(&self.reach.0) => Some((
+                "/reach",
+                ContentProblem::new(
+                    "out of range",
+                    format!("{} m", self.reach.0),
+                    format!(
+                        "{} to {} m for its soundscape to fade over",
+                        heard.start(),
+                        heard.end()
+                    ),
+                ),
+            )),
+            None if self.reach.0 != 0.0 => Some((
+                "/reach",
+                ContentProblem::new(
+                    "a reach with nothing to hear",
+                    format!("{} m", self.reach.0),
+                    "a soundscape, or no reach",
+                ),
+            )),
+            _ => None,
+        }
+    }
 }
 
 /// How the map shows a region.
@@ -348,18 +450,27 @@ impl Regions {
             })
         };
         let mut by_key: BTreeMap<&RegionKey, usize> = BTreeMap::new();
-        let mut sound = vec![true; defs.len()];
+        // Only the named regions are places of the tree: the others carry what they carry
+        // wherever they lie, over each other and over the places alike.
+        let mut sound: Vec<bool> = defs.iter().map(|def| def.place().is_some()).collect();
         for (index, def) in defs.iter().enumerate() {
-            if by_key.insert(&def.key, index).is_some() {
-                fault(
-                    index,
-                    "/key",
-                    ContentProblem::new("duplicate name", &def.key.0, "a key no other region has"),
-                );
+            if let Some((field, problem)) = def.carried_problem() {
+                fault(index, field, problem);
                 sound[index] = false;
             }
             if let Err(problem) = ring_problem(&def.border) {
                 fault(index, "/border", problem);
+                sound[index] = false;
+            }
+            let Some((key, _)) = def.place() else {
+                continue;
+            };
+            if by_key.insert(key, index).is_some() {
+                fault(
+                    index,
+                    "/key",
+                    ContentProblem::new("duplicate name", &key.0, "a key no other region has"),
+                );
                 sound[index] = false;
             }
         }
@@ -391,7 +502,7 @@ impl Regions {
             Ok(Some(parent))
         };
         let mut parents: Vec<Option<usize>> = vec![None; defs.len()];
-        for index in 0..defs.len() {
+        for index in (0..defs.len()).filter(|&index| defs[index].place().is_some()) {
             match parent_of(index) {
                 Ok(parent) => parents[index] = parent,
                 Err(problem) => {
@@ -417,7 +528,10 @@ impl Regions {
                     "/border",
                     ContentProblem::new(
                         "region outside its parent",
-                        format!("{outside:.1} m² past the border of {}", defs[parent].key.0),
+                        format!(
+                            "{outside:.1} m² past the border of {}",
+                            key_of(defs[parent])
+                        ),
                         "a border within its parent's",
                     ),
                 );
@@ -440,7 +554,7 @@ impl Regions {
                         "/border",
                         ContentProblem::new(
                             "regions overlap",
-                            format!("{shared:.1} m² shared with {}", defs[a].key.0),
+                            format!("{shared:.1} m² shared with {}", key_of(defs[a])),
                             "siblings that only share their borders",
                         ),
                     );
@@ -461,13 +575,13 @@ impl Regions {
         let mut ids: Vec<Option<RegionId>> = vec![None; defs.len()];
         let mut regions = Regions::default();
         for (index, def) in defs.iter().enumerate() {
-            if !kept(index) {
+            let Some((key, name)) = def.place().filter(|_| kept(index)) else {
                 continue;
-            }
+            };
             ids[index] = Some(RegionId(regions.regions.len() as u32));
             regions.regions.push(Shaped {
-                key: def.key.clone(),
-                name: def.name.clone(),
+                key: key.clone(),
+                name: name.to_owned(),
                 within: None,
                 children: Vec::new(),
                 polygon: polygons[index].clone(),
@@ -715,7 +829,7 @@ pub fn check_parents(content: &Content) -> Vec<(AreaId, ContentProblem)> {
         }
         if let Some(key) = &parent.region {
             let has = area::placed(content, parent.area).iter().any(
-                |placed| matches!(&placed.module, AreaModule::Region(region) if &region.key == key),
+                |placed| matches!(&placed.module, AreaModule::Region(region) if region.key.as_ref() == Some(key)),
             );
             if !has {
                 faults.push((
@@ -730,6 +844,10 @@ pub fn check_parents(content: &Content) -> Vec<(AreaId, ContentProblem)> {
         }
     }
     faults
+}
+
+fn key_of(def: &RegionDef) -> &str {
+    def.key.as_ref().map_or("", |key| &key.0)
 }
 
 fn ring_problem(border: &[Pos<Meters>]) -> Result<(), ContentProblem> {

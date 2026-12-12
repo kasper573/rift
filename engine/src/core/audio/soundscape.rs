@@ -1,12 +1,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bevy::prelude::*;
 use kira::sound::streaming::StreamingSoundHandle;
 use kira::sound::{FromFileError, PlaybackState};
 use kira::{Easing, Panning, StartTime, Tween};
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 
 use crate::core::assets::SOUNDS;
 use crate::core::audio::loader::SoundTrack;
@@ -15,7 +14,7 @@ use crate::core::audio::output::AudioOutput;
 use crate::core::audio::playback::{Hush, Listener, PositionalAudio};
 use crate::core::audio::{Hearing, decibels};
 use crate::core::content::AudioRef;
-use crate::core::content::serial;
+use crate::core::geometry::inside_outline;
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::units::{Meters, Seconds};
 use crate::core::work::Work;
@@ -49,25 +48,12 @@ pub struct SoundscapeZone {
     pub layers: Vec<SoundscapeLayer>,
 }
 
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+/// The ground a zone sounds all over.
+#[derive(Clone, Debug, PartialEq)]
 pub enum SoundscapeShape {
-    Rect(
-        #[schemars(with = "serial::RectRow")]
-        #[serde(
-            serialize_with = "serial::rect",
-            deserialize_with = "serial::rect_from"
-        )]
-        Rect<Meters>,
-    ),
-    Ellipse(
-        #[schemars(with = "serial::RectRow")]
-        #[serde(
-            serialize_with = "serial::rect",
-            deserialize_with = "serial::rect_from"
-        )]
-        Rect<Meters>,
-    ),
+    Rect(Rect<Meters>),
+    /// The ground inside a closed ring of points.
+    Outline(Arc<[Pos<Meters>]>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -121,20 +107,22 @@ impl SoundscapeZone {
 }
 
 impl SoundscapeShape {
-    pub fn bounds(self) -> Rect<Meters> {
+    pub fn bounds(&self) -> Rect<Meters> {
         match self {
-            SoundscapeShape::Rect(bounds) | SoundscapeShape::Ellipse(bounds) => bounds,
+            SoundscapeShape::Rect(bounds) => *bounds,
+            SoundscapeShape::Outline(ring) => Rect::from_points(ring.iter().copied()),
         }
     }
 
-    pub fn nearest(self, at: Pos<Meters>) -> Pos<Meters> {
+    /// The point of the shape nearest `at`: `at` itself inside it.
+    pub fn nearest(&self, at: Pos<Meters>) -> Pos<Meters> {
         match self {
             SoundscapeShape::Rect(bounds) => at.clamp(bounds.min(), bounds.max()),
-            SoundscapeShape::Ellipse(bounds) => {
-                let toward = unit_circle(bounds, at);
-                let edge = toward / toward.length().max(1.0);
-                bounds.center() + edge.component_mul(bounds.size.to_vector() / 2.0)
-            }
+            SoundscapeShape::Outline(ring) if inside_outline(ring, at) => at,
+            SoundscapeShape::Outline(ring) => (0..ring.len())
+                .map(|index| nearest_on(ring[index], ring[(index + 1) % ring.len()], at))
+                .min_by(|a, b| a.distance_to(at).total_cmp(&b.distance_to(at)))
+                .unwrap_or(at),
         }
     }
 }
@@ -372,8 +360,14 @@ fn wanted_layers(
     wanted
 }
 
-fn unit_circle(bounds: Rect<Meters>, at: Pos<Meters>) -> euclid::Vector2D<f64, Meters> {
-    (at - bounds.center()).component_div(bounds.size.to_vector() / 2.0)
+/// The point of the stretch between `from` and `to` nearest `at`.
+fn nearest_on(from: Pos<Meters>, to: Pos<Meters>, at: Pos<Meters>) -> Pos<Meters> {
+    let along = to - from;
+    let length = along.square_length();
+    if length <= 0.0 {
+        return from;
+    }
+    from + along * ((at - from).dot(along) / length).clamp(0.0, 1.0)
 }
 
 fn toward(from: f32, to: f32, step: f32) -> f32 {

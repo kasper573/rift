@@ -31,7 +31,7 @@ use crate::core::render::world::gpu::impostor::{PLAN_PIXELS, PlanFromAbove};
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::GROUND_ORIGIN;
 use crate::core::units::{Degrees, Meters};
-use crate::systems::area::prop::{Footprint, PropDef, Scatter, ScatterClearing};
+use crate::systems::area::prop::{Footprint, PropDef, StrewClearing, Strewn};
 use crate::systems::area::stand::{GrownProp, NodePaints, Stands, StandsShown};
 use crate::systems::area::terrain::TerrainDef;
 use crate::systems::area::{Area, AreaModule, PropId};
@@ -59,10 +59,10 @@ pub struct Survey {
     grown: Stands,
     /// The paint the stands grow by, node by node, as one picture lays it for the next.
     paints: Arc<NodePaints>,
-    /// What each scatter strews, as the maps draw it, and the scatters filed by their regions.
-    scatters: Vec<SurveyScatter>,
-    scatter_regions: SpatialIndex,
-    clearing: Arc<ScatterClearing>,
+    /// What each strewn patch strews, as the maps draw it, and the patches filed by their bounds.
+    strews: Vec<SurveyStrewn>,
+    strew_regions: SpatialIndex,
+    clearing: Arc<StrewClearing>,
     /// Where each of `placed` reaches over the ground, filed by its place among them.
     reaches: SpatialIndex,
     /// The files of the area that every square of it is drawn from, and the style it is drawn in.
@@ -96,11 +96,11 @@ impl Survey {
             .filter(|placed| !matches!(placed.prop.get(content).footprint, Footprint::None))
             .collect();
         let drawn = |prop: &PropId| !matches!(prop.get(content).footprint, Footprint::None);
-        let strewn: Vec<&Scatter> = area
+        let strewn: Vec<&Strewn> = area
             .prop_sources
             .iter()
             .filter_map(|module| match module {
-                AreaModule::Scatter(scatter) => Some(scatter),
+                AreaModule::Strewn(strewn) => Some(strewn),
                 _ => None,
             })
             .collect();
@@ -111,7 +111,7 @@ impl Survey {
             .chain(
                 strewn
                     .iter()
-                    .flat_map(|scatter| scatter.props.iter().copied())
+                    .flat_map(|strewn| strewn.mix.props.iter().copied())
                     .filter(drawn),
             )
             .collect();
@@ -172,25 +172,25 @@ impl Survey {
                 }
             })
             .collect();
-        let scatters: Vec<SurveyScatter> = strewn
+        let strews: Vec<SurveyStrewn> = strewn
             .iter()
-            .map(|scatter| {
-                let (min, max) = (scatter.scale.min, scatter.scale.max);
-                SurveyScatter {
-                    props: scatter
-                        .props
-                        .iter()
+            .map(|strewn| {
+                let mix = &strewn.mix;
+                let (min, max) = (mix.scale.min, mix.scale.max);
+                SurveyStrewn {
+                    props: (mix.props.iter())
                         .filter_map(|prop| index.get(prop).copied())
                         .collect(),
-                    per_prop: scatter.per_square_meter / scatter.props.len().max(1) as f32,
+                    per_prop: mix.per_square_meter / mix.props.len().max(1) as f32,
                     mean_square: (min * min + min * max + max * max) / 3.0,
                     largest: max,
-                    scatter: (*scatter).clone(),
+                    region: strewn.bounds(),
+                    strewn: (*strewn).clone(),
                 }
             })
             .collect();
-        let mut scatter_regions = SpatialIndex::new(PROP_CELL);
-        scatter_regions.refile(scatters.iter().map(|strewn| strewn.scatter.region));
+        let mut strew_regions = SpatialIndex::new(PROP_CELL);
+        strew_regions.refile(strews.iter().map(|strewn| strewn.region));
         let mut reaches = SpatialIndex::new(PROP_CELL);
         reaches.refile(placed.iter().map(|placed| {
             let reach = f64::from(placed.reach);
@@ -262,9 +262,9 @@ impl Survey {
             stands,
             grown: area.stands.clone(),
             paints: NodePaints::new(&GROUND_BLOCK_AGES),
-            scatters,
-            scatter_regions,
-            clearing: area.scatter_clearing.clone(),
+            strews,
+            strew_regions,
+            clearing: area.strew_clearing.clone(),
             reaches,
             whole: whole.finalize(),
             prop_files,
@@ -297,12 +297,12 @@ impl Survey {
             })
     }
 
-    /// The scatters strewing over any of `rect`.
-    fn strewn_over(&self, rect: Rect<Meters>) -> impl Iterator<Item = &SurveyScatter> {
-        self.scatter_regions
+    /// The patches strewing over any of `rect`.
+    fn strewn_over(&self, rect: Rect<Meters>) -> impl Iterator<Item = &SurveyStrewn> {
+        self.strew_regions
             .within(rect)
-            .map(|index| &self.scatters[index])
-            .filter(move |strewn| strewn.scatter.region.intersects(&rect))
+            .map(|index| &self.strews[index])
+            .filter(move |strewn| strewn.region.intersects(&rect))
     }
 
     /// The key of the picture of `tile`: what it shows of the area, and the style it is drawn in.
@@ -324,24 +324,16 @@ impl Survey {
             for &prop in &strewn.props {
                 hasher.update(self.prop_files[prop as usize].as_bytes());
             }
-            let scatter = &strewn.scatter;
-            let region = scatter.region;
-            for value in [
-                region.min_x(),
-                region.min_y(),
-                region.max_x(),
-                region.max_y(),
-            ] {
+            let patch = &strewn.strewn;
+            for corner in &patch.outline {
+                hasher.update(&corner.x.to_le_bytes());
+                hasher.update(&corner.y.to_le_bytes());
+            }
+            let mix = &patch.mix;
+            for value in [mix.per_square_meter, mix.scale.min, mix.scale.max] {
                 hasher.update(&value.to_le_bytes());
             }
-            for value in [
-                scatter.per_square_meter,
-                scatter.scale.min,
-                scatter.scale.max,
-            ] {
-                hasher.update(&value.to_le_bytes());
-            }
-            hasher.update(&scatter.seed.to_le_bytes());
+            hasher.update(&patch.seed.to_le_bytes());
         }
         for placed in self.near(reached) {
             hasher.update(self.prop_files[placed.prop as usize].as_bytes());
@@ -492,7 +484,7 @@ impl Survey {
                 })
             };
             if strewn.props.iter().any(|&prop| outlines(prop)) {
-                scattered.extend(strewn.scatter.expand(&self.clearing).filter_map(|placed| {
+                scattered.extend(strewn.strewn.expand(&self.clearing).filter_map(|placed| {
                     let prop = *self.index.get(&placed.prop)?;
                     Some(Placed {
                         at: placed.at,
@@ -504,7 +496,7 @@ impl Survey {
                 }));
                 continue;
             }
-            let region = strewn.scatter.region;
+            let region = strewn.region;
             let (first, last) = (canvas.grid_at(region.min()), canvas.grid_at(region.max()));
             for &prop in &strewn.props {
                 let Some(shape) = &self.shapes[prop as usize] else {
@@ -514,7 +506,7 @@ impl Survey {
                 let cover = stands[shape.group].get_or_insert_with(|| vec![0.0; GRID * GRID]);
                 for row in first.1..=last.1.min(GRID - 1) {
                     for column in first.0..=last.0.min(GRID - 1) {
-                        if region.contains(canvas.ground_at(column, row)) {
+                        if strewn.strewn.holds(canvas.ground_at(column, row)) {
                             cover[grid_index(column, row)] += share;
                         }
                     }
@@ -678,17 +670,18 @@ struct SurveyStand {
     thick: Option<GroveField>,
 }
 
-/// What a scatter strews, as the maps draw it: its props by their place among the survey's
-/// shapes, how many of each a square metre of its region holds, the mean of the squares of the
-/// scales it strews them at, and the largest; and the scatter itself, for the props it strews
-/// where the pictures outline them.
+/// What a patch strews, as the maps draw it: its props by their place among the survey's
+/// shapes, how many of each a square metre of it holds, the mean of the squares of the scales it
+/// strews them at, and the largest; the ground it reaches over, and the patch itself, for the
+/// props it strews where the pictures outline them.
 #[derive(Clone, Debug)]
-struct SurveyScatter {
+struct SurveyStrewn {
     props: Vec<u32>,
     per_prop: f32,
     mean_square: f32,
     largest: f32,
-    scatter: Scatter,
+    region: Rect<Meters>,
+    strewn: Strewn,
 }
 
 /// A prop's plan as the maps draw it: its outline in its own metres about its origin, at its

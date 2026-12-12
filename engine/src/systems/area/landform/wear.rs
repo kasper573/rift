@@ -3,7 +3,7 @@
 
 use rayon::prelude::*;
 
-use super::{Field, LandDef};
+use super::{Field, SeededLand};
 use crate::core::math::Rng;
 use crate::core::units::Degrees;
 
@@ -12,7 +12,7 @@ use crate::core::units::Degrees;
 /// slopes gully and valleys fill with what washed off them (after Beyer, 2015). The drops fall
 /// block by block, each block's from its own seed, and blocks too far apart for their drops to
 /// meet fall at once, so the land wears alike however many threads wear it.
-pub(super) fn by_rain(land: &mut Field, design: &LandDef) {
+pub(super) fn by_rain(land: &mut Field, design: &SeededLand) {
     if land.columns < 3 || land.rows < 3 {
         return;
     }

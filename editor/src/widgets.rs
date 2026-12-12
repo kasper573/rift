@@ -160,14 +160,12 @@ impl Badge {
     pub(crate) fn of_module(kind: AreaModuleKind) -> Badge {
         let (letter, color) = match kind {
             AreaModuleKind::Object => ('P', ink::VERDIGRIS),
-            AreaModuleKind::SafeZone => ('Z', ink::VERDIGRIS),
             AreaModuleKind::Fog => ('F', ink::INK2),
-            AreaModuleKind::Soundscape => ('A', ink::GOLD),
-            AreaModuleKind::Prop | AreaModuleKind::Scatter => ('T', ink::INK2),
+            AreaModuleKind::Prop | AreaModuleKind::Strewn => ('T', ink::INK2),
             AreaModuleKind::Light => ('L', ink::INK2),
             AreaModuleKind::Blueprint => ('B', ink::AZURE),
             AreaModuleKind::Spawner | AreaModuleKind::Resident => ('N', ink::OCHRE),
-            AreaModuleKind::Habitat => ('H', ink::OCHRE),
+            AreaModuleKind::Population => ('H', ink::OCHRE),
             AreaModuleKind::Script => ('S', ink::TYRIAN),
             AreaModuleKind::CharacterPlace => ('C', ink::OCHRE),
             AreaModuleKind::Overlook => ('O', ink::AZURE),

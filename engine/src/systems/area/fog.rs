@@ -284,7 +284,7 @@ pub fn check_all(loading: &mut Loading) {
                     ),
                 );
             }
-            if !area.lighting.sky.is_air() && bank.glow.is_none() {
+            if !area.lighting.get(&content).sky.is_air() && bank.glow.is_none() {
                 loading.json_warning(
                     &file,
                     &format!("{pointer}/glow"),

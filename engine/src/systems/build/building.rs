@@ -25,7 +25,7 @@ use crate::core::ground::{Groundwork, Heightfield, LaysGroundwork};
 use crate::core::math::{Offset, Pos};
 use crate::core::render::world::gpu::arena::Housed;
 use crate::core::units::{Degrees, Meters, Storey};
-use crate::systems::area::lighting::Lighting;
+use crate::systems::area::lighting::LightingId;
 use crate::systems::area::prop::{OpeningPasses, PropDef, PropId, PropPlacement};
 use crate::systems::area::prop_material::PropMaterialId;
 use crate::systems::area::sixteenth;
@@ -87,7 +87,7 @@ pub struct BuildingStyleDef {
 #[serde(deny_unknown_fields)]
 pub struct Indoors {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lighting: Option<Box<Lighting>>,
+    pub lighting: Option<LightingId>,
     #[serde(
         default = "serial::one_f32",
         skip_serializing_if = "serial::is_one_f32"

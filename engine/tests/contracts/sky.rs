@@ -344,8 +344,7 @@ fn hills(times: Value) -> Sim {
                 },
             }),
         )
-        .edit("area", "hills", |area| {
-            area["climate"] = json!({
+        .climate("hills", json!({
                 "turns": 10.0,
                 "spells": [{
                     "name": "squall",
@@ -357,8 +356,7 @@ fn hills(times: Value) -> Sim {
                     },
                     "lasts": { "shortest": 60.0, "longest": 60.0 },
                 }],
-            });
-        })
+            }))
         .hero("hills", 2.0, 2.0)
         .asset("icons/time.png", testkit::png(1, 1))
         .edit_settings(|settings| {

@@ -15,9 +15,9 @@ const DOORSTEP: Pos<Meters> = Pos::new(4.0, 4.0);
 const REFUGE: Pos<Meters> = Pos::new(9.5, 4.0);
 
 #[test]
-fn wild_monsters_never_set_foot_in_a_safe_zone() {
+fn wild_monsters_never_set_foot_in_a_safe_region() {
     let mut sim = border(json!([
-        { "type": "spawner", "populations": [{ "spawns": [{ "type": "npc", "npc": "wanderer.npc.json" }], "max_spawned_at_once": 6 }] },
+        { "type": "spawner", "populations": [{ "population": path("population", "wanderers"), "max_spawned_at_once": 6 }] },
     ]));
     let monsters: Vec<Entity> = sim
         .world
@@ -48,7 +48,7 @@ fn wild_monsters_never_set_foot_in_a_safe_zone() {
 }
 
 #[test]
-fn a_wild_monster_gives_up_a_player_who_reaches_a_safe_zone_and_a_summoned_one_follows_them_in() {
+fn a_wild_monster_gives_up_a_player_who_reaches_a_safe_region_and_a_summoned_one_follows_them_in() {
     let mut sim = border(json!([]));
     let player = sim.join(1);
     sim.equip(player, "sword");
@@ -95,7 +95,7 @@ fn a_wild_monster_gives_up_a_player_who_reaches_a_safe_zone_and_a_summoned_one_f
 }
 
 #[test]
-fn a_wild_flyer_flies_around_a_safe_zone_instead_of_over_it() {
+fn a_wild_flyer_flies_around_a_safe_region_instead_of_over_it() {
     let mut sim = border(json!([]));
     let (from, to) = (DOORSTEP, Pos::new(15.0, 4.0));
     let content = sim
@@ -121,8 +121,14 @@ fn a_wild_flyer_flies_around_a_safe_zone_instead_of_over_it() {
 fn border(modules: Value) -> Sim {
     let mut modules = modules;
     modules.as_array_mut().expect("modules").push(json!({
-        "type": "safe_zone",
-        "rect": { "x": 6.5, "y": 1.5, "w": 6.0, "h": 5.0 },
+        "type": "region",
+        "safe": true,
+        "border": [
+            { "x": 6.5, "y": 1.5 },
+            { "x": 12.5, "y": 1.5 },
+            { "x": 12.5, "y": 6.5 },
+            { "x": 6.5, "y": 6.5 },
+        ],
     }));
     let content = Game::new()
         .area("border", &Map::open(20, 9), modules)
@@ -132,6 +138,10 @@ fn border(modules: Value) -> Sim {
             "wanderer",
             25.0,
             json!([{ "type": "script", "script": "wanderer_roam.script.json" }]),
+        )
+        .population(
+            "wanderers",
+            json!({ "spawns": [{ "type": "npc", "npc": path("npc", "wanderer") }] }),
         )
         .script(
             "wanderer_roam",

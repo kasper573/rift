@@ -166,11 +166,9 @@ fn a_node_and_its_four_children_show_a_view_that_may_stand_either_the_same_props
             "forest",
             &Map::open(GROUND.width as usize, GROUND.height as usize),
             json!([{
-                "type": "scatter",
-                "props": [path("prop", "pine")],
-                "region": { "x": 12.0, "y": 12.0, "w": 1000.0, "h": 1000.0 },
-                "per_square_meter": 0.00049,
-                "scale": { "min": 0.6, "max": 1.4 },
+                "type": "strewn",
+                "strew": { "props": [path("prop", "pine")], "per_square_meter": 0.00049, "scale": { "min": 0.6, "max": 1.4 } },
+                "outline": testkit::box_border([12.0, 12.0, 1000.0, 1000.0]),
                 "seed": 5,
             }]),
         )

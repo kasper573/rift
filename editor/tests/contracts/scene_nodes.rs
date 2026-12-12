@@ -36,19 +36,17 @@ fn every_kind_of_scene_module_has_a_shape_to_add_it_from() {
 #[test]
 fn a_module_placed_on_the_map_naming_no_file_lands_in_the_area_as_the_game_takes_it() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
-    let game = support::game().file("audio/wind.wav", testkit::wav());
-    let mut editor = support::open(game, &scratch);
+    let mut editor = support::open(support::game(), &scratch);
     let unnamed = [
         AreaModuleKind::Object,
-        AreaModuleKind::SafeZone,
-        AreaModuleKind::Soundscape,
+        AreaModuleKind::Fog,
+        AreaModuleKind::Region,
     ];
 
     for kind in unnamed {
         let reader = editor.reader().expect("a reader");
-        let module =
-            modules::module_template(&reader, &area(), kind, Some(Pos::new(2.0, 2.0)), None, None)
-                .unwrap_or_else(|why| panic!("{}: {why}", kind.tag()));
+        let module = modules::module_template(&reader, kind, Some(Pos::new(2.0, 2.0)), None)
+            .unwrap_or_else(|why| panic!("{}: {why}", kind.tag()));
 
         let added = nodes::add(
             &mut editor,

@@ -7,7 +7,7 @@ use rayon::prelude::*;
 
 use super::liquid::{Liquids, Which};
 use super::wonder::Raised;
-use super::{Field, GroundRule, Kept, LandDef, Spot, distances_through};
+use super::{Field, GroundRule, Kept, SeededLand, Spot, distances_through};
 use crate::core::math::{Rng, Within, smoothstep};
 use crate::core::units::Celsius;
 
@@ -37,7 +37,7 @@ pub(super) struct Lying {
 pub(super) fn lay(
     heights: &Field,
     liquids: &Liquids,
-    land: &LandDef,
+    land: &SeededLand,
     wonders: &Raised,
     lapse: f64,
     kept: &Kept,
@@ -192,7 +192,7 @@ impl Oddities {
 
 /// Where `land`'s climate oddities lie over `heights`, drawn from its seed, as many of each as
 /// cover its share of the area at its typical size.
-fn oddities(heights: &Field, land: &LandDef) -> Oddities {
+fn oddities(heights: &Field, land: &SeededLand) -> Oddities {
     let area = heights.len() as f64 * heights.spacing * heights.spacing;
     let (width, height) = (
         heights.columns as f64 * heights.spacing,

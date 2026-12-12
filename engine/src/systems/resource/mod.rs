@@ -229,8 +229,10 @@ pub fn check_all(loading: &mut Loading) {
         .flat_map(|area| area::modules(&content, area))
         .flat_map(|module| -> Box<dyn Iterator<Item = ResourceId> + '_> {
             match module {
-                AreaModule::Spawner(spawner) => Box::new(spawner.resources()),
-                AreaModule::Habitat(habitat) => Box::new(habitat.resources()),
+                AreaModule::Spawner(spawner) => Box::new(spawner.resources(&content)),
+                AreaModule::Population(lives) => {
+                    Box::new(lives.population().get(&content).resources())
+                }
                 _ => Box::new(std::iter::empty()),
             }
         })
@@ -262,7 +264,7 @@ pub fn check_all(loading: &mut Loading) {
                 ContentProblem::new(
                     "never spawned",
                     id.path(&content),
-                    "a spawner or a habitat that spawns it",
+                    "a spawner or a population that spawns it",
                 ),
             );
         }

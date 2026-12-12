@@ -481,17 +481,20 @@ fn a_creature_struck_from_where_it_cannot_answer_gives_up_and_recovers() {
 #[test]
 fn a_house_keeps_the_weather_out_and_shows_whoever_is_in_it_their_storey_and_those_under_it() {
     let warm = json!({
+        "name": "Warm",
         "ambient": [200, 150, 90],
         "grade": { "color": [255, 220, 180], "strength": 0.4, "warmth": 0.5 },
         "moist_scatter": 12.0,
     });
     let game = town(house(true, "open", true))
+        .row("lighting", "warm", warm)
         .edit("building_style", "house", |style| {
-            style["indoors"] = json!({ "heard": 0.25, "lighting": warm });
+            style["indoors"] = json!({ "heard": 0.25, "lighting": path("lighting", "warm") });
         })
         .shader_on("falling", RAIN)
-        .edit("area", "town", |town| {
-            town["climate"] = json!({
+        .climate(
+            "town",
+            json!({
                 "turns": 10.0,
                 "spells": [{
                     "name": "storm",
@@ -505,8 +508,8 @@ fn a_house_keeps_the_weather_out_and_shows_whoever_is_in_it_their_storey_and_tho
                     "wets": 10.0,
                     "dries": 10.0,
                 },
-            });
-        });
+            }),
+        );
     let (mut sim, _) = play(game);
     sim.world
         .insert_resource(WeatherClock(Some(TimeCourse::Held(0))));
@@ -673,7 +676,7 @@ fn a_house_keeps_the_weather_out_and_shows_whoever_is_in_it_their_storey_and_tho
     );
     assert_eq!(Hush::default().heard_from(LANE), 1.0);
 
-    let lighting = style.indoors.lighting.as_deref().expect("its lighting");
+    let lighting = style.indoors.lighting.expect("its lighting").get(&content);
     let outdoors = IndoorLight::default();
     assert_eq!(
         outdoors.over(&town.lighting),

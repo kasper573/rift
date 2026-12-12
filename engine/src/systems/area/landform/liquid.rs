@@ -11,7 +11,7 @@ use noise::{Fbm, MultiFractal, NoiseFn, Perlin};
 use rayon::prelude::*;
 
 use super::raise::past_share;
-use super::{Field, Kept, LandDef};
+use super::{Field, Kept, SeededLand};
 use crate::systems::liquid::LiquidId;
 
 /// Which of the land's liquids lies on a sample.
@@ -27,7 +27,7 @@ impl Which {
 }
 
 /// The liquid `land` lays as `which`, none where it lays none.
-pub(super) fn id_of(land: &LandDef, which: Which) -> Option<LiquidId> {
+pub(super) fn id_of(land: &SeededLand, which: Which) -> Option<LiquidId> {
     match which {
         Which::Sea => land.sea.map(|sea| sea.liquid),
         Which::River => land.rivers.map(|rivers| rivers.liquid),
@@ -57,7 +57,7 @@ impl Liquids {
 /// lift or lower the ground between them.
 /// A river runs over the still liquid it stands higher than, a lake it is about to enter or the
 /// sea over a bed cut under its level; lower than that, it has run into it.
-pub(super) fn lay(heights: &mut Field, land: &LandDef, kept: &Kept, roughened: f64) -> Liquids {
+pub(super) fn lay(heights: &mut Field, land: &SeededLand, kept: &Kept, roughened: f64) -> Liquids {
     let sea = land.sea.map(|sea| Sea::of(heights, kept, sea.level.0));
     let sea = sea.as_ref();
     let in_sea = |heights: &Field, at: usize| sea.is_some_and(|sea| sea.over(heights, kept, at));
@@ -132,7 +132,7 @@ pub(super) fn lay(heights: &mut Field, land: &LandDef, kept: &Kept, roughened: f
 /// liquid already shallow holds banks near its surface, never a deep bed a tower. The liquid stands
 /// as it stood and over every sample it stood over, so a river a sample wide runs on through its
 /// shoals.
-pub(super) fn shoal(heights: &mut Field, liquids: &Liquids, land: &LandDef, kept: &Kept) {
+pub(super) fn shoal(heights: &mut Field, liquids: &Liquids, land: &SeededLand, kept: &Kept) {
     let liquids_shoals = [
         (Which::River, land.rivers.and_then(|rivers| rivers.shoals)),
         (Which::Lake, land.lakes.and_then(|lakes| lakes.shoals)),

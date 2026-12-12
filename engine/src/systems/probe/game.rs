@@ -29,9 +29,9 @@ use crate::systems::mount::{self, MountDef, MountId, MountKind};
 use crate::systems::movement::{Bodies, WalkLimits};
 use crate::systems::npc::{NpcDef, NpcId};
 use crate::systems::player::snapshot::CharacterSnapshot;
+use crate::systems::population::Spawns;
 use crate::systems::region::RegionId;
 use crate::systems::skill::{SkillDef, SkillId, Targeting};
-use crate::systems::spawner::{SpawnSurface, Spawns};
 
 /// A question for the probe that only a frame of a running client answers, one JSON line each,
 /// answered with one JSON line before the next is asked.
@@ -285,7 +285,8 @@ pub struct ProbeArea {
     pub size: Size<Meters>,
     /// The townsfolk who live here, each where they stand at home.
     pub residents: Vec<ProbeResident>,
-    /// What the area keeps standing, each spawner over its own corner of the area or all of it.
+    /// What the area keeps standing by a count: its spawners, and the populations laid in it as
+    /// a lair or a counted patch, each over its own ground.
     pub spawners: Vec<ProbeSpawner>,
     /// The objects that carry a name, each at its middle.
     pub objects: Vec<ProbeNamedObject>,
@@ -330,8 +331,8 @@ pub struct ProbeSpawner {
     pub dormant: bool,
     #[schemars(with = "RectSchema")]
     pub over: Rect<Meters>,
-    /// What its entries are placed on.
-    pub on: SpawnSurface,
+    /// Whether what it keeps lives afloat on liquid rather than on the ground.
+    pub afloat: bool,
 }
 
 /// One population of a spawner.
@@ -649,32 +650,36 @@ fn area_of(content: &Content, id: AreaId) -> ProbeArea {
             _ => None,
         })
         .collect();
-    let spawners = area::modules(content, id)
-        .filter_map(|module| match module {
-            AreaModule::Spawner(spawner) => Some(ProbeSpawner {
+    let spawners = area
+        .all_stocked()
+        .map(|(_, stocked)| {
+            let spawner = &stocked.spawner;
+            ProbeSpawner {
                 name: spawner.name.clone(),
                 populations: spawner
                     .populations
                     .iter()
-                    .map(|population| ProbePopulation {
-                        spawns: population
-                            .spawns
-                            .iter()
-                            .map(|share| ProbeSpawnShare {
-                                what: share.what,
-                                weight: share.weight,
-                            })
-                            .collect(),
-                        size: population.size,
-                        max_spawned_at_once: population.max_spawned_at_once,
-                        respawn: population.respawn,
+                    .map(|wave| {
+                        let population = wave.population.get(content);
+                        ProbePopulation {
+                            spawns: population
+                                .spawns
+                                .iter()
+                                .map(|share| ProbeSpawnShare {
+                                    what: share.what,
+                                    weight: share.weight,
+                                })
+                                .collect(),
+                            size: wave.size,
+                            max_spawned_at_once: wave.max_spawned_at_once,
+                            respawn: population.respawn,
+                        }
                     })
                     .collect(),
                 dormant: spawner.dormant,
-                over: spawner.within.unwrap_or_else(|| Rect::from_size(area.size)),
-                on: spawner.on,
-            }),
-            _ => None,
+                over: stocked.ground.bounds,
+                afloat: spawner.afloat(content),
+            }
         })
         .collect();
     let objects = area::objects(area::placed(content, id))
@@ -794,7 +799,7 @@ fn standing(content: &Content, id: AreaId, within: Rect<Meters>) -> Option<Vec<P
     let models = content.built::<GltfInfos>();
     let grown = area.stands.props_within(
         area.laid(),
-        &area.scatter_clearing,
+        &area.strew_clearing,
         area.size.bounds(),
         within,
     );

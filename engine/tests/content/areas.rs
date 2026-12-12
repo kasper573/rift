@@ -18,7 +18,7 @@ use engine::systems::area::scenery::Sources;
 use engine::systems::area::{self, AreaDef, AreaId, PropDef, PropPlacement};
 use engine::systems::player;
 use serde_json::{Value, json};
-use testkit::{Game, HEIGHTS, Map, box_glb, path, png, roof_glb};
+use testkit::{Game, HEIGHTS, Map, box_glb, path, png, roof_glb, strewn_over};
 
 use crate::support::game;
 
@@ -97,7 +97,11 @@ fn a_props_footprint_blocks_the_ground_under_it_and_a_scatter_strews_the_same_pr
         let mut scene = vec![
             json!({ "type": "prop", "prop": path("prop", "boulder"), "at": { "x": 4.0, "y": 4.0 } }),
             json!({ "type": "prop", "prop": path("prop", "tuft"), "at": { "x": 1.0, "y": 6.0 } }),
-            json!({ "type": "scatter", "props": strewn, "region": { "x": -0.5, "y": -0.5, "w": 8.0, "h": 8.0 }, "per_square_meter": 0.5, "seed": 7 }),
+            strewn_over(
+                json!({ "props": strewn, "per_square_meter": 0.5 }),
+                [-0.5, -0.5, 8.0, 8.0],
+                7,
+            ),
         ];
         if with_huts {
             scene.push(json!({ "type": "object", "name": "shed", "shape": { "type": "point", "x": 5.5, "y": 5.5 }, "look": path("prop", "hut") }));
@@ -358,7 +362,13 @@ fn a_walk_leads_to_every_point_the_ground_holds() {
 fn an_area_is_held_to_its_budgets_of_lights_and_props() {
     let light = |x: f32| json!({ "type": "light", "at": { "x": x, "y": 2.0 }, "color": [255, 200, 120], "intensity": 4.0, "radius": 3.0, "height": 2.0 });
     let lights: Vec<Value> = (0..513).map(|i| light((i % 14) as f32 + 1.0)).collect();
-    let scatter = |density: f32| json!({ "type": "scatter", "props": [path("prop", "tuft")], "region": { "x": -0.5, "y": -0.5, "w": 16.0, "h": 16.0 }, "per_square_meter": density, "seed": 1 });
+    let scatter = |density: f32| {
+        strewn_over(
+            json!({ "props": [path("prop", "tuft")], "per_square_meter": density }),
+            [-0.5, -0.5, 16.0, 16.0],
+            1,
+        )
+    };
     let cases: [(&str, Value); 3] = [
         ("too many lights", Value::Array(lights)),
         ("too many props", json!([scatter(2.0)])),
@@ -456,8 +466,8 @@ fn fog_lies_over_the_ground_where_it_is_placed_no_thicker_than_the_game_lets_a_p
     let under_dark = |bank: Value| {
         game()
             .area("vault", &Map::open(16, 16), json!([bank]))
-            .edit("area", "vault", |area| {
-                area["lighting"]["sky"] = json!("dark")
+            .edit("lighting", "vault", |lighting| {
+                lighting["sky"] = json!("dark")
             })
             .load()
     };
@@ -1741,11 +1751,15 @@ fn ground_nothing_reaches_fails_the_load_pointing_at_what_stands_there() {
     ]);
     let stranded = json!([
         { "type": "resident", "npc": path("npc", "hermit"), "at": { "x": 9.0, "y": 4.0 } },
-        { "type": "spawner", "populations": [{ "spawns": [{ "type": "npc", "npc": path("npc", "hermit") }], "max_spawned_at_once": 1 }], "within": { "x": 8.0, "y": 1.0, "w": 3.0, "h": 3.0 } },
-        { "type": "spawner", "populations": [{ "spawns": [{ "type": "npc", "npc": path("npc", "hermit") }], "max_spawned_at_once": 1 }], "within": { "x": 1.0, "y": 1.0, "w": 10.0, "h": 3.0 } },
+        { "type": "spawner", "populations": [{ "population": path("population", "hermits"), "max_spawned_at_once": 1 }], "within": { "x": 8.0, "y": 1.0, "w": 3.0, "h": 3.0 } },
+        { "type": "spawner", "populations": [{ "population": path("population", "hermits"), "max_spawned_at_once": 1 }], "within": { "x": 1.0, "y": 1.0, "w": 10.0, "h": 3.0 } },
     ]);
     let report = Game::new()
         .npc("hermit", 10.0, json!([]))
+        .population(
+            "hermits",
+            json!({ "spawns": [{ "type": "npc", "npc": path("npc", "hermit") }] }),
+        )
         .area("field", &split, stranded)
         .hero("field", 2.0, 4.0)
         .try_load()
@@ -2176,13 +2190,11 @@ fn a_check_of_a_folder_loaded_again_finds_what_a_check_of_it_alone_finds() {
     };
     let meadow = |depth: f64, thickets: usize| {
         let liquid = LiquidSurface::from_fn(size, HEIGHTS, |_, _| Meters(depth));
-        let thicket = json!({
-            "type": "scatter",
-            "props": [path("prop", "tuft")],
-            "region": { "x": -0.5, "y": -0.5, "w": 16.0, "h": 16.0 },
-            "per_square_meter": 1.95,
-            "seed": 1,
-        });
+        let thicket = strewn_over(
+            json!({ "props": [path("prop", "tuft")], "per_square_meter": 1.95 }),
+            [-0.5, -0.5, 16.0, 16.0],
+            1,
+        );
         Game::new()
             .prop("tuft", json!({ "type": "none" }))
             .area("meadow", &Map::open(16, 16), json!(vec![thicket; thickets]))
@@ -2302,14 +2314,17 @@ fn what_is_worked_out_over_an_areas_ground_is_kept_tile_by_tile() {
         })
         .edit("area", "fells", |fells| {
             fells["liquids"] = json!([path("liquid", testkit::POND), path("liquid", "tarn")]);
-            fells["climate"] = json!(area::Climate {
+        })
+        .climate(
+            "fells",
+            json!(area::ClimateDef {
                 air: Some(Air {
                     warmth: Celsius(-5.0),
                     lapse: Celsius(6.5),
                 }),
-                ..area::Climate::default()
-            });
-        });
+                ..area::ClimateDef::default()
+            }),
+        );
     let on_disk = tempfile::tempdir().expect("a scratch folder");
     game.write_to(on_disk.path());
     let frozen = || {

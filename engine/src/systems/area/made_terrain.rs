@@ -44,14 +44,8 @@ const FARTHEST_JUNCTIONS: Meters = Meters(100_000.0);
 const NARROWEST_SHORE: Meters = Meters(1.0);
 const WIDEST_SHORE: Meters = Meters(500.0);
 
-/// Refuses a rule naming a terrain the area doesn't list, or bounding a warmth where the area has
-/// no air to tell one.
-pub(super) fn check(
-    made: &[MadeTerrain],
-    terrains: &[TerrainId],
-    air: Option<Air>,
-    cx: &mut RowCheck,
-) {
+/// Refuses a rule naming a terrain the area doesn't list.
+pub(super) fn check(made: &[MadeTerrain], terrains: &[TerrainId], cx: &mut RowCheck) {
     for (index, rule) in made.iter().enumerate() {
         let pointer = format!("/made_terrains/{index}");
         for (named, at) in std::iter::once((rule.terrain, format!("{pointer}/terrain"))).chain(
@@ -106,14 +100,6 @@ pub(super) fn check(
                 NARROWEST_SHORE.0,
                 WIDEST_SHORE.0,
                 "m",
-            );
-        }
-        if rule.warmth.is_some() && air.is_none() {
-            cx.error(
-                format!("{pointer}/warmth"),
-                "bounds a warmth the area can't tell",
-                "no /climate/air",
-                "an air in the area's climate",
             );
         }
     }

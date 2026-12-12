@@ -4,11 +4,11 @@
 
 use noise::{Fbm, MultiFractal, NoiseFn, Perlin, RidgedMulti};
 
-use super::{Field, LandDef};
+use super::{Field, SeededLand};
 use crate::core::math::smoothstep;
 
 /// The land `land` raises over a level `columns` by `rows`, `spacing` metres apart.
-pub(super) fn raised(land: &LandDef, columns: usize, rows: usize, spacing: f64) -> Field {
+pub(super) fn raised(land: &SeededLand, columns: usize, rows: usize, spacing: f64) -> Field {
     let relief = land.relief;
     let seed = land.seed;
     let ridges = relief.ridges.0;

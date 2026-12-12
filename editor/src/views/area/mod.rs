@@ -1,13 +1,11 @@
 pub mod blueprint;
 pub mod brush;
 pub mod camera;
-pub mod climate;
 pub mod clipboard;
 pub mod contours;
 pub mod flags;
 pub mod hour;
 pub mod inspect;
-pub mod lighting;
 pub mod liquid;
 pub mod modules;
 pub mod nodes;
@@ -26,7 +24,6 @@ pub mod scatter;
 pub mod scene_tree;
 pub mod select;
 pub mod shapes;
-pub mod soundscape;
 pub mod spawner;
 pub mod stamp;
 pub mod status;
@@ -76,8 +73,8 @@ use engine::systems::area::{
     self, AreaDef, AreaId, AreaModule, AreaModuleKind, Picture, Pictured, Weather,
 };
 use engine::systems::npc::{NpcDef, absence};
-use engine::systems::resource::ResourceDef;
-use engine::systems::spawner::{Population, SpawnShare, Spawner, Spawns};
+use engine::systems::population::{PopulationDef, SpawnShare, Spawns};
+use engine::systems::spawner::Stocked;
 use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, VariantArray};
 use ui::egui::{Color32, Pos2, Rect as ERect, Sense, Ui, Vec2};
@@ -168,9 +165,8 @@ pub enum AreaTool {
     Region,
 }
 
-/// The pages of an area's view, one for each part of the area it sets: its scene, the ground its
-/// terrains lie on, the light it stands in, and the weather it turns through. A blueprint has
-/// only a scene.
+/// The pages of an area's view, one for each part of the area it sets: its scene and the ground
+/// its terrains lie on. A blueprint has only a scene.
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, VariantArray, AsRefStr, Deserialize, Serialize,
 )]
@@ -180,8 +176,6 @@ pub enum AreaPage {
     #[default]
     Scene,
     Terrain,
-    Lighting,
-    Climate,
 }
 
 /// What the view can draw over its picture.
@@ -230,7 +224,8 @@ pub struct AreaViewState {
     /// The area or blueprint bundle the view edits.
     pub bundle: String,
     pub page: AreaPage,
-    pub climate: climate::ClimatePage,
+    /// The spell of the area's climate the stage is shown under: its first without one.
+    pub shown_spell: Option<usize>,
     pub in_place: Vec<String>,
     pub camera: OrbitCamera,
     pub tool: AreaTool,
@@ -358,13 +353,9 @@ impl AreaViewState {
         Some(Arc::new(doc))
     }
 
-    /// The weather the view shows `area` under: on its climate page the spell picked there,
-    /// else its first.
+    /// The weather the view shows `area` under: the spell picked for it, else its first.
     fn weather(&self, area: &area::Area) -> Weather {
-        match self.page {
-            AreaPage::Climate => self.climate.weather(&area.climate),
-            _ => area.climate.first(),
-        }
+        area.climate.held(self.shown_spell.unwrap_or(0))
     }
 
     pub(crate) fn set_tool(&mut self, tool: AreaTool) {
@@ -425,7 +416,7 @@ pub struct SpawnerPreview {
 /// slow for a frame, so they are worked out off it.
 struct PreviewPlaces {
     generation: u64,
-    spawner: Spawner,
+    stocked: Stocked,
     seed: u64,
     /// Which of the spawner's shares held under the sky, when it follows the sky.
     holds: Option<Vec<bool>>,
@@ -554,19 +545,6 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
         AreaPage::Terrain => {
             ui::panel::left_scrolled(ui, "area terrain", |ui| {
                 terrain::show(editor, ui, &view_key)
-            });
-        }
-        AreaPage::Lighting => {
-            ui::panel::left_scrolled(ui, "area lighting", |ui| {
-                lighting::show(editor, ui, &view_key)
-            });
-        }
-        AreaPage::Climate => {
-            ui::panel::left_scrolled(ui, "area climate", |ui| {
-                climate::show(editor, ui, &view_key)
-            });
-            ui::panel::inspector(ui, editor, "area climate", |editor, ui| {
-                climate::inspector(editor, ui, &view_key)
             });
         }
     }
@@ -1225,14 +1203,11 @@ fn cast(
         if away(spot.ground, eye) > reach {
             continue;
         }
-        let CastWho::Spawner(pointer) = &spot.who else {
+        let CastWho::Stocked(pointer, module) = &spot.who else {
             near.push((index, 0, 0));
             continue;
         };
-        let Some(node) = frame.doc.module_at(pointer) else {
-            continue;
-        };
-        let AreaModule::Spawner(spawner) = node.module() else {
+        let Some(stocked) = frame.picture.area.stocked(*module) else {
             continue;
         };
         let seed = cast
@@ -1242,7 +1217,7 @@ fn cast(
             .map_or(0, |preview| preview.seed);
         let holds = by_sky.spawns.get(pointer);
         let kept = preview_of(
-            &work, previews, frame, generation, pointer, spawner, seed, holds, &sky,
+            &work, previews, frame, generation, pointer, stocked, seed, holds, &sky,
         );
         near.extend(
             (kept.places.iter().enumerate())
@@ -1319,8 +1294,9 @@ struct CastSpot {
 enum CastWho {
     /// A resident or an object, by its place among the picture's modules.
     Placed(usize),
-    /// What a spawner's preview stands, by the spawner's pointer.
-    Spawner(String),
+    /// What the preview of something stocked stands, by the pointer of its node and its place
+    /// among the picture's placed modules.
+    Stocked(String, u32),
 }
 
 /// What one of the cast stands as: a rig, a model, or nothing where what it names doesn't load.
@@ -1351,22 +1327,17 @@ impl BySky {
                     Some((index, following.away, following.sign))
                 })
                 .collect(),
-            spawns: frame
-                .doc
-                .of_kind(AreaModuleKind::Spawner)
-                .filter_map(|node| match node.module() {
-                    AreaModule::Spawner(spawner)
-                        if spawner.populations.iter().any(Population::follows_sky) =>
-                    {
-                        Some((
-                            node.pointer.to_owned(),
-                            spawner
-                                .shares()
-                                .map(|share| sky.spawns(&frame.reader, share))
-                                .collect(),
-                        ))
-                    }
-                    _ => None,
+            spawns: stocked_of(frame)
+                .filter(|(_, _, stocked)| {
+                    let mut waves = stocked.spawner.waves(&frame.content);
+                    waves.any(PopulationDef::follows_sky)
+                })
+                .map(|(pointer, _, stocked)| {
+                    let shares = stocked.spawner.shares(&frame.content);
+                    (
+                        pointer.to_owned(),
+                        shares.map(|share| sky.spawns(share)).collect(),
+                    )
                 })
                 .collect(),
         }
@@ -1425,30 +1396,23 @@ fn cast_spots(view: &AreaViewState, frame: &AreaFrame, by_sky: &BySky) -> Vec<Ca
             });
         }
     }
-    let map = frame.size().bounds();
-    for node in frame.doc.of_kind(AreaModuleKind::Spawner) {
-        let AreaModule::Spawner(spawner) = node.module() else {
-            continue;
-        };
-        let preview = view.spawner_previews.get(node.pointer);
-        if frame.flags.hidden(node.pointer) || preview.is_some_and(|preview| preview.hidden) {
+    for (pointer, module, stocked) in stocked_of(frame) {
+        let preview = view.spawner_previews.get(pointer);
+        if frame.flags.hidden(pointer) || preview.is_some_and(|preview| preview.hidden) {
             continue;
         }
-        let extent = spawner
-            .shares()
+        let extent = stocked
+            .spawner
+            .shares(content)
             .filter_map(|share| match share.what {
                 Spawns::Npc { npc } => figure(npc),
-                Spawns::Resource { resource } => frame
-                    .reader
-                    .path_of(resource)
-                    .and_then(|resource| content.by_path::<ResourceDef>(resource))
-                    .and_then(|resource| model(resource.get(content).look)),
+                Spawns::Resource { resource } => model(resource.get(content).look),
             })
             .fold(Meters(0.0), |most, extent| Meters(most.0.max(extent.0)));
         spots.push(CastSpot {
-            ground: spawner.within.unwrap_or(map),
+            ground: stocked.ground.bounds,
             extent,
-            who: CastWho::Spawner(node.pointer.to_owned()),
+            who: CastWho::Stocked(pointer.to_owned(), module),
         });
     }
     spots
@@ -1535,7 +1499,7 @@ fn stand_spot(
                 _ => CastMade::Nothing,
             }
         }
-        CastWho::Spawner(pointer) => {
+        CastWho::Stocked(pointer, _) => {
             let stands = previews
                 .get(pointer)
                 .and_then(|kept| kept.places.get(place));
@@ -1554,16 +1518,10 @@ fn stand_spot(
                 Some(&PreviewPlace {
                     what: Spawns::Resource { resource },
                     at,
-                }) => model(
-                    frame
-                        .reader
-                        .path_of(resource)
-                        .and_then(|resource| content.by_path::<ResourceDef>(resource))
-                        .map(|resource| Ghost {
-                            prop: resource.get(content).look,
-                            place: WorldPlace::at(at, area.heights.height_at(at)),
-                        }),
-                ),
+                }) => CastMade::Model(Ghost {
+                    prop: resource.get(content).look,
+                    place: WorldPlace::at(at, area.heights.height_at(at)),
+                }),
                 None => CastMade::Nothing,
             }
         }
@@ -1583,7 +1541,7 @@ fn preview_of<'a>(
     frame: &AreaFrame,
     generation: u64,
     pointer: &str,
-    spawner: &Spawner,
+    stocked: &Stocked,
     seed: u64,
     holds: Option<&Vec<bool>>,
     sky: &ShownSky,
@@ -1591,27 +1549,31 @@ fn preview_of<'a>(
     let fresh = previews.get(pointer).is_some_and(|kept| {
         (
             kept.generation,
-            &kept.spawner,
+            &kept.stocked,
             kept.seed,
             kept.holds.as_ref(),
-        ) == (generation, spawner, seed, holds)
+        ) == (generation, stocked, seed, holds)
     });
     if !fresh {
-        let (area, drawn) = (frame.picture.area.clone(), spawner.clone());
-        let holding: Vec<SpawnShare> = spawner
-            .shares()
-            .filter(|share| sky.spawns(&frame.reader, share))
+        let (area, drawn) = (frame.picture.area.clone(), stocked.clone());
+        let content = frame.content.clone();
+        let holding: Vec<SpawnShare> = stocked
+            .spawner
+            .shares(&content)
+            .filter(|share| sky.spawns(share))
             .cloned()
             .collect();
         let working = work.spawn(&PREVIEWING, async move {
-            spawner::preview_places(&area, &drawn, seed, |share| holding.contains(share))
+            spawner::preview_places(&content, &area, &drawn, seed, |share| {
+                holding.contains(share)
+            })
         });
         let stood = previews.remove(pointer);
         previews.insert(
             pointer.to_owned(),
             PreviewPlaces {
                 generation,
-                spawner: spawner.clone(),
+                stocked: stocked.clone(),
                 seed,
                 holds: holds.cloned(),
                 places: stood
@@ -1631,6 +1593,22 @@ fn preview_of<'a>(
         kept.working = None;
     }
     kept
+}
+
+/// Everything the scene of the frame's picture keeps stocked itself, rather than through a
+/// blueprint: each by the pointer of its node and its place among the placed modules.
+fn stocked_of<'a>(frame: &'a AreaFrame) -> impl Iterator<Item = (&'a str, u32, &'a Stocked)> + 'a {
+    frame
+        .picture
+        .area
+        .all_stocked()
+        .filter_map(|(module, stocked)| {
+            let placed = frame.picture.placed.get(module as usize)?;
+            placed
+                .chain
+                .is_empty()
+                .then_some((placed.origin.as_str(), module, stocked))
+        })
 }
 
 /// How far `at` lies from `ground`, nothing inside it.

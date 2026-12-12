@@ -14,9 +14,9 @@ use engine::systems::area::sky::SkyCondition;
 use engine::systems::area::sky::SkyNow;
 use engine::systems::area::{AreaModule, DayCycle, TimeOfDay, Weather};
 use engine::systems::messages;
-use engine::systems::npc::{AbsenceSpanAt, NpcDef, NpcId, absence};
+use engine::systems::npc::{NpcDef, absence};
+use engine::systems::population::{SpawnShare, Spawns};
 use engine::systems::requirement as script_condition;
-use engine::systems::spawner::{SpawnShare, Spawns};
 use strum::VariantArray;
 use ui::egui::{self, Align, Layout, Rect as ERect, Ui, Vec2};
 use ui::glyph::{self, Mark};
@@ -188,25 +188,17 @@ impl ShownSky {
         cycle(&self.content)?.time_at(self.sky.hour.unwrap_or(HourOfDay::NOON))
     }
 
-    /// Whether a spawner draws `share`, its ids among `reader`'s, under the sky shown: not an
-    /// npc that is away, nor a share none of which is there.
-    pub fn spawns(&self, reader: &FolderReader, share: &SpawnShare) -> bool {
+    /// Whether a population of the game shown draws `share` under the sky shown: not an npc
+    /// that is away, nor a share none of which is there.
+    pub fn spawns(&self, share: &SpawnShare) -> bool {
         let away = match share.what {
-            Spawns::Npc { npc } => self.absent(reader, npc).is_some(),
+            Spawns::Npc { npc } => self
+                .time()
+                .zip(npc.get(&self.content).absence())
+                .is_some_and(|(time, absence)| absence.span_during(&time.name).is_some()),
             Spawns::Resource { .. } => false,
         };
         !away && self.share(share.when.as_ref()) > 0.0
-    }
-
-    /// The npc `npc`, an id among `reader`'s, and the span of its absence it is away for under
-    /// the sky shown, if it is away.
-    fn absent(&self, reader: &FolderReader, npc: NpcId) -> Option<(NpcId, AbsenceSpanAt)> {
-        let npc = self.content.by_path::<NpcDef>(reader.path_of(npc)?)?;
-        let span = npc
-            .get(&self.content)
-            .absence()?
-            .span_during(&self.time()?.name)?;
-        Some((npc, span))
     }
 
     /// What the sky makes of `module`, its ids among `reader`'s; none when it follows no sky.

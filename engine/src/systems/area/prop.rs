@@ -38,10 +38,10 @@ pub const MAX_BRIGHTNESS_VARIETY: f32 = 0.9;
 pub const MIN_POLYGON_POINTS: usize = 3;
 pub const MAX_POLYGON_POINTS: usize = 64;
 pub const MAX_POLYGON_PARTS: usize = 32;
-/// How many props an area stands at most on a tile of its ground, scattered ones included, on
+/// How many props an area stands at most on a tile of its ground, strewn ones included, on
 /// average over each block of tiles its budgets hold over: a draw budget.
 pub const MAX_PROPS: usize = 2000;
-pub const MAX_SCATTERED: u32 = 500;
+pub const MAX_STREWN: u32 = 500;
 /// How wide the cells are that the ground props take is filed under: a few props across, so
 /// asking what stands at a place passes over what stands there and beside it alone, however
 /// much stands on the tile.
@@ -521,25 +521,77 @@ impl PropPlacement {
     }
 }
 
-/// Props strewn over a region: `per_square_meter` of them, each one of `props`, turned any way and
-/// sized within `scale`, laid out the same from `seed` on every machine.
+pub type StrewId = ContentId<StrewDef>;
+
+/// A mix of props a game strews alike wherever its areas name it: the clutter of every harbour,
+/// the greenery of every yard.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Scatter {
+pub struct StrewDef {
+    pub name: String,
+    pub mix: StrewMix,
+}
+
+/// What is strewn and how thickly: `per_square_meter` props, each one of `props`, turned any way
+/// and sized within `scale`.
+#[derive(JsonSchema, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StrewMix {
     pub props: Vec<PropId>,
-    #[schemars(with = "serial::RectRow")]
-    #[serde(
-        serialize_with = "serial::rect",
-        deserialize_with = "serial::rect_from"
-    )]
-    pub region: Rect<Meters>,
     pub per_square_meter: f32,
-    pub seed: u64,
     #[serde(default, skip_serializing_if = "ScaleRange::is_default")]
     pub scale: ScaleRange,
     /// How it grows where liquid lies over the ground: without it, it grows on dry ground alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wading: Option<Wading>,
+}
+
+/// What a patch of an area is strewn with: a strew file, or a mix of the patch's own.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum StrewOf {
+    File(StrewId),
+    Mix(StrewMix),
+}
+
+/// Props strewn over a patch of an area: its mix within `outline`, laid out the same from
+/// `seed` on every machine.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Strewn {
+    pub strew: StrewOf,
+    #[schemars(with = "Vec<serial::PosRow>")]
+    #[serde(
+        serialize_with = "serial::points",
+        deserialize_with = "serial::points_from"
+    )]
+    pub outline: Vec<Pos<Meters>>,
+    pub seed: u64,
+    /// The mix it is strewn with, read off the strew it names as its scene is flattened: what
+    /// strews it works from this alone, wherever it has no game at hand to look the file up in.
+    #[serde(skip)]
+    pub mix: StrewMix,
+}
+
+impl ContentFile for StrewDef {
+    const TABLE: &'static str = "strew";
+
+    fn fresh(near: &Nearby) -> Result<StrewDef, String> {
+        Ok(StrewDef {
+            name: near.name(),
+            mix: StrewMix {
+                props: vec![near.file()?],
+                per_square_meter: 0.25,
+                scale: ScaleRange::default(),
+                wading: None,
+            },
+        })
+    }
+
+    fn check(&self, cx: &mut RowCheck) {
+        cx.text("/name", &self.name, 1, 60);
+        self.mix.check("/mix", cx);
+    }
 }
 
 /// How a strewn kind grows where liquid lies over the ground, as reeds and rushes do: in clumps
@@ -574,9 +626,9 @@ impl Wading {
     }
 }
 
-/// Whether what a scatter or a stand strews grows where it would stand, by the liquid over the
-/// ground there, as its wading has it. Its clumps lie by place alone, so the scatters a stretch of
-/// liquid is split into join up, and kinds that wade alike share their shallows; which of the
+/// Whether what a strewn patch or a stand strews grows where it would stand, by the liquid over
+/// the ground there, as its wading has it. Its clumps lie by place alone, so the patches a stretch
+/// of liquid is split into join up, and kinds that wade alike share their shallows; which of the
 /// places in them it fills it draws from its seed, the same on every machine.
 pub struct Wades {
     wading: Option<(Wading, Fbm<Perlin>)>,
@@ -659,7 +711,7 @@ impl ScaleRange {
     }
 }
 
-impl Scatter {
+impl StrewMix {
     pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
         cx.count(format!("{pointer}/props"), self.props.len(), 1, 16, "props");
         cx.above_up_to(
@@ -686,43 +738,118 @@ impl Scatter {
         if let Some(wading) = &self.wading {
             wading.check(&format!("{pointer}/wading"), cx);
         }
-        if self.count() > MAX_SCATTERED {
+    }
+}
+
+impl Strewn {
+    /// Holds the patch to the rules it keeps alone: its outline, and its mix where that is its
+    /// own.
+    pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
+        cx.count(
+            format!("{pointer}/outline"),
+            self.outline.len(),
+            MIN_POLYGON_POINTS,
+            MAX_POLYGON_POINTS,
+            "corners",
+        );
+        if self.outline.len() >= MIN_POLYGON_POINTS && !is_simple(&self.outline) {
             cx.error(
-                format!("{pointer}/per_square_meter"),
+                format!("{pointer}/outline"),
+                "outline crosses itself",
+                "edges that cross",
+                "a simple outline, its edges meeting only at their ends",
+            );
+        }
+        if let StrewOf::Mix(mix) = &self.strew {
+            mix.check(&format!("{pointer}/strew"), cx);
+        }
+    }
+
+    /// Holds the patch to strewing no more props than one patch may, by the mix it names.
+    pub fn check_count(&self, pointer: &str, cx: &mut RowCheck) {
+        let count = self.count();
+        if count > MAX_STREWN {
+            cx.error(
+                format!("{pointer}/outline"),
                 "too many props",
-                format!("{} props over {} m²", self.count(), self.region.area()),
-                format!("at most {MAX_SCATTERED} props from one scatter"),
+                format!("{count} props over {:.0} m²", area_of(&self.outline)),
+                format!("at most {MAX_STREWN} props from one patch"),
             );
         }
     }
 
+    /// Reads the mix the patch is strewn with off the strew it names.
+    pub fn resolve(&mut self, content: &Content) {
+        self.mix = match &self.strew {
+            StrewOf::File(strew) => strew.get(content).mix.clone(),
+            StrewOf::Mix(mix) => mix.clone(),
+        };
+    }
+
+    /// The box round the patch.
+    pub fn bounds(&self) -> Rect<Meters> {
+        Rect::from_points(self.outline.iter().copied())
+    }
+
+    /// The patch over the box `region`, strewn with a mix of its own.
+    /// Whether the patch strews at `at`.
+    pub fn holds(&self, at: Pos<Meters>) -> bool {
+        inside_outline(&self.outline, at)
+    }
+
+    /// The share of its bounds the patch's outline fills.
+    pub fn fills(&self) -> f32 {
+        let bounds = self.bounds();
+        let whole = bounds.size.width * bounds.size.height;
+        if whole > 0.0 {
+            (area_of(&self.outline) / whole) as f32
+        } else {
+            0.0
+        }
+    }
+
+    pub fn over(region: Rect<Meters>, mix: StrewMix, seed: u64) -> Strewn {
+        Strewn {
+            strew: StrewOf::Mix(mix.clone()),
+            mix,
+            outline: vec![
+                region.min(),
+                Pos::new(region.max_x(), region.min_y()),
+                region.max(),
+                Pos::new(region.min_x(), region.max_y()),
+            ],
+            seed,
+        }
+    }
+
+    /// How many props the patch strews before any is left out.
     pub fn count(&self) -> u32 {
-        (self.region.area() * f64::from(self.per_square_meter))
+        (area_of(&self.outline) * f64::from(self.mix.per_square_meter))
             .ceil()
             .max(0.0) as u32
     }
 
-    /// The props the scatter strews, the same for the same seed on every machine, but for those
+    /// The props the patch strews, the same for the same seed on every machine, but for those
     /// `clearing` leaves out: each is drawn all the same, so leaving one out moves no other.
     pub fn expand<'a>(
         &'a self,
-        clearing: &'a ScatterClearing,
+        clearing: &'a StrewClearing,
     ) -> impl Iterator<Item = PropPlacement> + 'a {
-        let wades = Wades::new(self.wading, self.seed);
+        let wades = Wades::new(self.mix.wading, self.seed);
         self.drawn()
             .filter(move |placed| clearing.lets_grow(placed, &wades))
     }
 
-    /// The props of [`Scatter::expand`] that `shows` takes: by the liquid and the ground read no
+    /// The props of [`Strewn::expand`] that `shows` takes: by the liquid and the ground read no
     /// finer than `spacing`, or at their finest with none. A prop is asked about its ground only
     /// once `shows` takes it, so a view from far off, which takes few, reads little.
     pub fn expand_shown<'a>(
         &'a self,
-        clearing: &'a ScatterClearing,
+        clearing: &'a StrewClearing,
         spacing: Option<Meters>,
         shows: impl Fn(&PropPlacement) -> bool + 'a,
     ) -> impl Iterator<Item = PropPlacement> + 'a {
-        let wades = Wades::new(self.wading, self.seed);
+        let wades = Wades::new(self.mix.wading, self.seed);
         self.drawn().filter(move |placed| {
             shows(placed)
                 && match spacing {
@@ -732,15 +859,15 @@ impl Scatter {
         })
     }
 
-    /// Where the scatter strews otherwise by `now` than by `before`, among the props it draws
+    /// Where the patch strews otherwise by `now` than by `before`, among the props it draws
     /// `within`: each that one lets grow and the other doesn't, and whether it grows now.
     pub fn grows_otherwise<'a>(
         &'a self,
         within: impl Fn(Pos<Meters>) -> bool + 'a,
-        now: &'a ScatterClearing,
-        before: &'a ScatterClearing,
+        now: &'a StrewClearing,
+        before: &'a StrewClearing,
     ) -> impl Iterator<Item = (Pos<Meters>, bool)> + 'a {
-        let wades = Wades::new(self.wading, self.seed);
+        let wades = Wades::new(self.mix.wading, self.seed);
         self.drawn()
             .filter(move |placed| within(placed.at))
             .filter_map(move |placed| {
@@ -749,19 +876,26 @@ impl Scatter {
             })
     }
 
-    /// Every prop the scatter draws, those the ground kept clear leaves out among them.
+    /// Every prop the patch draws, those the ground kept clear leaves out among them: drawn
+    /// over the box round its outline as thickly as its mix says, and kept where they fall
+    /// inside the outline, so every stretch of it is strewn alike.
     fn drawn(&self) -> impl Iterator<Item = PropPlacement> + '_ {
+        let mix = &self.mix;
         let mut rng = Rng::new(self.seed);
-        (0..self.count()).filter_map(move |_| {
-            let prop = *rng.choose(&self.props)?;
-            let at = self.region.origin
+        let bounds = self.bounds();
+        let draws = (bounds.area() * f64::from(mix.per_square_meter))
+            .ceil()
+            .max(0.0) as u32;
+        (0..draws).filter_map(move |_| {
+            let prop = *rng.choose(&mix.props)?;
+            let at = bounds.origin
                 + Offset::new(
-                    f64::from(rng.rand_float()) * self.region.size.width,
-                    f64::from(rng.rand_float()) * self.region.size.height,
+                    f64::from(rng.rand_float()) * bounds.size.width,
+                    f64::from(rng.rand_float()) * bounds.size.height,
                 );
             let yaw = Degrees(rng.rand_float() * 360.0);
-            let scale = self.scale.min + rng.rand_float() * (self.scale.max - self.scale.min);
-            Some(PropPlacement {
+            let scale = mix.scale.min + rng.rand_float() * (mix.scale.max - mix.scale.min);
+            inside_outline(&self.outline, at).then_some(PropPlacement {
                 prop,
                 at,
                 yaw,
@@ -772,20 +906,20 @@ impl Scatter {
     }
 }
 
-/// The ground an area's placed props and its objects stand on, which its scatters and its
+/// The ground an area's placed props and its objects stand on, which its strewn patches and its
 /// terrains' stands strew nothing on: a strewn prop is left out where it would stand, or its own
 /// footprint reach, within theirs.
 #[derive(Clone)]
-pub struct ScatterClearing {
+pub struct StrewClearing {
     taken: Vec<Vec<Pos<Meters>>>,
     index: SpatialIndex,
     strewn: HashMap<PropId, Footprint>,
     ground: Option<(Heightfield, LiquidSurface)>,
 }
 
-impl Default for ScatterClearing {
-    fn default() -> ScatterClearing {
-        ScatterClearing {
+impl Default for StrewClearing {
+    fn default() -> StrewClearing {
+        StrewClearing {
             taken: Vec::new(),
             index: SpatialIndex::new(FOOTPRINT_CELL),
             strewn: HashMap::new(),
@@ -794,9 +928,9 @@ impl Default for ScatterClearing {
     }
 }
 
-impl ScatterClearing {
+impl StrewClearing {
     /// The ground `placed` takes, and the outlines `laid` on it besides, clear of the props
-    /// `strewn`, scattered or grown by a stand, over `heights` under `liquid`, where only what
+    /// `strewn`, over a patch or grown by a stand, over `heights` under `liquid`, where only what
     /// wades grows.
     pub fn of<'a>(
         content: &Content,
@@ -804,7 +938,7 @@ impl ScatterClearing {
         strewn: impl IntoIterator<Item = PropId>,
         (heights, liquid): (&Heightfield, &LiquidSurface),
         laid: Vec<Vec<Pos<Meters>>>,
-    ) -> ScatterClearing {
+    ) -> StrewClearing {
         let taken: Vec<Vec<Pos<Meters>>> = placed
             .into_iter()
             .flat_map(|placed| {
@@ -823,7 +957,7 @@ impl ScatterClearing {
             .into_iter()
             .map(|prop| (prop, prop.get(content).footprint.clone()))
             .collect();
-        ScatterClearing {
+        StrewClearing {
             taken,
             index,
             strewn,
@@ -842,7 +976,7 @@ impl ScatterClearing {
         wades.grows(placed.at, depth) && self.keeps_clear(placed)
     }
 
-    /// [`ScatterClearing::lets_grow`] by the liquid and the ground read no finer than `spacing`,
+    /// [`StrewClearing::lets_grow`] by the liquid and the ground read no finer than `spacing`,
     /// making no finer tile of either.
     pub fn lets_grow_from_afar(
         &self,
@@ -858,12 +992,12 @@ impl ScatterClearing {
         wades.grows(placed.at, depth) && self.keeps_clear(placed)
     }
 
-    /// The footprint of `prop`, where scatters or stands strew it.
+    /// The footprint of `prop`, where patches or stands strew it.
     pub fn strewn_footprint(&self, prop: PropId) -> Option<&Footprint> {
         self.strewn.get(&prop)
     }
 
-    /// Whether a prop a scatter strews at `placed` keeps clear of the ground taken: neither where
+    /// Whether a prop strewn at `placed` keeps clear of the ground taken: neither where
     /// it stands nor any of its own footprint lies within it.
     pub fn keeps_clear(&self, placed: &PropPlacement) -> bool {
         let own = self
@@ -883,7 +1017,7 @@ impl ScatterClearing {
     /// doesn't, by the box around it.
     pub fn changes_from<'a>(
         &'a self,
-        before: &'a ScatterClearing,
+        before: &'a StrewClearing,
     ) -> impl Iterator<Item = Rect<Meters>> + 'a {
         let gone = before
             .taken

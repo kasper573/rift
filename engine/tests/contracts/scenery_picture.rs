@@ -878,11 +878,14 @@ fn a_wide_ground_seen_from_far_above_lies_in_one_daylight_from_edge_to_edge() {
     let gpu = crate::gpu::exclusive();
     let middle = DVec3::new(ACROSS / 2.0, 0.0, ACROSS / 2.0);
     let eye = middle + DVec3::new(0.0, ACROSS, 1.0);
-    let game = open(json!([])).edit("area", "field", |row| {
-        row["size"] = json!({ "width": ACROSS as u32, "height": ACROSS as u32 });
-        row["lighting"]["sun"]["elevation"] = json!(10.0);
-        row["lighting"]["sun"]["azimuth"] = json!(90.0);
-    });
+    let game = open(json!([]))
+        .edit("area", "field", |row| {
+            row["size"] = json!({ "width": ACROSS as u32, "height": ACROSS as u32 });
+        })
+        .edit("lighting", "field", |row| {
+            row["sun"]["elevation"] = json!(10.0);
+            row["sun"]["azimuth"] = json!(90.0);
+        });
     let told = |at: DVec3| ORIGIN.render_point(at);
     let mut staged = stage(&gpu, game, told(eye), told(middle), plain_video());
     staged.look(eye, middle);
@@ -1173,10 +1176,9 @@ fn field() -> Game {
                 { "type": "prop", "prop": path("prop", "vane"), "at": { "x": VANE.x, "y": VANE.y } },
                 { "type": "prop", "prop": path("prop", "poster"), "at": { "x": POSTER.x, "y": POSTER.y } },
                 {
-                    "type": "scatter",
-                    "props": [path("prop", "speck")],
-                    "region": { "x": SPECKS.0.x, "y": SPECKS.0.y, "w": SPECKS.1.x - SPECKS.0.x, "h": SPECKS.1.y - SPECKS.0.y },
-                    "per_square_meter": 2.0,
+                    "type": "strewn",
+                    "strew": { "props": [path("prop", "speck")], "per_square_meter": 2.0 },
+                    "outline": testkit::box_border([SPECKS.0.x, SPECKS.0.y, SPECKS.1.x - SPECKS.0.x, SPECKS.1.y - SPECKS.0.y]),
                     "seed": 11,
                 },
             ]),

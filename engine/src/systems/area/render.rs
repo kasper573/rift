@@ -293,7 +293,8 @@ fn come_indoors(world: &mut World, area: &super::Area) {
         .resource::<ShownStoreys>()
         .inside
         .and_then(|inside| area.building(inside.building))
-        .and_then(|building| building.style.get(content).indoors.lighting.as_deref());
+        .and_then(|building| building.style.get(content).indoors.lighting)
+        .map(|lighting| lighting.get(content));
     let fades = world.resource::<Look>().clearing.fades;
     let step = world.resource::<Time>().delta_secs() / fades.0.max(f32::EPSILON);
     let light = world

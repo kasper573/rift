@@ -58,6 +58,11 @@ fn costs(per_folder: usize) -> Costs {
         )
         .npc("wren", 10.0, json!([]))
         .file("audio/wind.wav", testkit::wav())
+        .row(
+            "soundscape",
+            "wind",
+            json!({ "name": "Wind", "channels": [{ "channel": 1, "file": "audio/wind.wav" }] }),
+        )
         .engine_rows()
         .whole();
     let mut editor = support::open(game, &scratch);
@@ -143,12 +148,20 @@ fn scene(per_folder: usize) -> Value {
             "name": format!("post-{index}"),
             "shape": { "type": "point", "x": between(index)["x"], "y": between(index)["y"] },
         }),
-        2 => json!({
-            "type": "soundscape",
-            "shape": { "type": "rect", "x": at(index)["x"], "y": at(index)["y"], "w": 4.0, "h": 4.0 },
-            "reach": 2.0,
-            "channels": [{ "channel": 1, "file": "audio/wind.wav" }],
-        }),
+        2 => {
+            let corner = |east: f32, south: f32| {
+                json!({
+                    "x": 2.0 + east + (index * 7 % (SIDE - 4)) as f32,
+                    "y": 2.0 + south + (index * 13 % (SIDE - 4)) as f32,
+                })
+            };
+            json!({
+                "type": "region",
+                "soundscape": path("soundscape", "wind"),
+                "reach": 2.0,
+                "border": [corner(0.0, 0.0), corner(4.0, 0.0), corner(4.0, 4.0), corner(0.0, 4.0)],
+            })
+        }
         _ => json!({ "type": "prop", "prop": path("prop", "plank"), "at": at(index) }),
     };
     let labelled = |index: usize| {
