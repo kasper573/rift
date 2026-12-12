@@ -418,36 +418,19 @@ impl Bundle for AreaDef {
 
     fn write_parts(&self, bundle: &str, writer: &mut FileWriter) -> io::Result<()> {
         scene::write(&self.scene, bundle, writer)?;
-        let part = |spec: PartSpec, key: &str| format!("{bundle}/{}", spec.named(key, "png"));
-        for key in self.heights.sources() {
-            put(writer, part(HEIGHT, &key.name()), || {
-                self.heights.encode_tile(key)
-            })?;
-        }
-        for key in self.paint.sources() {
-            put(writer, part(PAINT, &key.name()), || {
-                self.paint.encode_tile(key)
-            })?;
-        }
-        for key in self.liquid.sources() {
-            put(writer, part(LIQUID, &key.name()), || {
-                self.liquid.encode_tile(key)
-            })?;
-        }
-        for key in self.liquid_map.sources() {
-            put(writer, part(LIQUID_MAP, &key.name()), || {
-                self.liquid_map.encode_tile(key)
-            })?;
-        }
-        for key in self.rain.sources() {
-            put(writer, part(RAIN, &key.name()), || {
-                self.rain.encode_tile(key)
-            })?;
-        }
-        for key in self.warmth.sources() {
-            put(writer, part(WARMTH, &key.name()), || {
-                self.warmth.encode_tile(key)
-            })?;
+        let mut tiles = tile_files(&self.heights, bundle, HEIGHT);
+        tiles.extend(tile_files(&self.paint, bundle, PAINT));
+        tiles.extend(tile_files(&self.liquid, bundle, LIQUID));
+        tiles.extend(tile_files(&self.liquid_map, bundle, LIQUID_MAP));
+        tiles.extend(tile_files(&self.rain, bundle, RAIN));
+        tiles.extend(tile_files(&self.warmth, bundle, WARMTH));
+        tiles.retain(|(file, _)| writer.wants(file));
+        let encoded: Vec<Option<Arc<[u8]>>> =
+            tiles.par_iter().map(|(_, encode)| encode()).collect();
+        for ((file, _), bytes) in tiles.iter().zip(encoded) {
+            if let Some(bytes) = bytes {
+                writer.file(file, &bytes)?;
+            }
         }
         Ok(())
     }
@@ -4201,16 +4184,23 @@ pub fn sixteenth(v: f64) -> f64 {
     (v * 16.0).round() / 16.0
 }
 
-/// Writes `file` as `encode` makes it, if `writer` wants it and there is anything to write.
-fn put<Bytes: AsRef<[u8]>>(
-    writer: &mut FileWriter,
-    file: String,
-    encode: impl FnOnce() -> Option<Bytes>,
-) -> io::Result<()> {
-    match writer.wants(&file).then(encode).flatten() {
-        Some(bytes) => writer.file(&file, bytes.as_ref()),
-        None => Ok(()),
-    }
+/// What makes the file of a tile of the ground: none for a tile with nothing to write.
+type TileEncode<'a> = Box<dyn Fn() -> Option<Arc<[u8]>> + Send + Sync + 'a>;
+
+/// The tiles `grid` keeps, each as its file of `spec` in `bundle` and what makes it.
+fn tile_files<'a, T: GroundValue>(
+    grid: &'a GroundGrid<T>,
+    bundle: &str,
+    spec: PartSpec,
+) -> Vec<(String, TileEncode<'a>)> {
+    grid.sources()
+        .into_iter()
+        .map(|key| {
+            let file = format!("{bundle}/{}", spec.named(&key.name(), "png"));
+            let encode: TileEncode<'a> = Box::new(move || grid.encode_tile(key));
+            (file, encode)
+        })
+        .collect()
 }
 
 /// Whether the tile at `at` holds the same values in `standing` as in `new`: the very same tile,

@@ -907,21 +907,33 @@ pub struct PropModels {
     kept: HashMap<AssetId<Gltf>, Arc<PreparedModel>>,
     /// The models made in code, each held for as long as anything else holds it too.
     made: HashMap<u128, Arc<()>>,
+    /// The models to read from their files anew: each was sent, and so let go from memory,
+    /// before anything said it may be cut.
+    anew: Vec<Handle<Gltf>>,
     /// What the render world takes in this frame: models sent, and models let go.
     outgoing: Vec<(ModelKey, Option<Arc<PreparedModel>>)>,
 }
 
 impl PropModels {
     /// Wants `gltf`'s model on the GPU, from when it has loaded for as long as a handle to it is
-    /// held, and kept in memory too if it is `carvable`, for the cuts gates make in it.
+    /// held, and kept in memory too if it is `carvable`, for the cuts gates make in it. One sent
+    /// before anything said it is carvable is read from its file anew, since a model once sent
+    /// is gone from memory, meshes and all.
     pub fn want(&mut self, gltf: &Handle<Gltf>, carvable: bool) -> ModelKey {
-        if carvable {
-            self.carvable.insert(gltf.id());
-        }
+        use std::collections::hash_map::Entry;
         let key = ModelKey::Whole(gltf.id());
-        self.models
-            .entry(key)
-            .or_insert_with(|| ModelState::Loading(gltf.clone()));
+        let newly_carvable = carvable && self.carvable.insert(gltf.id());
+        match self.models.entry(key) {
+            Entry::Occupied(mut held) => {
+                if newly_carvable && matches!(held.get(), ModelState::Sent(..)) {
+                    self.anew.push(gltf.clone());
+                    held.insert(ModelState::Loading(gltf.clone()));
+                }
+            }
+            Entry::Vacant(free) => {
+                free.insert(ModelState::Loading(gltf.clone()));
+            }
+        }
         key
     }
 
@@ -1080,6 +1092,7 @@ fn forget_models(mut events: MessageReader<AssetEvent<Gltf>>, mut models: ResMut
         kept,
         made,
         outgoing,
+        ..
     } = &mut *models;
     outgoing.clear();
     let mut forget = |models: &mut HashMap<ModelKey, ModelState>,
@@ -1128,8 +1141,14 @@ fn prepare_models(
         models,
         carvable,
         kept,
+        anew,
         ..
     } = &mut *models;
+    for gltf in anew.drain(..) {
+        if let Some(path) = gltf.path() {
+            assets.reload(path.clone());
+        }
+    }
     let cuttable: Vec<(ModelKey, Arc<PreparedModel>)> = models
         .iter()
         .filter_map(|(key, state)| {

@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 use crate::core::content::{
-    ContentFile, ContentId, ContentProblem, ContentRegistry, LoadStep, Loading, NamedContent,
-    Nearby, RowCheck, serial,
+    Content, ContentFile, ContentId, ContentProblem, ContentRegistry, LoadStep, Loading,
+    NamedContent, Nearby, RowCheck, serial,
 };
 use crate::core::units::{Degrees, Meters, Storey};
 use crate::systems::actor::skeleton::{Declared, MoveName};
@@ -190,6 +190,16 @@ pub struct WallPieces {
     pub every: Meters,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub post: Option<PropId>,
+}
+
+/// Whether the model of `prop` is ever cut: a prop gates stand in, or the piece of a wall kind,
+/// the last of which along a run is cut to fit.
+pub fn cut_ever(content: &Content, prop: PropId) -> bool {
+    prop.get(content).carvable
+        || content
+            .table::<WallDef>()
+            .rows()
+            .any(|wall| matches!(&wall.look, WallLook::Pieces(pieces) if pieces.piece == prop))
 }
 
 /// A coping along the top of a wall, `thick` high and standing `proud` of its faces: the ledge

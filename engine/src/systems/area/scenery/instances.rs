@@ -63,6 +63,7 @@ use crate::systems::area::prop_material::{PropMaterialDef, PropMaterialId};
 use crate::systems::area::sky::{SkyCondition, SkyOver};
 use crate::systems::area::storey::StoreyPos;
 use crate::systems::area::{Area, AreaModule, PropPlacement};
+use crate::systems::build;
 use crate::systems::build::building::{BuiltKey, BuiltPiece, BuiltShape};
 
 /// The lots of props and copies a sight takes in picked.
@@ -1959,7 +1960,7 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
                         def.model.path(),
                     );
                     if let Some(mut models) = world.get_resource_mut::<PropModels>() {
-                        models.want(&model, def.carvable);
+                        models.want(&model, build::cut_ever(&streaming.content, prop));
                     }
                     model
                 })
