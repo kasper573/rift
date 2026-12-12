@@ -4,22 +4,21 @@
 use bevy::ecs::entity::EntityHashMap;
 use bevy::light::cascade::Cascade;
 use bevy::light::{
-    CascadeShadowConfig, CascadeShadowConfigBuilder, Cascades, DirectionalLight, PointLight,
-    SunDisk, VolumetricLight,
+    CascadeShadowConfig, CascadeShadowConfigBuilder, Cascades, DirectionalLight,
+    DirectionalLightShadowMap, PointLight, PointLightShadowMap, SunDisk, VolumetricLight,
 };
 use bevy::math::{DMat3, DQuat, DVec2, DVec3};
 use bevy::pbr::MAX_CASCADES_PER_LIGHT;
 use bevy::prelude::*;
 
-use super::clouds::{LOWEST_LIGHT, SHADOW_SPAN};
+use super::clouds::{LOWEST_LIGHT, shadow_span};
 use super::opacity::Opacity;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::ground::Heightfield;
-use crate::core::math::Rect;
-use crate::core::render::camera;
+use crate::core::render::RenderOrigin;
 use crate::core::render::video::{ShadowQuality, VideoPreferences};
+use crate::core::render::world::gpu::clipmap::ClipmapShown;
 use crate::core::render::world::sky::SunLight;
 use crate::core::units::{Degrees, Meters, Seconds};
 
@@ -43,21 +42,21 @@ const CLOSE_REACH: Meters = Meters(70.0);
 
 /// The share of the shadows' reach the finest cascade takes, nearest the camera, and the farthest
 /// it reaches.
-const NEAR_SHARE: f32 = 25.0 / 70.0;
+const NEAR_SHARE: f64 = 25.0 / 70.0;
 const NEAR_REACH: Meters = Meters(25.0);
 
 /// How many times farther each cascade reaches than the one before it, at the most: a reach that
 /// asks for more takes another cascade. A cascade's texels are spread evenly over all it reaches,
 /// so where it begins they are this many times coarser beside the view's pixels than where it
 /// ends.
-const CASCADE_GROWTH: f32 = 4.3;
+const CASCADE_GROWTH: f64 = 4.3;
 
 /// How near the camera the shadows reach at the least.
 const LEAST_REACH: Meters = Meters(1.0);
 
 /// How many steps a shadows' reach takes as it doubles: the shadow map's texels grow and shrink
 /// with it, so it moves only by steps, and only on to the next once the view needs it.
-const REACH_STEPS_A_DOUBLING: f32 = 4.0;
+const REACH_STEPS_A_DOUBLING: f64 = 4.0;
 
 /// How many rays along each edge of a camera's view find how far it sees the ground.
 const RIM_RAYS: u32 = 8;
@@ -77,7 +76,7 @@ pub fn sun(color: Color, illuminance: f32, elevation: Degrees, azimuth: Degrees)
         CascadeGrids::default(),
         VolumetricLight,
         SunDisk::OFF,
-        sun_transform(elevation, azimuth, Vec2::ZERO),
+        sun_transform(elevation, azimuth, Vec2::ZERO, Meters(0.0)),
     )
 }
 
@@ -131,32 +130,33 @@ impl ShadowReach {
         ShadowReach(Meters(NEAR_REACH.0 * grown))
     }
 
-    /// The reach a camera with `clip_from_view` at `eye` needs over ground of `heights` within
-    /// `bounds`: as far along the camera's gaze as the farthest ground the rim of its view can
-    /// show. Over a field of heights, the higher up the view a point lies the farther the ground
-    /// it shows, so no ground in view lies farther than the rim's.
+    /// The reach a camera with `clip_from_view` at `eye` needs over the `ground` as it is drawn:
+    /// as far along the camera's gaze as the farthest ground the rim of its view can show. Over
+    /// a field of heights, the higher up the view a point lies the farther the ground it shows,
+    /// so no ground in view lies farther than the rim's. The eye is told from `origin`.
     pub fn seen(
         clip_from_view: Mat4,
         eye: &GlobalTransform,
-        heights: &Heightfield,
-        bounds: Rect<Meters>,
+        origin: &RenderOrigin,
+        ground: &ClipmapShown,
     ) -> ShadowReach {
-        let forward = *eye.forward();
+        let forward = eye.forward().as_dvec3();
+        let from = origin.world_space(eye.translation());
         let farthest = ShadowReach::farthest().0;
         let seen = rim()
             .filter_map(|corner| {
-                let ray = ray_through(clip_from_view, eye, corner)?;
-                camera::ground_sight(heights, bounds, ray, farthest)
+                let ray = origin.ray(ray_through(clip_from_view, eye, corner)?);
+                let along = ground.sight(ray, farthest)?;
+                Some((ray.origin + ray.direction * along - from).dot(forward))
             })
-            .map(|seen| (seen - eye.translation()).dot(forward))
-            .fold(0.0, f32::max);
+            .fold(0.0, f64::max);
         ShadowReach::stepped_to(Meters(seen))
     }
 
     /// The reach that follows this one to `needed`: on up a step as soon as the view needs more,
     /// and down only once it needs two steps less, so a view on the edge of a step keeps to it.
     pub fn following(self, needed: ShadowReach) -> ShadowReach {
-        let step = 2.0f32.powf(1.0 / REACH_STEPS_A_DOUBLING);
+        let step = 2.0f64.powf(1.0 / REACH_STEPS_A_DOUBLING);
         if needed.0.0 > self.0.0 || needed.0.0 * step * step < self.0.0 {
             needed
         } else {
@@ -296,13 +296,13 @@ pub(super) fn cast_shadows(
 }
 
 /// Where a sun `elevation` above the horizon at `azimuth` clockwise from north shines from, the
-/// field of cloud's shadows laid over the ground round `over` along its rays, squeezed across them
-/// as the light sinks so they reach as far at every hour, and no further once it stands on the
-/// horizon, where they would reach without end.
-pub fn sun_transform(elevation: Degrees, azimuth: Degrees, over: Vec2) -> Transform {
+/// field of cloud's shadows laid over the ground round `over`, under an eye standing `high` over
+/// it, along its rays, squeezed across them as the light sinks so they reach as far at every hour,
+/// and no further once it stands on the horizon, where they would reach without end.
+pub fn sun_transform(elevation: Degrees, azimuth: Degrees, over: Vec2, high: Meters) -> Transform {
     let toward_sun = toward(elevation, azimuth);
     let over = Vec3::new(over.x, 0.0, over.y);
-    let span = SHADOW_SPAN.0 / 2.0;
+    let span = (shadow_span(high).0 / 2.0) as f32;
     let slant = Degrees(elevation.0.max(LOWEST_LIGHT)).radians().0.sin();
     Transform::from_translation(over + toward_sun * 50.0)
         .looking_at(over, Vec3::Y)
@@ -342,9 +342,10 @@ impl Lamp {
             .id();
         for from in AURA_SIDES {
             let side = self.point(world, phase, AURA_SHARE);
-            world
-                .entity_mut(side)
-                .insert((Transform::from_translation(from * aura.0), ChildOf(lamp)));
+            world.entity_mut(side).insert((
+                Transform::from_translation(from * aura.0 as f32),
+                ChildOf(lamp),
+            ));
         }
         lamp
     }
@@ -359,14 +360,14 @@ impl Lamp {
         let light = PointLight {
             color: self.color,
             intensity: full,
-            range: self.radius.0,
+            range: self.radius.0 as f32,
             radius: 0.05,
             shadow_maps_enabled: casting,
             ..default()
         };
         let light = match self.shadows_from {
             Some(from) => PointLight {
-                shadow_map_near_z: from.0,
+                shadow_map_near_z: from.0 as f32,
                 ..light
             },
             None => light,
@@ -420,6 +421,30 @@ pub(super) fn cast_lamp_shadows(
     }
 }
 
+/// The shadow maps as wide as the player's video preferences draw shadows: the narrowest where
+/// they draw none, as the GPU keeps a map of each kind whether or not any light casts into it.
+pub(super) fn size_shadow_maps(
+    video: Res<VideoPreferences>,
+    mut sun: ResMut<DirectionalLightShadowMap>,
+    mut lamps: ResMut<PointLightShadowMap>,
+) {
+    let (sun_side, lamp_side) = match video.shadows {
+        ShadowQuality::Off => (UNCAST_MAP, UNCAST_MAP),
+        ShadowQuality::Low | ShadowQuality::High => {
+            (super::SHADOW_MAP, PointLightShadowMap::default().size)
+        }
+    };
+    if sun.size != sun_side {
+        sun.size = sun_side;
+    }
+    if lamps.size != lamp_side {
+        lamps.size = lamp_side;
+    }
+}
+
+/// The width in texels of a shadow map no light casts into.
+const UNCAST_MAP: usize = 1;
+
 /// How brightly a lamp's light shines: `full` at its brightest, `flicker` of that coming and
 /// going, `phase` into its wave.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
@@ -462,8 +487,8 @@ fn shadow_cascades(quality: ShadowQuality, reach: ShadowReach) -> CascadeShadowC
     let past_near = ((reach / near).ln() / CASCADE_GROWTH.ln()).ceil() as usize;
     CascadeShadowConfigBuilder {
         num_cascades: (1 + past_near).clamp(most.min(2), most),
-        maximum_distance: reach,
-        first_cascade_far_bound: near,
+        maximum_distance: reach as f32,
+        first_cascade_far_bound: near as f32,
         ..default()
     }
     .build()

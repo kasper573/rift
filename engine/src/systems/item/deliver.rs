@@ -4,6 +4,7 @@
 use crate::core::script::owner_name;
 use crate::core::script::owner_site;
 use crate::systems::item::effects::PaysItems;
+use crate::systems::region::Whereabouts;
 use bevy_ecs::prelude::*;
 
 use crate::core::content::{Content, ContentProblem, Loading, SETTINGS_FILE, SavedList};
@@ -241,7 +242,9 @@ impl DeliveryReason {
         let marketed = |title: &str| (title.to_owned(), messages.market.message().to_owned());
         match self {
             DeliveryReason::InstanceCleared(area) => (
-                messages.instance.rewards_title(&area.get(content).name),
+                messages
+                    .instance
+                    .rewards_title(Whereabouts::anywhere_in(area).label(content)),
                 messages.instance.rewards_text().to_owned(),
             ),
             DeliveryReason::QuestCompleted(quest) => (
@@ -258,7 +261,7 @@ impl DeliveryReason {
             DeliveryReason::Given(row) => {
                 let source = row
                     .and_then(|row| source_name(content, row))
-                    .or_else(|| here.map(|area| area.get(content).name.clone()))
+                    .or_else(|| here.map(|area| Whereabouts::anywhere_in(area).label(content)))
                     .unwrap_or_default();
                 (
                     messages.deliver.given_items_title(source),

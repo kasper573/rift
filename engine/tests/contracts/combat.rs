@@ -142,7 +142,7 @@ fn an_attacked_monster_is_fought_until_it_falls() {
                 let apart = position(world, player)
                     .zip(position(world, foe))
                     .map_or(0.0, |(at, there)| at.distance_to(there));
-                if apart > reach + 1.0 && !movement::moving(world, player) {
+                if apart > f64::from(reach) + 1.0 && !movement::moving(world, player) {
                     stood_still += 1;
                 }
                 stat::effective(world, foe, StatKind::Health) < full

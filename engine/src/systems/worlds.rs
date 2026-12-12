@@ -5,6 +5,7 @@ use bevy_ecs::prelude::{Entity, World};
 use rayon::prelude::*;
 
 use crate::core::content::Content;
+use crate::core::par::PoolShare;
 use crate::core::text::LineText;
 use crate::core::time::{UnixMillis, WallClock};
 use crate::systems::WorldArea;
@@ -102,11 +103,16 @@ pub fn tick(
     above: &mut AboveWorlds,
 ) -> Vec<Departure> {
     let gone = confer(views, above, clock.now);
-    views
-        .par_iter_mut()
+    let mut ticking: Vec<&mut World> = views
+        .iter_mut()
         .filter_map(|world| world.as_deref_mut())
         .filter(|world| player::any_present(world))
-        .for_each(|world| step_area(world, clock));
+        .collect();
+    let share = PoolShare::among(ticking.len());
+    ticking.par_iter_mut().for_each(|world| {
+        world.insert_resource(share);
+        step_area(world, clock);
+    });
     gone
 }
 

@@ -8,6 +8,7 @@ use super::{ClientId, PlayedBy, Welcome};
 use crate::core::render::transition::WorldViewSystems;
 use crate::core::render::world::clouds::CloudDrift;
 use crate::core::time::{self, DayClock, ServerClock, WeatherClock};
+use crate::core::timeline;
 use crate::systems::chat::log::ChatLogPlugin;
 use crate::systems::friend::search::FoundCharactersPlugin;
 use crate::systems::history::HistoryBookPlugin;
@@ -96,7 +97,7 @@ fn record_welcome(
             .hear(time::real_uptime(&time), &mut clock, &mut day);
         weather.0 = welcome.weather;
         if let Some(clouds) = clouds.as_mut() {
-            **clouds = CloudDrift::told(welcome.clouds.to_array().into());
+            **clouds = CloudDrift::told(welcome.clouds.to_array().map(|axis| axis as f32).into());
         }
     }
 }
@@ -116,6 +117,9 @@ fn track_character(
             .map(|(character, ..)| character)
     });
     if mine.0 != my_character {
+        if my_character.is_some() {
+            timeline::mark("character arrived");
+        }
         mine.0 = my_character;
     }
 }

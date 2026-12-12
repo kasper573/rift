@@ -1,5 +1,7 @@
+mod adapter;
 pub mod camera;
 mod icons;
+pub mod origin;
 pub mod pick;
 pub mod present;
 pub mod sample;
@@ -7,12 +9,14 @@ pub mod transition;
 pub mod video;
 pub mod world;
 
+pub use adapter::HardwareAdapterPlugin;
 pub use camera::{
     CameraFocus, CameraFraming, CameraPreferences, CameraRig, CameraRigSystems, GroundHeights,
-    Orbit, PictureGrade, Shot, View, WorldCamera, Zoom, Zooms, cursor_ground, cursor_ray,
-    facing_of, facing_rotation, free_room, ground_height, ground_pos, surface_height, view_of,
-    window_point, window_size, world_point,
+    Orbit, PictureGrade, PointerReach, Shot, View, WorldCamera, Zoom, Zooms, cursor_ground,
+    cursor_ray, facing_of, facing_rotation, free_room, ground_height, surface_height, view_of,
+    window_point, window_point_through, window_size,
 };
+pub use origin::{RenderOrigin, WorldPlace, WorldRay};
 pub use pick::{Pointed, capsule_hit, pointed};
 
 use bevy::prelude::*;
@@ -42,6 +46,9 @@ impl Plugin for WorldRenderPlugin {
         // bindings however few they are. A camera has to be told so as it is spawned: bevy
         // leaves one that changes its mind later undefined.
         app.register_required_components::<Camera3d, NoIndirectDrawing>();
+        if !app.is_plugin_added::<origin::OriginPlugin>() {
+            app.add_plugins(origin::OriginPlugin);
+        }
         app.add_plugins((
             Material2dPlugin::<present::Present>::default(),
             world::WorldScenePlugin,
@@ -65,11 +72,20 @@ impl Plugin for WorldRenderPlugin {
         )
         .configure_sets(
             Update,
-            CameraRigSystems.before(transition::WorldViewSystems),
+            transition::WorldPlaceSystems
+                .after(RenderValueSystems)
+                .before(transition::WorldViewSystems),
+        )
+        .configure_sets(
+            Update,
+            CameraRigSystems
+                .before(transition::WorldViewSystems)
+                .before(transition::WorldPlaceSystems),
         )
         .init_resource::<camera::CameraShake>()
         .add_systems(Startup, present::setup)
         .add_systems(First, take_look.run_if(resource_exists_and_changed::<Look>))
+        .add_systems(PreUpdate, camera::keep_rig_over_origin)
         .add_systems(
             Update,
             (
@@ -78,13 +94,15 @@ impl Plugin for WorldRenderPlugin {
                 camera::ease.in_set(CameraRigSystems),
                 camera::stand_over_ground
                     .after(CameraRigSystems)
-                    .before(transition::WorldViewSystems),
+                    .before(transition::WorldPlaceSystems),
             ),
         )
         .add_systems(
             PostUpdate,
             (
-                camera::place.before(bevy::transform::TransformSystems::Propagate),
+                camera::place
+                    .before(origin::OriginSystems)
+                    .before(bevy::transform::TransformSystems::Propagate),
                 present::apply_present.after(bevy::transform::TransformSystems::Propagate),
             ),
         );

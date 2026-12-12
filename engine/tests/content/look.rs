@@ -189,6 +189,16 @@ fn an_option_frames_the_face_when_it_changes_only_what_a_portrait_shows() {
         let option = option(&content, look, key);
         assert_eq!(look::framing(&content, look, &option), framing, "{case}");
     }
+
+    let after = looks()
+        .try_load_after(&looks_cloaked(CLOTH_SPOT))
+        .unwrap_or_else(|report| panic!("{report}"));
+    let cloaked = dressed_in(&after, "man", &["cloak"], &[]);
+    assert_eq!(
+        look::framing(&after, &cloaked, &option(&after, &cloaked, "skin")),
+        LookFraming::Body,
+        "a tint shown again off the portrait once a part's mesh moved onto it"
+    );
 }
 
 #[test]
@@ -370,6 +380,11 @@ fn a_skeletons_look_options_must_not_contradict_each_other() {
 /// head, the tunic and the cloak share one material: its mask paints skin where the head and the
 /// cloak lie on its picture, and cloth where the tunic does.
 fn looks() -> Game {
+    looks_cloaked(SKIN_SPOT)
+}
+
+/// The looks, the cloak's mesh lying at `cloak` on the material's masks.
+fn looks_cloaked(cloak: Vec2) -> Game {
     let mesh = |spot: Option<Vec2>| {
         spot.map_or_else(|| skin_glb(&rig(), &[]), |spot| skin_glb_at(&rig(), spot))
     };
@@ -415,7 +430,7 @@ fn looks() -> Game {
             json!(["arm_left", "arm_right"]),
             None,
         ),
-        ("cloak", &["mesh"], json!(["back"]), Some(SKIN_SPOT)),
+        ("cloak", &["mesh"], json!(["back"]), Some(cloak)),
     ];
     let game = parts
         .into_iter()

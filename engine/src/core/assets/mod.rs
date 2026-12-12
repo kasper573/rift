@@ -1,7 +1,9 @@
 pub mod loader;
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use bevy::asset::io::{
     AssetReader, AssetReaderError, AssetSourceBuilder, AssetSourceId, ErasedAssetReader,
@@ -14,15 +16,26 @@ use bevy::world_serialization::WorldAsset;
 
 use crate::core::content::gltf;
 use crate::core::content::sync::SyncedAssets;
+use crate::core::work::{Work, WorkKind, WorkStep};
+
+/// Models loading: what a view shows is drawn from them, so it waits on them.
+pub static MODELS: WorkKind = WorkKind::new("Loading models", WorkStep::Loading);
+/// Pictures the world is drawn with loading: the ground's and the materials'.
+pub static TEXTURES: WorkKind = WorkKind::new("Loading textures", WorkStep::Loading);
+/// Pictures the interface shows loading: icons, cursors, the reliefs of cards.
+pub static INTERFACE_PICTURES: WorkKind =
+    WorkKind::new("Loading interface pictures", WorkStep::Loading);
+pub static SOUNDS: WorkKind = WorkKind::new("Loading sounds", WorkStep::Loading);
+pub static ANIMATIONS: WorkKind = WorkKind::new("Loading animations", WorkStep::Loading);
 
 /// A model's scene as a prop, an item or what a figure holds is drawn: its textures stand on the
 /// GPU alone, as nothing reads them back, where a skin's are read for its paint.
 pub fn model_scene(
+    work: &Work,
     assets: &AssetServer,
     model: impl Into<AssetPath<'static>>,
 ) -> Handle<WorldAsset> {
-    assets
-        .load_builder()
+    work.loads(assets, &MODELS)
         .with_settings(drawn_only)
         .load(GltfAssetLabel::Scene(0).from_asset(model))
 }
@@ -31,9 +44,12 @@ pub fn model_scene(
 /// buffers, so its meshes stay off the GPU, and its textures stand there alone as
 /// [`model_scene`]'s do. It loads through a source of its own, so a scene of the same model, which
 /// bevy draws from those meshes, loads apart from it.
-pub fn model(assets: &AssetServer, model: impl Into<AssetPath<'static>>) -> Handle<Gltf> {
-    assets
-        .load_builder()
+pub fn model(
+    work: &Work,
+    assets: &AssetServer,
+    model: impl Into<AssetPath<'static>>,
+) -> Handle<Gltf> {
+    work.loads(assets, &MODELS)
         .with_settings(read_into_arenas)
         .load(model.into().with_source(ARENA_SOURCE))
 }
@@ -78,7 +94,18 @@ fn read_into_arenas(settings: &mut GltfLoaderSettings) {
 /// that file instead, the first of those bytes, so an image many models share, each bundle with
 /// its copy, loads once.
 #[derive(Resource, Clone, Default)]
-pub struct SyncedAssetReader(Arc<RwLock<SyncedAssets>>);
+pub struct SyncedAssetReader {
+    assets: Arc<RwLock<SyncedAssets>>,
+    /// Each model read, by path, and the images it names.
+    named: Arc<Mutex<HashMap<String, Vec<NamedImage>>>>,
+}
+
+/// An image a model names, and the file holding the same bytes it was read as, where it was read
+/// as another.
+struct NamedImage {
+    image: String,
+    read_as: Option<String>,
+}
 
 impl SyncedAssetReader {
     /// Has `app` load every asset through these files, from each source the engine loads from.
@@ -88,8 +115,24 @@ impl SyncedAssetReader {
         }
     }
 
-    pub fn replace(&self, assets: SyncedAssets) {
-        *self.0.write().expect("synced assets lock") = assets;
+    /// Reads every asset through `assets` from now on, and tells each model read already that
+    /// names an image `assets` reads as another file than before: a model reads its images as
+    /// it is read, so it is read again for them.
+    pub fn replace(&self, assets: SyncedAssets) -> Vec<String> {
+        let renamed = self
+            .named
+            .lock()
+            .expect("named images lock")
+            .iter()
+            .filter(|(_, images)| {
+                images
+                    .iter()
+                    .any(|named| assets.copy_of(&named.image) != named.read_as.as_deref())
+            })
+            .map(|(model, _)| model.clone())
+            .collect();
+        *self.assets.write().expect("synced assets lock") = assets;
+        renamed
     }
 
     fn source(&self) -> AssetSourceBuilder {
@@ -98,18 +141,30 @@ impl SyncedAssetReader {
     }
 
     fn get(&self, path: &Path) -> Option<Arc<[u8]>> {
-        let assets = self.0.read().expect("synced assets lock");
-        let bytes = assets.read(path.to_str()?)?;
+        let assets = self.assets.read().expect("synced assets lock");
+        let file = path.to_str()?;
+        let bytes = assets.read(file)?;
         if path.extension().is_none_or(|extension| extension != "glb") {
             return Some(bytes);
         }
         let model = AssetPath::from_path(path);
+        let named = RefCell::new(Vec::new());
         let shared = |uri: &str| {
             let image = model.resolve_embed_str(uri).ok()?;
-            let first = assets.copy_of(image.path().to_str()?)?;
-            Some(format!("/{first}"))
+            let image = image.path().to_str()?;
+            let first = assets.copy_of(image);
+            named.borrow_mut().push(NamedImage {
+                image: image.to_owned(),
+                read_as: first.map(str::to_owned),
+            });
+            Some(format!("/{}", first?))
         };
-        Some(gltf::with_images_renamed(&bytes, shared).map_or(bytes, Arc::from))
+        let read = gltf::with_images_renamed(&bytes, shared).map_or(bytes, Arc::from);
+        self.named
+            .lock()
+            .expect("named images lock")
+            .insert(file.to_owned(), named.into_inner());
+        Some(read)
     }
 }
 

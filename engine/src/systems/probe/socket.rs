@@ -32,13 +32,18 @@ impl<Q: DeserializeOwned + Send + 'static> ProbeSocket<Q> {
     ) -> ProbeSocket<Q> {
         let stream = TcpStream::connect(driver)
             .unwrap_or_else(|error| panic!("the probe's driver at {driver}: {error}"));
+        // A line goes out in pieces, and the probe asks and answers one at a time: held back for
+        // the peer's delayed acknowledgement, each piece after the first would cost tens of ms.
+        stream
+            .set_nodelay(true)
+            .expect("the probe's socket sends at once");
         let questions = stream
             .try_clone()
             .expect("a second handle on the probe socket");
         let answers = Answers(Arc::new(Mutex::new(stream)));
         let (ask, asked) = channel();
         let thread_answers = answers.clone();
-        std::thread::spawn(move || {
+        crate::core::work::service(move || {
             for line in BufReader::new(questions).lines().map_while(Result::ok) {
                 if let Ok(question) = serde_json::from_str::<Q>(&line) {
                     if ask.send(question).is_err() {

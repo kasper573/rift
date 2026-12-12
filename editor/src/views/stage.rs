@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use engine::core::content::Content;
 use engine::core::math::{Offset, Pos};
+use engine::core::render::WorldPlace;
 use engine::core::units::{Degrees, HourOfDay, Meters, Radians};
 use engine::systems::area::scenery::Sources;
 use engine::systems::area::{self, Kept, PROP_STAGE, Picture, Pictured, Weather};
@@ -165,7 +166,7 @@ impl StageState {
     }
 
     /// A stage framing a thing `radius` metres big.
-    pub fn framing(radius: f32) -> StageState {
+    pub fn framing(radius: f64) -> StageState {
         StageState {
             camera: framing(radius),
             following: Offset::zero(),
@@ -300,9 +301,7 @@ pub fn standing(
     StandingActor {
         body,
         clip,
-        transform: bevy::prelude::Transform::from_translation(
-            engine::core::render::camera::world_point(center(), Meters(0.0)),
-        ),
+        place: WorldPlace::at(center(), Meters(0.0)),
         held,
         crossed,
         props,
@@ -334,12 +333,13 @@ pub fn center() -> Pos<Meters> {
 
 /// A camera at the editor's pitch, looking at the middle of the stage from far enough to see a
 /// thing `radius` metres big.
-pub fn framing(radius: f32) -> OrbitCamera {
+pub fn framing(radius: f64) -> OrbitCamera {
     OrbitCamera {
         target: center(),
         yaw: YAW.radians(),
         pitch: PITCH.radians(),
-        distance: Meters((radius.max(0.5) / (LENS.radians().0 / 2.0).sin()).max(2.5)),
+        distance: Meters((radius.max(0.5) / f64::from((LENS.radians().0 / 2.0).sin())).max(2.5)),
+        ..OrbitCamera::default()
     }
 }
 
@@ -396,6 +396,7 @@ pub fn request(editor: &mut Editor, ui: &Ui, view_key: &str, rect: Rect, shot: S
         key: view_key.to_owned(),
         size,
         camera,
+        transform: camera.transform(&picture.area.heights),
         weather: lit.weather.unwrap_or(picture.area.climate.first()),
         hour: lit.hour,
         picture,

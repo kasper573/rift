@@ -69,6 +69,7 @@ pub fn scatter(
         per_square_meter: DENSITY,
         seed: Rng::random_seed(),
         scale: ScaleRange::default(),
+        wading: None,
     });
     let label = format!(
         "Scatter {} over {} m² of {}",
@@ -98,19 +99,20 @@ pub fn overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, frame: 
         && let Some(to) = frame.drag_ground()
     {
         let region = Rect::from_points([*from, crate::views::snap(to, fine)]);
-        painter.add(egui::Shape::dashed_line(
+        ui::paint::dashed_line(
+            painter,
             &frame.canvas.outline(region),
             EStroke::new(1.5, color),
             6.0,
             4.0,
-        ));
+        );
         frame.labels.chip(
             frame.canvas.rect(region).min + Vec2::new(0.0, -4.0),
             format!(
                 "{} × {} m · about {} {}",
                 region.size.width,
                 region.size.height,
-                (region.area() * DENSITY).ceil(),
+                (region.area() * f64::from(DENSITY)).ceil(),
                 view.prop().map(file_title).unwrap_or("props")
             ),
             color,

@@ -67,9 +67,9 @@ pub enum ModelModule {
 pub const MAX_CHARACTER_TRIANGLES: usize = 8000;
 
 /// The radii a model's hitbox may take.
-pub const HITBOX_RADII: RangeInclusive<f32> = 0.1..=4.0;
+pub const HITBOX_RADII: RangeInclusive<f64> = 0.1..=4.0;
 /// The heights a model's hitbox may take.
-pub const HITBOX_HEIGHTS: RangeInclusive<f32> = 0.2..=8.0;
+pub const HITBOX_HEIGHTS: RangeInclusive<f64> = 0.2..=8.0;
 
 /// Refuses a layer of a model's vfx that the object they play on cannot carry, and a play that
 /// fills what its vfx doesn't declare.
@@ -698,8 +698,11 @@ impl ActorModel {
     /// The gait a body of this model covers ground at `speed` in, in `stance`: the one whose clip,
     /// at the model's scale, covers nearest that speed.
     pub fn gait(&self, stance: Option<StanceId>, speed: MetersPerSec) -> Action {
-        let mismatch =
-            |pace: MetersPerSec| (speed.0.0.max(1e-3) / (pace.0.0 * self.scale())).ln().abs();
+        let mismatch = |pace: MetersPerSec| {
+            (speed.0.0.max(1e-3) / (pace.0.0 * f64::from(self.scale())))
+                .ln()
+                .abs()
+        };
         self.skeleton
             .gaits(self.build(), stance)
             .iter()
@@ -720,7 +723,7 @@ impl ActorModel {
         match resolved.pace {
             _ if motion.strikes() => attack_speed.at_least(0.01),
             Some(pace) if motion.action().moves() && speed.0.0 > 0.0 => {
-                PlaybackRate(speed.0.0 / (pace.0.0 * self.scale()))
+                PlaybackRate((speed.0.0 / (pace.0.0 * f64::from(self.scale()))) as f32)
             }
             _ => PlaybackRate(1.0),
         }

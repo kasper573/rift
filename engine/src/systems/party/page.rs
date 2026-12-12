@@ -319,7 +319,9 @@ fn member_row(
             words.party.class_level(&class, class::level(world, seen)),
         ))
     });
-    let place = member.area.map(|area| Mention::Area(area).line(&content));
+    let place = member
+        .whereabouts
+        .map(|whereabouts| Mention::Place(whereabouts).line(&content));
     let state = match &standing {
         Standing::Away(_) => LineText::plain(frames::said(words, &standing, now)),
         _ => joined([class, place].into_iter().flatten()),
@@ -431,7 +433,7 @@ fn invite(
         } else {
             friend
                 .online_in
-                .map(|area| Mention::Area(area).line(&content))
+                .map(|whereabouts| Mention::Place(whereabouts).line(&content))
         };
         ui.push_id(("friend", friend.character.account.0), |ui| {
             let offered = (!friend.in_a_party).then_some(&friend.character);

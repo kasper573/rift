@@ -1,8 +1,12 @@
 use std::collections::{BTreeMap, HashMap};
 
+use noise::{Fbm, MultiFractal, NoiseFn, Perlin};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use bevy::math::DVec2;
+
+use crate::core::carve::{self, CarveAxis};
 use crate::core::content::gltf::{self, GltfInfo, Triangle};
 use crate::core::content::media::GltfInfos;
 use crate::core::content::{AssetKind, FileSize, ModelRef};
@@ -11,8 +15,9 @@ use crate::core::content::{
     PartSpec, Parts, RowCheck, serial,
 };
 use crate::core::geometry::Capsule;
-use crate::core::ground::TILE_SIDE;
-use crate::core::math::{Offset, Pos, Rect, Rng};
+use crate::core::ground::{Heightfield, WaterSurface};
+use crate::core::math::{Offset, Pos, Rect, Rng, smoothstep};
+use crate::core::render::world::gpu::arena::ColorVariety;
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::{Degrees, Meters};
 use crate::core::vfx::VfxPlay;
@@ -27,18 +32,25 @@ pub const MAX_PROP_TRIANGLES: usize = 96_000;
 pub const MAX_PROP_MATERIALS: usize = 8;
 /// How many vfx a prop or a body plays of its own accord at most.
 pub const MAX_EFFECTS: usize = 4;
+/// The most a prop's instances may vary in brightness, as a share of its own either way: past it
+/// the darkest would be black.
+pub const MAX_BRIGHTNESS_VARIETY: f32 = 0.9;
 pub const MIN_POLYGON_POINTS: usize = 3;
 pub const MAX_POLYGON_POINTS: usize = 64;
 pub const MAX_POLYGON_PARTS: usize = 32;
-/// How many props an area stands at most on a square of its ground, scattered ones included: a
-/// draw budget.
+/// How many props an area stands at most on a tile of its ground, scattered ones included, on
+/// average over each block of tiles its budgets hold over: a draw budget.
 pub const MAX_PROPS: usize = 2000;
 pub const MAX_SCATTERED: u32 = 500;
+/// How wide the cells are that the ground props take is filed under: a few props across, so
+/// asking what stands at a place passes over what stands there and beside it alone, however
+/// much stands on the tile.
+pub const FOOTPRINT_CELL: Meters = Meters(8.0);
 pub const MAX_DENSITY: f32 = 2.0;
 pub const MIN_SCALE: f32 = 0.25;
 pub const MAX_SCALE: f32 = 8.0;
-/// How deep a prop may be sunk into the ground.
-pub const MAX_SUNK: Meters = Meters(8.0);
+/// How far a prop's foot may stand from the ground under it, below it or above.
+pub const MAX_RISE: Meters = Meters(8.0);
 
 pub const PROP_GLB: PartSpec = PartSpec::File {
     name: "model",
@@ -67,12 +79,9 @@ pub struct PropDef {
     /// Whether it keeps the rain off the ground under it, as a roof or a dense canopy does.
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub shelter: bool,
-    /// Whether it rests on what lies under it, as a rug, a doormat or the shine marking a warp
-    /// does: lifted out of a floor placed where it stands onto the floor's top, let down onto the
-    /// floor or ground under it, and tilted along a slope, its shape as it is. Without it, its foot
-    /// stands at the height of the ground under its middle.
-    #[serde(default, skip_serializing_if = "serial::is_false")]
-    pub snap_to_ground: bool,
+    /// What its foot stands on, a placement's `rise` from there.
+    #[serde(default, skip_serializing_if = "PropStance::is_ground")]
+    pub stands: PropStance,
     /// Keyed by the name of a material of the model.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub materials: BTreeMap<String, PropMaterialId>,
@@ -84,6 +93,52 @@ pub struct PropDef {
     /// it leaves the water as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ripples: Option<RippleSource>,
+    /// Whether it is set into the walls it stands in, as a mason sets a gate: each wall that
+    /// takes it is cut to its outline round it, seen along the axis one passes through it by, and
+    /// open where its outline is, so it stands in the wall with nothing open round it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carves: Option<Carving>,
+    /// Whether a prop that carves may be set into it, as into a wall.
+    #[serde(default, skip_serializing_if = "serial::is_false")]
+    pub carvable: bool,
+    /// How far its instances vary in colour from one to the next, so no two stand alike.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub varies: Option<ColorVariety>,
+}
+
+/// What a prop's foot stands on.
+#[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PropStance {
+    /// The ground under its middle.
+    #[default]
+    Ground,
+    /// What lies under it, as a rug, a doormat or the shine marking a warp does: lifted out of a
+    /// floor placed where it stands onto the floor's top, let down onto the floor or ground under
+    /// it, and tilted along a slope, its shape as it is.
+    Snap,
+    /// The water's surface where water lies over the ground under its middle, as ice, a buoy or
+    /// a raft does; the ground where it is dry.
+    Afloat,
+}
+
+impl PropStance {
+    pub fn is_ground(&self) -> bool {
+        *self == PropStance::Ground
+    }
+}
+
+/// How a prop is set into a wall: the axis of its model one passes along to go through it.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Carving {
+    pub through: CarveAxis,
+    /// Its model's outline seen along `through`, across and up the model, and how far its model
+    /// runs along `through` either way, read from the model as the prop loads.
+    #[serde(skip)]
+    pub outline: Vec<DVec2>,
+    #[serde(skip)]
+    pub deep: f64,
 }
 
 /// A vfx a prop plays over and over, under the sky its condition holds in or always: a fire's
@@ -154,12 +209,12 @@ impl PropDef {
         let model_width = bounds.map_or(0.0, |bounds| {
             [bounds.min.x, bounds.max.x, bounds.min.z, bounds.max.z]
                 .into_iter()
-                .map(f32::abs)
-                .fold(0.0, f32::max)
+                .map(|axis| f64::from(axis).abs())
+                .fold(0.0, f64::max)
         });
         Capsule {
             radius: self.footprint.reach().unwrap_or(Meters(model_width)),
-            height: Meters(bounds.map_or(0.0, |bounds| bounds.max.y)),
+            height: Meters(bounds.map_or(0.0, |bounds| f64::from(bounds.max.y))),
         }
     }
 }
@@ -170,6 +225,20 @@ impl Bundle for PropDef {
     fn read_parts(&mut self, parts: &mut Parts) {
         if let Some(glb) = parts.required(PROP_GLB) {
             self.model = ModelRef::new(parts.path(glb));
+            if let Some(carving) = &mut self.carves
+                && let Some(triangles) = parts
+                    .bytes(glb)
+                    .and_then(|bytes| gltf::triangles(&bytes).ok())
+            {
+                carving.outline =
+                    carve::outline_of(&triangles, carving.through).unwrap_or_default();
+                let through = carving.through.way();
+                carving.deep = triangles
+                    .iter()
+                    .flat_map(|triangle| triangle.corners)
+                    .map(|corner| corner.as_dvec3().dot(through).abs())
+                    .fold(0.0, f64::max);
+            }
             if let Some(info) = parts.gltf_info(glb) {
                 let mut cx = RowCheck::default();
                 check_mesh(&info, parts.weight(glb), &mut cx);
@@ -204,10 +273,13 @@ impl ContentFile for PropDef {
             fade: false,
             shadow: true,
             shelter: false,
-            snap_to_ground: false,
+            stands: PropStance::Ground,
             materials: BTreeMap::new(),
             effects: Vec::new(),
             ripples: None,
+            carves: None,
+            carvable: false,
+            varies: None,
         })
     }
 
@@ -215,6 +287,16 @@ impl ContentFile for PropDef {
         cx.count("/effects", self.effects.len(), 0, MAX_EFFECTS, "vfx");
         if let Some(ripples) = &self.ripples {
             ripples.check("/ripples", cx);
+        }
+        if let Some(varies) = &self.varies {
+            cx.range(
+                "/varies/brightness",
+                varies.brightness,
+                0.0,
+                MAX_BRIGHTNESS_VARIETY,
+                "of its own brightness",
+            );
+            cx.range("/varies/hue", varies.hue.0, 0.0, 180.0, "°");
         }
         match &self.footprint {
             Footprint::None => {}
@@ -284,7 +366,7 @@ impl Footprint {
     /// Whether `point` lies on the footprint of a prop standing at `at`, turned by `yaw` and
     /// `scale` times its size.
     pub fn covers(&self, at: Pos<Meters>, yaw: Degrees, scale: f32, point: Pos<Meters>) -> bool {
-        let local = Degrees(-yaw.0).rotate(point - at) / scale.max(f32::EPSILON);
+        let local = Degrees(-yaw.0).rotate(point - at) / f64::from(scale).max(f64::EPSILON);
         match self {
             Footprint::None => false,
             Footprint::Circle { radius } => local.length() <= radius.0,
@@ -300,13 +382,13 @@ impl Footprint {
     /// The corners of each part of the footprint as placed, going round it; none for a prop taking
     /// no ground.
     pub fn outlines(&self, at: Pos<Meters>, yaw: Degrees, scale: f32) -> Vec<Vec<Pos<Meters>>> {
-        let place = |local: Pos<Meters>| at + yaw.rotate(local.to_vector() * scale);
+        let place = |local: Pos<Meters>| at + yaw.rotate(local.to_vector() * f64::from(scale));
         match self {
             Footprint::None => Vec::new(),
             Footprint::Circle { radius } => vec![
                 (0..24)
                     .map(|step| {
-                        let angle = std::f32::consts::TAU * step as f32 / 24.0;
+                        let angle = std::f64::consts::TAU * f64::from(step) / 24.0;
                         place(Pos::new(angle.cos() * radius.0, angle.sin() * radius.0))
                     })
                     .collect(),
@@ -333,7 +415,7 @@ impl Footprint {
             .into_iter()
             .flatten()
             .map(|corner| corner.to_vector().length())
-            .reduce(f32::max)
+            .reduce(f64::max)
             .map(Meters)
     }
 
@@ -357,8 +439,10 @@ impl Footprint {
     }
 }
 
-/// A prop standing in an area, `sunk` that far into the ground under it, as a boulder bedded in
-/// a hillside is.
+/// A prop standing in an area, its foot `rise` above the ground under its middle: below it where
+/// that is less than nothing, as a boulder bedded in a hillside is, or a wall built level along a
+/// rising slope; above it, as the coping of a retaining wall stands level with the terrace it
+/// holds.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PropPlacement {
@@ -375,7 +459,7 @@ pub struct PropPlacement {
     )]
     pub scale: f32,
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
-    pub sunk: Meters,
+    pub rise: Meters,
 }
 
 impl PropPlacement {
@@ -388,11 +472,11 @@ impl PropPlacement {
             "times the model's size,",
         );
         cx.range(
-            format!("{pointer}/sunk"),
-            self.sunk.0,
-            0.0,
-            MAX_SUNK.0,
-            "m into the ground",
+            format!("{pointer}/rise"),
+            self.rise.0,
+            -MAX_RISE.0,
+            MAX_RISE.0,
+            "m from the ground",
         );
     }
 }
@@ -413,7 +497,108 @@ pub struct Scatter {
     pub seed: u64,
     #[serde(default, skip_serializing_if = "ScaleRange::is_default")]
     pub scale: ScaleRange,
+    /// How it grows where water lies over the ground: without it, it grows on dry ground alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wading: Option<Wading>,
 }
+
+/// How a strewn kind grows where water lies over the ground, as reeds and rushes do: in clumps
+/// about `clumps` wide, dense within them and none between, fewer and smaller as the water
+/// deepens, until none grow where it lies `deepest` deep; and on the dry ground beside the water
+/// in its clumps, as thickly as `ashore` of how thickly it grows in them.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Wading {
+    pub clumps: Meters,
+    pub deepest: Meters,
+    pub ashore: f32,
+}
+
+impl Wading {
+    pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
+        cx.at_least(format!("{pointer}/clumps"), self.clumps.0, 1.0, "metres");
+        cx.range(
+            format!("{pointer}/deepest"),
+            self.deepest.0,
+            0.05,
+            100.0,
+            "metres deep",
+        );
+        cx.range(
+            format!("{pointer}/ashore"),
+            self.ashore,
+            0.0,
+            1.0,
+            "of its clumps",
+        );
+    }
+}
+
+/// Whether what a scatter or a stand strews grows where it would stand, by the water over the
+/// ground there, as its wading has it. Its clumps lie by place alone, so the scatters a stretch of
+/// water is split into join up, and kinds that wade alike share their shallows; which of the
+/// places in them it fills it draws from its seed, the same on every machine.
+pub struct Wades {
+    wading: Option<(Wading, Fbm<Perlin>)>,
+    seed: u64,
+}
+
+impl Wades {
+    pub fn new(wading: Option<Wading>, seed: u64) -> Wades {
+        Wades {
+            wading: wading.map(|wading| {
+                let noise = Fbm::<Perlin>::new(CLUMP_SEED)
+                    .set_octaves(CLUMP_OCTAVES)
+                    .set_persistence(CLUMP_PERSISTENCE)
+                    .set_frequency(1.0 / wading.clumps.0);
+                (wading, noise)
+            }),
+            seed,
+        }
+    }
+
+    /// Whether it grows at `at`, under `depth` of water there, none on dry ground.
+    pub fn grows(&self, at: Pos<Meters>, depth: Option<Meters>) -> bool {
+        let Some((wading, noise)) = &self.wading else {
+            return depth.is_none();
+        };
+        let (deep, thickly) = match depth {
+            None => (0.0, f64::from(wading.ashore)),
+            Some(depth) if depth.0 >= wading.deepest.0 => return false,
+            Some(depth) => (depth.0 / wading.deepest.0, 1.0),
+        };
+        let clumped = (noise.get([at.x, at.y]) + 1.0) / 2.0;
+        let edge = CLUMP_EDGE + CLUMP_EDGE_RISE * deep;
+        let within = f64::from(smoothstep(
+            edge as f32,
+            (edge + CLUMP_BORDER) as f32,
+            clumped as f32,
+        ));
+        drawn_at(at, self.seed) < within * thickly
+    }
+}
+
+/// A draw between 0 and 1 for the place `at`, the same on every machine for the same seed.
+fn drawn_at(at: Pos<Meters>, seed: u64) -> f64 {
+    let mut hash = at.x.to_bits() ^ at.y.to_bits().rotate_left(32) ^ seed;
+    hash ^= hash >> 30;
+    hash = hash.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    hash ^= hash >> 27;
+    hash = hash.wrapping_mul(0x94d0_49bb_1331_11eb);
+    hash ^= hash >> 31;
+    (hash >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// How a wading kind's clumps lie: noise from this seed, of so many octaves, each this much of the last; where in
+/// it, from 0 to 1, a clump's edge lies in the shallowest water and how much higher in the
+/// deepest it grows in, so its clumps grow fewer and smaller; and how far past its edge a clump
+/// grows whole.
+const CLUMP_SEED: u32 = 0x5EED_C1A5;
+const CLUMP_OCTAVES: usize = 2;
+const CLUMP_PERSISTENCE: f64 = 0.4;
+const CLUMP_EDGE: f64 = 0.48;
+const CLUMP_EDGE_RISE: f64 = 0.14;
+const CLUMP_BORDER: f64 = 0.02;
 
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -458,6 +643,9 @@ impl Scatter {
             MAX_SCALE,
             "times the model's size,",
         );
+        if let Some(wading) = &self.wading {
+            wading.check(&format!("{pointer}/wading"), cx);
+        }
         if self.count() > MAX_SCATTERED {
             cx.error(
                 format!("{pointer}/per_square_meter"),
@@ -469,7 +657,9 @@ impl Scatter {
     }
 
     pub fn count(&self) -> u32 {
-        (self.region.area() * self.per_square_meter).ceil().max(0.0) as u32
+        (self.region.area() * f64::from(self.per_square_meter))
+            .ceil()
+            .max(0.0) as u32
     }
 
     /// The props the scatter strews, the same for the same seed on every machine, but for those
@@ -478,13 +668,56 @@ impl Scatter {
         &'a self,
         clearing: &'a ScatterClearing,
     ) -> impl Iterator<Item = PropPlacement> + 'a {
+        let wades = Wades::new(self.wading, self.seed);
+        self.drawn()
+            .filter(move |placed| clearing.lets_grow(placed, &wades))
+    }
+
+    /// The props of [`Scatter::expand`] that `shows` takes: by the water and the ground read no
+    /// finer than `spacing`, or at their finest with none. A prop is asked about its ground only
+    /// once `shows` takes it, so a view from far off, which takes few, reads little.
+    pub fn expand_shown<'a>(
+        &'a self,
+        clearing: &'a ScatterClearing,
+        spacing: Option<Meters>,
+        shows: impl Fn(&PropPlacement) -> bool + 'a,
+    ) -> impl Iterator<Item = PropPlacement> + 'a {
+        let wades = Wades::new(self.wading, self.seed);
+        self.drawn().filter(move |placed| {
+            shows(placed)
+                && match spacing {
+                    Some(spacing) => clearing.lets_grow_from_afar(placed, &wades, spacing),
+                    None => clearing.lets_grow(placed, &wades),
+                }
+        })
+    }
+
+    /// Where the scatter strews otherwise by `now` than by `before`, among the props it draws
+    /// `within`: each that one lets grow and the other doesn't, and whether it grows now.
+    pub fn grows_otherwise<'a>(
+        &'a self,
+        within: impl Fn(Pos<Meters>) -> bool + 'a,
+        now: &'a ScatterClearing,
+        before: &'a ScatterClearing,
+    ) -> impl Iterator<Item = (Pos<Meters>, bool)> + 'a {
+        let wades = Wades::new(self.wading, self.seed);
+        self.drawn()
+            .filter(move |placed| within(placed.at))
+            .filter_map(move |placed| {
+                let grows = now.lets_grow(&placed, &wades);
+                (grows != before.lets_grow(&placed, &wades)).then_some((placed.at, grows))
+            })
+    }
+
+    /// Every prop the scatter draws, those the ground kept clear leaves out among them.
+    fn drawn(&self) -> impl Iterator<Item = PropPlacement> + '_ {
         let mut rng = Rng::new(self.seed);
-        let drawn = (0..self.count()).filter_map(move |_| {
+        (0..self.count()).filter_map(move |_| {
             let prop = *rng.choose(&self.props)?;
             let at = self.region.origin
                 + Offset::new(
-                    rng.rand_float() * self.region.size.width,
-                    rng.rand_float() * self.region.size.height,
+                    f64::from(rng.rand_float()) * self.region.size.width,
+                    f64::from(rng.rand_float()) * self.region.size.height,
                 );
             let yaw = Degrees(rng.rand_float() * 360.0);
             let scale = self.scale.min + rng.rand_float() * (self.scale.max - self.scale.min);
@@ -493,38 +726,42 @@ impl Scatter {
                 at,
                 yaw,
                 scale,
-                sunk: Meters::default(),
+                rise: Meters::default(),
             })
-        });
-        drawn.filter(|placed| clearing.keeps_clear(placed))
+        })
     }
 }
 
-/// The ground an area's placed props and its objects stand on, which its scatters strew nothing
-/// on: a scattered prop is left out where it would stand, or its own footprint reach, within
-/// theirs.
+/// The ground an area's placed props and its objects stand on, which its scatters and its
+/// terrains' stands strew nothing on: a strewn prop is left out where it would stand, or its own
+/// footprint reach, within theirs.
+#[derive(Clone)]
 pub struct ScatterClearing {
     taken: Vec<Vec<Pos<Meters>>>,
     index: SpatialIndex,
     strewn: HashMap<PropId, Footprint>,
+    ground: Option<(Heightfield, WaterSurface)>,
 }
 
 impl Default for ScatterClearing {
     fn default() -> ScatterClearing {
         ScatterClearing {
             taken: Vec::new(),
-            index: SpatialIndex::new(TILE_SIDE),
+            index: SpatialIndex::new(FOOTPRINT_CELL),
             strewn: HashMap::new(),
+            ground: None,
         }
     }
 }
 
 impl ScatterClearing {
-    /// The ground `placed` takes, clear of what `scatters` strew.
+    /// The ground `placed` takes, clear of the props `strewn`, scattered or grown by a stand, over
+    /// `heights` under `water`, where only what wades grows.
     pub fn of<'a>(
         content: &Content,
         placed: impl IntoIterator<Item = &'a PropPlacement>,
-        scatters: impl IntoIterator<Item = &'a Scatter>,
+        strewn: impl IntoIterator<Item = PropId>,
+        (heights, water): (&Heightfield, &WaterSurface),
     ) -> ScatterClearing {
         let taken: Vec<Vec<Pos<Meters>>> = placed
             .into_iter()
@@ -533,22 +770,54 @@ impl ScatterClearing {
                 def.footprint.outlines(placed.at, placed.yaw, placed.scale)
             })
             .collect();
-        let mut index = SpatialIndex::new(TILE_SIDE);
+        let mut index = SpatialIndex::new(FOOTPRINT_CELL);
         index.refile(
             taken
                 .iter()
                 .map(|outline| Rect::from_points(outline.iter().copied())),
         );
-        let strewn = scatters
+        let strewn = strewn
             .into_iter()
-            .flat_map(|scatter| &scatter.props)
-            .map(|&prop| (prop, prop.get(content).footprint.clone()))
+            .map(|prop| (prop, prop.get(content).footprint.clone()))
             .collect();
         ScatterClearing {
             taken,
             index,
             strewn,
+            ground: (!water.is_dry()).then(|| (heights.clone(), water.clone())),
         }
+    }
+
+    /// Whether a prop strewn at `placed` grows there: clear of the ground taken, and where water
+    /// lies over the ground, only as `wades` lets it.
+    pub fn lets_grow(&self, placed: &PropPlacement, wades: &Wades) -> bool {
+        let depth = self.ground.as_ref().and_then(|(heights, water)| {
+            water
+                .surface_over(heights, placed.at)
+                .map(|surface| Meters(surface.0 - heights.height_at(placed.at).0))
+        });
+        wades.grows(placed.at, depth) && self.keeps_clear(placed)
+    }
+
+    /// [`ScatterClearing::lets_grow`] by the water and the ground read no finer than `spacing`,
+    /// making no finer tile of either.
+    pub fn lets_grow_from_afar(
+        &self,
+        placed: &PropPlacement,
+        wades: &Wades,
+        spacing: Meters,
+    ) -> bool {
+        let depth = self.ground.as_ref().and_then(|(heights, water)| {
+            water
+                .surface_over_spacing(heights, placed.at, spacing)
+                .map(|surface| Meters(surface.0 - heights.height_at_spacing(placed.at, spacing).0))
+        });
+        wades.grows(placed.at, depth) && self.keeps_clear(placed)
+    }
+
+    /// The footprint of `prop`, where scatters or stands strew it.
+    pub fn strewn_footprint(&self, prop: PropId) -> Option<&Footprint> {
+        self.strewn.get(&prop)
     }
 
     /// Whether a prop a scatter strews at `placed` keeps clear of the ground taken: neither where
@@ -674,14 +943,14 @@ fn check_mesh(info: &GltfInfo, weight: Option<FileSize>, cx: &mut RowCheck) {
     cx.range("", info.materials.len(), 0, MAX_PROP_MATERIALS, "materials");
 }
 
-fn area_of(points: &[Pos<Meters>]) -> f32 {
+fn area_of(points: &[Pos<Meters>]) -> f64 {
     let count = points.len();
     (0..count)
         .map(|index| {
             let (a, b) = (points[index], points[(index + 1) % count]);
             a.x * b.y - b.x * a.y
         })
-        .sum::<f32>()
+        .sum::<f64>()
         .abs()
         / 2.0
 }

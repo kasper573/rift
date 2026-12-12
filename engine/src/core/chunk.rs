@@ -31,8 +31,8 @@ impl Chunk {
     pub fn rect(self) -> Rect<Meters> {
         Rect::new(
             Pos::new(
-                self.column as f32 * CHUNK_SIDE.0,
-                self.row as f32 * CHUNK_SIDE.0,
+                f64::from(self.column) * CHUNK_SIDE.0,
+                f64::from(self.row) * CHUNK_SIDE.0,
             ),
             Size::new(CHUNK_SIDE.0, CHUNK_SIDE.0),
         )
@@ -42,6 +42,25 @@ impl Chunk {
     /// none.
     pub fn around(at: Pos<Meters>, reach: Meters) -> impl Iterator<Item = Chunk> + use<> {
         ChunkSpan::around(at, reach).chunks()
+    }
+
+    /// The share of `ground` the chunk holds, 0 to 1: of ground of no size, all of it or none.
+    pub fn share_of(self, ground: Rect<Meters>) -> f64 {
+        let whole = ground.width() * ground.height();
+        if whole <= 0.0 {
+            return f64::from(u8::from(Chunk::at(ground.origin) == self));
+        }
+        self.rect()
+            .intersection(&ground)
+            .map_or(0.0, |held| held.width() * held.height() / whole)
+    }
+
+    /// How many chunks lie between this one and `other`, along the axis they lie farthest apart
+    /// on.
+    pub fn apart(self, other: Chunk) -> u32 {
+        self.column
+            .abs_diff(other.column)
+            .max(self.row.abs_diff(other.row))
     }
 }
 
@@ -59,6 +78,19 @@ impl ChunkSpan {
         ChunkSpan {
             first: Chunk::at(Pos::new(at.x - reach.0, at.y - reach.0)),
             last: Chunk::at(Pos::new(at.x + reach.0, at.y + reach.0)),
+        }
+    }
+
+    /// The chunks holding any ground of `ground`: one chunk, of ground of no size.
+    pub fn holding(ground: Rect<Meters>) -> ChunkSpan {
+        let first = Chunk::at(ground.min());
+        let last = |max: f64, first: i32| ((max / CHUNK_SIDE.0).ceil() as i32 - 1).max(first);
+        ChunkSpan {
+            first,
+            last: Chunk {
+                column: last(ground.max().x, first.column),
+                row: last(ground.max().y, first.row),
+            },
         }
     }
 

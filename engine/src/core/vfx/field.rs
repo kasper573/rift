@@ -36,23 +36,31 @@ pub struct ShaderFieldImage {
     pub side: usize,
 }
 
-/// What the field holds now, row by row, as it was last published: its texels as the picture
-/// keeps them.
+/// The rows of the field that were last published, from the row `from` on: their texels as the
+/// picture keeps them. Whoever publishes sends every row that changed since it last did, so the
+/// picture holds what the field holds.
 #[derive(Resource, Clone, Default, ExtractResource)]
 #[extract_app(RenderApp)]
-pub struct ShaderFieldWrite(Option<Arc<[f16]>>);
+pub struct ShaderFieldWrite {
+    from: u32,
+    texels: Option<Arc<[f16]>>,
+}
 
 impl ShaderFieldWrite {
-    /// A field holding `first` in the red of its texels and `second` in their green.
-    pub fn holding(first: &[f32], second: &[f32]) -> ShaderFieldWrite {
-        let paired: Vec<f32> = first
-            .iter()
-            .zip(second)
-            .flat_map(|(a, b)| [*a, *b])
-            .collect();
+    /// The rows of a field from its row `from` on, holding `first` in the red of their texels
+    /// and `second` in their green.
+    pub fn rows(from: usize, first: &[f32], second: &[f32]) -> ShaderFieldWrite {
+        let mut paired = vec![0.0; first.len() * 2];
+        let pairs = paired.as_chunks_mut::<2>().0.iter_mut();
+        for ((pair, first), second) in pairs.zip(first).zip(second) {
+            *pair = [*first, *second];
+        }
         let mut texels = vec![f16::ZERO; paired.len()];
         texels.convert_from_f32_slice(&paired);
-        ShaderFieldWrite(Some(texels.into()))
+        ShaderFieldWrite {
+            from: from as u32,
+            texels: Some(texels.into()),
+        }
     }
 }
 
@@ -89,8 +97,8 @@ impl Plugin for ShaderFieldPlugin {
     }
 }
 
-/// Writes the field into its picture on the GPU when it was published anew, or when the GPU
-/// holds the picture anew.
+/// Writes the rows published into the field's picture on the GPU when they were published anew,
+/// or when the GPU holds the picture anew.
 fn write_field(
     write: Res<ShaderFieldWrite>,
     field: Option<Res<ShaderFieldImage>>,
@@ -99,7 +107,7 @@ fn write_field(
     mut uploaded: ResMut<UploadedBytes>,
     mut written: Local<Option<TextureId>>,
 ) {
-    let (Some(field), Some(texels)) = (field, &write.0) else {
+    let (Some(field), Some(texels)) = (field, &write.texels) else {
         return;
     };
     let Some(gpu) = images.get(&field.image) else {
@@ -116,7 +124,11 @@ fn write_field(
         TexelCopyTextureInfo {
             texture: &gpu.texture,
             mip_level: 0,
-            origin: Origin3d::ZERO,
+            origin: Origin3d {
+                x: 0,
+                y: write.from,
+                z: 0,
+            },
             aspect: TextureAspect::All,
         },
         data,
@@ -127,7 +139,7 @@ fn write_field(
         },
         Extent3d {
             width: side,
-            height: side,
+            height: data.len() as u32 / (side * TEXEL_BYTES as u32),
             depth_or_array_layers: 1,
         },
     );

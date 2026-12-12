@@ -1,13 +1,18 @@
 pub mod blueprint;
+pub mod carve;
 pub mod character_select;
 pub mod fog;
+pub mod ground_sound;
 pub mod heavens;
+pub mod landform;
 pub mod lighting;
+pub mod made_terrain;
 pub mod object;
 pub mod prop;
 pub mod prop_material;
 pub mod query;
 pub mod rain;
+pub mod recheck;
 pub mod render;
 pub mod scene;
 pub mod scenery;
@@ -17,6 +22,7 @@ pub mod sky;
 pub mod snap;
 pub mod spawnable;
 pub mod stages;
+pub mod stand;
 pub mod terrain;
 pub mod transition;
 pub mod vfx;
@@ -30,23 +36,30 @@ pub use character_select::{AreaFixture, CharacterPlace, CharacterPlaceIndex, Ove
 pub use fog::{FogBank, FogShafts, LaidFog};
 
 pub use lighting::{Lighting, PointLightDef};
+pub use made_terrain::MadeTerrain;
 pub use object::{AreaObject, ObjectDef, ObjectShape};
-pub use prop::{Footprint, PropDef, PropId, PropPlacement, Scatter, ScatterClearing};
+pub use prop::{Footprint, PropDef, PropId, PropPlacement, PropStance, Scatter, ScatterClearing};
 pub use scene::SceneNode;
 pub use script::{
     AREA_RUNNER, BLUEPRINT_RUNNER, OBJECT_RUNNER, PLACED_RUNNERS, Place, Started, Warps,
 };
 pub use snap::SnapSurfaces;
+
+use self::carve::Carvings;
 pub use terrain::{SurfaceDef, SurfaceId, TerrainDef, TerrainId, Walk};
-pub use walk::{GroundHold, HeldMesh, Survey, SurveyAnswer, SurveyIsland, SurveyQuestion};
+pub use walk::{AreaWalk, WalkLayer, WalkQuestion, WalkReach, WalksHeld};
 pub use weather::{
-    Climate, DayCycle, Lightning, MAX_RAIN_SHELLS, NextSpell, RainSound, Rainfall, Spell,
-    SpellCourse, SpellLength, TimeOfDay, TimeOfDayName, Weather, Wind,
+    Climate, ClimateRegion, DayCycle, FallSound, Lightning, MAX_RAIN_SHELLS, NextSpell, Rainfall,
+    RegionClimate, Snowfall, Spell, SpellBounds, SpellCourse, SpellLength, TimeOfDay,
+    TimeOfDayName, Weather, WeatherRegion, Wind,
 };
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::convert::Infallible;
 use std::io;
 use std::sync::Arc;
+
+use rayon::prelude::*;
 
 use bevy_app::App;
 use bevy_ecs::component::Component;
@@ -54,46 +67,55 @@ use bevy_ecs::entity::Entity;
 use bevy_ecs::world::World;
 use bevy_math::{Vec3, Vec3Swizzles};
 use schemars::JsonSchema;
+use schemars::generate::SchemaSettings;
 use serde::{Deserialize, Serialize};
 use strum::{EnumString, IntoStaticStr, VariantArray};
 
+use self::recheck::{AreasRechecked, Rechecked};
+use crate::core::aged::AgedHold;
 use crate::core::audio::mix::AudioCategory;
 use crate::core::audio::playback::SfxId;
 use crate::core::audio::soundscape::{
     SoundscapeChannel, SoundscapeLayer, SoundscapeShape, SoundscapeZone,
 };
+use crate::core::chunk::{CHUNK_SIDE, Chunk};
 use crate::core::content::ErrorPlace;
 use crate::core::content::media::GltfInfos;
 use crate::core::content::{AssetKind, AudioRef};
 use crate::core::content::{
-    Bundle, Content, ContentFile, ContentId, ContentProblem, ContentRegistry, FileShape,
-    FileWriter, LoadStep, Loading, NamedContent, Nearby, PartSpec, Parts, RowCheck, fields_file,
-    serial,
+    Bundle, Content, ContentFile, ContentId, ContentProblem, ContentRegistry, FileHash, FileHashes,
+    FileShape, FileWriter, LoadStep, Loading, NamedContent, Nearby, PartSpec, Parts, RowCheck,
+    fields_file, serial,
 };
+use crate::core::derived::{self, DerivedKey};
 use crate::core::ground::{
-    GroundGrid, GroundSize, GroundValue, HeightRange, Heightfield, MAX_TERRAINS, MIN_SIDE,
-    PaintMap, SAMPLES_PER_METER, ShareMap, TILE_SIDE, TileAt, WaterMap, WaterSurface,
+    GroundGrid, GroundSize, GroundValue, Heightfield, KeptGround, LaidGround, MAX_TERRAINS,
+    MIN_SIDE, MadeTerrains, PaintMap, RainMap, Relief, SAMPLES_PER_METER, TILE_SIDE, TileAt,
+    TileKey, TileVersion, WarmthMap, WaterMap, WaterSurface,
 };
 use crate::core::math::{Offset, Pos, Rect, Size};
-use crate::core::script::{Expr, OwnerRow, ScriptModule, Scripts};
+use crate::core::script::{Expr, ScriptModule, Scripts};
 use crate::core::spatial::SpatialIndex;
-use crate::core::units::{Degrees, GridDims, MeterSize, Meters, Seconds};
+use crate::core::units::{Celsius, Degrees, GROUND_ORIGIN, GridDims, MeterSize, Meters, Seconds};
 use crate::systems::GameSettings;
 use crate::systems::actor::Pose;
+use crate::systems::area::scenery::expand::SceneryChunk;
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::sky::SkyTable;
+use crate::systems::area::stand::{GrownProp, Stands};
 use crate::systems::area_instance::AreaInstanceRules;
-use crate::systems::area_map::baked::{self, BakedMap, MAP_KEYS, MAP_PICTURES};
 use crate::systems::area_map::pictures::MapDetail;
+use crate::systems::habitat::Habitat;
 use crate::systems::mount::MountKind;
-use crate::systems::movement::{Bodies, NavMesh};
+use crate::systems::movement::{Bodies, WalkLimits};
 use crate::systems::npc::NpcId;
+use crate::systems::region::{self, AreaParent, RegionDef, RegionFault, Regions};
 use crate::systems::spawner::{SpawnSurface, Spawner};
 use crate::systems::water::{MAX_WATERS, WaterDef, WaterId};
 use blueprint::{FlattenAt, FlattenError};
 use lighting::MAX_LIGHTS;
 use prop::MAX_PROPS;
-use scene::{SCENE, scene_file};
+use scene::{SCENE, SCENE_FILE, scene_file};
 
 pub type AreaId = ContentId<AreaDef>;
 
@@ -115,6 +137,7 @@ pub fn content(registry: &mut ContentRegistry) {
         .bundle::<BlueprintDef>()
         .bundle::<AreaDef>()
         .named::<AreaDef>()
+        .file::<landform::LandDef>()
         .file::<world_map::WorldMapDef>()
         .file::<spawnable::SpawnableDef>()
         .named::<spawnable::SpawnableDef>()
@@ -131,6 +154,7 @@ pub fn content(registry: &mut ContentRegistry) {
         .hook(LoadStep::Expand, flatten_all)
         .hook(LoadStep::Assemble, build_all)
         .hook(LoadStep::Across, world_map::check_all)
+        .hook(LoadStep::Across, check_parents)
         .hook(LoadStep::Settings, fog::check_all);
 }
 
@@ -151,14 +175,19 @@ pub fn same_area(world: &World, a: Entity, b: Entity) -> bool {
     area(a).is_some() && area(a) == area(b)
 }
 
+/// How many chunks an area keeps what its stands grow in, at the most: several times those one
+/// hold of the ground round a body asks about, so that what its walks, its shelter and the
+/// holds beside it share is grown once.
+const GROWN_CHUNKS_KEPT: usize = 512;
+/// How many of a region's widths apart the ground is read at for the climate its weather runs in.
+const REGION_READS: f64 = 4.0;
 /// Ground can lean no further than upright.
 const UPRIGHT: Degrees = Degrees(90.0);
 /// Metres a pictured water's shore rises for each metre back from the waterline.
-const SHORE_RISE: f32 = 0.15;
+const SHORE_RISE: f64 = 0.15;
 
 /// The ground's heights, its paint, the surface of its water and the map of which of its waters
-/// lies where, a tile of each to a file named by the tile's place, and an overview of each over
-/// the whole ground, which answers for the tiles not loaded.
+/// lies where, a tile of each level of each to a file named by the tile's level and place.
 pub const HEIGHT: PartSpec = PartSpec::Keyed {
     folder: "height",
     exts: AssetKind::Image.extensions(),
@@ -167,48 +196,38 @@ pub const PAINT: PartSpec = PartSpec::Keyed {
     folder: "paint",
     exts: AssetKind::Image.extensions(),
 };
-pub const HEIGHT_OVERVIEW: PartSpec = PartSpec::File {
-    name: "height_overview",
-    exts: AssetKind::Image.extensions(),
-};
-pub const PAINT_OVERVIEW: PartSpec = PartSpec::File {
-    name: "paint_overview",
-    exts: AssetKind::Image.extensions(),
-};
 pub const WATER: PartSpec = PartSpec::Keyed {
     folder: "water",
-    exts: AssetKind::Image.extensions(),
-};
-pub const WATER_OVERVIEW: PartSpec = PartSpec::File {
-    name: "water_overview",
     exts: AssetKind::Image.extensions(),
 };
 pub const WATER_MAP: PartSpec = PartSpec::Keyed {
     folder: "water_map",
     exts: AssetKind::Image.extensions(),
 };
-pub const WATER_MAP_OVERVIEW: PartSpec = PartSpec::File {
-    name: "water_map_overview",
+/// The share of the downpour each stretch of the area gets, in tiles at whatever level their maker
+/// likes: where the bundle has none, rain falls alike everywhere.
+pub const RAIN: PartSpec = PartSpec::Keyed {
+    folder: "rain",
     exts: AssetKind::Image.extensions(),
 };
-/// The share of the downpour each stretch of the area gets, as coarse as its maker likes: where
-/// the bundle has none, rain falls alike everywhere.
-pub const RAIN: PartSpec = PartSpec::File {
-    name: "rain",
+/// How warm the air lies at the sea's level over each stretch of the area, in tiles at whatever
+/// level their maker likes: where the bundle has none, the climate's own warmth holds everywhere.
+pub const WARMTH: PartSpec = PartSpec::Keyed {
+    folder: "warmth",
     exts: AssetKind::Image.extensions(),
 };
 
 /// A place in the world: a stretch of ground painted with terrains, with water lying on it, the
 /// light it stands in, its climate and how its rain falls over it, and a scene of modules on it.
-/// Its scene, the tiles of its heights, paint and water, its rain map and its baked map are parts
-/// of its bundle.
+/// Its scene, the tiles of its heights, paint and water, and its rain map are parts of its bundle.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AreaDef {
     pub name: String,
     pub size: GroundSize,
-    /// The heights the ground's tiles span: changing it stretches the land with it.
-    pub height_range: HeightRange,
+    /// How low and high the ground lies, and how rugged it is made where no tile of its
+    /// heights says what lies there.
+    pub relief: Relief,
     /// How steep a slope still walks.
     pub max_slope: Degrees,
     /// The terrains the paint names by their index here: the first is the ground where nothing is
@@ -218,6 +237,10 @@ pub struct AreaDef {
     /// first laid.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waters: Vec<WaterId>,
+    /// The terrains its made ground takes by its slope and the air over it, finer than any file
+    /// of its paint says: the first that holds for a made pixel wins.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub made_terrains: Vec<MadeTerrain>,
     pub lighting: Lighting,
     #[serde(default, skip_serializing_if = "Climate::is_still")]
     pub climate: Climate,
@@ -231,11 +254,15 @@ pub struct AreaDef {
     pub instance: Option<AreaInstanceRules>,
     /// How many pixels a metre of the area's ground spans in its maps' sharpest pictures, in place
     /// of the game's `map_detail`: a small area can afford the sharp maps that would take a vast
-    /// one too long to bake and too much room to keep.
+    /// one too long to draw and too much room to keep.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub map_detail: Option<MapDetail>,
+    /// The area it lies in, for the trail of names its places are read by: in another area's
+    /// region, or in no other area at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<AreaParent>,
     #[serde(skip)]
-    pub scene: Vec<SceneNode>,
+    pub scene: Arc<Vec<SceneNode>>,
     #[serde(skip)]
     pub heights: Heightfield,
     #[serde(skip)]
@@ -245,9 +272,9 @@ pub struct AreaDef {
     #[serde(skip)]
     pub water_map: WaterMap,
     #[serde(skip)]
-    pub rain: Option<ShareMap>,
+    pub rain: RainMap,
     #[serde(skip)]
-    pub map: BakedMap,
+    pub warmth: WarmthMap,
 }
 
 impl ContentFile for AreaDef {
@@ -259,38 +286,42 @@ impl ContentFile for AreaDef {
             width: 16,
             height: 12,
         };
-        let height_range = HeightRange {
+        let relief = Relief {
             lowest: Meters(-8.0),
             highest: Meters(16.0),
+            detail: 0,
+            roughness: 0,
         };
         Ok(AreaDef {
             name: near.name(),
             size,
-            height_range,
+            relief,
             max_slope: Degrees(38.0),
             terrains: vec![near.file()?],
             waters: Vec::new(),
+            made_terrains: Vec::new(),
             lighting: Lighting::day(),
             climate: Climate::always(Weather::breezy()),
             bars_mounts: Vec::new(),
             instance: None,
             map_detail: None,
-            scene: vec![SceneNode::Module(scene::ModuleNode::new(AreaModule::Fog(
-                FogBank::light_over(size.bounds()),
-            )))],
-            heights: Heightfield::flat(size, height_range),
+            parent: None,
+            scene: Arc::new(vec![SceneNode::Module(scene::ModuleNode::new(
+                AreaModule::Fog(FogBank::light_over(size.bounds())),
+            ))]),
+            heights: Heightfield::flat(size, relief),
             paint: PaintMap::plain(size),
-            water: WaterSurface::dry(size, height_range),
+            water: WaterSurface::dry(size, relief),
             water_map: WaterMap::plain(size),
-            rain: None,
-            map: BakedMap::default(),
+            rain: RainMap::everywhere(size),
+            warmth: WarmthMap::climates(size),
         })
     }
 
     fn check(&self, cx: &mut RowCheck) {
         cx.text("/name", &self.name, 1, 60);
         self.size.check("/size", MIN_SIDE, cx);
-        self.height_range.check("/height_range", cx);
+        self.relief.check("/relief", cx);
         cx.range(
             "/max_slope",
             self.max_slope.0,
@@ -306,6 +337,7 @@ impl ContentFile for AreaDef {
             "terrains",
         );
         cx.range("/waters", self.waters.len(), 0, MAX_WATERS, "waters");
+        made_terrain::check(&self.made_terrains, &self.terrains, self.climate.air, cx);
         self.lighting.check("/lighting", cx);
         self.climate.check("/climate", cx);
         if let Some(rules) = &self.instance {
@@ -324,134 +356,120 @@ impl NamedContent for AreaDef {
 }
 
 impl Bundle for AreaDef {
-    const PARTS: &'static [PartSpec] = &[
-        SCENE,
-        HEIGHT,
-        PAINT,
-        WATER,
-        WATER_MAP,
-        HEIGHT_OVERVIEW,
-        PAINT_OVERVIEW,
-        WATER_OVERVIEW,
-        WATER_MAP_OVERVIEW,
-        RAIN,
-        MAP_PICTURES,
-        MAP_KEYS,
-    ];
+    const PARTS: &'static [PartSpec] = &[SCENE, HEIGHT, PAINT, WATER, WATER_MAP, RAIN, WARMTH];
     const WRITTEN: &'static [PartSpec] = Self::PARTS;
-    const STREAMED: &'static [PartSpec] = &[HEIGHT, PAINT, WATER, WATER_MAP, MAP_PICTURES];
+    const STREAMED: &'static [PartSpec] = &[HEIGHT, PAINT, WATER, WATER_MAP, RAIN, WARMTH];
+
+    fn part_shapes(settings: &SchemaSettings) -> BTreeMap<&'static str, serde_json::Value> {
+        let modules = settings
+            .clone()
+            .into_generator()
+            .into_root_schema_for::<AreaModule>()
+            .to_value();
+        BTreeMap::from([(SCENE_FILE, modules)])
+    }
 
     fn read_parts(&mut self, parts: &mut Parts) {
-        scene::read(&mut self.scene, &BTreeMap::new(), parts);
-        self.heights = Heightfield::flat(self.size, self.height_range);
+        scene::read(Arc::make_mut(&mut self.scene), &BTreeMap::new(), parts);
+        self.heights = Heightfield::flat(self.size, self.relief);
         self.paint = PaintMap::plain(self.size);
-        self.water = WaterSurface::dry(self.size, self.height_range);
+        self.water = WaterSurface::dry(self.size, self.relief);
         self.water_map = WaterMap::plain(self.size);
-        read_ground(
-            parts,
-            GroundParts {
-                tiles: HEIGHT,
-                overview: HEIGHT_OVERVIEW,
-            },
-            &mut self.heights,
-        );
-        read_ground(
-            parts,
-            GroundParts {
-                tiles: PAINT,
-                overview: PAINT_OVERVIEW,
-            },
-            &mut self.paint,
-        );
-        read_ground(
-            parts,
-            GroundParts {
-                tiles: WATER,
-                overview: WATER_OVERVIEW,
-            },
-            &mut self.water,
-        );
-        read_ground(
-            parts,
-            GroundParts {
-                tiles: WATER_MAP,
-                overview: WATER_MAP_OVERVIEW,
-            },
-            &mut self.water_map,
-        );
-        self.rain = read_share_map(parts, RAIN);
-        self.map = baked::read(parts);
+        read_ground(parts, HEIGHT, &mut self.heights);
+        read_ground(parts, PAINT, &mut self.paint);
+        read_ground(parts, WATER, &mut self.water);
+        self.rain = RainMap::everywhere(self.size);
+        read_ground(parts, WATER_MAP, &mut self.water_map);
+        read_ground(parts, RAIN, &mut self.rain);
+        self.warmth = WarmthMap::climates(self.size);
+        read_ground(parts, WARMTH, &mut self.warmth);
     }
 
     fn write_parts(&self, bundle: &str, writer: &mut FileWriter) -> io::Result<()> {
         scene::write(&self.scene, bundle, writer)?;
         let part = |spec: PartSpec, key: &str| format!("{bundle}/{}", spec.named(key, "png"));
-        for at in self.size.each_tile() {
-            put(writer, part(HEIGHT, &at.key()), || {
-                self.heights.encode_tile(at)
-            })?;
-            put(writer, part(PAINT, &at.key()), || {
-                self.paint.encode_tile(at)
-            })?;
-            put(writer, part(WATER, &at.key()), || {
-                self.water.encode_tile(at)
-            })?;
-            put(writer, part(WATER_MAP, &at.key()), || {
-                self.water_map.encode_tile(at)
+        for key in self.heights.sources() {
+            put(writer, part(HEIGHT, &key.name()), || {
+                self.heights.encode_tile(key)
             })?;
         }
-        put(writer, part(HEIGHT_OVERVIEW, ""), || {
-            self.heights.encode_overview()
-        })?;
-        put(writer, part(PAINT_OVERVIEW, ""), || {
-            self.paint.encode_overview()
-        })?;
-        put(writer, part(WATER_OVERVIEW, ""), || {
-            self.water.encode_overview()
-        })?;
-        put(writer, part(WATER_MAP_OVERVIEW, ""), || {
-            self.water_map.encode_overview()
-        })?;
-        put(writer, part(RAIN, ""), || {
-            self.rain.as_ref().map(ShareMap::encode)
-        })?;
-        baked::write(&self.map, bundle, writer)
+        for key in self.paint.sources() {
+            put(writer, part(PAINT, &key.name()), || {
+                self.paint.encode_tile(key)
+            })?;
+        }
+        for key in self.water.sources() {
+            put(writer, part(WATER, &key.name()), || {
+                self.water.encode_tile(key)
+            })?;
+        }
+        for key in self.water_map.sources() {
+            put(writer, part(WATER_MAP, &key.name()), || {
+                self.water_map.encode_tile(key)
+            })?;
+        }
+        for key in self.rain.sources() {
+            put(writer, part(RAIN, &key.name()), || {
+                self.rain.encode_tile(key)
+            })?;
+        }
+        for key in self.warmth.sources() {
+            put(writer, part(WARMTH, &key.name()), || {
+                self.warmth.encode_tile(key)
+            })?;
+        }
+        Ok(())
     }
 }
 
 impl AreaDef {
     /// The files of the area at `bundle` its ground keeps that differ from `before`'s: each tile
-    /// of its heights, paint, water or water map whose values changed, and the overview of each
-    /// that did.
+    /// of its heights, paint, water or water map whose values changed.
     pub fn ground_files_changed(&self, before: &AreaDef, bundle: &str) -> BTreeSet<String> {
         let part = |spec: PartSpec, key: &str| format!("{bundle}/{}", spec.named(key, "png"));
         let resized = self.size != before.size;
         let mut files = BTreeSet::new();
-        let mut grounds = [
-            (HEIGHT, HEIGHT_OVERVIEW, false),
-            (PAINT, PAINT_OVERVIEW, false),
-            (WATER, WATER_OVERVIEW, false),
-            (WATER_MAP, WATER_MAP_OVERVIEW, false),
-        ];
-        for at in self.size.each_tile() {
-            let changed = [
-                self.heights.version(at) != before.heights.version(at),
-                self.paint.version(at) != before.paint.version(at),
-                self.water.version(at) != before.water.version(at),
-                self.water_map.version(at) != before.water_map.version(at),
-            ];
-            for ((tiles, _, any), changed) in grounds.iter_mut().zip(changed) {
-                if resized || changed {
-                    files.insert(part(*tiles, &at.key()));
-                    *any = true;
+        let mut changed =
+            |spec: PartSpec, keys: BTreeSet<TileKey>, differs: &dyn Fn(TileKey) -> bool| {
+                for key in keys {
+                    if resized || differs(key) {
+                        files.insert(part(spec, &key.name()));
+                    }
                 }
-            }
-        }
-        for (_, overview, any) in grounds {
-            if any {
-                files.insert(part(overview, ""));
-            }
-        }
+            };
+        let both = |now: BTreeSet<TileKey>, was: BTreeSet<TileKey>| -> BTreeSet<TileKey> {
+            now.into_iter().chain(was).collect()
+        };
+        changed(
+            HEIGHT,
+            both(self.heights.sources(), before.heights.sources()),
+            &|key| self.heights.changed(&before.heights, key),
+        );
+        changed(
+            PAINT,
+            both(self.paint.sources(), before.paint.sources()),
+            &|key| self.paint.changed(&before.paint, key),
+        );
+        changed(
+            WATER,
+            both(self.water.sources(), before.water.sources()),
+            &|key| self.water.changed(&before.water, key),
+        );
+        changed(
+            WATER_MAP,
+            both(self.water_map.sources(), before.water_map.sources()),
+            &|key| self.water_map.changed(&before.water_map, key),
+        );
+        changed(
+            RAIN,
+            both(self.rain.sources(), before.rain.sources()),
+            &|key| self.rain.changed(&before.rain, key),
+        );
+        changed(
+            WARMTH,
+            both(self.warmth.sources(), before.warmth.sources()),
+            &|key| self.warmth.changed(&before.warmth, key),
+        );
         files
     }
 
@@ -463,10 +481,8 @@ impl AreaDef {
         area.paint = self.paint.resized(size);
         area.water = self.water.resized(size);
         area.water_map = self.water_map.resized(size);
-        area.rain = self
-            .rain
-            .as_ref()
-            .map(|rain| rain.resized(self.size.meters(), size.meters()));
+        area.rain = self.rain.resized(size);
+        area.warmth = self.warmth.resized(size);
         area
     }
 
@@ -480,60 +496,47 @@ impl AreaDef {
             max_slope: self.max_slope,
             terrains: self.terrains.clone(),
             waters: self.waters.clone(),
+            made_terrains: made_terrain::rules(
+                &self.made_terrains,
+                &self.terrains,
+                self.climate.air,
+            ),
             heights: self.heights.clone(),
             paint: self.paint.clone(),
             water: self.water.clone(),
             water_map: self.water_map.clone(),
             rain: self.rain.clone(),
+            warmth: self.warmth.clone(),
             lighting: self.lighting.clone(),
             climate: self.climate.clone(),
         }
     }
 }
 
-/// Reads a map of shares over the ground from the bundle's file for `spec`, refusing at the file
-/// one that doesn't decode; none where the bundle has no such file.
-fn read_share_map(parts: &mut Parts, spec: PartSpec) -> Option<ShareMap> {
-    let file = parts.file(spec)?;
-    let bytes = parts.bytes(file)?;
-    match ShareMap::decode(&bytes) {
-        Ok(map) => Some(map),
-        Err(problem) => {
-            parts.error(file, ErrorPlace::WholeFile, problem);
-            None
-        }
-    }
-}
-
-/// The parts one grid of the ground is kept in: its tiles and their overview.
-#[derive(Clone, Copy)]
-struct GroundParts {
-    tiles: PartSpec,
-    overview: PartSpec,
-}
-
-/// Reads one grid of the ground from the bundle into `ground`: every tile, refusing at its file
-/// one that isn't a tile of a ground of `size`, and the overview, which a ground with any tile must
-/// keep. A load to play leaves the tiles stored, to read as they are first needed. A check also
-/// decodes each tile the folder doesn't vouch for as it stands and holds the overview to what it
-/// says, or every tile when the overview is one the folder doesn't vouch for, keeping none of
-/// them loaded. A tile the bundle leaves out stays as it is.
-fn read_ground<T: GroundValue>(parts: &mut Parts, specs: GroundParts, ground: &mut GroundGrid<T>) {
-    let (across, down) = ground.size().tiles();
-    let tiles = parts.keyed(specs.tiles);
-    let any_tile = !tiles.is_empty();
+/// Reads one grid of the ground from the bundle into `ground`: every tile of every level,
+/// refusing at its file one that isn't a tile of a ground of its size. A load to play leaves the
+/// tiles stored, to read as they are first needed. A check also decodes each tile the folder
+/// doesn't vouch for, and each tile under one, holding each to the tile above it, keeping none of
+/// them in memory.
+fn read_ground<T: GroundValue>(parts: &mut Parts, spec: PartSpec, ground: &mut GroundGrid<T>) {
+    let size = ground.size();
+    let top = size.top();
     let mut files = HashMap::new();
-    for (key, file) in tiles {
-        let Some(at) = TileAt::from_key(key).filter(|at| at.column < across && at.row < down)
-        else {
+    for (name, file) in parts.keyed(spec) {
+        let key = TileKey::from_name(name).filter(|key| {
+            let (across, down) = size.tiles_at(key.level);
+            key.level <= top && key.column < across && key.row < down
+        });
+        let Some(key) = key else {
+            let (across, down) = size.tiles();
             parts.error(
                 file,
                 ErrorPlace::WholeFile,
                 ContentProblem::new(
                     "not a tile of the ground",
-                    key,
+                    name,
                     format!(
-                        "<column>_<row>, from 0_0 to {}_{} over this ground",
+                        "<level>_<column>_<row>, from 0_0_0 to 0_{}_{} at the finest level and {top}_0_0 at the coarsest over this ground",
                         across - 1,
                         down - 1
                     ),
@@ -541,53 +544,25 @@ fn read_ground<T: GroundValue>(parts: &mut Parts, specs: GroundParts, ground: &m
             );
             continue;
         };
-        ground.store(at, parts.stored(file));
-        files.insert(at, file);
+        ground.store(key, parts.stored(file));
+        files.insert(key, file);
     }
-    let overview = if any_tile {
-        parts.required(specs.overview)
-    } else {
-        parts.file(specs.overview)
-    };
-    let read = overview.filter(|&file| {
-        let Some(bytes) = parts.bytes(file) else {
-            return false;
-        };
-        let decoded = ground.decode_overview(&bytes);
-        if let Err(problem) = &decoded {
-            parts.error(file, ErrorPlace::WholeFile, problem.clone());
-        }
-        decoded.is_ok()
-    });
+    ground.take_in_written();
     if !parts.thorough() {
         return;
     }
-    let checked: Vec<TileAt> = if read.is_some_and(|file| !parts.vouched(file)) {
-        ground.size().each_tile().collect()
-    } else {
-        files
-            .iter()
-            .filter(|&(_, file)| !parts.vouched(file))
-            .map(|(&at, _)| at)
-            .collect()
-    };
-    let verdict = ground.check(&checked);
-    for (at, problem) in verdict.refused {
-        parts.error(files[&at], ErrorPlace::WholeFile, problem);
-    }
-    if let Some(file) = read
-        && !verdict.overview_current
-    {
-        ground.distrust_overview();
-        parts.error(
-            file,
-            ErrorPlace::WholeFile,
-            ContentProblem::new(
-                "overview out of date",
-                "an overview unlike the tiles",
-                "the overview the tiles make: write the area again",
-            ),
-        );
+    let changed: BTreeSet<TileKey> = files
+        .iter()
+        .filter(|&(_, file)| !parts.vouched(file))
+        .map(|(&key, _)| key)
+        .collect();
+    let checked: Vec<TileKey> = files
+        .keys()
+        .copied()
+        .filter(|key| changed.contains(key) || (key.level < top && changed.contains(&key.parent())))
+        .collect();
+    for (key, problem) in ground.check(&checked).refused {
+        parts.error(files[&key], ErrorPlace::WholeFile, problem);
     }
 }
 
@@ -603,10 +578,55 @@ pub enum AreaModule {
     Fog(FogBank),
     Blueprint(Placement),
     Spawner(Spawner),
+    Habitat(Habitat),
     Resident(Resident),
     Script(ScriptModule),
     CharacterPlace(CharacterPlace),
     Overlook(Overlook),
+    Region(RegionDef),
+}
+
+/// A module's own fields, written without its kind.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum ModuleFields<'a> {
+    Object(&'a ObjectDef),
+    SafeZone(&'a SafeZone),
+    Soundscape(&'a SoundscapeDef),
+    Prop(&'a PropPlacement),
+    Scatter(&'a Scatter),
+    Light(&'a PointLightDef),
+    Fog(&'a FogBank),
+    Blueprint(&'a Placement),
+    Spawner(&'a Spawner),
+    Habitat(&'a Habitat),
+    Resident(&'a Resident),
+    Script(&'a ScriptModule),
+    CharacterPlace(&'a CharacterPlace),
+    Overlook(&'a Overlook),
+    Region(&'a RegionDef),
+}
+
+impl AreaModule {
+    pub(crate) fn fields(&self) -> ModuleFields<'_> {
+        match self {
+            AreaModule::Object(fields) => ModuleFields::Object(fields),
+            AreaModule::SafeZone(fields) => ModuleFields::SafeZone(fields),
+            AreaModule::Soundscape(fields) => ModuleFields::Soundscape(fields),
+            AreaModule::Prop(fields) => ModuleFields::Prop(fields),
+            AreaModule::Scatter(fields) => ModuleFields::Scatter(fields),
+            AreaModule::Light(fields) => ModuleFields::Light(fields),
+            AreaModule::Fog(fields) => ModuleFields::Fog(fields),
+            AreaModule::Blueprint(fields) => ModuleFields::Blueprint(fields),
+            AreaModule::Spawner(fields) => ModuleFields::Spawner(fields),
+            AreaModule::Habitat(fields) => ModuleFields::Habitat(fields),
+            AreaModule::Resident(fields) => ModuleFields::Resident(fields),
+            AreaModule::Script(fields) => ModuleFields::Script(fields),
+            AreaModule::CharacterPlace(fields) => ModuleFields::CharacterPlace(fields),
+            AreaModule::Overlook(fields) => ModuleFields::Overlook(fields),
+            AreaModule::Region(fields) => ModuleFields::Region(fields),
+        }
+    }
 }
 
 #[derive(
@@ -635,10 +655,12 @@ pub enum AreaModuleKind {
     Fog,
     Blueprint,
     Spawner,
+    Habitat,
     Resident,
     Script,
     CharacterPlace,
     Overlook,
+    Region,
 }
 
 impl AreaModuleKind {
@@ -659,15 +681,17 @@ impl AreaModule {
             AreaModule::Fog(_) => AreaModuleKind::Fog,
             AreaModule::Blueprint(_) => AreaModuleKind::Blueprint,
             AreaModule::Spawner(_) => AreaModuleKind::Spawner,
+            AreaModule::Habitat(_) => AreaModuleKind::Habitat,
             AreaModule::Resident(_) => AreaModuleKind::Resident,
             AreaModule::Script(_) => AreaModuleKind::Script,
             AreaModule::CharacterPlace(_) => AreaModuleKind::CharacterPlace,
             AreaModule::Overlook(_) => AreaModuleKind::Overlook,
+            AreaModule::Region(_) => AreaModuleKind::Region,
         }
     }
 
     /// Moves what places the module on the ground by `dx`, `dy`, snapped to sixteenths of a metre.
-    pub fn shift(&mut self, dx: f32, dy: f32) {
+    pub fn shift(&mut self, dx: f64, dy: f64) {
         let moved = |at: Pos<Meters>| Pos::new(sixteenth(at.x + dx), sixteenth(at.y + dy));
         let moved_rect = |rect: Rect<Meters>| Rect::new(moved(rect.origin), rect.size);
         match self {
@@ -691,12 +715,42 @@ impl AreaModule {
             AreaModule::Blueprint(placement) => placement.at = moved(placement.at),
             AreaModule::Resident(resident) => resident.at = moved(resident.at),
             AreaModule::Spawner(spawner) => spawner.within = spawner.within.map(moved_rect),
+            AreaModule::Habitat(habitat) => habitat.within = habitat.within.map(moved_rect),
             AreaModule::Script(_) => {}
             AreaModule::CharacterPlace(place) => place.at = moved(place.at),
             AreaModule::Overlook(overlook) => {
                 overlook.eye = moved(overlook.eye);
                 overlook.target = moved(overlook.target);
             }
+            AreaModule::Region(region) => {
+                for point in &mut region.border {
+                    *point = moved(*point);
+                }
+            }
+        }
+    }
+
+    /// Where on the ground the module stands: the middle of what it covers; none for one bound to
+    /// no stretch of it.
+    pub fn anchor(&self) -> Option<Pos<Meters>> {
+        match self {
+            AreaModule::Object(object) => Some(object.shape.center()),
+            AreaModule::Soundscape(soundscape) => Some(match soundscape.shape {
+                SoundscapeShape::Rect(rect) | SoundscapeShape::Ellipse(rect) => rect.center(),
+            }),
+            AreaModule::SafeZone(zone) => Some(zone.rect.center()),
+            AreaModule::Fog(bank) => Some(bank.rect.center()),
+            AreaModule::Prop(prop) => Some(prop.at),
+            AreaModule::Scatter(scatter) => Some(scatter.region.center()),
+            AreaModule::Light(light) => Some(light.at),
+            AreaModule::Blueprint(placement) => Some(placement.at),
+            AreaModule::Resident(resident) => Some(resident.at),
+            AreaModule::Spawner(spawner) => spawner.within.map(|within| within.center()),
+            AreaModule::Habitat(habitat) => habitat.within.map(|within| within.center()),
+            AreaModule::Script(_) => None,
+            AreaModule::CharacterPlace(place) => Some(place.at),
+            AreaModule::Overlook(overlook) => Some(overlook.eye),
+            AreaModule::Region(_) => None,
         }
     }
 
@@ -746,6 +800,7 @@ impl AreaModule {
     pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
         match self {
             AreaModule::Spawner(spawner) => spawner.check(pointer, cx),
+            AreaModule::Habitat(habitat) => habitat.check(pointer, cx),
             AreaModule::Soundscape(soundscape) => soundscape.check(pointer, cx),
             AreaModule::Prop(prop) => prop.check(pointer, cx),
             AreaModule::Scatter(scatter) => scatter.check(pointer, cx),
@@ -950,6 +1005,7 @@ pub fn npcs(modules: &[Flattened]) -> impl Iterator<Item = NpcId> + '_ {
             match &placed.module {
                 AreaModule::Resident(resident) => Box::new(std::iter::once(resident.npc)),
                 AreaModule::Spawner(spawner) => Box::new(spawner.npcs()),
+                AreaModule::Habitat(habitat) => Box::new(habitat.npcs()),
                 _ => Box::new(std::iter::empty()),
             }
         })
@@ -962,13 +1018,15 @@ pub fn residents(modules: &[Flattened]) -> impl Iterator<Item = NpcId> + '_ {
     })
 }
 
-pub fn warp_objects(content: &Content, area: AreaId) -> Vec<(u32, &ObjectDef)> {
-    if !content.has_built::<Scripts>() {
+/// The objects of `area` its scripts make doorways, each with its index among the area's placed
+/// modules, worked out from the modules: for the checks that run before the area is built, where
+/// [`warp::warp_objects`] has none yet.
+pub fn doorway_objects(content: &Content, area: AreaId) -> Vec<(u32, &ObjectDef)> {
+    let Some(scripts) = content.try_built::<Scripts>() else {
         return Vec::new();
-    }
-    let scripts = content.built::<Scripts>();
-    objects(placed(content, area))
-        .filter(|(index, _)| warp::doorway(scripts, OwnerRow::of_object(area, *index)).is_some())
+    };
+    warp::doorways_among(scripts, area, placed(content, area))
+        .map(|(index, object, _)| (index, object))
         .collect()
 }
 
@@ -983,6 +1041,7 @@ pub fn warp_at(world: &mut World, at: Pos<Meters>) -> Option<Entity> {
 
 /// A part of a prop's footprint where it stands, with the placement it came from: its model's
 /// top then says how high it stands over any spot of it.
+#[derive(Clone)]
 pub struct Obstacle {
     pub outline: Vec<Pos<Meters>>,
     pub placed: PropPlacement,
@@ -993,140 +1052,260 @@ pub struct Obstacle {
 pub struct Area {
     pub size: Size<Meters>,
     pub max_slope: Degrees,
-    /// The bodies its walk meshes keep clear of what blocks.
+    /// The bodies its walk fields keep clear of what blocks.
     pub bodies: Bodies,
     pub terrains: Vec<TerrainId>,
     pub waters: Vec<WaterId>,
     pub heights: Heightfield,
     pub paint: PaintMap,
+    /// What its made paint takes by its slope and the air over it.
+    pub made_terrains: MadeTerrains,
     pub water: WaterSurface,
     pub water_map: WaterMap,
     /// How deep water carries nobody on foot, in a game whose water stops anyone.
     pub too_deep: Option<Meters>,
-    /// The share of the downpour each stretch of the area gets; alike everywhere without one.
-    pub rain: Option<ShareMap>,
+    /// The share of the downpour each stretch of the area gets.
+    pub rain: RainMap,
+    /// How warm the air lies at height zero over each stretch of the area.
+    pub warmth: WarmthMap,
     pub lighting: Lighting,
     pub climate: Climate,
     pub safe_zones: Vec<Rect<Meters>>,
+    /// The parts of it its makers named, as a tree.
+    pub regions: Arc<Regions>,
     pub fogs: Vec<LaidFog>,
     pub soundscapes: Vec<SoundscapeDef>,
-    /// Every prop standing in the area, scattered ones expanded.
-    pub props: Vec<PropPlacement>,
     /// The props the area's objects stand as: each one's look where it stands, keeping the ground
     /// under it as a placed prop does.
     pub stood: Vec<PropPlacement>,
+    /// What its terrains grow wherever they paint the ground, a chunk at a time as it is looked at.
+    pub stands: Stands,
+    /// What its stands grow in the chunks asked about lately: whoever asks about a stretch of
+    /// ground (where bodies walk on it, what shelters it) asks about every chunk around it, and
+    /// many ask about the same.
+    grown_lately: quick_cache::sync::Cache<SceneryChunk, Arc<[GrownProp]>>,
     /// The ground the area's scatters strew nothing on, which every expansion of them keeps
     /// clear of.
-    pub scatter_clearing: ScatterClearing,
+    pub scatter_clearing: Arc<ScatterClearing>,
     /// What its props that snap to the ground rest on.
     pub snap_surfaces: SnapSurfaces,
-    /// Every prop `props` stands, once each and in order.
+    /// Every prop the area's placed props, scatters and stands may stand, once each and in order.
     pub prop_kinds: Arc<[PropId]>,
-    /// The modules that stand the area's props, placed and scattered, in the order `props`
-    /// expands them: what any chunk's props are worked out from alone.
-    pub prop_sources: Vec<AreaModule>,
+    /// The modules that stand the area's props, placed and scattered, in the order of the scene:
+    /// what any chunk's props are worked out from alone.
+    pub prop_sources: Arc<[AreaModule]>,
     /// Which of `prop_sources` reach each chunk of the area's ground.
     pub sources_by_chunk: Arc<scenery::expand::SourcesByChunk>,
+    /// How many props and lights each block of its ground holds, once a thorough load counted
+    /// them: what the load after it counts its own from.
+    counted: Option<Arc<BudgetCounts>>,
     /// Where each of `prop_sources` was written: the path of the node in the area's scene that is
     /// the module or brings it.
     pub prop_origins: Vec<String>,
     pub lights: Vec<PointLightDef>,
-    /// The props among `props` that act of their own accord, playing vfx or sending ripples
-    /// over the water, by their place there.
-    pub acting: Vec<usize>,
+    /// The props, placed and scattered, that act of their own accord, playing vfx or sending
+    /// ripples over the water.
+    pub acting: Vec<PropPlacement>,
     underfoot: Vec<walk::Underfoot>,
     /// What a step in each of `waters` sounds like.
     wading: Vec<SfxId>,
+    /// The walls the gates set into them cut, in their models and on the ground.
+    pub carvings: Arc<Carvings>,
+    /// The footprints of the props placed one by one and of those its objects stand as.
     footprints: Vec<Obstacle>,
     /// The footprints by the ground they cover, so a tile's mesh takes in only those reaching it.
     footprint_index: SpatialIndex,
-    meshes: Arc<walk::Meshes>,
-    modules_by_tile: HashMap<TileAt, Vec<u32>>,
-    placements_by_tile: HashMap<TileAt, Vec<u32>>,
+    /// The farthest a scattered prop's footprint reaches from where it stands.
+    strewn_reach: Meters,
+    fields: walk::WalkFields,
+    /// How long a walk the game lets one be, at the most.
+    walk_cap: Meters,
+    /// The objects and residents of its scene by the chunk they are anchored in, as indices among
+    /// its placed modules.
+    modules_by_chunk: HashMap<Chunk, Vec<u32>>,
+    /// The spawners of its scene, each with the ground it spawns on, and where each is found
+    /// among them by that ground.
+    spawners: Vec<(u32, Rect<Meters>)>,
+    spawner_index: SpatialIndex,
+    placements_by_chunk: HashMap<Chunk, Vec<u32>>,
+    /// The habitats of its scene, as indices among its placed modules.
+    habitats: Vec<u32>,
+    /// Its doorways, as its scripts say once the game has loaded.
+    pub doorways: Vec<warp::WarpObject>,
 }
 
 impl Area {
+    /// Its paint as it lies on its heights under its air: what reads which terrain lies where.
+    pub fn laid(&self) -> LaidGround<'_> {
+        self.laid_on(&self.heights, &self.paint)
+    }
+
+    /// The props the area's stands grow in `chunk`, each with the share its site draws.
+    pub fn grown_in(&self, chunk: SceneryChunk) -> Arc<[GrownProp]> {
+        if self.stands.is_empty() {
+            return Arc::default();
+        }
+        let Ok(grown) = self.grown_lately.get_or_insert_with(&chunk, || {
+            let grown = self.stands.shared_props_in(
+                self.laid(),
+                &self.scatter_clearing,
+                self.size.bounds(),
+                chunk,
+            );
+            Ok::<_, Infallible>(grown.into())
+        });
+        grown
+    }
+
+    /// `paint` as it lies on `heights` under the area's air: the area's ground as a stroke being
+    /// laid on it changes it.
+    pub fn laid_on<'a>(&'a self, heights: &'a Heightfield, paint: &'a PaintMap) -> LaidGround<'a> {
+        LaidGround {
+            paint,
+            heights,
+            warmth: &self.warmth,
+            water: &self.water,
+            made: &self.made_terrains,
+        }
+    }
+
     pub fn safe(&self, at: Pos<Meters>) -> bool {
         self.safe_zones.iter().any(|zone| zone.contains(at))
     }
 
     /// The share of the downpour that falls at `at`, 0 none to 1 all of it.
     pub fn rain_share(&self, at: Pos<Meters>) -> f32 {
-        self.rain
-            .as_ref()
-            .map_or(1.0, |rain| rain.share_at(Rect::from_size(self.size), at))
+        self.rain.share_at(at, rain::RAIN_CELL) as f32
     }
 
-    /// The ground everyone walks, as far as the tiles held.
-    pub fn mesh(&self) -> HeldMesh {
-        self.mesh_for(false, false)
+    /// How warm the air lies over the ground at `at`, read at the coarsest levels whose samples lie
+    /// no farther apart than `spacing`: none in a climate that tells no air.
+    pub fn warmth_at(&self, at: Pos<Meters>, spacing: Meters) -> Option<Celsius> {
+        let air = self.climate.air?;
+        Some(air.warmth(
+            self.warmth.warmth_at(at, spacing),
+            self.heights.height_at_spacing(at, spacing),
+        ))
     }
 
-    /// The mesh an actor moves on, as far as the tiles held: the ground or, flying, the air, each
-    /// cut around the safe zones for the wild; with no safe zone the wild moves on everyone's.
-    pub fn mesh_for(&self, wild: bool, flies: bool) -> HeldMesh {
-        walk::mesh(self, wild && !self.safe_zones.is_empty(), flies)
+    /// The weather region `at` of the area's climate, and the climate its course runs in: the
+    /// air's warmth over its ground and its share of the downpour, as its middle has them over a
+    /// stretch as wide as a few of the region's own.
+    pub fn weather_region(&self, at: WeatherRegion) -> ClimateRegion {
+        let bounds = self.size.bounds();
+        let middle = self.climate.region_middle(at, bounds);
+        let wide = self
+            .climate
+            .regions
+            .map_or(bounds.width().max(bounds.height()), |wide| wide.0);
+        let spacing = Meters(wide / REGION_READS);
+        ClimateRegion {
+            at,
+            climate: RegionClimate {
+                warmth: self.warmth_at(middle, spacing),
+                wetness: self
+                    .rain
+                    .is_said()
+                    .then(|| self.rain.share_at(middle, spacing) as f32),
+            },
+        }
     }
 
-    /// The mesh whatever draws `draught` of water floats on, as far as the tiles held: none for
-    /// a draught no mount of the game floats at.
-    pub fn water_mesh(&self, draught: Meters) -> Option<HeldMesh> {
+    /// Where everyone walks on the area's ground.
+    pub fn walk(&self) -> AreaWalk<'_> {
+        self.walk_for(false, false)
+    }
+
+    /// Where an actor goes: on the ground or, flying, through the air, each kept out of the safe
+    /// zones for the wild.
+    pub fn walk_for(&self, wild: bool, flies: bool) -> AreaWalk<'_> {
+        AreaWalk::of(
+            self,
+            if flies {
+                WalkLayer::Air { wild }
+            } else {
+                WalkLayer::Ground { wild }
+            },
+        )
+    }
+
+    /// Where whatever draws `draught` of water floats: none for a draught no mount of the game
+    /// floats at.
+    pub fn afloat(&self, draught: Meters) -> Option<AreaWalk<'_>> {
         walk::water(self, draught)
     }
 
-    /// The mesh of wherever water stands, as far as the tiles held: none in an area that spawns
-    /// nothing on water.
-    pub fn standing_water(&self) -> Option<HeldMesh> {
+    /// Wherever water stands: none in an area that spawns nothing on water.
+    pub fn standing_water(&self) -> Option<AreaWalk<'_>> {
         walk::water(self, walk::ANY_WATER)
     }
 
-    /// The ground everyone walks within a tile of `at`, laid for a look at one place of the area
-    /// whether or not its ground is held there, and leaving what is held as it is.
-    pub fn mesh_near(&self, at: Pos<Meters>) -> NavMesh {
-        self.survey().around(at)
+    /// What the area keeps in memory of where its bodies walk.
+    pub fn walks_held(&self) -> WalksHeld {
+        self.fields.held()
     }
 
-    /// Whether everyone walks at `at`, once the ground there is held.
-    pub fn walkable_if_held(&self, at: Pos<Meters>) -> Option<bool> {
-        walk::holds(self, [self.ground_size().tile_at(at)]).then(|| self.mesh().walkable(at))
+    /// Holds the ground of `rect` at hand for as long as what this hands back lives: where
+    /// bodies walk over it, everyone and the wild, and how high it and its water lie, worked out
+    /// where they aren't. Whoever can't wait for any of it (a tick, a frame) asks for it ahead,
+    /// off the tick or the frame, and keeps the hold while it has bodies there.
+    pub fn hold_ground(&self, rect: Rect<Meters>) -> AgedHold {
+        self.walk()
+            .hold(rect)
+            .and(self.walk_for(true, false).hold(rect))
+            .and(self.heights.hold(rect))
+            .and(self.water.hold(rect))
     }
 
-    /// The tiles of ground held: those loaded, whose ground the meshes cover.
-    pub fn held(&self) -> BTreeSet<TileAt> {
-        walk::held(self)
+    /// The props placed one by one in the area's scene.
+    pub fn placed_props(&self) -> impl Iterator<Item = &PropPlacement> {
+        self.prop_sources.iter().filter_map(|module| match module {
+            AreaModule::Prop(prop) => Some(prop),
+            _ => None,
+        })
     }
 
-    /// Holds `tiles` for as long as the hold lives: loads their ground and lays the meshes over
-    /// them.
-    pub fn hold(&self, tiles: impl IntoIterator<Item = TileAt>) -> GroundHold {
-        walk::hold(self, None, tiles)
+    /// The props standing within `rect`, placed and scattered, in the order of the modules
+    /// standing them.
+    pub fn props_within(&self, rect: Rect<Meters>) -> Vec<PropPlacement> {
+        self.sourced_within(rect)
+            .map(|(_, placed)| placed)
+            .collect()
     }
 
-    /// Holds `tiles` in place of what `previous` held, letting go of the ground no hold wants any
-    /// longer: what a holder that moves over the area, such as a character or a view, holds by.
-    pub fn hold_instead(
-        &self,
-        previous: Option<GroundHold>,
-        tiles: impl IntoIterator<Item = TileAt>,
-    ) -> GroundHold {
-        walk::hold(self, previous, tiles)
+    /// The props the area's scatters strew within `rect`, in the order of the scatters.
+    pub fn scattered_within(&self, rect: Rect<Meters>) -> Vec<PropPlacement> {
+        self.sourced_within(rect)
+            .filter(|(source, _)| {
+                matches!(self.prop_sources[*source as usize], AreaModule::Scatter(_))
+            })
+            .map(|(_, placed)| placed)
+            .collect()
     }
 
-    /// Whether every tile holding ground of `rect` is held, so the meshes cover it.
-    pub fn holds(&self, rect: Rect<Meters>) -> bool {
-        walk::holds(self, self.ground_size().tiles_within(rect))
-    }
-
-    /// The area's ground looked over a tile at a time, for a check of all of it.
-    pub fn survey(&self) -> Survey<'_> {
-        Survey::of(self)
-    }
-
-    /// Some may lie a little outside `rect`.
-    pub fn footprints_within(&self, rect: Rect<Meters>) -> impl Iterator<Item = &Obstacle> {
+    /// The footprints of the props, placed and scattered, and of those the area's objects stand
+    /// as, that reach into `rect`; some may lie a little outside it.
+    pub fn footprints_within(&self, rect: Rect<Meters>) -> Vec<Obstacle> {
+        let reach = self.strewn_reach.0;
+        let scattered = self
+            .scattered_within(rect.inflate(reach, reach))
+            .into_iter()
+            .flat_map(|placed| {
+                self.scatter_clearing
+                    .strewn_footprint(placed.prop)
+                    .map(|footprint| footprint.outlines(placed.at, placed.yaw, placed.scale))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(move |outline| Obstacle {
+                        outline,
+                        placed: placed.clone(),
+                    })
+            });
         self.footprint_index
             .within(rect)
-            .map(|footprint| &self.footprints[footprint])
+            .map(|footprint| self.footprints[footprint].clone())
+            .chain(scattered)
+            .collect()
     }
 
     /// How high the tallest prop taking up the ground at `at` stands there, as its model tells
@@ -1134,49 +1313,124 @@ impl Area {
     pub fn top_over(&self, content: &Content, at: Pos<Meters>) -> Option<Meters> {
         let models = content.built::<GltfInfos>();
         self.footprints_within(Rect::new(at, Size::zero()))
+            .into_iter()
             .filter(|obstacle| prop::inside_polygon(&obstacle.outline, at))
             .filter_map(|obstacle| {
                 let model = models
                     .0
                     .get(&obstacle.placed.prop.get(content).model.path())?;
-                let stands = self.snap_surfaces.stand(&self.heights, &obstacle.placed);
-                let local = stands
-                    .compute_affine()
-                    .inverse()
-                    .transform_point3(Vec3::new(at.x, 0.0, at.y))
-                    .xz();
+                let stands = self
+                    .snap_surfaces
+                    .stand((&self.heights, &self.water), &obstacle.placed);
+                let local = stands.into_model(at, stands.foot).xz();
                 let height = model.top.over(local)?;
                 Some(Meters(
-                    stands
-                        .transform_point(Vec3::new(local.x, height, local.y))
-                        .y,
+                    stands.out_of_model(Vec3::new(local.x, height, local.y)).y,
                 ))
             })
             .max_by(|a, b| a.0.total_cmp(&b.0))
     }
 
-    /// The tiles holding any ground within `reach` of `at`.
-    pub fn tiles_around(&self, at: Pos<Meters>, reach: Meters) -> impl Iterator<Item = TileAt> {
-        let around = Rect::new(
-            Pos::new(at.x - reach.0, at.y - reach.0),
-            Size::new(reach.0 * 2.0, reach.0 * 2.0),
-        );
-        self.ground_size().tiles_within(around)
+    /// Whether the top tiles of every ground of the area are in memory already.
+    pub fn tops_read(&self) -> bool {
+        self.heights.top_read()
+            && self.paint.top_read()
+            && self.water.top_read()
+            && self.water_map.top_read()
+            && self.rain.top_read()
+            && self.warmth.top_read()
+    }
+
+    /// Reads into memory the top tile of each of its grounds, where they stay, so no read of
+    /// them on a frame works out what the files under them say: what a view of the area does
+    /// before it shows the area.
+    pub fn read_tops(&self) {
+        let reads: [&(dyn Fn() -> Result<(), ContentProblem> + Sync); 6] = [
+            &|| self.heights.read_top(),
+            &|| self.paint.read_top(),
+            &|| self.water.read_top(),
+            &|| self.water_map.read_top(),
+            &|| self.rain.read_top(),
+            &|| self.warmth.read_top(),
+        ];
+        let read: Vec<Result<(), ContentProblem>> = reads.par_iter().map(|read| read()).collect();
+        for problem in read.into_iter().filter_map(Result::err) {
+            bevy::log::warn!("the ground of an area doesn't load: {problem}");
+        }
+    }
+
+    /// Takes into memory what `earlier`, this area as `was` loaded it, read and worked out of its
+    /// grounds that reads the same in `now`, the content this area loaded from. So an area loaded
+    /// again starts with what was worked out of its ground before.
+    pub fn take_in(&self, earlier: &Area, (was, now): (&Content, &Content)) {
+        let hashes = (&was.built::<FileHashes>().0, &now.built::<FileHashes>().0);
+        take_in(&self.heights, &earlier.heights, hashes);
+        take_in(&self.paint, &earlier.paint, hashes);
+        take_in(&self.water, &earlier.water, hashes);
+        take_in(&self.water_map, &earlier.water_map, hashes);
+        take_in(&self.rain, &earlier.rain, hashes);
+        take_in(&self.warmth, &earlier.warmth, hashes);
     }
 
     pub fn ground_size(&self) -> GroundSize {
         self.heights.size()
     }
 
-    /// The modules of the area's scene anchored in the tile at `at`, as indices among its placed
-    /// modules: what comes to life when the tile is first reached.
-    pub fn modules_in(&self, at: TileAt) -> &[u32] {
-        self.modules_by_tile.get(&at).map_or(&[], Vec::as_slice)
+    /// The props standing within `rect`, each with the place among `prop_sources` of the module
+    /// standing it.
+    fn sourced_within(
+        &self,
+        rect: Rect<Meters>,
+    ) -> impl Iterator<Item = (u32, PropPlacement)> + use<> {
+        let ground = self.size.bounds();
+        self.sources_by_chunk
+            .sourced_props_within(&scenery::expand::SceneryChunk::within(ground, rect))
+            .into_iter()
+            .filter(move |(_, _, placed)| rect.contains(placed.at))
+            .map(|(source, _, placed)| (source, placed))
     }
 
-    /// The blueprint placements anchored in the tile at `at`, as indices among the area's.
-    pub fn placements_in(&self, at: TileAt) -> &[u32] {
-        self.placements_by_tile.get(&at).map_or(&[], Vec::as_slice)
+    /// The objects and residents of the area's scene anchored in `chunk`, as indices among its
+    /// placed modules: what comes to life as the chunk comes to be held.
+    pub fn modules_in(&self, chunk: Chunk) -> &[u32] {
+        self.modules_by_chunk.get(&chunk).map_or(&[], Vec::as_slice)
+    }
+
+    /// The spawners of the area's scene that spawn on ground of `chunk`, as indices among its
+    /// placed modules, in their order in the scene.
+    pub fn spawners_reaching(&self, chunk: Chunk) -> Vec<u32> {
+        let ground = chunk.rect();
+        let mut reaching: Vec<u32> = self
+            .spawner_index
+            .within(ground)
+            .map(|found| self.spawners[found])
+            .filter(|(_, spawns_on)| chunk.share_of(*spawns_on) > 0.0)
+            .map(|(index, _)| index)
+            .collect();
+        reaching.sort_unstable();
+        reaching
+    }
+
+    /// The ground `module` stands what it keeps on: a spawner's bounds, or all the area's ground
+    /// without them, and a resident's home.
+    pub fn spawns_on(&self, module: &AreaModule) -> Rect<Meters> {
+        match module {
+            AreaModule::Spawner(spawner) => spawner.within.unwrap_or(self.size.bounds()),
+            AreaModule::Resident(resident) => Rect::new(resident.at, Size::zero()),
+            _ => Rect::new(self.size.bounds().origin, Size::zero()),
+        }
+    }
+
+    /// The habitats of the area's scene, as indices among its placed modules.
+    pub fn habitats(&self) -> impl Iterator<Item = u32> + '_ {
+        self.habitats.iter().copied()
+    }
+
+    /// The blueprint placements anchored in `chunk`, as indices among the area's.
+    pub fn placements_in(&self, chunk: Chunk) -> &[u32] {
+        self.placements_by_chunk
+            .get(&chunk)
+            .map_or(&[], Vec::as_slice)
     }
 
     /// What a foot put down at `at` sounds like: the water's surface where water stands over
@@ -1187,13 +1441,49 @@ impl Area {
             .wading
             .get(usize::from(self.water_map.at(at)))
             .filter(|_| self.water.depth_at(&self.heights, at).0 > 0.0);
-        Some(wading.unwrap_or_else(|| &self.underfoot_of(self.paint.dominant(cell)).footstep))
+        Some(wading.unwrap_or_else(|| &self.underfoot_of(self.laid().dominant(cell)).footstep))
     }
 
+    /// How much of the ground within `reach` of `at` each of the area's terrains covers, 0 none
+    /// to 1 all of it, by its index among them.
+    pub fn ground_shares(&self, at: Pos<Meters>, reach: Meters) -> Vec<f32> {
+        let mut shares = vec![0.0; self.terrains.len()];
+        if shares.is_empty() || reach.0 <= 0.0 {
+            return shares;
+        }
+        let finest = reach.0 * f64::from(SAMPLES_PER_METER) / f64::from(GROUND_SHARE_GRAIN);
+        let level = finest.max(1.0).log2().floor() as u8;
+        let spacing = f64::from(1u32 << level) / f64::from(SAMPLES_PER_METER);
+        let (column, row) = self.paint.pixel_at(at - Offset::splat(reach.0));
+        let first = (i64::from(column >> level), i64::from(row >> level));
+        let across = (2.0 * reach.0 / spacing).ceil() as u32 + 1;
+        let laid = self.laid().block_at(level, first, across, across);
+        let mut counted = 0u32;
+        for (at_index, terrain) in laid.into_iter().enumerate() {
+            let (x, y) = (at_index as u32 % across, at_index as u32 / across);
+            let middle = Pos::new(
+                GROUND_ORIGIN.x + (first.0 as f64 + f64::from(x) + 0.5) * spacing,
+                GROUND_ORIGIN.y + (first.1 as f64 + f64::from(y) + 0.5) * spacing,
+            );
+            if middle.distance_to(at) > reach.0 {
+                continue;
+            }
+            counted += 1;
+            if let Some(share) = shares.get_mut(usize::from(terrain)) {
+                *share += 1.0;
+            }
+        }
+        for share in &mut shares {
+            *share /= counted.max(1) as f32;
+        }
+        shares
+    }
+
+    /// Where a character lands in the area with nowhere else to go: the walkable ground nearest its
+    /// middle, within a tile of it.
     pub fn fallback_spawn(&self) -> Pos<Meters> {
-        self.mesh()
-            .nearest(self.center())
-            .unwrap_or_else(|| self.center())
+        let middle = self.center();
+        self.walk().nearest(middle).unwrap_or(middle)
     }
 
     pub fn center(&self) -> Pos<Meters> {
@@ -1208,6 +1498,10 @@ impl Area {
         &self.underfoot[usize::from(index).min(self.underfoot.len() - 1)]
     }
 }
+
+/// How many readings of the ground a reach holds at the least, so a terrain's share of the ground
+/// near a place moves by a step too small to hear as the place moves.
+const GROUND_SHARE_GRAIN: u32 = 16;
 
 pub struct Areas(Vec<Option<Arc<Area>>>);
 
@@ -1252,7 +1546,7 @@ pub const PICTURED_UNDER: Meters = Meters(1.0);
 
 /// How many times its clarity deep a pictured water stands where its bed ends: deep enough to
 /// show the colour of its depths.
-pub const PICTURED_CLARITIES: f32 = 2.0;
+pub const PICTURED_CLARITIES: f64 = 2.0;
 
 /// How deep a pictured water of `clarity` stands `out` from its shore: nothing at the shore,
 /// deepening faster the farther out, so the shallows, where a water's colour turns, take most of
@@ -1323,7 +1617,7 @@ pub enum Kept<'a> {
 
 /// The picture of `pictured`, drawing the module nodes `kept`. A blueprint is pictured on its own
 /// flat canvas with its holes filled by their defaults. An area with every node kept is the one
-/// that loaded; its meshes cover the tiles held, as any area's do.
+/// that loaded.
 pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Picture> {
     if let (Pictured::Area(id), Kept::All) = (pictured, kept)
         && let Some(area) = loaded(content, id)
@@ -1355,11 +1649,13 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 max_slope: UPRIGHT,
                 terrains: vec![home_terrain(content)?],
                 waters: Vec::new(),
-                heights: Heightfield::flat(def.size, home_range(content)?),
+                made_terrains: MadeTerrains::default(),
+                heights: Heightfield::flat(def.size, Relief::default()),
                 paint: PaintMap::plain(def.size),
-                water: WaterSurface::dry(def.size, home_range(content)?),
+                water: WaterSurface::dry(def.size, Relief::default()),
                 water_map: WaterMap::plain(def.size),
-                rain: None,
+                rain: RainMap::everywhere(def.size),
+                warmth: WarmthMap::climates(def.size),
                 lighting: Lighting::day(),
                 climate: Climate::always(Weather::breezy()),
             };
@@ -1377,9 +1673,11 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 width: (PICTURED_SHORE.0 + PICTURED_REACH.0) as u32,
                 height: (beds.len() as u32 * PICTURED_BED.0 as u32).max(MIN_SIDE),
             };
-            let range = HeightRange {
+            let relief = Relief {
                 lowest: Meters(-pictured_depth(def.clarity, PICTURED_REACH).0 - 1.0),
                 highest: Meters(8.0),
+                detail: 0,
+                roughness: 0,
             };
             let clarity = def.clarity;
             let band = PICTURED_BED.0 as u32 * SAMPLES_PER_METER;
@@ -1389,8 +1687,9 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 max_slope: UPRIGHT,
                 terrains: beds,
                 waters: vec![water],
-                heights: Heightfield::from_fn(size, range, |column, _| {
-                    let out = column as f32 / SAMPLES_PER_METER as f32 - PICTURED_SHORE.0;
+                made_terrains: MadeTerrains::default(),
+                heights: Heightfield::from_fn(size, relief, |column, _| {
+                    let out = f64::from(column) / f64::from(SAMPLES_PER_METER) - PICTURED_SHORE.0;
                     if out < 0.0 {
                         Meters(-out * SHORE_RISE)
                     } else {
@@ -1398,9 +1697,10 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                     }
                 }),
                 paint: PaintMap::from_fn(size, |_, row| (row / band).min(last) as u8),
-                water: WaterSurface::from_fn(size, range, |_, _| Meters(0.0)),
+                water: WaterSurface::from_fn(size, relief, |_, _| Meters(0.0)),
                 water_map: WaterMap::plain(size),
-                rain: None,
+                rain: RainMap::everywhere(size),
+                warmth: WarmthMap::climates(size),
                 lighting: lit_as.map_or_else(Lighting::day, |area| area.lighting.clone()),
                 climate: lit_as.map_or_else(
                     || Climate::always(Weather::breezy()),
@@ -1413,9 +1713,11 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
             )
         }
         Pictured::Terrain(terrain, under) => {
-            let range = HeightRange {
+            let relief = Relief {
                 lowest: Meters(-2.0 * PICTURED_UNDER.0),
                 highest: Meters(2.0 * PICTURED_UNDER.0),
+                detail: 0,
+                roughness: 0,
             };
             let bed = Meters(if under.is_some() {
                 -PICTURED_UNDER.0
@@ -1427,14 +1729,16 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 max_slope: UPRIGHT,
                 terrains: vec![terrain],
                 waters: under.into_iter().collect(),
-                heights: Heightfield::from_fn(PROP_STAGE, range, |_, _| bed),
+                made_terrains: MadeTerrains::default(),
+                heights: Heightfield::from_fn(PROP_STAGE, relief, |_, _| bed),
                 paint: PaintMap::plain(PROP_STAGE),
                 water: match under {
-                    Some(_) => WaterSurface::from_fn(PROP_STAGE, range, |_, _| Meters(0.0)),
-                    None => WaterSurface::dry(PROP_STAGE, range),
+                    Some(_) => WaterSurface::from_fn(PROP_STAGE, relief, |_, _| Meters(0.0)),
+                    None => WaterSurface::dry(PROP_STAGE, relief),
                 },
                 water_map: WaterMap::plain(PROP_STAGE),
-                rain: None,
+                rain: RainMap::everywhere(PROP_STAGE),
+                warmth: WarmthMap::climates(PROP_STAGE),
                 lighting: Lighting::day(),
                 climate: Climate::always(Weather::breezy()),
             };
@@ -1449,11 +1753,13 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 max_slope: UPRIGHT,
                 terrains: vec![home_terrain(content)?],
                 waters: Vec::new(),
-                heights: Heightfield::flat(PROP_STAGE, home_range(content)?),
+                made_terrains: MadeTerrains::default(),
+                heights: Heightfield::flat(PROP_STAGE, Relief::default()),
                 paint: PaintMap::plain(PROP_STAGE),
-                water: WaterSurface::dry(PROP_STAGE, home_range(content)?),
+                water: WaterSurface::dry(PROP_STAGE, Relief::default()),
                 water_map: WaterMap::plain(PROP_STAGE),
-                rain: None,
+                rain: RainMap::everywhere(PROP_STAGE),
+                warmth: WarmthMap::climates(PROP_STAGE),
                 lighting: Lighting::day(),
                 climate: Climate::always(Weather::breezy()),
             };
@@ -1464,7 +1770,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                         at: PROP_STAGE.bounds().center(),
                         yaw: Degrees(0.0),
                         scale: 1.0,
-                        sunk: Meters::default(),
+                        rise: Meters::default(),
                     }),
                 ))],
                 _ => Vec::new(),
@@ -1475,12 +1781,14 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
             )
         }
     };
-    let (area, _) = build_area(
+    let (regions, _) = Regions::of(&region_defs(&flattening.modules));
+    let area = build_area(
         content,
         &ground,
         Bodies::of(content)?,
         &flattening.modules,
         &flattening.placements,
+        Arc::new(regions),
     );
     Some(Picture {
         area: Arc::new(area),
@@ -1495,16 +1803,10 @@ pub fn home_terrain(content: &Content) -> Option<TerrainId> {
     let spawn = content.built::<GameSettings>().initial_spawn;
     let home = loaded(content, spawn.area).and_then(|area| {
         area.terrains
-            .get(usize::from(area.paint.at(spawn.at)))
+            .get(usize::from(area.laid().at(spawn.at)))
             .copied()
     });
     home.or_else(|| content.ids::<TerrainDef>().next())
-}
-
-/// The heights the game's first area spans, for a stage or a blueprint's canvas to stand within.
-fn home_range(content: &Content) -> Option<HeightRange> {
-    let spawn = content.built::<GameSettings>().initial_spawn;
-    Some(content.table::<AreaDef>().get(spawn.area)?.height_range)
 }
 
 pub fn of(world: &World, entity: Entity) -> Option<&Area> {
@@ -1529,18 +1831,26 @@ fn flatten_all(loading: &mut Loading) {
     for (id, def) in loading.rows::<AreaDef>(&content) {
         let mut errors = Vec::new();
         let flattening = blueprint::flatten(&content, &def.scene, &mut errors);
-        let tiles = def.size.each_tile().count();
-        if flattening.modules.len() > blueprint::MAX_AREA_PARTS * tiles {
+        let mut parts: HashMap<Option<TileAt>, usize> = HashMap::new();
+        for placed in &flattening.modules {
+            let tile = placed.module.anchor().map(|at| def.size.tile_at(at));
+            *parts.entry(tile).or_insert(0) += 1;
+        }
+        if let Some(most) = parts
+            .values()
+            .copied()
+            .max()
+            .filter(|&most| most > blueprint::MAX_AREA_PARTS)
+        {
             errors.push(FlattenError {
                 at: FlattenAt::Area(String::new()),
                 problem: ContentProblem::new(
                     "too many parts",
-                    format!("{} modules after flattening", flattening.modules.len()),
+                    format!("{most} modules after flattening on one tile of ground"),
                     format!(
-                        "at most {} a {} m tile of ground, {} for this area",
+                        "at most {} a {} m tile of ground, and as many bound to no stretch of it",
                         blueprint::MAX_AREA_PARTS,
-                        TILE_SIDE.0,
-                        blueprint::MAX_AREA_PARTS * tiles
+                        TILE_SIDE.0
                     ),
                 ),
             });
@@ -1570,7 +1880,9 @@ fn flatten_all(loading: &mut Loading) {
 
 fn build_all(loading: &mut Loading) {
     let content = loading.content();
+    let earlier = loading.earlier().cloned();
     let mut areas: Vec<Option<Arc<Area>>> = content.ids::<AreaDef>().map(|_| None).collect();
+    let mut rechecked: Vec<Rechecked> = areas.iter().map(|_| Rechecked::Whole).collect();
     let mut reported: BTreeSet<(String, String)> = BTreeSet::new();
     let bodies = Bodies::of(&content);
     let mut sky = SkyTable::default();
@@ -1580,6 +1892,9 @@ fn build_all(loading: &mut Loading) {
             let (file, pointer) = module.site(&content, id);
             let mut check = RowCheck::default();
             module.module.check(&pointer, &mut check);
+            if let AreaModule::Habitat(habitat) = &module.module {
+                habitat.check_terrains(&pointer, &def.terrains, &mut check);
+            }
             for (field, when) in module.module.whens() {
                 if let Err(fault) = sky.follow(&content, when) {
                     check.error(
@@ -1596,21 +1911,57 @@ fn build_all(loading: &mut Loading) {
                 }
             }
         }
+        let defs = region_defs(modules);
+        let regions = match regions_passed_earlier(loading, &content, id, &defs) {
+            Some(regions) => regions,
+            None => {
+                let (regions, faults) = Regions::of(&defs);
+                report_region_faults(&content, id, modules, faults, loading);
+                Arc::new(regions)
+            }
+        };
         let Some(bodies) = bodies else {
             continue;
         };
         let ground = def.ground();
         let mut check = RowCheck::default();
         check_bounds(&content, ground.size, modules, &mut check);
-        let (area, budget) =
-            build_area(&content, &ground, bodies, modules, placements(&content, id));
-        check.extend(budget);
-        check_placed(&content, id, modules, &mut check);
-        if loading.rechecks(AreaDef::TABLE, id.path(&content)) {
-            check_terrains(&content, id, def, loading);
-            check_waters(&content, id, def, loading);
-            check_footing(&content, id, &area, modules, &mut check);
+        let mut area = build_area(
+            &content,
+            &ground,
+            bodies,
+            modules,
+            placements(&content, id),
+            regions,
+        );
+        let before = earlier.as_ref().and_then(|earlier| {
+            let was = earlier.by_path::<AreaDef>(id.path(&content))?;
+            Some(AreaBefore {
+                content: earlier,
+                modules: placed(earlier, was),
+                area: loaded(earlier, was)?,
+            })
+        });
+        if let Some(before) = &before {
+            area.take_in(before.area, (before.content, &content));
         }
+        if let Some(scripts) = content.try_built::<Scripts>() {
+            area.doorways = warp::doorways(scripts, id, modules);
+        }
+        check_placed(&content, id, modules, &mut check);
+        let again = Rechecked::of(loading, &content, id, def, modules);
+        if !matches!(again, Rechecked::Nothing) {
+            let earlier = (&again, before.as_ref());
+            let counted = check_budgets(&content, (id, &area), modules, earlier, &mut check);
+            counted.keep(&content, id);
+            area.counted = Some(Arc::new(counted));
+        }
+        if again.anything() {
+            check_terrains(&content, id, def, &again, loading);
+            check_waters(&content, id, def, &again, loading);
+            check_footing(&content, id, &area, modules, &again, &mut check);
+        }
+        rechecked[id.index()] = again;
         let scene = scene_file(id.path(&content));
         for error in check.into_errors() {
             loading.json_error(&scene, &error.pointer, error.problem);
@@ -1635,12 +1986,21 @@ fn build_all(loading: &mut Loading) {
         loading.row_errors(id, check);
     }
     loading.built(Areas(areas));
+    loading.built(AreasRechecked(rechecked));
     loading.built(sky);
 }
 
-/// Every terrain the paint names must be listed: a check over every tile of the paint.
-fn check_terrains(content: &Content, id: AreaId, def: &AreaDef, loading: &mut Loading) {
-    let highest = usize::from(def.paint.highest());
+/// Every terrain the paint names must be listed: a check over every tile of the paint held to
+/// the rules `again`.
+fn check_terrains(
+    content: &Content,
+    id: AreaId,
+    def: &AreaDef,
+    again: &Rechecked,
+    loading: &mut Loading,
+) {
+    let under = |key: TileKey| again.reaches(key.rect(def.size), Meters(0.0));
+    let highest = usize::from(def.paint.highest(under));
     if highest >= def.terrains.len() {
         loading.json_error(
             fields_file(id.path(content)),
@@ -1655,10 +2015,18 @@ fn check_terrains(content: &Content, id: AreaId, def: &AreaDef, loading: &mut Lo
 }
 
 /// Every water the water map names must be listed, in an area that keeps any water: a check over
-/// every tile of the map. An area without water names none, and its map says nothing.
-fn check_waters(content: &Content, id: AreaId, def: &AreaDef, loading: &mut Loading) {
-    let highest = usize::from(def.water_map.highest());
-    let wet = def.size.each_tile().any(|at| !def.water.is_blank_at(at));
+/// every tile of the map held to the rules `again`. An area without water names none, and its
+/// map says nothing.
+fn check_waters(
+    content: &Content,
+    id: AreaId,
+    def: &AreaDef,
+    again: &Rechecked,
+    loading: &mut Loading,
+) {
+    let under = |key: TileKey| again.reaches(key.rect(def.size), Meters(0.0));
+    let highest = usize::from(def.water_map.highest(under));
+    let wet = !def.water.is_dry();
     if (wet || highest > 0) && highest >= def.waters.len() {
         loading.json_error(
             fields_file(id.path(content)),
@@ -1681,13 +2049,63 @@ pub(super) struct Ground {
     max_slope: Degrees,
     terrains: Vec<TerrainId>,
     waters: Vec<WaterId>,
+    made_terrains: MadeTerrains,
     heights: Heightfield,
     paint: PaintMap,
     water: WaterSurface,
     water_map: WaterMap,
-    rain: Option<ShareMap>,
+    rain: RainMap,
+    warmth: WarmthMap,
     lighting: Lighting,
     climate: Climate,
+}
+
+/// The regions of the area at `id` as the earlier thorough load that passed worked them out, where
+/// its regions are written as `defs` are: no region of it then breaks a rule.
+fn regions_passed_earlier(
+    loading: &Loading,
+    content: &Content,
+    id: AreaId,
+    defs: &[&RegionDef],
+) -> Option<Arc<Regions>> {
+    let earlier = loading.passed_earlier()?;
+    let was = earlier.by_path::<AreaDef>(id.path(content))?;
+    let area = loaded(earlier, was)?;
+    (region_defs(placed(earlier, was)) == defs).then(|| area.regions.clone())
+}
+
+fn region_defs(modules: &[Flattened]) -> Vec<&RegionDef> {
+    modules
+        .iter()
+        .filter_map(|placed| match &placed.module {
+            AreaModule::Region(region) => Some(region),
+            _ => None,
+        })
+        .collect()
+}
+
+fn report_region_faults(
+    content: &Content,
+    id: AreaId,
+    modules: &[Flattened],
+    faults: Vec<RegionFault>,
+    loading: &mut Loading,
+) {
+    let sites: Vec<&Flattened> = modules
+        .iter()
+        .filter(|placed| matches!(placed.module, AreaModule::Region(_)))
+        .collect();
+    for fault in faults {
+        let (file, pointer) = sites[fault.region].site(content, id);
+        loading.json_error(&file, &format!("{pointer}{}", fault.field), fault.problem);
+    }
+}
+
+fn check_parents(loading: &mut Loading) {
+    let content = loading.content();
+    for (area, problem) in region::check_parents(&content) {
+        loading.json_error(fields_file(area.path(&content)), "/parent", problem);
+    }
 }
 
 /// The area a ground and its flattened modules make: where it walks, flies, is safe and sounds,
@@ -1698,30 +2116,31 @@ fn build_area(
     bodies: Bodies,
     modules: &[Flattened],
     placements: &[PlacedBlueprint],
-) -> (Area, RowCheck) {
-    let mut check = RowCheck::default();
-    let tiles = ground.size.each_tile().count();
-    let center = Pos::new(
-        (ground.size.width as f32 / 2.0).floor(),
-        (ground.size.height as f32 / 2.0).floor(),
-    );
-    let mut modules_by_tile: HashMap<TileAt, Vec<u32>> = HashMap::new();
+    regions: Arc<Regions>,
+) -> Area {
+    let mut modules_by_chunk: HashMap<Chunk, Vec<u32>> = HashMap::new();
+    let mut spawners: Vec<(u32, Rect<Meters>)> = Vec::new();
     for (index, placed) in modules.iter().enumerate() {
         let anchor = match &placed.module {
             AreaModule::Object(object) => object.shape.center(),
             AreaModule::Resident(resident) => resident.at,
-            AreaModule::Spawner(spawner) => spawner.within.map_or(center, |within| within.center()),
+            AreaModule::Spawner(spawner) => {
+                spawners.push((index as u32, spawner.within.unwrap_or(ground.size.bounds())));
+                continue;
+            }
             _ => continue,
         };
-        modules_by_tile
-            .entry(ground.size.tile_at(anchor))
+        modules_by_chunk
+            .entry(Chunk::at(anchor))
             .or_default()
             .push(index as u32);
     }
-    let mut placements_by_tile: HashMap<TileAt, Vec<u32>> = HashMap::new();
+    let mut spawner_index = SpatialIndex::new(TILE_SIDE);
+    spawner_index.refile(spawners.iter().map(|(_, spawns_on)| *spawns_on));
+    let mut placements_by_chunk: HashMap<Chunk, Vec<u32>> = HashMap::new();
     for (index, placement) in placements.iter().enumerate() {
-        placements_by_tile
-            .entry(ground.size.tile_at(placement.at))
+        placements_by_chunk
+            .entry(Chunk::at(placement.at))
             .or_default()
             .push(index as u32);
     }
@@ -1735,13 +2154,14 @@ fn build_area(
     let fogs: Vec<LaidFog> = modules
         .iter()
         .filter_map(|placed| match &placed.module {
-            AreaModule::Fog(bank) => Some(bank.clone().laid(&ground.heights, &ground.water)),
+            AreaModule::Fog(bank) => Some(bank.clone().laid()),
             _ => None,
         })
         .collect();
     let stood: Vec<PropPlacement> = objects(modules)
         .filter_map(|(_, object)| object.standing())
         .collect();
+    let stands = Stands::of(content, &ground.terrains);
     let scatter_clearing = ScatterClearing::of(
         content,
         modules
@@ -1751,90 +2171,115 @@ fn build_area(
                 _ => None,
             })
             .chain(&stood),
-        modules.iter().filter_map(|placed| match &placed.module {
-            AreaModule::Scatter(scatter) => Some(scatter),
-            _ => None,
-        }),
+        modules
+            .iter()
+            .filter_map(|placed| match &placed.module {
+                AreaModule::Scatter(scatter) => Some(scatter.props.iter().copied()),
+                _ => None,
+            })
+            .flatten()
+            .chain(stands.kinds()),
+        (&ground.heights, &ground.water),
     );
-    let mut props: Vec<PropPlacement> = Vec::new();
     let mut prop_sources: Vec<AreaModule> = Vec::new();
     let mut prop_origins: Vec<String> = Vec::new();
     let mut lights: Vec<PointLightDef> = Vec::new();
     for placed in modules {
         match &placed.module {
-            AreaModule::Prop(prop) => {
-                props.push(prop.clone());
+            AreaModule::Prop(_) | AreaModule::Scatter(_) => {
                 prop_sources.push(placed.module.clone());
                 prop_origins.push(placed.origin.clone());
             }
-            AreaModule::Scatter(scatter) => {
-                props.extend(scatter.expand(&scatter_clearing));
-                prop_sources.push(placed.module.clone());
-                prop_origins.push(placed.origin.clone());
-            }
-            AreaModule::Light(light) => {
-                if lights.len() == MAX_LIGHTS * tiles {
-                    check.error(
-                        module_pointer(placed, ""),
-                        "too many lights",
-                        format!("light {} of the area", lights.len() + 1),
-                        format!(
-                            "at most {MAX_LIGHTS} lights a {} m tile of ground, {} for this area",
-                            TILE_SIDE.0,
-                            MAX_LIGHTS * tiles
-                        ),
-                    );
-                }
-                lights.push(light.clone());
-            }
+            AreaModule::Light(light) => lights.push(light.clone()),
             _ => {}
         }
-        if props.len() > MAX_PROPS * tiles
-            && matches!(placed.module, AreaModule::Prop(_) | AreaModule::Scatter(_))
-        {
-            check.error(
-                module_pointer(placed, ""),
-                "too many props",
-                format!("{} props standing in the area", props.len()),
-                format!(
-                    "at most {MAX_PROPS} props a {} m tile of ground, {} for this area, scattered ones counted",
-                    TILE_SIDE.0,
-                    MAX_PROPS * tiles
-                ),
-            );
-        }
     }
+    let sourced_props: Vec<(u32, &PropPlacement)> = prop_sources
+        .iter()
+        .enumerate()
+        .filter_map(|(source, module)| match module {
+            AreaModule::Prop(prop) => Some((source as u32, prop)),
+            _ => None,
+        })
+        .collect();
     let snap_surfaces = SnapSurfaces::of(
         content,
-        modules
+        sourced_props
             .iter()
-            .filter_map(|placed| match &placed.module {
-                AreaModule::Prop(prop) => Some(prop),
-                _ => None,
-            })
+            .map(|(_, placed)| *placed)
             .chain(&stood),
     );
-    let footprints = walk::footprints(content, props.iter().chain(&stood));
-    let mut footprint_index = SpatialIndex::new(TILE_SIDE);
+    let carvings = Carvings::of(content, sourced_props.iter().copied(), |placed| {
+        snap_surfaces
+            .stand((&ground.heights, &ground.water), placed)
+            .foot
+    });
+    let footprints = walk::footprints(
+        content,
+        sourced_props
+            .iter()
+            .map(|(source, placed)| (Some(*source), *placed))
+            .chain(stood.iter().map(|placed| (None, placed))),
+        &carvings,
+    );
+    let mut footprint_index = SpatialIndex::new(prop::FOOTPRINT_CELL);
     footprint_index.refile(
         footprints
             .iter()
             .map(|obstacle| Rect::from_points(obstacle.outline.iter().copied())),
     );
-    let acting = (0..props.len())
-        .filter(|&index| {
-            let prop = props[index].prop.get(content);
-            !prop.effects.is_empty() || prop.ripples.is_some()
+    let acts = |prop: PropId| {
+        let def = prop.get(content);
+        !def.effects.is_empty() || def.ripples.is_some()
+    };
+    let acting: Vec<PropPlacement> = prop_sources
+        .iter()
+        .flat_map(|module| -> Vec<PropPlacement> {
+            match module {
+                AreaModule::Prop(prop) if acts(prop.prop) => vec![prop.clone()],
+                AreaModule::Scatter(scatter) if scatter.props.iter().any(|&prop| acts(prop)) => {
+                    scatter
+                        .expand(&scatter_clearing)
+                        .filter(|placed| acts(placed.prop))
+                        .collect()
+                }
+                _ => Vec::new(),
+            }
         })
         .collect();
-    let mut prop_kinds: Vec<PropId> = props.iter().map(|placed| placed.prop).collect();
+    let strewn_reach = prop_sources
+        .iter()
+        .filter_map(|module| match module {
+            AreaModule::Scatter(scatter) => Some(scatter),
+            _ => None,
+        })
+        .flat_map(|scatter| {
+            scatter.props.iter().filter_map(|prop| {
+                let reach = prop.get(content).footprint.reach()?;
+                Some(reach.0 * f64::from(scatter.scale.max))
+            })
+        })
+        .fold(0.0, f64::max);
+    let mut prop_kinds: Vec<PropId> = prop_sources
+        .iter()
+        .flat_map(|module| match module {
+            AreaModule::Prop(prop) => vec![prop.prop],
+            AreaModule::Scatter(scatter) => scatter.props.clone(),
+            _ => Vec::new(),
+        })
+        .chain(stands.kinds())
+        .collect();
     prop_kinds.sort_unstable();
     prop_kinds.dedup();
+    let prop_sources: Arc<[AreaModule]> = prop_sources.into();
+    let scatter_clearing = Arc::new(scatter_clearing);
     let sources_by_chunk = Arc::new(scenery::expand::SourcesByChunk::of(
-        &prop_sources,
+        prop_sources.clone(),
+        scatter_clearing.clone(),
         ground.size.meters().bounds(),
     ));
-    let area = Area {
+    Area {
+        doorways: Vec::new(),
         size: ground.size.meters(),
         max_slope: ground.max_slope,
         bodies,
@@ -1842,6 +2287,7 @@ fn build_area(
         waters: ground.waters.clone(),
         heights: ground.heights.clone(),
         paint: ground.paint.clone(),
+        made_terrains: ground.made_terrains.clone(),
         water: ground.water.clone(),
         water_map: ground.water_map.clone(),
         too_deep: content
@@ -1849,9 +2295,11 @@ fn build_area(
             .and_then(|settings| settings.wading)
             .map(|wading| wading.too_deep),
         rain: ground.rain.clone(),
+        warmth: ground.warmth.clone(),
         lighting: ground.lighting.clone(),
         climate: ground.climate.clone(),
         safe_zones,
+        regions,
         fogs,
         soundscapes: modules
             .iter()
@@ -1866,23 +2314,383 @@ fn build_area(
             .iter()
             .map(|water| water.get(content).surface.get(content).footstep)
             .collect(),
+        carvings: Arc::new(carvings),
         footprints,
         footprint_index,
-        props,
+        strewn_reach: Meters(strewn_reach),
         stood,
+        stands,
+        grown_lately: quick_cache::sync::Cache::new(GROWN_CHUNKS_KEPT),
         scatter_clearing,
         snap_surfaces,
         prop_kinds: prop_kinds.into(),
         prop_sources,
         sources_by_chunk,
+        counted: None,
         prop_origins,
         lights,
         acting,
-        meshes: walk::Meshes::empty(ground.size.bounds(), walk::draughts(content, modules)),
-        modules_by_tile,
-        placements_by_tile,
-    };
-    (area, check)
+        fields: walk::WalkFields::empty(walk::draughts(content, modules)),
+        // A game whose settings didn't load is only told what is wrong with it.
+        walk_cap: content
+            .try_built::<GameSettings>()
+            .map_or(TILE_SIDE, |settings| settings.walk_distance_cap),
+        modules_by_chunk,
+        spawners,
+        spawner_index,
+        placements_by_chunk,
+        habitats: modules
+            .iter()
+            .enumerate()
+            .filter(|(_, placed)| matches!(placed.module, AreaModule::Habitat(_)))
+            .map(|(index, _)| index as u32)
+            .collect(),
+    }
+}
+
+/// Whether the props and lights `modules` stand in `area` keep within their budgets, every block
+/// of its ground held to its share, and how many of each every block holds. Where the load
+/// before counted them and held the area to its rules, they are counted from its counts: what
+/// went and what came since taken from and added to them, so a change costs what it changes;
+/// only a block that came to hold more than its share is counted whole, to name what a count of
+/// the whole area names.
+fn check_budgets(
+    content: &Content,
+    (id, area): (AreaId, &Area),
+    modules: &[Flattened],
+    (again, before): (&Rechecked, Option<&AreaBefore>),
+    check: &mut RowCheck,
+) -> BudgetCounts {
+    if let (Rechecked::Near { scene, ground }, Some(before)) = (again, before)
+        && let Some(counted) = before.counted(id.path(content))
+    {
+        let now = (content, area, modules);
+        let (counts, over) = counted.changed_by(now, (scene, ground), before);
+        if !over.is_empty() {
+            let over = Rechecked::Near {
+                scene: over,
+                ground: Vec::new(),
+            };
+            count_budgets(area, modules, &over, check);
+        }
+        return counts;
+    }
+    count_budgets(area, modules, &Rechecked::Whole, check)
+}
+
+/// Counts the props and lights `modules` stand in `area` block by block, each scatter that
+/// strews a block held to the rules `again` strewn over all of its ground for it, and refuses
+/// what brings a block over its share. A block none of them reaches counts fewer than it holds.
+fn count_budgets(
+    area: &Area,
+    modules: &[Flattened],
+    again: &Rechecked,
+    check: &mut RowCheck,
+) -> BudgetCounts {
+    let size = area.ground_size();
+    let block = Meters(TILE_SIDE.0 * f64::from(BUDGET_BLOCK));
+    let mut lit = BlockBudget::new(size, MAX_LIGHTS);
+    let mut propped = BlockBudget::new(size, MAX_PROPS);
+    let strewn: Vec<Vec<Pos<Meters>>> = modules
+        .par_iter()
+        .map(|placed| match &placed.module {
+            AreaModule::Scatter(scatter) if again.reaches(scatter.region, block) => scatter
+                .expand(&area.scatter_clearing)
+                .map(|strewn| strewn.at)
+                .collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    for (placed, strewn) in modules.iter().zip(&strewn) {
+        let (over, rule, what, per_tile) = match &placed.module {
+            AreaModule::Prop(prop) => (propped.add(prop.at), "too many props", "props", MAX_PROPS),
+            AreaModule::Scatter(_) => {
+                let over = strewn.iter().filter_map(|&at| propped.add(at)).last();
+                (over, "too many props", "props", MAX_PROPS)
+            }
+            AreaModule::Light(light) => {
+                (lit.add(light.at), "too many lights", "lights", MAX_LIGHTS)
+            }
+            _ => continue,
+        };
+        if let Some(over) = over {
+            let side = block.0;
+            check.error(
+                module_pointer(placed, ""),
+                rule,
+                format!("{over} {what} on a {side} m square of ground"),
+                format!(
+                    "at most {per_tile} {what} a {} m tile of ground on average over each {side} \
+                     m square, {} in all",
+                    TILE_SIDE.0,
+                    BlockBudget::most(per_tile),
+                ),
+            );
+        }
+    }
+    BudgetCounts {
+        props: propped.counts,
+        lights: lit.counts,
+    }
+}
+
+/// An area as the load before made it, with the modules its scene placed then.
+struct AreaBefore<'a> {
+    content: &'a Content,
+    modules: &'a [Flattened],
+    area: &'a Area,
+}
+
+impl AreaBefore<'_> {
+    /// How many props and lights the blocks of the area held as the load before read it: as that
+    /// load counted them, or as the derived store keeps them from a load of the same files, so
+    /// a load that counted nothing (one to play, or of a folder vouched for) is still counted
+    /// from.
+    fn counted(&self, path: &str) -> Option<Arc<BudgetCounts>> {
+        let counted = self.area.counted.clone();
+        counted.or_else(|| BudgetCounts::kept(self.content, path).map(Arc::new))
+    }
+}
+
+/// How many props and lights each block of an area's ground holds, as a thorough load counted
+/// them.
+#[derive(Clone, Debug, Default)]
+pub struct BudgetCounts {
+    props: HashMap<(u32, u32), usize>,
+    lights: HashMap<(u32, u32), usize>,
+}
+
+/// The counts of an area as the derived store keeps them: every block that holds anything.
+#[derive(Serialize, Deserialize)]
+struct KeptBudgetCounts {
+    props: Vec<((u32, u32), usize)>,
+    lights: Vec<((u32, u32), usize)>,
+}
+
+impl BudgetCounts {
+    /// Keeps the counts of the area `id` in the derived store, under what `content`'s files read
+    /// as: whatever load comes after a load of the same files, in this run or a later one,
+    /// counts from them.
+    fn keep(&self, content: &Content, id: AreaId) {
+        let (Some(store), Some(key)) = (derived::store(), counts_key(content, id.path(content)))
+        else {
+            return;
+        };
+        let kept = KeptBudgetCounts {
+            props: self
+                .props
+                .iter()
+                .map(|(&block, &held)| (block, held))
+                .collect(),
+            lights: self
+                .lights
+                .iter()
+                .map(|(&block, &held)| (block, held))
+                .collect(),
+        };
+        if let Ok(bytes) = serde_json::to_vec(&kept) {
+            store.write(&key, &bytes);
+        }
+    }
+
+    /// The counts the derived store keeps of the area at `path` as `content`'s files read.
+    fn kept(content: &Content, path: &str) -> Option<BudgetCounts> {
+        let bytes = derived::store()?.read(&counts_key(content, path)?)?;
+        let kept: KeptBudgetCounts = serde_json::from_slice(&bytes).ok()?;
+        Some(BudgetCounts {
+            props: kept.props.into_iter().collect(),
+            lights: kept.lights.into_iter().collect(),
+        })
+    }
+
+    /// These counts, of the area as it was `before`, as the area and its modules `now` change
+    /// them: by the modules gone and come where its `scene` differs, and by what each scatter
+    /// left as it was strews otherwise where the `ground` differs or the ground its props keep
+    /// clear of does. With them, the blocks that now hold more than their share.
+    fn changed_by(
+        &self,
+        (content, area, modules): (&Content, &Area, &[Flattened]),
+        (scene, ground): (&[Rect<Meters>], &[Rect<Meters>]),
+        before: &AreaBefore,
+    ) -> (BudgetCounts, Vec<Rect<Meters>>) {
+        let size = area.ground_size();
+        let (now, was) = (&area.scatter_clearing, &before.area.scatter_clearing);
+        let (gone, come) = if scene.is_empty() {
+            (Vec::new(), Vec::new())
+        } else {
+            recheck::modules_apart((before.content, before.modules), (content, modules))
+        };
+        let mut shifts: Vec<(Counted, Pos<Meters>, bool)> = Vec::new();
+        let apart = [
+            (&gone, before.modules, was, false),
+            (&come, modules, now, true),
+        ];
+        for (places, modules, clearing, more) in apart {
+            for placed in places.iter().map(|&place| &modules[place]) {
+                match &placed.module {
+                    AreaModule::Prop(prop) => shifts.push((Counted::Prop, prop.at, more)),
+                    AreaModule::Scatter(scatter) => shifts.extend(
+                        scatter
+                            .expand(clearing)
+                            .map(|strewn| (Counted::Prop, strewn.at, more)),
+                    ),
+                    AreaModule::Light(light) => shifts.push((Counted::Light, light.at, more)),
+                    _ => {}
+                }
+            }
+        }
+        let mut stretches = ground.to_vec();
+        if !scene.is_empty() {
+            stretches.extend(now.changes_from(was));
+        }
+        if !stretches.is_empty() {
+            let come: HashSet<usize> = come.into_iter().collect();
+            let strewn_otherwise: Vec<(Pos<Meters>, bool)> = modules
+                .par_iter()
+                .enumerate()
+                .filter(|(place, _)| !come.contains(place))
+                .flat_map_iter(|(_, placed)| {
+                    let AreaModule::Scatter(scatter) = &placed.module else {
+                        return Vec::new();
+                    };
+                    let reach = scatter
+                        .props
+                        .iter()
+                        .filter_map(|&prop| now.strewn_footprint(prop)?.reach())
+                        .map(|reach| reach.0 * f64::from(scatter.scale.max))
+                        .fold(0.0, f64::max);
+                    let near: Vec<Rect<Meters>> = stretches
+                        .iter()
+                        .map(|stretch| stretch.inflate(reach, reach))
+                        .filter(|stretch| stretch.intersects(&scatter.region))
+                        .collect();
+                    if near.is_empty() {
+                        return Vec::new();
+                    }
+                    let within = |at| near.iter().any(|stretch| stretch.contains(at));
+                    scatter.grows_otherwise(within, now, was).collect()
+                })
+                .collect();
+            shifts.extend(
+                strewn_otherwise
+                    .into_iter()
+                    .map(|(at, more)| (Counted::Prop, at, more)),
+            );
+        }
+        let mut counts = self.clone();
+        let mut touched: HashSet<(u32, u32)> = HashSet::new();
+        for (counted, at, more) in shifts {
+            let block = BlockBudget::block_at(size, at);
+            let held = match counted {
+                Counted::Prop => &mut counts.props,
+                Counted::Light => &mut counts.lights,
+            }
+            .entry(block)
+            .or_insert(0);
+            *held = if more {
+                *held + 1
+            } else {
+                held.saturating_sub(1)
+            };
+            touched.insert(block);
+        }
+        let holds = |held: &HashMap<(u32, u32), usize>, block| held.get(block).copied();
+        let over = touched
+            .iter()
+            .filter(|block| {
+                holds(&counts.props, block) > Some(BlockBudget::most(MAX_PROPS))
+                    || holds(&counts.lights, block) > Some(BlockBudget::most(MAX_LIGHTS))
+            })
+            .map(|&block| BlockBudget::ground_of(size, block))
+            .collect();
+        (counts, over)
+    }
+}
+
+/// What the counts of the area at `path` are kept under: every file of `content` they may rest
+/// on as it reads, which is every file but those of other areas. None where the load hashed no
+/// files.
+fn counts_key(content: &Content, path: &str) -> Option<DerivedKey> {
+    let hashes = &content.try_built::<FileHashes>()?.0;
+    let others: Vec<String> = content
+        .ids::<AreaDef>()
+        .map(|area| area.path(content))
+        .filter(|area| *area != path)
+        .map(|area| format!("{area}/"))
+        .collect();
+    let rests_on = hashes
+        .iter()
+        .filter(|(file, _)| !others.iter().any(|other| file.starts_with(other)))
+        .flat_map(|(file, hash)| [file.as_bytes(), hash.hash.as_bytes()]);
+    Some(DerivedKey::of(
+        "area budget counts",
+        [path.as_bytes()].into_iter().chain(rests_on),
+    ))
+}
+
+/// What a block's budgets count.
+#[derive(Clone, Copy)]
+enum Counted {
+    Prop,
+    Light,
+}
+
+/// How many tiles a side the blocks of an area's ground are that its budgets of props and lights
+/// hold over on average: as much ground as a view takes in at once, so a dense thicket or a lit
+/// square stands beside a bare field.
+pub const BUDGET_BLOCK: u32 = 8;
+
+/// What an area stands, counted by the block of [`BUDGET_BLOCK`] tiles a side it stands on, held
+/// to `per_tile` a tile of each block on average.
+struct BlockBudget {
+    size: GroundSize,
+    per_tile: usize,
+    counts: HashMap<(u32, u32), usize>,
+}
+
+impl BlockBudget {
+    fn new(size: GroundSize, per_tile: usize) -> BlockBudget {
+        BlockBudget {
+            size,
+            per_tile,
+            counts: HashMap::new(),
+        }
+    }
+
+    /// The most a block holds at `per_tile` a tile.
+    fn most(per_tile: usize) -> usize {
+        per_tile * (BUDGET_BLOCK * BUDGET_BLOCK) as usize
+    }
+
+    /// Counts one more standing at `at`: how many its block holds, where that is first more than
+    /// the block may hold.
+    fn add(&mut self, at: Pos<Meters>) -> Option<usize> {
+        let count = self
+            .counts
+            .entry(BlockBudget::block_at(self.size, at))
+            .or_insert(0);
+        *count += 1;
+        (*count == BlockBudget::most(self.per_tile) + 1).then_some(*count)
+    }
+
+    /// The block of a ground of `size` that `at` lies on, by its column and row.
+    fn block_at(size: GroundSize, at: Pos<Meters>) -> (u32, u32) {
+        let tile = size.tile_at(at);
+        (tile.column / BUDGET_BLOCK, tile.row / BUDGET_BLOCK)
+    }
+
+    /// The ground a block of a ground of `size` covers.
+    fn ground_of(size: GroundSize, (column, row): (u32, u32)) -> Rect<Meters> {
+        let side = TILE_SIDE.0 * f64::from(BUDGET_BLOCK);
+        let whole = Rect::new(
+            Pos::new(
+                GROUND_ORIGIN.x + f64::from(column) * side,
+                GROUND_ORIGIN.y + f64::from(row) * side,
+            ),
+            Size::new(side, side),
+        );
+        whole.intersection(&size.bounds()).unwrap_or(whole)
+    }
 }
 
 /// Where in the area's scene a problem with `placed` is reported: at its own node and field, or at
@@ -1915,6 +2723,10 @@ fn check_bounds(content: &Content, size: GroundSize, modules: &[Flattened], chec
             AreaModule::Spawner(Spawner {
                 within: Some(within),
                 ..
+            })
+            | AreaModule::Habitat(Habitat {
+                within: Some(within),
+                ..
             }) => outside(within.min()),
             _ => None,
         };
@@ -1939,7 +2751,7 @@ fn check_bounds(content: &Content, size: GroundSize, modules: &[Flattened], chec
 
 /// The area's warps, each with its display name.
 fn named_warps(content: &Content, area: AreaId) -> Vec<(u32, &ObjectDef, String)> {
-    warp_objects(content, area)
+    doorway_objects(content, area)
         .into_iter()
         .map(|(index, object)| (index, object, object.display_name(index)))
         .collect()
@@ -2005,12 +2817,14 @@ fn check_placed(content: &Content, id: AreaId, modules: &[Flattened], check: &mu
     }
 }
 
-/// Whether everything placed in the area that stands on its ground has ground to stand on.
+/// Whether everything placed in the area that stands on its ground has ground to stand on: asked
+/// of what stands near the ground held to the rules `again`.
 fn check_footing(
     content: &Content,
     id: AreaId,
     area: &Area,
     modules: &[Flattened],
+    again: &Rechecked,
     check: &mut RowCheck,
 ) {
     let warps = named_warps(content, id);
@@ -2020,8 +2834,7 @@ fn check_footing(
             .find(|(_, object, _)| object.shape.covers(at))
             .map(|(_, _, name)| name.clone())
     };
-    let survey = area.survey();
-    let nearest_ground = |at: Pos<Meters>| survey.nearest(at).map(describe_point);
+    let nearest_ground = |at: Pos<Meters>| area.walk().nearest(at).map(describe_point);
     let beside = |object: &ObjectDef| {
         let stood = object.standing()?;
         let footprint = &stood.prop.get(content).footprint;
@@ -2035,41 +2848,53 @@ fn check_footing(
     let footing = |placed: &Flattened| match &placed.module {
         AreaModule::Object(object) => match object.shape {
             ObjectShape::Point(at) => Some(match beside(object) {
-                Some(bounds) => SurveyQuestion::Covers {
+                Some(bounds) => WalkQuestion::Covers {
                     bounds,
                     wild: false,
                 },
-                None => SurveyQuestion::Walkable(at),
+                None => WalkQuestion::Walkable(at),
             }),
             ObjectShape::Rect(_) => None,
         },
-        AreaModule::Resident(resident) => Some(SurveyQuestion::Walkable(resident.at)),
+        AreaModule::Resident(resident) => Some(WalkQuestion::Walkable(resident.at)),
         AreaModule::Spawner(spawner) => {
-            let bounds = spawner.within.unwrap_or(area.size.bounds());
+            let bounds = spawner.within?;
             Some(match spawner.on {
-                SpawnSurface::Ground => SurveyQuestion::Covers {
+                SpawnSurface::Ground => WalkQuestion::Covers {
                     bounds,
                     wild: spawner.keeps_wild(),
                 },
-                SpawnSurface::Water => SurveyQuestion::Wet(bounds),
+                SpawnSurface::Water => WalkQuestion::Wet(bounds),
             })
         }
         _ => None,
     };
     let ground_of = |object: &ObjectDef| match object.shape {
-        ObjectShape::Point(at) => SurveyQuestion::Walkable(at),
-        ObjectShape::Rect(rect) => SurveyQuestion::Covers {
+        ObjectShape::Point(at) => WalkQuestion::Walkable(at),
+        ObjectShape::Rect(rect) => WalkQuestion::Covers {
             bounds: rect,
             wild: false,
         },
     };
-    let questions: Vec<SurveyQuestion> = modules
+    let questions: Vec<WalkQuestion> = modules
         .iter()
         .filter_map(footing)
         .chain(warps.iter().map(|(_, object, _)| ground_of(object)))
         .collect();
-    let answers = survey.answer(&questions);
-    let mut answered = answers.iter().map(SurveyAnswer::yes);
+    let near = walk_reach(area);
+    let asked: Vec<bool> = questions
+        .iter()
+        .map(|question| again.reaches(question.bounds(), near))
+        .collect();
+    let questions: Vec<WalkQuestion> = questions
+        .into_iter()
+        .zip(&asked)
+        .filter_map(|(question, asked)| asked.then_some(question))
+        .collect();
+    let mut answers = walk::answer(area, &questions).into_iter();
+    let mut answered = asked
+        .into_iter()
+        .map(|asked| !asked || answers.next().unwrap_or(true));
     for placed in modules {
         if footing(placed).is_none() {
             continue;
@@ -2163,139 +2988,164 @@ pub enum IslandSite {
     Spawn,
 }
 
-/// Every resident, spawner, warp and the spawn standing on ground that nothing reaches, in the
-/// areas `rechecks` asks for: no warp into its area and not the spawn connects to it. An area
-/// nothing enters is left alone.
-pub fn check_islands(
-    content: &Content,
-    spawn: Place,
-    rechecks: impl Fn(AreaId) -> bool,
-) -> Vec<(IslandSite, ContentProblem)> {
+/// Every resident, spawner, warp and the spawn standing on ground shut in, in the areas
+/// `rechecks` asks for: ground from which no walk as long as the game lets one be leads out, nor to
+/// a warp into its area or the spawn. An area nothing enters is left alone. Each is looked at only
+/// as far round it as such a walk goes, so the check costs what the area places, however wide it
+/// is.
+pub fn check_islands(content: &Content, spawn: Place) -> Vec<(IslandSite, ContentProblem)> {
+    let reach = WalkLimits::of(content).distance_cap.0.max(TILE_SIDE.0);
+    let rechecked = content.built::<AreasRechecked>();
     let mut problems = Vec::new();
-    for id in content.ids::<AreaDef>().filter(|id| rechecks(*id)) {
-        let Some(area) = loaded(content, id) else {
+    for id in content.ids::<AreaDef>() {
+        let again = rechecked.of(id);
+        let Some(area) = loaded(content, id).filter(|_| again.anything()) else {
             continue;
         };
-        let survey = area.survey();
-        let warps = warp_objects(content, id);
+        let walk = area.walk();
         let modules = placed(content, id);
-        let asked = |placed: &Flattened| match &placed.module {
-            AreaModule::Resident(resident) => Some(SurveyQuestion::IslandAt(resident.at)),
-            AreaModule::Spawner(spawner) => Some(SurveyQuestion::Islands(
-                spawner.within.unwrap_or(area.size.bounds()),
-            )),
-            AreaModule::Object(object) => Some(SurveyQuestion::Islands(object.shape.bounds())),
-            _ => None,
-        };
-        let mut questions: Vec<SurveyQuestion> = modules.iter().filter_map(asked).collect();
-        questions.push(SurveyQuestion::IslandAt(spawn.at));
-        let answers: Vec<BTreeSet<SurveyIsland>> = survey
-            .answer(&questions)
-            .iter()
-            .map(SurveyAnswer::islands)
-            .collect();
-        let spawn_islands = answers.last().cloned().unwrap_or_default();
-        let mut by_module: Vec<Option<BTreeSet<SurveyIsland>>> = Vec::with_capacity(modules.len());
-        let mut answered = answers.into_iter();
-        for placed in modules.iter() {
-            by_module.push(asked(placed).and_then(|_| answered.next()));
-        }
-        let mut entrances: Vec<(Option<u32>, SurveyIsland)> = warps
-            .iter()
-            .flat_map(|(index, _)| {
-                by_module[*index as usize]
-                    .iter()
-                    .flatten()
-                    .map(move |island| (Some(*index), *island))
-            })
+        let mut entrances: Vec<(Option<u32>, Rect<Meters>)> = doorway_objects(content, id)
+            .into_iter()
+            .map(|(index, object)| (Some(index), object.shape.bounds()))
             .collect();
         if spawn.area == id {
-            entrances.extend(spawn_islands.iter().map(|island| (None, *island)));
+            entrances.push((None, Rect::new(spawn.at, Size::zero())));
         }
         if entrances.is_empty() {
             continue;
         }
-        let several = entrances
-            .iter()
-            .map(|(index, _)| *index)
-            .collect::<BTreeSet<_>>()
-            .len()
-            > 1;
-        let reached = |island: SurveyIsland, except: Option<u32>| {
-            entrances.iter().any(|(index, entrance)| {
-                except.is_none_or(|except| *index != Some(except)) && *entrance == island
-            })
-        };
-        let reaches = |at: Pos<Meters>| {
-            survey
-                .island(at)
-                .is_some_and(|island| reached(island, None))
-        };
+        let several = entrances.len() > 1;
         let scene = scene_file(id.path(content));
-        let mut report = |site: IslandSite, what: String, at: Pos<Meters>| {
-            let nearest = survey.nearest_where(at, area.bodies.spacing(), reaches);
-            problems.push((
+        let mut asked: Vec<Asked> = Vec::new();
+        for (index, placed) in modules.iter().enumerate() {
+            let site =
+                |field: &str| IslandSite::Scene(scene.clone(), module_pointer(placed, field));
+            let (site, what, place, except) = match &placed.module {
+                AreaModule::Resident(resident) => (
+                    site("/at"),
+                    resident.npc.path(content).to_owned(),
+                    AskedPlace::At(resident.at),
+                    None,
+                ),
+                AreaModule::Spawner(spawner) => match spawner.within {
+                    Some(within) => (
+                        site(""),
+                        spawner.named(content),
+                        AskedPlace::Within(within),
+                        None,
+                    ),
+                    None => continue,
+                },
+                AreaModule::Object(object)
+                    if several
+                        && entrances
+                            .iter()
+                            .any(|(warp, _)| *warp == Some(index as u32)) =>
+                {
+                    (
+                        site(""),
+                        object.display_name(index as u32),
+                        AskedPlace::Within(object.shape.bounds()),
+                        Some(Some(index as u32)),
+                    )
+                }
+                _ => continue,
+            };
+            asked.push(Asked {
                 site,
+                what,
+                place,
+                except,
+            });
+        }
+        if spawn.area == id && several {
+            asked.push(Asked {
+                site: IslandSite::Spawn,
+                what: "the initial spawn".to_owned(),
+                place: AskedPlace::At(spawn.at),
+                except: Some(None),
+            });
+        }
+        // A walk is held to its window, and the chunks it crosses read the ground beside them.
+        let near = Meters(reach + CHUNK_SIDE.0 * 2.0 + area.strewn_reach.0 * 2.0);
+        asked.retain(|asked| again.reaches(asked.place.bounds(), near));
+        let window = |at: Pos<Meters>| Rect::new(at, Size::zero()).inflate(reach, reach);
+        let shut_in: Vec<Option<ShutIn>> = asked
+            .par_iter()
+            .map(|asked| {
+                let at = match asked.place {
+                    AskedPlace::At(at) => walk.walkable(at).then_some(at),
+                    AskedPlace::Within(within) => walk.ground_within(within),
+                }?;
+                // Whether a walk from `spot` leads out of the ground round it, or to an entrance
+                // other than the one asking: all there is to go over when it doesn't.
+                let led = |spot: Pos<Meters>| {
+                    let reached = walk.reach(spot, window(spot));
+                    let out = reached.leaves()
+                        || entrances
+                            .iter()
+                            .filter(|(index, _)| Some(*index) != asked.except)
+                            .any(|(_, bounds)| reached.touches(&walk, *bounds));
+                    (out, reached)
+                };
+                let (out, reached) = led(at);
+                if out {
+                    return None;
+                }
+                let nearest = walk.nearest_where(at, area.bodies.spacing(), |spot| {
+                    !reached.holds(&walk, spot) && led(spot).0
+                });
+                Some(ShutIn { at, nearest })
+            })
+            .collect();
+        for (asked, shut_in) in asked.iter().zip(shut_in) {
+            let Some(ShutIn { at, nearest }) = shut_in else {
+                continue;
+            };
+            problems.push((
+                asked.site.clone(),
                 ContentProblem::new(
                     "unreachable",
-                    format!("{what} at {}", describe_point(at)),
-                    "ground a warp into the area or the spawn reaches",
+                    format!("{} at {}", asked.what, describe_point(at)),
+                    "ground a walk leads out of, or a warp into the area or the spawn reaches",
                 )
                 .near(nearest.map(describe_point))
                 .at_spot(nearest),
             ));
-        };
-        let unreached = |islands: &BTreeSet<SurveyIsland>, except: Option<u32>| {
-            !islands.is_empty() && !islands.iter().any(|island| reached(*island, except))
-        };
-        let first_ground = |bounds: Rect<Meters>| survey.ground_within(bounds).first().copied();
-        for (index, placed) in modules.iter().enumerate() {
-            let site =
-                |field: &str| IslandSite::Scene(scene.clone(), module_pointer(placed, field));
-            let Some(islands) = &by_module[index] else {
-                continue;
-            };
-            match &placed.module {
-                AreaModule::Resident(resident) => {
-                    if unreached(islands, None) {
-                        report(
-                            site("/at"),
-                            resident.npc.path(content).to_owned(),
-                            resident.at,
-                        );
-                    }
-                }
-                AreaModule::Spawner(spawner) => {
-                    let region = spawner.within.unwrap_or(area.size.bounds());
-                    if unreached(islands, None)
-                        && let Some(first) = first_ground(region)
-                    {
-                        report(site(""), spawner.named(content), first);
-                    }
-                }
-                AreaModule::Object(object) if several => {
-                    let index = index as u32;
-                    if warps.iter().any(|(warp, _)| *warp == index)
-                        && unreached(islands, Some(index))
-                        && let Some(first) = first_ground(object.shape.bounds())
-                    {
-                        report(site(""), object.display_name(index), first);
-                    }
-                }
-                _ => {}
-            }
-        }
-        if spawn.area == id
-            && several
-            && !spawn_islands.is_empty()
-            && !entrances
-                .iter()
-                .any(|(index, entrance)| index.is_some() && spawn_islands.contains(entrance))
-        {
-            report(IslandSite::Spawn, "the initial spawn".to_owned(), spawn.at);
         }
     }
     problems
+}
+
+/// Ground no walk leads out of nor to an entrance: where it was asked about, and the nearest
+/// ground a walk does lead out of.
+struct ShutIn {
+    at: Pos<Meters>,
+    nearest: Option<Pos<Meters>>,
+}
+
+/// A place a check asks whether a walk leads out of: what it is, and where.
+struct Asked {
+    site: IslandSite,
+    what: String,
+    place: AskedPlace,
+    /// The entrance it is, which leads nowhere else from it.
+    except: Option<Option<u32>>,
+}
+
+/// Where a place a check asks about lies: at a point, or at the first ground within bounds.
+enum AskedPlace {
+    At(Pos<Meters>),
+    Within(Rect<Meters>),
+}
+
+impl AskedPlace {
+    fn bounds(&self) -> Rect<Meters> {
+        match *self {
+            AskedPlace::At(at) => Rect::new(at, Size::zero()),
+            AskedPlace::Within(within) => within,
+        }
+    }
 }
 
 /// `place` when a character can be put there, else the nearest place of its area where one can:
@@ -2305,16 +3155,21 @@ pub fn standable(content: &Content, place: Place) -> Option<Place> {
         return Some(place);
     }
     let area = loaded(content, place.area)?;
-    let warps = warp_objects(content, place.area);
     let at = area
-        .survey()
+        .walk()
         .nearest_where(place.at, area.bodies.spacing(), |at| {
-            !warps.iter().any(|(_, object)| object.shape.covers(at))
+            !area.doorways.iter().any(|warp| warp.shape.covers(at))
         })?;
     Some(Place {
         area: place.area,
         at,
     })
+}
+
+/// How far from a point lies all that decides whether it walks in `area`.
+pub(crate) fn walk_reach(area: &Area) -> Meters {
+    // A walk chunk reads the ground of the chunks beside it for the stands that reach into it.
+    Meters(CHUNK_SIDE.0 * 2.0 + area.strewn_reach.0 * 2.0 + area.bodies.spacing().0)
 }
 
 pub fn check_place(content: &Content, place: Place) -> Result<(), ContentProblem> {
@@ -2328,13 +3183,12 @@ pub fn check_place(content: &Content, place: Place) -> Result<(), ContentProblem
     let Some(area) = loaded(content, place.area) else {
         return Ok(());
     };
-    let survey = area.survey();
+    let walk = area.walk();
     let key = place.area.path(content);
-    let warps = warp_objects(content, place.area);
     let problem = |rule: &'static str, found: String| {
-        let nearest = survey
+        let nearest = walk
             .nearest_where(place.at, area.bodies.spacing(), |at| {
-                !warps.iter().any(|(_, object)| object.shape.covers(at))
+                !area.doorways.iter().any(|warp| warp.shape.covers(at))
             })
             .map(describe_point);
         ContentProblem::new(
@@ -2344,13 +3198,13 @@ pub fn check_place(content: &Content, place: Place) -> Result<(), ContentProblem
         )
         .near(nearest)
     };
-    if !survey.walkable(place.at) {
+    if !walk.walkable(place.at) {
         return Err(problem(
             "not walkable",
             format!("{key} {}", describe_point(place.at)),
         ));
     }
-    for &(index, object) in &warps {
+    for (index, object) in doorway_objects(content, place.area) {
         if object.shape.covers(place.at) {
             return Err(problem(
                 "in a warp object",
@@ -2370,7 +3224,7 @@ fn describe_point(at: Pos<Meters>) -> String {
     format!("{:.2}, {:.2}", at.x, at.y)
 }
 
-pub fn sixteenth(v: f32) -> f32 {
+pub fn sixteenth(v: f64) -> f64 {
     (v * 16.0).round() / 16.0
 }
 
@@ -2384,4 +3238,39 @@ fn put<Bytes: AsRef<[u8]>>(
         Some(bytes) => writer.file(&file, bytes.as_ref()),
         None => Ok(()),
     }
+}
+
+/// Whether the tile at `at` holds the same values in `standing` as in `new`: the very same tile,
+/// both blank, both from the same source, or both as read from the same file holding the same,
+/// by `hashes`, the files of the contents each was read from.
+pub(crate) fn tile_alike<T: GroundValue>(
+    standing: &GroundGrid<T>,
+    new: &GroundGrid<T>,
+    key: TileKey,
+    (was, now): (&BTreeMap<String, FileHash>, &BTreeMap<String, FileHash>),
+) -> bool {
+    let version = standing.version_of(key);
+    if version != TileVersion::default() && version == new.version_of(key) {
+        return true;
+    }
+    if standing.same_source(new, key) {
+        return true;
+    }
+    if !standing.says(key) && !new.says(key) {
+        return true;
+    }
+    match (standing.stored_at(key), new.stored_at(key)) {
+        (Some(a), Some(b)) => a == b && was.get(a).is_some_and(|hash| now.get(b) == Some(hash)),
+        _ => false,
+    }
+}
+
+fn take_in<T: GroundValue>(
+    ground: &GroundGrid<T>,
+    earlier: &GroundGrid<T>,
+    hashes: (&BTreeMap<String, FileHash>, &BTreeMap<String, FileHash>),
+) -> Option<KeptGround<T>> {
+    let kept = ground.kept_from(earlier, |key| tile_alike(earlier, ground, key, hashes))?;
+    ground.take_in(&kept);
+    Some(kept)
 }

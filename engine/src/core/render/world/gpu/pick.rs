@@ -5,6 +5,7 @@
 //! instances of each outlined set are outlined in the set's colour: a line round the whole shape
 //! of them, as their shaders stand it, laid over the finished picture whatever stands before them.
 
+use crate::core::work::Work;
 use std::sync::{Arc, Mutex};
 
 use bevy::anti_alias::smaa::smaa;
@@ -37,6 +38,7 @@ use bevy::render::view::{
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 
 use super::cull::PropCulls;
+use super::kept::{self, KeptBindGroup};
 use super::prop_draw::{
     IDS_FORMAT, MARK_SAMPLES, MARKS_FORMAT, PropQueue, QueueProps, SingledProps,
 };
@@ -55,11 +57,13 @@ impl Plugin for PickPlugin {
         render_app
             .insert_resource(picks)
             .init_resource::<PendingPicks>()
+            .init_resource::<OutlineBindings>()
             .add_systems(RenderStartup, start)
             .add_systems(
                 Render,
                 (
                     prepare_targets.in_set(RenderSystems::PrepareResources),
+                    bind_outlines.in_set(RenderSystems::PrepareBindGroups),
                     (queue_singled.in_set(QueueProps), queue_outlines).in_set(RenderSystems::Queue),
                     read_picks.in_set(RenderSystems::Cleanup),
                 ),
@@ -139,7 +143,7 @@ const OUTLINE_PIXELS: f32 = 2.0;
 /// The bytes a readback of one id takes, as a copy of a texture's row must.
 const READBACK_BYTES: u64 = 256;
 
-#[derive(ShaderType, Clone, Copy, Default)]
+#[derive(ShaderType, Clone, Copy, Default, PartialEq)]
 struct OutlineUniform {
     colors: [Vec4; 2],
     width: f32,
@@ -213,9 +217,13 @@ struct PickTextures {
 #[derive(Component, Clone, Copy)]
 struct OutlinePipelineId(CachedRenderPipelineId);
 
-/// The ids under pointers on their way back from the GPU.
+/// The ids under pointers on their way back from the GPU, and the buffers that brought earlier
+/// ones back, read and free to bring the next.
 #[derive(Resource, Default)]
-struct PendingPicks(Vec<PendingPick>);
+struct PendingPicks {
+    waiting: Vec<PendingPick>,
+    free: Vec<Buffer>,
+}
 
 /// An id under a camera's pointer on its way back from the GPU, with the sceneries by the slots
 /// the pass drew them in.
@@ -230,7 +238,12 @@ struct PendingPick {
 /// The most ids on their way back at once: past them, the oldest are let go.
 const MOST_PENDING: usize = 8;
 
-fn start(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetServer>) {
+fn start(
+    mut commands: Commands,
+    device: Res<RenderDevice>,
+    assets: Res<AssetServer>,
+    work: Res<Work>,
+) {
     commands.insert_resource(PickPipelines {
         outline_layout: BindGroupLayoutDescriptor::new(
             "outline",
@@ -243,7 +256,7 @@ fn start(mut commands: Commands, device: Res<RenderDevice>, assets: Res<AssetSer
                 ),
             ),
         ),
-        outline_shader: bevy::asset::load_embedded_asset!(assets.as_ref(), "outline.wesl"),
+        outline_shader: crate::embedded_asset_handle!(work, assets.as_ref(), "outline.wesl"),
         between: device.create_sampler(&SamplerDescriptor {
             label: Some("outline marks"),
             mag_filter: FilterMode::Linear,
@@ -302,6 +315,66 @@ fn prepare_targets(
             marks,
             size,
         });
+    }
+}
+
+/// What each outlining view lays its outlines with: their colours and width, and its marks.
+#[derive(Resource, Default)]
+struct OutlineBindings(HashMap<Entity, OutlineBinding>);
+
+#[derive(Default)]
+struct OutlineBinding {
+    uniform: UniformBuffer<OutlineUniform>,
+    group: Option<KeptBindGroup>,
+}
+
+fn bind_outlines(
+    device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    cache: Res<PipelineCache>,
+    pipelines: Option<Res<PickPipelines>>,
+    views: Query<(Entity, &ExtractedPicking, &PickTextures)>,
+    mut outlines: ResMut<OutlineBindings>,
+) {
+    outlines.0.retain(|entity, _| {
+        views
+            .get(*entity)
+            .is_ok_and(|(_, picking, _)| picking.outlining())
+    });
+    let Some(pipelines) = pipelines else {
+        return;
+    };
+    for (entity, picking, textures) in &views {
+        if !picking.outlining() {
+            continue;
+        }
+        let outline = outlines.0.entry(entity).or_default();
+        kept::hold_uniform(
+            &mut outline.uniform,
+            OutlineUniform {
+                colors: picking
+                    .outlines
+                    .clone()
+                    .map(|outline| outline.color.to_vec4()),
+                width: OUTLINE_PIXELS,
+            },
+            &device,
+            &queue,
+        );
+        let Some(uniform) = outline.uniform.binding() else {
+            continue;
+        };
+        outline.group = Some(KeptBindGroup::kept_or_made(
+            outline.group.take(),
+            &device,
+            "outline",
+            &cache.get_bind_group_layout(&pipelines.outline_layout),
+            &BindGroupEntries::sequential((
+                &textures.marks.default_view,
+                &pipelines.between,
+                uniform,
+            )),
+        ));
     }
 }
 
@@ -378,7 +451,7 @@ fn draw_picks(
         &ViewUniformOffset,
         &Msaa,
     )>,
-    props: SingledProps,
+    mut props: SingledProps,
     culls: Res<PropCulls>,
     mut pending: ResMut<PendingPicks>,
     mut ctx: RenderContext,
@@ -436,11 +509,13 @@ fn draw_picks(
     if let Some(span) = span {
         span.end(encoder);
     }
-    let buffer = device.create_buffer(&BufferDescriptor {
-        label: Some("pick readback"),
-        size: READBACK_BYTES,
-        usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
-        mapped_at_creation: false,
+    let buffer = pending.free.pop().unwrap_or_else(|| {
+        device.create_buffer(&BufferDescriptor {
+            label: Some("pick readback"),
+            size: READBACK_BYTES,
+            usage: BufferUsages::MAP_READ | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
     });
     encoder.copy_texture_to_buffer(
         TexelCopyTextureInfo {
@@ -467,38 +542,45 @@ fn draw_picks(
             depth_or_array_layers: 1,
         },
     );
-    pending.0.push(PendingPick {
+    pending.waiting.push(PendingPick {
         camera: picking.camera,
         at,
         sceneries,
         buffer,
         mapped: None,
     });
-    let over = pending.0.len().saturating_sub(MOST_PENDING);
-    pending.0.drain(..over);
+    let over = pending.waiting.len().saturating_sub(MOST_PENDING);
+    pending.waiting.drain(..over);
 }
+
+type OutlinedView = (
+    &'static ExtractedView,
+    &'static ExtractedCamera,
+    &'static ViewTarget,
+    &'static ExtractedPicking,
+    &'static PickTextures,
+    &'static OutlinePipelineId,
+    &'static ViewUniformOffset,
+    Entity,
+);
 
 /// Marks the whole shape of every instance a picking view outlines, and lays each set's outline
 /// round its shapes over the view's finished picture.
 fn draw_outlines(
-    view: ViewQuery<(
-        &ExtractedView,
-        &ExtractedCamera,
-        &ViewTarget,
-        &ExtractedPicking,
-        &PickTextures,
-        &OutlinePipelineId,
-        &ViewUniformOffset,
-    )>,
-    pipelines: Option<Res<PickPipelines>>,
+    view: ViewQuery<OutlinedView>,
     cache: Res<PipelineCache>,
-    props: SingledProps,
-    queue: Res<RenderQueue>,
+    outlines: Res<OutlineBindings>,
+    mut props: SingledProps,
     mut ctx: RenderContext,
 ) {
-    let (seen, camera, target, picking, textures, pipeline_id, offset) = view.into_inner();
-    let (Some(pipelines), Some(pipeline)) = (pipelines, cache.get_render_pipeline(pipeline_id.0))
-    else {
+    let (seen, camera, target, picking, textures, pipeline_id, offset, entity) = view.into_inner();
+    let (Some(bind_group), Some(pipeline)) = (
+        outlines
+            .0
+            .get(&entity)
+            .and_then(|outline| outline.group.as_ref()),
+        cache.get_render_pipeline(pipeline_id.0),
+    ) else {
         return;
     };
     let marked = marks(&picking.outlines);
@@ -506,22 +588,6 @@ fn draw_outlines(
         return;
     }
     let device = ctx.render_device().clone();
-    let mut uniform = UniformBuffer::from(OutlineUniform {
-        colors: picking
-            .outlines
-            .clone()
-            .map(|outline| outline.color.to_vec4()),
-        width: OUTLINE_PIXELS,
-    });
-    uniform.write_buffer(&device, &queue);
-    let Some(uniform) = uniform.binding() else {
-        return;
-    };
-    let bind_group = device.create_bind_group(
-        "outline",
-        &cache.get_bind_group_layout(&pipelines.outline_layout),
-        &BindGroupEntries::sequential((&textures.marks.default_view, &pipelines.between, uniform)),
-    );
     let recorder = ctx.diagnostic_recorder();
     let recorder = recorder.as_deref();
     let encoder = ctx.command_encoder();
@@ -563,7 +629,7 @@ fn draw_outlines(
         pass.set_camera_viewport(viewport);
     }
     pass.set_render_pipeline(pipeline);
-    pass.set_bind_group(0, &bind_group, &[]);
+    pass.set_bind_group(0, bind_group.group(), &[]);
     pass.draw(0..3, 0..1);
     drop(pass);
     if let Some(span) = span {
@@ -605,7 +671,8 @@ fn stand_in(pass: &mut wgpu::RenderPass, camera: &ExtractedCamera) {
 /// Asks the GPU for each id under a pointer once the frame that wrote it is sent, and tells the
 /// main world what each showed once it has come back.
 fn read_picks(mut pending: ResMut<PendingPicks>, picks: Res<Picks>) {
-    pending.0.retain_mut(|pick| {
+    let PendingPicks { waiting, free } = &mut *pending;
+    waiting.retain_mut(|pick| {
         let Some(mapped) = &pick.mapped else {
             let mapped = Arc::new(Mutex::new(None));
             let answer = mapped.clone();
@@ -638,6 +705,10 @@ fn read_picks(mut pending: ResMut<PendingPicks>, picks: Res<Picks>) {
             .lock()
             .expect("the picks lock")
             .insert(pick.camera, Pick { at: pick.at, hit });
+        if ok {
+            pick.buffer.unmap();
+            free.push(pick.buffer.clone());
+        }
         false
     });
 }

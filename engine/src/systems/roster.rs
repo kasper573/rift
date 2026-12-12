@@ -353,7 +353,7 @@ impl QueryDef for Nearest {
             let (among, npc) = (*among, *npc);
             let within = cx.expr(within, ValueType::Number)?;
             Box::new(move |world, cx| {
-                let within = Meters(within(world, cx).as_num() as f32);
+                let within = Meters(within(world, cx).as_num());
                 Value::Actor(nearest(world, cx, among, npc, within))
             })
         })
@@ -388,7 +388,7 @@ impl QueryDef for Count {
             let (among, npc) = (*among, *npc);
             let within = cx.expr(within, ValueType::Number)?;
             Box::new(move |world, cx| {
-                let within = Meters(within(world, cx).as_num() as f32);
+                let within = Meters(within(world, cx).as_num());
                 Value::Int(around(world, cx, among, npc, within).count() as i64)
             })
         })
@@ -432,7 +432,7 @@ impl QueryDef for Around {
             let within = cx.expr(within, ValueType::Number)?;
             let from = cx.opt_expr(from.as_deref(), ValueType::Point)?;
             Box::new(move |world, cx| {
-                let within = Meters(within(world, cx).as_num() as f32);
+                let within = Meters(within(world, cx).as_num());
                 let scan = match &from {
                     Some(from) => match from(world, cx) {
                         Value::Point(Some(at)) => Scan::at(world, at, among),

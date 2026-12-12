@@ -1,14 +1,17 @@
-//! What the GPU keeps of the world: blocks of bytes in a buffer that grows, the prop models laid in
-//! such buffers, and the few slots of an atlas the tiles near the views take turns to hold.
+//! What the GPU keeps of the world: blocks of bytes in a buffer that grows, the prop instances in
+//! room of a fixed size, the prop models laid in such buffers, and the few slots of an atlas the
+//! tiles near the views take turns to hold.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
 use bevy::camera::primitives::Aabb;
 use bevy::prelude::*;
-use engine::core::math::Rng;
+use engine::core::math::{Pos, Rng};
 use engine::core::render::world::gpu::arena::{
-    INDEX_BYTES, ModelSlabs, ModelVertex, PartRanges, PreparedLevel, PreparedModel, PreparedPart,
+    INDEX_BYTES, InstanceArena, InstanceChange, InstanceRecord, ModelKey, ModelSlabs, ModelVertex,
+    NoRoom, PartRanges, PreparedLevel, PreparedModel, PreparedPart,
 };
 use engine::core::render::world::gpu::residency::{Admitted, Residency};
 use engine::core::render::world::gpu::slab::{SlabBlock, SlabSpace};
@@ -69,6 +72,107 @@ fn a_slabs_blocks_keep_their_place_never_overlap_and_give_their_room_again_once_
 }
 
 #[test]
+fn a_prop_arena_holds_its_lots_in_its_room_and_a_lot_without_room_waits_for_room_let_go() {
+    let mut rng = Rng::new(testkit::drawn_seed());
+    let mut arena = InstanceArena::new(ROOM);
+    let mut held: HashMap<u64, Range<u32>> = HashMap::new();
+    let mut refusals = 0;
+    for chunk in 0..8000u64 {
+        let replaced = (!held.is_empty() && rng.rand_range(0..4) == 0).then(|| {
+            *held
+                .keys()
+                .nth(rng.rand_range(0..held.len() as u32) as usize)
+                .unwrap()
+        });
+        let chunk = replaced.unwrap_or(chunk + FRESH_KEYS);
+        let records = lot(rng.rand_range(1..2000));
+        match arena.insert(chunk, &records, prop_model, (Pos::new(0.0, 0.0), true)) {
+            Ok(Some(InstanceChange::Placed {
+                offset,
+                instances,
+                capacity,
+                ..
+            })) => {
+                assert_eq!(
+                    capacity,
+                    u64::from(ROOM) * InstanceRecord::BYTES,
+                    "the whole room, from the first lot"
+                );
+                held.remove(&chunk);
+                let first = (offset / InstanceRecord::BYTES) as u32;
+                let range = first..first + instances;
+                assert!(range.end <= ROOM, "{range:?} lies in the room");
+                for other in held.values() {
+                    assert!(
+                        range.end <= other.start || other.end <= range.start,
+                        "{range:?} overlaps {other:?}"
+                    );
+                }
+                assert_eq!(arena.first_of(chunk), Some(first));
+                held.insert(chunk, range);
+            }
+            Err(NoRoom) => {
+                refusals += 1;
+                let holds: u32 = held.values().map(|range| range.len() as u32).sum();
+                assert!(
+                    holds + records.len() as u32 > ROOM * 2 / 3,
+                    "refused {} records holding {holds} of {ROOM}",
+                    records.len()
+                );
+                assert_eq!(
+                    arena.first_of(chunk),
+                    held.get(&chunk).map(|range| range.start),
+                    "a lot refused changes nothing"
+                );
+                assert!(!arena.has_room_for(records.len()));
+                while !arena.has_room_for(records.len()) {
+                    let gone = *held.keys().next().expect("room once every lot is let go");
+                    assert!(matches!(
+                        arena.remove(gone),
+                        Some(InstanceChange::Removed { .. })
+                    ));
+                    held.remove(&gone);
+                }
+                assert!(
+                    arena
+                        .insert(chunk, &records, prop_model, (Pos::new(0.0, 0.0), true))
+                        .is_ok(),
+                    "the lot stands once lots let go make room"
+                );
+                held.remove(&chunk);
+                let first = arena.first_of(chunk).expect("the lot stands");
+                held.insert(chunk, first..first + records.len() as u32);
+            }
+            Ok(_) => panic!("a lot of records is placed"),
+        }
+    }
+    assert!(refusals > 0, "the lots overfilled the room");
+}
+
+const ROOM: u32 = 256 * 1024;
+/// Where the keys of chunks placed for the first time begin, apart from any placed again.
+const FRESH_KEYS: u64 = 1 << 32;
+
+fn lot(records: u32) -> Vec<InstanceRecord> {
+    (0..records)
+        .map(|seed| InstanceRecord {
+            position: [0.0; 3],
+            yaw: 0.0,
+            scale: 1.0,
+            prop: 0,
+            seed,
+            lean: [0.0, 0.0],
+        })
+        .collect()
+}
+
+fn prop_model(prop: u32) -> ModelKey {
+    ModelKey::Whole(AssetId::Uuid {
+        uuid: bevy::asset::uuid::Uuid::from_u128(u128::from(prop) + 1),
+    })
+}
+
+#[test]
 fn an_atlas_gives_its_slots_to_the_tiles_wanted_last_and_never_takes_one_wanted_this_frame() {
     let mut atlas: Residency<u32, u32> = Residency::new(3);
     for tile in [1, 2, 3] {
@@ -125,7 +229,7 @@ fn an_atlas_gives_its_slots_to_the_tiles_wanted_last_and_never_takes_one_wanted_
         atlas.want(tile);
     }
     assert_eq!(atlas.admit(5, 0), None, "every slot is wanted again");
-    atlas.grow(6);
+    atlas.resize(6);
     assert_eq!(atlas.slots(), 6);
     assert_eq!(
         atlas.want(4),
@@ -140,6 +244,15 @@ fn an_atlas_gives_its_slots_to_the_tiles_wanted_last_and_never_takes_one_wanted_
         }),
         "the room it grew by is free"
     );
+
+    atlas.resize(2);
+    assert_eq!(atlas.slots(), 2);
+    assert_eq!(
+        atlas.want(4),
+        Some((1, &1)),
+        "what held a slot that is still there keeps it as the atlas shrinks"
+    );
+    assert_eq!(atlas.want(5), None, "what held a slot past them holds none");
 }
 
 #[test]

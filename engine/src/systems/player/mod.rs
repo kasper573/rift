@@ -27,10 +27,10 @@ use crate::core::content::{
     Content, ContentFile, ContentId, FolderReader, ModuleRule, ModuleSet, Nearby, RowCheck,
     Unreadable,
 };
-use crate::core::math::{Offset, Pos, Rect, Rng};
+use crate::core::math::{Offset, Pos, Rng};
 use crate::core::script::{EventKind, GlobalPlayerId, PlayerHost, Vocabulary};
 use crate::core::text::LineText;
-use crate::core::time::{self, DayClock, DayTold, TimeCourse, UnixMillis, WallClock, WeatherClock};
+use crate::core::time::{DayClock, DayTold, TimeCourse, UnixMillis, WallClock, WeatherClock};
 use crate::core::units::{Meters, MetersPerSec, PlaybackRate, Radians, Seconds};
 use crate::systems::account::{AccountId, AccountIdentity};
 use crate::systems::actor::preset::ModelPresetDef;
@@ -38,6 +38,7 @@ use crate::systems::actor::{Action, Actor, Appearance, ModelDef, Name, Pose};
 use crate::systems::area::Place;
 use crate::systems::area::object::Entered;
 use crate::systems::area::transition::{self, Discovered};
+use crate::systems::area::warp::Landing;
 use crate::systems::area::weather::ServerSky;
 use crate::systems::area::{self, AreaId, AreaTag};
 use crate::systems::area_instance::AreaInstanceWorld;
@@ -63,7 +64,7 @@ use crate::systems::status::{self, CarriedStatuses, Statuses};
 use crate::systems::visibility;
 use crate::systems::{
     GameSettings, WorldArea, area_instance, belongings, drain_requests, notification, reach,
-    region, resource,
+    resource,
 };
 
 pub fn register(app: &mut App) {
@@ -177,13 +178,9 @@ pub struct CommandLock;
 
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct ArrivalHold {
-    pub until: Seconds,
+    /// Whether the client reported the place drawn.
+    pub drawn: bool,
 }
-
-/// How long an arrival holds its character: the client reveals a view that is still not drawable
-/// after this long, and reports the arrival, while the server releases the hold on its own if no
-/// report comes in.
-pub const ARRIVAL_PATIENCE: Seconds = Seconds(5.0);
 
 #[derive(JsonSchema, Message, Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct AreaDrawn;
@@ -296,7 +293,7 @@ pub fn stature_in_folder(reader: &FolderReader) -> Result<Meters, Unreadable> {
     let class: ClassDef = read_referenced(reader, character.first_class())?;
     let preset: ModelPresetDef = read_referenced(reader, class.preset)?;
     let model: ModelDef = read_referenced(reader, preset.0.model)?;
-    Ok(Meters(model.hitbox.height.0 * preset.0.size.0))
+    Ok(Meters(model.hitbox.height.0 * f64::from(preset.0.size.0)))
 }
 
 #[derive(Resource, Default)]
@@ -382,29 +379,33 @@ pub fn hold_arrival(world: &mut World, actor: Entity) {
     if world.get::<PlayedBy>(actor).is_none() {
         return;
     }
-    let until = time::uptime(world) + ARRIVAL_PATIENCE;
-    world.entity_mut(actor).insert(ArrivalHold { until });
+    world.entity_mut(actor).insert(ArrivalHold { drawn: false });
 }
 
+/// Lets go of each arrival its client has drawn, once the character has been put down where it
+/// arrived. Only the client knows when the place is drawn, so the hold waits on its word however
+/// long that takes: a client that never says so holds only its own character.
 pub fn arrival_holds(world: &mut World) {
-    let mut arrived: Vec<Entity> = drain_requests::<AreaDrawn>(world)
+    let drawn: Vec<Entity> = drain_requests::<AreaDrawn>(world)
         .into_iter()
         .filter_map(|request| conn_player(world, request.client))
         .collect();
-    let now = time::uptime(world);
-    arrived.extend(
-        world
-            .query::<(Entity, &ArrivalHold)>()
-            .iter(world)
-            .filter(|(_, hold)| hold.until <= now)
-            .map(|(entity, _)| entity),
-    );
-    for player in arrived {
-        if let Ok(mut held) = world.get_entity_mut(player)
-            && held.take::<ArrivalHold>().is_some()
+    for player in drawn {
+        if let Some(mut hold) = world.get_mut::<ArrivalHold>(player)
+            && !hold.drawn
         {
-            notification::tell_withheld(world, player);
+            hold.drawn = true;
         }
+    }
+    let arrived: Vec<Entity> = world
+        .query::<(Entity, &ArrivalHold, Has<Landing>)>()
+        .iter(world)
+        .filter(|(_, hold, landing)| !landing && hold.drawn)
+        .map(|(entity, ..)| entity)
+        .collect();
+    for player in arrived {
+        world.entity_mut(player).remove::<ArrivalHold>();
+        notification::tell_withheld(world, player);
     }
 }
 
@@ -460,7 +461,7 @@ pub fn welcome(world: &mut World) {
         .get_resource::<WeatherClock>()
         .and_then(|clock| clock.0);
     let drift = world.resource::<ServerSky>().drift();
-    let clouds = Offset::new(drift.x, drift.y);
+    let clouds = Offset::new(f64::from(drift.x), f64::from(drift.y));
     for conn in owed {
         let Some(&id) = world.get::<ClientId>(conn) else {
             continue;
@@ -563,7 +564,7 @@ fn leave_behind(world: &mut World, character: Entity) {
         return;
     }
     movement::halt(world, character);
-    dialogue::close_for(world, character);
+    dialogue::leave(world, character);
     area_instance::entrance::close(world, character);
     reach::forget(world, character);
     resource::stop(world, character);
@@ -621,11 +622,10 @@ pub fn join(world: &mut World) {
             JoinOrigin::Saved { saved, .. } => Some(saved.clone()),
             JoinOrigin::Staged => None,
         });
-        let (at, state) = match joining {
+        let (landing, state) = match joining {
             Some(joining) if joining.start.area == zone => {
                 let start = joining.start;
                 let (taken, told) = joining.origin.taken(clock);
-                region::hold_around(world, start.at);
                 let mut state =
                     snapshot::materialize(&content, &joining.snapshot, start, clock, taken);
                 state.kept_aside.told = told;
@@ -634,22 +634,19 @@ pub fn join(world: &mut World) {
                 }
                 // Mounts are not saved, so a character saved where only their mount could be
                 // signs in where dying would send them, never on whatever ground is nearest.
-                let ground = area.mesh();
-                let at = if ground.walkable(start.at) {
-                    start.at
-                } else {
-                    state.spawn.0
+                let landing = Landing {
+                    at: start.at,
+                    instead: Some(state.spawn.0),
+                    ride: None,
                 };
-                if at != start.at {
-                    region::hold_around(world, at);
-                }
-                (movement::place_beside(world, zone, &ground, at), state)
+                (landing, state)
             }
             joining => {
                 let spawn = spawn_position(world, policy, zone, area);
-                region::hold_around(world, spawn);
-                let at = movement::place_beside(world, zone, &area.mesh(), spawn);
-                let start = Place { area: zone, at };
+                let start = Place {
+                    area: zone,
+                    at: spawn,
+                };
                 let (snapshot, taken, told) = match joining {
                     Some(joining) => {
                         let (taken, told) = joining.origin.taken(clock);
@@ -670,7 +667,12 @@ pub fn join(world: &mut World) {
                 };
                 let mut state = snapshot::materialize(&content, &snapshot, start, clock, taken);
                 state.kept_aside.told = told;
-                (at, state)
+                let landing = Landing {
+                    at: spawn,
+                    instead: None,
+                    ride: None,
+                };
+                (landing, state)
             }
         };
         let played = Played {
@@ -678,7 +680,8 @@ pub fn join(world: &mut World) {
             account: identity.map(|identity| identity.id),
             saved,
         };
-        let entity = place(world, played, zone, at, state);
+        let entity = place(world, played, zone, landing.at, state);
+        area::warp::arrived(world, entity, landing);
         spawned(world, entity);
     }
 }
@@ -719,12 +722,10 @@ fn spawn_position(
     match policy {
         SpawnPolicy::Map if spawn.area == zone => spawn.at,
         SpawnPolicy::Map => fallback(),
-        SpawnPolicy::Dist => {
-            let within = Rect::from_size(area.size);
-            area.mesh()
-                .random_point_within(&mut world.resource_mut::<Rng>(), within, |_| true)
-                .unwrap_or_else(fallback)
-        }
+        SpawnPolicy::Dist => area
+            .walk()
+            .random_point(&mut world.resource_mut::<Rng>(), |_| true)
+            .unwrap_or_else(fallback),
     }
 }
 

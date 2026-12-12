@@ -261,7 +261,7 @@ fn summon_around(
         let spot = movement::place_beside(
             world,
             area,
-            &region.mesh(),
+            &region.walk(),
             ring(region, at, spread, index, count),
         );
         let summon = super::spawn(world, npc, spot, area, Some(pack));
@@ -299,9 +299,9 @@ fn ring(
     index: u32,
     count: u32,
 ) -> Pos<Meters> {
-    let angle = std::f32::consts::TAU * index as f32 / count as f32;
+    let angle = std::f64::consts::TAU * f64::from(index) / f64::from(count);
     let spot = at + Offset::new(angle.cos() * spread.0, angle.sin() * spread.0);
-    region.mesh().nearest(spot).unwrap_or(at)
+    region.walk().nearest(spot).unwrap_or(at)
 }
 
 /// Where spawned npcs appear around, as the script names it.

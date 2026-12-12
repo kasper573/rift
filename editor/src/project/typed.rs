@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use engine::core::content::{
     Content, ContentFile, ContentId, FolderReader, ReadRow, SETTINGS_FILE, Unreadable,
 };
+use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::{self, GameSettings};
 
 use super::files::{FileStamp, ProjectFiles};
@@ -19,13 +20,24 @@ pub(super) struct TypedFiles {
 }
 
 struct Typed {
-    revision: u64,
-    paths_revision: u64,
+    /// The files the reader reads.
+    files: ProjectFiles,
     reader: Arc<FolderReader>,
     read: HashMap<(TypeId, String), Kept>,
     /// Reads under way in the background, each until it is taken in as read.
     reading: HashMap<(TypeId, String), Arc<OnceLock<Read>>>,
+    loaded: Option<LoadedRows>,
 }
+
+/// The content loaded last, and the files it was loaded from: a file asked for whose files
+/// stand as they did then is read from it rather than from the file. Taken whole at a load,
+/// it costs a load nothing however large the game.
+struct LoadedRows {
+    files: ProjectFiles,
+    content: Content,
+}
+
+static READING: WorkKind = WorkKind::new("Reading files", WorkStep::Loading);
 
 type Read = Result<Arc<dyn Any + Send + Sync>, Arc<Unreadable>>;
 
@@ -60,6 +72,7 @@ impl TypedFiles {
     /// the background, so a large file never holds up a frame, and the asks after it find it read.
     pub(super) fn read_soon<Row: ContentFile>(
         &self,
+        work: &Work,
         files: &ProjectFiles,
         path: &str,
     ) -> Option<Result<Arc<Row>, Arc<Unreadable>>> {
@@ -68,25 +81,30 @@ impl TypedFiles {
             if let Some(kept) = typed.read.get(&key) {
                 return Some(kept.read.clone());
             }
-            let Some(reading) = typed.reading.get(&key) else {
-                let slot = Arc::new(OnceLock::new());
-                let (reader, path, filled) = (typed.reader.clone(), path.to_owned(), slot.clone());
-                super::background().spawn(move || {
-                    let _ = filled.set(kept_read(reader.read::<Row>(&path)));
-                });
-                typed.reading.insert(key, slot);
-                return None;
-            };
-            let read = reading.get()?.clone();
-            typed.reading.remove(&key);
-            typed.read.insert(
-                key,
-                Kept {
-                    read: read.clone(),
-                    from: stamps_of(files, path),
-                },
-            );
-            Some(read)
+            if let Some(reading) = typed.reading.get(&key) {
+                let read = reading.get()?.clone();
+                typed.reading.remove(&key);
+                typed.read.insert(
+                    key,
+                    Kept {
+                        read: read.clone(),
+                        from: stamps_of(files, path),
+                    },
+                );
+                return Some(read);
+            }
+            if let Some(kept) = typed.read_loaded(files, key.0, path) {
+                let read = kept.read.clone();
+                typed.read.insert(key, kept);
+                return Some(read);
+            }
+            let slot = Arc::new(OnceLock::new());
+            let (reader, path, filled) = (typed.reader.clone(), path.to_owned(), slot.clone());
+            work.spawn_on(super::background(), &READING, move || {
+                let _ = filled.set(kept_read(reader.read::<Row>(&path)));
+            });
+            typed.reading.insert(key, slot);
+            None
         })?;
         Some(read.map(|row| row.downcast::<Row>().expect("read as its own type")))
     }
@@ -106,18 +124,32 @@ impl TypedFiles {
     ) -> Result<Arc<T>, Arc<Unreadable>> {
         self.with(files, |typed| {
             let key = (TypeId::of::<T>(), path.to_owned());
-            let reader = typed.reader.clone();
-            typed
-                .read
-                .entry(key)
-                .or_insert_with(|| Kept {
-                    read: kept_read(read(&reader)),
-                    from: stamps_of(files, path),
-                })
+            if !typed.read.contains_key(&key) {
+                let kept = typed
+                    .read_loaded(files, key.0, path)
+                    .unwrap_or_else(|| Kept {
+                        read: kept_read(read(&typed.reader)),
+                        from: stamps_of(files, path),
+                    });
+                typed.read.insert(key.clone(), kept);
+            }
+            typed.read[&key]
                 .read
                 .clone()
                 .map(|row| row.downcast::<T>().expect("read as its own type"))
         })
+    }
+
+    /// Takes `content`, loaded whole from `files`, as what the reads of its files are taken
+    /// from while those stand as they did.
+    pub(super) fn loaded(&self, files: &ProjectFiles, content: Content) {
+        let replaced = self.with(files, |typed| {
+            typed.loaded.replace(LoadedRows {
+                files: files.clone(),
+                content,
+            })
+        });
+        super::drop_in_background(replaced);
     }
 
     /// Keeps `rows`, read whole from `files` by a check, as the reads of their files.
@@ -139,29 +171,62 @@ impl TypedFiles {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let typed = match at.take() {
-            Some(typed) if typed.revision == files.revision() => at.insert(typed),
-            last => {
+            Some(typed) if typed.files.revision() == files.revision() => at.insert(typed),
+            mut last => {
                 let folder = Arc::new(files.clone());
-                let (reader, mut read) = match last {
-                    Some(last) if last.paths_revision == files.paths_revision() => {
-                        (last.reader.rereading(folder), last.read)
+                let reread = last.as_mut().and_then(|last| {
+                    if last.files.paths_revision() == files.paths_revision() {
+                        let reader = last.reader.rereading(folder.clone());
+                        return Some((reader, std::mem::take(&mut last.read)));
                     }
-                    _ => (
+                    let changed = files.changed_since(&last.files);
+                    let reader = last.reader.relisting(folder.clone(), &changed)?;
+                    let mut read = std::mem::take(&mut last.read);
+                    // A bundle read before parts came or went read none of those it gained.
+                    read.retain(|(_, path), _| {
+                        !changed.iter().any(|file| {
+                            file.strip_prefix(path.as_str())
+                                .is_some_and(|rest| rest.starts_with('/'))
+                        })
+                    });
+                    Some((reader, read))
+                });
+                let (reader, mut read) = reread.unwrap_or_else(|| {
+                    (
                         FolderReader::new(systems::making_registry(), folder),
                         HashMap::new(),
-                    ),
-                };
-                read.retain(|_, kept| kept.holds(files));
+                    )
+                });
+                let stale: Vec<Kept> = read
+                    .extract_if(|_, kept| !kept.holds(files))
+                    .map(|(_, kept)| kept)
+                    .collect();
+                let loaded = last.as_mut().and_then(|last| last.loaded.take());
+                super::drop_in_background((last, stale));
                 at.insert(Typed {
-                    revision: files.revision(),
-                    paths_revision: files.paths_revision(),
+                    files: files.clone(),
                     reader: Arc::new(reader),
                     read,
                     reading: HashMap::new(),
+                    loaded,
                 })
             }
         };
         f(typed)
+    }
+}
+
+impl Typed {
+    /// The read of the file at `path` as `row_type`, taken from the content loaded last where
+    /// it holds one and its files stand as they did then.
+    fn read_loaded(&self, files: &ProjectFiles, row_type: TypeId, path: &str) -> Option<Kept> {
+        let loaded = self.loaded.as_ref()?;
+        let row = loaded.content.read_row(row_type, path)?;
+        let from = stamps_of(files, path);
+        (stamps_of(&loaded.files, path) == from).then_some(Kept {
+            read: Ok(row),
+            from,
+        })
     }
 }
 

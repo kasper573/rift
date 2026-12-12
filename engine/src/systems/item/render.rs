@@ -16,7 +16,7 @@ use crate::core::content::media::GltfInfos;
 use crate::core::math::Pos;
 use crate::core::render::transition::WorldViewSystems;
 use crate::core::render::world::decal::{DecalLook, GroundDecal};
-use crate::core::render::{ground_height, world_point};
+use crate::core::render::{RenderOrigin, ground_height};
 use crate::core::time;
 use crate::core::units::{MeterPos, Meters, Seconds};
 use crate::core::vfx::render::SiteExtent;
@@ -51,6 +51,7 @@ pub struct ItemRenderPlugin;
 
 impl Plugin for ItemRenderPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<crate::core::render::RenderOrigin>();
         app.add_observer(dress_drop)
             .add_observer(leave_its_look)
             .add_systems(
@@ -143,8 +144,8 @@ fn dress_drop(
     let scale = bounds.map_or(1.0, |bounds| enlarged(bounds, least));
     let extent = bounds.map_or(
         SiteExtent {
-            footprint: Vec2::splat(least.0),
-            height: least.0,
+            footprint: Vec2::splat(least.0 as f32),
+            height: least.0 as f32,
         },
         |bounds| {
             let size = (bounds.max - bounds.min) * scale;
@@ -184,7 +185,7 @@ pub fn leave_its_look(
 fn enlarged(bounds: MeshBounds, least: Meters) -> f32 {
     let across = (bounds.max - bounds.min).max_element();
     if across > 0.0 {
-        (least.0 / across).max(1.0)
+        (least.0 as f32 / across).max(1.0)
     } else {
         1.0
     }
@@ -239,6 +240,7 @@ fn start_drops(
 }
 
 fn place_drops(world: &mut World) {
+    let origin = *world.resource::<RenderOrigin>();
     let spin = world.resource::<Time>().elapsed_secs() * SPIN;
     let drops: Vec<(Entity, Pos<Meters>)> = world
         .query_filtered::<(Entity, &Position), (With<DroppedItem>, Without<DropAnim>)>()
@@ -248,13 +250,14 @@ fn place_drops(world: &mut World) {
     for (entity, at) in drops {
         let ground = ground_height(world, at);
         if let Some(mut transform) = world.get_mut::<Transform>(entity) {
-            transform.translation = world_point(at, ground);
+            transform.translation = origin.world_point(at, ground);
             transform.rotation = Quat::from_rotation_y(spin);
         }
     }
 }
 
 fn animate_drops(world: &mut World) {
+    let origin = *world.resource::<RenderOrigin>();
     let dt = Seconds(world.resource::<Time>().delta_secs());
     let flying: Vec<Entity> = world
         .query_filtered::<Entity, With<DropAnim>>()
@@ -271,11 +274,11 @@ fn animate_drops(world: &mut World) {
         let landed = anim.elapsed - anim.delay >= DROP_DURATION;
         let (from, to) = (anim.from, anim.to);
         let sounds = [Some(anim.drop_sfx), anim.rarity_sfx];
-        let at = from.lerp(to, motion::ease_out(t));
-        let hop = DROP_HOP.0 * (std::f32::consts::PI * t).sin();
+        let at = from.lerp(to, f64::from(motion::ease_out(t)));
+        let hop = DROP_HOP.0 * f64::from((std::f32::consts::PI * t).sin());
         let ground = ground_height(world, at);
         if let Some(mut transform) = world.get_mut::<Transform>(entity) {
-            transform.translation = world_point(at, ground + Meters(hop));
+            transform.translation = origin.world_point(at, ground + Meters(hop));
         }
         if landed {
             for id in sounds.into_iter().flatten() {
@@ -404,7 +407,7 @@ fn play_effects(world: &mut World) {
     let me = item::DropTaker::me(world);
     let places = content.built::<GameSettings>().drops.effects_shown as usize;
     let eye = session::me(world).and_then(|me| world.get::<Position>(me).map(|at| at.pos));
-    let mut asking: Vec<(Entity, DroppedItem, f32, bool)> = world
+    let mut asking: Vec<(Entity, DroppedItem, f64, bool)> = world
         .query_filtered::<(
             Entity,
             &DroppedItem,

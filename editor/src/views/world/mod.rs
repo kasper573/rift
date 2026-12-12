@@ -394,7 +394,7 @@ pub(crate) fn cards_beside(
 }
 
 fn card_at(card: &AreaCard) -> Pos2 {
-    Pos2::new(card.at.x, card.at.y)
+    Pos2::new(card.at.x as f32, card.at.y as f32)
 }
 
 fn card_rect(size: Size<Meters>, card: &AreaCard) -> Rect {
@@ -406,7 +406,7 @@ fn art_rect(size: Size<Meters>, card: &AreaCard) -> Rect {
 }
 
 fn art_size(size: Size<Meters>, percent: u32) -> Vec2 {
-    Vec2::new(size.width, size.height) * (percent as f32 / 100.0)
+    Vec2::new(size.width as f32, size.height as f32) * (percent as f32 / 100.0)
 }
 
 fn footprint(size: Size<Meters>, percent: u32) -> Vec2 {
@@ -428,7 +428,7 @@ fn new_card(at: Pos2) -> AreaCard {
 }
 
 fn move_card(card: &mut AreaCard, at: Pos2) {
-    card.at = Pos::new(hundredths(at.x), hundredths(at.y));
+    card.at = Pos::new(f64::from(hundredths(at.x)), f64::from(hundredths(at.y)));
 }
 
 fn hundredths(value: f32) -> f32 {
@@ -475,8 +475,8 @@ fn add_note(editor: &mut Editor, map: &OpenWorldMap, at: Pos<Meters>) {
     let added = map.change(editor, ContentEdit::new("Add a note"), |layout| {
         layout.notes.push(Note {
             text: "Note".to_owned(),
-            x: hundredths(at.x),
-            y: hundredths(at.y),
+            x: hundredths(at.x as f32),
+            y: hundredths(at.y as f32),
         });
     });
     if added {

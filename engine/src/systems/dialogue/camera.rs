@@ -6,9 +6,10 @@ use super::stage;
 use crate::core::content::RowCheck;
 use crate::core::geometry::Capsule;
 use crate::core::render::world::body::Body as DrawnBody;
+use crate::core::render::world::gpu::clearing::{BodySpan, FramedWhole};
 use crate::core::render::{
-    CameraRig, CameraRigSystems, GroundHeights, Shot, View, free_room, ground_height, window_size,
-    world_point,
+    CameraRig, CameraRigSystems, GroundHeights, RenderOrigin, Shot, View, free_room, ground_height,
+    window_size,
 };
 use crate::core::script::DialogueCamera;
 use crate::core::units::{Degrees, Meters};
@@ -109,6 +110,8 @@ pub struct DialogueCameraPlugin;
 
 impl Plugin for DialogueCameraPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<crate::core::render::RenderOrigin>()
+            .init_resource::<FramedWhole>();
         app.add_systems(OnExit(ClientScreen::Area), leave_shot)
             .add_systems(
                 Update,
@@ -151,13 +154,16 @@ pub(crate) fn bodies_at_rest(world: &mut World) -> Vec<Vec<Vec<ui::egui::Pos2>>>
         .collect()
 }
 
-fn leave_shot(rig: Option<ResMut<CameraRig>>) {
+fn leave_shot(rig: Option<ResMut<CameraRig>>, mut framed: ResMut<FramedWhole>) {
     if let Some(mut rig) = rig {
         rig.unstage();
     }
+    framed.set_if_neq(FramedWhole(None));
 }
 
 fn frame_conversation(world: &mut World) {
+    let framed = FramedWhole(trying_on(world));
+    world.resource_mut::<FramedWhole>().set_if_neq(framed);
     let shot = shot(world);
     let mut staged = *world.resource::<CameraRig>();
     staged.stage(shot);
@@ -217,7 +223,7 @@ fn shot(world: &mut World) -> Option<Shot> {
         }
         .or_else(|| {
             let heading = world.get::<Actor>(me)?.facing.heading();
-            Some(Vec2::new(heading.x, heading.y))
+            Some(Vec2::new(heading.x as f32, heading.y as f32))
         })?;
         let window = window_size(world)?;
         let frame = Frame {
@@ -237,9 +243,22 @@ fn shot(world: &mut World) -> Option<Shot> {
 
 fn over_ground(world: &World, shot: Shot) -> Shot {
     match world.get_resource::<GroundHeights>() {
-        Some(ground) => shot.over(&ground.heights),
+        Some(ground) => shot.over(&ground.heights, world.resource::<RenderOrigin>()),
         None => shot,
     }
+}
+
+/// The player's body, foot to top, while they try a look on: the camera frames it whole, and
+/// nothing may hide it.
+fn trying_on(world: &World) -> Option<BodySpan> {
+    let me = session::me(world)?;
+    world.get::<LookTrial>(me)?;
+    let body = Body::of(world, me)?;
+    let tall = body.capsule?.height;
+    Some(BodySpan {
+        foot: body.foot,
+        top: body.foot + Vec3::Y * tall.0 as f32,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -255,7 +274,9 @@ impl Body {
             .map(|position| position.0)
             .or_else(|| world.get::<Position>(body).map(|position| position.pos))?;
         Some(Body {
-            foot: world_point(at, ground_height(world, at)),
+            foot: world
+                .resource::<RenderOrigin>()
+                .world_point(at, ground_height(world, at)),
             capsule: world.get::<Hitbox>(body).map(|hitbox| hitbox.0),
         })
     }
@@ -272,7 +293,7 @@ impl ShoulderShot {
         } else {
             across
         };
-        let stature = |body: Body| body.capsule.map_or(tall, |capsule| capsule.height).0;
+        let stature = |body: Body| body.capsule.map_or(tall, |capsule| capsule.height).0 as f32;
         let stand = (side * self.aside - along * self.back) * stature(spoken_to);
         Some(Shot {
             eye: spoken_to.foot + Vec3::new(stand.x, self.up * stature(spoken_to), stand.y),
@@ -324,9 +345,9 @@ impl ParticipantsShot {
             .iter()
             .flat_map(|body| match body.capsule {
                 Some(capsule) => {
-                    let low = body.foot + Vec3::Y * capsule.height.0 * self.cropped;
-                    let high = body.foot + Vec3::Y * capsule.height.0;
-                    let wide = right * capsule.radius.0;
+                    let low = body.foot + Vec3::Y * capsule.height.0 as f32 * self.cropped;
+                    let high = body.foot + Vec3::Y * capsule.height.0 as f32;
+                    let wide = right * capsule.radius.0 as f32;
                     vec![low - wide, low + wide, high - wide, high + wide]
                 }
                 None => vec![body.foot],
@@ -375,7 +396,7 @@ impl ParticipantsShot {
             ((over + high[axis] * depth) + (low[axis] * depth - under)) / 2.0
         };
         let eye = right * centred(across, 0) + up * centred(upward, 1) + forward * depth;
-        let chest = player.foot + Vec3::Y * player.capsule?.height.0 / 2.0;
+        let chest = player.foot + Vec3::Y * player.capsule?.height.0 as f32 / 2.0;
         Some(Shot {
             eye,
             target: eye + forward * (chest - eye).dot(forward),

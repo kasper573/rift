@@ -115,6 +115,7 @@ pub struct GuiPlugin;
 
 impl Plugin for GuiPlugin {
     fn build(&self, app: &mut App) {
+        crate::core::work::WorkPlugin::ensure(app);
         app.add_plugins(EguiPlugin::default())
             .insert_resource(EguiGlobalSettings {
                 auto_create_primary_context: false,
@@ -210,7 +211,11 @@ pub fn kept_image(world: &World, file: &str) -> Option<GuiImage> {
 fn finished(world: &mut World, file: &str, finish: Finish) -> Option<GuiImage> {
     let key = (file.to_owned(), finish);
     if !world.resource::<GuiImages>().kept.contains_key(&key) {
-        let handle = world.resource::<AssetServer>().load(file.to_owned());
+        let handle = world.resource::<crate::core::work::Work>().load(
+            world.resource::<AssetServer>(),
+            &crate::core::assets::INTERFACE_PICTURES,
+            file.to_owned(),
+        );
         world
             .resource_mut::<GuiImages>()
             .kept

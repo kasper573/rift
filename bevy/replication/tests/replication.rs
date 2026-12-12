@@ -8,8 +8,8 @@ use bevy_platform::collections::HashMap;
 use bevy_replication::{
     AppMessageExt, AppReplicationExt, ClientAllowance, ClientLink, ClientMessageRefusal,
     ClientReplicationPlugin, FromClient, Interest, Remote, Replicated, ReplicationInterest,
-    ServerEntities, ServerLink, ServerReplicationPlugin, ToClient, client_message_schema,
-    write_client_message,
+    SendBound, ServerEntities, ServerLink, ServerReplicationPlugin, Sighting, ToClient,
+    client_message_schema, write_client_message,
 };
 use schemars::{JsonSchema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
@@ -124,6 +124,54 @@ fn a_client_holds_only_what_the_interest_lets_it_see() {
             net.shown::<Name>(client, wolf),
             Some(Name("wolf".into())),
             "back in sight comes whole"
+        );
+    }
+}
+
+#[test]
+fn a_crowd_costs_a_send_its_bound_and_everyone_in_it_is_told_in_turn() {
+    let bound = SendBound {
+        nearest: 4,
+        in_turn: 6,
+    };
+    let mut net = Net::bounded(bound);
+    let player = net.connect();
+    let crowd: Vec<Entity> = (0..40)
+        .map(|far| {
+            let one = net.server.world_mut().spawn((Replicated, Health(0))).id();
+            net.stands(one, far as f32);
+            one
+        })
+        .collect();
+    let (nearest, rest) = crowd.split_at(bound.nearest);
+    let most = bound.nearest + bound.in_turn;
+    for send in 1..=12 {
+        for &one in &crowd {
+            net.server.world_mut().entity_mut(one).insert(Health(send));
+        }
+        net.step();
+        let told = crowd
+            .iter()
+            .filter(|&&one| net.shown::<Health>(player, one) == Some(Health(send)))
+            .count();
+        assert!(told <= most, "send {send} told {told} of the crowd");
+        assert!(net.remote_count(player) <= most * send as usize);
+        for &one in nearest {
+            assert_eq!(
+                net.shown::<Health>(player, one),
+                Some(Health(send)),
+                "the nearest are told every send"
+            );
+        }
+    }
+    for _ in 0..rest.len().div_ceil(bound.in_turn) {
+        net.step();
+    }
+    for &one in &crowd {
+        assert_eq!(
+            net.shown::<Health>(player, one),
+            Some(Health(12)),
+            "each in its turn holds what the server does"
         );
     }
 }
@@ -434,8 +482,19 @@ struct Net {
 
 impl Net {
     fn new() -> Net {
+        Net::sending(None)
+    }
+
+    fn bounded(bound: SendBound) -> Net {
+        Net::sending(Some(bound))
+    }
+
+    fn sending(bound: Option<SendBound>) -> Net {
         let mut server = App::new();
-        server.add_plugins(ServerReplicationPlugin::default());
+        server.add_plugins(ServerReplicationPlugin {
+            bound,
+            ..ServerReplicationPlugin::default()
+        });
         protocol(&mut server);
         server.init_resource::<Sights>();
         server.insert_resource(ReplicationInterest(Box::new(ByTable::default())));
@@ -464,6 +523,15 @@ impl Net {
             .resource_mut::<Sights>()
             .seen
             .insert(link, seen.to_vec());
+    }
+
+    /// Has every client see `entity` as `far` from it.
+    fn stands(&mut self, entity: Entity, far: f32) {
+        self.server
+            .world_mut()
+            .resource_mut::<Sights>()
+            .far
+            .insert(entity, far);
     }
 
     fn own(&mut self, client: usize, entity: Entity) {
@@ -534,6 +602,7 @@ impl Net {
 struct Sights {
     seen: HashMap<Entity, Vec<Entity>>,
     owners: HashMap<Entity, Entity>,
+    far: HashMap<Entity, f32>,
 }
 
 #[derive(Default)]
@@ -551,11 +620,12 @@ impl Interest for ByTable {
             .collect();
     }
 
-    fn seen_by(&self, _: &World, client: Entity, seen: &mut Vec<Entity>) {
-        match self.sights.seen.get(&client) {
-            Some(laid_out) => seen.extend(laid_out),
-            None => seen.extend(&self.replicated),
-        }
+    fn seen_by(&self, _: &World, client: Entity, seen: &mut Vec<Sighting>) {
+        let laid_out = self.sights.seen.get(&client).unwrap_or(&self.replicated);
+        seen.extend(laid_out.iter().map(|&entity| Sighting {
+            entity,
+            far: self.sights.far.get(&entity).copied().unwrap_or_default(),
+        }));
     }
 
     fn owns(&self, _: &World, client: Entity, entity: Entity) -> bool {

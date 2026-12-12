@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
 use ui::egui;
 
 use editor::app::Editor;
@@ -9,10 +10,12 @@ use editor::modal::{DeleteDialog, ModalDialog};
 use editor::project::{Project, ProjectFiles};
 use editor::schema::SchemaShapes;
 use editor::user::{EditorSettings, UserFolder};
+use editor::views::area::AreaSnapshot;
 use editor::views::area::nodes::SceneTree;
 use engine::core::content::Content;
 use engine::core::math::Pos;
 use engine::core::units::{Degrees, Meters};
+use engine::core::work::Work;
 use engine::systems::GameSettings;
 use engine::systems::area::AreaModule;
 use engine::systems::area::object::{ObjectDef, ObjectShape};
@@ -70,6 +73,7 @@ pub fn open_as_is(game: Game, scratch: &tempfile::TempDir) -> Editor {
     let mut editor = Editor::new(
         UserFolder::at(scratch.path().join("user")),
         EditorSettings::default(),
+        Work::default(),
     );
     editor.project = Some(project);
     editor
@@ -77,7 +81,12 @@ pub fn open_as_is(game: Game, scratch: &tempfile::TempDir) -> Editor {
 
 /// The project in `folder`, opened without settling.
 pub fn open_project(folder: &Path) -> Project {
-    Project::open(folder, SchemaShapes::load(), &Progress::default()).expect("opens")
+    Project::open(
+        folder,
+        (SchemaShapes::load(), Work::default()),
+        &Progress::default(),
+    )
+    .expect("opens")
 }
 
 /// Deletes what `dialog` picked as it decided, waiting for the editor; the reason the dialog came
@@ -105,6 +114,37 @@ pub fn settled(editor: &mut Editor) -> &Project {
         panic!("{report}");
     }
     project
+}
+
+/// Draws a frame of the area view of `bundle` with `events`, then the frames after it while the
+/// view works out its scene's document beside them, as the editor's frames go on: what the last
+/// of them drew.
+pub fn area_frames(
+    frames: &mut Frames,
+    editor: &mut Editor,
+    bundle: &str,
+    events: Vec<egui::Event>,
+) -> Drawn {
+    let mut drawn = frames.run(events, |ui| editor::views::area::show(editor, ui, bundle));
+    let key = editor::views::area::view_key(bundle);
+    while editor.views.area.view(&key).making_doc() {
+        std::thread::yield_now();
+        drawn = frames.run(Vec::new(), |ui| {
+            editor::views::area::show(editor, ui, bundle)
+        });
+    }
+    drawn
+}
+
+/// The open view of `bundle` as it shows the scene once it has caught up with its files, as the
+/// frames after a change show it.
+pub fn shown(editor: &mut Editor, bundle: &str) -> AreaSnapshot {
+    loop {
+        if let Some(snapshot) = AreaSnapshot::for_bundle(editor, bundle).filter(|s| !s.behind) {
+            return snapshot;
+        }
+        std::thread::yield_now();
+    }
 }
 
 /// An object named `name` at a point of the map.
@@ -233,8 +273,17 @@ impl Frames {
         }
     }
 
-    /// Draws a frame of `events` with `show`, giving the texts it drew.
-    pub fn run(&mut self, events: Vec<egui::Event>, show: impl FnMut(&mut egui::Ui)) -> Drawn {
+    /// Draws a frame of `events` with `show`, giving the texts it drew: while the forms it shows
+    /// have their schemas made beside the frames, the frames after, until the editor shows them.
+    pub fn run(&mut self, events: Vec<egui::Event>, mut show: impl FnMut(&mut egui::Ui)) -> Drawn {
+        let mut drawn = self.once(events, &mut show);
+        while editor::schema::wait_for_missed() {
+            drawn = self.once(Vec::new(), &mut show);
+        }
+        drawn
+    }
+
+    fn once(&mut self, events: Vec<egui::Event>, show: &mut impl FnMut(&mut egui::Ui)) -> Drawn {
         self.time += 0.05;
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.screen)),

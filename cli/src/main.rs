@@ -1,15 +1,17 @@
 mod ask;
-mod bake;
 mod bench;
 mod binaries;
 mod check;
 mod dialogue;
 mod fit;
 mod folder;
+mod headless;
 mod loadtest;
 mod play;
 mod profile;
+mod raise;
 mod records;
+mod regions;
 mod render;
 mod search;
 mod server;
@@ -17,7 +19,12 @@ mod server;
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
-use engine::core::units::Meters;
+use engine::core::budget::Budget;
+use engine::core::ground::{GROUND_BLOCKS, GROUND_TILES, GROUND_TILES_DRAWN};
+use engine::core::render::world::gpu::arena::PROP_INSTANCES;
+use engine::core::render::world::gpu::impostor::IMPOSTORS;
+use engine::core::units::{Bytes, Meters};
+use engine::systems::movement::field::WALK_FIELDS;
 
 // The server's own allocator setup, so the bench's ticks allocate exactly as production does.
 service::heap_profiling!();
@@ -26,15 +33,23 @@ service::heap_profiling!();
 #[derive(Parser)]
 #[command(name = "rift")]
 struct Rift {
+    /// A folder to keep what the tools work out from a game's content in, to read again on the
+    /// next run; without one, they work it out every run.
+    #[arg(long, global = true)]
+    derived: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Checks that a game folder loads whole, that every file reads as the editor writes it, and
-    /// that the maps of its areas are baked from them as they are.
-    Check { game: PathBuf },
+    /// Checks that a game folder loads whole and that every file reads as the editor writes it.
+    Check {
+        game: PathBuf,
+        /// Writes what the check spent its time on, stretch by stretch, to this file as JSON.
+        #[arg(long, value_name = "PATH")]
+        timings: Option<PathBuf>,
+    },
     /// Rewrites every file of a game folder that doesn't read as the editor writes it, as the editor
     /// writes it.
     Format { game: PathBuf },
@@ -47,7 +62,23 @@ enum Command {
         /// How tall the walker stands, in metres: the game's player unless given. A height below
         /// a tree's crown fits its trunk alone.
         #[arg(long)]
-        tall: Option<f32>,
+        tall: Option<f64>,
+    },
+    /// Raises each LAND of GAME, named by its path in the game folder, over the area it names:
+    /// writes the area's ground where the area says nothing finer, as the land file lays it out.
+    Raise {
+        game: PathBuf,
+        #[arg(required = true)]
+        lands: Vec<String>,
+    },
+    /// Draws the regions of an area of GAME from its land, as SPEC lays them out, into the area's
+    /// scene, replacing the regions drawn before.
+    Regions {
+        game: PathBuf,
+        spec: PathBuf,
+        /// Writes pictures of the regions drawn into this folder, to judge them by.
+        #[arg(long)]
+        stills: Option<PathBuf>,
     },
     /// Answers the probe's questions about GAME itself, one JSON line each from stdin to stdout, as
     /// a game client playing it would; a snapshot only a client answers.
@@ -55,9 +86,6 @@ enum Command {
     /// Draws a piece of a game off screen.
     #[command(subcommand)]
     Render(Render),
-    /// Works out what the designer bakes into a game, off screen, as the editor bakes it.
-    #[command(subcommand)]
-    Bake(Bake),
     /// The game server's ticks under a load of players playing, on a generated game, the crowd,
     /// or on GAME; with GAME, then the game client's and the editor's frame rates, and whether the
     /// server and the client hold their memory level as a player plays it.
@@ -103,6 +131,16 @@ enum Command {
         /// One short scenario per target without criteria, proving the harness alone.
         #[arg(long)]
         smoke: bool,
+        /// Has the client and the editor time every run of every system through each scenario,
+        /// for the report to tell where a frame's time goes. The timing costs frames, so a run
+        /// with it tells nothing of how fast they are.
+        #[arg(long)]
+        systems: bool,
+        /// Judges the client by what a machine of few cores must hold: a display's rate and a
+        /// longer arrival. The bench confines nothing itself: start it confined to the cores
+        /// meant, as with `taskset`.
+        #[arg(long)]
+        confined: bool,
     },
     /// Simulated players against a running game server that takes any account's sign-in:
     /// COUNT of them, or as many as it holds within its tick budget.
@@ -180,20 +218,6 @@ enum Render {
 }
 
 #[derive(Subcommand)]
-enum Bake {
-    /// Bakes the maps of every area of GAME into its bundles: the squares whose ground, props or
-    /// style changed since they were baked are drawn again, and the rest kept.
-    Maps {
-        game: PathBuf,
-        /// The folder the renderer keeps what it works out once and reads again (the models'
-        /// impostors) under, as a player's profile keeps it: a fresh one for this run when not
-        /// given.
-        #[arg(long)]
-        profile: Option<PathBuf>,
-    },
-}
-
-#[derive(Subcommand)]
 enum Schema {
     /// What a game client started with a probe address answers on it.
     Probe,
@@ -207,11 +231,19 @@ enum Schema {
 }
 
 fn main() {
+    engine::core::timeline::start();
     engine::core::par::start();
-    match Rift::parse().command {
-        Command::Check { game } => check::run(&game),
+    TOOLS.adopt();
+    let rift = Rift::parse();
+    if let Some(folder) = rift.derived {
+        engine::core::derived::install(folder, engine::systems::launch::LOCAL_DERIVED_MOST);
+    }
+    match rift.command {
+        Command::Check { game, timings } => check::run(&game, timings.as_deref()),
         Command::Format { game } => check::format(&game),
         Command::Fit { game, props, tall } => fit::run(&game, tall.map(Meters), &props),
+        Command::Raise { game, lands } => raise::run(&game, &lands),
+        Command::Regions { game, spec, stills } => regions::run(&game, &spec, stills.as_deref()),
         Command::Ask { game } => ask::run(&game),
         Command::Render(Render::Area {
             game,
@@ -238,7 +270,6 @@ fn main() {
             names,
         }) => render::vfx::run(&game, &sheet, &out, &names),
         Command::Render(Render::Dialogue { game, out, over }) => dialogue::run(&game, &out, &over),
-        Command::Bake(Bake::Maps { game, profile }) => bake::maps(&game, profile.as_deref()),
         Command::Bench {
             game,
             spread,
@@ -253,6 +284,8 @@ fn main() {
             compare,
             adapter,
             smoke,
+            systems,
+            confined,
         } => {
             let args = bench::BenchArgs {
                 game,
@@ -268,6 +301,8 @@ fn main() {
                 compare,
                 adapter,
                 smoke,
+                systems,
+                confined,
             };
             match bench::run(&args) {
                 Ok(code) => std::process::exit(code),
@@ -299,3 +334,13 @@ fn main() {
         }
     }
 }
+
+/// What `rift` may hold while one of its commands works through a game.
+static TOOLS: Budget = Budget(&[
+    (&GROUND_TILES, Bytes::mebibytes(512)),
+    (&GROUND_BLOCKS, Bytes::mebibytes(256)),
+    (&GROUND_TILES_DRAWN, Bytes::mebibytes(256)),
+    (&WALK_FIELDS, Bytes::mebibytes(256)),
+    (&IMPOSTORS, Bytes::mebibytes(256)),
+    (&PROP_INSTANCES, Bytes::mebibytes(160)),
+]);

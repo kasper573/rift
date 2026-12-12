@@ -2,14 +2,18 @@ use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use bevy::transform::TransformPlugin;
 use engine::core::ground::{GroundSize, Heightfield, SAMPLES_PER_METER, WaterSurface};
-use engine::core::math::Pos;
 use engine::core::render::GroundHeights;
+use engine::core::render::RenderOrigin;
 use engine::core::render::world::layers::{
     Feet, Gait, JointLayer, JointLayersPlugin, Layered, Rig, Stepping,
 };
 use engine::core::units::Meters;
 use std::time::Duration;
 use testkit::HEIGHTS;
+
+/// Where the views of these tests tell positions from: the ground's corner, as every world's
+/// origin starts.
+const ORIGIN: RenderOrigin = RenderOrigin::CORNER;
 
 /// A body walking over a slope leans as far as its skeleton lets it, front to back and side to
 /// side, each its own limit: a horse leans with a hill it climbs and stays upright across one, and
@@ -180,9 +184,9 @@ impl Walked {
 /// frame `stops` if given.
 fn walk(across: f32, along: f32, most_roll: f32, pace: f32, stops: Option<usize>) -> Walked {
     let heights = Heightfield::from_fn(SIZE, HEIGHTS, |column, row| {
-        let x = column as f32 / SAMPLES_PER_METER as f32 - 32.0;
-        let z = row as f32 / SAMPLES_PER_METER as f32 - 32.0;
-        Meters(4.0 + x * across + z * along)
+        let x = column as f64 / SAMPLES_PER_METER as f64 - 32.0;
+        let z = row as f64 / SAMPLES_PER_METER as f64 - 32.0;
+        Meters(4.0 + x * f64::from(across) + z * f64::from(along))
     });
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, TransformPlugin, JointLayersPlugin))
@@ -281,8 +285,8 @@ fn walk(across: f32, along: f32, most_roll: f32, pace: f32, stops: Option<usize>
                     .world()
                     .resource::<Ground>()
                     .0
-                    .height_at(Pos::new(at.x, at.z));
-                walked.gaps.push(at.y - ground.0);
+                    .height_at(ORIGIN.ground_pos(at));
+                walked.gaps.push(at.y - ground.0 as f32);
             }
         }
     }
@@ -309,8 +313,6 @@ fn walk_on(
         return;
     };
     body.translation.z += pace.0 * time.delta_secs();
-    let under = ground
-        .0
-        .height_at(Pos::new(body.translation.x, body.translation.z));
-    body.translation.y = under.0;
+    let under = ground.0.height_at(ORIGIN.ground_pos(body.translation));
+    body.translation.y = under.0 as f32;
 }

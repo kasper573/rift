@@ -28,9 +28,19 @@ struct CullView {
     // over the sine, throws its shadow short of what the view sees. A sine of 0 for any other view.
     casting_sine: f32,
     floor: f32,
-    // How many pixels across a thing among many alike must span to be told apart, how far a level
-    // may stray from the full mesh in pixels, and how near the eye nothing is measured from.
+    // For a light's view whose shadows are seen through one view alone: the half-spaces of what
+    // that view sees of them, the way the shadows fall, whether there is such a view, and how far
+    // past a shadow's edge the view still reads it, softened. What throws its shadow into none of
+    // that casts nothing anyone sees.
+    seen_through: array<vec4<f32>, 6>,
+    falls: vec3<f32>,
+    seen_through_any: u32,
+    softened: f32,
+    // How many pixels across a thing among many alike must span to be told apart and how few to
+    // be drawn at all, how far a level may stray from the full mesh in pixels, and how near the
+    // eye nothing is measured from.
     grain_pixels: f32,
+    fewest_pixels: f32,
     stray_pixels: f32,
     near: f32,
     // How many pixels across an instance spans at the middle of the band where its model gives
@@ -46,10 +56,24 @@ struct CullView {
     // as far as they go.
     horizon_start: f32,
     horizon: f32,
+    // From where the props thin as their nodes' counts keep them, how many props of one source a
+    // node holds at the most (0 for a view drawing whatever its nodes hold), the widest a node
+    // stands as a share of how far off the eye it lies, and how a seed tells how crowded its
+    // prop stands: in octaves of props a square metre from `crowd_least` up, `crowd_steps` to an
+    // octave.
+    crowded_from: vec3<f32>,
+    crowd_most: f32,
+    split_share: f32,
+    crowd_least: f32,
+    crowd_steps: f32,
     // Whom the view's camera follows, and how far a fade moves this frame: none for a view that
     // draws every prop whole.
     subject: vec3<f32>,
     fade_step: f32,
+    // How far the subject reaches up and down from where it is followed, and whether everything
+    // in the way of it clears, whether it fades or not, as for a subject framed whole.
+    subject_span: vec3<f32>,
+    clears_all: u32,
     // How many of `chunks` the view sees this frame: the buffer keeps the larger size it was
     // written at for a frame that saw more, so its length doesn't tell.
     chunks_seen: u32,
@@ -64,7 +88,8 @@ struct Instance {
     scale: f32,
     prop: u32,
     seed: u32,
-    chunk: u32,
+    // Its chunk's anchor, by its place among `anchors`, which it stands east and south of.
+    anchor: u32,
     // How far its up axis leans east and south once turned, as two signed normalized halves.
     lean: u32,
 }
@@ -89,6 +114,9 @@ struct Prop {
     impostor_command: u32,
     proxy_command: u32,
     translucency: f32,
+    // How far its instances vary in brightness, as a share of its own, and in hue, in radians.
+    brightness: f32,
+    hue: f32,
 }
 
 // A part's levels among `levels`, finest first.
@@ -120,8 +148,7 @@ struct Commands {
 @group(0) @binding(0) var<uniform> view: CullView;
 @group(0) @binding(1) var<storage, read> instances: array<Instance>;
 // The chunks the view may see: each one's first instance among `instances`, how many it has,
-// whether it stands in the far field, drawn by impostors alone, and how many instances the chunks
-// before it hold, so every thread finds its instance.
+// and last how many instances the chunks before it hold, so every thread finds its instance.
 @group(0) @binding(2) var<storage, read> chunks: array<vec4<u32>>;
 @group(0) @binding(3) var<storage, read> props: array<Prop>;
 @group(0) @binding(4) var<storage, read> parts: array<Part>;
@@ -134,9 +161,9 @@ struct Commands {
 @group(0) @binding(8) var<storage, read_write> shown: array<f32>;
 // Each prop's layer of the impostor atlas, one more than it is: 0 for none.
 @group(0) @binding(9) var<storage, read> impostors: array<u32>;
-// Which near chunks of the ground stand in the arena, a bit each by the chunk's index: a far
-// instance is drawn only where the near chunk it lies in doesn't.
-@group(0) @binding(10) var<storage, read> standing: array<u32>;
+// Where each chunk's anchor lies east and south of the views' origin, by its place among the
+// arena's anchors.
+@group(0) @binding(10) var<storage, read> anchors: array<vec2<f32>>;
 
 // What the lit passes keep of the listed instances: the view's own matrices, the pyramid of the
 // depth the prepass drew (each texel of a level the farthest of the four under it, 0 where
@@ -165,13 +192,13 @@ fn nth_of(group: vec3<u32>, thread: u32) -> u32 {
 fn count(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) thread: u32) {
     let chunk = chunk_of(nth_of(group, thread));
     if chunk.y > 0u {
-        count_instance(chunk.x, chunk.z != 0u);
+        count_instance(chunk.x);
     }
 }
 
 // The chunk holding the `nth` instance of all the chunks hold: the instance's place among
-// `instances`, 1 while there is one, and whether the chunk stands in the far field.
-fn chunk_of(nth: u32) -> vec3<u32> {
+// `instances`, and 1 while there is one.
+fn chunk_of(nth: u32) -> vec2<u32> {
     var low = 0u;
     var high = view.chunks_seen;
     while high - low > 1u {
@@ -184,7 +211,7 @@ fn chunk_of(nth: u32) -> vec3<u32> {
     }
     let chunk = chunks[low];
     let at = nth - chunk.w;
-    return vec3<u32>(chunk.x + at, u32(at < chunk.y), chunk.z);
+    return vec2<u32>(chunk.x + at, u32(at < chunk.y));
 }
 
 var<workgroup> stripes: array<u32, 256>;
@@ -223,7 +250,7 @@ fn place(@builtin(local_invocation_index) thread: u32) {
 fn list(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) thread: u32) {
     let chunk = chunk_of(nth_of(group, thread));
     if chunk.y > 0u {
-        list_instance(chunk.x, chunk.z != 0u);
+        list_instance(chunk.x);
     }
 }
 
@@ -276,7 +303,7 @@ fn command_of(nth: u32) -> u32 {
 // wholly farther than the farthest depth under its outline on screen. A sphere reaching the near
 // plane is never hidden, nor is anything from a view with no perspective.
 fn hidden(listing: vec4<u32>) -> bool {
-    let instance = instances[listing.x];
+    let instance = instance_at(listing.x);
     if view.orthographic != 0u || instance.prop >= arrayLength(&props) {
         return false;
     }
@@ -348,9 +375,9 @@ struct Sighted {
     missing: bool,
 }
 
-fn count_instance(index: u32, far: bool) {
-    let instance = instances[index];
-    let sighted = sight(instance, far);
+fn count_instance(index: u32) {
+    let instance = instance_at(index);
+    let sighted = sight(instance);
     if !sighted.seen {
         return;
     }
@@ -373,9 +400,9 @@ fn count_instance(index: u32, far: bool) {
     }
 }
 
-fn list_instance(index: u32, far: bool) {
-    let instance = instances[index];
-    let sighted = sight(instance, far);
+fn list_instance(index: u32) {
+    let instance = instance_at(index);
+    let sighted = sight(instance);
     if !sighted.seen {
         return;
     }
@@ -408,7 +435,16 @@ fn listing(index: u32, scale: f32, fade: f32, faded_in: f32) -> vec4<u32> {
     return vec4<u32>(index, bitcast<u32>(scale), bitcast<u32>(fade), packed);
 }
 
-fn sight(instance: Instance, far: bool) -> Sighted {
+// The instance at `index` among `instances`, where it stands from the views' origin.
+fn instance_at(index: u32) -> Instance {
+    var instance = instances[index];
+    let offset = anchors[instance.anchor];
+    instance.x += offset.x;
+    instance.z += offset.y;
+    return instance;
+}
+
+fn sight(instance: Instance) -> Sighted {
     var sighted: Sighted;
     sighted.seen = false;
     if instance.prop >= arrayLength(&props) {
@@ -418,10 +454,10 @@ fn sight(instance: Instance, far: bool) -> Sighted {
     if prop.radius <= 0.0 {
         return sighted;
     }
-    if far && near_stands(instance.chunk) {
+    let turn = turn_of(instance);
+    if holds_the_eye(instance, prop, turn) {
         return sighted;
     }
-    let turn = turn_of(instance);
     let center = center_of(instance, prop, turn, instance.scale);
     if !in_frustum(center, prop.radius * instance.scale) {
         return sighted;
@@ -434,11 +470,16 @@ fn sight(instance: Instance, far: bool) -> Sighted {
     var scale = instance.scale;
     let across = prop.extent * scale * pixels_per_meter;
     if across < view.grain_pixels {
-        let grown = view.grain_pixels / max(across, 1e-6);
-        if seed_share(instance.seed) >= 1.0 / (grown * grown) {
+        let grains = across / view.grain_pixels;
+        let spanned = grains * grains;
+        let fewest = view.fewest_pixels / view.grain_pixels;
+        if seed_share(instance.seed) >= min(spanned, 2.0 * (spanned - fewest * fewest)) {
             return sighted;
         }
-        scale *= grown;
+        scale /= max(grains, 1e-6);
+    }
+    if counted_out(instance.seed, center) {
+        return sighted;
     }
     sighted.seen = true;
     sighted.scale = scale;
@@ -446,10 +487,7 @@ fn sight(instance: Instance, far: bool) -> Sighted {
     sighted.prop = prop;
     sighted.turn = turn;
     // How far across the band the instance lies: 1 all model, 0 all impostor.
-    var share = clamp((across - handing_over_at(off)) / max(view.band_pixels, 1e-6) + 0.5, 0.0, 1.0);
-    if far {
-        share = 0.0;
-    }
+    let share = clamp((across - handing_over_at(off)) / max(view.band_pixels, 1e-6) + 0.5, 0.0, 1.0);
     let has_model = prop.parts > 0u;
     let has_impostor = impostors[instance.prop] != 0u;
     sighted.model = 0.0;
@@ -494,24 +532,51 @@ fn handing_over_at(off: f32) -> f32 {
 
 const EASED_PAST: f32 = 2.0;
 
-// How far the instance at `index` shows this frame, moved a step toward cleared while the eye
-// stands inside its box or the way from the eye to the subject passes through it, and toward whole
-// once neither holds: whole for a view that clears nothing.
+// How far the instance at `index` shows this frame, moved a step toward cleared while the way
+// from the eye to the subject passes through its box, and toward whole once it doesn't: whole for
+// a view that clears nothing. A view that clears everything tests the way to the subject's foot,
+// middle and top, and clears a prop that doesn't fade too, unless its box holds the eye or the
+// subject, as a room's or the floor's does.
 fn faded(index: u32, instance: Instance, prop: Prop, turn: vec4<f32>) -> f32 {
-    if view.fade_step <= 0.0 || prop.fades == 0u {
+    let everything = view.clears_all != 0u;
+    if view.fade_step <= 0.0 || (prop.fades == 0u && !everything) {
         return 1.0;
     }
     let low = vec3<f32>(prop.x - prop.half_x, prop.y - prop.half_y, prop.z - prop.half_z);
     let high = vec3<f32>(prop.x + prop.half_x, prop.y + prop.half_y, prop.z + prop.half_z);
     let at = vec3<f32>(instance.x, instance.y, instance.z);
     let eye = local_of(view.eye, at, turn, instance.scale);
-    let subject = local_of(view.subject, at, turn, instance.scale);
-    let inside = all(eye >= low) && all(eye <= high);
-    let wanted = select(1.0, 0.0, inside || crosses(eye, subject, low, high));
+    let foot = local_of(view.subject - view.subject_span, at, turn, instance.scale);
+    let middle = local_of(view.subject, at, turn, instance.scale);
+    let top = local_of(view.subject + view.subject_span, at, turn, instance.scale);
+    let in_the_way = crosses(eye, foot, low, high) || crosses(eye, middle, low, high)
+        || crosses(eye, top, low, high);
+    let holds = within(eye, low, high) || within(foot, low, high) || within(middle, low, high)
+        || within(top, low, high);
+    let clears = in_the_way && (prop.fades != 0u || !holds);
+    let wanted = select(1.0, 0.0, clears);
     let was = shown[index];
     let now = was + clamp(wanted - was, -view.fade_step, view.fade_step);
     shown[index] = now;
     return now;
+}
+
+// Whether `point` lies in the box from `low` to `high`.
+fn within(point: vec3<f32>, low: vec3<f32>, high: vec3<f32>) -> bool {
+    return all(point >= low) && all(point <= high);
+}
+
+// Whether the instance is one that clears in a view that clears, and the eye stands inside its
+// box: then it hides the whole picture, not only the subject, and the view leaves it out.
+fn holds_the_eye(instance: Instance, prop: Prop, turn: vec4<f32>) -> bool {
+    if view.fade_step <= 0.0 || prop.fades == 0u {
+        return false;
+    }
+    let low = vec3<f32>(prop.x - prop.half_x, prop.y - prop.half_y, prop.z - prop.half_z);
+    let high = vec3<f32>(prop.x + prop.half_x, prop.y + prop.half_y, prop.z + prop.half_z);
+    let at = vec3<f32>(instance.x, instance.y, instance.z);
+    let eye = local_of(view.eye, at, turn, instance.scale);
+    return within(eye, low, high);
 }
 
 // Where `world` lies in the model's own metres, for an instance standing at `at`, turned by
@@ -582,6 +647,16 @@ fn in_frustum(center: vec3<f32>, radius: f32) -> bool {
             return false;
         }
     }
+    if view.seen_through_any != 0u && view.casting_sine > 0.0 {
+        let fallen = view.falls * (max(center.y + radius - view.floor, 0.0) / view.casting_sine);
+        for (var plane = 0u; plane < 6u; plane++) {
+            let stands = dot(view.seen_through[plane], vec4<f32>(center, 1.0));
+            let falls = stands + dot(view.seen_through[plane].xyz, fallen);
+            if max(stands, falls) + radius + view.softened <= 0.0 {
+                return false;
+            }
+        }
+    }
     return true;
 }
 
@@ -603,25 +678,31 @@ fn coarsest_within(part: Part, allowed: f32) -> u32 {
     return chosen;
 }
 
-// Whether the near chunk of the ground at `index` stands in the arena.
-fn near_stands(index: u32) -> bool {
-    let word = index / 32u;
-    if word >= arrayLength(&standing) {
-        return false;
-    }
-    return (standing[word] & (1u << (index % 32u))) != 0u;
-}
-
 // Whether an instance standing at `center` is left out for lying toward the view's horizon: all
 // of them past it, and a share of them growing from none to all over the band before it, by
-// their seeds, so the far field thins out instead of ending on a line.
+// their seeds, so the far field thins out instead of ending on a line. Those drawing the highest
+// shares go first: the ones a view thins away soonest for their size too, which of a stand are
+// its smallest.
 fn past_horizon(center: vec3<f32>, seed: u32) -> bool {
     let off = distance(center, view.eye);
     let thinned = clamp((off - view.horizon_start) / (view.horizon - view.horizon_start), 0.0, 1.0);
-    return seed_share(seed) < thinned;
+    return seed_share(seed) >= 1.0 - thinned;
+}
+
+// Whether a node as wide as the widest that may stand where an instance seeded `seed` stands, its
+// middle at `center`, leaves it out for its count: so the props drawn there follow how far off
+// they lie alone, whichever node stands.
+fn counted_out(seed: u32, center: vec3<f32>) -> bool {
+    let code = (seed >> 8u) & 0xffu;
+    if view.crowd_most <= 0.0 || code == 0u {
+        return false;
+    }
+    let crowd = exp2(f32(code) / view.crowd_steps + view.crowd_least);
+    let side = view.split_share * distance(center, view.crowded_from);
+    return crowd * side * side > view.crowd_most;
 }
 
 // An instance's seed as a share between 0 and 1.
 fn seed_share(seed: u32) -> f32 {
-    return f32(seed >> 8u) / 16777216.0;
+    return f32(seed >> 16u) / 65536.0;
 }

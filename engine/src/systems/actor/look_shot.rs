@@ -38,7 +38,7 @@ pub fn look_shot(world: &World, subject: LookSubject, size: Vec2, covered: &[egu
         LookFraming::Body => None,
     };
     let (middle, span, fill) = face.unwrap_or_else(|| {
-        let tall = subject.appearance.hitbox(content).0.height.0;
+        let tall = subject.appearance.hitbox(content).0.height.0 as f32;
         (subject.feet + Vec3::Y * tall * BODY_AIM, tall, BODY_FILL)
     });
     let whole = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size.x, size.y));

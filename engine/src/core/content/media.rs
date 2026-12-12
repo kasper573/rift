@@ -32,17 +32,45 @@ struct MediaProblem {
     expected: &'static str,
 }
 
-/// Every media file is decoded whole, as the game decodes it, so a file damaged anywhere fails the
-/// load rather than showing nothing in play.
+/// Every media file a thorough load checks is decoded whole, as the game decodes it, so a file
+/// damaged anywhere fails the load rather than showing nothing in play. A load to play, and a
+/// file this build already checked as it is, are trusted: only what the game needs of them is
+/// read. A file as the earlier thorough load passed it is taken as that load found it.
 pub fn check_media(loading: &mut Loading) {
     let mut paths: Vec<String> = loading.media().to_vec();
     paths.extend(loading.media_parts());
     let folder = loading.folder();
-    let hashes = loading.content().built::<FileHashes>().0.clone();
-    let checked: Vec<(String, MediaCheck)> = loading.each(paths, |path| {
-        let checked_already = folder.checked(&path).is_some();
+    let content = loading.content();
+    let hashes = &content.built::<FileHashes>().0;
+    let thorough = loading.thorough();
+    let passed = loading.passed_earlier().cloned();
+    let (kept, anew): (Vec<String>, Vec<String>) = paths.into_iter().partition(|path| {
+        passed.as_ref().is_some_and(|earlier| {
+            let was = earlier.built::<FileHashes>().0.get(path);
+            was.is_some() && was == hashes.get(path)
+        })
+    });
+    let mut checked: Vec<(String, MediaCheck)> = match &passed {
+        Some(earlier) => kept
+            .into_iter()
+            .map(|path| {
+                let found = match (
+                    earlier.built::<ImageSizes>().0.get(&path),
+                    earlier.built::<GltfInfos>().0.get(&path),
+                ) {
+                    (Some(size), _) => Decoded::Image(*size),
+                    (_, Some(info)) => Decoded::Model(Box::new(info.clone())),
+                    _ => Decoded::Plain,
+                };
+                (path, Ok(found))
+            })
+            .collect(),
+        None => Vec::new(),
+    };
+    checked.extend(loading.each(anew, |path| {
+        let trusted = !thorough || folder.checked(&path).is_some();
         let read = || match folder.read(&path) {
-            Ok(bytes) if checked_already => measure(&path, &bytes),
+            Ok(bytes) if trusted => measure(&path, &bytes),
             Ok(bytes) => decode(&path, &bytes),
             Err(error) => Err(MediaProblem {
                 rule: "unreadable file",
@@ -51,11 +79,12 @@ pub fn check_media(loading: &mut Loading) {
             }),
         };
         let check = match hashes.get(&path) {
+            Some(hashed) if trusted => measured(&hashed.hash, read),
             Some(hashed) => remembered(&hashed.hash, read),
             None => read(),
         };
         (path, check)
-    });
+    }));
     let mut sizes = HashMap::new();
     let mut models = HashMap::new();
     for (path, result) in checked {
@@ -64,7 +93,7 @@ pub fn check_media(loading: &mut Loading) {
                 sizes.insert(path, size);
             }
             Ok(Decoded::Model(info)) => {
-                for problem in image_problems(&path, &info, &hashes) {
+                for problem in image_problems(&path, &info, hashes) {
                     loading.file_error(path.clone(), ErrorPlace::WholeFile, problem);
                 }
                 models.insert(path, *info);
@@ -131,19 +160,28 @@ fn image_problems(
 /// Decoding the same bytes again finds the same, so each is decoded once per process however often
 /// a game is loaded, as the editor does on every edit.
 fn remembered(hash: &str, decode: impl FnOnce() -> MediaCheck) -> MediaCheck {
-    static DECODED: LazyLock<Mutex<HashMap<String, MediaCheck>>> = LazyLock::new(Mutex::default);
-    if let Some(known) = DECODED
-        .lock()
-        .ok()
-        .and_then(|known| known.get(hash).cloned())
-    {
-        return known;
+    static DECODED: Remembered = LazyLock::new(Mutex::default);
+    known_or(&DECODED, hash, decode)
+}
+
+/// Measuring the same bytes again finds the same, so a file a load trusts is read once per
+/// process, by the load that first comes to it, and never again while it holds the same.
+fn measured(hash: &str, measure: impl FnOnce() -> MediaCheck) -> MediaCheck {
+    static MEASURED: Remembered = LazyLock::new(Mutex::default);
+    known_or(&MEASURED, hash, measure)
+}
+
+type Remembered = LazyLock<Mutex<HashMap<String, MediaCheck>>>;
+
+fn known_or(known: &Remembered, hash: &str, find: impl FnOnce() -> MediaCheck) -> MediaCheck {
+    if let Some(found) = known.lock().ok().and_then(|known| known.get(hash).cloned()) {
+        return found;
     }
-    let check = decode();
-    if let Ok(mut known) = DECODED.lock() {
-        known.insert(hash.to_owned(), check.clone());
+    let found = find();
+    if let Ok(mut known) = known.lock() {
+        known.insert(hash.to_owned(), found.clone());
     }
-    check
+    found
 }
 
 /// The size in pixels of the image at `path` of `bytes`, hashed `hash` when known, when it

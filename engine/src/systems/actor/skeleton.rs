@@ -527,7 +527,7 @@ impl LocalOffset {
     }
 
     pub fn array(self) -> [f32; 3] {
-        self.0.map(|axis| axis.0)
+        self.0.map(|axis| axis.0 as f32)
     }
 }
 

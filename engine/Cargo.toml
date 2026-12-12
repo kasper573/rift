@@ -80,13 +80,16 @@ bevy_math = { workspace = true, features = ["serialize"] }
 kira = { version = "0.12", default-features = false, features = ["cpal", "flac", "wav", "pcm"] }
 base64 = "0.23"
 futures-timer = "3"
+async-channel = "2"
+async-lock = "3"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 derive_more = { version = "2", features = ["add", "add_assign"] }
 euclid = { version = "0.22", features = ["serde"] }
 oorandom = "11"
+noise = "0.9"
 getrandom = "0.4"
-num_cpus = "1"
 rayon.workspace = true
+rstar.workspace = true
 strum = { workspace = true, features = ["derive"] }
 formatjs_icu_messageformat.workspace = true
 formatjs_icu_messageformat_parser.workspace = true
@@ -103,6 +106,7 @@ envy.workspace = true
 dotenvy = "0.15"
 jsonc-parser = "0.34"
 blake3 = "1"
+quick_cache = "0.7"
 schemars = "1"
 naga = { version = "30", features = ["wgsl-in"] }
 png = "0.18"
@@ -113,10 +117,11 @@ minisign-verify.workspace = true
 self-replace.workspace = true
 postcard.workspace = true
 gltf = { version = "1.4", default-features = false, features = ["names", "utils"] }
-polyanya = "0.17"
 geo = { version = "0.33", default-features = false, features = ["earcut"] }
-i_overlay = "4.5"
+polylabel = "3.3"
+boolmesh = "0.2"
 meshopt = "0.7"
+offset-allocator = "0.2"
 glam = "0.32"
 half = "2"
 bytemuck = { version = "1", features = ["derive"] }
@@ -126,6 +131,7 @@ image.workspace = true
 webp.workspace = true
 contour.workspace = true
 tiny-skia.workspace = true
+thread-priority.workspace = true
 wgpu = { workspace = true, features = ["counters"] }
 opener = "0.9"
 oidc = { path = "../oidc" }
@@ -136,6 +142,7 @@ blocking = "1"
 arc-swap.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
+texpresso = { version = "2.0.2", default-features = false }
 
 [dev-dependencies]
 testkit = { path = "../testkit" }

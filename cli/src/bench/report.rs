@@ -7,9 +7,13 @@ use std::path::Path;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use engine::core::budget::PoolHeld;
+use engine::core::timeline::Stretch;
 use engine::core::units::Millis;
+use engine::systems::probe::ProbeMeasures;
 
-use super::frames::{Class, Fps, FrameStats};
+use super::frames::{Class, FrameStats};
+use super::gates::GateResult;
 use super::scenario::Target;
 use crate::render::VideoPreset;
 
@@ -24,10 +28,31 @@ pub struct BenchReport {
     pub load_average: f64,
     /// The server's ticks at the load it was measured at, where the server part ran at one.
     pub server: Option<ServerRun>,
+    /// The server on the crowd in a corner of an area as wide as a continent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_wide: Option<ServerRun>,
     /// What the client and the editor drew on, where either ran.
     pub screen: Option<Screen>,
     pub scenarios: Vec<ScenarioResult>,
+    /// How long the game took to be ready where it is loaded, where the load part ran.
+    #[serde(default)]
+    pub loads: Vec<LoadTiming>,
+    /// Every measurement held to a fixed bound.
+    #[serde(default)]
+    pub gates: Vec<GateResult>,
     pub overall: Verdict,
+}
+
+/// How long one load of the game took until whoever waits on it could go on, and what the
+/// process held then where it is a process that stays.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct LoadTiming {
+    pub name: String,
+    pub seconds: f64,
+    pub memory: Option<engine::core::units::Bytes>,
+    /// What the process that loaded spent the time on, stretch by stretch, where it told.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stretches: Vec<Stretch>,
 }
 
 impl BenchReport {
@@ -39,10 +64,22 @@ impl BenchReport {
             machine: Machine::this(),
             load_average: sysinfo::System::load_average().map_or(0.0, |load| load.one),
             server: None,
+            server_wide: None,
             screen: None,
             scenarios: Vec::new(),
+            loads: Vec::new(),
+            gates: Vec::new(),
             overall: Verdict::Passed,
         }
+    }
+
+    /// Holds the run to `result`: one that fails it fails the run.
+    pub fn gate(&mut self, result: GateResult) {
+        println!("[gate] {}", result.line());
+        if !result.passed && self.overall == Verdict::Passed {
+            self.overall = Verdict::Criteria;
+        }
+        self.gates.push(result);
     }
 
     pub fn add(&mut self, result: ScenarioResult) {
@@ -71,6 +108,27 @@ impl BenchReport {
         let mut worse = Vec::new();
         if let (Some(was), Some(now)) = (&before.server, &self.server) {
             compare_servers(was, now, &mut rows, &mut worse);
+        }
+        for now in &self.loads {
+            let Some(was) = before.loads.iter().find(|was| was.name == now.name) else {
+                rows.push(format!("{:<40} new", now.name));
+                continue;
+            };
+            let rise = change(was.seconds, now.seconds);
+            rows.push(format!(
+                "{:<40} {:<8} {:>7.2} → {:>7.2} s ({:+.0}%)",
+                now.name,
+                "load",
+                was.seconds,
+                now.seconds,
+                rise * 100.0
+            ));
+            if rise > LOAD_TOLERANCE && now.seconds - was.seconds > LOAD_SLACK {
+                worse.push(format!(
+                    "{}: loading rose from {:.2} to {:.2} s",
+                    now.name, was.seconds, now.seconds
+                ));
+            }
         }
         for now in &self.scenarios {
             let was = before
@@ -112,6 +170,16 @@ impl BenchReport {
                             was.p99.0, now_stats.p99.0
                         ));
                     }
+                    if let (Some(was_stood), Some(now_stood)) =
+                        (was.slowest_arrival, now_stats.slowest_arrival)
+                        && change(f64::from(was_stood.0), f64::from(now_stood.0)) > LOAD_TOLERANCE
+                        && f64::from(now_stood.0 - was_stood.0) > LOAD_SLACK
+                    {
+                        worse.push(format!(
+                            "{key}: the slowest arrival took {:.2} s to stand, before {:.2}",
+                            now_stood.0, was_stood.0
+                        ));
+                    }
                 }
                 _ => rows.push(format!(
                     "{:<40} {:<8} {:?} → {:?}",
@@ -130,6 +198,10 @@ impl BenchReport {
 /// comparison.
 const MEAN_TOLERANCE: f64 = 0.10;
 const P99_TOLERANCE: f64 = 0.20;
+/// How much longer a load, or an arrival, may take than before, as a share and at the least in
+/// seconds, without failing the comparison.
+const LOAD_TOLERANCE: f64 = 0.20;
+const LOAD_SLACK: f64 = 0.25;
 
 /// The server's ticks now beside before, and whether they got worse: a mean tick longer by more
 /// than a tenth, or a p99 by more than a fifth. A run at another load is told, not compared.
@@ -228,10 +300,19 @@ pub struct ServerRun {
     pub simulation: Millis,
     /// What the clients add to the mean tick: replicating the world to them.
     pub replication: Millis,
+    /// What the server sent each player a second.
+    pub sent_per_player: KilobytesPerSecond,
     pub runs: u32,
     /// Over the runs, how far apart the slowest and fastest mean ticks lay.
     pub spread: Millis,
+    /// What the worlds held as the runs ended, pool by pool, with the most each held over them.
+    #[serde(default)]
+    pub pools: Vec<PoolHeld>,
 }
+
+/// Kilobytes a second.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq)]
+pub struct KilobytesPerSecond(pub f64);
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct RoleCount {
@@ -269,15 +350,14 @@ pub struct ScenarioResult {
     /// Why it failed, each reason in a line.
     pub failures: Vec<String>,
     pub stats: Option<FrameStats>,
-    /// The frame rate the scenario's class expects over the floor, and whether it was met.
-    pub headroom: Option<Fps>,
-    pub headroom_met: Option<bool>,
-    /// Of an arrival, how many frames the area took to stand after each move.
-    pub time_to_stand_frames: Vec<u32>,
     /// How many times the scenario was run, this result the median run by its mean.
     pub runs: u32,
     /// Over the runs, how far the mean strayed from the median run's, as a share of it.
     pub mean_spread: Option<f64>,
+    /// What the program measured of itself over the scenario, as it stood at its end, with what
+    /// it noted on its timeline meanwhile: an opening's from the program's start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measures: Option<ProbeMeasures>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, PartialEq, Eq)]

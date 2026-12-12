@@ -11,7 +11,7 @@ use bevy::prelude::*;
 use engine::core::content::Content;
 use engine::core::geometry::PlacedShape;
 use engine::core::math::Pos;
-use engine::core::render::camera::world_point;
+use engine::core::render::WorldPlace;
 use engine::core::units::{Meters, Seconds};
 use engine::core::vfx::{VfxLayer, VfxParams};
 use engine::systems::GameSettings;
@@ -221,7 +221,7 @@ fn standing(content: &Content, canvas: &AreaCanvas, actor: &PosedActor) -> Stand
     StandingActor {
         body: model.body(),
         clip: Some(view_stage::model_idle_clip(model)),
-        transform: Transform::from_translation(world_point(actor.at, ground)),
+        place: WorldPlace::at(actor.at, ground),
         held: None,
         crossed: Vec::new(),
         props: Vec::new(),

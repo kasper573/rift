@@ -37,7 +37,7 @@ use crate::systems::item::{
 };
 use crate::systems::messages::{self, messages};
 use crate::systems::mount;
-use crate::systems::movement::{self, Bodies, Position, Spot, position};
+use crate::systems::movement::{self, Bodies, Position, Spot, Spots, position};
 use crate::systems::notification;
 use crate::systems::notification::Audience;
 use crate::systems::player::RequestNeeds;
@@ -227,11 +227,13 @@ pub fn check_all(loading: &mut Loading) {
     let spawned: Vec<ResourceId> = content
         .ids::<area::AreaDef>()
         .flat_map(|area| area::modules(&content, area))
-        .filter_map(|module| match module {
-            AreaModule::Spawner(spawner) => Some(spawner),
-            _ => None,
+        .flat_map(|module| -> Box<dyn Iterator<Item = ResourceId> + '_> {
+            match module {
+                AreaModule::Spawner(spawner) => Box::new(spawner.resources()),
+                AreaModule::Habitat(habitat) => Box::new(habitat.resources()),
+                _ => Box::new(std::iter::empty()),
+            }
         })
-        .flat_map(|spawner| spawner.resources())
         .collect();
     let mut made: Vec<ToolTypeId> = Vec::new();
     for (id, item) in loading.rows::<ItemDef>(&content) {
@@ -260,7 +262,7 @@ pub fn check_all(loading: &mut Loading) {
                 ContentProblem::new(
                     "never spawned",
                     id.path(&content),
-                    "a spawner that spawns it",
+                    "a spawner or a habitat that spawns it",
                 ),
             );
         }
@@ -368,6 +370,28 @@ pub fn spawn(world: &mut World, def: ResourceId, at: Pos<Meters>, area: AreaId) 
             },
         ))
         .id()
+}
+
+/// Whether a resource of `def` has room to stand at `at` in `area`: clear of every resource
+/// standing there, by the room each takes.
+pub fn room_at(world: &World, def: ResourceId, at: Pos<Meters>, area: AreaId) -> bool {
+    let content = world.resource::<Content>();
+    let room = |def: ResourceId| def.get(content).look.get(content).body(content).radius;
+    let own = room(def);
+    let widest = content
+        .table::<ResourceDef>()
+        .iter()
+        .map(|(other, _)| room(other))
+        .fold(Meters(0.0), |widest, other| Meters(widest.0.max(other.0)));
+    world
+        .resource::<Spots>()
+        .near(area, at, Meters(own.0 + widest.0))
+        .all(|(standing, spot)| {
+            world
+                .get::<Hitbox>(standing)
+                .filter(|_| world.get::<Resource>(standing).is_some())
+                .is_none_or(|taken| spot.distance(at).0 >= own.0 + taken.0.radius.0)
+        })
 }
 
 /// How many characters are working `resource`.
@@ -771,7 +795,7 @@ impl QueryDef for Resources {
         let within = cx.expr(&self.within, ValueType::Number)?;
         let from = cx.opt_expr(self.from.as_deref(), ValueType::Point)?;
         Ok(Box::new(move |world, cx| {
-            let within = Meters(within(world, cx).as_num() as f32);
+            let within = Meters(within(world, cx).as_num());
             let from = match &from {
                 Some(from) => from(world, cx).as_point(),
                 None => cx.owner.and_then(|owner| position(world, owner)),
@@ -840,7 +864,8 @@ pub fn take_out(insert: On<Insert<Working>>, world: &World, mut commands: Comman
     equipment::show(world, insert.entity, true, &mut commands);
 }
 
-/// Puts a worker's tool away as its work ends.
+/// Puts a worker's tool away as its work ends, which a worker leaving the world ends too, with no
+/// one left to show it.
 pub fn put_away(remove: On<Remove<Working>>, world: &World, mut commands: Commands) {
     equipment::show(world, remove.entity, false, &mut commands);
 }

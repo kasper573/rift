@@ -2,13 +2,17 @@
 //! prop's model the game's shaders draw.
 
 use bevy::prelude::*;
+use bevy::shape::{Aabb3d, RayCast3d};
 use bevy::world_serialization::WorldAssetRoot;
 
 use crate::core::assets;
 use crate::core::content::gltf::GltfInfo;
 use crate::core::content::media::GltfInfos;
 use crate::core::content::{Content, FileHashes, ImageRef};
-use crate::core::ground::Heightfield;
+use crate::core::ground::{Heightfield, WaterSurface};
+use crate::core::render::RenderOrigin;
+use crate::core::render::video::{PropDetail, VideoPreferences};
+use crate::core::render::world::gpu::clearing::{ClearedAway, Clearing, ClearingAim};
 use crate::core::render::world::material::{
     LookWear, MaterialLook, PictureKind, PictureRead, SceneLooks, material_picture,
 };
@@ -21,16 +25,6 @@ use crate::systems::area::prop::{PropDef, PropEffect, PropId};
 use crate::systems::area::sky::SkyNow;
 use crate::systems::area::snap::SnapSurfaces;
 use crate::systems::water::ripples::RippleSpot;
-
-/// The transform a prop placed at `placed` stands with on `heights`, resting on `surfaces` where it
-/// snaps to the ground.
-pub fn prop_transform(
-    heights: &Heightfield,
-    surfaces: &SnapSurfaces,
-    placed: &PropPlacement,
-) -> Transform {
-    surfaces.stand(heights, placed)
-}
 
 /// How big a thing drawn as a model of `info` at `scale` times its size is, for what plays on it.
 pub fn extent_of(info: &GltfInfo, scale: f32) -> SiteExtent {
@@ -45,6 +39,7 @@ pub fn extent_of(info: &GltfInfo, scale: f32) -> SiteExtent {
 /// dropped item. Its model stands once the pictures of the prop's own materials are ready,
 /// dressed in them.
 #[derive(Component, Clone, Copy, Debug)]
+#[require(Transform, Visibility)]
 pub struct ShowsProp(pub PropId);
 
 /// Stands the model of every prop shown whose materials have become ready since.
@@ -73,9 +68,42 @@ pub(super) fn show_props(world: &mut World) {
                 ..look
             })
             .collect();
-        let model = assets::model_scene(world.resource::<AssetServer>(), def.model.path());
+        let model = assets::model_scene(
+            world.resource::<crate::core::work::Work>(),
+            world.resource::<AssetServer>(),
+            def.model.path(),
+        );
         if let Ok(mut shown) = world.get_entity_mut(entity) {
             shown.insert((WorldAssetRoot(model), SceneLooks(looks)));
+        }
+    }
+}
+
+/// Moves every model shown alone whose prop fades a step toward cleared while it stands in the way
+/// of the clearing camera's view of its subject, and back toward whole once it doesn't, by the
+/// rule the culling kernel clears the props an area stands by: round the subject, or left out
+/// whole while its box holds the eye. While the camera frames a body whole, every model in the way
+/// of any of it clears, unless its box holds the eye or the body. What nothing clears shows whole.
+pub(super) fn clear_in_the_way(
+    clearing: Res<Clearing>,
+    content: Option<Res<Content>>,
+    cameras: Query<&GlobalTransform>,
+    shown: Query<(Entity, &ShowsProp, &GlobalTransform, Option<&ClearedAway>)>,
+    mut commands: Commands,
+) {
+    let aimed = clearing.0.and_then(|aim| {
+        let eye = cameras.get(aim.camera).ok()?.translation();
+        Some((aim, eye, content?))
+    });
+    for (entity, prop, at, was) in &shown {
+        let was = was.copied().unwrap_or_default();
+        let now = aimed
+            .as_ref()
+            .map_or_else(ClearedAway::default, |(aim, eye, content)| {
+                cleared(aim, *eye, content, prop.0, at, was)
+            });
+        if now != was {
+            commands.entity(entity).try_insert(now);
         }
     }
 }
@@ -86,14 +114,16 @@ pub(super) fn show_props(world: &mut World) {
 pub(super) fn stand_acting(
     world: &mut World,
     content: &Content,
-    heights: &Heightfield,
+    ground: (&Heightfield, &WaterSurface),
     surfaces: &SnapSurfaces,
     placed: &PropPlacement,
     root: Entity,
 ) -> Entity {
     let def = placed.prop.get(content);
     let info = content.built::<GltfInfos>().0.get(def.model.as_str());
-    let stands = prop_transform(heights, surfaces, placed);
+    let stands = surfaces
+        .stand(ground, placed)
+        .transform(world.resource::<RenderOrigin>());
     let extent = info.map_or(
         SiteExtent {
             footprint: Vec2::ONE,
@@ -175,6 +205,10 @@ pub fn compiled_looks(
     def: &PropDef,
 ) -> Option<Vec<MaterialLook>> {
     let hashes = content.built::<FileHashes>();
+    let largest = world
+        .get_resource::<VideoPreferences>()
+        .map_or_else(PropDetail::default, |video| video.detail)
+        .largest_picture();
     let looks: Vec<Option<MaterialLook>> = def
         .materials
         .iter()
@@ -185,7 +219,13 @@ pub fn compiled_looks(
                     return Some(None);
                 };
                 let held = hashes.0.get(image.as_str()).map(|hash| hash.hash.as_str());
-                match material_picture(world, image.as_str(), held.unwrap_or_default(), kind) {
+                match material_picture(
+                    world,
+                    image.as_str(),
+                    held.unwrap_or_default(),
+                    kind,
+                    largest,
+                ) {
                     PictureRead::Waiting => None,
                     PictureRead::Ready(picture) => Some(Some(picture)),
                     PictureRead::Unreadable => Some(None),
@@ -245,4 +285,56 @@ pub(super) fn play_by_sky(now: Res<SkyNow>, mut shown: Query<(&SkyEffects, &mut 
             standing.plays = plays;
         }
     }
+}
+
+/// How far a model of `prop` standing `at` has cleared this frame, having cleared `was` far.
+fn cleared(
+    aim: &ClearingAim,
+    eye: Vec3,
+    content: &Content,
+    prop: PropId,
+    at: &GlobalTransform,
+    was: ClearedAway,
+) -> ClearedAway {
+    let def = prop.get(content);
+    let info = content.built::<GltfInfos>().0.get(def.model.as_str());
+    let Some(info) = info.filter(|_| def.fade || aim.everything) else {
+        return ClearedAway::default();
+    };
+    let bounds = Aabb3d {
+        min: info.bounds.min.into(),
+        max: info.bounds.max.into(),
+    };
+    let local = at.affine().inverse();
+    let eye = local.transform_point3(eye);
+    let subject = [aim.target - aim.span, aim.target, aim.target + aim.span]
+        .map(|point| local.transform_point3(point));
+    let within = |point: Vec3| Vec3::from(bounds.closest_point(point)) == point;
+    if def.fade && within(eye) {
+        return ClearedAway {
+            holds_the_eye: true,
+            ..was
+        };
+    }
+    let in_the_way = subject.iter().any(|&to| crosses(eye, to, bounds));
+    let holds = within(eye) || subject.iter().any(|&point| within(point));
+    let wanted = if in_the_way && (def.fade || !holds) {
+        0.0
+    } else {
+        1.0
+    };
+    ClearedAway {
+        shown: was.shown + (wanted - was.shown).clamp(-aim.step, aim.step),
+        holds_the_eye: false,
+    }
+}
+
+/// Whether the way from `from` to `to` passes through `bounds`.
+fn crosses(from: Vec3, to: Vec3, bounds: Aabb3d) -> bool {
+    let way = to - from;
+    Dir3::new(way).is_ok_and(|toward| {
+        RayCast3d::new(from, toward, way.length())
+            .aabb_intersection_at(&bounds)
+            .is_some()
+    })
 }

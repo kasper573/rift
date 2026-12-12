@@ -27,7 +27,12 @@ pub struct FrameSample {
     /// Prop instances the GPU drew over every view: unknown until its counts have come back, or
     /// for good where no view culled any.
     pub props_drawn: Option<u32>,
-    /// Chunks of ground and scenery the view takes in that stand coarser than wanted, or not yet.
+    /// Prop instances the GPU drew into shadow maps over every light's view, known as
+    /// `props_drawn` is.
+    pub props_cast: Option<u32>,
+    /// Chunks of ground and scenery the view takes in that stand coarser than wanted, or not yet,
+    /// and the props the frame drew coarser than their size asks, once the GPU's count of them
+    /// has come back.
     pub missing: u32,
     /// The same, by what is missing.
     pub missing_parts: MissingParts,
@@ -48,8 +53,9 @@ pub struct FrameSample {
 }
 
 /// What the view takes in that stands coarser than wanted, or not yet, by what it is: the
-/// ground's tiles, lots of props, of the covers' copies and of the far field, the canopy over
-/// the ground, the covers' blades, and the props the GPU drew coarser than their size asks.
+/// ground's tiles, the chunks of props standing whole, the lots of the covers' copies, the wider
+/// nodes of props standing far off, the canopy over the ground, the covers' blades, and the
+/// props the GPU drew coarser than their size asks.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MissingParts {
     pub ground: u32,
@@ -96,6 +102,15 @@ pub struct ProbeSlowFrame {
 pub struct ProbeSystem {
     pub name: String,
     pub ms: Millis,
+}
+
+/// A system or a schedule, and how long and how often it ran in all over the frames it was
+/// timed.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct ProbeSystemRuns {
+    pub name: String,
+    pub ms: Millis,
+    pub runs: u32,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
@@ -204,6 +219,10 @@ impl FrameSamples {
         if let Some(sample) = self.sample_mut(report.frame) {
             sample.gpu_ms = Some(report.gpu_ms);
             sample.props_drawn = report.props_drawn;
+            sample.props_cast = report.props_cast;
+            let coarser = report.props_coarser.unwrap_or(0);
+            sample.missing += coarser;
+            sample.missing_parts.drawn = coarser;
         }
         let passes: Vec<ProbePass> = report
             .passes

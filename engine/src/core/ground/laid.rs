@@ -1,0 +1,394 @@
+//! What lies on the ground where no file says: the paint made from the level above, laid on the
+//! land it lies on, so the cliffs the made heights raise lie bare and snow lies above the line
+//! the air freezes at, on every level alike.
+
+use std::sync::Arc;
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::{
+    Heightfield, Level, PaintMap, PaintNames, SAMPLES_PER_METER, TileKey, WarmthMap, WaterLevel,
+    WaterSurface, Ways, shore_distances,
+};
+use crate::core::math::{Pos, Rect, Size, Within};
+use crate::core::units::{CellPos, Celsius, Degrees, GROUND_ORIGIN, GridDims, GridSize, Meters};
+
+/// How warm an area's air lies: as warm at height zero as its warmth map says, or `warmth` where it
+/// says nothing, and `lapse` colder for every kilometre up. Air lies no lower than height zero, so
+/// the air over ground sunk under it, a sea's bed, is as warm as at height zero.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Air {
+    pub warmth: Celsius,
+    pub lapse: Celsius,
+}
+
+impl Air {
+    /// How warm the air lies over ground `height` up where it lies `at_zero` warm at height zero,
+    /// or the air's own warmth there where nothing says.
+    pub fn warmth(&self, at_zero: Option<Celsius>, height: Meters) -> Celsius {
+        let at_zero = at_zero.unwrap_or(self.warmth);
+        Celsius(at_zero.0 - self.lapse.0 * (height.0.max(0.0) / 1000.0) as f32)
+    }
+}
+
+/// The terrains made ground takes by the land under it and the air over it: the first rule that
+/// holds for a made pixel wins, and where none does, the paint made from the level above stands.
+/// What a file or an edit paints stands as it is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MadeTerrains {
+    rules: Arc<[MadeTerrainRule]>,
+    air: Option<Air>,
+}
+
+/// Where a made pixel takes `terrain`, the index of a terrain of its paint: over the terrains of
+/// `over`, or any where it names none, where its slope and the warmth of the air over it lie
+/// within the bounds it gives, on a way of `way`'s network where it names one, on dry ground
+/// within `shore` of the water's edge where it gives one, and under the water or out of it as
+/// `under_water` says where it says.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MadeTerrainRule {
+    pub terrain: u8,
+    pub over: PaintNames,
+    pub slope: Option<Within<Degrees>>,
+    pub warmth: Option<Within<Celsius>>,
+    pub way: Option<Ways>,
+    pub shore: Option<Meters>,
+    pub under_water: Option<bool>,
+}
+
+/// An area's paint as it lies on its heights under its air: what everything that reads which
+/// terrain lies where reads.
+#[derive(Clone, Copy)]
+pub struct LaidGround<'a> {
+    pub paint: &'a PaintMap,
+    pub heights: &'a Heightfield,
+    pub warmth: &'a WarmthMap,
+    pub water: &'a WaterSurface,
+    pub made: &'a MadeTerrains,
+}
+
+impl MadeTerrains {
+    pub fn new(rules: Vec<MadeTerrainRule>, air: Option<Air>) -> MadeTerrains {
+        MadeTerrains {
+            rules: rules.into(),
+            air,
+        }
+    }
+
+    /// Tells `hasher` everything the rules lay the ground by, so what is worked out from the ground
+    /// as they lay it is told apart from what other rules lay.
+    pub fn hash_into(&self, hasher: &mut blake3::Hasher) {
+        let bound = |hasher: &mut blake3::Hasher, value: Option<f32>| {
+            hasher.update(&value.map_or([0; 5], |value| {
+                let [a, b, c, d] = value.to_le_bytes();
+                [1, a, b, c, d]
+            }));
+        };
+        for rule in self.rules.iter() {
+            hasher.update(&[rule.terrain]);
+            for word in rule.over.words() {
+                hasher.update(&word.to_le_bytes());
+            }
+            for within in [
+                rule.slope
+                    .map(|slope| (slope.from.map(|at| at.0), slope.to.map(|at| at.0))),
+                rule.warmth
+                    .map(|warmth| (warmth.from.map(|at| at.0), warmth.to.map(|at| at.0))),
+            ] {
+                hasher.update(&[u8::from(within.is_some())]);
+                let (from, to) = within.unwrap_or_default();
+                bound(hasher, from);
+                bound(hasher, to);
+            }
+            bound(hasher, rule.shore.map(|reach| reach.0 as f32));
+            hasher.update(&[match rule.under_water {
+                None => 0,
+                Some(false) => 1,
+                Some(true) => 2,
+            }]);
+            hasher.update(&[u8::from(rule.way.is_some())]);
+            if let Some(way) = rule.way {
+                for part in [way.across.0, way.width.0, way.wander.0] {
+                    hasher.update(&part.to_le_bytes());
+                }
+                hasher.update(&way.share.to_le_bytes());
+                hasher.update(&way.seed.to_le_bytes());
+            }
+        }
+        bound(hasher, self.air.map(|air| air.warmth.0));
+        bound(hasher, self.air.map(|air| air.lapse.0));
+    }
+
+    /// Whether a rule bounds the warmth of the air, so laying the ground reads its warmth.
+    pub fn reads_warmth(&self) -> bool {
+        self.air.is_some() && self.rules.iter().any(|rule| rule.warmth.is_some())
+    }
+
+    /// Whether a rule asks whether the ground lies under the water, so laying the ground reads it.
+    fn reads_water(&self) -> bool {
+        self.rules.iter().any(|rule| rule.under_water.is_some())
+    }
+
+    /// Every terrain that may lie where paint names `names`: those and every terrain a rule lays
+    /// over any of them.
+    pub fn names(&self, names: PaintNames) -> PaintNames {
+        self.rules
+            .iter()
+            .filter(|rule| rule.over == PaintNames::default() || rule.over.meets(names))
+            .fold(names, |names, rule| {
+                names.with(PaintNames::of(&[rule.terrain]))
+            })
+    }
+
+    /// The terrain the made pixel `pixel` takes, `on_way` telling of each rule that names a
+    /// network whether a way of it lies there, and `by_water` of each that gives a shore whether
+    /// the pixel lies on dry ground that near the water's edge.
+    fn terrain(
+        &self,
+        pixel: MadePixel,
+        on_way: impl Fn(usize) -> bool,
+        by_water: impl Fn(usize) -> bool,
+    ) -> u8 {
+        let MadePixel {
+            painted,
+            slope,
+            height,
+            at_zero,
+            wet,
+        } = pixel;
+        let degrees = || slope.atan().to_degrees();
+        let warmth = || self.air.map(|air| f64::from(air.warmth(at_zero, height).0));
+        self.rules
+            .iter()
+            .enumerate()
+            .find(|(index, rule)| {
+                (rule.over == PaintNames::default() || rule.over.contains(painted))
+                    && (rule.way.is_none() || on_way(*index))
+                    && (rule.shore.is_none() || by_water(*index))
+                    && rule.under_water.is_none_or(|under| under == wet)
+                    && rule
+                        .slope
+                        .is_none_or(|bounds| bounds.holds(degrees(), |bound| f64::from(bound.0)))
+                    && rule.warmth.is_none_or(|bounds| {
+                        warmth()
+                            .is_some_and(|warmth| bounds.holds(warmth, |bound| f64::from(bound.0)))
+                    })
+            })
+            .map_or(painted, |(_, rule)| rule.terrain)
+    }
+}
+
+impl LaidGround<'_> {
+    /// The `columns` × `rows` terrains of `level` from `first`, laid out as
+    /// [`super::GroundGrid::block_at`] lays its values: the paint there, each made pixel taking
+    /// the terrain the heights at its corners and the air over them give it.
+    pub fn block_at(&self, level: u8, first: (i64, i64), columns: u32, rows: u32) -> Vec<u8> {
+        if self.made.rules.is_empty() {
+            return self.paint.block_at(level, first, columns, rows);
+        }
+        let painted = self.paint.window(level, first, columns, rows);
+        if !painted.any_made() {
+            return painted.values;
+        }
+        let corners = self.heights.block_kept(level, first, columns + 1, rows + 1);
+        let waters = self
+            .made
+            .reads_water()
+            .then(|| self.water.block_kept(level, first, columns + 1, rows + 1));
+        let warmth = self
+            .made
+            .reads_warmth()
+            .then(|| self.warmth.block_kept(level, first, columns, rows));
+        let spacing = 1.0 / f64::from(SAMPLES_PER_METER) * f64::from(1u32 << level.min(31));
+        let block_corner = Pos::new(
+            GROUND_ORIGIN.x + first.0 as f64 * spacing,
+            GROUND_ORIGIN.y + first.1 as f64 * spacing,
+        );
+        let block = Rect::new(
+            block_corner,
+            Size::new(f64::from(columns) * spacing, f64::from(rows) * spacing),
+        );
+        let ways: Vec<_> = self
+            .made
+            .rules
+            .iter()
+            .map(|rule| rule.way.and_then(|way| way.near(block, spacing)))
+            .collect();
+        let shores: Vec<Option<Vec<bool>>> = self
+            .made
+            .rules
+            .iter()
+            .map(|rule| {
+                rule.shore
+                    .map(|reach| self.by_water(level, first, columns, rows, reach))
+            })
+            .collect();
+        let across = (columns + 1) as usize;
+        let mut paint = painted.values.clone();
+        for row in 0..rows as usize {
+            for column in 0..columns as usize {
+                let at = row * columns as usize + column;
+                if !painted.is_made(column as u32, row as u32) {
+                    continue;
+                }
+                let corner =
+                    |x: usize, y: usize| corners[(row + y) * across + column + x].meters().0;
+                let (north_west, north_east) = (corner(0, 0), corner(1, 0));
+                let (south_west, south_east) = (corner(0, 1), corner(1, 1));
+                let east = (north_east - north_west + south_east - south_west) / 2.0 / spacing;
+                let south = (south_west - north_west + south_east - north_east) / 2.0 / spacing;
+                let height = Meters((north_west + north_east + south_west + south_east) / 4.0);
+                let at_zero = warmth.as_ref().and_then(|warmth| warmth[at].celsius());
+                let middle = Pos::new(
+                    block_corner.x + (column as f64 + 0.5) * spacing,
+                    block_corner.y + (row as f64 + 0.5) * spacing,
+                );
+                let on_way =
+                    |rule: usize| ways[rule].as_ref().is_some_and(|ways| ways.holds(middle));
+                let by_water = |rule: usize| shores[rule].as_ref().is_some_and(|near| near[at]);
+                let wet = waters.as_ref().is_some_and(|waters| {
+                    let depth = |x: usize, y: usize| {
+                        depth_of(waters[(row + y) * across + column + x], corner(x, y))
+                    };
+                    depth(0, 0) + depth(1, 0) + depth(0, 1) + depth(1, 1) > 0.0
+                });
+                let pixel = MadePixel {
+                    painted: paint[at],
+                    slope: east.hypot(south),
+                    height,
+                    at_zero,
+                    wet,
+                };
+                paint[at] = self.made.terrain(pixel, on_way, by_water);
+            }
+        }
+        paint
+    }
+
+    /// The terrain on the finest pixel under `at`.
+    pub fn at(&self, at: Pos<Meters>) -> u8 {
+        let (column, row) = self.paint.pixel_at(at);
+        self.block_at(0, (i64::from(column), i64::from(row)), 1, 1)[0]
+    }
+
+    /// The terrain lying on most of each metre cell of the `size` cells from `origin`, row by
+    /// row; of equals, the first.
+    pub fn dominant_in(&self, origin: CellPos, size: GridSize) -> Vec<u8> {
+        let columns = size.width * SAMPLES_PER_METER;
+        let pixels = self.block_at(
+            0,
+            (
+                i64::from(origin.x.max(0)) * i64::from(SAMPLES_PER_METER),
+                i64::from(origin.y.max(0)) * i64::from(SAMPLES_PER_METER),
+            ),
+            columns,
+            size.height * SAMPLES_PER_METER,
+        );
+        size.cells()
+            .map(|cell| {
+                super::dominant_of(cell, |column, row| {
+                    pixels[(row * columns + column) as usize]
+                })
+            })
+            .collect()
+    }
+
+    /// The terrain lying on most of the metre cell `cell`; of equals, the first.
+    pub fn dominant(&self, cell: CellPos) -> u8 {
+        self.dominant_in(cell, GridSize::new(1, 1))[0]
+    }
+
+    /// Every terrain that may lie on the tile at `key`.
+    pub fn names_on_key(&self, key: TileKey) -> PaintNames {
+        self.made.names(self.paint.names_on_key(key))
+    }
+
+    /// Of each of the `columns` × `rows` pixels of `level` from `first`, whether its middle lies
+    /// on dry ground within `reach` of ground the water stands over. Told on the level whose
+    /// samples lie at most [`SAMPLES_PER_REACH`] to the reach, or on its own where that is
+    /// coarser, so a read costs alike however fine its level and however wide the ground; on no
+    /// pixel wider than the reach, as a strand narrower than a pixel lies on none of it.
+    fn by_water(
+        &self,
+        level: u8,
+        first: (i64, i64),
+        columns: u32,
+        rows: u32,
+        reach: Meters,
+    ) -> Vec<bool> {
+        let count = (columns * rows) as usize;
+        let spacing = |level: u8| f64::from(1u32 << level.min(31)) / f64::from(SAMPLES_PER_METER);
+        if spacing(level) > reach.0 {
+            return vec![false; count];
+        }
+        let mut judged = level;
+        while spacing(judged + 1) <= reach.0 / SAMPLES_PER_REACH {
+            judged += 1;
+        }
+        let step = 1i64 << (judged - level);
+        let margin = (reach.0 / spacing(judged)).ceil() as i64 + 1;
+        let from = (
+            first.0.div_euclid(step) - margin,
+            first.1.div_euclid(step) - margin,
+        );
+        let to = (
+            (first.0 + i64::from(columns)).div_euclid(step) + 1 + margin,
+            (first.1 + i64::from(rows)).div_euclid(step) + 1 + margin,
+        );
+        let (across, down) = ((to.0 - from.0 + 1) as u32, (to.1 - from.1 + 1) as u32);
+        let ground = self.heights.block_kept(judged, from, across, down);
+        let water = self.water.block_kept(judged, from, across, down);
+        let depths: Vec<f64> = ground
+            .iter()
+            .zip(&water)
+            .map(|(ground, water)| depth_of(*water, ground.meters().0))
+            .collect();
+        let judged_spacing = Meters(spacing(judged));
+        let distances = shore_distances(
+            &depths,
+            across as usize,
+            judged_spacing,
+            judged_spacing,
+            reach,
+        );
+        (0..rows)
+            .flat_map(|row| (0..columns).map(move |column| (column, row)))
+            .map(|(column, row)| {
+                let sample = |first: i64, pixel: u32, from: i64| {
+                    ((((first + i64::from(pixel)) as f64 + 0.5) / step as f64).round() as i64
+                        - from) as usize
+                };
+                let (x, y) = (
+                    sample(first.0, column, from.0),
+                    sample(first.1, row, from.1),
+                );
+                let distance = distances[y * across as usize + x].0;
+                distance <= 0.0 && distance > -reach.0
+            })
+            .collect()
+    }
+}
+
+/// What a made pixel lies on: the paint made from the level above, how its ground slopes (rise
+/// over run), how high it lies under air `at_zero` warm at height zero, and whether the water
+/// stands over it.
+struct MadePixel {
+    painted: u8,
+    slope: f64,
+    height: Meters,
+    at_zero: Option<Celsius>,
+    wet: bool,
+}
+
+/// How deep `water` stands over ground `ground` metres up: as far below nothing as it lies under
+/// the ground. Ground that holds no water lies a metre over any the water beside it is spent at,
+/// so the waterline runs near the wet sample, as the water spreads no further than it lies.
+fn depth_of(water: WaterLevel, ground: f64) -> f64 {
+    water.height().map_or(-1.0, |level| level.0 - ground)
+}
+
+/// How many samples of the level a strand is judged on lie across its reach at the least: the
+/// strand's edge lies true to within that share of it.
+const SAMPLES_PER_REACH: f64 = 8.0;

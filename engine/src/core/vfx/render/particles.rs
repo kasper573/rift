@@ -90,14 +90,18 @@ pub fn effect(
             } else {
                 writer.attr(Attribute::POSITION).normalized()
             };
-            let speed = writer.lit(speed[0].0.0).uniform(writer.lit(speed[1].0.0));
-            let v = way * speed + writer.lit(Vec3::Y * up.0.0);
+            let speed = writer
+                .lit(speed[0].0.0 as f32)
+                .uniform(writer.lit(speed[1].0.0 as f32));
+            let v = way * speed + writer.lit(Vec3::Y * up.0.0 as f32);
             Box::new(SetAttributeModifier::new(Attribute::VELOCITY, v.expr()))
         }
         ParticleVelocity::Out { speed, up } => {
             let way = writer.attr(Attribute::POSITION).normalized();
-            let speed = writer.lit(speed[0].0.0).uniform(writer.lit(speed[1].0.0));
-            let v = way * speed + writer.lit(Vec3::Y * up.0.0);
+            let speed = writer
+                .lit(speed[0].0.0 as f32)
+                .uniform(writer.lit(speed[1].0.0 as f32));
+            let v = way * speed + writer.lit(Vec3::Y * up.0.0 as f32);
             Box::new(SetAttributeModifier::new(Attribute::VELOCITY, v.expr()))
         }
         ParticleVelocity::Cone { spread, speed, .. } => {
@@ -105,7 +109,9 @@ pub fn effect(
             let jitter = (writer.rand(VectorType::VEC3F) * writer.lit(2.0) - writer.lit(1.0))
                 * writer.lit((spread.radians().0 / 2.0).tan());
             let way = (way + jitter).normalized();
-            let speed = writer.lit(speed[0].0.0).uniform(writer.lit(speed[1].0.0));
+            let speed = writer
+                .lit(speed[0].0.0 as f32)
+                .uniform(writer.lit(speed[1].0.0 as f32));
             Box::new(SetAttributeModifier::new(
                 Attribute::VELOCITY,
                 (way * speed).expr(),
@@ -115,8 +121,9 @@ pub fn effect(
             let p = writer.attr(Attribute::POSITION);
             let flat = p * writer.lit(Vec3::new(1.0, 0.0, 1.0));
             let tangent = writer.lit(Vec3::Y).cross(flat.clone()).normalized();
-            let v = tangent * writer.lit(speed.0.0) - flat.normalized() * writer.lit(inward.0.0)
-                + writer.lit(Vec3::Y * up.0.0);
+            let v = tangent * writer.lit(speed.0.0 as f32)
+                - flat.normalized() * writer.lit(inward.0.0 as f32)
+                + writer.lit(Vec3::Y * up.0.0 as f32);
             Box::new(SetAttributeModifier::new(Attribute::VELOCITY, v.expr()))
         }
     };
@@ -148,7 +155,7 @@ pub fn effect(
     }
     let mut size = bevy_hanabi::Gradient::new();
     for (t, s) in &layer.size {
-        size.add_key(*t, Vec3::splat(s.0));
+        size.add_key(*t, Vec3::splat(s.0 as f32));
     }
     let run = layer.run.duration.0;
     let spawner = match layer.emit {
@@ -211,13 +218,13 @@ fn position(writer: &ExprWriter, from: ParticleSource, area: Option<AreaKind>) -
         )),
         (ParticleSource::Sphere { radius }, _) => Box::new(SetPositionSphereModifier {
             center: writer.lit(Vec3::ZERO).expr(),
-            radius: writer.lit(radius.0).expr(),
+            radius: writer.lit(radius.0 as f32).expr(),
             dimension: ShapeDimension::Volume,
         }),
         (ParticleSource::Disc { radius, rim }, _) => Box::new(SetPositionCircleModifier {
             center: writer.lit(Vec3::ZERO).expr(),
             axis: writer.lit(Vec3::Y).expr(),
-            radius: writer.lit(radius.0).expr(),
+            radius: writer.lit(radius.0 as f32).expr(),
             dimension: if rim {
                 ShapeDimension::Surface
             } else {
@@ -226,8 +233,8 @@ fn position(writer: &ExprWriter, from: ParticleSource, area: Option<AreaKind>) -
         }),
         (ParticleSource::Body { radius, height }, _) => {
             let a = random() * writer.lit(TAU);
-            let r = random().sqrt() * writer.lit(radius.0);
-            let y = random() * writer.lit(height.0);
+            let r = random().sqrt() * writer.lit(radius.0 as f32);
+            let y = random() * writer.lit(height.0 as f32);
             let x = a.clone().cos() * r.clone();
             let z = a.sin() * r;
             Box::new(SetAttributeModifier::new(

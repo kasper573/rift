@@ -22,6 +22,32 @@ pub fn exclusive() -> Gpu {
     }
 }
 
+/// A device of the run's own, as [`exclusive`] gives one, once every device is free, holding the
+/// rest besides: for a contract that changes what every app of the process draws with, such as
+/// the program's derived store, so no other contract draws until it ends.
+pub fn alone() -> Alone {
+    let pool = &*POOL;
+    let mut free = pool.free.lock().unwrap_or_else(PoisonError::into_inner);
+    while free.len() < DEVICES {
+        free = pool
+            .returned
+            .wait(free)
+            .unwrap_or_else(PoisonError::into_inner);
+    }
+    let mut devices = free.drain(..).map(|device| Gpu { device });
+    let gpu = devices.next().expect("a device");
+    Alone {
+        gpu,
+        _rest: devices.collect(),
+    }
+}
+
+/// A contract's turn on every device: one to draw on, and the rest held.
+pub struct Alone {
+    pub gpu: Gpu,
+    _rest: Vec<Gpu>,
+}
+
 /// A contract's turn on a device.
 pub struct Gpu {
     device: usize,
@@ -53,7 +79,7 @@ impl Drop for Gpu {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(self.device);
-        POOL.returned.notify_one();
+        POOL.returned.notify_all();
     }
 }
 

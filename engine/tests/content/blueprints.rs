@@ -60,7 +60,7 @@ fn a_scene_flattens_to_exactly_its_parts_in_tree_order_folders_dissolved_and_pla
         .load();
         let start = start(&content);
 
-        let order: Vec<(f32, &str)> = area::placed(&content, start)
+        let order: Vec<(f64, &str)> = area::placed(&content, start)
             .iter()
             .map(|part| (prop_at(&part.module).0.x, part.origin.as_str()))
             .collect();

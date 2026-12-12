@@ -12,16 +12,16 @@ use crate::core::units::Meters;
 /// Beyond the points beside it, measured by the two sweeps of an eight-way chamfer: at most 8.3%
 /// over the straight-line distance.
 pub fn shore_distances(
-    depths: &[f32],
+    depths: &[f64],
     columns: usize,
     spacing: Meters,
     reach: Meters,
     back: Meters,
 ) -> Vec<Meters> {
     let rows = depths.len().checked_div(columns).unwrap_or(0);
-    let costs = [spacing.0, spacing.0 * std::f32::consts::SQRT_2];
+    let costs = [spacing.0, spacing.0 * std::f64::consts::SQRT_2];
     let wet: Vec<bool> = depths.iter().map(|depth| *depth > 0.0).collect();
-    let mut distance: Vec<f32> = wet
+    let mut distance: Vec<f64> = wet
         .iter()
         .map(|&wet| if wet { reach.0 } else { back.0 })
         .collect();
@@ -30,6 +30,7 @@ pub fn shore_distances(
         (nx >= 0 && ny >= 0 && (nx as usize) < columns && (ny as usize) < rows)
             .then(|| ny as usize * columns + nx as usize)
     };
+    let mut lined: Option<((usize, usize), (usize, usize))> = None;
     for y in 0..rows {
         for x in 0..columns {
             let here = y * columns + x;
@@ -44,32 +45,51 @@ pub fn shore_distances(
                 let out = depths[here] / (depths[here] - depths[there]);
                 distance[here] = distance[here].min(out * cost);
                 distance[there] = distance[there].min((1.0 - out) * cost);
+                let ((left, top), (right, bottom)) = lined.unwrap_or(((x, y), (x, y)));
+                lined = Some((
+                    (left.min(x.saturating_sub(1)), top.min(y.saturating_sub(1))),
+                    (right.max(x + 1), bottom.max(y + 1)),
+                ));
             }
         }
     }
-    let mut sweep = |order: &mut dyn Iterator<Item = (usize, usize)>, sign: i64| {
-        for (x, y) in order {
-            let here = y * columns + x;
-            for (dx, dy) in &AROUND[..4] {
-                let near =
-                    beside(x, y, dx * sign, dy * sign).filter(|near| wet[*near] == wet[here]);
-                if let Some(near) = near {
-                    let cost = costs[usize::from(*dx != 0 && *dy != 0)];
-                    distance[here] = distance[here].min(distance[near] + cost);
-                }
+    // A point farther from the waterline than the farthest distance told lies that far off
+    // whatever way leads there, so the sweeps reach no farther round it; where a step between
+    // points is that far already they change nothing.
+    let band = (reach.0.max(back.0) / spacing.0).ceil() as usize;
+    let swept = lined
+        .filter(|_| band > 1)
+        .map(|((left, top), (right, bottom))| {
+            (
+                (left.saturating_sub(band), top.saturating_sub(band)),
+                (
+                    (right + band).min(columns.saturating_sub(1)),
+                    (bottom + band).min(rows.saturating_sub(1)),
+                ),
+            )
+        });
+    let mut sweep = |x: usize, y: usize, sign: i64| {
+        let here = y * columns + x;
+        for (dx, dy) in &AROUND[..4] {
+            let near = beside(x, y, dx * sign, dy * sign).filter(|near| wet[*near] == wet[here]);
+            if let Some(near) = near {
+                let cost = costs[usize::from(*dx != 0 && *dy != 0)];
+                distance[here] = distance[here].min(distance[near] + cost);
             }
         }
     };
-    sweep(
-        &mut (0..rows).flat_map(|y| (0..columns).map(move |x| (x, y))),
-        1,
-    );
-    sweep(
-        &mut (0..rows)
-            .rev()
-            .flat_map(|y| (0..columns).rev().map(move |x| (x, y))),
-        -1,
-    );
+    if let Some(((left, top), (right, bottom))) = swept {
+        for y in top..=bottom {
+            for x in left..=right {
+                sweep(x, y, 1);
+            }
+        }
+        for y in (top..=bottom).rev() {
+            for x in (left..=right).rev() {
+                sweep(x, y, -1);
+            }
+        }
+    }
     distance
         .into_iter()
         .zip(wet)

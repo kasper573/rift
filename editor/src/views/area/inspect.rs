@@ -17,6 +17,7 @@ use engine::core::ground::GroundSize;
 use engine::core::math::{Pos, Rng};
 use engine::core::script::VariableType;
 use engine::core::units::{Degrees, MeterSize, Meters};
+use engine::core::work::Work;
 use engine::systems::area::AreaModuleKind;
 use engine::systems::area::TerrainDef;
 use engine::systems::area::prop::PropDef;
@@ -25,6 +26,7 @@ use strum::VariantArray;
 use super::brush::{Brush, LARGEST_RADIUS, PaintMask, SMALLEST_RADIUS, SculptMode};
 use super::tools::{flood_said, refusal_said};
 use super::water::WaterMode;
+use engine::core::jobs::Handoff;
 use engine::core::render::world::haze::MAX_HAZE_BOXES;
 use engine::core::script::ScriptModule;
 use engine::core::script::VarValue;
@@ -34,7 +36,7 @@ use engine::systems::area::blueprint;
 use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::object::ObjectDef;
 use engine::systems::area::scene::{self, ModuleNode, SceneNode, scene_file};
-use engine::systems::area::{AreaDef, AreaModule, FogBank, SoundscapeDef};
+use engine::systems::area::{Area, AreaDef, AreaModule, FogBank, SoundscapeDef};
 use engine::systems::spawner::Spawner;
 use engine::systems::water::WaterDef;
 
@@ -108,7 +110,7 @@ fn tool(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super::Area
             _ => stamp_card(editor, ui, view_key, &content),
         },
         AreaTool::Scatter => scatter_card(editor, ui, view_key),
-        AreaTool::Select | AreaTool::Module => form::nothing_selected(
+        AreaTool::Select | AreaTool::Module | AreaTool::Region => form::nothing_selected(
             ui,
             "Select nodes in the scene or on the map, or take a tool with settings, to inspect them here.",
         ),
@@ -117,9 +119,15 @@ fn tool(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super::Area
 
 fn brush_fields(ui: &mut Ui, brush: &mut Brush) {
     form::kv(ui, "radius", |ui| {
-        let mut radius = brush.radius.0;
-        if controls::slider(ui, &mut radius, SMALLEST_RADIUS.0..=LARGEST_RADIUS.0).changed() {
-            brush.radius = Meters(radius);
+        let mut radius = brush.radius.0 as f32;
+        if controls::doubling_slider(
+            ui,
+            &mut radius,
+            SMALLEST_RADIUS.0 as f32..=LARGEST_RADIUS.0 as f32,
+        )
+        .changed()
+        {
+            brush.radius = Meters(f64::from(radius));
         }
         controls::key_hint_text(ui, &EditorKey::BrushLarger.cap(), "grows");
     });
@@ -145,9 +153,9 @@ fn sculpt_card(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
         brush_fields(ui, &mut view.brush);
         if view.sculpt == SculptMode::Level {
             form::kv(ui, "level", |ui| {
-                let mut level = view.level.0;
+                let mut level = view.level.0 as f32;
                 if controls::slider(ui, &mut level, -8.0..=16.0).changed() {
-                    view.level = Meters(level);
+                    view.level = Meters(f64::from(level));
                 }
             });
         }
@@ -226,9 +234,15 @@ fn paint_card(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super
         }
         let view = editor.views.area.view_mut(view_key);
         form::kv(ui, "radius", |ui| {
-            let mut radius = view.brush.radius.0;
-            if controls::slider(ui, &mut radius, SMALLEST_RADIUS.0..=LARGEST_RADIUS.0).changed() {
-                view.brush.radius = Meters(radius);
+            let mut radius = view.brush.radius.0 as f32;
+            if controls::doubling_slider(
+                ui,
+                &mut radius,
+                SMALLEST_RADIUS.0 as f32..=LARGEST_RADIUS.0 as f32,
+            )
+            .changed()
+            {
+                view.brush.radius = Meters(f64::from(radius));
             }
             controls::key_hint_text(ui, &EditorKey::BrushLarger.cap(), "grows");
         });
@@ -366,6 +380,12 @@ fn water_card(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super
             }
             (Some(flood), _) => {
                 ui.label(format!("Would flood {}.", flood_said(flood)));
+                if !flood.is_whole() {
+                    let (done, reached) = flood.tiles();
+                    ui.label(
+                        theme::muted(format!("Spreading… {done} of {reached} tiles")).size(12.5),
+                    );
+                }
                 if let Some((last, rest)) = flood.open.names().split_last() {
                     let sides = match rest {
                         [] => (*last).to_owned(),
@@ -373,6 +393,20 @@ fn water_card(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super
                     };
                     controls::notice(ui, "Runs off the area");
                     form::hint(ui, &format!("The basin has no rim to the {sides}."));
+                }
+                if let Some((last, rest)) = flood.past_reach.names().split_last() {
+                    let sides = match rest {
+                        [] => (*last).to_owned(),
+                        rest => format!("{} and {last}", rest.join(", ")),
+                    };
+                    controls::notice(ui, "Stops at its reach");
+                    form::hint(
+                        ui,
+                        &format!(
+                            "The basin has no rim within {} tiles to the {sides}: the flood stops there.",
+                            super::water::FLOOD_REACH_TILES
+                        ),
+                    );
                 }
                 form::hint(ui, "Click the ground to flood it, as one step to undo.");
             }
@@ -921,7 +955,18 @@ fn module_inspector(
         let under_air = area.as_ref().is_some_and(|area| area.lighting.sky.is_air());
         changed |= module_fields(ui, cx, &mut module.module, &path, under_air);
         if let (AreaModule::Fog(bank), Some(area)) = (&module.module, &area) {
-            fog_extras(ui, area, bank);
+            let built = cx.content.as_ref().and_then(|content| {
+                content
+                    .by_path::<AreaDef>(bundle)
+                    .and_then(|id| engine::systems::area::loaded(content, id))
+            });
+            fog_extras(
+                ui,
+                &cx.project.work,
+                area,
+                built.map(|built| &**built),
+                bank,
+            );
         }
         if let AreaModule::Spawner(spawner) = &mut module.module
             && !bounded
@@ -1006,19 +1051,39 @@ fn module_inspector(
     changed
 }
 
-/// What a fog bank's fields leave unsaid: how high its top stands over the ground it lies on,
-/// what lights it, and how many banks the picture draws of those the area lays.
-fn fog_extras(ui: &mut Ui, area: &AreaDef, bank: &FogBank) {
-    let floor = bank.clone().laid(&area.heights, &area.water).floor;
-    form::hint(
-        ui,
-        &format!(
-            "Its top stands at {} m, over the lowest ground or water in it at {} m: whatever is \
-             higher rises out of it.",
-            forms::metres(floor.0 + bank.depth.0),
-            forms::metres(floor.0),
+/// What a fog bank's fields leave unsaid: how high its top stands over the ground it lies on in
+/// the area as `built`, what lights it, and how many banks the picture draws of those the area
+/// lays.
+fn fog_extras(ui: &mut Ui, work: &Work, area: &AreaDef, built: Option<&Area>, bank: &FogBank) {
+    let laid = built.and_then(|built| {
+        built
+            .fogs
+            .iter()
+            .find(|laid| laid.bank == *bank)
+            .map(|laid| (laid, built))
+    });
+    let floor =
+        laid.map(|(laid, built)| laid.floor(&built.heights, &built.water, (work, Handoff::AsDone)));
+    match floor.flatten() {
+        Some(floor) => form::hint(
+            ui,
+            &format!(
+                "Its top stands at {} m, over the lowest ground or water in it at {} m: whatever \
+                 is higher rises out of it.",
+                forms::metres(floor.0 + bank.depth.0),
+                forms::metres(floor.0),
+            ),
         ),
-    );
+        None => {
+            form::hint(
+                ui,
+                "How high its top stands is worked out from the lowest ground or water in it.",
+            );
+            if floor.is_some() {
+                ui.ctx().request_repaint();
+            }
+        }
+    }
     if area.lighting.sky.is_air() {
         form::hint(
             ui,
@@ -1083,10 +1148,12 @@ fn module_fields(
             let populations = populations_card(ui, cx, spawner, path);
             return populations || rest.is_some();
         }
+        AreaModule::Habitat(habitat) => forms::of_type(ui, cx, habitat, path),
         AreaModule::Resident(resident) => forms::of_type(ui, cx, resident, path),
         AreaModule::Script(script) => forms::of_type(ui, cx, script, path),
         AreaModule::CharacterPlace(place) => forms::of_type(ui, cx, place, path),
         AreaModule::Overlook(overlook) => forms::of_type(ui, cx, overlook, path),
+        AreaModule::Region(region) => forms::of_type(ui, cx, region, path),
     }
     .is_some()
 }

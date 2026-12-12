@@ -1,9 +1,9 @@
-//! What a slow frame waited on: every system's run timed through the span bevy opens around it,
-//! and every other span the engine and bevy open (a render graph node, the frame's presentation,
-//! a pipeline's compilation), so the probe can name what ran longest before a slow frame.
+//! What a slow frame waited on: every system's and every schedule's run timed through the span
+//! bevy opens around it, so the probe can name what ran longest before a slow frame.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,12 +16,16 @@ use bevy::log::tracing_subscriber::layer::{Context, Layer};
 use bevy::log::tracing_subscriber::registry::LookupSpan;
 use bevy::prelude::*;
 
-use super::frames::ProbeSystem;
+use super::frames::{ProbeSystem, ProbeSystemRuns};
 use crate::core::units::Millis;
 
 /// The layer for [`bevy::log::LogPlugin::custom_layer`] that times every system run into the
 /// app's [`SystemTimes`], where [`time_systems`] asked that of the app, and keeps every span
-/// closed where it didn't: a span opened costs the frame, and nothing else reads them.
+/// closed where it didn't: a span opened costs the frame, and nothing else reads them. Where it
+/// times, only a system's and a schedule's spans are open: the others are opened anew by the
+/// thousand every frame (a batch of a query, a scope of the renderer, a system's run
+/// conditions), which took a tenth of the frame's threads to tell what the system they ran in
+/// already tells.
 pub fn timing_layer(app: &mut App) -> Option<BoxedLayer> {
     let times = app.world().get_resource::<SystemTimes>().cloned();
     Some(Box::new(SystemTimer { times }))
@@ -34,16 +38,26 @@ pub fn time_systems(app: &mut App) {
     app.init_resource::<SystemTimes>();
 }
 
-/// How long each system and every other span ran since the times were last taken, of its runs of
-/// [`NOTED`] or longer.
+/// How long each system and each schedule ran since the times were last taken, of its runs of
+/// [`NOTED`] or longer; and, while every run is timed, how long and how often each ran in all.
 #[derive(Resource, Clone, Default)]
-pub struct SystemTimes(Arc<Mutex<HashMap<String, Duration>>>);
+pub struct SystemTimes {
+    longest: Arc<Mutex<HashMap<String, Duration>>>,
+    every: Arc<EveryRun>,
+}
+
+/// Every run of every system and schedule since they were last taken, while `timed`.
+#[derive(Default)]
+struct EveryRun {
+    timed: AtomicBool,
+    runs: Mutex<HashMap<String, (Duration, u32)>>,
+}
 
 impl SystemTimes {
     /// The `count` systems that ran longest since the last call, longest first; the rest are
     /// forgotten with them.
     pub fn take_longest(&self, count: usize) -> Vec<ProbeSystem> {
-        let ran = std::mem::take(&mut *self.0.lock().expect("the system times lock"));
+        let ran = std::mem::take(&mut *self.longest.lock().expect("the system times lock"));
         let mut ran: Vec<(String, Duration)> = ran.into_iter().collect();
         ran.sort_unstable_by_key(|(_, lasted)| std::cmp::Reverse(*lasted));
         ran.into_iter()
@@ -55,8 +69,51 @@ impl SystemTimes {
             .collect()
     }
 
+    /// Times every run of each from now on, however short, where `every` asks for it, and
+    /// only the long ones again where it doesn't: timing them all costs every frame it times.
+    pub fn time_every_run(&self, every: bool) {
+        if self.every.timed.swap(every, Ordering::Relaxed) != every {
+            self.every
+                .runs
+                .lock()
+                .expect("the system runs lock")
+                .clear();
+        }
+    }
+
+    /// How long and how often each span ran since the last call, the longest in all first: none
+    /// unless every run is timed.
+    pub fn take_every_run(&self) -> Vec<ProbeSystemRuns> {
+        let ran = std::mem::take(&mut *self.every.runs.lock().expect("the system runs lock"));
+        let mut ran: Vec<ProbeSystemRuns> = ran
+            .into_iter()
+            .map(|(name, (lasted, runs))| ProbeSystemRuns {
+                name,
+                ms: Millis(lasted.as_secs_f32() * 1000.0),
+                runs,
+            })
+            .collect();
+        ran.sort_unstable_by(|a, b| b.ms.0.total_cmp(&a.ms.0));
+        ran
+    }
+
     fn ran(&self, name: &str, lasted: Duration) {
-        let mut ran = self.0.lock().expect("the system times lock");
+        if self.every.timed.load(Ordering::Relaxed) {
+            let mut runs = self.every.runs.lock().expect("the system runs lock");
+            match runs.get_mut(name) {
+                Some((total, count)) => {
+                    *total += lasted;
+                    *count += 1;
+                }
+                None => {
+                    runs.insert(name.to_owned(), (lasted, 1));
+                }
+            }
+        }
+        if lasted < NOTED {
+            return;
+        }
+        let mut ran = self.longest.lock().expect("the system times lock");
         match ran.get_mut(name) {
             Some(total) => *total += lasted,
             None => {
@@ -64,9 +121,14 @@ impl SystemTimes {
             }
         }
     }
+
+    /// Whether a run that `lasted` is worth looking its span up for.
+    fn notes(&self, lasted: Duration) -> bool {
+        lasted >= NOTED || self.every.timed.load(Ordering::Relaxed)
+    }
 }
 
-/// Times spans into `times`, or keeps them all closed when it has none.
+/// Times the spans that carry a name into `times`, or keeps them all closed when it has none.
 struct SystemTimer {
     times: Option<SystemTimes>,
 }
@@ -75,8 +137,12 @@ struct SystemTimer {
 /// them by keeps the timing off the frames it times.
 const NOTED: Duration = Duration::from_micros(250);
 
-/// The name a span carries in its `name` field, as a system's and a schedule's do; any other span
-/// is named by its span.
+/// The spans bevy opens round a system's run and its commands', both made once with the system,
+/// and round a schedule's run. Others it names, as round a system's run conditions on every run,
+/// cost the frame more than what they would tell.
+const TIMED: [&str; 3] = ["system", "system_commands", "schedule"];
+
+/// The name a span carries in its `name` field, as a system's and a schedule's do.
 struct SpanNamed(String);
 
 thread_local! {
@@ -87,7 +153,8 @@ thread_local! {
 
 impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for SystemTimer {
     fn register_callsite(&self, metadata: &'static Metadata<'static>) -> Interest {
-        if metadata.is_span() && self.times.is_none() {
+        let timed = self.times.is_some() && TIMED.contains(&metadata.name());
+        if metadata.is_span() && !timed {
             Interest::never()
         } else {
             Interest::always()
@@ -95,9 +162,6 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for SystemTimer {
     }
 
     fn on_new_span(&self, attributes: &Attributes<'_>, id: &Id, context: Context<'_, S>) {
-        if attributes.metadata().fields().field("name").is_none() {
-            return;
-        }
         let mut name = NameField(None);
         attributes.record(&mut name);
         if let Some(name) = name.0
@@ -119,7 +183,7 @@ impl<S: Subscriber + for<'a> LookupSpan<'a>> Layer<S> for SystemTimer {
         if let Some(times) = &self.times
             && let Some(began) = began
             && let lasted = began.elapsed()
-            && lasted >= NOTED
+            && times.notes(lasted)
             && let Some(span) = context.span(id)
         {
             match span.extensions().get::<SpanNamed>() {

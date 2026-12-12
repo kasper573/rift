@@ -11,6 +11,7 @@ use engine::core::math::Rng;
 use engine::core::tick::{self, Planners, Tick};
 use engine::core::time::{UnixMillis, UtcHour, WallClock};
 use engine::core::units::Seconds;
+use engine::core::work::Work;
 use engine::systems::history::HistoryNews;
 use engine::systems::notification::NotificationSent;
 use engine::systems::{TICK_HZ, area_state, plug_ins};
@@ -47,6 +48,7 @@ impl Sim {
         let mut world = World::new();
         world.insert_resource(Rng::new(drawn_seed()));
         world.insert_resource(Handoff::NextFrame);
+        world.init_resource::<Work>();
         world.insert_resource(Time::<()>::default());
         world.insert_resource(WallClock {
             now: UnixMillis(0),

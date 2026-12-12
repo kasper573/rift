@@ -15,7 +15,7 @@ use crate::systems::class::ClassDef;
 use crate::systems::player::CharacterDef;
 use crate::systems::stat;
 
-/// How much ground a walker's body takes: the walk mesh keeps its middle this far from what
+/// How much ground a walker's body takes: a walk field keeps its middle this far from what
 /// blocks, and walkers keep this far from each other's bodies. Every body walks as the body of the
 /// game's character does.
 #[derive(Resource, Clone, Copy, Debug, PartialEq)]
@@ -33,7 +33,7 @@ impl Bodies {
         let look = &content.table::<ModelPresetDef>().get(preset)?.0;
         let hitbox = content.table::<ModelDef>().get(look.model)?.hitbox;
         Some(Bodies {
-            radius: Meters(hitbox.radius.0 * look.size.0),
+            radius: Meters(hitbox.radius.0 * f64::from(look.size.0)),
         })
     }
 
@@ -75,6 +75,21 @@ impl Spots {
         }
     }
 
+    /// Every spot in `area` within `reach` of `at`, with whose it is.
+    pub fn near(
+        &self,
+        area: AreaId,
+        at: Pos<Meters>,
+        reach: Meters,
+    ) -> impl Iterator<Item = (Entity, Pos<Meters>)> + '_ {
+        let spots = self.by_area.get(&area);
+        Chunk::around(at, reach)
+            .filter_map(move |chunk| spots?.get(&chunk))
+            .flatten()
+            .filter(move |(_, spot)| spot.distance(at) <= reach)
+            .copied()
+    }
+
     /// How many bodies resting on their spots in `area` a body at `at` would overlap, `except` for
     /// one actor's own.
     pub fn crowding(&self, area: AreaId, at: Pos<Meters>, except: Option<Entity>) -> u16 {
@@ -88,7 +103,7 @@ impl Spots {
     }
 }
 
-const TOUCH: f32 = 1e-3;
+const TOUCH: f64 = 1e-3;
 
 impl Spot {
     fn count(mut world: DeferredWorld, context: HookContext) {

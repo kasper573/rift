@@ -391,7 +391,8 @@ fn a_character_comes_back_whole_to_a_game_that_changed_and_is_told_once_what_bec
 }
 
 #[test]
-fn a_character_stays_in_the_world_a_while_after_its_player_is_gone() {
+fn a_character_stays_in_the_world_a_while_after_its_player_is_gone_and_the_world_stands_still_once_nobody_is_in_it()
+ {
     let content = game(Some(&Map::open(9, 9)))
         .edit_settings(|settings| settings["lingers_for"] = json!(30.0))
         .load();
@@ -455,6 +456,25 @@ fn a_character_stays_in_the_world_a_while_after_its_player_is_gone() {
         })
         .collect();
     assert_eq!(left, [("wren", whole - 4.0)], "as it then is");
+
+    let stood = *village.world.resource::<WallClock>();
+    let much_later = WallClock {
+        now: stood.now.after(Seconds(600.0)),
+        reset: stood.reset,
+    };
+    worlds::tick(&mut [Some(&mut village.world)], much_later, &mut above);
+    assert_eq!(
+        village.world.resource::<WallClock>().now,
+        stood.now,
+        "a world nobody is in stands still"
+    );
+    village.sign_in(1, "wren", None);
+    worlds::tick(&mut [Some(&mut village.world)], much_later, &mut above);
+    assert_eq!(
+        village.world.resource::<WallClock>().now,
+        much_later.now,
+        "and goes on once someone comes"
+    );
 }
 
 /// What `sim`'s clients were sent of `M` since `cursor` last read.

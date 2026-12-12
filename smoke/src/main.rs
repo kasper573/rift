@@ -525,7 +525,7 @@ fn game_server(
         READY_WITHIN,
     )
     .expect("the game server gets ready");
-    (Running(child), ready)
+    (Running(child), ready.ready)
 }
 
 /// The game server's site at `site`, signing players in on `provider`, once it answers.

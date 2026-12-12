@@ -69,6 +69,13 @@ pub enum ScreenTransitionPhase {
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct WorldViewSystems;
 
+/// Systems that stand the place on view itself: its ground, its scenery, its sky. They run
+/// while a cover falls as at any other time: the view left is held as a picture under the
+/// cover, so the place entered stands up behind it from the moment the character arrives, and
+/// what takes it longest, worked out off the frame, has the cover's fall for a head start.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct WorldPlaceSystems;
+
 pub fn covering(transition: Res<ActiveTransition>) -> bool {
     transition.phase() == ScreenTransitionPhase::Out
 }
@@ -85,6 +92,7 @@ pub fn freeze(world: &mut World, viewed_at: Pos<Meters>, heading: Radians) {
     world.resource_mut::<ActiveTransition>().0 = Some(Cut {
         style,
         played: Seconds(0.0),
+        stood: Seconds(0.0),
         from,
         heading: screen_heading(heading),
         arrival: None,
@@ -102,6 +110,7 @@ pub fn cover_unseen(world: &mut World, viewed_at: Pos<Meters>) {
     world.resource_mut::<ActiveTransition>().0 = Some(Cut {
         style,
         played: style.pace().cover,
+        stood: Seconds(0.0),
         from,
         heading: Vec2::X,
         arrival: None,
@@ -128,6 +137,11 @@ pub fn abort(world: &mut World) {
 /// A long frame pauses the transition rather than skipping part of it.
 const LONGEST_STEP: Seconds = Seconds(1.0 / 30.0);
 
+/// How long a cover stands still at the most before it begins to fall, over frames too long to
+/// show it falling: the frames that first show the place entered are long ones, and pass under
+/// the picture of the view left, which can't stutter, rather than in the cover's first steps.
+const STANDSTILL: Seconds = Seconds(0.25);
+
 #[derive(Resource, Default)]
 pub struct ActiveTransition(Option<Cut>);
 
@@ -136,6 +150,20 @@ impl ActiveTransition {
         self.0
             .as_ref()
             .map_or(ScreenTransitionPhase::Idle, |cut| cut.progress().phase)
+    }
+
+    /// Whether the cover stands whole over the world, so nothing of it shows until it falls.
+    pub fn hides_world(&self) -> bool {
+        self.phase() == ScreenTransitionPhase::Hold
+    }
+
+    /// Whether the place the view stands in is yet to show: the cover falls over a picture of the
+    /// view left, or stands whole.
+    pub fn covers_place(&self) -> bool {
+        matches!(
+            self.phase(),
+            ScreenTransitionPhase::Out | ScreenTransitionPhase::Hold
+        )
     }
 
     pub(super) fn advance(
@@ -147,7 +175,12 @@ impl ActiveTransition {
         let Some(cut) = &mut self.0 else {
             return CutUniform::IDLE;
         };
-        cut.played += frame.min(LONGEST_STEP);
+        let stands = cut.played.0 == 0.0 && frame > LONGEST_STEP && cut.stood < STANDSTILL;
+        if stands {
+            cut.stood += frame;
+        } else {
+            cut.played += frame.min(LONGEST_STEP);
+        }
         let progress = cut.progress();
         if progress.phase == ScreenTransitionPhase::Idle {
             self.0 = None;
@@ -227,6 +260,8 @@ struct Pace {
 struct Cut {
     style: ScreenTransition,
     played: Seconds,
+    /// How long the cover has stood still before beginning to fall.
+    stood: Seconds,
     from: TargetMarks,
     heading: Vec2,
     arrival: Option<Arrival>,
@@ -286,7 +321,10 @@ fn fraction(elapsed: Seconds, span: Seconds) -> f32 {
 
 fn target_marks(world: &World, view: &View, viewed_at: Pos<Meters>) -> Option<TargetMarks> {
     let ground = camera::ground_height(world, viewed_at);
-    let viewed = view.project(camera::world_point(viewed_at, ground))?;
+    let point = world
+        .resource::<super::RenderOrigin>()
+        .world_point(viewed_at, ground);
+    let viewed = view.project(point)?;
     Some(TargetMarks { viewed })
 }
 
@@ -321,5 +359,5 @@ fn reach(marks: TargetMarks, size: Vec2) -> f32 {
 
 fn screen_heading(heading: Radians) -> Vec2 {
     let heading = heading.heading();
-    Vec2::new(heading.x, heading.y)
+    Vec2::new(heading.x as f32, heading.y as f32)
 }

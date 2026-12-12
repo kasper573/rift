@@ -17,6 +17,7 @@ pub use scene_files::SceneChange;
 pub(crate) use scene_files::scene_file;
 pub use typed::IdPaths;
 
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, TryRecvError};
@@ -26,14 +27,18 @@ use std::time::{Duration, Instant, SystemTime};
 use engine::core::content::ErrorPlace::WholeFile;
 use engine::core::content::check::RowError;
 use engine::core::content::media;
+use engine::core::content::sync::AssetCopies;
 use engine::core::content::{
-    CheckedFiles, Content, ContentFile, ContentId, ContentNames, ContentProblem, FileHashes,
-    FolderReader, LoadError, LoadPurpose, LoadReport, MISSING_FILE, NamedContent, ReadRow,
-    SETTINGS_FILE, Unreadable, parent_of, table_of,
+    BundlePartLists, CheckedFiles, Content, ContentFile, ContentId, ContentNames, ContentProblem,
+    FileHashes, FolderReader, LoadError, LoadPurpose, LoadReport, MISSING_FILE, NamedContent,
+    ReadRow, SETTINGS_FILE, Unreadable, parent_of, table_of,
 };
 use engine::core::script::Expr;
 use engine::core::text::LineText;
-use engine::systems::area::TimeOfDayName;
+use engine::core::timeline;
+use engine::core::work::{Work, WorkKind, WorkStep};
+use engine::systems::area::blueprint::BlueprintDef;
+use engine::systems::area::{self, AreaDef, AreaId, TimeOfDayName};
 use engine::systems::class::ClassId;
 use engine::systems::memory::MemoryId;
 use engine::systems::mention::Mention;
@@ -42,6 +47,7 @@ use engine::systems::status::{StatusEffectId, StatusTypeId};
 use engine::systems::{self, GameSettings, messages};
 
 use self::files::{Vouched, content_holding};
+use self::journal::RecoveryJournalFile;
 use self::watch::FolderChange;
 use crate::busy::Progress;
 use crate::doc::SceneChanges;
@@ -333,18 +339,22 @@ impl AppliedStep {
 
 pub struct Project {
     pub root: PathBuf,
+    /// Where the work on the game off the frame is counted.
+    pub work: Work,
     pub files: ProjectFiles,
     unsaved: Mutex<Option<UnsavedFiles>>,
     pub content: Option<Content>,
     pub report: Option<Arc<LoadReport>>,
     pub history: EditHistory,
     pub usages: Arc<ContentUsages>,
-    pub unused: UnusedContent,
+    pub unused: Arc<UnusedContent>,
     pub shapes: Arc<SchemaShapes>,
     pub read_only: Option<String>,
     pub last_load: Option<Duration>,
     pub last_usages: Option<Duration>,
     pub generation: u64,
+    /// The files that held the same bytes as another when the content was loaded.
+    pub asset_copies: Arc<AssetCopies>,
     pub outside_rewrote: usize,
     /// The paths references name that were moved away on disk, while the folder doesn't load.
     pub moved_outside: Vec<MovedOutside>,
@@ -395,11 +405,12 @@ struct Loaded {
     /// The revision of the files the content was loaded from.
     revision: u64,
     usages: ContentUsages,
-    unused: UnusedContent,
+    unused: Arc<UnusedContent>,
     took: Duration,
     usages_took: Duration,
     /// The files it loaded from, when it held them to every rule.
     vouched: Option<Arc<Vouched>>,
+    asset_copies: Arc<AssetCopies>,
 }
 
 /// The problems a load found in one file, by JSON pointer (an empty pointer for the file as a
@@ -418,7 +429,7 @@ impl Project {
     /// `progress`.
     pub fn open(
         root: &Path,
-        shapes: Arc<SchemaShapes>,
+        (shapes, work): (Arc<SchemaShapes>, Work),
         progress: &Progress,
     ) -> Result<Project, String> {
         if !root.join(SETTINGS_FILE).is_file() {
@@ -426,11 +437,14 @@ impl Project {
         }
         save::clean_leftovers(root);
         progress.doing("Listing the folder's files", None);
-        let files = ProjectFiles::open(root, &|listed| progress.done(listed))
-            .map_err(|error| error.to_string())?;
+        let files = timeline::time("editor: files listed", || {
+            ProjectFiles::open(root, &|listed| progress.done(listed))
+        })
+        .map_err(|error| error.to_string())?;
         progress.doing("Loading the game", None);
         let catalogue = NodeCatalogue::build();
         let mut project = Project {
+            work,
             root: root.to_path_buf(),
             loading: None,
             stale: false,
@@ -440,12 +454,13 @@ impl Project {
             report: None,
             history: EditHistory::default(),
             usages: Arc::default(),
-            unused: UnusedContent::default(),
+            unused: Arc::default(),
             shapes,
             read_only: None,
             last_load: None,
             last_usages: None,
             generation: 0,
+            asset_copies: Arc::default(),
             outside_rewrote: 0,
             moved_outside: Vec::new(),
             catalogue,
@@ -471,7 +486,7 @@ impl Project {
         &self,
         path: &str,
     ) -> Option<Result<Arc<Row>, Arc<Unreadable>>> {
-        self.typed.read_soon(&self.files, path)
+        self.typed.read_soon(&self.work, &self.files, path)
     }
 
     /// The content file `id` names among the files as they stand now, when it reads.
@@ -509,10 +524,11 @@ impl Project {
     fn reader_of(&self, files: &ProjectFiles) -> FolderReader {
         let folder = Arc::new(files.clone());
         if files.paths_revision() == self.files.paths_revision() {
-            self.reader().rereading(folder)
-        } else {
-            FolderReader::new(systems::making_registry(), folder)
+            return self.reader().rereading(folder);
         }
+        self.reader()
+            .relisting(folder.clone(), &files.changed_since(&self.files))
+            .unwrap_or_else(|| FolderReader::new(systems::making_registry(), folder))
     }
 
     /// What finds, on any thread, what keeps the game from being played as it is now, though it
@@ -560,7 +576,7 @@ impl Project {
         self.loading = None;
         self.stale = false;
         self.unverified = None;
-        match Loaded::of(&self.files, LoadPurpose::Play, None) {
+        match Loaded::of(&self.files, LoadPurpose::Play, None, self.content.as_ref()) {
             Ok(loaded) => {
                 self.report = None;
                 self.install(loaded);
@@ -629,6 +645,7 @@ impl Project {
             Ok(loaded) if verified => {
                 self.report = None;
                 self.keep_rows(&loaded);
+                self.content = self.content.as_ref().map(Content::passed_thorough);
                 drop_in_background(loaded);
             }
             Ok(loaded) => {
@@ -794,7 +811,14 @@ impl Project {
         };
         let mut next = self.files.with(&changes);
         for scene in scenes.iter().filter(|scene| !scene.changes.is_empty()) {
-            scene_files::put_scene(&mut next, &scene.bundle, &scene.scene, &scene.scope, None);
+            scene_files::put_scene(
+                &mut next,
+                &scene.bundle,
+                &scene.scene,
+                &scene.scope,
+                None,
+                Some(scene.changes.redo.clone()),
+            );
         }
         Ok(Some(PreparedEdit {
             label,
@@ -981,7 +1005,7 @@ impl Project {
                 )?
             };
             let mut nodes = read.nodes().to_vec();
-            let back = apply_all(&mut nodes, ops).ok()?;
+            let back = apply_all(&mut nodes, ops.clone()).ok()?;
             let changed = read.with_nodes(nodes);
             let same_as = side(scene);
             scene_files::put_scene(
@@ -990,6 +1014,7 @@ impl Project {
                 &changed,
                 reader.scope(),
                 Some(same_as),
+                Some(ops),
             );
             made.push((scene, back, changed));
         }
@@ -1050,12 +1075,23 @@ impl Project {
             self.stale = true;
             return;
         }
-        let (files, last) = (self.files.clone(), self.usages.clone());
+        let (files, last, unused, earlier) = (
+            self.files.clone(),
+            self.usages.clone(),
+            self.unused.clone(),
+            self.content.clone(),
+        );
         let (sender, receiver) = mpsc::channel();
         self.loading = Some(ChannelInbox::new(receiver));
-        std::thread::spawn(move || {
-            let outcome =
-                background().install(|| Loaded::of(&files, LoadPurpose::Check, Some(&last)));
+        self.work.thread(&CHECKING, move || {
+            let outcome = background().install(|| {
+                Loaded::of(
+                    &files,
+                    LoadPurpose::Check,
+                    Some((&last, &unused)),
+                    earlier.as_ref(),
+                )
+            });
             let _ = sender.send(outcome);
         });
     }
@@ -1065,18 +1101,21 @@ impl Project {
         self.moved_outside.clear();
         self.last_load = Some(loaded.took);
         self.last_usages = Some(loaded.usages_took);
-        self.usages = Arc::new(loaded.usages);
-        self.unused = loaded.unused;
-        drop_in_background(self.content.replace(loaded.content));
+        let replaced = (
+            std::mem::replace(&mut self.usages, Arc::new(loaded.usages)),
+            std::mem::replace(&mut self.unused, loaded.unused),
+            self.content.replace(loaded.content),
+        );
+        drop_in_background(replaced);
+        self.asset_copies = loaded.asset_copies;
         self.generation += 1;
     }
 
-    /// Keeps the rows `loaded` holds as the reads of their files, when it was loaded from the files
-    /// as they stand, so no view reads again what a load just read.
+    /// Has the reads of the files take their rows from the content `loaded` holds, when it was
+    /// loaded from the files as they stand, so no view reads again what a load just read.
     fn keep_rows(&self, loaded: &Loaded) {
         if loaded.revision == self.files.revision() {
-            let rows = loaded.content.read_rows();
-            self.typed.keep(&self.files, rows);
+            self.typed.loaded(&self.files, loaded.content.clone());
         }
     }
 
@@ -1241,7 +1280,7 @@ impl ConditionNames for Project {
             Mention::Item(item) => self.name_of(item),
             Mention::Quest(quest) => self.name_of(quest),
             Mention::Skill(skill) => self.name_of(skill),
-            Mention::Area(area) => self.name_of(area),
+            Mention::Place(place) => self.name_of(place.area),
         })
     }
 
@@ -1292,29 +1331,56 @@ impl ContentNames for Project {
 
 impl Loaded {
     /// The files loaded for `purpose`, and the usages they hold, worked out side by side: anew
-    /// only in the files `last` didn't read as they stand.
+    /// only in the files `last` didn't read as they stand, and taking in what the `earlier`
+    /// content worked out that still holds alike. What is unused is `last`'s while the files
+    /// name what they named.
     fn of(
         files: &ProjectFiles,
         purpose: LoadPurpose,
-        last: Option<&ContentUsages>,
+        last: Option<(&ContentUsages, &Arc<UnusedContent>)>,
+        earlier: Option<&Content>,
     ) -> Result<Loaded, LoadReport> {
+        let began = Instant::now();
         let reader = FolderReader::new(systems::making_registry(), Arc::new(files.clone()));
         let (loaded, (usages, usages_took)) = rayon::join(
-            || load_for(files, purpose),
+            || load_for(files, purpose, earlier.cloned()),
             || {
                 let started = Instant::now();
                 (
-                    ContentUsages::build(&reader, files, last),
+                    ContentUsages::build(&reader, files, last.map(|(usages, _)| usages)),
                     started.elapsed(),
                 )
             },
         );
         let (content, took) = loaded?;
-        let unused = UnusedContent::find(files, &usages);
-        let vouched = (purpose == LoadPurpose::Check)
-            .then(|| Arc::new(Vouched::of(files, content.built::<FileHashes>())));
+        timeline::note(
+            format!("editor: content loaded to {purpose:?}"),
+            began,
+            took,
+        );
+        timeline::note("editor: usages built".to_owned(), began, usages_took);
+        timeline::time("editor: area tops read", || read_area_tops(&content));
+        let unused = match last {
+            Some((before, unused)) if usages.name_as(before) => unused.clone(),
+            _ => Arc::new(timeline::time("editor: unused content found", || {
+                UnusedContent::find(files, &usages)
+            })),
+        };
+        let vouched = (purpose == LoadPurpose::Check).then(|| {
+            timeline::time("editor: files vouched", || {
+                Arc::new(Vouched::of(
+                    files,
+                    content.built::<FileHashes>(),
+                    content.built::<BundlePartLists>(),
+                ))
+            })
+        });
+        let asset_copies = timeline::time("editor: copies found", || {
+            Arc::new(AssetCopies::in_folder(files, content.built::<FileHashes>()))
+        });
         Ok(Loaded {
             vouched,
+            asset_copies,
             content,
             revision: files.revision(),
             usages,
@@ -1323,6 +1389,15 @@ impl Loaded {
             usages_took,
         })
     }
+}
+
+/// Reads the top tiles of every area's grounds into memory, as the game does before it shows an
+/// area, so no view of one works out on a frame what the files under them say.
+fn read_area_tops(content: &Content) {
+    let ids: Vec<AreaId> = content.ids::<AreaDef>().collect();
+    ids.into_par_iter()
+        .filter_map(|id| area::loaded(content, id))
+        .for_each(|area| area.read_tops());
 }
 
 static NO_CATALOGUE: NodeCatalogue = NodeCatalogue {
@@ -1430,10 +1505,13 @@ impl PreparedEdit {
     /// part, and an image's cost is its pixels, not its file.
     pub fn checks_within(&self, budget: usize) -> bool {
         let mut read: BTreeSet<String> = self.touched.iter().cloned().collect();
-        for file in &self.touched {
-            if let Some(content) = content_holding(file) {
-                read.extend(self.next.files_of(content));
-            }
+        let holding: BTreeSet<&str> = self
+            .touched
+            .iter()
+            .filter_map(|file| content_holding(file))
+            .collect();
+        for content in holding {
+            read.extend(self.next.files_of(content));
         }
         let mut decoded = 0;
         for file in &read {
@@ -1541,11 +1619,64 @@ impl EditChecker {
     }
 }
 
+impl Project {
+    /// The files `recovered` from a journal as they stand once each is put back: written whole,
+    /// or taken away, then its scene changed by the changes the journal kept. None where a scene's
+    /// changes don't apply to the scene they were kept over.
+    pub(crate) fn recovered(&self, recovered: &[RecoveryJournalFile]) -> Option<Vec<FileChange>> {
+        let whole: Vec<FileChange> = recovered
+            .iter()
+            .filter_map(RecoveryJournalFile::whole)
+            .collect();
+        let mut next = self.files.with(&whole);
+        let reader = FolderReader::new(systems::making_registry(), Arc::new(next.clone()));
+        for file in recovered.iter().filter(|file| !file.scene.is_empty()) {
+            let bundle = file
+                .path
+                .strip_suffix(&format!("/{}", area::scene::SCENE_FILE))?;
+            let read = match table_of(bundle)? {
+                AreaDef::TABLE => SceneBundle::Area(Arc::new(reader.read::<AreaDef>(bundle).ok()?)),
+                BlueprintDef::TABLE => {
+                    SceneBundle::Blueprint(Arc::new(reader.read::<BlueprintDef>(bundle).ok()?))
+                }
+                _ => return None,
+            };
+            let ops = scene_files::ops_journaled(&file.scene, reader.scope(), read.variables())?;
+            let mut nodes = read.nodes().to_vec();
+            apply_all(&mut nodes, ops).ok()?;
+            scene_files::put_scene(
+                &mut next,
+                bundle,
+                &read.with_nodes(nodes),
+                reader.scope(),
+                None,
+                None,
+            );
+        }
+        Some(
+            recovered
+                .iter()
+                .map(|file| FileChange {
+                    file: file.path.clone(),
+                    bytes: next.get(&file.path),
+                })
+                .collect(),
+        )
+    }
+}
+
 /// `files` as `edit` leaves them.
 fn files_after(files: &ProjectFiles, edit: &ContentEdit) -> ProjectFiles {
     let mut after = files.with(&edit.changes);
     for scene in edit.scenes.iter().filter(|scene| !scene.changes.is_empty()) {
-        scene_files::put_scene(&mut after, &scene.bundle, &scene.scene, &scene.scope, None);
+        scene_files::put_scene(
+            &mut after,
+            &scene.bundle,
+            &scene.scene,
+            &scene.scope,
+            None,
+            None,
+        );
     }
     after
 }
@@ -1675,19 +1806,19 @@ fn read_entry(root: &Path, entry: &str) -> Option<FileBytes> {
     std::fs::read(root.join(entry)).ok().map(FileBytes::from)
 }
 
+static CHECKING: WorkKind = WorkKind::new("Checking the game", WorkStep::Loading);
+
 /// The pool the editor works off the frame with, such as loading the folder, holding an area's
-/// ground or what the editor waits on, and what that work runs in parallel: a thread for every
-/// core at the lowest priority, so the frames always come first and the work takes what cores
-/// they leave.
+/// ground or what the editor waits on, and what that work runs in parallel: at the lowest
+/// priority, and with as few workers as any pool beside a view has. A priority alone doesn't
+/// keep the frames first: a thread at work slows whatever shares its core and its cache,
+/// whatever their priorities, and with one on every core the frame's threads took two to three
+/// times as long while the pool worked.
 pub(crate) fn background() -> &'static rayon::ThreadPool {
     static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
     POOL.get_or_init(|| {
         rayon::ThreadPoolBuilder::new()
-            .num_threads(
-                std::thread::available_parallelism()
-                    .map_or(1, |threads| threads.get() / 2)
-                    .max(1),
-            )
+            .num_threads(engine::core::par::workers_beside_view())
             .thread_name(|index| format!("background-{index}"))
             .start_handler(|_| {
                 // A thread left at the priority it had still works, only competing with frames.
@@ -1702,19 +1833,24 @@ pub(crate) fn background() -> &'static rayon::ThreadPool {
 
 /// Lets go of `value` on the background pool: content let go of holds so much that freeing it
 /// would hold up a frame.
+#[allow(clippy::disallowed_methods)]
 pub(crate) fn drop_in_background<T: Send + 'static>(value: T) {
     background().spawn(move || drop(value));
 }
 
 pub fn load(files: &ProjectFiles) -> Result<(Content, Duration), LoadReport> {
-    load_for(files, LoadPurpose::Check)
+    load_for(files, LoadPurpose::Check, None)
 }
 
 /// The files loaded for `purpose`, and how long it took.
-fn load_for(files: &ProjectFiles, purpose: LoadPurpose) -> Result<(Content, Duration), LoadReport> {
+fn load_for(
+    files: &ProjectFiles,
+    purpose: LoadPurpose,
+    earlier: Option<Content>,
+) -> Result<(Content, Duration), LoadReport> {
     let started = Instant::now();
     let folder = Arc::new(files.clone());
-    systems::load_making(folder, "the folder did not load", purpose)
+    systems::load_making(folder, "the folder did not load", purpose, earlier)
         .map(|content| (content, started.elapsed()))
 }
 

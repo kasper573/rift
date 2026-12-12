@@ -6,15 +6,39 @@ use bevy_ecs::prelude::{Resource, World};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub type Pos<U> = euclid::Point2D<f32, U>;
-pub type Offset<U> = euclid::Vector2D<f32, U>;
-pub type Size<U> = euclid::Size2D<f32, U>;
-pub type Rect<U> = euclid::Rect<f32, U>;
+/// A unit the geometry types measure in, with the number it is counted in: the world's metres in
+/// `f64`, so a position stays exact to a hair however far from the origin it lies, and the
+/// screen's pixels in `f32`.
+pub trait Unit {
+    type Scalar: Copy;
+}
+
+pub type Pos<U> = euclid::Point2D<<U as Unit>::Scalar, U>;
+pub type Offset<U> = euclid::Vector2D<<U as Unit>::Scalar, U>;
+pub type Size<U> = euclid::Size2D<<U as Unit>::Scalar, U>;
+pub type Rect<U> = euclid::Rect<<U as Unit>::Scalar, U>;
 
 /// Eases from 0 at `from` to 1 at `to`, flat at both ends.
 pub fn smoothstep(from: f32, to: f32, at: f32) -> f32 {
     let t = ((at - from) / (to - from)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
+}
+
+/// A range of values, open at an end it gives no bound for.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Within<T> {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<T>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<T>,
+}
+
+impl<T: Copy> Within<T> {
+    /// Whether `value` lies within the range, `of` giving each bound's value.
+    pub fn holds(&self, value: f64, of: impl Fn(T) -> f64) -> bool {
+        self.from.is_none_or(|from| value >= of(from)) && self.to.is_none_or(|to| value <= of(to))
+    }
 }
 
 #[derive(Resource)]
@@ -169,17 +193,17 @@ pub struct FrameSize {
 /// A point as it is written: `[x, y]`.
 #[derive(JsonSchema)]
 #[schemars(rename = "Pos")]
-pub struct PosSchema(pub [f32; 2]);
+pub struct PosSchema(pub [f64; 2]);
 
 /// An offset as it is written: `[x, y]`.
 #[derive(JsonSchema)]
 #[schemars(rename = "Offset")]
-pub struct OffsetSchema(pub [f32; 2]);
+pub struct OffsetSchema(pub [f64; 2]);
 
 /// A size as it is written: `[width, height]`.
 #[derive(JsonSchema)]
 #[schemars(rename = "Size")]
-pub struct SizeSchema(pub [f32; 2]);
+pub struct SizeSchema(pub [f64; 2]);
 
 /// A rect as it is written: its corner nearest the origin, and its size.
 #[derive(JsonSchema)]

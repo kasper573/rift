@@ -1,8 +1,9 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 use bevy::prelude::*;
-use bevy::tasks::{AsyncComputeTaskPool, Task};
+use bevy::tasks::Task;
 use bevy_egui::EguiPrimaryContextPass;
 use ui::egui::RichText;
 use ui::glyph::{Icon, phosphor};
@@ -19,15 +20,23 @@ use crate::core::gui::{self, Band};
 use crate::core::math::Rng;
 use crate::core::net::auth::Credentials;
 use crate::core::os::{FetchFailure, Http, Profile, StartParams};
+use crate::core::par;
 use crate::core::render::transition::{ActiveTransition, ScreenTransitionPhase};
 use crate::core::time;
+use crate::core::timeline;
 use crate::core::units::Seconds;
 use crate::core::update::{self, OtherBuildAnswer, ReleaseSource, UpdateFailure, UpdateStep};
+use crate::core::work::{Work, WorkKind, WorkStep};
 use crate::systems::launch::ClientConfig;
 use crate::systems::messages::{self, Messages};
 use crate::systems::player::characters::ChosenCharacter;
 use crate::systems::{install_content, load_content};
 use futures_util::future::BoxFuture;
+
+/// The game's content read from the device or downloaded from the server.
+pub static SYNCING: WorkKind = WorkKind::new("Syncing the game's content", WorkStep::Loading);
+/// The game client downloading and installing the build the server runs.
+pub static UPDATING: WorkKind = WorkKind::new("Updating the game", WorkStep::Loading);
 
 pub struct LoadingPlugin;
 
@@ -198,10 +207,11 @@ fn start(world: &mut World, retry: Retry) {
         .get_resource::<SyncedContent>()
         .map(|synced| synced.manifest.clone());
     let status = SyncStatus::default();
-    let task = AsyncComputeTaskPool::get().spawn({
+    let task = world.resource::<Work>().spawn(&SYNCING, {
         let status = status.clone();
         async move {
             let source = Arc::new(ServerContent { http, base });
+            let began = Instant::now();
             let synced = sync(
                 source,
                 &store,
@@ -210,15 +220,20 @@ fn start(world: &mut World, retry: Retry) {
                 status.clone(),
             )
             .await?;
+            timeline::since("content synced", began);
             if installed.is_some_and(|installed| installed.same_content(&synced.manifest)) {
                 return Ok(None);
             }
             status.update(|progress| progress.phase = SyncPhase::Building);
-            let content = load_content(
-                Arc::new(synced.folder()),
-                "the content did not load",
-                LoadPurpose::Play,
-            )
+            let content = timeline::time("content loaded", || {
+                par::on_every_thread(|| {
+                    load_content(
+                        Arc::new(synced.folder()),
+                        "the content did not load",
+                        LoadPurpose::Play,
+                    )
+                })
+            })
             .map_err(|report| SyncError::Failed(report.to_string()))?;
             Ok(Some(Brought { synced, content }))
         }
@@ -259,7 +274,9 @@ fn poll(world: &mut World) {
         Ok(brought) => {
             world.resource_mut::<Shown>().progress = syncing.status.latest();
             if let Some(Brought { synced, content }) = brought {
-                install_content(world, synced, content);
+                timeline::time("content installed", || {
+                    install_content(world, synced, content)
+                });
             }
             let next = match (
                 world.contains_resource::<Credentials>(),
@@ -307,7 +324,7 @@ fn stop(world: &mut World, cause: Cause) {
 fn begin_update(world: &mut World, source: ReleaseSource, to: String, retry: Retry) {
     let http = world.resource::<Http>().clone();
     let step = Arc::new(Mutex::new(UpdateStep::Downloading { got: 0, of: None }));
-    let task = AsyncComputeTaskPool::get().spawn({
+    let task = world.resource::<Work>().spawn(&UPDATING, {
         let step = step.clone();
         let to = to.clone();
         blocking::unblock(move || {

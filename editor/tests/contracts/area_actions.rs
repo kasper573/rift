@@ -115,22 +115,16 @@ fn ctrl_g_over_the_scene_graph_groups_the_selection_into_a_new_folder() {
     let mut editor = editor_with_a_door(&scratch);
     let mut frames = Frames::new(egui::vec2(1600.0, 900.0));
     let over_the_panel = vec![egui::Event::PointerMoved(egui::pos2(150.0, 400.0))];
-    frames.run(over_the_panel.clone(), |ui| {
-        editor::views::area::show(&mut editor, ui, &area())
-    });
+    support::area_frames(&mut frames, &mut editor, &area(), over_the_panel.clone());
     editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec![DOOR.to_owned()]);
-    frames.run(over_the_panel, |ui| {
-        editor::views::area::show(&mut editor, ui, &area())
-    });
+    support::area_frames(&mut frames, &mut editor, &area(), over_the_panel);
 
     let ctrl = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
     let ctrl_g = [egui::Event::ModifiersChanged(ctrl)]
         .into_iter()
         .chain(key(egui::Key::G, ctrl))
         .collect();
-    frames.run(ctrl_g, |ui| {
-        editor::views::area::show(&mut editor, ui, &area())
-    });
+    support::area_frames(&mut frames, &mut editor, &area(), ctrl_g);
 
     let scene = support::scene(&editor, &area());
     assert_eq!(scene.len(), 1);
@@ -159,7 +153,7 @@ fn an_optional_field_set_to_what_the_game_reads_without_it_stays_shown_to_edit_i
     let mut frames = Frames::new(egui::vec2(1600.0, 900.0));
     let mut show = |editor: &mut Editor, area: &str, events: Vec<egui::Event>| {
         editor.selection = RowSelection::parts(AreaDef::TABLE, area, vec!["/0".to_owned()]);
-        frames.run(events, |ui| editor::views::area::show(editor, ui, area))
+        support::area_frames(&mut frames, editor, area, events)
     };
     show(&mut editor, &area(), Vec::new());
     let set_volume = show(&mut editor, &area(), Vec::new()).at("+ volume");
@@ -212,7 +206,7 @@ fn an_object_given_a_script_runs_the_nearest_object_script_or_one_made_for_it() 
         editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec![DOOR.to_owned()]);
         let mut frames = Frames::new(egui::vec2(1600.0, 900.0));
         let mut show = |editor: &mut Editor, events: Vec<egui::Event>| {
-            frames.run(events, |ui| editor::views::area::show(editor, ui, &area()))
+            support::area_frames(&mut frames, editor, &area(), events)
         };
         show(&mut editor, Vec::new());
         let add = show(&mut editor, Vec::new()).at("+ Add script");
@@ -267,7 +261,7 @@ fn a_spawner_given_a_rect_first_spawns_over_the_whole_area_it_spawned_over_witho
     editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec!["/0".to_owned()]);
     let mut frames = Frames::new(egui::vec2(1600.0, 900.0));
     let mut show = |editor: &mut Editor, events: Vec<egui::Event>| {
-        frames.run(events, |ui| editor::views::area::show(editor, ui, &area()))
+        support::area_frames(&mut frames, editor, &area(), events)
     };
     show(&mut editor, Vec::new());
     let set_within = show(&mut editor, Vec::new()).at("+ within");

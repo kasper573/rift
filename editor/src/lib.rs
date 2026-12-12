@@ -1,7 +1,7 @@
 pub mod app;
-pub mod audio;
 pub mod body_names;
 pub mod browser;
+pub mod budget;
 pub mod busy;
 mod clipboard;
 mod condition;
@@ -15,7 +15,6 @@ mod inbox;
 pub mod keymap;
 pub mod levels;
 pub mod make;
-pub mod maps;
 pub mod modal;
 pub mod moves;
 pub mod output_log;

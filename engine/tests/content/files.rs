@@ -1,4 +1,10 @@
-use engine::core::content::{FolderReader, LoadReport, SETTINGS_FILE};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use engine::core::content::{
+    ContentFolder, FilesystemFolder, FolderReader, LoadPurpose, LoadReport, SETTINGS_FILE, load,
+    version,
+};
 use engine::systems::npc::NpcDef;
 use serde_json::json;
 use testkit::{Game, path, png};
@@ -210,4 +216,45 @@ fn checking_any_files_of_a_game_that_loads_finds_nothing() {
         let errors = reader.check(std::slice::from_ref(file)).errors;
         assert!(errors.is_empty(), "{file}: {errors:?}");
     }
+}
+
+#[test]
+fn a_folder_on_disk_vouches_for_a_file_it_loaded_whole_until_what_the_file_holds_changes() {
+    let derived = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("derived");
+    engine::core::derived::install(derived, engine::core::units::Bytes(1 << 30));
+    let game = game().npc("orc", 10.0, json!([]));
+    let on_disk = tempfile::tempdir().expect("a scratch folder");
+    game.write_to(on_disk.path());
+    let folder = Arc::new(FilesystemFolder(on_disk.path().to_path_buf()));
+    load(
+        game.registry(),
+        folder.clone(),
+        version::build(),
+        "the game on disk did not load",
+        LoadPurpose::Check,
+    )
+    .unwrap_or_else(|report| panic!("{report}"));
+    let orc = path("npc", "orc");
+    let at = on_disk.path().join(&orc);
+    let write = |bytes: &[u8], later: u64| {
+        std::fs::write(&at, bytes).expect("the file written");
+        std::fs::File::options()
+            .write(true)
+            .open(&at)
+            .and_then(|file| file.set_modified(SystemTime::now() + Duration::from_secs(later)))
+            .expect("the file's time set");
+    };
+    let held = std::fs::read(&at).expect("the file read");
+    assert!(folder.checked(&orc).is_some(), "loaded whole");
+
+    write(&held, 60);
+    assert!(
+        folder.checked(&orc).is_some(),
+        "written again holding the same"
+    );
+
+    let mut changed = held.clone();
+    changed.push(b'\n');
+    write(&changed, 120);
+    assert!(folder.checked(&orc).is_none(), "holding something else");
 }

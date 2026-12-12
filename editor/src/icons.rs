@@ -16,6 +16,7 @@ use engine::systems::actor::stance::StanceDef;
 use engine::systems::actor::{MaterialDef, ModelDef, ModelPartDef};
 use engine::systems::area::AreaDef;
 use engine::systems::area::blueprint::BlueprintDef;
+use engine::systems::area::landform::LandDef;
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::prop_material::PropMaterialDef;
 use engine::systems::area::spawnable::SpawnableDef;
@@ -170,6 +171,7 @@ impl KindFamily {
     pub fn of_table(table: &str) -> Option<KindFamily> {
         Some(match table {
             AreaDef::TABLE
+            | LandDef::TABLE
             | BlueprintDef::TABLE
             | PropDef::TABLE
             | PropMaterialDef::TABLE
@@ -240,6 +242,7 @@ impl KindFamily {
 pub fn of_table(table: &str) -> KindIcon {
     let icon = match table {
         AreaDef::TABLE => KindIcon::plain(phosphor::MAP_TRIFOLD),
+        LandDef::TABLE => KindIcon::plain(phosphor::MOUNTAINS),
         BlueprintDef::TABLE => KindIcon::plain(phosphor::STAMP),
         PropDef::TABLE => KindIcon::plain(phosphor::TREE).unpictured(),
         PropMaterialDef::TABLE => KindIcon::plain(phosphor::PAINT_BRUSH),

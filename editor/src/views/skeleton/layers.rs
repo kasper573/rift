@@ -693,7 +693,12 @@ fn fields(
     });
 }
 
-fn number(ui: &mut Ui, label: &str, value: &mut f32, range: std::ops::RangeInclusive<f32>) {
+fn number<N: Copy + PartialOrd + std::fmt::Display + std::str::FromStr>(
+    ui: &mut Ui,
+    label: &str,
+    value: &mut N,
+    range: std::ops::RangeInclusive<N>,
+) {
     ui.label(theme::muted(label));
     NumberField::new(value).range(range).show(ui);
     ui.end_row();

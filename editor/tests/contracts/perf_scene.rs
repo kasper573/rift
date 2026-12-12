@@ -4,9 +4,11 @@
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::time::{Duration, Instant};
 
 use editor::app::Editor;
 use editor::project::RowSelection;
+use editor::views::area::AreaSnapshot;
 use engine::core::content::ContentFile;
 use engine::systems::area::AreaDef;
 use serde_json::{Value, json};
@@ -66,6 +68,17 @@ fn costs(per_folder: usize) -> Costs {
         })
     };
     let rest = egui::pos2(1590.0, 890.0);
+    let began = Instant::now();
+    loop {
+        frame(&mut editor, vec![egui::Event::PointerMoved(rest)]);
+        if AreaSnapshot::for_bundle(&mut editor, &area()).is_some_and(|scene| scene.mapped()) {
+            break;
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(30),
+            "the scene was mapped"
+        );
+    }
     let still = |editor: &mut Editor,
                  frame: &mut dyn FnMut(&mut Editor, Vec<egui::Event>) -> usize| {
         (0..4)

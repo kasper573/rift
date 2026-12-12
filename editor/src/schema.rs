@@ -1,6 +1,6 @@
 use std::any::TypeId;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use engine::core::content::SchemaMark;
 use engine::core::content::fixture::FixtureLock;
@@ -16,6 +16,7 @@ use engine::core::script::ScriptDef;
 use engine::core::script::ScriptQuery;
 use engine::core::script::VariableType;
 use engine::core::script::{Assignment, Target, ValueType};
+use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::actor::query::Subject;
 use engine::systems::area::{self, AreaDef, AreaModule};
 use engine::systems::area::{AreaFixture, Place};
@@ -760,9 +761,7 @@ impl<'a> Nearby<'a> {
                 content.by_path::<AreaDef>(&nearest)
             })?;
         let corner = Pos::new(0.0, 0.0);
-        let at = area::load(content, area)
-            .mesh_near(corner)
-            .nearest(corner)?;
+        let at = area::load(content, area).walk().nearest(corner)?;
         let place = Place { area, at };
         with_content(ContentScope::of(content), || serde_json::to_value(place))
             .0
@@ -777,15 +776,22 @@ impl<'a> Nearby<'a> {
         let mut place: Place = with_content(scope(), || serde_json::from_value(place.clone()))
             .0
             .ok()?;
-        place.at = area::load(content, place.area)
-            .mesh_near(place.at)
-            .nearest(place.at)?;
+        place.at = area::load(content, place.area).walk().nearest(place.at)?;
         with_content(scope(), || serde_json::to_value(place)).0.ok()
     }
 
     /// The file of `table` nearest the file written into, by how far up their paths meet.
     pub fn content(&self, table: &str) -> Option<String> {
         self.content_besides(table, &[])
+    }
+
+    /// Whether the game holds a file of `table` besides the file written into.
+    pub(crate) fn holds_content(&self, table: &str) -> bool {
+        let from = self.from.map(fields_file);
+        self.files
+            .index()
+            .paths_of(table)
+            .any(|path| Some(fields_file(path)) != from)
     }
 
     /// The file of `table` nearest the file written into but those `taken`.
@@ -1058,13 +1064,57 @@ fn number_paths_in(
 
 /// The schema of `T` as the game reads it, made once per type.
 pub fn of_type<T: schemars::JsonSchema + 'static>() -> &'static Value {
-    static MADE: OnceLock<Mutex<HashMap<TypeId, &'static Value>>> = OnceLock::new();
-    let mut made = MADE
-        .get_or_init(Mutex::default)
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    made.entry(TypeId::of::<T>())
-        .or_insert_with(|| Box::leak(Box::new(schema_of::<T>())))
+    if let Some(&made) = made_schemas().get(&TypeId::of::<T>()) {
+        return made;
+    }
+    let schema: &'static Value = Box::leak(Box::new(schema_of::<T>()));
+    made_schemas().entry(TypeId::of::<T>()).or_insert(schema)
+}
+
+/// The schema of `T` as [`of_type`] makes it, once it is made: the first ask sets it making on
+/// the view's task threads, as a big type's takes several frames' time, and finds none.
+pub fn at_hand<T: schemars::JsonSchema + 'static>(work: &Work) -> Option<&'static Value> {
+    if let Some(&made) = made_schemas().get(&TypeId::of::<T>()) {
+        return Some(made);
+    }
+    MISSED.with_borrow_mut(|missed| missed.push(TypeId::of::<T>()));
+    let first = making().insert(TypeId::of::<T>());
+    if first {
+        work.spawn(&MAKING_SCHEMAS, async {
+            of_type::<T>();
+            making().remove(&TypeId::of::<T>());
+        })
+        .detach();
+    }
+    None
+}
+
+static MAKING_SCHEMAS: WorkKind = WorkKind::new("Making forms", WorkStep::Preparing);
+
+/// Waits until every schema [`at_hand`] found missing on this thread, since the last wait, is
+/// made, telling whether there was any: a frame that showed a form without its schema is
+/// followed by one that shows it.
+pub fn wait_for_missed() -> bool {
+    let missed = MISSED.take();
+    while missed.iter().any(|kind| !made_schemas().contains_key(kind)) {
+        std::thread::yield_now();
+    }
+    !missed.is_empty()
+}
+
+thread_local! {
+    static MISSED: std::cell::RefCell<Vec<TypeId>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn making() -> std::sync::MutexGuard<'static, std::collections::HashSet<TypeId>> {
+    static MAKING: LazyLock<Mutex<std::collections::HashSet<TypeId>>> =
+        LazyLock::new(Mutex::default);
+    MAKING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn made_schemas() -> std::sync::MutexGuard<'static, HashMap<TypeId, &'static Value>> {
+    static MADE: LazyLock<Mutex<HashMap<TypeId, &'static Value>>> = LazyLock::new(Mutex::default);
+    MADE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn schema_of<T: schemars::JsonSchema>() -> Value {

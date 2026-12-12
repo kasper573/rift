@@ -14,14 +14,14 @@ use std::time::SystemTime;
 
 use bevy::app::AppExit;
 use bevy::prelude::*;
-use bevy::tasks::{IoTaskPool, Task};
+use bevy::tasks::Task;
 use bevy::window::{PrimaryWindow, Window};
 use bevy_egui::EguiPrimaryContextPass;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::sign_in::SignInFailure;
-use super::{ClientScreen, Retry};
+use super::{ClientScreen, Retry, cover};
 use crate::core::content::id::Leaf;
 use crate::core::content::{Content, ContentScope, with_content};
 use crate::core::gui::Band;
@@ -31,7 +31,8 @@ use crate::core::os::{FetchFailure, Http, StartParams};
 use crate::core::render::CameraRigSystems;
 use crate::core::render::transition::{self, ActiveTransition, ScreenTransitionPhase};
 use crate::core::time::{self, DayClock, DayTold, ServerClock, UnixMillis};
-use crate::core::units::{Radians, Seconds, WindowPx};
+use crate::core::units::{Radians, WindowPx};
+use crate::core::work::{Work, WorkKind, WorkStep};
 use crate::systems::actor::look::LookFraming;
 use crate::systems::area::character_select::{self, CharacterPlaceIndex};
 use crate::systems::input::map::{self, InputAction};
@@ -44,6 +45,9 @@ use deleting::{Deleted, Deleting};
 use glyph::GlyphShow;
 use lineup::{LineupAim, LineupStanding, StagedLineup};
 
+/// The account's characters asked of the server.
+pub static FETCHING: WorkKind = WorkKind::new("Fetching characters", WorkStep::Connecting);
+
 /// The name the panel at the screen's side, the list or the creator in its place, is drawn
 /// under, which the camera leaves room for when it is close on a character.
 pub(crate) const PANEL: &str = "character_select";
@@ -52,6 +56,7 @@ pub struct CharactersPlugin;
 
 impl Plugin for CharactersPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<crate::core::render::RenderOrigin>();
         app.add_systems(OnEnter(ClientScreen::Characters), enter)
             .add_systems(OnExit(ClientScreen::Characters), leave)
             .add_systems(
@@ -87,8 +92,7 @@ pub(crate) struct Choosing {
     close: bool,
     turned: Radians,
     pointed: Option<CharacterPlaceIndex>,
-    /// When the screen opened, and whether its lineup has been revealed since.
-    opened: Seconds,
+    /// Whether the lineup has been revealed since the screen opened.
     revealed: bool,
     /// What the screen tells the player of what happened since they last looked.
     notice: Option<String>,
@@ -336,7 +340,6 @@ fn enter(world: &mut World) {
         close: false,
         turned: Radians(0.0),
         pointed: None,
-        opened: time::uptime(world),
         revealed: false,
         notice,
         focused: true,
@@ -367,7 +370,7 @@ fn ask(world: &mut World) {
         format!("{server}{CHARACTERS_ROUTE}"),
         credentials.authorization,
     );
-    let task = IoTaskPool::get().spawn(fetch);
+    let task = world.resource::<Work>().spawn_io(&FETCHING, fetch);
     world.resource_mut::<Choosing>().asking = Some(task);
 }
 
@@ -765,16 +768,23 @@ fn stage(world: &mut World) {
     );
 }
 
-/// Uncovers the lineup once it stands, and the server has answered or kept the player waiting
-/// long enough that what is under way should show.
+/// Uncovers the lineup once the server has answered and the lineup stands.
 fn reveal(world: &mut World) {
-    let uptime = time::uptime(world);
     let Some(choosing) = world.get_resource::<Choosing>() else {
         return;
     };
     let answered = !matches!(choosing.roster, Roster::Asking);
-    let waited = uptime - choosing.opened > ANSWER_PATIENCE;
-    if choosing.revealed || !(answered || waited) || !lineup::ready(world) {
+    if choosing.revealed {
+        return;
+    }
+    if let Some(select) = character_select::area(world.resource::<Content>()) {
+        let waits = cover::view_waits(world, select);
+        if waits.is_empty() && !answered {
+            cover::await_answer(world);
+        }
+        cover::await_view(world, select, &waits);
+    }
+    if !answered || !lineup::ready(world) {
         return;
     }
     let at = lineup::camera_target(world);
@@ -792,10 +802,6 @@ const TURN_PER_POINT: f32 = 0.012;
 /// one can still be typed, while what is typed stays bounded.
 const NAME_SLACK: usize = 4;
 
-/// How long the lineup stays covered for the server's first answer, so a test character staged
-/// for the account goes on without showing it, before it shows its places waiting on the list.
-const ANSWER_PATIENCE: Seconds = Seconds(1.0);
-
 messages! {
     /// What the character select screen says.
     pub struct CharacterMessages {
@@ -807,8 +813,8 @@ messages! {
         new_character,
         /// The level `{level}` under a character's name over its head.
         level(level: Number),
-        /// What a character is: its level `{level}`, its class `{class}` and the area `{area}` it is in.
-        summary(level: Number, class: Text, area: Text),
+        /// What a character is: its level `{level}`, its class `{class}` and the place `{place}` it is in, by its location label.
+        summary(level: Number, class: Text, place: Text),
         /// When the character was last played, `{when}`.
         played(when: Text),
         /// A character this version of the game can't read, which can be deleted but not played.

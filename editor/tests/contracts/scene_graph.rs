@@ -1,3 +1,4 @@
+use engine::core::units::MeterSize;
 use std::collections::HashSet;
 
 use editor::app::Editor;
@@ -204,7 +205,7 @@ fn hiding_a_row_shows_in_the_open_view_before_the_folder_loads_again() {
     let mut editor = open(painted_game(), &scratch);
     support::settled(&mut editor);
     editor.views.area.ensure_view(&area());
-    let shown = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area is open");
+    let shown = support::shown(&mut editor, &area());
     let rug = nodes::modules(shown.nodes())
         .into_iter()
         .find(|module| module.node.label.as_deref() == Some("rug"))
@@ -218,12 +219,16 @@ fn hiding_a_row_shows_in_the_open_view_before_the_folder_loads_again() {
         RowToggle::Hide,
     );
 
-    let hidden = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area is open");
+    let hidden = support::shown(&mut editor, &area());
     assert!(hidden.flags.hidden(&rug));
-    assert_ne!(hidden.picture.area.props, shown.picture.area.props);
+    let props = |snapshot: &AreaSnapshot| {
+        let area = &snapshot.picture.area;
+        area.props_within(area.size.bounds())
+    };
+    assert_ne!(props(&hidden), props(&shown));
     support::settled(&mut editor);
-    let loaded = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area is open");
-    assert_eq!(loaded.picture.area.props, hidden.picture.area.props);
+    let loaded = support::shown(&mut editor, &area());
+    assert_eq!(props(&loaded), props(&hidden));
 }
 
 #[test]

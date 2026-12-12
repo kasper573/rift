@@ -5,12 +5,12 @@ use engine::core::script::condition;
 use engine::core::units::Meters;
 use engine::systems::area::AreaDef;
 use engine::systems::combat::{self, AttackRequest};
+use engine::systems::held_ground;
 use engine::systems::item::{ItemDef, ItemKind};
 use engine::systems::memory::{self, MemoryDef};
 use engine::systems::movement::{self, position};
 use engine::systems::npc::{self, NpcDef};
 use engine::systems::player::ClientId;
-use engine::systems::region;
 use engine::systems::stat::{self, StatKind};
 use engine::systems::visibility;
 use engine::systems::{actor, reach, skill};
@@ -76,7 +76,7 @@ fn a_resident_shown_by_condition_follows_the_players_memory() {
     let mut sim = arena();
     let player = sim.join(1);
     sim.equip(player, "sword");
-    region::hold_whole(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
     let ghost = sim.npc("ghost");
     assert!(visibility::present(&sim.world, ghost, player));
 

@@ -16,10 +16,10 @@ use engine::core::units::Meters;
 use engine::systems::area::AreaDef;
 use engine::systems::combat::{self, AttackRequest};
 use engine::systems::dialogue::{self, ConversationRequest};
+use engine::systems::held_ground;
 use engine::systems::interact::{self, InteractRequest};
 use engine::systems::movement::{self, position};
 use engine::systems::npc::{self, NpcDef};
-use engine::systems::region;
 use engine::systems::stat::{self, StatKind};
 use engine::systems::{actor, skill};
 use serde::de::DeserializeOwned;
@@ -78,7 +78,7 @@ pub fn field() -> (Sim, Entity) {
         .add((combat::defeats, skill::hotbar::settle_basic_attack))
         .plan(actor::SettleActions::default());
     engine::systems::spawn_scripts(&mut sim.world);
-    region::hold_whole(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
     let player = sim.join(1);
     sim.equip(player, "sword");
     sim.run(0.5);

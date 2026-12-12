@@ -58,7 +58,7 @@ fn friends_are_made_by_a_request_and_parted_by_either() {
 
     let forest = server.forest.id::<AreaDef>("forest");
     assert_eq!(
-        server.view(1).friends[0].online_in,
+        server.view(1).friends[0].online_in.map(|place| place.area),
         Some(forest),
         "a friend sees where their friend plays"
     );
@@ -73,7 +73,10 @@ fn friends_are_made_by_a_request_and_parted_by_either() {
     );
     server.sign_in(2, "Hale", "forest");
     server.step();
-    assert_eq!(server.view(1).friends[0].online_in, Some(forest));
+    assert_eq!(
+        server.view(1).friends[0].online_in.map(|place| place.area),
+        Some(forest)
+    );
 
     let told = server.told(2);
     server.send(1, RemoveFriend(server.number("Hale")));

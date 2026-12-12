@@ -19,7 +19,6 @@ use crate::core::text::LineText;
 use crate::core::time::UnixMillis;
 use crate::systems::GameSettings;
 use crate::systems::account::{AccountId, AccountIdentity};
-use crate::systems::area::AreaId;
 use crate::systems::area_instance::{self, AreaInstances, InstanceAsk};
 use crate::systems::chat::ChatSaid;
 use crate::systems::friend::{self, FriendAsk, Friendship, Friendships};
@@ -30,6 +29,7 @@ use crate::systems::notification::{self, Notification};
 use crate::systems::party::{self, CharacterParties, CharacterParty, PartyRequest};
 use crate::systems::player::roster::ServerRoster;
 use crate::systems::player::{ClientId, Connected, PlayedBy, Players};
+use crate::systems::region::Whereabouts;
 use crate::systems::save::{SavedCharacter, Unwritten};
 use crate::systems::social_request::{
     self, AcceptsRequestsFrom, Block, BlockAsk, BlockLists, RequestSettings, SocialRequest,
@@ -41,7 +41,7 @@ use crate::systems::worlds::{AboveWorlds, WorldName};
 /// Where an account's character stands, and whether its player is away from it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Playing {
-    area: AreaId,
+    whereabouts: Whereabouts,
     away: bool,
 }
 
@@ -191,7 +191,7 @@ impl Society {
     }
 
     /// The area the player of `account` plays in, while they are at their character.
-    pub fn playing_in(&self, account: &AccountId) -> Option<AreaId> {
+    pub fn playing_in(&self, account: &AccountId) -> Option<Whereabouts> {
         seen_in(&self.playing, account)
     }
 
@@ -208,7 +208,7 @@ impl Society {
         &self,
         viewer: &AccountId,
         account: &AccountId,
-    ) -> Option<AreaId> {
+    ) -> Option<Whereabouts> {
         self.knows_presence(viewer, account)
             .then(|| self.playing_in(account))
             .flatten()
@@ -238,7 +238,7 @@ impl Society {
             roster.each(|enrolled, _| {
                 if let Some(account) = &enrolled.account {
                     let playing_as = Playing {
-                        area: enrolled.area,
+                        whereabouts: enrolled.whereabouts(),
                         away: enrolled.away,
                     };
                     playing.insert(account.clone(), playing_as);
@@ -309,12 +309,12 @@ impl Society {
     }
 }
 
-/// The area the player of `account` plays in, while they are at their character.
-fn seen_in(playing: &HashMap<AccountId, Playing>, account: &AccountId) -> Option<AreaId> {
+/// Where the player of `account` plays, while they are at their character.
+fn seen_in(playing: &HashMap<AccountId, Playing>, account: &AccountId) -> Option<Whereabouts> {
     playing
         .get(account)
         .filter(|playing| !playing.away)
-        .map(|playing| playing.area)
+        .map(|playing| playing.whereabouts)
 }
 
 /// The server's society, as every world of the server holds it. A world reads it as it stood

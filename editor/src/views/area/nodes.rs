@@ -52,11 +52,11 @@ impl SceneBundle {
     pub fn with_nodes(&self, nodes: Vec<SceneNode>) -> SceneBundle {
         match self {
             SceneBundle::Area(area) => SceneBundle::Area(Arc::new(AreaDef {
-                scene: nodes,
+                scene: Arc::new(nodes),
                 ..(**area).clone()
             })),
             SceneBundle::Blueprint(blueprint) => SceneBundle::Blueprint(Arc::new(BlueprintDef {
-                scene: nodes,
+                scene: Arc::new(nodes),
                 ..(**blueprint).clone()
             })),
         }
@@ -67,6 +67,17 @@ impl SceneBundle {
         match (self, other) {
             (SceneBundle::Area(a), SceneBundle::Area(b)) => Arc::ptr_eq(a, b),
             (SceneBundle::Blueprint(a), SceneBundle::Blueprint(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
+    /// Whether `other` holds this very scene, as a bundle whose ground alone was edited does.
+    pub fn same_scene(&self, other: &SceneBundle) -> bool {
+        match (self, other) {
+            (SceneBundle::Area(a), SceneBundle::Area(b)) => Arc::ptr_eq(&a.scene, &b.scene),
+            (SceneBundle::Blueprint(a), SceneBundle::Blueprint(b)) => {
+                Arc::ptr_eq(&a.scene, &b.scene)
+            }
             _ => false,
         }
     }
@@ -98,7 +109,7 @@ impl SceneBundle {
         let (scene, changes) = match self {
             SceneBundle::Area(area) => {
                 let mut area = (**area).clone();
-                let mut scene = SceneEdit::new(&mut area.scene);
+                let mut scene = SceneEdit::new(Arc::make_mut(&mut area.scene));
                 change(&mut scene, &mut variables);
                 let changes = scene.finish(reader.scope());
                 if !variables.is_empty() {
@@ -108,7 +119,7 @@ impl SceneBundle {
             }
             SceneBundle::Blueprint(blueprint) => {
                 let mut blueprint = (**blueprint).clone();
-                let mut scene = SceneEdit::new(&mut blueprint.scene);
+                let mut scene = SceneEdit::new(Arc::make_mut(&mut blueprint.scene));
                 change(&mut scene, &mut variables);
                 let changes = scene.finish(reader.scope());
                 blueprint.variables = variables;

@@ -1,19 +1,28 @@
 //! Fog as it lies in an area: banks of thicker air placed over the ground, each fogging what is
 //! seen through it by how much of it the eye looks through, and lit by the sky over it.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
 use bevy::prelude::*;
+use bevy::tasks::Task;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::{ContentProblem, Loading, RowCheck, serial};
 use crate::core::ground::{Heightfield, WaterSurface};
+use crate::core::jobs::Handoff;
 use crate::core::math::{Pos, Rect, Rgb};
+use crate::core::render::RenderOrigin;
 use crate::core::render::world::SIGHT_LENGTHS;
 use crate::core::render::world::haze::HazeBox;
 use crate::core::units::Meters;
+use crate::core::work::{Work, WorkKind, WorkStep};
 use crate::systems::GameSettings;
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::{AreaDef, AreaModule, placed};
+
+/// The floors of fog banks worked out over the ground and water under them.
+pub static LAYING: WorkKind = WorkKind::new("Laying fog banks", WorkStep::Standing);
 
 /// A bank of fog lying over the ground within `rect`: thickest at the lowest ground it lies
 /// over, thinning upward until `depth` over that ground little of it is left, and thinning out
@@ -61,12 +70,27 @@ impl FogShafts {
     }
 }
 
-/// A bank as it lies in an area: over ground and water that lie nowhere lower than `floor`
-/// within it.
-#[derive(Clone, Debug, PartialEq)]
+/// A bank as it lies in an area: over ground and water that lie nowhere lower than its floor
+/// within it, worked out off the main thread the first time it is asked for, so neither a game
+/// loading nor a frame waits on reading the ground under every bank.
+#[derive(Clone, Debug)]
 pub struct LaidFog {
     pub bank: FogBank,
-    pub floor: Meters,
+    floor: Arc<Mutex<Floor>>,
+}
+
+impl PartialEq for LaidFog {
+    fn eq(&self, other: &LaidFog) -> bool {
+        self.bank == other.bank
+    }
+}
+
+#[derive(Debug, Default)]
+enum Floor {
+    #[default]
+    Unasked,
+    Working(Task<Meters>),
+    Found(Meters),
 }
 
 impl FogBank {
@@ -88,24 +112,11 @@ impl FogBank {
         }
     }
 
-    /// The bank laid over `ground` under `water`: its floor the lowest that either lies within
-    /// it, as near as a walk across it at every `FLOOR_STEPS`th of its sides finds.
-    pub fn laid(self, ground: &Heightfield, water: &WaterSurface) -> LaidFog {
-        let low = self.rect.min();
-        let size = self.rect.size;
-        let floor = (0..=FLOOR_STEPS)
-            .flat_map(|row| (0..=FLOOR_STEPS).map(move |column| (column, row)))
-            .map(|(column, row)| {
-                let at = Pos::new(
-                    low.x + size.width * column as f32 / FLOOR_STEPS as f32,
-                    low.y + size.height * row as f32 / FLOOR_STEPS as f32,
-                );
-                ground.height_at(at).0 + water.depth_at(ground, at).0
-            })
-            .fold(f32::INFINITY, f32::min);
+    /// The bank as it lies in an area.
+    pub fn laid(self) -> LaidFog {
         LaidFog {
             bank: self,
-            floor: Meters(floor),
+            floor: Arc::default(),
         }
     }
 
@@ -115,15 +126,34 @@ impl FogBank {
     pub fn sight_in(&self, humidity: f32, rains: f32) -> Meters {
         let closer = (1.0 - self.moist_closer * humidity.clamp(0.0, 1.0))
             * (1.0 - self.rain_closer * rains.clamp(0.0, 1.0));
-        Meters(self.sight.0 * closer)
+        Meters(self.sight.0 * f64::from(closer))
     }
 
-    /// How far from `at` (x east, y south) the bank lies over the ground, none inside it.
-    pub fn distance(&self, at: Vec2) -> f32 {
+    /// How far from `at` the bank lies over the ground, none inside it.
+    pub fn distance(&self, at: Pos<Meters>) -> Meters {
+        let (low, high) = (self.rect.min(), self.rect.max());
+        let nearest = Pos::new(at.x.clamp(low.x, high.x), at.y.clamp(low.y, high.y));
+        Meters(at.distance_to(nearest))
+    }
+
+    /// The lowest that `ground` and `water` lie within the bank, as near as a walk across it at
+    /// every `FLOOR_STEPS`th of its sides finds, read no finer than the walk's step.
+    pub fn floor(&self, ground: &Heightfield, water: &WaterSurface) -> Meters {
         let low = self.rect.min();
-        let high = self.rect.max();
-        let nearest = at.clamp(Vec2::new(low.x, low.y), Vec2::new(high.x, high.y));
-        at.distance(nearest)
+        let size = self.rect.size;
+        let step = Meters(size.width.min(size.height) / f64::from(FLOOR_STEPS));
+        let floor = (0..=FLOOR_STEPS)
+            .flat_map(|row| (0..=FLOOR_STEPS).map(move |column| (column, row)))
+            .map(|(column, row)| {
+                let at = Pos::new(
+                    low.x + size.width * f64::from(column) / f64::from(FLOOR_STEPS),
+                    low.y + size.height * f64::from(row) / f64::from(FLOOR_STEPS),
+                );
+                let height = ground.height_at_spacing(at, step).0;
+                height.max(water.height_at_spacing(at, step).0)
+            })
+            .fold(f64::INFINITY, f64::min);
+        Meters(floor)
     }
 
     pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
@@ -167,22 +197,64 @@ impl FogBank {
 }
 
 impl LaidFog {
+    /// The bank's floor once it is worked out over `ground` and `water`, as [`FogBank::floor`]
+    /// finds it; none until then, while the working out, begun at the first ask, goes on off the
+    /// main thread and is taken back as `handoff` says.
+    pub fn floor(
+        &self,
+        ground: &Heightfield,
+        water: &WaterSurface,
+        (work, handoff): (&Work, Handoff),
+    ) -> Option<Meters> {
+        let mut floor = self.floor.lock().unwrap_or_else(PoisonError::into_inner);
+        match std::mem::take(&mut *floor) {
+            Floor::Found(found) => {
+                *floor = Floor::Found(found);
+                Some(found)
+            }
+            Floor::Working(task) => match handoff.take(task) {
+                Ok(found) => {
+                    *floor = Floor::Found(found);
+                    Some(found)
+                }
+                Err(task) => {
+                    *floor = Floor::Working(task);
+                    None
+                }
+            },
+            Floor::Unasked => {
+                let (bank, ground, water) = (self.bank.clone(), ground.clone(), water.clone());
+                *floor =
+                    Floor::Working(work.spawn(&LAYING, async move { bank.floor(&ground, &water) }));
+                None
+            }
+        }
+    }
+
     /// The bank as it fogs what is seen through it in air as moist as `humidity` while it
     /// `rains` round the eye, lying `share` as thick as it gets, a glow of full strength
-    /// shining `white` candela per square metre.
-    pub fn seen(&self, humidity: f32, rains: f32, share: f32, white: f32) -> HazeBox {
+    /// shining `white` candela per square metre, told from `origin`, lying over `floor`.
+    pub fn seen(
+        &self,
+        floor: Meters,
+        humidity: f32,
+        rains: f32,
+        share: f32,
+        white: f32,
+        origin: &RenderOrigin,
+    ) -> HazeBox {
         let bank = &self.bank;
         let (low, high) = (bank.rect.min(), bank.rect.max());
         let glow = bank.glow.map_or(Vec3::ZERO, |glow| {
             glow.color().to_linear().to_vec3() * white
         });
         HazeBox {
-            low: Vec2::new(low.x, low.y),
-            high: Vec2::new(high.x, high.y),
-            floor: self.floor.0,
-            fall: bank.depth.0 / SIGHT_LENGTHS,
-            thickest: SIGHT_LENGTHS / bank.sight_in(humidity, rains).0 * share,
-            edge: bank.edge.0,
+            low: origin.ground_point(low),
+            high: origin.ground_point(high),
+            floor: floor.0 as f32,
+            fall: bank.depth.0 as f32 / SIGHT_LENGTHS,
+            thickest: SIGHT_LENGTHS / bank.sight_in(humidity, rains).0 as f32 * share,
+            edge: bank.edge.0 as f32,
             glow,
         }
     }

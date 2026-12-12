@@ -14,7 +14,7 @@ use engine::systems::item::{self, UseItemRequest};
 use engine::systems::movement::{self, position};
 use engine::systems::skill::{self, CastAim, SkillDef, UseSkillRequest};
 use engine::systems::status::{self, StatusEffectDef};
-use engine::systems::{actor, region};
+use engine::systems::{actor, held_ground};
 use serde_json::json;
 use testkit::{Game, Map, Sim, box_glb, dialogue, path};
 
@@ -50,12 +50,12 @@ fn a_kit_used_at_a_point_stands_a_fire_there_that_burns_until_a_hand_or_a_cloudb
 
     storm(&mut sim);
     sim.tick();
-    let wet = (0..(MOOR as f32 / RAIN_CELL.0) as usize)
-        .flat_map(|row| (0..(MOOR as f32 / RAIN_CELL.0) as usize).map(move |column| (column, row)))
+    let wet = (0..(MOOR as f64 / RAIN_CELL.0) as usize)
+        .flat_map(|row| (0..(MOOR as f64 / RAIN_CELL.0) as usize).map(move |column| (column, row)))
         .map(|(column, row)| {
             Pos::new(
-                (column as f32 + 0.5) * RAIN_CELL.0,
-                (row as f32 + 0.5) * RAIN_CELL.0,
+                (column as f64 + 0.5) * RAIN_CELL.0,
+                (row as f64 + 0.5) * RAIN_CELL.0,
             )
         })
         .find(|at| falling_on(&sim.world, *at) > 0.9)
@@ -350,6 +350,6 @@ fn moor() -> Sim {
         ))
         .plan(actor::SettleActions::default());
     engine::systems::spawn_scripts(&mut sim.world);
-    region::hold_whole(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
     sim
 }

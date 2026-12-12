@@ -5,7 +5,7 @@ use bevy_ecs::message::Message;
 use bevy_ecs::prelude::*;
 use bevy_ecs::query::Has;
 use bevy_replication::{
-    AppReplicationExt, Interest, Remote, Replicated, ReplicationInterest, ToClient,
+    AppReplicationExt, Interest, Remote, Replicated, ReplicationInterest, Sighting, ToClient,
 };
 use serde::{Deserialize, Serialize};
 
@@ -48,8 +48,8 @@ pub fn interest() -> ReplicationInterest {
 /// Where toward the edge of its character's sight a client starts to fade what stands there, and
 /// where it has faded it whole, as shares of the sight: a little short of the edge, past which
 /// the server tells it of the thing no more.
-const FADES_FROM: f32 = 0.8;
-const FADED_BY: f32 = 0.95;
+const FADES_FROM: f64 = 0.8;
+const FADED_BY: f64 = 0.95;
 
 /// Fades what a client's character sees at the edge of its sight, so a thing coming into sight
 /// or leaving it thins in or out, with all it sheds, rather than appearing or vanishing at once.
@@ -70,8 +70,8 @@ impl Plugin for SightEdgePlugin {
 /// How much of a thing `away` from a character that sees `sight` far shows.
 fn shown_at(away: Meters, sight: Meters) -> f32 {
     let (from, by) = (sight.0 * FADES_FROM, sight.0 * FADED_BY);
-    let faded = ((away.0 - from) / (by - from).max(f32::EPSILON)).clamp(0.0, 1.0);
-    1.0 - faded * faded * (3.0 - 2.0 * faded)
+    let faded = ((away.0 - from) / (by - from).max(f64::EPSILON)).clamp(0.0, 1.0);
+    (1.0 - faded * faded * (3.0 - 2.0 * faded)) as f32
 }
 
 /// Since when a thing has been coming into the world a client is shown, or going out of it:
@@ -99,11 +99,6 @@ impl PresenceFade {
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct Faint(pub f32);
 
-/// How much of a thing that clears out of the camera's way still shows, from 1 whole to 0
-/// cleared, whatever else thins it.
-#[derive(Component, Clone, Copy, Debug, PartialEq)]
-pub struct Cleared(pub f32);
-
 /// What the server has just begun to show a client.
 type Arrived = (Added<Position>, With<Remote>, Without<PresenceFade>);
 
@@ -115,7 +110,6 @@ type Placed = (
     Option<&'static Opacity>,
     Option<&'static PresenceFade>,
     Option<&'static Faint>,
-    Option<&'static Cleared>,
 );
 
 /// Starts fading in whatever the server begins to show a client whose character already stands
@@ -159,7 +153,7 @@ fn fade_at_the_edge(
         return;
     };
     let now = Seconds(time.elapsed_secs());
-    for (entity, at, shown, opacity, fade, faint, cleared) in &placed {
+    for (entity, at, shown, opacity, fade, faint) in &placed {
         let present = fade.map_or(1.0, |fade| fade.shown(now, look.presence_fades));
         if matches!(fade, Some(PresenceFade::In(_))) && present >= 1.0 {
             commands.entity(entity).try_remove::<PresenceFade>();
@@ -170,7 +164,6 @@ fn fade_at_the_edge(
             shown_at(eye.distance(stands(at, shown)), settings.sight)
                 * present
                 * faint.map_or(1.0, |faint| faint.0)
-                * cleared.map_or(1.0, |cleared| cleared.0)
         };
         if opacity.map_or(1.0, |opacity| opacity.0) != wanted {
             commands.entity(entity).try_insert(Opacity(wanted));
@@ -312,35 +305,47 @@ pub fn reveal(world: &mut World, actor: Entity) {
     }
 }
 
-/// Keeps every concealed player's character told who sees through its concealment.
+/// Keeps every concealed player's character told who sees through its concealment, as often as
+/// its client is told anything.
 pub fn tell_perceivers(
     world: &mut World,
-    hidden: &mut QueryState<Entity, (With<Concealed>, With<PlayedBy>)>,
+    hidden: &mut QueryState<(Entity, &Position, &AreaTag), Hiding>,
 ) {
-    let hidden: Vec<Entity> = hidden.iter(world).collect();
-    for hider in hidden {
-        let mut seers: Vec<Entity> = world
-            .get_resource::<TickRoster>()
-            .zip(position(world, hider))
-            .into_iter()
-            .flat_map(|(roster, at)| roster.near(Among::Anyone, at, sight(world)))
+    if !crate::systems::replication_tick(world) {
+        return;
+    }
+    let hidden: Vec<(Entity, Pos<Meters>, AreaId)> = hidden
+        .iter(world)
+        .map(|(hider, at, tag)| (hider, at.pos, tag.area))
+        .collect();
+    for (hider, at, area) in hidden {
+        let Some(roster) = world.get_resource::<TickRoster>() else {
+            continue;
+        };
+        let party = party::companions(world, hider);
+        let mut seers: Vec<Entity> = roster
+            .near(Among::Anyone, at, sight(world))
+            .filter(|listed| listed.entity != hider && listed.area == area)
             .map(|listed| listed.entity)
             .filter(|&seer| {
-                seer != hider
-                    && !accompanies(world, seer, hider)
-                    && area::same_area(world, seer, hider)
+                position(world, seer)
+                    .is_some_and(|there| traits::perceives(world, seer, at.distance(there)))
+                    && !world
+                        .get::<PlayedBy>(seer)
+                        .is_some_and(|seer| party.contains(&seer.client))
                     && present(world, hider, seer)
-                    && perceives(world, seer, hider)
             })
             .collect();
         seers.sort_unstable();
-        let known = world.get::<Perceivers>(hider).cloned().unwrap_or_default();
-        if known.0 == seers {
+        let known = world.get::<Perceivers>(hider);
+        if known.map_or(&[][..], |known| &known.0) == seers {
             continue;
         }
         world.entity_mut(hider).insert(Perceivers(seers));
     }
 }
+
+type Hiding = (With<Concealed>, With<PlayedBy>);
 
 /// Whether `subject` is among what `viewer` is shown: there for it to see, sharing its world, in
 /// the same area within [`sight`]. What a player may aim at, reach for or pick up, since their
@@ -388,11 +393,28 @@ pub fn show_among(world: &mut World, subject: Entity, viewers: Option<Viewers>) 
 #[derive(Default)]
 pub struct ClientSight {
     sight: Meters,
+    queries: Option<SightQueries>,
     unplaced: Vec<Entity>,
     /// Every replicated entity that stands somewhere, by its index, as a view checks it: read
     /// once per send rather than once per client that looks its way.
     standing: Vec<Option<Standing>>,
 }
+
+/// What a send asks the world, kept from one send to the next.
+struct SightQueries {
+    unplaced: QueryState<Entity, (With<Replicated>, Without<Position>)>,
+    placed: QueryState<Sited, With<Replicated>>,
+}
+
+/// What a send reads of every replicated entity that stands somewhere.
+type Sited = (
+    Entity,
+    &'static Position,
+    Option<&'static AreaTag>,
+    Option<&'static Presence>,
+    Has<Concealed>,
+    Option<&'static VfxInstance>,
+);
 
 /// What a view checks of an entity standing in a chunk.
 #[derive(Clone, Copy)]
@@ -417,21 +439,14 @@ enum Shown {
 impl Interest for ClientSight {
     fn prepare(&mut self, world: &mut World) {
         self.sight = sight(world);
-        self.unplaced = world
-            .query_filtered::<Entity, (With<Replicated>, Without<Position>)>()
-            .iter(world)
-            .collect();
+        let SightQueries { unplaced, placed } = self.queries.get_or_insert_with(|| SightQueries {
+            unplaced: world.query_filtered(),
+            placed: world.query_filtered(),
+        });
+        self.unplaced.clear();
+        self.unplaced.extend(unplaced.iter(world));
         self.standing.clear();
         self.standing.resize(world.entities().len() as usize, None);
-        type Placed<'a> = (
-            Entity,
-            &'a Position,
-            Option<&'a AreaTag>,
-            Option<&'a Presence>,
-            Has<Concealed>,
-            Option<&'a VfxInstance>,
-        );
-        let mut placed = world.query_filtered::<Placed, With<Replicated>>();
         for (entity, position, tag, presence, concealed, vfx) in placed.iter(world) {
             let played_on = vfx.and_then(|vfx| match &vfx.site {
                 VfxSite::Actor(on) => world.get::<Concealed>(*on).map(|_| *on),
@@ -457,7 +472,7 @@ impl Interest for ClientSight {
     }
 
     /// What stands in the chunks around the character, as the chunks are filed this tick.
-    fn seen_by(&self, world: &World, client: Entity, seen: &mut Vec<Entity>) {
+    fn seen_by(&self, world: &World, client: Entity, seen: &mut Vec<Sighting>) {
         let Some(view) = world
             .get::<ClientId>(client)
             .and_then(|&id| view(world, id))
@@ -469,7 +484,8 @@ impl Interest for ClientSight {
                 .iter()
                 .copied()
                 .chain(std::iter::once(view.focus))
-                .filter(|&subject| view.sees(world, subject)),
+                .filter(|&subject| view.sees(world, subject))
+                .map(Sighting::near),
         );
         let (Some(pos), Some(area)) = (view.pos, view.area) else {
             return;
@@ -483,20 +499,29 @@ impl Interest for ClientSight {
                     .iter()
                     .copied()
                     .filter(|&subject| subject != view.focus)
-                    .filter(
-                        |&subject| match self.standing.get(subject.index_u32() as usize) {
+                    .filter_map(
+                        |subject| match self.standing.get(subject.index_u32() as usize) {
                             Some(Some(standing)) if standing.entity == subject => {
-                                standing.area == Some(area)
-                                    && (pos - standing.at).square_length() <= reach
+                                let far = (pos - standing.at).square_length();
+                                let shown = standing.area == Some(area)
+                                    && far <= reach
                                     && match standing.shown {
                                         Shown::ToAll => true,
                                         Shown::To(client) => view.client == client,
                                         Shown::ToNone => false,
                                         Shown::When => sees(world, view.focus, subject),
                                         Shown::With(on) => sees(world, view.focus, on),
-                                    }
+                                    };
+                                shown.then_some(Sighting {
+                                    entity: subject,
+                                    far: far as f32,
+                                })
                             }
-                            _ => view.sees(world, subject),
+                            // Filed in the chunk but placed nowhere now: told in its turn.
+                            _ => view.sees(world, subject).then_some(Sighting {
+                                entity: subject,
+                                far: f32::INFINITY,
+                            }),
                         },
                     ),
             );

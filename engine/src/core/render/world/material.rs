@@ -22,19 +22,25 @@ use bevy::render::render_resource::{
 };
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::{Shader, ShaderRef};
+use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
-use bevy::tasks::{AsyncComputeTaskPool, Task};
 use bevy::world_serialization::WorldInstanceReady;
 
 use image::imageops::{self, FilterType};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::gpu::clearing::CLEARING_BUFFER;
 use super::shine::SHINE_BUFFER;
+use crate::core::assets;
 use crate::core::render::Look;
 use crate::core::vfx::board::ShaderBoardImage;
 use crate::core::vfx::shader::PARAMS_BYTES;
 use crate::core::vfx::uniform::{ParamsUniform, SiteUniform, VfxShaderKey};
+use crate::core::work::{Work, WorkKind, WorkStep};
+
+/// A material's pictures scaled to the size they are drawn at.
+pub static SCALING: WorkKind = WorkKind::new("Scaling textures", WorkStep::Preparing);
 
 pub type WorldMaterial = ExtendedMaterial<StandardMaterial, WorldLook>;
 
@@ -73,6 +79,8 @@ pub struct WorldLook {
     pub wear: WearUniform,
     #[storage(109, read_only)]
     pub shine: Handle<ShaderBuffer>,
+    #[storage(110, read_only)]
+    pub clearing: Handle<ShaderBuffer>,
     pub shader: Option<Handle<Shader>>,
 }
 
@@ -242,6 +250,7 @@ pub fn world_material(
             wear_mottle: None,
             wear: WearUniform::default(),
             shine: SHINE_BUFFER,
+            clearing: CLEARING_BUFFER,
             shader: None,
         },
     }
@@ -313,21 +322,93 @@ struct WearKey {
 }
 
 /// The world materials standing in for each standard material under each look, its glass drawn
-/// one way or the other, shared by every mesh loaded with it and dressed alike.
+/// one way or the other, shared by every mesh loaded with it and dressed alike, and by every mesh
+/// whose material comes out holding the same values: models are made apart and repeat one
+/// another's materials, and each material a frame draws costs it a binding of its own.
 #[derive(Resource, Default)]
-pub(super) struct MaterialCache(
-    HashMap<(AssetId<StandardMaterial>, Option<LookKey>, Glass), Handle<WorldMaterial>>,
-);
+pub(super) struct MaterialCache {
+    made: HashMap<MadeFor, MaterialValues>,
+    /// Each world material made, with how many entries of `made` it stands for.
+    alike: HashMap<MaterialValues, (Handle<WorldMaterial>, usize)>,
+}
 
-/// Forgets the world materials made for standard materials that are gone, so the pictures they
-/// draw with go with them rather than piling up each time an area's scenes load anew.
+type MadeFor = (AssetId<StandardMaterial>, Option<LookKey>, Glass);
+
+/// Every value a world material holds, its pictures and buffers by the handles it holds them by,
+/// as its `Debug` text tells them: a standard material holds some sixty, and a key naming each
+/// would merge two materials apart in one that bevy adds.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct MaterialValues(String);
+
+impl MaterialValues {
+    fn of(material: &WorldMaterial) -> MaterialValues {
+        MaterialValues(format!("{material:?}"))
+    }
+}
+
+impl MaterialCache {
+    fn material(
+        &mut self,
+        made_for: MadeFor,
+        make: impl FnOnce() -> WorldMaterial,
+        materials: &mut Assets<WorldMaterial>,
+    ) -> Handle<WorldMaterial> {
+        if let Some(values) = self.made.get(&made_for) {
+            return self.alike[values].0.clone();
+        }
+        let material = make();
+        let values = MaterialValues::of(&material);
+        let (handle, standing_for) = self
+            .alike
+            .entry(values.clone())
+            .or_insert_with(|| (materials.add(material), 0));
+        *standing_for += 1;
+        let handle = handle.clone();
+        self.made.insert(made_for, values);
+        handle
+    }
+
+    /// Forgets the materials made for what `keep` turns down, and those no longer made for anything.
+    fn forget(&mut self, mut keep: impl FnMut(&MadeFor) -> bool) {
+        let alike = &mut self.alike;
+        self.made.retain(|made_for, values| {
+            let kept = keep(made_for);
+            if !kept && let Some((_, standing_for)) = alike.get_mut(values) {
+                *standing_for -= 1;
+                if *standing_for == 0 {
+                    alike.remove(values);
+                }
+            }
+            kept
+        });
+    }
+}
+
+/// Forgets the world materials made for standard materials that are gone, or drawn in pictures
+/// read again since, so the pictures they draw with go with them rather than piling up each time
+/// an area's scenes load anew or a picture is read at another size.
 pub(super) fn forget_dropped(
     mut events: MessageReader<AssetEvent<StandardMaterial>>,
     mut cache: ResMut<MaterialCache>,
+    mut pictures: ResMut<MaterialPictures>,
 ) {
+    if !pictures.replaced.is_empty() {
+        let replaced = std::mem::take(&mut pictures.replaced);
+        cache.forget(|(_, look, _)| {
+            look.is_none_or(|look| {
+                let drawn_in = [look.color, look.normal]
+                    .into_iter()
+                    .flatten()
+                    .chain(look.wear.iter().flat_map(|wear| [wear.mask, wear.mottle]));
+                !drawn_in
+                    .into_iter()
+                    .any(|picture| replaced.contains(&picture))
+            })
+        });
+    }
     let gone = super::dropped(&mut events);
     if !gone.is_empty() {
-        cache.0.retain(|(standard, ..), _| !gone.contains(standard));
+        cache.forget(|(standard, ..)| !gone.contains(standard));
     }
 }
 
@@ -376,13 +457,10 @@ impl Wardrobe<'_> {
             translucency: look.translucency.to_bits(),
         });
         let glass = look.map_or(glass, |_| Glass::Solid);
-        let key = (standard.id(), looked, glass);
+        let made_for = (standard.id(), looked, glass);
         Some(
             self.cache
-                .0
-                .entry(key)
-                .or_insert_with(|| self.materials.add(make(base)))
-                .clone(),
+                .material(made_for, || make(base), &mut self.materials),
         )
     }
 }
@@ -400,11 +478,18 @@ pub enum PictureKind {
 /// models draw in it, and kept with its smaller copies down to a pixel: a picture repeats across
 /// a wall or a roof, and without them it glitters wherever it is seen from far off.
 #[derive(Resource, Default)]
-pub struct MaterialPictures(HashMap<(String, PictureKind), Pictured>);
+pub struct MaterialPictures {
+    pictures: HashMap<(String, PictureKind), Pictured>,
+    /// The pictures read again since the materials drawn in them were made.
+    replaced: Vec<AssetId<Image>>,
+}
 
 struct Pictured {
     /// What the file held when it was read, so a picture changed since is read again.
     held: String,
+    /// The most pixels across it is kept at, so a picture asked for at another size is read
+    /// again.
+    largest: Option<u32>,
     state: PictureState,
 }
 
@@ -425,33 +510,45 @@ pub enum PictureRead {
     Unreadable,
 }
 
-/// The picture at `path` of the game folder, holding `held`, as materials draw in it: ready once
-/// it is read and scaled, which takes a few frames from the first time it is asked for.
+/// The picture at `path` of the game folder, holding `held`, as materials draw in it at no more
+/// than `largest` pixels across, where that is given: ready once it is read and scaled, which
+/// takes a few frames from the first time it is asked for.
 pub fn material_picture(
     world: &mut World,
     path: &str,
     held: &str,
     kind: PictureKind,
+    largest: Option<u32>,
 ) -> PictureRead {
     world.resource_scope(|world, mut pictures: Mut<MaterialPictures>| {
         let key = (path.to_owned(), kind);
-        if pictures.0.get(&key).is_none_or(|known| known.held != held) {
+        let known = pictures.pictures.get(&key);
+        if known.is_none_or(|known| known.held != held || known.largest != largest) {
+            if let Some(Pictured {
+                state: PictureState::Ready(picture),
+                ..
+            }) = known
+            {
+                let picture = picture.id();
+                pictures.replaced.push(picture);
+            }
             let reading = world
-                .resource::<AssetServer>()
-                .load_builder()
+                .resource::<Work>()
+                .loads(world.resource::<AssetServer>(), &assets::TEXTURES)
                 .with_settings(|settings: &mut ImageLoaderSettings| {
                     settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
                 })
                 .load(path.to_owned());
-            pictures.0.insert(
+            pictures.pictures.insert(
                 key.clone(),
                 Pictured {
                     held: held.to_owned(),
+                    largest,
                     state: PictureState::Reading(reading),
                 },
             );
         }
-        let Some(known) = pictures.0.get_mut(&key) else {
+        let Some(known) = pictures.pictures.get_mut(&key) else {
             return PictureRead::Waiting;
         };
         let state = &mut known.state;
@@ -459,8 +556,9 @@ pub fn material_picture(
             PictureState::Reading(reading) => {
                 let read = world.resource::<Assets<Image>>().get(&*reading).cloned();
                 if let Some(read) = read {
-                    let scaling =
-                        AsyncComputeTaskPool::get().spawn(async move { scaled(read, kind) });
+                    let scaling = world
+                        .resource::<Work>()
+                        .spawn(&SCALING, async move { scaled(read, kind, largest) });
                     *state = PictureState::Scaling(scaling);
                 } else if world
                     .resource::<AssetServer>()
@@ -492,9 +590,18 @@ pub fn material_picture(
     })
 }
 
-/// `read` with every smaller copy of itself down to a pixel, repeating every way.
-fn scaled(read: Image, kind: PictureKind) -> Option<Image> {
-    let full = read.try_into_dynamic().ok()?.to_rgba8();
+/// `read`, halved until it is no more than `largest` pixels across where that is given, with
+/// every smaller copy of itself down to a pixel, repeating every way.
+fn scaled(read: Image, kind: PictureKind, largest: Option<u32>) -> Option<Image> {
+    let mut full = read.try_into_dynamic().ok()?.to_rgba8();
+    while largest.is_some_and(|largest| full.width().max(full.height()) > largest.max(1)) {
+        full = imageops::resize(
+            &full,
+            (full.width() / 2).max(1),
+            (full.height() / 2).max(1),
+            FilterType::Triangle,
+        );
+    }
     let (width, height) = full.dimensions();
     let levels = width.max(height).max(1).ilog2() + 1;
     let data = (0..levels)

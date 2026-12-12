@@ -6,6 +6,7 @@ pub mod area_instance;
 pub mod area_map;
 pub mod attention;
 pub mod belongings;
+pub mod budgets;
 pub mod chat;
 pub mod class;
 pub mod combat;
@@ -17,6 +18,8 @@ pub mod emote;
 pub mod equipment;
 pub mod frame_rate;
 pub mod friend;
+pub mod habitat;
+pub mod held_ground;
 pub mod history;
 pub mod hud;
 pub mod identity;
@@ -80,8 +83,8 @@ use crate::core::babble::{BabblePlugin, Speech};
 use crate::core::card::{CardHandling, CardStyleDef, CardStyleFixture};
 use crate::core::content::sync::SyncedContent;
 use crate::core::content::{
-    Content, ContentFile, ContentFolder, ContentProblem, ContentRegistry, ContentVersion,
-    LoadPurpose, LoadReport, Loading, MODULES, RowCheck, SETTINGS_FILE, SettingsFile,
+    Content, ContentFolder, ContentProblem, ContentRegistry, ContentVersion, LoadPurpose,
+    LoadReport, Loading, MODULES, RowCheck, SETTINGS_FILE, SettingsFile,
 };
 use crate::core::gui::GuiPlugin;
 use crate::core::interpolate::SnapshotPlugin;
@@ -90,7 +93,7 @@ use crate::core::net::auth::Credentials;
 use crate::core::net::transport::ClientTransportPlugin;
 use crate::core::os::{Http, Profile, SignIn, StartParams};
 use crate::core::render::Look;
-use crate::core::render::WorldRenderPlugin;
+use crate::core::render::{HardwareAdapterPlugin, WorldRenderPlugin};
 use crate::core::script::{Instances, Scripts, Vocabulary};
 use crate::core::stage::StagePlugin;
 use crate::core::text::{Lettering, SpanKinds, StyledTextPlugin, Typing};
@@ -207,12 +210,14 @@ pub fn area_state(world: &mut World, content: &Content) {
     world.init_resource::<crate::core::chunk::ChunkIndex>();
     world.init_resource::<npc::Packs>();
     world.init_resource::<spawner::SpawnerEntries>();
+    world.init_resource::<area::object::PlacedObjects>();
+    world.init_resource::<habitat::Inhabitants>();
     world.init_resource::<area::weather::ServerSky>();
     world.init_resource::<area::sky::Sky>();
     world.init_resource::<area::sky::DayWatch>();
     world.init_resource::<area::rain::ServerShelters>();
     world.insert_resource(sleep::Sleep::of(content));
-    world.insert_resource(region::Region::of(content));
+    world.insert_resource(held_ground::HeldGround::of(content));
     MessageRegistry::register_message::<combat::Died>(world);
     MessageRegistry::register_message::<combat::credit::KillCredited>(world);
     world.add_observer(player::greet);
@@ -263,11 +268,17 @@ pub struct GameSettings {
     /// How far a player sees: what their client is told of, and so all they may aim at, reach
     /// for or speak to.
     pub sight: Meters,
+    /// How far from where a walker stands, in a straight line, any walk may be headed: farther
+    /// travel goes in legs.
+    pub walk_destination_radius: Meters,
+    /// The longest any one walk may be, winding included: a goal only a longer way leads to is
+    /// out of reach.
+    pub walk_distance_cap: Meters,
     /// How far a player's map of the ground around them reaches, at each step they may choose.
     pub map_reaches: area_map::MapReaches,
-    /// How many pixels a metre of ground spans in the maps' sharpest pictures, as the designer
-    /// bakes them, where an area names no detail of its own: sharper maps take longer to bake, and
-    /// more room in the game's files.
+    /// How many pixels a metre of ground spans in the maps' sharpest pictures, where an area names
+    /// no detail of its own: sharper maps take longer for a player's machine to draw, and more room
+    /// to keep.
     pub map_detail: area_map::pictures::MapDetail,
     /// Without it, water slows no one who wades through it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -467,6 +478,7 @@ pub fn server_app(
     app.insert_resource(identity::Names::for_world(ordinal));
     app.add_plugins(ServerReplicationPlugin {
         sending: Sending::ByHost,
+        bound: Some(budgets::SERVER_SEND),
     });
     app.insert_resource(client_decode_scope(content));
     app.insert_resource(CLIENT_ALLOWANCE);
@@ -482,10 +494,13 @@ pub fn server_app(
             (
                 (area::weather::turn_sky, player::welcome).chain(),
                 advance_replication_clock,
-                (sleep::settle, region::settle).chain(),
+                (sleep::settle, held_ground::settle, area::warp::landings).chain(),
             ),
         )
-        .add_systems(PostUpdate, movement::file_by_chunk)
+        .add_systems(
+            PostUpdate,
+            (movement::file_by_chunk, region::locate_players),
+        )
         .add_systems(
             Update,
             (
@@ -590,7 +605,13 @@ pub fn server_app(
                     ),
                     player::linger,
                     player::respawn,
-                    (npc::clear_fallen, spawner::tend, npc::dismiss).chain(),
+                    (
+                        npc::clear_fallen,
+                        spawner::tend,
+                        habitat::tend,
+                        npc::dismiss,
+                    )
+                        .chain(),
                     combat::defeats,
                     chat::hear,
                     (command::run, command::retire, command::complete::answer).chain(),
@@ -684,7 +705,10 @@ pub fn client_app(
                 custom_layer: probe::timing_layer,
                 ..default()
             })
-            .set(ImagePlugin::default_nearest()),
+            .set(ImagePlugin::default_nearest())
+            .set(bevy::app::TaskPoolPlugin {
+                task_pool_options: crate::core::jobs::view_threads(usize::MAX),
+            }),
     );
     // The client shows a world the server plays out in real time, so a frame however long moves it
     // on by all the time the frame took, as the server's world moved on, rather than by the most the
@@ -704,6 +728,7 @@ pub fn client_app(
                 period: REPLICATION_PERIOD,
             },
             WorldRenderPlugin,
+            HardwareAdapterPlugin,
             VfxRenderPlugin,
             SfxPlugin,
             SoundscapePlugin,
@@ -729,9 +754,10 @@ pub fn client_app(
             dialogue::camera::DialogueCameraPlugin,
             player::session::ClientSessionPlugin,
             input::PlayerInputPlugin,
-            region::ClientRegionPlugin,
+            held_ground::ClientHeldGroundPlugin,
             emote::wheel::EmoteWheelPlugin,
         ))
+        .add_plugins(budgets::VideoBudgetPlugin(budgets::client))
         .add_plugins((
             settings::plugin,
             hud::HudPlugin,
@@ -774,6 +800,7 @@ pub fn client_app(
     if let Some(driver) = driver {
         probe::install(&mut app, driver);
     }
+    app.add_plugins(crate::core::jobs::FramesOnOneThread);
     app
 }
 
@@ -793,13 +820,22 @@ pub fn load_content(
     load_through(registry(), folder, outcome, purpose)
 }
 
-/// Loads a game still being made, through `making_registry`, for `purpose`.
+/// Loads a game still being made, through `making_registry`, for `purpose`: again, where
+/// `earlier` is what an earlier load of the same folder made, taking in what still holds alike.
 pub fn load_making(
     folder: std::sync::Arc<dyn ContentFolder>,
     outcome: &str,
     purpose: LoadPurpose,
+    earlier: Option<Content>,
 ) -> Result<Content, LoadReport> {
-    load_through(making_registry(), folder, outcome, purpose)
+    crate::core::content::load_again(
+        making_registry(),
+        folder,
+        crate::core::content::version::build(),
+        outcome,
+        purpose,
+        earlier,
+    )
 }
 
 fn load_through(
@@ -822,15 +858,14 @@ fn load_through(
 pub fn install_content(world: &mut World, synced: SyncedContent, content: Content) {
     let changed = world
         .get_resource::<SyncedContent>()
-        .map(|before| synced.changed_assets(before));
-    world
+        .map(|before| synced.changed_assets(before))
+        .unwrap_or_default();
+    let renamed = world
         .resource::<SyncedAssetReader>()
         .replace(synced.assets.clone());
-    if let Some(changed) = changed {
-        let assets = world.resource::<bevy::asset::AssetServer>();
-        for path in changed {
-            crate::core::assets::reload(assets, &path);
-        }
+    let assets = world.resource::<bevy::asset::AssetServer>();
+    for path in changed.iter().chain(&renamed) {
+        crate::core::assets::reload(assets, path);
     }
     insert_content(world, &content);
     world.insert_resource(input::map::InputMap::new(&content));
@@ -1023,6 +1058,18 @@ fn check_settings(loading: &mut Loading) {
         cycle.check("/daylight", &mut check);
     }
     check.at_least("/sight", settings.sight.0, 0.0, "meters");
+    check.at_least(
+        "/walk_destination_radius",
+        settings.walk_destination_radius.0,
+        f64::EPSILON,
+        "meters",
+    );
+    check.at_least(
+        "/walk_distance_cap",
+        settings.walk_distance_cap.0,
+        settings.walk_destination_radius.0,
+        "meters, as far as a walk may be headed",
+    );
     settings.map_reaches.check("/map_reaches", &mut check);
     check.at_least(
         "/map_detail",
@@ -1356,8 +1403,7 @@ fn check_reach(loading: &mut Loading, content: &Content, spawn: area::Place) {
                 .near(problem.nearest),
         );
     }
-    let rechecks = |id: area::AreaId| loading.rechecks(area::AreaDef::TABLE, id.path(content));
-    for (site, problem) in area::check_islands(content, spawn, rechecks) {
+    for (site, problem) in area::check_islands(content, spawn) {
         match site {
             area::IslandSite::Scene(file, pointer) => loading.json_error(&file, &pointer, problem),
             area::IslandSite::Spawn => loading.json_error(SETTINGS_FILE, "/initial_spawn", problem),

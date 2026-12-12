@@ -9,8 +9,8 @@ use engine::systems::area::prop::Footprint;
 use engine::systems::area::prop::Scatter;
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{AreaModule, ObjectShape, sixteenth};
-use engine::systems::movement;
-use engine::systems::spawner::{Spawner, Spawns};
+use engine::systems::movement::field;
+use engine::systems::spawner::Spawns;
 use ui::egui;
 use ui::egui::Stroke as EStroke;
 
@@ -34,10 +34,18 @@ pub fn bounds(module: &AreaModule, placement_bounds: Option<Rect<Meters>>) -> Op
             placement_bounds.or_else(|| Some(cell_rect(placement.at)))
         }
         AreaModule::Spawner(spawner) => spawner.within,
+        AreaModule::Habitat(habitat) => habitat.within,
         AreaModule::Resident(resident) => Some(cell_rect(resident.at)),
         AreaModule::Script(_) => None,
         AreaModule::CharacterPlace(place) => Some(cell_rect(place.at)),
         AreaModule::Overlook(overlook) => Some(cell_rect(overlook.eye)),
+        AreaModule::Region(region) => {
+            let mut points = region.border.iter().copied();
+            let first = points.next()?;
+            Some(points.fold(Rect::new(first, Size::zero()), |rect, at| {
+                rect.union(&Rect::new(at, Size::zero()))
+            }))
+        }
     }
 }
 
@@ -65,7 +73,7 @@ pub(crate) fn cell_rect(at: Pos<Meters>) -> Rect<Meters> {
 }
 
 /// Sizes the box of `module` `w` by `h`, snapped to sixteenths of a metre, when it has one.
-pub fn resize(module: &mut AreaModule, w: f32, h: f32) {
+pub fn resize(module: &mut AreaModule, w: f64, h: f64) {
     let size = Size::new(sixteenth(w.max(0.0625)), sixteenth(h.max(0.0625)));
     if let Some(rect) = sized_rect(module) {
         rect.size = size;
@@ -80,6 +88,7 @@ pub(crate) fn has_size(module: &AreaModule) -> bool {
         | AreaModule::Fog(_)
         | AreaModule::Scatter(_) => true,
         AreaModule::Spawner(spawner) => spawner.within.is_some(),
+        AreaModule::Habitat(habitat) => habitat.within.is_some(),
         _ => false,
     }
 }
@@ -112,16 +121,21 @@ pub fn label(module: &AreaModule, paths: &impl IdPaths) -> String {
         AreaModule::Spawner(spawner) => {
             format!(
                 "{} × {}",
-                spawned_names(spawner, paths),
+                spawned_names(spawner.shares().map(|share| share.what), paths),
                 spawner.most_at_once()
             )
         }
+        AreaModule::Habitat(habitat) => format!(
+            "{} habitat",
+            spawned_names(habitat.spawns.iter().map(|share| share.what), paths)
+        ),
         AreaModule::Resident(resident) => {
             format!("resident {}", named(paths.path_of(resident.npc)))
         }
         AreaModule::Prop(prop) => format!("prop {}", named(paths.path_of(prop.prop))),
         AreaModule::Scatter(scatter) => format!("scatter of {}", scatter_names(scatter, paths)),
         AreaModule::Script(script) => format!("script {}", named(paths.path_of(script.script))),
+        AreaModule::Region(region) => format!("region {}", region.name),
         other => other.kind().tag().replace('_', " "),
     }
 }
@@ -140,7 +154,12 @@ pub(crate) fn node_label(node: &SceneNode, paths: &impl IdPaths) -> String {
     match module {
         AreaModule::Object(object) => object.name.clone().unwrap_or_else(|| "object".to_owned()),
         AreaModule::Resident(resident) => named(paths.path_of(resident.npc)),
-        AreaModule::Spawner(spawner) => spawned_names(spawner, paths),
+        AreaModule::Spawner(spawner) => {
+            spawned_names(spawner.shares().map(|share| share.what), paths)
+        }
+        AreaModule::Habitat(habitat) => {
+            spawned_names(habitat.spawns.iter().map(|share| share.what), paths)
+        }
         AreaModule::Prop(prop) => named(paths.path_of(prop.prop)),
         AreaModule::Scatter(scatter) => scatter_names(scatter, paths),
         AreaModule::Script(script) => named(paths.path_of(script.script)),
@@ -175,6 +194,7 @@ pub(crate) fn node_detail(module: &AreaModule, paths: &impl IdPaths) -> String {
     };
     match module {
         AreaModule::Spawner(spawner) => format!("× {}", spawner.most_at_once()),
+        AreaModule::Habitat(habitat) => format!("{} per km²", habitat.per_square_km.0),
         AreaModule::Resident(resident) => point(resident.at),
         AreaModule::Prop(prop) => point(prop.at),
         AreaModule::Light(light) => point(light.at),
@@ -185,10 +205,9 @@ pub(crate) fn node_detail(module: &AreaModule, paths: &impl IdPaths) -> String {
     }
 }
 
-fn spawned_names(spawner: &Spawner, paths: &impl IdPaths) -> String {
-    let mut names: Vec<String> = spawner
-        .shares()
-        .map(|share| match share.what {
+fn spawned_names(spawns: impl Iterator<Item = Spawns>, paths: &impl IdPaths) -> String {
+    let mut names: Vec<String> = spawns
+        .map(|what| match what {
             Spawns::Npc { npc } => name_of(paths.path_of(npc).unwrap_or_default()).to_owned(),
             Spawns::Resource { resource } => {
                 name_of(paths.path_of(resource).unwrap_or_default()).to_owned()
@@ -230,6 +249,7 @@ fn sized_rect(module: &mut AreaModule) -> Option<&mut Rect<Meters>> {
         AreaModule::Fog(bank) => Some(&mut bank.rect),
         AreaModule::Scatter(scatter) => Some(&mut scatter.region),
         AreaModule::Spawner(spawner) => spawner.within.as_mut(),
+        AreaModule::Habitat(habitat) => habitat.within.as_mut(),
         _ => None,
     }
 }
@@ -263,7 +283,7 @@ impl Dots {
     }
 }
 
-/// A prop's footprint on the ground and, outside it, the outline the navmesh keeps walkers clear
+/// A prop's footprint on the ground and, outside it, the outline walkers keep clear
 /// of; a stake where the prop takes no ground.
 pub(crate) fn draw_footprint(
     painter: &egui::Painter,
@@ -281,13 +301,9 @@ pub(crate) fn draw_footprint(
     let clear = EStroke::new(1.0, ui::ink::wash(stroke.color, 0.5));
     for outline in outlines.iter().filter(|outline| outline.len() >= 3) {
         painter.add(egui::Shape::closed_line(canvas.closed(outline), stroke));
-        for kept in movement::kept_clear(outline, canvas.area().bodies.radius) {
-            painter.add(egui::Shape::dashed_line(
-                &canvas.closed(&kept),
-                clear,
-                4.0,
-                4.0,
-            ));
+        let kept = field::kept_clear(outline, canvas.area().bodies.radius);
+        if !kept.is_empty() {
+            ui::paint::dashed_line(painter, &canvas.closed(&kept), clear, 4.0, 4.0);
         }
     }
     let heading = at + yaw.rotate(engine::core::math::Offset::new(0.0, -0.5));

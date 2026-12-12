@@ -11,6 +11,8 @@
 //! id over what the view shows of it, and the whole shape of each instance it outlines.
 
 use std::any::TypeId;
+use std::cell::Cell;
+use std::cmp::Ordering;
 use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
@@ -40,7 +42,8 @@ use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::render::erased_render_asset::ErasedRenderAssets;
 use bevy::render::material_bind_groups::{
-    MaterialBindGroupAllocators, prepare_material_bind_groups, write_material_bind_group_buffers,
+    MaterialBindGroupAllocators, MaterialBindGroupIndex, prepare_material_bind_groups,
+    write_material_bind_group_buffers,
 };
 use bevy::render::mesh::allocator::MeshSlabs;
 use bevy::render::render_phase::{
@@ -51,13 +54,13 @@ use bevy::render::render_resource::binding_types::{
     sampler, storage_buffer_read_only_sized, texture_2d_array, uniform_buffer,
 };
 use bevy::render::render_resource::{
-    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent,
-    BlendFactor, BlendOperation, BlendState, Buffer, BufferInitDescriptor, BufferUsages,
-    CachedRenderPipelineId, ColorTargetState, ColorWrites, CompareFunction, DepthBiasState,
-    DepthStencilState, FragmentState, IndexFormat, MultisampleState, PipelineCache, PrimitiveState,
-    PrimitiveTopology as RawTopology, RenderPipeline, RenderPipelineDescriptor, SamplerBindingType,
-    ShaderStages, ShaderType, SpecializedMeshPipeline, StencilState, StorageBuffer, TextureFormat,
-    TextureSampleType, UniformBuffer, VertexState, encase,
+    BindGroup, BindGroupEntries, BindGroupId, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
+    BlendComponent, BlendFactor, BlendOperation, BlendState, Buffer, BufferInitDescriptor,
+    BufferUsages, CachedRenderPipelineId, ColorTargetState, ColorWrites, CompareFunction,
+    DepthBiasState, DepthStencilState, FragmentState, IndexFormat, MultisampleState, PipelineCache,
+    PrimitiveState, PrimitiveTopology as RawTopology, RenderPipeline, RenderPipelineDescriptor,
+    SamplerBindingType, ShaderStages, SpecializedMeshPipeline, StencilState, StorageBuffer,
+    TextureFormat, TextureSampleType, UniformBuffer, VertexState, encase,
 };
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::sync_world::MainEntity;
@@ -65,21 +68,25 @@ use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewUniformOffset};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::{Shader, ShaderDefVal};
 
-use super::arena::{ExtractedPropArena, InstanceArenas, InstanceRecord, LevelRange, ModelArena};
-use super::clearing::Clearing;
-use super::cull::{self, PropCulls, ViewCull};
+use super::arena::{
+    ExtractedPropArena, GpuInstances, InstanceArenas, InstanceRecord, LevelRange, ModelArena,
+};
+use super::clearing::{Clearing, ClearingUniform};
+use super::cull::{self, GpuDrawTable, PropCulls, Sighting, ViewCull};
 use super::impostor::{
     self, ALBEDO_FORMAT, BAKE_DEPTH, BakeJob, CELLS, DEPTH_FORMAT, ImpostorAtlas, ImpostorOrders,
     NORMAL_FORMAT, Readback,
 };
+use super::kept::{self, KeptBindGroup, KeptBuffer};
 use crate::core::render::world::RenderProgress;
+use crate::core::work::Work;
 
 pub struct PropDrawPlugin;
 
 impl Plugin for PropDrawPlugin {
     fn build(&self, app: &mut App) {
-        bevy::shader::load_shader_library!(app, "instance.wesl");
-        bevy::shader::load_shader_library!(app, "impostor_bake.wesl");
+        crate::shader_library!(app, "instance.wesl");
+        crate::shader_library!(app, "impostor_bake.wesl");
         bevy::asset::embedded_asset!(app, "instanced.wesl");
         bevy::asset::embedded_asset!(app, "impostor.wesl");
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
@@ -87,6 +94,7 @@ impl Plugin for PropDrawPlugin {
         };
         render_app
             .init_resource::<PropBindings>()
+            .init_resource::<SingledBindings>()
             .add_render_command::<AlphaMask3d, DrawLitProps>()
             .add_render_command::<AlphaMask3dPrepass, DrawPropDepth>()
             .add_render_command::<Shadow, DrawPropDepth>()
@@ -98,6 +106,7 @@ impl Plugin for PropDrawPlugin {
                     (
                         bind_props.after(cull::prepare_occlusion),
                         draw_bakes
+                            .after(cull::prepare_culls)
                             .after(prepare_mesh_view_bind_groups)
                             .after(prepare_material_bind_groups)
                             .after(write_material_bind_group_buffers),
@@ -134,14 +143,6 @@ type DrawPropDepth = (
     DrawProps<false>,
 );
 
-/// Where the props clear round the camera's subject on the picture, as the instanced stages read
-/// it.
-#[derive(ShaderType, Clone, Copy, Debug, Default)]
-struct ClearingUniform {
-    focus: Vec2,
-    focus_radius: f32,
-}
-
 /// The bind group of a scenery's instances and the instances a view draws of it, where a mesh's
 /// would be, and of a part's material after it.
 const INSTANCE_GROUP: usize = 2;
@@ -175,8 +176,11 @@ enum PropPass {
 #[derive(Resource, Default)]
 struct PropBindings {
     /// Each view's instances of each scenery: for the depth passes, and for the lit ones.
-    instances: HashMap<(Entity, RetainedViewEntity, bool), BindGroup>,
-    drawn: HashMap<(Entity, RetainedViewEntity, PropPass), Vec<PartDraw>>,
+    instances: HashMap<(Entity, RetainedViewEntity, bool), KeptBindGroup>,
+    drawn: HashMap<(Entity, RetainedViewEntity, PropPass), Arc<[PartDraw]>>,
+    /// The parts each view drew of each scenery in each pass last frame, for the queues to draw
+    /// again while what they were worked out from holds.
+    kept: HashMap<(Entity, RetainedViewEntity, PropPass), KeptParts>,
     /// The impostor atlas, bound where a part's material would be, and how often it had grown
     /// when it was bound.
     atlas: Option<(u64, BindGroup)>,
@@ -188,6 +192,29 @@ struct PartDraw {
     material: BindGroup,
     first_command: u32,
     commands: u32,
+}
+
+/// How well a part hides what is drawn after it. A stage that drops pixels of its own is tested
+/// against the depth already laid only block by block before it runs, and nearly every part's
+/// stage does, so the order the parts are drawn in decides how much of what lies hidden is
+/// filled all the same: a view draws its largest props first, the ones that hide the most, and
+/// the cover strewn among them, which fills a pixel many times over, last; of one size the
+/// solid parts before the cut-out ones. Sizes go by the doubling, and within one the parts
+/// drawn alike follow one another, so a pass binds each material once where props share it:
+/// each binding a pass makes is tracked and checked when the pass is recorded.
+struct Occluding {
+    radius: f32,
+    solid: bool,
+}
+
+impl Occluding {
+    fn before(&self, part: &PartDraw, other: &Occluding, other_part: &PartDraw) -> Ordering {
+        let size = |radius: f32| radius.max(f32::MIN_POSITIVE).log2().floor() as i32;
+        (size(other.radius).cmp(&size(self.radius)))
+            .then(other.solid.cmp(&self.solid))
+            .then(part.pipeline.cmp(&other_part.pipeline))
+            .then(part.material.id().cmp(&other_part.material.id()))
+    }
 }
 
 /// How the props are drawn: bevy's material pipelines, as a material draws a mesh, with the
@@ -218,10 +245,11 @@ struct PropPipeline {
 }
 
 /// What a bake binds where a scenery's instances would be: one instance standing at the origin,
-/// grown once and shown whole, drawn once a cell, and the cells after it.
+/// its anchor there, grown once and shown whole, drawn once a cell, and the cells after it.
 struct BakeBindings {
     layout: BindGroupLayoutDescriptor,
     instance: Buffer,
+    anchor: Buffer,
     drawn: Buffer,
 }
 
@@ -245,7 +273,7 @@ fn start(
     mesh: Res<MeshPipeline>,
     prepass: Res<PrepassPipeline>,
     mut layouts: ResMut<MeshVertexBufferLayouts>,
-    assets: Res<AssetServer>,
+    (assets, work): (Res<AssetServer>, Res<Work>),
 ) {
     let model = Mesh::new(
         PrimitiveTopology::TriangleList,
@@ -267,6 +295,7 @@ fn start(
                 (102, uniform_buffer::<ClearingUniform>(false)),
                 (103, storage_buffer_read_only_sized(false, None)),
                 (104, storage_buffer_read_only_sized(false, None)),
+                (108, storage_buffer_read_only_sized(false, None)),
             ),
         ),
     );
@@ -283,6 +312,7 @@ fn start(
                 (104, storage_buffer_read_only_sized(false, None)),
                 (106, uniform_buffer::<u32>(false)),
                 (107, storage_buffer_read_only_sized(false, None)),
+                (108, storage_buffer_read_only_sized(false, None)),
             ),
         ),
     );
@@ -317,6 +347,7 @@ fn start(
                 (101, storage_buffer_read_only_sized(false, None)),
                 (102, uniform_buffer::<ClearingUniform>(false)),
                 (105, storage_buffer_read_only_sized(false, None)),
+                (108, storage_buffer_read_only_sized(false, None)),
             ),
         ),
     );
@@ -326,7 +357,6 @@ fn start(
         scale: 1.0,
         prop: 0,
         seed: 0,
-        chunk: 0,
         lean: [0.0, 0.0],
     };
     let whole = [0u32, 1.0f32.to_bits(), 1.0f32.to_bits(), 65535 << 1];
@@ -334,7 +364,12 @@ fn start(
         layout: bake_instances,
         instance: device.create_buffer_with_data(&BufferInitDescriptor {
             label: Some("prop_bake_instance"),
-            contents: &origin.to_bytes(),
+            contents: bytemuck::bytes_of(&origin.in_slab(0)),
+            usage: BufferUsages::STORAGE,
+        }),
+        anchor: device.create_buffer_with_data(&BufferInitDescriptor {
+            label: Some("prop_bake_anchor"),
+            contents: &[0; 16],
             usage: BufferUsages::STORAGE,
         }),
         drawn: device.create_buffer_with_data(&BufferInitDescriptor {
@@ -371,13 +406,13 @@ fn start(
         instances,
         singled,
         layout: model.get_mesh_vertex_buffer_layout(&mut layouts),
-        shader: bevy::asset::load_embedded_asset!(assets.as_ref(), "instanced.wesl"),
+        shader: crate::embedded_asset_handle!(work, assets.as_ref(), "instanced.wesl"),
         clearing: UniformBuffer::default(),
         mesh: every,
         built: HashMap::default(),
         bake,
         impostors: ImpostorPipeline {
-            shader: bevy::asset::load_embedded_asset!(assets.as_ref(), "impostor.wesl"),
+            shader: crate::embedded_asset_handle!(work, assets.as_ref(), "impostor.wesl"),
             atlas,
             prepass_moving: prepass.view_layout_motion_vectors.clone(),
             prepass_still: prepass.view_layout_no_motion_vectors.clone(),
@@ -397,12 +432,18 @@ fn bind_props(
     atlas: Option<Res<ImpostorAtlas>>,
     culls: Res<PropCulls>,
     arenas: Res<InstanceArenas>,
-    mut bindings: ResMut<PropBindings>,
+    (mut bindings, mut singled): (ResMut<PropBindings>, ResMut<SingledBindings>),
 ) {
+    singled.0.retain(|(scenery, view, _), _| {
+        culls
+            .0
+            .get(scenery)
+            .is_some_and(|cull| cull.views.contains_key(view))
+    });
     let Some(pipeline) = pipeline else {
         return;
     };
-    bindings.instances.clear();
+    let mut kept = std::mem::take(&mut bindings.instances);
     let (Some(mesh), Some(clearing), layout) = (
         pipeline.mesh.binding(),
         pipeline.clearing.binding(),
@@ -428,37 +469,41 @@ fn bind_props(
         ));
     }
     for (scenery, cull) in &culls.0 {
-        let (Some(records), Some((props, layers))) = (
+        let (Some(records), Some((props, layers)), Some(anchors)) = (
             arenas.0.get(scenery).and_then(|arena| arena.slab.buffer()),
             cull.table.as_ref().and_then(|table| table.prop_bindings()),
+            &cull.anchors,
         ) else {
             continue;
         };
         for (view, culled) in &cull.views {
             for (lit, drawn) in [(false, culled.drawn()), (true, culled.lit_drawn())] {
-                bindings.instances.insert(
-                    (*scenery, *view, lit),
-                    device.create_bind_group(
-                        "prop_instances",
-                        &layout,
-                        &BindGroupEntries::with_indices((
-                            (0, mesh.clone()),
-                            (100, records.as_entire_binding()),
-                            (101, drawn.as_entire_binding()),
-                            (102, clearing.clone()),
-                            (103, props.clone()),
-                            (104, layers.clone()),
-                        )),
-                    ),
+                let key = (*scenery, *view, lit);
+                let group = KeptBindGroup::kept_or_made(
+                    kept.remove(&key),
+                    &device,
+                    "prop_instances",
+                    &layout,
+                    &BindGroupEntries::with_indices((
+                        (0, mesh.clone()),
+                        (100, records.as_entire_binding()),
+                        (101, drawn.as_entire_binding()),
+                        (102, clearing.clone()),
+                        (103, props.clone()),
+                        (104, layers.clone()),
+                        (108, anchors.as_entire_binding()),
+                    )),
                 );
+                bindings.instances.insert(key, group);
             }
         }
     }
 }
 
-/// Bakes every impostor waiting whose parts' pipelines are built and materials bound: each model
-/// drawn into its layer of the atlas by its parts' own shaders, the view bound as the lit pass
-/// binds it and the atlas's cells where the instances would be, and its texels sent for.
+/// Bakes the impostors waiting whose parts' pipelines are built and materials bound, as many as a
+/// frame sets going: each model drawn into the atlas's bake targets by its parts' own shaders, the
+/// view bound as the lit pass binds it and the atlas's cells where the instances would be, and its
+/// texels sent for.
 fn draw_bakes(bakes: BakeQueue) {
     let BakeQueue {
         device,
@@ -473,14 +518,16 @@ fn draw_bakes(bakes: BakeQueue) {
         prepass_keys,
         light_keys,
         views,
+        culls,
         mut orders,
         progress,
     } = bakes;
-    if orders.bakes.is_empty() {
+    // The views' own draws come first: bevy makes one pipeline at a time, so a bake's, and the
+    // ones a bake readies for later draws, would hold up a pipeline a view is waiting on.
+    if orders.bakes.is_empty() || progress.awaited_pipeline() {
         return;
     }
     let (Some(mut pipeline), Some(atlas)) = (pipeline, atlas) else {
-        progress.left_out();
         return;
     };
     let (Some(vertices), Some(indices), Some(mesh), Some(clearing)) = (
@@ -489,29 +536,51 @@ fn draw_bakes(bakes: BakeQueue) {
         pipeline.mesh.buffer().cloned(),
         pipeline.clearing.buffer().cloned(),
     ) else {
-        progress.left_out();
         return;
     };
-    let Some((view_key, view_group)) = views
+    let drawing: HashSet<RetainedViewEntity> = culls
+        .0
+        .values()
+        .flat_map(|cull| cull.views.keys().copied())
+        .collect();
+    let cameras: Vec<_> = views
         .iter()
-        .find_map(|(view, group)| Some((*keys.get(&view.retained_view_entity)?, group)))
-    else {
-        progress.left_out();
+        .filter(|(view, _)| drawing.contains(&view.retained_view_entity))
+        .filter_map(|(view, group)| Some((view, *keys.get(&view.retained_view_entity)?, group)))
+        .collect();
+    // The bake borrows one camera's view, the same one every frame while the cameras stay, so a
+    // material's bake pipeline is made once rather than once for each camera it happened to borrow.
+    let Some(&(_, view_key, view_group)) = cameras.iter().min_by_key(|(view, ..)| {
+        let retained = view.retained_view_entity;
+        (retained.main_entity.id(), retained.subview_index)
+    }) else {
         return;
     };
     let warmth = Warmth {
-        lit: keys.values().copied().collect(),
-        depth: prepass_keys
-            .values()
-            .chain(light_keys.values())
+        lit: cameras.iter().map(|(_, key, _)| *key).collect(),
+        depth: cameras
+            .iter()
+            .filter_map(|(view, ..)| prepass_keys.get(&view.retained_view_entity))
+            .chain(
+                light_keys
+                    .iter()
+                    .filter(|(light, _)| drawing.contains(*light))
+                    .map(|(_, key)| key),
+            )
             .copied()
             .collect(),
     };
     warmth.warm_impostors(&mut pipeline, &cache);
     let jobs = std::mem::take(&mut orders.bakes);
     let mut encoder = device.create_command_encoder(&default());
-    let mut baked = false;
+    let mut baked = 0;
     for job in jobs {
+        // Bakes whose pipelines came ready together would all be drawn, and all read back, on
+        // one frame: they are drawn as they are set going, a few a frame.
+        if baked == impostor::BAKES_PER_FRAME {
+            orders.bakes.push(job);
+            continue;
+        }
         let Some(parts) = bake_parts(
             &mut pipeline,
             &cache,
@@ -543,9 +612,10 @@ fn draw_bakes(bakes: BakeQueue) {
                 (101, pipeline.bake.drawn.as_entire_binding()),
                 (102, clearing.as_entire_binding()),
                 (105, cells.as_entire_binding()),
+                (108, pipeline.bake.anchor.as_entire_binding()),
             )),
         );
-        let targets = atlas.bake_targets(job.layer);
+        let targets = atlas.bake_targets();
         let mut pass = targets.begin(&mut encoder);
         pass.set_vertex_buffer(0, *vertices.slice(..));
         pass.set_index_buffer(*indices.slice(..), IndexFormat::Uint32);
@@ -566,16 +636,13 @@ fn draw_bakes(bakes: BakeQueue) {
             &device,
             &mut encoder,
             &atlas,
-            job.layer,
             job.key,
+            job.frame(),
         ));
-        baked = true;
+        baked += 1;
     }
-    if baked {
+    if baked > 0 {
         queue.submit([encoder.finish()]);
-    }
-    if !orders.bakes.is_empty() {
-        progress.left_out();
     }
 }
 
@@ -595,13 +662,16 @@ struct BakeQueue<'w, 's> {
     light_keys: Res<'w, LightKeyCache>,
     views:
         Query<'w, 's, (&'static ExtractedView, &'static MeshViewBindGroup), Without<LightEntity>>,
+    culls: Res<'w, PropCulls>,
     orders: ResMut<'w, ImpostorOrders>,
     progress: Res<'w, RenderProgress>,
 }
 
-/// The keys of every view there is, lit, and of every depth view, the cameras' prepasses and the
-/// lights', which every pipeline a model may draw with is queued for as the model is baked: a
-/// model is baked as it is readied, under the cover, so no pipeline compiles at its first draw.
+/// The keys of every view that draws props, lit, and of every depth view that does, the cameras'
+/// prepasses and the lights', which every pipeline a model may draw with is queued for as the
+/// model is baked: a model is baked as it is readied, so no pipeline compiles at its first draw. A
+/// view that draws no props is left out: its pipelines would only hold up the ones the props
+/// need, made one at a time.
 struct Warmth {
     lit: Vec<MeshPipelineKey>,
     depth: Vec<MeshPipelineKey>,
@@ -688,7 +758,9 @@ fn bake_parts<'a>(
 
 /// Forgets what the views drew last frame, for the queues to say what they draw this frame.
 fn forget_drawn(mut bindings: ResMut<PropBindings>) {
-    bindings.drawn.clear();
+    let PropBindings { drawn, kept, .. } = &mut *bindings;
+    kept.retain(|key, _| drawn.contains_key(key));
+    drawn.clear();
 }
 
 /// Writes where the props clear round the camera's subject this frame.
@@ -701,14 +773,12 @@ fn write_clearing(
     let Some(mut pipeline) = pipeline else {
         return;
     };
-    let aimed = clearing
-        .0
-        .map_or(ClearingUniform::default(), |aim| ClearingUniform {
-            focus: aim.focus,
-            focus_radius: aim.focus_radius,
-        });
-    pipeline.clearing.set(aimed);
-    pipeline.clearing.write_buffer(&device, &queue);
+    kept::hold_uniform(
+        &mut pipeline.clearing,
+        ClearingUniform::of(&clearing),
+        &device,
+        &queue,
+    );
 }
 
 /// What the props draw with that the queues read.
@@ -748,18 +818,37 @@ impl PropQueue<'_, '_> {
         pass: PropPass,
         light: bool,
     ) -> Vec<(Entity, MainEntity, CachedRenderPipelineId)> {
-        let Some(pipeline) = self.pipeline.as_mut() else {
+        let PropQueue {
+            cache,
+            pipeline,
+            culls,
+            arenas,
+            materials,
+            allocators,
+            bindings,
+            progress,
+            sceneries,
+        } = self;
+        let Some(pipeline) = pipeline.as_mut() else {
             return Vec::new();
         };
+        let materials_changed = materials.is_changed();
+        let workings = Workings {
+            cache,
+            materials,
+            allocators,
+            atlas: bindings.atlas.as_ref().map(|(_, atlas)| atlas.clone()),
+            progress,
+        };
         let mut queued = Vec::new();
-        for (entity, &main) in &self.sceneries {
+        for (entity, &main) in &*sceneries {
             let scenery = main.id();
-            let Some(arena) = self.arenas.0.get(&scenery) else {
+            let Some(arena) = arenas.0.get(&scenery) else {
                 continue;
             };
-            let Some(cull) = self.culls.0.get(&scenery) else {
+            let Some(cull) = culls.0.get(&scenery) else {
                 if !arena.chunks.is_empty() {
-                    self.progress.left_out();
+                    progress.left_out();
                 }
                 continue;
             };
@@ -768,87 +857,205 @@ impl PropQueue<'_, '_> {
             };
             let Some(table) = cull.table.as_ref() else {
                 if !arena.chunks.is_empty() {
-                    self.progress.left_out();
+                    progress.left_out();
                 }
                 continue;
             };
-            let progress = &self.progress;
-            let mut parts: Vec<PartDraw> = table
-                .table()
-                .buckets
-                .iter()
-                .filter(|bucket| seen.sees(bucket.prop))
-                .filter_map(|bucket| {
-                    let Some(dressed) = arena.dressed.get(&bucket.prop) else {
-                        progress.left_out();
-                        return None;
-                    };
-                    if light && dressed.shadows.get(bucket.part as usize) != Some(&true) {
-                        return None;
+            let key = (scenery, view, pass);
+            let from = DrawnFrom {
+                sighting: seen.sighting(),
+                view_key,
+                light,
+                atlas: workings.atlas.as_ref().map(BindGroup::id),
+            };
+            let kept = (bindings.kept.get(&key)).filter(|kept| {
+                !materials_changed
+                    && kept.from == from
+                    && (kept.groups.iter()).all(|group| group.current(allocators))
+            });
+            let parts = match kept {
+                Some(kept) => kept.parts.clone(),
+                None => {
+                    let (parts, groups) =
+                        workings.work_out(pipeline, table, arena, seen, &from, pass);
+                    let parts: Arc<[PartDraw]> = parts.into();
+                    match groups {
+                        Some(groups) => {
+                            let kept = KeptParts {
+                                from,
+                                groups,
+                                parts: parts.clone(),
+                            };
+                            bindings.kept.insert(key, kept);
+                        }
+                        None => {
+                            bindings.kept.remove(&key);
+                        }
                     }
-                    let material = dressed.materials.get(bucket.part as usize)?;
-                    let Some(prepared) = self.materials.get(material.id()) else {
-                        progress.left_out();
-                        return None;
-                    };
-                    if light && !prepared.properties.shadows_enabled {
-                        return None;
-                    }
-                    let Some(bound) = self
-                        .allocators
-                        .get(&material.type_id())
-                        .and_then(|allocator| allocator.get(prepared.binding.group))
-                        .and_then(|group| group.bind_group())
-                        .cloned()
-                    else {
-                        progress.left_out();
-                        return None;
-                    };
-                    let id = pipeline.specialize(
-                        &self.cache,
-                        view_key,
-                        pass,
-                        material.type_id(),
-                        &prepared.properties,
-                    )?;
-                    Some(PartDraw {
-                        pipeline: id,
-                        material: bound,
-                        first_command: bucket.commands.start,
-                        commands: bucket.commands.len() as u32,
-                    })
-                })
-                .collect();
-            if let Some((_, atlas)) = &self.bindings.atlas {
-                let table = table.table();
-                let singled = matches!(pass, PropPass::Ids | PropPass::Marks);
-                for (proxy, commands) in [(false, &table.impostors), (true, &table.proxies)] {
-                    if commands.is_empty() || (proxy && singled) {
-                        continue;
-                    }
-                    let Some(id) =
-                        pipeline.specialize_impostors(&self.cache, view_key, pass, proxy)
-                    else {
-                        progress.left_out();
-                        continue;
-                    };
-                    parts.push(PartDraw {
-                        pipeline: id,
-                        material: atlas.clone(),
-                        first_command: commands.start,
-                        commands: commands.len() as u32,
-                    });
+                    parts
                 }
-            } else {
-                progress.left_out();
-            }
+            };
             let Some(first) = parts.first().map(|part| part.pipeline) else {
                 continue;
             };
-            self.bindings.drawn.insert((scenery, view, pass), parts);
+            bindings.drawn.insert(key, parts);
             queued.push((entity, main, first));
         }
         queued
+    }
+}
+
+/// What the queues work out the parts a view draws from, but for the pipelines.
+struct Workings<'a> {
+    cache: &'a PipelineCache,
+    materials: &'a ErasedRenderAssets<PreparedMaterial>,
+    allocators: &'a MaterialBindGroupAllocators,
+    atlas: Option<BindGroup>,
+    progress: &'a RenderProgress,
+}
+
+impl Workings<'_> {
+    /// The parts `seen` draws of the scenery `arena` and `table` hold in `pass`, in the order they
+    /// are drawn, and the material bind groups they draw with; no bind groups where any part
+    /// is left out this frame, as what is drawn then is drawn only until it comes.
+    fn work_out(
+        &self,
+        pipeline: &mut PropPipeline,
+        table: &GpuDrawTable,
+        arena: &GpuInstances,
+        seen: &ViewCull,
+        from: &DrawnFrom,
+        pass: PropPass,
+    ) -> (Vec<PartDraw>, Option<Vec<BoundGroup>>) {
+        let (view_key, light) = (from.view_key, from.light);
+        let whole = Cell::new(true);
+        let left_out = || {
+            whole.set(false);
+            self.progress.left_out();
+        };
+        let mut groups = HashSet::new();
+        let props = &table.table().props;
+        let mut parts: Vec<(Occluding, PartDraw)> = table
+            .table()
+            .buckets
+            .iter()
+            .filter(|bucket| seen.sees(bucket.prop))
+            .filter_map(|bucket| {
+                let Some(dressed) = arena.dressed.get(&bucket.prop) else {
+                    left_out();
+                    return None;
+                };
+                if light && dressed.shadows.get(bucket.part as usize) != Some(&true) {
+                    return None;
+                }
+                let material = dressed.materials.get(bucket.part as usize)?;
+                let Some(prepared) = self.materials.get(material.id()) else {
+                    left_out();
+                    return None;
+                };
+                if light && !prepared.properties.shadows_enabled {
+                    return None;
+                }
+                let Some(bound) = self
+                    .allocators
+                    .get(&material.type_id())
+                    .and_then(|allocator| allocator.get(prepared.binding.group))
+                    .and_then(|group| group.bind_group())
+                    .cloned()
+                else {
+                    left_out();
+                    return None;
+                };
+                groups.insert(BoundGroup {
+                    kind: material.type_id(),
+                    group: prepared.binding.group,
+                    bound: bound.id(),
+                });
+                let id = pipeline.specialize(
+                    self.cache,
+                    view_key,
+                    pass,
+                    material.type_id(),
+                    &prepared.properties,
+                )?;
+                let occluding = Occluding {
+                    radius: props[bucket.prop as usize].radius,
+                    solid: prepared.properties.alpha_mode == AlphaMode::Opaque,
+                };
+                let part = PartDraw {
+                    pipeline: id,
+                    material: bound,
+                    first_command: bucket.commands.start,
+                    commands: bucket.commands.len() as u32,
+                };
+                Some((occluding, part))
+            })
+            .collect();
+        parts.sort_by(|(one, part), (other, other_part)| one.before(part, other, other_part));
+        let mut parts: Vec<PartDraw> = parts.into_iter().map(|(_, part)| part).collect();
+        if let Some(atlas) = &self.atlas {
+            let table = table.table();
+            let singled = matches!(pass, PropPass::Ids | PropPass::Marks);
+            for (proxy, commands) in [(false, &table.impostors), (true, &table.proxies)] {
+                if commands.is_empty() || (proxy && singled) {
+                    continue;
+                }
+                let Some(id) = pipeline.specialize_impostors(self.cache, view_key, pass, proxy)
+                else {
+                    left_out();
+                    continue;
+                };
+                parts.push(PartDraw {
+                    pipeline: id,
+                    material: atlas.clone(),
+                    first_command: commands.start,
+                    commands: commands.len() as u32,
+                });
+            }
+        } else {
+            left_out();
+        }
+        let groups = whole.get().then(|| groups.into_iter().collect());
+        (parts, groups)
+    }
+}
+
+/// What the parts a view draws of a scenery in a pass were worked out from, but for the
+/// materials: what the view sees, its key, whether it is a light's, and the impostor atlas's
+/// bind group.
+#[derive(PartialEq)]
+struct DrawnFrom {
+    sighting: Sighting,
+    view_key: MeshPipelineKey,
+    light: bool,
+    atlas: Option<BindGroupId>,
+}
+
+/// The parts a view drew of a scenery in a pass, kept to be drawn again while what they were
+/// worked out from holds: the materials as they were prepared, and each material bind group
+/// they draw with still the one its allocator holds.
+struct KeptParts {
+    from: DrawnFrom,
+    groups: Vec<BoundGroup>,
+    parts: Arc<[PartDraw]>,
+}
+
+/// A material bind group parts draw with: the allocator of the material's kind, the group
+/// among its own, and the bind group it held.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct BoundGroup {
+    kind: TypeId,
+    group: MaterialBindGroupIndex,
+    bound: BindGroupId,
+}
+
+impl BoundGroup {
+    fn current(&self, allocators: &MaterialBindGroupAllocators) -> bool {
+        allocators
+            .get(&self.kind)
+            .and_then(|allocator| allocator.get(self.group))
+            .and_then(|group| group.bind_group())
+            .is_some_and(|bound| bound.id() == self.bound)
     }
 }
 
@@ -1534,8 +1741,8 @@ impl<P: PhaseItem, const LIT: bool> RenderCommand<P> for DrawProps<LIT> {
         };
         pass.set_vertex_buffer(0, vertices.slice(..));
         pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
-        pass.set_bind_group(INSTANCE_GROUP, instances, &[]);
-        for part in parts {
+        pass.set_bind_group(INSTANCE_GROUP, instances.group(), &[]);
+        for part in parts.iter() {
             let Some(drawn) = cache.get_render_pipeline(part.pipeline) else {
                 progress.awaiting(cache.get_render_pipeline_state(part.pipeline));
                 continue;
@@ -1568,6 +1775,20 @@ pub(super) struct SingledProps<'w> {
     cache: Res<'w, PipelineCache>,
     view: Res<'w, PrepassViewBindGroup>,
     progress: Res<'w, RenderProgress>,
+    queue: Res<'w, RenderQueue>,
+    singled: ResMut<'w, SingledBindings>,
+}
+
+/// What each view singles out of each scenery in each pass is drawn with: its slot and its
+/// instances' marks, and the instances bound with them.
+#[derive(Resource, Default)]
+struct SingledBindings(HashMap<(Entity, RetainedViewEntity, PropPass), SingledBinding>);
+
+#[derive(Default)]
+struct SingledBinding {
+    slot: Option<KeptBuffer>,
+    marks: Option<KeptBuffer>,
+    instances: Option<KeptBindGroup>,
 }
 
 impl SingledProps<'_> {
@@ -1575,7 +1796,7 @@ impl SingledProps<'_> {
     /// under its place among them as its slot: the parts [`PropQueue::ids`] readied, over the
     /// depth the view was drawn with, its uniforms at `offset`.
     pub(super) fn draw_ids(
-        &self,
+        &mut self,
         device: &RenderDevice,
         pass: &mut wgpu::RenderPass,
         view: RetainedViewEntity,
@@ -1599,7 +1820,7 @@ impl SingledProps<'_> {
     /// scenery: the parts [`PropQueue::marks`] readied, of the instances `marked` holds in a set,
     /// two bits an instance, the first set's lower.
     pub(super) fn draw_marks(
-        &self,
+        &mut self,
         device: &RenderDevice,
         pass: &mut wgpu::RenderPass,
         view: RetainedViewEntity,
@@ -1622,7 +1843,7 @@ impl SingledProps<'_> {
     /// view's listings the prepass's depth leaves for the ids, which only what shows writes, and
     /// all of them for the marks, which what is hidden writes too.
     fn draw(
-        &self,
+        &mut self,
         device: &RenderDevice,
         pass: &mut wgpu::RenderPass,
         singling: PropPass,
@@ -1654,9 +1875,10 @@ impl SingledProps<'_> {
         ) else {
             return;
         };
-        let (Some(culled), Some((props, layers))) = (
+        let (Some(culled), Some((props, layers)), Some(anchors)) = (
             cull.views.get(&view),
             cull.table.as_ref().and_then(|table| table.prop_bindings()),
+            &cull.anchors,
         ) else {
             return;
         };
@@ -1665,20 +1887,29 @@ impl SingledProps<'_> {
         } else {
             (culled.drawn(), culled.commands())
         };
-        let slot = device.create_buffer_with_data(&BufferInitDescriptor {
-            label: Some("prop_singled_slot"),
-            contents: &slot.to_le_bytes(),
-            usage: BufferUsages::UNIFORM,
-        });
-        let marks = device.create_buffer_with_data(&BufferInitDescriptor {
-            label: Some("prop_singled_marks"),
-            contents: &marks
+        let binding = self.singled.0.entry((scenery, view, singling)).or_default();
+        let slot = KeptBuffer::holding(
+            binding.slot.take(),
+            device,
+            &self.queue,
+            "prop_singled_slot",
+            BufferUsages::UNIFORM,
+            &slot.to_le_bytes(),
+        );
+        let marks = KeptBuffer::holding(
+            binding.marks.take(),
+            device,
+            &self.queue,
+            "prop_singled_marks",
+            BufferUsages::STORAGE,
+            &marks
                 .iter()
                 .flat_map(|word| word.to_le_bytes())
                 .collect::<Vec<u8>>(),
-            usage: BufferUsages::STORAGE,
-        });
-        let instances = device.create_bind_group(
+        );
+        let instances = KeptBindGroup::kept_or_made(
+            binding.instances.take(),
+            device,
             "prop_singled_instances",
             &self.cache.get_bind_group_layout(&pipeline.singled),
             &BindGroupEntries::with_indices((
@@ -1688,16 +1919,17 @@ impl SingledProps<'_> {
                 (102, clearing),
                 (103, props),
                 (104, layers),
-                (106, slot.as_entire_binding()),
-                (107, marks.as_entire_binding()),
+                (106, slot.buffer().as_entire_binding()),
+                (107, marks.buffer().as_entire_binding()),
+                (108, anchors.as_entire_binding()),
             )),
         );
         pass.set_vertex_buffer(0, *vertices.slice(..));
         pass.set_index_buffer(*indices.slice(..), IndexFormat::Uint32);
         pass.set_bind_group(0, Some(&**seen), &[offset.offset]);
         pass.set_bind_group(1, Some(&*self.view.empty_bind_group), &[]);
-        pass.set_bind_group(INSTANCE_GROUP as u32, Some(&*instances), &[]);
-        for part in parts {
+        pass.set_bind_group(INSTANCE_GROUP as u32, Some(&**instances.group()), &[]);
+        for part in parts.iter() {
             let Some(pipeline) = self.cache.get_render_pipeline(part.pipeline) else {
                 self.progress
                     .awaiting(self.cache.get_render_pipeline_state(part.pipeline));
@@ -1711,6 +1943,11 @@ impl SingledProps<'_> {
                 part.commands,
             );
         }
+        *binding = SingledBinding {
+            slot: Some(slot),
+            marks: Some(marks),
+            instances: Some(instances),
+        };
     }
 }
 

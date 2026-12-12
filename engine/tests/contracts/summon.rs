@@ -8,11 +8,11 @@ use engine::systems::chat::{self, ChatChannel};
 use engine::systems::combat::{self, AttackRequest};
 use engine::systems::command;
 use engine::systems::dialogue::{self, ConversationRequest};
+use engine::systems::held_ground;
 use engine::systems::interact::{self, InteractRequest};
 use engine::systems::memory::{self, MemoryDef};
 use engine::systems::npc::{self, NpcDef, summon};
 use engine::systems::player::ClientId;
-use engine::systems::region;
 use engine::systems::spawner;
 use engine::systems::stat::{self, StatKind};
 use engine::systems::status::{self, StatusEffectDef};
@@ -292,7 +292,7 @@ fn harbour() -> Sim {
         .add(combat::defeats)
         .plan(actor::SettleActions::default());
     engine::systems::spawn_scripts(&mut sim.world);
-    region::hold_whole(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
     sim
 }
 
@@ -486,7 +486,7 @@ fn yard() -> Sim {
         ));
     chat::route_lines(&mut sim.world);
     engine::systems::spawn_scripts(&mut sim.world);
-    region::hold_whole(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
     sim
 }
 

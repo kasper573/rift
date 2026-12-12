@@ -2,24 +2,27 @@ mod editor;
 mod frames;
 mod game;
 mod hitches;
+mod measures;
 mod sight;
 pub mod socket;
 
 pub use editor::{
-    EditorFrameQuestion, EditorPanel, EditorScenery, EditorSnapshot, EditorStage, EditorStageMark,
-    EditorTree, EditorTreeRow, EditorTrees,
+    EditorFrameQuestion, EditorPanel, EditorScenery, EditorSnapshot, EditorStage,
+    EditorStageGlance, EditorStageMark, EditorTree, EditorTreeRow, EditorTrees,
 };
 
 pub use frames::{
     FRAMES_KEPT, FrameSample, FrameSamples, HITCH, LONGEST_SYSTEMS, MissingParts, ProbeFramePasses,
-    ProbeFrames, ProbePass, ProbeSlowFrame, ProbeSystem, SETTLE_FRAMES, SLOW_KEPT,
+    ProbeFrames, ProbePass, ProbeSlowFrame, ProbeSystem, ProbeSystemRuns, SETTLE_FRAMES, SLOW_KEPT,
 };
 pub use game::{
     GameAnswers, ProbeArea, ProbeBinding, ProbeBindings, ProbeButton, ProbeFrameQuestion,
     ProbeGame, ProbeGameQuestion, ProbeGesture, ProbeInterfaceIcon, ProbeItem, ProbeNamedObject,
-    ProbeNpc, ProbeProp, ProbeResident, ProbeSkill, ProbeSpawner, ProbeWater,
+    ProbeNpc, ProbeProp, ProbeResident, ProbeSkill, ProbeSpawner, ProbeStanding, ProbeWater,
+    STANDING_ASKED_AT_MOST,
 };
 pub use hitches::{SystemTimes, time_systems, timing_layer};
+pub use measures::{ProbeMeasures, measures};
 pub use sight::{
     ProbeAnswer, ProbeBody, ProbeCasting, ProbeChatLine, ProbeConversation, ProbeCrafting,
     ProbeFinishedQuest, ProbeGathering, ProbeGroundItem, ProbeHand, ProbeLetter, ProbeObject,
@@ -41,9 +44,8 @@ use bevy::input::mouse::{MouseButtonInput, MouseWheel};
 use bevy::prelude::*;
 use bevy::render::renderer::{RenderAdapterInfo, RenderDevice};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
-use bevy::tasks::AsyncComputeTaskPool;
 use bevy::window::{CursorOptions, PrimaryWindow};
-use bevy_egui::{EguiOutput, EguiPostUpdateSet, PrimaryEguiContext};
+use bevy_egui::{EguiContext, EguiOutput, EguiPostUpdateSet, EguiPreUpdateSet, PrimaryEguiContext};
 use bevy_replication::ServerEntities;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -63,14 +65,14 @@ use crate::core::render::sample::{
     self, FrameSamplingPlugin, FrameWork, GpuReportsRead, RenderReports,
 };
 use crate::core::render::transition::{ActiveTransition, ScreenTransitionPhase};
-use crate::core::render::world::clouds::{CloudDrift, CloudSheet};
+use crate::core::render::world::OnItsWay;
+use crate::core::render::world::clouds::{self, CloudDrift, CloudSheet};
 use crate::core::render::world::haze::Haze;
 use crate::core::render::world::layers::Layered;
 use crate::core::render::world::outline::Outline;
 use crate::core::render::world::sky::{Daylight, SkyLights};
-use crate::core::render::world::{OnItsWay, missing_drawn};
 use crate::core::render::{
-    self, CameraRig, Look, Pointed, View, ground_height, surface_height, world_point,
+    self, CameraRig, Look, Pointed, RenderOrigin, View, ground_height, surface_height,
 };
 use crate::core::script::DialogueCamera;
 use crate::core::stage::card::HungCardLamp;
@@ -80,6 +82,7 @@ use crate::core::units::{
 };
 use crate::core::vfx::standing::StandingVfx;
 use crate::core::vfx::{VfxId, VfxInstance, VfxSite};
+use crate::core::work::{ProbeWork, Work, WorkKind, WorkStep, WorkUnderWay};
 use crate::systems::actor::held::{self};
 use crate::systems::actor::render::{Hung, Puppet, RenderActor};
 use crate::systems::actor::skeleton::{Clip, Naming};
@@ -87,6 +90,7 @@ use crate::systems::actor::stance::HandIndex;
 use crate::systems::actor::{self, Actor, ActorModel, Aloft, Appearance, Hitbox, Motion, Playing};
 use crate::systems::area::rain::{RainField, Shelter};
 use crate::systems::area::shown_weather::ShownWeather;
+use crate::systems::area::terrain::TerrainId;
 use crate::systems::area::{self, AreaId, AreaObject, AreaTag, PropId};
 use crate::systems::area_instance;
 use crate::systems::area_instance::entrance::ShownEntrancePanel;
@@ -116,6 +120,9 @@ use crate::systems::shop::{self};
 use crate::systems::skill::{self, SkillId, aim::SpotAim, bar::SlotReport};
 use crate::systems::social_request::{self, card::ShownRequestCard};
 use crate::systems::terminal::{self, chat::ShownChat};
+
+/// A probe's question answered off the frame.
+pub static ANSWERING: WorkKind = WorkKind::new("Answering the probe", WorkStep::Refining);
 
 /// The probe's question about the game `line`, read against the game it names places of.
 pub fn read_question(content: &Content, line: &str) -> Result<ProbeGameQuestion, String> {
@@ -156,11 +163,15 @@ pub struct ProbeProtocol {
     #[schemars(with = "Vec<PosSchema>")]
     pub points: Vec<Pos<Meters>>,
     pub water: ProbeWater,
+    pub terrain: Option<TerrainId>,
+    pub standing: Option<Vec<ProbeStanding>>,
     pub batch: Vec<serde_json::Value>,
     pub frames: ProbeFrames,
+    pub measures: ProbeMeasures,
     pub shown: Vec<Option<ProbeShown>>,
     pub editor_question: EditorFrameQuestion,
     pub editor_snapshot: EditorSnapshot,
+    pub editor_stage: EditorStageGlance,
     pub editor_trees: EditorTrees,
 }
 
@@ -182,17 +193,21 @@ pub fn install(app: &mut App, driver: std::net::SocketAddr) {
             }
         }
     });
-    app.insert_non_send(Probe { socket, game })
-        .add_plugins((ProbeFramesPlugin, ProbeInterfacePlugin))
-        .init_resource::<VfxSeen>()
-        .init_resource::<FrameTimes>()
-        .add_observer(remember_vfx)
-        .add_systems(PreUpdate, read_accessibly)
-        .add_systems(
-            PostUpdate,
-            count_clicks.after(EguiPostUpdateSet::ProcessOutput),
-        )
-        .add_systems(Last, (time_frame, publish).chain().after(sample_frame));
+    app.insert_non_send(Probe {
+        socket,
+        asked: Vec::new(),
+        game,
+    })
+    .add_plugins((ProbeFramesPlugin, ProbeInterfacePlugin))
+    .init_resource::<VfxSeen>()
+    .init_resource::<FrameTimes>()
+    .add_observer(remember_vfx)
+    .add_systems(First, take_questions)
+    .add_systems(
+        PostUpdate,
+        count_clicks.after(EguiPostUpdateSet::ProcessOutput),
+    )
+    .add_systems(Last, (time_frame, publish).chain().after(sample_frame));
 }
 
 /// Samples every frame into [`FrameSamples`]: how long the main world, the render world and the
@@ -201,6 +216,8 @@ pub struct ProbeFramesPlugin;
 
 impl Plugin for ProbeFramesPlugin {
     fn build(&self, app: &mut App) {
+        crate::core::work::WorkPlugin::ensure(app);
+        app.init_resource::<crate::core::render::RenderOrigin>();
         app.add_plugins(FrameSamplingPlugin)
             .init_resource::<FrameSamples>()
             .init_resource::<FrameMark>()
@@ -213,14 +230,24 @@ impl Plugin for ProbeFramesPlugin {
 }
 
 /// Counts the input the app received into [`ProbeInputSeen`], and keeps the accessibility tree
-/// the primary interface last drew in [`DrawnUi`]; the app turns the tree on.
+/// the primary interface last drew in [`DrawnUi`], which it draws only on a frame the app marks
+/// in [`ReadsUi`].
 pub struct ProbeInterfacePlugin;
 
 impl Plugin for ProbeInterfacePlugin {
     fn build(&self, app: &mut App) {
+        crate::core::work::WorkPlugin::ensure(app);
+        app.init_resource::<crate::core::render::RenderOrigin>();
         app.init_resource::<ProbeInputSeen>()
             .init_resource::<DrawnUi>()
-            .add_systems(PreUpdate, count_input)
+            .init_resource::<ReadsUi>()
+            .add_systems(
+                PreUpdate,
+                (
+                    count_input,
+                    draw_accessibly.before(EguiPreUpdateSet::BeginPass),
+                ),
+            )
             .add_systems(
                 PostUpdate,
                 copy_drawn_ui.after(EguiPostUpdateSet::ProcessOutput),
@@ -259,8 +286,7 @@ pub fn sample_frame(world: &mut World) {
             Millis(began.elapsed().as_secs_f32() * 1000.0)
         });
     let shortfalls = area::scenery::shortfalls(world);
-    let drawn_coarser = missing_drawn(world);
-    let missing = shortfalls.total().missing + drawn_coarser;
+    let missing = shortfalls.total().missing;
     let missing_parts = MissingParts {
         ground: shortfalls.ground.missing,
         props: shortfalls.props.missing,
@@ -268,7 +294,7 @@ pub fn sample_frame(world: &mut World) {
         far: shortfalls.far.missing,
         canopy: shortfalls.canopy.missing,
         grass: shortfalls.grass.missing,
-        drawn: drawn_coarser,
+        drawn: 0,
     };
     let stale = shortfalls.total().stale;
     let visible_chunks = area::scenery::stood_chunks(world);
@@ -297,6 +323,7 @@ pub fn sample_frame(world: &mut World) {
             cpu_render_ms: None,
             gpu_ms: None,
             props_drawn: None,
+            props_cast: None,
             missing,
             missing_parts,
             stale,
@@ -373,6 +400,8 @@ pub struct ProbeSnapshot {
     pub map_rings: Vec<ProbeMapRing>,
     /// How many of the squares of ground the maps show have their picture yet.
     pub map_tiles: ProbeMapTiles,
+    /// The ground the Map tab shows, while it shows.
+    pub map_view: Option<ProbeMapView>,
     /// The bag as each window that shows it shows it.
     pub bag_views: Vec<ProbeBagView>,
     /// What is carried over a bag, while something is.
@@ -418,12 +447,28 @@ pub struct ProbeSnapshot {
     /// Whether the scenery has yet to stand all the view takes in: until it has, some of what the
     /// view shows is missing.
     pub scenery_standing: bool,
+    /// The frame in which the view came to show whole the place it was last put down in:
+    /// uncovered, with all it shows standing and nothing it is drawn with on its way. None
+    /// while it has yet to. The far field out of the view stands up behind it, so
+    /// `scenery_standing` may go on after.
+    pub shown_whole: Option<u32>,
     /// How many sceneries have yet to stand what their sight takes in.
     pub sceneries_standing: u32,
     /// What the world draws that is still on its way to standing.
     pub on_its_way: OnItsWay,
+    /// The work under way as the last frame ended, the earliest step first.
+    pub work: Vec<ProbeWork>,
     /// The graphics adapter the client draws with, by the name its driver gives it.
     pub adapter: Option<String>,
+}
+
+/// A glance at a frame: its number, the input it read and, in a game client, its view. What a
+/// driver waiting on input or the camera reads, for less work in the frame than a snapshot.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct ProbeGlance {
+    pub frame: u32,
+    pub input: ProbeInput,
+    pub view: Option<ProbeView>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug)]
@@ -471,8 +516,13 @@ pub struct ProbeWindow {
 /// camera looks from.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug)]
 pub struct ProbeView {
+    /// How a world point lands in the window, told from `origin`: east and south of it, and its
+    /// height.
     #[schemars(with = "MatrixSchema")]
     pub view_proj: Mat4,
+    /// Where on the ground the view tells points from.
+    #[schemars(with = "PosSchema")]
+    pub origin: Pos<Meters>,
     #[schemars(with = "RectSchema")]
     pub viewport: Rect<WindowPx>,
     pub yaw: Radians,
@@ -486,7 +536,12 @@ impl ProbeView {
     /// Where a point `height` above the ground at `at` shows in the window, or beyond its edges.
     /// A point beside or behind the camera shows nowhere.
     pub fn window_point(&self, at: Pos<Meters>, height: Meters) -> Option<Pos<WindowPx>> {
-        let clip = self.view_proj * Vec4::new(at.x, height.0, at.y, 1.0);
+        let told = Vec3::new(
+            (at.x - self.origin.x) as f32,
+            height.0 as f32,
+            (at.y - self.origin.y) as f32,
+        );
+        let clip = self.view_proj * told.extend(1.0);
         if clip.w <= f32::EPSILON {
             return None;
         }
@@ -710,6 +765,16 @@ pub struct ProbeMapTiles {
     pub ahead: u32,
 }
 
+/// The ground the Map tab shows: its area, the spot at the middle of its sheet, and how many of
+/// the interface's points a metre spans on it, the measure the interface's rects are given in.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug)]
+pub struct ProbeMapView {
+    pub area: AreaId,
+    #[schemars(with = "PosSchema")]
+    pub middle: Pos<Meters>,
+    pub points_per_meter: f64,
+}
+
 /// One window's bag: the words and the type of item it is narrowed to, and the slots it shows,
 /// in the order shown. A bag nothing narrows shows every slot, empty or not.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
@@ -823,7 +888,8 @@ pub struct ProbeTreeView {
 
 /// The weather over the shown area as the client draws it: how much cloud covers the sky, how
 /// much water it holds and how hard it rains under the wettest of it, each 0 to 1; and where the
-/// player stands, how hard it rains, how wet the ground lies, whether they stand sheltered from the rain, and how much of the
+/// player stands, how hard it rains, how hard it snows, how wet the ground lies, how deep snow
+/// covers it, whether they stand sheltered from the rain, and how much of the
 /// sun's or the moon's light the cloud overhead takes from them, 0 none to 1 all of it; how
 /// brightly lightning lights the world this moment; and how far the fog the camera's eye stands
 /// in lets it see, looking level, or null where no fog bank lies over it.
@@ -833,7 +899,9 @@ pub struct ProbeWeather {
     pub water: f32,
     pub rain: f32,
     pub raining: f32,
+    pub snowing: f32,
     pub wetness: f32,
+    pub snow_cover: f32,
     pub sheltered: bool,
     pub shaded: f32,
     pub flash: f32,
@@ -884,6 +952,8 @@ pub struct ProbeVoice {
 /// once loaded.
 struct Probe {
     socket: socket::ProbeSocket<ProbeFrameQuestion>,
+    /// The questions asked before the frame began, answered at its end.
+    asked: Vec<ProbeFrameQuestion>,
     game: Arc<(Mutex<Option<Content>>, Condvar)>,
 }
 
@@ -905,9 +975,15 @@ fn loaded(game: &(Mutex<Option<Content>>, Condvar)) -> Content {
     content.clone().expect("a loaded game")
 }
 
-/// The accessibility tree the primary interface last drew, once it is turned on.
+/// The accessibility tree the primary interface last drew, on the last frame the driver read it.
 #[derive(Resource, Default)]
 pub struct DrawnUi(Option<accesskit::TreeUpdate>);
+
+/// Whether the driver reads the interface this frame. Players never pay for the accessibility
+/// tree, and a watched app pays for it only on the frames its driver reads: every widget of a
+/// frame that draws it adds its node and words its label.
+#[derive(Resource, Default)]
+pub struct ReadsUi(pub bool);
 
 impl DrawnUi {
     pub fn tree(&self) -> Option<&accesskit::TreeUpdate> {
@@ -935,13 +1011,29 @@ fn count_input(
     }
 }
 
-// Players never pay for the accessibility tree; only a client the driver watches turns it on.
-fn read_accessibly(gui: Option<Res<GuiContext>>) {
-    if let Some(gui) = gui
-        && gui.is_added()
-    {
-        gui.0.enable_accesskit();
+fn draw_accessibly(
+    reads: Res<ReadsUi>,
+    mut contexts: Query<&mut EguiContext, With<PrimaryEguiContext>>,
+) {
+    for mut context in &mut contexts {
+        let ctx = context.get_mut();
+        if reads.0 {
+            ctx.enable_accesskit();
+        } else {
+            ctx.disable_accesskit();
+        }
     }
+}
+
+/// Takes the questions asked since the last frame, before the frame begins, so a frame asked
+/// for a snapshot draws what the snapshot reads of the interface.
+fn take_questions(mut probe: NonSendMut<Probe>, mut reads: ResMut<ReadsUi>) {
+    let asked = probe.socket.asked();
+    probe.asked.extend(asked);
+    reads.0 = probe
+        .asked
+        .iter()
+        .any(|question| matches!(question, ProbeFrameQuestion::Snapshot));
 }
 
 fn copy_drawn_ui(
@@ -1013,17 +1105,29 @@ fn publish(world: &mut World) {
         let content = world.resource::<Content>().clone();
         world.non_send::<Probe>().know(&content);
     }
-    let asked = world.non_send::<Probe>().socket.asked();
+    let asked = std::mem::take(&mut world.non_send_mut::<Probe>().asked);
     let answers = world.non_send::<Probe>().socket.answers();
     let mut snapshots = 0;
     for question in asked {
         match question {
             ProbeFrameQuestion::Snapshot => snapshots += 1,
+            ProbeFrameQuestion::Glance => {
+                let glance = ProbeGlance {
+                    frame: world.resource::<FrameCount>().0,
+                    input: input(world),
+                    view: view(world),
+                };
+                let scope = ContentScope::of(world.resource::<Content>());
+                let (json, _) = with_content(scope, || {
+                    serde_json::to_string(&glance).expect("a serializable glance")
+                });
+                answers.give(&json);
+            }
             ProbeFrameQuestion::Frames { since } => {
                 let frames = world.resource::<FrameSamples>().since(since);
                 let answers = answers.clone();
-                AsyncComputeTaskPool::get()
-                    .spawn(async move {
+                (world.resource::<Work>())
+                    .spawn(&ANSWERING, async move {
                         answers.give(&serde_json::to_string(&frames).expect("serializable frames"));
                     })
                     .detach();
@@ -1036,6 +1140,10 @@ fn publish(world: &mut World) {
             ProbeFrameQuestion::Show { spots } => {
                 let shown = show(world, &spots);
                 answers.give(&serde_json::to_string(&shown).expect("serializable spots"));
+            }
+            ProbeFrameQuestion::Measures { systems } => {
+                let measures = measures(world, systems);
+                answers.give(&serde_json::to_string(&measures).expect("serializable measures"));
             }
             ProbeFrameQuestion::Picture { path } => {
                 let answers = answers.clone();
@@ -1057,8 +1165,8 @@ fn publish(world: &mut World) {
         snapshot.map_entities(&mut ServerNames(world.resource::<ServerEntities>()));
         let scope = ContentScope::of(world.resource::<Content>());
         // Writing a snapshot out is long work for a frame, and needs nothing more of it.
-        AsyncComputeTaskPool::get()
-            .spawn(async move {
+        (world.resource::<Work>())
+            .spawn(&ANSWERING, async move {
                 let (json, _) = with_content(scope, || {
                     serde_json::to_string(&snapshot).expect("a serializable snapshot")
                 });
@@ -1109,24 +1217,11 @@ fn snapshot(world: &mut World) -> ProbeSnapshot {
         .single(world)
         .ok()
         .cloned();
-    let system_cursor = world
-        .query_filtered::<&CursorOptions, With<PrimaryWindow>>()
-        .single(world)
-        .is_ok_and(|options| options.visible);
     let sceneries_standing = area::scenery::sceneries_standing(world);
     let on_its_way = render::world::on_its_way(world);
     ProbeSnapshot {
         frame: world.resource::<FrameCount>().0,
-        input: ProbeInput {
-            cursor: window
-                .as_ref()
-                .and_then(Window::cursor_position)
-                .map(|at| Pos::new(at.x, at.y)),
-            system_cursor,
-            game_cursor: claims::game_cursor(world),
-            click_run_open: click_run_open(world),
-            seen: *world.resource::<ProbeInputSeen>(),
-        },
+        input: input(world),
         scope: *world.resource::<InputScope>(),
         screen: window
             .as_ref()
@@ -1166,6 +1261,11 @@ fn snapshot(world: &mut World) -> ProbeSnapshot {
         map_marks: map_marks(world),
         map_rings: map_rings(world),
         map_tiles: map_tiles(world),
+        map_view: area_map::tab::shown(world).map(|shown| ProbeMapView {
+            area: shown.area,
+            middle: shown.middle,
+            points_per_meter: shown.points_per_meter,
+        }),
         bag_views: bag_views(world),
         bag_carried: bag_carried(world),
         entrance_panel: area_instance::entrance::shown_panel(world),
@@ -1268,8 +1368,10 @@ fn snapshot(world: &mut World) -> ProbeSnapshot {
         gpu_memory: gpu_memory(world),
         frame_times: world.resource_mut::<FrameTimes>().0.drain(..).collect(),
         scenery_standing: sceneries_standing > 0 || on_its_way.any(),
+        shown_whole: crate::systems::screen::area::shown_whole(world),
         sceneries_standing,
         on_its_way,
+        work: world.resource::<WorkUnderWay>().told(),
         adapter: world
             .get_resource::<RenderAdapterInfo>()
             .map(|adapter| adapter.name.clone()),
@@ -1278,7 +1380,8 @@ fn snapshot(world: &mut World) -> ProbeSnapshot {
     }
 }
 
-fn gpu_memory(world: &World) -> Bytes {
+/// What the app of `world` holds on the GPU, in buffers and textures.
+pub fn gpu_memory(world: &World) -> Bytes {
     let Some(device) = world.get_resource::<RenderDevice>() else {
         return Bytes::default();
     };
@@ -1291,20 +1394,25 @@ fn weather(world: &World, me: Option<Entity>) -> Option<ProbeWeather> {
     let at = me
         .and_then(|me| world.get::<GlobalTransform>(me))
         .map(GlobalTransform::translation);
-    let cell = at.and_then(|at| world.resource::<RainField>().cell_at(at.xz()));
-    let sheltered = at.is_some_and(|at| world.resource::<Shelter>().covers(at));
+    let origin = world.resource::<RenderOrigin>();
+    let cell = at.and_then(|at| world.resource::<RainField>().cell_at(origin.ground_pos(at)));
+    let sheltered = at.is_some_and(|at| world.resource::<Shelter>().covers(origin.world_space(at)));
     let open = if sheltered { 0.0 } else { 1.0 };
     Some(ProbeWeather {
         clouds: shown.clouds,
         water: shown.water,
         rain: shown.rain,
         raining: cell.map_or(0.0, |cell| cell.rain) * open,
+        snowing: cell.map_or(0.0, |cell| cell.snow) * open,
         wetness: cell.map_or(0.0, |cell| cell.wetness) * open,
+        snow_cover: cell.map_or(0.0, |cell| cell.cover) * open,
         sheltered,
         shaded: at
             .zip(world.get_resource::<CloudSheet>())
             .map_or(0.0, |(at, sheet)| {
-                sheet.shade_over(at, world.resource::<CloudDrift>().drift())
+                let origin = world.resource::<RenderOrigin>().at();
+                let drift = world.resource::<CloudDrift>().drift().as_dvec2();
+                sheet.shade_over(at, clouds::in_field(origin, drift, Vec2::ZERO))
             }),
         flash: shown.flash,
         sight: world
@@ -1389,12 +1497,34 @@ fn tree_view(world: &World) -> Option<ProbeTreeView> {
     })
 }
 
+/// The input the client read this frame.
+fn input(world: &mut World) -> ProbeInput {
+    let cursor = world
+        .query_filtered::<&Window, With<PrimaryWindow>>()
+        .single(world)
+        .ok()
+        .and_then(Window::cursor_position)
+        .map(|at| Pos::new(at.x, at.y));
+    let system_cursor = world
+        .query_filtered::<&CursorOptions, With<PrimaryWindow>>()
+        .single(world)
+        .is_ok_and(|options| options.visible);
+    ProbeInput {
+        cursor,
+        system_cursor,
+        game_cursor: claims::game_cursor(world),
+        click_run_open: click_run_open(world),
+        seen: *world.resource::<ProbeInputSeen>(),
+    }
+}
+
 fn view(world: &mut World) -> Option<ProbeView> {
     let view = render::view_of(world)?;
     let rig = world.resource::<CameraRig>();
     let viewport = view.viewport();
     Some(ProbeView {
         view_proj: view.view_proj(),
+        origin: world.resource::<RenderOrigin>().at(),
         viewport: Rect::from_size(Size::new(viewport.x, viewport.y)),
         yaw: rig.yaw(),
         pitch: rig.pitch(),
@@ -1470,7 +1600,12 @@ fn drawn_body(world: &World, entity: Entity, view: Option<&ProbeView>) -> Option
                     },
                     at: world.get::<GlobalTransform>(prop).and_then(|placed| {
                         let at = placed.translation();
-                        view.and_then(|view| view.window_point(Pos::new(at.x, at.z), Meters(at.y)))
+                        view.and_then(|view| {
+                            view.window_point(
+                                world.resource::<RenderOrigin>().ground_pos(at),
+                                Meters(f64::from(at.y)),
+                            )
+                        })
                     }),
                 })
                 .collect()
@@ -1513,6 +1648,7 @@ fn card_material(content: &Content, style: Option<CardStyleId>) -> CardMaterial 
 /// its body, and what has neither where it lies; none for what the client shows no such thing of,
 /// or what shows nowhere in the window.
 fn aim_at(world: &mut World, thing: Entity) -> Option<Pos<WindowPx>> {
+    let origin = *world.resource::<RenderOrigin>();
     let view = render::view_of(world)?;
     if let Some(hitbox) = world
         .get::<AreaObject>(thing)
@@ -1523,7 +1659,7 @@ fn aim_at(world: &mut World, thing: Entity) -> Option<Pos<WindowPx>> {
     let at = world.get::<Position>(thing)?.pos;
     match world.get::<Hitbox>(thing).map(|hitbox| hitbox.0) {
         Some(capsule) => body_aim(world, &view, thing, at, capsule),
-        None => pixel_of(&view, world_point(at, ground_height(world, at))),
+        None => pixel_of(&view, origin.world_point(at, ground_height(world, at))),
     }
 }
 
@@ -1538,12 +1674,13 @@ fn body_aim(
     at: Pos<Meters>,
     capsule: Capsule,
 ) -> Option<Pos<WindowPx>> {
-    const HEIGHTS: [f32; 7] = [0.5, 0.375, 0.625, 0.25, 0.75, 0.125, 0.875];
+    let origin = *world.resource::<RenderOrigin>();
+    const HEIGHTS: [f64; 7] = [0.5, 0.375, 0.625, 0.25, 0.75, 0.125, 0.875];
     let foot = actor::foot_height(world, entity, at);
     for share in HEIGHTS {
         let Some(pixel) = pixel_of(
             view,
-            world_point(at, foot + Meters(capsule.height.0 * share)),
+            origin.world_point(at, foot + Meters(capsule.height.0 * share)),
         ) else {
             continue;
         };
@@ -1553,7 +1690,7 @@ fn body_aim(
             None => break,
         }
     }
-    pixel_of(view, world_point(at, foot))
+    pixel_of(view, origin.world_point(at, foot))
 }
 
 /// The pixel to point at to take the object: over the middle of its shape, or over the nearest
@@ -1564,6 +1701,7 @@ fn object_aim(
     entity: Entity,
     hitbox: Rect<Meters>,
 ) -> Option<Pos<WindowPx>> {
+    let origin = *world.resource::<RenderOrigin>();
     const STEPS: u8 = 5;
     let center = hitbox.center();
     let mut spots: Vec<Pos<Meters>> = (0..STEPS)
@@ -1571,13 +1709,14 @@ fn object_aim(
         .map(|(x, y)| {
             hitbox.origin
                 + Offset::new(
-                    hitbox.size.width * (f32::from(x) + 0.5) / f32::from(STEPS),
-                    hitbox.size.height * (f32::from(y) + 0.5) / f32::from(STEPS),
+                    hitbox.size.width * (f64::from(x) + 0.5) / f64::from(STEPS),
+                    hitbox.size.height * (f64::from(y) + 0.5) / f64::from(STEPS),
                 )
         })
         .collect();
     spots.sort_by(|a, b| a.distance_to(center).total_cmp(&b.distance_to(center)));
-    let over = |spot: Pos<Meters>| pixel_of(view, world_point(spot, ground_height(world, spot)));
+    let over =
+        |spot: Pos<Meters>| pixel_of(view, origin.world_point(spot, ground_height(world, spot)));
     let pixels: Vec<Pos<WindowPx>> = std::iter::once(center)
         .chain(spots)
         .filter_map(over)
@@ -1594,6 +1733,7 @@ fn object_aim(
 /// farther from the spot than the ground the pixel spans; none where no such pixel lies in the
 /// window, for a spot hidden from the eye or one a click there takes something else at.
 pub fn show(world: &mut World, spots: &[Pos<Meters>]) -> Vec<Option<ProbeShown>> {
+    let origin = *world.resource::<RenderOrigin>();
     let Some(view) = render::view_of(world) else {
         return vec![None; spots.len()];
     };
@@ -1608,7 +1748,7 @@ pub fn show(world: &mut World, spots: &[Pos<Meters>]) -> Vec<Option<ProbeShown>>
                 vec![surface, ground]
             };
             heights.into_iter().find_map(|height| {
-                let pixel = pixel_of(&view, world_point(spot, height))?;
+                let pixel = pixel_of(&view, origin.world_point(spot, height))?;
                 let lands = landing(world, &view, pixel)?;
                 let span = span(world, &view, pixel)?;
                 (lands.distance_to(spot) <= span.0).then_some(ProbeShown {

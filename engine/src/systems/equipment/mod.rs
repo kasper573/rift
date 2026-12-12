@@ -504,7 +504,7 @@ pub fn show(world: &World, player: Entity, working: bool, commands: &mut Command
     };
     let shown = Held { hands };
     if world.get::<Held>(player) != Some(&shown) {
-        commands.entity(player).insert(shown);
+        commands.entity(player).try_insert(shown);
     }
 }
 

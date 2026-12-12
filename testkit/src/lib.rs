@@ -2,11 +2,14 @@
 //! engine loads any game, and a bare world running only the systems a test names. The server bench
 //! stands on one such game too, the crowd.
 
+#![recursion_limit = "256"]
+
 mod art;
 mod bag;
 mod crowd;
 mod fixtures;
 mod game;
+mod landscape;
 mod notices;
 mod players;
 mod script;
@@ -15,15 +18,16 @@ mod talk;
 mod wait;
 
 pub use art::{
-    box_glb, glb, glb_naming_image, glb_of, glb_with_image_inside, library_glb, pixels_png,
-    plain_png, png, pose_glb, rig, rig_glb, roof_glb, skin_glb, skin_glb_at, wav,
+    box_glb, boxes_glb, glb, glb_naming_image, glb_of, glb_with_image_inside, library_glb,
+    pixels_png, plain_png, png, pose_glb, rig, rig_glb, roof_glb, skin_glb, skin_glb_at, wav,
 };
 pub use bag::saved_bag;
-pub use crowd::crowd;
+pub use crowd::{crowd, wide_crowd};
 pub use game::{
     APEX, BODY, CLIP, Declared, GEAR, Game, HEIGHTS, Map, POND, ROCK, RUN_PACE, TURF, WALK_PACE,
     clip, clip_on, look, part_file, path, rig_clips, rig_file, speech, stats, typing,
 };
+pub use landscape::{Material, ground_picture};
 pub use players::{confer, saved_as};
 pub use script::{dialogue, hunting, said};
 pub use sim::{Sim, drawn_seed, sent};

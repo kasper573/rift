@@ -11,6 +11,7 @@ use engine::systems::area::{self, AreaDef};
 use engine::systems::chat::{ChatChannel, ChatSpeaker};
 use engine::systems::combat::{self, Attitude, Blow};
 use engine::systems::dialogue::{self, Conversation, ConversationRequest};
+use engine::systems::held_ground;
 use engine::systems::history::{History, HistoryTopic, RecordTally};
 use engine::systems::interact::{self, InteractRequest};
 use engine::systems::item::ItemDef;
@@ -21,7 +22,6 @@ use engine::systems::notification::{self, Notification, NotificationKind, Notifi
 use engine::systems::npc::{self, NpcDef};
 use engine::systems::player::{AreaDrawn, commands_locked};
 use engine::systems::quest::{self, QuestDef};
-use engine::systems::region;
 use engine::systems::status::{self, StatusEffectDef};
 use engine::systems::{actor, belongings, chat, class, stat};
 use serde_json::json;
@@ -580,7 +580,7 @@ fn intro_row(title: &str) -> serde_json::Value {
 
 fn island(game: &Content) -> Sim {
     let mut sim = area(game, "island");
-    region::hold_whole(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
     sim
 }
 

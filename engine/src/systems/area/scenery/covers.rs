@@ -11,7 +11,9 @@ use super::expand::StrewnCover;
 use crate::core::content::Content;
 use crate::core::content::media::GltfInfos;
 use crate::core::geometry::{PlacedShape, Shape};
+use crate::core::ground::GroveField;
 use crate::core::math::Pos;
+use crate::core::render::RenderOrigin;
 use crate::core::render::world::cover::{self, CoverMaterial, StrewnPiece};
 use crate::core::render::world::gpu::draw::{GroundSheet, SheetOver};
 use crate::core::render::world::gpu::grass::{BladeShape, GrassPiece};
@@ -46,6 +48,7 @@ struct CoverLayer {
 pub(super) struct CopyPiece {
     pub cover: StrewnCover,
     pub spread: cover::Spread,
+    pub grown: Option<GroveField>,
     pub prop: PropId,
     pub extent: Meters,
     pub material: Handle<CoverMaterial>,
@@ -54,7 +57,7 @@ pub(super) struct CopyPiece {
 impl CopyPiece {
     /// How far across the piece's largest copies measure.
     pub(super) fn largest(&self) -> Meters {
-        Meters(self.extent.0 * self.spread.size.1)
+        Meters(self.extent.0 * f64::from(self.spread.size.1))
     }
 }
 
@@ -123,8 +126,8 @@ fn cover_layers(world: &mut World, content: &Content, area: &Area) -> Vec<CoverL
     let measures = |prop: PropId| {
         let bounds = models.0.get(&prop.get(content).model.path())?.bounds;
         Some((
-            Meters((bounds.max - bounds.min).max_element()),
-            Meters(bounds.max.y),
+            Meters(f64::from((bounds.max - bounds.min).max_element())),
+            Meters(f64::from(bounds.max.y)),
         ))
     };
     let mut layers = Vec::new();
@@ -136,7 +139,11 @@ fn cover_layers(world: &mut World, content: &Content, area: &Area) -> Vec<CoverL
         let Some(shader) = vfx_render::compiled_shader(world, cover_def.shader) else {
             continue;
         };
-        let frame = SiteFrame::of_area(&site, |at| area.heights.height_at(at));
+        let frame = SiteFrame::of_area(
+            &site,
+            |at| area.heights.height_at(at),
+            world.resource::<RenderOrigin>(),
+        );
         let run = Run {
             progress: 0.0,
             time: Seconds(0.0),
@@ -182,6 +189,7 @@ fn cover_layers(world: &mut World, content: &Content, area: &Area) -> Vec<CoverL
                             seed: cover_def.seed,
                         },
                         spread,
+                        grown: piece.grows.grown_by(ground.groves, piece.drifts),
                         prop: *prop,
                         extent,
                         material: material(world, Some(&strewn)),
@@ -197,8 +205,8 @@ fn cover_layers(world: &mut World, content: &Content, area: &Area) -> Vec<CoverL
                             size: spread.size,
                             color: spread.color,
                             shape: BladeShape {
-                                width: width.0,
-                                height: height.0,
+                                width: width.0 as f32,
+                                height: height.0 as f32,
                             },
                             material: blended.clone(),
                         });

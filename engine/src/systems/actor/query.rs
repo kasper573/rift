@@ -71,7 +71,7 @@ impl QueryDef for Distance {
                     .owner
                     .zip(actor(world, cx, &who))
                     .and_then(|(owner, who)| distance(world, owner, who));
-                Value::Num(f64::from(apart.map_or(0.0, |apart| apart.0)))
+                Value::Num(apart.map_or(0.0, |apart| apart.0))
             })
         })
     }

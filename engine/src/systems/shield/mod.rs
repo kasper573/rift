@@ -323,7 +323,7 @@ impl Planner for SettleShields {
         self.waiting = waiting;
         self.judged = judging
             .par_iter()
-            .with_min_len(par::grain(judging.len()))
+            .with_min_len(par::grain(world, judging.len()))
             .filter_map(|&(actor, new)| judge(world, actor, new))
             .collect();
     }

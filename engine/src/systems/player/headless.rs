@@ -215,7 +215,7 @@ fn session_token(http_url: &str, access_token: &str) -> Result<String, String> {
     let character = character_to_play(http_url, &authorization)?;
     let request = SessionRequest {
         build: manifest.build,
-        rows: manifest.rows.hash,
+        content: manifest.index.hash,
         character,
     };
     ureq::post(format!("{http_url}/session"))

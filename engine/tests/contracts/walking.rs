@@ -6,9 +6,9 @@ use engine::core::math::{Offset, Pos};
 use engine::core::units::{Degrees, MeterPos, Meters};
 use engine::systems::actor::{Action, Actor};
 use engine::systems::area::prop::{Footprint, ModelHash};
+use engine::systems::held_ground;
 use engine::systems::movement::{self, Bodies, HeardMove, MoveRequest, MoveSeq, position};
 use engine::systems::player::CommandLock;
-use engine::systems::region;
 use serde_json::{Value, json};
 use testkit::{BODY, Game, HEIGHTS, Map, RUN_PACE, Sim, WALK_PACE, path, rig_clips};
 
@@ -132,11 +132,11 @@ fn a_wide_ground_walks_as_one_wherever_a_boulder_or_a_rock_stands() {
         assert_keeps_to_the_line(&Walk::start().toward(end).trail(), end);
     }
     for end in [Offset::new(480.0, 0.0), Offset::new(480.0, 230.0)] {
-        let open = Walk::on(
+        let open = Walk::on(far_walking(
             Game::new()
                 .area("field", &wide(), json!([]))
                 .hero("field", 10.0, 10.0),
-        )
+        ))
         .toward(end)
         .trail_to_rest();
         assert_arrives(&open, end, "across the open ground");
@@ -144,7 +144,7 @@ fn a_wide_ground_walks_as_one_wherever_a_boulder_or_a_rock_stands() {
     }
 
     let boulders: Vec<Pos<Meters>> = (2..=18)
-        .map(|n| Pos::new(25.0 * n as f32 + 0.3 * (n % 4) as f32, 125.0))
+        .map(|n| Pos::new(25.0 * n as f64 + 0.3 * (n % 4) as f64, 125.0))
         .collect();
     let placed: Vec<Value> = boulders
         .iter()
@@ -152,12 +152,12 @@ fn a_wide_ground_walks_as_one_wherever_a_boulder_or_a_rock_stands() {
         .collect();
     let start = Pos::new(10.0, 125.0);
     let end = Offset::new(480.0, 0.0);
-    let strewn = Walk::over(
-        wide(),
-        json!({ "type": "circle", "radius": 1.0 }),
-        Value::Array(placed),
-        start,
-    )
+    let strewn = Walk::on(far_walking(
+        Game::new()
+            .prop("block", json!({ "type": "circle", "radius": 1.0 }))
+            .area("field", &wide(), Value::Array(placed))
+            .hero("field", start.x, start.y),
+    ))
     .toward(end)
     .trail_to_rest();
     assert_arrives(&strewn, end, "past every boulder");
@@ -286,7 +286,7 @@ fn a_walk_goes_round_what_blocks_and_through_a_notch_a_body_fits() {
         "asked for a hair past the boulder's edge, ended at {last:?}"
     );
 
-    let wall = |gap: f32| {
+    let wall = |gap: f64| {
         let width = 6.0 - gap / 2.0;
         let footprint = json!({ "type": "box", "width": width, "depth": 0.5 });
         let walls = json!([
@@ -334,7 +334,7 @@ fn a_walk_goes_round_what_blocks_and_through_a_notch_a_body_fits() {
     assert_arrives(&round_the_cup, Offset::new(0.0, -6.0), "round the cup");
     let sides: Vec<(Pos<Meters>, Pos<Meters>)> = (0..cup.len())
         .map(|at| {
-            let corner = |(x, y): (f32, f32)| Pos::new(7.0 + x, 7.0 + y);
+            let corner = |(x, y): (f64, f64)| Pos::new(7.0 + x, 7.0 + y);
             (corner(cup[at]), corner(cup[(at + 1) % cup.len()]))
         })
         .collect();
@@ -343,12 +343,54 @@ fn a_walk_goes_round_what_blocks_and_through_a_notch_a_body_fits() {
         let gap = sides
             .iter()
             .map(|&(a, b)| distance_to_side(stands, a, b))
-            .fold(f32::INFINITY, f32::min);
+            .fold(f64::INFINITY, f64::min);
         assert!(gap >= radius - give, "{stands:?} is {gap} m from the cup");
     }
 }
 
-fn distance_to_side(at: Pos<Meters>, a: Pos<Meters>, b: Pos<Meters>) -> f32 {
+#[test]
+fn a_walk_is_headed_no_farther_than_the_game_lets_one_be_and_winds_no_longer() {
+    let walled = |radius: f64, cap: f64| {
+        Walk::on(
+            Game::new()
+                .prop("block", json!({ "type": "box", "width": 10.0, "depth": 0.5 }))
+                .area(
+                    "field",
+                    &Map::open(19, 19),
+                    json!([{ "type": "prop", "prop": path("prop", "block"), "at": { "x": 9.0, "y": 9.0 } }]),
+                )
+                .hero("field", 9.0, 6.0)
+                .edit_settings(|settings| {
+                    settings["walk_destination_radius"] = json!(radius);
+                    settings["walk_distance_cap"] = json!(cap);
+                }),
+        )
+    };
+    let behind_the_wall = Offset::new(0.0, 6.0);
+    let round = walled(7.0, 20.0).toward(behind_the_wall).trail();
+    assert_arrives(
+        &round,
+        behind_the_wall,
+        "round the wall, within both limits",
+    );
+    for (what, radius, cap) in [
+        ("asked past how far a walk may be headed", 5.0, 20.0),
+        (
+            "only a way longer than a walk may be leads there",
+            7.0,
+            10.0,
+        ),
+    ] {
+        let trail = walled(radius, cap).toward(behind_the_wall).trail();
+        assert!(
+            trail.iter().all(|at| at.length() < 1e-6),
+            "{what}, yet walked: {:?}",
+            trail.last()
+        );
+    }
+}
+
+fn distance_to_side(at: Pos<Meters>, a: Pos<Meters>, b: Pos<Meters>) -> f64 {
     let along = b - a;
     let t = ((at - a).dot(along) / along.square_length()).clamp(0.0, 1.0);
     (at - (a + along * t)).length()
@@ -363,11 +405,11 @@ fn a_footprint_fitted_to_a_model_takes_the_ground_under_all_of_it_a_walker_meets
         walls((4.0, 3.0), (5.0, 3.0)),
     ]
     .concat();
-    let fitted = |tall: f32| {
+    let fitted = |tall: f64| {
         Footprint::fitted(&boulder, Meters(tall), ModelHash("boulder".to_owned()))
             .expect("a model standing on the ground has a footprint")
     };
-    let takes = |footprint: &Footprint, x: f32| {
+    let takes = |footprint: &Footprint, x: f64| {
         footprint.covers(Pos::origin(), Degrees(0.0), 1.0, Pos::new(x, 0.0))
     };
     let grown = fitted(1.8);
@@ -390,7 +432,7 @@ fn a_footprint_fitted_to_a_model_takes_the_ground_under_all_of_it_a_walker_meets
         block((-2.25, 2.25), (2.0, 2.5)),
     ]
     .concat();
-    let arch = |tall: f32| {
+    let arch = |tall: f64| {
         Footprint::fitted(&archway, Meters(tall), ModelHash("arch".to_owned()))
             .expect("an archway stands on the ground")
     };
@@ -528,7 +570,7 @@ fn a_wader_slows_as_the_water_deepens_keeps_pace_where_water_slows_no_one_and_st
             },
             HEIGHTS,
             |column, _| {
-                Meters(if column as f32 >= shore * 2.0 {
+                Meters(if column as f64 >= shore * 2.0 {
                     deep
                 } else {
                     0.0
@@ -546,14 +588,14 @@ fn a_wader_slows_as_the_water_deepens_keeps_pace_where_water_slows_no_one_and_st
         let mut walk = Walk::on(game).toward(Offset::new(15.0, 0.0));
         let trail = walk.trail();
         let Some(kept) = kept else {
-            let furthest = trail.iter().map(|at| start + at.x).fold(0.0, f32::max);
+            let furthest = trail.iter().map(|at| start + at.x).fold(0.0, f64::max);
             assert!(
                 furthest < shore + 1.0,
                 "{wading:?}: {deep} m of water carries nobody on foot, yet a walker got to {furthest}",
             );
             continue;
         };
-        let steps: Vec<f32> = trail
+        let steps: Vec<f64> = trail
             .windows(2)
             .map(|pair| (pair[1] - pair[0]).length())
             .collect();
@@ -609,7 +651,7 @@ impl Walk {
         sim.serve("field")
             .add(movement::move_request)
             .plan(movement::AdvanceWalks::default());
-        region::hold_whole(&mut sim.world);
+        held_ground::hold_whole(&mut sim.world);
         let player = sim.join(1);
         let conn = sim.conn(1);
         let start = position(&sim.world, player).expect("the player");
@@ -747,14 +789,22 @@ fn assert_keeps_to_the_line(trail: &[Offset<Meters>], end: Offset<Meters>) {
 fn waypoints(end: Offset<Meters>) -> Vec<Offset<Meters>> {
     let length = end.length();
     let mut points: Vec<Offset<Meters>> = (0..length.floor() as usize)
-        .map(|metre| end * (metre as f32 / length))
+        .map(|metre| end * (metre as f64 / length))
         .collect();
     points.push(end);
     points
 }
 
+/// `game` letting a walk be headed across the whole of a wide ground.
+fn far_walking(game: Game) -> Game {
+    game.edit_settings(|settings| {
+        settings["walk_destination_radius"] = json!(600.0);
+        settings["walk_distance_cap"] = json!(1200.0);
+    })
+}
+
 /// The radius of the test game's bodies, as its player's model is.
-fn radius() -> f32 {
+fn radius() -> f64 {
     let game = Game::new()
         .area("field", &Map::open(4, 4), json!([]))
         .hero("field", 1.0, 1.0);

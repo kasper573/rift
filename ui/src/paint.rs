@@ -15,6 +15,33 @@ pub struct TextShadow {
     pub color: Color32,
 }
 
+/// A line through `points` in dashes of `dash` with `gap` between, laid only where it crosses
+/// what `painter` shows: a line running far past the view, as one seen across the ground toward
+/// the horizon does, costs what of it shows.
+pub fn dashed_line(painter: &Painter, points: &[Pos2], stroke: Stroke, dash: f32, gap: f32) {
+    let shown = painter.clip_rect().expand(stroke.width + dash + gap);
+    let mut run: Vec<Pos2> = Vec::new();
+    let lay = |run: &mut Vec<Pos2>| {
+        if run.len() >= 2 {
+            painter.add(Shape::dashed_line(run, stroke, dash, gap));
+        }
+        run.clear();
+    };
+    for pair in points.windows(2) {
+        match clipped(pair[0], pair[1], shown) {
+            Some((from, to)) => {
+                if run.last() != Some(&from) {
+                    lay(&mut run);
+                    run.push(from);
+                }
+                run.push(to);
+            }
+            None => lay(&mut run),
+        }
+    }
+    lay(&mut run);
+}
+
 /// The edge of `rect` in dashes of `dash` with `gap` between, laid inside it on whole pixels.
 pub fn dashed_rect(painter: &Painter, rect: Rect, stroke: Stroke, dash: f32, gap: f32) {
     let rect = rect.round_to_pixels(painter.pixels_per_point());
@@ -232,6 +259,21 @@ pub fn faded_image(
     painter.add(Shape::mesh(mesh));
 }
 
+/// The tint that lays a picture `share` of the way over what is drawn under it: at a half, half
+/// the light of each, so one laid over a picture like it shows as either does. The renderer
+/// blends in linear light, where a white scaled the way egui scales a colour, in gamma space,
+/// adds less of the picture than it takes away of what lies under it.
+pub fn laid_over(share: f32) -> Color32 {
+    let share = share.clamp(0.0, 1.0);
+    let lit = egui::ecolor::gamma_u8_from_linear_f32(share);
+    Color32::from_rgba_premultiplied(
+        lit,
+        lit,
+        lit,
+        egui::ecolor::linear_u8_from_linear_f32(share),
+    )
+}
+
 pub fn row_wash(painter: &Painter, rect: Rect) {
     painter.rect_filled(rect, 3.0, theme::ACCENT_SOFT);
 }
@@ -297,4 +339,34 @@ pub fn text_within(
     let rect = anchor.anchor_size(at, galley.size());
     painter.galley(rect.min, galley, ink);
     rect
+}
+
+/// The part of the segment from `from` to `to` inside `rect`, if any of it is.
+fn clipped(from: Pos2, to: Pos2, rect: Rect) -> Option<(Pos2, Pos2)> {
+    if !(from.x.is_finite() && from.y.is_finite() && to.x.is_finite() && to.y.is_finite()) {
+        return None;
+    }
+    let way = to - from;
+    let (mut enter, mut leave) = (0.0f32, 1.0f32);
+    for (step, low, high) in [
+        (way.x, rect.min.x - from.x, rect.max.x - from.x),
+        (way.y, rect.min.y - from.y, rect.max.y - from.y),
+    ] {
+        if step == 0.0 {
+            if low > 0.0 || high < 0.0 {
+                return None;
+            }
+            continue;
+        }
+        let (a, b) = (low / step, high / step);
+        enter = enter.max(a.min(b));
+        leave = leave.min(a.max(b));
+    }
+    let start = if enter > 0.0 {
+        from + way * enter
+    } else {
+        from
+    };
+    let end = if leave < 1.0 { from + way * leave } else { to };
+    (enter <= leave).then_some((start, end))
 }

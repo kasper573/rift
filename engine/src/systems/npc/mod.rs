@@ -443,7 +443,7 @@ pub fn settle(
     resident: &Resident,
     pack: Pack,
 ) -> Entity {
-    let at = movement::place_beside(world, area_id, &area.mesh(), resident.at);
+    let at = movement::place_beside(world, area_id, &area.walk(), resident.at);
     let entity = spawn(world, resident.npc, at, area_id, Some(pack));
     world.entity_mut(entity).insert(Home(resident.at));
     if let Some(mut actor) = world.get_mut::<Actor>(entity) {

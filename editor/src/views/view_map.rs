@@ -32,6 +32,10 @@ impl<V> ViewMap<V> {
         self.0.entry(key.to_owned()).or_insert_with(make)
     }
 
+    pub fn values(&self) -> impl Iterator<Item = &V> {
+        self.0.values()
+    }
+
     pub fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
         self.0.values_mut()
     }

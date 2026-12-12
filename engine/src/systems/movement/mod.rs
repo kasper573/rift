@@ -1,6 +1,6 @@
 mod berth;
 pub mod displace;
-mod navmesh;
+pub mod field;
 mod predict;
 pub mod query;
 mod spots;
@@ -9,7 +9,6 @@ pub use berth::{
     Aim, Approach, ApproachPlan, Berths, approach, hop_beside, place_beside, reachable,
     relocate_beside, settle, vacant_near,
 };
-pub use navmesh::{Island, NavMesh, SEAM_SNAP, TileLayer, kept_clear};
 pub use predict::{request_walk, walk_ahead};
 pub use spots::{Bodies, Spot, Spots, crowding};
 
@@ -31,9 +30,9 @@ use crate::core::math::{Offset, Pos};
 use crate::core::par;
 use crate::core::render::Pointed;
 use crate::core::tick::{Cached, Planner};
-use crate::core::units::{MeterPos, Meters, MetersPerSec, Radians, Seconds};
+use crate::core::units::{MeterPos, Meters, MetersPerSec, Millimeters, Radians, Seconds};
 use crate::systems::actor::{Action, Actor, ActorModel, appearance, held, set_facing};
-use crate::systems::area::HeldMesh;
+use crate::systems::area::AreaWalk;
 use crate::systems::mount::{self, Travels};
 use crate::systems::player::{conn_player, may_command};
 use crate::systems::stat::{self, StatKind};
@@ -51,6 +50,7 @@ pub fn register(app: &mut App) {
 }
 
 #[derive(Component, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(from = "PositionSent", into = "PositionSent")]
 pub struct Position {
     pub pos: Pos<Meters>,
     /// Counts each time the server put the entity somewhere rather than walked it there, so a client
@@ -61,6 +61,38 @@ pub struct Position {
     /// are the ones it stood in.
     #[serde(default)]
     pub hops: Jumps,
+}
+
+/// A position as it is sent and kept, to the millimetre: finer than anything shows it, in as few
+/// bytes as its distance from the ground's corner takes, however far out it lies.
+#[derive(Serialize, Deserialize)]
+struct PositionSent {
+    x: Millimeters,
+    y: Millimeters,
+    jumps: Jumps,
+    #[serde(default)]
+    hops: Jumps,
+}
+
+impl From<Position> for PositionSent {
+    fn from(position: Position) -> PositionSent {
+        PositionSent {
+            x: Millimeters::of(Meters(position.pos.x)),
+            y: Millimeters::of(Meters(position.pos.y)),
+            jumps: position.jumps,
+            hops: position.hops,
+        }
+    }
+}
+
+impl From<PositionSent> for Position {
+    fn from(sent: PositionSent) -> Position {
+        Position {
+            pos: Pos::new(sent.x.meters().0, sent.y.meters().0),
+            jumps: sent.jumps,
+            hops: sent.hops,
+        }
+    }
 }
 
 impl Position {
@@ -148,7 +180,7 @@ impl Interpolate for RenderPosition {
     }
 
     fn interpolate(&self, next: &RenderPosition, t: f32) -> RenderPosition {
-        RenderPosition(self.0 + (next.0 - self.0) * t)
+        RenderPosition(self.0 + (next.0 - self.0) * f64::from(t))
     }
 
     fn jumps(position: &Position) -> Jumps {
@@ -191,7 +223,7 @@ impl Path {
     /// a time rather than a whole one.
     fn amended(
         &self,
-        mesh: &NavMesh,
+        walk: &AreaWalk,
         at: Pos<Meters>,
         goal: Pos<Meters>,
     ) -> Option<Vec<Pos<Meters>>> {
@@ -206,7 +238,7 @@ impl Path {
             let stretch = from.distance(corner);
             if stretch >= lead {
                 let cut = from.toward(corner, lead);
-                let mut corners = mesh.route(cut, goal)?;
+                let mut corners = walk.route(cut, goal)?;
                 corners.reverse();
                 corners.push(cut);
                 corners.extend(&self.corners[kept..]);
@@ -252,7 +284,7 @@ const ON_THE_WAY: Meters = Meters(1e-3);
 /// How far a goal may drift, as a share of what is left to walk, before the walk is routed afresh
 /// from where the actor stands: a walk led on to a drifted goal is at most twice the drift longer
 /// than the shortest, so this bounds the detour to a fifth of the walk.
-const DRIFT_SHARE: f32 = 0.1;
+const DRIFT_SHARE: f64 = 0.1;
 
 /// Where an actor's walk ends. An actor walks for as long as it has one, along a [`Path`] planned to
 /// it whenever the path ends elsewhere. Only a player's goes out, for its own client to follow.
@@ -319,11 +351,50 @@ pub fn moving(world: &World, entity: Entity) -> bool {
     world.get::<MoveTarget>(entity).is_some()
 }
 
+/// How far any walk may go, as the game sets it: the bounds every walk keeps to, whoever sets out
+/// on it, and so every search for a way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WalkLimits {
+    pub destination_radius: Meters,
+    pub distance_cap: Meters,
+}
+
+impl WalkLimits {
+    pub fn of(content: &Content) -> WalkLimits {
+        let settings = content.built::<GameSettings>();
+        WalkLimits {
+            destination_radius: settings.walk_destination_radius,
+            distance_cap: settings.walk_distance_cap,
+        }
+    }
+
+    /// Whether a walk from `at` may be headed for `goal`.
+    pub fn may_head(self, at: Pos<Meters>, goal: Pos<Meters>) -> bool {
+        at.distance(goal) <= self.destination_radius
+    }
+
+    /// The way from `at` along `corners`, back to front, when it is no longer than a walk may be.
+    fn kept(self, at: Pos<Meters>, corners: Vec<Pos<Meters>>) -> Option<Vec<Pos<Meters>>> {
+        let mut from = at;
+        let mut length = 0.0;
+        for &corner in corners.iter().rev() {
+            length += from.distance(corner).0;
+            from = corner;
+        }
+        (length <= self.distance_cap.0).then_some(corners)
+    }
+}
+
 /// Sends the actor walking to `pos`, exactly there, and takes the spot. A walk already headed there
 /// carries on untouched, and one heading elsewhere turns toward it from where it is. An actor
-/// barred from moving sets out on no walk.
+/// barred from moving sets out on no walk, and none sets out for a goal farther than a walk may be
+/// headed.
 pub fn goto(world: &mut World, entity: Entity, pos: Pos<Meters>) {
     if traits::barring(world, entity, Attempt::Move).is_some() {
+        return;
+    }
+    let limits = WalkLimits::of(world.resource::<Content>());
+    if position(world, entity).is_some_and(|at| !limits.may_head(at, pos)) {
         return;
     }
     if world
@@ -364,7 +435,7 @@ impl Planner for AdvanceWalks {
         let ids: Vec<Entity> = self.movers.query(world).iter().collect();
         self.strides = ids
             .par_iter()
-            .with_min_len(par::grain(ids.len()))
+            .with_min_len(par::grain(world, ids.len()))
             .map(|&id| stride(world, id, dt))
             .collect();
         self.stride_of.clear();
@@ -487,7 +558,9 @@ fn stride(world: &World, id: Entity, dt: Seconds) -> MoverStep {
 /// How fast the actor moves: its pace, slowed by the water it wades through.
 pub fn speed_of(world: &World, entity: Entity) -> MetersPerSec {
     let pace = stat::effective(world, entity, StatKind::MovementSpeed);
-    MetersPerSec(Meters(pace * wading_share(world, entity)))
+    MetersPerSec(Meters(
+        f64::from(pace) * f64::from(wading_share(world, entity)),
+    ))
 }
 
 /// How water slows whoever wades through it: not at all at its edge, easing to `slowest` of their
@@ -504,7 +577,7 @@ pub struct Wading {
 impl Wading {
     /// The share of their pace a wader keeps in water `depth` deep.
     pub fn share_at(&self, depth: Meters) -> f32 {
-        let deep = (depth.0 / self.deepest.0).clamp(0.0, 1.0);
+        let deep = (depth.0 / self.deepest.0).clamp(0.0, 1.0) as f32;
         1.0 - (1.0 - self.slowest) * deep
     }
 
@@ -548,16 +621,16 @@ fn wading_share(world: &World, entity: Entity) -> f32 {
     }
 }
 
-/// The mesh the actor moves on: its area's ground, or its air for a flyer, the wild one when it is
-/// wild. A rider moves on the mesh of what they ride: the ground, the air, or the water deep
-/// enough to float it.
-pub fn mesh_of(content: &Content, world: &World, entity: Entity) -> Option<HeldMesh> {
+/// Where the actor goes: over its area's ground, or through its air for a flyer, kept out of the
+/// safe zones when it is wild. A rider goes where what they ride goes: over the ground, through
+/// the air, or on the water deep enough to float it.
+pub fn walk_of<'a>(content: &'a Content, world: &World, entity: Entity) -> Option<AreaWalk<'a>> {
     let area = area::of_in(content, world, entity)?;
     match mount::travels(content, world, entity) {
-        Some(Travels::Riding) => Some(area.mesh_for(false, false)),
-        Some(Travels::Flying { .. }) => Some(area.mesh_for(false, true)),
-        Some(Travels::Floating { draught }) => area.water_mesh(draught),
-        None => Some(area.mesh_for(area::wild(world, entity), airborne(world, entity))),
+        Some(Travels::Riding) => Some(area.walk_for(false, false)),
+        Some(Travels::Flying { .. }) => Some(area.walk_for(false, true)),
+        Some(Travels::Floating { draught }) => area.afloat(draught),
+        None => Some(area.walk_for(area::wild(world, entity), airborne(world, entity))),
     }
 }
 
@@ -580,13 +653,16 @@ pub fn pointed_spot(world: &World, walker: Entity, pointed: &Pointed) -> Option<
     }
 }
 
-/// Whether `walker` goes to `at` on what they walk.
+/// Whether `walker` goes to `at` on what they walk: nowhere farther off than a walk may be
+/// headed, which no walk sets out for.
 pub fn walks_at(world: &World, walker: Entity, at: Pos<Meters>) -> bool {
-    mesh_in(world, walker).is_some_and(|mesh| mesh.walkable(at))
+    let limits = WalkLimits::of(world.resource::<Content>());
+    position(world, walker).is_some_and(|from| limits.may_head(from, at))
+        && walk_in(world, walker).is_some_and(|walk| walk.walkable(at))
 }
 
-fn mesh_in(world: &World, entity: Entity) -> Option<HeldMesh> {
-    mesh_of(world.resource::<Content>(), world, entity)
+fn walk_in(world: &World, entity: Entity) -> Option<AreaWalk<'_>> {
+    walk_of(world.resource::<Content>(), world, entity)
 }
 
 /// The gait the actor's model covers ground at `speed` in, in the stance it stands in.
@@ -630,34 +706,39 @@ fn walk(
 
 fn plan(world: &World, entity: Entity, goal: Pos<Meters>) -> Option<Vec<Pos<Meters>>> {
     let at = position(world, entity)?;
-    let mesh = mesh_in(world, entity)?;
-    plan_on(&mesh, at, world.get::<Path>(entity), goal)
+    let walk = walk_in(world, entity)?;
+    let limits = WalkLimits::of(world.resource::<Content>());
+    plan_on(&walk, limits, at, world.get::<Path>(entity), goal)
 }
 
-/// The corners, back to front, of a walk to `goal` by an actor at `at` walking `path`. A goal the
-/// walk already passes keeps the walk as it is up to there; any other is routed afresh from where the
-/// actor stands.
+/// The corners, back to front, of a walk to `goal` by an actor at `at` walking `path`, within the
+/// `limits`. A goal the walk already passes keeps the walk as it is up to there; any other is routed
+/// afresh from where the actor stands.
 fn plan_on(
-    mesh: &NavMesh,
+    walk: &AreaWalk,
+    limits: WalkLimits,
     at: Pos<Meters>,
     path: Option<&Path>,
     goal: Pos<Meters>,
 ) -> Option<Vec<Pos<Meters>>> {
+    if !limits.may_head(at, goal) {
+        return None;
+    }
     if let Some(kept) = path.and_then(|path| path.through(at, goal)) {
         return Some(kept);
     }
-    if let Some(led_on) = path.and_then(|path| path.amended(mesh, at, goal)) {
-        return Some(led_on);
+    if let Some(led_on) = path.and_then(|path| path.amended(walk, at, goal)) {
+        return limits.kept(at, led_on);
     }
-    let mut corners = mesh.route(at, goal)?;
+    let mut corners = walk.route(at, goal)?;
     corners.reverse();
-    Some(corners)
+    limits.kept(at, corners)
 }
 
 fn distance_to_segment(a: Pos<Meters>, b: Pos<Meters>, point: Pos<Meters>) -> Meters {
     let along = b - a;
     let length2 = along.square_length();
-    let nearest = if length2 < f32::EPSILON {
+    let nearest = if length2 < f64::EPSILON {
         a
     } else {
         a + along * ((point - a).dot(along) / length2).clamp(0.0, 1.0)

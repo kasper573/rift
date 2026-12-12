@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 
 use bevy::prelude::*;
-use bevy::tasks::{IoTaskPool, Task};
+use bevy::tasks::Task;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +18,7 @@ use crate::core::net::auth::{Credentials, TokenClaims};
 use crate::core::os::{FetchFailure, Http, Profile, StartParams};
 use crate::core::time;
 use crate::core::units::{Radians, Seconds};
+use crate::core::work::{Work, WorkKind, WorkStep};
 use crate::systems::GameSettings;
 use crate::systems::actor::model_editor::ModelEditor;
 use crate::systems::actor::{Appearance, look};
@@ -29,6 +30,11 @@ use crate::systems::player::characters::{
     CharacterNameVerdict, CreateCharacter, CreateRefusal,
 };
 use crate::systems::player::names;
+
+/// A new character asked of the server.
+pub static MAKING: WorkKind = WorkKind::new("Making a character", WorkStep::Connecting);
+/// A name asked about of the server, as it is typed.
+pub static CHECKING_NAME: WorkKind = WorkKind::new("Checking a name", WorkStep::Connecting);
 
 /// A character being made: where, how far, and everything chosen for it so far.
 pub(crate) struct Creator {
@@ -278,7 +284,7 @@ impl Creator {
             written(content, &asked),
         );
         self.trouble = None;
-        self.making = Some(IoTaskPool::get().spawn(sent));
+        self.making = Some(world.resource::<Work>().spawn_io(&MAKING, sent));
     }
 
     /// Asks the server about the name once typing has paused, and hears what it says and what
@@ -412,7 +418,8 @@ impl Creator {
             credentials.authorization.clone(),
             body,
         );
-        self.checking = Some((name, IoTaskPool::get().spawn(asked)));
+        let asking = world.resource::<Work>().spawn_io(&CHECKING_NAME, asked);
+        self.checking = Some((name, asking));
     }
 
     fn hear_name(&mut self, content: &Content) {

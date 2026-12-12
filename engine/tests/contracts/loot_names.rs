@@ -135,7 +135,7 @@ fn names_past_what_the_game_shows_at_once_fold_the_lowest_ranks_and_the_farthest
     let crown = lie(&mut sim, "crown", at + Offset::new(11.0, 0.0), None);
     let bones: Vec<Entity> = (0..28)
         .map(|step| {
-            let along = 2.0 + 0.25 * step as f32;
+            let along = 2.0 + 0.25 * step as f64;
             lie(&mut sim, "bone", at + Offset::new(along, 1.0), None)
         })
         .collect();

@@ -24,9 +24,10 @@ use crate::systems::account::{AccountId, AccountIdentity};
 use crate::systems::actor::Appearance;
 use crate::systems::actor::look::{self, LookRefusal};
 use crate::systems::actor::model::ActorModel;
-use crate::systems::area::{AreaId, CharacterPlaceIndex, character_select};
+use crate::systems::area::{CharacterPlaceIndex, character_select};
 use crate::systems::class::ClassId;
 use crate::systems::item::ItemId;
+use crate::systems::region::Whereabouts;
 use crate::systems::save::DepartedCharacters;
 use crate::systems::save::load::{self, LoadedCharacter};
 
@@ -83,7 +84,8 @@ pub struct SavedAs {
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 pub struct SessionRequest {
     pub build: String,
-    pub rows: String,
+    /// The top page of the index of the content it runs, as the server's manifest names it.
+    pub content: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub character: Option<CharacterId>,
 }
@@ -148,7 +150,7 @@ fn present<'de, D: serde::Deserializer<'de>>(found: D) -> Result<bool, D::Error>
 pub struct CardSheet {
     pub class: ClassId,
     pub level: u32,
-    pub area: AreaId,
+    pub whereabouts: Whereabouts,
     pub appearance: Appearance,
     /// What it wears and holds, in the order it puts it on.
     pub worn: Vec<ItemId>,
@@ -698,7 +700,10 @@ impl AccountCharacters {
             sheet: Some(CardSheet {
                 class: character.class,
                 level: character.class.get(content).level_at(character.xp),
-                area: start_of(content, character).area,
+                whereabouts: {
+                    let start = start_of(content, character);
+                    Whereabouts::at(content, start.area, start.at)
+                },
                 appearance: character.appearance.resolve(content).clone(),
                 worn: character.equipped.iter().copied().collect(),
             }),

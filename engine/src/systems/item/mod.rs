@@ -1873,8 +1873,12 @@ fn scatter_pos(
     area: &area::Area,
 ) -> Pos<Meters> {
     let angle = turn + std::f32::consts::TAU * index as f32 / count as f32;
-    let spread = from + Offset::new(angle.cos() * scatter.0, angle.sin() * scatter.0);
-    area.mesh().nearest(spread).unwrap_or(from)
+    let spread = from
+        + Offset::new(
+            f64::from(angle.cos()) * scatter.0,
+            f64::from(angle.sin()) * scatter.0,
+        );
+    area.walk().nearest(spread).unwrap_or(from)
 }
 
 /// `items` one after another, with a plus between each two.

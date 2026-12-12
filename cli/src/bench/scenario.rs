@@ -82,6 +82,9 @@ pub enum Step {
     Stage(Staging),
     /// Walked into the nearest warp the client shows, into the area it leads to.
     CrossWarp,
+    /// The open map zoomed out as far as it goes and dragged about, then zoomed in as far as it
+    /// goes and dragged about, its pictures waited for after each.
+    BrowseMap,
 }
 
 #[derive(Clone, Debug)]
@@ -95,6 +98,8 @@ pub enum Cond {
     AtRest,
     /// The interface has stopped moving.
     Settled,
+    /// Every square of ground the maps show shows its picture.
+    MapsShown,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -106,6 +111,9 @@ pub enum CameraOp {
     Tilt(Degrees),
     /// Turned until the ground point lies straight ahead of the player on screen.
     Face(Pos<Meters>),
+    /// The wheel turned over open ground near the player, this many steps nearer when positive,
+    /// or as many as the camera takes.
+    Zoom(i32),
     Home,
 }
 

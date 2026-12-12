@@ -11,17 +11,17 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use engine::core::content::{Content, ContentId};
-use engine::core::math::{Pos, Size};
+use engine::core::math::{Offset, Pos, Size};
 use engine::core::render::transition::ScreenTransitionPhase;
-use engine::core::units::{Degrees, MeterPos, Meters, Radians, WindowPx};
+use engine::core::units::{Bytes, Degrees, MeterPos, Meters, Radians, Seconds, WindowPx};
 use engine::systems::area::{self, Place};
 use engine::systems::input::camera::DRAG_TURN;
-use engine::systems::input::map::{InputAction, InputBinding, InputMap, KeyModifiers};
+use engine::systems::input::map::{InputAction, InputBinding, InputMap, KeyModifiers, WheelTurn};
 use engine::systems::input::scope::InputScope;
 use engine::systems::player::snapshot::CharacterSnapshot;
 use engine::systems::probe::{
-    ProbeFrameQuestion, ProbeFrames, ProbeInput, ProbeInputSeen, ProbeShown, ProbeSnapshot,
-    ProbeUiElement, ProbeView,
+    ProbeFrameQuestion, ProbeFrames, ProbeGlance, ProbeInputSeen, ProbeMeasures, ProbeShown,
+    ProbeSnapshot, ProbeUiElement, ProbeView,
 };
 use engine::systems::staging::Staging;
 
@@ -42,18 +42,15 @@ pub struct Driver {
     screen: Option<Size<WindowPx>>,
     measuring: Option<Measuring>,
     steps: File,
-}
-
-/// What a scenario measured: its frames, and how long the area took to stand after each move.
-pub struct Measured {
-    pub window: Window,
-    pub stood_after_frames: Vec<u32>,
+    /// Whether the client times every run of its systems through what is measured.
+    systems: bool,
 }
 
 impl Driver {
     /// A client on a server of its own, its profile kept under `profile` as [`Playtest::start`]
     /// keeps it, every step it is put through noted in the log at `steps`, which a run's drivers
-    /// share. Its frames count from its first, for [`Driver::opened`].
+    /// share. Its frames count from its first, for [`Driver::opened`]. It times every run of its
+    /// systems through what is measured where `systems` asks, which costs the frames measured.
     pub fn start(
         game: &Path,
         content: &Content,
@@ -61,6 +58,7 @@ impl Driver {
         video: VideoPreset,
         profile: &Path,
         steps: &Path,
+        systems: bool,
     ) -> Result<Driver, Failure> {
         let play = Playtest::start(
             game,
@@ -85,7 +83,11 @@ impl Driver {
             screen: None,
             measuring: None,
             steps,
+            systems,
         };
+        if systems {
+            driver.measures(true)?;
+        }
         let arrived = hands::wait_for(
             &mut driver,
             "the player in the world or at character select",
@@ -111,23 +113,41 @@ impl Driver {
         Ok(driver)
     }
 
-    /// The frames from the player's entry into the world until the scenery stands whole where
-    /// they arrived, and the frame it stood at. The screens before the entry, signing in and
-    /// loading the content, frame slowly on purpose, so the opening leaves them out.
-    pub fn opened(&mut self) -> Result<(Window, u32), Failure> {
-        let outcome = hands::wait_for(self, "the scenery to stand", LONG, |snapshot| {
-            (!snapshot.scenery_standing).then_some(snapshot.frame)
+    /// The frames from the player's entry into the world until all their view shows stands where
+    /// they arrived, and how long the client took from its start until then. The screens before
+    /// the entry, signing in and loading the content, frame slowly on purpose, so the frames leave
+    /// them out.
+    pub fn opened(&mut self) -> Result<(Window, Seconds), Failure> {
+        let outcome = hands::wait_for(self, "the view to stand", LONG, |snapshot| {
+            snapshot.shown_whole.map(|_| ())
         });
+        let opening = Seconds(self.play.launched.elapsed().as_secs_f32());
         let measured = self.read_frames(true);
-        let measuring = self.measuring.take().expect("measuring the opening");
-        let stood = outcome?;
+        let mut measuring = self.measuring.take().expect("measuring the opening");
+        outcome?;
         measured?;
-        Ok((measuring.window, stood))
+        measuring.window.note_measures(self.measures(false)?, 0);
+        Ok((measuring.window, opening))
+    }
+
+    /// What the client measured of itself since it was last asked, every run of its systems
+    /// timed from now on where `systems` asks.
+    fn measures(&mut self, systems: bool) -> Result<ProbeMeasures, Failure> {
+        let answer = self.play.ask(&ProbeFrameQuestion::Measures { systems });
+        answer.map_err(|problem| self.died_or(problem))
     }
 
     /// Ends the client before another starts, so the two never draw at once.
     pub fn end(&mut self) {
         self.play.end();
+    }
+
+    /// What the client holds in memory and on the GPU.
+    pub fn memory(&mut self) -> Result<Held, Failure> {
+        Ok(Held {
+            client: self.play.client_memory(),
+            gpu: self.snapshot()?.gpu_memory,
+        })
     }
 
     pub fn adapter(&mut self) -> Result<Option<String>, Failure> {
@@ -148,17 +168,17 @@ impl Driver {
 
     /// Stages, sets up, and plays `scenario`, measuring its script, with nothing left open over
     /// the world by the scenario before, and the scene staged standing before the setup plays.
-    pub fn run(&mut self, scenario: &Scenario) -> Result<Measured, Failure> {
+    pub fn run(&mut self, scenario: &Scenario) -> Result<Window, Failure> {
         self.set_scene(&scenario.name, &scenario.stage, &scenario.setup)?;
+        let noted = self.measures(self.systems)?.timeline.stretches.len();
         let start = self.snapshot()?.frame;
         self.measuring = Some(Measuring::since(start));
         let outcome = self.play_script(scenario);
         let measuring = self.measuring.take().expect("measuring");
         outcome?;
-        Ok(Measured {
-            window: measuring.window.after_warm_up(scenario.warm_up),
-            stood_after_frames: measuring.stood_after_frames,
-        })
+        let mut window = measuring.window.after_warm_up(scenario.warm_up);
+        window.note_measures(self.measures(false)?, noted);
+        Ok(window)
     }
 
     /// Stages `stage` and plays `setup`, with nothing left open over the world by the scene
@@ -280,9 +300,11 @@ impl Driver {
         }
     }
 
-    fn arriving(&mut self) {
+    /// Times an arrival from frame `since`, the one the view began to move on in: a frame the
+    /// client reported then, as the frames read last may be a while behind it.
+    fn arriving(&mut self, since: u32) {
         if let Some(measuring) = &mut self.measuring {
-            measuring.arrival_since = Some(self.frame);
+            measuring.arrival_since = Some(since);
         }
     }
 
@@ -347,11 +369,13 @@ impl Driver {
             Step::Stage(staging) => match staging {
                 Staging::Walk { to } => self.walk(*to)?,
                 Staging::Place { .. } => {
-                    self.arriving();
+                    let now = self.snapshot()?.frame;
+                    self.arriving(now);
                     self.stage(staging)?;
                 }
                 _ => self.stage(staging)?,
             },
+            Step::BrowseMap => self.browse_map()?,
             Step::CrossWarp => {
                 let snapshot = self.snapshot()?;
                 let me = snapshot
@@ -367,10 +391,17 @@ impl Driver {
                     .min_by(|a, b| a.at.distance(me).0.total_cmp(&b.at.distance(me).0))
                     .cloned()
                     .ok_or_else(|| Failure::Harness("the client shows no warp".to_owned()))?;
+                let to = warp.to;
                 self.stage(&Staging::Walk { to: warp.at })?;
-                self.arriving();
+                let taken =
+                    hands::wait_for(self, "the warp to take the player", LONG, |snapshot| {
+                        (snapshot.transition != ScreenTransitionPhase::Idle
+                            || snapshot.sight.area == Some(to))
+                        .then_some(snapshot.frame)
+                    })?;
+                self.arriving(taken);
                 hands::wait_for(self, "the warp to lead on", LONG, move |snapshot| {
-                    (snapshot.sight.area == Some(warp.to)
+                    (snapshot.sight.area == Some(to)
                         && snapshot.sight.me.is_some()
                         && snapshot.transition == ScreenTransitionPhase::Idle)
                         .then_some(())
@@ -474,12 +505,31 @@ impl Driver {
             }
             Cond::Arrived(place) => {
                 let place = *place;
-                hands::wait_for(self, "the arrival", LONG, move |snapshot| {
-                    (snapshot.sight.area == Some(place.area)
-                        && snapshot.sight.me.is_some()
-                        && snapshot.transition == ScreenTransitionPhase::Idle)
-                        .then_some(())
+                let (mut covered, mut revealed) = (false, None);
+                let revealed = hands::wait_for(self, "the arrival", LONG, move |snapshot| {
+                    let here = snapshot.sight.area == Some(place.area)
+                        && snapshot
+                            .sight
+                            .me
+                            .as_ref()
+                            .is_some_and(|me| me.at.distance(place.at) <= PUT_DOWN_WITHIN);
+                    let shown = match snapshot.transition {
+                        ScreenTransitionPhase::Out | ScreenTransitionPhase::Hold => {
+                            covered = true;
+                            false
+                        }
+                        ScreenTransitionPhase::In | ScreenTransitionPhase::Idle => covered,
+                    };
+                    if let Some(whole) = snapshot.shown_whole.filter(|_| here && shown) {
+                        revealed.get_or_insert(whole);
+                    }
+                    (here && snapshot.transition == ScreenTransitionPhase::Idle).then_some(revealed)
                 })?;
+                if let Some(measuring) = &mut self.measuring
+                    && measuring.arrival_since.is_some()
+                {
+                    measuring.revealed = revealed;
+                }
                 Ok(())
             }
             Cond::Stood => {
@@ -490,10 +540,8 @@ impl Driver {
                 if let Some(measuring) = &mut self.measuring
                     && let Some(since) = measuring.arrival_since.take()
                 {
-                    measuring
-                        .stood_after_frames
-                        .push(seen.saturating_sub(since));
-                    measuring.window.arrived(since, seen);
+                    let stood = measuring.revealed.take().unwrap_or(seen);
+                    measuring.window.arrived(since, stood);
                 }
                 Ok(())
             }
@@ -523,6 +571,12 @@ impl Driver {
                         "the player stopped moving without coming to rest".to_owned(),
                     ));
                 }
+                Ok(())
+            }
+            Cond::MapsShown => {
+                hands::wait_for(self, "the maps' pictures", LONG, |snapshot| {
+                    (snapshot.map_tiles.shown >= snapshot.map_tiles.wanted).then_some(())
+                })?;
                 Ok(())
             }
             Cond::Settled => {
@@ -576,6 +630,19 @@ impl Driver {
         self.frame = snapshot.frame;
         self.screen = snapshot.screen;
         Ok(snapshot)
+    }
+
+    /// A glance at the client a frame after asking, with the frames read when they are due.
+    pub fn glance(&mut self) -> Result<ProbeGlance, Failure> {
+        self.read_frames(false)?;
+        let glance: ProbeGlance = match self.play.ask(&ProbeFrameQuestion::Glance) {
+            Ok(glance) => glance,
+            Err(problem) => return Err(self.died_or(problem)),
+        };
+        self.seen = glance.input.seen;
+        self.cursor = glance.input.cursor;
+        self.frame = glance.frame;
+        Ok(glance)
     }
 
     /// Reads the frames drawn since the last read into the measured window, when one is open and
@@ -683,6 +750,25 @@ impl Driver {
                     (to.x, to.y)
                 )))
             }
+            CameraOp::Zoom(steps) => {
+                let action = if steps > 0 {
+                    InputAction::ZoomIn
+                } else {
+                    InputAction::ZoomOut
+                };
+                let (lines, held) = self.wheel_binding(action)?;
+                let here = self.open_ground()?;
+                hands::move_pointer(self, here)?;
+                for _ in 0..steps.unsigned_abs() {
+                    let before = self.camera_settled()?.zoom;
+                    hands::hold(self, &held, |driver| hands::wheel(driver, lines).map(drop))?;
+                    let after = self.zoom_settled()?;
+                    if after == before {
+                        break;
+                    }
+                }
+                Ok(())
+            }
             CameraOp::Home => {
                 self.act(InputAction::CameraHome)?;
                 hands::wait_for(self, "the camera home", BUDGET, |snapshot| {
@@ -718,16 +804,16 @@ impl Driver {
             .ok_or_else(|| Failure::Harness("no view to steer".to_owned()))?;
         let pixels = by.0.abs() / DRAG_TURN.0;
         let nudge = if by.0 >= 0.0 { nudge } else { nudge.back() };
-        let (pressed, moved) = self.drag_by(button, held, here, pixels, nudge, |view| {
+        let moved = self.drag_by(button, held, here, pixels, nudge, |view| {
             read(view) != before
         })?;
         let after = self.camera_settled()?;
         if moved || read(&after) != before {
             return Ok(());
         }
-        let under = under_point(&pressed, here);
+        let under = under_point(&self.snapshot()?, here);
         hands::move_pointer(self, here)?;
-        let (_, moved) = self.drag_by(button, held, here, pixels, nudge, |view| {
+        let moved = self.drag_by(button, held, here, pixels, nudge, |view| {
             read(view) != before
         })?;
         let again = self.camera_settled()?;
@@ -745,8 +831,7 @@ impl Driver {
 
     /// Holds `button` with `held` on the pointer, which stands at `here`, and moves it `pixels`
     /// along `nudge`, starting over from `here` where the window's edge stops it, then lets go:
-    /// what the client showed as the button went down, and whether the view `moved` at any
-    /// nudge.
+    /// whether the view `moved` at any nudge.
     fn drag_by(
         &mut self,
         button: Button,
@@ -755,12 +840,12 @@ impl Driver {
         pixels: f32,
         nudge: Nudge,
         moved: impl Fn(&ProbeView) -> bool,
-    ) -> Result<(ProbeSnapshot, bool), Failure> {
+    ) -> Result<bool, Failure> {
         let modifiers = hands::modifier_keys(held);
         for key in &modifiers {
             hands::key_down(self, key)?;
         }
-        let pressed = hands::button_down(self, button)?;
+        hands::button_down(self, button)?;
         let mut at = here;
         let mut dragged = 0.0;
         let mut view_moved = false;
@@ -790,19 +875,82 @@ impl Driver {
         for key in modifiers.iter().rev() {
             hands::key_up(self, key)?;
         }
-        outcome.map(|()| (pressed, view_moved))
+        outcome.map(|()| view_moved)
     }
 
     /// The view once the camera has come to rest: unchanged over a couple of frames.
     fn camera_settled(&mut self) -> Result<ProbeView, Failure> {
         let mut last: Option<(Radians, Radians)> = None;
-        hands::wait_for(self, "the camera to settle", BUDGET, move |snapshot| {
-            let view = snapshot.view.as_ref()?;
+        hands::glance_for(self, "the camera to settle", BUDGET, move |glance| {
+            let view = glance.view.as_ref()?;
             let now = (view.yaw, view.pitch);
             let settled = last == Some(now);
             last = Some(now);
             settled.then_some(*view)
         })
+    }
+
+    /// The camera's zoom once it has stopped stepping: unchanged over a few snapshots.
+    fn zoom_settled(&mut self) -> Result<u8, Failure> {
+        let mut last: Option<u8> = None;
+        let mut still = 0;
+        hands::glance_for(self, "the zoom to settle", BUDGET, move |glance| {
+            let zoom = glance.view.as_ref()?.zoom;
+            still = if last == Some(zoom) { still + 1 } else { 0 };
+            last = Some(zoom);
+            (still >= ZOOM_STILL).then_some(zoom)
+        })
+    }
+
+    /// Zooms the open map out as far as it goes and drags it about, then in as far as it goes
+    /// and drags it about, waiting for its pictures after each, with the pointer over the middle
+    /// of the widest window open: the menu the map shows in.
+    fn browse_map(&mut self) -> Result<(), Failure> {
+        let snapshot = self.snapshot()?;
+        let middle = snapshot
+            .covered
+            .iter()
+            .max_by(|a, b| a.area().total_cmp(&b.area()))
+            .map(|rect| rect.center())
+            .ok_or_else(|| Failure::Harness("no window shows the map".to_owned()))?;
+        hands::move_pointer(self, middle)?;
+        for action in [InputAction::ZoomOut, InputAction::ZoomIn] {
+            let (lines, held) = self.wheel_binding(action)?;
+            for _ in 0..MAP_STEPS {
+                hands::hold(self, &held, |driver| hands::wheel(driver, lines).map(drop))?;
+                hands::frames(self, MAP_STEP_FRAMES)?;
+            }
+            self.wait(&Cond::MapsShown)?;
+            for drag in MAP_DRAGS {
+                hands::drag(
+                    self,
+                    Button::Left,
+                    &KeyModifiers::NONE,
+                    middle,
+                    middle + drag,
+                )?;
+                self.wait(&Cond::MapsShown)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The lines of the wheel, up when positive, and the modifiers the action is bound to.
+    fn wheel_binding(&self, action: InputAction) -> Result<(i32, KeyModifiers), Failure> {
+        self.inputs
+            .bindings(action)
+            .iter()
+            .find_map(|binding| match binding {
+                InputBinding::Wheel(gesture) => Some((
+                    match gesture.turn {
+                        WheelTurn::Up => 1,
+                        WheelTurn::Down => -1,
+                    },
+                    gesture.modifiers,
+                )),
+                _ => None,
+            })
+            .ok_or_else(|| Failure::Harness(format!("no wheel turn is bound to {action:?}")))
     }
 
     /// Where the ground nearest the player shows uncovered in the window: under the player, or
@@ -877,7 +1025,7 @@ impl Driver {
     }
 
     /// Presses the key the action is bound to, with its modifiers held.
-    fn act(&mut self, action: InputAction) -> Result<ProbeSnapshot, Failure> {
+    fn act(&mut self, action: InputAction) -> Result<ProbeGlance, Failure> {
         let gesture = self
             .inputs
             .bindings(action)
@@ -906,12 +1054,8 @@ impl Driven for Driver {
         Driver::snapshot(self)
     }
 
-    fn input(snapshot: &ProbeSnapshot) -> &ProbeInput {
-        &snapshot.input
-    }
-
-    fn frame_of(snapshot: &ProbeSnapshot) -> u32 {
-        snapshot.frame
+    fn glance(&mut self) -> Result<ProbeGlance, Failure> {
+        Driver::glance(self)
     }
 
     fn seen(&self) -> ProbeInputSeen {
@@ -935,14 +1079,25 @@ impl Driven for Driver {
     }
 }
 
+/// What a program holds in memory and on the GPU.
+#[derive(Clone, Copy, Default)]
+pub struct Held {
+    /// What the program holds in memory, the game client's or the editor's.
+    pub client: Bytes,
+    pub gpu: Bytes,
+}
+
 /// The measured window being filled: the frames read so far, where the next read starts, and
 /// the arrival being timed.
 struct Measuring {
     window: Window,
     since: u32,
     last_read: Instant,
-    stood_after_frames: Vec<u32>,
     arrival_since: Option<u32>,
+    /// The first frame of the arrival being timed that showed the view uncovered with all it
+    /// shows standing: the arrival is over then, however long the screen goes on fading in and
+    /// the far field out of the view goes on standing up.
+    revealed: Option<u32>,
 }
 
 impl Measuring {
@@ -951,13 +1106,28 @@ impl Measuring {
             window: Window::default(),
             since: frame,
             last_read: Instant::now(),
-            stood_after_frames: Vec::new(),
             arrival_since: None,
+            revealed: None,
         }
     }
 }
 
 const LONG: Duration = Duration::from_secs(180);
+/// How far from a staged place the player may stand and still count as put there: the server puts
+/// them beside it when someone else rests there.
+const PUT_DOWN_WITHIN: Meters = Meters(10.0);
+/// Snapshots the zoom must hold still over to have stopped stepping.
+const ZOOM_STILL: u32 = 4;
+/// Steps of the wheel that take the map from one end of its zoom to the other, the frames let
+/// pass between them, and the drags it is moved about by at each end.
+const MAP_STEPS: u32 = 12;
+const MAP_STEP_FRAMES: u32 = 4;
+const MAP_DRAGS: [Offset<WindowPx>; 4] = [
+    Offset::new(240.0, 0.0),
+    Offset::new(0.0, 180.0),
+    Offset::new(-240.0, 0.0),
+    Offset::new(0.0, -180.0),
+];
 /// How often the probe's ring of frames is read while measuring: well within what it holds at
 /// any frame rate.
 const READ_EVERY: Duration = Duration::from_secs(2);
@@ -983,7 +1153,7 @@ const REST_FRAMES: u32 = 12;
 const STAGE_RETRY: Duration = Duration::from_millis(500);
 /// Metres off the player, nearest first, where open ground is looked for when a window covers
 /// them.
-const OPEN_GROUND_OFFSETS: [(f32, f32); 13] = [
+const OPEN_GROUND_OFFSETS: [(f64, f64); 13] = [
     (0.0, 0.0),
     (2.0, 0.0),
     (-2.0, 0.0),

@@ -2,18 +2,19 @@ use engine::systems::area::stages::{COVER, PROP};
 use std::io;
 use std::sync::Arc;
 
-use bevy::math::{Vec2, Vec3};
+use bevy::math::{DVec3, Vec2, Vec3};
 use engine::core::content::{
-    Content, ContentFolder, FileHash, FolderEntry, FolderReader, LoadPurpose, LoadReport,
-    LoadWarnings, MemoryFolder, SETTINGS_FILE, load, version, write,
+    Content, ContentFolder, FileHash, FileVersion, FolderEntry, FolderReader, LoadPurpose,
+    LoadReport, LoadWarnings, MemoryFolder, SETTINGS_FILE, load, version, write,
 };
 use engine::core::ground::{
-    self as ground, GroundSize, Heightfield, MIN_SIDE, PaintMap, ShareMap, TileAt, WaterMap,
-    WaterSurface,
+    self as ground, Air, AirWarmth, GroundHeight, GroundSize, Heightfield, LaidGround,
+    MadeTerrainRule, MadeTerrains, PaintMap, PaintNames, RainMap, RainShare, Relief, TileAt,
+    TileKey, WarmthMap, WaterLevel, WaterMap, WaterSurface, Ways,
 };
-use engine::core::math::{Pos, Rect, Size};
-use engine::core::units::{GROUND_ORIGIN, Meters};
-use engine::systems::area::scenery::{Sources, prop_transform};
+use engine::core::math::{Pos, Rect, Size, Within};
+use engine::core::units::{Celsius, Degrees, GROUND_ORIGIN, MeterSize, Meters};
+use engine::systems::area::scenery::Sources;
 use engine::systems::area::{self, AreaDef, AreaId, PropDef, PropPlacement};
 use engine::systems::player;
 use serde_json::{Value, json};
@@ -21,10 +22,21 @@ use testkit::{Game, HEIGHTS, Map, box_glb, path, png, roof_glb};
 
 use crate::support::game;
 
+/// The roughness, in thousandths, rough ground is made with, and how gently a gentle shore rises.
+const ROUGH: u16 = 10;
+const GENTLE: f64 = 0.005;
+
+/// The first tile of the finest level of a ground.
+const FIRST: TileKey = TileKey {
+    level: 0,
+    column: 0,
+    row: 0,
+};
+
 /// The one tile of a ground up to a tile wide, as its file holds it.
 fn tile(heights: &Heightfield) -> Vec<u8> {
     heights
-        .encode_tile(TileAt { column: 0, row: 0 })
+        .encode_tile(FIRST)
         .expect("heights that aren't flat")
         .to_vec()
 }
@@ -39,7 +51,7 @@ fn hill() -> Heightfield {
         },
         HEIGHTS,
         |column, _| {
-            let x = column as f32 / ground::SAMPLES_PER_METER as f32 + GROUND_ORIGIN.x;
+            let x = f64::from(column) / f64::from(ground::SAMPLES_PER_METER) + GROUND_ORIGIN.x;
             Meters(match x {
                 x if x <= 4.0 => 0.0,
                 x if x <= 6.0 => (x - 4.0) * 0.5,
@@ -57,12 +69,10 @@ fn the_ground_walks_where_it_is_flat_enough_and_painted_walkable() {
     ]);
     let content = game()
         .area("hill", &map, json!([]))
-        .part("area", "hill", "height/0_0.png", tile(&hill()))
-        .part("area", "hill", "height_overview.png", overview(&hill()))
+        .ground("hill", &hill())
         .load();
     let hill = area::load(&content, area_id(&content, "hill"));
-    let _held = hill.hold(hill.ground_size().each_tile());
-    let walks = |x: f32, y: f32| hill.mesh().walkable(Pos::new(x, y));
+    let walks = |x: f64, y: f64| hill.walk().walkable(Pos::new(x, y));
 
     assert!(walks(2.0, 2.0), "flat ground");
     assert!(walks(4.0, 2.0), "a gentle slope");
@@ -78,7 +88,7 @@ fn the_ground_walks_where_it_is_flat_enough_and_painted_walkable() {
 #[test]
 fn a_props_footprint_blocks_the_ground_under_it_and_a_scatter_strews_the_same_props_for_its_seed_clear_of_what_stands()
  {
-    let hut = |x: f32, y: f32| -> Rect<Meters> {
+    let hut = |x: f64, y: f64| -> Rect<Meters> {
         Rect::new(Pos::new(x - 1.5, y - 1.0), Size::new(3.0, 2.0))
     };
     let huts = [hut(2.0, 2.0), hut(5.5, 5.5)];
@@ -102,20 +112,24 @@ fn a_props_footprint_blocks_the_ground_under_it_and_a_scatter_strews_the_same_pr
     };
     let content = field(&["tuft"], false).load();
     let field_area = area::load(&content, area_id(&content, "field"));
-    let _held = field_area.hold(field_area.ground_size().each_tile());
 
-    assert!(!field_area.mesh().walkable(Pos::new(4.0, 4.0)));
-    assert!(field_area.mesh().walkable(Pos::new(5.0, 4.0)));
+    assert!(!field_area.walk().walkable(Pos::new(4.0, 4.0)));
+    assert!(field_area.walk().walkable(Pos::new(5.0, 4.0)));
     assert!(
-        field_area.mesh().walkable(Pos::new(1.0, 6.0)),
+        field_area.walk().walkable(Pos::new(1.0, 6.0)),
         "a tuft takes no ground"
     );
     let region = Rect::new(GROUND_ORIGIN, Size::new(8.0, 8.0));
-    assert!(field_area.props.iter().all(|prop| region.contains(prop.at)));
+    let strewn_field = field_area.props_within(field_area.size.bounds());
+    assert!(strewn_field.iter().all(|prop| region.contains(prop.at)));
 
     let again = field(&["tuft"], false).load();
     let again = area::load(&again, area_id(&again, "field"));
-    assert_eq!(again.props, field_area.props, "the same seed strews alike");
+    assert_eq!(
+        again.props_within(again.size.bounds()),
+        strewn_field,
+        "the same seed strews alike"
+    );
 
     let open = field(&["tuft", "pebble"], false).load();
     let open = area::load(&open, area_id(&open, "field"));
@@ -139,11 +153,12 @@ fn a_props_footprint_blocks_the_ground_under_it_and_a_scatter_strews_the_same_pr
                     .max(0.0);
                 (dx * dx + dy * dy).sqrt()
             })
-            .fold(f32::INFINITY, f32::min)
-            - reach(placed)
+            .fold(f64::INFINITY, f64::min)
+            - f64::from(reach(placed))
     };
-    let strewn = open.props[2..].to_vec();
-    let kept = &area::load(&built, area_id(&built, "field")).props;
+    let strewn = open.props_within(open.size.bounds())[2..].to_vec();
+    let built_field = area::load(&built, area_id(&built, "field"));
+    let kept = built_field.props_within(built_field.size.bounds());
     let kept = kept[2..kept.len() - 1].to_vec();
     let mut left = strewn.iter();
     for placed in &kept {
@@ -172,9 +187,11 @@ fn a_props_footprint_blocks_the_ground_under_it_and_a_scatter_strews_the_same_pr
 
 /// A prop snapping to the ground rests on what lies under it, its shape as it is: out of a floor
 /// it is placed inside onto the floor's top, on bare ground where nothing else lies, and along a
-/// slope, lifted until no part of it sinks in.
+/// slope, lifted until no part of it sinks in. A prop afloat stands on the water's surface where
+/// water lies, and on the ground where it is dry.
 #[test]
-fn a_prop_stands_on_the_ground_under_it_sunk_as_placed_or_snapped_along_its_slope() {
+fn a_prop_stands_on_the_ground_under_it_sunk_or_raised_as_placed_snapped_along_its_slope_or_afloat()
+{
     let floor = box_glb(Vec3::new(3.0, 0.3, 3.0), "stone", [1.0; 4]);
     let shine = box_glb(Vec3::new(1.0, 0.05, 1.0), "light", [1.0; 4]);
     let eave = roof_glb(Vec2::new(1.6, 1.6), 2.5, "tiles", [1.0; 4]);
@@ -184,7 +201,7 @@ fn a_prop_stands_on_the_ground_under_it_sunk_as_placed_or_snapped_along_its_slop
         .prop_of(
             "shine",
             shine,
-            json!({ "footprint": { "type": "none" }, "snap_to_ground": true }),
+            json!({ "footprint": { "type": "none" }, "stands": "snap" }),
         )
         .area(
             "hill",
@@ -198,13 +215,14 @@ fn a_prop_stands_on_the_ground_under_it_sunk_as_placed_or_snapped_along_its_slop
                 { "type": "prop", "prop": path("prop", "shine"), "at": { "x": 3.2, "y": 4.4 } },
             ]),
         )
-        .part("area", "hill", "height/0_0.png", tile(&hill()))
-        .part("area", "hill", "height_overview.png", overview(&hill()))
+        .ground("hill", &hill())
         .load();
     let hill_area = area::load(&content, area_id(&content, "hill"));
     let stands = |index: usize| {
-        let placed = &hill_area.props[index];
-        prop_transform(&hill_area.heights, &hill_area.snap_surfaces, placed)
+        let placed = hill_area.placed_props().nth(index).expect("a placed prop");
+        hill_area
+            .snap_surfaces
+            .stand((&hill_area.heights, &hill_area.water), placed)
     };
     let slope = Vec3::new(-0.5, 1.0, 0.0).normalize();
     for (index, foot, up, case) in [
@@ -230,9 +248,9 @@ fn a_prop_stands_on_the_ground_under_it_sunk_as_placed_or_snapped_along_its_slop
     ] {
         let stood = stands(index);
         assert!(
-            (stood.translation.y - foot).abs() < 0.02,
+            (stood.foot.0 as f32 - foot).abs() < 0.02,
             "a snapping prop rests {case}: its foot at {}, not {foot}",
-            stood.translation.y
+            stood.foot.0
         );
         assert!(
             (stood.rotation * Vec3::Y).angle_between(up) < 0.02,
@@ -241,40 +259,66 @@ fn a_prop_stands_on_the_ground_under_it_sunk_as_placed_or_snapped_along_its_slop
         );
     }
     {
+        let floe = box_glb(Vec3::new(2.0, 0.4, 2.0), "ice", [1.0; 4]);
         let content = game()
             .prop("boulder", json!({ "type": "none" }))
+            .prop_of(
+                "floe",
+                floe,
+                json!({ "footprint": { "type": "none" }, "stands": "afloat" }),
+            )
             .area(
                 "hill",
                 &Map::open(8, 8),
                 json!([
                     { "type": "prop", "prop": path("prop", "boulder"), "at": { "x": 2.0, "y": 3.0 } },
-                    { "type": "prop", "prop": path("prop", "boulder"), "at": { "x": 7.0, "y": 3.0 }, "sunk": 1.5 },
+                    { "type": "prop", "prop": path("prop", "boulder"), "at": { "x": 7.0, "y": 3.0 }, "rise": -1.5 },
+                    { "type": "prop", "prop": path("prop", "boulder"), "at": { "x": 7.0, "y": 3.0 }, "rise": 0.5 },
+                    { "type": "prop", "prop": path("prop", "floe"), "at": { "x": 2.0, "y": 3.0 } },
+                    { "type": "prop", "prop": path("prop", "floe"), "at": { "x": 2.0, "y": 5.0 }, "rise": -0.3 },
+                    { "type": "prop", "prop": path("prop", "floe"), "at": { "x": 7.0, "y": 3.0 } },
                 ]),
             )
-            .part("area", "hill", "height/0_0.png", tile(&hill()))
-            .part("area", "hill", "height_overview.png", overview(&hill()))
+            .ground("hill", &hill())
+            .water(
+                "hill",
+                &WaterSurface::from_fn(hill().size(), HEIGHTS, |_, _| Meters(POND_SURFACE)),
+            )
             .load();
         let hill_area = area::load(&content, area_id(&content, "hill"));
 
         let standing: Vec<f32> = hill_area
-            .props
-            .iter()
+            .placed_props()
             .map(|placed| {
-                prop_transform(&hill_area.heights, &hill_area.snap_surfaces, placed)
-                    .translation
-                    .y
+                hill_area
+                    .snap_surfaces
+                    .stand((&hill_area.heights, &hill_area.water), placed)
+                    .foot
+                    .0 as f32
             })
             .collect();
-        let expected = [0.0, 3.0 - 1.5];
+        let expected = [
+            0.0,
+            3.0 - 1.5,
+            3.0 + 0.5,
+            POND_SURFACE as f32,
+            POND_SURFACE as f32 - 0.3,
+            3.0,
+        ];
         assert!(
             standing
                 .iter()
                 .zip(expected)
                 .all(|(stands, ground)| (stands - ground).abs() < 0.01),
-            "a prop stands on the ground, a sunk one that far under it: {standing:?}"
+            "a prop stands on the ground, a sunk or raised one that far under or over it, and one \
+             afloat on the water's surface where water lies, on the ground where it is dry: \
+             {standing:?}, not {expected:?}"
         );
     }
 }
+
+/// How high the pond's surface stands over the hill: over its foot, under its top.
+const POND_SURFACE: f64 = 2.0;
 
 #[test]
 fn a_walk_leads_to_every_point_the_ground_holds() {
@@ -287,15 +331,14 @@ fn a_walk_leads_to_every_point_the_ground_holds() {
         .area("field", &Map::open(9, 9), json!(rocks))
         .load();
     let field = area::load(&content, area_id(&content, "field"));
-    let _held = field.hold(field.ground_size().each_tile());
-    let mesh = field.mesh();
+    let mesh = field.walk();
     let from = Pos::new(0.5, 0.5);
     assert!(mesh.walkable(from));
     let step = 0.04;
     let across = (9.0 / step) as i32;
     let held: Vec<Pos<Meters>> = (0..across)
         .flat_map(|column| (0..across).map(move |row| (column, row)))
-        .map(|(column, row)| Pos::new(column as f32 * step - 0.5, row as f32 * step - 0.5))
+        .map(|(column, row)| Pos::new(f64::from(column) * step - 0.5, f64::from(row) * step - 0.5))
         .filter(|&point| mesh.walkable(point) && mesh.connects(from, point))
         .collect();
     assert!(
@@ -314,14 +357,14 @@ fn a_walk_leads_to_every_point_the_ground_holds() {
 #[test]
 fn an_area_is_held_to_its_budgets_of_lights_and_props() {
     let light = |x: f32| json!({ "type": "light", "at": { "x": x, "y": 2.0 }, "color": [255, 200, 120], "intensity": 4.0, "radius": 3.0, "height": 2.0 });
-    let lights: Vec<Value> = (0..9).map(|i| light(i as f32 + 1.0)).collect();
+    let lights: Vec<Value> = (0..513).map(|i| light((i % 14) as f32 + 1.0)).collect();
     let scatter = |density: f32| json!({ "type": "scatter", "props": [path("prop", "tuft")], "region": { "x": -0.5, "y": -0.5, "w": 16.0, "h": 16.0 }, "per_square_meter": density, "seed": 1 });
     let cases: [(&str, Value); 3] = [
         ("too many lights", Value::Array(lights)),
         ("too many props", json!([scatter(2.0)])),
         (
             "too many props",
-            Value::Array((0..5).map(|_| scatter(1.95)).collect()),
+            Value::Array((0..257).map(|_| scatter(1.95)).collect()),
         ),
     ];
     for (rule, modules) in cases {
@@ -338,12 +381,8 @@ fn an_area_is_held_to_its_budgets_of_lights_and_props() {
         .prop("tuft", json!({ "type": "none" }))
         .area("meadow", &Map::open(16, 16), json!([scatter(1.9)]))
         .load();
-    assert_eq!(
-        area::load(&content, area_id(&content, "meadow"))
-            .props
-            .len(),
-        487
-    );
+    let meadow = area::load(&content, area_id(&content, "meadow"));
+    assert_eq!(meadow.props_within(meadow.size.bounds()).len(), 487);
 }
 
 #[test]
@@ -372,7 +411,10 @@ fn fog_lies_over_the_ground_where_it_is_placed_no_thicker_than_the_game_lets_a_p
     let lying: Vec<(Rect<Meters>, Meters, Meters, Meters)> = meadow
         .fogs
         .iter()
-        .map(|laid| (laid.bank.rect, laid.bank.sight, laid.bank.depth, laid.floor))
+        .map(|laid| {
+            let floor = laid.bank.floor(&meadow.heights, &meadow.water);
+            (laid.bank.rect, laid.bank.sight, laid.bank.depth, floor)
+        })
         .collect();
     assert_eq!(
         lying,
@@ -478,7 +520,8 @@ fn a_footprint_is_refused_when_it_crosses_itself_or_was_fitted_to_a_model_since_
 }
 
 #[test]
-fn ground_reads_in_blocks_and_overviews_that_follow_its_edits_each_tile_versioned_by_its_values() {
+fn ground_reads_in_blocks_and_its_coarser_levels_follow_its_edits_each_tile_versioned_by_its_values()
+ {
     let size = GroundSize {
         width: 512,
         height: 256,
@@ -486,9 +529,14 @@ fn ground_reads_in_blocks_and_overviews_that_follow_its_edits_each_tile_versione
     let pixel = |column: u32, row: u32| ((column / 7 + row / 5) % 4) as u8;
     let paint = PaintMap::from_fn(size, pixel);
     let (west, east) = (TileAt { column: 0, row: 0 }, TileAt { column: 1, row: 0 });
+    for tile in [west, east] {
+        paint.tile_values(tile.key()).expect("a tile of the paint");
+    }
     let read = [paint.version(west), paint.version(east)];
     let mut edited = paint.clone();
-    edited.set(596, 4, 9);
+    for (column, row) in [(596, 4), (597, 4), (596, 5), (597, 5)] {
+        edited.set(column, row, 9);
+    }
     assert_eq!(
         [paint.version(west), paint.version(east)],
         read,
@@ -498,7 +546,7 @@ fn ground_reads_in_blocks_and_overviews_that_follow_its_edits_each_tile_versione
     assert_ne!(edited.version(east), read[1], "the tile set");
 
     assert_eq!(
-        edited.block((-1, -1), 3, 3),
+        edited.block_at(0, (-1, -1), 3, 3),
         [
             [pixel(0, 0), pixel(0, 0), pixel(1, 0)],
             [pixel(0, 0), pixel(0, 0), pixel(1, 0)],
@@ -508,26 +556,932 @@ fn ground_reads_in_blocks_and_overviews_that_follow_its_edits_each_tile_versione
         "from before the start, the nearest past the edge"
     );
     assert_eq!(
-        edited.block((1023, 10), 3, 1),
+        edited.block_at(0, (1023, 10), 3, 1),
         [pixel(1023, 10); 3],
         "past the far edge"
     );
+    assert_eq!(edited.block_at(0, (595, 4), 3, 1), [pixel(595, 4), 9, 9]);
     assert_eq!(
-        edited.block((595, 4), 3, 1),
-        [pixel(595, 4), 9, pixel(597, 4)]
+        edited.value_at(1, 298, 2),
+        9,
+        "the level above holds what the four pixels under it say"
+    );
+    assert_ne!(paint.value_at(1, 298, 2), 9);
+}
+
+#[test]
+fn ground_read_at_hand_works_nothing_out_and_reads_as_ever_once_what_it_missed_is_worked_out() {
+    let size = GroundSize {
+        width: 512,
+        height: 512,
+    };
+    let rising = |column: u32, _: u32| Meters(f64::from(column) * 0.01);
+    let exact = Heightfield::from_fn(size, HEIGHTS, rising);
+    let ground = Heightfield::from_fn(size, HEIGHTS, rising);
+    let at = Pos::new(GROUND_ORIGIN.x + 300.3, GROUND_ORIGIN.y + 40.7);
+    let under = Rect::new(at, Size::zero());
+    let seen = ground.at_hand();
+
+    let coarse = seen.height_at(at);
+    assert!(!ground.is_warm(under), "the read worked the ground out");
+    assert!(seen.missed_any(), "the read noted nothing as missed");
+    assert!(
+        (coarse.0 - exact.height_at(at).0).abs() < 0.5,
+        "a coarser level tells about how high the ground lies: {coarse:?}"
     );
 
+    seen.work_out_missed();
+    assert!(ground.is_warm(under), "what was missed is at hand");
+    assert_eq!(seen.height_at(at), exact.height_at(at));
+    assert!(!seen.missed_any(), "a read that found its ground missed it");
+
+    // Ground that keeps what the ground above held but where an edit raised a corner holds
+    // nothing of the levels over the corner: read at hand, it makes do with the coarsest level
+    // as it last stood, rather than work out every level the edit reaches.
+    let raised_by = |column: u32, row: u32| {
+        let corner = column < 64 && row < 64;
+        Meters(if corner { 4.0 } else { rising(column, row).0 })
+    };
+    let raised = Heightfield::from_fn(size, HEIGHTS, raised_by);
+    let corner = TileKey {
+        level: 0,
+        column: 0,
+        row: 0,
+    };
+    let above = DVec3::new(GROUND_ORIGIN.x + 10.0, 100.0, GROUND_ORIGIN.y + 10.0);
+    let down = DVec3::NEG_Y;
+    ground.at_hand().first_under(above, down, 0.0, 200.0);
+    let kept = raised.keeping(&ground, |key| key != corner);
+    let seen = kept.at_hand();
+    let held = kept.held().tiles;
+    seen.first_under(above, down, 0.0, 200.0);
     assert_eq!(
-        edited.overview_at(&[74], &[0]),
-        [9],
-        "the overview follows the edit"
+        kept.held().tiles,
+        held,
+        "the ray worked out the levels over the edit"
     );
-    assert_eq!(paint.overview_at(&[74], &[0]), [pixel(596, 4)]);
-    assert_eq!(edited.overview_span(east), ((64, 0), 64, 64));
+    assert!(seen.missed_any(), "the ray noted nothing as missed");
+    seen.work_out_missed();
     assert_eq!(
-        Heightfield::flat(size, HEIGHTS).overview_span(west),
-        ((0, 0), 65, 65),
-        "heights' tiles share the samples on their seam"
+        seen.first_under(above, down, 0.0, 200.0),
+        Heightfield::from_fn(size, HEIGHTS, raised_by).first_under(above, down, 0.0, 200.0),
+        "once what it missed is worked out, the ray meets the ground as it stands"
+    );
+
+    // Ground loaded again takes in what the earlier load holds where both read the same, and
+    // reads at hand what the earlier works out while the later loads too, as a view goes on
+    // reading the earlier until the later is shown.
+    let again = Heightfield::from_fn(size, HEIGHTS, rising);
+    let kept = again
+        .kept_from(&ground, |_| true)
+        .expect("the two read alike");
+    again.take_in(&kept);
+    let later = Pos::new(GROUND_ORIGIN.x + 100.3, GROUND_ORIGIN.y + 400.7);
+    ground.warm(Rect::new(later, Size::zero()));
+    let seen = again.at_hand();
+    assert_eq!(seen.height_at(later), exact.height_at(later));
+    assert!(
+        !seen.missed_any(),
+        "the later load misses what the earlier worked out after it began"
+    );
+
+    // Ground loaded again after an edit raised a corner, as an undo or a stroke's load is: read
+    // at hand over the corner, it makes do with the coarsest level as the earlier load last held
+    // it, rather than work out every level the edit reaches.
+    let raised_again = Heightfield::from_fn(size, HEIGHTS, raised_by);
+    let kept = raised_again
+        .kept_from(&ground, |key| key != corner)
+        .expect("the two differ in a tile alone");
+    raised_again.take_in(&kept);
+    let seen = raised_again.at_hand();
+    let held = raised_again.held().tiles;
+    seen.first_under(above, down, 0.0, 200.0);
+    assert_eq!(
+        raised_again.held().tiles,
+        held,
+        "the ray worked out the levels over the edit of a ground loaded again"
+    );
+    assert!(seen.missed_any(), "the ray noted nothing as missed");
+    seen.work_out_missed();
+    assert_eq!(
+        seen.first_under(above, down, 0.0, 200.0),
+        Heightfield::from_fn(size, HEIGHTS, raised_by).first_under(above, down, 0.0, 200.0),
+        "once what it missed is worked out, the ray meets the ground loaded again"
+    );
+}
+
+#[test]
+fn ground_set_at_a_coarse_level_makes_the_finer_levels_under_it_but_where_they_say_otherwise() {
+    let size = GroundSize {
+        width: 8192,
+        height: 8192,
+    };
+    let relief = Relief {
+        lowest: Meters(-100.0),
+        highest: Meters(100.0),
+        detail: 0,
+        roughness: 0,
+    };
+    let height = |meters: f64| GroundHeight::of(Meters(meters));
+    let mut ground = Heightfield::new(size, relief);
+    ground.set_sample(3200, 3200, Meters(10.0));
+    for (column, row) in [(100, 100), (200, 200)] {
+        ground.put_on(4, column, row, height(50.0));
+    }
+    assert_eq!(
+        ground.value_at(0, 1600, 1600),
+        height(50.0),
+        "a finest sample under the coarse one reads as it says"
+    );
+    assert_eq!(
+        ground.value_at(5, 50, 50),
+        height(50.0),
+        "the level above agrees with it"
+    );
+    assert_eq!(
+        [ground.value_at(0, 3200, 3200), ground.value_at(4, 200, 200)],
+        [height(10.0); 2],
+        "what a finer level said before stands, on every level"
+    );
+
+    // A block set at a coarse level at once, as a wide brush sets one, reads as the same values
+    // set one by one, on every level: across a tile's seam, where reads had already made the
+    // levels over and under it, and where a finer sample said otherwise before.
+    let (first, side) = ((240u32, 236u32), 24u32);
+    let block = |column: u32, row: u32| Some(height(f64::from(column + row) * 0.05 - 20.0));
+    let begun = || {
+        let mut ground = Heightfield::new(size, relief);
+        ground.set_sample((first.0 << 4) + 37, (first.1 << 4) + 51, Meters(-7.0));
+        for level in 0..=8 {
+            ground.block_at(
+                level,
+                (
+                    i64::from(first.0 << 4 >> level),
+                    i64::from(first.1 << 4 >> level),
+                ),
+                (side << 4 >> level).max(2),
+                (side << 4 >> level).max(2),
+            );
+        }
+        ground
+    };
+    let mut one_by_one = begun();
+    for row in first.1..first.1 + side {
+        for column in first.0..first.0 + side {
+            if let Some(value) = block(column, row) {
+                one_by_one.put_on(4, column, row, value);
+            }
+        }
+    }
+    let mut at_once = begun();
+    at_once.put_block(4, first, side, side, block);
+    for level in 0..=8 {
+        let read = |ground: &Heightfield| {
+            let from = |at: u32| i64::from(at << 4 >> level) - 2;
+            let wide = (side << 4 >> level) + 4;
+            ground.block_at(level, (from(first.0), from(first.1)), wide, wide)
+        };
+        assert_eq!(
+            read(&at_once),
+            read(&one_by_one),
+            "level {level} reads otherwise for a block set at once"
+        );
+    }
+}
+
+#[test]
+fn ground_made_from_the_levels_above_reads_alike_however_it_is_reached() {
+    let size = GroundSize {
+        width: 8192,
+        height: 8192,
+    };
+    let relief = Relief {
+        lowest: Meters(-100.0),
+        highest: Meters(100.0),
+        detail: 600,
+        roughness: 0,
+    };
+    let ground = || {
+        let mut ground = Heightfield::new(size, relief);
+        for (column, row, meters) in [(3, 3, 40.0), (4, 3, -20.0), (3, 4, 15.0), (5, 5, 70.0)] {
+            ground.put_on(5, column, row, GroundHeight::of(Meters(meters)));
+        }
+        ground
+    };
+    let seams = [250, 255, 256, 257, 511, 512, 700];
+    let read = |ground: &Heightfield| -> Vec<GroundHeight> {
+        seams
+            .iter()
+            .flat_map(|&row| seams.iter().map(move |&column| (column, row)))
+            .map(|(column, row)| ground.value_at(0, column, row))
+            .collect()
+    };
+    let straight = ground();
+    let from_above = ground();
+    for level in (1..=4).rev() {
+        for &at in &seams {
+            from_above.value_at(level, at >> level, at >> level);
+        }
+    }
+    assert_eq!(
+        read(&straight),
+        read(&from_above),
+        "read at once, or after the levels above it were read"
+    );
+    let block = ground().block_at(0, (250, 250), 12, 12);
+    let one_by_one: Vec<GroundHeight> = (250..262)
+        .flat_map(|row| (250..262).map(move |column| (column, row)))
+        .map(|(column, row)| straight.value_at(0, column, row))
+        .collect();
+    assert_eq!(block, one_by_one, "in a block across a seam, or one by one");
+}
+
+/// Ground made on a steep slope is carved into gullies down it. Flat ground stays as flat as the
+/// level above lays it where the relief has no roughness, and where it has, it bumps of its own,
+/// more the rougher it is, never so far as to stand out of the slope's own lie.
+#[test]
+fn ground_made_on_a_steep_slope_is_carved_into_gullies_down_it_and_flat_ground_is_as_rough_as_its_relief()
+ {
+    let size = GroundSize {
+        width: 32768,
+        height: 32768,
+    };
+    let level = 6;
+    let spacing = TileKey::spacing(level).0;
+    let laid = |x: f64| 100.0 + 0.4 * (x - 2048.0).clamp(0.0, 2048.0);
+    let ground = |roughness: u16| {
+        let relief = Relief {
+            lowest: Meters(-100.0),
+            highest: Meters(2000.0),
+            detail: 500,
+            roughness,
+        };
+        let mut ground = Heightfield::new(size, relief);
+        ground.put_level(level, |column, _| {
+            Some(GroundHeight::of(Meters(laid(f64::from(column) * spacing))))
+        });
+        ground
+    };
+    let sample = TileKey::spacing(0).0;
+    let line = |ground: &Heightfield, first: (i64, i64), columns: u32, rows: u32| -> Vec<f64> {
+        ground
+            .block_at(0, first, columns, rows)
+            .iter()
+            .enumerate()
+            .map(|(index, height)| {
+                let column = first.0 + (index as i64 % i64::from(columns));
+                height.meters().0 - laid(column as f64 * sample)
+            })
+            .collect()
+    };
+    let flat_offs = |ground: &Heightfield| {
+        let mut offs = line(ground, (800, 3000), 2000, 1);
+        offs.extend(line(ground, (1600, 2000), 1, 2000));
+        offs
+    };
+    let smooth = ground(0);
+    assert!(
+        flat_offs(&smooth).iter().all(|&off| off == 0.0),
+        "flat ground stays as flat as the level above lays it"
+    );
+    let spread = |offs: &[f64]| {
+        let mean = offs.iter().sum::<f64>() / offs.len() as f64;
+        (offs.iter().map(|off| (off - mean).powi(2)).sum::<f64>() / offs.len() as f64).sqrt()
+    };
+    let across = spread(&line(&smooth, (6000, 3000), 1, 2000));
+    let down = spread(&line(&smooth, (5400, 5000), 2000, 1));
+    assert!(
+        across > 1.0 && across > 1.5 * down,
+        "gullies run down the slope: {across:.2} m across it, {down:.2} m down it"
+    );
+    let [(rough, rough_most), (rougher, rougher_most)] = [ROUGH, 2 * ROUGH].map(|roughness| {
+        let offs = flat_offs(&ground(roughness));
+        let most = offs.iter().fold(0.0f64, |most, off| most.max(off.abs()));
+        (spread(&offs), most)
+    });
+    let bound = |roughness: u16| f64::from(roughness) / 1000.0 * 2.0 * spacing;
+    assert!(
+        rough > 0.0 && (1.5..2.5).contains(&(rougher / rough)),
+        "flat ground bumps as rough as its relief: {rough:.3} m at {ROUGH} thousandths, \
+         {rougher:.3} m at twice that"
+    );
+    assert!(
+        rough_most <= bound(ROUGH) && rougher_most <= bound(2 * ROUGH),
+        "no bump stands out past its roughness of the level's spacing: {rough_most:.3} m and \
+         {rougher_most:.3} m"
+    );
+}
+
+#[test]
+fn a_river_laid_on_a_coarse_level_wanders_through_the_levels_made_under_it_and_keeps_its_water() {
+    let size = GroundSize {
+        width: 32768,
+        height: 32768,
+    };
+    let relief = Relief {
+        lowest: Meters(-100.0),
+        highest: Meters(2000.0),
+        detail: 500,
+        roughness: 0,
+    };
+    let level = 6;
+    let spacing = TileKey::spacing(level).0;
+    // A valley running east, a river three metres deep along the one row of the level in its bed.
+    let bed_row = 100;
+    let bed = f64::from(bed_row) * spacing;
+    let mut ground = Heightfield::new(size, relief);
+    ground.put_level(level, |_, row| {
+        let off = (f64::from(row) * spacing - bed).abs();
+        Some(GroundHeight::of(Meters(100.0 + 0.2 * off)))
+    });
+    let mut water = WaterSurface::dry(size, relief);
+    water.put_level(level, |_, row| {
+        (row == bed_row).then(|| WaterLevel::of(Meters(103.0)))
+    });
+
+    let sample = TileKey::spacing(0).0;
+    let (columns, rows) = (6000, 256);
+    let first = (4000, (bed / sample) as i64 - i64::from(rows / 2));
+    let heights = ground.block_at(0, first, columns, rows);
+    let levels = water.block_at(0, first, columns, rows);
+    let courses: Vec<(f64, f64)> = (0..columns as usize)
+        .map(|column| {
+            let wet: Vec<f64> = (0..rows as usize)
+                .filter(|row| {
+                    let at = row * columns as usize + column;
+                    ground::Level::height(levels[at])
+                        .is_some_and(|level| level > heights[at].meters())
+                })
+                .map(|row| (first.1 as f64 + row as f64) * sample - bed)
+                .collect();
+            assert!(!wet.is_empty(), "the river runs dry {column} samples along");
+            let middle = wet.iter().sum::<f64>() / wet.len() as f64;
+            (middle, wet.len() as f64 * sample)
+        })
+        .collect();
+    let middles = courses.iter().map(|(middle, _)| *middle);
+    let (south, north) = (
+        middles.clone().fold(f64::MIN, f64::max),
+        middles.fold(f64::MAX, f64::min),
+    );
+    let narrowest = courses
+        .iter()
+        .map(|(_, width)| *width)
+        .fold(f64::MAX, f64::min);
+    assert!(
+        south - north > 15.0,
+        "the river wanders: its middle lies from {north:.1} to {south:.1} m off the row laying it"
+    );
+    assert!(
+        north > -spacing && south < spacing,
+        "and stays by the row laying it: from {north:.1} to {south:.1} m off it"
+    );
+    assert!(
+        narrowest > 10.0,
+        "its banks wander together: it never runs narrower than {narrowest:.1} m"
+    );
+}
+
+#[test]
+fn water_said_at_a_fine_level_stands_only_where_it_is_said() {
+    let size = GroundSize {
+        width: 8192,
+        height: 8192,
+    };
+    let relief = Relief {
+        lowest: Meters(-100.0),
+        highest: Meters(100.0),
+        detail: 0,
+        roughness: 0,
+    };
+    // A pond said on the finest level round a point every level samples, over ground that lies
+    // under its surface all round it: the coarser levels hold its water on their points in it.
+    let (middle, reach) = (4096u32, 40u32);
+    let mut water = WaterSurface::dry(size, relief);
+    water.put_block(
+        0,
+        (middle - reach, middle - reach),
+        2 * reach + 1,
+        2 * reach + 1,
+        |_, _| Some(WaterLevel::of(Meters(5.0))),
+    );
+
+    let (first, side) = (middle - 4 * reach, 8 * reach + 1);
+    let levels = water.block_at(0, (i64::from(first), i64::from(first)), side, side);
+    let in_pond = |at: u32| at.abs_diff(middle) <= reach;
+    let (mut wet_in, mut wet_out) = (0, 0);
+    for (index, level) in levels.iter().enumerate() {
+        let (column, row) = (first + index as u32 % side, first + index as u32 / side);
+        if ground::Level::height(*level).is_none() {
+            continue;
+        }
+        if in_pond(column) && in_pond(row) {
+            wet_in += 1;
+        } else {
+            wet_out += 1;
+        }
+    }
+    assert_eq!(
+        (wet_in, wet_out),
+        ((2 * reach + 1).pow(2), 0),
+        "the pond's water stands on every sample it is said on and on none made beside them"
+    );
+}
+
+#[test]
+fn made_ground_takes_the_terrain_its_slope_and_air_lay_on_every_level_and_painted_ground_stands() {
+    let size = GroundSize {
+        width: 32768,
+        height: 32768,
+    };
+    let relief = Relief {
+        lowest: Meters(-100.0),
+        highest: Meters(2000.0),
+        detail: 0,
+        roughness: 0,
+    };
+    let level = 6;
+    let spacing = TileKey::spacing(level).0;
+    let mut heights = Heightfield::new(size, relief);
+    heights.put_level(level, |column, _| {
+        let x = f64::from(column) * spacing;
+        Some(GroundHeight::of(Meters((x - 1024.0).clamp(0.0, 1024.0))))
+    });
+    let mut paint = PaintMap::plain(size);
+    paint.put_on(0, 3000, 2000, 3);
+    let warmth = WarmthMap::climates(size);
+    let made = MadeTerrains::new(
+        vec![
+            MadeTerrainRule {
+                terrain: 1,
+                over: PaintNames::of(&[0]),
+                slope: Some(Within {
+                    from: Some(Degrees(35.0)),
+                    to: None,
+                }),
+                warmth: None,
+                way: None,
+                shore: None,
+                under_water: None,
+            },
+            MadeTerrainRule {
+                terrain: 2,
+                over: PaintNames::default(),
+                slope: None,
+                warmth: Some(Within {
+                    from: None,
+                    to: Some(Celsius(0.0)),
+                }),
+                way: None,
+                shore: None,
+                under_water: None,
+            },
+        ],
+        Some(Air {
+            warmth: Celsius(5.0),
+            lapse: Celsius(10.0),
+        }),
+    );
+    let laid = LaidGround {
+        paint: &paint,
+        heights: &heights,
+        warmth: &warmth,
+        water: &WaterSurface::new(size, relief),
+        made: &made,
+    };
+    let at = |x: f64, y: f64| laid.at(Pos::new(GROUND_ORIGIN.x + x, GROUND_ORIGIN.y + y));
+    assert_eq!(at(500.0, 2000.0), 0, "low flat ground keeps its paint");
+    assert_eq!(at(1500.0, 2000.0), 1, "a steep slope lies bare");
+    assert_eq!(
+        at(3000.0, 2000.0),
+        2,
+        "high ground under cold air lies under snow"
+    );
+    assert_eq!(at(1500.25, 1000.25), 3, "painted ground stands as painted");
+    let coarse = 4;
+    let pixel = |x: f64| (x / TileKey::spacing(coarse).0) as i64;
+    assert_eq!(
+        laid.block_at(coarse, (pixel(1500.0), pixel(2000.0)), 1, 1),
+        [1],
+        "a coarser level lays the slope alike"
+    );
+}
+
+/// Air that warms gently across the ground, and rain that thins gently across it, lay the line
+/// where they cross a bound along no grid: made ground meets the terrain past a warmth bound, and
+/// the rain thins past a share, along lines that wander at every scale, never along the edges of
+/// the pixels any level holds.
+#[test]
+fn where_the_air_and_the_rain_cross_a_bound_the_line_follows_no_grid() {
+    let size = GroundSize {
+        width: 1 << 21,
+        height: 1 << 21,
+    };
+    let relief = Relief {
+        lowest: Meters(-100.0),
+        highest: Meters(2000.0),
+        detail: 0,
+        roughness: 0,
+    };
+    let said = 10;
+    let warms_by = |row: u32| f64::from(row) - 8.0;
+    let mut warmth = WarmthMap::climates(size);
+    warmth.put_level(said, |_, row| {
+        Some(AirWarmth::of(Celsius(warms_by(row) as f32)))
+    });
+    let mut rain = RainMap::everywhere(size);
+    rain.put_level(said, |_, row| {
+        Some(RainShare::of((f64::from(row) / 32.0).clamp(0.0, 1.0)))
+    });
+    let made = MadeTerrains::new(
+        vec![MadeTerrainRule {
+            terrain: 2,
+            over: PaintNames::default(),
+            slope: None,
+            warmth: Some(Within {
+                from: None,
+                to: Some(Celsius(0.0)),
+            }),
+            way: None,
+            shore: None,
+            under_water: None,
+        }],
+        Some(Air {
+            warmth: Celsius(5.0),
+            lapse: Celsius(10.0),
+        }),
+    );
+    let (heights, paint) = (Heightfield::new(size, relief), PaintMap::plain(size));
+    let laid = LaidGround {
+        paint: &paint,
+        heights: &heights,
+        warmth: &warmth,
+        water: &WaterSurface::new(size, relief),
+        made: &made,
+    };
+    let level = 3;
+    let spacing = TileKey::spacing(level).0;
+    let said_spacing = TileKey::spacing(said).0;
+    let (columns, rows) = (2048u32, 1024u32);
+    let first = |line: f64| {
+        (
+            0i64,
+            ((line - f64::from(rows) / 2.0 * spacing) / spacing) as i64,
+        )
+    };
+    let cold_line = 8.5 * said_spacing;
+    let laid_block = laid.block_at(level, first(cold_line), columns, rows);
+    let wet_line = 16.5 * said_spacing;
+    let (_, wet_first) = first(wet_line);
+    let rain_block: Vec<bool> = (0..rows)
+        .flat_map(|row| (0..columns).map(move |column| (column, row)))
+        .map(|(column, row)| {
+            let at = Pos::new(
+                GROUND_ORIGIN.x + (f64::from(column) + 0.5) * spacing,
+                GROUND_ORIGIN.y + (wet_first as f64 + f64::from(row) + 0.5) * spacing,
+            );
+            rain.share_at(at, Meters(spacing)) >= 0.5
+        })
+        .collect();
+    for (what, past) in [
+        (
+            "made ground meets the warmer terrain",
+            &(|column: u32, row: u32| laid_block[(row * columns + column) as usize] != 2)
+                as &dyn Fn(u32, u32) -> bool,
+        ),
+        ("the rain thins past half", &|column: u32, row: u32| {
+            rain_block[(row * columns + column) as usize]
+        }),
+    ] {
+        let line: Vec<u32> = (0..columns)
+            .map(|column| {
+                (0..rows)
+                    .find(|&row| past(column, row))
+                    .unwrap_or_else(|| panic!("{what} within the block"))
+            })
+            .collect();
+        let longest_straight = line
+            .chunk_by(|a, b| a == b)
+            .map(<[u32]>::len)
+            .max()
+            .unwrap_or(0);
+        let straight_most = (said_spacing / spacing / 8.0) as usize;
+        assert!(
+            longest_straight <= straight_most,
+            "where {what}, the line runs straight for {longest_straight} pixels of {spacing} m, \
+             more than {straight_most}"
+        );
+    }
+}
+
+/// A gentle shore laid on a coarse level runs on as that level lays it through the levels made
+/// under it on smooth ground, and on rough ground wanders into bays and spits, with islets
+/// standing clear of it in the shallows.
+#[test]
+fn a_gentle_shore_made_finer_on_rough_ground_wanders_and_leaves_islets() {
+    let size = GroundSize {
+        width: 1 << 18,
+        height: 1 << 18,
+    };
+    let said = 8;
+    let spacing = TileKey::spacing(said).0;
+    let shore = 8000.0;
+    let shore_at = |roughness: u16| {
+        let relief = Relief {
+            lowest: Meters(-100.0),
+            highest: Meters(2000.0),
+            detail: 200,
+            roughness,
+        };
+        let mut heights = Heightfield::new(size, relief);
+        heights.put_level(said, |column, _| {
+            let x = f64::from(column) * spacing;
+            Some(GroundHeight::of(Meters((x - shore) * GENTLE)))
+        });
+        let mut water = WaterSurface::new(size, relief);
+        water.put_level(said, |_, _| Some(WaterLevel::of(Meters(0.0))));
+        let level = 2;
+        let step = TileKey::spacing(level).0;
+        let (across, down) = (600u32, 1000u32);
+        let first = (((shore - 600.0) / step) as i64, (4000.0 / step) as i64);
+        let ground = heights.block_at(level, first, across, down);
+        let surface = water.block_at(level, first, across, down);
+        let wet: Vec<bool> = ground
+            .iter()
+            .zip(&surface)
+            .map(|(ground, surface)| {
+                ground::Level::height(*surface).is_some_and(|surface| surface > ground.meters())
+            })
+            .collect();
+        shore_line(&wet, across, down)
+    };
+    let (smooth_length, smooth_islets) = shore_at(0);
+    let (rough_length, rough_islets) = shore_at(ROUGH);
+    assert!(
+        smooth_islets == 0 && smooth_length < 1.5,
+        "on smooth ground the shore runs on as laid: {smooth_length:.2} steps a row, \
+         {smooth_islets} islets"
+    );
+    assert!(
+        rough_islets >= 10 && rough_length >= 2.0 * smooth_length,
+        "on rough ground the shore wanders: {rough_length:.2} steps a row against \
+         {smooth_length:.2}, and leaves {rough_islets} islets"
+    );
+}
+
+/// How long the line between wet and dry runs over a window `across` by `down`, in steps between
+/// its points per row, and how many stretches of dry ground stand clear of it in the water.
+fn shore_line(wet: &[bool], across: u32, down: u32) -> (f64, usize) {
+    let (across, down) = (across as usize, down as usize);
+    let mut steps = 0usize;
+    for row in 0..down {
+        for column in 0..across {
+            let at = row * across + column;
+            if column + 1 < across && wet[at] != wet[at + 1] {
+                steps += 1;
+            }
+            if row + 1 < down && wet[at] != wet[at + across] {
+                steps += 1;
+            }
+        }
+    }
+    let mut seen = vec![false; wet.len()];
+    let mut islets = 0;
+    for start in 0..wet.len() {
+        if seen[start] || wet[start] {
+            continue;
+        }
+        seen[start] = true;
+        let (mut open, mut clear) = (vec![start], true);
+        while let Some(at) = open.pop() {
+            let (column, row) = (at % across, at / across);
+            clear &= column > 0 && row > 0 && column + 1 < across && row + 1 < down;
+            let beside = [
+                (column > 0).then(|| at - 1),
+                (column + 1 < across).then(|| at + 1),
+                (row > 0).then(|| at - across),
+                (row + 1 < down).then(|| at + across),
+            ];
+            for beside in beside.into_iter().flatten() {
+                if !seen[beside] && !wet[beside] {
+                    seen[beside] = true;
+                    open.push(beside);
+                }
+            }
+        }
+        islets += usize::from(clear);
+    }
+    (steps as f64 / down as f64, islets)
+}
+
+/// Made ground lays its bed under the water and a strand along the water's edge at their own
+/// scale, however coarse the paint they are made from: the bed where the water stands, and on
+/// dry ground made from a coarse bed the terrain a rule gives it; the strand as far from the
+/// water as the rule says and no farther, on dry ground only, and on no level whose pixels lie
+/// further apart than the strand is wide; alike in a small area and one a million times larger.
+/// What the coarse level itself says stands.
+#[test]
+fn made_ground_lays_its_bed_under_the_water_and_a_strand_along_its_edge() {
+    let relief = Relief {
+        lowest: Meters(-100.0),
+        highest: Meters(2000.0),
+        detail: 0,
+        roughness: 0,
+    };
+    let rule = |terrain: u8| MadeTerrainRule {
+        terrain,
+        over: PaintNames::default(),
+        slope: None,
+        warmth: None,
+        way: None,
+        shore: None,
+        under_water: None,
+    };
+    let made = MadeTerrains::new(
+        vec![
+            MadeTerrainRule {
+                under_water: Some(true),
+                ..rule(2)
+            },
+            MadeTerrainRule {
+                shore: Some(Meters(16.0)),
+                ..rule(1)
+            },
+            MadeTerrainRule {
+                over: PaintNames::of(&[2]),
+                under_water: Some(false),
+                ..rule(3)
+            },
+        ],
+        None,
+    );
+    let (lake, side) = (2000u32, 128u32);
+    let edge = f64::from(lake + side - 1) / 2.0;
+    let middle = f64::from(lake) / 2.0 + 32.0;
+    let laid_in = |width: u32| {
+        let size = GroundSize {
+            width,
+            height: width,
+        };
+        let heights = Heightfield::new(size, relief);
+        let mut water = WaterSurface::new(size, relief);
+        water.put_block(0, (lake, lake), side, side, |_, _| {
+            Some(WaterLevel::of(Meters(0.5)))
+        });
+        let mut paint = PaintMap::plain(size);
+        let coarse = |at: f64| (at / TileKey::spacing(6).0) as u32;
+        let (bed_from, bed_to) = (coarse(960.0), coarse(1152.0));
+        paint.put_block(
+            6,
+            (bed_from, bed_from),
+            bed_to - bed_from,
+            bed_to - bed_from,
+            |_, _| Some(2),
+        );
+        let warmth = WarmthMap::climates(size);
+        let read = |level: u8, x: f64| {
+            let laid = LaidGround {
+                paint: &paint,
+                heights: &heights,
+                warmth: &warmth,
+                water: &water,
+                made: &made,
+            };
+            let pixel = |at: f64| (at / TileKey::spacing(level).0) as i64;
+            laid.block_at(level, (pixel(x), pixel(middle)), 1, 1)[0]
+        };
+        [
+            read(0, middle),
+            read(0, edge - 4.0),
+            read(0, edge + 4.0),
+            read(0, edge + 12.0),
+            read(0, edge + 30.0),
+            read(0, edge + 150.0),
+            read(2, edge - 6.0),
+            read(2, edge + 6.0),
+            read(2, edge + 30.0),
+            read(6, edge + 8.0),
+        ]
+    };
+    let small = laid_in(32_768);
+    assert_eq!(
+        small,
+        [2, 2, 1, 1, 3, 0, 2, 1, 3, 2],
+        "under the water the bed, beside it a strand to 16 m, past it the dry ground's own over the \
+         coarse bed and the plain ground past that, and on a level of 32 m pixels the bed it says"
+    );
+    assert_eq!(
+        laid_in(32_768 * 1024),
+        small,
+        "the bed and the strand lie alike in an area a million times larger"
+    );
+}
+
+/// Made ground lays a way along a network that follows from its seed and the place alone: a
+/// thin path that hangs together, the same whichever stretch of ground is asked about, and
+/// none on a level whose pixels lie further apart than the way is wide.
+#[test]
+fn made_ground_lays_a_way_along_its_network_alike_whoever_asks() {
+    let size = GroundSize {
+        width: 2048,
+        height: 2048,
+    };
+    let relief = Relief {
+        lowest: Meters(-100.0),
+        highest: Meters(2000.0),
+        detail: 0,
+        roughness: 0,
+    };
+    let (heights, paint) = (Heightfield::new(size, relief), PaintMap::plain(size));
+    let warmth = WarmthMap::climates(size);
+    let way = Ways {
+        across: Meters(256.0),
+        width: Meters(3.0),
+        wander: Meters(20.0),
+        share: 1.0,
+        seed: 5,
+    };
+    let made = MadeTerrains::new(
+        vec![MadeTerrainRule {
+            terrain: 1,
+            over: PaintNames::of(&[0]),
+            slope: None,
+            warmth: None,
+            way: Some(way),
+            shore: None,
+            under_water: None,
+        }],
+        None,
+    );
+    let laid = LaidGround {
+        paint: &paint,
+        heights: &heights,
+        warmth: &warmth,
+        water: &WaterSurface::new(size, relief),
+        made: &made,
+    };
+    let side = 1024usize;
+    let whole = laid.block_at(0, (0, 0), side as u32, side as u32);
+    let trodden = whole.iter().filter(|&&terrain| terrain == 1).count();
+    let share = trodden as f64 / whole.len() as f64;
+    assert!(
+        (0.015..0.045).contains(&share),
+        "the ways take the ground two links of a way's width to a cell take: {share}"
+    );
+
+    let (first, part) = ((300i64, 200i64), 400usize);
+    let asked_apart = laid.block_at(0, first, part as u32, part as u32);
+    assert!(
+        (0..part * part).all(|at| {
+            let (column, row) = (at % part + first.0 as usize, at / part + first.1 as usize);
+            asked_apart[at] == whole[row * side + column]
+        }),
+        "a stretch asked about on its own lays the ways the whole lays there"
+    );
+
+    let mut reached = vec![false; whole.len()];
+    let start = whole
+        .iter()
+        .position(|&terrain| terrain == 1)
+        .expect("a way");
+    let mut open = vec![start];
+    reached[start] = true;
+    let mut joined = 0;
+    while let Some(at) = open.pop() {
+        joined += 1;
+        let (column, row) = ((at % side) as i64, (at / side) as i64);
+        for (across, down) in [
+            (-1, 0),
+            (1, 0),
+            (0, -1),
+            (0, 1),
+            (-1, -1),
+            (1, 1),
+            (-1, 1),
+            (1, -1),
+        ] {
+            let (column, row) = (column + across, row + down);
+            if !(0..side as i64).contains(&column) || !(0..side as i64).contains(&row) {
+                continue;
+            }
+            let next = row as usize * side + column as usize;
+            if whole[next] == 1 && !reached[next] {
+                reached[next] = true;
+                open.push(next);
+            }
+        }
+    }
+    assert!(
+        joined * 10 > trodden * 8,
+        "the ways hang together: {joined} of {trodden} pixels in one piece"
+    );
+
+    let coarse = 3;
+    assert!(
+        laid.block_at(coarse, (0, 0), 128, 128)
+            .iter()
+            .all(|&terrain| terrain == 0),
+        "a level too coarse to show a way lays none"
     );
 }
 
@@ -541,13 +1495,10 @@ fn an_areas_heights_paint_waters_and_rain_write_back_as_they_were_read() {
     let pond = WaterSurface::from_fn(size, HEIGHTS, |column, _| {
         Meters(if column < 6 { 1.5 } else { 0.0 })
     });
-    let pond_tile = pond
-        .encode_tile(TileAt { column: 0, row: 0 })
-        .expect("water lies on the tile")
-        .to_vec();
-    let pond_overview = pond.encode_overview().expect("water lies somewhere");
     let waters = WaterMap::from_fn(size, |column, _| u8::from(column >= 3));
-    let rain = ShareMap::from_fn(3, 2, |across, down| across * (1.0 - down));
+    let rain = RainMap::from_fn(size, |column, row| {
+        f64::from(column) / 16.0 * (1.0 - f64::from(row) / 16.0)
+    });
     let game = game()
         .area("hill", &Map::open(8, 8), json!([]))
         .water("hill", &pond)
@@ -566,139 +1517,73 @@ fn an_areas_heights_paint_waters_and_rain_write_back_as_they_were_read() {
         .edit("area", "hill", |hill| {
             hill["waters"] = json!([path("water", testkit::POND), path("water", "brook")]);
         })
-        .part("area", "hill", "height/0_0.png", tile(&hill()))
-        .part("area", "hill", "paint/0_0.png", tile_paint(&paint))
-        .part("area", "hill", "water_map/0_0.png", tile_paint(&waters))
-        .part("area", "hill", "height_overview.png", overview(&hill()))
-        .part("area", "hill", "paint_overview.png", overview_paint(&paint))
-        .part(
-            "area",
-            "hill",
-            "water_map_overview.png",
-            overview_paint(&waters),
-        )
-        .part("area", "hill", "rain.png", rain.encode());
+        .ground("hill", &hill())
+        .tiles("hill", area::PAINT, &paint)
+        .tiles("hill", area::WATER_MAP, &waters)
+        .tiles("hill", area::RAIN, &rain);
     let out = tempfile::tempdir().expect("a folder");
     let registry = game.registry();
     let content = game.load();
     let read = area::load(&content, area_id(&content, "hill"));
     assert_eq!(read.water, pond);
     assert_eq!(read.water_map, waters);
-    assert_eq!(read.rain.as_ref(), Some(&rain));
+    assert_eq!(read.rain, rain);
 
     write(registry, content, out.path()).expect("written");
 
     let hill_area = out.path().join(path("area", "hill"));
+    let written = |file: &str| std::fs::read(hill_area.join(file)).expect(file);
+    let first = |encoded: Option<Arc<[u8]>>| encoded.expect("a tile that says something").to_vec();
+    assert_eq!(written("water/0_0_0.png"), first(pond.encode_tile(FIRST)));
     assert_eq!(
-        std::fs::read(hill_area.join("water/0_0.png")).expect("the water"),
-        pond_tile
+        written("water_map/0_0_0.png"),
+        first(waters.encode_tile(FIRST))
     );
-    assert_eq!(
-        std::fs::read(hill_area.join("water_overview.png")).expect("the water overview"),
-        pond_overview
-    );
-    assert_eq!(
-        std::fs::read(hill_area.join("water_map/0_0.png")).expect("the water map"),
-        tile_paint(&waters)
-    );
-    assert_eq!(
-        std::fs::read(hill_area.join("water_map_overview.png")).expect("the water map's overview"),
-        overview_paint(&waters)
-    );
-    assert_eq!(
-        std::fs::read(hill_area.join("rain.png")).expect("the rain map"),
-        rain.encode()
-    );
-    assert_eq!(
-        std::fs::read(hill_area.join("height/0_0.png")).expect("the heights"),
-        tile(&hill())
-    );
-    assert_eq!(
-        std::fs::read(hill_area.join("paint/0_0.png")).expect("the paint"),
-        tile_paint(&paint)
-    );
-    assert_eq!(
-        std::fs::read(hill_area.join("height_overview.png")).expect("the height overview"),
-        overview(&hill())
-    );
-    assert_eq!(
-        std::fs::read(hill_area.join("paint_overview.png")).expect("the paint overview"),
-        overview_paint(&paint)
-    );
+    assert_eq!(written("rain/0_0_0.png"), first(rain.encode_tile(FIRST)));
+    assert_eq!(written("height/0_0_0.png"), tile(&hill()));
+    assert_eq!(written("paint/0_0_0.png"), first(paint.encode_tile(FIRST)));
     let start = out.path().join(path("area", "start"));
     assert!(
-        !start.join("height").exists() && !start.join("height_overview.png").exists(),
-        "a flat area keeps no height tiles and no overview"
+        !start.join("height").exists(),
+        "a flat area keeps no height tiles"
     );
     assert!(
         !start.join("water").exists()
             && !start.join("water_map").exists()
-            && !start.join("rain.png").exists(),
+            && !start.join("rain").exists(),
         "a dry area keeps no water tiles or water map, and one where rain falls alike no rain map"
     );
-    let played = crate::support::game()
-        .area(
-            "meadow",
-            &Map::open(MIN_SIDE as usize, MIN_SIDE as usize),
-            json!([]),
-        )
-        .load_to_play();
-    let flat = area::load(&played, area_id(&played, "meadow"));
-    assert!(
-        flat.heights
-            .size()
-            .each_tile()
-            .all(|at| flat.heights.is_loaded(at) && flat.paint.is_loaded(at)),
-        "a flat area's ground is loaded at once, with nothing to read"
-    );
 
-    // A ground wider than a tile is held tile by tile, the seams shared, and reads back whole.
+    // A ground wider than a tile is held tile by tile, the seams shared, its coarser level kept
+    // with it, and reads back whole.
     let wide = GroundSize {
         width: 300,
         height: 20,
     };
-    let mut ridge = Heightfield::flat(wide, HEIGHTS);
-    for column in 0..=wide.width * ground::SAMPLES_PER_METER {
-        for row in 0..=wide.height * ground::SAMPLES_PER_METER {
-            ridge.set_sample(column, row, Meters((column % 7) as f32 * 0.25));
+    let ridge_of = || {
+        let mut ridge = Heightfield::flat(wide, HEIGHTS);
+        for column in 0..=wide.width * ground::SAMPLES_PER_METER {
+            for row in 0..=wide.height * ground::SAMPLES_PER_METER {
+                ridge.set_sample(column, row, Meters(f64::from(column % 7) * 0.25));
+            }
         }
-    }
-    let striped = PaintMap::from_fn(wide, |column, _| (column / 100 % 2) as u8);
-    let ridge_game = || {
-        wide.each_tile().fold(
-            crate::support::game()
-                .area("ridge", &Map::open(300, 20), json!([]))
-                .part("area", "ridge", "height_overview.png", overview(&ridge))
-                .part(
-                    "area",
-                    "ridge",
-                    "paint_overview.png",
-                    overview_paint(&striped),
-                ),
-            |game, at| {
-                let game = match ridge.encode_tile(at) {
-                    Some(bytes) => game.part(
-                        "area",
-                        "ridge",
-                        &format!("height/{}.png", at.key()),
-                        bytes.to_vec(),
-                    ),
-                    None => game,
-                };
-                match striped.encode_tile(at) {
-                    Some(bytes) => game.part(
-                        "area",
-                        "ridge",
-                        &format!("paint/{}.png", at.key()),
-                        bytes.to_vec(),
-                    ),
-                    None => game,
-                }
-            },
-        )
+        ridge
     };
-    let played = ridge_game().load_to_play();
-    let (west, east) = (TileAt { column: 0, row: 0 }, TileAt { column: 1, row: 0 });
+    let ridge = ridge_of();
+    let striped = PaintMap::from_fn(wide, |column, _| (column / 100 % 2) as u8);
+    let ridge_game = |ridge: &Heightfield| {
+        crate::support::game()
+            .area("ridge", &Map::open(300, 20), json!([]))
+            .ground("ridge", ridge)
+            .tiles("ridge", area::PAINT, &striped)
+    };
+    // Written from a ground nobody holds any longer, so the load has none of it at hand.
+    let unheld = {
+        let written = ridge_of();
+        ridge_game(&written)
+    };
+    let played = unheld.load_to_play();
+    let west = TileAt { column: 0, row: 0 };
     let mut edited = area::load(&played, area_id(&played, "ridge"))
         .heights
         .clone();
@@ -706,16 +1591,21 @@ fn an_areas_heights_paint_waters_and_rain_write_back_as_they_were_read() {
     for heights in [&mut edited, &mut whole] {
         heights.set_sample(520, 8, Meters(4.0));
     }
+    let above = TileKey {
+        level: 1,
+        column: 0,
+        row: 0,
+    };
     assert_eq!(
-        overview(&edited),
-        overview(&whole),
-        "an edit writes back the overview of the whole ground"
+        edited.encode_tile(above),
+        whole.encode_tile(above),
+        "an edit writes the level above it as it would read from the whole ground"
     );
     assert!(
-        !edited.is_loaded(west) && edited.is_loaded(east),
-        "reading only the tile it changed"
+        !edited.is_read(west.key()),
+        "an edit reads nothing of the tiles it leaves as they are"
     );
-    let content = ridge_game().load();
+    let content = ridge_game(&ridge).load();
     let read = area::load(&content, area_id(&content, "ridge"));
     assert_eq!(wide.tiles(), (2, 1));
     assert_eq!(read.heights, ridge);
@@ -723,36 +1613,129 @@ fn an_areas_heights_paint_waters_and_rain_write_back_as_they_were_read() {
     let seam = Pos::new(255.5, 3.0);
     assert_eq!(read.heights.height_at(seam), ridge.height_at(seam));
 
-    // Its tiles hold levels across the area's range: twice the range is the same land twice as
-    // high.
-    let content = ridge_game()
+    // Every height a tile holds lies within the area's relief.
+    let report = ridge_game(&ridge)
         .edit("area", "ridge", |ridge| {
-            ridge["height_range"] = json!({ "lowest": -16.0, "highest": 32.0 });
+            ridge["relief"] = json!(Relief {
+                lowest: Meters(-1.0),
+                highest: Meters(1.0),
+                detail: 0,
+                roughness: 0,
+            });
         })
-        .load();
-    let stretched = area::load(&content, area_id(&content, "ridge"));
-    for at in [Pos::new(3.5, 3.0), seam] {
-        let (was, is) = (ridge.height_at(at).0, stretched.heights.height_at(at).0);
-        assert!(
-            (is - 2.0 * was).abs() < 1e-3,
-            "{at:?}: {was} m stretched to {is} m"
+        .try_load()
+        .err()
+        .expect("a ridge higher than its relief refused");
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|error| error.problem.rule == "outside the relief"),
+        "{report}"
+    );
+}
+
+#[test]
+fn an_area_loaded_again_takes_in_the_ground_the_earlier_load_worked_out_where_it_reads_the_same() {
+    let size = GroundSize {
+        width: 4096,
+        height: 1024,
+    };
+    let tile = |column: u32| TileKey {
+        level: 0,
+        column,
+        row: 0,
+    };
+    let (west, edited) = (tile(0), tile(1));
+    let heights = |edited_height: f64, coarse_height: f64| {
+        let mut heights = Heightfield::new(size, HEIGHTS);
+        heights.set_samples(
+            (0, 0),
+            ground::TILE_PIXELS + 1,
+            ground::TILE_PIXELS + 1,
+            |_, _| Some(Meters(2.0)),
         );
-    }
-}
+        heights.set_sample(700, 100, Meters(edited_height));
+        heights.put_on(2, 1800, 50, GroundHeight::of(Meters(coarse_height)));
+        heights
+    };
+    let field = |edited_height: f64, coarse_height: f64, name: &str| {
+        crate::support::game()
+            .area_of_size("field", size, &Map::open(4, 4), json!([]))
+            .edit("area", "field", |row| row["name"] = json!(name))
+            .ground("field", &heights(edited_height, coarse_height))
+    };
+    let earlier_content = field(3.0, 5.0, "Field").load_to_play();
+    let earlier = area::shared(&earlier_content, area_id(&earlier_content, "field"));
+    let read = |area: &area::Area| {
+        [(100, 100), (700, 100), (7200, 200)]
+            .map(|(column, row)| area.heights.value_at(0, column, row))
+    };
+    let was = read(earlier);
+    let held = |area: &area::Area| {
+        let made = Rect::from_points([Heightfield::sample_pos(7200, 200)]);
+        [
+            area.heights.is_read(west),
+            area.heights.is_read(edited),
+            area.heights.is_warm(made),
+        ]
+    };
+    assert_eq!(held(earlier), [true; 3]);
 
-fn tile_paint(paint: &PaintMap) -> Vec<u8> {
-    paint
-        .encode_tile(TileAt { column: 0, row: 0 })
-        .expect("paint that isn't plain")
-        .to_vec()
-}
+    let renamed_content = field(3.0, 5.0, "Meadow").load_to_play();
+    let renamed = area::shared(&renamed_content, area_id(&renamed_content, "field"));
+    renamed.take_in(earlier, (&earlier_content, &renamed_content));
+    assert_eq!(
+        held(renamed),
+        [true; 3],
+        "an edit that leaves the ground as it was keeps what was read and made of it"
+    );
+    assert_eq!(read(renamed), was);
 
-fn overview(heights: &Heightfield) -> Vec<u8> {
-    heights.encode_overview().expect("heights that aren't flat")
-}
+    let raised_content = field(9.0, 5.0, "Field").load_to_play();
+    let raised = area::shared(&raised_content, area_id(&raised_content, "field"));
+    raised.take_in(earlier, (&earlier_content, &raised_content));
+    assert_eq!(
+        held(raised),
+        [true, false, true],
+        "a tile whose file changed is read anew, and ground made of levels that read as they \
+         did is kept"
+    );
+    assert_eq!(
+        read(raised),
+        [was[0], heights(9.0, 5.0).value_at(0, 700, 100), was[2]],
+        "and read as the files now say"
+    );
 
-fn overview_paint(paint: &PaintMap) -> Vec<u8> {
-    paint.encode_overview().expect("paint that isn't plain")
+    let coarser_content = field(3.0, 6.0, "Field").load_to_play();
+    let coarser = area::shared(&coarser_content, area_id(&coarser_content, "field"));
+    coarser.take_in(earlier, (&earlier_content, &coarser_content));
+    assert_eq!(
+        held(coarser),
+        [true, true, false],
+        "ground made from a level whose file changed over it is made anew"
+    );
+    assert_eq!(
+        read(coarser),
+        [was[0], was[1], heights(3.0, 6.0).value_at(0, 7200, 200)],
+        "and made as the files now say"
+    );
+
+    let lowered = heights(1.0, 5.0);
+    let lowered_reads =
+        [(100, 100), (700, 100), (7200, 200)].map(|(column, row)| lowered.value_at(0, column, row));
+    let lowered_content = crate::support::game()
+        .area_of_size("field", size, &Map::open(4, 4), json!([]))
+        .ground("field", &lowered)
+        .load_to_play();
+    let written = area::shared(&lowered_content, area_id(&lowered_content, "field"));
+    assert_eq!(
+        held(written),
+        [true; 3],
+        "ground loaded from the files an edited ground was written to, while that ground is \
+         held, starts with what it read and made, the edited tiles among it"
+    );
+    assert_eq!(read(written), lowered_reads);
 }
 
 #[test]
@@ -814,6 +1797,20 @@ fn ground_nothing_reaches_fails_the_load_pointing_at_what_stands_there() {
         west_of_the_wall(*near_resident) && west_of_the_wall(*near_spawner),
         "{near_resident:?} {near_spawner:?}"
     );
+
+    // On ground wider than a walk may be long, a walk leading on past where one may end is way
+    // enough: no entrance has to be within its reach.
+    let far_out = json!([
+        { "type": "resident", "npc": path("npc", "hermit"), "at": { "x": 639.5, "y": 5.5 } },
+    ]);
+    let wide = Game::new()
+        .npc("hermit", 10.0, json!([]))
+        .area("plain", &Map::open(1200, 12), far_out)
+        .hero("plain", 2.0, 6.0)
+        .try_load();
+    if let Err(report) = wide {
+        panic!("{report}");
+    }
 }
 
 fn area_id(content: &Content, name: &str) -> AreaId {
@@ -934,14 +1931,7 @@ fn a_water_is_drawn_by_a_water_stage_shader_and_an_area_lists_every_water_its_ma
         ),
         (
             "the water map names a missing water",
-            flooded()
-                .part("area", "hill", "water_map/0_0.png", tile_paint(&second))
-                .part(
-                    "area",
-                    "hill",
-                    "water_map_overview.png",
-                    overview_paint(&second),
-                ),
+            flooded().tiles("hill", area::WATER_MAP, &second),
         ),
     ];
     for (rule, game) in cases {
@@ -1035,11 +2025,12 @@ fn an_areas_scenery_stands_again_only_when_a_file_it_is_made_from_changes() {
     }
 }
 
-/// A folder vouching for every file it holds but those under `unvouched`, as one whose files
-/// loaded whole elsewhere does.
+/// A folder vouching for every file it holds but those under `unvouched`, and for the parts of
+/// every bundle but those `regrouped`, as one whose files loaded whole elsewhere does.
 struct Vouching {
     folder: MemoryFolder,
     unvouched: Vec<String>,
+    regrouped: Vec<String>,
 }
 
 impl ContentFolder for Vouching {
@@ -1065,6 +2056,164 @@ impl ContentFolder for Vouching {
         }
         Some(FileHash::of(&self.folder.read(file).ok()?))
     }
+
+    fn checked_parts(&self, bundle: &str, _parts: &FileHash) -> bool {
+        !self.regrouped.iter().any(|path| path == bundle)
+    }
+
+    fn version(&self, file: &str) -> Option<FileVersion> {
+        self.folder.version(file)
+    }
+}
+
+#[test]
+fn a_check_of_a_folder_loaded_again_finds_what_a_check_of_it_alone_finds() {
+    let open = Map::of(&[
+        "............",
+        "............",
+        "............",
+        "............",
+    ]);
+    let walled = Map::of(&[
+        "............",
+        "............",
+        ".........#..",
+        "............",
+    ]);
+    let split = Map::of(&[
+        "......#.....",
+        "......#.....",
+        "......#.....",
+        "......#.....",
+    ]);
+    let blocked = Map::of(&[
+        "............",
+        "...#........",
+        "............",
+        "............",
+    ]);
+    let field = |map: &Map, shed: bool, warp_x: f64| {
+        let mut scene = vec![
+            json!({ "type": "resident", "npc": path("npc", "hermit"), "at": { "x": 9.5, "y": 2.5 } }),
+            json!({
+                "type": "object",
+                "name": "gate",
+                "shape": { "type": "rect", "x": 1.0, "y": 3.0, "w": 1.0, "h": 1.0 },
+                "scripts": [{ "script": path("script", "gate") }],
+            }),
+        ];
+        if shed {
+            scene.push(json!({ "type": "prop", "prop": path("prop", "shed"), "at": { "x": 9.5, "y": 2.5 } }));
+        }
+        Game::new()
+            .npc("hermit", 10.0, json!([]))
+            .prop("shed", json!({ "type": "box", "width": 3.0, "depth": 2.0 }))
+            .area("field", map, json!(scene))
+            .script(
+                "gate",
+                "object",
+                json!({
+                    "entered": { "type": "on", "event": "entered", "by": "characters", "next": "away" },
+                    "away": { "type": "warp", "to": { "area": path("area", "field"), "x": warp_x, "y": 1.5 } },
+                }),
+            )
+            .hero("field", 2.0, 2.0)
+    };
+    let check = |game: Game, earlier: Option<&Game>| {
+        let found = match earlier {
+            Some(earlier) => game.try_load_after(earlier),
+            None => game.try_load(),
+        };
+        let mut found: Vec<(String, &str, String)> = found
+            .err()
+            .map(|report| report.errors)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|error| {
+                (
+                    error.file,
+                    error.problem.rule,
+                    error.at.pointer().to_owned(),
+                )
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    assert_eq!(
+        check(field(&open, false, 3.5), Some(&field(&open, false, 3.5))),
+        []
+    );
+    for (what, (map, shed, warp_x), edited) in [
+        (
+            "ground painted unwalkable under the hermit",
+            (&open, false, 3.5),
+            (&walled, false, 3.5),
+        ),
+        (
+            "a shed put down over the hermit",
+            (&open, false, 3.5),
+            (&open, true, 3.5),
+        ),
+        (
+            "ground painted unwalkable between the hermit and where the game starts",
+            (&open, false, 3.5),
+            (&split, false, 3.5),
+        ),
+        (
+            "ground painted unwalkable where a warp sends someone",
+            (&open, false, 3.5),
+            (&blocked, false, 3.5),
+        ),
+        (
+            "a warp sending someone onto unwalkable ground",
+            (&blocked, false, 5.5),
+            (&blocked, false, 3.5),
+        ),
+    ] {
+        let edited = || field(edited.0, edited.1, edited.2);
+        let alone = check(edited(), None);
+        assert!(!alone.is_empty(), "{what} is refused");
+        assert_eq!(
+            check(edited(), Some(&field(map, shed, warp_x))),
+            alone,
+            "{what}"
+        );
+    }
+
+    let size = GroundSize {
+        width: 16,
+        height: 16,
+    };
+    let meadow = |depth: f64, thickets: usize| {
+        let water = WaterSurface::from_fn(size, HEIGHTS, |_, _| Meters(depth));
+        let thicket = json!({
+            "type": "scatter",
+            "props": [path("prop", "tuft")],
+            "region": { "x": -0.5, "y": -0.5, "w": 16.0, "h": 16.0 },
+            "per_square_meter": 1.95,
+            "seed": 1,
+        });
+        Game::new()
+            .prop("tuft", json!({ "type": "none" }))
+            .area("meadow", &Map::open(16, 16), json!(vec![thicket; thickets]))
+            .hero("meadow", 2.0, 2.0)
+            .water("meadow", &water)
+    };
+    let alone = check(meadow(-0.5, 257), None);
+    assert!(
+        alone.iter().any(|(_, rule, _)| *rule == "too many props"),
+        "thickets too dense for their ground are refused: {alone:?}"
+    );
+    for (what, earlier) in [
+        (
+            "water drained from over thickets that grow only on dry ground",
+            meadow(0.5, 257),
+        ),
+        ("one thicket too many strewn", meadow(-0.5, 256)),
+    ] {
+        assert_eq!(check(meadow(-0.5, 257), Some(&earlier)), alone, "{what}");
+    }
 }
 
 #[test]
@@ -1085,10 +2234,11 @@ fn a_check_holds_an_area_to_the_rules_its_ground_and_paths_need_again_only_when_
         .area("field", &split, stranded)
         .area("meadow", &open, json!([]))
         .hero("field", 2.0, 2.0);
-    let refuses = |unvouched: &[&str]| {
+    let refuses_after = |unvouched: &[&str], regrouped: &[&str]| {
         let folder = Vouching {
             folder: game.folder(),
             unvouched: unvouched.iter().map(|path| path.to_string()).collect(),
+            regrouped: regrouped.iter().map(|path| path.to_string()).collect(),
         };
         let loaded = load(
             game.registry(),
@@ -1104,6 +2254,7 @@ fn a_check_holds_an_area_to_the_rules_its_ground_and_paths_need_again_only_when_
                 .any(|error| error.problem.rule == "unreachable")
         })
     };
+    let refuses = |unvouched: &[&str]| refuses_after(unvouched, &[]);
     let field = path("area", "field");
     let meadow = path("area", "meadow");
     let hermit = path("npc", "hermit");
@@ -1111,6 +2262,10 @@ fn a_check_holds_an_area_to_the_rules_its_ground_and_paths_need_again_only_when_
     assert!(refuses(&[field.as_str()]), "the area itself changed");
     assert!(refuses(&[hermit.as_str()]), "what the area names changed");
     assert!(refuses(&[SETTINGS_FILE]), "the game's settings changed");
+    assert!(
+        refuses_after(&[], &[field.as_str()]),
+        "a part came to or went from the area, every part left as it was"
+    );
     assert!(!refuses(&[meadow.as_str()]), "only another area changed");
     assert!(
         !refuses(&[]),

@@ -1,6 +1,7 @@
 pub mod area;
 pub mod characters;
 pub mod connection;
+pub mod cover;
 pub mod loading;
 pub mod sign_in;
 
@@ -23,6 +24,7 @@ use crate::core::math::Rng;
 use crate::core::net::auth::Credentials;
 use crate::core::net::transport::Connection;
 use crate::core::time::Backoff;
+use crate::core::timeline;
 use crate::core::units::Seconds;
 use crate::systems::messages::messages;
 use ui::dialog;
@@ -87,6 +89,7 @@ pub struct ClientScreenPlugin {
 
 impl Plugin for ClientScreenPlugin {
     fn build(&self, app: &mut App) {
+        crate::core::work::WorkPlugin::ensure(app);
         app.insert_state(ClientScreen::Loading);
         if let Some(credentials) = &self.credentials {
             app.insert_resource(credentials.clone());
@@ -97,6 +100,7 @@ impl Plugin for ClientScreenPlugin {
             characters::CharactersPlugin,
             connection::ConnectionPlugin,
             area::AreaScreenPlugin,
+            cover::CoverStatusPlugin,
         ))
         .add_systems(
             Update,
@@ -104,10 +108,15 @@ impl Plugin for ClientScreenPlugin {
                 connection::poll_session,
                 drive,
                 connection::join_once_welcomed,
+                mark_screen.run_if(state_changed::<ClientScreen>),
             )
                 .chain(),
         );
     }
+}
+
+fn mark_screen(screen: Res<State<ClientScreen>>) {
+    timeline::mark(format!("screen: {:?}", screen.get()));
 }
 
 fn drive(
@@ -415,5 +424,49 @@ messages! {
         died_keyed[key: Line],
         /// What the screen says to a player who died while a respawn waits for the keys to come back, as when they type.
         died,
+        /// What the corner of the covered screen says while the game connects to the server.
+        awaiting_connection,
+        /// What the corner of the covered screen says while it waits for the server's list of the player's characters.
+        awaiting_answer,
+        /// What the corner of the covered screen says while the area `{area}` is first shown.
+        awaiting_area(area: Text),
+        /// What the corner of the covered screen says while `{count}` models load.
+        awaiting_models(count: Number),
+        /// What the corner of the covered screen says while `{count}` textures load.
+        awaiting_textures(count: Number),
+        /// What the corner of the covered screen says while `{count}` shaders compile.
+        awaiting_shaders(count: Number),
+        /// What the corner of the covered screen says while the pictures of the ground are made.
+        awaiting_ground_pictures,
+        /// What the corner of the covered screen says while the skins of `{count}` characters are made.
+        awaiting_skins(count: Number),
+        /// What the corner of the covered screen says while the ground stands up.
+        awaiting_ground,
+        /// What the corner of the covered screen says while the area's props are placed.
+        awaiting_props,
+        /// What the corner of the covered screen says while the copies scattered over the area are placed.
+        awaiting_copies,
+        /// What the corner of the covered screen says while what is seen in the distance stands up.
+        awaiting_far_field,
+        /// What the corner of the covered screen says while the canopy of the area's trees stands up.
+        awaiting_canopy,
+        /// What the corner of the covered screen says while the area's grass grows.
+        awaiting_grass,
+        /// What the corner of the covered screen says while the scenery is first drawn.
+        awaiting_scenery,
+        /// What the corner of the covered screen says while the area's map is drawn.
+        awaiting_map,
+        /// What the corner of the covered screen says while the materials the view draws with are made.
+        awaiting_materials,
+        /// What the corner of the covered screen says while files and assets of another kind load.
+        awaiting_loading,
+        /// What the corner of the covered screen says while what is read is made ready in another way.
+        awaiting_preparing,
+        /// What the corner of the covered screen says while the view stands up something else.
+        awaiting_standing,
+        /// What the corner of the covered screen says while the view draws something else.
+        awaiting_drawing,
+        /// What the corner of the covered screen says while the view is bettered in another way.
+        awaiting_refining,
     }
 }

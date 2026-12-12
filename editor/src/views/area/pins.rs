@@ -48,7 +48,7 @@ pub fn arrivals(editor: &Editor, area_key: &str) -> Vec<ArrivalPin> {
 /// one in a file not yet parsed shows once the background has parsed it.
 fn arrivals_at_hand(editor: &Editor, area_key: &str) -> Vec<ArrivalPin> {
     arrivals_where(editor, area_key, |project, file| {
-        project.files.json_at_hand(file)
+        project.files.json_at_hand(&project.work, file)
     })
 }
 
@@ -198,21 +198,31 @@ fn pin(painter: &egui::Painter, at: Pos2, color: Color32) {
 }
 
 pub(crate) fn pin_at(editor: &Editor, frame: &AreaFrame, pointer: Pos2) -> Option<PinHit> {
-    for arrival in arrivals_at_hand(editor, &frame.bundle) {
-        let at = frame.canvas.to_screen(arrival.at);
-        let hit = egui::Rect::from_min_max(at + Vec2::new(-8.0, -20.0), at + Vec2::new(8.0, 2.0));
-        if hit.contains(pointer) {
-            return Some(if arrival.initial_spawn {
+    pins_shown(editor, frame)
+        .into_iter()
+        .find(|(hit, _)| hit.contains(pointer))
+        .map(|(_, pin)| pin)
+}
+
+/// Every pin of an arrival the canvas shows, with the rect a press picks it in.
+pub(crate) fn pins_shown(editor: &Editor, frame: &AreaFrame) -> Vec<(egui::Rect, PinHit)> {
+    arrivals_at_hand(editor, &frame.bundle)
+        .into_iter()
+        .map(|arrival| {
+            let at = frame.canvas.to_screen(arrival.at);
+            let hit =
+                egui::Rect::from_min_max(at + Vec2::new(-8.0, -20.0), at + Vec2::new(8.0, 2.0));
+            let pin = if arrival.initial_spawn {
                 PinHit::InitialSpawn
             } else {
                 PinHit::Place {
                     file: arrival.file,
                     pointer: arrival.pointer,
                 }
-            });
-        }
-    }
-    None
+            };
+            (hit, pin)
+        })
+        .collect()
 }
 
 pub(crate) fn open_pin(editor: &mut Editor, pin: PinHit) {
@@ -325,9 +335,13 @@ pub(crate) fn place_pick_panel(editor: &mut Editor, ui: &mut Ui) {
     };
     let area = area::load(&content, area_id);
     let width = ui.available_width();
-    let height = (width * area.size.height / area.size.width.max(1.0)).clamp(80.0, 360.0);
+    let height =
+        (f64::from(width) * area.size.height / area.size.width.max(1.0)).clamp(80.0, 360.0) as f32;
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
-    let zoom = navigation::fit_zoom(rect.size(), Vec2::new(area.size.width, area.size.height));
+    let zoom = navigation::fit_zoom(
+        rect.size(),
+        Vec2::new(area.size.width as f32, area.size.height as f32),
+    );
     let center = Pos::new(area.size.width / 2.0 - 0.5, area.size.height / 2.0 - 0.5);
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 4.0, theme::INPUT);

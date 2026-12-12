@@ -9,6 +9,7 @@ pub mod share;
 
 use crate::core::script::Vocabulary;
 use crate::systems::player::session;
+use crate::systems::region::{ShownPlace, Whereabouts};
 use crate::systems::society::RequestCard;
 use std::collections::{BTreeMap, HashMap};
 
@@ -24,7 +25,6 @@ use crate::core::time::UnixMillis;
 use crate::core::units::{MeterPos, Meters, Seconds};
 use crate::systems::GameSettings;
 use crate::systems::account::AccountId;
-use crate::systems::area::AreaId;
 use crate::systems::chat::{self, ChatChannel, ChatChannelSource, ChatSaid, ChatSpeaker};
 use crate::systems::history::HistoryTopic;
 use crate::systems::messages::{self, messages};
@@ -340,8 +340,8 @@ pub struct PartyMemberRow {
     pub character: SocietyMember,
     /// The client their character is played as, while it stands in a world.
     pub client: Option<ClientId>,
-    /// The area they play in, while they are at their character.
-    pub area: Option<AreaId>,
+    /// Where they play, while they are at their character.
+    pub whereabouts: Option<Whereabouts>,
     /// When they leave the party unless they are back by then, while their player is gone.
     pub leaves_at: Option<UnixMillis>,
 }
@@ -369,7 +369,7 @@ impl PartyShown {
                     Some(PartyMemberRow {
                         character: society.member(member)?,
                         client: client_of(member),
-                        area: society.playing_in_as_known_by(account, member),
+                        whereabouts: society.playing_in_as_known_by(account, member),
                         leaves_at: society
                             .parties()
                             .absent_since(member)
@@ -820,8 +820,8 @@ pub struct ShownParty {
 pub struct ShownPartyMember {
     pub name: String,
     pub leads: bool,
-    /// The area they play in, while their player is at their character.
-    pub area: Option<String>,
+    /// Where they play, while their player is at their character.
+    pub place: Option<ShownPlace>,
 }
 
 pub fn shown(world: &World) -> ShownParty {
@@ -839,7 +839,9 @@ pub fn shown(world: &World) -> ShownParty {
             .map(|(party, member)| ShownPartyMember {
                 name: member.character.name.clone(),
                 leads: party.leader == member.character.account,
-                area: member.area.map(|area| area.get(content).name.clone()),
+                place: member
+                    .whereabouts
+                    .map(|whereabouts| whereabouts.shown(content)),
             })
             .collect(),
         invitations: names(invitations(&view).collect()),

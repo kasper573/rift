@@ -180,7 +180,7 @@ impl Planner for SettleAspects {
         let actors: Vec<Entity> = self.stirred.query(world).iter().collect();
         self.changes = actors
             .par_iter()
-            .with_min_len(par::grain(actors.len()))
+            .with_min_len(par::grain(world, actors.len()))
             .map(|&actor| (actor, desired(world, actor), active(world, actor)))
             .collect();
     }

@@ -12,8 +12,6 @@ use crate::core::content::Content;
 use crate::core::geometry::Capsule;
 use crate::core::interpolate::Jumps;
 use crate::core::math::{Pos, PosSchema, Rect, RectSchema};
-use crate::core::render::ground_pos;
-use crate::core::script::Scripts;
 use crate::core::time;
 use crate::core::units::{Meters, Percent, Radians, Seconds};
 use crate::systems::actor::held::{self, Held};
@@ -134,8 +132,8 @@ pub struct ProbeSight {
     /// The time of day that holds, in a game that names its times and once the client has been
     /// told the hour.
     pub time_of_day: Option<TimeOfDayName>,
-    /// The spell of weather under way over the area, by its name, once the client has been told
-    /// the weather's course.
+    /// The spell of weather under way over the region of the area the character stands in, by its
+    /// name, once the client has been told the weather's course.
     pub weather: Option<String>,
 }
 
@@ -542,7 +540,7 @@ pub(super) fn sight_as_held(world: &mut World) -> ProbeSight {
         prompt: prompt(world),
         crafting: crafting(world),
         time_of_day: time_of_day(world),
-        weather: area.and_then(|area| weather(world, area)),
+        weather: area.zip(me).and_then(|(area, me)| weather(world, area, me)),
     }
 }
 
@@ -585,8 +583,8 @@ fn body(world: &World, entity: Entity) -> Option<ProbeBody> {
         pose: actor.pose,
         statuses: statuses(world, entity.id()),
         displacement: entity.get::<Displacement>().map(|taken| ProbeDisplacement {
-            from: ground_pos(taken.from),
-            to: ground_pos(taken.to),
+            from: Pos::new(taken.from.x, taken.from.z),
+            to: taken.landing(),
             lasts: taken.lasts,
             left: time::server_now(world).map(|now| taken.ends().since(now)),
             height: taken.height,
@@ -759,11 +757,10 @@ fn warps(world: &World, area: Option<AreaId>) -> Vec<ProbeWarp> {
         return Vec::new();
     };
     let content = world.resource::<Content>();
-    let scripts = world.resource::<Scripts>();
-    let mut warps: Vec<ProbeWarp> = area::warp::warp_objects(content, scripts, area)
-        .into_iter()
+    let mut warps: Vec<ProbeWarp> = area::warp::warp_objects(content, area)
+        .iter()
         .map(|object| ProbeWarp {
-            name: object.name,
+            name: object.name.clone(),
             to: object.to.area,
             at: object.shape.center(),
             rect: object.shape.bounds(),
@@ -1058,8 +1055,9 @@ fn time_of_day(world: &World) -> Option<TimeOfDayName> {
     cycle.time_at(hour).map(|time| time.name.clone())
 }
 
-fn weather(world: &World, area: AreaId) -> Option<String> {
+fn weather(world: &mut World, area: AreaId, me: Entity) -> Option<String> {
+    let at = world.get::<Position>(me)?.pos;
+    let spell = area::weather::spell_now(world, area, at)?;
     let climate = &area::load(world.resource::<Content>(), area).climate;
-    let spell = area::weather::spell_now(world, climate)?;
     climate.spells.get(spell).map(|spell| spell.name.clone())
 }

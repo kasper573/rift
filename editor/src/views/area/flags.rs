@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use engine::systems::area::scene::SceneNode;
 
@@ -46,7 +46,12 @@ pub struct SceneLevel<'a> {
 /// in place, the placement's id, `/in`, and the pointer in its blueprint's scene.
 #[derive(Clone, Debug, Default)]
 pub struct SceneFlags {
+    /// The rows hidden or locked, themselves or through a folder above them: a scene of
+    /// thousands of rows is read anew at every edit, and keeps none for the rows left as they are.
     rows: HashMap<String, RowFlags>,
+    /// The row shown alone for now, which hides every row but it, those above it and those
+    /// under it.
+    only: Option<String>,
     /// Hidden and locked counts of the rows that aren't folders, in the bundle's own scene.
     pub hidden: usize,
     pub locked: usize,
@@ -61,23 +66,23 @@ impl SceneFlags {
                 "" => String::new(),
                 under => format!("{under}/in"),
             };
-            flags.add(level.scene, &prefix, above, level.under.is_empty());
-        }
-        if let Some(only) = show_only {
-            for (id, row) in &mut flags.rows {
-                let related = id == only
-                    || id.starts_with(&format!("{only}/"))
-                    || only.starts_with(&format!("{id}/"));
-                if !related && row.hidden == Flag::Off {
-                    row.hidden = Flag::Inherited;
-                }
+            if above != RowFlags::default() || any_flagged(level.scene) {
+                flags.add(level.scene, &prefix, above, level.under.is_empty());
             }
         }
+        flags.only = show_only.map(str::to_owned);
         flags
     }
 
     pub fn row(&self, id: &str) -> RowFlags {
-        self.rows.get(id).copied().unwrap_or_default()
+        let mut row = self.rows.get(id).copied().unwrap_or_default();
+        if let Some(only) = &self.only
+            && row.hidden == Flag::Off
+            && !(under(id, only) || under(only, id))
+        {
+            row.hidden = Flag::Inherited;
+        }
+        row
     }
 
     pub fn hidden(&self, id: &str) -> bool {
@@ -101,10 +106,8 @@ impl SceneFlags {
         }
         for pointer in inner {
             id = format!("{id}/in{pointer}");
-            match self.rows.get(&id) {
-                Some(row) if row.hidden.on() => return false,
-                Some(_) => {}
-                None => break,
+            if self.hidden(&id) {
+                return false;
             }
         }
         true
@@ -122,24 +125,23 @@ impl SceneFlags {
 
     /// Whether `other` hides the same rows, so a picture drawn for either draws the other.
     pub(crate) fn hides_alike(&self, other: &SceneFlags) -> bool {
-        self.rows.len() == other.rows.len()
-            && self.rows.iter().all(|(id, row)| {
-                other
-                    .rows
-                    .get(id)
-                    .is_some_and(|theirs| theirs.hidden.on() == row.hidden.on())
-            })
+        self.only == other.only && self.hidden_rows() == other.hidden_rows()
+    }
+
+    fn hidden_rows(&self) -> HashSet<&str> {
+        let hidden = self.rows.iter().filter(|(_, row)| row.hidden.on());
+        hidden.map(|(id, _)| id.as_str()).collect()
     }
 
     pub(crate) fn any_hidden(&self) -> bool {
-        self.rows.values().any(|row| row.hidden.on())
+        self.only.is_some() || self.rows.values().any(|row| row.hidden.on())
     }
 
     fn add(&mut self, scene: &[SceneNode], prefix: &str, above: RowFlags, own_scene: bool) {
         let mut stack: Vec<(String, RowFlags)> = Vec::new();
         nodes::walk(scene, &mut |pointer, node| {
             while let Some((folder, _)) = stack.last() {
-                if pointer.starts_with(&format!("{folder}/")) {
+                if under(pointer, folder) && pointer.len() > folder.len() {
                     break;
                 }
                 stack.pop();
@@ -156,7 +158,24 @@ impl SceneFlags {
             if nodes::is_folder(node) {
                 stack.push((pointer.to_owned(), row));
             }
-            self.rows.insert(format!("{prefix}{pointer}"), row);
+            if row != RowFlags::default() {
+                self.rows.insert(format!("{prefix}{pointer}"), row);
+            }
         });
     }
+}
+
+/// Whether the row `id` is `folder` or lies under it.
+fn under(id: &str, folder: &str) -> bool {
+    id.strip_prefix(folder)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// Whether any node of `scene` is hidden or locked itself.
+fn any_flagged(scene: &[SceneNode]) -> bool {
+    scene.iter().any(|node| {
+        node.hidden()
+            || node.locked()
+            || matches!(node, SceneNode::Folder(folder) if any_flagged(&folder.children))
+    })
 }

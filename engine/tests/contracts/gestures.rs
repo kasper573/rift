@@ -3,9 +3,9 @@ use engine::core::units::{Millis, Seconds};
 use engine::systems::actor::playing::Playing;
 use engine::systems::actor::skeleton::GestureName;
 use engine::systems::actor::{self, Appearance, ModelDef, Motion};
+use engine::systems::held_ground;
 use engine::systems::movement;
 use engine::systems::npc;
-use engine::systems::region;
 use serde_json::{Value, json};
 use testkit::{BODY, Game, Map, Sim, clip, path, rig_clips};
 
@@ -85,7 +85,7 @@ fn a_script_makes_an_npc_gesture_where_its_body_names_the_gesture() {
             movement::AdvanceWalks::default(),
         ));
         engine::systems::spawn_scripts(&mut sim.world);
-        region::hold_whole(&mut sim.world);
+        held_ground::hold_whole(&mut sim.world);
         let guard = sim.npc("guard");
         let giant = sim.id::<ModelDef>("giant");
         if case.walking {

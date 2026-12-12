@@ -495,7 +495,7 @@ fn rests_apart(a: &Rest, b: &Rest) -> Option<(f32, f32)> {
     let turn = a.rotation.angle_between(b.rotation).to_degrees();
     let shift = a.translation.distance(b.translation);
     let scaled = !a.scale.abs_diff_eq(b.scale, 1.0e-3);
-    (turn > REST_TURN.0 || shift > REST_SHIFT.0 || scaled).then_some((turn, shift))
+    (turn > REST_TURN.0 || shift > REST_SHIFT.0 as f32 || scaled).then_some((turn, shift))
 }
 
 /// Every joint the skeleton names is one of our rig's, every leg a chain down it, and no joint in

@@ -7,13 +7,13 @@ use std::sync::Arc;
 use ui::egui;
 
 use editor::app::Editor;
-use editor::project::RowSelection;
+use editor::project::{ContentEdit, RowSelection};
 use editor::row_form;
 use editor::views::class::TREE_PART;
 use editor::views::class::inspect as class_inspect;
 use editor::views::{character, spreadsheet};
 use engine::core::audio::playback::{SfxDef, SfxScalar};
-use engine::core::content::Fixture;
+use engine::core::content::{Fixture, fields_file};
 use engine::core::math::Pos;
 use engine::core::script::ScriptDef;
 use engine::core::script::VarValue;
@@ -1190,4 +1190,72 @@ fn a_skill_requirement_added_to_a_tree_node_starts_at_a_node_it_may_require() {
         matches!(brace.requires.as_slice(), [AccessRequirement::Skill { node, .. }] if node.as_str() == "guard"),
         "brace requires guard"
     );
+}
+
+#[test]
+fn a_sheet_shows_each_row_as_its_file_holds_it_after_any_edit() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = support::game()
+        .memory("bribed", "never")
+        .memory("fled", "never");
+    let mut editor = support::open(game, &scratch);
+    let shown = |editor: &mut Editor| -> Vec<(String, Option<String>)> {
+        let (rows, columns, _, _) = spreadsheet::shown_rows(editor, "memory");
+        let resets = columns
+            .iter()
+            .find(|column| column.title == "resets")
+            .expect("a resets column");
+        rows.iter()
+            .map(|row| (row.key.clone(), resets.text(row)))
+            .collect()
+    };
+    let written = |editor: &mut Editor, from: &str, to: &str, resets: Resets| {
+        let mut fields = (*editor
+            .read::<MemoryDef>(&path("memory", from))
+            .expect("a project")
+            .expect("the memory reads"))
+        .clone();
+        fields.resets = resets;
+        let mut edit = ContentEdit::new("Write a memory");
+        edit.write(
+            fields_file(&path("memory", to)),
+            Arc::from(serde_json::to_vec_pretty(&fields).expect("json")),
+        );
+        assert!(editor.apply(edit));
+    };
+    let before = shown(&mut editor);
+    let bribed = path("memory", "bribed");
+    let fled = path("memory", "fled");
+    let row = |rows: &[(String, Option<String>)], key: &str| {
+        rows.iter()
+            .find(|(row, _)| row == key)
+            .cloned()
+            .expect("a row")
+    };
+
+    written(&mut editor, "fled", "fled", Resets::Daily);
+    let after = shown(&mut editor);
+    assert_ne!(row(&after, &fled), row(&before, &fled), "the edited row");
+    assert_eq!(
+        row(&after, &bribed),
+        row(&before, &bribed),
+        "a row left alone"
+    );
+
+    written(&mut editor, "bribed", "warned", Resets::Never);
+    let added = shown(&mut editor);
+    assert!(
+        added
+            .iter()
+            .any(|(key, _)| *key == path("memory", "warned"))
+    );
+    assert_eq!(
+        row(&added, &fled),
+        row(&after, &fled),
+        "a row kept as edited"
+    );
+
+    editor.undo();
+    editor.undo();
+    assert_eq!(shown(&mut editor), before, "both edits undone");
 }

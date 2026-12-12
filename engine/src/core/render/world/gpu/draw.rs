@@ -1,10 +1,11 @@
-//! The ground of every terrain drawn from one shared grid, a patch an instance, its heights and
-//! paint read from the terrain's atlas, in every view's opaque pass, prepass and shadow maps.
-//! Each view draws the patches that lie in its frustum, among the terrains its layers show. Over
-//! the ground, sheets are drawn from the same patches, each with a material of its own: a cover's
-//! a hair over the ground its terrain paints, blended in the view's transparent pass, and a
-//! water's on the water wherever it lies, drawn solid after everything solid, over a copy of
-//! the picture behind it.
+//! The ground of every terrain drawn from one shared grid, a piece of a level of its clipmap an
+//! instance, its heights and paint read from the clipmap's layers, in every view's opaque pass,
+//! prepass and shadow maps. Each level draws the ground its layer holds, less what the level
+//! under it draws, and each view draws the pieces of it that lie in its frustum, among the
+//! terrains its layers show. Over the ground, sheets are drawn from the same pieces, each with a
+//! material of its own: a cover's a hair over the ground its terrain paints, blended in the
+//! view's transparent pass, and a water's on the water wherever it lies, drawn solid after
+//! everything solid, over a copy of the picture behind it.
 
 use std::any::TypeId;
 use std::ops::Range;
@@ -14,7 +15,6 @@ use bevy::asset::RenderAssetUsages;
 use bevy::asset::uuid::Uuid;
 use bevy::camera::primitives::{Aabb, Frustum};
 use bevy::camera::visibility::RenderLayers;
-use bevy::core_pipeline::Core3d;
 use bevy::core_pipeline::core_3d::{
     CORE_3D_DEPTH_FORMAT, Opaque3d, Opaque3dBatchSetKey, Opaque3dBinKey, Transparent3d,
     TransparentSortingInfo3d,
@@ -24,7 +24,6 @@ use bevy::core_pipeline::prepass::{
     prepass_target_descriptors,
 };
 use bevy::ecs::query::{QueryItem, ROQueryItem};
-use bevy::ecs::schedule::InternedSystemSet;
 use bevy::ecs::system::SystemParamItem;
 use bevy::ecs::system::lifetimeless::{Read, SRes};
 use bevy::material::MaterialProperties;
@@ -34,12 +33,12 @@ use bevy::mesh::{
     Mesh, MeshVertexBufferLayoutRef, MeshVertexBufferLayouts, PrimitiveTopology, VertexBufferLayout,
 };
 use bevy::pbr::{
-    LightEntity, LightKeyCache, MATERIAL_BIND_GROUP_INDEX, MaterialFragmentShader,
-    MaterialPipeline, MaterialVertexShader, MeshPipeline, MeshPipelineKey, PreparedMaterial,
-    PrepassPipeline, SetMeshViewBindGroup, SetMeshViewBindingArrayBindGroup,
+    ExtractedDirectionalLight, LightEntity, LightKeyCache, MATERIAL_BIND_GROUP_INDEX,
+    MaterialFragmentShader, MaterialPipeline, MaterialVertexShader, MeshPipeline, MeshPipelineKey,
+    PreparedMaterial, PrepassPipeline, SetMeshViewBindGroup, SetMeshViewBindingArrayBindGroup,
     SetPrepassViewBindGroup, SetPrepassViewEmptyBindGroup, Shadow, ShadowBatchSetKey, ShadowBinKey,
     Transmissive3d, ViewKeyCache, ViewKeyPrepassCache, alpha_mode_pipeline_key,
-    init_prepass_pipeline, main_transmissive_pass_3d,
+    init_prepass_pipeline,
 };
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
@@ -57,13 +56,13 @@ use bevy::render::render_resource::binding_types::{
     sampler, storage_buffer_read_only_sized, texture_2d, texture_2d_array, uniform_buffer,
 };
 use bevy::render::render_resource::{
-    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferUsages,
-    CachedRenderPipelineId, CompareFunction, DepthBiasState, DepthStencilState, Face, FilterMode,
-    FragmentState, IndexFormat, MultisampleState, PipelineCache, PrimitiveState, RawBufferVec,
-    RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
-    ShaderType, SpecializedMeshPipeline, SpecializedRenderPipeline, SpecializedRenderPipelines,
-    StencilState, StorageBuffer, TextureSampleType, UniformBuffer, VertexAttribute, VertexFormat,
-    VertexState, VertexStepMode,
+    AddressMode, BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
+    Buffer, BufferUsages, CachedRenderPipelineId, CompareFunction, DepthBiasState,
+    DepthStencilState, Face, FilterMode, FragmentState, IndexFormat, MultisampleState,
+    PipelineCache, PrimitiveState, RawBufferVec, RenderPipelineDescriptor, Sampler,
+    SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType, SpecializedMeshPipeline,
+    SpecializedRenderPipeline, SpecializedRenderPipelines, StencilState, StorageBuffer,
+    TextureSampleType, UniformBuffer, VertexAttribute, VertexFormat, VertexState, VertexStepMode,
 };
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::sync_component::SyncComponent;
@@ -73,30 +72,31 @@ use bevy::render::view::{ExtractedView, RetainedViewEntity};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::{Shader, ShaderDefVal};
 
-use super::atlas::{
-    AtlasLayout, AtlasTexture, CANOPY_EXTENT_MAX, GpuTerrainAtlas, SURFACE_FALL_MOST, TerrainAtlas,
+use super::canopy::{CANOPY_EXTENT_MAX, CANOPY_SIDE_MAX};
+use super::clipmap::{
+    ClipmapLayout, ClipmapShown, ClipmapTexture, GpuClipmap, GroundClipmap, SampleRect,
 };
 use super::cull;
-use crate::core::ground::{
-    OVERVIEW_STRIDE, PaintMap, PaintNames, SAMPLES_PER_METER, TILE_PIXELS, TileAt, TileVersion,
-};
-use crate::core::render::video::{VideoPreferences, WaterMirrors};
+use super::kept::{self, KeptBindGroup};
+use super::surface::SURFACE_FALL_MOST;
+use crate::core::ground::{PaintNames, SAMPLES_PER_METER, TILE_PIXELS};
+use crate::core::math::Pos;
+use crate::core::render::origin::RenderOrigin;
+use crate::core::render::sample::{DrawnCount, DrawnViews, ViewsOf};
+use crate::core::render::video::{VideoPreferences, ViewDistance, WaterMirrors};
 use crate::core::render::world::RenderProgress;
-use crate::core::render::world::lod::{GRAIN_PIXELS, horizon_band};
+use crate::core::render::world::lod::{GRAIN_PIXELS, SPLIT_SHARE, horizon_band};
 use crate::core::render::world::sky_picture;
 use crate::core::render::world::water::{OPEN_REACH, SHORE_BACK, SHORE_REACH};
 use crate::core::units::{GROUND_ORIGIN, Meters};
 use crate::core::vfx::shader::hash_helpers;
+use crate::core::work::Work;
 
-/// The cells along a patch's side: a patch is a grid of a point more than this each way.
-pub const PATCH_CELLS: u32 = 128;
-
-/// The ground a terrain draws: the patches standing, what its ground is painted with, and the
+/// The ground a terrain draws: what its clipmap holds of it, what it is painted with, and the
 /// sheets laid over it.
 #[derive(Component, Clone)]
-#[require(TerrainAtlas, SheetPatches)]
+#[require(GroundClipmap)]
 pub struct GroundDraw {
-    pub patches: Arc<[GroundPatch]>,
     pub paint: GroundPaint,
     pub sheets: Arc<[GroundSheet]>,
 }
@@ -151,42 +151,6 @@ pub struct GroundPaint {
     pub reflectance: f32,
 }
 
-/// A square of the ground laid over its height samples from `first`, a point of the shared grid
-/// every `stride` samples, meeting its coarser neighbours across each edge on their own points.
-#[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct GroundPatch {
-    first: UVec2,
-    stride: u32,
-    edges: u32,
-}
-
-impl GroundPatch {
-    /// The patch from sample `first`, `stride` samples between its points, beside patches whose
-    /// strides are at least `beside` across its west, north, east and south edges.
-    pub fn new(first: (u32, u32), stride: u32, beside: [u32; 4]) -> GroundPatch {
-        let edges = beside
-            .iter()
-            .enumerate()
-            .map(|(edge, &across)| across.max(stride).trailing_zeros() << (edge * 8))
-            .fold(0, |edges, edge| edges | edge);
-        GroundPatch {
-            first: UVec2::new(first.0, first.1),
-            stride,
-            edges,
-        }
-    }
-
-    /// The sample the patch is laid from.
-    pub fn first(&self) -> (u32, u32) {
-        (self.first.x, self.first.y)
-    }
-
-    /// The samples between the patch's points.
-    pub fn stride(&self) -> u32 {
-        self.stride
-    }
-}
-
 /// The lit shader of the ground, which whoever publishes the board it reads composes with the
 /// helpers that read it.
 pub const GROUND_LIT_SHADER: Handle<Shader> = Handle::Uuid(
@@ -211,11 +175,10 @@ pub struct GroundDrawPlugin;
 
 impl Plugin for GroundDrawPlugin {
     fn build(&self, app: &mut App) {
-        bevy::shader::load_shader_library!(app, "terrain.wesl");
-        bevy::shader::load_shader_library!(app, "sheet.wesl");
+        crate::shader_library!(app, "terrain.wesl");
+        crate::shader_library!(app, "sheet.wesl");
         bevy::asset::embedded_asset!(app, "terrain_depth.wesl");
-        app.add_plugins(ExtractComponentPlugin::<GroundDraw>::default())
-            .add_systems(PostUpdate, find_sheet_patches);
+        app.add_plugins(ExtractComponentPlugin::<GroundDraw>::default());
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -230,6 +193,9 @@ impl Plugin for GroundDrawPlugin {
             .add_systems(
                 Render,
                 (
+                    lay_grounds
+                        .after(RenderSystems::PrepareViews)
+                        .before(cull::prepare_culls),
                     (prepare_grounds, bind_grounds, bind_sheets)
                         .chain()
                         .in_set(RenderSystems::PrepareBindGroups),
@@ -238,46 +204,16 @@ impl Plugin for GroundDrawPlugin {
                 ),
             );
     }
-
-    /// Holds the pass that lays bevy's air over the picture until the waters are drawn. That
-    /// pass lays the air on by the depth it finds, and the waters write theirs so that it lies
-    /// on their surface, but bevy orders it only after the solid pass and before the blended
-    /// one, as it orders the pass the waters are drawn in: nothing says which of the two comes
-    /// first. Bevy keeps the air's system to itself, so it is found in the schedule by name,
-    /// once every plugin has added its own.
-    fn finish(&self, app: &mut App) {
-        let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
-            return;
-        };
-        render_app.edit_schedule(Core3d, |schedule| {
-            let air: Vec<InternedSystemSet> = schedule
-                .graph()
-                .systems
-                .iter()
-                .filter(|(_, system, _)| &*system.name() == AIR_PASS)
-                .flat_map(|(_, system, _)| system.default_system_sets())
-                .collect();
-            let [air] = air[..] else {
-                panic!(
-                    "the water is drawn before bevy's air is laid on, which takes ordering \
-                     against exactly one system named {AIR_PASS}: found {}",
-                    air.len()
-                );
-            };
-            schedule.add_systems(waters_drawn.after(main_transmissive_pass_3d).before(air));
-        });
-    }
 }
 
-/// A terrain's ground as the render world draws it, while it is shown: with its sheets, and the
-/// patches each sheet is drawn over, by their place among `patches`.
+/// A terrain's ground as the render world draws it, while it is shown: what its clipmap shows,
+/// and its sheets.
 #[derive(Component, Clone)]
 pub struct ExtractedGround {
-    patches: Arc<[GroundPatch]>,
+    shown: Arc<ClipmapShown>,
     paint: GroundPaint,
     layers: RenderLayers,
     sheets: Arc<[GroundSheet]>,
-    sheet_patches: Arc<[Vec<u32>]>,
 }
 
 impl ExtractedGround {
@@ -294,7 +230,7 @@ impl SyncComponent<RenderApp> for GroundDraw {
 impl ExtractComponent<RenderApp> for GroundDraw {
     type QueryData = (
         &'static GroundDraw,
-        &'static SheetPatches,
+        &'static GroundClipmap,
         Option<&'static RenderLayers>,
         &'static InheritedVisibility,
     );
@@ -302,147 +238,15 @@ impl ExtractComponent<RenderApp> for GroundDraw {
     type Out = ExtractedGround;
 
     fn extract_component(
-        (draw, found, layers, visible): QueryItem<'_, '_, Self::QueryData>,
+        (draw, clipmap, layers, visible): QueryItem<'_, '_, Self::QueryData>,
     ) -> Option<ExtractedGround> {
-        let current =
-            Arc::ptr_eq(&found.over, &draw.patches) && found.lists.len() == draw.sheets.len();
         visible.get().then(|| ExtractedGround {
-            patches: draw.patches.clone(),
+            shown: clipmap.shown().clone(),
             paint: draw.paint.clone(),
             layers: layers.cloned().unwrap_or_default(),
-            sheets: if current {
-                draw.sheets.clone()
-            } else {
-                Arc::new([])
-            },
-            sheet_patches: found.lists.clone(),
+            sheets: draw.sheets.clone(),
         })
     }
-}
-
-/// The patches each of a terrain's sheets is drawn over, found for the patches `over`, and which
-/// terrains paint and which waters lie on each tile under them, as its paint and its water were
-/// read at their versions.
-#[derive(Component)]
-pub struct SheetPatches {
-    over: Arc<[GroundPatch]>,
-    lists: Arc<[Vec<u32>]>,
-    tiles: HashMap<TileAt, ([TileVersion; 3], PaintNames, PaintNames)>,
-}
-
-impl Default for SheetPatches {
-    fn default() -> SheetPatches {
-        SheetPatches {
-            over: Arc::new([]),
-            lists: Arc::new([]),
-            tiles: HashMap::default(),
-        }
-    }
-}
-
-/// Finds the patches each of a terrain's sheets is drawn over: those over a tile its terrain
-/// paints, or its water lies on, as the tile's maps are read now: from the tile where it has
-/// loaded, else from the overview, which names nothing the tile doesn't. A tile that keeps no
-/// water has none of the waters on it, whatever the water map says there. Found again whenever
-/// the patches or the maps under them change.
-fn find_sheet_patches(mut grounds: Query<(&GroundDraw, &TerrainAtlas, &mut SheetPatches)>) {
-    for (draw, atlas, mut found) in &mut grounds {
-        let (Some(paint), Some((surface, waters))) = (atlas.paint(), atlas.water()) else {
-            continue;
-        };
-        let found = found.bypass_change_detection();
-        let mut changed =
-            !Arc::ptr_eq(&found.over, &draw.patches) || found.lists.len() != draw.sheets.len();
-        let tiles: Vec<(u32, u32, u32, u32)> = draw
-            .patches
-            .iter()
-            .map(|patch| tiles_under(patch, paint))
-            .collect();
-        for &(first_column, first_row, past_column, past_row) in &tiles {
-            for row in first_row..past_row {
-                for column in first_column..past_column {
-                    let tile = TileAt { column, row };
-                    let versions = [
-                        paint.version(tile),
-                        surface.version(tile),
-                        waters.version(tile),
-                    ];
-                    if found
-                        .tiles
-                        .get(&tile)
-                        .is_some_and(|(held, _, _)| *held == versions)
-                    {
-                        continue;
-                    }
-                    let lying = if surface.is_blank_at(tile) {
-                        PaintNames::default()
-                    } else {
-                        waters.names_on(tile)
-                    };
-                    found
-                        .tiles
-                        .insert(tile, (versions, paint.names_on(tile), lying));
-                    changed = true;
-                }
-            }
-        }
-        if !changed {
-            continue;
-        }
-        let under: Vec<(PaintNames, PaintNames)> = tiles
-            .iter()
-            .map(|&(first_column, first_row, past_column, past_row)| {
-                (first_row..past_row)
-                    .flat_map(|row| {
-                        (first_column..past_column).map(move |column| TileAt { column, row })
-                    })
-                    .filter_map(|tile| found.tiles.get(&tile))
-                    .fold(
-                        (PaintNames::default(), PaintNames::default()),
-                        |(terrains, waters), (_, painted, lying)| {
-                            (terrains.with(*painted), waters.with(*lying))
-                        },
-                    )
-            })
-            .collect();
-        found.lists = draw
-            .sheets
-            .iter()
-            .map(|sheet| {
-                (0..under.len() as u32)
-                    .filter(|&patch| {
-                        let (terrains, waters) = under[patch as usize];
-                        match sheet.over {
-                            SheetOver::Terrain(terrain) => terrains.contains(terrain),
-                            SheetOver::Water { water, .. } => waters.contains(water),
-                        }
-                    })
-                    .collect()
-            })
-            .collect();
-        found.over = draw.patches.clone();
-    }
-}
-
-/// The tiles of paint a sheet over `patch` reads, from the first column and row of them to the
-/// ones past the last: the pixels round each of its points.
-fn tiles_under(patch: &GroundPatch, paint: &PaintMap) -> (u32, u32, u32, u32) {
-    let (columns, rows) = paint.pixels();
-    let span = PATCH_CELLS * patch.stride;
-    let tile = |pixel: u32, pixels: u32| pixel.min(pixels.saturating_sub(1)) / TILE_PIXELS;
-    let (first, last) = (
-        (
-            patch.first.x.saturating_sub(1),
-            patch.first.y.saturating_sub(1),
-        ),
-        (patch.first.x + span, patch.first.y + span),
-    );
-    (
-        tile(first.0, columns),
-        tile(first.1, rows),
-        tile(last.0, columns) + 1,
-        tile(last.1, rows) + 1,
-    )
 }
 
 /// Lights the ground in the main pass, with the view's lights, shadows, ambient occlusion and fog.
@@ -462,7 +266,7 @@ type DrawGroundDepth = (
     DrawGround<false>,
 );
 
-/// Draws each of a terrain's sheets of a pass over its patches, lit as the view's lights,
+/// Draws each of a terrain's sheets of a pass over its pieces, lit as the view's lights,
 /// shadows, ambient occlusion and fog light them, each with its own material: those drawn solid
 /// over the picture behind them when `THROUGH`, else those blended.
 type DrawGroundSheets<const THROUGH: bool> = (
@@ -471,33 +275,30 @@ type DrawGroundSheets<const THROUGH: bool> = (
     DrawSheets<THROUGH>,
 );
 
-/// The bind group of the ground's patches and atlas, after the view's two, and of its paint; a
+/// The bind group of the ground's pieces and clipmap, after the view's two, and of its paint; a
 /// sheet's own with the ground's in its place, and its cover's material after.
 const GROUND_GROUP: usize = 2;
 const PAINT_GROUP: usize = 3;
-/// The points of the grid along each side of a patch.
-const GRID_POINTS: u32 = PATCH_CELLS + 1;
 
-/// The ground the atlas holds, as the shaders read it.
+/// What every piece of a terrain shares, as the shaders read it.
 #[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
 struct TerrainGround {
-    origin: Vec2,
-    samples: UVec2,
-    tiles: UVec2,
-    tile_pixels: u32,
-    samples_per_metre: u32,
-    overview: UVec2,
-    paint_overview: UVec2,
-    overview_span: u32,
+    /// Where the anchor the samples are counted from lies, in metres from the views' origin.
+    anchor: Vec2,
+    /// The cells along a piece's side, and the samples along a layer's.
     grid_cells: u32,
-    level_step: f32,
-    ground_level: f32,
-    /// The ground a canopy texel spans each way, in metres, and the widest a canopy's props are
-    /// told to be.
-    canopy_texel: f32,
+    side: u32,
+    /// The widest a canopy's props are told to be, and the most they are told to show from
+    /// the side.
     canopy_extent_max: f32,
+    canopy_side_max: f32,
     /// How many pixels across a prop must span for the view to draw it rather than thin it away.
     grain_pixels: f32,
+    /// How many props of one source a node of the tree they stand in holds at the most, and the
+    /// widest a node of them standing may be, as a share of how far off the eye it lies: as wide
+    /// a node the view draws props by, whichever stands.
+    node_props: f32,
+    split_share: f32,
     /// From where off the eye the props thin out toward the view's horizon, and the horizon: 0
     /// and 0 where they stand as far as the ground goes.
     horizon_start: f32,
@@ -508,56 +309,82 @@ struct TerrainGround {
     shore_back: f32,
 }
 
-impl TerrainGround {
-    fn of(layout: AtlasLayout, horizon: Option<Meters>) -> TerrainGround {
-        let (horizon_start, horizon) = horizon_band(horizon);
-        let (columns, rows) = layout.size.samples();
-        TerrainGround {
-            origin: Vec2::new(GROUND_ORIGIN.x, GROUND_ORIGIN.y),
-            samples: UVec2::new(columns, rows),
-            tiles: UVec2::new(layout.tiles.0, layout.tiles.1),
-            tile_pixels: TILE_PIXELS,
-            samples_per_metre: SAMPLES_PER_METER,
-            overview: UVec2::new(layout.heights_overview.0, layout.heights_overview.1),
-            paint_overview: UVec2::new(layout.paint_overview.0, layout.paint_overview.1),
-            overview_span: OVERVIEW_STRIDE * layout.overview_step,
-            grid_cells: PATCH_CELLS,
-            level_step: layout.range.step(),
-            ground_level: f32::from(layout.range.ground_level()),
-            canopy_texel: layout.canopy_texel().0,
-            canopy_extent_max: CANOPY_EXTENT_MAX.0,
-            grain_pixels: GRAIN_PIXELS,
-            horizon_start,
-            horizon,
-            shore_reach: SHORE_REACH.0,
-            shore_back: SHORE_BACK.0,
-        }
-    }
+/// A piece of a level as the shaders read it: its first sample, the samples its points keep
+/// within, which are what it draws, and its level. Samples are counted from the level's sample
+/// at or before the anchor.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+struct GroundPiece {
+    first: [i32; 2],
+    low: [i32; 2],
+    high: [i32; 2],
+    level: u32,
+    /// A piece's pairs of numbers each begin on eight bytes in a shader, so its size is a
+    /// multiple of eight there.
+    rounds_out: u32,
 }
 
-/// The grid every patch is drawn from, from 0 to 1 across each way.
-#[derive(Resource)]
-struct GroundGrid {
-    vertices: RawBufferVec<Vec3>,
-    indices: RawBufferVec<u32>,
+/// A level of the clipmap as the shaders read it, its samples counted from the level's sample
+/// at or before the anchor.
+#[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
+struct GroundLevel {
+    /// The samples toward whose edges the level's points morph onto the level above.
+    morph_low: IVec2,
+    morph_high: IVec2,
+    /// The samples that may be read: those on the ground that the level's layer holds.
+    read_low: IVec2,
+    read_high: IVec2,
+    /// Where the anchor's sample lies in the layer, and among the samples a sheet's uv spans.
+    wrap: UVec2,
+    tile: UVec2,
+    /// How many of the finest samples the anchor lies past the level's sample at or before it.
+    rest: Vec2,
+    /// The finest samples between two of the level's, and the metres.
+    scale: f32,
+    spacing: f32,
+    /// Over how many samples in from the edges the level morphs: none for the coarsest drawn.
+    morph: f32,
 }
 
-/// A terrain's patches on the GPU, and which of them each view shows.
+/// The grids pieces are drawn from, from 0 to 1 across each way, by the cells along their side.
+#[derive(Resource, Default)]
+struct GroundGrid(HashMap<u32, (RawBufferVec<Vec3>, RawBufferVec<u32>)>);
+
+/// A piece of a level as a view may draw it: the ground it spans, from the views' origin, the
+/// parts of it the level under it leaves, and what it tells of itself.
+struct LaidPiece {
+    bounds: Aabb,
+    parts: Vec<GroundPiece>,
+    triangles: u64,
+    terrains: PaintNames,
+    waters: PaintNames,
+}
+
+/// A terrain's levels and pieces on the GPU, and which pieces each view draws.
 #[derive(Component)]
 struct GroundBuffers {
-    drawn: Arc<[GroundPatch]>,
-    bounds: Vec<Aabb>,
-    patches: StorageBuffer<Vec<GroundPatch>>,
-    shown: RawBufferVec<u32>,
+    /// What the pieces were laid for: what the clipmap shows, where the views' origin stands
+    /// and how far the player has the view reach.
+    laid_for: Option<(Arc<ClipmapShown>, Pos<Meters>, ViewDistance)>,
+    laid: Vec<LaidPiece>,
+    /// The cells along a piece's side.
+    cells: u32,
+    /// The lowest ground the pieces span.
+    lowest: f32,
+    levels: StorageBuffer<Vec<GroundLevel>>,
+    pieces: RawBufferVec<GroundPiece>,
+    /// What `pieces` held when it was last written: a frame laying the same pieces again
+    /// writes nothing.
+    pieces_written: Vec<GroundPiece>,
     ground: UniformBuffer<TerrainGround>,
-    /// The instances each view draws, among `shown`: of the ground, and of each sheet.
+    /// The instances each view draws, among `pieces`: of the ground, and of each sheet.
     views: HashMap<RetainedViewEntity, Range<u32>>,
     sheet_views: HashMap<RetainedViewEntity, Vec<Range<u32>>>,
 }
 
 /// What a sheet tells its shader of itself: its colour, which of the area's terrains it lies
 /// over, or which of its waters when it lies on water, and how the surface's texels are read.
-#[derive(ShaderType, Clone, Copy, Debug, Default)]
+#[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
 struct SheetUniform {
     color: Vec4,
     index: u32,
@@ -571,12 +398,28 @@ struct SheetUniform {
 
 /// A terrain's sheets as they are bound to draw, each once its material is on the GPU.
 #[derive(Component)]
-struct SheetBindings(Vec<Option<BoundSheet>>);
+struct SheetBindings(Vec<SheetBinding>);
 
-/// A sheet's bind group, its material's, how its material is drawn, and whether it is drawn
-/// solid over the picture behind it rather than blended.
+/// What a sheet tells its shader of itself, the sky's picture it mirrors, its bind group, and
+/// once its looks and its material are on the GPU, how it is drawn.
+#[derive(Default)]
+struct SheetBinding {
+    uniform: UniformBuffer<SheetUniform>,
+    sky: sky_picture::EverySize,
+    sheet: Option<KeptBindGroup>,
+    bound: Option<BoundSheet>,
+}
+
+impl SheetBinding {
+    /// The sheet's bind group and how it is drawn, once it can be.
+    fn drawn(&self) -> Option<(&BindGroup, &BoundSheet)> {
+        Some((self.sheet.as_ref()?.group(), self.bound.as_ref()?))
+    }
+}
+
+/// A sheet's material's bind group, how its material is drawn, and whether it is drawn solid
+/// over the picture behind it rather than blended.
 struct BoundSheet {
-    sheet: BindGroup,
     material: BindGroup,
     properties: Arc<MaterialProperties>,
     kind: TypeId,
@@ -596,12 +439,13 @@ struct SheetPipeline {
     drawn: HashMap<(RetainedViewEntity, Entity), Vec<Option<CachedRenderPipelineId>>>,
 }
 
-/// A terrain's bind groups: its patches and atlas, and its paint once its pictures are on the
-/// GPU.
-#[derive(Component)]
+/// A terrain's bind groups: its pieces and clipmap, and its paint once its pictures are on the
+/// GPU, with the finish the paint binds.
+#[derive(Component, Default)]
 struct GroundBindings {
-    ground: BindGroup,
-    paint: Option<BindGroup>,
+    ground: Option<KeptBindGroup>,
+    paint: Option<KeptBindGroup>,
+    finish: UniformBuffer<Vec2>,
 }
 
 #[derive(Resource)]
@@ -643,7 +487,7 @@ impl SpecializedRenderPipeline for GroundPipeline {
 
 impl GroundPipeline {
     /// The mesh pipeline's own, for every shader definition the view's lighting reads, drawing
-    /// the ground's shader with its patches where a mesh's would be bound, and its paint after.
+    /// the ground's shader with its pieces where a mesh's would be bound, and its paint after.
     fn lit(&self, view: MeshPipelineKey) -> RenderPipelineDescriptor {
         let mut descriptor = self
             .mesh
@@ -751,56 +595,80 @@ impl<P: PhaseItem, const LIT: bool> RenderCommand<P> for DrawGround<LIT> {
         pass: &mut TrackedRenderPass<'w>,
     ) -> RenderCommandResult {
         let grid = grid.into_inner();
-        let (Some((buffers, bindings)), Some(vertices), Some(indices)) =
-            (ground, grid.vertices.buffer(), grid.indices.buffer())
-        else {
+        let Some((buffers, bindings)) = ground else {
+            return RenderCommandResult::Skip;
+        };
+        let Some((vertices, indices, count)) = grid.of(buffers.cells) else {
             return RenderCommandResult::Skip;
         };
         let Some(shown) = buffers.views.get(&view.retained_view_entity) else {
             return RenderCommandResult::Skip;
         };
-        pass.set_bind_group(GROUND_GROUP, &bindings.ground, &[]);
+        let Some(ground) = &bindings.ground else {
+            return RenderCommandResult::Skip;
+        };
+        pass.set_bind_group(GROUND_GROUP, ground.group(), &[]);
         if LIT {
             let Some(paint) = &bindings.paint else {
                 return RenderCommandResult::Skip;
             };
-            pass.set_bind_group(PAINT_GROUP, paint, &[]);
+            pass.set_bind_group(PAINT_GROUP, paint.group(), &[]);
         }
         pass.set_vertex_buffer(0, vertices.slice(..));
         pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
-        pass.draw_indexed(0..grid.indices.len() as u32, 0, shown.clone());
+        pass.draw_indexed(0..count, 0, shown.clone());
         RenderCommandResult::Success
+    }
+}
+
+impl GroundGrid {
+    /// Makes the grid of `cells` cells a side, unless it is made.
+    fn make(&mut self, cells: u32, device: &RenderDevice, queue: &RenderQueue) {
+        if cells == 0 || self.0.contains_key(&cells) {
+            return;
+        }
+        let points = cells + 1;
+        let mut vertices = RawBufferVec::new(BufferUsages::VERTEX);
+        for row in 0..points {
+            for column in 0..points {
+                vertices.push(Vec3::new(
+                    column as f32 / cells as f32,
+                    0.0,
+                    row as f32 / cells as f32,
+                ));
+            }
+        }
+        vertices.write_buffer(device, queue);
+        let mut indices = RawBufferVec::new(BufferUsages::INDEX);
+        for row in 0..cells {
+            for column in 0..cells {
+                let at = row * points + column;
+                let (east, south) = (at + 1, at + points);
+                for index in [at, south, east, east, south, south + 1] {
+                    indices.push(index);
+                }
+            }
+        }
+        indices.write_buffer(device, queue);
+        self.0.insert(cells, (vertices, indices));
+    }
+
+    /// The vertices and the indices of the grid of `cells` cells a side, and how many indices.
+    fn of(&self, cells: u32) -> Option<(&Buffer, &Buffer, u32)> {
+        let (vertices, indices) = self.0.get(&cells)?;
+        Some((vertices.buffer()?, indices.buffer()?, indices.len() as u32))
     }
 }
 
 fn start(
     mut commands: Commands,
     device: Res<RenderDevice>,
-    queue: Res<RenderQueue>,
     mesh: Res<MeshPipeline>,
     prepass: Res<PrepassPipeline>,
     mut layouts: ResMut<MeshVertexBufferLayouts>,
     assets: Res<AssetServer>,
+    work: Res<Work>,
 ) {
-    let mut vertices = RawBufferVec::new(BufferUsages::VERTEX);
-    let last = (GRID_POINTS - 1) as f32;
-    for row in 0..GRID_POINTS {
-        for column in 0..GRID_POINTS {
-            vertices.push(Vec3::new(column as f32 / last, 0.0, row as f32 / last));
-        }
-    }
-    vertices.write_buffer(&device, &queue);
-    let mut indices = RawBufferVec::new(BufferUsages::INDEX);
-    for row in 0..GRID_POINTS - 1 {
-        for column in 0..GRID_POINTS - 1 {
-            let at = row * GRID_POINTS + column;
-            let (east, south) = (at + 1, at + GRID_POINTS);
-            for index in [at, south, east, east, south, south + 1] {
-                indices.push(index);
-            }
-        }
-    }
-    indices.write_buffer(&device, &queue);
     let grid = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::RENDER_WORLD,
@@ -808,20 +676,18 @@ fn start(
     .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]]);
     let stages = ShaderStages::VERTEX_FRAGMENT;
     let ground = BindGroupLayoutDescriptor::new(
-        "ground_patches",
+        "ground_pieces",
         &BindGroupLayoutEntries::with_indices(
             stages,
             (
                 (100, uniform_buffer::<TerrainGround>(false)),
                 (101, storage_buffer_read_only_sized(false, None)),
                 (102, storage_buffer_read_only_sized(false, None)),
-                (103, texture_2d_array(TextureSampleType::Uint)),
-                (104, texture_2d(TextureSampleType::Uint)),
-                (105, texture_2d(TextureSampleType::Uint)),
-                (106, texture_2d_array(TextureSampleType::Uint)),
-                (107, texture_2d(TextureSampleType::Uint)),
+                (
+                    103,
+                    texture_2d_array(TextureSampleType::Float { filterable: false }),
+                ),
                 (108, texture_2d_array(TextureSampleType::Uint)),
-                (109, texture_2d(TextureSampleType::Uint)),
             ),
         ),
     );
@@ -868,13 +734,11 @@ fn start(
                 (100, uniform_buffer::<TerrainGround>(false)),
                 (101, storage_buffer_read_only_sized(false, None)),
                 (102, storage_buffer_read_only_sized(false, None)),
-                (103, texture_2d_array(TextureSampleType::Uint)),
-                (104, texture_2d(TextureSampleType::Uint)),
-                (105, texture_2d(TextureSampleType::Uint)),
-                (106, texture_2d_array(TextureSampleType::Uint)),
-                (107, texture_2d(TextureSampleType::Uint)),
+                (
+                    103,
+                    texture_2d_array(TextureSampleType::Float { filterable: false }),
+                ),
                 (108, texture_2d_array(TextureSampleType::Uint)),
-                (109, texture_2d(TextureSampleType::Uint)),
                 (110, uniform_buffer::<SheetUniform>(false)),
                 (
                     111,
@@ -917,17 +781,20 @@ fn start(
         empty: prepass.empty_layout.clone(),
         ground,
         paint,
+        // A level's canopy lies in its layers modulo their side, as its samples do.
         canopy_sampler: device.create_sampler(&SamplerDescriptor {
             label: Some("ground canopy"),
+            address_mode_u: AddressMode::Repeat,
+            address_mode_v: AddressMode::Repeat,
             mag_filter: FilterMode::Linear,
             min_filter: FilterMode::Linear,
             ..default()
         }),
         grid: grid.get_mesh_vertex_buffer_layout(&mut layouts),
-        depth: bevy::asset::load_embedded_asset!(assets.as_ref(), "terrain_depth.wesl"),
+        depth: crate::embedded_asset_handle!(work, assets.as_ref(), "terrain_depth.wesl"),
         depth_clip_control: prepass.depth_clip_control_supported,
     });
-    commands.insert_resource(GroundGrid { vertices, indices });
+    commands.init_resource::<GroundGrid>();
 }
 
 /// The grid's vertices as the depth pipelines read them: a position each.
@@ -943,203 +810,430 @@ fn grid_layout() -> VertexBufferLayout {
     }
 }
 
-/// Puts each terrain's patches on the GPU as they change, and the patches each view shows: those
-/// whose bounds lie in its frustum, of the terrains its layers show.
-fn prepare_grounds(
+/// Lays each terrain's levels and pieces on the GPU as they change, and tells the lowest ground
+/// each light's view holds, before the props' casters are bounded by it.
+#[allow(clippy::too_many_arguments)]
+fn lay_grounds(
     mut commands: Commands,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
     video: Res<VideoPreferences>,
-    mut grounds: Query<(
-        Entity,
-        &ExtractedGround,
-        &GpuTerrainAtlas,
-        Option<&mut GroundBuffers>,
-    )>,
-    views: Query<(
-        &ExtractedView,
-        &Frustum,
-        Option<&RenderLayers>,
-        Has<LightEntity>,
-    )>,
+    origin: Res<RenderOrigin>,
+    mut grid: ResMut<GroundGrid>,
+    mut floors: ResMut<cull::LitFloors>,
+    mut grounds: Query<(Entity, &ExtractedGround, Option<&mut GroundBuffers>)>,
+    lights: Query<(&ExtractedView, &Frustum, Option<&RenderLayers>), With<LightEntity>>,
 ) {
-    for (entity, ground, atlas, buffers) in &mut grounds {
+    floors.clear();
+    for (entity, ground, buffers) in &mut grounds {
         let mut fresh = None;
         let buffers = match buffers {
             Some(buffers) => buffers.into_inner(),
             None => fresh.insert(GroundBuffers::new()),
         };
-        if !Arc::ptr_eq(&buffers.drawn, &ground.patches) {
-            buffers.lay(ground.patches.clone(), atlas.layout, &device, &queue);
-        }
-        buffers.ground.set(TerrainGround::of(
-            atlas.layout,
-            video.view_distance.horizon(),
-        ));
-        buffers.ground.write_buffer(&device, &queue);
-        buffers.views.clear();
-        buffers.sheet_views.clear();
-        buffers.shown.clear();
-        for (view, frustum, layers, light) in &views {
+        buffers.lay(
+            &ground.shown,
+            origin.at(),
+            video.view_distance,
+            &device,
+            &queue,
+        );
+        grid.make(buffers.cells, &device, &queue);
+        for (view, frustum, layers) in &lights {
             if !layers.unwrap_or_default().intersects(&ground.layers) {
                 continue;
             }
-            let casters = light.then(|| {
-                let span = atlas.layout.range.highest.0 - atlas.layout.range.lowest.0;
-                let sine = cull::sun_sine(view);
-                (sine > cull::SUN_RIM).then(|| {
-                    let lit = cull::lit_frustum(&cull::clip_from_world_of(view), frustum);
-                    cull::casting_frustum(&lit, span / sine)
-                })
-            });
-            let (frustum, near) = match &casters {
-                Some(Some(casting)) => (casting, true),
-                Some(None) => (frustum, false),
-                None => (frustum, true),
-            };
-            let seen: Vec<bool> = buffers
-                .bounds
-                .iter()
-                .map(|bounds| frustum.intersects_obb(bounds, &Affine3A::IDENTITY, near, light))
-                .collect();
-            let first = buffers.shown.len() as u32;
-            for (index, _) in seen.iter().enumerate().filter(|(_, seen)| **seen) {
-                buffers.shown.push(index as u32);
+            let lit = cull::lit_frustum(&cull::clip_from_world_of(view), frustum);
+            let held = (buffers.laid.iter())
+                .filter(|piece| lit.intersects_obb(&piece.bounds, &Affine3A::IDENTITY, true, true))
+                .map(|piece| piece.bounds.min().y)
+                .reduce(f32::min);
+            if let Some(floor) = held {
+                floors.hold(view.retained_view_entity, floor);
             }
-            let past = buffers.shown.len() as u32;
-            if past > first {
-                buffers.views.insert(view.retained_view_entity, first..past);
-            }
-            if light || ground.sheets.is_empty() {
-                continue;
-            }
-            let mut sheets = Vec::with_capacity(ground.sheets.len());
-            for patches in ground.sheet_patches.iter() {
-                let first = buffers.shown.len() as u32;
-                for &patch in patches {
-                    if seen.get(patch as usize).copied().unwrap_or(false) {
-                        buffers.shown.push(patch);
-                    }
-                }
-                sheets.push(first..buffers.shown.len() as u32);
-            }
-            buffers
-                .sheet_views
-                .insert(view.retained_view_entity, sheets);
         }
-        if buffers.shown.is_empty() {
-            buffers.shown.push(0);
-        }
-        buffers.shown.write_buffer(&device, &queue);
         if let Some(fresh) = fresh {
             commands.entity(entity).insert(fresh);
         }
     }
 }
 
+/// Tells the pieces each view draws: those whose bounds lie in its frustum, of the terrains its
+/// layers show.
+fn prepare_grounds(
+    device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
+    counts: Option<Res<DrawnViews>>,
+    floors: Res<cull::LitFloors>,
+    mut grounds: Query<(&ExtractedGround, &mut GroundBuffers), With<GpuClipmap>>,
+    views: Query<(
+        &ExtractedView,
+        &Frustum,
+        Option<&RenderLayers>,
+        Option<&LightEntity>,
+    )>,
+    suns: Query<&ExtractedDirectionalLight>,
+) {
+    for (ground, buffers) in &mut grounds {
+        let buffers = buffers.into_inner();
+        buffers.views.clear();
+        buffers.sheet_views.clear();
+        buffers.pieces.clear();
+        let piece_triangles = u64::from(buffers.cells).pow(2) * 2;
+        for (view, frustum, layers, of_light) in &views {
+            if !layers.unwrap_or_default().intersects(&ground.layers) {
+                continue;
+            }
+            let light = of_light.is_some();
+            let casting = of_light.map(|of_light| {
+                let lit = cull::lit_frustum(&cull::clip_from_world_of(view), frustum);
+                let floor = floors
+                    .of(view.retained_view_entity)
+                    .unwrap_or(Meters(f64::from(buffers.lowest)));
+                let cameras = (views.iter()).map(|(camera, seen, ..)| (camera, seen));
+                let seen = cull::shadows_seen(view, of_light, &suns, cameras);
+                let seen = seen.as_ref().map(|(seen, _)| seen);
+                (cull::CullView::lit(view, &lit, floor, seen), lit)
+            });
+            let seen: Vec<&LaidPiece> = buffers
+                .laid
+                .iter()
+                .filter(|piece| match &casting {
+                    Some((culled, lit)) => culled.reaches(lit, &piece.bounds),
+                    None => frustum.intersects_obb(&piece.bounds, &Affine3A::IDENTITY, true, false),
+                })
+                .collect();
+            let first = buffers.pieces.len() as u32;
+            for piece in &seen {
+                buffers.pieces.extend(piece.parts.iter().copied());
+            }
+            let past = buffers.pieces.len() as u32;
+            if past > first {
+                buffers.views.insert(view.retained_view_entity, first..past);
+            }
+            if let Some(counts) = &counts {
+                counts.count(
+                    ViewsOf::of(light),
+                    "ground pieces",
+                    DrawnCount {
+                        draws: u32::from(past > first),
+                        triangles: seen.iter().map(|piece| piece.triangles).sum(),
+                        tested: buffers.laid.len() as u32,
+                        drawn: past - first,
+                    },
+                );
+            }
+            if light || ground.sheets.is_empty() {
+                continue;
+            }
+            let mut sheets = Vec::with_capacity(ground.sheets.len());
+            let (mut tested, mut triangles) = (0, 0);
+            for sheet in ground.sheets.iter() {
+                let first = buffers.pieces.len() as u32;
+                let under = seen.iter().filter(|piece| match sheet.over {
+                    SheetOver::Terrain(terrain) => piece.terrains.contains(terrain),
+                    SheetOver::Water { water, .. } => piece.waters.contains(water),
+                });
+                for piece in under {
+                    buffers.pieces.extend(piece.parts.iter().copied());
+                    triangles += piece.triangles;
+                }
+                tested += seen.len() as u32;
+                sheets.push(first..buffers.pieces.len() as u32);
+            }
+            if let Some(counts) = &counts {
+                let pieces: u32 = sheets.iter().map(|sheet| sheet.end - sheet.start).sum();
+                counts.count(
+                    ViewsOf::Cameras,
+                    "ground sheets",
+                    DrawnCount {
+                        draws: sheets.iter().filter(|sheet| !sheet.is_empty()).count() as u32,
+                        triangles: triangles.min(u64::from(pieces) * piece_triangles),
+                        tested,
+                        drawn: pieces,
+                    },
+                );
+            }
+            buffers
+                .sheet_views
+                .insert(view.retained_view_entity, sheets);
+        }
+        if buffers.pieces.is_empty() {
+            buffers.pieces.push(GroundPiece::default());
+        }
+        if buffers.pieces.buffer().is_none() || *buffers.pieces.values() != buffers.pieces_written {
+            buffers.pieces.write_buffer(&device, &queue);
+            buffers.pieces_written.clone_from(buffers.pieces.values());
+        }
+    }
+}
+
+/// A level's samples as the shaders count them: from the level's sample at or before the
+/// anchor, a whole number of the finest samples near the views' origin.
+struct FromAnchor {
+    level: u8,
+    anchor: (i64, i64),
+    at: (i64, i64),
+}
+
+impl FromAnchor {
+    fn of(level: u8, anchor: (i64, i64)) -> FromAnchor {
+        FromAnchor {
+            level,
+            anchor,
+            at: (anchor.0 >> level, anchor.1 >> level),
+        }
+    }
+
+    /// The level's `sample`, counted from the anchor's: the nearest a shader's number holds
+    /// for a sample farther off than any it draws.
+    fn sample(&self, sample: (i64, i64)) -> [i32; 2] {
+        let near = |sample: i64, at: i64| {
+            (sample - at).clamp(i64::from(i32::MIN / 2), i64::from(i32::MAX / 2)) as i32
+        };
+        [near(sample.0, self.at.0), near(sample.1, self.at.1)]
+    }
+
+    /// Where the anchor's sample lies among every `side` of the level's.
+    fn wrap(&self, side: u32) -> UVec2 {
+        UVec2::new(
+            self.at.0.rem_euclid(i64::from(side)) as u32,
+            self.at.1.rem_euclid(i64::from(side)) as u32,
+        )
+    }
+
+    /// How many of the finest samples the anchor lies past the level's sample at or before it.
+    fn rest(&self) -> Vec2 {
+        Vec2::new(
+            (self.anchor.0 - (self.at.0 << self.level)) as f32,
+            (self.anchor.1 - (self.at.1 << self.level)) as f32,
+        )
+    }
+}
+
 impl GroundBuffers {
     fn new() -> GroundBuffers {
         GroundBuffers {
-            drawn: Arc::new([]),
-            bounds: Vec::new(),
-            patches: StorageBuffer::default(),
-            shown: RawBufferVec::new(BufferUsages::STORAGE),
+            laid_for: None,
+            laid: Vec::new(),
+            cells: 0,
+            lowest: 0.0,
+            levels: StorageBuffer::default(),
+            pieces: RawBufferVec::new(BufferUsages::STORAGE),
+            pieces_written: Vec::new(),
             ground: UniformBuffer::default(),
             views: HashMap::default(),
             sheet_views: HashMap::default(),
         }
     }
 
-    /// Takes `patches` in place of those drawn, over a ground laid out as `layout`.
+    /// Lays the levels `shown` and their pieces as the shaders read them, placed from `origin`,
+    /// for a view `distance` far, unless they are laid so already.
     fn lay(
         &mut self,
-        patches: Arc<[GroundPatch]>,
-        layout: AtlasLayout,
+        shown: &Arc<ClipmapShown>,
+        origin: Pos<Meters>,
+        distance: ViewDistance,
         device: &RenderDevice,
         queue: &RenderQueue,
     ) {
-        let (columns, rows) = layout.size.samples();
-        let last = UVec2::new(columns - 1, rows - 1);
-        let (lowest, highest) = (layout.range.lowest.0, layout.range.highest.0);
-        let per_metre = SAMPLES_PER_METER as f32;
-        self.bounds = patches
-            .iter()
-            .map(|patch| {
-                let low = patch.first.min(last);
-                let high = (patch.first + UVec2::splat(PATCH_CELLS * patch.stride)).min(last);
-                let at = |sample: UVec2| {
-                    Vec2::new(GROUND_ORIGIN.x, GROUND_ORIGIN.y) + sample.as_vec2() / per_metre
-                };
-                let (low, high) = (at(low), at(high));
-                Aabb::from_min_max(
-                    Vec3::new(low.x, lowest, low.y),
-                    Vec3::new(high.x, highest, high.y),
-                )
-            })
-            .collect();
-        let mut held = patches.to_vec();
-        if held.is_empty() {
-            held.push(GroundPatch::default());
+        if (self.laid_for.as_ref()).is_some_and(|(laid, at, far)| {
+            Arc::ptr_eq(laid, shown) && *at == origin && *far == distance
+        }) {
+            return;
         }
-        self.patches.set(held);
-        self.patches.write_buffer(device, queue);
-        self.drawn = patches;
+        self.laid_for = Some((shown.clone(), origin, distance));
+        self.laid.clear();
+        let Some(layout) = shown.layout else {
+            return;
+        };
+        let per_metre = f64::from(SAMPLES_PER_METER);
+        let anchor = (
+            ((origin.x - GROUND_ORIGIN.x) * per_metre).round() as i64,
+            ((origin.y - GROUND_ORIGIN.y) * per_metre).round() as i64,
+        );
+        let piece = i64::from(layout.piece());
+        self.cells = layout.piece();
+        let mut levels = vec![GroundLevel::default(); usize::from(layout.levels)];
+        for (index, level) in shown.levels.iter().enumerate() {
+            let from = FromAnchor::of(level.level, anchor);
+            let last = layout.last(level.level);
+            let held = level.held;
+            levels[usize::from(level.level)] = GroundLevel {
+                morph_low: from.sample(level.morphs.low).into(),
+                morph_high: from.sample(level.morphs.high).into(),
+                read_low: from.sample((held.low.0.max(0), held.low.1.max(0))).into(),
+                read_high: from
+                    .sample(((held.high.0 - 1).min(last.0), (held.high.1 - 1).min(last.1)))
+                    .into(),
+                wrap: from.wrap(layout.side),
+                tile: from.wrap(TILE_PIXELS),
+                rest: from.rest(),
+                scale: (1u64 << level.level) as f32,
+                spacing: ClipmapLayout::spacing(level.level).0 as f32,
+                morph: if index + 1 < shown.levels.len() {
+                    piece as f32
+                } else {
+                    0.0
+                },
+            };
+            // What the level under this one draws, in this level's samples: a last sample
+            // of its own that lies between two of these ends this level's ground with it.
+            let under = index.checked_sub(1).map(|under| {
+                let drawn = shown.levels[under].drawn;
+                SampleRect {
+                    low: (drawn.low.0.div_euclid(2), drawn.low.1.div_euclid(2)),
+                    high: (
+                        (drawn.high.0 + 1).div_euclid(2),
+                        (drawn.high.1 + 1).div_euclid(2),
+                    ),
+                }
+            });
+            let spacing = ClipmapLayout::spacing(level.level).0;
+            let place = |sample: i64, ground: f64, origin: f64| {
+                (ground + sample as f64 * spacing - origin) as f32
+            };
+            for (at, &told) in level.pieces.iter() {
+                let first = (at.0 * piece, at.1 * piece);
+                let whole = SampleRect {
+                    low: first,
+                    high: (first.0 + piece, first.1 + piece),
+                };
+                let Some(drawn) = whole.meet(level.drawn) else {
+                    continue;
+                };
+                let parts = under.map_or_else(|| vec![drawn], |under| drawn.less(under));
+                let Some(spans) = parts.iter().copied().reduce(|all, part| SampleRect {
+                    low: (all.low.0.min(part.low.0), all.low.1.min(part.low.1)),
+                    high: (all.high.0.max(part.high.0), all.high.1.max(part.high.1)),
+                }) else {
+                    continue;
+                };
+                self.laid.push(LaidPiece {
+                    bounds: Aabb::from_min_max(
+                        Vec3::new(
+                            place(spans.low.0, GROUND_ORIGIN.x, origin.x),
+                            told.low,
+                            place(spans.low.1, GROUND_ORIGIN.y, origin.y),
+                        ),
+                        Vec3::new(
+                            place(spans.high.0, GROUND_ORIGIN.x, origin.x),
+                            told.high,
+                            place(spans.high.1, GROUND_ORIGIN.y, origin.y),
+                        ),
+                    ),
+                    triangles: (parts.iter())
+                        .map(|part| (part.columns() * part.rows() * 2) as u64)
+                        .sum(),
+                    parts: parts
+                        .iter()
+                        .map(|part| GroundPiece {
+                            first: from.sample(first),
+                            low: from.sample(part.low),
+                            high: from.sample(part.high),
+                            level: u32::from(level.level),
+                            rounds_out: 0,
+                        })
+                        .collect(),
+                    terrains: told.terrains,
+                    waters: told.waters,
+                });
+            }
+        }
+        self.lowest = (self.laid.iter())
+            .map(|piece| piece.bounds.min().y)
+            .fold(f32::MAX, f32::min);
+        kept::hold_storage(&mut self.levels, levels, device, queue);
+        let (horizon_start, horizon) = horizon_band(distance.horizon());
+        kept::hold_uniform(
+            &mut self.ground,
+            TerrainGround {
+                anchor: Vec2::new(
+                    (GROUND_ORIGIN.x + anchor.0 as f64 / per_metre - origin.x) as f32,
+                    (GROUND_ORIGIN.y + anchor.1 as f64 / per_metre - origin.y) as f32,
+                ),
+                grid_cells: layout.piece(),
+                side: layout.side,
+                canopy_extent_max: CANOPY_EXTENT_MAX.0 as f32,
+                canopy_side_max: CANOPY_SIDE_MAX,
+                grain_pixels: GRAIN_PIXELS,
+                node_props: distance.most_props_a_node() as f32,
+                split_share: SPLIT_SHARE as f32,
+                horizon_start,
+                horizon,
+                shore_reach: SHORE_REACH.0 as f32,
+                shore_back: SHORE_BACK.0 as f32,
+            },
+            device,
+            queue,
+        );
     }
 }
 
-/// Binds each terrain's patches, atlas and paint for its draws.
+/// Binds each terrain's pieces, clipmap and paint for its draws.
 #[allow(clippy::too_many_arguments)]
 fn bind_grounds(
     mut commands: Commands,
     device: Res<RenderDevice>,
+    queue: Res<RenderQueue>,
     cache: Res<PipelineCache>,
     pipeline: Option<Res<GroundPipeline>>,
     images: Res<RenderAssets<GpuImage>>,
-    grounds: Query<(Entity, &ExtractedGround, &GpuTerrainAtlas, &GroundBuffers)>,
-    mut paints: Local<HashMap<Entity, UniformBuffer<Vec2>>>,
-    queue: Res<RenderQueue>,
+    mut grounds: Query<(
+        Entity,
+        &ExtractedGround,
+        &GpuClipmap,
+        &GroundBuffers,
+        Option<&mut GroundBindings>,
+    )>,
 ) {
     let Some(pipeline) = pipeline else {
         return;
     };
-    paints.retain(|entity, _| grounds.contains(*entity));
-    for (entity, ground, atlas, buffers) in &grounds {
-        let (Some(uniform), Some(patches), Some(shown)) = (
+    for (entity, ground, clipmap, buffers, kept) in &mut grounds {
+        let (Some(uniform), Some(pieces), Some(levels)) = (
             buffers.ground.binding(),
-            buffers.patches.binding(),
-            buffers.shown.buffer(),
+            buffers.pieces.buffer(),
+            buffers.levels.binding(),
         ) else {
             continue;
         };
-        let bound = device.create_bind_group(
-            "ground_patches",
+        let mut made = None;
+        let bindings = match kept {
+            Some(kept) => kept.into_inner(),
+            None => made.insert(GroundBindings::default()),
+        };
+        bindings.ground = Some(KeptBindGroup::kept_or_made(
+            bindings.ground.take(),
+            &device,
+            "ground_pieces",
             &cache.get_bind_group_layout(&pipeline.ground),
             &BindGroupEntries::with_indices((
                 (100, uniform),
-                (101, patches),
-                (102, shown.as_entire_binding()),
-                (103, atlas.view(AtlasTexture::Heights)),
-                (104, atlas.view(AtlasTexture::OverviewHeights)),
-                (105, atlas.view(AtlasTexture::Table)),
-                (106, atlas.view(AtlasTexture::Paint)),
-                (107, atlas.view(AtlasTexture::OverviewPaint)),
-                (108, atlas.view(AtlasTexture::Surface)),
-                (109, atlas.view(AtlasTexture::OverviewSurface)),
+                (101, pieces.as_entire_binding()),
+                (102, levels),
+                (103, clipmap.view(ClipmapTexture::Heights)),
+                (108, clipmap.view(ClipmapTexture::Surface)),
             )),
-        );
+        ));
         let paint = &ground.paint;
-        let finish = paints.entry(entity).or_default();
-        finish.set(Vec2::new(paint.roughness, paint.reflectance));
-        finish.write_buffer(&device, &queue);
-        let painted = match (
+        kept::hold_uniform(
+            &mut bindings.finish,
+            Vec2::new(paint.roughness, paint.reflectance),
+            &device,
+            &queue,
+        );
+        bindings.paint = match (
             images.get(&paint.pictures),
             images.get(&paint.board),
             images.get(&paint.layers),
             images.get(&paint.waters),
-            finish.binding(),
+            bindings.finish.binding(),
         ) {
             (Some(pictures), Some(board), Some(layers), Some(waters), Some(finish)) => {
-                Some(device.create_bind_group(
+                Some(KeptBindGroup::kept_or_made(
+                    bindings.paint.take(),
+                    &device,
                     "ground_paint",
                     &cache.get_bind_group_layout(&pipeline.paint),
                     &BindGroupEntries::with_indices((
@@ -1148,8 +1242,8 @@ fn bind_grounds(
                         (102, &board.texture_view),
                         (103, &layers.texture_view),
                         (104, finish),
-                        (105, atlas.view(AtlasTexture::OverviewCanopy)),
-                        (106, atlas.view(AtlasTexture::OverviewCanopyExtent)),
+                        (105, clipmap.view(ClipmapTexture::Canopy)),
+                        (106, clipmap.view(ClipmapTexture::CanopyProps)),
                         (107, &pipeline.canopy_sampler),
                         (108, &waters.texture_view),
                     )),
@@ -1157,10 +1251,9 @@ fn bind_grounds(
             }
             _ => None,
         };
-        commands.entity(entity).insert(GroundBindings {
-            ground: bound,
-            paint: painted,
-        });
+        if let Some(made) = made {
+            commands.entity(entity).insert(made);
+        }
     }
 }
 
@@ -1203,7 +1296,7 @@ impl Queued {
 
 type Grounds<'w, 's> = Query<'w, 's, (Entity, &'static MainEntity, &'static GroundBuffers)>;
 
-/// Each terrain `view` draws patches of, by its entity in the render world and in the main
+/// Each terrain `view` draws pieces of, by its entity in the render world and in the main
 /// world.
 fn shown_in(grounds: &Grounds, view: &ExtractedView) -> Vec<(Entity, MainEntity)> {
     grounds
@@ -1358,7 +1451,7 @@ fn queue_shadows(
     }
 }
 
-/// Binds each terrain's sheets for their draws: the ground's patches and atlas with what each
+/// Binds each terrain's sheets for their draws: the ground's pieces and clipmap with what each
 /// sheet tells its shader of itself, the terrains' and the waters' looks, the sky's picture a
 /// sheet on water mirrors, and its material once that is on the GPU.
 #[allow(clippy::too_many_arguments)]
@@ -1373,19 +1466,23 @@ fn bind_sheets(
     images: Res<RenderAssets<GpuImage>>,
     fallback: Res<FallbackImage>,
     video: Res<VideoPreferences>,
-    grounds: Query<(Entity, &ExtractedGround, &GpuTerrainAtlas, &GroundBuffers)>,
-    mut uniforms: Local<HashMap<Entity, Vec<UniformBuffer<SheetUniform>>>>,
+    mut grounds: Query<(
+        Entity,
+        &ExtractedGround,
+        &GpuClipmap,
+        &GroundBuffers,
+        Option<&mut SheetBindings>,
+    )>,
 ) {
     let Some(pipeline) = pipeline else {
         return;
     };
-    uniforms.retain(|entity, _| grounds.contains(*entity));
     let layout = cache.get_bind_group_layout(&pipeline.sheets);
-    for (entity, ground, atlas, buffers) in &grounds {
-        let (Some(terrain), Some(patches), Some(shown)) = (
+    for (entity, ground, clipmap, buffers, kept) in &mut grounds {
+        let (Some(terrain), Some(pieces), Some(levels)) = (
             buffers.ground.binding(),
-            buffers.patches.binding(),
-            buffers.shown.buffer(),
+            buffers.pieces.buffer(),
+            buffers.levels.binding(),
         ) else {
             continue;
         };
@@ -1393,76 +1490,75 @@ fn bind_sheets(
             images.get(&ground.paint.layers),
             images.get(&ground.paint.waters),
         );
-        let held = uniforms.entry(entity).or_default();
-        held.resize_with(ground.sheets.len(), UniformBuffer::default);
-        let bound = ground
-            .sheets
-            .iter()
-            .zip(held.iter_mut())
-            .map(|(sheet, uniform)| {
-                uniform.set(SheetUniform {
-                    color: sheet.color.to_vec4(),
-                    index: u32::from(sheet.over.index()),
-                    on_water: u32::from(sheet.over.is_water()),
-                    open_samples: (OPEN_REACH.0 * SAMPLES_PER_METER as f32) as u32,
-                    fall_most: SURFACE_FALL_MOST,
-                    under_sky: u32::from(matches!(
-                        sheet.over,
-                        SheetOver::Water { sky: Some(_), .. }
-                    )),
-                    mirrors_land: u32::from(video.water_mirrors == WaterMirrors::LandAndSky),
-                    bends: f32::from(u8::from(video.water_bends)),
-                });
-                uniform.write_buffer(&device, &queue);
-                let (Some(layers), Some(waters)) = looks else {
-                    return None;
-                };
-                let kind = sheet.material.type_id();
-                let prepared = materials.get(sheet.material.id())?;
-                let material = allocators
-                    .get(&kind)?
-                    .get(prepared.binding.group)?
-                    .bind_group()?
-                    .clone();
-                let sky = match &sheet.over {
-                    SheetOver::Water { sky: Some(sky), .. } => images.get(sky),
-                    _ => None,
-                };
-                let (sky_view, sky_sampler) = match sky {
-                    Some(picture) => (sky_picture::every_size(picture), &picture.sampler),
-                    None => (fallback.d2.texture_view.clone(), &fallback.d2.sampler),
-                };
-                let bound = device.create_bind_group(
-                    "ground_sheet",
-                    &layout,
-                    &BindGroupEntries::with_indices((
-                        (100, terrain.clone()),
-                        (101, patches.clone()),
-                        (102, shown.as_entire_binding()),
-                        (103, atlas.view(AtlasTexture::Heights)),
-                        (104, atlas.view(AtlasTexture::OverviewHeights)),
-                        (105, atlas.view(AtlasTexture::Table)),
-                        (106, atlas.view(AtlasTexture::Paint)),
-                        (107, atlas.view(AtlasTexture::OverviewPaint)),
-                        (108, atlas.view(AtlasTexture::Surface)),
-                        (109, atlas.view(AtlasTexture::OverviewSurface)),
-                        (110, uniform.binding()?),
-                        (111, &layers.texture_view),
-                        (112, &waters.texture_view),
-                        (113, &sky_view),
-                        (114, sky_sampler),
-                    )),
-                );
+        let mut made = None;
+        let bindings = match kept {
+            Some(kept) => kept.into_inner(),
+            None => made.insert(SheetBindings(Vec::new())),
+        };
+        bindings
+            .0
+            .resize_with(ground.sheets.len(), SheetBinding::default);
+        for (sheet, binding) in ground.sheets.iter().zip(&mut bindings.0) {
+            let uniform = SheetUniform {
+                color: sheet.color.to_vec4(),
+                index: u32::from(sheet.over.index()),
+                on_water: u32::from(sheet.over.is_water()),
+                open_samples: (OPEN_REACH.0 * f64::from(SAMPLES_PER_METER)) as u32,
+                fall_most: SURFACE_FALL_MOST,
+                under_sky: u32::from(matches!(sheet.over, SheetOver::Water { sky: Some(_), .. })),
+                mirrors_land: u32::from(video.water_mirrors == WaterMirrors::LandAndSky),
+                bends: f32::from(u8::from(video.water_bends)),
+            };
+            kept::hold_uniform(&mut binding.uniform, uniform, &device, &queue);
+            binding.bound = None;
+            let (Some(layers), Some(waters), Some(uniform)) =
+                (looks.0, looks.1, binding.uniform.binding())
+            else {
+                continue;
+            };
+            let sky = match &sheet.over {
+                SheetOver::Water { sky: Some(sky), .. } => images.get(sky),
+                _ => None,
+            };
+            let (sky_view, sky_sampler) = match sky {
+                Some(picture) => (binding.sky.of(picture), &picture.sampler),
+                None => (&fallback.d2.texture_view, &fallback.d2.sampler),
+            };
+            binding.sheet = Some(KeptBindGroup::kept_or_made(
+                binding.sheet.take(),
+                &device,
+                "ground_sheet",
+                &layout,
+                &BindGroupEntries::with_indices((
+                    (100, terrain.clone()),
+                    (101, pieces.as_entire_binding()),
+                    (102, levels.clone()),
+                    (103, clipmap.view(ClipmapTexture::Heights)),
+                    (108, clipmap.view(ClipmapTexture::Surface)),
+                    (110, uniform),
+                    (111, &layers.texture_view),
+                    (112, &waters.texture_view),
+                    (113, sky_view),
+                    (114, sky_sampler),
+                )),
+            ));
+            let kind = sheet.material.type_id();
+            binding.bound = materials.get(sheet.material.id()).and_then(|prepared| {
                 Some(BoundSheet {
-                    sheet: bound,
-                    material,
+                    material: allocators
+                        .get(&kind)?
+                        .get(prepared.binding.group)?
+                        .bind_group()?
+                        .clone(),
                     properties: prepared.properties.clone(),
                     kind,
                     through: sheet.over.is_water(),
                 })
-            })
-            .collect();
-        commands.entity(entity).insert(SheetBindings(bound));
+            });
+        }
+        if let Some(made) = made {
+            commands.entity(entity).insert(made);
+        }
     }
 }
 
@@ -1507,14 +1603,18 @@ fn queue_sheets(
                 .0
                 .iter()
                 .zip(ranges)
-                .map(|(bound, range)| {
-                    let bound = bound.as_ref().filter(|_| !range.is_empty())?;
+                .map(|(binding, range)| {
+                    let (_, bound) = binding.drawn().filter(|_| !range.is_empty())?;
                     pipeline.specialize(&cache, key, bound)
                 })
                 .collect();
             let first = |through: bool| {
-                bindings.0.iter().zip(&ids).find_map(|(bound, id)| {
-                    id.filter(|_| bound.as_ref().is_some_and(|sheet| sheet.through == through))
+                bindings.0.iter().zip(&ids).find_map(|(binding, id)| {
+                    id.filter(|_| {
+                        binding
+                            .drawn()
+                            .is_some_and(|(_, sheet)| sheet.through == through)
+                    })
                 })
             };
             if let (Some(id), Some(phase)) =
@@ -1600,7 +1700,7 @@ impl SheetPipeline {
             "MATERIAL_BIND_GROUP".into(),
             MATERIAL_BIND_GROUP_INDEX as u32,
         );
-        let mut defs = vec![group, "SHEET_PATCH".into()];
+        let mut defs = vec![group, "SHEET_PIECE".into()];
         if properties.bindless {
             defs.push("BINDLESS".into());
         }
@@ -1632,7 +1732,7 @@ impl SheetPipeline {
     }
 }
 
-/// Draws a terrain's sheets of a pass over the patches the view shows each on, each on its
+/// Draws a terrain's sheets of a pass over the pieces the view draws each on, each on its
 /// material's pipeline with its own bindings and its material's.
 struct DrawSheets<const THROUGH: bool>;
 
@@ -1659,9 +1759,10 @@ impl<P: PhaseItem, const THROUGH: bool> RenderCommand<P> for DrawSheets<THROUGH>
             cache.into_inner(),
             progress.into_inner(),
         );
-        let (Some((buffers, bindings)), Some(vertices), Some(indices)) =
-            (sheets, grid.vertices.buffer(), grid.indices.buffer())
-        else {
+        let Some((buffers, bindings)) = sheets else {
+            return RenderCommandResult::Skip;
+        };
+        let Some((vertices, indices, count)) = grid.of(buffers.cells) else {
             return RenderCommandResult::Skip;
         };
         let view = view.retained_view_entity;
@@ -1673,8 +1774,8 @@ impl<P: PhaseItem, const THROUGH: bool> RenderCommand<P> for DrawSheets<THROUGH>
         };
         pass.set_vertex_buffer(0, vertices.slice(..));
         pass.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
-        for ((bound, range), id) in bindings.0.iter().zip(ranges).zip(ids) {
-            let (Some(bound), Some(id)) = (bound, id) else {
+        for ((binding, range), id) in bindings.0.iter().zip(ranges).zip(ids) {
+            let (Some((sheet, bound)), Some(id)) = (binding.drawn(), id) else {
                 continue;
             };
             if bound.through != THROUGH {
@@ -1685,16 +1786,10 @@ impl<P: PhaseItem, const THROUGH: bool> RenderCommand<P> for DrawSheets<THROUGH>
                 continue;
             };
             pass.set_render_pipeline(drawn);
-            pass.set_bind_group(GROUND_GROUP, &bound.sheet, &[]);
+            pass.set_bind_group(GROUND_GROUP, sheet, &[]);
             pass.set_bind_group(PAINT_GROUP, &bound.material, &[]);
-            pass.draw_indexed(0..grid.indices.len() as u32, 0, range.clone());
+            pass.draw_indexed(0..count, 0, range.clone());
         }
         RenderCommandResult::Success
     }
 }
-
-const AIR_PASS: &str = "bevy_pbr::atmosphere::node::render_sky";
-
-/// Does nothing: stands in a camera's frame between the pass the waters are drawn in and the
-/// pass that lays the air on, for the one to be ordered before it and the other after.
-fn waters_drawn() {}

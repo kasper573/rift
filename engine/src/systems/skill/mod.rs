@@ -1066,7 +1066,7 @@ impl SkillDef {
     pub fn shape_at(&self, rank: Rank) -> Option<Shape> {
         self.target
             .shape()
-            .map(|shape| shape.grown(Meters(self.stat(rank, SkillStat::Radius))))
+            .map(|shape| shape.grown(Meters(f64::from(self.stat(rank, SkillStat::Radius)))))
     }
 }
 
@@ -1259,8 +1259,10 @@ pub fn range_of(world: &World, actor: Entity, skill: SkillId, rank: Rank) -> Opt
     let base = def
         .target
         .range()?
-        .unwrap_or_else(|| Meters(stat::effective(world, actor, StatKind::Range)));
-    Some(Meters((base.0 + def.stat(rank, SkillStat::Range)).max(0.0)))
+        .unwrap_or_else(|| Meters(f64::from(stat::effective(world, actor, StatKind::Range))));
+    Some(Meters(
+        (base.0 + f64::from(def.stat(rank, SkillStat::Range))).max(0.0),
+    ))
 }
 
 /// Whom a cast lands on, read from the use that raised the running script: the caster, the aimed

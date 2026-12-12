@@ -9,12 +9,12 @@ use engine::systems::actor::{self, Motion, playing::Playing};
 use engine::systems::area::AreaDef;
 use engine::systems::class::NodeKey;
 use engine::systems::combat::{self, AttackRequest, Attitude};
+use engine::systems::held_ground;
 use engine::systems::interact::{self, InteractRequest};
 use engine::systems::item::{self, PickupRequest, UseItemRequest};
 use engine::systems::movement::{self, MoveRequest, MoveSeq, position};
 use engine::systems::npc::{self, NpcDef};
 use engine::systems::reach::ReachIntent;
-use engine::systems::region;
 use engine::systems::resource::{self, GatherRequest, StopGathering};
 use engine::systems::skill::{
     self, CastAim, CastWay, Casting, Cooldowns, Rank, SkillDef, UseSkillRequest,
@@ -687,7 +687,7 @@ fn yard() -> (Sim, Entity, Entity) {
     let wanderer = npc::spawn(&mut sim.world, def, WANDERS_AT, area, None);
     sim.world.entity_mut(wanderer).insert(npc::Home(WANDERS_AT));
     engine::systems::spawn_scripts(&mut sim.world);
-    region::hold_whole(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
     let player = sim.join(1);
     let learned = ["bolt", "roll", "jab", "lance", "burst", "ritual"]
         .map(|skill| (NodeKey::from(skill), Rank(1)));

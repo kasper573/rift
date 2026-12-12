@@ -14,6 +14,7 @@ use axum::routing::{delete, get, post};
 use bevy_app::App;
 use bevy_ecs::prelude::*;
 use bevy_replication::ClientLink;
+use engine::core::budget;
 use engine::core::content::id::Leaf;
 use engine::core::content::sync::{FILES, MANIFEST, ServedContent, well_formed_hash};
 use engine::core::content::{
@@ -27,6 +28,7 @@ use engine::core::store::{RecordStore, RecordStoreProblem};
 use engine::core::time::{
     DayClock, DayTold, ServedDay, TimeCourse, UnixMillis, UtcHour, WallClock,
 };
+use engine::core::timeline;
 use engine::core::units::HourOfDay;
 use engine::systems::account::{AccountId, AccountIdentity};
 use engine::systems::area::{self, AreaDef, AreaId, character_select, transition};
@@ -44,7 +46,7 @@ use engine::systems::player::characters::{
 use engine::systems::player::snapshot::{
     self, CharacterSnapshot, CharacterStart, JoinAs, JoinOrigin,
 };
-use engine::systems::player::{ClientId, Players, SpawnPolicy, SpawnRules};
+use engine::systems::player::{self, ClientId, Players, SpawnPolicy, SpawnRules};
 use engine::systems::save::load::{self, LoadedCharacter};
 use engine::systems::save::{self, Checkpoints, GameChange, Returned};
 use engine::systems::society::{ServerSociety, Society};
@@ -59,64 +61,74 @@ use transport::{TOKEN_LIFETIME, TokenMinter, UdpTransport};
 service::heap_profiling!();
 
 fn main() {
+    timeline::start();
     if std::env::args().any(|arg| arg == BUILD_INFO_FLAG) {
         println!("{}", build_info_line());
         return;
     }
     engine::core::par::start();
+    engine::systems::budgets::SERVER.adopt();
     let launch = LaunchSettings::of_this_binary();
     let mut config: ServerConfig = launch.get(SERVER_ENV_PREFIX);
     config.content_dir = launch.path(&config.content_dir);
+    config.derived_dir = launch.path(&config.derived_dir);
+    engine::core::derived::install(config.derived_dir.clone(), config.derived_most);
     let stop = Stop::watch(config.exit_on_stdin_eof);
     let http_bind = SocketAddr::new(config.bind, config.port);
     let udp_bind = SocketAddr::new(config.bind, config.udp_port);
 
     let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
-    let store = runtime
-        .block_on(RecordStore::open(&config.store))
-        .unwrap_or_else(|problem| {
-            eprintln!(
-                "the server did not start: nothing can be saved to {}: {problem}",
-                config.store
-            );
-            std::process::exit(2);
-        });
+    let store = timeline::time("records opened", || {
+        runtime.block_on(RecordStore::open(&config.store))
+    })
+    .unwrap_or_else(|problem| {
+        eprintln!(
+            "the server did not start: nothing can be saved to {}: {problem}",
+            config.store
+        );
+        std::process::exit(2);
+    });
 
-    let content = load_content(
-        Arc::new(FilesystemFolder(config.content_dir.clone())),
-        "the server did not start",
-        LoadPurpose::Play,
-    )
+    let content = timeline::time("content loaded", || {
+        load_content(
+            Arc::new(FilesystemFolder(config.content_dir.clone())),
+            "the server did not start",
+            LoadPurpose::Play,
+        )
+    })
     .unwrap_or_else(|report| {
         eprint!("{report}");
         std::process::exit(2);
     });
     let settings = content.built::<GameSettings>();
-    let served = ServedContent::new(
-        engine::systems::registry(),
-        &content,
-        &FilesystemFolder(config.content_dir.clone()),
-        version::build(),
-        &settings.name,
-    )
+    let served = timeline::time("content served", || {
+        ServedContent::new(
+            engine::systems::registry(),
+            &content,
+            Arc::new(FilesystemFolder(config.content_dir.clone())),
+            version::build(),
+            &settings.name,
+        )
+    })
     .unwrap_or_else(|error| {
         eprintln!("{}: {error}", config.content_dir.display());
         std::process::exit(2);
     });
 
-    let society = runtime
-        .block_on(Society::read(
+    let society = timeline::time("society read", || {
+        runtime.block_on(Society::read(
             &store,
             &content,
             engine::systems::request_sources(),
         ))
-        .unwrap_or_else(|problem| {
-            eprintln!(
-                "the server did not start: what {} holds cannot be read: {problem}",
-                config.store
-            );
-            std::process::exit(2);
-        });
+    })
+    .unwrap_or_else(|problem| {
+        eprintln!(
+            "the server did not start: what {} holds cannot be read: {problem}",
+            config.store
+        );
+        std::process::exit(2);
+    });
     let above = AboveWorlds {
         roster: Default::default(),
         society: ServerSociety::of(society.hosting(config.max_instances)),
@@ -218,7 +230,9 @@ fn main() {
             app
         }),
     };
-    worlds.app(lobby.spawn);
+    timeline::time("first world made", || {
+        worlds.app(lobby.spawn);
+    });
     // Opened only once players can connect, so a passing health check means the game is playable.
     runtime.spawn(api);
 
@@ -228,6 +242,7 @@ fn main() {
             udp: transport.first_port(),
         },
         build: BuildInfo::current(),
+        started: timeline::told(),
     };
     println!("{}", serde_json::to_string(&ready).expect("a ready line"));
     simulate(
@@ -447,6 +462,7 @@ fn simulate(
     let mut conns: HashMap<u64, Conn> = HashMap::new();
     let frame = TICK_HZ.period();
     let mut last = Instant::now();
+    let mut counted: Option<Instant> = None;
     loop {
         // A server told to stop saves the game as it stands and then says goodbye, so its
         // players' clients know at once rather than once it falls silent, and reconnect to
@@ -567,7 +583,11 @@ fn simulate(
         histogram!(TICK_METRIC).record(started.elapsed().as_secs_f64());
         histogram!("rift_tick_interval_seconds").record(dt.as_secs_f64());
         gauge!("rift_clients_connected").set(conns.len() as f64);
-        record_ecs_metrics(&mut worlds);
+        if counted.is_none_or(|counted| counted.elapsed() >= WORLDS_COUNTED_EVERY) {
+            record_ecs_metrics(&mut worlds);
+            record_memory_metrics();
+            counted = Some(Instant::now());
+        }
         record_network_metrics(&mut transport, &conns);
         record_saving_metrics(&mut above.checkpoints);
 
@@ -669,6 +689,10 @@ fn wall_clock(reset: UtcHour) -> WallClock {
     }
 }
 
+/// How often what the worlds hold is counted: a walk over every one of them, where a gauge is
+/// read every few seconds at the most.
+const WORLDS_COUNTED_EVERY: Duration = Duration::from_secs(1);
+
 fn record_ecs_metrics(worlds: &mut AreaWorlds) {
     let worlds: Vec<&mut App> = worlds.made().collect();
     gauge!("rift_worlds").set(worlds.len() as f64);
@@ -689,6 +713,21 @@ fn record_ecs_metrics(worlds: &mut AreaWorlds) {
     gauge!("rift_components").set(components as f64);
     gauge!("rift_archetypes").set(archetypes as f64);
     gauge!("rift_tables").set(tables as f64);
+}
+
+/// What the server's heap holds in all, and of that what every pool holds and the most it may:
+/// a pool too small for the ground its players hold reads over its most for as long as they
+/// hold it, and what the pools don't account for is the game's content and its worlds.
+fn record_memory_metrics() {
+    if let Some(heap) = service::allocated_bytes() {
+        gauge!("rift_heap_bytes").set(heap as f64);
+    }
+    for pool in budget::pools() {
+        gauge!("rift_pool_bytes", "pool" => pool.name.clone()).set(pool.held.0 as f64);
+        if let Some(most) = pool.most {
+            gauge!("rift_pool_bytes_most", "pool" => pool.name).set(most.0 as f64);
+        }
+    }
 }
 
 fn record_network_metrics(transport: &mut UdpTransport, conns: &HashMap<u64, Conn>) {
@@ -781,6 +820,7 @@ fn spawn_conn(
 fn travel(worlds: &mut AreaWorlds, conns: &mut HashMap<u64, Conn>, lobby: &mut Lobby) {
     let travelers: Vec<_> = worlds
         .made()
+        .filter(|app| player::any_present(app.world()))
         .flat_map(|app| transition::departing(app.world_mut()))
         .collect();
     for traveler in travelers {
@@ -958,7 +998,7 @@ async fn session(State(http): State<Http>, headers: HeaderMap, body: String) -> 
     if request.build != version::build() {
         return (StatusCode::CONFLICT, "the server runs another build").into_response();
     }
-    if request.rows != http.served.manifest.rows.hash {
+    if request.content != http.served.manifest.index.hash {
         return (StatusCode::CONFLICT, "the server serves other content").into_response();
     }
 

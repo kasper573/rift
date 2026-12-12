@@ -7,9 +7,10 @@ use egui::emath::TSTransform;
 use egui::epaint::{Shadow, TextShape};
 use egui::{
     Color32, CornerRadius, FontId, Frame, Galley, Margin, Painter, Pos2, Rect, Response, Sense,
-    Shape, Stroke, Ui, Vec2, WidgetInfo, WidgetType,
+    Shape, Spinner, Stroke, TextStyle, Ui, Vec2, WidgetInfo, WidgetType,
 };
 
+use crate::face::TextRole;
 use crate::glyph::Mark;
 use crate::ink::{Ground, Prose};
 use crate::paint::{self, TextShadow};
@@ -279,6 +280,18 @@ const BANNER_PADDING: f32 = 8.0;
 const BANNER_RULED: f32 = 0.8;
 const BANNER_RULE_FADE: f32 = 0.25;
 const BANNER_RULE_INSET: f32 = 2.0;
+
+/// What is under way while the player waits on it, over the dusk: `text`, a spinner after it.
+pub fn busy(ui: &mut Ui, text: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = BUSY_GAP;
+        ui.label(TextRole::Body.rich(text).color(TEXT));
+        let size = ui.text_style_height(&TextStyle::Body);
+        ui.add(Spinner::new().size(size).color(TEXT));
+    });
+}
+
+const BUSY_GAP: f32 = 10.0;
 
 pub fn frame() -> Frame {
     Frame::new()

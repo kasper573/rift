@@ -4,36 +4,52 @@
 //! it is wanted and loaded, sent to the GPU within the frame's upload budget, and let go when its
 //! asset goes. Each scenery's prop instances lie in an arena of its own, chunk by chunk, each
 //! chunk's in a block of the arena's slab that it keeps while it stands, sent within the same
-//! budget.
+//! budget, in room the prop instances' pool fixes. A chunk's instances are told from an anchor of their own, a corner of the ground near
+//! them, and the GPU is told each frame where every anchor lies from the views' origin, so the
+//! instances keep their precision however far out on the ground they stand, and the origin moves
+//! without a single instance being written again.
 
-use std::collections::HashMap;
-use std::hash::Hash;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::RenderLayers;
 use bevy::ecs::query::QueryItem;
 use bevy::gltf::{Gltf, GltfMaterial, GltfMesh, GltfNode};
+use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_resource::BufferUsages;
 use bevy::render::renderer::{RenderDevice, RenderQueue};
+use bevy::render::settings::WgpuLimits;
 use bevy::render::sync_component::SyncComponent;
 use bevy::render::{Extract, ExtractSchedule, MainWorld, Render, RenderApp, RenderSystems};
+use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
-use bevy::tasks::{AsyncComputeTaskPool, Task};
+use offset_allocator::{Allocation, Allocator};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 use super::impostor::AtlasKey;
-use super::slab::{Slab, SlabBlock, SlabSpace};
-use super::upload::UploadBudget;
+use super::slab::{SLABS, Slab, SlabBlock, SlabSpace};
+use super::upload::{UploadBudget, UploadPlugin};
+use crate::core::budget::{self, Pool};
+use crate::core::carve::{self, Opening};
+use crate::core::math::Pos;
 use crate::core::render::world::lod::{self, Surface};
 use crate::core::render::world::model::{self, Piece};
-use crate::core::units::Meters;
+use crate::core::units::{Degrees, Meters};
+use crate::core::work::{Work, WorkKind, WorkStep};
+
+/// Models read into the arenas' buffers, whole or cut.
+pub static PREPARING: WorkKind = WorkKind::new("Preparing models", WorkStep::Preparing);
 
 pub struct ModelArenaPlugin;
 
 impl Plugin for ModelArenaPlugin {
     fn build(&self, app: &mut App) {
+        UploadPlugin::ensure(app);
         app.add_plugins(ExtractComponentPlugin::<PropArena>::default())
             .init_resource::<PropModels>()
             .add_systems(Last, (forget_models, prepare_models, send_models).chain());
@@ -87,6 +103,23 @@ impl ExtractComponent<RenderApp> for PropArena {
     }
 }
 
+/// A model the arena holds: the one a glTF file holds, or one cut from it by openings, told apart
+/// by the openings' hash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ModelKey {
+    Whole(AssetId<Gltf>),
+    Cut(AssetId<Gltf>, u64),
+}
+
+impl ModelKey {
+    /// The glTF the model is, or is cut from.
+    pub fn base(self) -> AssetId<Gltf> {
+        match self {
+            ModelKey::Whole(gltf) | ModelKey::Cut(gltf, _) => gltf,
+        }
+    }
+}
+
 /// A vertex of a model as the slab holds it: where it stands in the model, the way it faces, its
 /// two sets of texture coordinates, the second naught where the model gives none, and its colour,
 /// white where the model gives none.
@@ -116,12 +149,40 @@ pub struct PreparedModel {
 /// The pieces of a model drawn in one material, as one mesh, with its levels: the full mesh first,
 /// then coarser and coarser over the same vertices, each with how far its shape strays from the
 /// full one, in the model's own units.
+#[derive(Clone)]
 pub struct PreparedPart {
     pub material: Option<Handle<GltfMaterial>>,
     pub vertices: Vec<ModelVertex>,
     pub levels: Vec<PreparedLevel>,
 }
 
+impl PreparedPart {
+    /// The part of `vertices` and `indices` drawn in `material`, with its coarser levels.
+    fn of(
+        material: Option<Handle<GltfMaterial>>,
+        vertices: Vec<ModelVertex>,
+        indices: &[u32],
+    ) -> PreparedPart {
+        let positions: Vec<[f32; 3]> = vertices.iter().map(|vertex| vertex.position).collect();
+        let normals: Vec<[f32; 3]> = vertices.iter().map(|vertex| vertex.normal).collect();
+        let uvs: Vec<[f32; 2]> = vertices.iter().map(|vertex| vertex.uv).collect();
+        let surface = Surface {
+            uvs: Some(&uvs),
+            normals: Some(&normals),
+        };
+        let levels = lod::levels(indices, &positions, surface)
+            .into_iter()
+            .map(|(indices, strays)| PreparedLevel { indices, strays })
+            .collect();
+        PreparedPart {
+            material,
+            vertices,
+            levels,
+        }
+    }
+}
+
+#[derive(Clone)]
 pub struct PreparedLevel {
     pub indices: Vec<u32>,
     pub strays: f32,
@@ -140,44 +201,47 @@ impl PreparedModel {
         let parts = drawn
             .into_iter()
             .map(|model::DrawnIn { material, vertices }| {
-                let positions: Vec<[f32; 3]> =
-                    vertices.positions.iter().map(|at| at.to_array()).collect();
-                let normals: Vec<[f32; 3]> =
-                    vertices.normals.iter().map(|way| way.to_array()).collect();
-                let surface = Surface {
-                    uvs: Some(&vertices.uvs),
-                    normals: Some(&normals),
-                };
-                let coarser = lod::simplify(&vertices.indices, &positions, surface);
-                let levels = std::iter::once(PreparedLevel {
-                    indices: vertices.indices.clone(),
-                    strays: 0.0,
-                })
-                .chain(
-                    coarser
-                        .into_iter()
-                        .map(|(indices, strays)| PreparedLevel { indices, strays }),
-                )
-                .collect();
-                PreparedPart {
-                    material,
-                    vertices: (0..positions.len())
-                        .map(|vertex| ModelVertex {
-                            position: positions[vertex],
-                            normal: normals[vertex],
-                            uv: vertices.uvs[vertex],
-                            uv_b: vertices.uvs_b.as_ref().map_or([0.0; 2], |uvs| uvs[vertex]),
-                            color: vertices
-                                .colors
-                                .as_ref()
-                                .map_or([1.0; 4], |colors| colors[vertex]),
-                        })
-                        .collect(),
-                    levels,
-                }
+                let model_vertices = (0..vertices.positions.len())
+                    .map(|vertex| ModelVertex {
+                        position: vertices.positions[vertex].to_array(),
+                        normal: vertices.normals[vertex].to_array(),
+                        uv: vertices.uvs[vertex],
+                        uv_b: vertices.uvs_b.as_ref().map_or([0.0; 2], |uvs| uvs[vertex]),
+                        color: vertices
+                            .colors
+                            .as_ref()
+                            .map_or([1.0; 4], |colors| colors[vertex]),
+                    })
+                    .collect();
+                PreparedPart::of(material, model_vertices, &vertices.indices)
             })
             .collect();
         Some(PreparedModel { parts, bounds })
+    }
+
+    /// The model less `openings`, part by part, each simplified level by level again. A part
+    /// that isn't a closed surface the cut can be made in stays whole.
+    pub fn cut(&self, openings: &[Opening]) -> PreparedModel {
+        let parts = self
+            .parts
+            .iter()
+            .map(|part| {
+                let full = &part.levels[0].indices;
+                match carve::carve(&part.vertices, full, openings) {
+                    Some((vertices, indices)) => {
+                        PreparedPart::of(part.material.clone(), vertices, &indices)
+                    }
+                    None => {
+                        warn!("an opening a gate cuts in a model doesn't go round a plane");
+                        part.clone()
+                    }
+                }
+            })
+            .collect();
+        PreparedModel {
+            parts,
+            bounds: self.bounds,
+        }
     }
 
     /// The bytes the model takes on the GPU.
@@ -343,10 +407,10 @@ impl<K: Eq + Hash> ModelSlabs<K> {
     }
 }
 
-/// A prop standing in the world as the arenas hold it: where it stands, its turn about the up axis
-/// and its size, the prop it is by its place among the content's props, a seed of its own, the
-/// chunk of its scenery it stands in, by the scenery's own key for it, and how far its up axis
-/// leans east and south once turned, as a prop lying along a slope does.
+/// A prop standing in the world as the arenas hold it: where it stands, east and south of its
+/// chunk's anchor and at its height, its turn about the up axis and its size, the prop it is by
+/// its place among the content's props, a seed of its own, and how far its up axis leans east and
+/// south once turned, as a prop lying along a slope does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InstanceRecord {
     pub position: [f32; 3],
@@ -354,53 +418,80 @@ pub struct InstanceRecord {
     pub scale: f32,
     pub prop: u32,
     pub seed: u32,
-    pub chunk: u32,
     pub lean: [f32; 2],
 }
 
 impl InstanceRecord {
-    pub const BYTES: u64 = 36;
+    pub const BYTES: u64 = std::mem::size_of::<SlabRecord>() as u64;
 
-    /// The record as the slab holds it.
-    pub fn to_bytes(&self) -> Vec<u8> {
-        let floats = self
-            .position
-            .into_iter()
-            .chain([self.yaw, self.scale])
-            .flat_map(f32::to_le_bytes);
+    /// The record as the slab holds it, of the chunk whose anchor is the arena's `anchor`th.
+    pub fn in_slab(&self, anchor: u32) -> SlabRecord {
         let lean = self
             .lean
             .map(|way| (way.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16 as u16 as u32);
-        let words = [self.prop, self.seed, self.chunk, lean[0] | lean[1] << 16]
-            .into_iter()
-            .flat_map(u32::to_le_bytes);
-        floats.chain(words).collect()
+        SlabRecord {
+            position: self.position,
+            yaw: self.yaw,
+            scale: self.scale,
+            prop: self.prop,
+            seed: self.seed,
+            anchor,
+            lean: lean[0] | lean[1] << 16,
+        }
     }
+}
+
+/// An [`InstanceRecord`] laid out as the slab and its shaders read it, each lean packed in 16 bits.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct SlabRecord {
+    position: [f32; 3],
+    yaw: f32,
+    scale: f32,
+    prop: u32,
+    seed: u32,
+    anchor: u32,
+    lean: u32,
 }
 
 /// Where one scenery's prop instances lie in its arena's slab, chunk by chunk, each chunk by a key
 /// of the scenery's own: a chunk's instances in a block of their own, kept where it is for as long
-/// as the chunk stands, and none for a chunk standing with no props.
+/// as the chunk stands, with how many there are and the place of its anchor among the arena's,
+/// and none for a chunk standing with no props. The slab's room is fixed when the arena is made,
+/// and the blocks are fitted close to their records' size, so the GPU holds the same however much
+/// stands.
 pub struct InstanceArena {
-    space: SlabSpace,
-    chunks: HashMap<u32, Option<(SlabBlock, u32)>>,
+    space: Allocator,
+    room: u32,
+    chunks: HashMap<u64, Option<(Allocation, u32, u32)>>,
+    /// The places among the anchors no chunk holds, and how many places there are.
+    free_anchors: Vec<u32>,
+    anchors: u32,
 }
 
 /// A change to a scenery's arena the render world takes in: a chunk's instances written at an
-/// offset, with the bytes the slab must hold for them; a chunk let go; a prop dressed or its dress
-/// let go; or the whole arena gone.
+/// offset, with the bytes the slab must hold for them, drawn from then on or held unseen; a
+/// chunk held unseen drawn from then on; a chunk let go; a prop dressed or its dress let go; or
+/// the whole arena gone. The changes of a frame are taken in together, so what one chunk gives
+/// over to others changes hands between two frames.
 #[derive(Clone)]
 pub enum InstanceChange {
     Placed {
-        chunk: u32,
+        chunk: u64,
+        /// The place of the chunk's anchor among the arena's.
+        anchor: u32,
         offset: u64,
         bytes: Arc<[u8]>,
         instances: u32,
         capacity: u64,
         contents: Arc<ChunkContents>,
+        shown: bool,
+    },
+    Shown {
+        chunk: u64,
     },
     Removed {
-        chunk: u32,
+        chunk: u64,
     },
     /// A prop dressed: each part of its model in its world material, and whether it casts a
     /// shadow.
@@ -429,38 +520,44 @@ pub struct DressedProp {
     pub translucency: f32,
     /// The atlas it is drawn from afar as a picture of, none for a cover's copy.
     pub impostor: Option<AtlasKey>,
+    /// How far its instances vary in colour from one to the next.
+    pub variety: ColorVariety,
 }
 
-/// What a chunk's instances are, as culling reads them: the box their places fill, the largest
-/// scale among them, and each prop among them with its model and how many instances it has.
+/// How far the instances of a prop vary in colour from its own, each by a draw of its own seed
+/// either way: its brightness by up to `brightness` of itself, its hue by up to `hue` round the
+/// colour wheel.
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ColorVariety {
+    #[serde(default)]
+    pub brightness: f32,
+    #[serde(default)]
+    pub hue: Degrees,
+}
+
+/// What a chunk's instances are, as culling reads them: the box their places fill from its
+/// anchor, the largest scale among them, and each prop among them with its model and how many
+/// instances it has.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChunkContents {
     pub low: Vec3,
     pub high: Vec3,
     pub largest_scale: f32,
-    pub props: Vec<(u32, AssetId<Gltf>, u32)>,
-    /// Where the chunk stands: near, over the chunk of ground `index` among the area's, or far,
-    /// its instances each carrying the index of the near chunk they lie in.
-    pub place: ChunkPlace,
-}
-
-/// Where a chunk of the arena stands: near, over one chunk of the ground, drawn by whatever its
-/// instances' sizes ask, or far, drawn only where the near chunk an instance lies in doesn't
-/// stand.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ChunkPlace {
-    Near { index: u32 },
-    Far,
+    pub props: Vec<(u32, ModelKey, u32)>,
+    /// The corner of the ground the chunk's instances are told from.
+    pub anchor: Pos<Meters>,
 }
 
 impl ChunkContents {
-    /// What `records` are, each prop's model by `model_of`.
+    /// What `records`, told from `anchor`, are, each prop's model by `model_of`.
     pub fn of(
         records: &[InstanceRecord],
-        model_of: impl Fn(u32) -> AssetId<Gltf>,
-        place: ChunkPlace,
+        model_of: impl Fn(u32) -> ModelKey,
+        anchor: Pos<Meters>,
     ) -> ChunkContents {
-        let mut props: Vec<(u32, AssetId<Gltf>, u32)> = Vec::new();
+        let mut props: Vec<(u32, ModelKey, u32)> = Vec::new();
+        let mut place_of: HashMap<u32, usize> = HashMap::new();
         let mut low = Vec3::INFINITY;
         let mut high = Vec3::NEG_INFINITY;
         let mut largest_scale = 0.0f32;
@@ -469,9 +566,12 @@ impl ChunkContents {
             low = low.min(at);
             high = high.max(at);
             largest_scale = largest_scale.max(record.scale);
-            match props.iter_mut().find(|(prop, _, _)| *prop == record.prop) {
-                Some((_, _, instances)) => *instances += 1,
-                None => props.push((record.prop, model_of(record.prop), 1)),
+            match place_of.get(&record.prop) {
+                Some(&place) => props[place].2 += 1,
+                None => {
+                    place_of.insert(record.prop, props.len());
+                    props.push((record.prop, model_of(record.prop), 1));
+                }
             }
         }
         ChunkContents {
@@ -479,81 +579,129 @@ impl ChunkContents {
             high,
             largest_scale,
             props,
-            place,
-        }
-    }
-}
-
-impl Default for InstanceArena {
-    fn default() -> InstanceArena {
-        InstanceArena {
-            space: SlabSpace::new(InstanceRecord::BYTES),
-            chunks: HashMap::new(),
+            anchor,
         }
     }
 }
 
 impl InstanceArena {
-    /// Places `records` as `chunk`'s instances, standing at `place`, in place of those it held,
-    /// each prop's model by `model_of`: the change that writes them, none when there are none to
-    /// write.
+    /// An empty arena with room for `room` records, on the GPU from its first lot.
+    pub fn new(room: u32) -> InstanceArena {
+        InstanceArena {
+            space: Allocator::with_max_allocs(room, MOST_BLOCKS),
+            room,
+            chunks: HashMap::new(),
+            free_anchors: Vec::new(),
+            anchors: 0,
+        }
+    }
+
+    /// The room the prop instances' pool gives an arena: as many records, with the share shown
+    /// of each, as the pool may hold, or as one buffer binds on every device while nothing bounds
+    /// the pool.
+    pub fn pooled_room() -> u32 {
+        let most = PROP_INSTANCES.most().map_or(
+            WgpuLimits::default().max_storage_buffer_binding_size,
+            |most| most.0,
+        );
+        (most / (InstanceRecord::BYTES + SHOWN_BYTES)).min(u64::from(u32::MAX)) as u32
+    }
+
+    /// The records it has room for.
+    pub fn room(&self) -> u32 {
+        self.room
+    }
+
+    /// Places `records`, told from `anchor`, as `chunk`'s instances, drawn from now on if `shown`
+    /// and held unseen otherwise, in place of those it held, each prop's model by `model_of`:
+    /// the change that writes them, none when there are none to write. Where the arena has no
+    /// room for them beside what else it holds, nothing changes.
     pub fn insert(
         &mut self,
-        chunk: u32,
+        chunk: u64,
         records: &[InstanceRecord],
-        model_of: impl Fn(u32) -> AssetId<Gltf>,
-        place: ChunkPlace,
-    ) -> Option<InstanceChange> {
-        let removed = self.remove(chunk);
+        model_of: impl Fn(u32) -> ModelKey,
+        (anchor, shown): (Pos<Meters>, bool),
+    ) -> Result<Option<InstanceChange>, NoRoom> {
         if records.is_empty() {
+            let removed = self.remove(chunk);
             self.chunks.insert(chunk, None);
-            return removed;
+            return Ok(removed);
         }
-        let bytes = instance_bytes(records);
-        let block = self.space.alloc(bytes.len() as u64);
-        let offset = self
-            .space
-            .range(block)
-            .expect("a block just given out has its range")
-            .start;
+        let block = self.space.allocate(records.len() as u32).ok_or(NoRoom)?;
+        self.remove(chunk);
+        let slot = self.free_anchors.pop().unwrap_or_else(|| {
+            self.anchors += 1;
+            self.anchors - 1
+        });
+        let laid: Vec<SlabRecord> = records.iter().map(|record| record.in_slab(slot)).collect();
         self.chunks
-            .insert(chunk, Some((block, records.len() as u32)));
-        Some(InstanceChange::Placed {
+            .insert(chunk, Some((block, records.len() as u32, slot)));
+        Ok(Some(InstanceChange::Placed {
             chunk,
-            offset,
-            bytes: bytes.into(),
+            anchor: slot,
+            offset: u64::from(block.offset) * InstanceRecord::BYTES,
+            bytes: bytemuck::cast_slice(&laid).into(),
             instances: records.len() as u32,
-            capacity: self.space.capacity(),
-            contents: Arc::new(ChunkContents::of(records, model_of, place)),
-        })
+            capacity: u64::from(self.room) * InstanceRecord::BYTES,
+            contents: Arc::new(ChunkContents::of(records, model_of, anchor)),
+            shown,
+        }))
+    }
+
+    /// Whether it has room for `records` more beside what it holds.
+    pub fn has_room_for(&mut self, records: usize) -> bool {
+        let Ok(records) = u32::try_from(records) else {
+            return false;
+        };
+        if records == 0 {
+            return true;
+        }
+        self.space
+            .allocate(records)
+            .map(|block| self.space.free(block))
+            .is_some()
     }
 
     /// Lets go of `chunk`'s instances: the change that lets them go, none when it held none.
-    pub fn remove(&mut self, chunk: u32) -> Option<InstanceChange> {
-        let (block, _) = self.chunks.remove(&chunk)??;
+    pub fn remove(&mut self, chunk: u64) -> Option<InstanceChange> {
+        let (block, _, slot) = self.chunks.remove(&chunk)??;
         self.space.free(block);
+        self.free_anchors.push(slot);
         Some(InstanceChange::Removed { chunk })
     }
 
     /// Where `chunk`'s first instance lies among the arena's, if it holds any.
-    pub fn first_of(&self, chunk: u32) -> Option<u32> {
-        let (block, _) = self.chunks.get(&chunk)?.as_ref()?;
-        let range = self.space.range(*block)?;
-        Some((range.start / InstanceRecord::BYTES) as u32)
+    pub fn first_of(&self, chunk: u64) -> Option<u32> {
+        let (block, ..) = self.chunks.get(&chunk)?.as_ref()?;
+        Some(block.offset)
     }
 
     /// The chunk the instance at `instance` among the arena's belongs to, and its place among the
     /// chunk's instances.
-    pub fn chunk_of(&self, instance: u32) -> Option<(u32, u32)> {
+    pub fn chunk_of(&self, instance: u32) -> Option<(u64, u32)> {
         self.chunks.iter().find_map(|(&chunk, held)| {
-            let (block, count) = held.as_ref()?;
-            let first = (self.space.range(*block)?.start / InstanceRecord::BYTES) as u32;
-            (first..first + count)
+            let (block, count, _) = held.as_ref()?;
+            (block.offset..block.offset + count)
                 .contains(&instance)
-                .then(|| (chunk, instance - first))
+                .then(|| (chunk, instance - block.offset))
         })
     }
 }
+
+/// An arena has no room for a lot beside what it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NoRoom;
+
+/// What the GPU holds of the sceneries' prop instances: their records and the share shown of each.
+pub static PROP_INSTANCES: Pool = Pool::new("prop instances", budget::Held::Gpu);
+
+/// The most chunks an arena holds at once, with the free room between them: far more than the
+/// most nodes a view stands, so an arena runs out of room long before it runs out of blocks.
+const MOST_BLOCKS: u32 = 16 * 1024;
+
+/// The bytes of the share shown of one instance.
+const SHOWN_BYTES: u64 = 4;
 
 /// The changes the sceneries made to their arenas since the render world last took them, each by
 /// the scenery it belongs to, in order. Held only where a render world takes them.
@@ -570,19 +718,66 @@ pub struct GpuInstances {
     /// How far each instance in the slab shows, by its place there: 1 whole, 0 cleared away
     /// where it hides the camera's subject. An instance placed starts whole.
     pub shown: Slab,
-    pub chunks: HashMap<u32, GpuChunk>,
+    pub chunks: HashMap<u64, GpuChunk>,
+    /// How many instances of each prop the chunks hold, with its model.
+    pub props: BTreeMap<u32, HeldProp>,
     pub dressed: HashMap<u32, Arc<DressedProp>>,
     pub changes: u64,
+    /// How many times what the arena draws has changed: a prop come or gone, its model or its
+    /// dressing. Chunks coming and going among props already held leave it.
+    pub drawn_changes: u64,
     pending: Vec<(u64, Arc<[u8]>)>,
     capacity: u64,
 }
 
-/// Where a chunk's instances lie in its arena's slab, in bytes, how many there are, and what
-/// they are.
+/// How many instances of a prop an arena's chunks hold, and the model they draw.
+pub struct HeldProp {
+    pub model: ModelKey,
+    pub instances: u32,
+}
+
+impl GpuInstances {
+    fn hold(&mut self, contents: &ChunkContents) {
+        for &(prop, model, instances) in contents.props.iter().filter(|held| held.2 > 0) {
+            match self.props.entry(prop) {
+                std::collections::btree_map::Entry::Vacant(vacant) => {
+                    vacant.insert(HeldProp { model, instances });
+                    self.drawn_changes += 1;
+                }
+                std::collections::btree_map::Entry::Occupied(mut occupied) => {
+                    let held = occupied.get_mut();
+                    held.instances += instances;
+                    if held.model != model {
+                        held.model = model;
+                        self.drawn_changes += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    fn let_go(&mut self, contents: &ChunkContents) {
+        for &(prop, _, instances) in &contents.props {
+            let Some(held) = self.props.get_mut(&prop) else {
+                continue;
+            };
+            held.instances = held.instances.saturating_sub(instances);
+            if held.instances == 0 {
+                self.props.remove(&prop);
+                self.drawn_changes += 1;
+            }
+        }
+    }
+}
+
+/// Where a chunk's instances lie in its arena's slab, in bytes, how many there are, the place of
+/// their anchor among the arena's, what they are, and whether the views draw them.
 pub struct GpuChunk {
     pub offset: u64,
     pub instances: u32,
+    pub anchor: u32,
     pub contents: Arc<ChunkContents>,
+    pub shown: bool,
 }
 
 impl Default for GpuInstances {
@@ -591,76 +786,127 @@ impl Default for GpuInstances {
             slab: Slab::new(
                 "prop instances",
                 BufferUsages::STORAGE | BufferUsages::VERTEX,
+                &PROP_INSTANCES,
             ),
-            shown: Slab::new("prop instances shown", BufferUsages::STORAGE),
+            shown: Slab::new(
+                "prop instances shown",
+                BufferUsages::STORAGE,
+                &PROP_INSTANCES,
+            ),
             chunks: HashMap::new(),
+            props: BTreeMap::new(),
             dressed: HashMap::new(),
             changes: 0,
+            drawn_changes: 0,
             pending: Vec::new(),
             capacity: 0,
         }
     }
 }
 
-/// The prop models the world wants on the GPU, each by its asset, as far as each has come: waiting
-/// for its asset to load, being prepared, waiting for room in a frame's upload budget, or sent.
+/// The prop models the world wants on the GPU, each by its asset or as cut from one, as far as
+/// each has come: waiting for its asset to load or the model it is cut from to be prepared, being
+/// prepared, waiting for room in a frame's upload budget, or sent. A model that may be cut is
+/// kept prepared for the cuts wanted later.
 #[derive(Resource, Default)]
 pub struct PropModels {
-    models: HashMap<AssetId<Gltf>, ModelState>,
+    models: HashMap<ModelKey, ModelState>,
+    /// The models a cut may be made from, and of those prepared, the prepared model: a model
+    /// once sent is gone from memory, and a cut is made from it whenever a gate comes to stand.
+    carvable: HashSet<AssetId<Gltf>>,
+    kept: HashMap<AssetId<Gltf>, Arc<PreparedModel>>,
     /// What the render world takes in this frame: models sent, and models let go.
-    outgoing: Vec<(AssetId<Gltf>, Option<Arc<PreparedModel>>)>,
+    outgoing: Vec<(ModelKey, Option<Arc<PreparedModel>>)>,
 }
 
 impl PropModels {
     /// Wants `gltf`'s model on the GPU, from when it has loaded for as long as a handle to it is
-    /// held.
-    pub fn want(&mut self, gltf: &Handle<Gltf>) {
+    /// held, and kept in memory too if it is `carvable`, for the cuts gates make in it.
+    pub fn want(&mut self, gltf: &Handle<Gltf>, carvable: bool) -> ModelKey {
+        if carvable {
+            self.carvable.insert(gltf.id());
+        }
+        let key = ModelKey::Whole(gltf.id());
         self.models
-            .entry(gltf.id())
+            .entry(key)
             .or_insert_with(|| ModelState::Loading(gltf.clone()));
+        key
     }
 
-    /// The box `gltf`'s model fills, once it is prepared.
-    pub fn bounds(&self, gltf: AssetId<Gltf>) -> Option<Aabb> {
-        match self.models.get(&gltf)? {
+    /// Wants `gltf`'s model cut by `openings` on the GPU, for as long as a handle to `gltf` is
+    /// held.
+    pub fn want_cut(&mut self, gltf: &Handle<Gltf>, openings: Arc<[Opening]>) -> ModelKey {
+        self.want(gltf, true);
+        let key = ModelKey::Cut(gltf.id(), openings_hash(&openings));
+        self.models
+            .entry(key)
+            .or_insert_with(|| ModelState::Cutting(gltf.clone(), openings));
+        key
+    }
+
+    /// The box `model` fills, once it is prepared.
+    pub fn bounds(&self, model: ModelKey) -> Option<Aabb> {
+        match self.models.get(&model)? {
             ModelState::Prepared { model, .. } => Some(model.bounds),
             ModelState::Sent(_, bounds) => Some(*bounds),
             _ => None,
         }
     }
 
-    /// How big `gltf`'s model is, once it is prepared.
-    pub fn size(&self, gltf: AssetId<Gltf>) -> Option<ModelSize> {
-        let bounds = self.bounds(gltf)?;
-        Some(ModelSize {
-            extent: Meters(2.0 * bounds.half_extents.max_element()),
-            radius: Meters(Vec3::from(bounds.half_extents).length()),
-        })
-    }
-
-    /// The material of each part of `gltf`'s model, once the model is on the GPU or on its way
-    /// there this frame.
-    pub fn parts(&self, gltf: AssetId<Gltf>) -> Option<&[Option<Handle<GltfMaterial>>]> {
-        match self.models.get(&gltf)? {
+    /// The material of each part of `model`, once the model is on the GPU or on its way there
+    /// this frame.
+    pub fn parts(&self, model: ModelKey) -> Option<&[Option<Handle<GltfMaterial>>]> {
+        match self.models.get(&model)? {
             ModelState::Sent(parts, _) => Some(parts),
             _ => None,
         }
     }
 }
 
-/// How big a prop model is: how wide across its widest side, and the radius of the sphere its
-/// impostor is framed to.
+/// A hash telling sets of openings apart, each corner to a tenth of a millimetre.
+fn openings_hash(openings: &[Opening]) -> u64 {
+    let mut hasher = std::hash::DefaultHasher::new();
+    for opening in openings {
+        for at in opening
+            .corners
+            .iter()
+            .chain([&opening.through, &DVec3::splat(opening.deep)])
+        {
+            (*at * 10_000.0)
+                .round()
+                .as_i64vec3()
+                .to_array()
+                .hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
+/// How big a prop model is: how wide across its widest side, how tall it stands, and the radius
+/// of the sphere its impostor is framed to.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ModelSize {
     pub extent: Meters,
+    pub tall: Meters,
     pub radius: Meters,
 }
 
 impl ModelSize {
+    /// The size of a model filling the box from `low` to `high`.
+    pub fn filling(low: Vec3, high: Vec3) -> ModelSize {
+        let half = (high - low) / 2.0;
+        ModelSize {
+            extent: Meters(f64::from(2.0 * half.max_element())),
+            tall: Meters(f64::from(2.0 * half.y)),
+            radius: Meters(f64::from(half.length())),
+        }
+    }
+
     /// The size grown `by` on every side, as a prop's shaders draw past its model.
     pub fn grown(self, by: Meters) -> ModelSize {
         ModelSize {
             extent: Meters(self.extent.0 + 2.0 * by.0),
+            tall: Meters(self.tall.0 + 2.0 * by.0),
             radius: Meters(self.radius.0 + by.0),
         }
     }
@@ -670,11 +916,11 @@ impl ModelSize {
 /// times the models held have changed.
 #[derive(Resource)]
 pub struct ModelArena {
-    pub slabs: ModelSlabs<AssetId<Gltf>>,
+    pub slabs: ModelSlabs<ModelKey>,
     pub vertices: Slab,
     pub indices: Slab,
     pub changes: u64,
-    incoming: Vec<(AssetId<Gltf>, Option<Arc<PreparedModel>>)>,
+    incoming: Vec<(ModelKey, Option<Arc<PreparedModel>>)>,
 }
 
 impl Default for ModelArena {
@@ -684,8 +930,13 @@ impl Default for ModelArena {
             vertices: Slab::new(
                 "model vertices",
                 BufferUsages::VERTEX | BufferUsages::STORAGE,
+                &SLABS,
             ),
-            indices: Slab::new("model indices", BufferUsages::INDEX | BufferUsages::STORAGE),
+            indices: Slab::new(
+                "model indices",
+                BufferUsages::INDEX | BufferUsages::STORAGE,
+                &SLABS,
+            ),
             changes: 0,
             incoming: Vec::new(),
         }
@@ -696,6 +947,8 @@ impl Default for ModelArena {
 // sent.
 enum ModelState {
     Loading(Handle<Gltf>),
+    /// Cut from the model of the asset by the openings once that is prepared.
+    Cutting(Handle<Gltf>, Arc<[Opening]>),
     Preparing(Handle<Gltf>, Task<Option<PreparedModel>>),
     Prepared {
         model: Arc<PreparedModel>,
@@ -705,21 +958,36 @@ enum ModelState {
     Sent(Arc<[Option<Handle<GltfMaterial>>]>, Aabb),
 }
 
-/// Lets go of the models whose asset is gone, on the GPU as well.
+/// Lets go of the models whose asset is gone, and those cut from them, on the GPU as well.
 fn forget_models(mut events: MessageReader<AssetEvent<Gltf>>, mut models: ResMut<PropModels>) {
-    models.outgoing.clear();
+    let PropModels {
+        models,
+        carvable,
+        kept,
+        outgoing,
+    } = &mut *models;
+    outgoing.clear();
     for event in events.read() {
-        if let AssetEvent::Removed { id } | AssetEvent::Unused { id } = *event
-            && let Some(state) = models.models.remove(&id)
-            && matches!(state, ModelState::Sent(..))
-        {
-            models.outgoing.push((id, None));
+        if let AssetEvent::Removed { id } | AssetEvent::Unused { id } = *event {
+            carvable.remove(&id);
+            kept.remove(&id);
+            models.retain(|key, state| {
+                if key.base() != id {
+                    return true;
+                }
+                if matches!(state, ModelState::Sent(..)) {
+                    outgoing.push((*key, None));
+                }
+                false
+            });
         }
     }
 }
 
-/// Starts preparing every wanted model whose asset has loaded, and takes in those prepared.
+/// Starts preparing every wanted model whose asset has loaded, or whose model it is cut from is
+/// prepared, and takes in those prepared.
 fn prepare_models(
+    work: Res<Work>,
     mut models: ResMut<PropModels>,
     assets: Res<AssetServer>,
     gltfs: Res<Assets<Gltf>>,
@@ -727,7 +995,36 @@ fn prepare_models(
     gltf_meshes: Res<Assets<GltfMesh>>,
     mut meshes: ResMut<Assets<Mesh>>,
 ) {
-    for state in models.models.values_mut() {
+    let PropModels {
+        models,
+        carvable,
+        kept,
+        ..
+    } = &mut *models;
+    let cuttable: Vec<(ModelKey, Arc<PreparedModel>)> = models
+        .iter()
+        .filter_map(|(key, state)| {
+            let ModelState::Cutting(gltf, _) = state else {
+                return None;
+            };
+            let base = kept.get(&gltf.id()).cloned().or_else(|| {
+                match models.get(&ModelKey::Whole(gltf.id())) {
+                    Some(ModelState::Prepared { model, .. }) => Some(model.clone()),
+                    _ => None,
+                }
+            })?;
+            Some((*key, base))
+        })
+        .collect();
+    for (key, base) in cuttable {
+        if let Some(ModelState::Cutting(gltf, openings)) = models.get(&key) {
+            let (gltf, openings) = (gltf.clone(), openings.clone());
+            kept.insert(gltf.id(), base.clone());
+            let task = work.spawn(&PREPARING, async move { Some(base.cut(&openings)) });
+            models.insert(key, ModelState::Preparing(gltf, task));
+        }
+    }
+    for (key, state) in models.iter_mut() {
         match state {
             ModelState::Loading(gltf) if assets.is_loaded_with_dependencies(gltf.id()) => {
                 let Some(pieces) = gltfs
@@ -736,17 +1033,22 @@ fn prepare_models(
                 else {
                     continue;
                 };
-                let task =
-                    AsyncComputeTaskPool::get().spawn(async move { PreparedModel::of(&pieces) });
+                let task = work.spawn(&PREPARING, async move { PreparedModel::of(&pieces) });
                 *state = ModelState::Preparing(gltf.clone(), task);
             }
             ModelState::Preparing(gltf, task) => {
                 if let Some(prepared) = check_ready(task) {
                     *state = match prepared {
-                        Some(prepared) => ModelState::Prepared {
-                            model: Arc::new(prepared),
-                            _asset: gltf.clone(),
-                        },
+                        Some(prepared) => {
+                            let prepared = Arc::new(prepared);
+                            if *key == ModelKey::Whole(gltf.id()) && carvable.contains(&gltf.id()) {
+                                kept.insert(gltf.id(), prepared.clone());
+                            }
+                            ModelState::Prepared {
+                                model: prepared,
+                                _asset: gltf.clone(),
+                            }
+                        }
                         None => ModelState::Sent(Arc::new([]), Aabb::default()),
                     };
                 }
@@ -758,7 +1060,9 @@ fn prepare_models(
 
 /// Sends the prepared models to the GPU, as many as what is left of the frame's budget holds.
 pub(super) fn send_models(mut models: ResMut<PropModels>, mut budget: UploadBudget) {
-    let PropModels { models, outgoing } = &mut *models;
+    let PropModels {
+        models, outgoing, ..
+    } = &mut *models;
     for (&id, state) in models.iter_mut() {
         let ModelState::Prepared {
             model: prepared, ..
@@ -849,28 +1153,46 @@ fn extract_instances(mut main: ResMut<MainWorld>, mut arenas: ResMut<InstanceAre
         match change {
             InstanceChange::Placed {
                 chunk,
+                anchor,
                 offset,
                 bytes,
                 instances,
                 capacity,
                 contents,
+                shown,
             } => {
                 let arena = arenas.0.entry(scenery).or_default();
-                arena.chunks.insert(
+                arena.hold(&contents);
+                let replaced = arena.chunks.insert(
                     chunk,
                     GpuChunk {
                         offset,
                         instances,
+                        anchor,
                         contents,
+                        shown,
                     },
                 );
+                if let Some(replaced) = replaced {
+                    arena.let_go(&replaced.contents);
+                }
                 arena.changes += 1;
                 arena.pending.push((offset, bytes));
                 arena.capacity = arena.capacity.max(capacity);
             }
+            InstanceChange::Shown { chunk } => {
+                if let Some(arena) = arenas.0.get_mut(&scenery)
+                    && let Some(held) = arena.chunks.get_mut(&chunk)
+                {
+                    held.shown = true;
+                    arena.changes += 1;
+                }
+            }
             InstanceChange::Removed { chunk } => {
-                if let Some(arena) = arenas.0.get_mut(&scenery) {
-                    arena.chunks.remove(&chunk);
+                if let Some(arena) = arenas.0.get_mut(&scenery)
+                    && let Some(removed) = arena.chunks.remove(&chunk)
+                {
+                    arena.let_go(&removed.contents);
                     arena.changes += 1;
                 }
             }
@@ -878,11 +1200,13 @@ fn extract_instances(mut main: ResMut<MainWorld>, mut arenas: ResMut<InstanceAre
                 let arena = arenas.0.entry(scenery).or_default();
                 arena.dressed.insert(prop, dressed);
                 arena.changes += 1;
+                arena.drawn_changes += 1;
             }
             InstanceChange::Undressed { prop } => {
                 if let Some(arena) = arenas.0.get_mut(&scenery) {
                     arena.dressed.remove(&prop);
                     arena.changes += 1;
+                    arena.drawn_changes += 1;
                 }
             }
             InstanceChange::Dropped => {
@@ -917,9 +1241,5 @@ pub(super) fn write_instances(
 
 /// Where the share shown of the instance `bytes` into the slab lies among the shares.
 fn shown_bytes(bytes: u64) -> u64 {
-    bytes / InstanceRecord::BYTES * 4
-}
-
-fn instance_bytes(records: &[InstanceRecord]) -> Vec<u8> {
-    records.iter().flat_map(InstanceRecord::to_bytes).collect()
+    bytes / InstanceRecord::BYTES * SHOWN_BYTES
 }

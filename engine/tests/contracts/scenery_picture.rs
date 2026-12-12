@@ -2,37 +2,50 @@ use engine::systems::area::stages::{COVER, PROP};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::app::PluginsState;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{ClearColorConfig, RenderTarget};
 use bevy::image::ImageSampler;
+use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::render::gpu_readback::{Readback, ReadbackComplete};
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
-use bevy::window::ExitCondition;
+use bevy::window::{ExitCondition, PrimaryWindow, WindowResolution};
 use engine::core::audio::playback::Listener;
 use engine::core::content::Content;
+use engine::core::ground::Air;
+use engine::core::ground::{GroundSize, TileKey};
 use engine::core::jobs::Handoff;
 use engine::core::math::{Pos, Rng};
 use engine::core::os::Profile;
+use engine::core::render::RenderOrigin;
 use engine::core::render::camera::{self, Lens};
+use engine::core::render::origin::{self, ORIGIN_REACH};
 use engine::core::render::video::{
     GrassQuality, PropDetail, Quality, ShadowQuality, VideoPreferences,
 };
 use engine::core::render::world::clouds::CloudDrift;
+use engine::core::render::world::gpu::clearing::Clearing;
 use engine::core::render::world::gpu::pick::{self, Outline, Picking};
 use engine::core::render::world::sky::Daylight;
+use engine::core::render::world::terrain::PICTURE_STRETCH;
 use engine::core::render::world::{self, WorldScenePlugin};
-use engine::core::units::{Degrees, Meters};
+use engine::core::render::{CameraRig, Shot, WorldCamera};
+use engine::core::units::{Celsius, Degrees, Meters};
 use engine::core::vfx::render::VfxMaterialsPlugin;
 use engine::systems::area::rain::{RainField, Shelter};
-use engine::systems::area::scenery::{self, Eyes, SceneryPlugin, Sight};
-use engine::systems::area::{self, AreaDef};
+use engine::systems::area::scenery::{self, Eyes, SceneryPlugin, ShowsProp, Sight};
+use engine::systems::area::{self, Area, AreaDef, PropDef};
 use serde_json::json;
 use tempfile::TempDir;
-use testkit::{Game, Map, box_glb, path, plain_png};
+use testkit::{Game, Map, box_glb, boxes_glb, path, pixels_png, plain_png};
 
 use crate::gpu::Gpu;
+
+/// Where the views of these tests tell positions from: the ground's corner, as every world's
+/// origin starts.
+const ORIGIN: RenderOrigin = RenderOrigin::CORNER;
 
 /// The picture is `SIDE` pixels square, looking down at the middle of a field `FIELD` metres
 /// across from `EYE_HEIGHT` metres over it and `EYE_BACK` metres toward the viewer, tilted enough
@@ -54,11 +67,26 @@ const VANE_MOVED: f32 = -4.0;
 /// Where the poster stands on the bare half: a white model its material draws in a green picture.
 const POSTER: Pos<Meters> = Pos::new(19.0, 16.0);
 /// How high up each prop the picture is read.
-const PROP_HEIGHT: f32 = 2.0;
+const PROP_HEIGHT: f64 = 2.0;
 /// Where the specks are strewn on the bare half, far enough off the eye to fall under the grain,
 /// and how wide each is.
 const SPECKS: (Pos<Meters>, Pos<Meters>) = (Pos::new(17.0, 1.0), Pos::new(31.0, 7.0));
 const SPECK: f32 = 0.35;
+/// Where a wall that fades stands, the area's and one shown alone, how far either reaches east
+/// and west of its middle, and how far north of it the one the camera follows stands, hidden.
+const WALL: Pos<Meters> = Pos::new(10.0, 20.0);
+const SHOWN_WALL: Pos<Meters> = Pos::new(24.0, 20.0);
+const WALL_HALF: f64 = 5.0;
+const BEHIND: f64 = 4.0;
+/// Where a ledge that fades stands, the area's and one shown alone, with the one the camera
+/// follows on its middle: a wall `LEDGE_BACK` metres behind them, away from the eye, and a sill on
+/// the ground `LEDGE_SILL` metres before them, `LEDGE_WIDE` across. Its box holds the one followed,
+/// though nothing of it stands between them and the eye.
+const LEDGE: Pos<Meters> = Pos::new(17.0, 10.0);
+const SHOWN_LEDGE: Pos<Meters> = Pos::new(30.5, 10.0);
+const LEDGE_BACK: f32 = 2.0;
+const LEDGE_SILL: f32 = 3.0;
+const LEDGE_WIDE: f32 = 2.0;
 /// How tall the props stand: enough to span more than the impostor band on the picture, so each
 /// is drawn by its model in its material rather than by its impostor.
 const PROP_TALL: f32 = 12.0;
@@ -84,17 +112,17 @@ fn a_picture_of_a_scenery_shows_its_props_names_the_one_pointed_at_and_edges_the
     let mut staged = stage(&gpu, field(), eye, middle, plain_video());
     let picture = staged.shoot();
 
-    let [r, g, b] = picture.around(Vec3::new(BLOCK.x, PROP_HEIGHT, BLOCK.y), 1);
+    let [r, g, b] = picture.around(ORIGIN.world_point(BLOCK, Meters(PROP_HEIGHT)), 1);
     assert!(
         b > r && b > g && b > 40.0,
         "the block shows blue, in the world's material: {r} {g} {b}"
     );
-    let [r, g, b] = picture.around(Vec3::new(LANTERN.x, PROP_HEIGHT, LANTERN.y), 1);
+    let [r, g, b] = picture.around(ORIGIN.world_point(LANTERN, Meters(PROP_HEIGHT)), 1);
     assert!(
         r > g && r > b && r > 40.0,
         "the lantern shows red, as the game's shader paints it: {r} {g} {b}"
     );
-    let [r, g, b] = picture.around(Vec3::new(POSTER.x, PROP_HEIGHT, POSTER.y), 1);
+    let [r, g, b] = picture.around(ORIGIN.world_point(POSTER, Meters(PROP_HEIGHT)), 1);
     assert!(
         g > r && g > b && g > 40.0,
         "the poster shows green, as its material's picture colours it: {r} {g} {b}"
@@ -104,11 +132,10 @@ fn a_picture_of_a_scenery_shows_its_props_names_the_one_pointed_at_and_edges_the
     let rock = median(&bare);
     let darkest = (0..24)
         .map(|step| {
-            let angle = step as f32 / 24.0 * std::f32::consts::TAU;
-            let at = Vec3::new(
-                BLOCK.x + 1.5 * angle.cos(),
-                0.01,
-                BLOCK.y + 1.5 * angle.sin(),
+            let angle = step as f64 / 24.0 * std::f64::consts::TAU;
+            let at = ORIGIN.world_point(
+                Pos::new(BLOCK.x + 1.5 * angle.cos(), BLOCK.y + 1.5 * angle.sin()),
+                Meters(0.01),
             );
             luminance(picture.around(at, 1))
         })
@@ -157,7 +184,7 @@ fn a_picture_of_a_scenery_shows_its_props_names_the_one_pointed_at_and_edges_the
     );
     drop(picture);
 
-    let up = |at: Pos<Meters>| Vec3::new(at.x, PROP_HEIGHT, at.y);
+    let up = |at: Pos<Meters>| ORIGIN.world_point(at, Meters(PROP_HEIGHT));
     let moved = up(VANE) + Vec3::X * VANE_MOVED;
     for (what, at, named) in [
         ("the block", up(BLOCK), Some("/0")),
@@ -171,7 +198,7 @@ fn a_picture_of_a_scenery_shows_its_props_names_the_one_pointed_at_and_edges_the
 
     let picture = staged.shoot();
     let cyan = |[r, g, b]: [f32; 3]| g > 150.0 && r < 0.9 * g && b > 0.9 * g;
-    let bare = picture.counted_near(Vec3::new(BLOCK.x, PROP_HEIGHT, BLOCK.y), 12, cyan);
+    let bare = picture.counted_near(ORIGIN.world_point(BLOCK, Meters(PROP_HEIGHT)), 12, cyan);
     assert_eq!(bare, 0, "nothing shows cyan before the block is outlined");
     drop(picture);
 
@@ -201,18 +228,18 @@ fn a_picture_of_a_scenery_shows_its_props_names_the_one_pointed_at_and_edges_the
         "the outline's pipeline compiles"
     );
     let picture = staged.shoot();
-    let edged = picture.counted_near(Vec3::new(BLOCK.x, PROP_HEIGHT, BLOCK.y), 12, cyan);
-    let bluest = picture.bluest_near(Vec3::new(BLOCK.x, PROP_HEIGHT, BLOCK.y), 12);
+    let edged = picture.counted_near(ORIGIN.world_point(BLOCK, Meters(PROP_HEIGHT)), 12, cyan);
+    let bluest = picture.bluest_near(ORIGIN.world_point(BLOCK, Meters(PROP_HEIGHT)), 12);
     assert!(
         edged > 20,
         "the block is edged in cyan: {edged} cyan pixels about it, the bluest {bluest:?}"
     );
-    let [r, g, b] = picture.around(Vec3::new(BLOCK.x, PROP_HEIGHT, BLOCK.y), 1);
+    let [r, g, b] = picture.around(ORIGIN.world_point(BLOCK, Meters(PROP_HEIGHT)), 1);
     assert!(
         b > r && b > g,
         "the block itself still shows blue: {r} {g} {b}"
     );
-    let unmoved = Vec3::new(VANE.x, PROP_HEIGHT, VANE.y);
+    let unmoved = ORIGIN.world_point(VANE, Meters(PROP_HEIGHT));
     let moved = picture.counted_near(unmoved + Vec3::X * VANE_MOVED, 6, cyan);
     let left = picture.counted_near(unmoved, 6, cyan);
     assert!(
@@ -221,13 +248,130 @@ fn a_picture_of_a_scenery_shows_its_props_names_the_one_pointed_at_and_edges_the
     );
 }
 
+/// A prop that fades clears out of the camera's way round the one it follows, as a tree the
+/// player walks behind does, alike whether the area stands it or it is shown alone, as a resource
+/// is: it drops its pixels where it stands between the eye and them, and everywhere else it shows
+/// whole. What stands behind the one followed never clears, however near them it shows on the
+/// picture, as the trunk of a tree the player stands before under its crown.
+#[test]
+fn a_prop_in_the_cameras_way_clears_round_the_one_it_follows_and_shows_whole_elsewhere() {
+    let gpu = crate::gpu::exclusive();
+    let stood = Pos::new(WALL.x, WALL.y + 1.0);
+    let eye = ORIGIN.world_point(stood, Meters(0.0)) + Vec3::new(0.0, 20.0, 16.0);
+    let mut staged = stage(
+        &gpu,
+        walls(),
+        eye,
+        ORIGIN.world_point(stood, Meters(0.0)),
+        plain_video(),
+    );
+    let world = staged.app.world_mut();
+    let wall = world
+        .resource::<Content>()
+        .by_path::<PropDef>(&path("prop", "wall"))
+        .expect("the wall loads");
+    let ledge = world
+        .resource::<Content>()
+        .by_path::<PropDef>(&path("prop", "ledge"))
+        .expect("the ledge loads");
+    world.spawn((
+        ShowsProp(wall),
+        Transform::from_translation(ORIGIN.world_point(SHOWN_WALL, Meters(0.0))),
+    ));
+    world.spawn((
+        ShowsProp(ledge),
+        Transform::from_translation(ORIGIN.world_point(SHOWN_LEDGE, Meters(0.0))),
+    ));
+    world.spawn((
+        Window {
+            resolution: WindowResolution::new(SIDE, SIDE),
+            ..default()
+        },
+        PrimaryWindow,
+    ));
+    world.entity_mut(staged.camera).insert(WorldCamera);
+
+    let red = |[r, g, b]: [f32; 3]| r > 2.0 * g && r > 2.0 * b && r > 60.0;
+    for (what, followed, in_the_way) in [
+        (
+            "the area's wall",
+            Pos::new(WALL.x, WALL.y - BEHIND),
+            Some(WALL),
+        ),
+        (
+            "the wall shown alone",
+            Pos::new(SHOWN_WALL.x, SHOWN_WALL.y - BEHIND),
+            Some(SHOWN_WALL),
+        ),
+        ("the area's ledge", LEDGE, None),
+        ("the ledge shown alone", SHOWN_LEDGE, None),
+    ] {
+        let mut rig = CameraRig::new(testkit::look().camera);
+        rig.look_at(&ORIGIN, followed, Meters(1.0));
+        let target = rig.followed();
+        rig.cut_to(Shot {
+            eye: target + Vec3::new(0.0, 6.0, 20.0),
+            target,
+        });
+        let world = staged.app.world_mut();
+        world
+            .entity_mut(staged.camera)
+            .insert((rig.transform(), camera::lens(rig.framing().fov, SIDE, SIDE)));
+        world.insert_resource(rig);
+        let begun = Instant::now();
+        assert!(
+            settle(&mut staged.app, Duration::from_secs(120), |app| {
+                !world::readying(app.world_mut()) && begun.elapsed() > Duration::from_secs(1)
+            }),
+            "{what} has had time to clear"
+        );
+        let aim = staged
+            .app
+            .world()
+            .resource::<Clearing>()
+            .0
+            .expect("a clearing round the one the camera follows");
+        assert_eq!(aim.target, target, "the clearing is round the one followed");
+        let picture = staged.shoot();
+        let shown = |at: Vec2| {
+            let (x, y) = (at.x as u32, at.y as u32);
+            picture.at(x, y)
+        };
+        let focus = picture.pixel(target);
+        let Some(wall) = in_the_way else {
+            assert!(
+                red(shown(focus)),
+                "{what}, behind the one followed, shows whole round them: {:?}",
+                shown(focus)
+            );
+            continue;
+        };
+        assert!(
+            !red(shown(focus)),
+            "before the one followed, {what} drops its pixels: {:?}",
+            shown(focus)
+        );
+        let aside = ORIGIN.world_point(Pos::new(wall.x - WALL_HALF + 1.0, wall.y), Meters(4.0));
+        assert!(
+            (aside - target).x.abs() > testkit::look().clearing.radius.0 as f32,
+            "the wall's far end stands off the way to the one followed"
+        );
+        assert!(
+            red(picture.around(aside, 1)),
+            "off the way to the one followed, {what} shows whole: {:?}",
+            picture.around(aside, 1)
+        );
+    }
+}
+
 /// The field standing whole before a camera whose picture is read back: the app, kept so what
-/// it holds can be asked.
+/// it holds can be asked, and the game's folder, kept for as long as the app reads it.
 struct Staged {
     app: App,
     camera: Entity,
     image: Handle<Image>,
     stood: scenery::Scenery,
+    _folder: TempDir,
     _profile: TempDir,
 }
 
@@ -267,6 +411,46 @@ impl Staged {
             "the field's own prop is named"
         );
         scenery::origin_of(world, self.stood, hit.instance)
+    }
+
+    /// Turns the camera to look from `eye` at `toward`, both in the world's own metres, the views'
+    /// origin moved round where it looks as a client's follows its eye, and waits for the
+    /// scenery there to stand whole.
+    fn look(&mut self, eye: DVec3, toward: DVec3) {
+        let at = Pos::new(toward.x, toward.z);
+        self.aim(eye, toward, RenderOrigin::around(at));
+        let world = self.app.world_mut();
+        scenery::view_from(
+            world,
+            self.stood,
+            Sight {
+                at,
+                reach: Meters(f64::from(FIELD)),
+                horizon: None,
+                lens: Lens::new(SIDE as f32, FOV),
+                eyes: Eyes::standing(eye, at, Meters(0.0)),
+            },
+        );
+        stand_whole(&mut self.app);
+    }
+
+    /// Moves the views' origin to `origin`, the camera still looking from `eye` at `toward` and the
+    /// scenery standing as it stood, and waits for it to stand whole there.
+    fn reorigin(&mut self, eye: DVec3, toward: DVec3, origin: RenderOrigin) {
+        self.aim(eye, toward, origin);
+        stand_whole(&mut self.app);
+    }
+
+    /// Moves the views' origin to `origin`, and the camera to look from `eye` at `toward` as told
+    /// from there.
+    fn aim(&mut self, eye: DVec3, toward: DVec3, origin: RenderOrigin) {
+        let world = self.app.world_mut();
+        origin::move_origin(world, origin);
+        let told = *world.resource::<RenderOrigin>();
+        world.entity_mut(self.camera).insert(
+            Transform::from_translation(told.render_point(eye))
+                .looking_at(told.render_point(toward), Vec3::Y),
+        );
     }
 
     /// Takes the camera's picture as the world stands now.
@@ -310,6 +494,347 @@ impl Staged {
     }
 }
 
+/// A view far out on a wide ground draws what the same view draws near the ground's corner: the
+/// ground's picture repeats where it lies on the ground, and a prop stands and casts its shadow
+/// where it is placed, held to the pixel however far from the corner the view looks.
+#[test]
+fn a_view_far_out_on_a_wide_ground_draws_what_it_draws_near_the_corner() {
+    let gpu = crate::gpu::exclusive();
+    let near = DVec3::new(
+        INWARD.0 + f64::from(FIELD) / 2.0,
+        0.0,
+        INWARD.0 + f64::from(FIELD) / 2.0,
+    );
+    let eye = |toward: DVec3| toward + DVec3::new(0.0, f64::from(EYE_HEIGHT), f64::from(EYE_BACK));
+    let told = |at: DVec3| ORIGIN.render_point(at);
+    let mut staged = stage(&gpu, wide(), told(eye(near)), told(near), plain_video());
+    // The smoothing jitters each frame's view by a step of its own; held still, the two views
+    // are drawn alike.
+    let camera = staged.camera;
+    staged
+        .app
+        .world_mut()
+        .entity_mut(camera)
+        .remove::<TemporalAntiAliasing>();
+    let close = staged.shoot().pixels;
+    let far = near + DVec3::new(far_out().0, 0.0, far_out().0);
+    staged.look(eye(far), far);
+    let afar = staged.shoot().pixels;
+    let differing = close
+        .chunks(4)
+        .zip(afar.chunks(4))
+        .filter(|(a, b)| a.iter().zip(*b).take(3).any(|(a, b)| a.abs_diff(*b) > 8))
+        .count();
+    assert!(
+        differing * 200 < (SIDE * SIDE) as usize,
+        "{differing} of {} pixels differ between the view near the corner and the one {} m out",
+        SIDE * SIDE,
+        far_out().0
+    );
+}
+
+/// Land as weather shapes it shows its skyline from where a player stands where the land's own
+/// heights put it, near and far: looking at the highest peak some 10, 40 and 150 km off, every
+/// column's skyline, the peak's or that of a ridge before it, stands where a ray cast over the
+/// ground at the detail a pixel shows meets it, though the eye has only just come to stand where
+/// it looks from. And the skyline holds still: a step of the eye leaves its every far ridge where
+/// it was, to the pixel, so a range never flickers as the player walks, and so does moving the
+/// origin the views are told from.
+#[test]
+fn raised_land_shows_its_skyline_where_its_heights_put_it_and_holds_it_still_as_the_eye_steps() {
+    let gpu = crate::gpu::exclusive();
+    let first = DVec3::new(f64::from(LAND_SIDE) / 2.0, 0.0, f64::from(LAND_SIDE) / 2.0);
+    let mut staged = stage(
+        &gpu,
+        landscape(),
+        ORIGIN.render_point(first + DVec3::Y * 100.0),
+        ORIGIN.render_point(first + DVec3::X),
+        plain_video(),
+    );
+    let camera = staged.camera;
+    staged
+        .app
+        .world_mut()
+        .entity_mut(camera)
+        .remove::<TemporalAntiAliasing>();
+    let content = staged.app.world().resource::<Content>().clone();
+    let land = Land::of(&content);
+    let eye = land.lookout(Pos::new(first.x, first.z));
+    for off in PEAKS_OFF {
+        let peak = land.highest_around(eye, off);
+        let toward = DVec3::new(peak.x - eye.x, 0.0, peak.z - eye.z).normalize();
+        staged.look(eye, eye + toward);
+        let (shown, cast) = {
+            let picture = staged.shoot();
+            (picture.skyline(), land.skyline(&picture, eye))
+        };
+        let astray: Vec<(usize, Option<f32>, f32)> = shown
+            .iter()
+            .zip(&cast)
+            .enumerate()
+            .filter(|(_, (shown, cast))| {
+                shown.is_none_or(|shown| (shown - cast.row).abs() > SKYLINE_SLACK)
+            })
+            .map(|(column, (shown, cast))| (column, *shown, cast.row))
+            .collect();
+        assert!(
+            astray.len() * 100 <= SIDE as usize * SKYLINE_ASTRAY_PERCENT,
+            "looking at the peak {off} m off, the skyline stands where the land's heights put it \
+             in all but {SKYLINE_ASTRAY_PERCENT}% of the columns; these stray (column, shown, \
+             cast): {astray:?}"
+        );
+        let elsewhere = Pos::new(eye.x + ORIGIN_REACH.0 * 3.0, eye.z);
+        staged.reorigin(eye, eye + toward, RenderOrigin::around(elsewhere));
+        let reorigined = staged.shoot().skyline_either_way();
+        let shifted: Vec<(usize, Option<f32>, SkylineEitherWay)> = shown
+            .iter()
+            .zip(&reorigined)
+            .enumerate()
+            .filter(|(_, (before, after))| !after.holds(**before))
+            .map(|(column, (before, after))| (column, *before, *after))
+            .collect();
+        assert!(
+            shifted.is_empty(),
+            "moving the views' origin leaves the skyline toward the peak {off} m off where it \
+             was; these columns moved: {shifted:?}"
+        );
+        let side = DVec3::new(-toward.z, 0.0, toward.x);
+        staged.look(eye + side, eye + side + toward);
+        let stepped = staged.shoot().skyline_either_way();
+        let moved: Vec<(usize, f32, SkylineEitherWay)> = shown
+            .iter()
+            .zip(&stepped)
+            .zip(&cast)
+            .enumerate()
+            .filter_map(|(column, ((before, after), cast))| {
+                let (before, _) = ((*before)?, after.found?);
+                let far = cast.off >= STEADY_FROM;
+                (far && !after.holds(Some(before))).then_some((column, before, *after))
+            })
+            .collect();
+        assert!(
+            moved.is_empty(),
+            "a step of the eye leaves the far skyline toward the peak {off} m off where it was; \
+             these columns moved: {moved:?}"
+        );
+    }
+}
+
+/// How wide the land of [`landscape`] is, the level of its ground it is raised at, and how far off
+/// the peaks looked at stand.
+const LAND_SIDE: u32 = 320_000;
+const LAND_LEVEL: u8 = 9;
+const PEAKS_OFF: [f64; 3] = [10_000.0, 40_000.0, 150_000.0];
+/// How high over the ground the eye stands, and how far round the land's middle it looks for the
+/// highest ground to stand on, so it sees far.
+const EYE_OVER_GROUND: f64 = 2.0;
+const LOOKOUT_REACH: f64 = 3_000.0;
+/// How many pixels a column's skyline may stand from where the ray cast puts it, for the ground's
+/// mesh rounding the heights between its own vertices, and in how many columns in a hundred it may
+/// stand farther, where a crest a pixel thin shows or hides by a hair.
+const SKYLINE_SLACK: f32 = 2.0;
+const SKYLINE_ASTRAY_PERCENT: usize = 8;
+/// How far off a column's skyline must stand for a step of the eye to leave it where it was:
+/// nearer, a step moves it by a pixel and more, as it should.
+const STEADY_FROM: f64 = 1_000.0;
+/// How far a pixel's colour must jump from the one over it, past how far the one over it jumped,
+/// to tell an edge from the sky's shading.
+const OUTLINE_STEP: f32 = 4.0;
+/// One step of a pixel's colour, as the picture holds it.
+const COLOUR_STEP: f32 = 1.0;
+
+/// A field [`LAND_SIDE`] wide of land raised as weather shapes it: ranges some three kilometres
+/// high, the sea round them, rivers and lakes.
+fn landscape() -> Game {
+    let pond = path("water", testkit::POND);
+    Game::new()
+        .landscape(
+            "field",
+            GroundSize {
+                width: LAND_SIDE,
+                height: LAND_SIDE,
+            },
+            Air {
+                warmth: Celsius(12.0),
+                lapse: Celsius(6.5),
+            },
+            json!({
+                "level": LAND_LEVEL,
+                "seed": 7,
+                "relief": {
+                    "lowlands": 250.0, "rolling": 180.0, "ranges": 0.35, "peaks": 3200.0,
+                    "ridges": 22000.0, "apart": 70400.0, "swells": 24200.0, "warp": 9000.0,
+                },
+                "sea": { "water": pond, "share": 0.15, "level": 0.0, "depth": 600.0, "lands": 160000.0 },
+                "wear": { "rain": 0.5, "rest": 38.0 },
+                "rivers": { "water": pond, "gathers": 400.0, "depth": 2.0, "cuts": 30.0, "deepest": 600.0 },
+                "lakes": { "water": pond, "deeper_than": 4.0 },
+                "climate": { "warmth": { "north_west": 12.0, "north_east": 12.0, "south_west": 12.0, "south_east": 12.0 }, "damp": 40000.0, "soaks": 2000.0 },
+                "fray": { "reach": 3000.0, "warmth": 1.5, "wetness": 0.08, "slope": 4.0 },
+                "blend": 0.0,
+            }),
+        )
+        .hero("field", 2.0, 2.0)
+}
+
+/// The land of the field, as the stage loaded it.
+struct Land {
+    area: Arc<Area>,
+}
+
+/// Where a ray cast toward a column meets the skyline: the row it shows on, and how far off.
+struct Cast {
+    row: f32,
+    off: f64,
+}
+
+impl Land {
+    fn of(content: &Content) -> Land {
+        let id = content
+            .by_path::<AreaDef>(&path("area", "field"))
+            .expect("the field loads");
+        Land {
+            area: area::picture(content, area::Pictured::Area(id), area::Kept::All)
+                .expect("the field is pictured")
+                .area,
+        }
+    }
+
+    /// The eye standing on the highest ground within [`LOOKOUT_REACH`] of `around`.
+    fn lookout(&self, around: Pos<Meters>) -> DVec3 {
+        let step = TileKey::spacing(LAND_LEVEL);
+        let reach = (LOOKOUT_REACH / step.0) as i64;
+        (-reach..=reach)
+            .flat_map(|dy| (-reach..=reach).map(move |dx| (dx, dy)))
+            .map(|(dx, dy)| {
+                let at = Pos::new(around.x + dx as f64 * step.0, around.y + dy as f64 * step.0);
+                DVec3::new(at.x, self.surface(at, step) + EYE_OVER_GROUND, at.y)
+            })
+            .max_by(|a, b| a.y.total_cmp(&b.y))
+            .expect("ground round the middle")
+    }
+
+    /// The highest ground between three quarters and five quarters of `off` from `eye`.
+    fn highest_around(&self, eye: DVec3, off: f64) -> DVec3 {
+        let step = TileKey::spacing(LAND_LEVEL);
+        let rings = (off * 0.5 / step.0) as i64;
+        (0..360)
+            .flat_map(|degree| {
+                let bearing = f64::from(degree).to_radians();
+                (0..=rings).map(move |ring| (bearing, off * 0.75 + ring as f64 * step.0))
+            })
+            .map(|(bearing, away)| {
+                let at = Pos::new(eye.x + bearing.cos() * away, eye.z + bearing.sin() * away);
+                DVec3::new(at.x, self.surface(at, step), at.y)
+            })
+            .max_by(|a, b| a.y.total_cmp(&b.y))
+            .expect("ground round the eye")
+    }
+
+    /// Where the skyline stands in each column of `picture`, looking from `eye`: cast over the
+    /// ground along the column's ray at the detail a pixel shows at each distance.
+    fn skyline(&self, picture: &Picture, eye: DVec3) -> Vec<Cast> {
+        let pixel_angle = f64::from(FOV.0).to_radians() / f64::from(SIDE);
+        let bounds = self.area.heights.size().bounds();
+        (0..SIDE)
+            .map(|column| {
+                let ray = picture.ray(column);
+                let ray = DVec3::new(ray.x, 0.0, ray.z).normalize();
+                let mut best = Cast {
+                    row: SIDE as f32,
+                    off: 0.0,
+                };
+                let mut off = 1.0f64;
+                loop {
+                    let at = eye + ray * off;
+                    let ground = Pos::new(at.x, at.z);
+                    if !bounds.contains(ground) {
+                        break best;
+                    }
+                    let detail = Meters(off * pixel_angle);
+                    let height = self.surface(ground, detail);
+                    let row = picture
+                        .pixel(picture.told(DVec3::new(at.x, height, at.z)))
+                        .y;
+                    if row < best.row {
+                        best = Cast { row, off };
+                    }
+                    off += (detail.0 / 2.0).max(0.5);
+                }
+            })
+            .collect()
+    }
+
+    /// The height of the land at `at`, or of the water over it, at the detail of `spacing`.
+    fn surface(&self, at: Pos<Meters>, spacing: Meters) -> f64 {
+        let ground = self.area.heights.height_at_spacing(at, spacing).0;
+        let water = self.area.water.height_at_spacing(at, spacing).0;
+        ground.max(water)
+    }
+}
+
+/// How far out the far view looks, east and south: some 3,000 km, a whole number of the stretches
+/// the ground lays its picture over before the laying repeats, so it shows the same of it as the
+/// near one.
+fn far_out() -> Meters {
+    let stretch = PICTURE_TILE * PICTURE_STRETCH;
+    Meters((3_000_000.0 / stretch).round() * stretch)
+}
+/// How many metres the ground's picture spans.
+const PICTURE_TILE: f64 = 3.0;
+/// How far in from the ground's corner the near view looks, east and south, far enough that it
+/// sees ground all round as the far one does, and a whole number of the picture's tiles.
+const INWARD: Meters = Meters(300.0);
+
+/// A ground [`far_out`] and more wide, its turf under a checkered picture repeating every three
+/// metres, with a block standing `INWARD` of its corner and another as far out as [`far_out`] takes
+/// it.
+fn wide() -> Game {
+    let row = ".".repeat(32);
+    let rows: Vec<&str> = (0..32).map(|_| row.as_str()).collect();
+    let (dark, light) = ([40, 40, 40, 255], [230, 230, 230, 255]);
+    let checker: Vec<[u8; 4]> = (0..512 * 512)
+        .map(|at: u32| {
+            if (at % 512 < 256) == (at / 512 < 256) {
+                dark
+            } else {
+                light
+            }
+        })
+        .collect();
+    let side = (far_out().0 + INWARD.0 * 2.0) as u32;
+    Game::new()
+        .asset("pictures/checker.png", pixels_png(512, &checker))
+        .prop_of(
+            "block",
+            box_glb(Vec3::new(1.0, PROP_TALL, 1.0), "paint", [0.1, 0.2, 1.0, 1.0]),
+            json!({ "footprint": { "type": "none" } }),
+        )
+        .area(
+            "field",
+            &Map::of(&rows),
+            json!([
+                {
+                    "type": "prop",
+                    "prop": path("prop", "block"),
+                    "at": { "x": BLOCK.x + INWARD.0, "y": BLOCK.y + INWARD.0 },
+                },
+                {
+                    "type": "prop",
+                    "prop": path("prop", "block"),
+                    "at": { "x": BLOCK.x + INWARD.0 + far_out().0, "y": BLOCK.y + INWARD.0 + far_out().0 },
+                },
+            ]),
+        )
+        .edit("area", "field", |row| {
+            row["size"] = json!({ "width": side, "height": side });
+        })
+        .hero("field", 2.0, 2.0)
+        .edit("terrain", testkit::TURF, |row| {
+            row["picture"] = json!({ "image": "pictures/checker.png", "tile": PICTURE_TILE });
+        })
+}
+
 /// Air a camera looks through out of a bank of fog shows only what lights it: looking up out of
 /// a bank, past where any sun shaft crosses it, the air above shows as it does with no bank
 /// there, the shafts' air in the bank glowing nowhere of its own.
@@ -343,6 +868,92 @@ fn looking_up_out_of_a_bank_of_fog_shows_the_air_above_as_it_is() {
         "the air above the bank shows as it does with none: {misty} against {clear}"
     );
 }
+
+/// The world is flat, and all its ground lies under one sun: seen from far above, ground
+/// thousands of kilometres across lies in the same daylight from one edge of the view to the
+/// other under a low sun, never darkening toward a round world's night side.
+#[test]
+fn a_wide_ground_seen_from_far_above_lies_in_one_daylight_from_edge_to_edge() {
+    const ACROSS: f64 = 3_000_000.0;
+    let gpu = crate::gpu::exclusive();
+    let middle = DVec3::new(ACROSS / 2.0, 0.0, ACROSS / 2.0);
+    let eye = middle + DVec3::new(0.0, ACROSS, 1.0);
+    let game = open(json!([])).edit("area", "field", |row| {
+        row["size"] = json!({ "width": ACROSS as u32, "height": ACROSS as u32 });
+        row["lighting"]["sun"]["elevation"] = json!(10.0);
+        row["lighting"]["sun"]["azimuth"] = json!(90.0);
+    });
+    let told = |at: DVec3| ORIGIN.render_point(at);
+    let mut staged = stage(&gpu, game, told(eye), told(middle), plain_video());
+    staged.look(eye, middle);
+    let picture = staged.shoot();
+    let strip = |columns: std::ops::Range<u32>| {
+        let all: Vec<f32> = columns
+            .flat_map(|x| (0..SIDE).map(move |y| (x, y)))
+            .map(|(x, y)| luminance(picture.at(x, y)))
+            .collect();
+        median(&all)
+    };
+    let edge = SIDE / 8;
+    let (west, middle, east) = (
+        strip(0..edge),
+        strip(SIDE / 2 - edge / 2..SIDE / 2 + edge / 2),
+        strip(SIDE - edge..SIDE),
+    );
+    for (side, lit) in [("one edge", west), ("the other", east)] {
+        assert!(
+            (lit - middle).abs() < middle * 0.1,
+            "{side} of the view lies in the daylight its middle does: {lit} against {middle}"
+        );
+    }
+}
+
+/// The sky above a world's horizon is its area's sky from every height a camera reaches, over the
+/// air's lower part where the day's sky shows and far over its top alike: drawn back thousands of
+/// kilometres over the world, an eye looking out toward the horizon still sees the sky the ground
+/// sees, never the black of the empty space past the air.
+#[test]
+fn the_sky_over_the_horizon_shows_from_every_height_a_camera_reaches() {
+    let gpu = crate::gpu::exclusive();
+    let middle = Vec3::new(FIELD / 2.0, 0.0, FIELD / 2.0);
+    let looking = |height: f32| {
+        let eye = Vec3::new(middle.x, height, middle.z);
+        let toward = eye + Vec3::new(0.0, -SKY_DIP.tan(), -1.0).normalize() * SKY_LOOKS;
+        (eye, toward)
+    };
+    let (eye, toward) = looking(EYE_HEIGHT);
+    let mut staged = stage(&gpu, field(), eye, toward, plain_video());
+    let sky_of = |picture: &Picture| {
+        let row: Vec<[f32; 3]> = (0..SIDE).map(|x| picture.at(x, SKY_ROW)).collect();
+        let mean =
+            |channel: usize| row.iter().map(|color| color[channel]).sum::<f32>() / SIDE as f32;
+        [mean(0), mean(1), mean(2)]
+    };
+    let ground_sky = sky_of(&staged.shoot());
+    for height in SKY_HEIGHTS {
+        let (eye, toward) = looking(height);
+        staged.look(ORIGIN.world_space(eye), ORIGIN.world_space(toward));
+        let [r, g, b] = sky_of(&staged.shoot());
+        assert!(
+            luminance([r, g, b]) >= luminance(ground_sky) * SKY_KEPT && b >= r,
+            "from {height} m up the sky over the horizon shows {r} {g} {b}, against {:?} from \
+             near the ground",
+            ground_sky
+        );
+    }
+}
+
+/// How far under the horizon the sky's pictures look, the picture's top row looking over it.
+const SKY_DIP: f32 = 0.1;
+const SKY_ROW: u32 = 4;
+/// How far off the eye the point it looks at stands.
+const SKY_LOOKS: f32 = 1000.0;
+/// The heights over the field the sky is looked at from: under the clouds, over the air's thick
+/// lower part, past its top, and as far back as an editor draws over a world thousands of
+/// kilometres across.
+const SKY_HEIGHTS: [f32; 4] = [2_000.0, 30_000.0, 400_000.0, 8_000_000.0];
+/// How much of the sky's brightness near the ground it keeps from any height.
+const SKY_KEPT: f32 = 0.5;
 
 fn plain_video() -> VideoPreferences {
     VideoPreferences {
@@ -419,7 +1030,7 @@ fn stage(gpu: &Gpu, game: Game, eye: Vec3, toward: Vec3, video: VideoPreferences
     image.sampler = ImageSampler::linear();
     image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
     let image = world.resource_mut::<Assets<Image>>().add(image);
-    let middle = Pos::new(toward.x, toward.z);
+    let middle = ORIGIN.ground_pos(toward);
     let look = testkit::look();
     let camera = world
         .spawn((
@@ -440,20 +1051,42 @@ fn stage(gpu: &Gpu, game: Game, eye: Vec3, toward: Vec3, video: VideoPreferences
         stood,
         Sight {
             at: middle,
-            reach: Meters(FIELD),
+            reach: Meters(f64::from(FIELD)),
             horizon: None,
             lens: Lens::new(SIDE as f32, FOV),
-            eyes: Eyes::standing(eye, middle, Meters(0.0)),
+            eyes: Eyes::standing(ORIGIN.world_space(eye), middle, Meters(0.0)),
         },
     );
     let weather = area.climate.held_at(0, 0.0);
     let lit = area.clone();
     app.add_systems(Update, move |world: &mut World| {
-        scenery::light(world, &lit, &weather, Daylight::Fixed, stood, camera);
+        scenery::light(
+            world,
+            &lit,
+            (&weather, &weather.cloud_cover()),
+            weather.wind,
+            Daylight::Fixed,
+            stood,
+            camera,
+        );
+        scenery::reach_shadows(world, stood, camera);
     });
+    stand_whole(&mut app);
+    Staged {
+        app,
+        camera,
+        image,
+        stood,
+        _folder: folder,
+        _profile: profile,
+    }
+}
+
+/// Runs `app` until its scenery has stood whole for two frames running.
+fn stand_whole(app: &mut App) {
     let mut stood_before = false;
     assert!(
-        settle(&mut app, Duration::from_secs(240), |app| {
+        settle(app, Duration::from_secs(240), |app| {
             let stood = !scenery::standing(app.world_mut()) && !world::readying(app.world_mut());
             let seen_whole = stood && stood_before;
             stood_before = stood;
@@ -461,13 +1094,6 @@ fn stage(gpu: &Gpu, game: Game, eye: Vec3, toward: Vec3, video: VideoPreferences
         }),
         "the scenery stands whole"
     );
-    Staged {
-        app,
-        camera,
-        image,
-        stood,
-        _profile: profile,
-    }
 }
 
 /// A field whose western half is turf strewn with white pebbles among magenta blades, and whose
@@ -575,11 +1201,72 @@ fn field() -> Game {
         })
 }
 
+/// Open turf where a red wall that fades stands, tall and wide enough to hide what stands behind
+/// it from a camera looking down over it.
+fn walls() -> Game {
+    let row = ".".repeat(32);
+    let rows: Vec<&str> = (0..32).map(|_| row.as_str()).collect();
+    Game::new()
+        .prop_of(
+            "wall",
+            box_glb(
+                Vec3::new(2.0 * WALL_HALF as f32, 10.0, 0.5),
+                "paint",
+                [1.0, 0.0, 0.0, 1.0],
+            ),
+            json!({ "footprint": { "type": "none" }, "fade": true }),
+        )
+        .prop_of(
+            "ledge",
+            boxes_glb(
+                &[
+                    (Vec3::Z * -LEDGE_BACK, Vec3::new(LEDGE_WIDE, 10.0, 0.5)),
+                    (Vec3::Z * LEDGE_SILL, Vec3::new(LEDGE_WIDE, 0.1, 0.5)),
+                ],
+                "paint",
+                [1.0, 0.0, 0.0, 1.0],
+            ),
+            json!({ "footprint": { "type": "none" }, "fade": true }),
+        )
+        .area(
+            "field",
+            &Map::of(&rows),
+            json!([
+                { "type": "prop", "prop": path("prop", "wall"), "at": { "x": WALL.x, "y": WALL.y } },
+                { "type": "prop", "prop": path("prop", "ledge"), "at": { "x": LEDGE.x, "y": LEDGE.y } },
+            ]),
+        )
+        .hero("field", 2.0, 2.0)
+}
+
 /// What the camera read back, by the readback that asked for it.
 #[derive(Resource, Default)]
 struct Read(Vec<(Entity, Vec<u8>)>);
 
 /// The picture taken, and the world it was taken of, to tell where a point of it shows.
+/// Where a column's skyline shows, and the soonest and latest it would show were each pixel's
+/// colour a step off either way.
+#[derive(Clone, Copy, Debug)]
+struct SkylineEitherWay {
+    found: Option<f32>,
+    soonest: Option<f32>,
+    latest: Option<f32>,
+}
+
+impl SkylineEitherWay {
+    /// Whether a skyline that showed at `before` holds where it was, to a pixel and a step of
+    /// colour.
+    fn holds(&self, before: Option<f32>) -> bool {
+        match before {
+            Some(before) => {
+                self.soonest.is_some_and(|soonest| soonest - 1.0 <= before)
+                    && self.latest.is_none_or(|latest| before <= latest + 1.0)
+            }
+            None => self.latest.is_none(),
+        }
+    }
+}
+
 struct Picture<'a> {
     pixels: Vec<u8>,
     app: &'a App,
@@ -625,6 +1312,52 @@ impl Picture<'_> {
         sum.map(|sum| sum / count.max(1.0))
     }
 
+    /// The first row down each column that no longer shows sky: where the colour jumps from the
+    /// one over it by more than the sky's shading did a row before; none where it never does.
+    fn skyline(&self) -> Vec<Option<f32>> {
+        self.skyline_past(OUTLINE_STEP)
+    }
+
+    /// The skyline as [`Picture::skyline`] finds it, and where it would find it were each pixel's
+    /// colour a step off either way: a far ridge's hazed top may jump past the sky's shading by
+    /// no more than such a step, which the least change of the light tips either way.
+    fn skyline_either_way(&self) -> Vec<SkylineEitherWay> {
+        let found = self.skyline();
+        let soonest = self.skyline_past(OUTLINE_STEP - COLOUR_STEP);
+        let latest = self.skyline_past(OUTLINE_STEP + COLOUR_STEP);
+        (0..SIDE as usize)
+            .map(|column| SkylineEitherWay {
+                found: found[column],
+                soonest: soonest[column],
+                latest: latest[column],
+            })
+            .collect()
+    }
+
+    /// The first row down each column where the colour jumps from the one over it by more than
+    /// `step` past how far the sky's shading did a row before; none where it never does.
+    fn skyline_past(&self, step: f32) -> Vec<Option<f32>> {
+        let jump = |x: u32, y: u32| {
+            let (here, over) = (self.at(x, y), self.at(x, y - 1));
+            here.iter()
+                .zip(over)
+                .map(|(here, over)| (here - over).abs())
+                .fold(0.0, f32::max)
+        };
+        (0..SIDE)
+            .map(|x| {
+                (2..SIDE)
+                    .find(|&y| jump(x, y) > jump(x, y - 1) + step)
+                    .map(|y| y as f32)
+            })
+            .collect()
+    }
+
+    /// Where `at`, in the world's own metres, lies as the views tell it from their origin.
+    fn told(&self, at: DVec3) -> Vec3 {
+        self.app.world().resource::<RenderOrigin>().render_point(at)
+    }
+
     /// The middle luminance of the whole picture.
     fn luminance(&self) -> f32 {
         let all: Vec<f32> = (0..SIDE)
@@ -642,8 +1375,8 @@ impl Picture<'_> {
     /// The colour of every pixel showing the ground between `from` and `to`.
     fn colors(&self, from: Pos<Meters>, to: Pos<Meters>) -> impl Iterator<Item = [f32; 3]> + '_ {
         let corners = [
-            self.pixel(Vec3::new(from.x, 0.0, from.y)),
-            self.pixel(Vec3::new(to.x, 0.0, to.y)),
+            self.pixel(ORIGIN.world_point(from, Meters(0.0))),
+            self.pixel(ORIGIN.world_point(to, Meters(0.0))),
         ];
         let x0 = corners.iter().map(|at| at.x).fold(f32::MAX, f32::min) as u32;
         let x1 = corners.iter().map(|at| at.x).fold(f32::MIN, f32::max) as u32;
@@ -676,6 +1409,23 @@ impl Picture<'_> {
             f32::from(self.pixels[index + 1]),
             f32::from(self.pixels[index + 2]),
         ]
+    }
+
+    /// The way the camera looks through the middle of `column`, in the world's own axes.
+    fn ray(&self, column: u32) -> DVec3 {
+        let world = self.app.world();
+        let camera = world.entity(self.camera);
+        let ray = camera
+            .get::<Camera>()
+            .expect("the picture's camera")
+            .viewport_to_world(
+                camera
+                    .get::<GlobalTransform>()
+                    .expect("the camera's transform"),
+                Vec2::new(column as f32 + 0.5, SIDE as f32 / 2.0),
+            )
+            .expect("a ray through the picture");
+        ray.direction.as_vec3().as_dvec3()
     }
 
     fn pixel(&self, at: Vec3) -> Vec2 {

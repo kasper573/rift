@@ -51,6 +51,7 @@ proc-macro2 = "1"
 renet2 = { version = "1", default-features = false }
 renet2_netcode = { version = "1", default-features = false, features = ["native_transport"] }
 rayon = "1"
+rstar = "0.13"
 sysinfo = { version = "0.40.0", default-features = false, features = ["system"] }
 thread-priority = "3"
 arc-swap = "1"
@@ -62,7 +63,7 @@ axum = "0.8"
 envy = "0.4"
 metrics-process = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 strum = { version = "0.28" }
 strsim = "0.11"
 formatjs_icu_messageformat = "0.3"
@@ -96,7 +97,9 @@ openidconnect = "4"
 
 # Built for iterating: the workspace's own crates at the least optimization that keeps the game
 # within its bench floors, and line tables alone, so a panic still names its line; the
-# dependencies, built once, optimized and with no debug info, which is most of what a link reads.
+# dependencies, built once, optimized and with no debug info, which is most of what a link reads,
+# and without the assertions and overflow checks of their own code, which took a tenth of every
+# frame of the game client.
 [profile.dev]
 opt-level = 1
 debug = "line-tables-only"
@@ -110,3 +113,5 @@ codegen-units = 4096
 [profile.dev.package."*"]
 opt-level = 3
 debug = false
+debug-assertions = false
+overflow-checks = false

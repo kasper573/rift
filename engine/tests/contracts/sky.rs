@@ -11,7 +11,7 @@ use engine::systems::interact::{self, InteractRequest};
 use engine::systems::movement::{self, position};
 use engine::systems::status::{self, StatusEffectDef};
 use engine::systems::visibility::present;
-use engine::systems::{GameSettings, actor, npc, region, spawner};
+use engine::systems::{GameSettings, actor, held_ground, npc, spawner};
 use serde_json::{Value, json};
 use testkit::{Game, Map, Sim, dialogue as says, path};
 
@@ -429,7 +429,7 @@ fn hills(times: Value) -> Sim {
     sim.world
         .insert_resource(WeatherClock(Some(TimeCourse::Held(0))));
     engine::systems::spawn_scripts(&mut sim.world);
-    region::hold_whole(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
     sim.later(HOUR * 24.0);
     sim
 }

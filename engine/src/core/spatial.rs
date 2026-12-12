@@ -1,20 +1,27 @@
 //! Extents on the ground filed by the square cells each covers, so whatever asks what lies near a
 //! point or within a box passes over only the cells there, however much lies elsewhere.
 
-use std::ops::RangeInclusive;
-
 use crate::core::math::{Offset, Pos, Rect};
 use crate::core::units::Meters;
 
+#[derive(Clone)]
 pub struct SpatialIndex {
     cell: Meters,
     /// Each extent's index under every cell it covers, ordered by cell, row by row, with the first
-    /// cell it covers, so a query spanning several of its cells takes it once.
-    filed: Vec<(Cell, Cell, u32)>,
+    /// cell it covers, so a query spanning several of its cells takes it once: each cell packed
+    /// into one key that orders as the cells do.
+    filed: Vec<(u64, u64, u32)>,
     /// The first and last cell any filed extent covers, so a query reaching none of them ends at
     /// once.
     bounds: Option<(Cell, Cell)>,
+    /// The extents wider or taller than [`WIDEST_FILED`] cells, each with the first and last cell
+    /// it covers, held apart rather than filed under every cell they cover: few of them, each
+    /// asked of every query.
+    wide: Vec<(Cell, Cell, u32)>,
 }
+
+/// The most cells along a side an extent is filed under.
+const WIDEST_FILED: i32 = 16;
 
 type Cell = (i32, i32);
 
@@ -24,6 +31,7 @@ impl SpatialIndex {
             cell,
             filed: Vec::new(),
             bounds: None,
+            wide: Vec::new(),
         }
     }
 
@@ -49,10 +57,16 @@ impl SpatialIndex {
     fn refile_spans(&mut self, spans: impl Iterator<Item = (Cell, Cell)>) {
         self.filed.clear();
         self.bounds = None;
+        self.wide.clear();
         for (index, (first, last)) in spans.enumerate() {
+            if last.0 - first.0 >= WIDEST_FILED || last.1 - first.1 >= WIDEST_FILED {
+                self.wide.push((first, last, index as u32));
+                continue;
+            }
             for row in first.0..=last.0 {
                 for column in first.1..=last.1 {
-                    self.filed.push(((row, column), first, index as u32));
+                    self.filed
+                        .push((packed((row, column)), packed(first), index as u32));
                 }
             }
             self.widen(first, last);
@@ -70,28 +84,10 @@ impl SpatialIndex {
         });
     }
 
-    /// Orders what is filed by cell, row by row, with a counting sort over the cells in bounds.
+    /// Orders what is filed by cell, row by row: however far apart the extents lie, the order
+    /// costs only as much as there is filed.
     fn sort_filed(&mut self) {
-        let Some((first, last)) = self.bounds else {
-            return;
-        };
-        let columns = (last.1 - first.1 + 1) as usize;
-        let cells = (last.0 - first.0 + 1) as usize * columns;
-        let slot = |cell: Cell| (cell.0 - first.0) as usize * columns + (cell.1 - first.1) as usize;
-        let mut starts = vec![0usize; cells + 1];
-        for (cell, ..) in &self.filed {
-            starts[slot(*cell) + 1] += 1;
-        }
-        for index in 1..=cells {
-            starts[index] += starts[index - 1];
-        }
-        let mut sorted = vec![((0, 0), (0, 0), 0u32); self.filed.len()];
-        for entry in &self.filed {
-            let at = &mut starts[slot(entry.0)];
-            sorted[*at] = *entry;
-            *at += 1;
-        }
-        self.filed = sorted;
+        self.filed.sort_unstable_by_key(|&(cell, ..)| cell);
     }
 
     /// The indices of the extents that may lie within `within` of `from`, in no particular order:
@@ -102,32 +98,69 @@ impl SpatialIndex {
     }
 
     /// The indices of the extents that may reach into `reach`, each once, in no particular order:
-    /// every one that does, and some a little outside it.
+    /// every one that does, and some a little outside it. It passes over only the rows of cells
+    /// something is filed in, so a query costs what it finds, however wide.
     pub fn within(&self, reach: Rect<Meters>) -> impl Iterator<Item = usize> + '_ {
         let low = cell_of(self.cell, reach.min());
         let high = cell_of(self.cell, reach.max());
-        let (low, high, rows) = match self.bounds {
+        let wide = self.wide.iter().filter_map(move |&(first, last, index)| {
+            (first.0 <= high.0 && last.0 >= low.0 && first.1 <= high.1 && last.1 >= low.1)
+                .then_some(index as usize)
+        });
+        self.filed_within(low, high).chain(wide)
+    }
+
+    /// The indices of the extents filed under the cells from `low` to `high`, each once.
+    fn filed_within(&self, low: Cell, high: Cell) -> impl Iterator<Item = usize> + '_ {
+        let (low, high, mut at) = match self.bounds {
             Some((first, last))
                 if high.0 >= first.0 && low.0 <= last.0 && high.1 >= first.1 && low.1 <= last.1 =>
             {
                 let low = (low.0.max(first.0), low.1.max(first.1));
                 let high = (high.0.min(last.0), high.1.min(last.1));
-                (low, high, low.0..=high.0)
+                (low, high, self.first_from(low))
             }
-            _ => ((0, 0), (0, 0), RangeInclusive::new(1, 0)),
+            _ => ((0, 0), (0, 0), self.filed.len()),
         };
-        rows.flat_map(move |row| {
-            let start = self
-                .filed
-                .partition_point(|(cell, ..)| *cell < (row, low.1));
-            let end = self
-                .filed
-                .partition_point(|(cell, ..)| *cell <= (row, high.1));
-            &self.filed[start..end]
+        std::iter::from_fn(move || {
+            loop {
+                let &(cell, first, index) = self.filed.get(at)?;
+                let (cell, first) = (unpacked(cell), unpacked(first));
+                if cell.0 > high.0 {
+                    return None;
+                }
+                if cell.1 < low.1 {
+                    at = self.first_from((cell.0, low.1));
+                    continue;
+                }
+                if cell.1 > high.1 {
+                    at = self.first_from((cell.0 + 1, low.1));
+                    continue;
+                }
+                at += 1;
+                if cell == (first.0.max(low.0), first.1.max(low.1)) {
+                    return Some(index as usize);
+                }
+            }
         })
-        .filter(move |(cell, first, _)| *cell == (first.0.max(low.0), first.1.max(low.1)))
-        .map(|&(.., index)| index as usize)
     }
+
+    /// Where among what is filed the first under `cell` or after it lies.
+    fn first_from(&self, cell: Cell) -> usize {
+        let cell = packed(cell);
+        self.filed.partition_point(|&(filed, ..)| filed < cell)
+    }
+}
+
+/// `cell` as a key that orders as cells do, row by row.
+fn packed((row, column): Cell) -> u64 {
+    let flip = |at: i32| u64::from((at as u32) ^ 0x8000_0000);
+    flip(row) << 32 | flip(column)
+}
+
+fn unpacked(key: u64) -> Cell {
+    let flip = |half: u64| ((half as u32) ^ 0x8000_0000) as i32;
+    (flip(key >> 32), flip(key & 0xFFFF_FFFF))
 }
 
 fn cell_of(cell: Meters, at: Pos<Meters>) -> Cell {

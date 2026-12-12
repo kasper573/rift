@@ -14,6 +14,7 @@ use crate::core::content::{
     NamedContent, Nearby, PartSpec, Parts, RowCheck,
 };
 use crate::core::math::Rgba;
+use crate::core::render::origin::ORIGIN_REACH;
 
 pub type VfxShaderId = ContentId<VfxShaderDef>;
 
@@ -517,7 +518,12 @@ pub fn compile_all(loading: &mut Loading) {
                 continue;
             }
         };
-        match def.check_source(&source) {
+        let checked = if loading.rechecks(VfxShaderDef::TABLE, id.path(&content)) {
+            def.check_source(&source)
+        } else {
+            Ok(def.compose(&source))
+        };
+        match checked {
             Ok(composed) => {
                 compiled.insert(id, composed);
             }
@@ -579,16 +585,20 @@ const HASH_HELPERS: &str = include_str!("hash.wgsl");
 pub const CLOCK_CHECK: &str = "struct Globals {\n    time: f32,\n    delta_time: f32,\n    frame_count: u32,\n}\n@group(0) @binding(11) var<uniform> globals: Globals;";
 
 /// The hashes helpers of features may draw on, for a shader composed with them and no prelude.
-pub fn hash_helpers() -> &'static str {
-    HASH_HELPERS
+pub fn hash_helpers() -> String {
+    format!(
+        "{HASH_HELPERS}\nconst WORLD_REPEAT: f32 = {:?};\n",
+        ORIGIN_REACH.0 as f32
+    )
 }
 
 /// The prelude of every stage whose shaders draw on a site: the site, its helpers, and the
 /// constants that name its kinds and shapes.
 pub fn site_prelude() -> String {
     let mut prelude = format!(
-        "{}\n{HASH_HELPERS}\n",
-        SITE_PRELUDE.replace("PATH_POINTS", &format!("{MAX_PATH_POINTS}u"))
+        "{}\n{}\n",
+        SITE_PRELUDE.replace("PATH_POINTS", &format!("{MAX_PATH_POINTS}u")),
+        hash_helpers()
     );
     for (index, kind) in SiteKind::VARIANTS.iter().enumerate() {
         prelude.push_str(&format!("const SITE_{}: u32 = {index}u;\n", kind.name()));
@@ -692,13 +702,19 @@ fn chain(error: &dyn std::error::Error) -> String {
     message
 }
 
-/// A header's import lines, each with the `@if`/`@elif`/`@else` line that guards it, apart from
-/// its declarations, so the imports can lead the composed shader.
+/// A header's imports, each with the `@if`/`@elif`/`@else` line that guards it and every line it
+/// runs on to its `;`, apart from its declarations, so the imports can lead the composed shader.
 fn split_imports(header: &str) -> (Vec<&str>, Vec<&str>) {
     let mut imports = Vec::new();
     let mut declarations = Vec::new();
     let mut guard: Option<&str> = None;
+    let mut importing = false;
     for line in header.lines() {
+        if importing {
+            imports.push(line);
+            importing = !line.contains(';');
+            continue;
+        }
         if line.starts_with("@if(") || line.starts_with("@elif(") || line == "@else" {
             if let Some(earlier) = guard.replace(line) {
                 declarations.push(earlier);
@@ -706,6 +722,7 @@ fn split_imports(header: &str) -> (Vec<&str>, Vec<&str>) {
             continue;
         }
         let into = if line.starts_with("import ") {
+            importing = !line.contains(';');
             &mut imports
         } else {
             &mut declarations

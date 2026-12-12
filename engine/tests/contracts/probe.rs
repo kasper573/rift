@@ -6,16 +6,19 @@ use engine::core::content::{Content, ContentScope, with_content};
 use engine::core::ground::{GroundSize, Heightfield, SAMPLES_PER_METER, WaterSurface};
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::render::sample::{GpuReport, RenderReport};
-use engine::core::render::{CameraPreferences, CameraRig, GroundHeights, Shot};
+use engine::core::render::{CameraPreferences, CameraRig, GroundHeights, RenderOrigin, Shot};
 use engine::core::units::{Bytes, MeterSize, Meters, Millis, Radians, Seconds};
+use engine::systems::area::terrain::TerrainId;
 use engine::systems::area::{self, AreaDef};
+use engine::systems::held_ground;
 use engine::systems::input::claims::{self, ClickClaim};
 use engine::systems::item::plates::PointedItem;
 use engine::systems::player::ClientId;
 use engine::systems::player::session::{MyCharacter, MyClient};
 use engine::systems::probe::{
     FrameSample, FrameSamples, GameAnswers, HITCH, MissingParts, ProbeFrames, ProbeGame,
-    ProbeGameQuestion, ProbeSystem, ProbeView, ProbeWater, show,
+    ProbeGameQuestion, ProbeStanding, ProbeSystem, ProbeView, ProbeWater, STANDING_ASKED_AT_MOST,
+    show,
 };
 use engine::systems::skill::aim::Aiming;
 use serde::de::DeserializeOwned;
@@ -37,8 +40,10 @@ fn a_driver_finds_the_games_things_through_the_probe() {
             ]),
             json!([
                 { "type": "resident", "npc": path("npc", "keeper"), "at": { "x": 1.5, "y": 1.5 } },
+                { "type": "prop", "prop": path("prop", "crate"), "at": { "x": 7.0, "y": 4.5 }, "scale": 2.0 },
             ]),
         )
+        .prop("crate", json!({ "type": "none" }))
         .hero("yard", 8.0, 1.0)
         .sword()
         .npc("keeper", 40.0, json!([]))
@@ -86,6 +91,11 @@ fn a_driver_finds_the_games_things_through_the_probe() {
     );
     assert!(game.skills.iter().any(|skill| skill.name == "Strike"));
     assert!(game.spacing > Meters(0.0));
+    assert_eq!(
+        (game.walk_destination_radius, game.walk_distance_cap),
+        (Meters(100.0), Meters(200.0)),
+        "the walk limits as the game sets them"
+    );
 
     let walkable: Vec<bool> = ask(
         &content,
@@ -125,6 +135,37 @@ fn a_driver_finds_the_games_things_through_the_probe() {
     );
     let surface = wet.surface.expect("a surface where the pond lies");
     assert!((surface.0 - wet.ground.0 - 0.5).abs() < 0.01 && (wet.depth.0 - 0.5).abs() < 0.01);
+
+    let painted: Vec<Option<String>> = [Pos::new(1.5, 1.5), Pos::new(4.5, 2.5)]
+        .map(|at| {
+            let terrain: Option<TerrainId> =
+                ask(&content, &ProbeGameQuestion::Terrain { area, at });
+            terrain.map(|terrain| terrain.path(&content).to_owned())
+        })
+        .to_vec();
+    assert_eq!(
+        painted,
+        [
+            Some(path("terrain", testkit::TURF)),
+            Some(path("terrain", testkit::ROCK))
+        ]
+    );
+
+    let standing = |origin: Pos<Meters>, side: f64| -> Option<Vec<ProbeStanding>> {
+        let within = Rect::new(origin, Size::new(side, side));
+        ask(&content, &ProbeGameQuestion::Standing { area, within })
+    };
+    let stood = standing(Pos::new(6.0, 4.0), 2.0).expect("an answer for a few metres of ground");
+    assert_eq!(
+        stood
+            .iter()
+            .map(|stood| (stood.prop.path(&content).to_owned(), stood.at, stood.scale))
+            .collect::<Vec<_>>(),
+        [(path("prop", "crate"), Pos::new(7.0, 4.5), 2.0)]
+    );
+    assert_eq!(standing(Pos::new(0.0, 0.0), 2.0), Some(Vec::new()));
+    let too_wide = f64::from(STANDING_ASKED_AT_MOST.0).sqrt() * 1000.0 + 1.0;
+    assert_eq!(standing(Pos::new(0.0, 0.0), too_wide), None);
 }
 
 fn ask<Answer: DeserializeOwned>(content: &Content, question: &ProbeGameQuestion) -> Answer {
@@ -143,6 +184,7 @@ fn a_driver_finds_in_the_window_only_what_lies_before_the_camera() {
     let camera = Transform::from_translation(eye).looking_at(north, Vec3::Y);
     let view = ProbeView {
         view_proj: lens * camera.to_matrix().inverse(),
+        origin: Pos::new(0.0, 0.0),
         viewport: Rect::new(Pos::new(0.0, 0.0), window),
         yaw: Radians(0.0),
         pitch: Radians(0.0),
@@ -201,6 +243,7 @@ fn a_driver_clicks_the_ground_where_the_probe_shows_it_and_finds_what_the_eye_ca
     sim.world.insert_resource(MyCharacter(Some(player)));
     sim.world.init_resource::<Aiming>();
     sim.world.init_resource::<PointedItem>();
+    sim.world.init_resource::<RenderOrigin>();
     let valley = area::shared(sim.content(), sim.id::<AreaDef>("valley")).clone();
     sim.world.insert_resource(GroundHeights {
         heights: valley.heights.clone(),
@@ -223,6 +266,10 @@ fn a_driver_clicks_the_ground_where_the_probe_shows_it_and_finds_what_the_eye_ca
         },
         PrimaryWindow,
     ));
+
+    sim.add((held_ground::hold_ground_around_me, claims::reach_pointer));
+    sim.tick();
+    sim.tick();
 
     let before_the_ridge = Pos::new(9.0, 5.0);
     let spots = [
@@ -283,6 +330,8 @@ fn a_driver_reads_the_frames_on_from_the_last_it_saw_and_is_told_what_the_ring_l
         gpu_ms: Millis(4.0),
         passes: vec![("main_opaque_pass_3d".to_owned(), Millis(4.0))],
         props_drawn: Some(120),
+        props_coarser: Some(14),
+        props_cast: None,
     });
     let read = frames.since(4);
     assert_eq!(read.samples[0].cpu_render_ms, Some(Millis(3.0)));
@@ -290,6 +339,12 @@ fn a_driver_reads_the_frames_on_from_the_last_it_saw_and_is_told_what_the_ring_l
     assert_eq!(read.samples[0].upload_bytes, Bytes(1024));
     assert_eq!(read.samples[0].gpu_ms, Some(Millis(4.0)));
     assert_eq!(read.samples[0].props_drawn, Some(120));
+    assert_eq!(
+        (read.samples[0].missing, read.samples[0].missing_parts.drawn),
+        (14, 14),
+        "the props a frame drew coarser are missing from that frame, whenever the count lands"
+    );
+    assert_eq!(read.samples[1].missing, 0);
     assert_eq!(read.samples[1].cpu_render_ms, None);
     assert_eq!(read.samples[1].gpu_ms, None);
     let timed: Vec<(u32, &str)> = read
@@ -344,6 +399,8 @@ fn a_slow_frame_keeps_the_gpus_time_by_pass_and_the_systems_it_waited_on() {
         gpu_ms: Millis(50.0),
         passes: vec![("shadows".to_owned(), Millis(50.0))],
         props_drawn: None,
+        props_coarser: None,
+        props_cast: None,
     });
     let read = frames.since(0);
     let slow: Vec<u32> = read.slow.iter().map(|slow| slow.frame).collect();
@@ -379,6 +436,7 @@ fn sample(frame: u32, dt_ms: Millis) -> FrameSample {
         cpu_render_ms: None,
         gpu_ms: None,
         props_drawn: None,
+        props_cast: None,
         missing: 0,
         missing_parts: MissingParts::default(),
         stale: 0,

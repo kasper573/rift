@@ -1,12 +1,14 @@
 //! The props of an area's scenery and the copies its covers strew, as the GPU draws them from the
-//! scenery's arena. Every chunk the sight reaches holds its props there, and the copies of every
-//! piece of its covers the view shows from as near as the sight's eyes may come: those it tells
-//! apart as they are strewn, short of those the GPU thins away at that distance however near the
-//! eye comes, and of a crowd it doesn't tell apart as few as the grain leaves, each grown to cover
-//! as much. A chunk is worked out off the frame from the area's content and its ground once the
-//! ground under it has loaded, nearest the sight first, and sent to the GPU within the frame's
-//! upload budget, standing in for what stood there until it does. A chunk the sight leaves past
-//! what it keeps is let go.
+//! scenery's arena. The props stand in the nodes of a tree over the ground ([`tree`]): every
+//! chunk the sight reaches holds all of its props, and the ground past it stands in wider nodes
+//! the farther it lies, each holding what shows from there, as many nodes as the view's budget
+//! allows. A node is worked out off the frame from the area's content and the ground at the
+//! node's level, nearest the sight first, and sent to the GPU within the frame's upload budget,
+//! unseen: what stood over its ground, a wider node or finer ones, is drawn until everything
+//! replacing it stands dressed, and gives way to it in one change. The copies of the covers'
+//! pieces stand by chunk within the reach: those the view tells apart as they are strewn, short
+//! of those the GPU thins away at that distance however near the eye comes, and of a crowd it
+//! doesn't tell apart as few as the grain leaves, each grown to cover as much.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -14,40 +16,55 @@ use std::sync::Arc;
 use bevy::gltf::{Gltf, GltfMaterial};
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
+use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
-use bevy::tasks::{AsyncComputeTaskPool, Task};
 
 use super::covers::CopyPiece;
-use super::expand::{self, ChunkSpan, PaintChunk, SceneryChunk, SourcesByChunk};
-use super::plan::{AHEAD, Detail, KEEP_SHARE, OFF_MIDDLE, Plan, Seen, Sight};
+use super::expand::{self, LaidChunk, PaintChunk, SceneryChunk, SourcesByChunk};
+use super::kinds::{PropKindAsked, PropKinds};
+use super::plan::{Detail, KEEP_SHARE, Plan, Seen, Sight};
 use super::props;
-use super::{Shortfall, Shortfalls, Streaming, distance_to, ground_loaded};
+use super::tree::{self, Crowds, SceneryNode, ShownProp, Thinning};
+use super::{Shortfall, Shortfalls, Streaming, distance_to, ground_loaded, held_heights};
 use crate::core::assets;
 use crate::core::content::load::FileHashes;
+use crate::core::content::media::GltfInfos;
 use crate::core::content::{Content, ImageRef};
-use crate::core::ground::{Heightfield, PaintMap};
+use crate::core::derived::DerivedKey;
+use crate::core::ground::{Heightfield, LaidGround, PaintMap, WaterSurface};
+use crate::core::jobs::Handoff;
 use crate::core::math::{Offset, Pos, Rect, Size};
-use crate::core::os::Profile;
 use crate::core::render::camera::Lens;
+use crate::core::render::video::{PropDetail, VideoPreferences, ViewDistance};
 use crate::core::render::world::cover::{self, Place};
 use crate::core::render::world::gpu::arena::{
-    ChunkPlace, DressedProp, InstanceArena, InstanceChange, InstanceChanges, InstanceRecord,
-    ModelSize, PropModels,
+    ColorVariety, DressedProp, InstanceArena, InstanceChange, InstanceChanges, InstanceRecord,
+    ModelKey, ModelSize, PropModels,
 };
-use crate::core::render::world::gpu::atlas::{
-    AtlasLayout, CANOPY_BANDS, CANOPY_EXTENT_MAX, CanopyMap, TerrainAtlas,
-};
+use crate::core::render::world::gpu::canopy::{Canopy, CanopySpot, StandLook};
+use crate::core::render::world::gpu::clipmap::GroundClipmap;
 use crate::core::render::world::gpu::impostor::{
     self, AtlasKey, BakeMaterialKey, ImpostorFrame, ImpostorStore, LookBakeKey, LookFromAbove,
     WearBakeKey,
 };
 use crate::core::render::world::gpu::upload;
-use crate::core::render::world::lod::GRAIN_PIXELS;
+use crate::core::render::world::lod::{self, GRAIN_PIXELS};
 use crate::core::render::world::material::{self, MaterialLook, WorldMaterial};
+use crate::core::render::{RenderOrigin, WorldPlace};
 use crate::core::units::{GROUND_ORIGIN, MeterSize, Meters};
 use crate::core::vfx::shader::CompiledVfxShaders;
+use crate::core::vfx::uniform::{ParamsUniform, ShaderValue};
+use crate::core::work::{WorkKind, WorkStep};
 use crate::systems::area::prop::{PropDef, PropId, Scatter};
-use crate::systems::area::{Area, AreaModule, PropPlacement, SnapSurfaces};
+use crate::systems::area::prop_material::PropMaterialDef;
+use crate::systems::area::{Area, AreaModule, PropPlacement};
+
+/// The lots of props and copies a sight takes in picked.
+pub static PICKING: WorkKind = WorkKind::new("Picking props", WorkStep::Standing);
+/// A lot's props and copies stood.
+pub static STANDING_LOTS: WorkKind = WorkKind::new("Standing props", WorkStep::Standing);
+/// The canopy of the trees that stand laid.
+pub static CANOPY: WorkKind = WorkKind::new("Laying the canopy", WorkStep::Standing);
 
 /// What a scenery holds in its arena: the lots standing there, by their keys, those being worked
 /// out and those worked out waiting for room in a frame's budget, the models of every prop they
@@ -56,32 +73,71 @@ use crate::systems::area::{Area, AreaModule, PropPlacement, SnapSurfaces};
 pub(super) struct Instances {
     arena: InstanceArena,
     copies: Arc<[CopyPiece]>,
-    /// Every prop the area stands, placed or scattered: the far field keeps those of them whose
-    /// models are wide enough to show, and the canopy shows the rest from above, so every one's
-    /// model is wanted until its size and its look from above are known.
-    area_props: Arc<[PropId]>,
     /// Which of the area's prop sources reach each chunk, for the lots worked out off the frame.
     filed: Arc<SourcesByChunk>,
-    /// How big each area prop's model is, as far as the models have been prepared.
-    sizes: HashMap<PropId, ModelSize>,
-    /// What each area prop looks like from above, as far as the impostors have been baked or read.
+    /// How big the model of every prop the area stands is, placed or scattered, as the content
+    /// measured it: the nodes above the leaves keep those wide enough to show.
+    sizes: Extents,
+    /// What the area's props look like from above, as far as that is known, for the canopy, and
+    /// those still asked about, each by the key its kind is kept under.
     looks: HashMap<PropId, LookFromAbove>,
-    /// The atlas each area prop is drawn from afar by, as far as their dress is known, wanted for
-    /// its look from above.
-    impostor_keys: HashMap<PropId, AtlasKey>,
-    canopy: Canopy,
-    /// How many props the content holds: the arena draws the copies of a cover's pieces after
-    /// them.
-    props: u32,
-    expanding: HashMap<u32, (Lot, Task<Expanded>)>,
-    expanded: VecDeque<(u32, Lot, Expanded)>,
+    looks_asked: Vec<(PropId, DerivedKey)>,
+    canopy: CanopyLaying,
+    /// Where the copies of a cover's pieces and the area's cut walls are drawn among the props.
+    rows: Rows,
+    /// The models of the area's cut walls wanted, by their cut among the area's.
+    cut_models: HashMap<usize, ModelKey>,
+    expanding: HashMap<u64, (Lot, Task<Expanded>)>,
+    expanded: VecDeque<(u64, Lot, Expanded)>,
     models: HashMap<PropId, Handle<Gltf>>,
-    dressed: HashSet<Drawn>,
-    standing: HashMap<u32, Standing>,
-    stale: HashSet<u32>,
+    dressing: Dressing,
+    /// The detail what is dressed was dressed for: a change of it dresses everything again.
+    dressed_for: Option<PropDetail>,
+    standing: HashMap<u64, Standing>,
+    stale: HashSet<u64>,
     /// Counts each time the props standing change.
     props_revision: u64,
     wanted: Option<Wanted>,
+    /// The lots of the latest plan being picked off the frame, for what they are picked for.
+    picking: Option<(PickedFor, Task<Picked>)>,
+}
+
+/// What a plan's lots are picked for: the plan, the sizes of the area's props (the tree reaches
+/// as far as the largest shows), and the view's budget.
+#[derive(Clone)]
+struct PickedFor {
+    plan: Arc<Plan>,
+    sizes: Extents,
+    budget: TreeBudget,
+}
+
+impl PickedFor {
+    fn same(&self, other: &PickedFor) -> bool {
+        Arc::ptr_eq(&self.plan, &other.plan)
+            && Arc::ptr_eq(&self.sizes, &other.sizes)
+            && self.budget == other.budget
+    }
+}
+
+/// How much of the tree a view stands at the most: so many nodes, each above the leaves holding
+/// so many props of a source.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TreeBudget {
+    nodes: usize,
+    props: u32,
+}
+
+impl TreeBudget {
+    /// The budget the player's view distance gives the views of `world`.
+    fn of(world: &World) -> TreeBudget {
+        let distance = world
+            .get_resource::<VideoPreferences>()
+            .map_or_else(ViewDistance::default, |video| video.view_distance);
+        TreeBudget {
+            nodes: distance.most_scenery_nodes(),
+            props: distance.most_props_a_node(),
+        }
+    }
 }
 
 /// The lots the latest plan wants, worked out once for it: whether every one of them stood fresh
@@ -89,40 +145,53 @@ pub(super) struct Instances {
 /// plan wanting the same lots has nothing to stand; whether they stood so already for the plan
 /// before; and whether what the plan doesn't keep has been let go of since.
 struct Wanted {
-    plan: Arc<Plan>,
+    picked_for: PickedFor,
     lots: Vec<Lot>,
+    /// How many times wider than the sight itself stands it a node must be for the sight to
+    /// ask for its four: 1 where the plan's count of nodes held all it asked for.
+    split_over: f64,
     stood: bool,
     carried: bool,
     cleared: bool,
+    /// Whether the ground or what stands on it changed since the lots were picked: they stand
+    /// on, as the lots of a plan before do, until they are picked anew.
+    outdated: bool,
 }
 
 impl Instances {
     /// What the arena of an area holding the content's props and strewing `copies` holds.
     pub(super) fn new(content: &Content, area: &Area, copies: Arc<[CopyPiece]>) -> Instances {
+        let props = content.table::<PropDef>().len() as u32;
+        let rows = Rows {
+            props,
+            cuts: props + copies.len() as u32,
+        };
         Instances {
-            arena: InstanceArena::default(),
+            arena: InstanceArena::new(InstanceArena::pooled_room()),
             copies,
-            area_props: area.prop_kinds.clone(),
             filed: area.sources_by_chunk.clone(),
-            sizes: HashMap::default(),
+            sizes: sizes_of(content, &area.prop_kinds),
             looks: HashMap::default(),
-            impostor_keys: HashMap::default(),
-            canopy: Canopy::default(),
-            props: content.table::<PropDef>().len() as u32,
+            looks_asked: looks_to_ask(content, &area.prop_kinds),
+            canopy: CanopyLaying::default(),
+            rows,
+            cut_models: HashMap::default(),
             expanding: HashMap::default(),
             expanded: VecDeque::new(),
             models: HashMap::default(),
-            dressed: HashSet::default(),
+            dressing: Dressing::default(),
+            dressed_for: None,
             standing: HashMap::default(),
             stale: HashSet::default(),
             props_revision: 0,
             wanted: None,
+            picking: None,
         }
     }
 
-    /// How many props stand in the arena.
+    /// How many props stand in the arena's leaves, where every prop of a chunk stands.
     pub(super) fn props(&self) -> u32 {
-        self.counted(|lot| matches!(lot, Lot::Props(_)))
+        self.counted(|lot| matches!(lot, Lot::Node(node) if node.level == 0))
     }
 
     /// How many copies of its covers' pieces stand in the arena.
@@ -142,12 +211,25 @@ impl Instances {
             .flatten()
     }
 
-    /// Every instance among the arena's that a module among the area's prop sources `stood`
-    /// takes stands near, where the module stands whole; the far field's are left out.
+    /// How many of the instances the arena draws, in leaves and in the nodes above them alike,
+    /// stand for a module among the area's prop sources `stood` takes.
+    pub(super) fn count_standing_for(&self, stood: impl Fn(u32) -> bool) -> usize {
+        self.standing
+            .values()
+            .filter(|standing| standing.shown)
+            .flat_map(|standing| &standing.sources)
+            .filter(|source| source.is_some_and(&stood))
+            .count()
+    }
+
+    /// Every instance the arena draws that a module among the area's prop sources `stood` takes
+    /// stands in a leaf, where the module stands whole; those of the nodes above are left out.
     pub(super) fn standing_for(&self, stood: impl Fn(u32) -> bool) -> Vec<u32> {
         self.standing
             .iter()
-            .filter(|(_, standing)| !matches!(standing.lot, Lot::Far(..)))
+            .filter(|(_, standing)| {
+                standing.shown && matches!(standing.lot, Lot::Node(node) if node.level == 0)
+            })
             .filter_map(|(key, standing)| Some((self.arena.first_of(*key)?, standing)))
             .flat_map(|(first, standing)| {
                 standing
@@ -166,14 +248,20 @@ impl Instances {
     /// `moved` tells, by its place before.
     pub(super) fn sources_changed(
         &mut self,
+        content: &Content,
         area: &Area,
         touched: &[Rect<Meters>],
         moved: impl Fn(u32) -> Option<u32>,
     ) {
         let ground = area.size.bounds();
-        self.area_props = area.prop_kinds.clone();
+        self.sizes = sizes_of(content, &area.prop_kinds);
+        self.looks.retain(|prop, _| self.sizes.contains_key(prop));
+        self.looks_asked = looks_to_ask(content, &area.prop_kinds)
+            .into_iter()
+            .filter(|(prop, _)| !self.looks.contains_key(prop))
+            .collect();
         self.filed = area.sources_by_chunk.clone();
-        let props = |lot: &Lot| matches!(lot, Lot::Props(_) | Lot::Far(..));
+        let props = |lot: &Lot| matches!(lot, Lot::Node(_));
         self.expanding.retain(|_, (lot, _)| !props(lot));
         self.expanded.retain(|(_, lot, _)| !props(lot));
         for (key, standing) in &mut self.standing {
@@ -190,7 +278,7 @@ impl Instances {
         }
         self.props_revision += 1;
         self.canopy.sources_revision += 1;
-        self.wanted = None;
+        self.pick_again();
     }
 
     /// A number that changes each time the props standing in the arena do.
@@ -221,108 +309,70 @@ impl Instances {
                 .filter(|(_, standing)| touched(&standing.lot))
                 .map(|(key, _)| *key),
         );
-        self.wanted = None;
+        self.pick_again();
+    }
+
+    /// Has the lots wanted picked anew, those picked before standing on until they are.
+    fn pick_again(&mut self) {
+        if let Some(wanted) = self.wanted.as_mut() {
+            wanted.outdated = true;
+            wanted.stood = false;
+        }
+        self.picking = None;
     }
 }
 
-/// What a chunk of the arena holds: the props standing in a chunk of the ground, the copies its
-/// covers strew there as a view shows them from as near as a detail, or the far field's props
-/// over a tile of chunks, those wide enough to show from as far as a detail.
+/// What a chunk of the arena holds: the props standing in a node of the tree over the ground, or
+/// the copies a chunk's covers strew there as a view shows them from as near as a detail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Lot {
-    Props(SceneryChunk),
+    Node(SceneryNode),
     Copies(SceneryChunk, Detail),
-    Far(FarTile, Detail),
 }
 
 impl Lot {
     /// The ground the lot stands over.
     fn bounds(self, ground: Rect<Meters>) -> Rect<Meters> {
         match self {
-            Lot::Props(chunk) | Lot::Copies(chunk, _) => chunk.bounds(ground),
-            Lot::Far(tile, _) => tile.bounds(ground),
+            Lot::Node(node) => node.bounds(ground),
+            Lot::Copies(chunk, _) => chunk.bounds(ground),
         }
     }
 
     /// Whether `other` stands over the same ground as this lot, at whatever detail.
     fn same_place(self, other: Lot) -> bool {
         match (self, other) {
-            (Lot::Props(a), Lot::Props(b)) | (Lot::Copies(a, _), Lot::Copies(b, _)) => a == b,
-            (Lot::Far(a, _), Lot::Far(b, _)) => a == b,
+            (Lot::Node(a), Lot::Node(b)) => a == b,
+            (Lot::Copies(a, _), Lot::Copies(b, _)) => a == b,
             _ => false,
         }
     }
 
     /// The two keys the lot may stand at in the arena: one for what stands, the other for what
     /// replaces it.
-    fn keys(self, ground: Rect<Meters>) -> [u32; 2] {
+    fn keys(self) -> [u64; 2] {
         let (kind, index) = match self {
-            Lot::Props(chunk) => (0, chunk_index(ground, chunk)),
-            Lot::Copies(chunk, _) => (COPIES_KEY, chunk_index(ground, chunk)),
-            Lot::Far(tile, _) => (FAR_KEY, tile.row * FarTile::across(ground) + tile.column),
+            Lot::Node(node) => (
+                0,
+                u64::from(node.level) << (2 * NODE_PLACE_BITS)
+                    | u64::from(node.row) << NODE_PLACE_BITS
+                    | u64::from(node.column),
+            ),
+            Lot::Copies(chunk, _) => (
+                COPIES_KEY,
+                u64::from(chunk.row) << PLACE_BITS | u64::from(chunk.column),
+            ),
         };
         [kind | index, kind | REPLACING_KEY | index]
     }
 }
 
-/// A tile of the far field: `FAR_CHUNKS` chunks of the ground a side, by its place among the
-/// tiles across and down from the ground's corner.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-struct FarTile {
-    column: u32,
-    row: u32,
-}
-
-impl FarTile {
-    const SIDE: Meters = Meters(SceneryChunk::SIDE.0 * FAR_CHUNKS as f32);
-
-    /// Every tile of `ground`, row by row.
-    fn all(ground: Rect<Meters>) -> impl Iterator<Item = FarTile> {
-        let across = FarTile::across(ground);
-        let down = (ground.size.height / FarTile::SIDE.0).ceil() as u32;
-        (0..down).flat_map(move |row| (0..across).map(move |column| FarTile { column, row }))
-    }
-
-    fn across(ground: Rect<Meters>) -> u32 {
-        (ground.size.width / FarTile::SIDE.0).ceil() as u32
-    }
-
-    fn bounds(self, ground: Rect<Meters>) -> Rect<Meters> {
-        Rect::new(
-            Pos::new(
-                ground.origin.x + self.column as f32 * FarTile::SIDE.0,
-                ground.origin.y + self.row as f32 * FarTile::SIDE.0,
-            ),
-            Size::new(FarTile::SIDE.0, FarTile::SIDE.0),
-        )
-    }
-
-    /// The chunks of `ground` the tile covers.
-    fn chunks(self, ground: Rect<Meters>) -> ChunkSpan {
-        let first = SceneryChunk {
-            column: self.column * FAR_CHUNKS,
-            row: self.row * FAR_CHUNKS,
-        };
-        let across = across(ground);
-        let down = (ground.size.height / SceneryChunk::SIDE.0).ceil() as u32;
-        ChunkSpan {
-            columns: first.column..(first.column + FAR_CHUNKS).min(across),
-            rows: first.row..(first.row + FAR_CHUNKS).min(down),
-        }
-    }
-}
-
-/// The index of `chunk` among the chunks of `ground`, row by row, as the arena's keys and the
-/// far field's records name it.
-fn chunk_index(ground: Rect<Meters>, chunk: SceneryChunk) -> u32 {
-    chunk.row * across(ground) + chunk.column
-}
-
-const COPIES_KEY: u32 = 1 << 31;
-const REPLACING_KEY: u32 = 1 << 30;
-const FAR_KEY: u32 = 1 << 29;
-/// The chunks a far tile spans each way.
-const FAR_CHUNKS: u32 = 8;
+const COPIES_KEY: u64 = 1 << 63;
+const REPLACING_KEY: u64 = 1 << 62;
+/// The bits of a key the column of a copies lot's place takes, under its row's.
+const PLACE_BITS: u32 = 30;
+/// The bits of a node's key its column and its row each take, under its level's.
+const NODE_PLACE_BITS: u32 = 28;
 
 /// A lot standing in the arena, what it draws, how many instances it holds, and for a lot of
 /// props the place among the area's prop sources of the module standing each, none for one since
@@ -334,7 +384,85 @@ struct Standing {
     sources: Vec<Option<u32>>,
     /// The key of what stood at the lot's place before, drawn on until this lot is dressed, so
     /// the place is never bare while the models it needs load.
-    replacing: Option<u32>,
+    replacing: Option<u64>,
+    /// Whether the arena draws it: a node stands unseen until everything replacing what was
+    /// drawn over its ground stands dressed.
+    shown: bool,
+}
+
+/// What the lots standing draw, each with how many of them draw it, what of it is dressed in its
+/// materials and what has yet to be: kept as lots come and go, so that no frame goes over every
+/// lot standing to tell.
+#[derive(Default)]
+struct Dressing {
+    lots: HashMap<Drawn, u32>,
+    dressed: HashSet<Drawn>,
+    bare: HashSet<Drawn>,
+    /// What is dressed for a setting that changed since, drawn in that dress until it is dressed
+    /// again.
+    to_redress: HashSet<Drawn>,
+}
+
+impl Dressing {
+    /// Whether everything `standing` draws is dressed.
+    fn covers(&self, standing: &Standing) -> bool {
+        self.bare.is_empty() || !standing.drawn.iter().any(|drawn| self.bare.contains(drawn))
+    }
+
+    /// Counts in a lot that stands from now on, by what it draws.
+    fn stands(&mut self, drawn: &HashSet<Drawn>) {
+        for &drawn in drawn {
+            *self.lots.entry(drawn).or_default() += 1;
+            if !self.dressed.contains(&drawn) {
+                self.bare.insert(drawn);
+            }
+        }
+    }
+
+    /// Counts out a lot that stands no longer, by what it drew.
+    fn leaves(&mut self, drawn: &HashSet<Drawn>) {
+        for drawn in drawn {
+            let Some(lots) = self.lots.get_mut(drawn) else {
+                continue;
+            };
+            *lots -= 1;
+            if *lots == 0 {
+                self.lots.remove(drawn);
+                self.bare.remove(drawn);
+                self.to_redress.remove(drawn);
+            }
+        }
+    }
+
+    fn dress(&mut self, drawn: Drawn) {
+        self.bare.remove(&drawn);
+        self.to_redress.remove(&drawn);
+        self.dressed.insert(drawn);
+    }
+
+    /// Has everything dressed dressed again, for a setting that changed.
+    fn redress(&mut self) {
+        self.to_redress = self.dressed.clone();
+    }
+
+    /// What has yet to be dressed: the bare first, as they show nothing until they are.
+    fn undressed(&self) -> Vec<Drawn> {
+        self.bare.iter().chain(&self.to_redress).copied().collect()
+    }
+
+    /// Lets go of the dress of everything neither a lot standing nor one of `coming` draws:
+    /// what it let go of.
+    fn shed(&mut self, coming: &HashSet<Drawn>) -> Vec<Drawn> {
+        let lots = &self.lots;
+        let shed: Vec<Drawn> = self
+            .dressed
+            .extract_if(|dressed| !lots.contains_key(dressed) && !coming.contains(dressed))
+            .collect();
+        for drawn in &shed {
+            self.to_redress.remove(drawn);
+        }
+        shed
+    }
 }
 
 /// What an instance in the arena is drawn as: a prop, or a copy strewn by a piece of the covers,
@@ -343,79 +471,94 @@ struct Standing {
 enum Drawn {
     Prop(PropId),
     Copy(usize),
+    /// A wall the gates standing in it cut, by its cut among the area's.
+    Cut(usize),
 }
 
 impl Drawn {
     /// The prop the arena draws it as: a prop by its place among the content's, a piece's copies
-    /// after all of them.
-    fn id(self, props: u32) -> u32 {
+    /// after all of them, and the area's cut walls after those.
+    fn id(self, rows: Rows) -> u32 {
         match self {
             Drawn::Prop(prop) => prop.index() as u32,
-            Drawn::Copy(piece) => props + piece as u32,
+            Drawn::Copy(piece) => rows.props + piece as u32,
+            Drawn::Cut(cut) => rows.cuts + cut as u32,
+        }
+    }
+
+    /// How `shown` is drawn in `area`: as the cut of it the gates standing in it make, if any do.
+    fn of(area: &Area, shown: &ShownProp) -> Drawn {
+        match shown.source.and_then(|source| area.carvings.cut_of(source)) {
+            Some(cut) => Drawn::Cut(cut),
+            None => Drawn::Prop(shown.placed.prop),
         }
     }
 }
 
+/// Where the arena's rows begin past the content's props: the copies of a cover's pieces, and
+/// after them the area's cut walls.
+#[derive(Clone, Copy)]
+struct Rows {
+    props: u32,
+    cuts: u32,
+}
+
 /// A lot worked out: its instances, what they are drawn as, and for a lot of props the place
-/// among the area's prop sources of the module standing each.
+/// among the area's prop sources of the module standing each, none for one a stand grows.
 struct Expanded {
     records: Vec<InstanceRecord>,
     drawn: HashSet<Drawn>,
-    sources: Vec<u32>,
+    sources: Vec<Option<u32>>,
 }
 
 /// How big each prop's model is, for the far field to keep the props wide enough to show: none
 /// until every model of the area's props is prepared.
 type Extents = Arc<HashMap<PropId, ModelSize>>;
 
-/// The canopy over the area's ground, as far as it has come: the map being worked out for a
-/// layout of the atlas and a revision of the prop sources, and the one laid last.
+/// A canopy worked out, with where it differs from the one laid before it when that is known.
+type CanopyWorked = (Arc<Canopy>, Option<Vec<Rect<Meters>>>);
+
+/// The canopy over the area's ground, as far as it has come: the canopy being worked out for a
+/// revision of the prop sources, with where it differs from the one laid before, and the one
+/// laid last, for the revision it was worked out for; each with whether every kind's look was
+/// known to it, or it leaves out those still on their way.
 #[derive(Default)]
-struct Canopy {
-    making: Option<((AtlasLayout, u64), Task<CanopyMap>)>,
-    made_for: Option<(AtlasLayout, u64)>,
+struct CanopyLaying {
+    making: Option<(CanopyFor, Task<CanopyWorked>)>,
+    laid: Option<(CanopyFor, Arc<Canopy>)>,
     /// Counts each time the area's prop sources change.
     sources_revision: u64,
 }
 
 /// Stands in the arena every lot the plan reaches, as far as the frame's budget goes: how many of
-/// them don't stand yet, by the kind of lot.
+/// them don't stand yet, by the kind of lot. The plan's lots are picked off the frame, the lots
+/// of the plan before standing on until they are.
 pub(super) fn stand(
     world: &mut World,
     streaming: &mut Streaming,
     plan: &Arc<Plan>,
     root: Entity,
 ) -> Shortfalls {
-    let ground = streaming.area.size.bounds();
-    let fresh_plan = streaming
-        .instances
-        .wanted
-        .as_ref()
-        .is_none_or(|wanted| !Arc::ptr_eq(&wanted.plan, plan));
-    if fresh_plan {
-        let lots = wanted_lots(streaming, &plan.seen, ground);
-        let stood = streaming
-            .instances
-            .wanted
-            .take()
-            .is_some_and(|before| before.stood && same_lots(&before.lots, &lots));
-        streaming.instances.wanted = Some(Wanted {
-            plan: plan.clone(),
-            lots,
-            stood,
-            carried: stood,
-            cleared: false,
-        });
+    let room = InstanceArena::pooled_room();
+    if streaming.instances.arena.room() != room {
+        refit(world, &mut streaming.instances, root, room);
     }
-    let extents = sizes(world, streaming);
+    let extents = streaming.instances.sizes.clone();
+    let picked_for = PickedFor {
+        plan: plan.clone(),
+        sizes: extents.clone(),
+        budget: TreeBudget::of(world),
+    };
+    let picking = pick(world, streaming, &picked_for);
     let Some(wanted) = streaming.instances.wanted.as_mut() else {
-        return Shortfalls::default();
+        return picking;
     };
     if wanted.stood {
-        return Shortfalls::default();
+        return picking;
     }
-    let wanted = std::mem::take(&mut wanted.lots);
-    let shortfalls = stand_lots(world, streaming, plan, root, (&wanted, extents));
+    let lots = std::mem::take(&mut wanted.lots);
+    let picked = (wanted.picked_for.budget, wanted.split_over);
+    let mut shortfalls = stand_lots(world, streaming, plan, root, (&lots, extents, picked));
     let stood = ![shortfalls.props, shortfalls.copies, shortfalls.far]
         .into_iter()
         .any(Shortfall::any)
@@ -425,11 +568,87 @@ pub(super) fn stand(
             .values()
             .all(|standing| standing.replacing.is_none());
     if let Some(kept) = streaming.instances.wanted.as_mut() {
-        kept.lots = wanted;
+        kept.lots = lots;
         kept.stood = stood;
         kept.carried = false;
     }
+    shortfalls += picking;
     shortfalls
+}
+
+/// Lets go of everything the arena holds and makes it anew with `room` records, for the lots
+/// wanted to stand in it anew.
+fn refit(world: &mut World, instances: &mut Instances, root: Entity, room: u32) {
+    instances.arena = InstanceArena::new(room);
+    instances.standing.clear();
+    instances.stale.clear();
+    instances.dressing = Dressing::default();
+    instances.dressed_for = None;
+    instances.props_revision += 1;
+    if let Some(wanted) = instances.wanted.as_mut() {
+        wanted.stood = false;
+        wanted.carried = false;
+    }
+    changed(world, root, [InstanceChange::Dropped]);
+}
+
+/// Takes the lots picked off the frame once they are, and sets them being picked for
+/// `picked_for` when neither they nor the lots wanted are for it: what has yet to stand while
+/// they are picked, missing where the plan looks at ground the lots wanted don't hold for. Lots
+/// picked for a plan the view has since moved on from are taken all the same: a view moving on
+/// asks for a plan anew every few frames, and one that waited for the lots of the latest plan
+/// alone would take none while it moves.
+fn pick(world: &mut World, streaming: &mut Streaming, picked_for: &PickedFor) -> Shortfalls {
+    let instances = &mut streaming.instances;
+    if let Some((for_, task)) = instances.picking.take() {
+        match Handoff::of(world).take(task) {
+            Ok(Picked { lots, split_over }) => {
+                let stood = instances
+                    .wanted
+                    .take()
+                    .is_some_and(|before| before.stood && same_lots(&before.lots, &lots));
+                instances.wanted = Some(Wanted {
+                    picked_for: for_,
+                    lots,
+                    split_over,
+                    stood,
+                    carried: stood,
+                    cleared: false,
+                    outdated: false,
+                });
+            }
+            Err(task) => instances.picking = Some((for_, task)),
+        }
+    }
+    let wanted = instances.wanted.as_ref();
+    if wanted.is_some_and(|wanted| !wanted.outdated && wanted.picked_for.same(picked_for)) {
+        return Shortfalls::default();
+    }
+    let reached = wanted.is_some_and(|wanted| {
+        let (before, now) = (&wanted.picked_for.plan.seen, &picked_for.plan.seen);
+        before.at().distance_to(now.at()) < before.holds_within().0
+    });
+    if instances.picking.is_none() {
+        let ground = streaming.area.size.bounds();
+        let seen = picked_for.plan.seen;
+        let heights = streaming.heights.clone();
+        let copies = instances.copies.clone();
+        let largest = largest_extent(instances);
+        let nodes = picked_for.budget.nodes;
+        let task = streaming.work.spawn(&PICKING, async move {
+            wanted_lots(&heights, &copies, largest, (&seen, ground), nodes)
+        });
+        instances.picking = Some((picked_for.clone(), task));
+    }
+    let waiting = Shortfall {
+        missing: u32::from(!reached),
+        stale: 0,
+        ahead: u32::from(reached),
+    };
+    Shortfalls {
+        props: waiting,
+        ..default()
+    }
 }
 
 /// Whether `a` and `b` hold the same lots, in whatever order.
@@ -447,14 +666,27 @@ fn stand_lots(
     streaming: &mut Streaming,
     plan: &Plan,
     root: Entity,
-    (wanted, extents): (&[Lot], Option<Extents>),
+    (wanted, extents, (budget, split_over)): (&[Lot], Extents, (TreeBudget, f64)),
 ) -> Shortfalls {
     let ground = streaming.area.size.bounds();
-    let wanted_at: HashMap<[u32; 2], Lot> =
-        wanted.iter().map(|&lot| (lot.keys(ground), lot)).collect();
+    let wanted_at: HashMap<[u64; 2], Lot> = wanted.iter().map(|&lot| (lot.keys(), lot)).collect();
+    // What is missing is told by the sight itself: its reach and its horizon, without what a
+    // plan adds ahead of them.
+    let largest = largest_extent(&streaming.instances);
+    let at_hand = streaming.heights.at_hand();
+    let now = streaming.sight.map(|sight| {
+        let mut now = Seen::of(sight, &at_hand);
+        now.reach = sight.reach;
+        now.whole = sight.reach;
+        let horizon = tree_reach(sight.horizon, largest, sight.lens).unwrap_or(sight.reach);
+        (now, horizon.0)
+    });
     let taken_in = streaming
         .sight
-        .map(|sight| Reaches::of(&streaming.instances.copies, sight, sight.reach.0));
+        .map(|sight| Reaches::of(&streaming.instances.copies, sight));
+    let view = streaming
+        .view
+        .map(|view| (view, *world.resource::<RenderOrigin>()));
     let instances = &mut streaming.instances;
     instances
         .expanding
@@ -476,78 +708,114 @@ fn stand_lots(
     send(world, streaming, root);
     dress(world, streaming, root);
     retire(world, streaming, root);
-    let expanded_keys: HashSet<u32> = streaming
+    swap(world, streaming, root, wanted);
+    let expanded_keys: HashSet<u64> = streaming
         .instances
         .expanded
         .iter()
         .map(|(key, ..)| *key)
         .collect();
-    let mut shared = None;
+    let shown_nodes: Vec<SceneryNode> = streaming
+        .instances
+        .standing
+        .values()
+        .filter(|standing| standing.shown)
+        .filter_map(|standing| match standing.lot {
+            Lot::Node(node) => Some(node),
+            Lot::Copies(..) => None,
+        })
+        .collect();
+    let mut over_shown = None;
     let mut shortfalls = Shortfalls::default();
+    let mut to_work_out = Vec::new();
     for &lot in wanted {
-        let keys = lot.keys(ground);
+        let keys = lot.keys();
         let instances = &streaming.instances;
-        let standing_as = |key: &u32| {
+        let standing_as = |key: &u64| {
             instances
                 .standing
                 .get(key)
                 .filter(|standing| standing.lot == lot)
         };
-        let dressed = |standing: &Standing| {
-            standing
-                .drawn
-                .iter()
-                .all(|drawn| instances.dressed.contains(drawn))
-        };
+        let drawn = |standing: &Standing| standing.shown && instances.dressing.covers(standing);
         let fresh = keys
             .iter()
             .filter(|key| !instances.stale.contains(*key))
             .find_map(standing_as);
+        if fresh.is_some_and(drawn) {
+            continue;
+        }
         let shortfall = match lot {
-            Lot::Props(_) => &mut shortfalls.props,
+            Lot::Node(node) if node.level == 0 => &mut shortfalls.props,
+            Lot::Node(_) => &mut shortfalls.far,
             Lot::Copies(..) => &mut shortfalls.copies,
-            Lot::Far(..) => &mut shortfalls.far,
         };
-        let standing_there = |key: &u32| {
+        let standing_there = |key: &u64| {
             instances
                 .standing
                 .get(key)
                 .filter(|standing| standing.lot.same_place(lot))
         };
-        let short = if !taken_in.is_none_or(|reaches| reaches.take(lot, ground)) {
+        let in_view = match (lot, &view) {
+            (Lot::Node(node), Some((view, origin))) if node.level > 0 => {
+                let bounds = lot.bounds(ground);
+                let (low, high) = held_heights(&at_hand, bounds);
+                let spare = bounds.size.width + largest.map_or(0.0, |largest| largest.0);
+                view.may_see(
+                    origin.world_point(bounds.min(), Meters(low.0 - spare)),
+                    origin.world_point(bounds.max(), Meters(high.0 + spare)),
+                )
+            }
+            _ => true,
+        };
+        let asked_for = in_view
+            && match lot {
+                Lot::Node(node) => now.as_ref().is_none_or(|(now, horizon)| {
+                    tree::due(node, ground, (now, &at_hand), (*horizon, split_over))
+                }),
+                Lot::Copies(..) => {
+                    taken_in.is_none_or(|reaches| reaches.copies_over(lot.bounds(ground)))
+                }
+            };
+        let mut finer_drawn = || match lot {
+            Lot::Node(node) => over_shown
+                .get_or_insert_with(|| nodes_over(&shown_nodes))
+                .contains(&node),
+            Lot::Copies(..) => false,
+        };
+        let short = if !asked_for {
             &mut shortfall.ahead
-        } else if keys.iter().filter_map(standing_as).any(dressed) {
+        } else if keys.iter().filter_map(standing_as).any(drawn) {
             &mut shortfall.stale
-        } else if keys.iter().filter_map(standing_there).any(dressed) {
+        } else if finer_drawn() || keys.iter().filter_map(standing_there).any(drawn) {
             &mut shortfall.ahead
         } else {
             &mut shortfall.missing
         };
-        if let Some(standing) = fresh {
-            if !dressed(standing) {
-                *short += 1;
-            }
+        *short += 1;
+        if fresh.is_some() {
             continue;
         }
-        *short += 1;
         let waiting = keys
             .iter()
             .any(|key| instances.expanding.contains_key(key) || expanded_keys.contains(key));
-        if waiting || instances.expanding.len() >= EXPANDING_AT_ONCE {
+        if !waiting {
+            to_work_out.push((lot, in_view));
+        }
+    }
+    // The lots the view may see come first: among them, and among the rest, in the order the
+    // plan picked them.
+    to_work_out.sort_by_key(|(_, in_view)| !in_view);
+    let mut shared = None;
+    for (lot, _) in to_work_out {
+        if streaming.instances.expanding.len() >= EXPANDING_AT_ONCE {
+            break;
+        }
+        let keys = lot.keys();
+        let finest = !matches!(lot, Lot::Node(node) if node.ground_spacing().is_some());
+        if finest && !ground_loaded(streaming, lot.bounds(ground)) {
             continue;
         }
-        let extents = match lot {
-            Lot::Far(..) => match &extents {
-                Some(extents) => Some(extents.clone()),
-                None => continue,
-            },
-            _ => {
-                if !ground_loaded(streaming, lot.bounds(ground)) {
-                    continue;
-                }
-                None
-            }
-        };
         let instances = &mut streaming.instances;
         let key = match keys
             .iter()
@@ -556,7 +824,7 @@ fn stand_lots(
             Some(&free) => free,
             None => {
                 let [first, replacing] = keys;
-                let still_dressing = |key: &u32| {
+                let still_dressing = |key: &u64| {
                     instances
                         .standing
                         .get(key)
@@ -574,21 +842,164 @@ fn stand_lots(
         let shared = shared.get_or_insert_with(|| SharedGround {
             heights: Arc::new(streaming.heights.clone()),
             paint: Arc::new(streaming.paint.clone()),
+            water: Arc::new(streaming.water.clone()),
         });
-        let task = expansion(streaming, (&plan.seen, &*shared), ground, lot, extents, key);
+        let task = expansion(
+            streaming,
+            (&plan.seen, &*shared),
+            ground,
+            lot,
+            (extents.clone(), budget),
+        );
         streaming
             .instances
             .expanding
-            .insert(key, (lot, AsyncComputeTaskPool::get().spawn(task)));
+            .insert(key, (lot, streaming.work.spawn(&STANDING_LOTS, task)));
     }
     shortfalls
 }
 
-/// Lets go of every lot standing past what the plan keeps, and of any being worked out there, and
-/// of the dress of everything no lot left draws, and the model too unless it is one of the area's
-/// own props: those are loaded and their impostors baked as the area is readied, and are kept
-/// while it stands, so a walk back to one finds its model and its atlas rather than loading and
-/// baking them again.
+/// Gives the ground over to the nodes wanted there once they stand: a node drawn that the plan
+/// no longer wants gives way when every node of `wanted` over its ground stands dressed, all of
+/// them shown and it let go in one change, so nothing drawn leaves before what replaces it
+/// stands; a node wanted over ground nothing else is drawn on shows as soon as it stands
+/// dressed; and a node neither wanted nor drawn is let go.
+fn swap(world: &mut World, streaming: &mut Streaming, root: Entity, wanted: &[Lot]) {
+    let instances = &mut streaming.instances;
+    let wanted: HashSet<SceneryNode> = wanted
+        .iter()
+        .filter_map(|lot| match lot {
+            Lot::Node(node) => Some(*node),
+            Lot::Copies(..) => None,
+        })
+        .collect();
+    let mut ready = HashSet::new();
+    let mut drawn = HashSet::new();
+    let mut unseen = Vec::new();
+    for (key, standing) in &instances.standing {
+        let Lot::Node(node) = standing.lot else {
+            continue;
+        };
+        if standing.shown {
+            drawn.insert(node);
+        } else if !wanted.contains(&node) {
+            unseen.push(*key);
+        }
+        if instances.dressing.covers(standing) {
+            ready.insert(node);
+        }
+    }
+    let leaving: Vec<SceneryNode> = drawn
+        .iter()
+        .filter(|node| !wanted.contains(*node))
+        .copied()
+        .collect();
+    let mut shown: HashSet<SceneryNode> = HashSet::new();
+    let mut left = Vec::new();
+    let mut held = Vec::new();
+    for &node in &leaving {
+        let replacing: Vec<SceneryNode> = match wanted_over(&wanted, node) {
+            Some(wider) => vec![wider],
+            None => wanted
+                .iter()
+                .filter(|wanted| node.holds(**wanted))
+                .copied()
+                .collect(),
+        };
+        if replacing.iter().all(|node| ready.contains(node)) {
+            shown.extend(replacing);
+            left.push(node);
+        } else {
+            held.push(node);
+        }
+    }
+    shown.extend(
+        wanted
+            .iter()
+            .filter(|node| ready.contains(*node) && !drawn.contains(*node))
+            .filter(|node| {
+                !held
+                    .iter()
+                    .any(|held| held.holds(**node) || node.holds(*held))
+            })
+            .copied(),
+    );
+    let mut changes = Vec::new();
+    for node in shown {
+        if drawn.contains(&node) {
+            continue;
+        }
+        let keys = Lot::Node(node).keys();
+        let dressed = |key: &u64| {
+            instances
+                .standing
+                .get(key)
+                .is_some_and(|standing| instances.dressing.covers(standing))
+        };
+        let replaced = |key: &u64| {
+            keys.iter().any(|other| {
+                instances
+                    .standing
+                    .get(other)
+                    .is_some_and(|standing| standing.replacing == Some(*key))
+            })
+        };
+        let Some(&key) = keys
+            .iter()
+            .find(|key| dressed(key) && replaced(key))
+            .or_else(|| keys.iter().find(|key| dressed(key)))
+        else {
+            continue;
+        };
+        if let Some(standing) = instances.standing.get_mut(&key) {
+            standing.shown = true;
+            instances.props_revision += 1;
+            changes.push(InstanceChange::Shown { chunk: key });
+        }
+    }
+    changed(world, root, changes);
+    for node in left {
+        for key in Lot::Node(node).keys() {
+            take_away(world, instances, root, key);
+        }
+    }
+    for key in unseen {
+        take_away(world, instances, root, key);
+    }
+}
+
+/// The node of `wanted` that `node` stands within, itself left out.
+fn wanted_over(wanted: &HashSet<SceneryNode>, node: SceneryNode) -> Option<SceneryNode> {
+    let mut wider = node;
+    while wider.level < SceneryNode::TOP {
+        wider = wider.parent();
+        if wanted.contains(&wider) {
+            return Some(wider);
+        }
+    }
+    None
+}
+
+/// Every node that one of `nodes` stands within, the nodes themselves left out.
+fn nodes_over(nodes: &[SceneryNode]) -> HashSet<SceneryNode> {
+    let mut over = HashSet::new();
+    for &node in nodes {
+        let mut wider = node;
+        while wider.level < SceneryNode::TOP {
+            wider = wider.parent();
+            if !over.insert(wider) {
+                break;
+            }
+        }
+    }
+    over
+}
+
+/// Lets go of every lot of copies standing past what the plan keeps, and of any being worked out
+/// there, and of the dress of everything no lot left draws, and the model too unless it is one
+/// of the area's own props: those are loaded and their impostors baked as the area is readied,
+/// and are kept while it stands, so a walk back to one finds its model and its atlas rather than
+/// loading and baking them again. The tree's nodes give way to one another as they stand.
 pub(super) fn clear(world: &mut World, streaming: &mut Streaming, plan: &Plan, root: Entity) {
     let mut carried = false;
     if let Some(wanted) = streaming.instances.wanted.as_mut()
@@ -602,13 +1013,20 @@ pub(super) fn clear(world: &mut World, streaming: &mut Streaming, plan: &Plan, r
     }
     let ground = streaming.area.size.bounds();
     let keep = plan.seen.reach.0 * KEEP_SHARE;
-    let kept = |lot: Lot| {
-        matches!(lot, Lot::Far(..)) || distance_to(lot.bounds(ground), plan.seen.at()) <= keep
+    let largest = largest_extent(&streaming.instances);
+    let heights = &streaming.heights.at_hand();
+    let kept = |lot: Lot| match lot {
+        Lot::Node(_) => true,
+        Lot::Copies(..) => {
+            let bounds = lot.bounds(ground);
+            distance_to(bounds, plan.seen.at()) <= keep
+                && shown(largest, heights, &plan.seen, bounds, KEEP_SHARE)
+        }
     };
     let instances = &mut streaming.instances;
     instances.expanding.retain(|_, (lot, _)| kept(*lot));
     instances.expanded.retain(|(_, lot, _)| kept(*lot));
-    let gone: Vec<u32> = instances
+    let gone: Vec<u64> = instances
         .standing
         .iter()
         .filter(|(_, standing)| !kept(standing.lot))
@@ -622,35 +1040,30 @@ pub(super) fn clear(world: &mut World, streaming: &mut Streaming, plan: &Plan, r
     for key in gone {
         take_away(world, instances, root, key);
     }
-    let drawn: HashSet<Drawn> = instances
-        .standing
-        .values()
-        .map(|standing| &standing.drawn)
-        .chain(
-            instances
-                .expanded
-                .iter()
-                .map(|(.., expanded)| &expanded.drawn),
-        )
-        .flatten()
+    let coming: HashSet<Drawn> = instances
+        .expanded
+        .iter()
+        .flat_map(|(.., expanded)| &expanded.drawn)
         .copied()
         .collect();
-    let props: HashSet<PropId> = drawn
-        .iter()
-        .map(|drawn| prop_of(&instances.copies, *drawn))
+    let props: HashSet<PropId> = instances
+        .dressing
+        .lots
+        .keys()
+        .chain(&coming)
+        .map(|drawn| prop_of(&streaming.area, &instances.copies, *drawn))
         .collect();
-    let Instances {
-        models, area_props, ..
-    } = &mut *instances;
-    models.retain(|prop, _| props.contains(prop) || area_props.binary_search(prop).is_ok());
-    let undressed: Vec<Drawn> = instances
-        .dressed
-        .extract_if(|dressed| !drawn.contains(dressed))
-        .collect();
-    let changes: Vec<InstanceChange> = undressed
+    instances.models.retain(|prop, _| props.contains(prop));
+    let models = &instances.models;
+    instances
+        .cut_models
+        .retain(|_, cut| models.values().any(|model| model.id() == cut.base()));
+    let changes: Vec<InstanceChange> = instances
+        .dressing
+        .shed(&coming)
         .into_iter()
         .map(|drawn| InstanceChange::Undressed {
-            prop: drawn.id(instances.props),
+            prop: drawn.id(instances.rows),
         })
         .collect();
     changed(world, root, changes);
@@ -664,422 +1077,470 @@ pub(super) fn drop_arena(world: &mut World, root: Entity) {
 /// The most lots being worked out at once.
 const EXPANDING_AT_ONCE: usize = 64;
 
-/// Every lot the sight takes in, nearest first: the props of every chunk within its reach, the
-/// copies of every chunk within as far as the view shows any piece's, worked out for the detail
-/// the nearest eye shows the chunk at, or the finest that thins nothing nearer than that, and
-/// after them the far field: every tile of the ground not wholly within the reach and not wholly
-/// past the horizon, worked out for the detail the nearest eye shows it at.
-fn wanted_lots(streaming: &Streaming, seen: &Seen, ground: Rect<Meters>) -> Vec<Lot> {
+/// The lots picked for a plan, and how many times wider than the sight itself stands it a node
+/// must be for the sight to ask for its four, where the plan's count of nodes ran out.
+struct Picked {
+    lots: Vec<Lot>,
+    split_over: f64,
+}
+
+/// Every lot a view of `seen` takes in over `ground`, nearest first: the nodes of the tree its
+/// props stand in, `nodes` of them at the most, picked a lead ahead of the sight, and the
+/// copies of every chunk within as far as the view shows any piece's, worked out
+/// for the detail the nearest eye shows the chunk at, or the finest that thins nothing nearer
+/// than that. With no horizon set, the tree reaches as far as the lens still draws the largest
+/// prop the area stands, `largest` across.
+fn wanted_lots(
+    heights: &Heightfield,
+    copies: &[CopyPiece],
+    largest: Option<Meters>,
+    (seen, ground): (&Seen, Rect<Meters>),
+    nodes: usize,
+) -> Picked {
     let at = seen.at();
-    let reach = seen.reach.0;
     let lens = seen.lens();
-    let copies = &streaming.instances.copies;
+    let horizon = tree_reach(seen.horizon, largest, lens)
+        .map_or(seen.reach, |horizon| seen.ahead_of(horizon));
+    let cut = tree::wanted_nodes(ground, seen, heights, horizon.0, nodes);
+    let split_over = cut.split_over;
+    let wanted: Vec<Lot> = cut.nodes.into_iter().map(Lot::Node).collect();
+    if copies.is_empty() {
+        return Picked {
+            lots: wanted,
+            split_over,
+        };
+    }
     let reaches = Reaches::of(
         copies,
         Sight {
             reach: seen.reach,
-            horizon: seen.horizon,
             ..seen.sight
         },
-        seen.sight.reach.0 - (OFF_MIDDLE + 2.0 * AHEAD),
     );
     let whole = seen.detail(whole_within(copies, lens).0);
+    // Copies stand only as far as the view shows them, so the chunks gone over are as many
+    // whatever the sight's reach.
+    let reach = reaches.copies;
     let around = Rect::new(
         at - Offset::new(reach, reach),
         Size::new(2.0 * reach, 2.0 * reach),
     );
-    let mut wanted: Vec<(SceneryChunk, Lot)> = Vec::new();
+    let mut strewn: Vec<(SceneryChunk, Lot)> = Vec::new();
     for chunk in SceneryChunk::within(ground, around) {
         let bounds = chunk.bounds(ground);
-        if !reaches.props_over(bounds) {
+        if !reaches.copies_over(bounds) || !shown(largest, heights, seen, bounds, 1.0) {
             continue;
         }
-        wanted.push((chunk, Lot::Props(chunk)));
-        if !copies.is_empty() && reaches.copies_over(bounds) {
-            let middle = streaming.heights.height_at(bounds.center());
-            let detail = seen.detail(seen.over(bounds, middle, middle)).max(whole);
-            wanted.push((chunk, Lot::Copies(chunk, detail)));
-        }
+        let (low, high) = super::held_heights(heights, bounds);
+        let detail = seen.detail(seen.over(bounds, low, high)).max(whole);
+        strewn.push((chunk, Lot::Copies(chunk, detail)));
     }
-    wanted.sort_by(|(a, _), (b, _)| {
+    strewn.sort_by(|(a, _), (b, _)| {
         let (a, b) = (
             seen.order(a.bounds(ground).center()),
             seen.order(b.bounds(ground).center()),
         );
         a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
     });
-    let mut far: Vec<(f32, Lot)> = FarTile::all(ground)
-        .filter(|tile| reaches.far_over(tile.bounds(ground)))
-        .map(|tile| {
-            let bounds = tile.bounds(ground);
-            let middle = streaming.heights.height_at(bounds.center());
-            let detail = seen.detail(seen.over(bounds, middle, middle).max(reach));
-            (distance_to(bounds, at), Lot::Far(tile, detail))
-        })
-        .collect();
-    far.sort_by(|a, b| a.0.total_cmp(&b.0));
-    wanted
-        .into_iter()
-        .map(|(_, lot)| lot)
-        .chain(far.into_iter().map(|(_, lot)| lot))
-        .collect()
+    Picked {
+        lots: nearest_first(
+            wanted,
+            strewn.into_iter().map(|(_, lot)| lot),
+            (seen, ground),
+        ),
+        split_over,
+    }
 }
 
-/// How far around an eye at `at` the lots of each kind are taken in: props out to the reach,
-/// copies as far as the view shows their blades, and far tiles out to the horizon where they
-/// reach past `far_from`: the props' reach for the eye itself, and short of it by what the plan
-/// looks ahead for a plan, so a tile's far field stands before its props lots leave the reach.
+/// The lots of `nodes` and `copies`, each nearest first already, as one run nearest first: a
+/// lot of either goes before every lot of the other that lies farther off, so what is strewn
+/// at the eyes' feet never waits for the far field to stand.
+fn nearest_first(
+    nodes: Vec<Lot>,
+    copies: impl Iterator<Item = Lot>,
+    (seen, ground): (&Seen, Rect<Meters>),
+) -> Vec<Lot> {
+    let order = |lot: &Lot| seen.order(lot.bounds(ground).center());
+    let sooner = |a: (bool, f64), b: (bool, f64)| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).is_lt();
+    let (mut nodes, mut copies) = (nodes.into_iter().peekable(), copies.peekable());
+    let mut lots = Vec::with_capacity(nodes.len());
+    while let Some(copy) = copies.peek() {
+        let copy_order = order(copy);
+        while let Some(node) = nodes.next_if(|node| !sooner(copy_order, order(node))) {
+            lots.push(node);
+        }
+        lots.extend(copies.next());
+    }
+    lots.extend(nodes);
+    lots
+}
+
+/// Whether any eye of `seen` stands near enough to `bounds` on `heights` for a prop as large as
+/// `largest` to show a pixel there, its reach stretched `share` times: what lies farther stands
+/// for nothing. Where the area stands no prop, everything may show.
+fn shown(
+    largest: Option<Meters>,
+    heights: &Heightfield,
+    seen: &Seen,
+    bounds: Rect<Meters>,
+    share: f64,
+) -> bool {
+    largest.is_none_or(|extent| {
+        let (low, high) = super::held_heights(heights, bounds);
+        seen.over(bounds, low, high) <= seen.lens().shown_within(extent).0 * share
+    })
+}
+
+/// How far off a sight the tree of its props reaches: to its `horizon` where it has one, else
+/// as far as its `lens` still draws the largest prop of the area, `largest` across. None where
+/// the area stands no prop.
+fn tree_reach(horizon: Option<Meters>, largest: Option<Meters>, lens: Lens) -> Option<Meters> {
+    horizon.or_else(|| largest.map(|extent| lens.shown_within(extent)))
+}
+
+/// The extent of the largest of the area's props, none where it stands none.
+fn largest_extent(instances: &Instances) -> Option<Meters> {
+    instances
+        .sizes
+        .values()
+        .map(|size| size.extent)
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+}
+
+/// How far around an eye at `at` the copies are taken in: as far as the view shows their
+/// blades, within the reach.
 #[derive(Clone, Copy)]
 struct Reaches {
     at: Pos<Meters>,
-    props: f32,
-    copies: f32,
-    far: f32,
-    far_from: f32,
+    copies: f64,
 }
 
 impl Reaches {
-    fn of(copies: &[CopyPiece], sight: Sight, far_from: f32) -> Reaches {
+    fn of(copies: &[CopyPiece], sight: Sight) -> Reaches {
         let reach = sight.reach.0;
         Reaches {
             at: sight.at,
-            props: reach,
             copies: copies
                 .iter()
                 .map(|piece| sight.lens.shown_within(piece.largest()).0)
-                .fold(0.0, f32::max)
+                .fold(0.0, f64::max)
                 .min(reach),
-            far: sight.horizon.map_or(f32::INFINITY, |horizon| horizon.0),
-            far_from,
         }
-    }
-
-    fn take(self, lot: Lot, ground: Rect<Meters>) -> bool {
-        let bounds = lot.bounds(ground);
-        match lot {
-            Lot::Props(_) => self.props_over(bounds),
-            Lot::Copies(..) => self.copies_over(bounds),
-            Lot::Far(..) => self.far_over(bounds),
-        }
-    }
-
-    fn props_over(self, bounds: Rect<Meters>) -> bool {
-        distance_to(bounds, self.at) < self.props
     }
 
     fn copies_over(self, bounds: Rect<Meters>) -> bool {
         distance_to(bounds, self.at) < self.copies
     }
-
-    fn far_over(self, bounds: Rect<Meters>) -> bool {
-        distance_to(bounds, self.at) <= self.far && farthest_from(bounds, self.at) > self.far_from
-    }
 }
 
-/// How far the farthest point of `bounds` lies from `at`.
-fn farthest_from(bounds: Rect<Meters>, at: Pos<Meters>) -> f32 {
-    [
-        bounds.min(),
-        bounds.max(),
-        Pos::new(bounds.min_x(), bounds.max_y()),
-        Pos::new(bounds.max_x(), bounds.min_y()),
-    ]
-    .into_iter()
-    .map(|corner| corner.distance_to(at))
-    .fold(0.0, f32::max)
-}
-
-/// How big each model of the area's props is, once every one has been prepared; until then the
-/// ones whose size isn't known yet are wanted, and kept, so each is prepared once. Each model is
-/// kept as well until its look from above is known, its impostor wanted for it once the model is
-/// on the GPU and dressed.
-fn sizes(world: &mut World, streaming: &mut Streaming) -> Option<Extents> {
-    let looks_wanted = world.contains_resource::<ImpostorStore>();
-    let area_props = streaming.instances.area_props.clone();
-    for prop in area_props.iter().copied() {
-        let instances = &streaming.instances;
-        let known = instances.sizes.contains_key(&prop)
-            && (!looks_wanted || instances.looks.contains_key(&prop));
-        if known {
-            continue;
-        }
-        let model = streaming
-            .instances
-            .models
-            .entry(prop)
-            .or_insert_with(|| {
-                let path = prop.get(&streaming.content).model.path();
-                let model = assets::model(world.resource::<AssetServer>(), path);
-                if let Some(mut models) = world.get_resource_mut::<PropModels>() {
-                    models.want(&model);
-                }
-                model
-            })
-            .clone();
-        if let Some(size) = world
-            .get_resource::<PropModels>()
-            .and_then(|models| models.size(model.id()))
-        {
-            let def = prop.get(&streaming.content);
-            let size = size.grown(props::overhang(&streaming.content, def));
-            streaming.instances.sizes.insert(prop, size);
-        }
-        if !looks_wanted {
-            continue;
-        }
-        let key = match streaming.instances.impostor_keys.get(&prop) {
-            Some(key) => Some(*key),
-            None => {
-                let key = impostor_of(world, &streaming.content, prop, &model);
-                if let Some(key) = key {
-                    streaming.instances.impostor_keys.insert(prop, key);
-                }
-                key
-            }
-        };
-        if let Some(key) = key
-            && let Some(look) = world.resource::<ImpostorStore>().look_from_above(key)
-        {
-            streaming.instances.looks.insert(prop, look);
-        }
-    }
-    let instances = &streaming.instances;
-    (instances.sizes.len() == instances.area_props.len()).then(|| Arc::new(instances.sizes.clone()))
-}
-
-/// Lays the canopy over the terrain's atlas as the area's props and the atlas's layout stand now,
-/// worked out off the frame once every prop's size and look from above are known: how much of it
-/// has yet to be laid.
+/// Lays the canopy over the terrain's clipmap as the area's props stand now, worked out off the
+/// frame once every prop's look from above is known: how much of it has yet to be laid.
 pub(super) fn lay_canopy(world: &mut World, streaming: &mut Streaming) -> Shortfall {
     if !world.contains_resource::<ImpostorStore>() {
         return Shortfall::default();
     }
-    let Some(layout) = world
-        .get::<TerrainAtlas>(streaming.terrain)
-        .and_then(TerrainAtlas::layout)
-    else {
-        return Shortfall::default();
-    };
+    let known = take_looks(world, streaming);
     let instances = &mut streaming.instances;
-    let wanted = (layout, instances.canopy.sources_revision);
+    let wanted = CanopyFor {
+        revision: instances.canopy.sources_revision,
+        whole: known,
+    };
     let finished = match &mut instances.canopy.making {
-        Some((made_for, _)) if *made_for != wanted => Some(None),
-        Some((_, task)) => check_ready(task).map(Some),
+        Some((made_for, _)) if made_for.revision != wanted.revision => Some(None),
+        Some((made_for, task)) => {
+            let made_for = *made_for;
+            check_ready(task).map(|made| Some((made_for, made)))
+        }
         None => None,
     };
     if let Some(made) = finished {
         instances.canopy.making = None;
-        if let Some(map) = made {
-            if let Some(mut atlas) = world.get_mut::<TerrainAtlas>(streaming.terrain) {
-                atlas.lay_canopy(&map);
+        if let Some((made_for, (canopy, changed))) = made {
+            if let Some(mut clipmap) = world.get_mut::<GroundClipmap>(streaming.terrain) {
+                clipmap.cover(canopy.clone(), changed);
             }
-            instances.canopy.made_for = Some(wanted);
+            instances.canopy.laid = Some((made_for, canopy));
         }
     }
-    if instances.canopy.made_for == Some(wanted) {
-        return Shortfall::default();
-    }
-    let known = instances.sizes.len() == instances.area_props.len()
-        && instances.looks.len() == instances.area_props.len();
-    if instances.canopy.making.is_none() && known {
+    let laid_for = instances
+        .canopy
+        .laid
+        .as_ref()
+        .map(|(laid_for, _)| *laid_for);
+    // A canopy laid while some kind's look comes leaves that kind out, and is laid again once
+    // every look has come.
+    let lays = match laid_for {
+        Some(laid_for) => laid_for != wanted && (known || laid_for.revision != wanted.revision),
+        None => true,
+    };
+    if lays && instances.canopy.making.is_none() {
         let area = streaming.area.clone();
         let sizes = instances.sizes.clone();
         let looks = instances.looks.clone();
-        let task = AsyncComputeTaskPool::get()
-            .spawn(async move { canopy_map(&area, layout, &sizes, &looks) });
+        let before = instances.canopy.laid.as_ref().map(|(_, laid)| laid.clone());
+        let task = streaming.work.spawn(&CANOPY, async move {
+            let canopy = Canopy::new(
+                canopy_spots(&area, &sizes, &looks),
+                stand_looks(&area, &sizes, &looks),
+            );
+            let changed = before.and_then(|before| canopy.changed_from(&before));
+            (Arc::new(canopy), changed)
+        });
         instances.canopy.making = Some((wanted, task));
     }
-    let mut shortfall = Shortfall::default();
-    if instances.canopy.made_for.is_some() {
-        shortfall.stale = 1;
-    } else {
-        shortfall.missing = 1;
+    // What a canopy laid has yet to reach of the ground's levels is the ground's to tell.
+    Shortfall {
+        missing: u32::from(laid_for.is_none()),
+        stale: u32::from(laid_for.is_some_and(|laid| laid.revision != wanted.revision)),
+        ahead: u32::from(laid_for.is_some_and(|laid| !laid.whole)),
     }
-    shortfall
 }
 
-/// What the props of `area` look like from above over each texel of the canopy of `layout`: the
-/// ground a prop hides is its look's cover of the square framing its model's sphere, at its
-/// scale, laid where it stands; a scatter's over its region, as many a square metre as it strews.
-/// Where more than one covers a texel their colours and extents are weighed by how much each
-/// covers, and the cover tops out at the whole texel.
-fn canopy_map(
+/// What a canopy was worked out for: a revision of the prop sources, and whether every kind's
+/// look was known to it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CanopyFor {
+    revision: u64,
+    whole: bool,
+}
+
+/// What the props of `area` look like from above: the ground a placed prop hides is its look's
+/// cover of the square framing its model's sphere, at its scale, where it stands; a scatter's
+/// over its region, as many a square metre as it strews.
+fn canopy_spots(
     area: &Area,
-    layout: AtlasLayout,
     sizes: &HashMap<PropId, ModelSize>,
     looks: &HashMap<PropId, LookFromAbove>,
-) -> CanopyMap {
-    let (columns, rows) = layout.canopy;
-    let texel = layout.canopy_texel().0;
-    let bounds = layout.canopy_bounds();
-    let band_texels = CanopyMap::texels(&layout);
-    let texels = band_texels * CANOPY_BANDS.len();
-    let mut covers = vec![0.0f32; texels];
-    let mut colors = vec![Vec3::ZERO; texels];
-    let mut extents = vec![0.0f32; texels];
-    let hides = |prop: PropId| -> Option<Hiding> {
-        let (size, look) = (sizes.get(&prop)?, looks.get(&prop)?);
-        let framed = 2.0 * size.radius.0;
-        Some(Hiding {
-            ground: look.cover * framed * framed,
-            color: Vec3::new(look.color.red, look.color.green, look.color.blue),
-            extent: size.extent.0,
-        })
-    };
-    let mut spread = |region: Rect<Meters>, density: f32, color: Vec3, extent: f32| {
-        let Some(within) = region.intersection(&bounds) else {
-            return;
-        };
-        let band = CanopyMap::band(Meters(extent)) * band_texels;
-        let first = |at: f32, origin: f32| ((at - origin) / texel).floor().max(0.0) as u32;
-        let past = |at: f32, origin: f32, count: u32| {
-            (((at - origin) / texel).ceil().max(0.0) as u32).min(count)
-        };
-        for row in first(within.min_y(), bounds.min_y())..past(within.max_y(), bounds.min_y(), rows)
-        {
-            for column in
-                first(within.min_x(), bounds.min_x())..past(within.max_x(), bounds.min_x(), columns)
-            {
-                let cell = Rect::new(
-                    Pos::new(
-                        bounds.min_x() + column as f32 * texel,
-                        bounds.min_y() + row as f32 * texel,
-                    ),
-                    Size::new(texel, texel),
-                );
-                let Some(overlap) = cell.intersection(&within) else {
-                    continue;
-                };
-                let share = density * overlap.area() / (texel * texel);
-                let at = band + (row * columns + column) as usize;
-                covers[at] += share;
-                colors[at] += color * share;
-                extents[at] += extent * share;
-            }
-        }
-    };
-    for module in &area.prop_sources {
-        match module {
+) -> Vec<CanopySpot> {
+    let hides = |prop: PropId| Some(Hiding::of(sizes.get(&prop)?, looks.get(&prop)?));
+    area.prop_sources
+        .iter()
+        .filter_map(|module| match module {
             AreaModule::Prop(placed) => {
-                let Some(hiding) = hides(placed.prop) else {
-                    continue;
-                };
-                let Some(size) = sizes.get(&placed.prop) else {
-                    continue;
-                };
-                let framed = 2.0 * size.radius.0 * placed.scale;
-                let region = Rect::new(
-                    Pos::new(placed.at.x - framed / 2.0, placed.at.y - framed / 2.0),
-                    Size::new(framed, framed),
-                );
-                let cover = hiding.ground / (2.0 * size.radius.0).powi(2).max(f32::EPSILON);
-                spread(region, cover, hiding.color, hiding.extent * placed.scale);
+                let size = sizes.get(&placed.prop)?;
+                let hiding = hides(placed.prop)?;
+                let scale = f64::from(placed.scale);
+                let framed = 2.0 * size.radius.0 * scale;
+                let strewn = (framed * framed).recip() as f32;
+                let scaled = placed.scale * placed.scale;
+                Some(CanopySpot {
+                    region: Rect::new(
+                        Pos::new(placed.at.x - framed / 2.0, placed.at.y - framed / 2.0),
+                        Size::new(framed, framed),
+                    ),
+                    cover: strewn * hiding.ground * scaled,
+                    side: strewn * hiding.side * scaled,
+                    color: hiding.color,
+                    lit: hiding.lit,
+                    extent: Meters(size.extent.0 * scale),
+                    per_square_meter: strewn,
+                })
             }
             AreaModule::Scatter(scatter) => {
-                let Some(hiding) = scattered_hiding(scatter, &hides) else {
-                    continue;
-                };
+                let hiding = scattered_hiding(scatter, &hides)?;
                 let (min, max) = (scatter.scale.min, scatter.scale.max);
                 let mean_square = (min * min + min * max + max * max) / 3.0;
-                let mean = (min + max) / 2.0;
-                spread(
-                    scatter.region,
-                    scatter.per_square_meter * hiding.ground * mean_square,
-                    hiding.color,
-                    hiding.extent * mean,
-                );
+                Some(CanopySpot {
+                    region: scatter.region,
+                    cover: scatter.per_square_meter * hiding.ground * mean_square,
+                    side: scatter.per_square_meter * hiding.side * mean_square,
+                    color: hiding.color,
+                    lit: hiding.lit,
+                    extent: Meters(f64::from(hiding.extent * (min + max) / 2.0)),
+                    per_square_meter: scatter.per_square_meter,
+                })
             }
-            _ => {}
-        }
-    }
-    let mut map = CanopyMap {
-        layout,
-        colors: Vec::with_capacity(texels),
-        extents: Vec::with_capacity(texels),
-    };
-    for at in 0..texels {
-        let covered = covers[at];
-        let color = if covered > 0.0 {
-            colors[at] / covered
-        } else {
-            Vec3::ZERO
-        };
-        let srgb = Srgba::from(LinearRgba::new(color.x, color.y, color.z, 1.0));
-        let byte = |share: f32| (share.clamp(0.0, 1.0) * 255.0).round() as u8;
-        map.colors.push([
-            byte(srgb.red),
-            byte(srgb.green),
-            byte(srgb.blue),
-            byte(covered),
-        ]);
-        let extent = if covered > 0.0 {
-            extents[at] / covered
-        } else {
-            0.0
-        };
-        map.extents
-            .push(((extent / CANOPY_EXTENT_MAX.0).clamp(0.0, 1.0) * 65535.0).round() as u16);
-    }
-    map
+            _ => None,
+        })
+        .collect()
 }
 
-/// The ground a prop hides from above at its model's size, its colour there, and how wide it is.
+/// What the stands of each of `area`'s terrains look like from above, by the terrain's place: a
+/// square metre painted by the terrain hides what a stand's props do, as many a square metre as
+/// the stand grows.
+fn stand_looks(
+    area: &Area,
+    sizes: &HashMap<PropId, ModelSize>,
+    looks: &HashMap<PropId, LookFromAbove>,
+) -> Vec<Vec<StandLook>> {
+    let hides = |prop: PropId| Some(Hiding::of(sizes.get(&prop)?, looks.get(&prop)?));
+    let mut by_slot: Vec<Vec<StandLook>> = vec![Vec::new(); area.terrains.len()];
+    for grown in area.stands.grown() {
+        let stand = &grown.stand;
+        let kinds = stand.props.iter().map(|kind| (kind.prop, kind.share));
+        let Some(hiding) = props_hiding(kinds, &hides) else {
+            continue;
+        };
+        let (min, max) = (stand.scale.min, stand.scale.max);
+        let mean_square = (min * min + min * max + max * max) / 3.0;
+        let Some(looks) = by_slot.get_mut(grown.slot) else {
+            continue;
+        };
+        looks.push(StandLook {
+            cover: grown.grown_per_square_meter() as f32 * hiding.ground * mean_square,
+            side: grown.grown_per_square_meter() as f32 * hiding.side * mean_square,
+            color: hiding.color,
+            lit: hiding.lit,
+            extent: Meters(f64::from(hiding.extent * (min + max) / 2.0)),
+            per_square_meter: grown.grown_per_square_meter() as f32,
+            thick: grown.groves().cloned(),
+        });
+    }
+    by_slot
+}
+
+/// The ground a prop hides from above at its model's size, how much of itself it shows from the
+/// side, its colour from above and how much of a light from above it turns back, and how wide
+/// it is.
 #[derive(Clone, Copy)]
 struct Hiding {
     ground: f32,
+    side: f32,
     color: Vec3,
+    lit: f32,
     extent: f32,
 }
 
-/// What `scatter`'s props hide from above, one of them on average: each weighs by the ground it
-/// hides, as the scatter strews them alike.
+impl Hiding {
+    /// What a prop of a model of `size` hides, looking as `look` from above: the ground under
+    /// its look's cover of the square framing its model's sphere, and from the side as tall as
+    /// its model stands and as wide as that ground is across.
+    fn of(size: &ModelSize, look: &LookFromAbove) -> Hiding {
+        let framed = 2.0 * size.radius.0 as f32;
+        let ground = look.cover * framed * framed;
+        Hiding {
+            ground,
+            side: size.tall.0 as f32 * ground.sqrt(),
+            color: Vec3::new(look.color.red, look.color.green, look.color.blue),
+            lit: look.lit,
+            extent: size.extent.0 as f32,
+        }
+    }
+}
+
+/// What `scatter`'s props hide from above, one of them on average, as the scatter strews them
+/// alike.
 fn scattered_hiding(
     scatter: &Scatter,
     hides: &impl Fn(PropId) -> Option<Hiding>,
 ) -> Option<Hiding> {
-    let hidings: Vec<Hiding> = scatter
-        .props
-        .iter()
-        .filter_map(|&prop| hides(prop))
+    props_hiding(scatter.props.iter().map(|&prop| (prop, 1.0)), hides)
+}
+
+/// What one of `props` hides from above on average, each as common among them as its share
+/// says: how they look weighs by the ground each hides as well.
+fn props_hiding(
+    props: impl Iterator<Item = (PropId, f32)>,
+    hides: &impl Fn(PropId) -> Option<Hiding>,
+) -> Option<Hiding> {
+    let hidings: Vec<(Hiding, f32)> = props
+        .filter_map(|(prop, share)| Some((hides(prop)?, share)))
         .collect();
-    if hidings.is_empty() {
+    let shares: f32 = hidings.iter().map(|(_, share)| share).sum();
+    if shares <= 0.0 {
         return None;
     }
-    let ground: f32 = hidings.iter().map(|hiding| hiding.ground).sum();
-    let weight = ground.max(f32::EPSILON);
+    let ground: f32 = hidings
+        .iter()
+        .map(|(hiding, share)| hiding.ground * share)
+        .sum();
+    let seen = ground.max(f32::EPSILON);
+    let mean = |of: fn(&Hiding) -> f32| {
+        hidings
+            .iter()
+            .map(|(hiding, share)| of(hiding) * hiding.ground * share)
+            .sum::<f32>()
+            / seen
+    };
     Some(Hiding {
-        ground: ground / hidings.len() as f32,
+        ground: ground / shares,
+        side: hidings
+            .iter()
+            .map(|(hiding, share)| hiding.side * share)
+            .sum::<f32>()
+            / shares,
         color: hidings
             .iter()
-            .map(|hiding| hiding.color * hiding.ground)
+            .map(|(hiding, share)| hiding.color * hiding.ground * *share)
             .sum::<Vec3>()
-            / weight,
-        extent: hidings
-            .iter()
-            .map(|hiding| hiding.extent * hiding.ground)
-            .sum::<f32>()
-            / weight,
+            / seen,
+        lit: mean(|hiding| hiding.lit),
+        extent: mean(|hiding| hiding.extent),
     })
+}
+
+/// How big the model of each of `props` of `content` is, as the content measured it, with how far
+/// its shaders draw past it.
+fn sizes_of(content: &Content, props: &[PropId]) -> Extents {
+    let infos = content.built::<GltfInfos>();
+    Arc::new(
+        props
+            .iter()
+            .map(|&prop| {
+                let def = prop.get(content);
+                let size = infos.0.get(def.model.as_str()).map_or(
+                    ModelSize {
+                        extent: Meters(0.0),
+                        tall: Meters(0.0),
+                        radius: Meters(0.0),
+                    },
+                    |info| ModelSize::filling(info.bounds.min, info.bounds.max),
+                );
+                (prop, size.grown(props::overhang(content, def)))
+            })
+            .collect(),
+    )
+}
+
+/// Each of `props` of `content` with the key how its kind is seen from above is kept under.
+fn looks_to_ask(content: &Content, props: &[PropId]) -> Vec<(PropId, DerivedKey)> {
+    props
+        .iter()
+        .map(|&prop| (prop, PropKinds::key(content, prop)))
+        .collect()
+}
+
+/// Takes in what the area's props look like from above as far as it has come, of those still
+/// asked about: whether every one is known now, a kind nothing sees from above with no look.
+fn take_looks(world: &mut World, streaming: &mut Streaming) -> bool {
+    let instances = &mut streaming.instances;
+    if instances.looks_asked.is_empty() {
+        return true;
+    }
+    let mut kinds = world.resource_mut::<PropKinds>();
+    let content = &streaming.content;
+    let looks = &mut instances.looks;
+    instances.looks_asked.retain(|(prop, key)| {
+        match kinds.ask(&streaming.work, (key, content, *prop)) {
+            PropKindAsked::Coming => true,
+            PropKindAsked::Seen(seen) => {
+                looks.insert(*prop, seen.look);
+                false
+            }
+            PropKindAsked::Unseen => false,
+        }
+    });
+    instances.looks_asked.is_empty()
 }
 
 /// How near the eye every piece's copies stand as they are strewn: each told apart from the next,
 /// and none so small the GPU thins it.
 fn whole_within(copies: &[CopyPiece], lens: Lens) -> Meters {
     let showing = |pixels_per_meter: f32| lens.pixels_per_meter(Meters(1.0)) / pixels_per_meter;
-    Meters(
+    Meters(f64::from(
         copies
             .iter()
             .map(|piece| {
-                let smallest = piece.extent.0 * piece.spread.size.0;
+                let smallest = piece.extent.0 as f32 * piece.spread.size.0;
                 let apart = GRAIN_PIXELS * piece.spread.per_square_meter.max(f32::EPSILON).sqrt();
                 showing(GRAIN_PIXELS / smallest.max(f32::EPSILON)).min(showing(apart))
             })
             .fold(f32::INFINITY, f32::min),
-    )
+    ))
 }
 
 /// The other key of the pair `key` belongs to, with `key` itself.
-fn sibling_keys(key: u32) -> [u32; 2] {
+fn sibling_keys(key: u64) -> [u64; 2] {
     let first = key & !REPLACING_KEY;
     [first, first | REPLACING_KEY]
 }
@@ -1090,34 +1551,46 @@ fn expansion(
     (seen, shared): (&Seen, &SharedGround),
     ground: Rect<Meters>,
     lot: Lot,
-    extents: Option<Extents>,
-    key: u32,
+    (extents, budget): (Extents, TreeBudget),
 ) -> impl Future<Output = Expanded> + Send + 'static {
+    let anchor = lot.bounds(ground).origin;
     let area = streaming.area.clone();
     let filed = streaming.instances.filed.clone();
-    let (heights, paint) = (shared.heights.clone(), shared.paint.clone());
+    let (heights, paint, water) = (
+        shared.heights.clone(),
+        shared.paint.clone(),
+        shared.water.clone(),
+    );
     let copies = streaming.instances.copies.clone();
-    let props = streaming.instances.props;
+    let rows = streaming.instances.rows;
     let lens = seen.lens();
     async move {
         match lot {
-            Lot::Props(chunk) => props_expanded(&area, &filed, &heights, ground, chunk, key),
-            Lot::Far(tile, detail) => far_expanded(
-                &area,
-                &filed,
-                &heights,
-                ground,
-                tile,
-                &extents.unwrap_or_default(),
-                GRAIN_PIXELS / lens.pixels_per_meter(detail.distance()),
-            ),
+            Lot::Node(node) => match node.chunk() {
+                Some(chunk) => props_expanded(
+                    &area,
+                    &filed,
+                    (&heights, &paint, &water),
+                    (ground, chunk),
+                    &extents,
+                    rows,
+                ),
+                None => node_expanded(
+                    &area,
+                    &filed,
+                    (&heights, &paint, &water),
+                    (ground, node),
+                    &extents,
+                    Thinning::of(node.level, lens, budget.props),
+                    rows,
+                ),
+            },
             Lot::Copies(chunk, detail) => {
                 let ground = Ground {
-                    heights: &heights,
-                    paint: &paint,
+                    laid: area.laid_on(&heights, &paint),
                     bounds: ground,
                 };
-                copies_expanded(&ground, &copies, props, chunk, (lens, detail), key)
+                copies_expanded(&ground, &copies, rows, chunk, (lens, detail), anchor)
             }
         }
     }
@@ -1128,98 +1601,131 @@ fn expansion(
 struct SharedGround {
     heights: Arc<Heightfield>,
     paint: Arc<PaintMap>,
+    water: Arc<WaterSurface>,
 }
 
-/// The props standing in `chunk` of `area`'s `ground` as the arena holds them, each on the ground
-/// of `heights` under it.
+/// The props standing in `chunk` of `area`'s `ground` as the arena holds them, placed, scattered
+/// and grown by its terrains' stands, each on the ground of `heights` under it, their models as
+/// large as `extents` says.
 fn props_expanded(
     area: &Area,
     filed: &SourcesByChunk,
-    heights: &Heightfield,
-    ground: Rect<Meters>,
-    chunk: SceneryChunk,
-    key: u32,
+    (heights, paint, water): (&Heightfield, &PaintMap, &WaterSurface),
+    (ground, chunk): (Rect<Meters>, SceneryChunk),
+    extents: &HashMap<PropId, ModelSize>,
+    rows: Rows,
 ) -> Expanded {
-    let placed = filed.sourced_props_in(&area.prop_sources, &area.scatter_clearing, ground, chunk);
+    let anchor = chunk.bounds(ground).origin;
+    let crowds = Crowds::new(area, filed, extents);
+    let shown: Vec<ShownProp> = filed
+        .sourced_props_in(chunk)
+        .into_iter()
+        .map(|(source, placed)| crowds.sourced(source, placed))
+        .chain(
+            area.stands
+                .shared_props_in(
+                    area.laid_on(heights, paint),
+                    &area.scatter_clearing,
+                    ground,
+                    chunk,
+                )
+                .into_iter()
+                .map(|grown| crowds.grown(grown)),
+        )
+        .collect();
+    let drawn: Vec<Drawn> = shown.iter().map(|shown| Drawn::of(area, shown)).collect();
     Expanded {
-        drawn: placed
+        records: shown
             .iter()
-            .map(|(_, placed)| Drawn::Prop(placed.prop))
+            .zip(&drawn)
+            .map(|(shown, drawn)| {
+                prop_record(
+                    area.snap_surfaces.stand((heights, water), &shown.placed),
+                    (shown, drawn.id(rows)),
+                    anchor,
+                )
+            })
             .collect(),
-        records: placed
-            .iter()
-            .map(|(_, placed)| prop_record(heights, &area.snap_surfaces, placed, key))
-            .collect(),
-        sources: placed.iter().map(|(source, _)| *source).collect(),
+        drawn: drawn.into_iter().collect(),
+        sources: shown.iter().map(|shown| shown.source).collect(),
     }
 }
 
-/// The props of the far field standing in `tile` of `area`'s `ground` as the arena holds them:
-/// those whose model, at the scale placed, spans at least `least` metres, each on the ground of
-/// `heights` under it and carrying the index of the chunk it lies in.
-fn far_expanded(
+/// The props standing in `node`, above the leaves of `area`'s `ground`, as the arena holds them:
+/// those of its sources `thinning` keeps, each on the ground under it as it lies at the node's
+/// level.
+fn node_expanded(
     area: &Area,
     filed: &SourcesByChunk,
-    heights: &Heightfield,
-    ground: Rect<Meters>,
-    tile: FarTile,
+    (heights, paint, water): (&Heightfield, &PaintMap, &WaterSurface),
+    (ground, node): (Rect<Meters>, SceneryNode),
     extents: &HashMap<PropId, ModelSize>,
-    least: f32,
+    thinning: Thinning,
+    rows: Rows,
 ) -> Expanded {
-    let mut expanded = Expanded {
-        records: Vec::new(),
-        drawn: HashSet::default(),
-        sources: Vec::new(),
+    let anchor = node.bounds(ground).origin;
+    let shown = tree::node_props(
+        area,
+        filed,
+        area.laid_on(heights, paint),
+        (ground, node),
+        extents,
+        thinning,
+    );
+    let stands = |placed: &PropPlacement| match node.ground_spacing() {
+        Some(spacing) => area
+            .snap_surfaces
+            .stand_from_afar((heights, water), placed, spacing),
+        None => area.snap_surfaces.stand((heights, water), placed),
     };
-    let span = tile.chunks(ground);
-    for (source, chunk, placed) in
-        filed.sourced_props_within(&area.prop_sources, &area.scatter_clearing, ground, &span)
-    {
-        let wide = extents
-            .get(&placed.prop)
-            .is_some_and(|size| size.extent.0 * placed.scale >= least);
-        if !wide {
-            continue;
-        }
-        expanded.drawn.insert(Drawn::Prop(placed.prop));
-        expanded.records.push(prop_record(
-            heights,
-            &area.snap_surfaces,
-            &placed,
-            chunk_index(ground, chunk),
-        ));
-        expanded.sources.push(source);
+    let drawn: Vec<Drawn> = shown.iter().map(|shown| Drawn::of(area, shown)).collect();
+    Expanded {
+        records: shown
+            .iter()
+            .zip(&drawn)
+            .map(|(shown, drawn)| {
+                prop_record(stands(&shown.placed), (shown, drawn.id(rows)), anchor)
+            })
+            .collect(),
+        drawn: drawn.into_iter().collect(),
+        sources: shown.iter().map(|shown| shown.source).collect(),
     }
-    expanded
 }
 
-/// The ground copies are strewn over: its heights, its paint, and the bounds of all of it.
+/// The ground copies are strewn over, and the bounds of all of it.
 struct Ground<'a> {
-    heights: &'a Heightfield,
-    paint: &'a PaintMap,
+    laid: LaidGround<'a>,
     bounds: Rect<Meters>,
 }
 
 /// The copies the pieces of `copies` strew in `chunk` of `ground` as a view through `lens` shows
-/// them at `detail`, as the arena holds them after the content's `props`: of a piece the view
+/// them at `detail`, as the arena holds them where its `rows` place them: of a piece the view
 /// tells apart, every copy it strews short of those the GPU thins away there; of one it doesn't,
 /// as few as the grain leaves, each grown to cover as much; and nothing of a piece too small to
 /// show.
 fn copies_expanded(
     ground: &Ground,
     copies: &[CopyPiece],
-    props: u32,
+    rows: Rows,
     chunk: SceneryChunk,
     (lens, detail): (Lens, Detail),
-    key: u32,
+    anchor: Pos<Meters>,
 ) -> Expanded {
     let bounds = chunk.bounds(ground.bounds);
     let pixels_per_meter = lens.pixels_per_meter(detail.distance());
     let mut records = Vec::new();
     let mut drawn = HashSet::default();
+    let shown = |piece: &CopyPiece| detail.distance().0 <= lens.shown_within(piece.largest()).0;
+    let laid: Vec<LaidChunk> = if copies.iter().any(shown) {
+        paint_chunks(bounds)
+            .map(|paint| LaidChunk::of(ground.laid, paint))
+            .collect()
+    } else {
+        Vec::new()
+    };
     for (index, piece) in copies.iter().enumerate() {
-        let extent = piece.extent.0;
-        if detail.distance().0 > lens.shown_within(piece.largest()).0 {
+        let extent = piece.extent.0 as f32;
+        if !shown(piece) {
             continue;
         }
         let told_apart = piece.spread.told_apart(extent, pixels_per_meter);
@@ -1229,14 +1735,13 @@ fn copies_expanded(
             piece.spread.grained(extent, pixels_per_meter)
         };
         let before = records.len();
-        for paint in paint_chunks(bounds) {
-            let places =
-                expand::strewn_in(ground.heights, ground.paint, piece.cover, &spread, paint);
+        for paint in &laid {
+            let places = expand::strewn_in(paint, piece.cover, &spread, piece.grown.as_ref());
             records.extend(
                 places
                     .iter()
                     .filter(|place| !told_apart || kept(place, extent, pixels_per_meter))
-                    .map(|place| copy_record(place, Drawn::Copy(index).id(props), key)),
+                    .map(|place| copy_record(place, Drawn::Copy(index).id(rows), anchor)),
             );
         }
         if records.len() > before {
@@ -1252,21 +1757,17 @@ fn copies_expanded(
 
 /// Whether the GPU draws the copy at `place`, `extent` across at its size, anywhere as far off the
 /// eye as a view at `pixels_per_meter` shows it or farther: one too small for the grain is kept by
-/// its seed, as one in as many as it would be grown to stand in for.
+/// its seed, as one of the share of its kind the view draws there.
 fn kept(place: &Place, extent: f32, pixels_per_meter: f32) -> bool {
     let across = extent * place.scale * pixels_per_meter;
-    if across >= GRAIN_PIXELS {
-        return true;
-    }
-    let grown = GRAIN_PIXELS / across.max(f32::EPSILON);
-    place.seed < 1.0 / (grown * grown)
+    f64::from(place.seed) < lod::share_drawn(f64::from(across / GRAIN_PIXELS))
 }
 
 /// The chunks of paint whose first cell lies in `bounds`, so every chunk of paint is strewn by
 /// one chunk of the scenery alone.
 fn paint_chunks(bounds: Rect<Meters>) -> impl Iterator<Item = PaintChunk> {
     let side = PaintChunk::SIDE.0;
-    let first = |at: f32, origin: f32| ((at - origin) / side).ceil().max(0.0) as u32;
+    let first = |at: f64, origin: f64| ((at - origin) / side).ceil().max(0.0) as u32;
     let origin = GROUND_ORIGIN;
     let columns = first(bounds.min_x(), origin.x)..first(bounds.max_x(), origin.x);
     let rows = first(bounds.min_y(), origin.y)..first(bounds.max_y(), origin.y);
@@ -1278,12 +1779,17 @@ fn paint_chunks(bounds: Rect<Meters>) -> impl Iterator<Item = PaintChunk> {
 }
 
 /// Sends the lots worked out to the arena, nearest first as they were asked for, as many as the
-/// frame's budget holds, wanting the models of what they draw, each to take the place of what
-/// stands at its pair's other key once it is dressed.
+/// frame's budget and the arena's room hold, wanting the models of what they draw, each to take
+/// the place of what stands at its pair's other key once it is dressed. A lot the arena has no
+/// room for waits, and what stands at its place shows meanwhile. A node is sent unseen, to be
+/// shown once it may take the ground over.
 fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
     while let Some((_, _, expanded)) = streaming.instances.expanded.front() {
-        let bytes = expanded.records.len() * InstanceRecord::BYTES as usize;
-        if !upload::spend(world, bytes) {
+        let records = expanded.records.len();
+        if !streaming.instances.arena.has_room_for(records) {
+            return;
+        }
+        if !upload::spend(world, records * InstanceRecord::BYTES as usize) {
             return;
         }
         let Some((key, lot, expanded)) = streaming.instances.expanded.pop_front() else {
@@ -1291,83 +1797,121 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
         };
         let mut models_of = HashMap::new();
         for &drawn in &expanded.drawn {
-            let prop = prop_of(&streaming.instances.copies, drawn);
+            let prop = prop_of(&streaming.area, &streaming.instances.copies, drawn);
             let model = streaming
                 .instances
                 .models
                 .entry(prop)
                 .or_insert_with(|| {
-                    let path = prop.get(&streaming.content).model.path();
-                    let model = assets::model(world.resource::<AssetServer>(), path);
+                    let def = prop.get(&streaming.content);
+                    let model = assets::model(
+                        world.resource::<crate::core::work::Work>(),
+                        world.resource::<AssetServer>(),
+                        def.model.path(),
+                    );
                     if let Some(mut models) = world.get_resource_mut::<PropModels>() {
-                        models.want(&model);
+                        models.want(&model, def.carvable);
                     }
                     model
                 })
-                .id();
-            models_of.insert(drawn.id(streaming.instances.props), model);
+                .clone();
+            let key = match drawn {
+                Drawn::Cut(cut) => {
+                    *streaming
+                        .instances
+                        .cut_models
+                        .entry(cut)
+                        .or_insert_with(|| {
+                            let openings = streaming.area.carvings.cuts[cut].openings.clone();
+                            world
+                                .get_resource_mut::<PropModels>()
+                                .map_or(ModelKey::Whole(model.id()), |mut models| {
+                                    models.want_cut(&model, openings)
+                                })
+                        })
+                }
+                Drawn::Prop(_) | Drawn::Copy(_) => ModelKey::Whole(model.id()),
+            };
+            models_of.insert(drawn.id(streaming.instances.rows), key);
         }
         let instances = &mut streaming.instances;
-        let place = match lot {
-            Lot::Props(chunk) | Lot::Copies(chunk, _) => ChunkPlace::Near {
-                index: chunk_index(streaming.area.size.bounds(), chunk),
-            },
-            Lot::Far(..) => ChunkPlace::Far,
-        };
+        let anchor = lot.bounds(streaming.area.size.bounds()).origin;
+        let shown = matches!(lot, Lot::Copies(..));
         let placed = instances
             .arena
-            .insert(key, &expanded.records, |prop| models_of[&prop], place);
+            .insert(
+                key,
+                &expanded.records,
+                |prop| models_of[&prop],
+                (anchor, shown),
+            )
+            .expect("the arena had room for the lot before anything else changed in it");
         instances.stale.remove(&key);
-        if matches!(lot, Lot::Props(_) | Lot::Far(..)) {
+        if matches!(lot, Lot::Node(_)) {
             instances.props_revision += 1;
         }
         let [first, replacing] = sibling_keys(key);
         let replaced = if key == first { replacing } else { first };
-        instances.standing.insert(
+        instances.dressing.stands(&expanded.drawn);
+        let stood = instances.standing.insert(
             key,
             Standing {
                 lot,
                 drawn: expanded.drawn,
                 instances: expanded.records.len() as u32,
-                sources: expanded.sources.into_iter().map(Some).collect(),
+                sources: expanded.sources,
                 replacing: instances
                     .standing
                     .contains_key(&replaced)
                     .then_some(replaced),
+                shown,
             },
         );
+        if let Some(stood) = stood {
+            instances.dressing.leaves(&stood.drawn);
+        }
         changed(world, root, placed);
     }
 }
 
-/// Lets go of what stood at a place once what replaces it there stands dressed.
+/// Lets go of what stood at a place once what replaces it there stands dressed, which is drawn
+/// from then on if what it replaces was.
 fn retire(world: &mut World, streaming: &mut Streaming, root: Entity) {
     let instances = &streaming.instances;
-    let retired: Vec<(u32, u32)> = instances
+    let retired: Vec<(u64, u64)> = instances
         .standing
         .iter()
-        .filter(|(_, standing)| {
-            standing
-                .drawn
-                .iter()
-                .all(|drawn| instances.dressed.contains(drawn))
+        .filter_map(|(key, standing)| {
+            let replaced = standing.replacing?;
+            instances
+                .dressing
+                .covers(standing)
+                .then_some((*key, replaced))
         })
-        .filter_map(|(key, standing)| standing.replacing.map(|replaced| (*key, replaced)))
         .collect();
     let instances = &mut streaming.instances;
     for (key, replaced) in retired {
+        let was_shown = instances
+            .standing
+            .get(&replaced)
+            .is_some_and(|standing| standing.shown);
         take_away(world, instances, root, replaced);
         if let Some(standing) = instances.standing.get_mut(&key) {
             standing.replacing = None;
+            if was_shown && !standing.shown {
+                standing.shown = true;
+                changed(world, root, [InstanceChange::Shown { chunk: key }]);
+            }
         }
     }
 }
 
 /// Lets go of what stands at `key` in the arena.
-fn take_away(world: &mut World, instances: &mut Instances, root: Entity, key: u32) {
+fn take_away(world: &mut World, instances: &mut Instances, root: Entity, key: u64) {
     instances.stale.remove(&key);
     if let Some(standing) = instances.standing.remove(&key) {
-        if matches!(standing.lot, Lot::Props(_) | Lot::Far(..)) {
+        instances.dressing.leaves(&standing.drawn);
+        if matches!(standing.lot, Lot::Node(_)) {
             instances.props_revision += 1;
         }
         changed(world, root, instances.arena.remove(key));
@@ -1379,38 +1923,47 @@ fn take_away(world: &mut World, instances: &mut Instances, root: Entity, key: u3
 /// prop's looks give it, once every look's shader is compiled; a cover's copies each part in the
 /// piece's material in the part's texture, once the texture has loaded.
 fn dress(world: &mut World, streaming: &mut Streaming, root: Entity) {
-    let instances = &streaming.instances;
-    let undressed: Vec<Drawn> = instances
-        .standing
-        .values()
-        .flat_map(|standing| &standing.drawn)
-        .filter(|drawn| !instances.dressed.contains(*drawn))
-        .copied()
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
-    for drawn in undressed {
+    let detail = world
+        .get_resource::<VideoPreferences>()
+        .map_or_else(PropDetail::default, |video| video.detail);
+    let instances = &mut streaming.instances;
+    if instances.dressed_for != Some(detail) {
+        if instances.dressed_for.is_some() {
+            instances.dressing.redress();
+        }
+        instances.dressed_for = Some(detail);
+    }
+    for drawn in streaming.instances.dressing.undressed() {
         let instances = &streaming.instances;
-        let prop = prop_of(&instances.copies, drawn);
+        let prop = prop_of(&streaming.area, &instances.copies, drawn);
         let Some(model) = instances.models.get(&prop).cloned() else {
             continue;
         };
+        let key = match drawn {
+            Drawn::Cut(cut) => match instances.cut_models.get(&cut) {
+                Some(key) => *key,
+                None => continue,
+            },
+            Drawn::Prop(_) | Drawn::Copy(_) => ModelKey::Whole(model.id()),
+        };
         let Some(parts) = world
             .get_resource::<PropModels>()
-            .and_then(|models| models.parts(model.id()))
+            .and_then(|models| models.parts(key))
             .map(<[_]>::to_vec)
         else {
             continue;
         };
         let dressed = match drawn {
-            Drawn::Prop(prop) => prop_dress(world, &streaming.content, prop, &model, &parts),
             Drawn::Copy(piece) => copy_dress(world, &instances.copies[piece], &parts),
+            Drawn::Prop(_) | Drawn::Cut(_) => {
+                prop_dress(world, &streaming.content, prop, (&model, key), &parts)
+            }
         };
         let Some(dressed) = dressed else {
             continue;
         };
-        streaming.instances.dressed.insert(drawn);
-        let prop = drawn.id(streaming.instances.props);
+        streaming.instances.dressing.dress(drawn);
+        let prop = drawn.id(streaming.instances.rows);
         changed(
             world,
             root,
@@ -1424,25 +1977,24 @@ fn dress(world: &mut World, streaming: &mut Streaming, root: Entity) {
 
 /// The atlas `prop` of `content` is drawn from far off, its impostor wanted, once its `model`
 /// is on the GPU and can be dressed.
-pub fn impostor_of(
+pub(super) fn impostor_of(
     world: &mut World,
     content: &Content,
     prop: PropId,
     model: &Handle<Gltf>,
 ) -> Option<AtlasKey> {
-    let parts = world
-        .get_resource::<PropModels>()?
-        .parts(model.id())?
-        .to_vec();
-    prop_dress(world, content, prop, model, &parts)?.impostor
+    let key = ModelKey::Whole(model.id());
+    let parts = world.get_resource::<PropModels>()?.parts(key)?.to_vec();
+    prop_dress(world, content, prop, (model, key), &parts)?.impostor
 }
 
-/// How the arena draws `prop` of `content`, its `model` drawn in `parts`.
+/// How the arena draws `prop` of `content`, as the model `key` the arena holds of its glTF
+/// `model`, drawn in `parts`.
 fn prop_dress(
     world: &mut World,
     content: &Content,
     prop: PropId,
-    model: &Handle<Gltf>,
+    (model, key): (&Handle<Gltf>, ModelKey),
     parts: &[Option<Handle<GltfMaterial>>],
 ) -> Option<DressedProp> {
     let def = prop.get(content);
@@ -1475,7 +2027,14 @@ fn prop_dress(
     let materials = materials?;
     let overhang = props::overhang(content, def);
     let impostor = want_impostor(
-        world, content, def, model, parts, &looks, &materials, overhang,
+        world,
+        content,
+        def,
+        (model, key),
+        parts,
+        &looks,
+        &materials,
+        overhang,
     );
     let translucency = looks
         .iter()
@@ -1493,18 +2052,20 @@ fn prop_dress(
         overhang,
         translucency,
         impostor,
+        variety: def.varies.unwrap_or_default(),
     })
 }
 
-/// Wants the atlas of `model` dressed by `materials`, the world materials its parts are drawn in
-/// under `looks`, framed `overhang` past the model: read from the file kept for a model made of
-/// the same and dressed alike, else baked. The atlas's key.
+/// Wants the atlas of the model `key` the arena holds of the glTF `model`, dressed by
+/// `materials`, the world materials its parts are drawn in under `looks`, framed `overhang` past
+/// the model: read from the file kept for a model made of the same and dressed alike, else
+/// baked. The atlas's key.
 #[allow(clippy::too_many_arguments)]
 fn want_impostor(
     world: &mut World,
     content: &Content,
     def: &PropDef,
-    model: &Handle<Gltf>,
+    (model, model_key): (&Handle<Gltf>, ModelKey),
     parts: &[Option<Handle<GltfMaterial>>],
     looks: &[Option<&MaterialLook>],
     materials: &[Handle<WorldMaterial>],
@@ -1530,32 +2091,7 @@ fn want_impostor(
                 })
                 .and_then(|handle| world.resource::<Assets<StandardMaterial>>().get(&handle));
             let look = look.and_then(|look| {
-                let material = def.materials.get(&look.material)?.get(content);
-                let hashes = content.built::<FileHashes>();
-                let held = |picture: &Option<ImageRef>| {
-                    let hash = hashes.0.get(picture.as_ref()?.as_str())?;
-                    Some(hash.hash.clone())
-                };
-                let shader = match material.shader {
-                    Some(shader) => {
-                        let source = content.built::<CompiledVfxShaders>().0.get(&shader)?;
-                        Some(blake3::hash(source.as_bytes()).to_hex().to_string())
-                    }
-                    None => None,
-                };
-                Some(LookBakeKey {
-                    color: held(&material.color),
-                    normal: held(&material.normal),
-                    shader,
-                    params: look.params.bits(),
-                    translucency: look.translucency,
-                    wear: material.wear.as_ref().map(|wear| WearBakeKey {
-                        mask: held(&Some(wear.mask.clone())),
-                        mottle: held(&Some(wear.mottle.clone())),
-                        from: wear.colors.from.0,
-                        to: wear.colors.to.0,
-                    }),
-                })
+                look_bake_key(content, def.materials.get(&look.material)?.get(content))
             });
             match standard {
                 Some(standard) => BakeMaterialKey {
@@ -1581,28 +2117,68 @@ fn want_impostor(
             }
         })
         .collect();
-    let model_hash = content
+    let file_hash = content
         .built::<FileHashes>()
         .0
         .get(def.model.as_str())
-        .map(|hash| hash.hash.as_str())
+        .map(|hash| hash.hash.clone())
         .unwrap_or_default();
-    let key = impostor::atlas_key(model_hash, overhang, &keys);
+    let model_hash = match model_key {
+        ModelKey::Whole(_) => file_hash,
+        ModelKey::Cut(_, openings) => format!("{file_hash}/cut/{openings:016x}"),
+    };
+    let key = impostor::atlas_key(&model_hash, overhang, &keys);
     let bounds = world
         .get_resource::<PropModels>()
-        .and_then(|models| models.bounds(model.id()));
+        .and_then(|models| models.bounds(model_key));
     if let Some(bounds) = bounds
         && world.contains_resource::<ImpostorStore>()
     {
-        let profile = world.resource::<Profile>().clone();
         let materials: Arc<[UntypedHandle]> =
             materials.iter().cloned().map(Handle::untyped).collect();
         let frame = ImpostorFrame { bounds, overhang };
         world
             .resource_mut::<ImpostorStore>()
-            .want(&profile, model.id(), key, materials, frame);
+            .want(model_key, key, materials, frame);
     }
     Some(key)
+}
+
+/// What of the look `material` gives a part its bake shows, as the content tells it: the
+/// pictures and the shader it is drawn with, each by what it holds, its shader's parameters, how
+/// translucent it is and how it wears. None for a shader the content didn't compile.
+pub(super) fn look_bake_key(content: &Content, material: &PropMaterialDef) -> Option<LookBakeKey> {
+    let hashes = content.built::<FileHashes>();
+    let held = |picture: &Option<ImageRef>| {
+        let hash = hashes.0.get(picture.as_ref()?.as_str())?;
+        Some(hash.hash.clone())
+    };
+    let (shader, params) = match material.shader {
+        Some(shader) => {
+            let source = content.built::<CompiledVfxShaders>().0.get(&shader)?;
+            let params = ParamsUniform::pack(shader.get(content), |param| {
+                material.params.get(param).copied().map(ShaderValue::from)
+            });
+            (
+                Some(blake3::hash(source.as_bytes()).to_hex().to_string()),
+                params,
+            )
+        }
+        None => (None, ParamsUniform::default()),
+    };
+    Some(LookBakeKey {
+        color: held(&material.color),
+        normal: held(&material.normal),
+        shader,
+        params: params.bits(),
+        translucency: material.translucency,
+        wear: material.wear.as_ref().map(|wear| WearBakeKey {
+            mask: held(&Some(wear.mask.clone())),
+            mottle: held(&Some(wear.mottle.clone())),
+            from: wear.colors.from.0,
+            to: wear.colors.to.0,
+        }),
+    })
 }
 
 /// How the arena draws the copies `piece` strews, its prop's model drawn in `parts`: casting no
@@ -1640,14 +2216,16 @@ fn copy_dress(
         overhang: Meters(0.0),
         translucency: 0.0,
         impostor: None,
+        variety: ColorVariety::default(),
     })
 }
 
 /// The prop `drawn` is a model of.
-fn prop_of(copies: &[CopyPiece], drawn: Drawn) -> PropId {
+fn prop_of(area: &Area, copies: &[CopyPiece], drawn: Drawn) -> PropId {
     match drawn {
         Drawn::Prop(prop) => prop,
         Drawn::Copy(piece) => copies[piece].prop,
+        Drawn::Cut(cut) => area.carvings.cuts[cut].prop,
     }
 }
 
@@ -1659,45 +2237,47 @@ fn changed(world: &mut World, root: Entity, changes: impl IntoIterator<Item = In
     }
 }
 
-/// The instance of `placed`, standing as [`super::prop_transform`] stands its scene on the ground
-/// of `heights` and the `surfaces` snapping props rest on, with a seed drawn from where it stands.
+/// The instance of `shown`, drawn as the arena's prop `prop`, told from `anchor`, standing as
+/// `stands` has it, with a seed drawn from where it stands.
 fn prop_record(
-    heights: &Heightfield,
-    surfaces: &SnapSurfaces,
-    placed: &PropPlacement,
-    chunk: u32,
+    stands: WorldPlace,
+    (shown, prop): (&ShownProp, u32),
+    anchor: Pos<Meters>,
 ) -> InstanceRecord {
-    let stands = surfaces.stand(heights, placed);
+    let placed = &shown.placed;
     InstanceRecord {
-        position: stands.translation.to_array(),
+        position: [
+            (placed.at.x - anchor.x) as f32,
+            stands.foot.0 as f32,
+            (placed.at.y - anchor.y) as f32,
+        ],
         yaw: -placed.yaw.radians().0,
         scale: placed.scale,
-        prop: placed.prop.index() as u32,
-        seed: placed.at.x.to_bits().rotate_left(16) ^ placed.at.y.to_bits(),
-        chunk,
+        prop,
+        seed: shown.seed(),
         lean: (stands.rotation * Vec3::Y).xz().to_array(),
     }
 }
 
-/// The instance of the copy at `place`, drawn as the arena's prop `prop`: its seed in the upper
-/// bits of the instance's, as the GPU thins it by, and its tint in the lowest byte.
-fn copy_record(place: &Place, prop: u32, chunk: u32) -> InstanceRecord {
+/// The instance of the copy at `place`, told from `anchor`, drawn as the arena's prop `prop`: its
+/// seed in the upper 16 bits of the instance's, as the GPU thins it by, no crowd, as no node's
+/// count thins a copy, and its tint in the lowest byte.
+fn copy_record(place: &Place, prop: u32, anchor: Pos<Meters>) -> InstanceRecord {
     let seed = ((place.seed * SEED_STEPS) as u32).min(SEED_STEPS as u32 - 1);
     let tint = (place.tint.clamp(0.0, 1.0) * 255.0).round() as u32;
     InstanceRecord {
-        position: place.at.to_array(),
+        position: [
+            (place.at.x - anchor.x) as f32,
+            place.height.0 as f32,
+            (place.at.y - anchor.y) as f32,
+        ],
         yaw: place.yaw.0,
         scale: place.scale,
         prop,
-        seed: seed << 8 | tint,
-        chunk,
+        seed: seed << 16 | tint,
         lean: [0.0, 0.0],
     }
 }
 
 /// The steps a copy's seed takes in the upper bits of its instance's.
-const SEED_STEPS: f32 = 16_777_216.0;
-
-fn across(ground: Rect<Meters>) -> u32 {
-    (ground.size.width / SceneryChunk::SIDE.0).ceil().max(1.0) as u32
-}
+const SEED_STEPS: f32 = 65_536.0;

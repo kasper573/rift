@@ -1,10 +1,13 @@
 use bevy::prelude::*;
 use bevy::render::render_resource::{BufferDescriptor, BufferUsages};
 use bevy::render::renderer::{RenderDevice, RenderQueue};
-use engine::core::ground::{GroundSize, Heightfield, PaintMap, SAMPLES_PER_METER};
+use engine::core::ground::{
+    GroundSize, Heightfield, LaidGround, MadeTerrains, PaintMap, SAMPLES_PER_METER, WarmthMap,
+    WaterSurface,
+};
 use engine::core::math::Pos;
 use engine::core::render::world::gpu::grass::{
-    Blade, BladeShape, GrassCell, GrassGround, GrassKernel, GrassPiece,
+    Blade, BladeShape, GrassCell, GrassGround, GrassKernel, GrassPiece, GrowingCell,
 };
 use engine::core::units::{GROUND_ORIGIN, Meters};
 use testkit::HEIGHTS;
@@ -30,8 +33,8 @@ fn a_covers_blades_grow_on_the_gpu_where_its_terrain_paints_rooted_on_the_ground
     let (device, queue) = gpu.device();
     let heights = Heightfield::from_fn(SIZE, HEIGHTS, |column, row| {
         let (x, y) = (
-            column as f32 / SAMPLES_PER_METER as f32,
-            row as f32 / SAMPLES_PER_METER as f32,
+            column as f64 / SAMPLES_PER_METER as f64,
+            row as f64 / SAMPLES_PER_METER as f64,
         );
         Meters(x / 4.0 + (y / 3.0).sin())
     });
@@ -46,9 +49,18 @@ fn a_covers_blades_grow_on_the_gpu_where_its_terrain_paints_rooted_on_the_ground
     let cells: Vec<GrassCell> = (0..2)
         .flat_map(|row| (0..2).map(move |column| GrassCell { column, row }))
         .collect();
+    let (warmth, made) = (WarmthMap::climates(SIZE), MadeTerrains::default());
+    let water = WaterSurface::new(SIZE, HEIGHTS);
+    let laid = LaidGround {
+        paint: &paint,
+        heights: &heights,
+        warmth: &warmth,
+        water: &water,
+        made: &made,
+    };
     let grounds: Vec<GrassGround> = cells
         .iter()
-        .map(|&cell| GrassGround::of(cell, &heights, &paint))
+        .map(|&cell| GrassGround::of(cell, laid))
         .collect();
 
     let grown = grow(&device, &queue, &kernel, &grounds, &piece(seed));
@@ -56,11 +68,11 @@ fn a_covers_blades_grow_on_the_gpu_where_its_terrain_paints_rooted_on_the_ground
     let painted_pixels = (0..rows)
         .flat_map(|row| (0..columns).map(move |column| (column, row)))
         .filter(|&(column, row)| painted(column, row))
-        .count() as f32;
-    let pixel = 1.0 / SAMPLES_PER_METER as f32;
-    let wanted = painted_pixels * pixel * pixel * PER_SQUARE_METER;
+        .count() as f64;
+    let pixel = 1.0 / SAMPLES_PER_METER as f64;
+    let wanted = painted_pixels * pixel * pixel * f64::from(PER_SQUARE_METER);
     assert!(
-        (grown.blades.len() as f32 - wanted).abs() <= wanted * 0.05,
+        (grown.blades.len() as f64 - wanted).abs() <= wanted * 0.05,
         "the painted ground grew {} blades, not about {wanted}",
         grown.blades.len()
     );
@@ -72,19 +84,22 @@ fn a_covers_blades_grow_on_the_gpu_where_its_terrain_paints_rooted_on_the_ground
         "the kernel lays out exactly the blades the main world made room for"
     );
     for blade in &grown.blades {
+        let corner = cells[blade.anchor as usize].bounds().origin;
+        let at = Pos::new(
+            corner.x + f64::from(blade.root.x),
+            corner.y + f64::from(blade.root.z),
+        );
         let (column, row) = (
-            ((blade.root.x - GROUND_ORIGIN.x) / pixel).floor() as u32,
-            ((blade.root.z - GROUND_ORIGIN.y) / pixel).floor() as u32,
+            ((at.x - GROUND_ORIGIN.x) / pixel).floor() as u32,
+            ((at.y - GROUND_ORIGIN.y) / pixel).floor() as u32,
         );
         assert!(
             column < columns && row < rows && painted(column, row),
-            "a blade at {:?} grows where its terrain doesn't paint",
-            blade.root
+            "a blade at {at:?} grows where its terrain doesn't paint",
         );
-        let at = Pos::new(blade.root.x, blade.root.z);
         let ground = heights.height_at(at).0;
         assert!(
-            (blade.root.y - ground).abs() < 1e-3,
+            (f64::from(blade.root.y) - ground).abs() < 1e-3,
             "a blade's root at {:?} stands off the ground at {ground}",
             blade.root
         );
@@ -191,9 +206,15 @@ fn grow(
         usage: BufferUsages::STORAGE | BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     });
-    let cells: Vec<(&GrassGround, &[u32], u32)> = laid
+    let cells: Vec<GrowingCell> = laid
         .iter()
-        .map(|(ground, rows, first)| (*ground, rows.as_slice(), *first))
+        .enumerate()
+        .map(|(anchor, (ground, rows, first))| GrowingCell {
+            ground,
+            rows,
+            first: *first,
+            anchor: anchor as u32,
+        })
         .collect();
     kernel.grow(device, queue, piece, &cells, &buffer);
     let mut blades = GrassKernel::read(device, queue, &buffer);
@@ -203,10 +224,10 @@ fn grow(
 
 /// The ground's normal at `at`, from its heights half a sample either way.
 fn ground_normal(heights: &Heightfield, at: Pos<Meters>) -> Vec3 {
-    let step = 1.0 / SAMPLES_PER_METER as f32;
+    let step = 1.0 / SAMPLES_PER_METER as f64;
     let east = heights.height_at(Pos::new(at.x + step, at.y)).0
         - heights.height_at(Pos::new(at.x - step, at.y)).0;
     let south = heights.height_at(Pos::new(at.x, at.y + step)).0
         - heights.height_at(Pos::new(at.x, at.y - step)).0;
-    Vec3::new(-east, 2.0 * step, -south).normalize()
+    Vec3::new(-east as f32, 2.0 * step as f32, -south as f32).normalize()
 }

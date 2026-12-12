@@ -6,7 +6,7 @@
 //! shape is traced from the ground's grids and drawn with antialiasing at the picture's own scale,
 //! so the pictures of every level are as sharp as their pixels allow.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use bevy::color::{ColorToPacked, LinearRgba, Oklcha, Srgba};
@@ -17,20 +17,24 @@ use geo::{
 };
 use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
 
-use super::baked::MapTileKey;
+use super::drawn::MapTileKey;
 use super::pictures::{MAP_PICTURE_PIXELS, MapDetail, MapTile, Pixels};
 use crate::core::content::media::GltfInfos;
-use crate::core::content::{Content, ContentProblem, FileHash, FileHashes};
+use crate::core::content::{Content, ContentProblem, FileHashes};
 use crate::core::ground::{
-    GroundSize, Heightfield, Level, OVERVIEW_STRIDE, PaintMap, SAMPLES_PER_METER, TileAt, WaterMap,
+    GROUND_BLOCK_AGES, GroundGrid, GroundSize, GroundValue as Value, GroveField, Heightfield,
+    LaidGround, Level, MadeTerrains, PaintMap, SAMPLES_PER_METER, TileKey, WarmthMap, WaterMap,
     WaterSurface,
 };
 use crate::core::math::{Pos, Rect};
 use crate::core::render::world::gpu::impostor::{PLAN_PIXELS, PlanFromAbove};
-use crate::core::units::{Degrees, MeterSize, Meters};
-use crate::systems::area::prop::{Footprint, PropDef};
+use crate::core::spatial::SpatialIndex;
+use crate::core::units::GROUND_ORIGIN;
+use crate::core::units::{Degrees, Meters};
+use crate::systems::area::prop::{Footprint, PropDef, Scatter, ScatterClearing};
+use crate::systems::area::stand::{GrownProp, NodePaints, Stands, StandsShown};
 use crate::systems::area::terrain::TerrainDef;
-use crate::systems::area::{Area, PropId};
+use crate::systems::area::{Area, AreaModule, PropId};
 use crate::systems::water::WaterDef;
 
 /// Every prop's plan from above, as far as the impostors have come.
@@ -48,25 +52,69 @@ pub struct Survey {
     shapes: Vec<Option<PropShape>>,
     group_fills: Vec<[u8; 3]>,
     placed: Vec<Placed>,
-    cells: PropCells,
+    /// What each terrain's stand grows, by the terrain's place, its props by their place among
+    /// `shapes`.
+    stands: Vec<SurveyStand>,
+    /// The stands themselves, for the props they grow where the pictures outline them.
+    grown: Stands,
+    /// The paint the stands grow by, node by node, as one picture lays it for the next.
+    paints: Arc<NodePaints>,
+    /// What each scatter strews, as the maps draw it, and the scatters filed by their regions.
+    scatters: Vec<SurveyScatter>,
+    scatter_regions: SpatialIndex,
+    clearing: Arc<ScatterClearing>,
+    /// Where each of `placed` reaches over the ground, filed by its place among them.
+    reaches: SpatialIndex,
     /// The files of the area that every square of it is drawn from, and the style it is drawn in.
     whole: blake3::Hash,
     /// The files of each kind of prop among `shapes`.
     prop_files: Vec<blake3::Hash>,
-    /// The file of each tile of each of the ground's grids, by the tile's place.
-    tile_files: HashMap<TileAt, blake3::Hash>,
+    /// The place of each kind of prop among `shapes`.
+    index: HashMap<PropId, u32>,
+    /// How far each kind of prop among `shapes` reaches from where it stands, at its model's
+    /// size.
+    prop_reaches: Vec<f32>,
+    /// The hash of each file the ground's tiles are read from, by its path.
+    ground_files: HashMap<String, blake3::Hash>,
+    /// Whether some kind's plan was still coming, and is drawn by its footprint.
+    provisional: bool,
 }
 
 impl Survey {
-    /// The survey of `area` of `content`, its maps drawn at `detail`, its props from `plans`.
-    pub fn new(content: &Content, area: &Area, detail: MapDetail, plans: &PropPlans) -> Survey {
+    /// The survey of `area` of `content`, its maps drawn at `detail`, its props from `plans`, and
+    /// the kinds whose plans are still `coming` by their footprints.
+    pub fn new(
+        content: &Content,
+        area: &Area,
+        detail: MapDetail,
+        plans: &PropPlans,
+        coming: &HashSet<PropId>,
+    ) -> Survey {
         let placements: Vec<_> = area
-            .props
-            .iter()
+            .placed_props()
             .chain(&area.stood)
             .filter(|placed| !matches!(placed.prop.get(content).footprint, Footprint::None))
             .collect();
-        let mut props: Vec<PropId> = placements.iter().map(|placed| placed.prop).collect();
+        let drawn = |prop: &PropId| !matches!(prop.get(content).footprint, Footprint::None);
+        let strewn: Vec<&Scatter> = area
+            .prop_sources
+            .iter()
+            .filter_map(|module| match module {
+                AreaModule::Scatter(scatter) => Some(scatter),
+                _ => None,
+            })
+            .collect();
+        let mut props: Vec<PropId> = placements
+            .iter()
+            .map(|placed| placed.prop)
+            .chain(area.stands.kinds().filter(drawn))
+            .chain(
+                strewn
+                    .iter()
+                    .flat_map(|scatter| scatter.props.iter().copied())
+                    .filter(drawn),
+            )
+            .collect();
         props.sort_unstable_by(|one, other| one.path(content).cmp(other.path(content)));
         props.dedup();
         let index: HashMap<PropId, u32> = props
@@ -74,12 +122,16 @@ impl Survey {
             .enumerate()
             .map(|(at, prop)| (*prop, at as u32))
             .collect();
-        let reaches: Vec<f32> = props.iter().map(|prop| reach_of(content, *prop)).collect();
+        let reaches_of: Vec<f32> = props.iter().map(|prop| reach_of(content, *prop)).collect();
         let mut shapes: Vec<Option<PropShape>> = props
             .iter()
             .map(|prop| {
-                let plan = plans.get(prop)?;
-                PropShape::of(plan, &prop.get(content).footprint)
+                let footprint = &prop.get(content).footprint;
+                match plans.get(prop) {
+                    Some(plan) => PropShape::of(plan, footprint),
+                    None if coming.contains(prop) => PropShape::of_footprint(footprint),
+                    None => None,
+                }
             })
             .collect();
         let group_fills = group(&mut shapes);
@@ -92,17 +144,65 @@ impl Survey {
                     yaw: placed.yaw,
                     scale: placed.scale,
                     prop,
-                    reach: reaches[prop as usize] * placed.scale,
+                    reach: reaches_of[prop as usize] * placed.scale,
                 }
             })
             .collect();
-        let cells = PropCells::of(&placed, area.size.bounds());
+        let stands = area
+            .stands
+            .grown()
+            .iter()
+            .map(|grown| {
+                let stand = &grown.stand;
+                let (min, max) = (stand.scale.min, stand.scale.max);
+                let per_square_meter = grown.grown_per_square_meter();
+                SurveyStand {
+                    slot: grown.slot,
+                    props: stand
+                        .props
+                        .iter()
+                        .zip(grown.shares())
+                        .filter_map(|(kind, share)| {
+                            Some((*index.get(&kind.prop)?, (per_square_meter * share) as f32))
+                        })
+                        .collect(),
+                    mean_square: (min * min + min * max + max * max) / 3.0,
+                    largest: max,
+                    thick: grown.groves().cloned(),
+                }
+            })
+            .collect();
+        let scatters: Vec<SurveyScatter> = strewn
+            .iter()
+            .map(|scatter| {
+                let (min, max) = (scatter.scale.min, scatter.scale.max);
+                SurveyScatter {
+                    props: scatter
+                        .props
+                        .iter()
+                        .filter_map(|prop| index.get(prop).copied())
+                        .collect(),
+                    per_prop: scatter.per_square_meter / scatter.props.len().max(1) as f32,
+                    mean_square: (min * min + min * max + max * max) / 3.0,
+                    largest: max,
+                    scatter: (*scatter).clone(),
+                }
+            })
+            .collect();
+        let mut scatter_regions = SpatialIndex::new(PROP_CELL);
+        scatter_regions.refile(scatters.iter().map(|strewn| strewn.scatter.region));
+        let mut reaches = SpatialIndex::new(PROP_CELL);
+        reaches.refile(placed.iter().map(|placed| {
+            let reach = f64::from(placed.reach);
+            Rect::new(placed.at, euclid::Size2D::zero()).inflate(reach, reach)
+        }));
         let hashes = &content.built::<FileHashes>().0;
         let hash_of = |path: &str| hashes.get(path).map_or("", |hash| hash.hash.as_str());
         let mut whole = blake3::Hasher::new();
         whole.update(&SURVEY_STYLE.to_le_bytes());
         whole.update(&detail.0.to_le_bytes());
         whole.update(&MAP_PICTURE_PIXELS.to_le_bytes());
+        area.made_terrains.hash_into(&mut whole);
         for terrain in &area.terrains {
             whole.update(hash_of(terrain.path(content)).as_bytes());
         }
@@ -128,13 +228,19 @@ impl Survey {
         let ground = SurveyGround {
             heights: area.heights.clone(),
             paint: area.paint.clone(),
+            warmth: area.warmth.clone(),
+            made: area.made_terrains.clone(),
             water: area.water.clone(),
             waters: area.water_map.clone(),
         };
         let size = area.ground_size();
-        let tile_files = size
-            .each_tile()
-            .map(|at| (at, ground.files_of(at, hashes)))
+        let ground_files = ground
+            .stored_paths()
+            .into_iter()
+            .filter_map(|path| {
+                let hash = hashes.get(path)?;
+                Some((path.to_owned(), blake3::Hash::from_hex(&hash.hash).ok()?))
+            })
             .collect();
         Survey {
             detail,
@@ -153,16 +259,50 @@ impl Survey {
             shapes,
             group_fills,
             placed,
-            cells,
+            stands,
+            grown: area.stands.clone(),
+            paints: NodePaints::new(&GROUND_BLOCK_AGES),
+            scatters,
+            scatter_regions,
+            clearing: area.scatter_clearing.clone(),
+            reaches,
             whole: whole.finalize(),
             prop_files,
-            tile_files,
+            index,
+            prop_reaches: reaches_of,
+            ground_files,
+            provisional: props.iter().any(|prop| coming.contains(prop)),
         }
+    }
+
+    /// Whether some kind it draws is drawn by its footprint while its plan comes: its pictures
+    /// stand in until the whole survey is made, and the derived store keeps none of them.
+    pub fn provisional(&self) -> bool {
+        self.provisional
     }
 
     /// The detail the area's maps are drawn in.
     pub fn detail(&self) -> MapDetail {
         self.detail
+    }
+
+    /// The props whose models reach into `rect`.
+    fn near(&self, rect: Rect<Meters>) -> impl Iterator<Item = &Placed> {
+        self.reaches
+            .within(rect)
+            .map(|index| &self.placed[index])
+            .filter(move |placed| {
+                let reach = f64::from(placed.reach);
+                rect.inflate(reach, reach).contains(placed.at)
+            })
+    }
+
+    /// The scatters strewing over any of `rect`.
+    fn strewn_over(&self, rect: Rect<Meters>) -> impl Iterator<Item = &SurveyScatter> {
+        self.scatter_regions
+            .within(rect)
+            .map(|index| &self.scatters[index])
+            .filter(move |strewn| strewn.scatter.region.intersects(&rect))
     }
 
     /// The key of the picture of `tile`: what it shows of the area, and the style it is drawn in.
@@ -174,12 +314,41 @@ impl Survey {
         hasher.update(&[tile.level]);
         hasher.update(&tile.column.to_le_bytes());
         hasher.update(&tile.row.to_le_bytes());
-        for at in self.size.tiles_within(reached) {
-            hasher.update(self.tile_files[&at].as_bytes());
+        let relief = self.ground.heights.relief();
+        hasher.update(&relief.detail.to_le_bytes());
+        hasher.update(&relief.roughness.to_le_bytes());
+        for key in ground_drawn(self.size, rect) {
+            hasher.update(self.ground.files_of(key, &self.ground_files).as_bytes());
         }
-        for placed in self.cells.near(&self.placed, reached) {
+        for strewn in self.strewn_over(reached) {
+            for &prop in &strewn.props {
+                hasher.update(self.prop_files[prop as usize].as_bytes());
+            }
+            let scatter = &strewn.scatter;
+            let region = scatter.region;
+            for value in [
+                region.min_x(),
+                region.min_y(),
+                region.max_x(),
+                region.max_y(),
+            ] {
+                hasher.update(&value.to_le_bytes());
+            }
+            for value in [
+                scatter.per_square_meter,
+                scatter.scale.min,
+                scatter.scale.max,
+            ] {
+                hasher.update(&value.to_le_bytes());
+            }
+            hasher.update(&scatter.seed.to_le_bytes());
+        }
+        for placed in self.near(reached) {
             hasher.update(self.prop_files[placed.prop as usize].as_bytes());
-            for value in [placed.at.x, placed.at.y, placed.yaw.0, placed.scale] {
+            for value in [placed.at.x, placed.at.y] {
+                hasher.update(&value.to_le_bytes());
+            }
+            for value in [placed.yaw.0, placed.scale] {
                 hasher.update(&value.to_le_bytes());
             }
         }
@@ -192,23 +361,16 @@ impl Survey {
         let rect = tile.rect(self.detail);
         let canvas = Canvas {
             origin: rect.origin,
-            pixel: rect.width() / MAP_PICTURE_PIXELS as f32,
+            pixel: (rect.width() / f64::from(MAP_PICTURE_PIXELS)) as f32,
         };
-        let finer_than_overview = canvas.pixel < OVERVIEW_STRIDE as f32 / SAMPLES_PER_METER as f32;
-        let ground = if finer_than_overview {
-            self.ground
-                .holding(self.size.tiles_within(reached(rect)).collect())?
-        } else {
-            self.ground.unloaded()
-        };
-        let grids = Grids::sample(&canvas, &ground);
+        let grids = Grids::sample(&canvas, &self.ground, level_drawn(self.size, rect))?;
         let mut picture =
             Pixmap::new(MAP_PICTURE_PIXELS, MAP_PICTURE_PIXELS).expect("a picture's pixels");
         self.fill_terrains(&mut picture, &grids);
         shade_relief(&mut picture, &canvas, &grids.heights);
         trace_contours(&mut picture, &canvas, &grids.heights);
         self.fill_waters(&mut picture, &canvas, &grids);
-        self.draw_props(&mut picture, &canvas, rect);
+        self.draw_props(&mut picture, &canvas, rect, &grids);
         Ok(picture.take())
     }
 
@@ -260,15 +422,19 @@ impl Survey {
             let Some(look) = self.water_looks.get(usize::from(water)) else {
                 continue;
             };
-            let of_it = |at: usize| grids.waters[at] == water && grids.depths[at] > DRY.0;
+            let of_it = |at: usize| grids.waters[at] == water && grids.depths[at] > DRY.0 as f32;
             let Some(mut depths) = Field::around(of_it, WATER_SMOOTHING, |at| {
-                if of_it(at) { grids.depths[at] } else { DRY.0 }
+                if of_it(at) {
+                    grids.depths[at]
+                } else {
+                    DRY.0 as f32
+                }
             }) else {
                 continue;
             };
             depths.blur(WATER_SMOOTHING);
             for (band, fill_color) in WATER_BANDS.iter().zip(look.bands) {
-                fill(picture, &depths.traced(band.0), fill_color);
+                fill(picture, &depths.traced(band.0 as f32), fill_color);
             }
             let shore = depths.lines(&[0.0]);
             let width = by_scale(canvas.pixel, SHORE_WIDTH);
@@ -280,10 +446,113 @@ impl Survey {
 
     /// The props reaching into `rect`: every one large enough to tell apart as its outline, the
     /// smaller ones gathered into stands under them where they grow close together.
-    fn draw_props(&self, picture: &mut Pixmap, canvas: &Canvas, rect: Rect<Meters>) {
+    fn draw_props(&self, picture: &mut Pixmap, canvas: &Canvas, rect: Rect<Meters>, grids: &Grids) {
         let mut outlined: Vec<(&Placed, &PropShape)> = Vec::new();
         let mut stands: Vec<Option<Vec<f32>>> = vec![None; self.group_fills.len()];
-        for placed in self.cells.near(&self.placed, reached(rect)) {
+        let mut grown_outlined = false;
+        let cells_of = grids.cells_of_terrains();
+        for stand in &self.stands {
+            let cells = cells_of.get(stand.slot).map_or(&[][..], Vec::as_slice);
+            if cells.is_empty() {
+                continue;
+            }
+            let mut shares: Vec<(usize, f32)> = Vec::new();
+            for &(prop, per_prop) in &stand.props {
+                let Some(shape) = &self.shapes[prop as usize] else {
+                    continue;
+                };
+                // Of a kind whose largest are outlined, the rest still make up the stand: they
+                // are gathered as a share of it like any kind, under the outlines drawn over it.
+                grown_outlined |=
+                    shape.diameter * stand.largest / canvas.pixel >= shape.outlined_from();
+                let share = per_prop * shape.area * stand.mean_square;
+                match shares.iter_mut().find(|(group, _)| *group == shape.group) {
+                    Some((_, gathered)) => *gathered += share,
+                    None => shares.push((shape.group, share)),
+                }
+            }
+            let thick = stand.thick.as_ref().map(|field| {
+                let pixel = Meters(f64::from(canvas.pixel));
+                on_lattice(cells, |column, row| {
+                    field.over(canvas.ground_at(column, row), pixel) as f32
+                })
+            });
+            for (group, share) in shares {
+                let cover = stands[group].get_or_insert_with(|| vec![0.0; GRID * GRID]);
+                for &at in cells {
+                    cover[at] += share * thick.as_ref().map_or(1.0, |thick| thick[at]);
+                }
+            }
+        }
+        let mut scattered: Vec<Placed> = Vec::new();
+        for strewn in self.strewn_over(reached(rect)) {
+            let outlines = |prop: u32| {
+                self.shapes[prop as usize].as_ref().is_some_and(|shape| {
+                    shape.diameter * strewn.largest / canvas.pixel >= shape.outlined_from()
+                })
+            };
+            if strewn.props.iter().any(|&prop| outlines(prop)) {
+                scattered.extend(strewn.scatter.expand(&self.clearing).filter_map(|placed| {
+                    let prop = *self.index.get(&placed.prop)?;
+                    Some(Placed {
+                        at: placed.at,
+                        yaw: placed.yaw,
+                        scale: placed.scale,
+                        prop,
+                        reach: self.prop_reaches[prop as usize] * placed.scale,
+                    })
+                }));
+                continue;
+            }
+            let region = strewn.scatter.region;
+            let (first, last) = (canvas.grid_at(region.min()), canvas.grid_at(region.max()));
+            for &prop in &strewn.props {
+                let Some(shape) = &self.shapes[prop as usize] else {
+                    continue;
+                };
+                let share = strewn.per_prop * shape.area * strewn.mean_square;
+                let cover = stands[shape.group].get_or_insert_with(|| vec![0.0; GRID * GRID]);
+                for row in first.1..=last.1.min(GRID - 1) {
+                    for column in first.0..=last.0.min(GRID - 1) {
+                        if region.contains(canvas.ground_at(column, row)) {
+                            cover[grid_index(column, row)] += share;
+                        }
+                    }
+                }
+            }
+        }
+        let grown: Vec<Placed> = if grown_outlined {
+            let outlined = Outlined::of(self, canvas.pixel);
+            self.grown
+                .props_shown_within(
+                    (self.ground.laid(), &self.paints),
+                    &self.clearing,
+                    (self.size.bounds(), reached(rect)),
+                    level_drawn(self.size, rect),
+                    &outlined,
+                )
+                .into_iter()
+                .filter_map(|grown| {
+                    let placed = grown.placed;
+                    let prop = *self.index.get(&placed.prop)?;
+                    Some(Placed {
+                        at: placed.at,
+                        yaw: placed.yaw,
+                        scale: placed.scale,
+                        prop,
+                        reach: self.prop_reaches[prop as usize] * placed.scale,
+                    })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let reached_rect = reached(rect);
+        let scattered = scattered.iter().filter(|placed| {
+            let reach = f64::from(placed.reach);
+            reached_rect.inflate(reach, reach).contains(placed.at)
+        });
+        for placed in self.near(reached_rect).chain(&grown).chain(scattered) {
             let Some(shape) = &self.shapes[placed.prop as usize] else {
                 continue;
             };
@@ -344,19 +613,6 @@ impl Survey {
         if stands.iter().all(Option::is_none) {
             return;
         }
-        let mut total = Field::whole(|at| stands.iter().flatten().map(|cover| cover[at]).sum());
-        total.blur(STAND_GATHERING);
-        let mut stood = Field::whole(|at| f32::from(u8::from(total.values[at] > STAND_COVER)));
-        let closing = (STAND_CLOSING.0 / canvas.pixel).min(STAND_CLOSING_PIXELS);
-        if closing >= 1.0 {
-            for threshold in [CLOSING_EDGE, 1.0 - CLOSING_EDGE] {
-                stood.blur(closing / CLOSING_SIGMAS);
-                for stood in &mut stood.values {
-                    *stood = f32::from(u8::from(*stood > threshold));
-                }
-            }
-        }
-        stood.blur(STAND_SMOOTHING);
         let shares: Vec<Option<Field>> = stands
             .iter()
             .map(|cover| {
@@ -367,6 +623,19 @@ impl Survey {
                 })
             })
             .collect();
+        let total =
+            |at: usize| -> f32 { shares.iter().flatten().map(|share| share.values[at]).sum() };
+        let mut stood = Field::whole(|at| f32::from(u8::from(total(at) > STAND_COVER)));
+        let closing = (STAND_CLOSING.0 as f32 / canvas.pixel).min(STAND_CLOSING_PIXELS);
+        if closing >= 1.0 {
+            for threshold in [CLOSING_EDGE, 1.0 - CLOSING_EDGE] {
+                stood.blur(closing / CLOSING_SIGMAS);
+                for stood in &mut stood.values {
+                    *stood = f32::from(u8::from(*stood > threshold));
+                }
+            }
+        }
+        stood.blur(STAND_SMOOTHING);
         let most: Vec<usize> = (0..GRID * GRID)
             .map(|at| {
                 shares
@@ -396,6 +665,32 @@ impl Survey {
     }
 }
 
+/// What a stand of the terrain at `slot` grows, as the maps draw it: its props by their place
+/// among the survey's shapes, each with how many of it a square metre holds where the stand
+/// grows thickest, the mean of the squares of the scales they grow at and the largest, and how
+/// thick it grows where.
+#[derive(Clone, Debug)]
+struct SurveyStand {
+    slot: usize,
+    props: Vec<(u32, f32)>,
+    mean_square: f32,
+    largest: f32,
+    thick: Option<GroveField>,
+}
+
+/// What a scatter strews, as the maps draw it: its props by their place among the survey's
+/// shapes, how many of each a square metre of its region holds, the mean of the squares of the
+/// scales it strews them at, and the largest; and the scatter itself, for the props it strews
+/// where the pictures outline them.
+#[derive(Clone, Debug)]
+struct SurveyScatter {
+    props: Vec<u32>,
+    per_prop: f32,
+    mean_square: f32,
+    largest: f32,
+    scatter: Scatter,
+}
+
 /// A prop's plan as the maps draw it: its outline in its own metres about its origin, at its
 /// size, filled in its colour from above.
 #[derive(Clone, Debug)]
@@ -416,6 +711,125 @@ struct PropShape {
     group: usize,
 }
 
+/// The values of a field smooth at the scale of [`THICK_LATTICE`] pixels at `cells` of a
+/// picture's grids, read at the lattice's points around them and blended between, nothing
+/// elsewhere: the stands blur what they gather from it by more than the lattice drops.
+fn on_lattice(cells: &[usize], value: impl Fn(usize, usize) -> f32) -> Vec<f32> {
+    let points = (GRID - 1).div_ceil(THICK_LATTICE) + 1;
+    let point_at = |index: usize| (index * THICK_LATTICE).min(GRID - 1);
+    let mut read: Vec<Option<f32>> = vec![None; points * points];
+    let mut at_point = |column: usize, row: usize| {
+        *read[row * points + column].get_or_insert_with(|| value(point_at(column), point_at(row)))
+    };
+    let mut values = vec![0.0; GRID * GRID];
+    for &at in cells {
+        let (column, row) = (at % GRID, at / GRID);
+        let (left, top) = (
+            (column / THICK_LATTICE).min(points - 2),
+            (row / THICK_LATTICE).min(points - 2),
+        );
+        let share = |cell: usize, first: usize| {
+            let (from, to) = (point_at(first), point_at(first + 1));
+            (cell - from) as f32 / (to - from) as f32
+        };
+        let (across, down) = (share(column, left), share(row, top));
+        let upper = at_point(left, top) * (1.0 - across) + at_point(left + 1, top) * across;
+        let lower = at_point(left, top + 1) * (1.0 - across) + at_point(left + 1, top + 1) * across;
+        values[at] = upper * (1.0 - down) + lower * down;
+    }
+    values
+}
+
+/// Which grown props a picture whose pixels span `pixel` metres outlines: those large enough to
+/// tell apart, so only the sites that could grow one are worked out.
+struct Outlined {
+    pixel: f32,
+    /// Of each stand the area grows, the shape of the prop it outlines first, from the largest
+    /// it grows: its width and the width it outlines from.
+    largest: Vec<Option<(f32, f32)>>,
+    /// Of each stand, the share a site must draw under to grow its largest kind large enough to
+    /// outline: none where no site does.
+    below: Vec<Option<f64>>,
+    /// Of each prop the survey knows, the width it outlines from and its own.
+    shapes: HashMap<PropId, (f32, f32)>,
+}
+
+impl Outlined {
+    fn of(survey: &Survey, pixel: f32) -> Outlined {
+        let shapes: HashMap<PropId, (f32, f32)> = survey
+            .index
+            .iter()
+            .filter_map(|(&prop, &index)| {
+                let shape = survey.shapes[index as usize].as_ref()?;
+                Some((prop, (shape.diameter, shape.outlined_from())))
+            })
+            .collect();
+        let grown = survey.grown.grown();
+        let largest: Vec<Option<(f32, f32)>> = grown
+            .iter()
+            .map(|stand| {
+                (stand.stand.props.iter())
+                    .filter_map(|kind| shapes.get(&kind.prop).copied())
+                    .min_by(|(wide, from), (other, other_from)| {
+                        (from / wide).total_cmp(&(other_from / other))
+                    })
+            })
+            .collect();
+        let below = grown
+            .iter()
+            .zip(&largest)
+            .map(|(stand, largest)| {
+                let largest = (*largest)?;
+                let outlines = |share: f64| outlines(pixel, largest, stand.grows_to(share));
+                if !outlines(0.0) {
+                    return None;
+                }
+                let (mut low, mut high) = (0.0, 1.0);
+                if outlines(high) {
+                    return Some(high);
+                }
+                for _ in 0..OUTLINED_SHARE_STEPS {
+                    let share = (low + high) / 2.0;
+                    if outlines(share) {
+                        low = share;
+                    } else {
+                        high = share;
+                    }
+                }
+                Some(high)
+            })
+            .collect();
+        Outlined {
+            pixel,
+            largest,
+            below,
+            shapes,
+        }
+    }
+}
+
+/// Whether a prop `wide` across that outlines once it shows `from` pixels wide does, grown to
+/// `scale` in a picture whose pixels span `pixel` metres.
+fn outlines(pixel: f32, (wide, from): (f32, f32), scale: f32) -> bool {
+    wide * scale / pixel >= from
+}
+
+impl StandsShown for Outlined {
+    fn below(&self, stand: usize) -> Option<f64> {
+        self.below[stand]
+    }
+
+    fn could_show(&self, stand: usize, _: f64, scale: f32) -> bool {
+        self.largest[stand].is_some_and(|largest| outlines(self.pixel, largest, scale))
+    }
+
+    fn shows(&self, _: usize, prop: &GrownProp) -> bool {
+        self.shapes
+            .get(&prop.placed.prop)
+            .is_some_and(|&shape| outlines(self.pixel, shape, prop.placed.scale))
+    }
+}
+
 impl PropShape {
     /// How wide the prop must show, in pixels, to be drawn as its outline rather than gathered
     /// into a stand: a canopy only once it shows large, as a map shows woods until it is drawn
@@ -426,6 +840,57 @@ impl PropShape {
         } else {
             OUTLINE_PIXELS
         }
+    }
+
+    /// The shape of a kind whose plan from above hasn't come: the ground it keeps anyone off.
+    fn of_footprint(footprint: &Footprint) -> Option<PropShape> {
+        let polygons: Vec<Polygon<f64>> = footprint
+            .outlines(Pos::origin(), Default::default(), 1.0)
+            .into_iter()
+            .map(|corners| {
+                Polygon::new(
+                    corners
+                        .iter()
+                        .map(|corner| Coord {
+                            x: corner.x,
+                            y: corner.y,
+                        })
+                        .collect(),
+                    Vec::new(),
+                )
+            })
+            .collect();
+        let area = polygons.iter().map(geo::Area::unsigned_area).sum::<f64>() as f32;
+        if area <= 0.0 {
+            return None;
+        }
+        let mut path = PathBuilder::new();
+        for polygon in &polygons {
+            let mut corners = polygon
+                .exterior()
+                .0
+                .iter()
+                .map(|at| (at.x as f32, at.y as f32));
+            let Some((x, y)) = corners.next() else {
+                continue;
+            };
+            path.move_to(x, y);
+            for (x, y) in corners {
+                path.line_to(x, y);
+            }
+            path.close();
+        }
+        let path = path.finish()?;
+        let middle = MultiPolygon(polygons).centroid()?;
+        Some(PropShape {
+            path,
+            middle: Vec2::new(middle.x() as f32, middle.y() as f32),
+            fill: FOOTPRINT_FILL,
+            area,
+            diameter: 2.0 * (area / std::f32::consts::PI).sqrt(),
+            kept: 1.0,
+            group: 0,
+        })
     }
 
     fn of(plan: &PlanFromAbove, footprint: &Footprint) -> Option<PropShape> {
@@ -440,12 +905,10 @@ impl PropShape {
         blur_grid(&mut cover, padded, padded, PLAN_SMOOTHING);
         let reach = plan.reach.0;
         let to_model = |at: Coord<f64>| Coord {
-            x: f64::from(plan.middle.x) + (at.x - 1.0) / side as f64 * 2.0 * f64::from(reach)
-                - f64::from(reach),
-            y: f64::from(plan.middle.y) + (at.y - 1.0) / side as f64 * 2.0 * f64::from(reach)
-                - f64::from(reach),
+            x: f64::from(plan.middle.x) + (at.x - 1.0) / side as f64 * 2.0 * reach - reach,
+            y: f64::from(plan.middle.y) + (at.y - 1.0) / side as f64 * 2.0 * reach - reach,
         };
-        let least = f64::from(2.0 * reach).powi(2) * LEAST_PLAN_PART;
+        let least = (2.0 * reach).powi(2) * LEAST_PLAN_PART;
         let traced = ContourBuilder::new(padded, padded, true)
             .contours(
                 &cover
@@ -468,7 +931,7 @@ impl PropShape {
                         .map(|ring| LineString(model(ring)))
                         .collect(),
                 )
-                .simplify(f64::from(reach) * PLAN_SIMPLIFYING)
+                .simplify(reach * PLAN_SIMPLIFYING)
             })
             .filter(|polygon| polygon.unsigned_area() >= least)
             .collect();
@@ -500,8 +963,8 @@ impl PropShape {
                     corners
                         .iter()
                         .map(|corner| Coord {
-                            x: f64::from(corner.x),
-                            y: f64::from(corner.y),
+                            x: corner.x,
+                            y: corner.y,
                         })
                         .collect(),
                     Vec::new(),
@@ -531,57 +994,6 @@ struct Placed {
     reach: f32,
 }
 
-/// The area's props by the cell of the ground they stand in.
-struct PropCells {
-    columns: usize,
-    rows: usize,
-    cells: Vec<Vec<u32>>,
-    /// The furthest any prop reaches past its cell.
-    reach: f32,
-}
-
-impl PropCells {
-    fn of(placed: &[Placed], bounds: Rect<Meters>) -> PropCells {
-        let columns = (bounds.width() / PROP_CELL.0).ceil().max(1.0) as usize;
-        let rows = (bounds.height() / PROP_CELL.0).ceil().max(1.0) as usize;
-        let mut cells = vec![Vec::new(); columns * rows];
-        for (index, placed) in placed.iter().enumerate() {
-            let (column, row) = cell_of(placed.at, columns, rows);
-            cells[row * columns + column].push(index as u32);
-        }
-        PropCells {
-            columns,
-            rows,
-            cells,
-            reach: placed.iter().map(|placed| placed.reach).fold(0.0, f32::max),
-        }
-    }
-
-    /// The props of `placed` whose models reach into `rect`.
-    fn near<'a>(
-        &'a self,
-        placed: &'a [Placed],
-        rect: Rect<Meters>,
-    ) -> impl Iterator<Item = &'a Placed> {
-        let wide = rect.inflate(self.reach, self.reach);
-        let (low_column, low_row) = cell_of(wide.min(), self.columns, self.rows);
-        let (high_column, high_row) = cell_of(wide.max(), self.columns, self.rows);
-        (low_row..=high_row)
-            .flat_map(move |row| {
-                (low_column..=high_column)
-                    .flat_map(move |column| &self.cells[row * self.columns + column])
-            })
-            .map(move |&index| &placed[index as usize])
-            .filter(move |placed| rect.inflate(placed.reach, placed.reach).contains(placed.at))
-    }
-}
-
-fn cell_of(at: Pos<Meters>, columns: usize, rows: usize) -> (usize, usize) {
-    let along =
-        |at: f32, count: usize| ((at / PROP_CELL.0).floor().max(0.0) as usize).min(count - 1);
-    (along(at.x, columns), along(at.y, rows))
-}
-
 /// Where a picture lies over the ground: the corner of its first pixel, and how far a pixel
 /// spans. The grids it is drawn from reach `MARGIN` pixels further each way, for what a shape
 /// past the picture's edge smooths into it.
@@ -593,16 +1005,17 @@ struct Canvas {
 impl Canvas {
     /// The middle of the grids' cell `(column, row)` on the ground.
     fn ground_at(&self, column: usize, row: usize) -> Pos<Meters> {
+        let pixel = f64::from(self.pixel);
         Pos::new(
-            self.origin.x + (column as f32 - MARGIN as f32 + 0.5) * self.pixel,
-            self.origin.y + (row as f32 - MARGIN as f32 + 0.5) * self.pixel,
+            self.origin.x + (column as f64 - MARGIN as f64 + 0.5) * pixel,
+            self.origin.y + (row as f64 - MARGIN as f64 + 0.5) * pixel,
         )
     }
 
     /// The grids' cell `at` lies in, which may lie past them.
     fn grid_at(&self, at: Pos<Meters>) -> (usize, usize) {
-        let along = |at: f32, origin: f32| {
-            ((at - origin) / self.pixel + MARGIN as f32)
+        let along = |at: f64, origin: f64| {
+            ((at - origin) / f64::from(self.pixel) + MARGIN as f64)
                 .floor()
                 .max(0.0) as usize
         };
@@ -611,9 +1024,10 @@ impl Canvas {
 
     /// Where on the picture `at` lies, in its pixels.
     fn picture_at(&self, at: Pos<Meters>) -> Vec2 {
+        let pixel = f64::from(self.pixel);
         Vec2::new(
-            (at.x - self.origin.x) / self.pixel,
-            (at.y - self.origin.y) / self.pixel,
+            ((at.x - self.origin.x) / pixel) as f32,
+            ((at.y - self.origin.y) / pixel) as f32,
         )
     }
 }
@@ -718,6 +1132,60 @@ impl Field {
             .unwrap_or_default()
     }
 
+    /// The lines along which the values cross each of `thresholds`, which rise, in the grids'
+    /// cells: each line in the pieces the blocks it runs through cut it into, a piece ending on
+    /// the point the next begins on, which a line drawn thinner than a pixel shows nothing of. A
+    /// trace reads every cell it is given once for each threshold, and of many thresholds few
+    /// cross any one block: so each block is traced on its own, at the thresholds its values
+    /// lie on both sides of.
+    fn lines_in_pieces(&self, thresholds: &[f32]) -> Vec<MultiLineString<f64>> {
+        let mut lines = vec![Vec::new(); thresholds.len()];
+        for row in (0..self.rows.saturating_sub(1)).step_by(TRACED_BLOCK) {
+            for column in (0..self.columns.saturating_sub(1)).step_by(TRACED_BLOCK) {
+                let across = (TRACED_BLOCK + 1).min(self.columns - column);
+                let down = (TRACED_BLOCK + 1).min(self.rows - row);
+                let values: Vec<f64> = (row..row + down)
+                    .flat_map(|row| {
+                        let from = row * self.columns + column;
+                        self.values[from..from + across].iter().copied()
+                    })
+                    .map(f64::from)
+                    .collect();
+                let (low, high) = values
+                    .iter()
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), value| {
+                        (low.min(*value), high.max(*value))
+                    });
+                // A threshold is crossed between a value under it and one at or over it.
+                let first = thresholds.partition_point(|threshold| f64::from(*threshold) <= low);
+                let past = thresholds.partition_point(|threshold| f64::from(*threshold) <= high);
+                let builder = ContourBuilder::new(across, down, true);
+                let on_edge = |point: &Coord<f64>| {
+                    point.x == 0.0
+                        || point.y == 0.0
+                        || point.x == across as f64
+                        || point.y == down as f64
+                };
+                let origin = Coord {
+                    x: (self.column + column) as f64,
+                    y: (self.row + row) as f64,
+                };
+                for at in first..past {
+                    let Ok(traced) = builder.lines(&values, &[f64::from(thresholds[at])]) else {
+                        continue;
+                    };
+                    let rings = traced.into_iter().flat_map(|line| line.into_inner().0.0);
+                    lines[at].extend(
+                        rings
+                            .flat_map(|ring| pieces_off(ring.0, on_edge))
+                            .map(|piece| piece.into_iter().map(|point| point + origin).collect()),
+                    );
+                }
+            }
+        }
+        lines.into_iter().map(MultiLineString).collect()
+    }
+
     fn builder(&self) -> ContourBuilder {
         ContourBuilder::new(self.columns, self.rows, true)
             .x_origin(self.column as f64)
@@ -729,51 +1197,76 @@ impl Field {
     }
 }
 
+/// The stretches of `ring`, which ends on the point it begins on, between the points `cut` holds
+/// for: the ring whole where it holds for none.
+fn pieces_off(ring: Vec<Coord<f64>>, cut: impl Fn(&Coord<f64>) -> bool) -> Vec<Vec<Coord<f64>>> {
+    let Some(first) = ring.iter().position(&cut) else {
+        return vec![ring];
+    };
+    let round = &ring[..ring.len() - 1];
+    let mut pieces = Vec::new();
+    let mut piece = Vec::new();
+    for point in round[first..].iter().chain(&round[..first]) {
+        if !cut(point) {
+            piece.push(*point);
+            continue;
+        }
+        let ended = std::mem::take(&mut piece);
+        if ended.len() > 1 {
+            pieces.push(ended);
+        }
+    }
+    if piece.len() > 1 {
+        pieces.push(piece);
+    }
+    pieces
+}
+
+/// How many cells a side the blocks a field's lines are traced in are.
+const TRACED_BLOCK: usize = 32;
+
 /// The grids of an area's ground the survey draws from.
 struct SurveyGround {
     heights: Heightfield,
     paint: PaintMap,
+    warmth: WarmthMap,
+    made: MadeTerrains,
     water: WaterSurface,
     waters: WaterMap,
 }
 
 impl SurveyGround {
-    /// This ground with every one of `tiles` read, for this copy alone.
-    fn holding(&self, tiles: Vec<TileAt>) -> Result<SurveyGround, ContentProblem> {
-        Ok(SurveyGround {
-            heights: self.heights.holding(tiles.iter().copied())?,
-            paint: self.paint.holding(tiles.iter().copied())?,
-            water: self.water.holding(tiles.iter().copied())?,
-            waters: self.waters.holding(tiles)?,
-        })
-    }
-
-    /// This ground as its overviews hold it.
-    fn unloaded(&self) -> SurveyGround {
-        SurveyGround {
-            heights: self.heights.unloaded(),
-            paint: self.paint.unloaded(),
-            water: self.water.unloaded(),
-            waters: self.waters.unloaded(),
+    fn laid(&self) -> LaidGround<'_> {
+        LaidGround {
+            paint: &self.paint,
+            heights: &self.heights,
+            warmth: &self.warmth,
+            water: &self.water,
+            made: &self.made,
         }
     }
 
-    /// The files of the tile at `at` of every grid: the hash `hashes` holds of the file a tile
+    /// The paths of the files every grid's tiles are read from.
+    fn stored_paths(&self) -> Vec<&str> {
+        let mut paths = stored_paths_of(&self.heights);
+        paths.extend(stored_paths_of(&self.paint));
+        paths.extend(stored_paths_of(&self.warmth));
+        paths.extend(stored_paths_of(&self.water));
+        paths.extend(stored_paths_of(&self.waters));
+        paths
+    }
+
+    /// The files of the tile at `key` of every grid: the hash `hashes` holds of the file a tile
     /// still holds its values as, else of the file it would be written as, so the files and the
     /// same values made in memory hash alike.
-    fn files_of(&self, at: TileAt, hashes: &BTreeMap<String, FileHash>) -> blake3::Hash {
-        let file = |stored: Option<&str>, encoded: &dyn Fn() -> Option<Arc<[u8]>>| match stored
-            .and_then(|path| hashes.get(path))
-        {
-            Some(hash) => hash.hash.clone(),
-            None => FileHash::of(encoded().as_deref().unwrap_or_default()).hash,
-        };
+    fn files_of(&self, key: TileKey, hashes: &HashMap<String, blake3::Hash>) -> blake3::Hash {
         let mut files = blake3::Hasher::new();
         for hash in [
-            file(self.heights.stored_at(at), &|| self.heights.encode_tile(at)),
-            file(self.paint.stored_at(at), &|| self.paint.encode_tile(at)),
-            file(self.water.stored_at(at), &|| self.water.encode_tile(at)),
-            file(self.waters.stored_at(at), &|| self.waters.encode_tile(at)),
+            file_of(&self.heights, key, hashes),
+            file_of(&self.paint, key, hashes),
+            file_of(&self.warmth, key, hashes),
+            file_of(&self.water, key, hashes),
+            file_of(&self.waters, key, hashes),
         ] {
             files.update(hash.as_bytes());
         }
@@ -792,17 +1285,29 @@ struct Grids {
 }
 
 impl Grids {
-    fn sample(canvas: &Canvas, ground: &SurveyGround) -> Grids {
-        let SurveyGround {
-            heights,
-            paint,
-            water,
-            waters,
-        } = ground;
-        let origin = Heightfield::sample_pos(0, 0);
-        let per_meter = SAMPLES_PER_METER as f32;
-        let (mut ground, mut level) = (heights.reader(), water.reader());
-        let (mut painted, mut which) = (paint.reader(), waters.reader());
+    /// The cells of each terrain, by its slot, in order.
+    fn cells_of_terrains(&self) -> Vec<Vec<usize>> {
+        let mut cells: Vec<Vec<usize>> = Vec::new();
+        for (at, &slot) in self.terrains.iter().enumerate() {
+            let slot = usize::from(slot);
+            if cells.len() <= slot {
+                cells.resize_with(slot + 1, Vec::new);
+            }
+            cells[slot].push(at);
+        }
+        cells
+    }
+
+    /// The grids of `canvas`, read from the values of `level` of `ground`.
+    fn sample(canvas: &Canvas, ground: &SurveyGround, level: u8) -> Result<Grids, ContentProblem> {
+        let first = canvas.ground_at(0, 0);
+        let last = canvas.ground_at(GRID - 1, GRID - 1);
+        let heights = Block::of(&ground.heights, level, first, last, true);
+        let surface = Block::of(&ground.water, level, first, last, true);
+        let paint = Block::read(level, first, last, false, |first, columns, rows| {
+            ground.laid().block_at(level, first, columns, rows)
+        });
+        let waters = Block::of(&ground.waters, level, first, last, false);
         let cells = GRID * GRID;
         let mut grids = Grids {
             heights: Vec::with_capacity(cells),
@@ -814,23 +1319,16 @@ impl Grids {
         for row in 0..GRID {
             for column in 0..GRID {
                 let at = canvas.ground_at(column, row);
-                let x = ((at.x - origin.x) * per_meter).max(0.0);
-                let y = ((at.y - origin.y) * per_meter).max(0.0);
-                let (left, top) = (x.floor() as u32, y.floor() as u32);
-                let (across, down) = (x.fract(), y.fract());
-                let mut height = |column: u32, row: u32| ground.sample(column, row).0;
-                let upper = height(left, top) * (1.0 - across) + height(left + 1, top) * across;
-                let lower =
-                    height(left, top + 1) * (1.0 - across) + height(left + 1, top + 1) * across;
-                grids.heights.push(upper * (1.0 - down) + lower * down);
-                let (nearest_column, nearest_row) = (x.round() as u32, y.round() as u32);
-                let surface = level.index(nearest_column, nearest_row);
-                let wet = surface.level() > ground.index(nearest_column, nearest_row).level();
-                levels.push(wet.then(|| level.sample(nearest_column, nearest_row).0));
-                let (column, row) = paint.pixel_at(at);
-                grids.terrains.push(painted.index(column, row));
-                let (column, row) = waters.pixel_at(at);
-                grids.waters.push(which.index(column, row));
+                let height = heights.between(at, |value| value.millimeters() as f64);
+                grids.heights.push((height / 1000.0) as f32);
+                let nearest = heights.nearest(at);
+                let water = surface.nearest(at);
+                let wet = water.height().is_some_and(|level| level > nearest.meters());
+                levels.push(wet.then(|| {
+                    (surface.between(at, |value| value.millimeters() as f64) / 1000.0) as f32
+                }));
+                grids.terrains.push(paint.nearest(at));
+                grids.waters.push(waters.nearest(at));
             }
         }
         for _ in 0..LEVEL_RUNS_ON {
@@ -847,9 +1345,96 @@ impl Grids {
         grids.depths = levels
             .iter()
             .zip(&grids.heights)
-            .map(|(level, height)| level.map_or(DRY.0, |level| (level - height).max(DRY.0)))
+            .map(|(level, height)| {
+                level.map_or(DRY.0 as f32, |level| (level - height).max(DRY.0 as f32))
+            })
             .collect();
-        grids
+        Ok(grids)
+    }
+}
+
+/// The values of one level of a grid over the ground a picture is drawn from.
+struct Block<T> {
+    /// Where the first value lies, as samples lie, or the corner of the first pixel.
+    first: Pos<Meters>,
+    spacing: f64,
+    columns: u32,
+    values: Vec<T>,
+}
+
+impl<T: Value> Block<T> {
+    /// The values of `level` of `grid` from `from` to `to`, as samples where `sampled` says so,
+    /// else as pixels.
+    fn of(
+        grid: &GroundGrid<T>,
+        level: u8,
+        from: Pos<Meters>,
+        to: Pos<Meters>,
+        sampled: bool,
+    ) -> Block<T> {
+        Block::read(level, from, to, sampled, |first, columns, rows| {
+            grid.block_kept(level, first, columns, rows)
+        })
+    }
+
+    /// The values `read` gives of `level` from `from` to `to`, as samples where `sampled` says
+    /// so, else as pixels: `read` is handed the first value, and how many columns and rows.
+    fn read(
+        level: u8,
+        from: Pos<Meters>,
+        to: Pos<Meters>,
+        sampled: bool,
+        read: impl FnOnce((i64, i64), u32, u32) -> Vec<T>,
+    ) -> Block<T> {
+        let spacing = TileKey::spacing(level).0;
+        let index = |at: f64, origin: f64| ((at - origin) / spacing).floor() as i64;
+        let first = (
+            index(from.x, GROUND_ORIGIN.x),
+            index(from.y, GROUND_ORIGIN.y),
+        );
+        let last = (
+            index(to.x, GROUND_ORIGIN.x) + 2,
+            index(to.y, GROUND_ORIGIN.y) + 2,
+        );
+        let (columns, rows) = ((last.0 - first.0 + 1) as u32, (last.1 - first.1 + 1) as u32);
+        let middle = if sampled { 0.0 } else { 0.5 };
+        Block {
+            first: Pos::new(
+                GROUND_ORIGIN.x + (first.0 as f64 + middle) * spacing,
+                GROUND_ORIGIN.y + (first.1 as f64 + middle) * spacing,
+            ),
+            spacing,
+            columns,
+            values: read(first, columns, rows),
+        }
+    }
+
+    fn at(&self, column: i64, row: i64) -> T {
+        let rows = self.values.len() as i64 / i64::from(self.columns);
+        let column = column.clamp(0, i64::from(self.columns) - 1);
+        let row = row.clamp(0, rows - 1);
+        self.values[(row * i64::from(self.columns) + column) as usize]
+    }
+
+    /// The value nearest `at`.
+    fn nearest(&self, at: Pos<Meters>) -> T {
+        self.at(
+            ((at.x - self.first.x) / self.spacing).round() as i64,
+            ((at.y - self.first.y) / self.spacing).round() as i64,
+        )
+    }
+
+    /// The value at `at` between the four around it, each as `amount` has it.
+    fn between(&self, at: Pos<Meters>, amount: impl Fn(T) -> f64) -> f64 {
+        let x = (at.x - self.first.x) / self.spacing;
+        let y = (at.y - self.first.y) / self.spacing;
+        let (column, row) = (x.floor(), y.floor());
+        let (u, v) = (x - column, y - row);
+        let (column, row) = (column as i64, row as i64);
+        let value = |column: i64, row: i64| amount(self.at(column, row));
+        let upper = value(column, row) * (1.0 - u) + value(column + 1, row) * u;
+        let lower = value(column, row + 1) * (1.0 - u) + value(column + 1, row + 1) * u;
+        upper * (1.0 - v) + lower * v
     }
 }
 
@@ -894,7 +1479,7 @@ fn reach_of(content: &Content, prop: PropId) -> f32 {
     let overhang = def
         .materials
         .values()
-        .map(|material| material.get(content).overhang.0)
+        .map(|material| material.get(content).overhang.0 as f32)
         .fold(0.0, f32::max);
     let model = content
         .built::<GltfInfos>()
@@ -907,7 +1492,7 @@ fn reach_of(content: &Content, prop: PropId) -> f32 {
                 .flat_map(|x| [low.z, high.z].map(|z| Vec2::new(x, z).length()))
                 .fold(0.0, f32::max)
         });
-    let footprint = def.footprint.reach().map(|reach| reach.0);
+    let footprint = def.footprint.reach().map(|reach| reach.0 as f32);
     model.or(footprint).unwrap_or(0.0) + overhang
 }
 
@@ -1050,7 +1635,7 @@ fn trace_contours(picture: &mut Pixmap, canvas: &Canvas, heights: &[f32]) {
     let steps: Vec<i64> =
         ((low / interval).ceil() as i64..=(high / interval).floor() as i64).collect();
     let thresholds: Vec<f32> = steps.iter().map(|step| *step as f32 * interval).collect();
-    for (step, line) in steps.iter().zip(heights.lines(&thresholds)) {
+    for (step, line) in steps.iter().zip(heights.lines_in_pieces(&thresholds)) {
         let (width, alpha) = if step.rem_euclid(CONTOUR_MAJOR) == 0 {
             CONTOUR_MAJOR_LINE
         } else {
@@ -1139,30 +1724,36 @@ fn blur_grid(values: &mut [f32], columns: usize, rows: usize, sigma: f32) {
     let total: f32 = weights.iter().sum();
     let weights: Vec<f32> = weights.iter().map(|weight| weight / total).collect();
     let mut passed = vec![0.0; values.len()];
-    let (last_column, last_row) = (columns as isize - 1, rows as isize - 1);
-    for row in 0..rows {
-        for column in 0..columns {
-            passed[row * columns + column] = weights
-                .iter()
-                .enumerate()
-                .map(|(index, weight)| {
-                    let along =
-                        (column as isize + index as isize - reach).clamp(0, last_column) as usize;
-                    values[row * columns + along] * weight
-                })
-                .sum();
+    for (line, blurred) in values
+        .chunks_exact(columns)
+        .zip(passed.chunks_exact_mut(columns))
+    {
+        for (index, &weight) in weights.iter().enumerate() {
+            let shift = index as isize - reach;
+            let length = columns as isize;
+            let first = (-shift).clamp(0, length) as usize;
+            let past = (length - shift).clamp(0, length) as usize;
+            let (before, rest) = blurred.split_at_mut(first);
+            let (within, after) = rest.split_at_mut(past - first);
+            before.iter_mut().for_each(|cell| *cell += weight * line[0]);
+            let from = (first as isize + shift) as usize;
+            for (cell, value) in within.iter_mut().zip(&line[from..]) {
+                *cell += weight * value;
+            }
+            after
+                .iter_mut()
+                .for_each(|cell| *cell += weight * line[columns - 1]);
         }
     }
-    for row in 0..rows {
-        for column in 0..columns {
-            values[row * columns + column] = weights
-                .iter()
-                .enumerate()
-                .map(|(index, weight)| {
-                    let along = (row as isize + index as isize - reach).clamp(0, last_row) as usize;
-                    passed[along * columns + column] * weight
-                })
-                .sum();
+    values.fill(0.0);
+    for (row, blurred) in values.chunks_exact_mut(columns).enumerate() {
+        for (index, &weight) in weights.iter().enumerate() {
+            let along =
+                (row as isize + index as isize - reach).clamp(0, rows as isize - 1) as usize;
+            let line = &passed[along * columns..(along + 1) * columns];
+            for (cell, value) in blurred.iter_mut().zip(line) {
+                *cell += weight * value;
+            }
         }
     }
 }
@@ -1193,7 +1784,7 @@ fn grid_index(column: usize, row: usize) -> usize {
 
 /// The ground a picture of `rect` is drawn from: as far past it as its grids reach.
 fn reached(rect: Rect<Meters>) -> Rect<Meters> {
-    let margin = MARGIN as f32 * rect.width() / MAP_PICTURE_PIXELS as f32;
+    let margin = MARGIN as f64 * rect.width() / f64::from(MAP_PICTURE_PIXELS);
     rect.inflate(margin, margin)
 }
 
@@ -1203,6 +1794,55 @@ fn by_scale(pixel: f32, (sharpest, coarsest): (f32, f32)) -> f32 {
     let sharpest_pixel = 1.0 / SAMPLES_PER_METER as f32;
     let zoomed_out = ((pixel / sharpest_pixel).log2() / RELIEF_LEVELS).clamp(0.0, 1.0);
     sharpest + (coarsest - sharpest) * zoomed_out
+}
+
+/// The level of the ground a picture of `rect` is drawn from: the coarsest whose values lie no
+/// farther apart than the picture's pixels.
+fn level_drawn(size: GroundSize, rect: Rect<Meters>) -> u8 {
+    let pixel = rect.width() / f64::from(MAP_PICTURE_PIXELS);
+    (0..size.top())
+        .take_while(|&level| TileKey::spacing(level + 1).0 <= pixel)
+        .count() as u8
+}
+
+/// The tiles of the ground a picture of `rect` is drawn from: those of the level it is drawn
+/// from that its grids reach, and every tile above them that they are made from.
+fn ground_drawn(size: GroundSize, rect: Rect<Meters>) -> BTreeSet<TileKey> {
+    let mut keys: BTreeSet<TileKey> = size
+        .keys_within(level_drawn(size, rect), reached(rect))
+        .collect();
+    let mut level: Vec<TileKey> = keys.iter().copied().collect();
+    while level.first().is_some_and(|key| key.level < size.top()) {
+        level = level
+            .iter()
+            .map(|key| key.parent())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        keys.extend(level.iter().copied());
+    }
+    keys
+}
+
+/// The files of `grid`'s tiles.
+fn stored_paths_of<T: Value>(grid: &GroundGrid<T>) -> Vec<&str> {
+    grid.sources()
+        .into_iter()
+        .filter_map(|key| grid.stored_at(key))
+        .collect()
+}
+
+/// The hash of the file `grid`'s tile at `key` is read from, `hashes` holding those of its files,
+/// else of the file it would be written as; nothing's where nothing says anything of it.
+fn file_of<T: Value>(
+    grid: &GroundGrid<T>,
+    key: TileKey,
+    hashes: &HashMap<String, blake3::Hash>,
+) -> blake3::Hash {
+    if let Some(hash) = grid.stored_at(key).and_then(|path| hashes.get(path)) {
+        return *hash;
+    }
+    blake3::hash(grid.encode_tile(key).as_deref().unwrap_or_default())
 }
 
 fn srgb_of(color: LinearRgba) -> [u8; 3] {
@@ -1220,8 +1860,8 @@ fn mixed(color: [u8; 3], toward: [u8; 3], share: f32) -> [u8; 3] {
 }
 
 /// The style the maps are drawn in, part of every picture's key: a change to how they are drawn
-/// changes it, so every baked map is out of date until it is baked again.
-const SURVEY_STYLE: u32 = 1;
+/// changes it, so every picture a player's machine kept is drawn again.
+const SURVEY_STYLE: u32 = 2;
 /// How many pixels the picture's grids reach past it each way: past everything that a pixel's
 /// look is worked out from, so the pictures of neighbouring squares meet without a seam. A stand
 /// reaches furthest: its gathering, its closing both ways and its smoothing.
@@ -1235,6 +1875,9 @@ const PROP_CELL: Meters = Meters(32.0);
 const PAPER: [u8; 3] = [246, 242, 228];
 /// The colour outlines are drawn in.
 const INK: [u8; 3] = [40, 35, 30];
+/// The fill of a kind drawn by its footprint while its plan from above comes: halfway from the
+/// paper to the ink, telling nothing of its colour.
+const FOOTPRINT_FILL: [u8; 3] = [143, 138, 129];
 /// How much of the way toward the paper a terrain's fill is lightened.
 const TERRAIN_PAPER: f32 = 0.3;
 /// How widely a terrain's shape is smoothed, in pixels.
@@ -1310,6 +1953,12 @@ const LEAST_PLAN_PART: f64 = 0.002;
 /// How many kinds of stand there are at the most, and how many rounds sort the props into them.
 const STAND_GROUPS: usize = 5;
 const GROUPING_ROUNDS: usize = 8;
+/// How many times the share under which a stand's sites grow props large enough to outline is
+/// halved in on.
+const OUTLINED_SHARE_STEPS: usize = 24;
+/// How many pixels apart a stand's thickness is read, blended between: well under the width its
+/// cover is gathered over, so the stands drawn are the same.
+const THICK_LATTICE: usize = 3;
 /// How widely the ground props too small to outline cover is gathered, in pixels, how much of
 /// it they must cover there to make a stand, and how widely a stand's edge is smoothed.
 const STAND_GATHERING: f32 = 2.5;

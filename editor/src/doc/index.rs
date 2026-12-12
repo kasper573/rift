@@ -64,7 +64,7 @@ impl<T> NodeGrid<T> {
 /// The side of the cells nodes are filed under.
 const CELL: Meters = Meters(32.0);
 /// How many cells along either side a node may cover and still be filed under each.
-const WIDEST: f32 = 16.0;
+const WIDEST: f64 = 16.0;
 
 /// Whether `a` and `b` share a point, edges included.
 fn meets(a: Rect<Meters>, b: Rect<Meters>) -> bool {

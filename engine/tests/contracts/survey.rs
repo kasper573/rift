@@ -1,16 +1,15 @@
-use std::path::Path;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use bevy::color::LinearRgba;
 use bevy::math::Vec2;
-use engine::core::content::{Content, FilesystemFolder, FolderReader, LoadPurpose, version};
-use engine::core::ground::{GroundSize, WaterSurface};
+use engine::core::content::Content;
+use engine::core::ground::{GroundSize, Heightfield, WaterSurface};
 use engine::core::render::world::gpu::impostor::{PLAN_PIXELS, PlanFromAbove};
 use engine::core::units::{MeterSize, Meters};
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::{self, AreaDef};
-use engine::systems::area_map::bake;
-use engine::systems::area_map::baked::{BakedMap, BakedMapSquare, MapPictureFile, MapTileKey};
+use engine::systems::area_map::drawn::MapTileKey;
 use engine::systems::area_map::pictures::{MAP_PICTURE_PIXELS, MapDetail, MapTile};
 use engine::systems::area_map::survey::{PropPlans, Survey};
 use serde_json::json;
@@ -55,6 +54,82 @@ fn a_map_draws_each_terrain_the_water_and_every_prop_from_its_plan_where_they_li
         beside[0] < beside[1] + 30,
         "the rock beside the hut {beside:?} shows no hut"
     );
+    assert!(!survey.provisional());
+
+    let hut_kind = content.declared::<PropDef>("hut").expect("the hut");
+    let coming = Survey::new(
+        &content,
+        loaded(&content),
+        DETAIL,
+        &PropPlans::new(),
+        &HashSet::from([hut_kind]),
+    );
+    assert!(
+        coming.provisional(),
+        "a survey drawn while a plan comes stands in for the whole one"
+    );
+    let east = coming
+        .draw(MapTile {
+            level: 0,
+            column: 2,
+            row: 0,
+        })
+        .expect("the field's ground reads");
+    let standing_in = pixel(&east, 2, 160.0, 32.0);
+    let beside = pixel(&east, 2, 160.0, 54.0);
+    assert!(
+        standing_in != beside && standing_in[0].abs_diff(standing_in[2]) < 30,
+        "the hut whose plan comes draws by its footprint {standing_in:?}, in no colour of its \
+         own, over the rock {beside:?}"
+    );
+}
+
+#[test]
+fn a_map_traces_an_even_slope_in_contour_lines_unbroken_across_a_picture() {
+    let size = GroundSize {
+        width: 184,
+        height: 64,
+    };
+    let slope = Heightfield::from_fn(size, HEIGHTS, |column, _| {
+        Meters(f64::from(column) / 16.0 - 7.5)
+    });
+    let content = Game::new()
+        .area("slope", &Map::open(184, 64), json!([]))
+        .ground("slope", &slope)
+        .hero("slope", 1.0, 1.0)
+        .edit_settings(|settings| settings["map_detail"] = json!(DETAIL.0))
+        .load();
+    let id = content.declared::<AreaDef>("slope").expect("the slope");
+    let area = area::loaded(&content, id).expect("the slope is loaded");
+    let survey = Survey::new(&content, area, DETAIL, &PropPlans::new(), &HashSet::new());
+
+    let picture = survey
+        .draw(MapTile {
+            level: 0,
+            column: 1,
+            row: 0,
+        })
+        .expect("the slope's ground reads");
+
+    let (rows, _) = picture.as_chunks::<{ MAP_PICTURE_PIXELS as usize * 4 }>();
+    let (pixels, _) = rows[0].as_chunks::<4>();
+    let ground = pixels
+        .iter()
+        .max_by_key(|color| pixels.iter().filter(|other| other == color).count())
+        .expect("a row of pixels");
+    let lines = pixels
+        .windows(2)
+        .filter(|pair| pair[0] == *ground && pair[1] != *ground)
+        .count();
+    assert_eq!(
+        lines, 8,
+        "ground that rises a metre every 8 m shows eight lines across a square of 64 m"
+    );
+    let broken = rows.iter().position(|row| *row != rows[0]);
+    assert_eq!(
+        broken, None,
+        "every line runs down the whole picture, a slope that rises the same all the way down"
+    );
 }
 
 #[test]
@@ -89,46 +164,6 @@ fn a_map_picture_is_drawn_again_only_where_what_it_shows_changed() {
         changed,
         [(0, 0), (2, 0)],
         "moving the hut changes the keys of the squares it left and came to, and no other"
-    );
-}
-
-#[test]
-fn a_baked_map_stands_current_in_its_bundle_until_what_a_square_shows_changes() {
-    let folder = tempfile::tempdir().expect("a scratch game folder");
-    field_game(10.0).write_to(folder.path());
-    let unbaked = standing_in(folder.path());
-    assert!(
-        unbaked.unbaked() && !unbaked.current(),
-        "an area never baked has no map: {unbaked:?}"
-    );
-
-    bake_keys(folder.path());
-    let baked = standing_in(folder.path());
-    assert!(
-        baked.current(),
-        "a map baked from the area as it is, read back from its bundle, is current: {baked:?}"
-    );
-
-    field_game(150.0).write_to(folder.path());
-    let moved = standing_in(folder.path());
-    assert_eq!(
-        (moved.missing, moved.extra),
-        (0, 0),
-        "moving a prop leaves every square of the map: {moved:?}"
-    );
-    assert!(
-        moved.out_of_date > 0 && moved.out_of_date < moved.squares,
-        "moving the hut puts the squares it left and came to out of date, and no other: {moved:?}"
-    );
-
-    edit_field(folder.path(), |row| {
-        row.map_detail = Some(MapDetail(DETAIL.0 * 2.0))
-    });
-    let sharper = standing_in(folder.path());
-    assert!(
-        sharper.squares > moved.squares && sharper.missing > 0 && !sharper.current(),
-        "an area sharper than the game's maps is drawn in squares of its own, which a map baked \
-         at the game's detail lacks: {sharper:?}"
     );
 }
 
@@ -168,62 +203,6 @@ fn field_game(hut_at: f32) -> Game {
         .edit_settings(|settings| settings["map_detail"] = json!(DETAIL.0))
 }
 
-/// How the field's map in the game at `folder` stands.
-fn standing_in(folder: &Path) -> bake::MapStanding {
-    let content = loaded_from(folder);
-    let id = content.declared::<AreaDef>("field").expect("the field");
-    bake::standing(&content, id).expect("the field's map stands somehow")
-}
-
-/// Writes the field's map into its bundle in the game at `folder` as a bake draws it, keyed by
-/// what each square shows, each picture a stand-in its keys don't read.
-fn bake_keys(folder: &Path) {
-    let content = loaded_from(folder);
-    let survey = survey_of(&content, &PropPlans::new());
-    let map = BakedMap {
-        squares: bake::squares_of(loaded(&content), DETAIL)
-            .into_iter()
-            .map(|tile| {
-                let square = BakedMapSquare {
-                    picture: MapPictureFile::Drawn(Arc::from(&b"a picture"[..])),
-                    key: Some(survey.key(tile)),
-                };
-                (tile, square)
-            })
-            .collect(),
-    };
-    edit_field(folder, |row| row.map = map);
-}
-
-/// Changes the field's file in the game at `folder` as `edit` changes its row.
-fn edit_field(folder: &Path, edit: impl FnOnce(&mut AreaDef)) {
-    let content = loaded_from(folder);
-    let id = content.declared::<AreaDef>("field").expect("the field");
-    let reader = FolderReader::new(
-        field_game(0.0).registry(),
-        Arc::new(FilesystemFolder(folder.to_path_buf())),
-    );
-    let path = id.path(&content);
-    let mut row: AreaDef = reader.read(path).expect("the field reads");
-    edit(&mut row);
-    let written = reader.write(path, &row).expect("the field writes");
-    for (file, bytes) in written.files {
-        std::fs::create_dir_all(folder.join(&file).parent().expect("a folder")).expect("folders");
-        std::fs::write(folder.join(file), bytes).expect("a file of the field");
-    }
-}
-
-fn loaded_from(folder: &Path) -> Content {
-    engine::core::content::load(
-        field_game(0.0).registry(),
-        Arc::new(FilesystemFolder(folder.to_path_buf())),
-        version::build(),
-        "the field did not load",
-        LoadPurpose::Check,
-    )
-    .unwrap_or_else(|report| panic!("{report}"))
-}
-
 /// The hut seen from above: a magenta square 4 m across.
 fn hut_plans(content: &Content) -> PropPlans {
     let hut = content.declared::<PropDef>("hut").expect("the hut");
@@ -240,7 +219,7 @@ fn hut_plans(content: &Content) -> PropPlans {
         hut,
         Arc::new(PlanFromAbove {
             middle: Vec2::ZERO,
-            reach: Meters(reach),
+            reach: Meters(f64::from(reach)),
             cover,
             color: LinearRgba::rgb(0.8, 0.05, 0.6),
         }),
@@ -248,7 +227,7 @@ fn hut_plans(content: &Content) -> PropPlans {
 }
 
 fn survey_of(content: &Content, plans: &PropPlans) -> Survey {
-    Survey::new(content, loaded(content), DETAIL, plans)
+    Survey::new(content, loaded(content), DETAIL, plans, &HashSet::new())
 }
 
 fn loaded(content: &Content) -> &area::Area {

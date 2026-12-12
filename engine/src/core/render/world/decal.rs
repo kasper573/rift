@@ -13,6 +13,7 @@ use bevy::shader::ShaderRef;
 use super::camera::GroundHeights;
 use super::terrain;
 use crate::core::math::Pos;
+use crate::core::render::RenderOrigin;
 use crate::core::units::{Meters, Radians};
 
 /// How far above the ground a decal is laid, so it draws over the terrain without fighting it.
@@ -128,6 +129,7 @@ type Decal<'a> = (
 
 pub(super) fn lay_decals(
     ground: Res<GroundHeights>,
+    origin: Res<RenderOrigin>,
     decals: Query<Decal>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<DecalMaterial>>,
@@ -142,8 +144,9 @@ pub(super) fn lay_decals(
         if laid != Some(&placing) {
             let patch = terrain::patch(
                 |at| ground.surface_at(at),
-                Vec2::new(decal.at.x, decal.at.y),
-                Vec2::splat(decal.size.0),
+                &origin,
+                origin.ground_point(decal.at),
+                Vec2::splat(decal.size.0 as f32),
                 decal.yaw.0,
                 LIFT,
             );

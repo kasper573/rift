@@ -198,3 +198,69 @@ fn a_rename_writes_the_new_path_wherever_a_file_or_the_settings_name_the_old_one
         assert!(!settings.contains(&format!("\"{start}\"")), "{settings}");
     }
 }
+
+#[test]
+fn a_reader_relisted_after_a_bundle_gains_or_loses_parts_reads_the_folder_as_one_made_anew() {
+    let game = game();
+    let area = path("area", "start");
+    let before = reader(&game);
+    let folder = game.folder();
+    let part = folder
+        .files
+        .keys()
+        .find(|file| file.starts_with(&format!("{area}/")) && !file.ends_with(".json"))
+        .expect("a ground part")
+        .clone();
+    let errors = |reader: &FolderReader, folder: &engine::core::content::MemoryFolder| {
+        let files: Vec<String> = folder.files.keys().cloned().collect();
+        let mut errors: Vec<String> = reader
+            .check(&files)
+            .errors
+            .iter()
+            .map(|error| format!("{error:?}"))
+            .collect();
+        errors.sort();
+        errors
+    };
+    let stray = |name: &str| format!("{area}/{name}");
+    for (gained, lost) in [
+        (vec![stray("stray.bin")], None),
+        (vec![], Some(part.clone())),
+        (
+            vec![stray("stray.bin"), stray("Stray.bin")],
+            Some(part.clone()),
+        ),
+    ] {
+        let strays = !gained.is_empty();
+        let mut after = game.folder();
+        let mut changed = gained.clone();
+        for file in gained {
+            after.files.insert(file, Arc::from(&b"stray"[..]));
+        }
+        if let Some(lost) = lost {
+            after.files.remove(&lost);
+            changed.push(lost);
+        }
+        let after = Arc::new(after);
+        let relisted = before
+            .relisting(after.clone(), &changed)
+            .expect("only the bundle's parts changed");
+        let anew = FolderReader::new(game.registry(), after.clone());
+
+        let found = errors(&anew, &after);
+        assert_eq!(strays, !found.is_empty(), "{found:?}");
+        assert_eq!(errors(&relisted, &after), found, "{changed:?}");
+        assert_eq!(
+            relisted.read::<AreaDef>(&area).is_ok(),
+            anew.read::<AreaDef>(&area).is_ok(),
+            "{changed:?}"
+        );
+    }
+    let outside = game.folder();
+    assert!(
+        before
+            .relisting(Arc::new(outside), &[path("sfx", "new")])
+            .is_none(),
+        "a path outside every bundle lists the folder anew"
+    );
+}

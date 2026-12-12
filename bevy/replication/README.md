@@ -123,8 +123,20 @@ the `ReplicationInterest` resource.
 
 Every send calls `prepare` once with the world mutable, then `seen_by` and `owns` for all clients at
 once, on every core, with the world shared. `prepare` is where an interest indexes the world, so that
-each client's question is a lookup rather than a scan. `seen_by` may list an entity more than once, or
-one that isn't replicated: duplicates count once, and what isn't replicated is not shown.
+each client's question is a lookup rather than a scan. `seen_by` lists each entity a client sees as a
+`Sighting`, with how far from the client it stands by any measure the interest keeps to. It may list an
+entity more than once, or one that isn't replicated: duplicates count once, and what isn't replicated is
+not shown.
+
+## A bounded send
+
+A crowd of thousands in one place would cost each send the square of its size: every client told every
+change of everyone. `ServerReplicationPlugin::bound` caps what a send tells each client with a
+`SendBound`: every change of the `nearest` entities it sees, and of the rest at most `in_turn` that have
+something to tell, each send going on from where the last left off. An entity coming into sight waits
+its turn as a changed one does; one leaving it is told at once. A client is told whole any component that
+changed since an earlier send than the last, so a client told late holds what the server does once its
+turn comes. An entity is serialized only when some client is told of it.
 
 A spatial grid is the usual interest: `prepare` files every replicated entity by its cell, and a client
 sees the cells around the entity it plays.
@@ -133,7 +145,7 @@ sees the cells around the entity it plays.
 use std::collections::HashMap;
 
 use bevy_ecs::prelude::*;
-use bevy_replication::{Interest, Replicated, ReplicationInterest};
+use bevy_replication::{Interest, Replicated, ReplicationInterest, Sighting};
 
 #[derive(Component, Clone, Copy, PartialEq, Eq, Hash)]
 struct Cell {
@@ -159,7 +171,7 @@ impl Interest for Grid {
         }
     }
 
-    fn seen_by(&self, world: &World, client: Entity, seen: &mut Vec<Entity>) {
+    fn seen_by(&self, world: &World, client: Entity, seen: &mut Vec<Sighting>) {
         let Some(&at) = world
             .get::<Plays>(client)
             .and_then(|plays| world.get::<Cell>(plays.0))
@@ -168,7 +180,9 @@ impl Interest for Grid {
         };
         for x in at.x - 1..=at.x + 1 {
             for y in at.y - 1..=at.y + 1 {
-                seen.extend(self.filed.get(&Cell { x, y }).into_iter().flatten());
+                let far = ((x - at.x).abs() + (y - at.y).abs()) as f32;
+                let filed = self.filed.get(&Cell { x, y }).into_iter().flatten();
+                seen.extend(filed.map(|&entity| Sighting { entity, far }));
             }
         }
     }

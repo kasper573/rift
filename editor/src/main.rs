@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use bevy::app::{TaskPoolOptions, TaskPoolPlugin, TaskPoolThreadAssignmentPolicy};
+use bevy::app::TaskPoolPlugin;
 use bevy::prelude::*;
 use bevy::window::{PresentMode, WindowResolution};
 use clap::error::ErrorKind;
@@ -11,13 +11,16 @@ use editor::scenes::SceneStep;
 use engine::core::assets::SyncedAssetReader;
 use engine::core::audio::playback::SfxPlugin;
 use engine::core::babble::BabblePlugin;
+use engine::core::jobs;
 use engine::core::math::Rng;
 use engine::core::render::world::WorldScenePlugin;
 use engine::core::stage::StagePlugin;
 use engine::core::text::StyledTextPlugin;
+use engine::core::timeline;
 use engine::core::vfx::render::VfxMaterialsPlugin;
 use engine::systems::actor::portrait::PortraitPlugin;
 use engine::systems::area::scenery::SceneryPlugin;
+use engine::systems::budgets::VideoBudgetPlugin;
 use engine::systems::launch;
 use strum::VariantNames;
 
@@ -43,11 +46,14 @@ struct Options {
     build_info: bool,
 }
 
-fn main() {
+service::windowed_allocator!();
+
+fn main() -> AppExit {
+    timeline::start();
     let options = Options::parse();
     if options.build_info {
         println!("{}", launch::build_info_line());
-        return;
+        return AppExit::Success;
     }
     let scene = options.scene.map(|json| {
         serde_json::from_str(&json).unwrap_or_else(|error| {
@@ -89,26 +95,23 @@ fn main() {
             })
             .set(ImagePlugin::default_nearest())
             .set(TaskPoolPlugin {
-                task_pool_options: TaskPoolOptions {
-                    compute: TaskPoolThreadAssignmentPolicy {
-                        max_threads: FRAME_WORKERS,
-                        ..TaskPoolOptions::default().compute
-                    },
-                    ..default()
-                },
+                task_pool_options: jobs::view_threads(FRAME_WORKERS),
             }),
     )
+    .add_plugins(engine::core::render::HardwareAdapterPlugin)
     .add_plugins((SfxPlugin, StyledTextPlugin, BabblePlugin))
     .add_plugins((WorldScenePlugin, VfxMaterialsPlugin, SceneryPlugin))
     .add_plugins((StagePlugin, PortraitPlugin))
+    .add_plugins(VideoBudgetPlugin(editor::budget::editor))
     .add_plugins(EditorPlugin { launch })
-    .run();
+    .add_plugins(jobs::FramesOnOneThread)
+    .run()
 }
 
-/// How many workers at most run a frame's systems side by side. The editor's frame is its
-/// interface and a view of a world at rest: hundreds of systems of a few microseconds each, where
-/// waking one more worker costs the frame more than the worker takes off it. What takes long is
-/// worked off the frame, on the pools kept for that.
+/// How many workers at most run the parallel passes within a frame's systems. The editor's frame
+/// is its interface and a view of a world at rest, where waking one more worker costs a pass more
+/// than the worker takes off it. What takes long is worked off the frame, on the pools kept for
+/// that.
 const FRAME_WORKERS: usize = 4;
 
 fn scene_help() -> String {

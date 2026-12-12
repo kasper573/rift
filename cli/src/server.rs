@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::time::Duration;
 
+use engine::core::timeline::Timeline;
 use engine::core::units::{Bytes, HourOfDay};
 use engine::systems::launch::{
     self, SERVER_ENV_PREFIX, ServerConfig, ServerDaylight, ServerReady, ServerWeather,
@@ -57,6 +58,8 @@ impl Freeing {
 pub struct GameServer {
     process: Child,
     ready: ServerReady,
+    /// What it did from its start until players could connect.
+    pub started: Timeline,
     /// The folder it saves into, gone with it.
     _run: TempDir,
 }
@@ -80,7 +83,8 @@ impl GameServer {
         .unwrap_or_else(|problem| panic!("{problem}"));
         GameServer {
             process,
-            ready,
+            ready: ready.ready,
+            started: ready.started,
             _run: run,
         }
     }

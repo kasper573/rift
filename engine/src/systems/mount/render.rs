@@ -136,7 +136,7 @@ fn carry(world: &mut World) {
                 } else {
                     1.0
                 };
-                let risen = from.0 + (surface.0 + height.0 - from.0) * closed;
+                let risen = from.0 + (surface.0 + height.0 - from.0) * f64::from(closed);
                 Some(Aloft(Meters(risen.max(surface.0))))
             }
         };

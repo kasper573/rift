@@ -1,17 +1,17 @@
-//! What the scenery stands for a sight, planned off the frame: the chunks of ground, the lights
-//! and the props acting of their own accord a view could take in from anywhere its eye may stand,
+//! What the scenery stands for a sight, planned off the frame: the lights and the props acting
+//! of their own accord a view could take in from anywhere its eye may stand,
 //! so a view turning, tilting or zooming within its sight plans nothing anew, and one moving
 //! across the ground plans anew only as it crosses into another cell of it. An eye that may stand any
 //! way round the ground stands near everything at its distance from it, so a view whose eye keeps
 //! its bearing says so, and is planned for that side alone.
 
-use std::f32::consts::{PI, TAU};
+use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
-use bevy::math::Vec3;
+use bevy::math::DVec3;
 use bevy::platform::collections::HashSet;
 
-use super::{Node, distance_to, nodes_for};
+use super::distance_to;
 use crate::core::ground::Heightfield;
 use crate::core::math::{Pos, Rect};
 use crate::core::render::camera::{CameraFraming, Lens};
@@ -58,8 +58,8 @@ impl Eyes {
     /// looks at: at any of its zooms and pitches, any way round.
     pub fn orbiting(framing: &CameraFraming, lift: Meters) -> Eyes {
         let (lowest, highest) = (
-            framing.lowest_pitch.radians().0,
-            framing.highest_pitch.radians().0,
+            f64::from(framing.lowest_pitch.radians().0),
+            f64::from(framing.highest_pitch.radians().0),
         );
         let (close, wide) = (framing.zooms.close.0, framing.zooms.wide.0);
         Eyes {
@@ -71,11 +71,13 @@ impl Eyes {
         }
     }
 
-    /// An eye standing at `eye` over the ground at `at`, `ground` metres high.
-    pub fn standing(eye: Vec3, at: Pos<Meters>, ground: Meters) -> Eyes {
-        let across = Meters(Pos::new(eye.x, eye.z).distance_to(at));
+    /// An eye standing at `eye`, in the world's own metres, over the ground at `at`, `ground`
+    /// metres high.
+    pub fn standing(eye: DVec3, at: Pos<Meters>, ground: Meters) -> Eyes {
+        let on_ground = Pos::new(eye.x, eye.z);
+        let across = Meters(on_ground.distance_to(at));
         let over = Meters(eye.y - ground.0);
-        let bearing = Radians((eye.z - at.y).atan2(eye.x - at.x));
+        let bearing = Radians((on_ground.y - at.y).atan2(on_ground.x - at.x) as f32);
         Eyes {
             nearest: across,
             farthest: across,
@@ -99,29 +101,29 @@ impl Bearings {
         let steps = (TAU * nearest.0 / PLAN_CELL.0)
             .ceil()
             .max(LEAST_BEARING_STEPS) as u32;
-        let step = TAU / steps.next_power_of_two() as f32;
-        let from = (from.0 / step).floor() * step;
-        let to = ((to.0 / step).floor() + 1.0) * step;
+        let step = TAU / steps.next_power_of_two() as f64;
+        let from = (f64::from(from.0) / step).floor() * step;
+        let to = ((f64::from(to.0) / step).floor() + 1.0) * step;
         if to - from >= TAU {
             return Bearings::Any;
         }
         Bearings::Within {
-            from: Radians(from),
-            to: Radians(to),
+            from: Radians(from as f32),
+            to: Radians(to as f32),
         }
     }
 
     /// The arc as its start and how far it turns, none when it goes all the way round.
-    fn arc(self) -> Option<(f32, f32)> {
+    fn arc(self) -> Option<(f64, f64)> {
         match self {
             Bearings::Any => None,
-            Bearings::Within { from, to } => Some((from.0, to.0 - from.0)),
+            Bearings::Within { from, to } => Some((f64::from(from.0), f64::from(to.0 - from.0))),
         }
     }
 }
 
 /// The fewest steps of a turn an eye's bearing is planned for.
-const LEAST_BEARING_STEPS: f32 = 16.0;
+const LEAST_BEARING_STEPS: f64 = 16.0;
 
 impl Sight {
     /// The sight the scenery plans for in place of this one: its ground taken to the middle of
@@ -137,7 +139,7 @@ impl Sight {
     /// so those may widen with its height.
     pub(super) fn widened(self) -> Sight {
         let cell = PLAN_CELL.0;
-        let middle = |at: f32| ((at / cell).floor() + 0.5) * cell;
+        let middle = |at: f64| ((at / cell).floor() + 0.5) * cell;
         let nearest = Meters((self.eyes.nearest.0 / cell).floor() * cell);
         Sight {
             at: Pos::new(middle(self.at.x), middle(self.at.y)),
@@ -164,12 +166,12 @@ impl Sight {
 const PLAN_CELL: Meters = Meters(16.0);
 
 /// The farthest ground within a cell lies from its middle.
-pub(super) const OFF_MIDDLE: f32 = PLAN_CELL.0 / std::f32::consts::SQRT_2;
+pub(super) const OFF_MIDDLE: f64 = PLAN_CELL.0 / std::f64::consts::SQRT_2;
 
 /// How far past where its eyes may stand a plan stands things: a cell, so that what a view moves
 /// onto stands before it reaches it, through the plan made for the next cell and the loads and
 /// expansions it asks for.
-pub(super) const AHEAD: f32 = PLAN_CELL.0;
+pub(super) const AHEAD: f64 = PLAN_CELL.0;
 
 /// A widened sight as the plan measures from it: where off the cell's middle any of its eyes may
 /// stand along the ground and how high, with the ground looked at lying anywhere in the cell, as
@@ -179,15 +181,17 @@ pub(super) struct Seen {
     pub sight: Sight,
     /// How far around the cell's middle the scenery stands, out to the far side of the cell.
     pub reach: Meters,
-    /// How far around the cell's middle the far field stands, as far past the horizon as the
-    /// scenery stands past the reach, where the sight has a horizon.
+    /// How far around the cell's middle everything stands, whatever the eye's distance: out to
+    /// the far side of the cell and a cell ahead, none for a sight that stands nothing whole.
+    pub whole: Meters,
+    /// How far off the sight the far field stands, where the sight has a horizon.
     pub horizon: Option<Meters>,
     /// How far an eye may stand along the ground off the ground looked at.
-    across: (f32, f32),
+    across: (f64, f64),
     /// The arc of bearings it may stand at, none for any.
-    arc: Option<(f32, f32)>,
+    arc: Option<(f64, f64)>,
     /// How high any eye may stand.
-    heights: (f32, f32),
+    heights: (f64, f64),
 }
 
 impl Seen {
@@ -199,18 +203,21 @@ impl Seen {
         let rise = (0..=steps)
             .flat_map(|row| (0..=steps).map(move |column| (column, row)))
             .map(|(column, row)| {
-                let off = |step: i32| -half + PLAN_CELL.0 * step as f32 / steps as f32;
+                let off = |step: i32| -half + PLAN_CELL.0 * step as f64 / steps as f64;
                 let ground = heights.height_at(Pos::new(at.x + off(column), at.y + off(row)));
                 (ground.0 - middle).abs()
             })
-            .fold(0.0, f32::max);
+            .fold(0.0, f64::max);
         let eyes = sight.eyes;
         Seen {
             sight,
             reach: Meters(sight.reach.0 + OFF_MIDDLE + AHEAD),
-            horizon: sight
-                .horizon
-                .map(|horizon| Meters(horizon.0 + OFF_MIDDLE + AHEAD)),
+            whole: if sight.reach.0 > 0.0 {
+                Meters(sight.reach.0 + OFF_MIDDLE + AHEAD)
+            } else {
+                Meters(0.0)
+            },
+            horizon: sight.horizon,
             across: (eyes.nearest.0, eyes.farthest.0),
             arc: eyes.bearings.arc(),
             heights: (
@@ -224,6 +231,31 @@ impl Seen {
         self.sight.at
     }
 
+    /// How much nearer than its eyes may come the plan takes them to come to the nodes it
+    /// splits: [`LEAD`](super::tree::LEAD), or a share of how far off the ground the eyes stand
+    /// where that is more, since a view moves across the ground the faster the farther off it is.
+    pub(super) fn lead(&self) -> Meters {
+        let eyes = self.sight.eyes;
+        let off = eyes.nearest.0.hypot(eyes.lowest.0);
+        Meters(super::tree::LEAD.0.max(off * super::tree::LEAD_SHARE))
+    }
+
+    /// How far the ground looked at may move with this plan still standing all a view there
+    /// asks for: within what it stands whole, or within its lead where it stands nothing whole.
+    pub(super) fn holds_within(&self) -> Meters {
+        if self.whole.0 > 0.0 {
+            self.whole
+        } else {
+            self.lead()
+        }
+    }
+
+    /// How far around the cell's middle a plan stands what the sight takes in within
+    /// `distance`: out to the far side of the cell, and a cell ahead.
+    pub(super) fn ahead_of(&self, distance: Meters) -> Meters {
+        Meters(distance.0 + OFF_MIDDLE + AHEAD)
+    }
+
     pub(super) fn lens(&self) -> Lens {
         self.sight.lens
     }
@@ -231,7 +263,7 @@ impl Seen {
     /// The order what lies at `point` stands in: what lies ahead of the eyes, as they look at the
     /// ground, before what lies behind them, the nearer the eyes the sooner. Eyes any way round
     /// have nothing behind them.
-    pub(super) fn order(&self, point: Pos<Meters>) -> (bool, f32) {
+    pub(super) fn order(&self, point: Pos<Meters>) -> (bool, f64) {
         let at = self.at();
         let Some((start, turn)) = self.arc else {
             return (false, point.distance_to(at));
@@ -243,7 +275,7 @@ impl Seen {
     }
 
     /// The nearest any eye may come to ground over `bounds` lying from `lowest` to `highest`.
-    pub(super) fn over(&self, bounds: Rect<Meters>, lowest: Meters, highest: Meters) -> f32 {
+    pub(super) fn over(&self, bounds: Rect<Meters>, lowest: Meters, highest: Meters) -> f64 {
         let at = self.at();
         let farthest = (at.x - bounds.min().x)
             .abs()
@@ -260,13 +292,8 @@ impl Seen {
         )
     }
 
-    /// How far above ground `highest` high its lowest eye may stand.
-    pub(super) fn above(&self, highest: Meters) -> f32 {
-        (self.heights.0 - highest.0).max(0.0)
-    }
-
     /// How finely the view shows what lies `from_eye` off it.
-    pub(super) fn detail(&self, from_eye: f32) -> Detail {
+    pub(super) fn detail(&self, from_eye: f64) -> Detail {
         Detail((2.0 * from_eye.max(NEAREST_GROUND.0).log2()).floor() as i32)
     }
 
@@ -275,12 +302,12 @@ impl Seen {
     /// `heights.1` high. Along the ground it is the gap to where the eyes stand round the middle,
     /// less as far as the ground looked at may lie off the middle; an arc of bearings away from
     /// the eyes' puts at least the nearest eye's distance times the sine of the angle between.
-    fn nearest(&self, across: (f32, f32), arc: Option<(f32, f32)>, heights: (f32, f32)) -> f32 {
+    fn nearest(&self, across: (f64, f64), arc: Option<(f64, f64)>, heights: (f64, f64)) -> f64 {
         let gap =
-            |(low, high): (f32, f32), (from, to): (f32, f32)| (from - high).max(low - to).max(0.0);
+            |(low, high): (f64, f64), (from, to): (f64, f64)| (from - high).max(low - to).max(0.0);
         let turned = match (arc, self.arc) {
             (Some(arc), Some(eyes)) => {
-                self.across.0 * apart(arc, eyes).min(std::f32::consts::FRAC_PI_2).sin()
+                self.across.0 * apart(arc, eyes).min(std::f64::consts::FRAC_PI_2).sin()
             }
             _ => 0.0,
         };
@@ -293,7 +320,7 @@ impl Seen {
 
 /// The arc of bearings from `at` to the points of `bounds`, as its start and how far it turns:
 /// none when `at` lies within them.
-fn arc_of(bounds: Rect<Meters>, at: Pos<Meters>) -> Option<(f32, f32)> {
+fn arc_of(bounds: Rect<Meters>, at: Pos<Meters>) -> Option<(f64, f64)> {
     if bounds.contains(at) {
         return None;
     }
@@ -302,7 +329,7 @@ fn arc_of(bounds: Rect<Meters>, at: Pos<Meters>) -> Option<(f32, f32)> {
     let (least, most) = crate::core::geometry::corners(bounds)
         .into_iter()
         .map(|corner| wrapped((corner.y - at.y).atan2(corner.x - at.x) - toward + PI) - PI)
-        .fold((0.0f32, 0.0f32), |(least, most), turn| {
+        .fold((0.0f64, 0.0f64), |(least, most), turn| {
             (least.min(turn), most.max(turn))
         });
     Some((toward + least, most - least))
@@ -310,7 +337,7 @@ fn arc_of(bounds: Rect<Meters>, at: Pos<Meters>) -> Option<(f32, f32)> {
 
 /// The least angle between a bearing of the arc `a` and one of the arc `b`, each its start and
 /// how far it turns.
-fn apart(a: (f32, f32), b: (f32, f32)) -> f32 {
+fn apart(a: (f64, f64), b: (f64, f64)) -> f64 {
     if wrapped(b.0 - a.0) <= a.1 || wrapped(a.0 - b.0) <= b.1 {
         return 0.0;
     }
@@ -318,7 +345,7 @@ fn apart(a: (f32, f32), b: (f32, f32)) -> f32 {
 }
 
 /// `angle` taken round into a single turn from nothing.
-fn wrapped(angle: f32) -> f32 {
+fn wrapped(angle: f64) -> f64 {
     angle.rem_euclid(TAU)
 }
 
@@ -330,7 +357,7 @@ pub(super) struct Detail(i32);
 impl Detail {
     /// How far off the eye what shows at this detail is taken to be.
     pub(super) fn distance(self) -> Meters {
-        Meters((self.0 as f32 / 2.0).exp2())
+        Meters((self.0 as f64 / 2.0).exp2())
     }
 }
 
@@ -346,12 +373,9 @@ pub(super) struct Planner {
     pub acting: SpatialIndex,
 }
 
-/// What the scenery stands for a sight: where it is seen from, the ground's chunks and the
-/// lights.
+/// What the scenery stands for a sight: where it is seen from, and the lights.
 pub(super) struct Plan {
     pub seen: Seen,
-    /// The chunks of ground, finest first.
-    pub ground: Vec<Node>,
     pub lights: NearPlan,
     /// Of the area's props that act of their own accord, by their place among those.
     pub acting: NearPlan,
@@ -366,19 +390,14 @@ pub(super) struct NearPlan {
 
 /// How far past its reach the view keeps what stands, so pacing back and forth over the edge
 /// stands nothing twice.
-pub(super) const KEEP_SHARE: f32 = 1.25;
+pub(super) const KEEP_SHARE: f64 = 1.25;
 
 impl Planner {
     pub(super) fn plan(&self, sight: Sight, heights: &Heightfield) -> Plan {
         let seen = Seen::of(sight, heights);
-        let mut ground = nodes_for(heights, &seen, OFF_MIDDLE + AHEAD);
-        ground.sort_by_key(|node| node.level);
         Plan {
-            ground,
             lights: plan_near(&self.lights, &seen, |index| self.area.lights[index].at),
-            acting: plan_near(&self.acting, &seen, |index| {
-                self.area.props[self.area.acting[index]].at
-            }),
+            acting: plan_near(&self.acting, &seen, |index| self.area.acting[index].at),
             seen,
         }
     }

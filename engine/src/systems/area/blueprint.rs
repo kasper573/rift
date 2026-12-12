@@ -1,12 +1,13 @@
 use std::collections::BTreeMap;
 use std::io;
+use std::sync::{Arc, OnceLock};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::scene::{self, Holes, ModuleNode, SCENE, SCENE_FILE, SceneNode, scene_file};
-use super::{AreaId, AreaModule, ObjectShape};
+use super::{AreaId, AreaModule, ModuleFields, ObjectShape};
 use crate::core::audio::soundscape::SoundscapeShape;
 use crate::core::content::id::{Leaf, in_scope, nearest, nearest_path, read_aside};
 use crate::core::content::is_device;
@@ -28,7 +29,8 @@ pub type BlueprintId = ContentId<BlueprintDef>;
 /// Placements nest at most this deep.
 pub const MAX_DEPTH: usize = 8;
 pub const MAX_PARTS: usize = 4096;
-/// How many modules an area holds flattened, per square of its ground.
+/// How many modules an area holds flattened on any tile of its ground, and bound to no stretch of
+/// it.
 pub const MAX_AREA_PARTS: usize = 65_536;
 pub const MAX_VARIABLES: usize = 32;
 
@@ -42,7 +44,7 @@ pub struct BlueprintDef {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub variables: BTreeMap<String, Variable>,
     #[serde(skip)]
-    pub scene: Vec<SceneNode>,
+    pub scene: Arc<Vec<SceneNode>>,
 }
 
 impl ContentFile for BlueprintDef {
@@ -56,7 +58,7 @@ impl ContentFile for BlueprintDef {
                 height: 4,
             },
             variables: BTreeMap::new(),
-            scene: Vec::new(),
+            scene: Arc::default(),
         })
     }
 
@@ -87,7 +89,7 @@ impl Bundle for BlueprintDef {
     const WRITTEN: &'static [PartSpec] = &[SCENE];
 
     fn read_parts(&mut self, parts: &mut Parts) {
-        scene::read(&mut self.scene, &self.variables, parts);
+        scene::read(Arc::make_mut(&mut self.scene), &self.variables, parts);
         let used = scene::holes(&self.scene);
         for name in self.variables.keys() {
             if !used.contains(name) {
@@ -173,38 +175,34 @@ pub(super) fn read_module(
 }
 
 /// The fields of a module, without its kind, as its file holds them: a hole at each of its holes.
-pub(super) fn write_module(
-    module: &AreaModule,
+pub(super) fn write_module<'a>(
+    module: &'a AreaModule,
     holes: &Holes,
-) -> Result<serde_json::Map<String, Value>, serde_json::Error> {
+) -> Result<WrittenModule<'a>, serde_json::Error> {
+    if holes.0.is_empty() {
+        return Ok(WrittenModule::Whole(module.fields()));
+    }
     // Through text, since a `Value` holds an f32 widened to the f64 nearest it, which writes far
     // longer than the f32 itself does.
-    let text = match module {
-        AreaModule::Object(fields) => serde_json::to_string(fields),
-        AreaModule::SafeZone(fields) => serde_json::to_string(fields),
-        AreaModule::Soundscape(fields) => serde_json::to_string(fields),
-        AreaModule::Prop(fields) => serde_json::to_string(fields),
-        AreaModule::Scatter(fields) => serde_json::to_string(fields),
-        AreaModule::Light(fields) => serde_json::to_string(fields),
-        AreaModule::Fog(fields) => serde_json::to_string(fields),
-        AreaModule::Blueprint(fields) => serde_json::to_string(fields),
-        AreaModule::Spawner(fields) => serde_json::to_string(fields),
-        AreaModule::Resident(fields) => serde_json::to_string(fields),
-        AreaModule::Script(fields) => serde_json::to_string(fields),
-        AreaModule::CharacterPlace(fields) => serde_json::to_string(fields),
-        AreaModule::Overlook(fields) => serde_json::to_string(fields),
-    }?;
-    let mut json: Value = serde_json::from_str(&text)?;
+    let mut json: Value = serde_json::from_str(&serde_json::to_string(&module.fields())?)?;
     for (pointer, name) in &holes.0 {
         let mark = serde_json::to_value(HoleMark { var: name.clone() })?;
         put(&mut json, pointer, mark);
     }
     match json {
-        Value::Object(fields) => Ok(fields),
+        Value::Object(fields) => Ok(WrittenModule::Holed(fields)),
         _ => Err(serde::ser::Error::custom(
             "a module's fields written as an object",
         )),
     }
+}
+
+/// A module's fields as its file holds them: as they are, or with a mark in each hole.
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(super) enum WrittenModule<'a> {
+    Whole(ModuleFields<'a>),
+    Holed(serde_json::Map<String, Value>),
 }
 
 /// The module of `node` with each hole filled by the value `values` gives its variable, or else
@@ -355,9 +353,31 @@ pub struct Flattened {
     /// The placed blueprints it came through, each with the path of the node in that blueprint's
     /// scene that is the module or places the next one.
     pub chain: Vec<(BlueprintId, String)>,
+    written: OnceLock<String>,
 }
 
 impl Flattened {
+    fn new(module: AreaModule, origin: String, chain: Vec<(BlueprintId, String)>) -> Flattened {
+        Flattened {
+            module,
+            origin,
+            chain,
+            written: OnceLock::new(),
+        }
+    }
+
+    /// The module as it is written, ids as the paths they name in `content`, the content it was
+    /// flattened in. Written once: a load holds a module to its rules again by how it was written
+    /// in the load before.
+    pub fn written(&self, content: &Content) -> &str {
+        self.written.get_or_init(|| {
+            with_content(ContentScope::of(content), || {
+                serde_json::to_string(&self.module).unwrap_or_default()
+            })
+            .0
+        })
+    }
+
     /// The file and JSON pointer of the node the module was written as.
     pub fn site(&self, content: &Content, area: AreaId) -> (String, String) {
         match self.chain.last() {
@@ -462,11 +482,7 @@ pub fn flatten_kept(
                 };
                 cx.expand(placement, placement.at, placement.yaw, &placement.values);
             }
-            module => out.push(Flattened {
-                module: module.clone(),
-                origin: pointer,
-                chain: Vec::new(),
-            }),
+            module => out.push(Flattened::new(module.clone(), pointer, Vec::new())),
         }
     }
     Flattening {
@@ -766,11 +782,8 @@ impl Expansion<'_> {
                 }
                 mut module => {
                     place(&mut module, at, yaw);
-                    self.out.push(Flattened {
-                        module,
-                        origin: self.origin.clone(),
-                        chain,
-                    });
+                    self.out
+                        .push(Flattened::new(module, self.origin.clone(), chain));
                 }
             }
         }
@@ -915,6 +928,9 @@ pub fn place(module: &mut AreaModule, at: Pos<Meters>, yaw: Degrees) {
         AreaModule::Spawner(spawner) => {
             spawner.within = spawner.within.map(rect);
         }
+        AreaModule::Habitat(habitat) => {
+            habitat.within = habitat.within.map(rect);
+        }
         AreaModule::Resident(resident) => {
             resident.at = point(resident.at);
             resident.facing = turned(resident.facing);
@@ -926,6 +942,11 @@ pub fn place(module: &mut AreaModule, at: Pos<Meters>, yaw: Degrees) {
         AreaModule::Overlook(overlook) => {
             overlook.eye = point(overlook.eye);
             overlook.target = point(overlook.target);
+        }
+        AreaModule::Region(region) => {
+            for at in &mut region.border {
+                *at = point(*at);
+            }
         }
         AreaModule::Blueprint(_) | AreaModule::Script(_) => {}
     }

@@ -55,6 +55,9 @@ pub struct ContentTree {
 
 struct Listing {
     from: ListedFrom,
+    /// Every file the folder holds, each beside its path lowercased, for a search to match
+    /// without walking the folder again at every key typed.
+    leaves: Arc<Vec<(String, String)>>,
     /// While anything narrows the tree: every row shown, and folders above them.
     shown: Option<Arc<HashSet<String>>>,
     /// The rows of each folder listed so far, in order.
@@ -748,11 +751,23 @@ impl<'a> GameFolder<'a> {
             let mut listing = tree.listing.lock().unwrap_or_else(PoisonError::into_inner);
             let listing = match &mut *listing {
                 Some(listing) if listing.from == from => listing,
-                stale => stale.insert(Listing {
-                    from,
-                    shown: filtered.then(|| Arc::new(folder.find_shown(tree, view, &needle))),
-                    children: HashMap::new(),
-                }),
+                stale => {
+                    let leaves = stale
+                        .take()
+                        .filter(|listed| {
+                            (listed.from.files, listed.from.generation)
+                                == (from.files, from.generation)
+                        })
+                        .map_or_else(|| Arc::new(folder.leaves()), |listed| listed.leaves);
+                    let shown =
+                        filtered.then(|| Arc::new(folder.find_shown(tree, view, &needle, &leaves)));
+                    stale.insert(Listing {
+                        from,
+                        leaves,
+                        shown,
+                        children: HashMap::new(),
+                    })
+                }
             };
             listing.shown.clone()
         };
@@ -775,19 +790,19 @@ impl<'a> GameFolder<'a> {
 
     /// The rows left once the tree is narrowed and its kinds chosen: what passes, the folders
     /// above it, and every other folder unless it is hidden for showing nothing.
-    fn find_shown(&self, tree: &ContentTree, view: &TreeView, needle: &str) -> HashSet<String> {
+    fn find_shown(
+        &self,
+        tree: &ContentTree,
+        view: &TreeView,
+        needle: &str,
+        leaves: &[(String, String)],
+    ) -> HashSet<String> {
         let unused = &self.project.unused;
         let mut shown = HashSet::new();
-        let mut leaves: Vec<&str> = Vec::new();
-        let held = (self.index.children.values().flatten()).chain(self.missing.values().flatten());
-        leaves.extend(
-            held.map(String::as_str)
-                .filter(|path| !self.is_folder(path)),
-        );
-        for path in leaves {
-            let kind = self.kind_of(path);
-            let passes = !view.hidden_kinds.contains(kind)
-                && (needle.is_empty() || path.to_lowercase().contains(needle))
+        for (path, lowercased) in leaves {
+            let passes = (needle.is_empty() || lowercased.contains(needle))
+                && (view.hidden_kinds.is_empty()
+                    || !view.hidden_kinds.contains(self.kind_of(path)))
                 && (!tree.only_unsaved || self.unsaved.contains(path))
                 && (!tree.only_unused || unused.row(path).is_some() || unused.has_asset(path));
             if passes {
@@ -801,6 +816,15 @@ impl<'a> GameFolder<'a> {
             shown.extend(self.index.folders.iter().cloned());
         }
         shown
+    }
+
+    /// Every file the folder holds, there or missing, each beside its path lowercased.
+    fn leaves(&self) -> Vec<(String, String)> {
+        (self.index.children.values().flatten())
+            .chain(self.missing.values().flatten())
+            .filter(|path| !self.is_folder(path))
+            .map(|path| (path.clone(), path.to_lowercase()))
+            .collect()
     }
 
     fn is_missing(&self, path: &str) -> bool {

@@ -16,7 +16,7 @@ use engine::systems::item::{Inventory, ItemDef, ItemKind, UseItemRequest};
 use engine::systems::movement::{MoveRequest, MoveSeq, Position};
 use engine::systems::npc::Npc;
 use engine::systems::player::snapshot::{CharacterSnapshot, JoinAs, JoinOrigin, start_of};
-use engine::systems::player::{ClientId, Players};
+use engine::systems::player::{AreaDrawn, ArrivalHold, ClientId, Players};
 use engine::systems::skill::{
     Affects, CastAim, Hotbar, HotbarEntry, SkillDef, Targeting, UseSkillRequest,
 };
@@ -102,6 +102,14 @@ pub fn act(
         let Some(player) = player_of(world, conn) else {
             continue;
         };
+        // The server holds a character where it arrives until its client says the place is
+        // drawn, and these clients draw nothing, as a headless one doesn't.
+        if world
+            .get::<ArrivalHold>(player)
+            .is_some_and(|hold| !hold.drawn)
+        {
+            from_client(world, conn, AreaDrawn);
+        }
         let turn = |every: usize| (tick + index).is_multiple_of(every);
         let round = |every: usize| tick / every + first + index;
         match Role::of(index) {
@@ -212,7 +220,7 @@ fn walk(world: &mut World, conn: Entity, player: Entity, round: usize, size: Siz
     let Some(at) = world.get::<Position>(player).map(|position| position.pos) else {
         return;
     };
-    let heading = round as f32 * GOLDEN_ANGLE;
+    let heading = round as f64 * GOLDEN_ANGLE;
     let to = Pos::new(
         (at.x + heading.cos() * STRIDE.0).clamp(EDGE.0, size.width - EDGE.0),
         (at.y + heading.sin() * STRIDE.0).clamp(EDGE.0, size.height - EDGE.0),
@@ -229,7 +237,7 @@ fn walk(world: &mut World, conn: Entity, player: Entity, round: usize, size: Siz
 
 /// A turn that never comes round to the same heading, so a walker's clicks fan out over the
 /// ground rather than pace a line.
-const GOLDEN_ANGLE: f32 = 2.399_963;
+const GOLDEN_ANGLE: f64 = 2.399_963;
 
 /// Picks the `round`th choice of the conversation `player` is in, or leaves one that offers none;
 /// out of one, walks up to the nearest one who talks.

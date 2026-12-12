@@ -14,6 +14,7 @@ use engine::core::units::Meters;
 use engine::systems::GameSettings;
 use engine::systems::area::Place;
 use engine::systems::input::map::InputAction;
+use engine::systems::mount::{MountId, Travels};
 use engine::systems::player::snapshot::CharacterSnapshot;
 use serde::{Deserialize, Serialize};
 
@@ -38,6 +39,16 @@ pub struct ScenarioSlots {
     pub walk_to: Option<Pos<Meters>>,
     /// The test character the scenarios play, else the game's first.
     pub character: Option<ContentId<CharacterSnapshot>>,
+    /// A high place the view takes in the most land from, else the highest walkable ground of
+    /// home's area.
+    pub lookout: Option<Place>,
+    /// Places far apart a journey is put through in turn, else walkable ground spread over the
+    /// whole of home's area.
+    pub journey: Vec<Place>,
+    /// The mount a ride over the land is made on, else the game's first that rides the ground.
+    pub ride: Option<MountId>,
+    /// The mount a flight over the land is made on, else the game's first that flies.
+    pub fly: Option<MountId>,
 }
 
 pub const SLOTS_FILE: &str = "bench/scenarios.json";
@@ -83,6 +94,21 @@ impl ScenarioSlots {
         }
         if self.walk_to.is_none() {
             self.walk_to = places::walkable_toward(content, home, &WALKS);
+        }
+        if self.lookout.is_none() {
+            self.lookout = places::lookout(content, home.area);
+        }
+        if self.journey.is_empty() {
+            self.journey = places::journey(content, home.area);
+        }
+        if self.ride.is_none() {
+            self.ride =
+                places::mount_travelling(content, |travels| matches!(travels, Travels::Riding));
+        }
+        if self.fly.is_none() {
+            self.fly = places::mount_travelling(content, |travels| {
+                matches!(travels, Travels::Flying { .. })
+            });
         }
     }
 }

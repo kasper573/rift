@@ -352,7 +352,7 @@ pub fn ensure_view(editor: &mut Editor, key: &str) {
         key,
         ItemView {
             page: ItemPage::default(),
-            camera: stage::framing(radius.max(0.4)),
+            camera: stage::framing(f64::from(radius.max(0.4))),
             picture: StagePicture::default(),
             wield: wield::WieldView::default(),
             worn: worn::WornView::default(),

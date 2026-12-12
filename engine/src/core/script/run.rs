@@ -755,7 +755,7 @@ fn read_batch(
     let mut reads: Vec<Read> = if par::few(running.len()) {
         running.into_iter().map(read).collect()
     } else {
-        let grain = par::grain(running.len());
+        let grain = par::grain(world, running.len());
         running
             .into_par_iter()
             .with_min_len(grain)

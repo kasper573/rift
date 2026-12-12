@@ -9,8 +9,10 @@ use std::time::SystemTime;
 
 use engine::core::content::files;
 use engine::core::content::{
-    ContentFolder, FileHash, FileHashes, FolderEntry, SETTINGS_FILE, entries_in, table_of,
+    BundlePartLists, ContentFolder, ContentScope, FileHash, FileHashes, FileVersion, FolderEntry,
+    SETTINGS_FILE, entries_in, table_of,
 };
+use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::registry;
 use imbl::ordmap::DiffItem;
 use imbl::{OrdMap, OrdSet};
@@ -19,6 +21,7 @@ use quick_cache::{Options, OptionsBuilder, Weighter};
 use rayon::prelude::*;
 
 pub use super::index::FolderIndex;
+use crate::doc::ops::SceneOp;
 
 pub type FileBytes = Arc<[u8]>;
 
@@ -43,18 +46,23 @@ pub struct ProjectFiles {
     vouched: Option<Arc<Vouched>>,
 }
 
-/// The files of a copy that loaded whole, by their stamps there, with their hashes: what the
-/// folder vouches for to the loader while a file keeps its stamp and no path came or went.
+/// The files of a copy that loaded whole, by their stamps there, with their hashes, and the parts
+/// its bundles held: what the folder vouches for to the loader while a file keeps its stamp, and
+/// a bundle the parts it held.
 pub(crate) struct Vouched {
-    paths_revision: u64,
     files: HashMap<String, (FileStamp, FileHash)>,
+    parts: BundlePartLists,
 }
 
 impl Vouched {
-    /// The files of `sound`, a copy that loaded whole with `hashes`.
-    pub(crate) fn of(sound: &ProjectFiles, hashes: &FileHashes) -> Vouched {
+    /// The files of `sound`, a copy that loaded whole with `hashes`, its bundles holding `parts`.
+    pub(crate) fn of(
+        sound: &ProjectFiles,
+        hashes: &FileHashes,
+        parts: &BundlePartLists,
+    ) -> Vouched {
         Vouched {
-            paths_revision: sound.paths_revision,
+            parts: BundlePartLists(parts.0.clone()),
             files: hashes
                 .0
                 .iter()
@@ -93,6 +101,15 @@ pub struct DiskFile {
 }
 
 impl DiskFile {
+    /// The file's version, as [`FileVersion::on_disk`] tells it.
+    fn version(&self) -> FileVersion {
+        let changed = self
+            .modified
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_nanos());
+        FileVersion(format!("{}@{changed}", self.len))
+    }
+
     fn of(metadata: &std::fs::Metadata) -> DiskFile {
         DiskFile {
             len: metadata.len(),
@@ -136,7 +153,25 @@ struct Edited {
     make: Option<MakeBytes>,
     hash: OnceLock<String>,
     json: OnceLock<Option<Arc<serde_json::Value>>>,
+    /// How it was made from the entry before it at its path, when it was made by changing that
+    /// one's scene.
+    came: Option<Arc<SceneCame>>,
 }
+
+/// The changes that made a scene file from the one before it at its path, the entry `from` is the
+/// same as, their ids among the paths of `scope`; with how that one came, as far back as
+/// [`CAME_KEPT`] changes.
+pub(crate) struct SceneCame {
+    pub from: FileStamp,
+    pub ops: Vec<SceneOp>,
+    pub scope: ContentScope,
+    earlier: Option<Arc<SceneCame>>,
+    depth: usize,
+}
+
+/// How many edits back a scene file keeps the changes that made it: what lets the journal keep
+/// only the changes, however large the scene, while it falls no further behind than this.
+const CAME_KEPT: usize = 64;
 
 /// What makes a file's bytes from what the editor holds of it, on whatever thread first asks.
 pub type MakeBytes = Box<dyn Fn() -> FileBytes + Send + Sync>;
@@ -201,7 +236,7 @@ impl ProjectFiles {
         match self.entries.get(path)? {
             Entry::Edited(edited) => Some(edited.bytes().clone()),
             Entry::Folder => Some(FileBytes::from([])),
-            Entry::OnDisk { stamp, .. } => self.read_disk(path, *stamp),
+            Entry::OnDisk { .. } => self.read_disk(path),
         }
     }
 
@@ -243,6 +278,7 @@ impl ProjectFiles {
             make: None,
             hash: OnceLock::new(),
             json: OnceLock::new(),
+            came: None,
         }));
         let entry = if is_folder(&path) {
             Entry::Folder
@@ -253,15 +289,32 @@ impl ProjectFiles {
     }
 
     /// Puts at `path` a file whose bytes `make` makes once something asks for them, the same as
-    /// the entry `same_as` when it is one made again; answers what it is the same as.
+    /// the entry `same_as` when it is one made again, made from the file there by `ops` when it is
+    /// its scene changed, their ids among `scope`'s paths; answers what it is the same as.
     pub(crate) fn project(
         &mut self,
         path: String,
         same_as: Option<FileStamp>,
         make: MakeBytes,
+        ops: Option<(Vec<SceneOp>, ContentScope)>,
     ) -> FileStamp {
         let stamp = FileStamp(next_revision());
         let same_as = same_as.unwrap_or(stamp);
+        let came = ops.and_then(|(ops, scope)| {
+            let from = self.same_as(&path)?;
+            let earlier = match self.entries.get(&path) {
+                Some(Entry::Edited(edited)) => edited.came.clone(),
+                _ => None,
+            }
+            .filter(|earlier| earlier.depth + 1 < CAME_KEPT);
+            Some(Arc::new(SceneCame {
+                from,
+                ops,
+                scope,
+                depth: earlier.as_ref().map_or(0, |earlier| earlier.depth + 1),
+                earlier,
+            }))
+        });
         let entry = Entry::Edited(Arc::new(Edited {
             stamp,
             same_as,
@@ -269,9 +322,36 @@ impl ProjectFiles {
             make: Some(make),
             hash: OnceLock::new(),
             json: OnceLock::new(),
+            came,
         }));
         self.put(path, Some(entry));
         same_as
+    }
+
+    /// The changes that made the scene file at `path` from the entry `since` is the same as, each
+    /// with the paths its ids are among, in the order they were made: none when it was not made
+    /// from that one by changes kept.
+    pub(crate) fn came_since(&self, path: &str, since: FileStamp) -> Option<Vec<Arc<SceneCame>>> {
+        let Some(Entry::Edited(edited)) = self.entries.get(path) else {
+            return None;
+        };
+        let mut came = Vec::new();
+        let mut next = edited.came.clone();
+        while let Some(step) = next {
+            let reached = step.from == since;
+            next = step.earlier.clone();
+            came.push(step);
+            if reached {
+                came.reverse();
+                return Some(came);
+            }
+        }
+        None
+    }
+
+    /// What the file on disk at `path` is the same as, once an edit stands over it.
+    pub(crate) fn saved_as(&self, path: &str) -> Option<FileStamp> {
+        self.saved_as.get(path).copied()
     }
 
     pub fn remove(&mut self, path: &str) {
@@ -354,11 +434,11 @@ impl ProjectFiles {
                 .get_or_init(|| parse_json(edited.bytes()))
                 .clone(),
             Entry::Folder => None,
-            Entry::OnDisk { stamp, .. } => {
-                let bytes = self.read_disk(path, *stamp)?;
+            Entry::OnDisk { .. } => {
                 self.cache
                     .json
-                    .get_or_insert_with(stamp, || {
+                    .get_or_insert_with(&self.stamp_of(path)?, || {
+                        let bytes = self.read_disk(path).ok_or(())?;
                         Ok::<_, ()>(ParsedJson(bytes.len(), parse_json(&bytes)))
                     })
                     .ok()?
@@ -370,7 +450,7 @@ impl ProjectFiles {
     /// Whether the JSON of the file at `path` is at hand, so asking for it parses nothing: the
     /// first ask for a file not yet parsed parses it in the background, so a large file never
     /// holds up a frame.
-    pub fn json_at_hand(&self, path: &str) -> bool {
+    pub fn json_at_hand(&self, work: &Work, path: &str) -> bool {
         let stamp = match self.entries.get(path) {
             Some(Entry::Edited(edited)) if edited.json.get().is_none() => edited.stamp,
             Some(Entry::OnDisk { stamp, .. }) if !self.cache.json.contains_key(stamp) => *stamp,
@@ -383,7 +463,7 @@ impl ProjectFiles {
             .insert(stamp)
         {
             let (files, path) = (self.clone(), path.to_owned());
-            super::background().spawn(move || {
+            work.spawn_on(super::background(), &PARSING, move || {
                 files.json(&path);
                 files
                     .cache
@@ -493,8 +573,8 @@ impl ProjectFiles {
         self.changed.iter()
     }
 
-    /// Takes in that the entry at `path` now stands on disk as `now`, written there by saving: the
-    /// bytes it holds are read from disk again once they are let go of.
+    /// Takes in that the entry at `path` now stands on disk as `now`, written there by saving: its
+    /// bytes are read from disk again, and its JSON is kept as parsed.
     pub(crate) fn saved(&mut self, path: &str, now: Option<OnDisk>) {
         self.disk_revision = next_revision();
         self.changed.remove(path);
@@ -512,9 +592,10 @@ impl ProjectFiles {
             (self.entries.get(path), now)
         {
             let edited = edited.clone();
-            self.cache
-                .bytes
-                .insert(edited.stamp, edited.bytes().clone());
+            if let Some(json) = edited.json.get() {
+                let parsed = ParsedJson(edited.bytes().len(), json.clone());
+                self.cache.json.insert(edited.stamp, parsed);
+            }
             self.cache
                 .hashes
                 .insert((path.to_owned(), file), edited.hash().to_owned());
@@ -547,13 +628,12 @@ impl ProjectFiles {
         };
     }
 
-    fn read_disk(&self, path: &str, stamp: FileStamp) -> Option<FileBytes> {
-        self.cache
-            .bytes
-            .get_or_insert_with(&stamp, || {
-                std::fs::read(self.root.join(path)).map(FileBytes::from)
-            })
+    /// The file at `path` as it stands on disk: read from the system's own cache of files, which
+    /// holds what is read often without the process keeping a copy.
+    fn read_disk(&self, path: &str) -> Option<FileBytes> {
+        std::fs::read(self.root.join(path))
             .ok()
+            .map(FileBytes::from)
     }
 
     fn disk_file_hash(&self, path: &str, file: DiskFile) -> Option<String> {
@@ -569,6 +649,10 @@ impl ProjectFiles {
 impl ContentFolder for ProjectFiles {
     fn name(&self) -> String {
         self.root.display().to_string()
+    }
+
+    fn paths_version(&self) -> Option<u64> {
+        Some(self.paths_revision)
     }
 
     fn entries(&self, dir: &str) -> Vec<FolderEntry> {
@@ -588,12 +672,23 @@ impl ContentFolder for ProjectFiles {
     }
 
     fn checked(&self, file: &str) -> Option<FileHash> {
-        let vouched = self
-            .vouched
-            .as_ref()
-            .filter(|vouched| vouched.paths_revision == self.paths_revision)?;
-        let (stamp, hash) = vouched.files.get(file)?;
+        let (stamp, hash) = self.vouched.as_ref()?.files.get(file)?;
         (self.stamp_of(file) == Some(*stamp)).then(|| hash.clone())
+    }
+
+    fn checked_parts(&self, bundle: &str, parts: &FileHash) -> bool {
+        self.vouched
+            .as_ref()
+            .and_then(|vouched| vouched.parts.0.get(bundle))
+            .is_some_and(|held| held == parts)
+    }
+
+    fn version(&self, file: &str) -> Option<FileVersion> {
+        match self.entries.get(file)? {
+            Entry::Edited(edited) => Some(FileVersion(edited.hash().to_owned())),
+            Entry::Folder => None,
+            Entry::OnDisk { file: on_disk, .. } => Some(on_disk.version()),
+        }
     }
 }
 
@@ -627,7 +722,6 @@ impl Entry {
 /// What the files read from disk and work out from it, kept within a budget and shared by every
 /// copy of the files: a stamp names the same bytes in all of them.
 struct DiskCache {
-    bytes: Cache<FileStamp, FileBytes, ByteWeight>,
     json: Cache<FileStamp, ParsedJson, ByteWeight>,
     /// The hash of each file read from disk, by its path and how it stood there.
     hashes: Cache<(String, DiskFile), String>,
@@ -638,12 +732,6 @@ struct DiskCache {
 impl DiskCache {
     fn new() -> DiskCache {
         DiskCache {
-            bytes: Cache::with_options(
-                weighed(),
-                ByteWeight,
-                Default::default(),
-                Default::default(),
-            ),
             json: Cache::with_options(
                 weighed(),
                 ByteWeight,
@@ -656,9 +744,9 @@ impl DiskCache {
     }
 }
 
-/// How many bytes of files read from disk, and of the JSON parsed from them by the size of its
-/// text, the files keep at most.
+/// How much JSON parsed from files read from disk the files keep at most, by the size of its text.
 const BYTES_CACHED: u64 = 512 << 20;
+static PARSING: WorkKind = WorkKind::new("Parsing files", WorkStep::Loading);
 const ENTRIES_CACHED: usize = 1 << 16;
 
 /// How a cache weighed by bytes holds up to [`BYTES_CACHED`] of them. A cache admits nothing
@@ -681,12 +769,6 @@ struct ParsedJson(usize, Option<Arc<serde_json::Value>>);
 
 #[derive(Clone)]
 struct ByteWeight;
-
-impl Weighter<FileStamp, FileBytes> for ByteWeight {
-    fn weight(&self, _: &FileStamp, bytes: &FileBytes) -> u64 {
-        bytes.len() as u64 + 1
-    }
-}
 
 impl Weighter<FileStamp, ParsedJson> for ByteWeight {
     fn weight(&self, _: &FileStamp, parsed: &ParsedJson) -> u64 {
@@ -777,7 +859,11 @@ pub(crate) fn list(
     let walk = jwalk::WalkDir::new(root)
         .follow_links(true)
         .skip_hidden(false)
-        .process_read_dir(|_, _, _, children| {
+        .process_read_dir(|depth, _, _, children| {
+            // The root comes through as the only child of no folder: its own name may be hidden.
+            if depth.is_none() {
+                return;
+            }
             children.retain(|child| {
                 child.as_ref().map_or(true, |child| {
                     child.file_name().to_str().is_none_or(|name| !hidden(name))

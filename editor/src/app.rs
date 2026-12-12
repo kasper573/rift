@@ -5,7 +5,7 @@ use std::mem;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 use ui::egui;
 use ui::words;
 
@@ -16,19 +16,23 @@ use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy_egui::{
     EguiContext, EguiPlugin, EguiPreUpdateSet, EguiPrimaryContextPass, PrimaryEguiContext,
 };
-use engine::core::content::{Content, ContentFile, FolderReader, Unreadable, fields_file, version};
+use engine::core::content::{
+    Content, ContentFile, ContentProblem, FolderReader, Unreadable, fields_file, version,
+};
 use engine::core::render::camera;
 use engine::core::render::video::VideoPreferences;
-use engine::core::render::world::OnItsWay;
+use engine::core::render::world::{DRAWN_FRAMES_AFTER, OnItsWay, frames_drawn};
 use engine::core::stage::card as card_stage;
+use engine::core::timeline;
 use engine::core::units::{Meters, Millis};
+use engine::core::work::{Work, WorkPlugin, WorkUnderWay};
 use engine::systems;
 use engine::systems::area::scenery;
-use engine::systems::area_map::bake::MapBakePlugin;
 use engine::systems::frame_rate::{self, FrameCountPlugin, FrameRates};
 use engine::systems::probe::{
     self, EditorScenery, FRAMES_KEPT, FrameSample, FrameSamples, ProbeFramesPlugin,
 };
+use engine::systems::region::ShownPlace;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use strum::IntoStaticStr;
@@ -40,7 +44,7 @@ use crate::modal::ModalDialog;
 use crate::output_log::OutputLog;
 use crate::play::{self, PlayTest};
 use crate::project::journal::{
-    JournalRevision, RecoveryJournal, RecoveryJournalData, RecoveryJournalFile,
+    JournalHead, JournalRevision, RecoveryJournal, RecoveryJournalData, RecoveryJournalFile,
 };
 use crate::project::lock::ProjectLock;
 use crate::project::watch::FolderWatcher;
@@ -74,13 +78,17 @@ pub struct EditorPlugin {
 
 impl Plugin for EditorPlugin {
     fn build(&self, app: &mut App) {
+        WorkPlugin::ensure(app);
         let user = match &self.launch.user {
             Some(root) => UserFolder::at(root.clone()),
             None => UserFolder::locate(),
         };
         let settings = user.load_settings();
+        user.profile()
+            .install_derived(engine::systems::launch::LOCAL_DERIVED_MOST);
         app.insert_resource(user.profile());
-        let mut editor = Editor::new(user, settings);
+        let work = app.world().resource::<Work>().clone();
+        let mut editor = Editor::new(user, settings, work);
         editor.scene = self.launch.scene.clone();
         if let Some(folder) = &self.launch.folder {
             editor.open_folder(folder);
@@ -109,7 +117,7 @@ impl Plugin for EditorPlugin {
         app.world_mut()
             .resource_mut::<MainScheduleOrder>()
             .insert_after(Update, Background);
-        app.add_plugins((EguiPlugin::default(), FrameCountPlugin, MapBakePlugin))
+        app.add_plugins((EguiPlugin::default(), FrameCountPlugin))
             .insert_resource(editor)
             .init_resource::<crate::thumbs::ReadThumbnails>()
             .add_observer(crate::thumbs::took)
@@ -193,29 +201,35 @@ struct PassTimes {
 }
 
 /// Takes the picture the scene waits on once the editor is idle, with no edit still being applied,
-/// and every view's scenery has stood for a few frames, then goes on with the scene.
-fn take_shot(world: &mut World, mut stood: Local<u32>) {
+/// and every view's scenery stands and has been drawn as it stands, then goes on with the scene.
+fn take_shot(world: &mut World, mut stood_at: Local<Option<u64>>) {
     let editor = world.resource::<Editor>();
     let applying = editor
         .project
         .as_ref()
         .is_some_and(|project| project.loading());
     if editor.shot.is_none() || editor.busy.is_busy() || applying {
-        *stood = 0;
+        *stood_at = None;
         return;
     }
-    if scenery_of(world) == EditorScenery::Standing {
-        *stood = 0;
+    // A picture kept of the scene shows it at its best, so it waits on the impostors baking and
+    // on all that stands round the views too.
+    let settling = scenery::sceneries(world) > 0
+        && (scenery::standing(world) || engine::core::render::world::readying(world));
+    if settling {
+        *stood_at = None;
         return;
     }
-    *stood += 1;
-    if *stood == 1 {
+    let drawn = frames_drawn(world);
+    let Some(stood) = *stood_at else {
         camera::forget_history(world);
-    }
-    if *stood < SHOT_SETTLE {
+        *stood_at = Some(drawn.unwrap_or_default());
+        return;
+    };
+    if drawn.is_some_and(|drawn| drawn < stood + DRAWN_FRAMES_AFTER) {
         return;
     }
-    *stood = 0;
+    *stood_at = None;
     let Some(shot) = world.resource_mut::<Editor>().shot.take() else {
         return;
     };
@@ -247,17 +261,14 @@ fn take_shot(world: &mut World, mut stood: Local<u32>) {
     );
 }
 
-/// How many frames the scenery stands before the scene's picture is taken, so what it waits on
-/// to draw has drawn.
-const SHOT_SETTLE: u32 = 30;
 /// The extension a scene's picture is written under before it is moved into place.
 const WRITING: &str = "writing";
 
-/// How the scenery of the views stands.
-pub fn scenery_of(world: &mut World) -> EditorScenery {
+/// How the scenery of the views stands: stood once no work a view waits on is under way.
+pub fn scenery_of(world: &World) -> EditorScenery {
     if scenery::sceneries(world) == 0 {
         EditorScenery::None
-    } else if scenery::standing(world) || engine::core::render::world::readying(world) {
+    } else if world.resource::<WorkUnderWay>().awaited() {
         EditorScenery::Standing
     } else {
         EditorScenery::Stood
@@ -364,10 +375,13 @@ pub struct Editor {
     pub shot: Option<scenes::PendingShot>,
     pub clipboard: Option<Clipboard>,
     pub views: EditorViews,
+    /// Where the editor's work off the frame is counted.
+    pub work: Work,
+    /// The work under way as the last frame ended.
+    pub under_way: WorkUnderWay,
     pub play: play::PlayTest,
     pub pick: Option<PlacePick>,
     pub busy: crate::busy::Busy,
-    pub maps: crate::maps::MapBakes,
     pub quit: bool,
 }
 
@@ -399,11 +413,15 @@ impl BottomTab {
 #[derive(Default)]
 pub struct StatusBar {
     pub left: Vec<String>,
+    /// The place under the pointer, after the rest of the left side.
+    pub place: Option<ShownPlace>,
     pub right: Vec<String>,
 }
 
 #[derive(Default)]
 pub struct StartScreen {
+    /// The game folder being opened, the start page standing aside for it meanwhile.
+    pub opening: Option<PathBuf>,
     pub failed: Option<(PathBuf, String)>,
     pub report: Option<(PathBuf, String)>,
     pub watch: Option<FolderWatcher>,
@@ -419,8 +437,10 @@ pub struct PlacePick {
 }
 
 impl Editor {
-    pub fn new(user: UserFolder, settings: EditorSettings) -> Editor {
+    pub fn new(user: UserFolder, settings: EditorSettings, work: Work) -> Editor {
         Editor {
+            work,
+            under_way: WorkUnderWay::default(),
             user,
             settings,
             shapes: SchemaShapes::load(),
@@ -451,7 +471,6 @@ impl Editor {
             play: PlayTest::default(),
             pick: None,
             busy: Default::default(),
-            maps: Default::default(),
             quit: false,
         }
     }
@@ -502,13 +521,14 @@ impl Editor {
     /// journal, the editor waiting for it.
     pub fn open_now(&mut self, folder: &Path, recovered: Vec<RecoveryJournalFile>) {
         self.close_project();
-        let (root, shapes) = (folder.to_path_buf(), self.shapes.clone());
+        let (root, shapes, work) = (folder.to_path_buf(), self.shapes.clone(), self.work.clone());
         let folder = folder.to_path_buf();
+        self.start.opening = Some(folder.clone());
         self.run_busy(
             format!("Opening {}", shell::start::game_name(&folder)),
             move |progress| {
                 let watcher = FolderWatcher::on(&root, FOLDER_QUIET);
-                (Project::open(&root, shapes, progress), watcher)
+                (Project::open(&root, (shapes, work), progress), watcher)
             },
             move |editor, (opened, watcher)| editor.opened(&folder, opened, watcher, recovered),
         );
@@ -521,6 +541,7 @@ impl Editor {
         watcher: FolderWatcher,
         recovered: Vec<RecoveryJournalFile>,
     ) {
+        self.start.opening = None;
         match opened {
             Ok(project) if project.report.is_some() && recovered.is_empty() => {
                 self.say_opened(folder, &project);
@@ -533,7 +554,9 @@ impl Editor {
                     .map(|report| (folder.to_path_buf(), report.to_string()));
                 self.start.watch = Some(watcher);
             }
-            Ok(project) => self.enter(project, folder, watcher, recovered),
+            Ok(project) => timeline::time("editor: project entered", || {
+                self.enter(project, folder, watcher, recovered)
+            }),
             Err(reason) => {
                 self.start.failed = Some((folder.to_path_buf(), reason.clone()));
                 self.say(reason);
@@ -590,9 +613,23 @@ impl Editor {
         let Some(project) = &mut self.project else {
             return;
         };
+        let Some(changes) = project.recovered(recovered) else {
+            let refusal = EditRefusal {
+                file: String::new(),
+                pointer: String::new(),
+                problem: ContentProblem::new(
+                    "journal out of step",
+                    "changes kept for scenes that read otherwise now",
+                    "the scenes as the journal's changes were made to them",
+                ),
+                errors: 1,
+            };
+            let folder = folder.to_path_buf();
+            self.journal_refused(&folder, &refusal);
+            return;
+        };
         let mut edit = ContentEdit::new("Recover unsaved rows from the journal");
-        for file in recovered {
-            let change = file.change();
+        for change in changes {
             match change.bytes {
                 Some(bytes) => edit.write(change.file, bytes),
                 None => edit.remove(change.file),
@@ -1190,27 +1227,12 @@ impl Editor {
             return;
         }
         let unsaved = project.unsaved();
-        if unsaved.is_empty() {
-            journal.clear();
-            return;
-        }
-        let folder = project.root.clone();
-        journal.write(revision, move || RecoveryJournalData {
+        let head = JournalHead {
             build: version::build().to_owned(),
             content_version: content_version().to_owned(),
-            folder,
-            written: SystemTime::now().into(),
-            files: unsaved
-                .iter()
-                .map(|path| {
-                    RecoveryJournalFile::of(
-                        path,
-                        files.disk_hash(path).as_deref(),
-                        files.get(path).as_ref(),
-                    )
-                })
-                .collect(),
-        });
+            folder: project.root.clone(),
+        };
+        journal.keep(revision, &files, &unsaved, head);
     }
 }
 
@@ -1218,12 +1240,13 @@ fn editor_ui(world: &mut World) {
     let Some(ctx) = primary_context(world) else {
         return;
     };
-    let snapshot_asked = world
+    let stage_asked = world
         .get_resource::<crate::probe::Probed>()
-        .is_some_and(|probed| probed.snapshot_asked);
-    shown::begin(&ctx, snapshot_asked);
+        .is_some_and(|probed| probed.stage_asked);
+    shown::begin(&ctx, stage_asked);
     let (ui_ms, tab, camera) = world.resource_scope(|world, mut editor: Mut<Editor>| {
         let started = Instant::now();
+        editor.under_way = world.resource::<WorkUnderWay>().clone();
         shell::show(&mut editor, &ctx);
         stage_cards(world, &mut editor, &ctx);
         if editor.settings.frame_rate {
@@ -1288,7 +1311,6 @@ fn background(world: &mut World) {
             editor.tick_journal();
         }
         play::poll(&mut editor);
-        crate::maps::drive(&mut editor, world);
         views::sync(&mut editor, world);
     });
 }

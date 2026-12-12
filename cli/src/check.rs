@@ -1,37 +1,56 @@
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
-use engine::core::content::{Content, LoadPurpose, LoadWarnings, write};
+use engine::core::content::{
+    Content, FileHash, FileVersion, LoadPurpose, LoadWarnings, version, write,
+};
+use engine::core::derived::{self, DerivedKey, DerivedStore};
+use engine::core::timeline;
 use engine::core::vfx;
 use engine::systems::actor::model::{ActorModel, ModelDef};
 use engine::systems::actor::skeleton::{SkeletonDef, SkeletonId};
 use engine::systems::actor::stance;
-use engine::systems::area::AreaDef;
-use engine::systems::area_map::bake;
 use engine::systems::item::ItemDef;
 use engine::systems::{GameSettings, registry};
+use rayon::prelude::*;
 use walkdir::WalkDir;
 
 use crate::folder;
 
-/// Exits with an error when the game folder isn't whole: it must load as a game, every file of a
-/// kind the editor writes must read exactly as the editor writes it, so saving the game in the
-/// editor changes only what was edited, and the map of every area must be baked from the area as
-/// it is.
-pub fn run(game: &Path) {
-    let problems = problems(game);
+/// Exits with an error when the game folder isn't whole: it must load as a game, and every file of
+/// a kind the editor writes must read exactly as the editor writes it, so saving the game in the
+/// editor changes only what was edited.
+pub fn run(game: &Path, timings: Option<&Path>) {
+    let checked = timeline::time("check: files listed", || CheckedWhole::of(game));
+    let kept = timeline::time("check: earlier check looked up", || {
+        checked.as_ref().and_then(CheckedWhole::kept)
+    });
+    let again = kept.is_some();
+    let (warnings, problems) = match kept {
+        Some(warnings) => (warnings, Vec::new()),
+        None => problems(game),
+    };
+    for warning in &warnings {
+        println!("warning: {warning}");
+    }
     if problems.is_empty() {
+        if let Some(checked) = checked.filter(|_| !again) {
+            timeline::time("check: check kept", || checked.keep(&warnings));
+        }
         println!(
-            "{}: loads whole, every file as the editor writes it, every map baked",
+            "{}: loads whole, every file as the editor writes it",
             game.display()
         );
+        tell(timings);
         return;
     }
     for problem in &problems {
         eprintln!("{problem}");
     }
     eprintln!("\n{}: {} problem(s)", game.display(), problems.len());
+    tell(timings);
     std::process::exit(1);
 }
 
@@ -51,18 +70,36 @@ pub fn format(game: &Path) {
     );
 }
 
-fn problems(game: &Path) -> Vec<String> {
+/// Writes what the check spent its time on to `timings`, where it was asked to.
+fn tell(timings: Option<&Path>) {
+    if let Some(timings) = timings {
+        let told = serde_json::to_vec_pretty(&timeline::told()).expect("a timeline serializes");
+        fs::write(timings, told).expect("write the check's timings");
+    }
+}
+
+/// The loader's warnings about the game at `game`, the designer's to accept, and every problem
+/// it has.
+fn problems(game: &Path) -> (Vec<String>, Vec<String>) {
     let mut out = Vec::new();
-    let content = match folder::load(game, "check", LoadPurpose::Check) {
+    let loaded = timeline::time("check: game loaded", || {
+        folder::load(game, "check", LoadPurpose::Check)
+    });
+    let content = match loaded {
         Ok(content) => content,
         Err(report) => {
             out.push(format!("does not load:\n{report}"));
-            return out;
+            return (Vec::new(), out);
         }
     };
-    check_bodies(&content, &mut out);
-    check_shaders(&content, &mut out);
-    check_maps(&content, &mut out);
+    let warnings = content
+        .built::<LoadWarnings>()
+        .0
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    timeline::time("check: bodies", || check_bodies(&content, &mut out));
+    timeline::time("check: shaders", || check_shaders(&content, &mut out));
     let rewritten = as_the_editor_writes(game, content);
     for file in &rewritten.unwritten {
         out.push(format!("{file}: a file the editor never writes"));
@@ -77,7 +114,7 @@ fn problems(game: &Path) -> Vec<String> {
             )
         ));
     }
-    out
+    (warnings, out)
 }
 
 /// Every shader that doesn't compile as the client compiles it, in a pass it draws in.
@@ -88,31 +125,6 @@ fn check_shaders(content: &Content, out: &mut Vec<String>) {
             vfx::shader::shader_file(failed.shader.path(content)),
             failed.pass,
             failed.message
-        ));
-    }
-}
-
-/// Every area whose baked map isn't baked from the area as it is: never baked, or with squares
-/// out of date, missing or left over.
-fn check_maps(content: &Content, out: &mut Vec<String>) {
-    for area in content.ids::<AreaDef>() {
-        let Some(standing) = bake::standing(content, area) else {
-            continue;
-        };
-        if standing.current() {
-            continue;
-        }
-        let path = area.path(content);
-        let problem = if standing.unbaked() {
-            "its map was never baked".to_owned()
-        } else {
-            format!(
-                "{} of its map's {} squares are out of date, {} missing and {} left over",
-                standing.out_of_date, standing.squares, standing.missing, standing.extra
-            )
-        };
-        out.push(format!(
-            "{path}: {problem}: bake the maps again, in the editor or with `rift bake maps`"
         ));
     }
 }
@@ -134,18 +146,21 @@ impl Rewritten {
 
 fn as_the_editor_writes(game: &Path, content: Content) -> Rewritten {
     let scratch = tempfile::tempdir().expect("a scratch folder to write the game into");
-    let writer =
-        write(registry(), content, scratch.path()).expect("write the game to the scratch folder");
+    let writer = timeline::time("check: written as the editor writes", || {
+        write(registry(), content, scratch.path()).expect("write the game to the scratch folder")
+    });
     let written: BTreeSet<String> = writer.written().iter().cloned().collect();
-    let shipped = written_kinds(game);
-    let differing = written
-        .intersection(&shipped)
-        .filter(|file| {
-            fs::read(game.join(file)).expect("a file of the game")
-                != fs::read(scratch.path().join(file)).expect("a written file")
-        })
-        .cloned()
-        .collect();
+    let shipped = timeline::time("check: written kinds listed", || written_kinds(game));
+    let differing = timeline::time("check: written files compared", || {
+        written
+            .intersection(&shipped)
+            .filter(|file| {
+                fs::read(game.join(file)).expect("a file of the game")
+                    != fs::read(scratch.path().join(file)).expect("a written file")
+            })
+            .cloned()
+            .collect()
+    });
     Rewritten {
         unwritten: shipped.difference(&written).cloned().collect(),
         differing,
@@ -154,12 +169,8 @@ fn as_the_editor_writes(game: &Path, content: Content) -> Rewritten {
 }
 
 /// What a game's bodies must be beyond what loads: every skeleton worn by a model, and a set on the
-/// character's skeleton for every stance an item names, so no weapon falls back to the base set. The
-/// loader's warnings are printed, the designer's to accept.
+/// character's skeleton for every stance an item names, so no weapon falls back to the base set.
 fn check_bodies(content: &Content, out: &mut Vec<String>) {
-    for warning in &content.built::<LoadWarnings>().0 {
-        println!("warning: {warning}");
-    }
     let worn: BTreeSet<SkeletonId> = content
         .table::<ModelDef>()
         .rows()
@@ -222,4 +233,102 @@ fn first_difference(ours: &str, editors: &str) -> String {
         }
     }
     "in its line endings".to_owned()
+}
+
+/// A note in the derived store that this build checked the game in a folder whole and found no
+/// problem, named by every file the folder holds as it is on disk, and another named by what each
+/// holds: a check of the same folder with nothing changed, or only written again as it was, says
+/// what that one said without loading the game again.
+struct CheckedWhole {
+    store: &'static DerivedStore,
+    folder: PathBuf,
+    files: Vec<String>,
+    by_version: DerivedKey,
+    by_bytes: OnceLock<Option<DerivedKey>>,
+}
+
+impl CheckedWhole {
+    /// The notes for the game at `game` as it is now, where this program keeps a derived store.
+    fn of(game: &Path) -> Option<CheckedWhole> {
+        let store = derived::store()?;
+        let mut files: Vec<(String, FileVersion)> = WalkDir::new(game)
+            .follow_links(true)
+            .into_iter()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_file())
+            .filter_map(|entry| {
+                let relative = entry.path().strip_prefix(game).ok()?;
+                let version = FileVersion::on_disk(&entry.metadata().ok()?);
+                Some((relative.to_string_lossy().replace('\\', "/"), version))
+            })
+            .collect();
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        let folder = game.canonicalize().ok()?;
+        let by_version = named(
+            "checked game",
+            &folder,
+            files
+                .iter()
+                .flat_map(|(file, version)| [file.as_bytes(), version.0.as_bytes()]),
+        );
+        Some(CheckedWhole {
+            store,
+            folder,
+            files: files.into_iter().map(|(file, _)| file).collect(),
+            by_version,
+            by_bytes: OnceLock::new(),
+        })
+    }
+
+    /// The warnings the check that left either note printed, where it left one.
+    fn kept(&self) -> Option<Vec<String>> {
+        let bytes = self.store.read(&self.by_version).or_else(|| {
+            let bytes = self.store.read(self.by_bytes()?)?;
+            self.store.write(&self.by_version, &bytes);
+            Some(bytes)
+        })?;
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    fn keep(&self, warnings: &[String]) {
+        if let Ok(bytes) = serde_json::to_vec(warnings) {
+            self.store.write(&self.by_version, &bytes);
+            if let Some(by_bytes) = self.by_bytes() {
+                self.store.write(by_bytes, &bytes);
+            }
+        }
+    }
+
+    /// The name of the note by what each file holds, none where a file can't be read.
+    fn by_bytes(&self) -> Option<&DerivedKey> {
+        self.by_bytes
+            .get_or_init(|| {
+                let hashes: Vec<String> = self
+                    .files
+                    .par_iter()
+                    .map(|file| Some(FileHash::of(&fs::read(self.folder.join(file)).ok()?).hash))
+                    .collect::<Option<_>>()?;
+                Some(named(
+                    "checked game holding",
+                    &self.folder,
+                    self.files
+                        .iter()
+                        .zip(&hashes)
+                        .flat_map(|(file, hash)| [file.as_bytes(), hash.as_bytes()]),
+                ))
+            })
+            .as_ref()
+    }
+}
+
+/// The name of a note of `kind` about the game in `folder`, told by `files`.
+fn named<'a>(kind: &str, folder: &'a Path, files: impl Iterator<Item = &'a [u8]>) -> DerivedKey {
+    let named: Vec<&[u8]> = [
+        version::build().as_bytes(),
+        folder.as_os_str().as_encoded_bytes(),
+    ]
+    .into_iter()
+    .chain(files)
+    .collect();
+    DerivedKey::of(kind, named)
 }

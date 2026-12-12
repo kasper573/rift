@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use engine::core::store::RecordStoreAddress;
 use engine::core::time::UtcHour;
-use engine::core::units::Seconds;
+use engine::core::units::{Bytes, Seconds};
 use engine::systems::launch::{
     AuthMode, CLIENT_ENV_PREFIX, ClientConfig, LAUNCH_FILE, LaunchSettings, SERVER_ENV_PREFIX,
     ServerConfig, ServerDaylight, ServerWeather, env_of,
@@ -31,6 +31,8 @@ fn server_config(rng_seed: Option<u64>) -> ServerConfig {
         exit_on_stdin_eof: true,
         store: RecordStoreAddress::new("postgres://game:secret@database/records"),
         checkpoint_every: Seconds(30.0),
+        derived_dir: PathBuf::from("/var/cache/derived"),
+        derived_most: Bytes(1 << 30),
     }
 }
 
@@ -58,6 +60,7 @@ fn a_binarys_config_reads_back_from_the_env_written_for_it() {
         probe: Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9000)),
         releases_url: Some("https://downloads.example/releases".to_owned()),
         updated_from: Some("2026.11.14-9c2e1a07".to_owned()),
+        derived_most: Bytes(1024),
     };
     assert_eq!(
         read_back::<ClientConfig>(CLIENT_ENV_PREFIX, &config),
@@ -76,6 +79,7 @@ fn client_config() -> ClientConfig {
         probe: None,
         releases_url: None,
         updated_from: None,
+        derived_most: Bytes(4096),
     }
 }
 

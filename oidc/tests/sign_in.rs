@@ -43,7 +43,7 @@ fn a_native_app_signs_in_and_up_in_the_browser_for_a_token_the_game_server_takes
                     state.store.insert_client(registered).await;
                 });
                 let url = url.to_owned();
-                std::thread::spawn(move || browse(&url));
+                handle.spawn_blocking(move || browse(&url));
                 Ok(())
             })
             .expect("the sign-in begins");

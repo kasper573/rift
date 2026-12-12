@@ -15,7 +15,8 @@ use crate::core::content::{Content, version};
 use crate::core::net::auth::TokenClaims;
 use crate::core::store::RecordStoreAddress;
 use crate::core::time::{TimeCourse, UnixMillis, UtcHour};
-use crate::core::units::{HourOfDay, Seconds};
+use crate::core::timeline::Timeline;
+use crate::core::units::{Bytes, HourOfDay, Seconds};
 use crate::systems::GameSettings;
 use crate::systems::area::Place;
 use crate::systems::player::SpawnPolicy;
@@ -128,6 +129,8 @@ impl BuildInfo {
 pub struct ReadyLine {
     pub ready: ServerReady,
     pub build: BuildInfo,
+    /// What the server did from its start until players could connect.
+    pub started: Timeline,
 }
 
 /// The ports a started server listens on, announced once players can connect.
@@ -176,6 +179,10 @@ pub struct ServerConfig {
     pub store: RecordStoreAddress,
     /// How long the game plays on between two saves of it.
     pub checkpoint_every: Seconds,
+    /// Where the server keeps what it works out from the game's content, to read again.
+    pub derived_dir: PathBuf,
+    /// The most that folder may hold.
+    pub derived_most: Bytes,
 }
 
 impl ServerConfig {
@@ -213,12 +220,17 @@ impl ServerConfig {
             exit_on_stdin_eof: true,
             store: RecordStoreAddress::file(&run.join(LOCAL_STORE)),
             checkpoint_every: LOCAL_CHECKPOINT_EVERY,
+            derived_dir: run.join(LOCAL_DERIVED),
+            derived_most: LOCAL_DERIVED_MOST,
         }
     }
 }
 
 const LOCAL_STORE: &str = "records.sqlite";
 const LOCAL_CHECKPOINT_EVERY: Seconds = Seconds(30.0);
+const LOCAL_DERIVED: &str = "derived";
+/// The most a tool on this machine keeps of what it works out from a game's content.
+pub const LOCAL_DERIVED_MOST: Bytes = Bytes(4 * 1024 * 1024 * 1024);
 
 /// How a server runs the game's day: as its daylight says, held at `hour` where that is fixed, and
 /// starting from it where the day turns.
@@ -299,6 +311,8 @@ pub struct ClientConfig {
     pub releases_url: Option<String>,
     /// The build this client updated itself from, which it sets on the restart after an update.
     pub updated_from: Option<String>,
+    /// The most the profile may keep of what the client works out from the game's content.
+    pub derived_most: Bytes,
 }
 
 impl ClientConfig {
@@ -330,7 +344,7 @@ pub fn start_game_server(
     binary: &Path,
     envs: impl IntoIterator<Item = (String, String)>,
     ready_within: Duration,
-) -> Result<(Child, ServerReady), String> {
+) -> Result<(Child, ReadyLine), String> {
     let mut process = Command::new(binary)
         .envs(envs)
         .stdin(Stdio::piped())
@@ -339,11 +353,11 @@ pub fn start_game_server(
         .map_err(|error| format!("{} doesn't run: {error}", binary.display()))?;
     let stdout = process.stdout.take().expect("a piped stdout");
     let (ready, readied) = channel();
-    std::thread::spawn(move || {
+    crate::core::work::service(move || {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             match serde_json::from_str::<ReadyLine>(&line) {
                 Ok(line) => {
-                    let _ = ready.send(line.ready);
+                    let _ = ready.send(line);
                 }
                 Err(_) => println!("[game-server] {line}"),
             }
@@ -401,6 +415,8 @@ impl ProbeDriver {
         };
         let answer = |error: std::io::Error| format!("the probe's connection fails: {error}");
         stream.set_nonblocking(false).map_err(answer)?;
+        // As the probe's end does: a question sent in pieces must not wait on acknowledgements.
+        stream.set_nodelay(true).map_err(answer)?;
         stream
             .set_read_timeout(Some(ANSWER_WITHIN))
             .map_err(answer)?;

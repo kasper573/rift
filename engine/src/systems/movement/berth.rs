@@ -3,10 +3,10 @@ use std::cmp::Ordering;
 use bevy_ecs::prelude::*;
 
 use super::spots::{Bodies, Spots, crowding, spot_of};
-use super::{MoveTarget, NavMesh, goto, hop, mesh_in, moving, position, relocate, speed_of};
-use crate::core::math::{Offset, Pos};
+use super::{MoveTarget, goto, hop, moving, position, relocate, speed_of, walk_in};
+use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::units::{MeterPos, Meters, MetersPerSec};
-use crate::systems::area::{AreaId, AreaTag};
+use crate::systems::area::{AreaId, AreaTag, AreaWalk};
 
 /// What an approach ends beside.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -253,8 +253,8 @@ impl Berths {
         let (Some(at), Some(sight)) = (position(world, entity), aim.sight(world)) else {
             return None;
         };
-        let berths = Berths::within(world, entity, at, &sight, reach);
-        berths.worth_leaving(world, entity, at).then_some(berths)
+        worth_leaving(world, entity, at, sight.actor, &sight.bodies)
+            .then(|| Berths::within(world, entity, at, &sight, reach))
     }
 
     /// Moves the actor to the best of these berths when that evens the crowd out, as it stands now.
@@ -262,14 +262,15 @@ impl Berths {
         let Some(at) = position(world, entity) else {
             return;
         };
-        if !self.worth_leaving(world, entity, at) {
+        if !worth_leaving(world, entity, at, self.aimed_at, &self.bodies) {
             return;
         }
         let Some(best) = self.pick(world, entity, false) else {
             return;
         };
         let crowd = crowding(world, entity, at) + 1;
-        if best != at && (self.on_target(world, at) || crowding(world, entity, best) + 2 <= crowd) {
+        let on_target = on_target(world, at, self.aimed_at, &self.bodies);
+        if best != at && (on_target || crowding(world, entity, best) + 2 <= crowd) {
             goto(world, entity, best);
         }
     }
@@ -282,18 +283,16 @@ impl Berths {
         reach: Meters,
     ) -> Berths {
         let aimed_at = sight.actor;
-        let Some((mesh, from)) = mesh_in(world, entity).and_then(|mesh| {
-            let island = mesh.island(at)?;
-            Some((mesh, island))
-        }) else {
+        let Some(walk) = walk_in(world, entity).filter(|walk| walk.walkable(at)) else {
             return Berths {
                 aimed_at,
                 candidates: Vec::new(),
                 bodies: sight.bodies,
             };
         };
+        let reached = walk.reach_around(at, within_reach(sight.origin, reach));
         let mut candidates: Vec<Candidate> = around(sight.origin, reach, sight.bodies)
-            .filter(|&point| mesh.island(point) == Some(from))
+            .filter(|&point| reached.holds(&walk, point))
             .map(|point| Candidate {
                 at: point,
                 distance: at.distance(point),
@@ -338,24 +337,37 @@ impl Berths {
         }
         best.map(|(_, candidate)| candidate.at)
     }
-
-    fn worth_leaving(&self, world: &World, entity: Entity, at: Pos<Meters>) -> bool {
-        self.on_target(world, at) || crowding(world, entity, at) >= 1
-    }
-
-    fn on_target(&self, world: &World, at: Pos<Meters>) -> bool {
-        self.aimed_at
-            .and_then(|actor| spot_of(world, actor))
-            .is_some_and(|spot| self.bodies.overlap(spot.at, at))
-    }
 }
 
-/// `spot` when it is on the mesh and no body rests on it, else the nearest point on the mesh where a
-/// body fits beside those already there.
-pub fn place_beside(world: &World, area: AreaId, mesh: &NavMesh, spot: Pos<Meters>) -> Pos<Meters> {
+/// Whether a berth at `at` is worth leaving for an actor aiming at `aimed_at`: it overlaps the
+/// body of the actor aimed at, or another crowds it.
+fn worth_leaving(
+    world: &World,
+    entity: Entity,
+    at: Pos<Meters>,
+    aimed_at: Option<Entity>,
+    bodies: &Bodies,
+) -> bool {
+    on_target(world, at, aimed_at, bodies) || crowding(world, entity, at) >= 1
+}
+
+fn on_target(world: &World, at: Pos<Meters>, aimed_at: Option<Entity>, bodies: &Bodies) -> bool {
+    aimed_at
+        .and_then(|actor| spot_of(world, actor))
+        .is_some_and(|spot| bodies.overlap(spot.at, at))
+}
+
+/// `spot` when a body stands there and none rests on it, else the nearest point a body stands at
+/// where one fits beside those already there.
+pub fn place_beside(
+    world: &World,
+    area: AreaId,
+    walk: &AreaWalk,
+    spot: Pos<Meters>,
+) -> Pos<Meters> {
     let spots = world.resource::<Spots>();
     let spacing = world.resource::<Bodies>().spacing();
-    mesh.nearest_where(spot, spacing, |at| spots.crowding(area, at, None) == 0)
+    walk.nearest_where(spot, spacing, |at| spots.crowding(area, at, None) == 0)
         .unwrap_or(spot)
 }
 
@@ -378,9 +390,9 @@ fn free_beside(world: &mut World, entity: Entity, spot: Pos<Meters>) -> Pos<Mete
     world.entity_mut(entity).remove::<super::Spot>();
     match (
         world.get::<AreaTag>(entity).map(|tag| tag.area),
-        mesh_in(world, entity),
+        walk_in(world, entity),
     ) {
-        (Some(area), Some(mesh)) => place_beside(world, area, &mesh, spot),
+        (Some(area), Some(walk)) => place_beside(world, area, &walk, spot),
         _ => spot,
     }
 }
@@ -388,29 +400,34 @@ fn free_beside(world: &mut World, entity: Entity, spot: Pos<Meters>) -> Pos<Mete
 /// `spot` while some point within `reach` of it is free for the actor, else the nearest free point
 /// it can walk to, so an actor sent to a taken spot stops beside it rather than on someone.
 pub fn vacant_near(world: &World, entity: Entity, spot: Pos<Meters>, reach: Meters) -> Pos<Meters> {
-    let (Some(at), Some(mesh)) = (position(world, entity), mesh_in(world, entity)) else {
+    let (Some(at), Some(walk)) = (position(world, entity), walk_in(world, entity)) else {
         return spot;
     };
-    let Some(from) = mesh.island(at) else {
+    if !walk.walkable(at) {
         return spot;
-    };
-    let free = |point: Pos<Meters>| {
-        mesh.island(point) == Some(from) && crowding(world, entity, point) == 0
-    };
+    }
+    let reached = walk.reach_around(at, within_reach(spot, reach));
+    let free =
+        |point: Pos<Meters>| reached.holds(&walk, point) && crowding(world, entity, point) == 0;
     let bodies = *world.resource::<Bodies>();
     if around(spot, reach, bodies).any(free) {
         return spot;
     }
-    mesh.nearest_where(spot, bodies.spacing(), free)
+    walk.nearest_where(spot, bodies.spacing(), free)
         .unwrap_or(spot)
 }
 
 /// Whether the actor can walk from where it is to `point`.
 pub fn reachable(world: &World, entity: Entity, point: Pos<Meters>) -> bool {
-    let (Some(at), Some(mesh)) = (position(world, entity), mesh_in(world, entity)) else {
+    let (Some(at), Some(walk)) = (position(world, entity), walk_in(world, entity)) else {
         return false;
     };
-    mesh.connects(at, point)
+    walk.connects(at, point)
+}
+
+/// The ground within `reach` of `origin`.
+fn within_reach(origin: Pos<Meters>, reach: Meters) -> Rect<Meters> {
+    Rect::new(origin, Size::zero()).inflate(reach.0, reach.0)
 }
 
 fn halt_if(world: &mut World, entity: Entity, halt: bool) {
@@ -479,18 +496,18 @@ impl Candidate {
 fn around(origin: Pos<Meters>, reach: Meters, bodies: Bodies) -> impl Iterator<Item = Pos<Meters>> {
     let spacing = bodies.spacing().0;
     let rings = (reach.0 / spacing).floor() as usize;
-    let outer = (reach.0 - spacing * rings as f32 > RING_FUZZ).then_some(reach.0 - RING_FUZZ);
+    let outer = (reach.0 - spacing * rings as f64 > RING_FUZZ).then_some(reach.0 - RING_FUZZ);
     let radii = (1..=rings)
-        .map(move |ring| spacing * ring as f32)
+        .map(move |ring| spacing * ring as f64)
         .chain(outer);
     std::iter::once(origin).chain(radii.flat_map(move |radius| {
-        let count = ((std::f32::consts::TAU * radius / spacing).floor() as usize).max(1);
+        let count = ((std::f64::consts::TAU * radius / spacing).floor() as usize).max(1);
         (0..count).map(move |index| {
-            let angle = std::f32::consts::TAU * index as f32 / count as f32;
+            let angle = std::f64::consts::TAU * index as f64 / count as f64;
             origin + Offset::new(angle.cos() * radius, angle.sin() * radius)
         })
     }))
 }
 
 /// Keeps the outermost ring inside the reach despite rounding.
-const RING_FUZZ: f32 = 1e-3;
+const RING_FUZZ: f64 = 1e-3;

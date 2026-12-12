@@ -4,16 +4,21 @@
 
 use std::sync::Arc;
 
+use bevy::math::{DVec2, DVec3};
 use bevy::prelude::{Ray3d, Transform, Vec2, Vec3};
-use engine::core::ground::Heightfield;
+use engine::core::ground::{GroundHeight, GroundReader, GroundSize, Heightfield, TileKey};
 use engine::core::math::{Pos, Rect};
-use engine::core::render::camera::{Orbit, View, ground_hit, world_point};
+use engine::core::render::camera::{Orbit, Shot, View, ground_hit_through};
+use engine::core::render::{RenderOrigin, WorldRay};
 use engine::core::units::{Degrees, MeterPos, MeterSize, Meters, Radians};
 use engine::systems::area::Area;
 use serde::{Deserialize, Serialize};
 use ui::egui::{PointerButton, Pos2, Rect as ERect, Response, Ui};
 
 use crate::keymap::EditorKey;
+
+/// The most tiles of the ground one view takes in at once, however much of the ground it sees.
+pub const MOST_SEEN_TILES: usize = 256;
 
 /// How much of the area the editor's camera takes in, top to bottom.
 pub const LENS: Degrees = Degrees(32.0);
@@ -28,17 +33,17 @@ const LOWEST_PITCH: Degrees = Degrees(5.0);
 /// Degrees of turn and tilt a pixel of drag gives.
 const ORBIT_PER_PIXEL: f32 = 0.4;
 /// How much of the frame an area fills when the camera frames it.
-const FRAME_MARGIN: f32 = 1.15;
+const FRAME_MARGIN: f64 = 1.15;
 /// How far apart the points of a ground line are, so it bends with the terrain: no closer on
 /// the ground than the terrain bends, and no closer on the screen than the bend still shows.
-const LINE_STEP: f32 = 0.5;
+const LINE_STEP: f64 = 0.5;
 const LINE_STEP_PIXELS: f32 = 12.0;
 /// How long a ground line must show before it bends: a shorter one runs straight between its ends,
 /// as the terrain under it bends it by less than shows.
 const BEND_PIXELS: f32 = 32.0;
-/// How long a stretch of a ground line the camera is asked whether it sees, so a line mostly out
+/// How long a stretch of a ground line bends at once: a longer one is halved, so a line mostly out
 /// of view bends only where it shows.
-const SEEN_STRETCH: f32 = 32.0;
+const SEEN_STRETCH: f64 = 32.0;
 
 /// A camera looking at a point of the ground from a yaw, a pitch and a distance.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -47,6 +52,10 @@ pub struct OrbitCamera {
     pub yaw: Radians,
     pub pitch: Radians,
     pub distance: Meters,
+    /// The origin its views last told positions from, kept while the target stays within its
+    /// reach, so a target roaming to and fro where two origins meet moves it once.
+    #[serde(skip)]
+    pub origin: RenderOrigin,
 }
 
 impl Default for OrbitCamera {
@@ -56,6 +65,7 @@ impl Default for OrbitCamera {
             yaw: Radians(0.0),
             pitch: PITCH.radians(),
             distance: Meters(30.0),
+            origin: RenderOrigin::CORNER,
         }
     }
 }
@@ -71,14 +81,20 @@ impl OrbitCamera {
     /// Looks at the middle of `bounds` from far enough to see all of it.
     pub fn frame(&mut self, bounds: Rect<Meters>) {
         let center = bounds.center();
-        self.target = Pos::new(center.x, center.y);
+        self.look_at(Pos::new(center.x, center.y));
         self.distance = OrbitCamera::framing_distance(bounds);
+    }
+
+    /// Looks at `at` from where it stands off it.
+    pub fn look_at(&mut self, at: Pos<Meters>) {
+        self.target = at;
+        self.origin = self.origin();
     }
 
     /// How far off the camera sees all of `bounds`.
     pub fn framing_distance(bounds: Rect<Meters>) -> Meters {
         let span = bounds.size.width.max(bounds.size.height).max(1.0);
-        let half_fov = LENS.radians().0 / 2.0;
+        let half_fov = f64::from(LENS.radians().0) / 2.0;
         Meters((span * FRAME_MARGIN / 2.0 / half_fov.tan()).max(NEAREST.0))
     }
 
@@ -98,44 +114,66 @@ impl OrbitCamera {
     }
 
     /// Slides the target along the ground by `delta` metres across and away from the camera.
-    pub fn pan(&mut self, delta: Vec2) {
-        let (sin, cos) = self.yaw.0.sin_cos();
-        let right = Vec2::new(cos, -sin);
-        let forward = Vec2::new(-sin, -cos);
+    pub fn pan(&mut self, delta: DVec2) {
+        let (sin, cos) = f64::from(self.yaw.0).sin_cos();
+        let right = DVec2::new(cos, -sin);
+        let forward = DVec2::new(-sin, -cos);
         let moved = right * delta.x + forward * delta.y;
         self.target = Pos::new(self.target.x + moved.x, self.target.y + moved.y);
+        self.origin = self.origin();
     }
 
     /// Draws back by `factor` (closer under one), no farther than `farthest`.
     pub fn zoom(&mut self, factor: f32, farthest: Meters) {
         self.distance = Meters(
-            (self.distance.0 * factor)
+            (self.distance.0 * f64::from(factor))
                 .min(farthest.0.max(self.distance.0))
                 .max(NEAREST.0),
         );
     }
 
     /// Metres of ground a pixel of the viewport spans at the target, over `height` pixels.
-    fn metres_per_pixel(&self, height: f32) -> f32 {
-        2.0 * self.distance.0 * (LENS.radians().0 / 2.0).tan() / height.max(1.0)
+    fn metres_per_pixel(&self, height: f32) -> f64 {
+        2.0 * self.distance.0 * (f64::from(LENS.radians().0) / 2.0).tan()
+            / f64::from(height.max(1.0))
     }
 
-    /// Where the camera stands and looks over the ground of `heights`, at its target on it:
-    /// tilted further down than asked where the ground would stand in its line of sight.
+    /// The origin the views of this camera tell positions from: the one it kept, while the
+    /// target lies within its reach.
+    pub fn origin(&self) -> RenderOrigin {
+        let mut origin = self.origin;
+        origin.follow(self.target);
+        origin
+    }
+
+    /// Where the camera stands and looks over the ground of `heights`, at its target on it, told
+    /// from its [`OrbitCamera::origin`]: turned and tilted as asked, whatever ground lies between
+    /// it and what it looks at, and lifted over the ground at its own spot where it would stand
+    /// under it.
     pub fn transform(&self, heights: &Heightfield) -> Transform {
-        Orbit {
-            target: world_point(self.target, heights.height_at(self.target)),
+        let origin = self.origin();
+        let orbit = Orbit {
+            target: origin.world_point(self.target, heights.height_at(self.target)),
             yaw: self.yaw,
             pitch: self.pitch,
             distance: self.distance,
+        };
+        Shot {
+            eye: orbit.eye(),
+            target: orbit.target,
         }
-        .over(heights)
+        .over(heights, &origin)
         .transform()
     }
 
     pub fn view(&self, heights: &Heightfield, viewport: Vec2) -> View {
-        View::new(self.transform(heights), viewport, LENS)
+        view_from(self.transform(heights), viewport)
     }
+}
+
+/// What the area camera standing at `transform` sees over a `viewport` of pixels.
+pub fn view_from(transform: Transform, viewport: Vec2) -> View {
+    View::new(transform, viewport, LENS)
 }
 
 /// Moves `camera` as the pointer asks of `response`: the right button orbits, the middle button or
@@ -159,7 +197,7 @@ pub(crate) fn navigate(
     if panning {
         let delta = response.drag_delta();
         let per_pixel = camera.metres_per_pixel(height);
-        camera.pan(Vec2::new(-delta.x, delta.y) * per_pixel);
+        camera.pan(DVec2::new(f64::from(-delta.x), f64::from(delta.y)) * per_pixel);
         return true;
     }
     if response.hovered() {
@@ -180,19 +218,37 @@ pub(crate) fn navigate(
 pub struct AreaCanvas {
     pub screen: ERect,
     pub camera: OrbitCamera,
+    transform: Transform,
     view: View,
     area: Arc<Area>,
+    /// The area's heights read at hand: a canvas is asked many times a frame where the ground
+    /// shows, and never holds the frame up to work the ground out.
+    ground: Heightfield,
 }
 
 impl AreaCanvas {
     pub fn new(screen: ERect, camera: OrbitCamera, area: Arc<Area>) -> AreaCanvas {
-        let view = camera.view(&area.heights, Vec2::new(screen.width(), screen.height()));
+        let ground = area.heights.at_hand();
+        let transform = camera.transform(&ground);
+        let view = view_from(transform, Vec2::new(screen.width(), screen.height()));
         AreaCanvas {
             screen,
             camera,
+            transform,
             view,
             area,
+            ground,
         }
+    }
+
+    /// The area's heights read at hand, as the canvas reads them.
+    pub fn ground(&self) -> &Heightfield {
+        &self.ground
+    }
+
+    /// Where the camera stands, tilted clear of the ground.
+    pub fn transform(&self) -> Transform {
+        self.transform
     }
 
     pub fn area(&self) -> &Arc<Area> {
@@ -204,6 +260,16 @@ impl AreaCanvas {
         &self.view
     }
 
+    /// Where the camera's view tells positions from.
+    pub fn origin(&self) -> RenderOrigin {
+        self.camera.origin()
+    }
+
+    /// A point of the ground `height` above it, as the camera's view tells it.
+    pub fn world_point(&self, at: Pos<Meters>, height: Meters) -> Vec3 {
+        self.origin().world_point(at, height)
+    }
+
     /// Where a point of the ground shows on the screen.
     pub(crate) fn to_screen(&self, at: Pos<Meters>) -> Pos2 {
         self.lifted(at, Meters(0.0))
@@ -212,8 +278,14 @@ impl AreaCanvas {
     /// Where a point `height` above the ground shows on the screen; a point behind the camera is
     /// put far off it.
     pub fn lifted(&self, at: Pos<Meters>, height: Meters) -> Pos2 {
-        let ground = self.area.heights.height_at(at);
-        self.point(world_point(at, ground + height))
+        let ground = self.ground.height_at(at);
+        self.point(self.world_point(at, ground + height))
+    }
+
+    /// Where a point in the world's own metres shows on the screen; a point behind the camera is
+    /// put far off it.
+    pub fn point_at(&self, at: DVec3) -> Pos2 {
+        self.point(self.origin().render_point(at))
     }
 
     /// Where a point of the world shows on the screen; a point behind the camera is put far off
@@ -233,16 +305,17 @@ impl AreaCanvas {
 
     /// The ground under a screen point, when it points at the area.
     pub(crate) fn to_ground(&self, screen: Pos2) -> Option<Pos<Meters>> {
-        ground_hit(
-            &self.area.heights,
+        ground_hit_through(
+            &self.ground,
             self.area.size.bounds().inflate(0.5, 0.5),
-            self.ray(screen),
+            self.origin().ray(self.ray(screen)),
+            self.view.lens(),
         )
     }
 
     /// Screen pixels a metre of ground takes at the camera's target.
     pub fn scale(&self) -> f32 {
-        1.0 / self.camera.metres_per_pixel(self.screen.height())
+        (1.0 / self.camera.metres_per_pixel(self.screen.height())) as f32
     }
 
     /// Where the middle of a rectangle of ground shows on the screen, and about how many pixels
@@ -250,17 +323,19 @@ impl AreaCanvas {
     pub fn glance(&self, ground: Rect<Meters>) -> Option<(Pos2, f32)> {
         let middle = ground.center();
         self.glance_from(
-            world_point(middle, self.area.heights.height_at(middle)),
+            DVec3::new(middle.x, self.ground.height_at(middle).0, middle.y),
             ground,
         )
     }
 
-    /// As [`AreaCanvas::glance`], the middle of the rectangle standing at `at`.
-    pub fn glance_from(&self, at: Vec3, ground: Rect<Meters>) -> Option<(Pos2, f32)> {
+    /// As [`AreaCanvas::glance`], the middle of the rectangle standing at `at`, in the world's own
+    /// metres.
+    pub fn glance_from(&self, at: DVec3, ground: Rect<Meters>) -> Option<(Pos2, f32)> {
+        let at = self.origin().render_point(at);
         let window = self.view.project(at)?;
-        let from_eye = Meters(self.view.eye().distance(at));
+        let from_eye = Meters(f64::from(self.view.eye().distance(at)));
         let across =
-            ground.size.width.max(ground.size.height) * self.view.pixels_per_meter(from_eye);
+            ground.size.width.max(ground.size.height) as f32 * self.view.pixels_per_meter(from_eye);
         Some((
             self.screen.min + ui::egui::Vec2::new(window.x, window.y),
             across,
@@ -276,6 +351,51 @@ impl AreaCanvas {
     /// Whether any of `ground` is within the camera's window.
     pub fn sees(&self, ground: Rect<Meters>) -> bool {
         self.screen.intersects(self.rect(ground))
+    }
+
+    /// The tiles of `size` the camera sees, from the top level down, each it sees split in four
+    /// until `enough` takes it, by its key and about how many pixels across it shows, or it is of
+    /// the finest level: [`MOST_SEEN_TILES`] at the most.
+    pub fn seen_tiles(
+        &self,
+        size: GroundSize,
+        enough: impl Fn(TileKey, f32) -> bool,
+    ) -> Vec<TileKey> {
+        let top = size.top();
+        let (columns, rows) = size.tiles_at(top);
+        let mut stack: Vec<TileKey> = (0..rows)
+            .flat_map(|row| {
+                (0..columns).map(move |column| TileKey {
+                    level: top,
+                    column,
+                    row,
+                })
+            })
+            .collect();
+        let mut seen = Vec::new();
+        while let Some(key) = stack.pop() {
+            if seen.len() >= MOST_SEEN_TILES {
+                break;
+            }
+            let rect = key.rect(size);
+            if rect.is_empty() || !self.sees(rect) {
+                continue;
+            }
+            let Some((_, across)) = self.glance(rect) else {
+                continue;
+            };
+            if key.level == 0 || enough(key, across) {
+                seen.push(key);
+                continue;
+            }
+            let (columns, rows) = size.tiles_at(key.level - 1);
+            stack.extend(
+                key.children()
+                    .into_iter()
+                    .filter(|child| child.column < columns && child.row < rows),
+            );
+        }
+        seen
     }
 
     /// The box on the screen around a rectangle of ground.
@@ -305,52 +425,94 @@ impl AreaCanvas {
         let Some(&first) = points.first() else {
             return out;
         };
-        out.push(self.to_screen(first));
+        let mut ground = self.ground.reader();
+        let mut from = self.shown_point(&mut ground, first);
+        out.push(from.on_screen);
         for pair in points.windows(2) {
-            let (from, to) = (pair[0], pair[1]);
-            let stretches = (from.distance(to).0 / SEEN_STRETCH).ceil().max(1.0) as usize;
-            for stretch in 0..stretches {
-                let along = |end: usize| from.lerp(to, end as f32 / stretches as f32);
-                self.bend(along(stretch), along(stretch + 1), &mut out);
-            }
+            let to = self.shown_point(&mut ground, pair[1]);
+            self.bend(&mut ground, (pair[0], from), (pair[1], to), &mut out);
+            from = to;
         }
         out
     }
 
-    /// The line from `from`, whose point `out` ends with, on to `to`: bent over the terrain where
-    /// the camera sees it and it shows long enough to bend, straight elsewhere.
-    fn bend(&self, from: Pos<Meters>, to: Pos<Meters>, out: &mut Vec<Pos2>) {
-        let start = *out.last().expect("a line starts at its first point");
-        let end = self.to_screen(to);
-        let across = start.distance(end);
-        if across >= BEND_PIXELS && self.sees_stretch(from, to) {
+    /// The line from `from`, whose point `out` ends with, on to `to`, each with where it shows:
+    /// bent over the terrain where the camera sees it and it shows long enough to bend, straight
+    /// elsewhere. A long line is halved until each half is out of sight, shows too short to bend,
+    /// or is short enough to bend at once, so a line costs what of it shows, however far it runs.
+    fn bend(
+        &self,
+        ground: &mut GroundReader<'_, GroundHeight>,
+        (from, from_shown): (Pos<Meters>, ShownPoint),
+        (to, to_shown): (Pos<Meters>, ShownPoint),
+        out: &mut Vec<Pos2>,
+    ) {
+        let end = to_shown.on_screen;
+        let across = from_shown.on_screen.distance(end);
+        let in_front = from_shown.in_front && to_shown.in_front;
+        if (in_front && across < BEND_PIXELS) || !self.sees_stretch(from, to) {
+            out.push(end);
+            return;
+        }
+        if from.distance(to).0 > SEEN_STRETCH {
+            let middle = from.lerp(to, 0.5);
+            let middle_shown = self.shown_point(ground, middle);
+            self.bend(ground, (from, from_shown), (middle, middle_shown), out);
+            self.bend(ground, (middle, middle_shown), (to, to_shown), out);
+            return;
+        }
+        if across >= BEND_PIXELS {
             let on_ground = from.distance(to).0 / LINE_STEP;
-            let steps = on_ground.min(across / LINE_STEP_PIXELS).ceil().max(1.0) as usize;
+            let steps = on_ground
+                .min(f64::from(across / LINE_STEP_PIXELS))
+                .ceil()
+                .max(1.0) as usize;
             for step in 1..steps {
-                let t = step as f32 / steps as f32;
-                out.push(self.to_screen(from.lerp(to, t)));
+                let t = step as f64 / steps as f64;
+                out.push(self.shown_point(ground, from.lerp(to, t)).on_screen);
             }
         }
         out.push(end);
     }
 
+    /// Where a point of the ground shows on the screen and whether it lies in front of the camera,
+    /// read through `ground`, which keeps hold of the ground a line's points lie on one after
+    /// another. A point behind the camera is put far off the screen.
+    fn shown_point(
+        &self,
+        ground: &mut GroundReader<'_, GroundHeight>,
+        at: Pos<Meters>,
+    ) -> ShownPoint {
+        let height = ground.height_at(at);
+        match self.view.project(self.world_point(at, height)) {
+            Some(window) => ShownPoint {
+                on_screen: self.screen.min + ui::egui::Vec2::new(window.x, window.y),
+                in_front: true,
+            },
+            None => ShownPoint {
+                on_screen: Pos2::new(-1.0e5, -1.0e5),
+                in_front: false,
+            },
+        }
+    }
+
     /// Whether the camera may see any of the ground between `from` and `to`, at any height the
     /// area's ground spans.
     fn sees_stretch(&self, from: Pos<Meters>, to: Pos<Meters>) -> bool {
-        let range = self.area.heights.range();
+        let relief = self.area.heights.relief();
         let (low, high) = (
-            world_point(from, range.lowest),
-            world_point(to, range.highest),
+            self.world_point(from, relief.lowest),
+            self.world_point(to, relief.highest),
         );
         self.view.may_see(low.min(high), low.max(high))
     }
 
     /// A circle of `radius` round `center` on the ground, bent over the terrain.
-    pub fn circle(&self, center: Pos<Meters>, radius: f32) -> Vec<Pos2> {
+    pub fn circle(&self, center: Pos<Meters>, radius: f64) -> Vec<Pos2> {
         let segments = ((radius * 8.0).ceil() as usize).clamp(16, 96);
         (0..segments)
             .map(|step| {
-                let angle = std::f32::consts::TAU * step as f32 / segments as f32;
+                let angle = std::f64::consts::TAU * step as f64 / segments as f64;
                 self.to_screen(Pos::new(
                     center.x + radius * angle.cos(),
                     center.y + radius * angle.sin(),
@@ -366,7 +528,7 @@ impl AreaCanvas {
         let segments = ((rx.max(ry) * 8.0).ceil() as usize).clamp(16, 96);
         (0..segments)
             .map(|step| {
-                let angle = std::f32::consts::TAU * step as f32 / segments as f32;
+                let angle = std::f64::consts::TAU * step as f64 / segments as f64;
                 self.to_screen(Pos::new(
                     center.x + rx * angle.cos(),
                     center.y + ry * angle.sin(),
@@ -376,43 +538,42 @@ impl AreaCanvas {
     }
 }
 
-/// A box standing on the terrain, as a pick finds a module's body above the ground.
+/// A box standing on the terrain, as a pick finds a module's body above the ground, in the world's
+/// own metres.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct StandingBox {
-    min: Vec3,
-    max: Vec3,
+    min: DVec3,
+    max: DVec3,
 }
 
 impl StandingBox {
-    /// The box over `bounds`, from the lowest ground under its corners to `height` over the
-    /// highest.
-    pub fn on(area: &Area, bounds: Rect<Meters>, height: f32) -> StandingBox {
-        let grounds =
-            engine::core::geometry::corners(bounds).map(|corner| area.heights.height_at(corner).0);
-        let floor = grounds.iter().copied().fold(f32::INFINITY, f32::min);
-        let ceiling = grounds.iter().copied().fold(f32::NEG_INFINITY, f32::max) + height;
+    /// The box over `bounds`, from the lowest ground under its corners, as `ground` reads it,
+    /// to `height` over the highest.
+    pub fn on(
+        mut ground: impl FnMut(Pos<Meters>) -> Meters,
+        bounds: Rect<Meters>,
+        height: f64,
+    ) -> StandingBox {
+        let grounds = engine::core::geometry::corners(bounds).map(|corner| ground(corner).0);
+        let floor = grounds.iter().copied().fold(f64::INFINITY, f64::min);
+        let ceiling = grounds.iter().copied().fold(f64::NEG_INFINITY, f64::max) + height;
         StandingBox {
-            min: Vec3::new(bounds.min().x, floor, bounds.min().y),
-            max: Vec3::new(bounds.max().x, ceiling, bounds.max().y),
+            min: DVec3::new(bounds.min_x(), floor, bounds.min_y()),
+            max: DVec3::new(bounds.max_x(), ceiling, bounds.max_y()),
         }
     }
 
-    /// The height its top stands at.
-    pub fn top(&self) -> f32 {
-        self.max.y
-    }
-
     /// How far along `ray` it enters the box, if it does.
-    pub fn entered_by(&self, ray: Ray3d) -> Option<f32> {
+    pub fn entered_by(&self, ray: WorldRay) -> Option<f64> {
         ray_box(ray, self.min, self.max)
     }
 }
 
 /// How far along `ray` it enters the box from `min` to `max`, if it does.
-fn ray_box(ray: Ray3d, min: Vec3, max: Vec3) -> Option<f32> {
+fn ray_box(ray: WorldRay, min: DVec3, max: DVec3) -> Option<f64> {
     let origin = ray.origin;
-    let direction = *ray.direction;
-    let (mut enter, mut exit) = (0.0f32, f32::INFINITY);
+    let direction = ray.direction;
+    let (mut enter, mut exit) = (0.0f64, f64::INFINITY);
     for axis in 0..3 {
         if direction[axis].abs() < 1e-6 {
             if origin[axis] < min[axis] || origin[axis] > max[axis] {
@@ -429,4 +590,11 @@ fn ray_box(ray: Ray3d, min: Vec3, max: Vec3) -> Option<f32> {
         }
     }
     Some(enter)
+}
+
+/// A point of a ground line as the camera shows it.
+#[derive(Clone, Copy)]
+struct ShownPoint {
+    on_screen: Pos2,
+    in_front: bool,
 }

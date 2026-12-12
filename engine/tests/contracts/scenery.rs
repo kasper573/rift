@@ -8,6 +8,7 @@ use bevy::asset::AssetPlugin;
 use bevy::camera::visibility::{RenderLayers, VisibilityPlugin};
 use bevy::gltf::{Gltf, GltfPlugin};
 use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats};
+use bevy::light::CascadeShadowConfig;
 use bevy::light::atmosphere::ScatteringMedium;
 use bevy::prelude::*;
 use bevy::shader::{Shader, ShaderLoader};
@@ -15,16 +16,20 @@ use bevy::world_serialization::WorldSerializationPlugin;
 use engine::core::content::Content;
 use engine::core::ground;
 use engine::core::math::Pos;
-use engine::core::render::camera::Lens;
+use engine::core::render::camera::{self, Lens};
+use engine::core::render::video::{PropDetail, ShadowQuality, VideoPreferences};
 use engine::core::render::world::cover::CoverMaterial;
-use engine::core::render::world::gpu::draw::{GroundDraw, PATCH_CELLS};
+use engine::core::render::world::gpu::clipmap::GroundClipmap;
+use engine::core::render::world::lights::{self, ShadowReach};
+use engine::core::render::world::lod::{self, GRAIN_PIXELS};
 use engine::core::render::world::{self, WorldScenePlugin};
+use engine::core::render::{RenderOrigin, View};
 use engine::core::units::{Degrees, MeterSize, Meters};
 use engine::core::vfx::render::VfxMaterialsPlugin;
-use engine::systems::area::scenery::{Eyes, Sight};
-use engine::systems::area::{self, Area, AreaDef, scenery};
+use engine::systems::area::scenery::{Eyes, Restood, Sight};
+use engine::systems::area::{self, Area, AreaDef, PropDef, scenery};
 use serde_json::json;
-use testkit::{Game, Map, path};
+use testkit::{Game, Map, box_glb, path, plain_png};
 
 /// A game whose field is `map` with `scene` on it, its turf strewn with pebbles at `ratio`.
 fn strewn_field(ratio: f32, map: &Map, scene: serde_json::Value) -> Game {
@@ -145,6 +150,17 @@ fn clear(app: &mut App, stood: scenery::Scenery, to: &Held) {
 }
 
 /// Steps the world until `done`, then a few frames more for what follows from it.
+/// What `stood` comes to when asked to stand `area` of `content` in place of what it stands, once
+/// what both stand alike is worked out.
+fn restand(app: &mut App, stood: scenery::Scenery, content: &Content, area: &Arc<Area>) -> Restood {
+    let mut restood = Restood::Standing;
+    testkit::until(app, |app| {
+        restood = scenery::restand(app.world_mut(), stood, content, area);
+        restood != Restood::Standing
+    });
+    restood
+}
+
 fn settle(app: &mut App, done: impl FnMut(&mut App) -> bool) {
     testkit::until(app, done);
     for _ in 0..4 {
@@ -177,7 +193,7 @@ fn an_areas_scenery_stands_what_the_view_takes_in_and_lets_go_of_what_it_leaves(
             !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
         });
         assert_eq!(
-            scenery::missing(app.world()),
+            scenery::shortfalls(app.world()).total().missing,
             0,
             "the view's props all stand"
         );
@@ -273,8 +289,9 @@ fn an_areas_scenery_stands_what_the_view_takes_in_and_lets_go_of_what_it_leaves(
 /// A scenery takes in its area as an edit leaves it in place of standing anew: a prop moved
 /// across the field, taken away, or of a kind the area stood none of stands where it now does or
 /// goes, while every other prop and all that grows on the ground keep standing as they stood; a
-/// scatter under an object put down stands without what the object's ground now clears. An area
-/// that differs in what only standing anew takes in, lit otherwise, is refused and changes nothing.
+/// scatter under an object put down stands without what the object's ground now clears. What the
+/// two stand alike is worked out off the frame, what stood standing on until it is. An area that
+/// differs in what only standing anew takes in, lit otherwise, is refused and changes nothing.
 #[test]
 fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed() {
     let tufts = |at: &[f32]| {
@@ -304,7 +321,19 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
         );
     }
     let (content, edited) = picture(field(edited_scene), edited_folder.path());
-    assert!(scenery::restand(app.world_mut(), stood, &content, &edited));
+    assert_eq!(
+        scenery::restand(app.world_mut(), stood, &content, &edited),
+        Restood::Standing,
+        "what the two stand alike is worked out off the frame"
+    );
+    assert_eq!(scenery::arena_props(app.world(), stood), 4);
+    assert_eq!(restand(&mut app, stood, &content, &edited), Restood::Stood);
+    app.update();
+    assert_eq!(
+        scenery::shortfalls(app.world()).total().missing,
+        0,
+        "what stood where the view looks stands on while the edit is taken in"
+    );
     settle(&mut app, |app| {
         !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
     });
@@ -334,8 +363,9 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
         }),
         lit_folder.path(),
     );
-    assert!(
-        !scenery::restand(app.world_mut(), stood, &content, &lit),
+    assert_eq!(
+        restand(&mut app, stood, &content, &lit),
+        Restood::Anew,
         "an area lit otherwise stands only anew"
     );
     assert_eq!(scenery::arena_props(app.world(), stood), 4);
@@ -369,16 +399,16 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
     let shed_folder = tempfile::tempdir().expect("a scratch folder");
     let (content, shed) = picture(strewn(true), shed_folder.path());
     assert!(
-        shed.props.len() < open.props.len(),
+        shed.props_within(shed.size.bounds()).len() < open.props_within(open.size.bounds()).len(),
         "the shed stands where the tufts are strewn"
     );
-    assert!(scenery::restand(app.world_mut(), stood, &content, &shed));
+    assert_eq!(restand(&mut app, stood, &content, &shed), Restood::Stood);
     settle(&mut app, |app| {
         !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
     });
     assert_eq!(
         scenery::arena_props(app.world(), stood) as usize,
-        shed.props.len(),
+        shed.props_within(shed.size.bounds()).len(),
         "an object put down over a scatter clears the tufts from under it"
     );
 
@@ -392,7 +422,504 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
     clear(&mut app, again, &bare);
 }
 
+/// Props seen from afar thin out with distance as the view shows them, down to none where one
+/// is too small to show: past the reach of the props standing whole, in the wider nodes of the
+/// tree, as many still stand as the view draws there, ever fewer, rather than end at a line. A
+/// view that stands still stands them once their models are known.
+#[test]
+fn props_seen_from_afar_thin_out_with_distance_rather_than_end_at_a_line() {
+    let folder = tempfile::tempdir().expect("a scratch folder");
+    let leaf = [0.2, 0.6, 0.2, 1.0];
+    let mut scene: Vec<serde_json::Value> = vec![json!({
+        "type": "prop", "prop": path("prop", "landmark"), "at": { "x": 4.0, "y": 4.0 },
+    })];
+    for &off in BANDS.iter().chain([&TOO_FAR]) {
+        scene.push(json!({
+            "type": "scatter",
+            "props": [path("prop", "shrub")],
+            "region": { "x": EYE.x + off, "y": 0.0, "w": BAND_WIDTH, "h": BAND_DEPTH },
+            "per_square_meter": SHRUBS_PER_SQUARE_METER,
+            "seed": 5,
+        }));
+    }
+    let game = Game::new()
+        .prop_of(
+            "shrub",
+            testkit::box_glb(bevy::math::Vec3::splat(SHRUB as f32), "leaf", leaf),
+            json!({ "footprint": { "type": "none" } }),
+        )
+        .prop_of(
+            "landmark",
+            testkit::box_glb(bevy::math::Vec3::new(4.0, LANDMARK, 4.0), "leaf", leaf),
+            json!({ "footprint": { "type": "none" } }),
+        )
+        .area(
+            "field",
+            &Map::open(FIELD_LENGTH, FIELD_DEPTH as usize),
+            json!(scene),
+        )
+        .hero("field", 1.0, 1.0);
+    let (mut app, area) = client(game, folder.path());
+    let content = app.world().resource::<Content>().clone();
+    let stood = scenery::spawn(app.world_mut(), &content, &area, RenderLayers::default());
+    let lens = Lens::new(720.0, Degrees(60.0));
+    scenery::view_from(
+        app.world_mut(),
+        stood,
+        Sight {
+            at: EYE,
+            reach: Meters(REACH),
+            horizon: None,
+            lens,
+            eyes: Eyes::standing(bevy::math::DVec3::new(EYE.x, 2.0, EYE.y), EYE, Meters(0.0)),
+        },
+    );
+    settle(&mut app, |app| {
+        !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
+    });
+    for (index, &off) in BANDS.iter().enumerate() {
+        let origin = format!("/{}", index + 1);
+        let standing = scenery::props_standing_for(app.world(), stood, |at| at == origin);
+        let farthest = Meters((off + BAND_WIDTH).hypot(FIELD_DEPTH / 2.0));
+        let across = SHRUB as f32 * lens.pixels_per_meter(farthest);
+        let shown = lod::share_drawn(f64::from(across / GRAIN_PIXELS));
+        let strewn = SHRUBS_PER_SQUARE_METER * BAND_WIDTH * BAND_DEPTH;
+        let least = (strewn * shown / 2.0).max(1.0);
+        assert!(
+            standing as f64 >= least,
+            "{standing} shrubs stand {off} m off the eye, of at least {least:.0} the view shows \
+             there"
+        );
+    }
+    let origin = format!("/{}", BANDS.len() + 1);
+    let standing = scenery::props_standing_for(app.world(), stood, |at| at == origin);
+    assert_eq!(
+        standing, 0,
+        "no shrub stands {TOO_FAR} m off the eye, where one spans an eighth of a pixel"
+    );
+}
+
+/// What a view draws of ground it nears is drawn all the while: a wood far off stands in a wide
+/// node of the tree, and as the view comes nearer and finer nodes take its ground over, no frame
+/// draws fewer of its trees than the frame before the step did, until, near it, every tree it
+/// strews is drawn; and no fewer either on the way back out, than stand once the view is back.
+#[test]
+fn a_wood_far_off_stays_drawn_while_finer_nodes_take_its_ground_over() {
+    const WOOD: f64 = 1200.0;
+    const WOOD_WIDTH: f64 = 256.0;
+    const WOOD_DEPTH: f64 = 63.0;
+    const TREES_PER_SQUARE_METER: f64 = 0.02;
+    let folder = tempfile::tempdir().expect("a scratch folder");
+    let leaf = [0.2, 0.6, 0.2, 1.0];
+    let game = Game::new()
+        .prop_of(
+            "pine",
+            testkit::box_glb(bevy::math::Vec3::new(2.0, 10.0, 2.0), "leaf", leaf),
+            json!({ "footprint": { "type": "none" } }),
+        )
+        .area(
+            "field",
+            &Map::open(2048, 64),
+            json!([{
+                "type": "scatter",
+                "props": [path("prop", "pine")],
+                "region": { "x": WOOD, "y": 0.0, "w": WOOD_WIDTH, "h": WOOD_DEPTH },
+                "per_square_meter": TREES_PER_SQUARE_METER,
+                "seed": 3,
+            }]),
+        )
+        .hero("field", 1.0, 1.0);
+    let (mut app, area) = client(game, folder.path());
+    let content = app.world().resource::<Content>().clone();
+    let stood = scenery::spawn(app.world_mut(), &content, &area, RenderLayers::default());
+    let lens = Lens::new(720.0, Degrees(60.0));
+    let sight = |east: f64| {
+        let at = Pos::new(east, 32.0);
+        Sight {
+            at,
+            reach: Meters(48.0),
+            horizon: None,
+            lens,
+            eyes: Eyes::standing(bevy::math::DVec3::new(at.x, 2.0, at.y), at, Meters(0.0)),
+        }
+    };
+    let drawn =
+        |app: &App| scenery::props_standing_for(app.world(), stood, |origin| origin == "/0");
+    let stands =
+        |app: &mut App| !scenery::standing(app.world_mut()) && !world::readying(app.world_mut());
+    scenery::view_from(app.world_mut(), stood, sight(64.0));
+    settle(&mut app, stands);
+    let from_afar = drawn(&app);
+    assert!(from_afar > 0, "the wood shows from over a kilometre off");
+    let mut before = from_afar;
+    let steps: Vec<f64> = (1..=18).map(|step| 64.0 + f64::from(step) * 64.0).collect();
+    for &east in &steps {
+        scenery::view_from(app.world_mut(), stood, sight(east));
+        testkit::until(&mut app, |app| {
+            let now = drawn(app);
+            assert!(
+                now >= before,
+                "nearing the wood, {now} of its trees are drawn {east} m east, of the {before} \
+                 drawn before the step"
+            );
+            stands(app)
+        });
+        before = drawn(&app);
+    }
+    let strewn = (TREES_PER_SQUARE_METER * WOOD_WIDTH * WOOD_DEPTH).ceil() as usize;
+    assert_eq!(before, strewn, "in the wood, every tree it strews is drawn");
+    for &east in steps.iter().rev().skip(1).chain([64.0].iter()) {
+        scenery::view_from(app.world_mut(), stood, sight(east));
+        let mut least = before;
+        testkit::until(&mut app, |app| {
+            least = least.min(drawn(app));
+            stands(app)
+        });
+        let after = drawn(&app);
+        assert!(
+            least >= after,
+            "leaving the wood, {least} of its trees are drawn {east} m east at the fewest, of \
+             the {after} that stand once the view stands"
+        );
+        before = after;
+    }
+    assert_eq!(
+        before, from_afar,
+        "back where it began, the view draws of the wood what it drew"
+    );
+}
+
+/// The far field stands all round a sight, whichever way its view turns, but only what the view
+/// it is looked through may see is missing until it stands: the rest stands ahead of the view,
+/// keeping no one who waits for the view, and stands all the same.
+#[test]
+fn the_far_field_out_of_a_view_stands_ahead_of_it() {
+    let folder = tempfile::tempdir().expect("a scratch folder");
+    let game = Game::new()
+        .prop_of(
+            "pine",
+            testkit::box_glb(
+                bevy::math::Vec3::new(2.0, 10.0, 2.0),
+                "leaf",
+                [0.2, 0.6, 0.2, 1.0],
+            ),
+            json!({ "footprint": { "type": "none" } }),
+        )
+        .area(
+            "field",
+            &Map::open(2048, 64),
+            json!([{
+                "type": "scatter",
+                "props": [path("prop", "pine")],
+                "region": { "x": 1200.0, "y": 0.0, "w": 256.0, "h": 63.0 },
+                "per_square_meter": 0.02,
+                "seed": 3,
+            }]),
+        )
+        .hero("field", 1.0, 1.0);
+    let (mut app, area) = client(game, folder.path());
+    let content = app.world().resource::<Content>().clone();
+    let stood = scenery::spawn(app.world_mut(), &content, &area, RenderLayers::default());
+    let at = Pos::new(64.0, 32.0);
+    let sight = Sight {
+        at,
+        reach: Meters(48.0),
+        horizon: None,
+        lens: Lens::new(720.0, Degrees(60.0)),
+        eyes: Eyes::standing(bevy::math::DVec3::new(at.x, 2.0, at.y), at, Meters(0.0)),
+    };
+    let looking = |east: f32| {
+        let eye = Transform::from_xyz(64.0, 2.0, 32.0).looking_to(Vec3::X * east, Vec3::Y);
+        View::new(eye, Vec2::new(1280.0, 720.0), Degrees(60.0))
+    };
+    scenery::view_from(app.world_mut(), stood, sight);
+    scenery::seen_through(app.world_mut(), stood, looking(1.0));
+    testkit::until(&mut app, |app| scenery::shortfalls(app.world()).far.any());
+    let toward = scenery::shortfalls(app.world()).far;
+    scenery::seen_through(app.world_mut(), stood, looking(-1.0));
+    app.update();
+    let away = scenery::shortfalls(app.world()).far;
+    assert!(
+        away.missing < toward.missing && away.ahead > toward.ahead,
+        "looking down the field its far nodes are missing, and looking away from it they stand \
+         ahead of the view: {toward:?} toward, {away:?} away"
+    );
+    settle(&mut app, |app| {
+        !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
+    });
+    assert!(
+        scenery::props_standing_for(app.world(), stood, |origin| origin == "/0") > 0,
+        "the wood behind the view stands all the same"
+    );
+}
+
+/// The ground a view draws follows the view and the window it is held in, never the area: the same
+/// hill seen the same way in the middle of a small area and far out in one over a million times
+/// larger stands in the same pieces of the same levels, each level read as one window and one
+/// window more for each level the larger ground has; and a view that steps on reads the pieces
+/// that come in, never a window again.
+#[test]
+fn the_ground_a_view_draws_follows_the_view_however_large_its_area_and_far_out_the_view() {
+    const SMALL: u32 = 4096;
+    const LARGE: u32 = 1 << 30;
+    const FAR: u32 = SMALL * 100_000;
+    let drawn = |side: u32, far: u32| {
+        let folder = tempfile::tempdir().expect("a scratch folder");
+        let size = ground::GroundSize {
+            width: side,
+            height: side,
+        };
+        let from = far * ground::SAMPLES_PER_METER;
+        let mut laid = ground::Heightfield::new(size, testkit::HEIGHTS);
+        let middle = from + SMALL / 2 * ground::SAMPLES_PER_METER;
+        laid.set_samples((middle - 300, middle - 300), 600, 600, |column, row| {
+            Some(Meters(f64::from((column + row) % 40) * 0.1))
+        });
+        let game = Game::new()
+            .area_of_size("field", size, &Map::open(4, 4), json!([]))
+            .ground("field", &laid)
+            .hero("field", 1.0, 1.0);
+        let (mut app, area) = client(game, folder.path());
+        let content = app.world().resource::<Content>().clone();
+        let stood = scenery::spawn(app.world_mut(), &content, &area, RenderLayers::default());
+        let middle = f64::from(far + SMALL / 2);
+        let seen = |app: &mut App, east: f64| {
+            let at = Pos::new(middle + east, middle);
+            scenery::view_from(app.world_mut(), stood, overhead(at, Meters(64.0), 10.0));
+            settle(app, |app| {
+                !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
+            });
+            let world = app.world_mut();
+            let clipmap = (world.query::<&GroundClipmap>().iter(world).next())
+                .expect("the terrain's clipmap");
+            let layout = clipmap.layout().expect("its ground is laid");
+            let piece = i64::from(layout.piece());
+            let levels: Vec<_> = (clipmap.shown().levels.iter())
+                .map(|level| {
+                    let off = i64::from(from >> level.level);
+                    let local = |sample: (i64, i64)| (sample.0 - off, sample.1 - off);
+                    let pieces: Vec<_> = (level.pieces.iter())
+                        .map(|(at, _)| (at.0 - off / piece, at.1 - off / piece))
+                        .collect();
+                    (
+                        level.level,
+                        local(level.drawn.low),
+                        local(level.drawn.high),
+                        pieces,
+                    )
+                })
+                .collect();
+            (layout, levels, clipmap.samples_read())
+        };
+        let (layout, levels, stood_read) = seen(&mut app, 0.0);
+        let (_, _, stepped_read) = seen(&mut app, 16.0);
+        (layout, levels, stood_read, stepped_read - stood_read)
+    };
+    let (small_layout, small, small_read, small_step) = drawn(SMALL, 0);
+    let (large_layout, large, large_read, large_step) = drawn(LARGE, FAR);
+    // The levels whose windows lie within the smaller ground, so both grounds lie under them.
+    let within = 4;
+    assert!(
+        large_layout.levels > small_layout.levels + 12,
+        "the larger ground has many levels more: {} against {}",
+        large_layout.levels,
+        small_layout.levels
+    );
+    assert_eq!(
+        large[..within],
+        small[..within],
+        "the levels round the view draw the same pieces of the same ground"
+    );
+    let window = u64::from(small_layout.side).pow(2);
+    assert_eq!(
+        (small_read, large_read),
+        (
+            u64::from(small_layout.levels) * window,
+            u64::from(large_layout.levels) * window
+        ),
+        "a view reads one window of every level its ground has"
+    );
+    let strip = u64::from(small_layout.side * small_layout.piece());
+    assert_eq!(
+        (small_step, large_step),
+        (strip, strip),
+        "a step onto the next piece reads the pieces that come into the finest window"
+    );
+}
+
+/// The sun's shadows fall as far as its camera sees the ground as it is drawn: no farther than
+/// the ground a camera looking down on it has in view, out to where the ground ends under one
+/// looking out over its edge, and over land that runs on, on past a kilometre, in more cascades
+/// the farther they reach. From a single cascade they fall only as near as under a sun no camera
+/// has reached.
+#[test]
+fn the_suns_shadows_reach_as_far_as_its_camera_sees_the_ground() {
+    const LAND: u32 = 4096;
+    const TO_EDGE: f32 = 64.0;
+    let folder = tempfile::tempdir().expect("a scratch folder");
+    let size = ground::GroundSize {
+        width: LAND,
+        height: LAND,
+    };
+    let game = Game::new()
+        .area_of_size("field", size, &Map::open(4, 4), json!([]))
+        .hero("field", 1.0, 1.0);
+    let (mut app, area) = client(game, folder.path());
+    let content = app.world().resource::<Content>().clone();
+    let stood = scenery::spawn(app.world_mut(), &content, &area, RenderLayers::default());
+    let look = testkit::look();
+    let sun = app
+        .world_mut()
+        .spawn(lights::sun(
+            Color::WHITE,
+            look.light.sun_lux,
+            Degrees(45.0),
+            Degrees(180.0),
+        ))
+        .id();
+    let lens = camera::lens(Degrees(50.0), 1280, 720).get_clip_from_view();
+    let eye = |south: f32, down: f32| {
+        GlobalTransform::from(
+            Transform::from_xyz(LAND as f32 / 2.0, EYE_HEIGHT, south)
+                .with_rotation(Quat::from_rotation_x(-down.to_radians())),
+        )
+    };
+    let mut cascades = |south: f32, down: f32, shadows: ShadowQuality| {
+        app.world_mut().resource_mut::<VideoPreferences>().shadows = shadows;
+        let at = Pos::new(f64::from(LAND / 2), f64::from(south));
+        scenery::view_from(
+            app.world_mut(),
+            stood,
+            overhead(at, Meters(64.0), EYE_HEIGHT),
+        );
+        settle(&mut app, |app| {
+            !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
+        });
+        let world = app.world_mut();
+        let clipmap =
+            (world.query::<&GroundClipmap>().iter(world).next()).expect("the terrain's clipmap");
+        let reach = ShadowReach::seen(
+            lens,
+            &eye(south, down),
+            &RenderOrigin::CORNER,
+            clipmap.shown(),
+        );
+        world.entity_mut(sun).insert(reach);
+        app.update();
+        app.world()
+            .entity(sun)
+            .get::<CascadeShadowConfig>()
+            .expect("the sun's cascades")
+            .bounds
+            .clone()
+    };
+    let middle = LAND as f32 / 2.0;
+
+    let down = cascades(middle, 55.0, ShadowQuality::High);
+    let seen = farthest_ground(lens, &eye(middle, 55.0));
+    let reach = *down.last().expect("a cascade");
+    assert!(
+        (seen..seen * A_STEP).contains(&reach),
+        "looking down, the shadows reach the farthest ground in view, {seen} m off, and little \
+         farther: {reach} m"
+    );
+
+    let over_edge = cascades(TO_EDGE, 0.0, ShadowQuality::High);
+    let reach = *over_edge.last().expect("a cascade");
+    assert!(
+        (TO_EDGE..TO_EDGE * A_STEP).contains(&reach),
+        "looking out over the ground's edge, the shadows reach it, {TO_EDGE} m off, and little \
+         farther: {reach} m"
+    );
+
+    let over_land = cascades(middle, 0.0, ShadowQuality::High);
+    assert!(
+        over_land.last().is_some_and(|reach| *reach > 1000.0),
+        "looking out over the land, the shadows reach on past a kilometre: {over_land:?}"
+    );
+    assert!(
+        over_land.len() > over_edge.len() && over_land.is_sorted(),
+        "the farther the shadows reach, the more cascades they fall in: {over_land:?} over the \
+         land, {over_edge:?} to the edge"
+    );
+
+    let single = cascades(middle, 0.0, ShadowQuality::Low);
+    assert_eq!(
+        single,
+        [ShadowReach::CLOSE.0.0 as f32],
+        "a single cascade reaches no farther than close by, whatever the camera sees"
+    );
+}
+
+/// How high the eye stands over the ground the shadows fall on.
+const EYE_HEIGHT: f32 = 10.0;
+/// How much farther than a camera sees a reach may lie: it moves in steps, four to a doubling.
+const A_STEP: f32 = 1.2;
+
+/// How far along its gaze a camera with `lens` at `eye` over level ground sees the ground at the
+/// farthest: where the rays through the top corners of its view land.
+fn farthest_ground(lens: Mat4, eye: &GlobalTransform) -> f32 {
+    let way = eye
+        .affine()
+        .transform_vector3(lens.inverse().project_point3(Vec3::new(1.0, 1.0, 0.5)))
+        .normalize();
+    EYE_HEIGHT / -way.y * way.dot(*eye.forward())
+}
+
 /// The field of `game` written to `folder`, as its content pictures it.
+/// A prop's own materials are drawn in pictures kept no sharper than the player's prop detail
+/// asks, and read again at that size the moment the detail is picked anew.
+#[test]
+fn a_props_materials_are_drawn_in_pictures_as_sharp_as_the_prop_detail_picked() {
+    let folder = tempfile::tempdir().expect("a folder for the game");
+    let game = strewn_field(0.0, &Map::of(&["....", "....", "....", "...."]), json!([]))
+        .asset(
+            "pictures/bark.png",
+            plain_png(1024, 1024, [90, 60, 30, 255]),
+        )
+        .row(
+            "prop_material",
+            "bark",
+            json!({ "color": "pictures/bark.png" }),
+        )
+        .prop_of(
+            "trunk",
+            box_glb(Vec3::ONE, "bark", [1.0; 4]),
+            json!({
+                "footprint": { "type": "none" },
+                "materials": { "bark": path("prop_material", "bark") },
+            }),
+        );
+    let (mut app, _) = client(game, folder.path());
+    let content = app.world().resource::<Content>().clone();
+    let trunk = content
+        .by_path::<PropDef>(&path("prop", "trunk"))
+        .expect("the trunk loads");
+    let mut drawn_at = |detail| {
+        app.world_mut().resource_mut::<VideoPreferences>().detail = detail;
+        let mut width = None;
+        testkit::until(&mut app, |app| {
+            let world = app.world_mut();
+            let picture = scenery::compiled_looks(world, &content, trunk.get(&content))
+                .and_then(|looks| looks.into_iter().find_map(|look| look.color));
+            width = picture.and_then(|picture| {
+                let pictures = world.resource::<Assets<Image>>();
+                pictures.get(&picture).map(Image::width)
+            });
+            width.is_some()
+        });
+        width
+    };
+    for (detail, width) in [
+        (PropDetail::High, 1024),
+        (PropDetail::Low, 512),
+        (PropDetail::Medium, 1024),
+        (PropDetail::Low, 512),
+    ] {
+        assert_eq!(drawn_at(detail), Some(width), "at {detail:?} detail");
+    }
+}
+
 fn picture(game: Game, folder: &Path) -> (Content, Arc<Area>) {
     game.write_to(folder);
     let content = game.load();
@@ -406,18 +933,18 @@ fn picture(game: Game, folder: &Path) -> (Content, Arc<Area>) {
 }
 
 /// Every how many samples the ground is drawn `x` metres along the field.
-fn ground_stride_at(app: &mut App, x: f32) -> u32 {
+fn ground_stride_at(app: &mut App, x: f64) -> u32 {
     let world = app.world_mut();
-    let column = (x * ground::SAMPLES_PER_METER as f32) as u32;
+    let column = (x * ground::SAMPLES_PER_METER as f64) as i64;
     world
-        .query::<&GroundDraw>()
+        .query::<&GroundClipmap>()
         .iter(world)
-        .flat_map(|draw| draw.patches.iter())
-        .find(|patch| {
-            let (first, _) = patch.first();
-            (first..first + PATCH_CELLS * patch.stride()).contains(&column)
+        .flat_map(|clipmap| clipmap.shown().levels.clone())
+        .find(|level| {
+            let stride = 1 << level.level;
+            (level.drawn.low.0 * stride..level.drawn.high.0 * stride).contains(&column)
         })
-        .map(|patch| patch.stride())
+        .map(|level| 1 << level.level)
         .expect("ground drawn there")
 }
 
@@ -430,6 +957,28 @@ fn overhead(at: Pos<Meters>, reach: Meters, height: f32) -> Sight {
         reach,
         horizon: None,
         lens: Lens::new(720.0, Degrees(0.1)),
-        eyes: Eyes::standing(Vec3::new(at.x, height, at.y), at, Meters(0.0)),
+        eyes: Eyes::standing(
+            bevy::math::DVec3::new(at.x, f64::from(height), at.y),
+            at,
+            Meters(0.0),
+        ),
     }
 }
+
+/// The field props are seen across from afar: where the eye stands on it, how far around it the
+/// props stand whole, how long and deep the field is, how far off the eye each band of shrubs
+/// begins, how wide and deep it is, how thickly they grow, how big a shrub is and how tall the landmark
+/// that lets the far field reach across the whole field stands.
+const EYE: Pos<Meters> = Pos::new(8.0, 16.0);
+const REACH: f64 = 64.0;
+const FIELD_LENGTH: usize = 8192;
+const FIELD_DEPTH: f64 = 32.0;
+const BANDS: [f64; 4] = [96.0, 192.0, 384.0, 512.0];
+/// How far off the eye a shrub spans an eighth of a pixel: too small to show from any node of
+/// the tree a view stands there.
+const TOO_FAR: f64 = 5000.0;
+const BAND_WIDTH: f64 = 32.0;
+const BAND_DEPTH: f64 = FIELD_DEPTH - 1.0;
+const SHRUBS_PER_SQUARE_METER: f64 = 0.15;
+const SHRUB: f64 = 1.0;
+const LANDMARK: f32 = 40.0;

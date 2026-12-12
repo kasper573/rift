@@ -465,7 +465,7 @@ fn meeting_point(
 }
 
 /// How fast an actor can walk right now: not at all while a move takes it or a ban holds it still.
-fn walking_pace(world: &World, actor: Entity) -> f32 {
+fn walking_pace(world: &World, actor: Entity) -> f64 {
     let held = world.get::<Displacement>(actor).is_some()
         || traits::barring(world, actor, Attempt::Move).is_some();
     if held {

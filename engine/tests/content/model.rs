@@ -359,7 +359,10 @@ fn a_bigger_body_is_hit_in_a_hitbox_bigger_by_as_much() {
         let Hitbox(hit) = look.hitbox(&content);
         assert_eq!(
             (hit.radius.0, hit.height.0),
-            (made.radius.0 * size, made.height.0 * size),
+            (
+                made.radius.0 * f64::from(size),
+                made.height.0 * f64::from(size)
+            ),
             "a body {size} times its model's size"
         );
     }

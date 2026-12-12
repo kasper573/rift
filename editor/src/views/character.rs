@@ -44,7 +44,7 @@ use crate::forms::{self, FormAction, FormChange, FormCx};
 use crate::project::{ContentEdit, Project};
 use crate::row_form;
 use crate::tabs::{EditorTab, file_title, shown_path};
-use crate::thumbs::areas::{self, AreaThumbnails};
+use crate::thumbs::areas::AreaThumbnails;
 use crate::views::EditorViews;
 use crate::views::look;
 use crate::{picker, play, stage};
@@ -865,11 +865,11 @@ fn start(
             let px_per_meter = 8.0;
             let half = MAP / px_per_meter / 2.0;
             let center = Pos::<Meters>::new(
-                kept_in_view(at.x, half.x, size.width),
-                kept_in_view(at.y, half.y, size.height),
+                kept_in_view(at.x, f64::from(half.x), size.width),
+                kept_in_view(at.y, f64::from(half.y), size.height),
             );
             ui.painter().rect_filled(rect, 4.0, theme::INPUT);
-            let stamp = areas::stamp(&cx.project.files, &area_key);
+            let stamp = arts.stamp(&cx.project.files, &area_key);
             match arts.art(&area_key, &stamp) {
                 Some(art) => art.draw(
                     &ui.painter_at(rect),
@@ -884,8 +884,8 @@ fn start(
             }
             let marker = rect.center()
                 + egui::vec2(
-                    (at.x - center.x) * px_per_meter,
-                    (at.y - center.y) * px_per_meter,
+                    ((at.x - center.x) * f64::from(px_per_meter)) as f32,
+                    ((at.y - center.y) * f64::from(px_per_meter)) as f32,
                 );
             ui.painter().circle(
                 marker,
@@ -1398,7 +1398,7 @@ fn apply_moment(
         let there = area::load(content, home.area);
         let spacing = there.bodies.spacing();
         let beside = there
-            .mesh_near(home.at)
+            .walk()
             .nearest_where(home.at, spacing, |at| at.distance(home.at) >= spacing)?;
         Some(Place {
             area: sheet.now(content, home.area)?,
@@ -1687,7 +1687,7 @@ pub(crate) fn preview_extras(editor: &mut Editor, ui: &mut Ui, key: &str) {
 
 /// Where along an area `extent` metres long a view reaching `half` metres each way centres on `at`
 /// without showing past the area's edges, or the area's middle when the view is the longer.
-fn kept_in_view(at: f32, half: f32, extent: f32) -> f32 {
+fn kept_in_view(at: f64, half: f64, extent: f64) -> f64 {
     if extent <= 2.0 * half {
         extent / 2.0
     } else {

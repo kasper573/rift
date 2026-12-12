@@ -3,7 +3,7 @@
 //! when it couldn't.
 
 use bevy::prelude::*;
-use bevy::tasks::{IoTaskPool, Task};
+use bevy::tasks::Task;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ui::egui::{self, Id};
@@ -15,11 +15,15 @@ use super::{Choice, NAME_SLACK, read, written};
 use crate::core::content::Content;
 use crate::core::net::auth::Credentials;
 use crate::core::os::{FetchFailure, Http, StartParams};
+use crate::core::work::{Work, WorkKind, WorkStep};
 use crate::systems::messages;
 use crate::systems::player::characters::{
     CharacterCard, CharacterId, DeleteCharacter, DeleteRefusal, character_route,
 };
 use crate::systems::player::names;
+
+/// A character's deletion asked of the server.
+pub static DELETING: WorkKind = WorkKind::new("Deleting a character", WorkStep::Connecting);
 
 /// The dialog deleting a character: the character, the name typed so far, and the request once
 /// it is sent.
@@ -108,7 +112,7 @@ impl Deleting {
             written(world.resource::<Content>(), &asked),
         );
         self.trouble = None;
-        self.sent = Some(IoTaskPool::get().spawn(sent));
+        self.sent = Some(world.resource::<Work>().spawn_io(&DELETING, sent));
     }
 
     /// Hears what the server made of the request.

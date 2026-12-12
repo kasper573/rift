@@ -1,17 +1,16 @@
 //! A prop model as the far field draws it: an atlas of its pictures from every way round the
 //! upper hemisphere, baked on the GPU by the shaders that draw the model once it is in the slabs,
-//! and kept under the profile so the next start reads it instead. A cell of the atlas looks at the middle of the model's
+//! and kept in the derived store so the next start reads it instead. A cell of the atlas looks at the middle of the model's
 //! bounding sphere from one direction, orthographically, framed to the sphere, and holds what it
 //! sees: the base colour with its coverage, the normal and the depth. The directions lie on a
 //! hemi-octahedron, so a direction finds its cell by a fold and a cell its direction by the
 //! unfold, and neighbouring cells look neighbouring ways.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use bevy::asset::{AssetId, UntypedHandle};
+use bevy::asset::UntypedHandle;
 use bevy::camera::primitives::Aabb;
 use bevy::gltf::Gltf;
 use bevy::math::{Mat4, UVec2, Vec2, Vec3, Vec4, proj};
@@ -26,19 +25,28 @@ use bevy::render::render_resource::{
 };
 use bevy::render::renderer::{RenderDevice, RenderQueue};
 use bevy::render::{Extract, ExtractSchedule, Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
-use bevy::tasks::{AsyncComputeTaskPool, IoTaskPool, Task};
 use serde::{Deserialize, Serialize};
 
-use super::arena::{self, InstanceArenas, LevelRange, ModelArena, PartRanges, PlacedModel};
+use super::arena::{
+    self, InstanceArenas, LevelRange, ModelArena, ModelKey, PartRanges, PlacedModel,
+};
 use super::residency::Residency;
-use super::upload::UploadBudget;
+use super::upload::{UploadBudget, UploadPlugin};
+use crate::core::budget::{Held, Pool, Taken};
+use crate::core::derived::{self, DerivedKey};
 use crate::core::jobs::Handoff;
-use crate::core::os::Profile;
 use crate::core::render::world::RenderProgress;
 use crate::core::render::world::lod::STRAY_PIXELS;
 use crate::core::units::Meters;
 use crate::core::vfx::shader::PARAMS_BYTES;
+use crate::core::work::{Work, WorkKind, WorkStep};
+
+/// Impostors kept from an earlier run read back: props draw as their models meanwhile.
+pub static READING: WorkKind = WorkKind::new("Reading impostors", WorkStep::Refining);
+/// Impostors baked, spread and kept for the next run.
+pub static KEEPING: WorkKind = WorkKind::new("Keeping impostors", WorkStep::Refining);
 
 pub struct ImpostorPlugin;
 
@@ -48,8 +56,10 @@ impl Plugin for ImpostorPlugin {
             return;
         };
         let baked = Baked::default();
+        let missed = Missed::default();
         render_app
             .insert_resource(baked.clone())
+            .insert_resource(missed.clone())
             .init_resource::<ImpostorOrders>()
             .add_systems(RenderStartup, start)
             .add_systems(ExtractSchedule, extract_impostors)
@@ -63,7 +73,8 @@ impl Plugin for ImpostorPlugin {
                     read_bakes.in_set(RenderSystems::Cleanup),
                 ),
             );
-        app.insert_resource(ImpostorStore::new(baked))
+        UploadPlugin::ensure(app);
+        app.insert_resource(ImpostorStore::new(baked, missed))
             .add_systems(Last, keep_impostors.after(arena::send_models));
     }
 }
@@ -73,37 +84,63 @@ impl Plugin for ImpostorPlugin {
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct ImpostorsPrepared;
 
-/// How many models' bakes are set going in one frame, each about a millisecond of the GPU's time
-/// once its parts' pipelines are built.
-const BAKES_PER_FRAME: usize = 4;
+/// How many atlases are read from their files ahead of the upload budget at most: enough to
+/// fill a covered frame's budget, while what waits to be sent stays a few frames' worth.
+const READS_AHEAD: usize = 12;
 
-/// The folder under the profile the atlases are kept in.
-const IMPOSTORS: &str = "impostors";
+/// How many models' bakes are set going in one frame, and how many drawn in one, each about a
+/// millisecond of the GPU's time once its parts' pipelines are built.
+pub const BAKES_PER_FRAME: usize = 4;
 
 /// The impostors of every model the world draws, as far as each has come: its file being read,
-/// waiting to be baked, being baked, its texels waiting for room in the frame's upload budget, or
-/// on the GPU as they are kept. Held only beside a render world, which takes what it sends.
+/// waiting to be baked, being baked, its blocks waiting for room in the frame's upload budget, or
+/// sent to the GPU as they are kept. Held only beside a render world, which takes what it sends.
 #[derive(Resource)]
 pub struct ImpostorStore {
-    atlases: HashMap<AtlasKey, ImpostorState>,
-    looks: HashMap<AtlasKey, LookFromAbove>,
-    plans: HashMap<AtlasKey, PlanState>,
+    atlases: HashMap<AtlasKey, WantedAtlas>,
+    seen: HashMap<AtlasKey, SeenFromAbove>,
     outgoing: Vec<ImpostorOrder>,
     baked: Baked,
+    missed: Missed,
     /// The baked atlases come back whose texels are being spread past their models' edges and
     /// written to their files, off the main thread: a spread walks every texel of an atlas a few
     /// times over.
-    spreading: Vec<(AtlasKey, Task<ImpostorTexels>)>,
+    spreading: Vec<(AtlasKey, Task<SpreadAtlas>)>,
+}
+
+/// A baked atlas with its texels spread and put in blocks, and what it shows from above.
+struct SpreadAtlas {
+    blocks: ImpostorBlocks,
+    seen: SeenFromAbove,
+}
+
+/// What an atlas shows from straight above, worked out from its texels while they are in hand:
+/// once they are on the GPU nothing here holds them, and the derived store may not either.
+#[derive(Clone)]
+struct SeenFromAbove {
+    look: LookFromAbove,
+    plan: Arc<PlanFromAbove>,
+}
+
+impl SeenFromAbove {
+    fn of(texels: &ImpostorTexels, frame: ImpostorFrame) -> SeenFromAbove {
+        SeenFromAbove {
+            look: LookFromAbove::of(texels),
+            plan: Arc::new(PlanFromAbove::of(texels, frame)),
+        }
+    }
 }
 
 /// What a model looks like from straight above, as its atlas's cells nearest that way show it:
-/// the mean colour of what they see, and how much of a cell it fills. A cell frames the model's
-/// bounding sphere, so the cover times the sphere's diameter squared is the ground the model
-/// hides from above.
+/// the mean colour of what they see, how much of a cell it fills, and how much of a light from
+/// straight above it turns back beside a flat face of that colour, by how far its normals face
+/// up. A cell frames the model's bounding sphere, so the cover times the sphere's diameter
+/// squared is the ground the model hides from above.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LookFromAbove {
     pub color: LinearRgba,
     pub cover: f32,
+    pub lit: f32,
 }
 
 /// The plan of a model seen from straight above, as its atlas's cells nearest that way show it,
@@ -125,31 +162,8 @@ pub struct PlanFromAbove {
 pub enum PlanAsked {
     Coming,
     Come(Arc<PlanFromAbove>),
-    /// Its atlas is kept nowhere, so it has no plan.
+    /// Nothing wants its atlas, or the atlas's bake lost its texels, so it has no plan.
     Missing,
-}
-
-/// A plan from above as it is worked out once asked for.
-enum PlanState {
-    Working(Task<Option<PlanFromAbove>>),
-    Come(Arc<PlanFromAbove>),
-    Missing,
-}
-
-impl PlanState {
-    /// Takes the plan in once it is worked out, and tells how far it has come.
-    fn come(&mut self) -> PlanAsked {
-        if let PlanState::Working(task) = self
-            && let Some(worked) = check_ready(task)
-        {
-            *self = worked.map_or(PlanState::Missing, |plan| PlanState::Come(Arc::new(plan)));
-        }
-        match self {
-            PlanState::Working(_) => PlanAsked::Coming,
-            PlanState::Come(plan) => PlanAsked::Come(plan.clone()),
-            PlanState::Missing => PlanAsked::Missing,
-        }
-    }
 }
 
 /// How many texels a plan from above is across.
@@ -163,17 +177,17 @@ pub struct ImpostorFrame {
     pub overhang: Meters,
 }
 
-/// What the render world is told of an atlas: its texels as they are kept, to write to its
+/// What the render world is told of an atlas: its blocks as they are kept, to write to a
 /// layer, to bake it from its model, or to let it go.
 #[derive(Clone)]
 pub enum ImpostorOrder {
     Read {
         key: AtlasKey,
-        texels: Arc<ImpostorTexels>,
+        blocks: Arc<ImpostorBlocks>,
     },
     Bake {
         key: AtlasKey,
-        model: AssetId<Gltf>,
+        model: ModelKey,
         materials: Arc<[UntypedHandle]>,
         overhang: Meters,
     },
@@ -182,43 +196,38 @@ pub enum ImpostorOrder {
     },
 }
 
-/// Where an atlas is on its way to the GPU, and the model it is baked from.
-enum ImpostorState {
-    Reading {
-        model: AssetId<Gltf>,
-        materials: Arc<[UntypedHandle]>,
-        frame: ImpostorFrame,
-        task: Task<Option<ImpostorTexels>>,
-    },
-    Read {
-        model: AssetId<Gltf>,
-        frame: ImpostorFrame,
-        texels: Arc<ImpostorTexels>,
-    },
-    ToBake {
-        model: AssetId<Gltf>,
-        materials: Arc<[UntypedHandle]>,
-        frame: ImpostorFrame,
-    },
-    /// Ordered baked, until its texels have come back and been spread.
-    Baking {
-        model: AssetId<Gltf>,
-        frame: ImpostorFrame,
-    },
-    Sent {
-        model: AssetId<Gltf>,
-        frame: ImpostorFrame,
-    },
+/// An atlas something wants on the GPU: the model it is baked from, by which materials and
+/// framed how, kept for as long as the model's asset so it can be sent again, and how far it
+/// has come.
+struct WantedAtlas {
+    model: ModelKey,
+    materials: Arc<[UntypedHandle]>,
+    frame: ImpostorFrame,
+    stage: AtlasStage,
 }
 
-impl ImpostorState {
-    fn model(&self) -> AssetId<Gltf> {
-        match self {
-            ImpostorState::Reading { model, .. }
-            | ImpostorState::Read { model, .. }
-            | ImpostorState::ToBake { model, .. }
-            | ImpostorState::Baking { model, .. }
-            | ImpostorState::Sent { model, .. } => *model,
+/// Where an atlas is on its way to the GPU.
+enum AtlasStage {
+    /// Kept by the derived store, its file to be read once fewer than [`READS_AHEAD`] atlases
+    /// are read and not yet sent.
+    ToRead,
+    Reading(Task<Option<(ImpostorBlocks, SeenFromAbove)>>),
+    Read(Arc<ImpostorBlocks>),
+    ToBake,
+    /// Ordered baked, until its texels have come back, been spread and put in blocks.
+    Baking,
+    /// Sent, or given up when its bake lost its texels. The GPU may let its layer go for
+    /// another's: it says so when the atlas is drawn again, and the atlas starts over.
+    Sent,
+}
+
+impl AtlasStage {
+    /// Where an atlas starts: read where a derived store may keep it, else baked.
+    fn first() -> AtlasStage {
+        if derived::store().is_some() {
+            AtlasStage::ToRead
+        } else {
+            AtlasStage::ToBake
         }
     }
 }
@@ -227,108 +236,80 @@ impl ImpostorState {
 #[derive(Resource, Clone, Default)]
 struct Baked(Arc<Mutex<Vec<BakedAtlas>>>);
 
-/// An atlas come back from its bake: its texels as the GPU drew them, none if it lost them on
-/// the way or had no layer left to bake it into.
+/// The atlases the render world found drawn while they held no layer, for the main world to send
+/// again.
+#[derive(Resource, Clone, Default)]
+struct Missed(Arc<Mutex<Vec<AtlasKey>>>);
+
+/// An atlas come back from its bake, framed as it was baked: its texels as the GPU drew them,
+/// none if it lost them on the way.
 struct BakedAtlas {
     key: AtlasKey,
+    frame: ImpostorFrame,
     texels: Option<ImpostorTexels>,
 }
 
 impl ImpostorStore {
-    fn new(baked: Baked) -> ImpostorStore {
+    fn new(baked: Baked, missed: Missed) -> ImpostorStore {
         ImpostorStore {
             atlases: HashMap::new(),
-            looks: HashMap::new(),
-            plans: HashMap::new(),
+            seen: HashMap::new(),
             outgoing: Vec::new(),
             baked,
+            missed,
             spreading: Vec::new(),
         }
     }
 
     /// What the atlas kept under `key` shows from above, once it has been read or baked.
     pub fn look_from_above(&self, key: AtlasKey) -> Option<LookFromAbove> {
-        self.looks.get(&key).copied()
+        self.seen.get(&key).map(|seen| seen.look)
     }
 
-    /// The plan the atlas kept under `key` shows from above. Asking starts working it out, off
-    /// the main thread, once the atlas has been read or baked: from its texels while they are in
-    /// hand, else from its file under `profile`. An atlas kept nowhere has none.
-    pub fn plan_from_above(&mut self, profile: &Profile, key: AtlasKey) -> PlanAsked {
-        if let Some(asked) = self.plans.get_mut(&key) {
-            return asked.come();
+    /// The plan the atlas kept under `key` shows from above, once it has been read or baked.
+    pub fn plan_from_above(&self, key: AtlasKey) -> PlanAsked {
+        match (self.seen.get(&key), self.atlases.get(&key)) {
+            (Some(seen), _) => PlanAsked::Come(seen.plan.clone()),
+            (None, Some(wanted)) if !matches!(wanted.stage, AtlasStage::Sent) => PlanAsked::Coming,
+            (None, _) => PlanAsked::Missing,
         }
-        let task = match self.atlases.get(&key) {
-            None => return PlanAsked::Missing,
-            Some(ImpostorState::Read { texels, frame, .. }) => {
-                let (texels, frame) = (texels.clone(), *frame);
-                AsyncComputeTaskPool::get()
-                    .spawn(async move { Some(PlanFromAbove::of(&texels, frame)) })
-            }
-            Some(&ImpostorState::Sent { frame, .. }) => {
-                let file = folder_under(profile).join(key.to_string());
-                AsyncComputeTaskPool::get().spawn(async move {
-                    let texels = ImpostorTexels::from_file(&std::fs::read(file).ok()?)?;
-                    Some(PlanFromAbove::of(&texels, frame))
-                })
-            }
-            Some(_) => return PlanAsked::Coming,
-        };
-        let mut asked = PlanState::Working(task);
-        let come = asked.come();
-        self.plans.insert(key, asked);
-        come
     }
 
-    /// Wants the atlas kept under `key` on the GPU: read from its file in `profile`, else baked
+    /// Wants the atlas kept under `key` on the GPU: read as the derived store keeps it, else baked
     /// from `model` by `materials`, the world materials its parts are drawn in, framed as `frame`
     /// says; until the model's asset goes. Two props of one model dressed alike share the atlas,
     /// dressed apart each have their own.
     pub fn want(
         &mut self,
-        profile: &Profile,
-        model: AssetId<Gltf>,
+        model: ModelKey,
         key: AtlasKey,
         materials: Arc<[UntypedHandle]>,
         frame: ImpostorFrame,
     ) {
-        if self.atlases.contains_key(&key) {
-            return;
-        }
-        let file = folder_under(profile).join(key.to_string());
-        let state = if file.is_file() {
-            ImpostorState::Reading {
-                model,
-                materials,
-                frame,
-                task: IoTaskPool::get()
-                    .spawn(async move { ImpostorTexels::from_file(&std::fs::read(file).ok()?) }),
-            }
-        } else {
-            ImpostorState::ToBake {
-                model,
-                materials,
-                frame,
-            }
-        };
-        self.atlases.insert(key, state);
+        self.atlases.entry(key).or_insert_with(|| WantedAtlas {
+            model,
+            materials,
+            frame,
+            stage: AtlasStage::first(),
+        });
     }
 
     /// How many atlases are still on their way to the GPU.
     pub fn pending(&self) -> usize {
         self.atlases
             .values()
-            .filter(|state| !matches!(state, ImpostorState::Sent { .. }))
+            .filter(|wanted| !matches!(wanted.stage, AtlasStage::Sent))
             .count()
     }
 }
 
 /// Moves every model's impostor along: files read taken in, atlases sent to the GPU within the
 /// upload budget, bakes ordered, baked atlases spread, sent back to the GPU as they are kept and
-/// written to their files, and models whose asset went let go.
+/// written to their files, atlases the GPU let go of and draws again started over, and models
+/// whose asset went let go.
 fn keep_impostors(
+    work: Res<Work>,
     mut store: ResMut<ImpostorStore>,
-    profile: Res<Profile>,
     mut events: MessageReader<AssetEvent<Gltf>>,
     mut budget: UploadBudget,
     handoff: Option<Res<Handoff>>,
@@ -340,136 +321,133 @@ fn keep_impostors(
             let gone: Vec<AtlasKey> = store
                 .atlases
                 .iter()
-                .filter(|(_, state)| state.model() == id)
+                .filter(|(_, wanted)| wanted.model.base() == id)
                 .map(|(key, _)| *key)
                 .collect();
             for key in gone {
                 store.atlases.remove(&key);
-                store.looks.remove(&key);
-                store.plans.remove(&key);
+                store.seen.remove(&key);
                 store.outgoing.push(ImpostorOrder::Forget { key });
             }
         }
     }
     let ImpostorStore {
         atlases,
-        looks,
+        seen,
         outgoing,
         baked,
+        missed,
         spreading,
-        ..
     } = &mut *store;
-    for (&key, state) in atlases.iter_mut() {
-        let model = state.model();
-        match state {
-            ImpostorState::Reading {
-                materials,
-                frame,
-                task,
-                ..
-            } => {
-                if let Some(read) = check_ready(task) {
-                    *state = match read {
-                        Some(texels) => {
-                            looks.insert(key, LookFromAbove::of(&texels));
-                            ImpostorState::Read {
-                                model,
-                                frame: *frame,
-                                texels: Arc::new(texels),
-                            }
-                        }
-                        None => ImpostorState::ToBake {
-                            model,
-                            materials: materials.clone(),
-                            frame: *frame,
-                        },
-                    };
-                }
-            }
-            ImpostorState::Read { texels, frame, .. } => {
-                if budget.spend(texels.albedo.len() + texels.normal.len() + texels.depth.len()) {
-                    outgoing.push(ImpostorOrder::Read {
-                        key,
-                        texels: texels.clone(),
-                    });
-                    *state = ImpostorState::Sent {
-                        model,
-                        frame: *frame,
-                    };
-                }
-            }
-            ImpostorState::ToBake {
-                materials, frame, ..
-            } => {
-                outgoing.push(ImpostorOrder::Bake {
-                    key,
-                    model,
-                    materials: materials.clone(),
-                    overhang: frame.overhang,
-                });
-                *state = ImpostorState::Baking {
-                    model,
-                    frame: *frame,
-                };
-            }
-            ImpostorState::Baking { .. } | ImpostorState::Sent { .. } => {}
+    for key in std::mem::take(&mut *missed.0.lock().expect("the missed atlases lock")) {
+        if let Some(wanted) = atlases.get_mut(&key)
+            && matches!(wanted.stage, AtlasStage::Sent)
+        {
+            wanted.stage = AtlasStage::first();
         }
     }
-    let dir = folder_under(&profile);
-    for BakedAtlas { key, texels } in
+    let mut ahead = atlases
+        .values()
+        .filter(|wanted| matches!(wanted.stage, AtlasStage::Reading(_) | AtlasStage::Read(_)))
+        .count();
+    for (&key, wanted) in atlases.iter_mut() {
+        match &mut wanted.stage {
+            AtlasStage::ToRead => {
+                if ahead < READS_AHEAD {
+                    ahead += 1;
+                    wanted.stage = AtlasStage::Reading(
+                        work.spawn_io(&READING, async move { KeptAtlas::read(&kept(key)?) }),
+                    );
+                }
+            }
+            AtlasStage::Reading(task) => {
+                if let Some(read) = check_ready(task) {
+                    wanted.stage = match read {
+                        Some((blocks, from_above)) => {
+                            seen.insert(key, from_above);
+                            AtlasStage::Read(Arc::new(blocks))
+                        }
+                        None => AtlasStage::ToBake,
+                    };
+                }
+            }
+            AtlasStage::Read(blocks) => {
+                if budget.spend(blocks.bytes()) {
+                    outgoing.push(ImpostorOrder::Read {
+                        key,
+                        blocks: blocks.clone(),
+                    });
+                    wanted.stage = AtlasStage::Sent;
+                }
+            }
+            AtlasStage::ToBake => {
+                outgoing.push(ImpostorOrder::Bake {
+                    key,
+                    model: wanted.model,
+                    materials: wanted.materials.clone(),
+                    overhang: wanted.frame.overhang,
+                });
+                wanted.stage = AtlasStage::Baking;
+            }
+            AtlasStage::Baking | AtlasStage::Sent => {}
+        }
+    }
+    for BakedAtlas { key, frame, texels } in
         std::mem::take(&mut *baked.0.lock().expect("the baked atlases lock"))
     {
         match texels {
             Some(mut texels) => {
-                let dir = dir.clone();
                 spreading.push((
                     key,
-                    AsyncComputeTaskPool::get().spawn(async move {
+                    work.refine(&KEEPING, async move {
                         texels.spread();
-                        let written = std::fs::create_dir_all(&dir).and_then(|()| {
-                            std::fs::write(dir.join(key.to_string()), texels.to_file())
-                        });
-                        if let Err(error) = written {
-                            warn!("impostor atlas not kept: {error}");
+                        let seen = SeenFromAbove::of(&texels, frame);
+                        let blocks = ImpostorBlocks::of(&texels);
+                        if let Some(store) = derived::store() {
+                            store.write(&derived_key(key), &KeptAtlas::file(&blocks, &seen));
                         }
-                        texels
+                        SpreadAtlas { blocks, seen }
                     }),
                 ));
             }
             // Nothing of it is kept, so it is baked anew at the next start.
             None => {
-                if let Some(state) = atlases.get_mut(&key)
-                    && let ImpostorState::Baking { model, frame } = *state
+                if let Some(wanted) = atlases.get_mut(&key)
+                    && matches!(wanted.stage, AtlasStage::Baking)
                 {
-                    *state = ImpostorState::Sent { model, frame };
+                    wanted.stage = AtlasStage::Sent;
                 }
             }
         }
     }
     for (key, task) in std::mem::take(spreading) {
-        let texels = match handoff.take(task) {
-            Ok(texels) => Arc::new(texels),
+        let SpreadAtlas {
+            blocks,
+            seen: from_above,
+        } = match handoff.take(task) {
+            Ok(spread) => spread,
             Err(task) => {
                 spreading.push((key, task));
                 continue;
             }
         };
-        if let Some(state) = atlases.get_mut(&key)
-            && let ImpostorState::Baking { model, frame } = *state
+        if let Some(wanted) = atlases.get_mut(&key)
+            && matches!(wanted.stage, AtlasStage::Baking)
         {
-            looks.insert(key, LookFromAbove::of(&texels));
-            *state = ImpostorState::Read {
-                model,
-                frame,
-                texels,
-            };
+            seen.insert(key, from_above);
+            wanted.stage = AtlasStage::Read(Arc::new(blocks));
         }
     }
 }
 
-/// The folder the atlases are kept in under `profile`.
-fn folder_under(profile: &Profile) -> PathBuf {
-    profile.0.join(IMPOSTORS)
+/// The atlas kept under `key`, as the derived store holds it.
+fn kept(key: AtlasKey) -> Option<Vec<u8>> {
+    derived::store()?.read(&derived_key(key))
+}
+
+/// What names the atlas of `key` in the derived store.
+fn derived_key(key: AtlasKey) -> DerivedKey {
+    DerivedKey::of("impostor atlas", [key.0.as_slice()])
 }
 
 /// What the render world has been told and not yet done: orders waiting for their model to be in
@@ -479,15 +457,18 @@ fn folder_under(profile: &Profile) -> PathBuf {
 pub(super) struct ImpostorOrders {
     incoming: Vec<ImpostorOrder>,
     pending: Vec<ImpostorOrder>,
+    /// The atlases told missed whose blocks haven't come since: each is told once.
+    asked: HashSet<AtlasKey>,
+    /// Whether the atlas was last found too small for what is drawn, so that is said once.
+    crowded: bool,
     pub(super) bakes: Vec<BakeJob>,
     pub(super) readbacks: Vec<Readback>,
 }
 
-/// An atlas to bake into its layer, from its model where it lies in the slabs, by the world
-/// materials the model's parts are drawn in.
+/// An atlas to bake, from its model where it lies in the slabs, by the world materials the
+/// model's parts are drawn in.
 pub(super) struct BakeJob {
     pub key: AtlasKey,
-    pub layer: u32,
     pub materials: Arc<[UntypedHandle]>,
     pub placed: PlacedModel,
     pub overhang: Meters,
@@ -512,36 +493,37 @@ fn extract_impostors(store: Extract<Res<ImpostorStore>>, mut orders: ResMut<Impo
 
 /// Gives every atlas read its layer, sets going the bakes of a few of those ordered whose model
 /// is in the slabs, and lets go of the layers of atlases let go. The atlases the arenas' dressed
-/// props draw from, and those on their way, keep their layers, so when more kinds of prop stand
-/// dressed than there are layers the atlas grows; past what the device's textures hold, those
-/// left without a layer are given up, and their props draw as their models however far off.
-/// While anything is left to do the frame is not whole, so a veil holds until every impostor
-/// stands.
+/// props draw from keep their layers, and one nothing draws keeps its own until another needs
+/// it. When more are drawn than there are layers the atlas grows, as far as its pool may hold;
+/// past that the newcomers wait for a layer, their props drawn as their models however far off.
+/// An atlas drawn that holds no layer and has no blocks waiting is told missed, for the main
+/// world to send again. While anything is on its way to a layer it can have the frame is not
+/// whole, so a veil holds until every impostor stands.
 fn prepare_impostors(
     (device, queue): (Res<RenderDevice>, Res<RenderQueue>),
-    baked: Res<Baked>,
     models: Res<ModelArena>,
     arenas: Res<InstanceArenas>,
     atlas: Option<ResMut<ImpostorAtlas>>,
     mut orders: ResMut<ImpostorOrders>,
+    missed: Res<Missed>,
     progress: Res<RenderProgress>,
 ) {
     let Some(mut atlas) = atlas else {
         return;
     };
+    let orders = &mut *orders;
+    atlas.fit(&device, &queue);
     atlas.layers.next_frame();
     let drawn = arenas
         .0
         .values()
         .flat_map(|arena| arena.dressed.values())
         .filter_map(|dressed| dressed.impostor);
-    let on_their_way = orders
-        .bakes
-        .iter()
-        .map(|job| job.key)
-        .chain(orders.readbacks.iter().map(|readback| readback.key));
-    for key in drawn.chain(on_their_way) {
-        atlas.layers.want(key);
+    let mut without_layer = HashSet::new();
+    for key in drawn {
+        if atlas.layers.want(key).is_none() {
+            without_layer.insert(key);
+        }
     }
     let waiting: Vec<ImpostorOrder> = std::mem::take(&mut orders.pending)
         .into_iter()
@@ -557,77 +539,72 @@ fn prepare_impostors(
                 atlas.layers.release(key);
                 atlas.round += 1;
                 orders.bakes.retain(|job| job.key != key);
+                orders.asked.remove(&key);
             }
-            ImpostorOrder::Read { key, ref texels } => match atlas.layers.admit(key, ()) {
+            ImpostorOrder::Read { key, ref blocks } => match atlas.layers.admit(key, ()) {
                 Some(admitted) => {
                     debug!(
                         "atlas {key} read into layer {}, {} evicted",
                         admitted.slot,
                         evicted(admitted.evicted)
                     );
-                    atlas.write(&queue, admitted.slot, texels);
+                    atlas.write(&queue, admitted.slot, blocks);
                     atlas.round += 1;
+                    orders.asked.remove(&key);
+                    without_layer.remove(&key);
                 }
-                None => crowded_out.push(order),
+                None if without_layer.remove(&key) => crowded_out.push(order),
+                // Nothing draws it, so it is told missed when something does.
+                None => {
+                    orders.asked.remove(&key);
+                }
             },
             ImpostorOrder::Bake {
                 key,
                 model,
                 ref materials,
                 overhang,
-            } => {
-                let placed = models.slabs.get(&model);
-                let admitted = placed
-                    .filter(|_| started < BAKES_PER_FRAME)
-                    .map(|_| atlas.layers.admit(key, ()));
-                match (placed, admitted) {
-                    (Some(placed), Some(Some(admitted))) => {
-                        debug!(
-                            "atlas {key} baked from {model} into layer {}, {} evicted",
-                            admitted.slot,
-                            evicted(admitted.evicted)
-                        );
-                        atlas.round += 1;
-                        started += 1;
-                        orders.bakes.push(BakeJob {
-                            key,
-                            layer: admitted.slot,
-                            materials: materials.clone(),
-                            placed: placed.clone(),
-                            overhang,
-                        });
-                    }
-                    (_, Some(None)) => crowded_out.push(order),
-                    _ => later.push(order),
+            } => match models.slabs.get(&model) {
+                Some(placed) if started < BAKES_PER_FRAME => {
+                    debug!("atlas {key} baked from {model:?}");
+                    started += 1;
+                    orders.bakes.push(BakeJob {
+                        key,
+                        materials: materials.clone(),
+                        placed: placed.clone(),
+                        overhang,
+                    });
                 }
-            }
+                _ => later.push(order),
+            },
         }
     }
-    if !crowded_out.is_empty() {
-        if atlas.grow(&device, &queue) {
-            later.append(&mut crowded_out);
-        } else {
-            warn!(
-                "{} kinds of prop stand without an impostor: the atlas holds {} and the device's textures no more",
-                crowded_out.len(),
-                atlas.layers.slots()
-            );
-            baked
-                .0
-                .lock()
-                .expect("the baked atlases lock")
-                .extend(crowded_out.iter().filter_map(|order| match order {
-                    ImpostorOrder::Bake { key, .. } => Some(BakedAtlas {
-                        key: *key,
-                        texels: None,
-                    }),
-                    ImpostorOrder::Read { .. } | ImpostorOrder::Forget { .. } => None,
-                }));
-        }
+    let missing: Vec<AtlasKey> = without_layer
+        .into_iter()
+        .filter(|key| orders.asked.insert(*key))
+        .collect();
+    if !missing.is_empty() {
+        missed
+            .0
+            .lock()
+            .expect("the missed atlases lock")
+            .extend(missing);
     }
-    if !later.is_empty() || !orders.bakes.is_empty() {
+    let grown = !crowded_out.is_empty() && atlas.grow(&device, &queue);
+    if !crowded_out.is_empty() && !grown && !orders.crowded {
+        warn!(
+            "{} kinds of prop stand without an impostor: the atlas holds {} and may hold no more",
+            crowded_out.len(),
+            atlas.layers.slots()
+        );
+    }
+    orders.crowded = !crowded_out.is_empty() && !grown;
+    // A kind waiting for its bake draws as its model meanwhile, so only an atlas laid out anew
+    // leaves a draw out.
+    if grown {
         progress.left_out();
     }
+    later.append(&mut crowded_out);
     orders.pending = later;
 }
 
@@ -648,6 +625,7 @@ fn read_bakes(mut orders: ResMut<ImpostorOrders>, baked: Res<Baked>) {
             .expect("the baked atlases lock")
             .push(BakedAtlas {
                 key: readback.key,
+                frame: readback.frame,
                 texels: read.ok(),
             });
         false
@@ -718,13 +696,32 @@ pub fn fold(direction: Vec3) -> Vec2 {
     ((folded + Vec2::ONE) * 0.5).clamp(Vec2::ZERO, Vec2::ONE)
 }
 
+/// The normal `texels` keep at `texel`, unfolded from the whole octahedron the bake folds it on.
+fn normal_at(texels: &ImpostorTexels, texel: usize) -> Vec3 {
+    let folded = Vec2::new(
+        f32::from(texels.normal[texel * NORMAL_BYTES]),
+        f32::from(texels.normal[texel * NORMAL_BYTES + 1]),
+    ) / f32::from(u8::MAX)
+        * 2.0
+        - Vec2::ONE;
+    let up = 1.0 - folded.x.abs() - folded.y.abs();
+    let under = (-up).max(0.0);
+    Vec3::new(
+        folded.x - under.copysign(folded.x),
+        up,
+        folded.y - under.copysign(folded.y),
+    )
+    .normalize_or_zero()
+}
+
 impl LookFromAbove {
     /// How `texels` look from straight above: the four cells round the way up, each texel's
-    /// colour weighed by its coverage.
+    /// colour and normal weighed by its coverage.
     fn of(texels: &ImpostorTexels) -> LookFromAbove {
         let up = cell_of(Vec3::Y);
         let first = up.floor().as_uvec2().min(UVec2::splat(CELLS - 2));
         let mut color = LinearRgba::NONE;
+        let mut lit = 0.0;
         let mut covered = 0.0;
         let mut pixels = 0.0f32;
         for cell in [
@@ -735,12 +732,14 @@ impl LookFromAbove {
         ] {
             for row in cell.y * CELL_PIXELS..(cell.y + 1) * CELL_PIXELS {
                 for column in cell.x * CELL_PIXELS..(cell.x + 1) * CELL_PIXELS {
-                    let at = ((row * ATLAS_PIXELS + column) as usize) * ALBEDO_BYTES;
+                    let texel = (row * ATLAS_PIXELS + column) as usize;
+                    let at = texel * ALBEDO_BYTES;
                     let [r, g, b, a]: [u8; ALBEDO_BYTES] = texels.albedo[at..at + ALBEDO_BYTES]
                         .try_into()
                         .expect("four bytes an albedo texel");
                     let cover = f32::from(a) / 255.0;
                     color += LinearRgba::from(Srgba::rgb_u8(r, g, b)) * cover;
+                    lit += normal_at(texels, texel).y.max(0.0) * cover;
                     covered += cover;
                     pixels += 1.0;
                 }
@@ -753,6 +752,7 @@ impl LookFromAbove {
                 LinearRgba::BLACK
             },
             cover: covered / pixels.max(1.0),
+            lit: if covered > 0.0 { lit / covered } else { 0.0 },
         }
     }
 }
@@ -814,7 +814,7 @@ impl PlanFromAbove {
         }
         PlanFromAbove {
             middle: Vec2::new(middle.x, middle.z),
-            reach: Meters(reach),
+            reach: Meters(f64::from(reach)),
             cover,
             color: if covered > 0.0 {
                 (color / covered).with_alpha(1.0)
@@ -828,14 +828,13 @@ impl PlanFromAbove {
 impl ImpostorFrame {
     /// The radius of the sphere a cell frames: the model's bounding sphere grown by the overhang.
     fn radius(self) -> f32 {
-        (Vec3::from(self.bounds.half_extents).length() + self.overhang.0).max(1e-3)
+        (Vec3::from(self.bounds.half_extents).length() + self.overhang.0 as f32).max(1e-3)
     }
 }
 
-/// What an atlas file under the profile begins with: how it was baked, so a file baked otherwise
-/// is read as none. The texels follow the header's line: the albedo with its coverage (four bytes
-/// a pixel), then the normal folded as a direction is (two), then the depth (one), each
-/// `ATLAS_PIXELS` square, row by row.
+/// How an atlas was baked: its cells, and the build that baked it. A bake's texels are the
+/// albedo with its coverage (four bytes a pixel), the normal folded as a direction is (two) and
+/// the depth (one), each `ATLAS_PIXELS` square, row by row.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct ImpostorHeader {
     pub cells: u32,
@@ -852,7 +851,7 @@ impl ImpostorHeader {
         }
     }
 
-    /// The bytes the texels after this header take.
+    /// The bytes a bake's texels take.
     pub fn texel_bytes(&self) -> usize {
         let pixels = (self.cells * self.cell_pixels).pow(2) as usize;
         pixels * (ALBEDO_BYTES + NORMAL_BYTES + DEPTH_BYTES)
@@ -883,16 +882,6 @@ pub struct ImpostorTexels {
 }
 
 impl ImpostorTexels {
-    /// The file that keeps these texels: the current header's line, then the texels.
-    pub fn to_file(&self) -> Vec<u8> {
-        let mut file = serde_json::to_vec(&ImpostorHeader::current()).expect("a header serializes");
-        file.push(b'\n');
-        file.extend_from_slice(&self.albedo);
-        file.extend_from_slice(&self.normal);
-        file.extend_from_slice(&self.depth);
-        file
-    }
-
     /// Spreads what the model's edge texels show into the uncovered texels beside them, a few
     /// texels out within each cell, with the coverage left as it is: a read of the atlas blends
     /// between neighbouring texels, so at the model's edges it would otherwise take in the
@@ -949,26 +938,133 @@ impl ImpostorTexels {
             }
         }
     }
+}
 
-    /// The texels `file` keeps, if it was baked as the current build bakes.
-    pub fn from_file(file: &[u8]) -> Option<ImpostorTexels> {
-        let line = file.iter().position(|&byte| byte == b'\n')?;
-        let header: ImpostorHeader = serde_json::from_slice(&file[..line]).ok()?;
-        if header != ImpostorHeader::current() {
+/// The texels of a model's atlas in blocks of four by four, as the GPU reads them and the
+/// derived store keeps them: sixteen bytes a block of the albedo with its coverage, sixteen of
+/// the normal and eight of the depth, two and a half bytes a texel where a bake's are seven.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImpostorBlocks {
+    albedo: Vec<u8>,
+    normal: Vec<u8>,
+    depth: Vec<u8>,
+}
+
+impl ImpostorBlocks {
+    /// `texels` put in blocks. Walks every block of the atlas fitting its colours: call it off
+    /// the frame.
+    fn of(texels: &ImpostorTexels) -> ImpostorBlocks {
+        let side = ATLAS_PIXELS as usize;
+        let widened = |bytes: &[u8], each: usize| -> Vec<u8> {
+            bytes
+                .chunks_exact(each)
+                .flat_map(|texel| {
+                    std::array::from_fn::<u8, 4, _>(|at| *texel.get(at).unwrap_or(&0))
+                })
+                .collect()
+        };
+        // An impostor stands in for a prop far off, a few pixels across, where the fitting's
+        // finer colours show no difference; the finer fit took thirty times as long an atlas.
+        let params = texpresso::Params {
+            algorithm: texpresso::Algorithm::RangeFit,
+            ..texpresso::Params::default()
+        };
+        let blocks = |format: texpresso::Format, rgba: &[u8]| {
+            let mut blocks = vec![0; format.compressed_size(side, side)];
+            format.compress(rgba, side, side, params, &mut blocks);
+            blocks
+        };
+        ImpostorBlocks {
+            albedo: blocks(texpresso::Format::Bc3, &texels.albedo),
+            normal: blocks(
+                texpresso::Format::Bc5,
+                &widened(&texels.normal, NORMAL_BYTES),
+            ),
+            depth: blocks(texpresso::Format::Bc4, &widened(&texels.depth, DEPTH_BYTES)),
+        }
+    }
+
+    /// The texels the blocks show, as the GPU reads them: near what was baked, never quite it.
+    pub fn texels(&self) -> ImpostorTexels {
+        let side = ATLAS_PIXELS as usize;
+        let shown = |format: texpresso::Format, blocks: &[u8], each: usize| -> Vec<u8> {
+            let mut rgba = vec![0; side * side * 4];
+            format.decompress(blocks, side, side, &mut rgba);
+            rgba.as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(|texel| texel[..each].to_vec())
+                .collect()
+        };
+        ImpostorTexels {
+            albedo: shown(texpresso::Format::Bc3, &self.albedo, ALBEDO_BYTES),
+            normal: shown(texpresso::Format::Bc5, &self.normal, NORMAL_BYTES),
+            depth: shown(texpresso::Format::Bc4, &self.depth, DEPTH_BYTES),
+        }
+    }
+
+    /// The blocks `file` keeps, if it was baked as the current build bakes.
+    pub fn from_file(file: &[u8]) -> Option<ImpostorBlocks> {
+        KeptAtlas::read(file).map(|(blocks, _)| blocks)
+    }
+
+    fn bytes(&self) -> usize {
+        self.albedo.len() + self.normal.len() + self.depth.len()
+    }
+}
+
+/// An atlas as the derived store keeps it: how it was baked, so a file baked otherwise is read
+/// as none, its blocks, and what it shows from above, which the blocks no longer tell exactly.
+#[derive(Serialize, Deserialize)]
+struct KeptAtlas {
+    header: ImpostorHeader,
+    blocks: ImpostorBlocks,
+    look_color: [f32; 4],
+    look_cover: f32,
+    look_lit: f32,
+    plan_middle: [f32; 2],
+    plan_reach: Meters,
+    plan_cover: Vec<f32>,
+    plan_color: [f32; 4],
+}
+
+impl KeptAtlas {
+    /// The file that keeps `blocks` with what they show from above.
+    fn file(blocks: &ImpostorBlocks, seen: &SeenFromAbove) -> Vec<u8> {
+        let kept = KeptAtlas {
+            header: ImpostorHeader::current(),
+            blocks: blocks.clone(),
+            look_color: seen.look.color.to_f32_array(),
+            look_cover: seen.look.cover,
+            look_lit: seen.look.lit,
+            plan_middle: seen.plan.middle.to_array(),
+            plan_reach: seen.plan.reach,
+            plan_cover: seen.plan.cover.clone(),
+            plan_color: seen.plan.color.to_f32_array(),
+        };
+        postcard::to_allocvec(&kept).expect("an atlas serializes")
+    }
+
+    /// What `file` keeps, if it was baked as the current build bakes.
+    fn read(file: &[u8]) -> Option<(ImpostorBlocks, SeenFromAbove)> {
+        let kept: KeptAtlas = postcard::from_bytes(file).ok()?;
+        if kept.header != ImpostorHeader::current() {
             return None;
         }
-        let texels = &file[line + 1..];
-        if texels.len() != header.texel_bytes() {
-            return None;
-        }
-        let pixels = (ATLAS_PIXELS * ATLAS_PIXELS) as usize;
-        let (albedo, rest) = texels.split_at(pixels * ALBEDO_BYTES);
-        let (normal, depth) = rest.split_at(pixels * NORMAL_BYTES);
-        Some(ImpostorTexels {
-            albedo: albedo.to_vec(),
-            normal: normal.to_vec(),
-            depth: depth.to_vec(),
-        })
+        let seen = SeenFromAbove {
+            look: LookFromAbove {
+                color: LinearRgba::from_f32_array(kept.look_color),
+                cover: kept.look_cover,
+                lit: kept.look_lit,
+            },
+            plan: Arc::new(PlanFromAbove {
+                middle: Vec2::from_array(kept.plan_middle),
+                reach: kept.plan_reach,
+                cover: kept.plan_cover,
+                color: LinearRgba::from_f32_array(kept.plan_color),
+            }),
+        };
+        Some((kept.blocks, seen))
     }
 }
 
@@ -977,6 +1073,17 @@ impl ImpostorTexels {
 /// build bakes anew, and two props of one model dressed alike share one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AtlasKey([u8; blake3::OUT_LEN]);
+
+impl AtlasKey {
+    /// The key `bytes` spell, as [`AtlasKey::as_bytes`] told them.
+    pub fn from_bytes(bytes: [u8; blake3::OUT_LEN]) -> AtlasKey {
+        AtlasKey(bytes)
+    }
+
+    pub fn as_bytes(&self) -> &[u8; blake3::OUT_LEN] {
+        &self.0
+    }
+}
 
 impl fmt::Display for AtlasKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -995,19 +1102,7 @@ pub fn atlas_key(model_hash: &str, overhang: Meters, materials: &[BakeMaterialKe
         hasher.update(material.texture.as_deref().unwrap_or("").as_bytes());
         hasher.update(&material.cutoff.to_le_bytes());
         if let Some(look) = &material.look {
-            for part in [&look.color, &look.normal, &look.shader] {
-                hasher.update(part.as_deref().unwrap_or("").as_bytes());
-                hasher.update(&[0]);
-            }
-            hasher.update(&look.params.map(u32::to_le_bytes).concat());
-            hasher.update(&look.translucency.to_le_bytes());
-            if let Some(wear) = &look.wear {
-                for picture in [&wear.mask, &wear.mottle] {
-                    hasher.update(picture.as_deref().unwrap_or("").as_bytes());
-                    hasher.update(&[0]);
-                }
-                hasher.update(&[wear.from, wear.to].concat());
-            }
+            look.hash_into(&mut hasher);
         }
     }
     let header = ImpostorHeader::current();
@@ -1041,6 +1136,31 @@ pub struct LookBakeKey {
     pub wear: Option<WearBakeKey>,
 }
 
+impl LookBakeKey {
+    /// A hash of all the bake shows of the look.
+    pub fn hashed(&self) -> [u8; blake3::OUT_LEN] {
+        let mut hasher = blake3::Hasher::new();
+        self.hash_into(&mut hasher);
+        *hasher.finalize().as_bytes()
+    }
+
+    fn hash_into(&self, hasher: &mut blake3::Hasher) {
+        for part in [&self.color, &self.normal, &self.shader] {
+            hasher.update(part.as_deref().unwrap_or("").as_bytes());
+            hasher.update(&[0]);
+        }
+        hasher.update(&self.params.map(u32::to_le_bytes).concat());
+        hasher.update(&self.translucency.to_le_bytes());
+        if let Some(wear) = &self.wear {
+            for picture in [&wear.mask, &wear.mottle] {
+                hasher.update(picture.as_deref().unwrap_or("").as_bytes());
+                hasher.update(&[0]);
+            }
+            hasher.update(&[wear.from, wear.to].concat());
+        }
+    }
+}
+
 /// What of a look's wear the bake shows: what its mask and mottle hold, and the colours it runs
 /// between.
 #[derive(Clone, Debug, PartialEq)]
@@ -1051,17 +1171,24 @@ pub struct WearBakeKey {
     pub to: [u8; 3],
 }
 
-/// How many models' atlases the GPU has room for to begin with. Every kind of prop dressed wants
-/// its atlas every frame, so the room doubles whenever an area dresses more kinds than it holds.
-const FIRST_LAYERS: u32 = 128;
+/// How many models' atlases the GPU makes room for at a time. Every kind of prop dressed wants
+/// its atlas every frame, so the room grows by this whenever the views dress more kinds than it
+/// holds, as far as the atlas's pool may hold.
+const LAYERS_STEP: u32 = 32;
 
-/// The albedo with its coverage, as the atlas and its files hold it.
+/// The albedo with its coverage, as a bake draws it.
 pub const ALBEDO_FORMAT: TextureFormat = TextureFormat::Rgba8UnormSrgb;
-/// The normal folded onto an octahedron.
+/// The normal folded onto an octahedron, as a bake draws it.
 pub const NORMAL_FORMAT: TextureFormat = TextureFormat::Rg8Unorm;
-/// The depth across the model's bounding sphere, 0 nearest the cell's eye.
+/// The depth across the model's bounding sphere, 0 nearest the cell's eye, as a bake draws it.
 pub const DEPTH_FORMAT: TextureFormat = TextureFormat::R8Unorm;
 pub(super) const BAKE_DEPTH: TextureFormat = TextureFormat::Depth32Float;
+
+/// The three as the atlas holds them, in blocks of four texels by four: the albedo's colour and
+/// its coverage, the normal's two parts, and the depth.
+const ALBEDO_BLOCKS: TextureFormat = TextureFormat::Bc3RgbaUnormSrgb;
+const NORMAL_BLOCKS: TextureFormat = TextureFormat::Bc5RgUnorm;
+const DEPTH_BLOCKS: TextureFormat = TextureFormat::Bc4RUnorm;
 
 /// The atlases the GPU holds, a layer of each texture an atlas, and which atlas holds which
 /// layer.
@@ -1079,11 +1206,22 @@ pub struct ImpostorAtlas {
     /// Counts each time a layer is given or taken, for what tells the kernel which props have
     /// one.
     pub round: u64,
-    /// Counts each time the atlas grew: what was bound of it before is bound to textures it no
-    /// longer draws from.
+    /// Counts each time the atlas was resized: what was bound of it before is bound to textures
+    /// it no longer draws from.
     pub grown: u64,
+    /// What a bake draws into, one after the other: blocks can't be drawn into, so a bake's
+    /// texels are read back from here and reach their layer once they are put in blocks.
+    baking: [Texture; 3],
     bake_depth: Texture,
+    _held: Taken,
 }
+
+/// The textures of the impostor atlas.
+pub static IMPOSTORS: Pool = Pool::new("impostor atlas", Held::Gpu);
+
+/// The bytes the atlas's three textures take together for a model: a block of sixteen texels
+/// takes sixteen bytes of the albedo, sixteen of the normal and eight of the depth.
+const LAYER_BYTES: u64 = (ATLAS_PIXELS as u64 / 4) * (ATLAS_PIXELS as u64 / 4) * 40;
 
 /// The three textures of an atlas with room for some number of models, and each seen whole.
 struct AtlasTextures {
@@ -1109,16 +1247,15 @@ impl AtlasTextures {
                 sample_count: 1,
                 dimension: TextureDimension::D2,
                 format,
-                usage: TextureUsages::RENDER_ATTACHMENT
-                    | TextureUsages::TEXTURE_BINDING
+                usage: TextureUsages::TEXTURE_BINDING
                     | TextureUsages::COPY_SRC
                     | TextureUsages::COPY_DST,
                 view_formats: &[],
             })
         };
-        let albedo = texture("impostor albedo", ALBEDO_FORMAT);
-        let normal = texture("impostor normals", NORMAL_FORMAT);
-        let depth = texture("impostor depths", DEPTH_FORMAT);
+        let albedo = texture("impostor albedo", ALBEDO_BLOCKS);
+        let normal = texture("impostor normals", NORMAL_BLOCKS);
+        let depth = texture("impostor depths", DEPTH_BLOCKS);
         let whole = |texture: &Texture| {
             texture.create_view(&TextureViewDescriptor {
                 label: Some("impostor atlas"),
@@ -1146,7 +1283,7 @@ impl ImpostorAtlas {
             albedo_view,
             normal_view,
             depth_view,
-        } = AtlasTextures::holding(device, FIRST_LAYERS);
+        } = AtlasTextures::holding(device, LAYERS_STEP);
         ImpostorAtlas {
             albedo_view,
             normal_view,
@@ -1160,42 +1297,54 @@ impl ImpostorAtlas {
                 min_filter: FilterMode::Linear,
                 ..default()
             }),
-            layers: Residency::new(FIRST_LAYERS),
+            layers: Residency::new(LAYERS_STEP),
+            _held: IMPOSTORS.hold(u64::from(LAYERS_STEP) * LAYER_BYTES),
             round: 0,
             grown: 0,
-            bake_depth: device.create_texture(&TextureDescriptor {
-                label: Some("impostor bake depth"),
-                size: Extent3d {
-                    width: ATLAS_PIXELS,
-                    height: ATLAS_PIXELS,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format: BAKE_DEPTH,
-                usage: TextureUsages::RENDER_ATTACHMENT,
-                view_formats: &[],
+            baking: [ALBEDO_FORMAT, NORMAL_FORMAT, DEPTH_FORMAT].map(|format| {
+                bake_target(
+                    device,
+                    format,
+                    TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+                )
             }),
+            bake_depth: bake_target(device, BAKE_DEPTH, TextureUsages::RENDER_ATTACHMENT),
         }
     }
 
-    /// Doubles the room, as far as the device lets a texture go, every atlas held staying in its
+    /// Grows the room by [`LAYERS_STEP`], as far as it may go, every atlas held staying in its
     /// layer. Says whether there is more room now.
     fn grow(&mut self, device: &RenderDevice, queue: &RenderQueue) -> bool {
         let held = self.layers.slots();
-        let room = (held * 2).min(device.limits().max_texture_array_layers);
+        let room = (held + LAYERS_STEP).min(most_layers(device));
         if room <= held {
             return false;
         }
-        let grown = AtlasTextures::holding(device, room);
+        self.resize(device, queue, room);
+        true
+    }
+
+    /// Keeps the room within what the pool may hold now: the atlases in the layers past it lose
+    /// theirs.
+    fn fit(&mut self, device: &RenderDevice, queue: &RenderQueue) {
+        let most = most_layers(device);
+        if self.layers.slots() > most {
+            self.resize(device, queue, most);
+            self.round += 1;
+        }
+    }
+
+    /// Makes room for `room` atlases, each held in a layer that is still there staying in it.
+    fn resize(&mut self, device: &RenderDevice, queue: &RenderQueue, room: u32) {
+        let held = self.layers.slots();
+        let resized = AtlasTextures::holding(device, room);
         let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
-            label: Some("impostor atlas grown"),
+            label: Some("impostor atlas resized"),
         });
         for (from, to) in [
-            (&self.albedo, &grown.albedo),
-            (&self.normal, &grown.normal),
-            (&self.depth, &grown.depth),
+            (&self.albedo, &resized.albedo),
+            (&self.normal, &resized.normal),
+            (&self.depth, &resized.depth),
         ] {
             encoder.copy_texture_to_texture(
                 from.as_image_copy(),
@@ -1203,57 +1352,81 @@ impl ImpostorAtlas {
                 Extent3d {
                     width: ATLAS_PIXELS,
                     height: ATLAS_PIXELS,
-                    depth_or_array_layers: held,
+                    depth_or_array_layers: held.min(room),
                 },
             );
         }
         queue.submit([encoder.finish()]);
-        debug!("impostor atlas grown from {held} layers to {room}");
-        self.albedo = grown.albedo;
-        self.normal = grown.normal;
-        self.depth = grown.depth;
-        self.albedo_view = grown.albedo_view;
-        self.normal_view = grown.normal_view;
-        self.depth_view = grown.depth_view;
-        self.layers.grow(room);
+        debug!("impostor atlas resized from {held} layers to {room}");
+        self.albedo = resized.albedo;
+        self.normal = resized.normal;
+        self.depth = resized.depth;
+        self.albedo_view = resized.albedo_view;
+        self.normal_view = resized.normal_view;
+        self.depth_view = resized.depth_view;
+        self.layers.resize(room);
+        self._held = IMPOSTORS.hold(u64::from(room) * LAYER_BYTES);
         self.grown += 1;
-        true
     }
 
-    /// Writes `texels` into `layer`.
-    pub fn write(&self, queue: &RenderQueue, layer: u32, texels: &ImpostorTexels) {
-        for (texture, bytes, texel_bytes) in [
-            (&self.albedo, &texels.albedo, ALBEDO_BYTES),
-            (&self.normal, &texels.normal, NORMAL_BYTES),
-            (&self.depth, &texels.depth, DEPTH_BYTES),
+    /// Writes `blocks` into `layer`.
+    pub fn write(&self, queue: &RenderQueue, layer: u32, blocks: &ImpostorBlocks) {
+        for (texture, bytes, block_bytes) in [
+            (&self.albedo, &blocks.albedo, 16),
+            (&self.normal, &blocks.normal, 16),
+            (&self.depth, &blocks.depth, 8),
         ] {
             queue.write_texture(
                 layer_copy(texture, layer),
                 bytes,
                 TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(ATLAS_PIXELS * texel_bytes as u32),
-                    rows_per_image: Some(ATLAS_PIXELS),
+                    bytes_per_row: Some(ATLAS_PIXELS / 4 * block_bytes),
+                    rows_per_image: Some(ATLAS_PIXELS / 4),
                 },
                 layer_size(),
             );
         }
     }
 
-    /// The attachments a bake into `layer` draws to.
-    pub(super) fn bake_targets(&self, layer: u32) -> BakeTargets {
+    /// The attachments a bake draws to.
+    pub(super) fn bake_targets(&self) -> BakeTargets {
+        let [albedo, normal, depth] = &self.baking;
         BakeTargets {
             color: [
-                layer_view(&self.albedo, layer),
-                layer_view(&self.normal, layer),
-                layer_view(&self.depth, layer),
+                layer_view(albedo, 0),
+                layer_view(normal, 0),
+                layer_view(depth, 0),
             ],
             depth: layer_view(&self.bake_depth, 0),
         }
     }
 }
 
-/// A layer's albedo, normal and depth, and the depth buffer the bake sorts by.
+/// The most layers the atlas may have: what its pool may hold, and what the device lets a
+/// texture have.
+fn most_layers(device: &RenderDevice) -> u32 {
+    let device_most = device.limits().max_texture_array_layers;
+    IMPOSTORS.most().map_or(device_most, |most| {
+        device_most.min((most.0 / LAYER_BYTES).max(1) as u32)
+    })
+}
+
+/// A texture as wide as an atlas for a bake to draw into.
+fn bake_target(device: &RenderDevice, format: TextureFormat, usage: TextureUsages) -> Texture {
+    device.create_texture(&TextureDescriptor {
+        label: Some("impostor bake"),
+        size: layer_size(),
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format,
+        usage,
+        view_formats: &[],
+    })
+}
+
+/// A bake's albedo, normal and depth, and the depth buffer the bake sorts by.
 pub(super) struct BakeTargets {
     color: [TextureView; 3],
     depth: TextureView,
@@ -1358,21 +1531,24 @@ pub(super) fn bake_level(frame: ImpostorFrame, part: &PartRanges) -> Option<&Lev
         .or(part.levels.first())
 }
 
-/// A layer's texels on their way back from the GPU, to be spread and kept in a file.
+/// A bake's texels on their way back from the GPU, to be spread, put in blocks and kept in a
+/// file.
 pub struct Readback {
     pub key: AtlasKey,
+    frame: ImpostorFrame,
     buffer: Buffer,
     mapped: Option<Arc<Mutex<Option<bool>>>>,
 }
 
 impl Readback {
-    /// Copies `layer`'s texels into a buffer to read once the GPU has written them.
+    /// Copies the texels of the bake just drawn, of the atlas `key` framed by `frame`, into a
+    /// buffer to read once the GPU has written them.
     pub fn of(
         device: &RenderDevice,
         encoder: &mut CommandEncoder,
         atlas: &ImpostorAtlas,
-        layer: u32,
         key: AtlasKey,
+        frame: ImpostorFrame,
     ) -> Readback {
         let buffer = device.create_buffer(&BufferDescriptor {
             label: Some("impostor readback"),
@@ -1381,13 +1557,14 @@ impl Readback {
             mapped_at_creation: false,
         });
         let mut offset = 0;
-        for (texture, texel_bytes) in [
-            (&atlas.albedo, ALBEDO_BYTES),
-            (&atlas.normal, NORMAL_BYTES),
-            (&atlas.depth, DEPTH_BYTES),
-        ] {
+        for (texture, texel_bytes) in
+            atlas
+                .baking
+                .iter()
+                .zip([ALBEDO_BYTES, NORMAL_BYTES, DEPTH_BYTES])
+        {
             encoder.copy_texture_to_buffer(
-                layer_copy(texture, layer),
+                layer_copy(texture, 0),
                 TexelCopyBufferInfo {
                     buffer: &buffer,
                     layout: TexelCopyBufferLayout {
@@ -1402,6 +1579,7 @@ impl Readback {
         }
         Readback {
             key,
+            frame,
             buffer,
             mapped: None,
         }
@@ -1425,7 +1603,7 @@ impl Readback {
         if !ok {
             return Some(Err(()));
         }
-        let bytes = self.buffer.slice(..).get_mapped_range().ok()?.to_vec();
+        let bytes = self.buffer.slice(..).get_mapped_range().ok()?;
         let pixels = (ATLAS_PIXELS * ATLAS_PIXELS) as usize;
         let (albedo, rest) = bytes.split_at(pixels * ALBEDO_BYTES);
         let (normal, depth) = rest.split_at(pixels * NORMAL_BYTES);

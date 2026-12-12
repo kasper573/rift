@@ -5,11 +5,11 @@ use engine::core::units::{HourOfDay, MeterPos, Meters};
 use engine::systems::area::AreaDef;
 use engine::systems::area::Place;
 use engine::systems::combat::{self, AttackRequest};
+use engine::systems::held_ground;
 use engine::systems::movement::{self, MoveRequest, position};
 use engine::systems::notification::NotificationDef;
 use engine::systems::npc::NpcDef;
 use engine::systems::player::{self, AreaDrawn};
-use engine::systems::region;
 use engine::systems::staging::{Staging, stage};
 use engine::systems::{GameSettings, ServerClocks, actor, npc, reach, skill, start_clocks, stat};
 use serde_json::json;
@@ -297,7 +297,7 @@ fn sim() -> Sim {
         .add(combat::defeats)
         .plan(actor::SettleActions::default());
     engine::systems::spawn_scripts(&mut sim.world);
-    region::hold_whole(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
     let raider = sim.id::<NpcDef>("raider");
     let area = sim.id::<AreaDef>("yard");
     npc::spawn(&mut sim.world, raider, Pos::new(18.0, 7.0), area, None);

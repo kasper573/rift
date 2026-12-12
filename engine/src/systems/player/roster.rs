@@ -16,6 +16,7 @@ use crate::systems::area::Place;
 use crate::systems::area::{AreaId, AreaTag};
 use crate::systems::area_instance::{AreaInstanceId, AreaInstanceWorld};
 use crate::systems::movement::Position;
+use crate::systems::region::{Located, RegionId, Whereabouts};
 
 /// Everyone playing on the server, world by world, as they stood when its worlds last
 /// conferred: one roster, which every world of the server holds.
@@ -43,10 +44,21 @@ pub struct Enrolled {
     pub account: Option<AccountId>,
     pub name: String,
     pub area: AreaId,
+    /// The deepest region of the area they stand in, as the last time it was worked out.
+    pub region: Option<RegionId>,
     /// The instance their world is, unless it is one everyone in its area shares.
     pub instance: Option<AreaInstanceId>,
     /// Whether the character stands in the world without its player.
     pub away: bool,
+}
+
+impl Enrolled {
+    pub fn whereabouts(&self) -> Whereabouts {
+        Whereabouts {
+            area: self.area,
+            region: self.region,
+        }
+    }
 }
 
 impl ServerRoster {
@@ -210,12 +222,13 @@ pub fn enroll(world: &mut World, roster: &ServerRoster) -> Enrollment {
         let mut renamed = false;
         let mut standing: Vec<(Listed, Pos<Meters>)> = players
             .iter(world)
-            .map(|(character, played, away, name, position)| {
+            .map(|(character, played, away, name, position, located)| {
                 renamed |= since.is_none_or(|since| name.last_changed().is_newer_than(since, now));
                 let listing = Listed {
                     client: played.client,
                     character,
                     away,
+                    region: located.and_then(|located| located.whereabouts.region),
                     instance,
                 };
                 (listing, position.pos)
@@ -268,6 +281,7 @@ type EnrolledPlayer = (
     Has<Away>,
     Ref<'static, Name>,
     &'static Position,
+    Option<&'static Located>,
 );
 
 /// What an enrollment tells one player by from the one before.
@@ -276,6 +290,7 @@ struct Listed {
     client: ClientId,
     character: Entity,
     away: bool,
+    region: Option<RegionId>,
     instance: Option<AreaInstanceId>,
 }
 
@@ -290,6 +305,7 @@ impl Listed {
                 .map(|account| account.0.clone()),
             name: character.get::<Name>()?.name.clone(),
             area: character.get::<AreaTag>()?.area,
+            region: self.region,
             instance: self.instance,
             away: self.away,
         })

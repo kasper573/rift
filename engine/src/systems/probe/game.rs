@@ -1,8 +1,6 @@
 //! Questions about the game itself are answered at once from the client's content rather than on
 //! a frame, as a driver planning a walk asks hundreds of them in a row.
 
-use std::collections::BTreeSet;
-
 use bevy::ecs::entity::Entity;
 use bevy::input::keyboard::KeyCode;
 use bevy::input::mouse::MouseButton;
@@ -13,23 +11,24 @@ use serde_json::Value;
 use crate::core::content::ContentId;
 use crate::core::content::media::GltfInfos;
 use crate::core::content::{Content, ContentScope, Fixture, with_content};
-use crate::core::ground::{TILE_SIDE, TileAt};
 use crate::core::math::{Pos, PosSchema, Rect, RectSchema, Size, SizeSchema};
-use crate::core::units::{Meters, Seconds};
+use crate::core::units::{Degrees, MeterPos, MeterSize, Meters, Seconds, SquareKm};
 use crate::systems::GameSettings;
 use crate::systems::actor::ActorModel;
 use crate::systems::actor::skeleton::BuildName;
 use crate::systems::actor::stance::{self, StanceId};
 use crate::systems::area::Place;
-use crate::systems::area::{self, AreaDef, AreaId, AreaModule, PropId};
+use crate::systems::area::terrain::TerrainId;
+use crate::systems::area::{self, AreaDef, AreaId, AreaModule, PropId, PropPlacement};
 use crate::systems::area_instance::AreaInstanceRules;
 use crate::systems::input::map::{InputAction, InputBinding, InputMap, KeyModifiers, WheelTurn};
 use crate::systems::interface::InterfaceIcon;
 use crate::systems::item::{ItemDef, ItemId};
 use crate::systems::mount::{self, MountDef, MountId, MountKind};
-use crate::systems::movement::Bodies;
+use crate::systems::movement::{Bodies, WalkLimits};
 use crate::systems::npc::{NpcDef, NpcId};
 use crate::systems::player::snapshot::CharacterSnapshot;
+use crate::systems::region::RegionId;
 use crate::systems::skill::{SkillDef, SkillId, Targeting};
 use crate::systems::spawner::{SpawnSurface, Spawns};
 use crate::systems::water::WaterId;
@@ -41,6 +40,8 @@ use crate::systems::water::WaterId;
 pub enum ProbeFrameQuestion {
     /// Answered with a [`super::ProbeSnapshot`] of a frame after the question.
     Snapshot,
+    /// Answered with a [`super::ProbeGlance`] at a frame after the question.
+    Glance,
     /// The window as drawn a frame after the question, written as a PNG at `path`. Answered with
     /// a boolean: whether it was written.
     Picture { path: std::path::PathBuf },
@@ -65,6 +66,14 @@ pub enum ProbeFrameQuestion {
     Show {
         #[schemars(with = "Vec<PosSchema>")]
         spots: Vec<Pos<Meters>>,
+    },
+    /// What the client measured of itself beside its frames. With `systems`, every run of every
+    /// system is timed from this question until the next, which costs the frames between them:
+    /// for telling where their time goes, never for holding them to a frame rate. Answered with
+    /// [`super::ProbeMeasures`].
+    Measures {
+        #[serde(default)]
+        systems: bool,
     },
 }
 
@@ -150,6 +159,38 @@ pub enum ProbeGameQuestion {
         #[schemars(with = "PosSchema")]
         at: Pos<Meters>,
     },
+    /// The terrain the ground at `at` is painted with. Answered with the terrain, or null where
+    /// the area names none for it.
+    Terrain {
+        area: AreaId,
+        #[schemars(with = "PosSchema")]
+        at: Pos<Meters>,
+    },
+    /// The props standing within `within` of the area's ground: those its scene places and
+    /// scatters, and those its terrains grow. Answered with a list of [`ProbeStanding`], or null
+    /// for more ground than [`STANDING_ASKED_AT_MOST`].
+    Standing {
+        area: AreaId,
+        #[schemars(with = "RectSchema")]
+        within: Rect<Meters>,
+    },
+}
+
+/// The most ground a question about what stands takes in: an answer lists every prop on it.
+pub const STANDING_ASKED_AT_MOST: SquareKm = SquareKm(1.0);
+
+/// A prop standing in an area, as it stands there.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct ProbeStanding {
+    pub prop: PropId,
+    #[schemars(with = "PosSchema")]
+    pub at: Pos<Meters>,
+    pub yaw: Degrees,
+    pub scale: f32,
+    /// How wide it lies over the ground along its wider side, at its scale.
+    pub across: Meters,
+    /// How tall it stands over the ground, at its scale and with its foot's rise.
+    pub tall: Meters,
 }
 
 /// The water at a point of an area: the height of the ground, which water lies over it and the
@@ -173,6 +214,10 @@ pub struct ProbeGame {
     pub test_characters: Vec<ContentId<CharacterSnapshot>>,
     /// How far apart bodies keep on the ground.
     pub spacing: Meters,
+    /// How far from where a walker stands, in a straight line, any walk may be headed.
+    pub walk_destination_radius: Meters,
+    /// The longest any one walk may be, winding included.
+    pub walk_distance_cap: Meters,
     pub areas: Vec<ProbeArea>,
     /// The names of the keys and buttons bound to each input action, the first the one a player
     /// is told of.
@@ -244,11 +289,28 @@ pub struct ProbeArea {
     pub spawners: Vec<ProbeSpawner>,
     /// The objects that carry a name, each at its middle.
     pub objects: Vec<ProbeNamedObject>,
+    /// The props the area's scene places one by one: those a scatter or a stand strews are left
+    /// out, as they stand wherever their seed has them.
     pub props: Vec<ProbeProp>,
     #[schemars(with = "Vec<PosSchema>")]
     pub lights: Vec<Pos<Meters>>,
     /// What the area asks of those inside, where it is only ever entered as an instance.
     pub instance: Option<AreaInstanceRules>,
+    /// The parts its makers named, outermost first.
+    pub regions: Vec<ProbeRegion>,
+}
+
+/// A part of an area its makers named: by its key and its name, the key of the region it lies
+/// in, a spot well inside it, and the box its border lies in.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct ProbeRegion {
+    pub key: String,
+    pub name: String,
+    pub within: Option<String>,
+    #[schemars(with = "PosSchema")]
+    pub inside: Pos<Meters>,
+    #[schemars(with = "RectSchema")]
+    pub bounds: Rect<Meters>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
@@ -410,17 +472,17 @@ impl From<InputBinding> for ProbeGesture {
 }
 
 /// What the game answers to the questions a driver asks one after another, each as the line the
-/// probe answers with. The ground an answer is given on stays held for the answers after it, as a
-/// driver planning a walk asks about the same ground over and over while its player crosses it.
+/// probe answers with. The game as a whole is told as it was last worked out while the content
+/// stays the same.
 #[derive(Default)]
 pub struct GameAnswers {
-    held: HeldGround,
+    game: Option<(Content, Value)>,
 }
 
 impl GameAnswers {
     pub fn answer(&mut self, content: &Content, question: &ProbeGameQuestion) -> String {
         let (answer, _) = with_content(ContentScope::of(content), || {
-            answer_in_scope(content, question, &mut self.held)
+            answer_in_scope(content, question, self)
         });
         answer.to_string()
     }
@@ -429,39 +491,40 @@ impl GameAnswers {
 fn answer_in_scope(
     content: &Content,
     question: &ProbeGameQuestion,
-    held: &mut HeldGround,
+    answers: &mut GameAnswers,
 ) -> Value {
     match question {
-        ProbeGameQuestion::Game => json(&game(content)),
+        ProbeGameQuestion::Game => match &answers.game {
+            Some((known, answer)) if known.is(content) => answer.clone(),
+            _ => {
+                let answer = json(&game(content));
+                answers.game = Some((content.clone(), answer.clone()));
+                answer
+            }
+        },
         ProbeGameQuestion::Batch { questions } => Value::Array(
             questions
                 .iter()
-                .map(|question| answer_in_scope(content, question, held))
+                .map(|question| answer_in_scope(content, question, answers))
                 .collect(),
         ),
         &ProbeGameQuestion::Walkable { area, riding, at } => {
-            json(&mesh(content, area, riding, &[at], held).is_some_and(|mesh| mesh.walkable(at)))
+            json(&walk(content, area, riding).is_some_and(|walk| walk.walkable(at)))
         }
         &ProbeGameQuestion::Connects {
             area,
             riding,
             from,
             to,
-        } => {
-            let mesh = mesh(content, area, riding, &[from, to], held);
-            json(&mesh.is_some_and(|mesh| mesh.connects(from, to)))
-        }
+        } => json(&route(content, area, riding, from, to).is_some()),
         &ProbeGameQuestion::Route {
             area,
             riding,
             from,
             to,
-        } => {
-            let mesh = mesh(content, area, riding, &[from, to], held);
-            json(&mesh.and_then(|mesh| mesh.route(from, to)))
-        }
+        } => json(&route(content, area, riding, from, to)),
         &ProbeGameQuestion::Nearest { area, riding, at } => {
-            json(&mesh(content, area, riding, &[at], held).and_then(|mesh| mesh.nearest(at)))
+            json(&walk(content, area, riding).and_then(|walk| walk.nearest(at)))
         }
         &ProbeGameQuestion::ReachableNear {
             area,
@@ -470,15 +533,17 @@ fn answer_in_scope(
             goal,
             spacing,
         } => {
-            let reached = mesh(content, area, riding, &[from, goal], held).and_then(|mesh| {
-                let from = mesh.nearest(from)?;
-                mesh.nearest_where(goal, spacing, |point| mesh.connects(from, point))
+            let reached = walk(content, area, riding).and_then(|walk| {
+                let from = walk.nearest(from)?;
+                walk.nearest_where(goal, spacing, |point| walk.connects(from, point))
             });
             json(&reached)
         }
         &ProbeGameQuestion::Safe { area, at } => json(&area::load(content, area).safe(at)),
         &ProbeGameQuestion::Pictured { area, at } => json(&pictured(content, area, at)),
         &ProbeGameQuestion::Water { area, at } => json(&water(content, area, at)),
+        &ProbeGameQuestion::Terrain { area, at } => json(&terrain(content, area, at)),
+        &ProbeGameQuestion::Standing { area, within } => json(&standing(content, area, within)),
     }
 }
 
@@ -494,6 +559,8 @@ fn game(content: &Content) -> ProbeGame {
         spacing: Bodies::of(content)
             .expect("a game that loaded knows its bodies")
             .spacing(),
+        walk_destination_radius: content.built::<GameSettings>().walk_destination_radius,
+        walk_distance_cap: content.built::<GameSettings>().walk_distance_cap,
         areas: content
             .ids::<AreaDef>()
             .map(|area| area_of(content, area))
@@ -620,8 +687,7 @@ fn area_of(content: &Content, id: AreaId) -> ProbeArea {
         .collect();
     let models = content.built::<GltfInfos>();
     let props = area
-        .props
-        .iter()
+        .placed_props()
         .map(|placement| {
             let prop = placement.prop.get(content);
             let top = models
@@ -631,13 +697,31 @@ fn area_of(content: &Content, id: AreaId) -> ProbeArea {
             ProbeProp {
                 prop: placement.prop,
                 at: placement.at,
-                tall: Meters((top * placement.scale - placement.sunk.0).max(0.0)),
+                tall: Meters(
+                    (f64::from(top) * f64::from(placement.scale) + over_ground(area, placement).0)
+                        .max(0.0),
+                ),
                 fades: prop.fade,
                 translucent: prop
                     .materials
                     .values()
                     .any(|material| material.get(content).translucency > 0.0),
             }
+        })
+        .collect();
+    let shaped = &area.regions;
+    let mut ids: Vec<RegionId> = shaped.ids().collect();
+    ids.sort_by_key(|&region| shaped.depth(region));
+    let regions = ids
+        .into_iter()
+        .map(|region| ProbeRegion {
+            key: shaped.key(region).0.clone(),
+            name: shaped.name(region).to_owned(),
+            within: shaped
+                .within(region)
+                .map(|within| shaped.key(within).0.clone()),
+            inside: shaped.inside(region),
+            bounds: shaped.bounds(region),
         })
         .collect();
     ProbeArea {
@@ -650,36 +734,43 @@ fn area_of(content: &Content, id: AreaId) -> ProbeArea {
         props,
         lights: area.lights.iter().map(|light| light.at).collect(),
         instance: id.get(content).instance.clone(),
+        regions,
     }
 }
 
-/// The mesh a walker goes on in the area, or someone `riding` a mount, over the tiles around
-/// `points`, held first in `held`, and whatever a route between them may take in besides: a
-/// tile's width around them. None for a mount the area bars or has no water for.
-fn mesh(
+/// The corners of the walk from `from` to `to` in the area, `to` last, as a walker or someone
+/// `riding` a mount walks it: none where no walk within the game's limits leads there.
+fn route(
     content: &Content,
     id: AreaId,
     riding: Option<MountId>,
-    points: &[Pos<Meters>],
-    held: &mut HeldGround,
-) -> Option<area::HeldMesh> {
-    let area = area::load(content, id);
-    let around = Rect::from_points(points.iter().copied()).inflate(TILE_SIDE.0, TILE_SIDE.0);
-    held.cover(area, area.ground_size().tiles_within(around));
+    from: Pos<Meters>,
+    to: Pos<Meters>,
+) -> Option<Vec<Pos<Meters>>> {
+    let limits = WalkLimits::of(content);
+    if !limits.may_head(from, to) {
+        return None;
+    }
+    let corners = walk(content, id, riding)?.route(from, to)?;
+    let length: f64 = std::iter::once(from)
+        .chain(corners.iter().copied())
+        .zip(corners.iter().copied())
+        .map(|(a, b)| a.distance(b).0)
+        .sum();
+    (length <= limits.distance_cap.0).then_some(corners)
+}
+
+/// Where a walker goes in the area, or someone `riding` a mount: none for a mount the area bars
+/// or has no water for.
+fn walk(content: &Content, id: AreaId, riding: Option<MountId>) -> Option<area::AreaWalk<'_>> {
     match riding {
-        Some(mount) => mount::mesh_in(content, id, mount.get(content).travels),
-        None => Some(area.mesh()),
+        Some(mount) => mount::walk_in(content, id, mount.get(content).travels),
+        None => Some(area::load(content, id).walk()),
     }
 }
 
 fn water(content: &Content, id: AreaId, at: Pos<Meters>) -> ProbeWater {
     let area = area::load(content, id);
-    let tile = area.ground_size().tile_at(at);
-    area.heights
-        .load(tile)
-        .and(area.water.load(tile))
-        .and(area.water_map.load(tile))
-        .expect("a game that loaded reads its ground");
     let depth = area.water.depth_at(&area.heights, at);
     let surface = area.water.surface_over(&area.heights, at);
     let wading = content.built::<GameSettings>().wading;
@@ -696,33 +787,60 @@ fn water(content: &Content, id: AreaId, at: Pos<Meters>) -> ProbeWater {
     }
 }
 
+fn terrain(content: &Content, id: AreaId, at: Pos<Meters>) -> Option<TerrainId> {
+    let area = area::load(content, id);
+    area.terrains.get(usize::from(area.laid().at(at))).copied()
+}
+
+fn standing(content: &Content, id: AreaId, within: Rect<Meters>) -> Option<Vec<ProbeStanding>> {
+    if within.area() / 1_000_000.0 > f64::from(STANDING_ASKED_AT_MOST.0) {
+        return None;
+    }
+    let area = area::load(content, id);
+    let models = content.built::<GltfInfos>();
+    let grown = area.stands.props_within(
+        area.laid(),
+        &area.scatter_clearing,
+        area.size.bounds(),
+        within,
+    );
+    let standing = area
+        .props_within(within)
+        .into_iter()
+        .chain(grown)
+        .filter(|placed| within.contains(placed.at))
+        .map(|placed| {
+            let model = placed.prop.get(content).model.path();
+            let (across, top) = models.0.get(&model).map_or((0.0, 0.0), |model| {
+                let spread = model.bounds.max - model.bounds.min;
+                (spread.x.max(spread.z), model.bounds.max.y)
+            });
+            let scale = f64::from(placed.scale);
+            ProbeStanding {
+                prop: placed.prop,
+                at: placed.at,
+                yaw: placed.yaw,
+                scale: placed.scale,
+                across: Meters(f64::from(across) * scale),
+                tall: Meters((f64::from(top) * scale + over_ground(area, &placed).0).max(0.0)),
+            }
+        })
+        .collect();
+    Some(standing)
+}
+
 fn pictured(content: &Content, id: AreaId, at: Pos<Meters>) -> bool {
     let area = area::load(content, id);
     area.terrains
-        .get(usize::from(area.paint.at(at)))
+        .get(usize::from(area.laid().at(at)))
         .is_some_and(|terrain| terrain.get(content).picture.is_some())
 }
 
-/// The ground answers were given on, one hold for each area, grown to cover all of it.
-#[derive(Default)]
-struct HeldGround(Vec<area::GroundHold>);
-
-impl HeldGround {
-    fn cover(&mut self, area: &area::Area, tiles: impl IntoIterator<Item = TileAt>) {
-        let previous = self
-            .0
-            .iter()
-            .position(|hold| hold.holds_on(area))
-            .map(|at| self.0.swap_remove(at));
-        let held = previous
-            .as_ref()
-            .map_or_else(BTreeSet::new, |hold| hold.tiles().clone());
-        let mut wanted = held.clone();
-        wanted.extend(tiles);
-        let hold = match previous {
-            Some(previous) if wanted == held => previous,
-            previous => area.hold_instead(previous, wanted),
-        };
-        self.0.push(hold);
-    }
+/// How far over the ground under its middle `placed`'s foot stands in `area`.
+fn over_ground(area: &area::Area, placed: &PropPlacement) -> Meters {
+    let foot = area
+        .snap_surfaces
+        .stand((&area.heights, &area.water), placed)
+        .foot;
+    Meters(foot.0 - area.heights.height_at(placed.at).0)
 }

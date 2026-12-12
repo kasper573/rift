@@ -390,7 +390,7 @@ fn use_line(words: &SkillMessages, def: &SkillDef, rank: Rank) -> String {
         parts.push(area_words(words, shape));
     }
     if let Some(Some(range)) = def.target.range() {
-        parts.push(words.range_of(range.0 + def.stat(rank, SkillStat::Range)));
+        parts.push(words.range_of(range.0 + f64::from(def.stat(rank, SkillStat::Range))));
     }
     if let Some(cast) = &def.cast_time {
         parts.push(words.cast_time_of(cast.seconds.0));

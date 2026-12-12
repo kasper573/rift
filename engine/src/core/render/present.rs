@@ -2,7 +2,7 @@
 //! grade, the screen's and the transitions are applied as it is shown, and the interface is drawn
 //! over it.
 
-use bevy::asset::{AssetPath, embedded_path};
+use bevy::asset::{AssetPath, RenderAssetUsages, embedded_path};
 use bevy::camera::RenderTarget;
 use bevy::camera::visibility::RenderLayers;
 use bevy::image::ImageSampler;
@@ -14,6 +14,7 @@ use bevy::window::PrimaryWindow;
 
 use super::Look;
 use super::camera::{self, WorldCamera};
+use super::origin::OriginEye;
 use super::transition::{ActiveTransition, CutUniform};
 use crate::core::units::Seconds;
 
@@ -149,6 +150,7 @@ pub(super) fn setup(
         },
         camera_target,
         WorldCamera,
+        OriginEye,
     ));
 
     commands.spawn((
@@ -278,6 +280,8 @@ pub(super) fn hold_frame(world: &mut World) {
 fn world_target(width: u32, height: u32) -> Image {
     let mut target = Image::new_target_texture(width, height, TextureFormat::Rgba8UnormSrgb, None);
     target.sampler = ImageSampler::linear();
+    // Only the GPU draws it: no copy of its pixels is kept here once it is made there.
+    target.asset_usage = RenderAssetUsages::RENDER_WORLD;
     target
 }
 

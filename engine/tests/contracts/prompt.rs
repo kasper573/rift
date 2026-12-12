@@ -5,7 +5,7 @@ use engine::systems::interact::{self, InteractRequest};
 use engine::systems::item::{ItemDef, ItemStack};
 use engine::systems::prompt::{self, PromptRequest, PromptView};
 use engine::systems::window::{self, WindowStep};
-use engine::systems::{movement, region};
+use engine::systems::{held_ground, movement};
 use serde_json::{Value, json};
 use testkit::{Game, Map, Sim, dialogue as asks, path, said, sent};
 
@@ -147,7 +147,7 @@ fn gate() -> Sim {
             window::hold::<prompt::PromptSession>,
         ));
     engine::systems::spawn_scripts(&mut sim.world);
-    region::hold_whole(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
     sim
 }
 

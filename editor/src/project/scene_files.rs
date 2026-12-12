@@ -11,7 +11,8 @@ use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::scene::{self, SCENE_FILE, SceneNode};
 
 use super::files::{FileBytes, FileStamp, ProjectFiles};
-use crate::doc::ops::SceneOp;
+use super::journal::JournalOp;
+use crate::doc::ops::{Held, NodeHead, SceneOp};
 use crate::doc::{SceneChanges, node_at, pointer_of};
 use crate::views::area::nodes::SceneBundle;
 
@@ -41,14 +42,17 @@ pub(crate) fn scene_file(bundle: &str) -> String {
 
 /// Puts `scene`, the bundle at `bundle` with its ids among `scope`'s paths, into `files` as its
 /// scene file, written only once something reads it, the same as `same_as` when it is a scene
-/// made again; answers what the file is the same as.
+/// made again, and made from the scene there by `ops` when they are known; answers what the file
+/// is the same as.
 pub(crate) fn put_scene(
     files: &mut ProjectFiles,
     bundle: &str,
     scene: &SceneBundle,
     scope: &ContentScope,
     same_as: Option<FileStamp>,
+    ops: Option<Vec<SceneOp>>,
 ) -> FileStamp {
+    let ops = ops.map(|ops| (ops, scope.clone()));
     let (scene, scope, at) = (scene.clone(), scope.clone(), bundle.to_owned());
     let file = scene_file(bundle);
     let written = file.clone();
@@ -66,6 +70,7 @@ pub(crate) fn put_scene(
             let mut files = writer.into_files();
             FileBytes::from(files.remove(&written).unwrap_or_default())
         }),
+        ops,
     )
 }
 
@@ -119,6 +124,102 @@ pub(crate) fn rescoped_ops(
                     }
                 }
                 other => other.clone(),
+            })
+        })
+        .collect()
+}
+
+/// `ops`, their ids among the paths of `scope`, as the journal keeps them: each node as a scene
+/// file writes it. None when a node doesn't write.
+pub(crate) fn journal_ops(ops: &[SceneOp], scope: &ContentScope) -> Option<Vec<JournalOp>> {
+    let written = |node: &SceneNode| {
+        with_content(scope.clone(), || {
+            scene::write_nodes(std::slice::from_ref(node))
+        })
+        .0
+        .ok()
+    };
+    ops.iter()
+        .map(|op| {
+            Some(match op {
+                SceneOp::Insert { at, node } => JournalOp::Insert {
+                    at: at.clone(),
+                    node: written(node)?,
+                },
+                SceneOp::Remove { at } => JournalOp::Remove { at: at.clone() },
+                SceneOp::Lift { at, held } => JournalOp::Lift {
+                    at: at.clone(),
+                    held: held.0,
+                },
+                SceneOp::Land { at, held } => JournalOp::Land {
+                    at: at.clone(),
+                    held: held.0,
+                },
+                SceneOp::Replace { at, node } => JournalOp::Replace {
+                    at: at.clone(),
+                    node: written(&SceneNode::Module(node.clone()))?,
+                },
+                SceneOp::SetHead { at, head } => JournalOp::SetHead {
+                    at: at.clone(),
+                    label: head.label.clone(),
+                    hidden: head.hidden,
+                    locked: head.locked,
+                },
+            })
+        })
+        .collect()
+}
+
+/// The changes the journal keeps as `ops`, their ids among the paths of `scope`: read as a scene
+/// declaring `variables` reads them. None when a node doesn't read among those paths.
+pub(crate) fn ops_journaled(
+    ops: &[JournalOp],
+    scope: &ContentScope,
+    variables: &BTreeMap<String, Variable>,
+) -> Option<Vec<SceneOp>> {
+    let read = |node: &serde_json::Value| -> Option<SceneNode> {
+        with_content(scope.clone(), || scene::read_nodes(node, variables))
+            .0
+            .ok()?
+            .into_iter()
+            .next()
+    };
+    ops.iter()
+        .map(|op| {
+            Some(match op {
+                JournalOp::Insert { at, node } => SceneOp::Insert {
+                    at: at.clone(),
+                    node: read(node)?,
+                },
+                JournalOp::Remove { at } => SceneOp::Remove { at: at.clone() },
+                JournalOp::Lift { at, held } => SceneOp::Lift {
+                    at: at.clone(),
+                    held: Held(*held),
+                },
+                JournalOp::Land { at, held } => SceneOp::Land {
+                    at: at.clone(),
+                    held: Held(*held),
+                },
+                JournalOp::Replace { at, node } => match read(node)? {
+                    SceneNode::Module(node) => SceneOp::Replace {
+                        at: at.clone(),
+                        node,
+                    },
+                    SceneNode::Folder(_) => return None,
+                },
+                JournalOp::SetHead {
+                    at,
+                    label,
+                    hidden,
+                    locked,
+                } => SceneOp::SetHead {
+                    at: at.clone(),
+                    head: NodeHead {
+                        label: label.clone(),
+                        hidden: *hidden,
+                        locked: *locked,
+                    },
+                },
             })
         })
         .collect()

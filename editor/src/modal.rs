@@ -4,6 +4,7 @@ use std::sync::{Arc, OnceLock};
 
 use engine::core::math::Pos;
 use engine::core::units::Meters;
+use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::area::AreaModuleKind;
 use serde_json::Value;
 
@@ -100,16 +101,18 @@ pub enum NewGameSource {
 
 impl NewGameSource {
     /// A copy of the game at `folder`, its files counted in the background meanwhile.
-    pub fn copy(folder: PathBuf) -> NewGameSource {
+    pub fn copy(work: &Work, folder: PathBuf) -> NewGameSource {
         let files = Arc::new(OnceLock::new());
         let (counted, from) = (files.clone(), folder.clone());
-        std::thread::spawn(move || {
+        work.thread(&COUNTING, move || {
             let listed = crate::project::files::list(&from, &|_| {});
             let _ = counted.set(listed.map_or(0, |listed| listed.len()));
         });
         NewGameSource::Copy { folder, files }
     }
 }
+
+static COUNTING: WorkKind = WorkKind::new("Counting the game's files", WorkStep::Loading);
 
 pub struct ConfirmDialog {
     pub title: String,

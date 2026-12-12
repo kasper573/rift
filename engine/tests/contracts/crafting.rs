@@ -16,7 +16,7 @@ use engine::systems::player::snapshot::{CharacterSnapshot, JoinAs, JoinOrigin};
 use engine::systems::prompt::{self, PromptRequest, PromptView};
 use engine::systems::skill::{self, Rank};
 use engine::systems::stat::{StatKind, Stats};
-use engine::systems::{GameSettings, movement, player, region, window};
+use engine::systems::{GameSettings, held_ground, movement, player, window};
 use serde_json::{Value, json};
 use testkit::{APEX, BODY, Game, Map, Sim, path, rig_clips, said, sent};
 
@@ -806,7 +806,7 @@ fn forge(game: Game) -> Sim {
             crafting::work,
         ));
     engine::systems::spawn_scripts(&mut sim.world);
-    region::hold_whole(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
     sim
 }
 

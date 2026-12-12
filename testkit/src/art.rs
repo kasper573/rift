@@ -69,31 +69,15 @@ pub fn glb(clips: &[(&str, Seconds)]) -> Vec<u8> {
 /// A glTF binary of a box `size` metres across, tall and deep, standing on its origin, in one
 /// material named `material` of the plain colour `color`: a model a picture shows.
 pub fn box_glb(size: Vec3, material: &str, color: [f32; 4]) -> Vec<u8> {
-    let faces: [(Vec3, Vec3, Vec3); 6] = [
-        (Vec3::X, Vec3::Z, Vec3::Y),
-        (Vec3::NEG_X, Vec3::Y, Vec3::Z),
-        (Vec3::Y, Vec3::X, Vec3::Z),
-        (Vec3::NEG_Y, Vec3::Z, Vec3::X),
-        (Vec3::Z, Vec3::Y, Vec3::X),
-        (Vec3::NEG_Z, Vec3::X, Vec3::Y),
-    ];
-    let quads: Vec<(Vec3, [Vec3; 4])> = faces
-        .into_iter()
-        .map(|(normal, along, up)| {
-            let center = Vec3::Y * (size.y / 2.0) + normal * (size / 2.0);
-            let corner = |a: f32, b: f32| {
-                center
-                    + along * (a * (size * along).length() / 2.0)
-                    + up * (b * (size * up).length() / 2.0)
-            };
-            let quad = [
-                corner(-1.0, -1.0),
-                corner(1.0, -1.0),
-                corner(1.0, 1.0),
-                corner(-1.0, 1.0),
-            ];
-            (normal, quad)
-        })
+    boxes_glb(&[(Vec3::ZERO, size)], material, color)
+}
+
+/// A glTF binary of boxes, each standing on its spot off the origin and as large as given, in one
+/// material named `material` of the plain colour `color`: one model of parts apart.
+pub fn boxes_glb(boxes: &[(Vec3, Vec3)], material: &str, color: [f32; 4]) -> Vec<u8> {
+    let quads: Vec<(Vec3, [Vec3; 4])> = boxes
+        .iter()
+        .flat_map(|&(spot, size)| box_quads(spot, size))
         .collect();
     quads_glb(&quads, material, color)
 }
@@ -110,6 +94,34 @@ pub fn roof_glb(size: Vec2, height: f32, material: &str, color: [f32; 4]) -> Vec
         corner(1.0, -1.0),
     ];
     quads_glb(&[(Vec3::Y, quad)], material, color)
+}
+
+/// The faces of a box `size` metres across, tall and deep, standing on `spot`, each its normal and
+/// its corners wound about it.
+fn box_quads(spot: Vec3, size: Vec3) -> [(Vec3, [Vec3; 4]); 6] {
+    [
+        (Vec3::X, Vec3::Z, Vec3::Y),
+        (Vec3::NEG_X, Vec3::Y, Vec3::Z),
+        (Vec3::Y, Vec3::X, Vec3::Z),
+        (Vec3::NEG_Y, Vec3::Z, Vec3::X),
+        (Vec3::Z, Vec3::Y, Vec3::X),
+        (Vec3::NEG_Z, Vec3::X, Vec3::Y),
+    ]
+    .map(|(normal, along, up)| {
+        let center = spot + Vec3::Y * (size.y / 2.0) + normal * (size / 2.0);
+        let corner = |a: f32, b: f32| {
+            center
+                + along * (a * (size * along).length() / 2.0)
+                + up * (b * (size * up).length() / 2.0)
+        };
+        let quad = [
+            corner(-1.0, -1.0),
+            corner(1.0, -1.0),
+            corner(1.0, 1.0),
+            corner(-1.0, 1.0),
+        ];
+        (normal, quad)
+    })
 }
 
 /// A glTF binary of the quads `quads`, each its normal and its corners wound about it, in one

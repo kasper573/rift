@@ -1,13 +1,16 @@
 use bevy::color::LinearRgba;
-use engine::core::ground::{GroundSize, Heightfield, PaintMap, SAMPLES_PER_METER};
+use engine::core::ground::{
+    GroundSize, GroveField, Groves, Heightfield, LaidGround, MadeTerrains, PaintMap,
+    SAMPLES_PER_METER, WarmthMap, WaterSurface,
+};
 use engine::core::math::{Pos, Rect, Rng, Size};
 use engine::core::render::world::cover::{CHUNK_CELLS, Spread};
-use engine::core::units::{MeterSize, Meters};
+use engine::core::units::{GROUND_ORIGIN, MeterSize, Meters};
 use engine::systems::area::prop::{PropDef, ScaleRange, Scatter};
 use engine::systems::area::scenery::expand::{
-    PaintChunk, SceneryChunk, SourcesByChunk, StrewnCover, scattered_in, strewn_in,
+    LaidChunk, PaintChunk, SceneryChunk, StrewnCover, scattered_in, strewn_in,
 };
-use engine::systems::area::{self, AreaDef};
+use engine::systems::area::{self, AreaDef, AreaModule, PropPlacement};
 use serde_json::json;
 use testkit::{Game, HEIGHTS, Map, path};
 
@@ -22,7 +25,8 @@ const AREA_SCATTERS: usize = 20;
 /// A chunk's scenery is worked out from the chunk alone: the props an area stands in a chunk, and
 /// those a scatter strews there clear of the ground the area's placed props take, come out the same, bit for bit and in order, as the whole area's
 /// or the whole scatter's that stand there, every prop in one chunk; and a cover's copies in a chunk
-/// come out the same whatever the ground around the chunk holds.
+/// come out the same whatever the ground around the chunk holds, a piece that lies in drifts
+/// strewing them in its drifts alone.
 #[test]
 fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
     let seed = testkit::drawn_seed();
@@ -41,7 +45,7 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
             "type": "scatter",
             "props": [path("prop", "pine"), path("prop", "rock")],
             "region": { "x": region.origin.x, "y": region.origin.y, "w": region.size.width, "h": region.size.height },
-            "per_square_meter": ((0.1 + rng.rand_float() * 0.9) * 60.0 / region.area()).min(2.0),
+            "per_square_meter": ((0.1 + f64::from(rng.rand_float()) * 0.9) * 60.0 / region.area()).min(2.0),
             "seed": seed_of(&mut rng),
         }));
     }
@@ -65,29 +69,25 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
             .iter()
             .map(|placed| &placed.module)
     };
-    let filed = SourcesByChunk::of(modules(), field_ground);
+    let filed = &field.sources_by_chunk;
     let whole = SceneryChunk::within(field_ground, field_ground);
-    let over_the_whole = filed.sourced_props_within(
-        &field.prop_sources,
-        &field.scatter_clearing,
-        field_ground,
-        &whole,
-    );
+    let over_the_whole = filed.sourced_props_within(&whole);
+    let expanded: Vec<PropPlacement> = modules()
+        .flat_map(|module| match module {
+            AreaModule::Prop(prop) => vec![prop.clone()],
+            AreaModule::Scatter(scatter) => scatter.expand(&field.scatter_clearing).collect(),
+            _ => Vec::new(),
+        })
+        .collect();
     let mut found = 0;
     for chunk in SceneryChunk::all(field_ground) {
-        let held: Vec<_> = field
-            .props
+        let held: Vec<_> = expanded
             .iter()
             .filter(|placed| chunk.holds(field_ground, placed.at))
             .cloned()
             .collect();
         let from_filed: Vec<_> = filed
-            .sourced_props_in(
-                &field.prop_sources,
-                &field.scatter_clearing,
-                field_ground,
-                chunk,
-            )
+            .sourced_props_in(chunk)
             .into_iter()
             .map(|(_, placed)| placed)
             .collect();
@@ -108,7 +108,7 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
     }
     assert_eq!(
         found,
-        field.props.len(),
+        expanded.len(),
         "every prop of the field lies in one chunk (test seed {seed})"
     );
 
@@ -125,6 +125,7 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
             per_square_meter: rng.rand_float() * 0.2,
             seed: seed_of(&mut rng),
             scale: ScaleRange { min: 0.5, max: 2.0 },
+            wading: None,
         };
         let whole: Vec<_> = scatter.expand(&field.scatter_clearing).collect();
         let mut found = 0;
@@ -167,7 +168,7 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
         "a point past the ground lies in no chunk"
     );
     let heights = Heightfield::from_fn(GROUND, HEIGHTS, |column, row| {
-        Meters((column + row) as f32 / SAMPLES_PER_METER as f32 / 8.0)
+        Meters((column + row) as f64 / SAMPLES_PER_METER as f64 / 8.0)
     });
     let chunk = PaintChunk { column: 3, row: 2 };
     let (first, last) = (
@@ -196,37 +197,77 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
         color: (LinearRgba::BLACK, LinearRgba::WHITE),
     };
     let cover = StrewnCover { slot: 1, seed: 9 };
-    let strewn = strewn_in(&heights, &paint, cover, &spread, chunk);
+    let (warmth, made) = (WarmthMap::climates(GROUND), MadeTerrains::default());
+    let water = WaterSurface::new(GROUND, HEIGHTS);
+    let laid = |paint| LaidGround {
+        paint,
+        heights: &heights,
+        warmth: &warmth,
+        water: &water,
+        made: &made,
+    };
+    let strewn = strewn_in(&LaidChunk::of(laid(&paint), chunk), cover, &spread, None);
     assert!(!strewn.is_empty(), "the chunk's painted cells strew copies");
     assert_eq!(
         strewn,
-        strewn_in(&heights, &elsewhere, cover, &spread, chunk),
+        strewn_in(
+            &LaidChunk::of(laid(&elsewhere), chunk),
+            cover,
+            &spread,
+            None
+        ),
         "paint outside the chunk changes nothing in it"
     );
     let bounds = chunk.bounds();
     assert!(
-        strewn.iter().all(|place| {
-            let at = place.at;
-            bounds.contains(Pos::new(at.x, at.z))
-        }),
+        strewn.iter().all(|place| { bounds.contains(place.at) }),
         "every copy stands in its chunk"
     );
     assert_ne!(
         strewn,
         strewn_in(
-            &heights,
-            &paint,
+            &LaidChunk::of(laid(&paint), chunk),
             StrewnCover { seed: 10, ..cover },
             &spread,
-            chunk
+            None,
         ),
         "another cover seed strews anew"
+    );
+    let drifts = GroveField::thick(Groves {
+        across: Meters(8.0),
+        open: 0.6,
+        rim: 0.0,
+        seed: 4,
+    });
+    let drifted = strewn_in(
+        &LaidChunk::of(laid(&paint), chunk),
+        cover,
+        &spread,
+        Some(&drifts),
+    );
+    assert!(
+        !drifted.is_empty() && drifted.len() * 3 < strewn.len() * 2,
+        "a piece lying in drifts strews fewer copies: {} of {}",
+        drifted.len(),
+        strewn.len()
+    );
+    let cell = 1.0 / f64::from(SAMPLES_PER_METER);
+    let middle = |at: f64, origin: f64| origin + (((at - origin) / cell).floor() + 0.5) * cell;
+    assert!(
+        drifted.iter().all(|place| {
+            let within = Pos::new(
+                middle(place.at.x, GROUND_ORIGIN.x),
+                middle(place.at.y, GROUND_ORIGIN.y),
+            );
+            drifts.at(within) > 0.0
+        }),
+        "every copy lies in a drift"
     );
 }
 
 /// A region of `ground` on its half-metre grid, so many of its edges lie on chunks' edges.
 fn region(rng: &mut Rng, ground: Rect<Meters>) -> Rect<Meters> {
-    let half_metres = |rng: &mut Rng, upto: u32| rng.rand_range(0..upto * 2) as f32 / 2.0;
+    let half_metres = |rng: &mut Rng, upto: u32| rng.rand_range(0..upto * 2) as f64 / 2.0;
     let origin = Pos::new(
         ground.origin.x + half_metres(rng, GROUND.width - 1),
         ground.origin.y + half_metres(rng, GROUND.height - 1),

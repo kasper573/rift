@@ -23,7 +23,25 @@ use crate::core::math::{Offset, Pos, Rect, Rng, Size};
     derive_more::SubAssign,
 )]
 #[schemars(transform = SchemaMark::Unit.with("m"))]
-pub struct Meters(pub f32);
+pub struct Meters(pub f64);
+
+impl crate::core::math::Unit for Meters {
+    type Scalar = f64;
+}
+
+/// A length to the nearest millimetre.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Millimeters(pub i64);
+
+impl Millimeters {
+    pub fn of(length: Meters) -> Millimeters {
+        Millimeters((length.0 * 1000.0).round() as i64)
+    }
+
+    pub fn meters(self) -> Meters {
+        Meters(self.0 as f64 / 1000.0)
+    }
+}
 
 /// An amount of memory.
 #[derive(
@@ -32,6 +50,10 @@ pub struct Meters(pub f32);
 pub struct Bytes(pub u64);
 
 impl Bytes {
+    pub const fn mebibytes(count: u64) -> Bytes {
+        Bytes(count * 1024 * 1024)
+    }
+
     pub fn megabytes(self) -> f64 {
         self.0 as f64 / (1024.0 * 1024.0)
     }
@@ -64,7 +86,7 @@ pub struct MetersPerSec(pub Meters);
 
 impl Meters {
     pub fn ratio(self, other: Meters) -> f32 {
-        self.0 / other.0
+        (self.0 / other.0) as f32
     }
 
     pub fn is_zero(&self) -> bool {
@@ -75,14 +97,14 @@ impl Meters {
 impl Mul<f32> for MetersPerSec {
     type Output = MetersPerSec;
     fn mul(self, factor: f32) -> MetersPerSec {
-        MetersPerSec(Meters(self.0.0 * factor))
+        MetersPerSec(Meters(self.0.0 * f64::from(factor)))
     }
 }
 
 impl Mul<Seconds> for MetersPerSec {
     type Output = Meters;
     fn mul(self, time: Seconds) -> Meters {
-        Meters(self.0.0 * time.0)
+        Meters(self.0.0 * f64::from(time.0))
     }
 }
 
@@ -95,20 +117,20 @@ pub trait GroundCell {
 
 impl GroundCell for CellPos {
     fn center(self) -> Pos<Meters> {
-        Pos::new(self.x as f32, self.y as f32)
+        Pos::new(f64::from(self.x), f64::from(self.y))
     }
 
     fn bounds(self) -> Rect<Meters> {
         Rect::new(
-            Pos::new(self.x as f32 - 0.5, self.y as f32 - 0.5),
+            Pos::new(f64::from(self.x) - 0.5, f64::from(self.y) - 0.5),
             Size::splat(1.0),
         )
     }
 
     fn index(self, size: GridSize) -> Option<usize> {
-        let (w, h) = (size.width as i32, size.height as i32);
-        let inside = self.x >= 0 && self.y >= 0 && self.x < w && self.y < h;
-        inside.then(|| (self.y * w + self.x) as usize)
+        let (x, y) = (u32::try_from(self.x).ok()?, u32::try_from(self.y).ok()?);
+        let inside = x < size.width && y < size.height;
+        inside.then(|| y as usize * size.width as usize + x as usize)
     }
 }
 
@@ -186,6 +208,13 @@ impl GridDims for GridSize {
 #[schemars(transform = SchemaMark::Unit.with("s"))]
 pub struct Seconds(pub f32);
 
+/// How many of something live on a square kilometre.
+#[derive(
+    JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, PartialOrd,
+)]
+#[schemars(transform = SchemaMark::Unit.with("per km²"))]
+pub struct PerSquareKm(pub f32);
+
 #[derive(
     JsonSchema,
     Serialize,
@@ -203,6 +232,20 @@ pub struct Seconds(pub f32);
 )]
 #[schemars(transform = SchemaMark::Unit.with("ms"))]
 pub struct Millis(pub f32);
+
+/// How warm something is, in degrees Celsius.
+#[derive(
+    JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, PartialOrd,
+)]
+#[schemars(transform = SchemaMark::Unit.with("°C"))]
+pub struct Celsius(pub f32);
+
+/// A stretch of ground, in square kilometres.
+#[derive(
+    JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, PartialOrd,
+)]
+#[schemars(transform = SchemaMark::Unit.with("km²"))]
+pub struct SquareKm(pub f32);
 
 /// An hour on the clock of a game's day, 0 to 24.
 #[derive(
@@ -449,7 +492,7 @@ impl Degrees {
             Some(2) => Offset::new(-x, -y),
             Some(3) => Offset::new(y, -x),
             _ => {
-                let (sin, cos) = self.radians().0.sin_cos();
+                let (sin, cos) = f64::from(self.radians().0).sin_cos();
                 Offset::new(x * cos - y * sin, x * sin + y * cos)
             }
         }
@@ -461,11 +504,12 @@ impl Radians {
     pub const SOUTH: Radians = Radians(std::f32::consts::FRAC_PI_2);
 
     pub fn of(heading: Offset<Meters>) -> Radians {
-        Radians(heading.y.atan2(heading.x))
+        Radians(heading.y.atan2(heading.x) as f32)
     }
 
     pub fn heading(self) -> Offset<Meters> {
-        Offset::new(self.0.cos(), self.0.sin())
+        let turn = f64::from(self.0);
+        Offset::new(turn.cos(), turn.sin())
     }
 }
 
@@ -477,6 +521,10 @@ pub struct WorldPx(pub f32);
 )]
 #[schemars(transform = SchemaMark::Unit.with("px"))]
 pub struct WindowPx(pub f32);
+
+impl crate::core::math::Unit for WindowPx {
+    type Scalar = f32;
+}
 
 #[derive(
     JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, PartialOrd, Default,

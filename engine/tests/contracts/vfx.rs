@@ -511,7 +511,7 @@ fn instances(sim: &mut Sim, key: &str) -> Vec<VfxInstance> {
 }
 
 /// A hostile dummy that stands where it's put and never fights back.
-fn dummy_toward(sim: &mut Sim, player: Entity, east: f32) -> Entity {
+fn dummy_toward(sim: &mut Sim, player: Entity, east: f64) -> Entity {
     let at = position(&sim.world, player).expect("position") + Offset::new(east, 0.0);
     let area = sim.id::<AreaDef>("arena");
     let dummy = sim.id::<NpcDef>("dummy");

@@ -8,9 +8,10 @@ use std::sync::Arc;
 use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
 use engine::core::content::Content;
+use engine::core::render::RenderOrigin;
 use engine::core::render::world::gpu::pick::{self, Outline, Picking};
 use engine::core::render::world::sky::Daylight;
-use engine::systems::area::scenery::{self, Scenery, ShapedGround, Sight};
+use engine::systems::area::scenery::{self, Restood, Scenery, ShapedGround, Sight};
 use engine::systems::area::{Area, Weather};
 
 use super::overlays::OutlineSet;
@@ -42,8 +43,6 @@ pub struct StandingScene {
 struct Stood {
     scenery: Scenery,
     area: Arc<Area>,
-    /// The weather and the daylight the scenery was last lit under.
-    lit: Option<(Weather, Daylight)>,
 }
 
 impl StandingScene {
@@ -65,7 +64,8 @@ impl StandingScene {
     }
 
     /// Stands `area` as the scene now pictures it, in place of what stood for an earlier picture;
-    /// whether it stands, which waits on its shaders when it stands anew.
+    /// whether it stands, which waits on its shaders when it stands anew, and on what the two
+    /// stand alike being worked out when what stood is kept.
     pub fn stand(&mut self, world: &mut World, area: &Arc<Area>, content: &Content) -> bool {
         if self
             .stood
@@ -74,17 +74,21 @@ impl StandingScene {
         {
             return true;
         }
-        self.outlined = [None, None];
-        if let Some(stood) = self.stood.as_mut()
-            && scenery::restand(world, stood.scenery, content, area)
-        {
-            stood.area = area.clone();
-            stood.lit = None;
-            return true;
+        if let Some(stood) = self.stood.as_mut() {
+            match scenery::restand(world, stood.scenery, content, area) {
+                Restood::Stood => {
+                    stood.area = area.clone();
+                    self.outlined = [None, None];
+                    return true;
+                }
+                Restood::Standing => return false,
+                Restood::Anew => {}
+            }
         }
         if !scenery::shaders_ready(world, content, area) {
             return false;
         }
+        self.outlined = [None, None];
         let scenery = scenery::spawn(
             world,
             content,
@@ -98,27 +102,33 @@ impl StandingScene {
         self.stood = Some(Stood {
             scenery,
             area: area.clone(),
-            lit: None,
         });
         true
     }
 
-    /// Lights what stands under `weather` in `daylight`, as seen by `camera`.
-    pub fn light(
-        &mut self,
-        world: &mut World,
-        weather: &Weather,
-        daylight: Daylight,
-        camera: Entity,
-    ) {
-        let Some(stood) = self.stood.as_mut() else {
+    /// Lights what stands under `weather` in `daylight`, as seen by `camera` where it stands
+    /// this frame, as the game lights what its camera sees every frame: the air, the fog and the
+    /// light round the eye follow the eye wherever the camera goes.
+    pub fn light(&self, world: &mut World, weather: &Weather, daylight: Daylight, camera: Entity) {
+        let Some(stood) = self.stood.as_ref() else {
             return;
         };
-        if stood.lit == Some((*weather, daylight)) {
-            return;
+        scenery::light(
+            world,
+            &stood.area,
+            (weather, &weather.cloud_cover()),
+            weather.wind,
+            daylight,
+            stood.scenery,
+            camera,
+        );
+    }
+
+    /// Reaches the sun's shadows as far as `camera` sees the ground.
+    pub fn shade(&self, world: &mut World, camera: Entity) {
+        if let Some(stood) = &self.stood {
+            scenery::reach_shadows(world, stood.scenery, camera);
         }
-        scenery::light(world, &stood.area, weather, daylight, stood.scenery, camera);
-        stood.lit = Some((*weather, daylight));
     }
 
     /// Stands what stands for `sight`.
@@ -206,11 +216,14 @@ impl StandingScene {
         if self.lines[set].is_some_and(|(revision, _)| revision == lines.revision) {
             return;
         }
+        let origin = *world.resource::<RenderOrigin>();
         let mut drawn = [GizmoAsset::default(), GizmoAsset::default()];
         for line in lines.runs.iter() {
             let [r, g, b, a] = line.color.to_srgba_unmultiplied();
-            drawn[usize::from(line.bold)]
-                .linestrip(line.points.iter().copied(), Color::srgba_u8(r, g, b, a));
+            drawn[usize::from(line.bold)].linestrip(
+                line.points.iter().map(|at| origin.render_point(*at)),
+                Color::srgba_u8(r, g, b, a),
+            );
         }
         let handles = drawn.map(|asset| world.resource_mut::<Assets<GizmoAsset>>().add(asset));
         let root = self.root;
@@ -230,8 +243,11 @@ impl StandingScene {
             }),
         };
         for (entity, handle) in entities.into_iter().zip(handles) {
-            if let Some(mut gizmo) = world.get_mut::<Gizmo>(entity) {
-                gizmo.handle = handle;
+            if let Ok(mut laid) = world.get_entity_mut(entity) {
+                laid.insert(Transform::IDENTITY);
+                if let Some(mut gizmo) = laid.get_mut::<Gizmo>() {
+                    gizmo.handle = handle;
+                }
             }
         }
         self.lines[set] = Some((lines.revision, entities));

@@ -129,9 +129,9 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
     vocabulary
         .extension::<Describers>()
         .alone::<Inside>(|q, d| d.words().standing_on(q.object.to_string()))
-        .alone::<InArea>(|q, d| d.words().in_area(d.names.mentioned(Mention::Area(q.area))))
+        .alone::<InArea>(|q, d| d.words().in_area(d.names.mentioned(Mention::area(q.area))))
         .alone::<KnowsArea>(|q, d| {
             d.words()
-                .knows_area(d.names.mentioned(Mention::Area(q.area)))
+                .knows_area(d.names.mentioned(Mention::area(q.area)))
         });
 }

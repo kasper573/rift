@@ -37,7 +37,7 @@ use crate::tabs::{file_title, shown_path};
 use crate::usages::ContentUsages;
 use crate::views::script::nodes::NodeCatalogue;
 use crate::views::vfx;
-use crate::{audio, condition, day, picker, spans, thumbs};
+use crate::{condition, day, picker, spans, thumbs};
 use ui::draft::{self, Typed, drafted, typed};
 use ui::input::{self, InputField};
 
@@ -212,7 +212,6 @@ pub struct FormState {
     /// to be drawn.
     pub staged: Vec<(StagedCard, LayerId)>,
     pub prop_thumbnails: thumbs::props::PropThumbnails,
-    pub audio: audio::WaveformCache,
 }
 
 pub enum FormAction {
@@ -319,7 +318,10 @@ pub(crate) fn of_type_without<T: JsonSchema + Serialize + DeserializeOwned + 'st
         form::hint(ui, "does not write as the game reads it");
         return FormChange::default();
     };
-    let shape = schema::of_type::<T>();
+    let Some(shape) = schema::at_hand::<T>(&cx.project.work) else {
+        ui.ctx().request_repaint();
+        return FormChange::default();
+    };
     let root = std::mem::replace(&mut cx.root, shape);
     let hidden: Vec<&str> = hidden
         .iter()
@@ -1435,13 +1437,12 @@ fn array(ui: &mut Ui, cx: &mut FormCx, items: &Value, value: &mut Value, path: &
             changed = FormChange::at(path);
         }
         error_line(ui, cx, path);
-        let unlisted = unlisted_item(cx, item_schema, list, path);
-        let addable = unlisted.as_ref().is_none_or(Option::is_some);
+        let addable = may_add_item(cx, item_schema, list, path);
         if controls::button_if(ui, addable, format!("+ {singular}"))
             .on_disabled_hover_text(format!("every {singular} there is is listed"))
             .clicked()
         {
-            let fresh = match unlisted {
+            let fresh = match unlisted_item(cx, item_schema, list, path) {
                 Some(Some(item)) => Value::String(item),
                 _ => {
                     let first_allowed = match schema::kind(cx.root, item_schema) {
@@ -1463,6 +1464,15 @@ fn array(ui: &mut Ui, cx: &mut FormCx, items: &Value, value: &mut Value, path: &
         }
     });
     changed
+}
+
+/// Whether a list may take another item: one of anything but names or files always, one of files
+/// while the game holds any file of their kind, one of names while a name is left unlisted.
+fn may_add_item(cx: &FormCx, item_schema: &Value, list: &[Value], path: &str) -> bool {
+    if let Some(table) = schema::table_of(item_schema) {
+        return cx.nearby().holds_content(table);
+    }
+    unlisted_item(cx, item_schema, list, path).is_none_or(|item| item.is_some())
 }
 
 /// What a new item of a list of names or files is so that it is valid as it lands: the first name
@@ -1993,8 +2003,8 @@ fn number_field(
     changed
 }
 
-pub fn metres(value: f32) -> String {
-    ((value as f64 * 1000.0).round() / 1000.0).to_string()
+pub fn metres(value: f64) -> String {
+    ((value * 1000.0).round() / 1000.0).to_string()
 }
 
 const INLINE_WIDTH: f32 = 64.0;

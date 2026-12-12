@@ -459,7 +459,7 @@ pub fn arrow(painter: &Painter, from: Pos2, to: Pos2, stroke: Stroke, dashed: bo
     }
     let dir = delta / length;
     if dashed {
-        painter.add(Shape::dashed_line(&[from, to], stroke, 6.0, 4.0));
+        crate::paint::dashed_line(painter, &[from, to], stroke, 6.0, 4.0);
     } else {
         painter.line_segment([from, to], stroke);
     }
@@ -473,7 +473,7 @@ pub fn dashed_circle(painter: &Painter, center: Pos2, radius: f32, stroke: Strok
             center + Vec2::new(angle.cos(), angle.sin()) * radius
         })
         .collect();
-    painter.add(Shape::dashed_line(&points, stroke, 4.0, 3.0));
+    crate::paint::dashed_line(painter, &points, stroke, 4.0, 3.0);
 }
 
 pub fn badge(painter: &Painter, at: Pos2, anchor: Align2, text: &str, color: Color32) {

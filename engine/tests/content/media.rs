@@ -33,9 +33,29 @@ fn a_models_images_are_png_files_beside_it_that_the_game_holds_never_kept_inside
 
     let naming = with_model(oak(), glb_naming_image("textures/oak-bark.png"));
     assert_eq!(refusals(naming), [("missing image", model.clone())]);
-    with_model(oak(), glb_naming_image("textures/oak-bark.png"))
-        .part("prop", "oak", "textures/oak-bark.png", bark.clone())
-        .load();
+    let held = || {
+        with_model(oak(), glb_naming_image("textures/oak-bark.png")).part(
+            "prop",
+            "oak",
+            "textures/oak-bark.png",
+            bark.clone(),
+        )
+    };
+    held().load();
+    let lost = with_model(oak(), glb_naming_image("textures/oak-bark.png"))
+        .try_load_after(&held())
+        .err()
+        .expect("refused");
+    let lost: Vec<(&str, String)> = lost
+        .errors
+        .iter()
+        .map(|error| (error.problem.rule, error.file.clone()))
+        .collect();
+    assert_eq!(
+        lost,
+        [("missing image", model.clone())],
+        "a model loaded again as it was misses the image taken from beside it"
+    );
 
     let taken = externalize(&glb_with_image_inside("Oak Bark", &bark), PROP_TEXTURES)
         .expect("the image comes out");

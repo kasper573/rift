@@ -6,7 +6,9 @@
 // (`point`), the shell's distance from the eye (`shell`), where the camera looks from and the way
 // it looks (`eye`, `look`, a unit vector up the y axis) and the surface of the world behind the
 // point, where rain splashes (`behind`); how hard it rains there (`rain_under`, 0 none to 1 a
-// cloudburst, `raining` and `sheltered` with it, as the weather's helpers tell), the wind, the
+// cloudburst, `raining` and `sheltered` with it, as the weather's helpers tell) and how hard it
+// snows (`snow_under` and `snowing`, where the air is cold enough for what falls to fall as snow,
+// and `snow_cover`, how deep it lies), the wind, the
 // moment and lightning's flash (`weather`); and the light the rain is lit by, as the sky's header
 // tells it (`light_way`, `light_color`, `sky_light`, `night`). A colour of 1 shines as a white
 // face square to the sun does.

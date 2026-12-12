@@ -294,7 +294,7 @@ fn shifted(staged: &Staged, joint: Mat4, grab: &Grab, moved: Vec2) -> LocalOffse
     for (index, &axis) in axes.iter().enumerate() {
         offset[axis] += local[index];
     }
-    LocalOffset(offset.to_array().map(Meters))
+    LocalOffset(offset.to_array().map(|metres| Meters(f64::from(metres))))
 }
 
 /// The smallest move along the axes whose screen moves per metre are `screen` that moves the screen

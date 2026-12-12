@@ -349,8 +349,8 @@ impl Graph {
             links.insert((a.min(b), a.max(b)));
             if doors_hint && let Some(at) = warp.at {
                 let size = map.atlas.size(warp.from);
-                let half = Vec2::new(size.width, size.height) / 2.0;
-                let rel = Vec2::new(at.x - half.x, at.y - half.y);
+                let half = Vec2::new(size.width as f32, size.height as f32) / 2.0;
+                let rel = Vec2::new(at.x as f32 - half.x, at.y as f32 - half.y);
                 let side = if rel.x.abs() / half.x.max(1.0) > rel.y.abs() / half.y.max(1.0) {
                     Vec2::new(rel.x.signum(), 0.0)
                 } else {

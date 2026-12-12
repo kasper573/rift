@@ -12,8 +12,7 @@ use engine::systems::area::world_map::WorldMapDef;
 use engine::systems::area::{self, AreaId};
 use ui::egui::epaint::QuadraticBezierShape;
 use ui::egui::{
-    Align2, Color32, FontId, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui,
-    Vec2,
+    Align2, Color32, FontId, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 use ui::glyph::{self, Mark};
 use ui::ink;
@@ -90,7 +89,10 @@ impl MapCanvas {
         let rel = (p - card.art.min) / card.art.size().max(Vec2::splat(1.0));
         Some(MapGroundHit {
             area: atlas.key(card.area).to_owned(),
-            at: Pos::new(rel.x * size.width, rel.y * size.height),
+            at: Pos::new(
+                f64::from(rel.x) * size.width,
+                f64::from(rel.y) * size.height,
+            ),
         })
     }
 
@@ -305,12 +307,12 @@ fn draw_card(editor: &mut Editor, painter: &Painter, drawing: &Drawing, card: &M
             if dimmed { theme::PANEL } else { theme::RAISED },
         );
     }
-    let px_per_metre = card.art.width() / info.size.width.max(1.0);
+    let px_per_metre = card.art.width() / info.size.width.max(1.0) as f32;
     painter.rect_filled(card.art, 2.0, theme::INPUT);
     if let Some(project) = editor.project.as_ref()
         && project.content.is_some()
     {
-        let stamp = crate::thumbs::areas::stamp(&project.files, key);
+        let stamp = editor.views.areas.stamp(&project.files, key);
         match editor.views.areas.art(key, &stamp) {
             Some(art) => {
                 let canvas = Viewport {
@@ -347,7 +349,8 @@ fn draw_card(editor: &mut Editor, painter: &Painter, drawing: &Drawing, card: &M
             None => paint::hatched(painter, card.art, NO_VALUE, 8.0),
         }
     }
-    let on_art = |at: Pos<Meters>| card.art.min + Vec2::new(at.x, at.y) * px_per_metre;
+    let on_art =
+        |at: Pos<Meters>| card.art.min + Vec2::new(at.x as f32, at.y as f32) * px_per_metre;
     if drawing.zoomed {
         for door in &info.doors {
             painter.rect_stroke(
@@ -886,7 +889,7 @@ fn draw_edges(painter: &Painter, edges: &[MapEdge], drawing: &Drawing) {
             painter.line_segment([a, b], stroke);
             glyph::arrow_head(painter, a, a - b, 8.0, stroke.color);
         } else {
-            painter.add(Shape::dashed_line(&[a, b], stroke, 6.0, 4.0));
+            ui::paint::dashed_line(painter, &[a, b], stroke, 6.0, 4.0);
         }
         glyph::arrow_head(painter, b, b - a, 8.0, stroke.color);
         if (a - b).length() >= 70.0 {
@@ -956,7 +959,7 @@ fn draw_quest_line(painter: &Painter, atlas: &WorldAtlas, cards: &[MapCard], cat
                     Stroke::NONE,
                 )
                 .flatten(Some(1.0));
-                painter.add(Shape::dashed_line(&points, stroke, 6.0, 5.0));
+                ui::paint::dashed_line(painter, &points, stroke, 6.0, 5.0);
                 glyph::arrow_head(painter, *to, *to - bend, 8.0, stroke.color);
             }
         }
@@ -995,7 +998,7 @@ fn draw_notes(painter: &Painter, viewport: &Viewport<Meters>, drawing: &Drawing)
                 NOTE_INK,
                 NOTE_WIDTH,
             );
-            let at = viewport.to_screen(Pos::new(note.x, note.y));
+            let at = viewport.to_screen(Pos::new(f64::from(note.x), f64::from(note.y)));
             let paper = Rect::from_min_size(at, galley.size() + Vec2::splat(2.0 * NOTE_PAD));
             let stroke = if drawing.selected.contains(&MapPart::Note(index)) {
                 Stroke::new(2.0, theme::SELECTION)
@@ -1162,7 +1165,7 @@ fn legend(painter: &Painter, rect: Rect) {
             painter.line_segment([a, b], stroke);
             glyph::arrow_head(painter, a, a - b, 8.0, stroke.color);
         } else {
-            painter.add(Shape::dashed_line(&[a, b], stroke, 5.0, 3.0));
+            ui::paint::dashed_line(painter, &[a, b], stroke, 5.0, 3.0);
         }
         glyph::arrow_head(painter, b, b - a, 8.0, stroke.color);
         painter.text(
@@ -1262,10 +1265,10 @@ fn ground_facts(map: &OpenWorldMap, hit: &MapGroundHit) -> String {
     let info = &atlas.areas[&id];
     let cell = snap(hit.at, false);
     let loaded = area::load(&map.content, id);
-    let walkable = match loaded.walkable_if_held(cell) {
-        Some(true) => "walkable",
-        Some(false) => "not walkable",
-        None => "ground loading",
+    let walkable = if loaded.walk().walkable(cell) {
+        "walkable"
+    } else {
+        "not walkable"
     };
     let safe = if loaded.safe_zones.iter().any(|zone| zone.contains(cell)) {
         "in a safe zone"

@@ -22,6 +22,7 @@ use crate::systems::input::map::{InputAction, InputMap};
 use crate::systems::input::scope;
 use crate::systems::messages;
 use crate::systems::player::characters::CharacterCard;
+use crate::systems::region::ShownPlace;
 
 pub(super) fn draw(world: &mut World) {
     let Some(gui) = gui::context(world) else {
@@ -155,8 +156,10 @@ struct Row {
 
 struct Held {
     card: CharacterCard,
-    /// Its level, class and area, for a character the build reads.
+    /// Its level, class and place, for a character the build reads.
     summary: Option<String>,
+    /// Where it stands, for a character the build reads.
+    place: Option<ShownPlace>,
     level: Option<u32>,
     /// When it was last played, or how much longer it stays in a world.
     when: String,
@@ -212,9 +215,13 @@ fn rows(world: &mut World, content: &Content, places: u32) -> Vec<Row> {
                         words.characters.summary(
                             sheet.level,
                             class.map_or("", |class| class.name.as_str()),
-                            sheet.area.get(content).name.as_str(),
+                            sheet.whereabouts.label(content),
                         )
                     }),
+                    place: card
+                        .sheet
+                        .as_ref()
+                        .map(|sheet| sheet.whereabouts.shown(content)),
                     level: card.sheet.as_ref().map(|sheet| sheet.level),
                     when,
                     lingering: leaves.is_some(),
@@ -573,7 +580,7 @@ fn chosen(
         );
         return;
     };
-    lettered(
+    let summary = lettered(
         &painter,
         Pos2::new(middle, screen.max.y - 98.0),
         summary,
@@ -581,6 +588,9 @@ fn chosen(
         ink::HONEY,
         Align2::CENTER_CENTER,
     );
+    if let Some(place) = &held.place {
+        place.trail_on(ui.interact(summary, ui.id().with("chosen place"), Sense::hover()));
+    }
     let now = now();
     let waits = choosing.lingering_besides(&held.card.id, now);
     let enabled = playable(choosing, now).is_some();
@@ -669,7 +679,7 @@ fn lettered(
     font: egui::FontId,
     color: Color32,
     align: Align2,
-) {
+) -> Rect {
     let size = font.size;
     let galley = painter.layout_no_wrap(text.to_owned(), font, color);
     let rect = align.anchor_size(at, galley.size());
@@ -679,6 +689,7 @@ fn lettered(
         dusk::EDGED.to_vec()
     };
     dusk::lettering(painter, rect.min, galley, &under, TSTransform::IDENTITY);
+    rect
 }
 
 fn egui_rect(rect: bevy::math::Rect) -> Rect {

@@ -1,4 +1,5 @@
 import engine::core::render::world::wear::worn;
+import engine::core::render::world::variety::varied;
 import bevy_pbr::render::{
     forward_io::VertexOutput,
     mesh_view_bindings::{lights, view},
@@ -54,12 +55,18 @@ struct Lit {
 // A pixel of a standard material in the world's light, or glowing with its own colour when its
 // vertices say so, not yet fogged or finished.
 fn lit(in: VertexOutput, is_front: bool) -> Lit {
+    return lit_varied(in, is_front, vec2<f32>(0.0));
+}
+
+// `lit`, the material's colour strayed as an instance's `variety` says.
+fn lit_varied(in: VertexOutput, is_front: bool, variety: vec2<f32>) -> Lit {
     var pbr_input = pbr_input_from_standard_material(in, is_front);
-    pbr_input.material.base_color = worn(alpha_discard(
+    let worn_base = worn(alpha_discard(
         pbr_input.material.flags,
         pbr_input.material.alpha_cutoff,
         pbr_input.material.base_color
     ), in);
+    pbr_input.material.base_color = vec4<f32>(varied(worn_base.rgb, variety), worn_base.a);
     let base = pbr_input.material.base_color;
     var color: vec4<f32>;
     if base.a < GLOWING {
@@ -83,4 +90,9 @@ fn finished(pixel: Lit) -> vec4<f32> {
 // colour when its vertices say so; fogged and finished the way every pixel of the world is.
 fn lit_color(in: VertexOutput, is_front: bool) -> vec4<f32> {
     return finished(lit(in, is_front));
+}
+
+// `lit_color`, the material's colour strayed as an instance's `variety` says.
+fn varied_lit_color(in: VertexOutput, is_front: bool, variety: vec2<f32>) -> vec4<f32> {
+    return finished(lit_varied(in, is_front, variety));
 }

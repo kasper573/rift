@@ -3,8 +3,10 @@
 //! upward, each pixel fogged by how much of it the way from the eye to what it shows crosses,
 //! and lit by the sky it lies under.
 
+use super::gpu::kept::KeptBindGroup;
 use super::{SIGHT_LENGTHS, sky_picture};
 use crate::core::units::Meters;
+use crate::core::work::Work;
 use bevy::core_pipeline::core_3d::main_transparent_pass_3d;
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
 use bevy::platform::collections::HashMap;
@@ -25,7 +27,7 @@ use bevy::render::render_resource::{
     PipelineCache, RenderPassDescriptor, RenderPipelineDescriptor, SamplerBindingType,
     ShaderStages, ShaderType, TextureFormat, TextureSampleType,
 };
-use bevy::render::renderer::{RenderContext, ViewQuery};
+use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::texture::{FallbackImage, GpuImage};
 use bevy::render::view::{
     ExtractedView, ViewDepthStencilTexture, ViewTarget, ViewUniform, ViewUniformOffset,
@@ -103,7 +105,7 @@ impl Haze {
             .iter()
             .map(|bank| bank.thick_at(at))
             .sum();
-        (thick > 0.0).then(|| Meters(SIGHT_LENGTHS / thick))
+        (thick > 0.0).then(|| Meters(f64::from(SIGHT_LENGTHS / thick)))
     }
 }
 
@@ -271,7 +273,13 @@ impl Plugin for HazePlugin {
         };
         render_app
             .add_systems(RenderStartup, start_pipeline)
-            .add_systems(Render, queue_pipelines.in_set(RenderSystems::Queue))
+            .add_systems(
+                Render,
+                (
+                    queue_pipelines.in_set(RenderSystems::Queue),
+                    bind_haze.in_set(RenderSystems::PrepareBindGroups),
+                ),
+            )
             .add_systems(
                 Core3d,
                 draw_haze
@@ -300,11 +308,25 @@ type HazedView = (
     &'static Haze,
     &'static DynamicUniformIndex<Haze>,
     &'static HazePipelineId,
-    &'static ViewDepthStencilTexture,
-    Option<&'static HazeSky>,
+    &'static HazeBinding,
 );
 
-fn start_pipeline(mut commands: Commands, assets: Res<AssetServer>) {
+type HazeBound = (
+    Entity,
+    &'static ViewDepthStencilTexture,
+    Option<&'static HazeSky>,
+    Option<&'static mut HazeBinding>,
+);
+
+/// What a hazed view's haze is drawn with: the views' and the hazes' uniforms, its depth, and the
+/// sky's picture.
+#[derive(Component, Default)]
+struct HazeBinding {
+    sky: sky_picture::EverySize,
+    group: Option<KeptBindGroup>,
+}
+
+fn start_pipeline(mut commands: Commands, assets: Res<AssetServer>, work: Res<Work>) {
     commands.insert_resource(HazePipeline {
         layout: BindGroupLayoutDescriptor::new(
             "haze_bind_group_layout",
@@ -319,7 +341,7 @@ fn start_pipeline(mut commands: Commands, assets: Res<AssetServer>) {
                 ),
             ),
         ),
-        shader: bevy::asset::load_embedded_asset!(assets.as_ref(), "haze.wesl"),
+        shader: crate::embedded_asset_handle!(work, assets.as_ref(), "haze.wesl"),
     });
 }
 
@@ -356,19 +378,16 @@ fn queue_pipelines(
     }
 }
 
-fn draw_haze(
-    view: ViewQuery<HazedView>,
+#[allow(clippy::too_many_arguments)]
+fn bind_haze(
+    mut commands: Commands,
+    device: Res<RenderDevice>,
     pipeline: Option<Res<HazePipeline>>,
     cache: Res<PipelineCache>,
     (view_uniforms, hazes): (Res<ViewUniforms>, Res<ComponentUniforms<Haze>>),
     (images, fallback): (Res<RenderAssets<GpuImage>>, Res<FallbackImage>),
-    mut ctx: RenderContext,
+    mut views: Query<HazeBound, HazedCamera>,
 ) {
-    let (camera, target, view_offset, haze, haze_index, pipeline_id, depth, sky) =
-        view.into_inner();
-    if haze.count == 0 {
-        return;
-    }
     let (Some(pipeline), Some(view_binding), Some(haze_binding)) = (
         pipeline,
         view_uniforms.uniforms.binding(),
@@ -376,28 +395,51 @@ fn draw_haze(
     ) else {
         return;
     };
-    let Some(depth_view) = depth.attachment.depth_stencil_views().depth_only_view() else {
+    let layout = cache.get_bind_group_layout(&pipeline.layout);
+    for (entity, depth, sky, kept) in &mut views {
+        let Some(depth_view) = depth.attachment.depth_stencil_views().depth_only_view() else {
+            continue;
+        };
+        let mut made = None;
+        let binding = match kept {
+            Some(kept) => kept.into_inner(),
+            None => made.insert(HazeBinding::default()),
+        };
+        let sky = sky.and_then(|sky| images.get(&sky.0));
+        let (sky_view, sky_sampler) = match sky {
+            Some(picture) => (binding.sky.of(picture), &picture.sampler),
+            None => (&fallback.d2.texture_view, &fallback.d2.sampler),
+        };
+        binding.group = Some(KeptBindGroup::kept_or_made(
+            binding.group.take(),
+            &device,
+            "haze_bind_group",
+            &layout,
+            &BindGroupEntries::sequential((
+                view_binding.clone(),
+                haze_binding.clone(),
+                depth_view,
+                sky_view,
+                sky_sampler,
+            )),
+        ));
+        if let Some(made) = made {
+            commands.entity(entity).insert(made);
+        }
+    }
+}
+
+fn draw_haze(view: ViewQuery<HazedView>, cache: Res<PipelineCache>, mut ctx: RenderContext) {
+    let (camera, target, view_offset, haze, haze_index, pipeline_id, binding) = view.into_inner();
+    if haze.count == 0 {
+        return;
+    }
+    let (Some(bind_group), Some(render_pipeline)) = (
+        binding.group.as_ref(),
+        cache.get_render_pipeline(pipeline_id.0),
+    ) else {
         return;
     };
-    let Some(render_pipeline) = cache.get_render_pipeline(pipeline_id.0) else {
-        return;
-    };
-    let sky = sky.and_then(|sky| images.get(&sky.0));
-    let (sky_view, sky_sampler) = match sky {
-        Some(picture) => (sky_picture::every_size(picture), &picture.sampler),
-        None => (fallback.d2.texture_view.clone(), &fallback.d2.sampler),
-    };
-    let bind_group = ctx.render_device().create_bind_group(
-        "haze_bind_group",
-        &cache.get_bind_group_layout(&pipeline.layout),
-        &BindGroupEntries::sequential((
-            view_binding,
-            haze_binding,
-            depth_view,
-            &sky_view,
-            sky_sampler,
-        )),
-    );
     let recorder = ctx.diagnostic_recorder();
     let recorder = recorder.as_deref();
     let span = recorder.map(|recorder| recorder.time_span(ctx.command_encoder(), HAZE));
@@ -413,7 +455,11 @@ fn draw_haze(
         pass.set_camera_viewport(viewport);
     }
     pass.set_render_pipeline(render_pipeline);
-    pass.set_bind_group(0, &bind_group, &[view_offset.offset, haze_index.index()]);
+    pass.set_bind_group(
+        0,
+        bind_group.group(),
+        &[view_offset.offset, haze_index.index()],
+    );
     pass.draw(0..3, 0..1);
     drop(pass);
     if let Some(span) = span {

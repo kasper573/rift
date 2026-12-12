@@ -61,7 +61,7 @@ pub(super) fn select_input(
             return;
         }
     }
-    let hit = scope.hit(frame, ground);
+    let hit = || scope.hit(frame, ground);
     if response.hovered() && ui.input(|i| i.pointer.primary_pressed()) {
         editor.views.area.view_mut(view_key).press =
             ui.input(|i| i.pointer.press_origin()).and_then(|at| {
@@ -80,10 +80,10 @@ pub(super) fn select_input(
             .view_mut(view_key)
             .press
             .take()
-            .unwrap_or(StagePress {
+            .unwrap_or_else(|| StagePress {
                 at: frame.pointer.unwrap_or_default(),
                 ground,
-                hit,
+                hit: hit(),
             });
         start_select_drag(editor, view_key, frame, &scope, press);
         return;
@@ -96,7 +96,7 @@ pub(super) fn select_input(
         finish_select_drag(editor, view_key, &scope, frame, modifiers);
         return;
     }
-    if response.double_clicked() && scope.double_click(editor, view_key, frame, hit.clone()) {
+    if response.double_clicked() && scope.double_click(editor, view_key, frame, hit()) {
         return;
     }
     if response.clicked() {
@@ -106,7 +106,7 @@ pub(super) fn select_input(
             pins::open_pin(editor, pin);
             return;
         }
-        match hit {
+        match hit() {
             Some(node) => {
                 let parts = toggled(
                     editor,
@@ -169,7 +169,10 @@ impl SelectScope<'_> {
 
     fn hit(&self, frame: &AreaFrame, ground: Pos<Meters>) -> Option<String> {
         match self {
-            SelectScope::Area => frame.hit_pointer().or_else(|| frame.hit(ground)),
+            SelectScope::Area => frame
+                .pointer
+                .and_then(|pointer| frame.hit_screen(pointer))
+                .or_else(|| frame.hit(ground)),
             SelectScope::Blueprint { parts, .. } => part_at(parts, ground),
         }
     }
@@ -216,7 +219,7 @@ impl SelectScope<'_> {
         (taken, skipped)
     }
 
-    fn move_selected(&self, editor: &mut Editor, frame: &AreaFrame, dx: f32, dy: f32) {
+    fn move_selected(&self, editor: &mut Editor, frame: &AreaFrame, dx: f64, dy: f64) {
         match self {
             SelectScope::Area => move_selection(editor, frame, dx, dy),
             SelectScope::Blueprint { place, .. } => {
@@ -417,7 +420,7 @@ pub(super) fn handle_at(
     }
     let bounds = frame.module_bounds(node)?;
     let (min, max) = (bounds.min(), bounds.max());
-    let at = |x: f32, y: f32| frame.canvas.to_screen(Pos::new(x, y));
+    let at = |x: f64, y: f64| frame.canvas.to_screen(Pos::new(x, y));
     let corners = [
         (ResizeCorner::TopLeft, at(min.x, min.y)),
         (ResizeCorner::TopRight, at(max.x, min.y)),
@@ -507,7 +510,7 @@ fn finish_select_drag(
     }
 }
 
-pub(super) fn snapped_delta(from: Pos<Meters>, to: Pos<Meters>, fine: bool) -> (f32, f32) {
+pub(super) fn snapped_delta(from: Pos<Meters>, to: Pos<Meters>, fine: bool) -> (f64, f64) {
     let (dx, dy) = (to.x - from.x, to.y - from.y);
     if fine {
         (sixteenth(dx), sixteenth(dy))
@@ -516,7 +519,7 @@ pub(super) fn snapped_delta(from: Pos<Meters>, to: Pos<Meters>, fine: bool) -> (
     }
 }
 
-pub(crate) fn move_selection(editor: &mut Editor, frame: &AreaFrame, dx: f32, dy: f32) {
+pub(crate) fn move_selection(editor: &mut Editor, frame: &AreaFrame, dx: f64, dy: f64) {
     if let Some(place) = frame.in_place.last().cloned() {
         let parts = placement::selected_in_place(editor, &place.blueprint);
         if !parts.is_empty() {

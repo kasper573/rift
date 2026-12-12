@@ -227,7 +227,7 @@ fn cover_passes() -> Vec<ShaderPass> {
         },
         ShaderPass {
             name: "sheet",
-            defs: uvs_b(with_defs(main_defs(), &["SHEET_PATCH"])),
+            defs: uvs_b(with_defs(main_defs(), &["SHEET_PIECE"])),
         },
     ]
 }

@@ -19,11 +19,6 @@ lint:
     cargo clippy {{shared}} --all-targets -- -D warnings
     {{out_dir}}/rift check editor/templates/new_game
 
-[doc("Bakes the maps of the editor's templates, which `just lint` holds to being baked. Needs a GPU.")]
-bake-templates:
-    cargo build {{shared}} --quiet --bin rift
-    {{out_dir}}/rift bake maps editor/templates/new_game
-
 # Every test lives in a tests/ folder; the libs' and bins' own test harnesses would build for nothing.
 [doc("The unit and integration tests, every test binary at once.")]
 test:

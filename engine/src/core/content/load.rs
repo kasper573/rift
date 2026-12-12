@@ -6,6 +6,7 @@ use std::marker::PhantomData;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 use schemars::JsonSchema;
@@ -32,6 +33,7 @@ use super::table::{
     Table,
 };
 use super::version::ContentVersion;
+use crate::core::timeline;
 
 // The steps a load runs its hooks at, in order. From `Files` on, a step sees only the files that
 // loaded whole along with every file they name, down to the last: a file that didn't, and every
@@ -59,6 +61,9 @@ pub enum LoadStep {
     Compile,
 }
 
+/// The shortest a hook must run to be noted on the program's timeline.
+const NOTED_HOOK: Duration = Duration::from_millis(1);
+
 /// A step of a load.
 type Hook = Box<dyn Fn(&mut Loading) + Send + Sync>;
 type FixtureCheck = Box<dyn Fn(&mut Loading, bool) + Send + Sync>;
@@ -82,7 +87,8 @@ pub struct ContentRegistry {
     rows: Vec<Box<dyn TableLoader>>,
     fixtures: Vec<FixtureEntry>,
     fixtures_required: bool,
-    hooks: Vec<(LoadStep, Hook)>,
+    /// Each hook with the step it runs at and the name of its type, which tells whose it is.
+    hooks: Vec<(LoadStep, &'static str, Hook)>,
     settings: Option<Box<dyn SettingsLoader>>,
     writers: Vec<FolderWriter>,
     module_sets: Vec<ModuleSetOf>,
@@ -110,6 +116,8 @@ pub struct TableShape {
     /// The parts a bundle keeps beside its config, each as its name in the bundle.
     pub parts: Vec<String>,
     pub shape: serde_json::Value,
+    /// The shape of each part a bundle holds as JSON, by its name in the bundle.
+    pub part_shapes: BTreeMap<String, serde_json::Value>,
     /// The path of every fixture of the type.
     pub fixtures: Vec<String>,
     /// What each fixture's file keeps as the engine reads it, by path.
@@ -217,6 +225,7 @@ impl ContentRegistry {
                 streamed: Row::STREAMED,
                 read: Row::read_parts,
                 write: Row::write_parts,
+                shapes: Row::part_shapes,
             }),
             marker: PhantomData,
         }));
@@ -380,7 +389,8 @@ impl ContentRegistry {
     where
         F: Fn(&mut Loading) + Send + Sync + 'static,
     {
-        self.hooks.push((step, Box::new(hook)));
+        self.hooks
+            .push((step, std::any::type_name::<F>(), Box::new(hook)));
         self
     }
 
@@ -502,7 +512,7 @@ impl ContentRegistry {
             .get_or_init(|| self.shapes_in(&shape_settings()))
     }
 
-    fn shapes_in(&self, settings: &SchemaSettings) -> ContentShapes {
+    pub(super) fn shapes_in(&self, settings: &SchemaSettings) -> ContentShapes {
         let tables = self
             .rows
             .iter()
@@ -518,6 +528,7 @@ impl ContentRegistry {
                     bundle: row.shape() == FileShape::Bundle,
                     parts: row.parts().iter().map(PartSpec::describe).collect(),
                     shape: row.schema(settings),
+                    part_shapes: row.part_shapes(settings),
                     fixtures: fixtures().map(|(path, _)| path.clone()).collect(),
                     locks: fixtures()
                         .filter(|(_, locks)| !locks.is_empty())
@@ -663,6 +674,55 @@ pub trait ContentFolder: Send + Sync {
     fn checked(&self, _file: &str) -> Option<FileHash> {
         None
     }
+
+    /// Notes that this build's loader checked each of `files`, of the hash beside it, in this
+    /// folder as it loaded whole: a folder that keeps such notes vouches for each file until it
+    /// changes.
+    fn vouch_for(&self, _files: &[(String, FileHash)]) {}
+
+    /// Whether the folder vouches for the bundle at `bundle` holding the parts `parts` hashes
+    /// the names of, as it held them in a folder that loaded whole: a part that came or went
+    /// changes what the bundle's row holds, though the folder vouches for every part left.
+    fn checked_parts(&self, _bundle: &str, _parts: &FileHash) -> bool {
+        false
+    }
+
+    /// Notes that this build's loader checked each bundle of `bundles` holding the parts hashed
+    /// beside it, in this folder as it loaded whole.
+    fn vouch_for_parts(&self, _bundles: &BundlePartLists) {}
+
+    /// What tells the paths the folder holds from every other set of paths, whatever the files
+    /// hold: the same for two folders only where they hold the same paths. None where the folder
+    /// can't tell without listing them.
+    fn paths_version(&self) -> Option<u64> {
+        None
+    }
+
+    /// What tells this version of `file` from every other without reading it: its hash where the
+    /// folder knows it, else its size and the time it last changed. None where there is no such
+    /// file.
+    fn version(&self, file: &str) -> Option<FileVersion>;
+}
+
+/// What tells one version of a file from every other, as its folder tells it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FileVersion(pub String);
+
+impl FileVersion {
+    /// The version of a file on disk, by its size and the time it last changed.
+    pub fn on_disk(metadata: &std::fs::Metadata) -> FileVersion {
+        let changed = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |since| since.as_nanos());
+        FileVersion(format!("{}@{changed}", metadata.len()))
+    }
+
+    /// The version of a file by the hash of its bytes.
+    pub fn of_bytes(bytes: &[u8]) -> FileVersion {
+        FileVersion(FileHash::of(bytes).hash)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -685,7 +745,12 @@ impl ContentFolder for FilesystemFolder {
         read.filter_map(Result::ok)
             .filter_map(|entry| {
                 let name = entry.file_name().to_str()?.to_owned();
-                let dir = std::fs::metadata(entry.path()).ok()?.is_dir();
+                let kind = entry.file_type().ok()?;
+                let dir = if kind.is_symlink() {
+                    std::fs::metadata(entry.path()).ok()?.is_dir()
+                } else {
+                    kind.is_dir()
+                };
                 Some(FolderEntry { name, dir })
             })
             .collect()
@@ -693,6 +758,96 @@ impl ContentFolder for FilesystemFolder {
 
     fn read(&self, file: &str) -> io::Result<Vec<u8>> {
         std::fs::read(self.0.join(file))
+    }
+
+    fn version(&self, file: &str) -> Option<FileVersion> {
+        let metadata = std::fs::metadata(self.0.join(file)).ok()?;
+        metadata.is_file().then(|| FileVersion::on_disk(&metadata))
+    }
+
+    /// Vouched for where the program's derived store notes this build checked the file as it is
+    /// on disk now, or holding what it holds now, however often it was written since.
+    fn checked(&self, file: &str) -> Option<FileHash> {
+        let store = crate::core::derived::store()?;
+        let version = self.version(file)?;
+        let noted = store
+            .read(&self.vouched_key(file, &version))
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        if noted.is_some() {
+            return noted;
+        }
+        let hash = FileHash::of(&self.read(file).ok()?);
+        let held = store.read(&self.held_key(file, &hash))?;
+        store.write(&self.vouched_key(file, &version), &held);
+        Some(hash)
+    }
+
+    fn vouch_for(&self, files: &[(String, FileHash)]) {
+        let Some(store) = crate::core::derived::store() else {
+            return;
+        };
+        for (file, hash) in files {
+            if let (Some(version), Ok(bytes)) = (self.version(file), serde_json::to_vec(hash)) {
+                store.write(&self.vouched_key(file, &version), &bytes);
+                store.write(&self.held_key(file, hash), &bytes);
+            }
+        }
+    }
+
+    fn checked_parts(&self, bundle: &str, parts: &FileHash) -> bool {
+        crate::core::derived::store()
+            .is_some_and(|store| store.read(&self.parts_key(bundle, parts)).is_some())
+    }
+
+    fn vouch_for_parts(&self, bundles: &BundlePartLists) {
+        let Some(store) = crate::core::derived::store() else {
+            return;
+        };
+        for (bundle, parts) in &bundles.0 {
+            store.write(&self.parts_key(bundle, parts), parts.hash.as_bytes());
+        }
+    }
+}
+
+impl FilesystemFolder {
+    /// What names the note that this build checked `file`, as it is at `version`.
+    fn vouched_key(&self, file: &str, version: &FileVersion) -> crate::core::derived::DerivedKey {
+        crate::core::derived::DerivedKey::of(
+            "checked file",
+            [
+                super::version::build().as_bytes(),
+                self.0.as_os_str().as_encoded_bytes(),
+                file.as_bytes(),
+                version.0.as_bytes(),
+            ],
+        )
+    }
+
+    /// What names the note that this build checked the bundle at `bundle` holding the parts
+    /// `parts` hashes the names of.
+    fn parts_key(&self, bundle: &str, parts: &FileHash) -> crate::core::derived::DerivedKey {
+        crate::core::derived::DerivedKey::of(
+            "checked bundle holding",
+            [
+                super::version::build().as_bytes(),
+                self.0.as_os_str().as_encoded_bytes(),
+                bundle.as_bytes(),
+                parts.hash.as_bytes(),
+            ],
+        )
+    }
+
+    /// What names the note that this build checked `file` holding what hashes to `hash`.
+    fn held_key(&self, file: &str, hash: &FileHash) -> crate::core::derived::DerivedKey {
+        crate::core::derived::DerivedKey::of(
+            "checked file holding",
+            [
+                super::version::build().as_bytes(),
+                self.0.as_os_str().as_encoded_bytes(),
+                file.as_bytes(),
+                hash.hash.as_bytes(),
+            ],
+        )
     }
 }
 
@@ -720,6 +875,12 @@ impl ContentFolder for MemoryFolder {
             .get(file)
             .map(|bytes| bytes.to_vec())
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("missing {file}")))
+    }
+
+    fn version(&self, file: &str) -> Option<FileVersion> {
+        self.files
+            .get(file)
+            .map(|bytes| FileVersion::of_bytes(bytes))
     }
 }
 
@@ -781,12 +942,43 @@ pub fn load(
     outcome: &str,
     purpose: LoadPurpose,
 ) -> Result<Content, LoadReport> {
+    load_again(registry, folder, build, outcome, purpose, None)
+}
+
+/// Loads the game in `folder` as [`load`] does, where `earlier` is the content an earlier load of
+/// the same folder made: what it worked out that still holds alike is taken in rather than
+/// worked out again.
+pub fn load_again(
+    registry: &ContentRegistry,
+    folder: Arc<dyn ContentFolder>,
+    build: &str,
+    outcome: &str,
+    purpose: LoadPurpose,
+    earlier: Option<Content>,
+) -> Result<Content, LoadReport> {
     let version = registry.version();
-    let (listing, errors) = super::files::list_files(folder.as_ref(), &registry.file_types());
-    let unvouched = Unvouched::of(folder.as_ref(), &listing);
+    let paths = folder.paths_version();
+    let (listing, errors) = timeline::time("load: list files", || {
+        match earlier
+            .as_ref()
+            .and_then(|earlier| earlier.try_built::<ListedPaths>())
+            .filter(|listed| paths.is_some_and(|paths| paths == listed.paths))
+        {
+            Some(listed) => (listed.listing.clone(), listed.errors.clone()),
+            None => {
+                let (listing, errors) =
+                    super::files::list_files(folder.as_ref(), &registry.file_types());
+                (Arc::new(listing), errors)
+            }
+        }
+    });
+    let unvouched = timeline::time("load: vouching", || match purpose {
+        LoadPurpose::Check => Unvouched::of(folder.as_ref(), &listing),
+        LoadPurpose::Play => Unvouched::all(&listing),
+    });
     let mut loading = Loading {
         folder: folder.clone(),
-        listing: Arc::new(listing),
+        listing,
         unvouched,
         builder: ContentBuilder::default(),
         snapshot: None,
@@ -799,34 +991,52 @@ pub fn load(
         settings_names: Vec::new(),
         settings_broken: false,
         media: Vec::new(),
+        hashed: Vec::new(),
+        kept: HashMap::new(),
         purpose,
+        earlier,
     };
-    loading.parse(registry, None);
-    loading.check_rows(registry);
+    if let Some(paths) = paths {
+        loading.builder.built(ListedPaths {
+            paths,
+            listing: loading.listing.clone(),
+            errors: loading.errors.clone(),
+        });
+    }
+    timeline::time("load: parse rows", || loading.parse(registry, None));
+    timeline::time("load: check rows", || loading.check_rows(registry));
     loading.check_version(registry, &version);
-    loading.run_hooks(registry, LoadStep::Rows);
+    loading.run_step(registry, LoadStep::Rows);
     loading.set_aside(registry);
-    loading.hash_files();
-    loading.run_hooks(registry, LoadStep::Files);
-    loading.run_hooks(registry, LoadStep::Expand);
-    loading.run_hooks(registry, LoadStep::Assemble);
-    loading.run_hooks(registry, LoadStep::Across);
+    timeline::time("load: hash files", || loading.hash_files());
+    loading.run_step(registry, LoadStep::Files);
+    loading.run_step(registry, LoadStep::Expand);
+    loading.run_step(registry, LoadStep::Assemble);
+    loading.run_step(registry, LoadStep::Across);
     loading.check_fixtures(registry);
     if loading.has_settings(registry) {
-        loading.run_hooks(registry, LoadStep::Settings);
+        loading.run_step(registry, LoadStep::Settings);
     }
     if loading.failed.is_empty() {
-        loading.run_hooks(registry, LoadStep::Whole);
+        loading.run_step(registry, LoadStep::Whole);
     }
     loading.built(version.clone());
     if loading.errors.is_empty() {
-        loading.run_hooks(registry, LoadStep::Compile);
+        loading.run_step(registry, LoadStep::Compile);
     }
     if loading.errors.is_empty() {
         let mut warnings = std::mem::take(&mut loading.warnings);
         warnings.sort_by(|a, b| (&a.file, &a.problem.found).cmp(&(&b.file, &b.problem.found)));
         loading.built(LoadWarnings(warnings));
-        Ok(loading.content())
+        if purpose == LoadPurpose::Check {
+            loading.built(PassedThorough);
+        }
+        let content = loading.content();
+        if purpose == LoadPurpose::Check {
+            folder.vouch_for(&loading.hashed);
+            folder.vouch_for_parts(content.built::<BundlePartLists>());
+        }
+        Ok(content)
     } else {
         Err(LoadReport::new(
             folder.name(),
@@ -842,10 +1052,22 @@ pub fn load(
 /// the designer's to accept.
 pub struct LoadWarnings(pub Vec<LoadError>);
 
+/// Built into content a thorough load made: every rule held when it loaded, so a load of the
+/// same folder after it need only hold to them what differs.
+struct PassedThorough;
+
+impl Content {
+    /// This content as one a thorough load made, for content loaded to play that a thorough load
+    /// of the very files it was loaded from has passed since.
+    pub fn passed_thorough(&self) -> Content {
+        self.with_built(PassedThorough)
+    }
+}
+
 pub(super) fn check_files(
     registry: &ContentRegistry,
     folder: Arc<dyn ContentFolder>,
-    listing: Arc<Listing>,
+    (listing, scope): (Arc<Listing>, &ContentScope),
     listing_errors: &[LoadError],
     files: &[String],
 ) -> CheckedFiles {
@@ -867,7 +1089,7 @@ pub(super) fn check_files(
         .cloned()
         .collect();
     let mut loading = Loading {
-        unvouched: Unvouched::of(folder.as_ref(), &listing),
+        unvouched: Unvouched::only(files),
         folder,
         listing,
         builder: ContentBuilder::default(),
@@ -885,9 +1107,12 @@ pub(super) fn check_files(
         settings_names: Vec::new(),
         settings_broken: false,
         media: Vec::new(),
+        hashed: Vec::new(),
+        kept: HashMap::new(),
         purpose: LoadPurpose::Check,
+        earlier: None,
     };
-    loading.parse(registry, Some(&contents));
+    loading.parse_in(registry, Some(&contents), scope);
     let misread: HashSet<String> = loading
         .failed
         .iter()
@@ -960,13 +1185,41 @@ pub struct Loading {
     settings_broken: bool,
     /// Every media file outside the bundles that content names, sorted.
     media: Vec<String>,
+    /// The files the folder didn't vouch for, hashed by this load.
+    hashed: Vec<(String, FileHash)>,
+    /// The paths of the rows taken in as the earlier load read them, by their type's name.
+    kept: HashMap<&'static str, HashSet<String>>,
     purpose: LoadPurpose,
+    earlier: Option<Content>,
 }
 
 /// A content file, by the name of its type and its path.
 pub(super) type FileKey = (&'static str, String);
 
 impl Loading {
+    /// The content an earlier load of the same folder made, where this one loads it again: what a
+    /// step may take in rather than work out again, where it holds alike.
+    pub fn earlier(&self) -> Option<&Content> {
+        self.earlier.as_ref()
+    }
+
+    /// The content an earlier thorough load of the same folder made, every rule held: what this
+    /// load may hold to the rules only where it differs.
+    pub fn passed_earlier(&self) -> Option<&Content> {
+        self.earlier
+            .as_ref()
+            .filter(|earlier| earlier.has_built::<PassedThorough>())
+    }
+
+    /// Whether the row of `id` is the very row the earlier thorough load read, taken in as it was:
+    /// every file it was read from is as it was then, and every reference in it names what it
+    /// named, by the same id.
+    pub fn kept<Row: ContentFile>(&self, content: &Content, id: ContentId<Row>) -> bool {
+        self.kept
+            .get(Row::TABLE)
+            .is_some_and(|kept| kept.contains(id.path(content)))
+    }
+
     /// Whether the load runs the checks that build what play builds only once it needs it, such
     /// as where every area walks.
     pub fn thorough(&self) -> bool {
@@ -1157,6 +1410,16 @@ impl Loading {
     /// them.
     fn parse(&mut self, registry: &ContentRegistry, only: Option<&HashSet<String>>) {
         let scope = listing_scope(registry, &self.listing);
+        self.parse_in(registry, only, &scope);
+    }
+
+    /// [`Loading::parse`] in `scope`, the scope the listing gives, worked out already.
+    fn parse_in(
+        &mut self,
+        registry: &ContentRegistry,
+        only: Option<&HashSet<String>>,
+        scope: &ContentScope,
+    ) {
         self.builder.built(self.listing.files());
 
         let jobs: Vec<(usize, String)> = registry
@@ -1180,33 +1443,55 @@ impl Loading {
             .collect();
         let root = self.folder.clone();
         let listing = self.listing.clone();
-        let parsed: Vec<(usize, String, ParsedFile)> =
-            self.each(jobs, |(index, path, thorough)| {
-                let loader = registry.row_loaders()[index].as_ref();
-                let parsed = parse_file(registry, loader, &root, &listing, &scope, thorough, &path);
-                (index, path, parsed)
-            });
+        let kept = KeptRows::of(self);
+        let read: Vec<(usize, String, FileRead)> = self.each(jobs, |(index, path, thorough)| {
+            let loader = registry.row_loaders()[index].as_ref();
+            let read = match kept.as_ref().and_then(|kept| kept.row(loader, &path)) {
+                Some((row, named)) => FileRead::Kept(row, named.clone()),
+                None => FileRead::Parsed(parse_file(
+                    registry, loader, &root, &listing, scope, thorough, &path,
+                )),
+            };
+            (index, path, read)
+        });
 
-        let mut rows: Vec<Vec<(String, Box<dyn Any + Send + Sync>)>> =
+        let mut rows: Vec<Vec<(String, LoadedRow)>> =
             registry.row_loaders().iter().map(|_| Vec::new()).collect();
         let mut media: BTreeSet<String> = BTreeSet::new();
-        for (loader, path, parsed) in parsed {
-            media.extend(parsed.media);
-            if let Some(index) = parsed.index {
-                self.indexes.insert(fields_file(&path), index);
-            }
-            self.indexes.extend(parsed.parts);
+        let mut named = HashMap::new();
+        for (loader, path, read) in read {
             let file = (registry.row_loaders()[loader].name(), path.clone());
-            if !parsed.errors.is_empty() {
-                self.failed.insert(file.clone());
-            }
-            if !parsed.whole {
-                self.broken.insert(file.clone());
-            }
-            self.names.insert(file, parsed.names);
-            self.errors.extend(parsed.errors);
-            if let Some(row) = parsed.row {
-                rows[loader].push((path, row));
+            match read {
+                FileRead::Kept(row, read_named) => {
+                    self.kept.entry(file.0).or_default().insert(path.clone());
+                    media.extend(read_named.media.iter().cloned());
+                    self.names.insert(file.clone(), read_named.files.clone());
+                    named.insert(file, read_named);
+                    rows[loader].push((path, LoadedRow::Kept(row)));
+                }
+                FileRead::Parsed(parsed) => {
+                    media.extend(parsed.media.iter().cloned());
+                    if let Some(index) = parsed.index {
+                        self.indexes.insert(fields_file(&path), index);
+                    }
+                    self.indexes.extend(parsed.parts);
+                    if !parsed.errors.is_empty() {
+                        self.failed.insert(file.clone());
+                    }
+                    if !parsed.whole {
+                        self.broken.insert(file.clone());
+                    }
+                    let read_named = RowNamed {
+                        media: parsed.media,
+                        files: parsed.names,
+                    };
+                    self.names.insert(file.clone(), read_named.files.clone());
+                    named.insert(file, read_named);
+                    self.errors.extend(parsed.errors);
+                    if let Some(row) = parsed.row {
+                        rows[loader].push((path, LoadedRow::Parsed(row)));
+                    }
+                }
             }
         }
         for (loader, rows) in registry.row_loaders().iter().zip(rows) {
@@ -1216,13 +1501,19 @@ impl Loading {
                 &mut self.builder,
             );
         }
+        if only.is_none() {
+            self.builder.built(RowsRead {
+                listing: self.listing.clone(),
+                named,
+            });
+        }
         self.snapshot = None;
 
         if only.is_some_and(|only| !only.contains(SETTINGS_FILE)) {
             self.media = media.into_iter().collect();
             return;
         }
-        let settings = parse_settings(registry, root.as_ref(), &scope);
+        let settings = parse_settings(registry, root.as_ref(), scope);
         media.extend(settings.media);
         self.media = media.into_iter().collect();
         self.settings_broken = !settings.whole;
@@ -1300,20 +1591,35 @@ impl Loading {
     }
 
     fn hash_files(&mut self) {
-        let mut files = content_files(&self.listing);
-        files.extend(self.media.iter().cloned());
+        let thorough = self.thorough();
+        let mut files: Vec<(String, bool)> = content_files(&self.listing)
+            .into_iter()
+            .map(|file| (file, false))
+            .collect();
+        files.extend(self.media.iter().map(|file| (file.clone(), thorough)));
         let root = self.folder.clone();
-        let hashed: Vec<(String, io::Result<FileHash>)> = self.each(files, |file| {
-            let hashed = match root.checked(&file) {
-                Some(checked) => Ok(checked),
-                None => root.read(&file).map(|bytes| FileHash::of(&bytes)),
-            };
-            (file, hashed)
-        });
+        let vouched = &self.unvouched.vouched;
+        let hashed: Vec<(String, io::Result<(FileHash, bool)>)> =
+            self.each(files, |(file, ask)| {
+                // The folder was asked of the content files as the load began; media is known only
+                // once the rows that name it are read.
+                let checked = vouched
+                    .get(&file)
+                    .cloned()
+                    .or_else(|| ask.then(|| root.checked(&file)).flatten());
+                let hashed = match checked {
+                    Some(checked) => Ok((checked, true)),
+                    None => root.read(&file).map(|bytes| (FileHash::of(&bytes), false)),
+                };
+                (file, hashed)
+            });
         let mut hashes = BTreeMap::new();
         for (file, hashed) in hashed {
             match hashed {
-                Ok(hashed) => {
+                Ok((hashed, vouched)) => {
+                    if !vouched {
+                        self.hashed.push((file.clone(), hashed.clone()));
+                    }
                     hashes.insert(file, hashed);
                 }
                 Err(error) => self.file_error(
@@ -1324,6 +1630,7 @@ impl Loading {
             }
         }
         self.built(FileHashes(hashes));
+        self.built(BundlePartLists::of(&self.listing));
     }
 
     fn has_settings(&mut self, registry: &ContentRegistry) -> bool {
@@ -1332,9 +1639,15 @@ impl Loading {
             .is_some_and(|loader| loader.built(&self.content()))
     }
 
-    fn run_hooks(&mut self, registry: &ContentRegistry, step: LoadStep) {
-        for (_, hook) in registry.hooks.iter().filter(|(at, _)| *at == step) {
+    /// Runs the hooks of `step`, each noted on the program's timeline by the step and its name.
+    fn run_step(&mut self, registry: &ContentRegistry, step: LoadStep) {
+        for (_, name, hook) in registry.hooks.iter().filter(|(at, ..)| *at == step) {
+            let began = Instant::now();
             hook(self);
+            let lasted = began.elapsed();
+            if lasted >= NOTED_HOOK {
+                timeline::note(format!("load: {step:?}: {name}"), began, lasted);
+            }
         }
     }
 
@@ -1386,20 +1699,109 @@ impl FileHash {
 
 pub struct FileHashes(pub BTreeMap<String, FileHash>);
 
-/// The content files of a folder it doesn't vouch for ([`ContentFolder::checked`]).
-pub(super) struct Unvouched(Vec<String>);
+/// What each bundle of a folder holds, by a hash of the names of its parts.
+pub struct BundlePartLists(pub BTreeMap<String, FileHash>);
+
+impl BundlePartLists {
+    fn of(listing: &Listing) -> BundlePartLists {
+        BundlePartLists(
+            listing
+                .parts
+                .iter()
+                .map(|(bundle, parts)| (bundle.clone(), parts_hash(parts)))
+                .collect(),
+        )
+    }
+}
+
+/// The hash of the names of a bundle's `parts`, in whatever order they are listed.
+fn parts_hash(parts: &[String]) -> FileHash {
+    let mut names: Vec<&str> = parts.iter().map(String::as_str).collect();
+    names.sort_unstable();
+    FileHash::of(names.join("\n").as_bytes())
+}
+
+/// The content files of a folder it doesn't vouch for ([`ContentFolder::checked`]), and the hash
+/// of each it does.
+pub(super) struct Unvouched {
+    files: Vec<String>,
+    vouched: HashMap<String, FileHash>,
+}
 
 impl Unvouched {
+    /// The content files of `listing` that `folder` doesn't vouch for, the folder asked of each
+    /// file on many cores at once.
     pub(super) fn of(folder: &dyn ContentFolder, listing: &Listing) -> Unvouched {
-        let mut files = content_files(listing);
-        files.retain(|file| folder.checked(file).is_none());
-        Unvouched(files)
+        Unvouched::partitioned(
+            content_files(listing)
+                .into_par_iter()
+                .map(|file| (folder.checked(&file), file))
+                .collect(),
+        )
+        .with_bundles(folder, listing)
+    }
+
+    /// The content files of `listing` that `folder` doesn't vouch for, the folder asked of each
+    /// file in turn on this thread: what a reader works out lazily, behind a lock the workers of
+    /// a parallel load may be waiting on, where work handed to those workers would never run.
+    pub(super) fn of_in_turn(folder: &dyn ContentFolder, listing: &Listing) -> Unvouched {
+        Unvouched::partitioned(
+            content_files(listing)
+                .into_iter()
+                .map(|file| (folder.checked(&file), file))
+                .collect(),
+        )
+        .with_bundles(folder, listing)
+    }
+
+    /// These, and every bundle of `listing` whose parts `folder` doesn't vouch for: one a part
+    /// came to or went from since.
+    fn with_bundles(mut self, folder: &dyn ContentFolder, listing: &Listing) -> Unvouched {
+        self.files.extend(
+            listing
+                .parts
+                .iter()
+                .filter(|(bundle, parts)| !folder.checked_parts(bundle, &parts_hash(parts)))
+                .map(|(bundle, _)| bundle.clone()),
+        );
+        self
+    }
+
+    fn partitioned(checked: Vec<(Option<FileHash>, String)>) -> Unvouched {
+        let (vouched, files): (Vec<_>, Vec<_>) = checked
+            .into_iter()
+            .partition(|(checked, _)| checked.is_some());
+        Unvouched {
+            files: files.into_iter().map(|(_, file)| file).collect(),
+            vouched: vouched
+                .into_iter()
+                .filter_map(|(checked, file)| Some((file, checked?)))
+                .collect(),
+        }
+    }
+
+    /// `files` alone, as a check of them holds every one of them to the thorough checks however
+    /// the folder vouches for them, and none of the rest, which it doesn't read.
+    pub(super) fn only(files: &[String]) -> Unvouched {
+        Unvouched {
+            files: files.to_vec(),
+            vouched: HashMap::new(),
+        }
+    }
+
+    /// Every content file of `listing`, as a load that holds none to the thorough checks takes
+    /// them, never asking the folder which it vouches for.
+    pub(super) fn all(listing: &Listing) -> Unvouched {
+        Unvouched {
+            files: content_files(listing),
+            vouched: HashMap::new(),
+        }
     }
 
     /// Whether any of them is a file of the row at `path` of `table`, or lies outside `table`.
     pub(super) fn reach(&self, listing: &Listing, table: &str, path: &str) -> bool {
         let rows = listing.content.get(table).map_or(&[][..], Vec::as_slice);
-        self.0.iter().any(|file| {
+        self.files.iter().any(|file| {
             let row = listing.bundle_holding(file).unwrap_or(file);
             row == path
                 || rows
@@ -1437,6 +1839,89 @@ pub(super) struct ParsedFile {
     names: Vec<FileKey>,
     /// Whether the file loaded whole, as `Loading::broken` says.
     whole: bool,
+}
+
+/// A content file's row, as a load reads it.
+pub(super) enum LoadedRow {
+    Parsed(Box<dyn Any + Send + Sync>),
+    /// The very row an earlier load read, shared with the content it made.
+    Kept(Arc<dyn Any + Send + Sync>),
+}
+
+/// What a load does with a content file: parse it, or keep the row an earlier load read of it.
+enum FileRead {
+    Parsed(ParsedFile),
+    Kept(Arc<dyn Any + Send + Sync>, RowNamed),
+}
+
+/// The files a content file's row names, as far as there are such files.
+#[derive(Clone)]
+struct RowNamed {
+    media: Vec<String>,
+    files: Vec<FileKey>,
+}
+
+/// Built into content a load made: the listing it read its rows in, and what each row named.
+/// The listing of a folder whose paths the folder tells apart, kept for the next load of the
+/// same paths.
+struct ListedPaths {
+    paths: u64,
+    listing: Arc<Listing>,
+    errors: Vec<LoadError>,
+}
+
+struct RowsRead {
+    listing: Arc<Listing>,
+    named: HashMap<FileKey, RowNamed>,
+}
+
+/// The rows a load takes in from the content an earlier thorough load made, every rule held:
+/// those of every file the folder vouches for, read in the same listing, so every reference in
+/// them still names what it named.
+struct KeptRows {
+    earlier: Content,
+    /// Every row with a file the folder doesn't vouch for.
+    unvouched: HashSet<String>,
+}
+
+impl KeptRows {
+    fn of(loading: &Loading) -> Option<KeptRows> {
+        let earlier = loading.passed_earlier()?;
+        let read = earlier.try_built::<RowsRead>()?;
+        let alike = read.listing.content == loading.listing.content
+            && read.listing.media == loading.listing.media;
+        alike.then(|| KeptRows {
+            earlier: earlier.clone(),
+            unvouched: loading
+                .unvouched
+                .files
+                .iter()
+                .map(|file| {
+                    loading
+                        .listing
+                        .bundle_holding(file)
+                        .unwrap_or(file)
+                        .to_owned()
+                })
+                .collect(),
+        })
+    }
+
+    fn row(
+        &self,
+        loader: &dyn TableLoader,
+        path: &str,
+    ) -> Option<(Arc<dyn Any + Send + Sync>, &RowNamed)> {
+        if self.unvouched.contains(path) {
+            return None;
+        }
+        let named = self
+            .earlier
+            .built::<RowsRead>()
+            .named
+            .get(&(loader.name(), path.to_owned()))?;
+        Some((self.earlier.read_row(loader.row_type(), path)?, named))
+    }
 }
 
 pub struct ParseError {
@@ -1950,6 +2435,7 @@ pub(super) trait TableLoader: Send + Sync {
     fn parts(&self) -> &'static [PartSpec];
     fn written_parts(&self) -> &'static [PartSpec];
     fn streamed_parts(&self) -> &'static [PartSpec];
+    fn part_shapes(&self, settings: &SchemaSettings) -> BTreeMap<String, serde_json::Value>;
     fn schema(&self, settings: &SchemaSettings) -> serde_json::Value;
     fn picked_from_table(&self) -> bool;
     fn parse_value(&self, value: &serde_json::Value) -> ParseResult;
@@ -1957,7 +2443,7 @@ pub(super) trait TableLoader: Send + Sync {
     fn finish(
         &self,
         keys: Vec<String>,
-        rows: Vec<(String, Box<dyn Any + Send + Sync>)>,
+        rows: Vec<(String, LoadedRow)>,
         builder: &mut ContentBuilder,
     );
     fn check_rows(&self, content: &Content, errors: &mut Vec<(&'static str, String, RowCheck)>);
@@ -2000,6 +2486,7 @@ struct BundleParts<Row> {
     streamed: &'static [PartSpec],
     read: fn(&mut Row, &mut Parts),
     write: fn(&Row, &str, &mut FileWriter) -> io::Result<()>,
+    shapes: fn(&SchemaSettings) -> BTreeMap<&'static str, serde_json::Value>,
 }
 
 impl<Row: ContentFile> TableLoader for RowLoader<Row> {
@@ -2025,6 +2512,15 @@ impl<Row: ContentFile> TableLoader for RowLoader<Row> {
 
     fn streamed_parts(&self) -> &'static [PartSpec] {
         self.parts.as_ref().map_or(&[], |parts| parts.streamed)
+    }
+
+    fn part_shapes(&self, settings: &SchemaSettings) -> BTreeMap<String, serde_json::Value> {
+        self.parts.as_ref().map_or_else(BTreeMap::new, |parts| {
+            (parts.shapes)(settings)
+                .into_iter()
+                .map(|(name, shape)| (name.to_owned(), shape))
+                .collect()
+        })
     }
 
     fn schema(&self, settings: &SchemaSettings) -> serde_json::Value {
@@ -2054,15 +2550,21 @@ impl<Row: ContentFile> TableLoader for RowLoader<Row> {
     fn finish(
         &self,
         paths: Vec<String>,
-        rows: Vec<(String, Box<dyn Any + Send + Sync>)>,
+        rows: Vec<(String, LoadedRow)>,
         builder: &mut ContentBuilder,
     ) {
         let mut table = Table::<Row>::of_paths(paths);
         for (path, row) in rows {
-            let row = *row
-                .downcast::<Row>()
-                .expect("a file parsed by its own loader");
-            table.insert(&path, row);
+            let row = match row {
+                LoadedRow::Parsed(row) => Arc::new(
+                    *row.downcast::<Row>()
+                        .expect("a file parsed by its own loader"),
+                ),
+                LoadedRow::Kept(row) => row
+                    .downcast::<Row>()
+                    .unwrap_or_else(|_| panic!("a row its own loader read")),
+            };
+            table.keep(&path, row);
         }
         builder.insert_table(table);
     }

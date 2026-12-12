@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use ui::words;
 
 use engine::core::content::locate::escape;
@@ -84,7 +85,7 @@ pub(crate) fn make_blueprint_from_selection(editor: &mut Editor, frame: &AreaSna
             height: (bounds.max().y - origin.y + 0.5).ceil().max(1.0) as u32,
         },
         variables,
-        scene: shifted,
+        scene: Arc::new(shifted),
     };
     let count = nodes::modules(&made.scene).len();
     let mut edit = ContentEdit::new(format!("Make blueprint {}", name_of(&path)));
@@ -172,7 +173,7 @@ pub(super) fn covered(
         .reduce(|a, b| a.union(&b))
 }
 
-pub(crate) fn shift_tree(node: &mut SceneNode, dx: f32, dy: f32) {
+pub(crate) fn shift_tree(node: &mut SceneNode, dx: f64, dy: f64) {
     match node {
         SceneNode::Folder(folder) => {
             for child in &mut folder.children {

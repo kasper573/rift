@@ -1,5 +1,5 @@
 use bevy::prelude::*;
-use bevy::tasks::{IoTaskPool, Task};
+use bevy::tasks::Task;
 use bevy_egui::EguiPrimaryContextPass;
 use ui::egui;
 use ui::input::InputField;
@@ -12,12 +12,16 @@ use crate::core::content::Content;
 use crate::core::gui::{self, Band};
 use crate::core::net::auth::Credentials;
 use crate::core::os::{SignIn, StartParams, sign_in_in_browser};
+use crate::core::work::{Work, WorkKind, WorkStep};
 use crate::systems::GameSettings;
 use crate::systems::input::map::{InputAction, InputMap};
 use crate::systems::interface::InterfaceMessages;
 use crate::systems::launch::fake_token;
 use crate::systems::messages;
 use oidc::AuthorizationPage;
+
+/// The player signing in in their browser.
+pub static SIGNING_IN: WorkKind = WorkKind::new("Signing in", WorkStep::Connecting);
 
 pub struct SignInPlugin;
 
@@ -94,7 +98,9 @@ fn sign_in_screen(world: &mut World) {
     match choice {
         Some(Choice::Open(page)) => {
             if let SignIn::Browser(browser) = sign_in {
-                let task = IoTaskPool::get().spawn(sign_in_in_browser(&browser, page));
+                let task = world
+                    .resource::<Work>()
+                    .spawn_io(&SIGNING_IN, sign_in_in_browser(&browser, page));
                 world.remove_resource::<SignInFailure>();
                 world.insert_resource(Waiting { task, page });
             }

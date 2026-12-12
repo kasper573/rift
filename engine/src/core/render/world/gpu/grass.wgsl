@@ -2,10 +2,10 @@
 // of its paint a thread. Each pixel its piece's terrain paints grows as many blades as its draws
 // say, each at its own place in the pixel, turned, sized and tinted by its draws, standing on
 // the ground's height there and leaning as the ground slopes; a row's blades go where its start
-// says, in the order of its pixels.
+// says, in the order of its pixels. A blade stands where it does east and south of its cell's
+// corner, so it keeps its precision however far out on the ground the cell lies.
 
 struct Piece {
-    origin: vec2<f32>,
     per_pixel: f32,
     size_low: f32,
     size_high: f32,
@@ -17,7 +17,7 @@ struct Piece {
 struct Cell {
     first: vec2<u32>,
     blade: u32,
-    unused: u32,
+    anchor: u32,
 }
 
 struct Blade {
@@ -28,7 +28,7 @@ struct Blade {
     tint: f32,
     weight: f32,
     seed: f32,
-    unused: f32,
+    anchor: u32,
 }
 
 @group(0) @binding(0) var<uniform> piece: Piece;
@@ -62,17 +62,17 @@ fn grow(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) l
         let count = u32(floor(piece.per_pixel)) + select(0u, 1u, random(stream, 0u) < fract(piece.per_pixel));
         for (var k = 0u; k < count; k++) {
             let draw = 1u + k * BLADE_DRAWS;
-            let x = piece.origin.x + (f32(global.x) + random(stream, draw)) * pixel;
-            let z = piece.origin.y + (f32(global.y) + random(stream, draw + 1u)) * pixel;
+            let x = (f32(column) + random(stream, draw)) * pixel;
+            let z = (f32(row) + random(stream, draw + 1u)) * pixel;
             let yaw = random(stream, draw + 2u) * TAU;
             let size = piece.size_low + (piece.size_high - piece.size_low) * random(stream, draw + 3u);
             let tint = random(stream, draw + 4u);
             let seed = random(stream, draw + 5u);
-            let ground = height_at(at_cell, cell.first, vec2<f32>(x, z));
-            let east = height_at(at_cell, cell.first, vec2<f32>(x + pixel, z))
-                - height_at(at_cell, cell.first, vec2<f32>(x - pixel, z));
-            let south = height_at(at_cell, cell.first, vec2<f32>(x, z + pixel))
-                - height_at(at_cell, cell.first, vec2<f32>(x, z - pixel));
+            let ground = height_at(at_cell, vec2<f32>(x, z));
+            let east = height_at(at_cell, vec2<f32>(x + pixel, z))
+                - height_at(at_cell, vec2<f32>(x - pixel, z));
+            let south = height_at(at_cell, vec2<f32>(x, z + pixel))
+                - height_at(at_cell, vec2<f32>(x, z - pixel));
             var laid: Blade;
             laid.root = vec3<f32>(x, ground, z);
             laid.size = size;
@@ -81,7 +81,7 @@ fn grow(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) l
             laid.tint = tint;
             laid.weight = 1.0;
             laid.seed = seed;
-            laid.unused = 0.0;
+            laid.anchor = cell.anchor;
             blades[blade] = laid;
             blade += 1u;
         }
@@ -94,12 +94,13 @@ fn painter(at_cell: u32, column: u32, row: u32) -> u32 {
     return (paint[at / 4u] >> ((at % 4u) * 8u)) & 255u;
 }
 
-// The ground's height at `at`, read between the samples round it as the ground's own is.
-fn height_at(at_cell: u32, first: vec2<u32>, at: vec2<f32>) -> f32 {
-    let sample = (at - piece.origin) * f32(piece.samples_per_metre);
+// The ground's height at `at`, east and south of the cell's corner, read between the samples
+// round it as the ground's own is.
+fn height_at(at_cell: u32, at: vec2<f32>) -> f32 {
+    let sample = at * f32(piece.samples_per_metre);
     let whole = floor(sample);
     let t = sample - whole;
-    let local = vec2<i32>(whole) - vec2<i32>(first) + vec2<i32>(1);
+    let local = vec2<i32>(whole) + vec2<i32>(1);
     let a = height_of(at_cell, local);
     let b = height_of(at_cell, local + vec2<i32>(1, 0));
     let c = height_of(at_cell, local + vec2<i32>(0, 1));

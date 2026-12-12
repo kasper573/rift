@@ -13,10 +13,12 @@ use crate::systems::area;
 use crate::systems::area::Place;
 use crate::systems::combat::{self, AttackRequest, Relation};
 use crate::systems::dialogue::span::ScriptSpan;
+use crate::systems::mount::{self, MountId};
 use crate::systems::movement::{self, MoveRequest, MoveSeq, Position};
 use crate::systems::notification::{self, NotificationId};
 use crate::systems::npc::Npc;
 use crate::systems::player::{conn_player, may_command, tell_clocks};
+use crate::systems::skill::casting::CastAim;
 use crate::systems::{
     GameSettings, ServerClocks, WorldArea, from_client, run_day, start_clocks, stat,
 };
@@ -53,6 +55,10 @@ pub enum Staging {
     /// Tells the character's player the notification `notification`, as a script tells it, with
     /// nothing in the places its text leaves for a script's values.
     Notify { notification: NotificationId },
+    /// Seats the character on a `mount` of their own where they stand, as calling it does.
+    Mount { mount: MountId },
+    /// Takes the character off their mount onto the free ground nearest them, if they ride.
+    Dismount,
 }
 
 /// Stages `staging` for the character the connection `conn` plays, as its client would ask for it.
@@ -126,6 +132,10 @@ pub fn stage(world: &mut World, conn: Entity, staging: Staging) -> Result<(), St
             let told = def.notification(ScriptSpan::said(&def.text, &[]));
             notification::notify(world, player, None, told);
         }
+        Staging::Mount { mount } => mount::call(world, player, mount, CastAim::None)
+            .map_err(|refusal| refusal.plain_words(world.resource::<Content>()))?,
+        Staging::Dismount => mount::step_off(world, player, None)
+            .map_err(|refusal| refusal.plain_words(world.resource::<Content>()))?,
     }
     Ok(())
 }

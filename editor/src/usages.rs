@@ -1,5 +1,6 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use engine::core::content::id::LeafKind;
 use engine::core::content::locate::unescape;
@@ -43,7 +44,12 @@ pub struct ContentUsages {
     /// `paths_revision`.
     read_from: HashMap<String, FileStamp>,
     paths_revision: u64,
+    /// What names what, as these usages read it: the same between two built from files that
+    /// name the same files and media among the same paths, however often they name them.
+    naming: u64,
 }
+
+static NAMINGS: AtomicU64 = AtomicU64::new(0);
 
 impl ContentUsages {
     /// Where `files` name content and media, read anew only from the files `last` didn't read as
@@ -60,25 +66,35 @@ impl ContentUsages {
             .paths()
             .filter(|path| registry.names_content(path))
             .collect();
-        let parsed: Vec<(String, FileStamp, Arc<[Reference]>)> = naming
+        let parsed: Vec<(String, FileStamp, Arc<[Reference]>, bool)> = naming
             .par_iter()
             .filter_map(|path| {
                 let stamp = files.stamp_of(path)?;
-                let kept = last
-                    .filter(|last| last.read_from.get(*path) == Some(&stamp))
-                    .and_then(|last| last.by_file.get(*path));
-                let references = match kept {
-                    Some(references) => references.clone(),
-                    None => registry.references(reader, path, &files.text(path)?).into(),
+                let before = last.and_then(|last| last.by_file.get(*path));
+                let kept = before
+                    .filter(|_| last.is_some_and(|last| last.read_from.get(*path) == Some(&stamp)));
+                let (references, alike) = match kept {
+                    Some(references) => (references.clone(), true),
+                    None => {
+                        let read: Arc<[Reference]> =
+                            registry.references(reader, path, &files.text(path)?).into();
+                        let alike = before.is_some_and(|before| named(before) == named(&read));
+                        (read, alike)
+                    }
                 };
-                Some(((*path).clone(), stamp, references))
+                Some(((*path).clone(), stamp, references, alike))
             })
             .collect();
+        let naming = match last {
+            Some(last) if parsed.iter().all(|(.., alike)| *alike) => last.naming,
+            _ => NAMINGS.fetch_add(1, Ordering::Relaxed) + 1,
+        };
         let mut usages = ContentUsages {
             paths_revision: files.paths_revision(),
+            naming,
             ..ContentUsages::default()
         };
-        for (file, stamp, references) in parsed {
+        for (file, stamp, references, _) in parsed {
             for reference in references.iter() {
                 let usage = ContentUsage {
                     file: file.clone(),
@@ -99,6 +115,11 @@ impl ContentUsages {
             usages.by_file.insert(file, references);
         }
         usages
+    }
+
+    /// Whether these usages name the same files and media from the same files as `other`.
+    pub fn name_as(&self, other: &ContentUsages) -> bool {
+        self.naming == other.naming
     }
 
     /// Every content file named anywhere, by its path, with where it is named.
@@ -139,4 +160,17 @@ impl ContentUsages {
         }
         by_file
     }
+}
+
+/// What `references` name: each file or media path, once however often.
+fn named(references: &[Reference]) -> BTreeSet<(bool, &str)> {
+    references
+        .iter()
+        .map(|reference| {
+            (
+                matches!(reference.kind, LeafKind::Asset),
+                reference.value.as_str(),
+            )
+        })
+        .collect()
 }

@@ -1,16 +1,18 @@
 //! How areas, their objects and their placed blueprints own scripts, and what scripts may do with
 //! places.
 
+use std::collections::HashSet;
+
 use bevy_ecs::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::query;
+use super::recheck::AreasRechecked;
 use super::scene::scene_file;
 use super::{AreaDef, AreaId, AreaModule, AreaObject};
 use crate::core::content::{Content, ContentProblem, Loading, SchemaMark};
-use crate::core::ground::TileAt;
-use crate::core::math::Pos;
+use crate::core::math::{Pos, Rect, Size};
 use crate::core::script::{
     Bind, EventDef, EventKind, Instances, Owner, OwnerRow, PlaceDef, ReachDef, RunnerKind,
     RunnerSpec, ScriptSite, Scripts, Vocabulary, owner_label, owner_site,
@@ -61,8 +63,8 @@ pub struct Place {
 #[schemars(inline, transform = SchemaMark::Place.with(true))]
 struct PlaceRow {
     area: AreaId,
-    x: f32,
-    y: f32,
+    x: f64,
+    y: f64,
 }
 
 impl From<PlaceRow> for Place {
@@ -171,74 +173,136 @@ pub fn spawn_area(world: &mut World) {
     });
 }
 
-/// Starts the scripts of the blueprints placed on the tile at `tile`: each placement owns its
-/// scripts, and they start as the ground they stand on is first reached.
-pub fn spawn_placed(world: &mut World, tile: TileAt) {
+/// Starts the scripts of the blueprint placed at `placement` among the area's: each placement
+/// owns its scripts, and they start as the ground it stands on comes to be held.
+pub fn spawn_placed(world: &mut World, placement: u32) {
     let scripts = world.resource::<Scripts>().clone();
-    let content = world.resource::<Content>().clone();
     let area = world.resource::<WorldArea>().0;
-    let mut instances = world.resource_mut::<Instances>();
-    for ordinal in super::load(&content, area).placements_in(tile) {
-        let procedures = scripts.of(OwnerRow::of_placement(area, *ordinal));
-        if procedures.is_empty() {
-            continue;
-        }
-        let owner = Owner::Row(BLUEPRINT_RUNNER, *ordinal);
-        instances.spawn_owner(owner, procedures.to_vec());
-        instances.raise(owner, EventKind::of::<Started>(), None, Vec::new(), |_| {
-            true
-        });
+    let procedures = scripts.of(OwnerRow::of_placement(area, placement));
+    if procedures.is_empty() {
+        return;
     }
+    let owner = Owner::Row(BLUEPRINT_RUNNER, placement);
+    let mut instances = world.resource_mut::<Instances>();
+    instances.spawn_owner(owner, procedures.to_vec());
+    instances.raise(owner, EventKind::of::<Started>(), None, Vec::new(), |_| {
+        true
+    });
 }
 
-/// Checks that every place a script may send someone to is somewhere they can stand.
+/// Ends the scripts of the blueprint placed at `placement` among the area's, as the ground it
+/// stands on is let go.
+pub fn remove_placed(world: &mut World, placement: u32) {
+    world
+        .resource_mut::<Instances>()
+        .remove_owner(Owner::Row(BLUEPRINT_RUNNER, placement));
+}
+
+/// Checks that every place a script may send someone to is somewhere they can stand: each place
+/// the earlier thorough load passed only where its area differs within reach of it.
 pub fn check_places(loading: &mut Loading) {
     if !loading.thorough() {
         return;
     }
     let content = loading.content();
+    let passed = PlacesPassed::of(loading, &content);
     let scripts = content.built::<Scripts>();
+    let mut places = Vec::new();
     for reached in scripts.reaching::<Warps>() {
-        report(loading, &content, &reached, "warps to", reached.reach.0);
+        places.push((reached.row, reached.label, "warps to", reached.reach.0));
     }
     for reached in scripts.reaching::<EntersInstance>() {
-        report(
-            loading,
-            &content,
-            &reached,
+        places.push((
+            reached.row,
+            reached.label,
             "enters an instance at",
             reached.reach.to,
-        );
-        report(
-            loading,
-            &content,
-            &reached,
+        ));
+        places.push((
+            reached.row,
+            reached.label,
             "returns to",
             reached.reach.return_to,
-        );
+        ));
+    }
+    for (row, label, does, place) in places {
+        if !passed
+            .as_ref()
+            .is_some_and(|passed| passed.holds(&content, place))
+        {
+            report(loading, &content, (row, label), does, place);
+        }
     }
 }
 
-fn report<R>(
+fn report(
     loading: &mut Loading,
     content: &Content,
-    reached: &crate::core::script::Reached<R>,
+    (row, label): (OwnerRow, &str),
     does: &str,
     place: Place,
 ) {
     if let Err(problem) = super::check_place(content, place) {
-        let site = owner_site(content, reached.row);
+        let site = owner_site(content, row);
         loading.json_error(
             &site.file,
             &site.pointer,
             ContentProblem::new(
                 problem.rule,
-                format!("{} {does} {}", reached.label, problem.found),
+                format!("{label} {does} {}", problem.found),
                 problem.expected,
             )
             .near(problem.nearest),
         );
     }
+}
+
+/// The places scripts sent someone to in the content an earlier thorough load passed, each of
+/// them then somewhere they could stand, by its area's path and its point.
+struct PlacesPassed {
+    places: HashSet<(String, [u64; 2])>,
+}
+
+impl PlacesPassed {
+    fn of(loading: &Loading, content: &Content) -> Option<PlacesPassed> {
+        let earlier = loading.passed_earlier()?;
+        content.try_built::<AreasRechecked>()?;
+        let scripts = earlier.try_built::<Scripts>()?;
+        let warps = scripts
+            .reaching::<Warps>()
+            .into_iter()
+            .map(|reached| reached.reach.0);
+        let instances = scripts
+            .reaching::<EntersInstance>()
+            .into_iter()
+            .flat_map(|reached| [reached.reach.to, reached.reach.return_to]);
+        Some(PlacesPassed {
+            places: warps
+                .chain(instances)
+                .map(|place| written(earlier, place))
+                .collect(),
+        })
+    }
+
+    /// Whether `place` passed then and its area is the same within reach of it now.
+    fn holds(&self, content: &Content, place: Place) -> bool {
+        let Some(area) = super::loaded(content, place.area) else {
+            return false;
+        };
+        let near = Rect::new(place.at, Size::zero());
+        self.places.contains(&written(content, place))
+            && !content
+                .built::<AreasRechecked>()
+                .of(place.area)
+                .reaches(near, super::walk_reach(area))
+    }
+}
+
+fn written(content: &Content, place: Place) -> (String, [u64; 2]) {
+    (
+        place.area.path(content).to_owned(),
+        [place.at.x.to_bits(), place.at.y.to_bits()],
+    )
 }
 
 fn area_site(content: &Content, row: OwnerRow) -> ScriptSite {

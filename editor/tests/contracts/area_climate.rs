@@ -24,6 +24,7 @@ fn spell(name: &str, clouds: f32, next: &[&str]) -> Spell {
                 weight: 1.0,
             })
             .collect(),
+        within: None,
     }
 }
 

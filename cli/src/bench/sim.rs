@@ -12,11 +12,12 @@ use engine::systems::account::{AccountId, AccountIdentity};
 use engine::systems::area;
 use engine::systems::area::Place;
 use engine::systems::dialogue::Conversation;
+use engine::systems::held_ground;
 use engine::systems::launch::{ServerDay, ServerWeather};
 use engine::systems::movement::MoveTarget;
+use engine::systems::npc::Npc;
 use engine::systems::player::snapshot::CharacterSnapshot;
 use engine::systems::player::{ClientId, JoinRequest, SpawnPolicy, SpawnRules};
-use engine::systems::region;
 use engine::systems::save::Checkpoints;
 use engine::systems::society::ServerSociety;
 use engine::systems::worlds::{self, AboveWorlds};
@@ -116,7 +117,7 @@ impl Bench {
         players: usize,
         layout: Layout,
         content: &Content,
-        share: f32,
+        share: f64,
     ) -> Bench {
         let spawn = content.built::<GameSettings>().initial_spawn;
         let size = area::load(content, spawn.area).size;
@@ -200,9 +201,27 @@ impl Bench {
         (walking, talking)
     }
 
+    /// How many npcs stand in the worlds now, and how many of everything in them are walking
+    /// somewhere: how much of the world the run has brought to life.
+    pub fn alive(&mut self) -> (usize, usize) {
+        let mut npcs = 0;
+        let mut walking = 0;
+        for app in &mut self.worlds {
+            let world = app.world_mut();
+            npcs += world.query_filtered::<(), With<Npc>>().iter(world).count();
+            walking += world
+                .query_filtered::<(), With<MoveTarget>>()
+                .iter(world)
+                .count();
+        }
+        (npcs, walking)
+    }
+
     /// Whether every world holds the ground within reach of its players, with no hold under way.
     pub fn settled(&self) -> bool {
-        self.worlds.iter().all(|app| region::settled(app.world()))
+        self.worlds
+            .iter()
+            .all(|app| held_ground::settled(app.world()))
     }
 
     /// One tick of every world, as the server steps them: on `pool`'s threads alone, or on those
@@ -252,18 +271,23 @@ impl Bench {
     }
 
     /// What the wire does with every client's stream: it goes out, as it must, or it would pile
-    /// up in memory as no connected client lets it.
-    pub fn send_out(&mut self) {
+    /// up in memory as no connected client lets it. The bytes that went out.
+    pub fn send_out(&mut self) -> usize {
+        let mut sent = 0;
         for app in &mut self.worlds {
             let world = app.world_mut();
             for mut link in world.query::<&mut ClientLink>().iter_mut(world) {
-                link.take_outgoing();
+                sent += link.take_outgoing().iter().map(Vec::len).sum::<usize>();
             }
         }
+        sent
     }
 }
 
+/// The game as a game server loads it. The bench's worlds stand in for a game server's, so they
+/// hold what one may from the first of the game they read.
 pub fn load(content_dir: &Path) -> Content {
+    engine::systems::budgets::SERVER.adopt();
     crate::folder::load(
         content_dir,
         "the program stopped",

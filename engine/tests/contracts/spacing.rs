@@ -175,7 +175,7 @@ fn a_pack_from_one_side_or_all_round_fills_distinct_berths_in_reach_however_many
         let mut arena = Arena::new();
         let player = arena.player();
         let pack: Vec<Entity> = (0..4)
-            .map(|row| arena.fighter(arena.at(4.0, row as f32 - 1.0)))
+            .map(|row| arena.fighter(arena.at(4.0, row as f64 - 1.0)))
             .collect();
 
         for &fighter in &pack {
@@ -534,7 +534,7 @@ impl Arena {
         self.sim.send(conn, message);
     }
 
-    fn at(&self, dx: f32, dy: f32) -> Pos<Meters> {
+    fn at(&self, dx: f64, dy: f64) -> Pos<Meters> {
         self.origin + Offset::new(dx, dy)
     }
 
@@ -587,7 +587,7 @@ impl Arena {
     fn ring_of_fighters(&mut self, count: usize, target: Entity) -> Vec<Entity> {
         let fighters: Vec<Entity> = (0..count)
             .map(|index| {
-                let angle = std::f32::consts::TAU * index as f32 / count as f32;
+                let angle = std::f64::consts::TAU * index as f64 / count as f64;
                 self.fighter(self.at(4.0 * angle.cos(), 4.0 * angle.sin()))
             })
             .collect();
@@ -730,6 +730,6 @@ fn in_reach_of(world: &World, actors: &[Entity], target: Entity) -> bool {
     actors.iter().all(|&actor| in_reach(world, actor, target))
 }
 
-fn spacing(world: &World) -> f32 {
+fn spacing(world: &World) -> f64 {
     world.resource::<movement::Bodies>().spacing().0
 }

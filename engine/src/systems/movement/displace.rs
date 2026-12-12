@@ -6,16 +6,15 @@
 
 use bevy::prelude::Visibility;
 use bevy_ecs::prelude::*;
-use bevy_math::Vec3;
+use bevy_math::DVec3;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::query::{place, placed};
-use super::{MoveTarget, Path, RenderPosition, hop_beside, mesh_of, position};
+use super::{MoveTarget, Path, RenderPosition, hop_beside, position, walk_of};
 use crate::core::content::{Content, SchemaMark, serial};
 use crate::core::geometry::{PlacedShape, Shape, facing_from};
-use crate::core::math::Pos;
-use crate::core::render::{ground_pos, world_point};
+use crate::core::math::{Pos, Rect};
 use crate::core::script::{
     self, Answer, Arrow, Compiler, EffectCall, EffectDef, EffectStep, Expr, FlowKey, NEXT, Reach,
     ReachDef, ScriptFault, Value, ValueType, Vocabulary,
@@ -131,11 +130,12 @@ pub enum Way {
 }
 
 /// A move under way, as everyone who sees its actor is told it: a dash, a leap, or a blink that
-/// takes time. A blink that takes none leaves no record.
+/// takes time. A blink that takes none leaves no record. It goes `from` one point `to` another, in
+/// the world's own metres: x east, y up, z south.
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Displacement {
-    pub from: Vec3,
-    pub to: Vec3,
+    pub from: DVec3,
+    pub to: DVec3,
     /// When it began, by the server's clock.
     pub began: UnixMillis,
     pub lasts: Seconds,
@@ -147,12 +147,17 @@ pub struct Displacement {
 impl Displacement {
     /// Where the mover's feet are `share` of the way through: what is drawn, and what was tested.
     /// One gone from sight is where it left from until it arrives.
-    pub fn at(&self, share: f32) -> Vec3 {
-        let share = match (self.unseen, share.clamp(0.0, 1.0)) {
+    pub fn at(&self, share: f32) -> DVec3 {
+        let share = match (self.unseen, f64::from(share.clamp(0.0, 1.0))) {
             (true, share) => share.floor(),
             (false, share) => share,
         };
-        self.from.lerp(self.to, share) + Vec3::Y * arc(self.height, share)
+        self.from.lerp(self.to, share) + DVec3::Y * arc(self.height, share)
+    }
+
+    /// Where on the ground it lands.
+    pub fn landing(&self) -> Pos<Meters> {
+        Pos::new(self.to.x, self.to.z)
     }
 
     /// How far through it is at `now`.
@@ -176,20 +181,21 @@ pub struct Displaces(pub Way);
 impl ReachDef for Displaces {}
 
 /// Where a move by `way` from where `mover` stands toward `to` would land: the farthest point of
-/// the line that is on its island and, when the way needs it, whose own line is clear. The
+/// the line that a walk leads to and, when the way needs it, whose own line is clear. The
 /// server lands by it and the aim draws its marker by it.
 pub fn landing(world: &World, mover: Entity, to: Pos<Meters>, way: &Way) -> Option<Pos<Meters>> {
     let content = world.resource::<Content>();
     let area = area::of_in(content, world, mover)?;
-    let mesh = mesh_of(content, world, mover)?;
-    let island = mesh.island(position(world, mover)?)?;
+    let walk = walk_of(content, world, mover)?;
+    let stands = position(world, mover).filter(|at| walk.walkable(*at))?;
     let from = standing(world, mover)?;
-    let start = ground_pos(from);
+    let start = Pos::new(from.x, from.z);
+    let reached = walk.reach_around(stands, Rect::from_points([start, to]));
     let reach = start.distance(to);
     let steps = (reach.0 / STEP.0).ceil().max(1.0) as usize;
-    let stride = reach.0 / steps as f32;
-    let point = |step: usize| start.toward(to, Meters(stride * step as f32));
-    let lands = |step: usize| mesh.island(point(step)) == Some(island);
+    let stride = reach.0 / steps as f64;
+    let point = |step: usize| start.toward(to, Meters(stride * step as f64));
+    let lands = |step: usize| reached.holds(&walk, point(step));
     let landed = match *way {
         Way::Dash { .. } => (1..=steps).take_while(|&step| lands(step)).last(),
         Way::Blink { clear: false, .. } | Way::Leap { clear: false, .. } => {
@@ -222,23 +228,23 @@ pub fn clear_between(
 ) -> bool {
     let reach = from.0.distance(to.0);
     let steps = (reach.0 / STEP.0).ceil().max(1.0) as usize;
-    let stride = reach.0 / steps as f32;
-    let point = |step: usize| from.0.toward(to.0, Meters(stride * step as f32));
+    let stride = reach.0 / steps as f64;
+    let point = |step: usize| from.0.toward(to.0, Meters(stride * step as f64));
     let start = area.heights.height_at(from.0).0 + from.1.0;
     let line = Line::over(content, area, start, (0..=steps).map(point));
     let rise = to.1.0;
     line.clear(steps, |share| rise * share)
 }
 
-/// Where the mover's feet are now: along the move that is taking it, else on the ground where it
-/// stands.
-pub fn standing(world: &World, mover: Entity) -> Option<Vec3> {
+/// Where the mover's feet are now, in the world's own metres: along the move that is taking it,
+/// else on the ground where it stands.
+pub fn standing(world: &World, mover: Entity) -> Option<DVec3> {
     if let (Some(record), Some(now)) = (world.get::<Displacement>(mover), now(world)) {
         return Some(record.at(record.share(now)));
     }
     let at = position(world, mover)?;
     let area = area::of(world, mover)?;
-    Some(world_point(at, area.heights.height_at(at)))
+    Some(DVec3::new(at.x, area.heights.height_at(at).0, at.y))
 }
 
 /// Puts every actor whose dash or leap has run on its landing, and goes on with every script that
@@ -249,7 +255,7 @@ pub fn land(world: &mut World) {
         .query::<(Entity, &Displacement)>()
         .iter(world)
         .filter(|(_, record)| record.ends() <= now)
-        .map(|(mover, record)| (mover, ground_pos(record.to)))
+        .map(|(mover, record)| (mover, record.landing()))
         .collect();
     for (mover, at) in landed {
         world.entity_mut(mover).remove::<Displacement>();
@@ -309,7 +315,7 @@ pub fn draw(world: &mut World) {
         }
         let at = record.at(record.share(now));
         if let Some(mut drawn) = mover.get_mut::<RenderPosition>() {
-            drawn.0 = ground_pos(at);
+            drawn.0 = Pos::new(at.x, at.z);
         }
         if record.height.0 > 0.0 {
             mover.insert((Aloft(Meters(at.y)), Flown));
@@ -451,7 +457,7 @@ impl Taking {
         let landing = landing(world, mover, self.to, way)?;
         let from = standing(world, mover)?;
         let ground = area::of(world, mover)?.heights.height_at(landing);
-        let start = ground_pos(from);
+        let start = Pos::new(from.x, from.z);
         let facing = match (self.face, self.by) {
             (Some(face), _) => Some(facing_from(landing, face)),
             (None, Some(by)) if by != mover => {
@@ -486,7 +492,7 @@ impl Taking {
             }
             Way::Blink { seconds, .. } => (seconds, Meters(0.0), true),
             Way::Dash { speed } => (
-                Seconds(start.distance(landing).0 / speed.0.0),
+                Seconds((start.distance(landing).0 / speed.0.0) as f32),
                 Meters(0.0),
                 false,
             ),
@@ -499,7 +505,7 @@ impl Taking {
             .remove::<(MoveTarget, Path)>()
             .insert(Displacement {
                 from,
-                to: world_point(landing, ground),
+                to: DVec3::new(landing.x, ground.0, landing.y),
                 began: started,
                 lasts,
                 height,
@@ -527,16 +533,16 @@ struct Shown(Displacement);
 /// The heights of a line of points over the ground: the ground at each, and the tallest of the
 /// ground and what takes it up there, with how high the line starts.
 struct Line {
-    start: f32,
-    ground: Vec<f32>,
-    tops: Vec<f32>,
+    start: f64,
+    ground: Vec<f64>,
+    tops: Vec<f64>,
 }
 
 impl Line {
     fn over(
         content: &Content,
         area: &Area,
-        start: f32,
+        start: f64,
         points: impl Iterator<Item = Pos<Meters>>,
     ) -> Line {
         let (ground, tops) = points
@@ -555,17 +561,17 @@ impl Line {
 
     /// Whether everything between the line's start and its point `end` stands lower than the
     /// straight line between them raised by `rise` at each share of the way.
-    fn clear(&self, end: usize, rise: impl Fn(f32) -> f32) -> bool {
+    fn clear(&self, end: usize, rise: impl Fn(f64) -> f64) -> bool {
         let landing = self.ground[end];
         (1..end).all(|step| {
-            let share = step as f32 / end as f32;
+            let share = step as f64 / end as f64;
             self.tops[step] < self.start + (landing - self.start) * share + rise(share)
         })
     }
 }
 
 /// How high over the straight line between its ends an arc of `height` stands `share` of the way.
-fn arc(height: Meters, share: f32) -> f32 {
+fn arc(height: Meters, share: f64) -> f64 {
     height.0 * 4.0 * share * (1.0 - share)
 }
 

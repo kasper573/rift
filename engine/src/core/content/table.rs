@@ -95,11 +95,16 @@ impl<Row: ContentFile> Table<Row> {
     }
 
     pub fn insert(&mut self, path: &str, row: Row) {
+        self.keep(path, Arc::new(row));
+    }
+
+    /// Holds `row` as the row of the file at `path`, shared with whatever else holds it.
+    pub fn keep(&mut self, path: &str, row: Arc<Row>) {
         let index = self
             .paths
             .binary_search_by(|candidate| candidate.as_bytes().cmp(path.as_bytes()))
             .unwrap_or_else(|_| panic!("{} has no file {path:?}", Row::TABLE));
-        self.rows[index] = Some(Arc::new(row));
+        self.rows[index] = Some(row);
     }
 
     pub fn ids(&self) -> impl ExactSizeIterator<Item = ContentId<Row>> + Clone + '_ {
@@ -157,6 +162,8 @@ pub trait AnyTable: Any + Send + Sync {
     fn as_any(&self) -> &dyn Any;
     /// Every row the table holds, by its path and with its type, shared with the table.
     fn read_rows(&self) -> Vec<ReadRow>;
+    /// The row of the file at `path`, shared with the table: none where the table holds none.
+    fn read_row(&self, path: &str) -> Option<Arc<dyn Any + Send + Sync>>;
     /// The table holding no row at any of `paths`, every path kept so references still resolve.
     fn without(&self, paths: &HashSet<&str>) -> Arc<dyn AnyTable>;
 }
@@ -197,6 +204,11 @@ impl<Row: ContentFile> AnyTable for Table<Row> {
                 })
             })
             .collect()
+    }
+
+    fn read_row(&self, path: &str) -> Option<Arc<dyn Any + Send + Sync>> {
+        let row = self.rows.get(self.id_of(path)?.index())?.clone()?;
+        Some(row)
     }
 
     fn without(&self, paths: &HashSet<&str>) -> Arc<dyn AnyTable> {
@@ -253,6 +265,17 @@ impl Content {
         self.table::<Row>().id_of(path)
     }
 
+    /// This content with `value` built into it too, all else shared with it.
+    pub(super) fn with_built<T: Any + Send + Sync>(&self, value: T) -> Content {
+        let mut built = self.0.built.clone();
+        built.insert(TypeId::of::<T>(), Arc::new(value));
+        Content(Arc::new(Loaded {
+            tables: self.0.tables.clone(),
+            built,
+            scope: self.0.scope.clone(),
+        }))
+    }
+
     /// What was built into this content as `T`, if it was: a build that failed leaves none.
     pub fn try_built<T: Any + Send + Sync>(&self) -> Option<&T> {
         self.0
@@ -285,13 +308,10 @@ impl Content {
         self.0.built.contains_key(&TypeId::of::<T>())
     }
 
-    /// Every row of every table, by its path and with its type, shared with this content.
-    pub fn read_rows(&self) -> Vec<ReadRow> {
-        self.0
-            .tables
-            .values()
-            .flat_map(|table| table.read_rows())
-            .collect()
+    /// The row of type `row_type` of the file at `path`, shared with this content: none where
+    /// no table of that type holds one.
+    pub fn read_row(&self, row_type: TypeId, path: &str) -> Option<Arc<dyn Any + Send + Sync>> {
+        self.0.tables.get(&row_type)?.read_row(path)
     }
 
     pub fn table_named(&self, name: &str) -> Option<&dyn AnyTable> {

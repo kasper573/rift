@@ -15,25 +15,35 @@ use engine::core::content::Content;
 use engine::core::jobs::Handoff;
 use engine::core::math::{Pos, Rng};
 use engine::core::os::Profile;
+use engine::core::render::RenderOrigin;
 use engine::core::render::camera::{self, Lens};
 use engine::core::render::video::{Quality, VideoPreferences};
 use engine::core::render::world::clouds::CloudDrift;
 use engine::core::render::world::gpu::impostor::{
-    ATLAS_PIXELS, CELL_PIXELS, CellView, ImpostorStore, ImpostorTexels, cell_of,
+    ATLAS_PIXELS, CELL_PIXELS, CellView, IMPOSTORS, ImpostorBlocks, ImpostorStore, ImpostorTexels,
+    cell_of,
 };
+use engine::core::render::world::gpu::kind::KindSeenFromAbove;
 use engine::core::render::world::sky::Daylight;
 use engine::core::render::world::{self, WorldScenePlugin};
-use engine::core::units::{Degrees, Meters};
+use engine::core::units::{Bytes, Degrees, Meters};
 use engine::core::vfx::render::VfxMaterialsPlugin;
+use engine::core::work::Work;
+use engine::systems::area::prop::PropDef;
 use engine::systems::area::rain::{RainField, Shelter};
-use engine::systems::area::scenery::{self, Eyes, SceneryPlugin, Sight};
+use engine::systems::area::scenery::{self, Eyes, PropKindAsked, PropKinds, SceneryPlugin, Sight};
 use engine::systems::area::{self, AreaDef};
+use engine::systems::launch::LOCAL_DERIVED_MOST;
 use serde_json::json;
 use testkit::{Game, Map, box_glb, path};
 
 use crate::gpu::Gpu;
 
-const FIELD: f32 = 32.0;
+/// Where the views of these tests tell positions from: the ground's corner, as every world's
+/// origin starts.
+const ORIGIN: RenderOrigin = RenderOrigin::CORNER;
+
+const FIELD: f64 = 32.0;
 const SIDE: u32 = 256;
 const FOV: Degrees = Degrees(50.0);
 /// How far the block's shader stretches it sideways past its mesh.
@@ -75,19 +85,42 @@ const LOWER: UVec2 = UVec2::new(CELL_PIXELS / 2, 5 * CELL_PIXELS / 8);
 /// each impostor, the painted block's and a plain magenta block's drawn by no shader of the
 /// game's, as bright as the camera sees its mesh from the same side up close. The atlases are
 /// kept under the profile, and the next start of the same game on the same profile reads them
-/// from there instead of baking them again.
+/// from there instead of baking them again: kept atlases made read-only are still as they were.
+/// How each model is seen from above is kept there with them, and the next start knows it as it
+/// is kept.
+///
+/// The atlas holds no more than its pool may. With both blocks standing as their impostors, the
+/// pool is bounded to one atlas: the block whose atlas loses its layer draws as its model, so
+/// the camera sees both as bright as before, and the pool holds what it may. Once the bound is
+/// lifted the atlas grows for the one that lost its layer, read from the profile as it was kept.
 #[test]
 fn a_prop_models_impostor_is_baked_once_and_read_from_the_profile_after() {
-    let gpu = crate::gpu::exclusive();
+    let alone = crate::gpu::alone();
+    let gpu = &alone.gpu;
     let folder = tempfile::tempdir().expect("a scratch folder");
     let profile = tempfile::tempdir().expect("a scratch profile");
     field().write_to(folder.path());
+    Profile(profile.path().to_path_buf()).install_derived(LOCAL_DERIVED_MOST);
 
-    let (mut baked, image) = stand(&gpu, field(), folder.path(), profile.path(), FAR);
+    let (mut baked, image) = stand(gpu, field(), folder.path(), profile.path(), FAR);
+    assert!(
+        settle(&mut baked, Duration::from_secs(60), |_| {
+            kept_atlases(profile.path()).len() >= MODELS
+        }),
+        "an atlas kept under the profile for each of the game's models"
+    );
     let atlases = kept_atlases(profile.path());
-    let written = std::fs::metadata(&atlases[0].0)
-        .and_then(|meta| meta.modified())
-        .expect("the atlas file's time");
+    let written: Vec<(std::path::PathBuf, Vec<u8>)> = atlases
+        .iter()
+        .map(|(path, _)| {
+            let mut kept = std::fs::metadata(path)
+                .expect("the atlas file")
+                .permissions();
+            kept.set_readonly(true);
+            std::fs::set_permissions(path, kept).expect("the atlas made read-only");
+            (path.clone(), std::fs::read(path).expect("the atlas file"))
+        })
+        .collect();
     let from_above = cell_of(Vec3::Y).floor().as_uvec2();
     let texels = atlases
         .into_iter()
@@ -98,7 +131,39 @@ fn a_prop_models_impostor_is_baked_once_and_read_from_the_profile_after() {
         })
         .expect("the painted block's atlas, red from above");
     let seen = picture(&mut baked, &image);
+    let bound = PoolBound::of_one_atlas();
+    assert!(
+        settle(&mut baked, Duration::from_secs(60), |app| {
+            IMPOSTORS.held() <= ONE_ATLAS && !world::readying(app.world_mut())
+        }),
+        "the pool holds no more than it may: {:?}",
+        IMPOSTORS.held()
+    );
+    let crowded = picture(&mut baked, &image);
+    drop(bound);
+    assert!(
+        settle(&mut baked, Duration::from_secs(60), |app| {
+            IMPOSTORS.held() > ONE_ATLAS && !world::readying(app.world_mut())
+        }),
+        "with room again, the atlas grows for the one that lost its layer"
+    );
+    let back = picture(&mut baked, &image);
     drop(baked);
+    for (what, wanted) in [
+        ("the painted block", is_painted as fn([u8; 3]) -> bool),
+        ("the plain block", is_magenta),
+    ] {
+        let before = mean_luma(&pixels_of(&seen, FAR_WINDOW, wanted));
+        for (when, seen) in [("without room", &crowded), ("with room again", &back)] {
+            let pixels = pixels_of(seen, FAR_WINDOW, wanted);
+            assert!(!pixels.is_empty(), "{what} shows {when}");
+            let now = mean_luma(&pixels);
+            assert!(
+                (now - before).abs() <= ALIKE * before,
+                "{what} is as bright {when} as it was: {now} against {before}"
+            );
+        }
+    }
 
     let middle = middle_of(&texels, from_above);
     assert!(
@@ -143,8 +208,7 @@ fn a_prop_models_impostor_is_baked_once_and_read_from_the_profile_after() {
         rows(&blue)
     );
 
-    let (mut again, image) = stand(&gpu, field(), folder.path(), profile.path(), NEAR);
-    let atlases = kept_atlases(profile.path());
+    let (mut again, image) = stand(gpu, field(), folder.path(), profile.path(), NEAR);
     let near = picture(&mut again, &image);
     for (what, wanted) in [
         ("the painted block", is_painted as fn([u8; 3]) -> bool),
@@ -165,23 +229,154 @@ fn a_prop_models_impostor_is_baked_once_and_read_from_the_profile_after() {
              against {close} near"
         );
     }
-    let kept = std::fs::metadata(&atlases[0].0)
-        .and_then(|meta| meta.modified())
-        .expect("the atlas file's time");
-    assert_eq!(
-        kept, written,
-        "the atlas was read, not baked and written again"
-    );
+    for (path, bytes) in written {
+        let still = std::fs::metadata(&path).expect("the atlas file");
+        assert!(
+            still.permissions().readonly() && std::fs::read(&path).ok() == Some(bytes),
+            "the atlas was read, not baked and written again: {}",
+            path.display()
+        );
+    }
     assert_eq!(
         again.world().resource::<ImpostorStore>().pending(),
         0,
         "every impostor stands"
     );
+    let content = again.world().resource::<Content>().clone();
+    for name in ["block", "plain"] {
+        let prop = content
+            .by_path::<PropDef>(&path("prop", name))
+            .expect("the prop loads");
+        let key = PropKinds::key(&content, prop);
+        let kept = KindSeenFromAbove::kept(&key);
+        let work = again.world().resource::<Work>().clone();
+        let asked = again
+            .world_mut()
+            .resource_mut::<PropKinds>()
+            .ask(&work, (&key, &content, prop));
+        assert!(
+            matches!((&kept, &asked), (Some(kept), PropKindAsked::Seen(seen)) if **seen == *kept),
+            "how the {name} is seen from above is kept under the profile, and the next start \
+             knows it as it is kept"
+        );
+    }
 }
 
-/// A field with the two blocks on it, standing before a camera `eye` off the field's middle
-/// through the whole render app on `profile` until nothing is readying: the app, kept so what it
-/// holds can be asked, and the camera's picture.
+/// Room for one atlas and not for two.
+const ONE_ATLAS: Bytes = Bytes::mebibytes(1);
+
+/// The impostors' pool bounded to one atlas for as long as this lives.
+struct PoolBound;
+
+impl PoolBound {
+    fn of_one_atlas() -> PoolBound {
+        IMPOSTORS.bound(ONE_ATLAS);
+        PoolBound
+    }
+}
+
+impl Drop for PoolBound {
+    fn drop(&mut self) {
+        IMPOSTORS.bound(Bytes(0));
+    }
+}
+
+/// A prop that varies shows each of its instances in a colour of its own, alike near and far: a
+/// field of green blocks whose hue may stray as far as a cyan or a yellow shows its blocks in
+/// hues spread far wider than a field of the same blocks that doesn't vary, whether the camera
+/// stands near enough to see their meshes or far enough off to see their impostors.
+#[test]
+fn a_prop_that_varies_shows_each_instance_in_a_colour_of_its_own_alike_near_and_far() {
+    let alone = crate::gpu::alone();
+    let gpu = &alone.gpu;
+    let profile = tempfile::tempdir().expect("a scratch profile");
+    let spread = |varies: bool, eye: Vec3, window: u32| {
+        let folder = tempfile::tempdir().expect("a scratch folder");
+        grove(varies).write_to(folder.path());
+        let (mut app, image) = stand(gpu, grove(varies), folder.path(), profile.path(), eye);
+        let seen = picture(&mut app, &image);
+        let hues: Vec<f32> = pixels_of(&seen, window, is_vivid)
+            .into_iter()
+            .map(|(_, color)| hue(color))
+            .collect();
+        assert!(hues.len() > 20, "the blocks show from {eye}");
+        let mean = hues.iter().sum::<f32>() / hues.len() as f32;
+        (hues.iter().map(|hue| (hue - mean).powi(2)).sum::<f32>() / hues.len() as f32).sqrt()
+    };
+    for (what, eye, window) in [("near", NEAR, NEAR_WINDOW), ("far", FAR, FAR_WINDOW)] {
+        let plain = spread(false, eye, window);
+        let varied = spread(true, eye, window);
+        assert!(
+            varied > plain + STRAYS_AT_LEAST,
+            "seen {what}, the varied blocks' hues spread wider than the plain ones': \
+             {varied}° against {plain}°"
+        );
+    }
+}
+
+/// How far the hues of a field of blocks that vary by `GROVE_HUE` either way spread at least
+/// past those of a field that doesn't, in degrees.
+const STRAYS_AT_LEAST: f32 = 15.0;
+/// How far the grove's blocks may turn their hue either way.
+const GROVE_HUE: f32 = 60.0;
+
+/// A field of small green blocks in rows round its middle, their hue varying by `GROVE_HUE`
+/// either way if it `varies`.
+fn grove(varies: bool) -> Game {
+    let rows: Vec<String> = (0..32).map(|_| ".".repeat(32)).collect();
+    let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
+    let mut fields = json!({ "footprint": { "type": "none" } });
+    if varies {
+        fields["varies"] = json!({ "hue": GROVE_HUE });
+    }
+    let blocks: Vec<serde_json::Value> = (0..5)
+        .flat_map(|row| (0..5).map(move |column| (row, column)))
+        .map(|(row, column)| {
+            json!({
+                "type": "prop",
+                "prop": path("prop", "block"),
+                "at": {
+                    "x": BLOCK.x + 2.5 * (f64::from(column) - 2.0),
+                    "y": BLOCK.y + 2.5 * (f64::from(row) - 2.0),
+                },
+            })
+        })
+        .collect();
+    Game::new()
+        .prop_of(
+            "block",
+            box_glb(Vec3::new(1.0, 1.5, 1.0), "paint", [0.1, 0.8, 0.1, 1.0]),
+            fields,
+        )
+        .area("field", &Map::of(&rows), serde_json::Value::Array(blocks))
+        .hero("field", 2.0, 2.0)
+}
+
+/// Whether `color` is coloured enough for its hue to tell: its channels far apart for how
+/// bright it is.
+fn is_vivid([r, g, b]: [u8; 3]) -> bool {
+    let (high, low) = (r.max(g).max(b), r.min(g).min(b));
+    high > 40 && f32::from(high - low) > 0.5 * f32::from(high)
+}
+
+/// The hue of `color` round the colour wheel, in degrees.
+fn hue([r, g, b]: [u8; 3]) -> f32 {
+    let [r, g, b] = [r, g, b].map(f32::from);
+    let (high, low) = (r.max(g).max(b), r.min(g).min(b));
+    let span = high - low;
+    let sixth = if high == r {
+        ((g - b) / span).rem_euclid(6.0)
+    } else if high == g {
+        (b - r) / span + 2.0
+    } else {
+        (r - g) / span + 4.0
+    };
+    sixth * 60.0
+}
+
+/// `game`'s field, standing before a camera `eye` off the field's middle through the whole render
+/// app on `profile` until nothing is readying: the app, kept so what it holds can be asked, and
+/// the camera's picture.
 fn stand(gpu: &Gpu, game: Game, folder: &Path, profile: &Path, eye: Vec3) -> (App, Handle<Image>) {
     let content = game.load();
     let id = content
@@ -233,7 +428,10 @@ fn stand(gpu: &Gpu, game: Game, folder: &Path, profile: &Path, eye: Vec3) -> (Ap
     );
     let world = app.world_mut();
     let middle = Pos::new(FIELD / 2.0, FIELD / 2.0);
-    let eye = Vec3::new(middle.x, eye.y, middle.y + eye.z);
+    let eye = ORIGIN.world_point(
+        Pos::new(middle.x, middle.y + f64::from(eye.z)),
+        Meters(f64::from(eye.y)),
+    );
     let mut image = Image::new_target_texture(SIDE, SIDE, TextureFormat::Rgba8UnormSrgb, None);
     image.sampler = ImageSampler::linear();
     image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
@@ -243,7 +441,8 @@ fn stand(gpu: &Gpu, game: Game, folder: &Path, profile: &Path, eye: Vec3) -> (Ap
         RenderTarget::Image(image.clone().into()),
         camera::lens(FOV, SIDE, SIDE),
         camera::picture(testkit::look().picture),
-        Transform::from_translation(eye).looking_at(Vec3::new(middle.x, 0.0, middle.y), Vec3::Y),
+        Transform::from_translation(eye)
+            .looking_at(ORIGIN.world_point(middle, Meters(0.0)), Vec3::Y),
     ));
     let stood = scenery::spawn(world, &content, &area, RenderLayers::default());
     scenery::view_from(
@@ -254,7 +453,7 @@ fn stand(gpu: &Gpu, game: Game, folder: &Path, profile: &Path, eye: Vec3) -> (Ap
             reach: Meters(FIELD),
             horizon: None,
             lens: Lens::new(SIDE as f32, FOV),
-            eyes: Eyes::standing(eye, middle, Meters(0.0)),
+            eyes: Eyes::standing(ORIGIN.world_space(eye), middle, Meters(0.0)),
         },
     );
     assert!(
@@ -262,12 +461,6 @@ fn stand(gpu: &Gpu, game: Game, folder: &Path, profile: &Path, eye: Vec3) -> (Ap
             !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
         }),
         "the scenery stands whole, its impostors with it"
-    );
-    assert!(
-        settle(&mut app, Duration::from_secs(60), |app| {
-            kept_atlases(app.world().resource::<Profile>().0.as_path()).len() == MODELS
-        }),
-        "an atlas kept under the profile for each of the field's models"
     );
     (app, image)
 }
@@ -395,20 +588,25 @@ fn field() -> Game {
         .hero("field", 2.0, 2.0)
 }
 
-/// Every atlas file kept under `profile`.
-/// The atlas files under `profile` that read whole, sorted by path, each with its texels.
+/// The atlas files under `profile` that read whole, sorted by path, each with the texels its
+/// blocks show.
 fn kept_atlases(profile: &Path) -> Vec<(std::path::PathBuf, ImpostorTexels)> {
-    let mut kept: Vec<_> = std::fs::read_dir(profile.join("impostors"))
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter_map(|entry| {
-                    let texels = ImpostorTexels::from_file(&std::fs::read(entry.path()).ok()?)?;
-                    Some((entry.path(), texels))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut folders = vec![profile.to_path_buf()];
+    let mut kept = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else if let Some(texels) = std::fs::read(&path)
+                .ok()
+                .and_then(|file| ImpostorBlocks::from_file(&file))
+                .map(|blocks| blocks.texels())
+            {
+                kept.push((path, texels));
+            }
+        }
+    }
     kept.sort_by(|(a, _), (b, _)| a.cmp(b));
     kept
 }

@@ -9,7 +9,6 @@ use super::{AccountNumber, ServerSociety, Society};
 use crate::core::content::Content;
 use crate::core::time::UnixMillis;
 use crate::systems::account::AccountId;
-use crate::systems::area::AreaId;
 use crate::systems::area_instance::AreaInstanceShown;
 use crate::systems::area_instance::roster::InstanceCallShown;
 use crate::systems::mail;
@@ -17,6 +16,7 @@ use crate::systems::market::{self, ListingRow};
 use crate::systems::party::PartyShown;
 use crate::systems::player::CharacterAccount;
 use crate::systems::player::roster::ServerRoster;
+use crate::systems::region::Whereabouts;
 use crate::systems::social_request::{
     AcceptsRequestsFrom, SocialRequest, SocialRequestId, SocialRequestKind,
 };
@@ -61,8 +61,8 @@ pub struct SocietyView {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct FriendRow {
     pub character: SocietyMember,
-    /// The area they play in, while they are at their character.
-    pub online_in: Option<AreaId>,
+    /// Where they play, while they are at their character.
+    pub online_in: Option<Whereabouts>,
     pub last_seen: UnixMillis,
     /// Whether they are in a party that is not the account's own.
     pub in_a_party: bool,

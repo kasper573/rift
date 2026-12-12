@@ -62,10 +62,9 @@ folder, and starts the other binaries from its own binaries folder when a comman
 
 | Command | What it does |
 | --- | --- |
-| [`rift check <game>`](#checking-a-game) | Checks that the game loads whole, reads as the editor writes it, and has its maps baked. |
+| [`rift check <game>`](#checking-a-game) | Checks that the game loads whole and reads as the editor writes it. |
 | [`rift format <game>`](#checking-a-game) | Rewrites the files that don't. |
 | [`rift fit <game> <prop>…`](#fitting-footprints) | Shapes props' footprints to their models. |
-| [`rift bake maps <game>`](#baking-the-maps) | Bakes the maps of every area into its bundle. |
 | [`rift ask <game>`](#asking-about-a-game) | Answers the probe's questions about the game, without a client. |
 | [`rift render area <game> <shot> <out>`](#rendering-an-area) | Draws a picture of an area off screen. |
 | [`rift render dialogue <game> <out>`](#rendering-the-dialogue) | Draws the dialogue in every style it sets, over many grounds. |
@@ -85,11 +84,11 @@ rift check <game>
 rift format <game>
 ```
 
-`rift check` fails unless the game loads whole, every file reads exactly as the editor writes it, so
-that saving the game in the editor changes only what was edited, and the map of every area is baked
-from the area as it is (see [baking the maps](#baking-the-maps)). It bakes nothing itself, and takes
-no GPU: a map's keys are worked out from the area's files alone. `rift format` rewrites the files that
-read otherwise: what each holds stays, only its layout changes.
+`rift check` fails unless the game loads whole and every file reads exactly as the editor writes it,
+so that saving the game in the editor changes only what was edited. A game holds only what its
+designers authored: a file worked out from others (a map's pictures, a coarser level of the ground)
+is no part of any bundle, and the check refuses it. `rift format` rewrites the files that read
+otherwise: what each holds stays, only its layout changes.
 
 ### Fitting footprints
 
@@ -103,24 +102,19 @@ round all of the model a walker would meet, not only what touches the ground: a 
 over a narrow foot blocks as far as it bulges, and a crown overhead is walked under. A walker is as
 tall as the game's player unless `--tall` says otherwise; a low height fits a tree to its trunk alone.
 
-### Baking the maps
+### What the binaries work out for themselves
 
-```sh
-rift bake maps <game> [--profile <dir>]
-```
+A game ships only what its designers authored. Everything worked out from it (the coarser levels of
+an area's ground over the tiles authored under them, the pictures of the maps a player opens) is
+worked out by the binary that needs it, where it needs it, and kept on its own machine to read
+again, as a graphics driver keeps the shaders it compiled. Each piece is named by a hash of the
+files it was worked out from, so a change to the game works out again only what the change reaches.
+The game client and the editor keep it in their profile, the game server in its `DERIVED_DIR`, and
+`rift` in the folder `--derived` names, each held under a size it may not pass, the pieces read
+longest ago let go first.
 
-The maps a player opens show each area as a survey map draws it, from pictures the designer bakes
-into the area's bundle: `map/<level>_<column>_<row>.webp`, a picture of each square of every level,
-and `map.json`, the key each was drawn from. The game only ever reads them, so they cost a player's
-machine nothing to draw. The editor bakes them from its File menu, and bakes an area that has no map
-at all on its own (a new area, or a game never baked) as soon as it holds one; `rift bake maps`
-bakes them off screen the same way. Both need a GPU, as each prop is drawn from its impostor.
-
-A bake draws again only the squares whose key changed: a square's key is made of the ground, the
-props and the style it shows, so an edit puts only the squares it reaches out of date. Until the maps
-are baked again, the game shows them as they were baked, and `rift check` names every area whose map
-is out of date. `--profile` keeps the models' impostors between bakes, as a player's profile keeps
-them.
+The maps show each area as a survey map draws it. The game client draws each square as it is first
+looked at, the coarsest first, and keeps the picture.
 
 ### Asking about a game
 
@@ -164,7 +158,7 @@ rift bench                  # the server's ticks, on a large game generated in c
 rift bench <game>           # the whole bench on a game
 ```
 
-Without a game, `rift bench` measures only the server. On a game it runs four parts in order, or only
+Without a game, `rift bench` measures only the server. On a game it runs five parts in order, or only
 those `--only` names:
 
 | Part | What it measures | Needs |
@@ -172,9 +166,11 @@ those `--only` names:
 | `server` | How long the server takes to tick copies of the game's spawn area, each full of players playing. | |
 | `client` | The game client's frame rate through a catalogue of scenarios. | Linux |
 | `editor` | The editor's frame rate through scenarios of its own. | Linux |
-| `memory` | Whether the server and the client hold their memory level as a player plays. | Linux |
+| `load` | How long the game takes to be ready: loaded, a server booted, `rift check` run twice and `rift ask`'s first answer. | |
+| `memory` | Whether the server and the client hold their memory level as a player plays and travels. | Linux |
 
-The server part runs inside `rift` itself. The other three start `game-server`, `game-client` and
+The server and load parts run inside `rift` itself, the load part timing the binaries it starts. The
+client, editor and memory parts start `game-server`, `game-client` and
 `editor` from the binaries folder, and play them on a desktop of the bench's own: a headless `weston`
 screen drawn on through `Xwayland`, the window seated there by `xdotool`, and a silent sink on a
 PulseAudio-compatible sound server (`pactl`). The frame rate is then the program's alone, and
@@ -219,18 +215,40 @@ would, through the program's own bindings, confirming each input through the pro
 | `still` | A still view of the game's home place. |
 | `orbit` | The camera turned a full circle there. |
 | `horizon` | The camera tilted there to look out over the land, as far as it lies. |
+| `horizon-orbit` | The camera, looking out over the land there, turned a full circle. |
+| `zoom` | The camera zoomed in as near as it comes and back out as far as it goes. |
+| `lookout` | The camera turned a full circle looking out from the game's lookout, the high place the view takes in the most land from. |
+| `journey` | The player put at each place of a journey across the home area in turn, each arrival timed until its scenery stands. |
+| `ride` | A ride over the land on the game's riding mount, from home some hundreds of metres off, and back. |
+| `fly` | A flight on the game's flying mount, looking out over the land, from home some hundreds of metres off, and back. |
 | `walk` | A walk from home across open ground, and back. |
 | `crossings` | A warp out of the home area crossed, and back. |
 | `combat` | Fights staged at the game's crowd place. |
+| `map` | The map opened, zoomed out as far as it goes and dragged about, then zoomed in as far as it goes and dragged about. |
 | `ui-storm` | Every tab of the menu opened and swept, then the interface dragged, scrolled and typed into. |
 | `players` | Fifty other players walking about the game's spawn, in view. |
 | `editor-open` | The editor's opening, until the area the game starts in stands in view. |
 | `editor-camera` | The stage of that area turned, panned, and flicked in and out. |
+| `editor-zoom-out` | The stage drawn back from as near as it comes to as far as it goes a few steps at a time, turned all the way round at each. |
+| `editor-fly` | The stage drawn in close and dragged along the ground, drag after drag, and back. |
+| `editor-jump` | The stage drawn back, dragged far off and drawn in close there, to three other parts of the area. |
 | `editor-brush` | Its terrain sculpted. |
+| `editor-brush-wide` | Its terrain sculpted with the brush at its largest, from farther back. |
+| `editor-place` | Props put down with a click each. |
+| `editor-move` | What the stage holds near its middle dragged about. |
+| `editor-scatter` | Scatters laid by dragging regions out. |
+| `editor-clipboard` | What the stage holds picked, copied, pasted beside it and deleted. |
+| `editor-undo` | Strokes of the brush undone, then done again. |
+| `editor-scene` | The scene's tree scrolled through, its folders opened and rows in them framed on the stage. |
+| `editor-paint` | Its ground painted with its first terrain. |
+| `editor-water` | Water laid with its first water. |
+| `editor-switch` | The game's widest other area opened from the files' filter, and the first area's tab clicked again. |
 | `editor-overview` | The stage of the home area turned and panned, drawn back as far as it goes. |
 
 A scenario the game has nothing to play with is left out: `walk` without open ground to walk to,
-`crossings` without a warp out of the home area, `combat` without a crowd place.
+`crossings` without a warp out of the home area, `combat` without a crowd place, `lookout` and
+`journey` without walkable ground, `ride` and `fly` without such a mount, `editor-paint` and
+`editor-water` without a terrain or a water, `editor-switch` without another area.
 
 These flags choose what runs:
 
@@ -259,27 +277,46 @@ optional:
 | `walk_to` | The ground the `walk` ends at. | Open ground some way from home, found in the content. |
 | `tabs` | The input actions that open the tabs of the menu `ui-storm` opens, in turn. | Every tab of the menu, the Character tab last. |
 | `character` | The test character the scenarios play. | The game's first, or a fresh one where it has none. |
+| `lookout` | A high place the view takes in the most land from. | The highest walkable ground of home's area. |
+| `journey` | Places far apart, each new to the player, the journey visits in turn. | Walkable ground nearest each point of a four by four lattice over home's area. |
+| `ride` | The mount `ride` rides. | The game's first mount that rides the ground. |
+| `fly` | The mount `fly` flies. | The game's first mount that flies. |
 
 #### What a scenario must meet
 
-Every scenario's frames are held to the same criteria:
+Every scenario's frames are held to:
 
-- a mean frame rate at or over the floor of its video preset: 60 fps at the highest, 90 fps at the
-  lowest;
-- at most 1% of frames slower than the floor's period;
-- no frame longer than 48 ms;
-- nothing the view takes in missing. An opening is spared this one, as its view is still arriving.
+- a mean frame rate at or over a floor: its video preset's, and higher for a scenario that asks
+  less of the machine, so that weaker machines have room;
+- smoothness: outside arrivals, all but a small share of the time passes in frames no slower than
+  the preset's floor. The share is of time, not of frames, so a faster machine is judged alike;
+- no stall: no frame longer than the stall bound. The editor may take one a scenario, but never a
+  freeze, and its opening one more: its window's first picture;
+- nothing the view takes in missing outside arrivals. The editor may show a little, measured in
+  time; an opening is spared this, as its view is still arriving;
+- how long an arrival may take: from a move of the view somewhere new (a warp, a leap of the
+  editor's camera, another area opened) until the area stands there. An arrival is judged by its
+  time and its stalls alone.
 
-The `desktop` scenario guards the measurement itself. The engine's emptiest view must draw at over
-300 fps whatever the benched game costs to draw; when it doesn't, the desktop is holding the frames
-back, every scenario would measure the desktop rather than the engine, and the harness fails. A
-machine whose load average is over half its cores is warned about, as its frames measure that load
-too.
+Their values live in the bench alone. A scenario that misses one says by how much, against its
+bound.
 
-The memory part has a rule of its own. It crosses a player back and forth between the spawn area and
+`--confined` judges the client by what a machine of few cores must hold: the rate a display shows
+and a longer arrival. The bench confines nothing itself, since the programs size their thread pools
+by the cores they are given: start it confined to the cores meant, as with `taskset`.
+
+The `desktop` scenario guards the measurement itself. The engine's emptiest view must draw far
+faster than any floor whatever the benched game costs to draw; when it doesn't, the desktop is
+holding the frames back, every scenario would measure the desktop rather than the engine, and the
+harness fails. A machine whose load average is over half its cores is warned about, as its frames
+measure that load too.
+
+The memory part has rules of its own. It crosses a player back and forth between the spawn area and
 the area its first warp leads to, then stands them still: once the first crossings have filled the
-caches, the server and the client must hold the memory level those reached. A game with no warp out
-of its spawn area is not measured.
+caches, the server and the client must hold the memory level those reached. Then it puts the player
+through the journey, every place new to them: whatever the caches take, the memory must level off
+over the journey's second half rather than grow with every place visited, however far it leads. A
+game with no warp out of its spawn area skips the crossings.
 
 #### The report
 
@@ -289,8 +326,9 @@ it.
 
 `--compare <report>` holds the run against an earlier run's report, and fails when a scenario that
 passed now fails, a mean frame rate fell by more than a tenth, a p99 frame time rose by more than
-a fifth, or, measured at the same load, the server's mean tick rose by more than a tenth or its p99
-by more than a fifth:
+a fifth, a scenario's slowest arrival took a fifth and 30 frames longer to stand, a load took a fifth
+and a quarter of a second longer, or, measured at the same load, the server's mean tick rose by more
+than a tenth or its p99 by more than a fifth:
 
 ```sh
 rift bench <game> --report before.json    # before a change
@@ -448,14 +486,16 @@ required unless it says otherwise, and a binary refuses to start without one.
   its signature, so an unsigned JWT signs in any account), `TEST_CHARACTERS`, `EXIT_ON_STDIN_EOF`,
   where the game is saved (`STORE`: `postgres://…` for a database server, or `sqlite://…` for a
   file, in which it makes its one table when there is none), how many seconds it plays on between
-  two saves (`CHECKPOINT_EVERY`) and, optionally, `RNG_SEED`. Started on port 0 it picks free
+  two saves (`CHECKPOINT_EVERY`), the folder it keeps what it works out from the game's content in
+  and the most that may hold, in bytes (`DERIVED_DIR`, `DERIVED_MOST`), and, optionally, `RNG_SEED`. Started on port 0 it picks free
   ports, and prints them on stdout once players can connect. It does not start when it cannot
   reach its store, and refuses a sign-in whose saved character it cannot read (see
   [pushing the records](#pushing-the-records)). It saves every account and character as they stand at each save, and once more
   when it is told to stop, trying again for as long as its store refuses; told to stop a second
   time, it stops with what was not written named in its log.
 - **`game-client`** reads `RIFT_CLIENT_*`: the game server (`GAME_SERVER_URL`),
-  `AUTH`, `PROFILE_DIR`, `STRICT_SETTINGS` (whether the player's settings must be saved in the
+  `AUTH`, `PROFILE_DIR`, the most in bytes the profile keeps of what the client works out from the
+  game's content (`DERIVED_MOST`), `STRICT_SETTINGS` (whether the player's settings must be saved in the
   profile and read whole, the client panicking where they don't rather than starting on defaults),
   `EXIT_ON_STDIN_EOF` and, optionally, `ACCESS_TOKEN`, `PROBE` and where
   releases are published (`RELEASES_URL`, as the web-server's `DOWNLOADS_URL`), which it updates
@@ -504,8 +544,8 @@ The runtimes know no infrastructure, only protocols:
   someone or something in the world is the server's, so it means the same to every client.
 - **Test routes.** A game server with `TEST_CHARACTERS` set hands the game's test characters out
   over HTTP, to whoever drives it: `/test/character` makes the asking account's next sign-in play
-  one, and `/test/stage` has the character that account plays walk, fight or move, and sets the day
-  and the weather.
+  one, and `/test/stage` has the character that account plays walk, fight, move, mount or dismount, and
+  sets the day and the weather.
   `rift schema server` prints their schema.
 
 ## Development

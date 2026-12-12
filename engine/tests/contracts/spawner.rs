@@ -8,7 +8,7 @@ use engine::systems::combat::Blow;
 use engine::systems::movement::{self, position};
 use engine::systems::npc::{self, Npc, NpcDef};
 use engine::systems::spawner::{self, Spawned};
-use engine::systems::{GameSettings, actor, area, combat, region, sleep, stat};
+use engine::systems::{GameSettings, actor, area, combat, held_ground, sleep, stat};
 use serde_json::{Value, json};
 use testkit::{Game, Map, Sim, path};
 
@@ -78,7 +78,7 @@ fn a_freed_entry_is_filled_again_after_the_spawners_wait_by_a_fresh_draw_from_it
 #[test]
 fn a_spawner_turns_with_the_sky_from_one_share_to_the_next_over_its_wait_but_for_a_fight() {
     const LONG: usize = 160;
-    const SIGHT: f32 = 24.0;
+    const SIGHT: f64 = 24.0;
     let during = |time: &str| json!({ "type": "during", "time": time });
     let mut sim = field(
         LONG,
@@ -236,7 +236,7 @@ fn served(game: Game, area: &str, hour: f32) -> Sim {
         ));
     hold(&mut sim, hour);
     area::weather::turn_sky(&mut sim.world);
-    region::hold_whole(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
     engine::systems::spawn_scripts(&mut sim.world);
     sim
 }
@@ -263,7 +263,8 @@ fn kinds(sim: &mut Sim, npcs: &[Entity]) -> [bool; 2] {
 }
 
 #[test]
-fn an_entry_due_where_nobody_is_near_waits_until_a_player_brings_its_ground_back() {
+fn what_a_spawner_and_a_home_stand_goes_with_their_ground_and_is_back_when_a_player_returns_but_for_what_fell()
+ {
     const RESPAWN: f32 = 10.0;
     const HOME: Pos<Meters> = Pos::new(550.0, 6.0);
     let time = |name: &str, from: f32| json!({ "name": name, "from": from, "eases": 0.0, "color": [0, 0, 0], "icon": "icons/time.png" });
@@ -301,12 +302,11 @@ fn an_entry_due_where_nobody_is_near_waits_until_a_player_brings_its_ground_back
         })
         .load_to_play();
     let mut sim = Sim::new(content.clone());
-    let field = area::load(&content, sim.id::<area::AreaDef>("field"));
     sim.serve("field").add(
         (
             area::weather::turn_sky,
             sleep::settle,
-            region::settle,
+            held_ground::settle,
             spawner::tend,
         )
             .chain(),
@@ -314,38 +314,43 @@ fn an_entry_due_where_nobody_is_near_waits_until_a_player_brings_its_ground_back
     hold(&mut sim, NOON);
     let hero = sim.join(1);
     // The ground is held on a thread of its own, which takes real time, not the world's.
-    let go_to = |sim: &mut Sim, x: f32, until: &dyn Fn(&mut Sim) -> bool| {
+    let go_to = |sim: &mut Sim, x: f64, until: &dyn Fn(&mut Sim) -> bool| {
         sim.world
             .entity_mut(hero)
             .insert(movement::Position::at(Pos::new(x, 6.0)));
-        let mut waited = 0;
-        while !until(sim) && waited < 1000 {
+        let began = std::time::Instant::now();
+        while !until(sim) {
+            assert!(
+                began.elapsed() < std::time::Duration::from_secs(60),
+                "the ground at {x} came or went"
+            );
             std::thread::sleep(std::time::Duration::from_millis(5));
             sim.tick();
-            waited += 1;
         }
     };
 
     go_to(&mut sim, 545.0, &|sim| standing(sim).len() == 2);
     let hawk = sim.npc("hawk");
-    go_to(&mut sim, 4.0, &|_| !field.mesh().walkable(HOME));
     sim.world.despawn(hawk);
-    hold(&mut sim, MIDNIGHT);
-    sim.later(RESPAWN + 1.0);
-    hold(&mut sim, NOON);
-    sim.later(1.0);
+    go_to(&mut sim, 4.0, &|sim| {
+        !held_ground::holds(&sim.world, Rect::new(HOME, Size::zero()))
+    });
     assert!(
         standing(&mut sim).is_empty(),
-        "an entry due on ground nobody holds stays empty: a spawner's, and that of a resident \
-         back from its hours away"
+        "what stood on the ground let go is gone with it"
     );
-    go_to(&mut sim, 545.0, &|sim| standing(sim).len() == 2);
+
+    sim.run(RESPAWN / 2.0);
+    go_to(&mut sim, 545.0, &|sim| standing(sim).len() == 1);
     let keeper = sim.npc("keeper");
     assert_eq!(
         (sim.npcs("hawk").len(), position(&sim.world, keeper)),
-        (1, Some(HOME)),
-        "each entry fills once a player brings its ground back, the resident at its home"
+        (0, Some(HOME)),
+        "a player back, the resident stands at its home at once, and what fell stays down for \
+         its wait, which the leave didn't cut short"
     );
+    sim.run(RESPAWN);
+    assert_eq!(sim.npcs("hawk").len(), 1, "its wait over, it is back");
 }
 
 #[test]

@@ -12,8 +12,10 @@ pub struct Derived<T> {
 impl<T> Derived<T> {
     pub fn of(doc: &SceneDoc) -> Derived<T> {
         Derived {
-            generation: doc.generation,
-            values: (0..doc.entries.len()).map(|_| OnceLock::new()).collect(),
+            generation: doc.index.generation,
+            values: (0..doc.index.entries.len())
+                .map(|_| OnceLock::new())
+                .collect(),
         }
     }
 

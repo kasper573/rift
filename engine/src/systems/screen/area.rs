@@ -1,6 +1,9 @@
+use std::time::{Duration, Instant};
+
 use ui::egui;
 use ui::float;
 
+use bevy::diagnostic::FrameCount;
 use bevy::prelude::*;
 use bevy_egui::EguiPrimaryContextPass;
 use ui::dusk;
@@ -8,6 +11,8 @@ use ui::face::TextRole;
 use ui::ink::Ground;
 
 use super::ClientScreen;
+use super::cover::{self, ViewWait};
+use crate::core::audio::playback::Listener;
 use crate::core::audio::soundscape::{Soundscape, SoundscapeZone};
 use crate::core::content::Content;
 use crate::core::gui::{self, Band};
@@ -17,23 +22,23 @@ use crate::core::render::camera::CameraRigSystems;
 use crate::core::render::transition::{
     self, ActiveTransition, ScreenTransitionPhase, WorldViewSystems,
 };
-use crate::core::render::world::readying;
 use crate::core::text::{self, LineText, TextLook};
 use crate::core::time;
+use crate::core::timeline;
 use crate::core::units::{Meters, Radians, Seconds};
 use crate::systems::actor::Actor;
-use crate::systems::area::rain::{self, RainHeard};
+use crate::systems::area::ground_sound::{self, GroundHeard};
+use crate::systems::area::rain::{self, FallHeard};
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::sky::SkyNow;
-use crate::systems::area::{self, AreaId, AreaTag, scenery};
-use crate::systems::area_map;
+use crate::systems::area::{self, AreaId, AreaTag};
 use crate::systems::identity::GlobalId;
 use crate::systems::input::map::InputAction;
 use crate::systems::input::scope;
 use crate::systems::messages;
 use crate::systems::movement::{Position, RenderPosition};
+use crate::systems::player::AreaDrawn;
 use crate::systems::player::session::{self, MyCharacter};
-use crate::systems::player::{ARRIVAL_PATIENCE, AreaDrawn};
 
 pub struct AreaScreenPlugin;
 
@@ -56,15 +61,17 @@ impl Plugin for AreaScreenPlugin {
                     .in_set(Band::Notices)
                     .run_if(in_state(ClientScreen::Area)),
             )
-            .add_systems(OnEnter(ClientScreen::Area), restart_patience)
             .add_systems(OnExit(ClientScreen::Area), (silence_soundscape, leave_area));
     }
 }
 
-#[derive(Resource, Default, Clone, Copy)]
+#[derive(Resource, Default, Clone)]
 struct AreaCrossing {
     last_seen: Option<Pose>,
     held: Option<Held>,
+    /// The frame the view came to show whole the place it was last put down in: uncovered, with
+    /// nothing it waits on left. None from when it is held until then.
+    shown_whole: Option<u32>,
 }
 
 #[derive(Clone, Copy)]
@@ -76,13 +83,22 @@ struct Pose {
     jumps: Jumps,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Held {
     since: Seconds,
-    pose: Pose,
     /// The first frame that draws a newly shown area is a long one. The view is revealed only
     /// after it, so that frame passes under the full cover.
     rendered: bool,
+    /// How long each thing it waited on, by its name, has kept the view covered, as of
+    /// `waited_until`, the first waited on first.
+    waited: Vec<(&'static str, Seconds)>,
+    waited_until: Seconds,
+}
+
+/// The frame the view came to show whole the place it was last put down in, uncovered with
+/// nothing it waits on left: none while it has yet to.
+pub fn shown_whole(world: &World) -> Option<u32> {
+    world.get_resource::<AreaCrossing>()?.shown_whole
 }
 
 /// The view is revealed when no crossing is held under the veil and no transition plays over it.
@@ -93,13 +109,18 @@ pub fn settled(world: &World) -> bool {
 
 pub fn carry_view_across(world: &mut World) {
     let now = time::uptime(world);
-    let AreaCrossing { last_seen, held } = *world.resource::<AreaCrossing>();
+    let frame = world.resource::<FrameCount>().0;
+    let AreaCrossing {
+        last_seen,
+        held,
+        mut shown_whole,
+    } = world.resource::<AreaCrossing>().clone();
     let (last_seen, held) = match session::me(world) {
         Some(character) => match (pose_of(world, character), held, last_seen) {
-            (None, _, _) => (last_seen, held),
+            (None, held, _) => (last_seen, held),
             (Some(pose), None, Some(seen)) if seen.left_for(&pose) => {
                 transition::freeze(world, seen.at, seen.heading);
-                (Some(pose), Some(Held::new(now, seen)))
+                (Some(pose), Some(Held::new(now)))
             }
             (Some(pose), None, Some(seen)) if seen.character == pose.character => {
                 (Some(pose), None)
@@ -109,18 +130,17 @@ pub fn carry_view_across(world: &mut World) {
                     Some(seen) => transition::freeze(world, seen.at, seen.heading),
                     None => transition::cover_unseen(world, pose.at),
                 }
-                (Some(pose), Some(Held::new(now, pose)))
+                (Some(pose), Some(Held::new(now)))
             }
             (Some(pose), Some(held), _) => {
-                let covering =
-                    world.resource::<ActiveTransition>().phase() == ScreenTransitionPhase::Out;
-                let drawable = !covering
-                    && area::render::shown(world) == Some(pose.area)
-                    && !scenery::standing(world)
-                    && !readying(world)
-                    && area_map::ready_for(world, pose.area);
-                if now - held.since > ARRIVAL_PATIENCE || (drawable && held.rendered) {
+                let waits = cover::view_waits(world, pose.area);
+                cover::await_view(world, pose.area, &waits);
+                let held = held.waited(&waits, now);
+                let drawable = waits.is_empty();
+                if drawable && held.rendered {
+                    held.tell(now);
                     reveal(world, pose);
+                    shown_whole = Some(frame);
                     (Some(pose), None)
                 } else {
                     (
@@ -134,30 +154,24 @@ pub fn carry_view_across(world: &mut World) {
             }
         },
         None => match (held, last_seen) {
-            (Some(held), _) if now - held.since > ARRIVAL_PATIENCE => {
-                transition::reveal(world, held.pose.at);
-                (None, None)
-            }
             (None, Some(pose)) if session::my_id(world).is_some() => {
                 transition::freeze(world, pose.at, pose.heading);
-                (None, Some(Held::new(now, pose)))
+                (None, Some(Held::new(now)))
             }
-            _ => (None, held),
+            (held, _) => (None, held),
         },
     };
-    *world.resource_mut::<AreaCrossing>() = AreaCrossing { last_seen, held };
+    let settled = held.is_none();
+    *world.resource_mut::<AreaCrossing>() = AreaCrossing {
+        last_seen,
+        held,
+        shown_whole: shown_whole.filter(|_| settled),
+    };
 }
 
 fn reveal(world: &mut World, pose: Pose) {
     transition::reveal(world, pose.at);
     world.write_message(AreaDrawn);
-}
-
-fn restart_patience(world: &mut World) {
-    let now = time::uptime(world);
-    if let Some(held) = world.resource_mut::<AreaCrossing>().held.as_mut() {
-        held.since = now;
-    }
 }
 
 impl Pose {
@@ -170,11 +184,41 @@ impl Pose {
 }
 
 impl Held {
-    fn new(since: Seconds, pose: Pose) -> Held {
+    fn new(since: Seconds) -> Held {
         Held {
             since,
-            pose,
             rendered: false,
+            waited: Vec::new(),
+            waited_until: since,
+        }
+    }
+
+    /// Counts the time since it was last told against each of `waits` the view still waits on.
+    fn waited(mut self, waits: &[ViewWait], now: Seconds) -> Held {
+        let passed = now - self.waited_until;
+        for wait in waits {
+            let name = wait.name();
+            match self.waited.iter_mut().find(|(waited, _)| *waited == name) {
+                Some((_, waited)) => *waited += passed,
+                None => self.waited.push((name, passed)),
+            }
+        }
+        self.waited_until = now;
+        self
+    }
+
+    /// Notes on the timeline how long the view was held, and how long for each thing it waited on.
+    fn tell(&self, now: Seconds) {
+        let held = Duration::from_secs_f64(f64::from((now - self.since).0).max(0.0));
+        let Some(began) = Instant::now().checked_sub(held) else {
+            return;
+        };
+        timeline::note("arrival: view held".to_owned(), began, held);
+        for &(name, waited) in &self.waited {
+            if waited.0 > 0.0 {
+                let waited = Duration::from_secs_f64(f64::from(waited.0));
+                timeline::note(format!("arrival: waited on {name}"), began, waited);
+            }
         }
     }
 }
@@ -195,11 +239,13 @@ fn pose_of(world: &World, character: Entity) -> Option<Pose> {
 /// where the character lands.
 fn leave_area(world: &mut World) {
     let now = time::uptime(world);
-    let AreaCrossing { last_seen, held } = *world.resource::<AreaCrossing>();
+    let AreaCrossing {
+        last_seen, held, ..
+    } = world.resource::<AreaCrossing>().clone();
     let held = match (last_seen, held) {
         (Some(pose), None) => {
             transition::freeze(world, pose.at, pose.heading);
-            Some(Held::new(now, pose))
+            Some(Held::new(now))
         }
         (Some(_), Some(held)) => Some(held),
         (None, _) => {
@@ -210,17 +256,19 @@ fn leave_area(world: &mut World) {
     *world.resource_mut::<AreaCrossing>() = AreaCrossing {
         last_seen: None,
         held,
+        shown_whole: None,
     };
 }
 
-/// Sounds the area the player's character stands in: its soundscape's zones, and its rain as hard
-/// as the listener hears it fall.
+/// Sounds the area the player's character stands in: its soundscape's zones, its rain and its
+/// snow as hard as the listener hears them fall, and the ground round the listener.
 fn play_area_soundscape(
     viewpoint: Res<MyCharacter>,
     areas: Query<&AreaTag>,
     content: Res<Content>,
-    heard: Option<Res<RainHeard>>,
+    (heard, listener): (Option<Res<FallHeard>>, Res<Listener>),
     sky: Option<Res<SkyNow>>,
+    mut ground: Local<Option<GroundHeardAt>>,
     mut soundscape: ResMut<Soundscape>,
 ) {
     let Some(area_id) = viewpoint
@@ -237,13 +285,37 @@ fn play_area_soundscape(
         .iter()
         .map(|soundscape| soundscape.zone(share))
         .collect();
-    zones.extend(rain::rain_zone(
+    zones.extend(rain::fall_zones(
         area,
-        heard.map_or(RainHeard::default(), |heard| *heard),
+        heard.map_or(FallHeard::default(), |heard| *heard),
     ));
+    if let Some(at) = listener.0 {
+        let cell = (at.x.floor(), at.y.floor());
+        let held = ground
+            .as_ref()
+            .is_some_and(|held| held.area == area_id && held.cell == cell);
+        if !held {
+            *ground = Some(GroundHeardAt {
+                area: area_id,
+                cell,
+                heard: ground_sound::ground_heard(area, &content, at),
+            });
+        }
+    }
+    if let Some(held) = ground.as_ref().filter(|held| held.area == area_id) {
+        zones.extend(ground_sound::ground_zones(area, &content, &held.heard));
+    }
     if soundscape.0 != zones {
         soundscape.0 = zones;
     }
+}
+
+/// The ground heard round the listener, worked out again as the listener steps into another of
+/// the ground's metre cells.
+struct GroundHeardAt {
+    area: AreaId,
+    cell: (f64, f64),
+    heard: GroundHeard,
 }
 
 fn silence_soundscape(mut soundscape: ResMut<Soundscape>) {

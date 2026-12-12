@@ -39,6 +39,8 @@ pub struct Playtest {
     probe: ProbeDriver,
     desktop: BenchDesktop,
     folder: TempDir,
+    /// When the client was started.
+    pub launched: Instant,
 }
 
 impl Playtest {
@@ -97,9 +99,11 @@ impl Playtest {
             probe: Some(listener.local_addr().expect("a bound probe port")),
             releases_url: None,
             updated_from: None,
+            derived_most: launch::LOCAL_DERIVED_MOST,
         };
         let desktop = BenchDesktop::open(folder.path());
         let log = File::create(folder.path().join(CLIENT_LOG)).expect("a client log");
+        let launched = Instant::now();
         let mut client = Command::new(binaries::beside(GAME_CLIENT))
             .envs(launch::env_of(CLIENT_ENV_PREFIX, &config))
             .envs(desktop.env())
@@ -128,6 +132,7 @@ impl Playtest {
             probe,
             desktop,
             folder,
+            launched,
         })
     }
 

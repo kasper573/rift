@@ -70,7 +70,7 @@ pub struct GameFiles {
 }
 
 /// Everything a walk of the folder found, sorted by kind.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Listing {
     pub settings: bool,
     /// Every content file's path, by table, sorted bytewise.
@@ -368,6 +368,48 @@ fn walk(
     }
 }
 
+/// `listing`, and the `errors` listing a folder found, as listing `folder` again finds them when
+/// only the parts of `bundles`, each a bundle the listing holds, changed: those bundles listed
+/// again, and the rest as it was.
+pub fn relist_bundles(
+    listing: &Listing,
+    errors: &[LoadError],
+    folder: &dyn ContentFolder,
+    bundles: &BTreeSet<&str>,
+    types: &[FileType],
+) -> (Listing, Vec<LoadError>) {
+    let mut listing = listing.clone();
+    let mut errors: Vec<LoadError> = errors
+        .iter()
+        .filter(|error| !bundles.iter().any(|bundle| of_bundle(error, bundle)))
+        .cloned()
+        .collect();
+    for &bundle in bundles {
+        let declared = listing
+            .content
+            .iter()
+            .find(|(_, paths)| {
+                paths
+                    .binary_search_by(|path| path.as_bytes().cmp(bundle.as_bytes()))
+                    .is_ok()
+            })
+            .and_then(|(table, _)| types.iter().find(|ty| ty.table == *table))
+            .map_or(&[][..], |ty| ty.parts);
+        let parts = bundle_parts(folder, bundle, declared, &mut errors);
+        listing.parts.insert(bundle.to_owned(), parts);
+    }
+    (listing, errors)
+}
+
+/// Whether listing the parts of `bundle` reported `error`.
+fn of_bundle(error: &LoadError, bundle: &str) -> bool {
+    error
+        .file
+        .strip_prefix(bundle)
+        .is_some_and(|rest| rest.starts_with('/'))
+        || (error.file == bundle && error.problem.rule == MISSING_FILE)
+}
+
 /// Every file of the bundle at `path`, from inside it, reporting a missing config and every file
 /// its type doesn't declare.
 fn bundle_parts(
@@ -433,11 +475,10 @@ fn every_file(
 }
 
 fn clashes(dir: &str, entries: &[FolderEntry], errors: &mut Vec<LoadError>) {
-    for (index, entry) in entries.iter().enumerate() {
-        if let Some(first) = entries[..index]
-            .iter()
-            .find(|other| other.name.eq_ignore_ascii_case(&entry.name))
-        {
+    let mut seen: HashMap<String, &FolderEntry> = HashMap::with_capacity(entries.len());
+    for entry in entries {
+        let first = *seen.entry(entry.name.to_ascii_lowercase()).or_insert(entry);
+        if !std::ptr::eq(first, entry) {
             errors.push(LoadError {
                 file: join(dir, &entry.name),
                 at: ErrorPlace::WholeFile,

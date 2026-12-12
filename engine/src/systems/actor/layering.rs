@@ -82,11 +82,11 @@ pub fn layered(
                     .map(|leg| leg.joints.iter().map(at).collect())
                     .collect();
                 let stepping = Stepping {
-                    stride: stride.0,
-                    lift: lift.0,
+                    stride: stride.0 as f32,
+                    lift: lift.0 as f32,
                     step: step.0,
                     lead: *lead,
-                    most_rise: most_rise.0,
+                    most_rise: most_rise.0 as f32,
                     most_pitch: *most_pitch,
                     most_roll: *most_roll,
                     settle: settle.0,
@@ -205,7 +205,7 @@ pub fn drive(
                 .any(|(held, hold, _)| held == hand && *hold == PropHold::Strapped),
             Runs::Steadying(hand) => {
                 let held = steady(*hand).map(|steady| SteadyHand {
-                    at: glam::Vec3::from_array(steady.at.map(|meters| meters.0)),
+                    at: glam::Vec3::from_array(steady.at.map(|meters| meters.0 as f32)),
                     hz: steady.sway.hz.0,
                     damping: steady.sway.damping,
                 });

@@ -7,6 +7,7 @@ use engine::core::content::Content;
 use engine::core::ground::{GroundSize, WaterSurface};
 use engine::core::math::{Offset, Pos};
 use engine::core::units::{Meters, Seconds};
+use engine::systems::actor::Hitbox;
 use engine::systems::actor::held::Held;
 use engine::systems::actor::skeleton::MoveName;
 use engine::systems::actor::{Motion, Playing};
@@ -21,13 +22,15 @@ use engine::systems::resource::{
 };
 use engine::systems::spawner::Spawned;
 use engine::systems::stat::{self, StatKind, Stats};
-use engine::systems::{actor, region};
+use engine::systems::{actor, held_ground, player};
 use serde_json::{Value, json};
 use testkit::{APEX, BODY, GEAR, Game, HEIGHTS, Map, Sim, path, rig_clips};
 
 const TAKES: f32 = 2.0;
+/// How wide a vein stands round its middle, where it takes room.
+const VEIN_ROOM: f64 = 0.4;
 const SWING: f32 = 0.5;
-const AWAY: f32 = 4.0;
+const AWAY: f64 = 4.0;
 const WALK: f32 = 3.0;
 /// Where the lake of a meadow that has one begins.
 const SHORE: f32 = 10.0;
@@ -228,6 +231,34 @@ fn two_workers_never_both_get_the_last_one() {
     }
 }
 
+/// A worker who leaves the world mid-work, whichever way their player went, leaves the world
+/// going on without them, and the resource to whoever comes next.
+#[test]
+fn a_worker_who_leaves_the_world_mid_work_leaves_the_resource_to_the_next() {
+    let (mut sim, vein) = quarry(json!({ "quantity": 2, "max_occupants": 1 }), |game| game);
+    let first = sim.join(1);
+    sim.equip(first, "pickaxe");
+    ask(&mut sim, 1, vein);
+    sim.run(WALK + SWING);
+    assert!(
+        sim.world.get::<Working>(first).is_some(),
+        "the first worker is at work"
+    );
+
+    player::depart(&mut sim.world, first);
+    sim.tick();
+    let next = sim.join(2);
+    sim.equip(next, "pickaxe");
+    ask(&mut sim, 2, vein);
+    sim.run(WALK + TAKES + 1.0);
+
+    assert_eq!(
+        sim.count(next, "ore"),
+        2,
+        "the next worker works the resource the first left"
+    );
+}
+
 #[test]
 fn a_resource_takes_what_it_spends_with_every_extraction_and_is_worked_from_as_far_as_it_reaches() {
     let blasted = json!({
@@ -335,7 +366,7 @@ fn a_spawner_on_water_keeps_its_resources_afloat_where_water_stands() {
     };
     let far = json!({ "reach": 8.0, "max_occupants": 8 });
     let (mut sim, on_land) = quarry(far.clone(), |game| lake(game, shoals(json!({}))));
-    region::hold_whole(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
     let mut spawned = sim
         .world
         .query_filtered::<(Entity, &Position, Has<ResourceAfloat>), With<Spawned>>();
@@ -381,6 +412,44 @@ fn a_spawner_on_water_keeps_its_resources_afloat_where_water_stands() {
     assert_eq!(refused(wolves), ["walks on water"]);
 }
 
+/// A spawner stands each resource clear of every resource standing, by the room both take: on
+/// ground with room for only a few, the rest wait for room rather than stand inside another.
+#[test]
+fn a_spawner_stands_its_resources_clear_of_each_other() {
+    let crowded = json!({
+        "type": "spawner",
+        "populations": [{
+            "spawns": [{ "type": "resource", "resource": path("resource", "vein") }],
+            "max_spawned_at_once": 24,
+        }],
+        "within": { "x": 8.0, "y": 3.0, "w": 2.0, "h": 2.0 },
+    });
+    let (mut sim, _) = quarry(json!({}), |game| {
+        game.prop("rock", json!({ "type": "circle", "radius": VEIN_ROOM }))
+            .area("meadow", &Map::open(20, 10), json!([crowded]))
+    });
+    held_ground::hold_whole(&mut sim.world);
+    let mut spawned = sim
+        .world
+        .query_filtered::<(&Position, &Hitbox), With<Spawned>>();
+    let veins: Vec<(Pos<Meters>, Meters)> = spawned
+        .iter(&sim.world)
+        .map(|(at, room)| (at.pos, room.0.radius))
+        .collect();
+    assert!(
+        !veins.is_empty() && veins.len() < 24 && veins[0].1 > Meters(0.0),
+        "the room holds a few, of some size: {veins:?}"
+    );
+    for (index, (at, room)) in veins.iter().enumerate() {
+        for (other, other_room) in &veins[index + 1..] {
+            assert!(
+                at.distance_to(*other) >= room.0 + other_room.0,
+                "veins at {at:?} and {other:?} stand inside each other"
+            );
+        }
+    }
+}
+
 /// A meadow holding one vein of `fields` a walk away from where players start, worked with a
 /// pick for two ore an extraction, in the game `more` adds to.
 #[test]
@@ -388,7 +457,7 @@ fn a_script_finds_the_resources_near_a_place_and_sets_what_they_hold() {
     let mut sim = deposits();
     let def = sim.id::<ResourceDef>("vein");
     let area = sim.id::<AreaDef>("meadow");
-    let mut vein = |x: f32, y: f32| resource::spawn(&mut sim.world, def, Pos::new(x, y), area);
+    let mut vein = |x: f64, y: f64| resource::spawn(&mut sim.world, def, Pos::new(x, y), area);
     let (struck, beside, far) = (vein(6.0, 5.0), vein(6.5, 5.5), vein(18.0, 5.0));
     sim.join(1);
 

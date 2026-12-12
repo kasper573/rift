@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use bevy_ecs::prelude::*;
+use engine::core::math::Pos;
 use engine::systems::actor::skeleton::EquipmentSlot;
 use engine::systems::equipment::{self, EquipRequest, Equipment, EquipmentPlace, UnequipRequest};
 use engine::systems::item::{self, Inventory, ItemDef, ItemId};
@@ -132,7 +133,36 @@ fn gear_taken_off_onto_a_slot_of_the_bag_lands_there() {
     );
 }
 
+#[test]
+fn gear_raises_the_maximum_a_character_arrives_with_from_the_moment_it_arrives() {
+    let (mut here, player) = wardrobe();
+    set_vitals(&mut here, player, 30.0, 30.0);
+    here.give(player, "crown", 1);
+    let crown = here.id::<ItemDef>("crown");
+    equipment::equip_from_bag(&mut here.world, player, crown).expect("the crown is worn");
+    here.run(0.1);
+    stat::refill(&mut here.world, player, Vital::Health);
+    assert_eq!(stat::current(&here.world, player, Vital::Health), 35.0);
+
+    let mut there = dressing_room();
+    let arrived = here.cross(player, &mut there, Pos::new(2.0, 2.0));
+    for tick in 0..10 {
+        there.tick();
+        assert_eq!(
+            stat::current(&there.world, arrived, Vital::Health),
+            35.0,
+            "the crown's bonus holds on tick {tick} of the arrival"
+        );
+    }
+}
+
 fn wardrobe() -> (Sim, Entity) {
+    let mut sim = dressing_room();
+    let player = sim.join(1);
+    (sim, player)
+}
+
+fn dressing_room() -> Sim {
     let content = Game::new()
         .area("room", &Map::open(5, 5), json!([]))
         .hero("room", 2.0, 2.0)
@@ -174,6 +204,21 @@ fn wardrobe() -> (Sim, Entity) {
                 "drain": { "type": "boost", "stat": "max_mana", "by": -10.0 },
             }),
         )
+        .equipment(
+            "crown",
+            json!({
+                "kind": { "type": "equipment", "category": path("equipment_category", GEAR), "wear": "worn", "slot": "head" },
+                "modules": [{ "type": "script", "script": "crown_raise.script.json" }],
+            }),
+        )
+        .script(
+            "crown_raise",
+            "item",
+            json!({
+                "activated": { "type": "on", "event": "activated", "next": "raise" },
+                "raise": { "type": "boost", "stat": "max_health", "by": 5.0 },
+            }),
+        )
         .load();
     let mut sim = Sim::new(content);
     sim.serve("room")
@@ -188,8 +233,7 @@ fn wardrobe() -> (Sim, Entity) {
         .plan(engine::core::script::run::FlowRunner::default())
         .plan(stat::SettleVitals::default());
     engine::systems::spawn_scripts(&mut sim.world);
-    let player = sim.join(1);
-    (sim, player)
+    sim
 }
 
 fn head() -> EquipmentPlace {

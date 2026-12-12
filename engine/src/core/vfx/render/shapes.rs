@@ -18,7 +18,7 @@ pub fn build(shape: &MeshShape) -> Option<Mesh> {
             angle,
             inner,
             outer,
-        } => Some(band(angle.0, inner.0, outer.0)),
+        } => Some(band(angle.0, inner.0 as f32, outer.0 as f32)),
         MeshShape::Tube {
             angle,
             bottom,
@@ -26,18 +26,25 @@ pub fn build(shape: &MeshShape) -> Option<Mesh> {
             height,
             twist,
             sides,
-        } => Some(prism(angle.0, bottom.0, top.0, height.0, twist.0, sides)),
+        } => Some(prism(
+            angle.0,
+            bottom.0 as f32,
+            top.0 as f32,
+            height.0 as f32,
+            twist.0,
+            sides,
+        )),
         MeshShape::Sphere { angle, from, to } => Some(sphere(angle.0, from.0, to.0)),
         MeshShape::Jaw {
             radius,
             angle,
             teeth,
-        } => Some(jaw(radius.0, angle.0, teeth)),
+        } => Some(jaw(radius.0 as f32, angle.0, teeth)),
         MeshShape::Burst {
             spikes,
             inner,
             outer,
-        } => Some(burst(spikes, inner.0, outer.0)),
+        } => Some(burst(spikes, inner.0 as f32, outer.0 as f32)),
         MeshShape::PathTube { .. } => None,
     }
 }

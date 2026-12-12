@@ -12,7 +12,7 @@ use engine::systems::npc::NpcDef;
 use engine::systems::shop::{
     self, SaleQuote, SaleVerdict, ShopDef, ShopRequest, ShopView, WareRefusal,
 };
-use engine::systems::{region, window};
+use engine::systems::{held_ground, window};
 use serde_json::{Value, json};
 use testkit::{Game, Map, Sim, path, said};
 
@@ -372,7 +372,7 @@ fn market() -> Sim {
             shop::refresh,
         ));
     engine::systems::spawn_scripts(&mut sim.world);
-    region::hold_whole(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
     sim
 }
 

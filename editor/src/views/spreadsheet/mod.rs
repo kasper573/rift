@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use ui::chip;
 use ui::egui;
@@ -28,7 +28,7 @@ use crate::app::Editor;
 use crate::forms::{self, FormCx, FormState};
 use crate::icons::{self, IconTone};
 use crate::keymap::EditorKey;
-use crate::project::{ContentEdit, RowSelection};
+use crate::project::{ContentEdit, Project, ProjectFiles, RowSelection};
 use crate::row_form::tune::{self, SfxTuneField, sfx_tune_field};
 use crate::schema::{self, SchemaKind};
 use crate::tabs::shown_path;
@@ -53,8 +53,9 @@ pub struct SpreadsheetState {
     pub form: FormState,
     pub last_edit: Option<(String, String, String)>,
     focus_editor: bool,
-    columns: Option<(u64, Arc<Vec<SpreadsheetColumn>>)>,
-    rows: Option<(u64, Arc<Vec<SpreadsheetRow>>)>,
+    columns: Option<ColumnsBuilt>,
+    rows: Option<RowsBuilt>,
+    shown: Option<ShownBuilt>,
 }
 
 impl SpreadsheetState {
@@ -453,6 +454,45 @@ fn leaves(
     }
 }
 
+/// The rows of a table as they were built from `files`, each by the file it was read from.
+struct RowsBuilt {
+    files: ProjectFiles,
+    rows: Arc<Vec<SpreadsheetRow>>,
+    by_file: HashMap<String, usize>,
+}
+
+impl RowsBuilt {
+    fn of(files: ProjectFiles, rows: Vec<SpreadsheetRow>) -> RowsBuilt {
+        let by_file = rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| (fields_file(&row.key), index))
+            .collect();
+        RowsBuilt {
+            files,
+            rows: Arc::new(rows),
+            by_file,
+        }
+    }
+}
+
+/// The columns of a sheet, as worked out from `rows`.
+struct ColumnsBuilt {
+    rows: Arc<Vec<SpreadsheetRow>>,
+    columns: Arc<Vec<SpreadsheetColumn>>,
+}
+
+/// The rows a sheet shows, as filtered and sorted from `all` by `view`, `search` and the npcs
+/// that can be fought.
+struct ShownBuilt {
+    all: Arc<Vec<SpreadsheetRow>>,
+    columns: Arc<Vec<SpreadsheetColumn>>,
+    view: SpreadsheetView,
+    search: String,
+    fought: BTreeSet<String>,
+    shown: Arc<Vec<SpreadsheetRow>>,
+}
+
 fn rows_of(editor: &Editor, table: &str) -> Vec<SpreadsheetRow> {
     let Some(project) = editor.project.as_ref() else {
         return Vec::new();
@@ -476,33 +516,11 @@ fn rows_of(editor: &Editor, table: &str) -> Vec<SpreadsheetRow> {
             })
             .collect();
     }
-    let reader = project.reader();
-    let holds_modules = registry().holds_modules(table);
     let mut rows: Vec<SpreadsheetRow> = project
         .files
         .paths_of(table)
         .into_iter()
-        .filter_map(|key| {
-            let value = project.files.json(&fields_file(&key))?;
-            let read = if holds_modules {
-                reader.modules_in(table, &value)
-            } else {
-                Ok(Vec::new())
-            };
-            let (modules, unread) = match read {
-                Ok(modules) => (modules, None),
-                Err(error) => (Vec::new(), Some(error)),
-            };
-            Some(SpreadsheetRow {
-                value,
-                modules: Arc::new(modules),
-                unread,
-                content: project.content.clone(),
-                file: key.clone(),
-                pointer: String::new(),
-                key,
-            })
-        })
+        .filter_map(|key| file_row(project, table, key))
         .collect();
     rows.sort_by(|a, b| {
         parent_of(&a.key)
@@ -510,6 +528,29 @@ fn rows_of(editor: &Editor, table: &str) -> Vec<SpreadsheetRow> {
             .then_with(|| file_title(&a.key).cmp(file_title(&b.key)))
     });
     rows
+}
+
+/// The row of the file of `table` at `key`, when its fields read as JSON.
+fn file_row(project: &Project, table: &str, key: String) -> Option<SpreadsheetRow> {
+    let value = project.files.json(&fields_file(&key))?;
+    let read = if registry().holds_modules(table) {
+        project.reader().modules_in(table, &value)
+    } else {
+        Ok(Vec::new())
+    };
+    let (modules, unread) = match read {
+        Ok(modules) => (modules, None),
+        Err(error) => (Vec::new(), Some(error)),
+    };
+    Some(SpreadsheetRow {
+        value,
+        modules: Arc::new(modules),
+        unread,
+        content: project.content.clone(),
+        file: key.clone(),
+        pointer: String::new(),
+        key,
+    })
 }
 
 fn view_of(editor: &Editor, table: &str, columns: &[SpreadsheetColumn]) -> SpreadsheetView {
@@ -611,11 +652,13 @@ fn ordered<T>(a: Option<T>, b: Option<T>, compare: impl Fn(&T, &T) -> Ordering) 
     }
 }
 
+/// The rows `table`'s sheet shows, its columns, its view and how many rows it holds in all: the
+/// rows filtered and sorted again only once the rows, the view or the search change.
 pub fn shown_rows(
     editor: &mut Editor,
     table: &str,
 ) -> (
-    Vec<SpreadsheetRow>,
+    Arc<Vec<SpreadsheetRow>>,
     Arc<Vec<SpreadsheetColumn>>,
     SpreadsheetView,
     usize,
@@ -628,13 +671,18 @@ pub fn shown_rows(
     } else {
         BTreeSet::new()
     };
-    let search = editor
-        .views
-        .spreadsheet
-        .get(table)
-        .map(|state| state.search.clone())
-        .unwrap_or_default();
     let total = all.len();
+    let pinned = SheetRows::of(editor, table).pinned();
+    let state = editor.views.spreadsheet.view_or_default(table);
+    if let Some(built) = &state.shown
+        && Arc::ptr_eq(&built.all, &all)
+        && Arc::ptr_eq(&built.columns, &columns)
+        && built.view == view
+        && built.search == state.search
+        && built.fought == fought
+    {
+        return (built.shown.clone(), columns, view, total);
+    }
     let mut rows: Vec<SpreadsheetRow> = all
         .iter()
         .filter(|row| {
@@ -642,51 +690,98 @@ pub fn shown_rows(
                 .iter()
                 .all(|filter| passes(row, filter, &fought, &columns))
         })
-        .filter(|row| matches_search(row, &search, &columns))
+        .filter(|row| matches_search(row, &state.search, &columns))
         .cloned()
         .collect();
-    let pinned = SheetRows::of(editor, table).pinned();
     if let Some((id, descending)) = &view.sort
         && let Some(column) = pinned.iter().chain(columns.iter()).find(|c| c.id == *id)
     {
         sort_rows(&mut rows, column, *descending);
     }
-    (rows, columns, view, total)
+    let shown = Arc::new(rows);
+    state.shown = Some(ShownBuilt {
+        all,
+        columns: columns.clone(),
+        view: view.clone(),
+        search: state.search.clone(),
+        fought,
+        shown: shown.clone(),
+    });
+    (shown, columns, view, total)
 }
 
+/// The rows of `table` as the files stand: built again only from the files that changed since they
+/// were last built, while the folder holds the same paths.
 fn rows_cached(editor: &mut Editor, table: &str) -> Arc<Vec<SpreadsheetRow>> {
-    let revision = files_revision(editor);
-    if let Some((built_for, rows)) = &editor.views.spreadsheet.view_or_default(table).rows
-        && *built_for == revision
+    let Some(files) = editor.project.as_ref().map(|project| project.files.clone()) else {
+        return Arc::default();
+    };
+    let built = editor.views.spreadsheet.view_or_default(table).rows.take();
+    let rows = match built {
+        Some(built) if built.files.revision() == files.revision() => built,
+        Some(built)
+            if built.files.paths_revision() == files.paths_revision()
+                && SheetRows::of(editor, table) == SheetRows::Files =>
+        {
+            rows_again(editor, table, built, &files)
+        }
+        _ => RowsBuilt::of(files, rows_of(editor, table)),
+    };
+    let shared = rows.rows.clone();
+    editor.views.spreadsheet.view_or_default(table).rows = Some(rows);
+    shared
+}
+
+/// `built` brought to `files`: each row whose file changed read again, the rest kept.
+fn rows_again(editor: &Editor, table: &str, built: RowsBuilt, files: &ProjectFiles) -> RowsBuilt {
+    let RowsBuilt {
+        files: was,
+        mut rows,
+        by_file,
+    } = built;
+    let changed: Vec<(usize, String)> = files
+        .changed_since(&was)
+        .into_iter()
+        .filter_map(|file| Some((*by_file.get(&file)?, file)))
+        .collect();
+    if let Some(project) = editor.project.as_ref()
+        && !changed.is_empty()
     {
-        return rows.clone();
+        let rows = Arc::make_mut(&mut rows);
+        for (index, _) in changed {
+            let key = rows[index].key.clone();
+            match file_row(project, table, key) {
+                Some(row) => rows[index] = row,
+                None => return RowsBuilt::of(files.clone(), rows_of(editor, table)),
+            }
+        }
+        for row in rows.iter_mut() {
+            row.content = project.content.clone();
+        }
     }
-    let rows = Arc::new(rows_of(editor, table));
-    editor.views.spreadsheet.view_or_default(table).rows = Some((revision, rows.clone()));
-    rows
+    RowsBuilt {
+        files: files.clone(),
+        rows,
+        by_file,
+    }
 }
 
 fn columns_cached(
     editor: &mut Editor,
     table: &str,
-    rows: &[SpreadsheetRow],
+    rows: &Arc<Vec<SpreadsheetRow>>,
 ) -> Arc<Vec<SpreadsheetColumn>> {
-    let revision = files_revision(editor);
-    if let Some((built_for, columns)) = &editor.views.spreadsheet.view_or_default(table).columns
-        && *built_for == revision
+    if let Some(built) = &editor.views.spreadsheet.view_or_default(table).columns
+        && Arc::ptr_eq(&built.rows, rows)
     {
-        return columns.clone();
+        return built.columns.clone();
     }
     let columns = Arc::new(columns_of(editor, table, rows));
-    editor.views.spreadsheet.view_or_default(table).columns = Some((revision, columns.clone()));
+    editor.views.spreadsheet.view_or_default(table).columns = Some(ColumnsBuilt {
+        rows: rows.clone(),
+        columns: columns.clone(),
+    });
     columns
-}
-
-fn files_revision(editor: &Editor) -> u64 {
-    editor
-        .project
-        .as_ref()
-        .map_or(0, |project| project.files.revision())
 }
 
 pub fn show(editor: &mut Editor, ui: &mut Ui, table: &str) {
@@ -1801,7 +1896,7 @@ pub fn inspect(editor: &mut Editor, ui: &mut Ui, selection: &RowSelection) {
         );
     } else {
         let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-        for row in &rows {
+        for row in rows.iter() {
             if let Some(text) = column.text(row) {
                 *counts.entry(text).or_default() += 1;
             }

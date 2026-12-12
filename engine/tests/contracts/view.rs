@@ -15,20 +15,20 @@ use bevy::world_serialization::WorldSerializationPlugin;
 use engine::core::audio::playback::{Listener, PlaySfx, SfxDef, SfxId, SfxPlace};
 use engine::core::content::gltf::PLACEHOLDER_LIFT;
 use engine::core::ground::{
-    GroundSize, HeightRange, Heightfield, SAMPLES_PER_METER, TileAt, WaterSurface,
+    GroundHeight, GroundSize, Heightfield, Relief, SAMPLES_PER_METER, WaterSurface,
 };
 use engine::core::math::{Pos, Rect};
 use engine::core::render::camera::{WorldCamera, ground_hit};
 use engine::core::render::transition::WorldViewSystems;
 use engine::core::render::world::body::{Body, BodyPlugin};
-use engine::core::render::world::gpu::clearing::Clearing;
+use engine::core::render::world::gpu::clearing::{BodySpan, Clearing, FramedWhole};
 use engine::core::render::world::gpu::cull::PropCullPlugin;
 use engine::core::render::world::layers::JointLayersPlugin;
 use engine::core::render::world::material::WorldMaterial;
 use engine::core::render::world::shine::{HeldPiece, Holds};
 use engine::core::render::{
-    Animator, CameraPreferences, CameraRig, GroundHeights, Orbit, Shot, capsule_hit,
-    facing_rotation, ground_pos, world_point,
+    Animator, CameraPreferences, CameraRig, GroundHeights, Orbit, RenderOrigin, Shot, capsule_hit,
+    facing_rotation,
 };
 use engine::core::text::Typewriter;
 use engine::core::time::UnixMillis;
@@ -63,16 +63,20 @@ const SIZE: GroundSize = GroundSize {
 };
 const WINDOW: Vec2 = Vec2::new(1280.0, 720.0);
 
+/// Where the views of these tests tell positions from: the ground's corner, as every world's
+/// origin starts.
+const ORIGIN: RenderOrigin = RenderOrigin::CORNER;
+
 /// A hill four metres high in the middle of the ground, sloping down a metre every two.
 fn hill() -> Heightfield {
     hill_among(HEIGHTS)
 }
 
 /// The hill on ground declared to span `heights`.
-fn hill_among(heights: HeightRange) -> Heightfield {
+fn hill_among(heights: Relief) -> Heightfield {
     Heightfield::from_fn(SIZE, heights, |column, row| {
-        let x = column as f32 / SAMPLES_PER_METER as f32;
-        let y = row as f32 / SAMPLES_PER_METER as f32;
+        let x = f64::from(column) / f64::from(SAMPLES_PER_METER);
+        let y = f64::from(row) / f64::from(SAMPLES_PER_METER);
         let out = ((x - 16.0).powi(2) + (y - 16.0).powi(2)).sqrt();
         Meters((4.0 - out / 2.0).max(0.0))
     })
@@ -85,7 +89,7 @@ fn rough_slope() -> Heightfield {
         height: 64,
     };
     Heightfield::from_fn(size, HEIGHTS, |column, row| {
-        let south = row as f32 / SAMPLES_PER_METER as f32;
+        let south = f64::from(row) / f64::from(SAMPLES_PER_METER);
         let bump = if (column + row) % 2 == 0 { 0.15 } else { 0.0 };
         Meters(south * 0.15 + bump)
     })
@@ -163,7 +167,7 @@ fn the_camera_glides_after_a_player_put_ashore_without_looking_down_into_the_wat
     };
     let shore = 16.0;
     let heights = Heightfield::from_fn(size, HEIGHTS, |column, _| {
-        let east = column as f32 / SAMPLES_PER_METER as f32;
+        let east = f64::from(column) / f64::from(SAMPLES_PER_METER);
         Meters(if east < shore { 2.0 } else { -5.0 })
     });
     let content = Game::new()
@@ -234,7 +238,7 @@ fn the_camera_glides_after_a_player_put_ashore_without_looking_down_into_the_wat
         stands.y
     );
     assert!(
-        (stands.x - pier.x).abs() < 1e-2 && stands.y > floated.y,
+        (f64::from(stands.x) - pier.x).abs() < 1e-2 && stands.y > floated.y,
         "given time, it looks at the player on the pier: {stands}"
     );
 
@@ -246,7 +250,7 @@ fn the_camera_glides_after_a_player_put_ashore_without_looking_down_into_the_wat
     put.insert((RenderPosition(afloat), Aloft(Meters(0.0))));
     app.update();
     assert!(
-        (looked_at(&app).x - afloat.x).abs() < 1e-2,
+        (f64::from(looked_at(&app).x) - afloat.x).abs() < 1e-2,
         "for a player who likes less motion it cuts there: {}",
         looked_at(&app)
     );
@@ -265,15 +269,15 @@ fn glides_onto_a_shot_and_back(at: Pos<Meters>) {
     let smooth = CameraPreferences::default();
     let frame = Seconds(1.0 / 60.0);
     let mut rig = CameraRig::new(testkit::look().camera);
-    rig.look_at(at, Meters(1.0));
+    rig.look_at(&ORIGIN, at, Meters(1.0));
     rig.turn(Degrees(40.0));
     for _ in 0..600 {
         rig.ease(frame, &smooth);
     }
     let kept = rig.transform();
     let shot = Shot {
-        eye: Vec3::new(at.x + 2.0, 1.7, at.y - 2.0),
-        target: Vec3::new(at.x, 1.4, at.y),
+        eye: ORIGIN.world_point(at, Meters(1.7)) + Vec3::new(2.0, 0.0, -2.0),
+        target: ORIGIN.world_point(at, Meters(1.4)),
     };
 
     rig.stage(Some(shot));
@@ -315,27 +319,25 @@ fn glides_onto_a_shot_and_back(at: Pos<Meters>) {
 
 /// What stands between the camera and the one it follows clears away round them, whether the
 /// player keeps the camera or it is staged on a shot that frames them off its middle, such as one
-/// that shows them beside someone they talk to.
+/// that shows them beside someone they talk to. A body the camera frames whole, as while its look
+/// is chosen, is cleared all of it, foot to top, of everything in its way.
 #[test]
 fn the_view_clears_round_the_one_the_camera_follows_on_a_shot_as_in_play() {
     let at = Pos::new(20.0, 30.0);
     let mut rig = CameraRig::new(testkit::look().camera);
-    rig.look_at(at, Meters(1.0));
-    let followed = world_point(at, Meters(1.0));
+    rig.look_at(&ORIGIN, at, Meters(1.0));
+    let followed = ORIGIN.world_point(at, Meters(1.0));
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, PropCullPlugin))
         .insert_resource(testkit::look())
         .insert_resource(rig);
     app.world_mut().spawn((Window::default(), PrimaryWindow));
     app.world_mut().spawn(WorldCamera);
-    let cleared = |app: &mut App| {
+    let aimed = |app: &mut App| {
         app.update();
-        app.world()
-            .resource::<Clearing>()
-            .0
-            .expect("a clearing")
-            .target
+        app.world().resource::<Clearing>().0.expect("a clearing")
     };
+    let cleared = |app: &mut App| aimed(app).target;
 
     assert_eq!(cleared(&mut app), followed, "in play");
     app.world_mut().resource_mut::<CameraRig>().cut_to(Shot {
@@ -346,6 +348,26 @@ fn the_view_clears_round_the_one_the_camera_follows_on_a_shot_as_in_play() {
         cleared(&mut app),
         followed,
         "on a shot that frames them off its middle"
+    );
+
+    let foot = followed - Vec3::Y;
+    let top = foot + Vec3::Y * 1.8;
+    app.world_mut().resource_mut::<CameraRig>().cut_to(Shot {
+        eye: followed + Vec3::new(2.0, 0.5, 2.0),
+        target: followed,
+    });
+    let in_play = aimed(&mut app);
+    app.world_mut()
+        .insert_resource(FramedWhole(Some(BodySpan { foot, top })));
+    let framed = aimed(&mut app);
+    assert!(
+        framed.everything && !in_play.everything,
+        "everything in the way clears only while a body is framed whole"
+    );
+    assert_eq!(
+        (framed.target - framed.span, framed.target + framed.span),
+        (foot, top),
+        "the body framed whole is cleared foot to top"
     );
 }
 
@@ -360,14 +382,15 @@ fn the_camera_tilts_over_ground_that_would_stand_in_its_sight() {
     let beside = Pos::new(16.0, 6.0);
     let over = |from: Vec3, to: Vec3| (1..=200).map(move |step| from.lerp(to, step as f32 / 200.0));
     let cleared = |from: Vec3, to: Vec3| {
-        over(from, to).all(|point| point.y > heights.height_at(ground_pos(point)).0)
+        over(from, to)
+            .all(|point| f64::from(point.y) > heights.height_at(ORIGIN.ground_pos(point)).0)
     };
     let level = |from: Vec3, to: Vec3| {
-        over(from, to).all(|point| heights.height_at(ground_pos(point)).0 == 0.0)
+        over(from, to).all(|point| heights.height_at(ORIGIN.ground_pos(point)).0 == 0.0)
     };
     let asked_of = |at: Pos<Meters>, turned: f32, zoomed_out: bool| {
         let mut rig = CameraRig::new(testkit::look().camera);
-        rig.look_at(at, heights.height_at(at) + Meters(1.0));
+        rig.look_at(&ORIGIN, at, heights.height_at(at) + Meters(1.0));
         rig.turn(Degrees(turned));
         rig.tilt(Degrees(-90.0));
         if zoomed_out {
@@ -383,7 +406,7 @@ fn the_camera_tilts_over_ground_that_would_stand_in_its_sight() {
         for zoomed_out in [false, true] {
             let mut rig = asked_of(beside, turned, zoomed_out);
             let asked = rig.eye();
-            rig.stand_over(&heights, Seconds(1.0 / 60.0), preferences);
+            rig.stand_over(&heights, &ORIGIN, Seconds(1.0 / 60.0), preferences);
             let eye = rig.eye();
             assert!(
                 cleared(rig.target(), eye),
@@ -403,10 +426,10 @@ fn the_camera_tilts_over_ground_that_would_stand_in_its_sight() {
                 tilted += 1;
             }
 
-            rig.look_at(open, heights.height_at(open) + Meters(1.0));
+            rig.look_at(&ORIGIN, open, heights.height_at(open) + Meters(1.0));
             rig.turn(Degrees(away - turned));
             rig.ease(Seconds(60.0), preferences);
-            rig.stand_over(&heights, Seconds(60.0), preferences);
+            rig.stand_over(&heights, &ORIGIN, Seconds(60.0), preferences);
             let asked = asked_of(open, away, zoomed_out).eye();
             assert!(
                 rig.eye().abs_diff_eq(asked, 1e-3),
@@ -428,23 +451,28 @@ fn the_camera_tilts_over_ground_that_would_stand_in_its_sight() {
     rig.ease(Seconds(60.0), preferences);
     let (mut glided, mut followed) = (Vec::new(), Vec::new());
     for step in 0..240 {
-        let at = Pos::new(32.0, 24.0 - RUN_PACE.0.0 * frame.0 * step as f32);
+        let at = Pos::new(
+            32.0,
+            24.0 - RUN_PACE.0.0 * f64::from(frame.0) * f64::from(step),
+        );
         let height = rough.height_at(at) + Meters(1.0);
-        rig.look_at(at, height);
-        rig.stand_over(&rough, frame, preferences);
+        rig.look_at(&ORIGIN, at, height);
+        rig.stand_over(&rough, &ORIGIN, frame, preferences);
         let eye = rig.eye();
         assert!(
-            over(rig.target(), eye).all(|point| point.y > rough.height_at(ground_pos(point)).0),
+            over(rig.target(), eye)
+                .all(|point| f64::from(point.y) > rough.height_at(ORIGIN.ground_pos(point)).0),
             "walking rough ground, the line of sight from {eye} passes over it"
         );
         glided.push(rig.pitch().0);
         let following = Orbit {
-            target: world_point(at, height),
+            target: ORIGIN.world_point(at, height),
             yaw: Radians(0.0),
             pitch: framing.lowest_pitch.radians(),
             distance: framing.zooms.middle,
         };
-        followed.push(following.over(&rough).pitch.0);
+        let held = following.least_pitch_over(&rough, &ORIGIN, Meters(1.0));
+        followed.push(following.pitch.0.max(held.0));
     }
     let roughest = |pitches: &[f32]| {
         pitches[60..]
@@ -474,20 +502,21 @@ fn the_pointer_ray_lands_where_the_ground_shows() {
     ];
     for (turned, tilted) in [(0.0, -25.0), (45.0, 0.0), (135.0, 15.0), (270.0, -10.0)] {
         let mut rig = CameraRig::new(testkit::look().camera);
-        rig.look_at(Pos::new(14.0, 14.0), Meters(1.0));
+        rig.look_at(&ORIGIN, Pos::new(14.0, 14.0), Meters(1.0));
         rig.turn(Degrees(turned));
         rig.tilt(Degrees(tilted));
         rig.ease(Seconds(60.0), &CameraPreferences::default());
         let view = rig.view(WINDOW);
         for (at, name) in spots {
             let shown = view
-                .project(world_point(at, heights.height_at(at)))
+                .project(ORIGIN.world_point(at, heights.height_at(at)))
                 .unwrap_or_else(|| {
                     panic!("{name} is in view with the camera turned {turned}° tilted {tilted}°")
                 });
-            let landed = ground_hit(&heights, bounds, view.ray(shown)).unwrap_or_else(|| {
-                panic!("the ray through {name} lands, turned {turned}° tilted {tilted}°")
-            });
+            let landed =
+                ground_hit(&heights, bounds, ORIGIN.ray(view.ray(shown))).unwrap_or_else(|| {
+                    panic!("the ray through {name} lands, turned {turned}° tilted {tilted}°")
+                });
             assert!(
                 landed.distance(at) < Meters(0.05),
                 "pointing at {name} turned {turned}° landed {landed:?}, not {at:?}"
@@ -497,15 +526,17 @@ fn the_pointer_ray_lands_where_the_ground_shows() {
 
     // An area may declare room for peaks far above the ground a view looks at, and a view may
     // stand far off, as one drawn back over a whole area does.
-    let lowland = hill_among(HeightRange {
+    let lowland = hill_among(Relief {
         lowest: Meters(-20.0),
         highest: Meters(500.0),
+        detail: 0,
+        roughness: 0,
     });
     for (at, name) in spots {
-        let ground = world_point(at, lowland.height_at(at));
+        let ground = ORIGIN.world_point(at, lowland.height_at(at));
         let eye = ground + Vec3::new(60.0, 2400.0, 40.0);
         let ray = Ray3d::new(eye, Dir3::new(ground - eye).expect("a heading"));
-        let landed = ground_hit(&lowland, bounds, ray)
+        let landed = ground_hit(&lowland, bounds, ORIGIN.ray(ray))
             .unwrap_or_else(|| panic!("the ray from far above {name} lands"));
         assert!(
             landed.distance(at) < Meters(0.05),
@@ -516,47 +547,27 @@ fn the_pointer_ray_lands_where_the_ground_shows() {
 
 #[test]
 fn pointing_at_the_ground_meets_it_where_a_fine_march_does() {
-    // Three tiles by two of rolling ground, held as play holds it: one tile read, the others
-    // answered by the overview until they are.
+    // Three tiles by two of rolling ground, read from its files as play reads it.
     let size = GroundSize {
         width: 600,
         height: 300,
     };
     let rolling = Heightfield::from_fn(size, HEIGHTS, |column, row| {
-        let x = column as f32 / SAMPLES_PER_METER as f32;
-        let y = row as f32 / SAMPLES_PER_METER as f32;
+        let x = f64::from(column) / f64::from(SAMPLES_PER_METER);
+        let y = f64::from(row) / f64::from(SAMPLES_PER_METER);
         Meters(4.0 * (x / 23.0).sin() * (y / 17.0).cos() + 2.5 * ((x + y) / 9.0).sin() + 3.0)
     });
-    let game = size.each_tile().fold(
-        Game::new()
-            .area("rolling", &Map::open(600, 300), json!([]))
-            .part(
-                "area",
-                "rolling",
-                "height_overview.png",
-                rolling.encode_overview().expect("heights that aren't flat"),
-            ),
-        |game, at| {
-            let tile = rolling.encode_tile(at).expect("heights that aren't flat");
-            game.part(
-                "area",
-                "rolling",
-                &format!("height/{}.png", at.key()),
-                tile.to_vec(),
-            )
-        },
-    );
+    let game = Game::new()
+        .area("rolling", &Map::open(600, 300), json!([]))
+        .ground("rolling", &rolling);
     let content = game.hero("rolling", 1.0, 1.0).load_to_play();
     let rolling = content
         .by_path::<area::AreaDef>(&path("area", "rolling"))
         .expect("the area loads");
     let mut heights = area::load(&content, rolling).heights.clone();
-    heights
-        .load(TileAt { column: 1, row: 0 })
-        .expect("the tile reads");
     let bounds = size.bounds().inflate(2.0, 2.0);
-    let mound = Pos::new(300.0, 100.0);
-    let pit = Pos::new(380.0, 60.0);
+    let mound: Pos<Meters> = Pos::new(300.0, 100.0);
+    let pit: Pos<Meters> = Pos::new(380.0, 60.0);
 
     let mut rays = Vec::new();
     for x in [-10.0, 120.0, 255.5, 400.0, 511.5, 610.0] {
@@ -578,15 +589,17 @@ fn pointing_at_the_ground_meets_it_where_a_fine_march_does() {
     for (at, height) in [(mound, 13.0), (pit, -5.0)] {
         for side in 0..6 {
             let side = side as f32 * 1.05;
-            let eye = Vec3::new(at.x + 30.0 * side.cos(), 30.0, at.y + 30.0 * side.sin());
-            let aim = Vec3::new(at.x, height, at.y) - eye;
+            let target = ORIGIN.world_point(at, Meters(height));
+            let eye =
+                target + Vec3::new(30.0 * side.cos(), 30.0 - height as f32, 30.0 * side.sin());
+            let aim = target - eye;
             rays.push(Ray3d::new(eye, Dir3::new(aim).expect("a heading")));
         }
     }
 
     let agree = |heights: &Heightfield, held: &str| {
         for ray in &rays {
-            let found = ground_hit(heights, bounds, *ray);
+            let found = ground_hit(heights, bounds, ORIGIN.ray(*ray));
             let marched = marched(heights, bounds, *ray);
             match (found, marched) {
                 (Some(found), Some(marched)) => assert!(
@@ -604,15 +617,11 @@ fn pointing_at_the_ground_meets_it_where_a_fine_march_does() {
             }
         }
     };
-    agree(&heights, "a tile read, the rest from the overview");
-    heights
-        .load(TileAt { column: 2, row: 0 })
-        .expect("the tile reads");
-    agree(&heights, "another tile read since");
+    agree(&heights, "the ground as its files say it");
 
     let samples = |at: Pos<Meters>| {
-        let column = ((at.x + 0.5) * SAMPLES_PER_METER as f32) as u32;
-        let row = ((at.y + 0.5) * SAMPLES_PER_METER as f32) as u32;
+        let column = ((at.x + 0.5) * f64::from(SAMPLES_PER_METER)) as u32;
+        let row = ((at.y + 0.5) * f64::from(SAMPLES_PER_METER)) as u32;
         (column - 12..column + 12)
             .flat_map(move |column| (row - 12..row + 12).map(move |row| (column, row)))
     };
@@ -623,6 +632,21 @@ fn pointing_at_the_ground_meets_it_where_a_fine_march_does() {
         heights.set_sample(column, row, Meters(-5.0));
     }
     agree(&heights, "a mound raised and a pit dug");
+
+    let made_size = GroundSize {
+        width: 16384,
+        height: 16384,
+    };
+    let mut made = Heightfield::new(
+        made_size,
+        Relief {
+            detail: 300,
+            roughness: 200,
+            ..HEIGHTS
+        },
+    );
+    made.put_level(5, |_, _| Some(GroundHeight::of(Meters(3.0))));
+    agree(&made, "rough ground made finer from a flat coarse level");
 }
 
 /// Where a ray first comes down to the ground, marched a couple of centimetres at a time and the
@@ -631,12 +655,12 @@ fn marched(heights: &Heightfield, bounds: Rect<Meters>, ray: Ray3d) -> Option<Po
     const STEP: f32 = 0.02;
     let under = |t: f32| {
         let point = ray.get_point(t);
-        let at = Pos::new(point.x, point.z);
-        bounds.contains(at) && point.y <= heights.height_at(at).0
+        let at = ORIGIN.ground_pos(point);
+        bounds.contains(at) && f64::from(point.y) <= heights.height_at(at).0
     };
     let mut t = 0.0;
     while t < 400.0 {
-        if ray.get_point(t + STEP).y < heights.range().lowest.0 {
+        if f64::from(ray.get_point(t + STEP).y) < heights.relief().lowest.0 {
             return None;
         }
         if under(t + STEP) {
@@ -649,8 +673,7 @@ fn marched(heights: &Heightfield, bounds: Rect<Meters>, ray: Ray3d) -> Option<Po
                     above = middle;
                 }
             }
-            let point = ray.get_point(below);
-            return Some(Pos::new(point.x, point.z));
+            return Some(ORIGIN.ground_pos(ray.get_point(below)));
         }
         t += STEP;
     }
@@ -663,10 +686,10 @@ fn pointing_at_a_body_where_it_shows_picks_it() {
     const HEIGHT: f32 = 2.3;
     let heights = hill();
     let at = Pos::new(12.0, 19.0);
-    let foot = world_point(at, heights.height_at(at));
+    let foot = ORIGIN.world_point(at, heights.height_at(at));
     for zoomed in 0..3 {
         let mut rig = CameraRig::new(testkit::look().camera);
-        rig.look_at(Pos::new(14.0, 14.0), Meters(1.0));
+        rig.look_at(&ORIGIN, Pos::new(14.0, 14.0), Meters(1.0));
         for _ in 0..zoomed {
             rig.zoom_in();
         }
@@ -700,7 +723,7 @@ fn a_model_fronts_the_way_its_actor_faces() {
     ] {
         let facing = Radians::of(heading - Pos::new(0.0, 0.0));
         let turned = facing_rotation(facing) * front;
-        let wanted = world_point(heading, Meters(0.0)).normalize();
+        let wanted = ORIGIN.world_point(heading, Meters(0.0)).normalize();
         assert!(
             turned.abs_diff_eq(wanted, 1e-5),
             "facing {toward} turns the front to {turned}, not {wanted}"
@@ -980,7 +1003,7 @@ fn a_body_moves_by_the_clip_its_skeleton_plays_for_what_it_does() {
         .run_system_cached(render::dress)
         .expect("dressed");
 
-    let held = testkit::rig().nodes[1].rest.translation.y + PLACEHOLDER_LIFT.0;
+    let held = testkit::rig().nodes[1].rest.translation.y + PLACEHOLDER_LIFT.0 as f32;
     let mut shown = None;
     testkit::until(&mut app, |app| {
         app.world_mut()
@@ -1279,6 +1302,7 @@ fn viewer_with(
     .init_asset::<WorldMaterial>()
     .init_asset::<Image>()
     .init_resource::<Animator>()
+    .init_resource::<RenderOrigin>()
     .add_observer(render::adopt_character)
     .insert_resource(content.clone());
     more(&mut app);
@@ -1403,6 +1427,7 @@ fn a_body_sounds_the_cues_its_clip_crosses_and_steps_on_the_ground_or_in_the_wat
             50,
         )))
         .init_resource::<Animator>()
+        .init_resource::<RenderOrigin>()
         .add_message::<PlaySfx>()
         .insert_resource(content.clone());
     let hero = testkit::Declared::declared::<ModelDef>(&content, "hero").expect("a hero");
@@ -1612,6 +1637,7 @@ fn a_looping_cells_clips_take_turns_each_for_its_plays_by_way_of_the_transition_
                 50,
             )))
             .init_resource::<Animator>()
+            .init_resource::<RenderOrigin>()
             .add_message::<PlaySfx>()
             .insert_resource(content.clone());
         let hero = testkit::Declared::declared::<ModelDef>(&content, "hero").expect("a hero");
@@ -1765,6 +1791,7 @@ fn a_standing_body_flinches_once_at_each_new_blow() {
             50,
         )))
         .init_resource::<Animator>()
+        .init_resource::<RenderOrigin>()
         .add_message::<PlaySfx>()
         .insert_resource(content.clone());
     let hero = testkit::Declared::declared::<ModelDef>(&content, "hero").expect("a hero");
@@ -1879,6 +1906,7 @@ fn a_body_talks_only_while_its_line_types_and_makes_the_gesture_it_is_said_with(
             50,
         )))
         .init_resource::<Animator>()
+        .init_resource::<RenderOrigin>()
         .add_message::<PlaySfx>()
         .insert_resource(content.clone());
     let hero = spawn_hero(&mut app, &content, Action::Talk);

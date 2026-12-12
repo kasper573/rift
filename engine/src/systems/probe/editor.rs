@@ -2,25 +2,37 @@
 //! a frame after it with one JSON line, and the answers. Window positions are the window's logical
 //! pixels; ground positions are metres on the ground of the area the stage shows.
 
-use bevy::math::{Mat4, Vec4};
+use bevy::math::{Mat4, Vec3};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{ProbeInput, ProbeUiElement};
 use crate::core::math::{MatrixSchema, Offset, Pos, PosSchema, Rect, RectSchema, Size, SizeSchema};
 use crate::core::render::world::OnItsWay;
-use crate::core::units::{Meters, Radians, WindowPx};
+use crate::core::units::{Bytes, Meters, Radians, WindowPx};
+use crate::core::work::ProbeWork;
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 #[serde(tag = "ask", rename_all = "snake_case")]
 pub enum EditorFrameQuestion {
     /// Answered with an [`EditorSnapshot`] of a frame after the question.
     Snapshot,
+    /// Answered with a [`super::ProbeGlance`] at a frame after the question, which tells no view.
+    Glance,
+    /// Answered with an [`EditorStageGlance`] of a frame after the question: the stage alone,
+    /// without the interface a snapshot reads, which costs the frame it is read in.
+    Stage,
     /// The frames drawn after frame `since`, as far as they have settled. Answered with
     /// [`super::ProbeFrames`].
     Frames { since: u32 },
     /// Answered with the [`EditorTrees`] a frame after the question drew.
     TreeRows,
+    /// What the editor measured of itself beside its frames, as a client tells it. Answered with
+    /// [`super::ProbeMeasures`].
+    Measures {
+        #[serde(default)]
+        systems: bool,
+    },
 }
 
 /// One frame of the editor.
@@ -51,16 +63,25 @@ pub struct EditorSnapshot {
     pub sceneries_standing: u32,
     /// What the views draw that is still on its way to standing.
     pub on_its_way: OnItsWay,
+    /// The work under way as the last frame ended, the earliest step first.
+    pub work: Vec<ProbeWork>,
     /// Whether the editor is busy with work the interface waits on, such as opening a folder.
     pub busy: bool,
     /// Whether the editor is still loading the folder to check the edits made since it last loaded:
     /// an edit the folder doesn't load with is taken back then, with the edits after it.
     pub checking: bool,
+    /// Whether an edit made on a stage is still on its way into the files: a stroke of the brush
+    /// whose ground is still being read, or a flood still spreading.
+    pub laying: bool,
     /// The rows selected, as the scene tree names them.
     pub selected: Vec<String>,
     /// How many edits undo and redo would step through.
     pub undoable: usize,
     pub redoable: usize,
+    /// How many files hold edits not yet saved.
+    pub unsaved: usize,
+    /// What the editor holds on the GPU, in buffers and textures.
+    pub gpu_memory: Bytes,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
@@ -70,14 +91,29 @@ pub struct EditorPanel {
     pub rect: Rect<WindowPx>,
 }
 
+/// The stage in front and how its scenery stands, at one frame of the editor.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorStageGlance {
+    pub frame: u32,
+    pub input: ProbeInput,
+    /// The stage of the area or blueprint view in front, when one shows.
+    pub stage: Option<EditorStage>,
+    pub scenery: EditorScenery,
+}
+
 /// The stage of an area or a blueprint: where it shows in the window, how its camera projects the
 /// ground into it, and where what the stage holds shows.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct EditorStage {
     #[schemars(with = "RectSchema")]
     pub viewport: Rect<WindowPx>,
+    /// How a world point lands in the window, told from `origin`: east and south of it, and its
+    /// height.
     #[schemars(with = "MatrixSchema")]
     pub view_proj: Mat4,
+    /// Where on the ground the stage tells points from.
+    #[schemars(with = "PosSchema")]
+    pub origin: Pos<Meters>,
     #[schemars(with = "PosSchema")]
     pub target: Pos<Meters>,
     pub yaw: Radians,
@@ -94,7 +130,12 @@ pub struct EditorStage {
 impl EditorStage {
     /// Where a point `height` above the ground at `at` shows in the window.
     pub fn window_point(&self, at: Pos<Meters>, height: Meters) -> Pos<WindowPx> {
-        let clip = self.view_proj * Vec4::new(at.x, height.0, at.y, 1.0);
+        let told = Vec3::new(
+            (at.x - self.origin.x) as f32,
+            height.0 as f32,
+            (at.y - self.origin.y) as f32,
+        );
+        let clip = self.view_proj * told.extend(1.0);
         let ndc = clip.truncate() / clip.w;
         self.viewport.origin
             + Offset::new(

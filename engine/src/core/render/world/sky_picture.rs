@@ -5,8 +5,13 @@
 //!
 //! A camera of the picture's own draws it, seeing nothing but a face on a layer of its own,
 //! which whoever paints the sky gives a material that draws the sky spread over the picture
-//! (`sky_way` in `sky_picture.wesl`). The camera stands where the eye it draws for stands and is
-//! lit as that eye is, so what is painted reads the same light there as on the screen.
+//! (`sky_way` in `sky_picture.wesl`). The camera stands where the eye it draws for stands, as
+//! high as the sky is worked out from, and is lit as that eye is, so what is painted reads the
+//! same light there as on the screen. Standing there, it is also the camera the air's own light is
+//! worked out round for that eye ([`FlatAir`](super::air::FlatAir)). It draws only on a frame when what it shows has changed by
+//! as much as it shows, and what it drew stands meanwhile: whoever paints the sky counts here when
+//! what it paints has moved on by as much as a pixel of the picture ([`Repainted`]), so a painting
+//! that moves only with the clock shows in the picture only as often as the sky is drawn anew.
 //!
 //! The picture is kept at every coarser size too, each made from the one finer as soon as the
 //! camera has drawn, so a reader takes the sky as widely round a way as it likes in one read:
@@ -28,17 +33,20 @@ use bevy::prelude::*;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::{
-    PipelineCache, TextureFormat, TextureUsages, TextureView, TextureViewDescriptor,
+    PipelineCache, TextureFormat, TextureId, TextureUsages, TextureView, TextureViewDescriptor,
 };
 use bevy::render::renderer::{RenderContext, ViewQuery};
 use bevy::render::texture::GpuImage;
 use bevy::render::{Extract, ExtractSchedule, RenderApp};
 
+use super::sky::SkyCameraRest;
+use crate::core::units::Radians;
+
 pub struct SkyPicturePlugin;
 
 impl Plugin for SkyPicturePlugin {
     fn build(&self, app: &mut App) {
-        bevy::shader::load_shader_library!(app, "sky_picture.wesl");
+        crate::shader_library!(app, "sky_picture.wesl");
         app.add_plugins(ExtractComponentPlugin::<SkyPicture>::default());
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
@@ -56,10 +64,6 @@ impl Plugin for SkyPicturePlugin {
 
 /// How many pixels across the picture is.
 const SIDE: u32 = 256;
-/// The picture is drawn once in this many frames: the sky is slow, and a camera's frame costs
-/// the processor the same however little it draws. No fewer, since the renderer lets go of a
-/// camera's own targets once it has stood still three frames, and would make them anew each time.
-const DRAWN_EVERY: u8 = 2;
 /// The first of the layers the pictures' faces stand on, past every layer a world is seen on.
 const FIRST_LAYER: usize = 1024;
 /// Before every camera that reads the picture.
@@ -70,15 +74,41 @@ const ORDER: isize = -64;
 #[extract_app(RenderApp)]
 pub struct SkyPicture {
     pub image: Handle<Image>,
-    since_drawn: u8,
 }
 
-/// The whole of a sky's picture as a reader binds it, every size of it: the image's own view is
-/// the finest alone, which is all its camera may draw into.
-pub fn every_size(picture: &GpuImage) -> TextureView {
-    picture
-        .texture
-        .create_view(&TextureViewDescriptor::default())
+/// How many times whoever paints a sky's picture has painted it anew, on the picture's camera:
+/// counted when what is painted has moved on by as much as [`PIXEL`] from what was painted last.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Repainted(pub u32);
+
+/// How far apart two ways are where they lie furthest apart in the picture for how far they
+/// lean: straight up, where a pixel spans the angle a quarter turn's radius of pixels does.
+pub const PIXEL: Radians = Radians(std::f32::consts::PI / SIDE as f32);
+
+/// The whole of a sky's picture as a reader binds it, every size of it, kept while the picture's
+/// texture stands: the image's own view is the finest alone, which is all its camera may draw
+/// into.
+#[derive(Default)]
+pub struct EverySize(Option<(TextureId, TextureView)>);
+
+impl EverySize {
+    pub fn of(&mut self, picture: &GpuImage) -> &TextureView {
+        let texture = picture.texture.id();
+        if self.0.as_ref().is_some_and(|(of, _)| *of != texture) {
+            self.0 = None;
+        }
+        &self
+            .0
+            .get_or_insert_with(|| {
+                (
+                    texture,
+                    picture
+                        .texture
+                        .create_view(&TextureViewDescriptor::default()),
+                )
+            })
+            .1
+    }
 }
 
 /// The layers a picture of the sky seen on `seen_on` is drawn on: the camera's, and its face's.
@@ -119,10 +149,9 @@ pub fn camera(images: &mut Assets<Image>, layers: RenderLayers) -> impl Bundle +
         Transform::default(),
         layers,
         PropagateOver::<RenderLayers>::default(),
-        SkyPicture {
-            image,
-            since_drawn: 0,
-        },
+        SkyPicture { image },
+        SkyCameraRest::default(),
+        Repainted::default(),
     )
 }
 
@@ -140,23 +169,14 @@ pub fn face(meshes: &mut Assets<Mesh>, layers: RenderLayers) -> impl Bundle + us
     )
 }
 
-/// Has `picture` draw the sky as `eye` sees it: from where it stands, under the light it is lit
-/// by.
+/// Has `picture` draw the sky as `eye` sees it, under the light it is lit by; it stands where
+/// the eye stands as the air worked out round it does ([`FlatAir`](super::air::FlatAir)).
 pub fn follow(world: &mut World, picture: Entity, eye: Entity) {
-    let Some(stands) = world
-        .get::<GlobalTransform>(eye)
-        .map(GlobalTransform::translation)
-    else {
-        return;
-    };
     let sky_light = world.get::<EnvironmentMapLight>(eye).cloned();
     let ambient = world.get::<AmbientLight>(eye).cloned();
     let Ok(mut picture) = world.get_entity_mut(picture) else {
         return;
     };
-    if let Some(mut placed) = picture.get_mut::<Transform>() {
-        placed.set_if_neq(Transform::from_translation(stands));
-    }
     let lit = picture.get::<EnvironmentMapLight>();
     let same_light = match (lit, &sky_light) {
         (Some(lit), Some(light)) => {
@@ -177,15 +197,6 @@ pub fn follow(world: &mut World, picture: Entity, eye: Entity) {
         if !same {
             picture.insert(ambient);
         }
-    }
-    let due = picture.get_mut::<SkyPicture>().is_some_and(|mut drawing| {
-        drawing.since_drawn = (drawing.since_drawn + 1) % DRAWN_EVERY;
-        drawing.since_drawn == 0
-    });
-    if let Some(mut camera) = picture.get_mut::<Camera>()
-        && camera.is_active != due
-    {
-        camera.is_active = due;
     }
 }
 

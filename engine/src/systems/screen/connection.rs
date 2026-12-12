@@ -1,6 +1,6 @@
 use bevy::app::AppExit;
 use bevy::prelude::*;
-use bevy::tasks::{IoTaskPool, Task};
+use bevy::tasks::Task;
 use bevy_egui::EguiPrimaryContextPass;
 use bevy_replication::ServerLink;
 use ui::egui;
@@ -18,10 +18,15 @@ use crate::core::net::transport::{Connection, read_token};
 use crate::core::os::{FetchFailure, Http, StartParams};
 use crate::core::render::transition::{ActiveTransition, ScreenTransitionPhase};
 use crate::core::time;
+use crate::core::timeline;
 use crate::core::units::Seconds;
+use crate::core::work::{Work, WorkKind, WorkStep};
 use crate::systems::messages;
 use crate::systems::player::characters::{ChosenCharacter, SessionRefusal, SessionRequest};
 use crate::systems::player::{JoinRequest, session};
+
+/// A session asked of the server, to connect to the world it hands out.
+pub static CONNECTING: WorkKind = WorkKind::new("Connecting to the server", WorkStep::Connecting);
 
 pub struct ConnectionPlugin;
 
@@ -80,6 +85,7 @@ pub(super) fn join_once_welcomed(world: &mut World) {
         return;
     }
     info!("connection welcomed; joining");
+    timeline::mark("session welcomed");
     world.write_message(JoinRequest);
     world.remove_resource::<JoinOnWelcome>();
 }
@@ -101,13 +107,18 @@ fn begin_session(world: &mut World) {
         return;
     };
     let game_server_url = world.resource::<StartParams>().game_server_url.clone();
-    let rows = world.resource::<SyncedContent>().manifest.rows.hash.clone();
+    let content = world
+        .resource::<SyncedContent>()
+        .manifest
+        .index
+        .hash
+        .clone();
     let character = world
         .get_resource::<ChosenCharacter>()
         .and_then(|chosen| chosen.0.clone());
     let body = serde_json::to_string(&SessionRequest {
         build: version::build().to_owned(),
-        rows,
+        content,
         character,
     })
     .expect("a session request serializes");
@@ -116,7 +127,8 @@ fn begin_session(world: &mut World) {
         credentials.authorization,
         body,
     );
-    let task = IoTaskPool::get().spawn(fetch);
+    let task = world.resource::<Work>().spawn_io(&CONNECTING, fetch);
+    timeline::mark("session asked");
     world.insert_resource(PendingSession { task });
 }
 
@@ -132,6 +144,7 @@ pub(super) fn poll_session(world: &mut World) {
                 world.insert_resource(connection);
                 world.insert_resource(JoinOnWelcome);
                 info!("connection opened");
+                timeline::mark("session opened");
             }
             Some(Err(error)) => error!("could not open a connection: {error}"),
             None => error!("the server handed out no connect token"),
@@ -181,8 +194,12 @@ fn veil(transition: Res<ActiveTransition>, mut backdrop: ResMut<Backdrop>) {
     backdrop.0 = overlay(transition.phase());
 }
 
+/// Says it connects in a notice, unless a cover stands over the screen, whose corner says it.
 fn connecting(world: &mut World) {
     let Some(gui) = gui::context(world) else {
+        return;
+    };
+    let Some(backdrop) = world.resource::<Backdrop>().0 else {
         return;
     };
     let content = world.resource::<Content>().clone();
@@ -194,7 +211,7 @@ fn connecting(world: &mut World) {
         progress: None,
         actions: &[],
     };
-    notice_screen(&gui, "connecting", world.resource::<Backdrop>().0, notice);
+    notice_screen(&gui, "connecting", Some(backdrop), notice);
 }
 
 fn lost(world: &mut World) {

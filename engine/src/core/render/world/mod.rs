@@ -3,6 +3,7 @@
 //! only knows how it is drawn.
 
 pub mod afloat;
+pub mod air;
 pub mod backdrop;
 pub mod body;
 pub mod clouds;
@@ -29,13 +30,13 @@ pub mod water;
 
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use bevy::app::HierarchyPropagatePlugin;
 use bevy::camera::visibility::RenderLayers;
 use bevy::light::cascade::build_directional_light_cascades;
 use bevy::light::cluster::GlobalClusterSettings;
-use bevy::light::{DirectionalLightShadowMap, SimulationLightSystems};
+use bevy::light::{DirectionalLightShadowMap, PointLightShadowMap, SimulationLightSystems};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin, ScreenSpaceTransmission};
 use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
@@ -52,9 +53,10 @@ use super::Look;
 use super::camera::{self, CameraRig};
 use super::transition::WorldViewSystems;
 use super::video::VideoPreferences;
+use crate::core::work::{Work, WorkKind, WorkStep};
 
 /// The width of each cascade of the sun's shadow map in texels.
-const SHADOW_MAP: usize = 2048;
+pub(super) const SHADOW_MAP: usize = 2048;
 
 pub struct WorldScenePlugin;
 
@@ -69,19 +71,31 @@ impl Plugin for WorldScenePlugin {
     }
 
     fn build(&self, app: &mut App) {
-        bevy::shader::load_shader_library!(app, "shade.wesl");
-        bevy::shader::load_shader_library!(app, "wear.wesl");
-        bevy::shader::load_shader_library!(app, "prepass_write.wesl");
-        bevy::shader::load_shader_library!(app, "clearing.wesl");
-        bevy::shader::load_shader_library!(app, "opacity.wesl");
-        bevy::shader::load_shader_library!(app, "shine.wesl");
+        crate::core::work::WorkPlugin::ensure(app);
+        app.init_resource::<crate::core::render::RenderOrigin>();
+        crate::shader_library!(app, "shade.wesl");
+        crate::shader_library!(app, "wear.wesl");
+        crate::shader_library!(app, "variety.wesl");
+        crate::shader_library!(app, "prepass_write.wesl");
+        crate::shader_library!(app, "clearing.wesl");
+        crate::shader_library!(app, "opacity.wesl");
+        crate::shader_library!(app, "shine.wesl");
         bevy::asset::embedded_asset!(app, "material.wesl");
         bevy::asset::embedded_asset!(app, "material_prepass.wesl");
         bevy::asset::embedded_asset!(app, "decal.wesl");
         bevy::asset::embedded_asset!(app, "backdrop.wesl");
         bevy::asset::embedded_asset!(app, "afloat.wesl");
         app.register_asset_loader(crate::core::assets::loader::PngLoader);
+        // A renderer registers the shader buffers itself, and registering them again would empty
+        // the store of what was laid in it; a world shown without one registers them here.
+        if !app
+            .world()
+            .contains_resource::<Assets<bevy::render::storage::ShaderBuffer>>()
+        {
+            app.init_asset::<bevy::render::storage::ShaderBuffer>();
+        }
         shine::install(app);
+        gpu::clearing::install_buffer(app);
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             let progress = RenderProgress::default();
             render_app
@@ -106,6 +120,7 @@ impl Plugin for WorldScenePlugin {
             MaterialPlugin::<water::WaterMaterial>::default(),
             MaterialPlugin::<afloat::WaterLidMaterial>::default(),
             sky_picture::SkyPicturePlugin,
+            air::FlatAirPlugin,
         ));
         app.add_plugins((
             MaterialPlugin::<material::WorldMaterial>::default(),
@@ -113,14 +128,13 @@ impl Plugin for WorldScenePlugin {
             HierarchyPropagatePlugin::<RenderLayers>::new(PostUpdate),
             body::BodyPlugin,
             gpu::draw::GroundDrawPlugin,
-            gpu::upload::UploadPlugin,
             gpu::arena::ModelArenaPlugin,
             gpu::cull::PropCullPlugin,
             gpu::prop_draw::PropDrawPlugin,
             gpu::grass::GrassPlugin,
             gpu::pick::PickPlugin,
             gpu::impostor::ImpostorPlugin,
-            gpu::atlas::TerrainAtlasPlugin,
+            gpu::clipmap::GroundClipmapPlugin,
             haze::HazePlugin,
             layers::JointLayersPlugin,
         ))
@@ -129,6 +143,7 @@ impl Plugin for WorldScenePlugin {
         // the pane bends.
         .register_required_components::<Camera3d, ScreenSpaceTransmission>()
         .insert_resource(DirectionalLightShadowMap { size: SHADOW_MAP })
+        .init_resource::<PointLightShadowMap>()
         .init_resource::<VideoPreferences>()
         .init_resource::<material::MaterialCache>()
         .init_resource::<material::MaterialPictures>()
@@ -149,12 +164,15 @@ impl Plugin for WorldScenePlugin {
                 super::video::show_window.run_if(resource_changed::<VideoPreferences>),
                 lights::cast_shadows,
                 lights::cast_lamp_shadows,
+                lights::size_shadow_maps.run_if(resource_changed::<VideoPreferences>),
                 mannequin::hold,
                 terrain::stack_pictures,
+                terrain::phase_pictures,
                 material::forget_dropped,
                 cover::forget_dropped,
             ),
         )
+        .add_systems(Update, report_on_its_way)
         // A lamp is lit, placed and faded with what carries it, a vfx or a held light, as the world
         // is viewed; dimmed before that, a lamp new this frame would shine its brightest once.
         .add_systems(PostUpdate, lights::shine.after(WorldViewSystems))
@@ -177,14 +195,19 @@ impl Plugin for WorldScenePlugin {
             (
                 let_depth_be_read,
                 shine::tag.in_set(shine::MeshesTagged),
+                gpu::clearing::lay_clearing
+                    .after(gpu::clearing::aim_clearing)
+                    .run_if(resource_exists::<gpu::clearing::Clearing>),
                 afloat::lid_the_floating,
                 plumb::hang
                     .after(BodiesOnJoints)
                     .in_set(BodiesPosed)
                     .before(bevy::transform::TransformSystems::Propagate),
-                sky::rest_sky_light
-                    .after(bevy::transform::TransformSystems::Propagate)
-                    .after(bevy::asset::AssetEventSystems),
+                sky::rest_sky_cameras
+                    .after(air::stand_air_cameras)
+                    .after(bevy::asset::AssetEventSystems)
+                    .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+                sky::rest_sky_light.after(sky::rest_sky_cameras),
             ),
         );
     }
@@ -248,7 +271,7 @@ fn cloud_look(world: &mut World) {
 /// compiling, asked for only as the frame that first draws with it is queued, or its material or
 /// bindings not yet prepared.
 #[derive(Resource, Clone, Default)]
-pub(crate) struct RenderProgress(Arc<Progress>);
+pub struct RenderProgress(Arc<Progress>);
 
 #[derive(Default)]
 struct Progress {
@@ -256,7 +279,8 @@ struct Progress {
     frames: AtomicU64,
     left_out: AtomicBool,
     whole: AtomicBool,
-    missing: AtomicU32,
+    awaits_pipeline: AtomicBool,
+    awaited_pipeline: AtomicBool,
 }
 
 impl RenderProgress {
@@ -270,20 +294,33 @@ impl RenderProgress {
         self.0.compiling.load(Ordering::Relaxed)
     }
 
+    /// Whether the renderer has had the frames a change takes to reach the screen since it was
+    /// first asked of `since`, and is compiling no pipeline.
+    pub fn drawn_since(&self, since: &mut Option<u64>) -> bool {
+        let from = *since.get_or_insert(self.drawn());
+        self.compiling() == 0 && self.drawn() >= from + DRAWN_FRAMES_AFTER
+    }
+
+    /// Whether the render world has drawn a frame and was compiling nothing at the end of the
+    /// last.
+    pub(crate) fn settled(&self) -> bool {
+        self.drawn() > 0 && self.compiling() == 0
+    }
+
     /// Notes that a draw of this frame was left out for want of something still on its way.
     pub(crate) fn left_out(&self) {
         self.0.left_out.store(true, Ordering::Relaxed);
     }
 
-    /// Notes how many instances the camera views' kernels drew coarser than their size asked, in
-    /// the latest frame read back.
-    pub(crate) fn missing_drawn(&self, instances: u32) {
-        self.0.missing.store(instances, Ordering::Relaxed);
+    /// Whether a draw of the last frame was left out for want of a pipeline still compiling.
+    pub(crate) fn awaited_pipeline(&self) -> bool {
+        self.0.awaited_pipeline.load(Ordering::Relaxed)
     }
 
     /// Notes a draw left out for want of a pipeline in `state`, unless it failed for good.
     pub(crate) fn awaiting(&self, state: &CachedPipelineState) {
         if !matches!(state, CachedPipelineState::Err(_)) {
+            self.0.awaits_pipeline.store(true, Ordering::Relaxed);
             self.left_out();
         }
     }
@@ -291,6 +328,7 @@ impl RenderProgress {
 
 fn begin_progress(progress: Res<RenderProgress>) {
     progress.0.left_out.store(false, Ordering::Relaxed);
+    progress.0.awaits_pipeline.store(false, Ordering::Relaxed);
 }
 
 fn count_progress(cache: Res<PipelineCache>, progress: Res<RenderProgress>) {
@@ -300,6 +338,10 @@ fn count_progress(cache: Res<PipelineCache>, progress: Res<RenderProgress>) {
         .store(cache.waiting_pipelines().count(), Ordering::Relaxed);
     progress.0.whole.store(
         !progress.0.left_out.load(Ordering::Relaxed),
+        Ordering::Relaxed,
+    );
+    progress.0.awaited_pipeline.store(
+        progress.0.awaits_pipeline.load(Ordering::Relaxed),
         Ordering::Relaxed,
     );
     progress.0.frames.fetch_add(1, Ordering::Relaxed);
@@ -320,14 +362,6 @@ pub const DRAWN_FRAMES_AFTER: u64 = 2;
 /// How many lengths of fading through fog or water leave a twentieth of a thing's contrast: what
 /// counts as the farthest it is seen, as weather services measure visibility.
 pub const SIGHT_LENGTHS: f32 = 3.0;
-
-/// How many prop instances the camera views drew coarser than their size asked, for want of a
-/// model or an impostor still on its way, in the latest frame the kernel's count came back from.
-pub fn missing_drawn(world: &World) -> u32 {
-    world
-        .get_resource::<RenderProgress>()
-        .map_or(0, |progress| progress.0.missing.load(Ordering::Relaxed))
-}
 
 /// Whether anything the world draws is still on its way to standing. A view is shown only once
 /// nothing is, so it is first seen whole.
@@ -432,6 +466,29 @@ pub fn on_its_way(world: &mut World) -> OnItsWay {
             .filter(|texture| assets.load_state(*texture).is_loading())
             .count() as u32,
     }
+}
+
+pub static COMPILING: WorkKind = WorkKind::new("Compiling shaders", WorkStep::Preparing);
+pub static PAINTING: WorkKind = WorkKind::new("Painting the ground", WorkStep::Preparing);
+pub static DRESSING: WorkKind = WorkKind::new("Dressing characters", WorkStep::Preparing);
+pub static PLACING_MODELS: WorkKind = WorkKind::new("Placing models", WorkStep::Preparing);
+pub static MODEL_TEXTURES: WorkKind = WorkKind::new("Loading model textures", WorkStep::Loading);
+pub static LEFT_OUT: WorkKind = WorkKind::new("Preparing materials", WorkStep::Drawing);
+pub static BAKING: WorkKind = WorkKind::new("Baking impostors", WorkStep::Refining);
+
+/// Tells what the world draws that is still on its way as work under way. A view waits on what
+/// it draws: not on pipelines merely compiling, which a draw waiting on leaves out, nor on the
+/// impostors, whose props draw as their models meanwhile.
+fn report_on_its_way(world: &mut World) {
+    let coming = on_its_way(world);
+    let work = world.resource::<Work>();
+    work.report(&COMPILING, coming.compiling);
+    work.report_awaited(&PAINTING, coming.pictures);
+    work.report_awaited(&DRESSING, coming.skins);
+    work.report_awaited(&PLACING_MODELS, coming.models);
+    work.report_awaited(&MODEL_TEXTURES, coming.textures);
+    work.report_awaited(&LEFT_OUT, u32::from(coming.left_out));
+    work.report(&BAKING, coming.baking);
 }
 
 /// The textures of the standard part of every material of kind `E` a mesh draws with.

@@ -9,6 +9,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use bevy::platform::cell::SyncCell;
+use engine::core::work::{WorkKind, WorkStep};
 use ui::egui::Context;
 
 use crate::app::Editor;
@@ -236,6 +237,9 @@ pub(crate) fn show(editor: &Editor, ctx: &Context) {
 /// How long the editor waits before saying what it waits on.
 pub const SHOWN_AFTER: Duration = Duration::from_millis(300);
 
+/// A step's work off the frame, which the step tells of itself over the interface once it lasts.
+static STEP: WorkKind = WorkKind::new("Busy", WorkStep::Loading);
+
 struct Step {
     label: String,
     progress: Arc<Progress>,
@@ -251,7 +255,7 @@ trait Wait {
     fn block(&mut self, project: &mut Option<Project>);
 }
 
-type Work<T> = Box<dyn FnOnce(&Progress) -> T + Send>;
+type Job<T> = Box<dyn FnOnce(&Progress) -> T + Send>;
 type Then<T> = Box<dyn FnOnce(&mut Editor, T) + Send>;
 type Act = Box<dyn FnOnce(&mut Editor) + Send>;
 
@@ -261,7 +265,7 @@ struct OffFrame<T> {
 }
 
 enum OffFrameState<T> {
-    Waiting(Work<T>),
+    Waiting(Job<T>),
     Running(JoinHandle<T>),
     Made(T),
 }
@@ -271,7 +275,7 @@ impl<T: Send + 'static> Wait for OffFrame<T> {
         let state = match self.state.take().expect("a step finishes once") {
             OffFrameState::Waiting(work) => {
                 let progress = progress.clone();
-                OffFrameState::Running(std::thread::spawn(move || {
+                OffFrameState::Running(editor.work.thread(&STEP, move || {
                     crate::project::background().install(|| work(&progress))
                 }))
             }

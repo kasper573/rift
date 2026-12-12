@@ -1,6 +1,7 @@
 use bevy_ecs::prelude::*;
 use engine::systems::combat::Blow;
 use engine::systems::dialogue::{self, ConversationPanel, ConversationRequest};
+use engine::systems::held_ground;
 use engine::systems::interact::{self, InteractRequest};
 use engine::systems::item::{
     self, DropItemRequest, DroppedItem, Inventory, ItemDef, ItemStack, SlotStack, UseItemRequest,
@@ -8,7 +9,6 @@ use engine::systems::item::{
 use engine::systems::memory::{self, MemoryDef};
 use engine::systems::player::Xp;
 use engine::systems::quest::{self, QuestDef, QuestLog, QuestRequest, QuestResult};
-use engine::systems::region;
 use engine::systems::shop::{self, ShopRequest};
 use engine::systems::{combat, equipment, movement, npc, reward, stat, window};
 use serde_json::{Value, json};
@@ -710,7 +710,7 @@ fn harbour() -> Sim {
         .plan(stat::SettleVitals::default())
         .add(combat::defeats);
     engine::systems::spawn_scripts(&mut sim.world);
-    region::hold_whole(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
     sim
 }
 

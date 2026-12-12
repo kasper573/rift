@@ -12,7 +12,7 @@ use crate::core::render::world::body::Body;
 use crate::core::render::world::material::WorldMaterial;
 use crate::core::render::world::opacity::Opacity;
 use crate::core::render::world::shine::drawn_with_in;
-use crate::core::render::{facing_of, facing_rotation, ground_height, world_point};
+use crate::core::render::{RenderOrigin, facing_of, facing_rotation, ground_height};
 use crate::core::units::Radians;
 
 /// A thing whose meshes stand only for its vfx to wrap: drawn somewhere else, it holds them
@@ -105,7 +105,8 @@ impl Scene {
             }
             VfxSite::Area(footprint) => {
                 let turn = facing_rotation(footprint.facing);
-                let ground = |at| world_point(at, ground_height(world, at));
+                let origin = world.resource::<RenderOrigin>();
+                let ground = |at| origin.world_point(at, ground_height(world, at));
                 let at = ground(footprint.at);
                 let (across, along, ahead) = match footprint.shape {
                     Shape::Circle { radius } => (2.0 * radius.0, 2.0 * radius.0, 0.0),
@@ -116,10 +117,10 @@ impl Scene {
                 Scene {
                     thing: None,
                     area: Some(Area {
-                        middle: at + turn * Vec3::Z * ahead,
+                        middle: at + turn * Vec3::Z * ahead as f32,
                         turn,
-                        across,
-                        along,
+                        across: across as f32,
+                        along: along as f32,
                         shape: footprint.shape,
                     }),
                     path: Vec::new(),
@@ -150,14 +151,18 @@ impl Scene {
     pub fn measures(&self) -> Vec4 {
         if let Some(area) = &self.area {
             return match area.shape {
-                Shape::Circle { radius } => Vec4::new(radius.0, 360.0, radius.0, radius.0),
+                Shape::Circle { radius } => {
+                    Vec4::new(radius.0 as f32, 360.0, radius.0 as f32, radius.0 as f32)
+                }
                 Shape::Rect { .. } | Shape::Line { .. } => Vec4::new(
                     area.across.max(area.along) / 2.0,
                     0.0,
                     area.along,
                     area.across,
                 ),
-                Shape::Cone { angle, length } => Vec4::new(length.0, angle.0, length.0, 0.0),
+                Shape::Cone { angle, length } => {
+                    Vec4::new(length.0 as f32, angle.0, length.0 as f32, 0.0)
+                }
             };
         }
         if let Some(thing) = &self.thing {
@@ -228,8 +233,8 @@ impl Placing<'_> {
             return Some(PartFrame {
                 center,
                 rotation: frame.rotation,
-                size: Vec3::splat(radius.0 * 2.0),
-                mask: center.extend(radius.0),
+                size: Vec3::splat(radius.0 as f32 * 2.0),
+                mask: center.extend(radius.0 as f32),
             });
         }
         let into = frame.to_matrix().inverse();
@@ -329,12 +334,12 @@ impl Placing<'_> {
                 place.turn[0].0.to_radians(),
                 place.turn[2].0.to_radians(),
             );
-        let offset = Vec3::from_array(place.offset.map(|metres| metres.0));
+        let offset = Vec3::from_array(place.offset.map(|metres| metres.0 as f32));
         if let (Some(travel), [from, .., to]) = (place.travel, self.scene.path.as_slice()) {
             let (a, b) = (*from, *to);
             let at = |t: f32| {
                 let eased = travel.ease.apply(t);
-                a.lerp(b, eased) + Vec3::Y * travel.arc.0 * 4.0 * eased * (1.0 - eased)
+                a.lerp(b, eased) + Vec3::Y * travel.arc.0 as f32 * 4.0 * eased * (1.0 - eased)
             };
             let ahead =
                 (at((life + 0.02).min(1.0)) - at((life - 0.02).max(0.0))).normalize_or(b - a);
@@ -366,7 +371,7 @@ impl Placing<'_> {
             return Vec3::ZERO;
         };
         match area.shape {
-            Shape::Line { length, .. } => area.middle - area.turn * Vec3::Z * length.0 / 2.0,
+            Shape::Line { length, .. } => area.middle - area.turn * Vec3::Z * length.0 as f32 / 2.0,
             _ => area.middle,
         }
     }
@@ -408,7 +413,11 @@ fn stop_point(world: &World, stop: &PathStop, first: bool) -> Option<Vec3> {
     match stop {
         PathStop::Actor(actor) if first => hand(world, *actor),
         PathStop::Actor(actor) => middle(world, *actor),
-        PathStop::Point(at) => Some(world_point(*at, ground_height(world, *at))),
+        PathStop::Point(at) => Some(
+            world
+                .resource::<RenderOrigin>()
+                .world_point(*at, ground_height(world, *at)),
+        ),
     }
 }
 

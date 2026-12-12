@@ -7,7 +7,6 @@ use engine::core::units::{Degrees, Meters};
 use engine::systems::area::AreaModule;
 use engine::systems::area::prop::{PropDef, PropPlacement};
 use engine::systems::area::scene::{ModuleNode, SceneNode};
-use engine::systems::area::scenery::prop_transform;
 use ui::egui;
 use ui::egui::{Stroke as EStroke, Ui, Vec2};
 use ui::theme;
@@ -56,7 +55,7 @@ pub fn place_prop(
         at,
         yaw,
         scale: 1.0,
-        sunk: Meters::default(),
+        rise: Meters::default(),
     });
     let label = format!(
         "Place {} in {}",
@@ -128,15 +127,18 @@ pub fn ghost(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<Ghost
         at: snap(ground, fine),
         yaw: view.place_yaw,
         scale: 1.0,
-        sunk: Meters::default(),
+        rise: Meters::default(),
     };
     Some(Ghost {
         prop: frame.content.by_path::<PropDef>(prop)?,
-        transform: prop_transform(&frame.area().heights, &frame.area().snap_surfaces, &placed),
+        place: frame
+            .area()
+            .snap_surfaces
+            .stand((&frame.area().heights, &frame.area().water), &placed),
     })
 }
 
-/// The footprint of the ghost and the outline the navmesh keeps clear of it, drawn where it would
+/// The footprint of the ghost and the outline walkers keep clear of, drawn where it would
 /// stand.
 pub fn overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, frame: &AreaFrame) {
     let view = editor.views.area.view(view_key);

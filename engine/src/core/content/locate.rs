@@ -9,6 +9,7 @@ use jsonc_parser::{CollectOptions, ParseOptions, parse_to_ast};
 pub struct JsonIndex {
     text: String,
     values: OnceLock<Vec<IndexedValue>>,
+    strings: OnceLock<Vec<IndexedValue>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,13 +26,15 @@ impl JsonIndex {
         JsonIndex {
             text: text.to_owned(),
             values: OnceLock::new(),
+            strings: OnceLock::new(),
         }
     }
 
-    /// `text` indexed at once, for a caller that asks for places in all of it anyway.
+    /// `text` with its strings indexed at once, for a caller that asks where all of them are
+    /// anyway.
     pub fn indexed(text: &str) -> JsonIndex {
         let index = JsonIndex::of(text);
-        index.values();
+        index.strings();
         index
     }
 
@@ -50,22 +53,76 @@ impl JsonIndex {
         }
     }
 
-    pub fn strings(&self) -> impl Iterator<Item = &IndexedValue> {
-        self.values()
-            .iter()
-            .filter(|value| !value.key && value.string.is_some())
+    /// Every string value, with no key among them.
+    pub fn strings(&self) -> &[IndexedValue] {
+        self.strings.get_or_init(|| {
+            let mut strings = Vec::new();
+            if let Some(value) = self.ast() {
+                visit_strings(
+                    &mut strings,
+                    &value,
+                    &mut String::new(),
+                    &Lines::of(&self.text),
+                );
+            }
+            strings
+        })
     }
 
     // Text that isn't JSON indexes nothing: its parse error carries a place of its own.
     fn values(&self) -> &[IndexedValue] {
         self.values.get_or_init(|| {
             let mut values = Vec::new();
-            let parsed = parse_to_ast(&self.text, &CollectOptions::default(), &strict_json());
-            if let Some(value) = parsed.ok().and_then(|parsed| parsed.value) {
+            if let Some(value) = self.ast() {
                 visit(&mut values, &value, String::new(), &Lines::of(&self.text));
             }
             values
         })
+    }
+
+    fn ast(&self) -> Option<Value<'_>> {
+        let parsed = parse_to_ast(&self.text, &CollectOptions::default(), &strict_json());
+        parsed.ok().and_then(|parsed| parsed.value)
+    }
+}
+
+/// Only the places of strings, with the pointer built in place: a file's other values are most of
+/// it, and a reference is only ever a string.
+fn visit_strings(
+    strings: &mut Vec<IndexedValue>,
+    value: &Value,
+    pointer: &mut String,
+    lines: &Lines,
+) {
+    let at = pointer.len();
+    match value {
+        Value::StringLit(literal) => {
+            let (line, column) = lines.place(value.start());
+            strings.push(IndexedValue {
+                pointer: pointer.clone(),
+                line,
+                column,
+                string: Some(literal.value.to_string()),
+                key: false,
+            });
+        }
+        Value::Object(object) => {
+            for property in &object.properties {
+                pointer.push('/');
+                pointer.push_str(&escape(property.name.as_str()));
+                visit_strings(strings, &property.value, pointer, lines);
+                pointer.truncate(at);
+            }
+        }
+        Value::Array(array) => {
+            for (index, element) in array.elements.iter().enumerate() {
+                pointer.push('/');
+                pointer.push_str(&index.to_string());
+                visit_strings(strings, element, pointer, lines);
+                pointer.truncate(at);
+            }
+        }
+        _ => {}
     }
 }
 
